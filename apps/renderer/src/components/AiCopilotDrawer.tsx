@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+﻿import React, { useState } from 'react';
 import { Check, Headphones, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -62,18 +62,18 @@ export const AiCopilotDrawer: React.FC = () => {
           padding: 10,
           borderRadius: 12,
           background: 'rgba(8,14,22,0.58)',
-          border: '1px solid rgba(241,201,155,0.16)',
+          border: '1px solid rgba(124, 232, 255,0.16)',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--mh-mist)', marginBottom: 4 }}>
           <span>氛围旅程曲线预览</span>
           <span>
-            <span style={{ color: '#f1c99b' }}>● 能量</span>{' '}
+            <span style={{ color: '#7ce8ff' }}>● 能量</span>{' '}
             <span style={{ color: '#7ed4e6', marginLeft: 6 }}>● 人声占比</span>
           </span>
         </div>
         <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
-          <path d={energyPath} fill="none" stroke="#f1c99b" strokeWidth="2.2" strokeLinecap="round" />
+          <path d={energyPath} fill="none" stroke="#7ce8ff" strokeWidth="2.2" strokeLinecap="round" />
           <path d={vocalPath} fill="none" stroke="#7ed4e6" strokeWidth="2.2" strokeDasharray="4 3" strokeLinecap="round" />
         </svg>
       </div>
@@ -97,8 +97,8 @@ export const AiCopilotDrawer: React.FC = () => {
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Sparkles size={17} color="#f1c99b" />
-            <span style={{ fontSize: 17, fontWeight: 600, color: '#fff3d7' }}>AI 听歌副驾 2.0</span>
+            <Sparkles size={17} color="#7ce8ff" />
+            <span style={{ fontSize: 17, fontWeight: 600, color: '#eef6ff' }}>AI 听歌副驾 2.0</span>
           </div>
           <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
             <X size={16} />
@@ -117,7 +117,7 @@ export const AiCopilotDrawer: React.FC = () => {
               flex: 1,
               padding: '8px 12px',
               borderRadius: 10,
-              border: '1px solid rgba(241, 201, 155, 0.25)',
+              border: '1px solid rgba(124, 232, 255, 0.25)',
               background: 'rgba(10, 18, 25, 0.72)',
               color: '#fff',
               fontSize: 12,
@@ -160,8 +160,8 @@ export const AiCopilotDrawer: React.FC = () => {
               alignItems: 'center',
               padding: '8px 12px',
               borderRadius: 10,
-              background: 'rgba(241, 201, 155, 0.16)',
-              border: '1px solid rgba(241, 201, 155, 0.42)',
+              background: 'rgba(124, 232, 255, 0.16)',
+              border: '1px solid rgba(124, 232, 255, 0.42)',
               fontSize: 12,
             }}
           >
@@ -181,7 +181,7 @@ export const AiCopilotDrawer: React.FC = () => {
         {/* Proposal Body */}
         <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
           {aiLoading && (
-            <div style={{ padding: 26, textAlign: 'center', color: '#f1c99b', fontSize: 13 }}>
+            <div style={{ padding: 26, textAlign: 'center', color: '#7ce8ff', fontSize: 13 }}>
               正在结合声学特征与可播性门控为您甄选…
             </div>
           )}
@@ -224,14 +224,14 @@ export const AiCopilotDrawer: React.FC = () => {
                       padding: 12,
                       borderRadius: 12,
                       background: 'rgba(12, 22, 30, 0.64)',
-                      border: '1px solid rgba(255, 243, 215, 0.14)',
+                      border: '1px solid rgba(145, 204, 255, 0.14)',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 6,
                     }}
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ fontWeight: 600, fontSize: 13, color: '#fff3d7' }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, color: '#eef6ff' }}>
                         {cand.track.title}
                       </div>
                       <span
@@ -239,8 +239,8 @@ export const AiCopilotDrawer: React.FC = () => {
                           fontSize: 10,
                           padding: '2px 7px',
                           borderRadius: 99,
-                          background: 'rgba(241, 201, 155, 0.15)',
-                          color: '#f1c99b',
+                          background: 'rgba(124, 232, 255, 0.15)',
+                          color: '#7ce8ff',
                         }}
                       >
                         {cand.sourceBadge}
@@ -296,7 +296,7 @@ export const AiCopilotDrawer: React.FC = () => {
                   <button
                     data-testid="ai-undo-btn"
                     className="mh-btn"
-                    style={{ flex: 1, fontSize: 12, color: '#f3c399' }}
+                    style={{ flex: 1, fontSize: 12, color: '#9eeeff' }}
                     onClick={() => void undoAiProposal()}
                   >
                     <Undo2 size={13} /> 一键撤销本次 AI 安排

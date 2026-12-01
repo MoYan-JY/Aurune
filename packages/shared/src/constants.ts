@@ -65,8 +65,8 @@ export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
 ]);
 
 export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
-  scene: 'harbor',
-  startidePreset: 'tidal_ring',
+  scene: 'startide',
+  startidePreset: 'nebula_vortex',
   stageLayout: 'panoramic',
   backdropType: 'builtin_harbor',
   backdropPath: '',
@@ -74,7 +74,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   backdropFocusY: 0.5,
   portraitBlurFill: true,
   motion: 1.0,
-  dim: 0.22,
+  dim: 0.14,
   lyricSize: 54,
   showNextLine: true,
   showTranslation: true,

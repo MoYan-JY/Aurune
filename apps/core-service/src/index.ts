@@ -208,6 +208,21 @@ async function initCore(params: {
   let settings = db.getSettings();
   let migratedV0 = false;
 
+  // One-time upgrade from legacy fjord harbor default to new 3D Spatial Particle Universe theme
+  if (!db.getKv<boolean>('spatialThemeV2Applied')) {
+    if (settings.visual.scene === 'harbor' && settings.visual.backdropType === 'builtin_harbor') {
+      settings = db.updateSettings({
+        visual: {
+          ...settings.visual,
+          scene: 'startide',
+          startidePreset: 'nebula_vortex',
+          dim: 0.14,
+        },
+      });
+    }
+    db.setKv('spatialThemeV2Applied', true);
+  }
+
   // T0.4 Lossless READ-ONLY migration from legacy %LOCALAPPDATA%\NightListeningDesk\session.xml
   if (!settings.migratedFromV0 && !params.skipV0Migration) {
     const v0Path = params.v0SessionPathOverride || getDefaultV0SessionPath();

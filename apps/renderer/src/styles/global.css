@@ -1,14 +1,16 @@
 :root {
-  --mh-bg: #080e14;
-  --mh-gold: #f1c99b;
-  --mh-gold-soft: #e8c390;
-  --mh-ivory: #fff3d7;
-  --mh-text: #f3edde;
-  --mh-text-muted: rgba(226, 232, 235, 0.72);
-  --mh-mist: #b4cbc9;
-  --mh-smoke-alpha: 0.42;
-  --mh-glass-blur: 22px;
-  --mh-glass-sat: 145%;
+  --mh-bg: #03050c;
+  --mh-cyan: #7ce8ff;
+  --mh-violet: #a78bfa;
+  --mh-accent: #7ce8ff;
+  --mh-accent-soft: #9bbcff;
+  --mh-ivory: #f4f8ff;
+  --mh-text: #eef4ff;
+  --mh-text-muted: rgba(182, 204, 238, 0.72);
+  --mh-mist: #8eb0d9;
+  --mh-smoke-alpha: 0.44;
+  --mh-glass-blur: 24px;
+  --mh-glass-sat: 165%;
   --mh-radius: 20px;
 }
 
@@ -27,7 +29,7 @@ textarea {
   font-family: inherit;
 }
 
-/* Custom thin translucent scrollbar */
+/* Custom thin cosmic scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -36,11 +38,11 @@ textarea {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(241, 201, 155, 0.24);
+  background: rgba(124, 232, 255, 0.25);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(241, 201, 155, 0.44);
+  background: rgba(167, 139, 250, 0.48);
 }
 
 /* Titlebar drag zones */
@@ -51,49 +53,48 @@ textarea {
   -webkit-app-region: no-drag;
 }
 
-/* Persistent Shared Stage Backdrop & Depth-of-Field Breathing */
+/* Persistent Shared 3D Spatial Backdrop */
 .stage-backdrop-root {
   position: fixed;
   inset: 0;
   z-index: 0;
   overflow: hidden;
-  background: #080e14;
-  transition: filter 360ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 440ms cubic-bezier(0.22, 1, 0.36, 1);
+  background: radial-gradient(circle at 50% 45%, #0a1026 0%, #050814 55%, #020309 100%);
+  transition: filter 340ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform, filter;
 }
 
 .stage-backdrop-root.dof-active {
-  filter: blur(8px) brightness(0.88);
-  transform: scale(1.028);
+  filter: blur(7px) brightness(0.86);
+  transform: scale(1.018);
 }
 
-/* MeloGlass 2.0: 60fps real-time GPU frosted glass + cursor specular border + GlassContact */
+/* Cosmic Spatial MeloGlass 2.0 */
 .melo-glass {
   position: relative;
   overflow: hidden;
   border-radius: var(--mh-radius);
   background: linear-gradient(
     145deg,
-    rgba(28, 45, 56, calc(var(--mh-smoke-alpha) + 0.08)) 0%,
-    rgba(14, 24, 32, calc(var(--mh-smoke-alpha) + 0.2)) 100%
+    rgba(13, 21, 44, calc(var(--mh-smoke-alpha) + 0.04)) 0%,
+    rgba(6, 10, 24, calc(var(--mh-smoke-alpha) + 0.18)) 100%
   );
   backdrop-filter: blur(var(--mh-glass-blur)) saturate(var(--mh-glass-sat));
   -webkit-backdrop-filter: blur(var(--mh-glass-blur)) saturate(var(--mh-glass-sat));
-  border: 1px solid rgba(218, 234, 240, 0.24);
+  border: 1px solid rgba(138, 198, 255, 0.2);
   box-shadow:
-    0 18px 46px rgba(3, 8, 14, 0.42),
-    inset 0 1px 0 rgba(255, 248, 232, 0.14);
+    0 20px 54px rgba(1, 3, 10, 0.56),
+    inset 0 1px 0 rgba(190, 232, 255, 0.16);
   transition: border-color 180ms ease, box-shadow 220ms ease, background 280ms ease;
 }
 
 .melo-glass.glass-dispersion {
-  /* Subtle chromatic shimmer on Ultra tier */
   box-shadow:
-    0 18px 48px rgba(3, 8, 14, 0.45),
-    inset 0 1px 0 rgba(255, 246, 224, 0.18),
-    inset 1px 0 0 rgba(135, 215, 255, 0.1),
-    inset -1px 0 0 rgba(255, 195, 150, 0.1);
+    0 20px 56px rgba(1, 3, 10, 0.58),
+    inset 0 1px 0 rgba(195, 242, 255, 0.2),
+    inset 1px 0 0 rgba(124, 232, 255, 0.16),
+    inset -1px 0 0 rgba(167, 139, 250, 0.16);
 }
 
 .melo-glass-specular {
@@ -103,10 +104,10 @@ textarea {
   border-radius: inherit;
   padding: 1px;
   background: radial-gradient(
-    220px circle at var(--gx, -500px) var(--gy, -500px),
-    rgba(255, 244, 218, 0.56),
-    rgba(182, 225, 246, 0.22) 40%,
-    transparent 72%
+    240px circle at var(--gx, -500px) var(--gy, -500px),
+    rgba(134, 236, 255, 0.68),
+    rgba(167, 139, 250, 0.28) 42%,
+    transparent 74%
   );
   -webkit-mask:
     linear-gradient(#fff 0 0) content-box,
@@ -114,7 +115,7 @@ textarea {
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   opacity: var(--g-active, 0);
-  transition: opacity 220ms ease;
+  transition: opacity 200ms ease;
 }
 
 .melo-glass-contact-glow {
@@ -123,10 +124,10 @@ textarea {
   inset: 0;
   border-radius: inherit;
   background: radial-gradient(
-    180px circle at var(--gx, -500px) var(--gy, -500px),
-    rgba(234, 252, 255, 0.18),
-    rgba(185, 225, 248, 0.06) 45%,
-    transparent 74%
+    200px circle at var(--gx, -500px) var(--gy, -500px),
+    rgba(124, 232, 255, 0.16),
+    rgba(167, 139, 250, 0.06) 46%,
+    transparent 75%
   );
   opacity: var(--g-glow, 0);
   transition: opacity 150ms ease;
@@ -137,94 +138,102 @@ textarea {
   position: absolute;
   border-radius: 999px;
   transform: translate(-50%, -50%) scale(0.15);
-  width: 170px;
-  height: 170px;
-  border: 1.5px solid rgba(226, 246, 255, 0.62);
-  background: radial-gradient(circle, transparent 58%, rgba(226, 246, 255, 0.24) 92%, transparent 100%);
-  animation: mhGlassRipple 360ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  width: 175px;
+  height: 175px;
+  border: 1.5px solid rgba(134, 236, 255, 0.72);
+  background: radial-gradient(circle, transparent 58%, rgba(167, 139, 250, 0.26) 92%, transparent 100%);
+  animation: mhGlassRipple 380ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
 @keyframes mhGlassRipple {
   0% {
-    opacity: 0.78;
+    opacity: 0.82;
     transform: translate(-50%, -50%) scale(0.16);
   }
   100% {
     opacity: 0;
-    transform: translate(-50%, -50%) scale(1.25);
+    transform: translate(-50%, -50%) scale(1.28);
   }
 }
 
-/* Damped spring buttons (MeloHarbor tactile signature) */
+/* Spatial Tactile Buttons */
 .mh-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
   padding: 7px 14px;
-  border-radius: 10px;
-  border: 1px solid rgba(255, 243, 215, 0.14);
-  background: rgba(255, 255, 255, 0.06);
-  color: #f3edde;
+  border-radius: 11px;
+  border: 1px solid rgba(145, 204, 255, 0.16);
+  background: rgba(124, 180, 255, 0.07);
+  color: #eef4ff;
   font-size: 13px;
   cursor: pointer;
   transition: transform 150ms cubic-bezier(0.34, 1.56, 0.64, 1),
-    background 150ms ease,
-    border-color 150ms ease,
+    background 160ms ease,
+    border-color 160ms ease,
+    box-shadow 180ms ease,
     opacity 150ms ease;
 }
 .mh-btn:hover {
-  background: rgba(255, 255, 255, 0.13);
-  border-color: rgba(241, 201, 155, 0.35);
+  background: rgba(124, 232, 255, 0.14);
+  border-color: rgba(124, 232, 255, 0.44);
+  box-shadow: 0 0 18px rgba(124, 232, 255, 0.14);
 }
 .mh-btn:active {
   transform: scale(0.94);
 }
+/* Primary luminous spatial accent button (replaces old amber-gold) */
 .mh-btn-gold {
-  background: linear-gradient(135deg, #f3cd9f 0%, #e4b580 100%);
-  color: #16222b;
-  border-color: rgba(255, 244, 220, 0.5);
+  background: linear-gradient(135deg, #7be8ff 0%, #7aa5ff 55%, #a78bfa 100%);
+  color: #050914;
+  border-color: rgba(210, 245, 255, 0.65);
   font-weight: 600;
+  box-shadow: 0 6px 24px rgba(102, 208, 255, 0.32);
 }
 .mh-btn-gold:hover {
-  background: linear-gradient(135deg, #f9d8af 0%, #ecc18f 100%);
+  background: linear-gradient(135deg, #98f0ff 0%, #92b8ff 55%, #b9a1ff 100%);
+  box-shadow: 0 8px 28px rgba(124, 232, 255, 0.44);
 }
 .mh-btn-ghost {
   background: transparent;
   border-color: transparent;
 }
 .mh-btn-ghost:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(124, 232, 255, 0.11);
+  border-color: rgba(124, 232, 255, 0.22);
+  box-shadow: none;
 }
 .mh-btn-active {
-  background: rgba(78, 112, 102, 0.52);
-  border-color: rgba(241, 201, 155, 0.42);
-  color: #fff6df;
+  background: linear-gradient(135deg, rgba(124, 232, 255, 0.22), rgba(167, 139, 250, 0.24));
+  border-color: rgba(134, 236, 255, 0.56);
+  color: #f4faff;
+  box-shadow: 0 0 16px rgba(124, 232, 255, 0.18);
 }
 
-/* Lyrics 2.0: Neutral Outer-Feather Shadow (pure crisp core, readable on snow & obsidian) */
+/* Spatial Lyrics fallback / overlay glow */
 .mh-lyric-core {
-  font-family: 'STZhongsong', 'Songti SC', 'SimSun', Georgia, serif;
-  color: #fff6e2;
+  font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif;
+  color: #f4faff;
   text-shadow:
-    0 2px 14px rgba(4, 9, 15, 0.78),
-    0 0 32px rgba(4, 9, 15, 0.52),
-    0 1px 2px rgba(0, 0, 0, 0.9);
+    0 0 24px rgba(124, 232, 255, 0.42),
+    0 2px 14px rgba(2, 6, 18, 0.85),
+    0 1px 2px rgba(0, 0, 0, 0.92);
   transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease;
 }
 
 .mh-lyric-sub {
-  color: rgba(244, 244, 236, 0.86);
+  color: rgba(196, 220, 252, 0.86);
   text-shadow:
-    0 2px 10px rgba(4, 9, 15, 0.8),
-    0 1px 2px rgba(0, 0, 0, 0.85);
+    0 2px 12px rgba(2, 6, 18, 0.88),
+    0 1px 2px rgba(0, 0, 0, 0.9);
 }
 
 .mh-lyric-word {
   display: inline-block;
   position: relative;
-  color: rgba(255, 246, 226, 0.45);
-  background-image: linear-gradient(90deg, #fff6dc 0%, #f1c99b 100%);
+  color: rgba(215, 235, 255, 0.45);
+  background-image: linear-gradient(90deg, #ffffff 0%, #7ce8ff 60%, #b59bff 100%);
   background-repeat: no-repeat;
   background-size: var(--word-fill, 0%) 100%;
   -webkit-background-clip: text;
@@ -234,7 +243,19 @@ textarea {
   color: transparent;
 }
 
-/* Vinyl spin */
+/* Screen-reader / E2E invisible mirror when lyrics render inside 3D WebGL */
+.mh-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 @keyframes mhVinylSpin {
   from {
     transform: rotate(0deg);
@@ -254,7 +275,7 @@ textarea {
 input[type='range'].mh-slider {
   -webkit-appearance: none;
   appearance: none;
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(145, 198, 255, 0.2);
   height: 4px;
   border-radius: 999px;
   outline: none;
@@ -266,16 +287,16 @@ input[type='range'].mh-slider::-webkit-slider-thumb {
   width: 13px;
   height: 13px;
   border-radius: 50%;
-  background: #f1c99b;
-  border: 2px solid #16222b;
-  box-shadow: 0 0 10px rgba(241, 201, 155, 0.55);
+  background: linear-gradient(135deg, #86eeff, #b39aff);
+  border: 2px solid #060b18;
+  box-shadow: 0 0 12px rgba(124, 232, 255, 0.72);
   transition: transform 140ms ease;
 }
 input[type='range'].mh-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.2);
+  transform: scale(1.22);
 }
 
-/* 3D Record Shelf perspective (M5 Original Harbor Record Shelf) */
+/* 3D Record Shelf perspective */
 .mh-record-shelf {
   perspective: 1100px;
 }
@@ -285,10 +306,9 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
 }
 .mh-record-card:hover {
   transform: translateY(-10px) rotateY(-8deg) rotateX(4deg) scale(1.04);
-  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.55), 0 0 22px rgba(241, 201, 155, 0.2);
+  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.62), 0 0 26px rgba(124, 232, 255, 0.28);
 }
 
-/* Idle hide transition */
 .mh-chrome-fade {
   transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }

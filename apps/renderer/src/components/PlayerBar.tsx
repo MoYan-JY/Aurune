@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -99,7 +99,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 top: -3,
                 width: 3,
                 height: 10,
-                background: '#f1c99b',
+                background: '#7ce8ff',
                 pointerEvents: 'none',
               }}
             />
@@ -118,7 +118,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               style={{
                 fontSize: 14,
                 fontWeight: 500,
-                color: '#fff4dd',
+                color: '#eef6ff',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
@@ -149,7 +149,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               style={{ minWidth: 74, padding: '7px 16px' }}
               onClick={() => void togglePlay()}
             >
-              {playing ? <Pause size={15} fill="#16222b" /> : <Play size={15} fill="#16222b" />}
+              {playing ? <Pause size={15} fill="#050914" /> : <Play size={15} fill="#050914" />}
               {playing ? '暂停' : '播放'}
             </button>
             <button
@@ -168,11 +168,11 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               title={`切换循环模式（当前：${MODE_LABEL[audio.playMode]}）`}
             >
               {audio.playMode === 'repeat_one' ? (
-                <Repeat1 size={14} color="#f1c99b" />
+                <Repeat1 size={14} color="#7ce8ff" />
               ) : audio.playMode === 'shuffle' ? (
-                <Shuffle size={14} color="#f1c99b" />
+                <Shuffle size={14} color="#7ce8ff" />
               ) : (
-                <Repeat size={14} color={audio.playMode === 'repeat_all' ? '#f1c99b' : '#ccc'} />
+                <Repeat size={14} color={audio.playMode === 'repeat_all' ? '#7ce8ff' : '#ccc'} />
               )}
               <span style={{ fontSize: 11 }}>{MODE_LABEL[audio.playMode]}</span>
             </button>

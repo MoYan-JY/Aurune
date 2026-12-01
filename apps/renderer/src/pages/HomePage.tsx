@@ -1,6 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Play, Sparkles, Waves, Orbit, Flame, Moon, Heart, Clock, Music, Command } from 'lucide-react';
-import type { SceneId } from '@meloharbor/shared';
+import {
+  Atom,
+  Clock,
+  Command,
+  Heart,
+  Music,
+  Orbit,
+  Play,
+  Sparkles,
+  Waves,
+  Disc3,
+} from 'lucide-react';
+import type { StartidePreset } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
@@ -45,42 +56,48 @@ export const HomePage: React.FC = () => {
     if (!playing) await togglePlay();
   };
 
-  const enterScene = async (scene: SceneId) => {
-    await updateVisualSettings({ scene });
+  const enterFormation = async (preset: StartidePreset) => {
+    await updateVisualSettings({ scene: 'startide', startidePreset: preset });
     await enterListening();
   };
 
   const homeList = (recentTracks.length > 0 ? recentTracks : tracks).slice(0, 4);
   const favCount = tracks.filter((t) => t.isFavorite).length;
 
-  const sceneCards: Array<{ id: SceneId; name: string; sub: string; bg: string; icon: React.ReactNode }> = [
+  const spatialFormations: Array<{
+    id: StartidePreset;
+    name: string;
+    sub: string;
+    bg: string;
+    icon: React.ReactNode;
+  }> = [
     {
-      id: 'harbor',
-      name: '海湾',
-      sub: '实景 · 视频',
-      bg: 'linear-gradient(145deg, rgba(64,124,146,0.44), rgba(28,58,74,0.48))',
-      icon: <Waves size={20} color="#cfeff8" />,
+      id: 'nebula_vortex',
+      name: '星云漩涡',
+      sub: '四臂粒子星海',
+      bg: 'linear-gradient(145deg, rgba(46, 132, 224, 0.34), rgba(20, 32, 82, 0.56))',
+      icon: <Orbit size={20} color="#7ce8ff" />,
     },
     {
-      id: 'startide',
-      name: '星潮 3D',
-      sub: '星环 · 地形',
-      bg: 'linear-gradient(145deg, rgba(96,74,132,0.48), rgba(44,34,68,0.52))',
-      icon: <Orbit size={20} color="#e5d5ff" />,
+      id: 'quantum_sphere',
+      name: '量子球体',
+      sub: '脉冲谐振球壳',
+      bg: 'linear-gradient(145deg, rgba(112, 82, 214, 0.36), rgba(32, 22, 74, 0.56))',
+      icon: <Atom size={20} color="#c2a7ff" />,
     },
     {
-      id: 'silk',
-      name: '流光',
-      sub: '封面流体',
-      bg: 'linear-gradient(145deg, rgba(164,104,72,0.46), rgba(76,42,46,0.50))',
-      icon: <Flame size={20} color="#ffd7b0" />,
+      id: 'tidal_ring',
+      name: '星环轨道',
+      sub: '多层行星尘环',
+      bg: 'linear-gradient(145deg, rgba(54, 158, 198, 0.32), rgba(16, 36, 62, 0.56))',
+      icon: <Disc3 size={20} color="#8fe8ff" />,
     },
     {
-      id: 'darkroom',
-      name: '暗室',
-      sub: 'OLED 零耗',
-      bg: 'linear-gradient(145deg, rgba(36,44,52,0.68), rgba(12,16,22,0.78))',
-      icon: <Moon size={20} color="#c2d1de" />,
+      id: 'sound_contour',
+      name: '声波地形',
+      sub: 'FFT 引力矩阵',
+      bg: 'linear-gradient(145deg, rgba(72, 118, 224, 0.32), rgba(14, 24, 58, 0.58))',
+      icon: <Waves size={20} color="#9bc4ff" />,
     },
   ];
 
@@ -95,38 +112,51 @@ export const HomePage: React.FC = () => {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
+        pointerEvents: 'none', // Let empty space respond to 3D particle mouse orbit & shockwaves!
       }}
     >
-      {/* Top Hero + Real-Time Harbor Clock */}
+      {/* Top Hero + Real-Time Spatial Clock */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', paddingTop: 22 }}>
-        <div style={{ maxWidth: 680 }}>
+        <div style={{ maxWidth: 680, pointerEvents: 'auto' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <span style={{ width: 28, height: 2, background: '#f3ca92', display: 'inline-block' }} />
-            <span style={{ color: '#fff0cf', fontSize: 14, letterSpacing: 1.5 }}>继续聆听</span>
+            <span
+              style={{
+                width: 30,
+                height: 2,
+                background: 'linear-gradient(90deg, #7ce8ff, #a78bfa)',
+                display: 'inline-block',
+              }}
+            />
+            <span style={{ color: '#9ee8ff', fontSize: 13, letterSpacing: 2.2 }}>
+              3D SPATIAL SOUNDSTAGE · 沉浸听感
+            </span>
           </div>
 
           <h1
             data-testid="home-hero-title"
             style={{
               margin: '12px 0 6px',
-              fontFamily: '"STZhongsong", "Songti SC", Georgia, serif',
-              fontSize: 58,
-              fontWeight: 500,
-              lineHeight: 1.12,
-              color: '#fff5e0',
-              textShadow: '0 4px 24px rgba(5, 11, 18, 0.55)',
+              fontSize: 56,
+              fontWeight: 600,
+              lineHeight: 1.14,
+              letterSpacing: 1,
+              background: 'linear-gradient(125deg, #ffffff 0%, #d8f2ff 60%, #c8b8ff 100%)',
+              WebkitBackgroundClip: 'text',
+              backgroundClip: 'text',
+              color: 'transparent',
+              filter: 'drop-shadow(0 6px 26px rgba(102, 206, 255, 0.24))',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
             }}
           >
-            {currentTrack?.title || '导入音乐开始聆听'}
+            {currentTrack?.title || '导入音乐进入 3D 声场'}
           </h1>
 
-          <div style={{ fontSize: 14, color: 'rgba(232, 238, 240, 0.85)', marginBottom: 22 }}>
+          <div style={{ fontSize: 14, color: 'rgba(196, 218, 248, 0.85)', marginBottom: 22 }}>
             {currentTrack
               ? `${currentTrack.artist}  ·  ${currentTrack.album}${currentTrack.audioSpec?.lossless ? `  ·  ${currentTrack.audioSpec.codec} 无损` : ''}`
-              : 'MeloHarbor v1.0 · 沉浸式无损听歌港湾'}
+              : '拖动空白区域可旋转 3D 粒子星海，点击产生量子波纹'}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -136,7 +166,7 @@ export const HomePage: React.FC = () => {
               style={{ padding: '11px 26px', fontSize: 14, borderRadius: 12 }}
               onClick={() => void enterListening()}
             >
-              <Play size={15} fill="#16222b" /> 进入聆听
+              <Play size={15} fill="#050914" /> 进入 3D 空间舞台
             </button>
 
             <button
@@ -144,12 +174,12 @@ export const HomePage: React.FC = () => {
               style={{ padding: '10px 16px', fontSize: 13 }}
               onClick={() => setCommandBarOpen(true)}
             >
-              <Command size={14} color="#f1c99b" /> Ctrl+K 搜歌 / AI 排歌
+              <Command size={14} color="#7ce8ff" /> Ctrl+K 搜歌 / AI 排歌
             </button>
 
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ padding: '10px 14px', fontSize: 13, color: '#f3d4a6' }}
+              style={{ padding: '10px 14px', fontSize: 13, color: '#9ee8ff' }}
               onClick={() => void askAiCopilot('等这首播完，接一首人声少一点的')}
             >
               <Sparkles size={14} /> “接一首人声少一点的”
@@ -157,19 +187,19 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ textAlign: 'right', paddingRight: 6 }}>
+        <div style={{ textAlign: 'right', paddingRight: 6, pointerEvents: 'auto' }}>
           <div
             style={{
               fontSize: 42,
-              fontWeight: 300,
-              letterSpacing: 1.5,
-              color: '#f8f0df',
-              textShadow: '0 2px 18px rgba(4, 10, 16, 0.6)',
+              fontWeight: 200,
+              letterSpacing: 2,
+              color: '#f2f7ff',
+              textShadow: '0 0 24px rgba(124, 232, 255, 0.35)',
             }}
           >
             {clockStr}
           </div>
-          <div style={{ fontSize: 12, color: 'rgba(220, 232, 236, 0.8)', marginTop: 2 }}>{dateStr}</div>
+          <div style={{ fontSize: 12, color: 'rgba(176, 206, 242, 0.82)', marginTop: 2 }}>{dateStr}</div>
           {listeningSummary && (
             <div
               style={{
@@ -179,40 +209,41 @@ export const HomePage: React.FC = () => {
                 gap: 8,
                 padding: '5px 12px',
                 borderRadius: 999,
-                background: 'rgba(12, 22, 30, 0.45)',
-                border: '1px solid rgba(255, 243, 215, 0.14)',
+                background: 'rgba(9, 16, 36, 0.56)',
+                border: '1px solid rgba(124, 232, 255, 0.22)',
                 fontSize: 11,
-                color: '#d4e2e0',
+                color: '#bdd8f7',
               }}
             >
-              <Clock size={12} color="#f1c99b" />
-              港湾陪伴 {formatHoursMinutes(listeningSummary.totalListenedMs)}
+              <Clock size={12} color="#7ce8ff" />
+              空间聆听 {formatHoursMinutes(listeningSummary.totalListenedMs)}
               {listeningSummary.lateNightPlays > 0 && ` · 深夜 ${listeningSummary.lateNightPlays} 曲`}
             </div>
           )}
         </div>
       </div>
 
-      {/* Bottom Dashboard Cards (MeloGlass 2.0) */}
+      {/* Bottom Spatial Glass Dashboard Cards */}
       <div
         style={{
           display: 'grid',
           gridTemplateColumns: '1.15fr 1.15fr',
           gap: 16,
           minHeight: 186,
+          pointerEvents: 'auto',
         }}
       >
         {/* Library & Recent Plays Card */}
         <MeloGlass style={{ padding: '16px 20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontSize: 17, fontWeight: 600 }}>我的曲库</span>
+              <span style={{ fontSize: 16, fontWeight: 600 }}>我的曲库</span>
               <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
                 <Music size={12} style={{ verticalAlign: -1, marginRight: 3 }} />
                 {tracks.length} 首
               </span>
               {favCount > 0 && (
-                <span style={{ fontSize: 12, color: '#f1c99b' }}>
+                <span style={{ fontSize: 12, color: '#7ce8ff' }}>
                   <Heart size={11} style={{ verticalAlign: -1, marginRight: 3 }} />
                   {favCount}
                 </span>
@@ -248,9 +279,9 @@ export const HomePage: React.FC = () => {
                   border: 'none',
                   background:
                     currentTrack?.trackId === t.trackId
-                      ? 'rgba(241, 201, 155, 0.16)'
+                      ? 'rgba(124, 232, 255, 0.14)'
                       : 'transparent',
-                  color: '#ede8da',
+                  color: '#eef4ff',
                   cursor: 'pointer',
                   fontSize: 13,
                   textAlign: 'left',
@@ -267,30 +298,31 @@ export const HomePage: React.FC = () => {
           </div>
         </MeloGlass>
 
-        {/* 4+1 Immersive Scenes Portal Card */}
+        {/* Interactive 3D Particle Formations Card */}
         <MeloGlass style={{ padding: '16px 20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-            <span style={{ fontSize: 17, fontWeight: 600 }}>「4+1」舞台场景</span>
+            <span style={{ fontSize: 16, fontWeight: 600 }}>3D 空间粒子矩阵</span>
             <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
-              当前：{visual.stageLayout === 'panoramic' ? '全景大字' : '黑胶滚动'}
+              鼠标可实时拖拽 / 吸引 / 触发波纹
             </span>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, height: 112 }}>
-            {sceneCards.map((sc) => {
-              const isSelected = visual.scene === sc.id;
+            {spatialFormations.map((fm) => {
+              const isSelected = visual.scene === 'startide' && visual.startidePreset === fm.id;
               return (
                 <button
-                  key={sc.id}
-                  data-testid={`home-scene-${sc.id}`}
-                  onClick={() => void enterScene(sc.id)}
+                  key={fm.id}
+                  data-testid={`home-formation-${fm.id}`}
+                  onClick={() => void enterFormation(fm.id)}
                   style={{
-                    background: sc.bg,
+                    background: fm.bg,
                     border: isSelected
-                      ? '1.5px solid rgba(241, 201, 155, 0.72)'
-                      : '1px solid rgba(255, 255, 255, 0.12)',
+                      ? '1.5px solid rgba(124, 232, 255, 0.8)'
+                      : '1px solid rgba(145, 204, 255, 0.16)',
+                    boxShadow: isSelected ? '0 0 20px rgba(124, 232, 255, 0.22)' : 'none',
                     borderRadius: 14,
-                    color: '#f5efe0',
+                    color: '#f2f7ff',
                     cursor: 'pointer',
                     display: 'flex',
                     flexDirection: 'column',
@@ -300,9 +332,9 @@ export const HomePage: React.FC = () => {
                     transition: 'transform 160ms ease, border-color 160ms ease',
                   }}
                 >
-                  {sc.icon}
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>{sc.name}</span>
-                  <span style={{ fontSize: 10, opacity: 0.72 }}>{sc.sub}</span>
+                  {fm.icon}
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>{fm.name}</span>
+                  <span style={{ fontSize: 10, opacity: 0.74 }}>{fm.sub}</span>
                 </button>
               );
             })}
