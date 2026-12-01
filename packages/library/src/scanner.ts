@@ -10,7 +10,7 @@ import { buildDedupeKey } from './database.js';
 import { computeFileFingerprint } from './fingerprint.js';
 import { findSidecarLyricFile } from './lyrics.js';
 
-const MAX_COVER_BYTES = 1_500_000; // 1.5MB safety ceiling per cover cache file
+const MAX_COVER_BYTES = 12_000_000; // 12MB safety ceiling so hi-res FLAC covers never get skipped!
 const LOSSLESS_CODECS = new Set(['flac', 'pcm', 'wav', 'alac', 'aiff', 'ape', 'wavpack', 'dsd']);
 
 function collectAudioFiles(inputPaths: string[]): string[] {
@@ -161,10 +161,23 @@ export class LibraryScanner {
       // Fall back cleanly to filename & basic container info if metadata tag is corrupted
     }
 
-    // Also look for folder.jpg / cover.jpg if no embedded picture
+    // Also look for same-name artwork (<song>.jpg/.png/.webp) or folder.jpg / cover.jpg if no embedded picture
     if (!coverCacheKey) {
       const dir = path.dirname(resolved);
-      for (const coverName of ['cover.jpg', 'cover.png', 'folder.jpg', 'front.jpg']) {
+      const baseName = path.basename(resolved, ext);
+      const candidates = [
+        `${baseName}.jpg`,
+        `${baseName}.jpeg`,
+        `${baseName}.png`,
+        `${baseName}.webp`,
+        'cover.jpg',
+        'cover.png',
+        'cover.webp',
+        'folder.jpg',
+        'folder.png',
+        'front.jpg',
+      ];
+      for (const coverName of candidates) {
         const candidate = path.join(dir, coverName);
         if (fs.existsSync(candidate)) {
           coverCacheKey = this.saveCustomCoverFromFile(candidate);

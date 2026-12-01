@@ -86,10 +86,16 @@ export type SceneId = 'startide' | 'silk' | 'darkroom' | 'harbor';
 export type StartidePreset =
   | 'nebula_vortex'
   | 'quantum_sphere'
+  | 'dna_helix'
+  | 'aurora_ribbon'
+  | 'blackhole_accretion'
+  | 'star_waterfall'
+  | 'cyber_cube'
   | 'tidal_ring'
   | 'sound_contour'
   | 'cover_particles';
 export type StageLayout = 'panoramic' | 'vinyl';
+export type SpatialInteractionMode = 'split' | 'linked' | 'particles_only';
 export type QualityTier = 'ultra' | 'balanced' | 'eco' | 'still';
 export type BackdropType =
   | 'builtin_harbor'
@@ -130,6 +136,8 @@ export interface VisualSettings {
   scene: SceneId;
   startidePreset: StartidePreset;
   stageLayout: StageLayout;
+  interactionMode: SpatialInteractionMode;
+  overlayParticlesOnCustom: boolean;
   backdropType: BackdropType;
   backdropPath: string;
   backdropFocusX: number; // 0..1

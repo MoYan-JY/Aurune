@@ -15,10 +15,16 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { EqPresetId, QualityTier, SceneId, StartidePreset } from '@meloharbor/shared';
+import type {
+  EqPresetId,
+  QualityTier,
+  SceneId,
+  SpatialInteractionMode,
+} from '@meloharbor/shared';
 import { EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 
 type PanelTab = 'visual' | 'audio' | 'system';
 
@@ -37,6 +43,8 @@ export const ScenePanel: React.FC = () => {
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const updateDesktopSettings = usePlayerStore((s) => s.updateDesktopSettings);
+  const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
+  const pickCurrentTrackCover = usePlayerStore((s) => s.pickCurrentTrackCover);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
   const scanWallpaperEngine = usePlayerStore((s) => s.scanWallpaperEngine);
   const toggleDesktopLyrics = usePlayerStore((s) => s.toggleDesktopLyrics);
@@ -154,33 +162,52 @@ export const ScenePanel: React.FC = () => {
                 </div>
               </div>
 
-              {visual.scene === 'startide' && (
-                <div>
-                  <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
-                    3D 空间粒子形态（支持鼠标吸引 / 拖拽 / 滚轮缩放 / 点击波纹）
+              {(visual.scene === 'startide' || (visual.scene === 'harbor' && visual.overlayParticlesOnCustom)) && (
+                <>
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
+                      3D 空间粒子形态（共 10 种，实时平滑形变）
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5 }}>
+                      {SPATIAL_PRESET_CATALOG.map((p) => (
+                        <button
+                          key={p.id}
+                          data-testid={`panel-preset-${p.id}`}
+                          className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : ''}`}
+                          style={{ fontSize: 11, padding: '6px 8px', justifyContent: 'space-between' }}
+                          onClick={() => void updateVisualSettings({ startidePreset: p.id })}
+                        >
+                          <span>{p.name}</span>
+                          <span style={{ fontSize: 10, opacity: 0.68 }}>{p.sub.slice(0, 4)}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
-                    {(
-                      [
-                        ['nebula_vortex', '星云漩涡'],
-                        ['quantum_sphere', '量子球体'],
-                        ['tidal_ring', '星环轨道'],
-                        ['sound_contour', '声波地形'],
-                        ['cover_particles', '封面浮雕'],
-                      ] as Array<[StartidePreset, string]>
-                    ).map(([id, label]) => (
-                      <button
-                        key={id}
-                        data-testid={`panel-preset-${id}`}
-                        className={`mh-btn ${visual.startidePreset === id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 11, padding: '6px 4px' }}
-                        onClick={() => void updateVisualSettings({ startidePreset: id })}
-                      >
-                        {label}
-                      </button>
-                    ))}
+
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
+                      鼠标交互方式（歌词与粒子独立控制）
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                      {(
+                        [
+                          ['split', '分离交互'],
+                          ['linked', '空间联动'],
+                          ['particles_only', '锁定歌词'],
+                        ] as Array<[SpatialInteractionMode, string]>
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          className={`mh-btn ${(visual.interactionMode || 'split') === mode ? 'mh-btn-active' : ''}`}
+                          style={{ fontSize: 11, padding: '6px 4px' }}
+                          onClick={() => void updateVisualSettings({ interactionMode: mode })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                </>
               )}
 
               {/* Sliders */}
@@ -270,17 +297,20 @@ export const ScenePanel: React.FC = () => {
                 </label>
               </div>
 
-              {/* Optional Custom Media / Video / Wallpaper Engine */}
+              {/* Import Own Images / Custom Video / Wallpaper Engine */}
               <div style={{ borderTop: '1px solid rgba(145,198,255,0.12)', paddingTop: 10 }}>
                 <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
-                  可选：自选静音视频 / Wallpaper Engine 壁纸
+                  导入自己的图片 / 静音视频 / Wallpaper Engine
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button className="mh-btn mh-btn-gold" style={{ fontSize: 12 }} onClick={() => void pickBackgroundImage()}>
+                    <ImageIcon size={13} /> 导入背景图片…
+                  </button>
+                  <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickCurrentTrackCover()}>
+                    <ImageIcon size={13} color="#a78bfa" /> 替换当前歌封面…
+                  </button>
                   <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickBackdrop('video')}>
                     <Film size={13} /> 自选静音视频…
-                  </button>
-                  <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickBackdrop('image')}>
-                    <ImageIcon size={13} /> 自选图片…
                   </button>
                   <button
                     data-testid="panel-demo-video-btn"
@@ -296,20 +326,30 @@ export const ScenePanel: React.FC = () => {
                   >
                     静音循环演示视频
                   </button>
-                  <button
-                    className="mh-btn"
-                    style={{ fontSize: 12, color: '#7ce8ff' }}
-                    onClick={() =>
-                      void updateVisualSettings({
-                        scene: 'startide',
-                        startidePreset: 'nebula_vortex',
-                        backdropPath: '',
-                      })
-                    }
-                  >
-                    <Sparkles size={12} /> 回到 3D 粒子空间
-                  </button>
                 </div>
+
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 8 }}>
+                  <input
+                    type="checkbox"
+                    checked={visual.overlayParticlesOnCustom}
+                    onChange={(e) => void updateVisualSettings({ overlayParticlesOnCustom: e.target.checked })}
+                  />
+                  在自选图片/视频上叠加 3D 交互粒子与空间歌词
+                </label>
+
+                <button
+                  className="mh-btn"
+                  style={{ width: '100%', fontSize: 12, color: '#7ce8ff', marginTop: 6 }}
+                  onClick={() =>
+                    void updateVisualSettings({
+                      scene: 'startide',
+                      startidePreset: 'nebula_vortex',
+                      backdropPath: '',
+                    })
+                  }
+                >
+                  <Sparkles size={12} /> 回到纯 3D 深空粒子宇宙
+                </button>
 
                 <div style={{ marginTop: 8 }}>
                   <div style={{ display: 'flex', gap: 6 }}>
