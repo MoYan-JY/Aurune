@@ -223,6 +223,19 @@ async function initCore(params: {
     db.setKv('spatialThemeV2Applied', true);
   }
 
+  // One-time upgrade for Black-Gold theme + Clear Transparent Glass defaults
+  if (!db.getKv<boolean>('blackGoldClearGlassV3Applied')) {
+    settings = db.updateSettings({
+      visual: {
+        ...settings.visual,
+        themeAccent: settings.visual.themeAccent || '#e6c37a',
+        glassOpacity: 0.06,
+        glassBlur: 8,
+      },
+    });
+    db.setKv('blackGoldClearGlassV3Applied', true);
+  }
+
   // T0.4 Lossless READ-ONLY migration from legacy %LOCALAPPDATA%\NightListeningDesk\session.xml
   if (!settings.migratedFromV0 && !params.skipV0Migration) {
     const v0Path = params.v0SessionPathOverride || getDefaultV0SessionPath();
@@ -308,6 +321,14 @@ async function initCore(params: {
 
   // Kick off low-priority background acoustic analysis for unanalyzed tracks
   enqueueAcousticAnalysis();
+
+  // Non-blocking background backfill for any previously scanned local tracks missing extracted covers
+  void scanner.rescanMissingCovers().then(async (rep) => {
+    if (rep.extracted > 0) {
+      await allowPathsInProtocol(rep.coverPaths);
+      emitEvent('library:changed', { coversExtracted: rep.extracted });
+    }
+  });
 
   return {
     settings: db.getSettings(),
@@ -461,6 +482,26 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       if (updated) searchIndex.indexTracks([updated]);
       emitEvent('library:changed', {});
       return updated;
+    }
+
+    case 'library:ensureTrackCover': {
+      const trackId = String(params.trackId);
+      const updated = await scanner.ensureTrackCover(trackId);
+      if (updated?.coverCacheKey) {
+        await allowPathsInProtocol([updated.coverCacheKey]);
+      }
+      return updated;
+    }
+
+    case 'library:rescanMissingCovers': {
+      const rep = await scanner.rescanMissingCovers();
+      if (rep.coverPaths.length > 0) {
+        await allowPathsInProtocol(rep.coverPaths);
+      }
+      if (rep.extracted > 0) {
+        emitEvent('library:changed', { coversExtracted: rep.extracted });
+      }
+      return { checked: rep.checked, extracted: rep.extracted };
     }
 
     case 'library:relocateMissing': {

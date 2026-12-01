@@ -49,7 +49,7 @@ async function run() {
   }
   await win.waitForTimeout(800);
 
-  // 1. Verify NEW DEFAULT Spatial 3D Particle Universe & Cosmic Theme on HomePage (old harbor retired!)
+  // 1. Verify NEW DEFAULT Black-Gold + Clear Transparent Glass + 3D Particle Universe on HomePage
   const defaultScene = await win.locator('[data-testid="stage-backdrop"]').getAttribute('data-scene');
   assert.equal(defaultScene, 'startide', `Default scene must be startide (3D Spatial Particle Universe), got ${defaultScene}`);
   const spatialCanvas = win.locator('[data-testid="startide-3d-stage"] canvas');
@@ -57,8 +57,32 @@ async function run() {
 
   const heroTitle = await win.locator('[data-testid="home-hero-title"]').textContent();
   assert.equal(heroTitle?.trim(), '灯塔来信', `Expected hero title 灯塔来信, got ${heroTitle}`);
+
+  // Regression: Clicking 3D matrix button on Home MUST NOT start playback AND MUST stay on Home!
+  await win.click('[data-testid="home-formation-blackhole_accretion"]');
+  await win.waitForTimeout(350);
+  assert.equal(await win.locator('[data-testid="home-page"]').count(), 1, 'Clicking Home 3D matrix must keep user on Home page');
+  const playBtnLabel = (await win.locator('[data-testid="btn-play-toggle"]').textContent())?.trim();
+  assert.equal(playBtnLabel, '播放', `Clicking Home 3D matrix must NOT auto-play, got button text: ${playBtnLabel}`);
+  assert.equal(
+    await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset'),
+    'blackhole_accretion'
+  );
+  await win.click('[data-testid="home-formation-nebula_vortex"]');
+  await win.waitForTimeout(350);
   await win.screenshot({ path: path.join(screenshotDir, '01-spatial-home.png') });
-  console.log('[E2E] PASS 1: Spatial 3D Particle Universe default on HomePage + Cosmic Theme');
+
+  // Verify Top-Right "我的" Center with integrated Black-Gold Theme & Transparent Glass settings!
+  await win.click('[data-testid="nav-me-center"]');
+  await win.waitForSelector('[data-testid="me-panel"]');
+  await win.click('[data-testid="me-tab-theme"]');
+  await win.waitForTimeout(250);
+  const accentVal = await win.locator('[data-testid="theme-color-picker"]').inputValue();
+  assert.equal(accentVal.toLowerCase(), '#e6c37a', `Default theme accent must be Black-Gold #e6c37a, got ${accentVal}`);
+  await win.screenshot({ path: path.join(screenshotDir, '02-me-center-theme.png') });
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
+  console.log('[E2E] PASS 1: Black-Gold transparent glass, Home matrix no-autoplay, Top-Right My Settings');
 
   // 2. Verify M1 Library Decoupling, Pinyin Search, 3D Shelf & M3 order under persistent 3D backdrop
   await win.evaluate(() => {
@@ -128,18 +152,62 @@ async function run() {
   await win.waitForTimeout(450);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-orbited-lyrics.png') });
 
-  // Switch 3D formation via clean 10-preset popover -> DNA Helix & Blackhole Accretion & Quantum Sphere!
+  // Switch 3D formation via clean 10-preset popover -> Iconic Interstellar Blackhole Accretion!
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.waitForSelector('[data-testid="stage-preset-popover"]');
   const presetCount = await win.locator('[data-testid^="stage-preset-popover"] button').count();
   assert.equal(presetCount, 10, `Expected 10 3D particle presets, got ${presetCount}`);
   await win.click('[data-testid="stage-preset-blackhole_accretion"]');
-  await win.waitForTimeout(550);
+  await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-blackhole.png') });
 
-  // Switch to Right-Side Large 3D Vinyl Cover layout & test separated interaction toggle
+  // Attach a real local cover image to the active track & verify CORS-clean loading in BOTH 3D Vinyl AND Cover Relief!
+  const sampleCoverPath = path.resolve('assets/art/harbor.jpg');
+  const coverCorsCheck = await win.evaluate(async (covPath) => {
+    const lib = await window.meloharbor.libraryListTracks();
+    const t = lib.tracks.find((x) => x.title === '灯塔来信') || lib.tracks[0];
+    if (!t) return { ok: false, reason: 'no track' };
+    const updated = await window.meloharbor.libraryUpdateTrackMeta(t.trackId, { coverFilePath: covPath });
+    if (!updated?.coverCacheKey) return { ok: false, reason: 'coverCacheKey empty' };
+    const url = await window.meloharbor.toLocalMediaUrl(updated.coverCacheKey);
+    return await new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const c = document.createElement('canvas');
+          c.width = 16;
+          c.height = 16;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, 16, 16);
+          const data = ctx.getImageData(0, 0, 16, 16).data;
+          const sum = data.reduce((a, b) => a + b, 0);
+          resolve({ ok: data.length === 16 * 16 * 4 && sum > 0, w: img.naturalWidth, h: img.naturalHeight, url });
+        } catch (err) {
+          resolve({ ok: false, reason: 'canvas tainted: ' + String(err), url });
+        }
+      };
+      img.onerror = () => resolve({ ok: false, reason: 'img.onerror', url });
+      img.src = url;
+    });
+  }, sampleCoverPath);
+  console.log('[E2E] Real cover CORS & pixel read check:', coverCorsCheck);
+  assert.equal(coverCorsCheck.ok, true, `Real local cover MUST load with crossOrigin=anonymous & readable pixels: ${JSON.stringify(coverCorsCheck)}`);
+
+  // Re-trigger playback of 灯塔来信 so currentCoverUrl hydrates immediately, then screenshot BOTH Cover Particles & Right-Side 3D Vinyl!
+  await win.click('[data-testid="nav-library"]');
+  await win.locator('[data-testid^="track-row-"]', { hasText: '灯塔来信' }).first().dblclick();
+  await win.waitForSelector('[data-testid="lyric-stage"]', { timeout: 8000 });
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-cover_particles"]');
+  await win.waitForTimeout(950);
+  await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-cover-relief.png') });
+
+  // Switch to Right-Side Large 3D Vinyl Cover layout (showing real album cover!) & test separated interaction toggle
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.click('[data-testid="stage-layout-toggle"]');
-  await win.waitForTimeout(550);
+  await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-right-vinyl.png') });
 
   // Verify separated interaction toggle works cleanly (split -> linked -> particles_only -> split)
@@ -206,12 +274,33 @@ async function run() {
     assert.equal(v.volume, 0);
   }
 
+  // Regression: With custom background media active, clicking Home 3D matrix MUST preserve custom background!
+  await win.keyboard.press('Escape');
+  await win.click('[data-testid="nav-home"]');
+  await win.waitForSelector('[data-testid="home-formation-tidal_ring"]');
+  await win.click('[data-testid="home-formation-tidal_ring"]');
+  await win.waitForTimeout(300);
+  assert.equal(
+    await win.locator('[data-testid="stage-backdrop"]').getAttribute('data-scene'),
+    'harbor',
+    'Home 3D matrix MUST preserve custom background media instead of resetting to default!'
+  );
+  assert.equal(
+    await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset'),
+    'tidal_ring'
+  );
+  await win.click('[data-testid="nav-stage"]');
+  await win.click('[data-testid="nav-scene-panel"]');
+
   await win.click('[data-testid="panel-scene-darkroom"]');
   await win.waitForSelector('[data-testid="darkroom-stage"]', { timeout: 5000 });
   await win.click('[data-testid="panel-scene-startide"]');
   await win.waitForSelector('[data-testid="startide-3d-stage"]', { timeout: 5000 });
   await win.keyboard.press('Escape');
-  console.log('[E2E] PASS 4: Zero duplicate lyrics on mode switch, Silk large vinyl, muted video + particle overlay');
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-quantum_sphere"]');
+  await win.waitForTimeout(250);
+  console.log('[E2E] PASS 4: Zero duplicate lyrics, custom bg preserved on Home matrix, muted video + particle overlay');
 
   // 5. M4 Ctrl+K + AI Copilot 2.0 + queueEpoch Undo
   await win.keyboard.press('Control+k');

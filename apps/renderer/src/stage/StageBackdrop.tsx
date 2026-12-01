@@ -29,6 +29,7 @@ export const StageBackdrop: React.FC = () => {
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const windowMinimized = usePlayerStore((s) => s.windowMinimized);
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
+  const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const commandBarOpen = usePlayerStore((s) => s.commandBarOpen);
   const aiDrawerOpen = usePlayerStore((s) => s.aiDrawerOpen);
@@ -82,7 +83,7 @@ export const StageBackdrop: React.FC = () => {
       (visual.backdropType === 'wallpaper_engine' &&
         /\.(mp4|m4v|mov|webm)$/i.test(visual.backdropPath)));
 
-  const dofActive = scenePanelOpen || queueOpen || commandBarOpen || aiDrawerOpen;
+  const dofActive = scenePanelOpen || mePanelOpen || queueOpen || commandBarOpen || aiDrawerOpen;
 
   return (
     <div
@@ -171,6 +172,7 @@ export const StageBackdrop: React.FC = () => {
           motion={visual.motion}
           qualityTier={visual.qualityTier}
           coverImageUrl={currentCoverUrl || ''}
+          themeAccent={visual.themeAccent || '#e6c37a'}
         />
       )}
     </div>

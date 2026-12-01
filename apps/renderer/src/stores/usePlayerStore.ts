@@ -73,6 +73,7 @@ interface PlayerStoreState {
 
   // UI Overlays & Panels
   scenePanelOpen: boolean;
+  mePanelOpen: boolean;
   queueOpen: boolean;
   commandBarOpen: boolean;
   aiDrawerOpen: boolean;
@@ -103,6 +104,7 @@ interface PlayerStoreState {
   bootstrap: () => Promise<void>;
   navigate: (page: PageId) => void;
   setScenePanelOpen: (open: boolean) => void;
+  setMePanelOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
   setCommandBarOpen: (open: boolean) => void;
   setAiDrawerOpen: (open: boolean) => void;
@@ -262,6 +264,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   sleepTimer: { active: false, mode: 'off', endsAtMs: null, fadeOutSec: 10, fading: false },
 
   scenePanelOpen: false,
+  mePanelOpen: false,
   queueOpen: false,
   commandBarOpen: false,
   aiDrawerOpen: false,
@@ -302,12 +305,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({
       page,
       scenePanelOpen: false,
+      mePanelOpen: false,
       queueOpen: false,
     }),
 
   setScenePanelOpen: (open) =>
     set((s) => ({
       scenePanelOpen: open,
+      mePanelOpen: open ? false : s.mePanelOpen,
+      queueOpen: open ? false : s.queueOpen,
+      aiDrawerOpen: open ? false : s.aiDrawerOpen,
+    })),
+
+  setMePanelOpen: (open) =>
+    set((s) => ({
+      mePanelOpen: open,
+      scenePanelOpen: open ? false : s.scenePanelOpen,
       queueOpen: open ? false : s.queueOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
     })),
@@ -316,6 +329,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set((s) => ({
       queueOpen: open,
       scenePanelOpen: open ? false : s.scenePanelOpen,
+      mePanelOpen: open ? false : s.mePanelOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
     })),
 
@@ -324,6 +338,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set((s) => ({
       aiDrawerOpen: open,
       scenePanelOpen: open ? false : s.scenePanelOpen,
+      mePanelOpen: open ? false : s.mePanelOpen,
       queueOpen: open ? false : s.queueOpen,
     })),
   setPerfHudOpen: (open) => set({ perfHudOpen: open }),
@@ -793,19 +808,38 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       durationSec: track.durationMs / 1000,
     });
 
-    const [resolved, lyrics, acoustic, coverUrl] = await Promise.all([
+    const ensureCoverPromise = async (): Promise<{ coverUrl: string | null; trackWithCover: Track }> => {
+      let targetTrack = track;
+      if (targetTrack.source === 'local' && !targetTrack.coverCacheKey) {
+        try {
+          const updated = await window.meloharbor.libraryEnsureTrackCover(targetTrack.trackId);
+          if (updated?.coverCacheKey) {
+            targetTrack = updated;
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+      }
+      const url = targetTrack.coverCacheKey
+        ? await window.meloharbor.toLocalMediaUrl(targetTrack.coverCacheKey)
+        : null;
+      return { coverUrl: url, trackWithCover: targetTrack };
+    };
+
+    const [resolved, lyrics, acoustic, coverRes] = await Promise.all([
       resolvePlayableUrl(track, myEpoch),
       window.meloharbor.lyricsLoadForTrack(track.trackId),
       window.meloharbor.libraryGetAcousticProfile(track.trackId),
-      track.coverCacheKey
-        ? window.meloharbor.toLocalMediaUrl(track.coverCacheKey)
-        : Promise.resolve(null),
+      ensureCoverPromise(),
     ]);
+    const coverUrl = coverRes.coverUrl;
+    const effectiveTrack = coverRes.trackWithCover;
 
     // Anti-race playbackEpoch check: drop stale async resolution immediately!
     if (get().playbackEpoch !== myEpoch) return;
 
     set({
+      currentTrack: effectiveTrack,
       lyrics,
       currentAcoustic: acoustic,
       currentCoverUrl: coverUrl,

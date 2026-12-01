@@ -48,9 +48,9 @@ const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
   particles_only: '锁定歌词',
 };
 const INTERACTION_HINT: Record<SpatialInteractionMode, string> = {
-  split: '分离交互 · 单击星域触发光波 · 拖歌词区调歌词视角 · 点歌词跳转 · 双击回正',
-  linked: '空间联动 · 按住拖动同轴旋转 · 单击触发光波 · 双击回正',
-  particles_only: '歌词已锁定 · 单击星域触发光波 · 按住拖动粒子视角 · 双击回正',
+  split: '分离交互 · 按住拖空白转粒子 · 拖歌词区调歌词 · 单击波纹/跳词 · 双击回正',
+  linked: '空间联动 · 按住拖动同轴旋转粒子与歌词 · 滚轮缩放 · 双击回正',
+  particles_only: '歌词已锁定 · 按住拖动自由旋转粒子 · 单击触发光波 · 双击回正',
 };
 
 export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
@@ -176,20 +176,20 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               gap: 8,
               padding: '5px 14px',
               borderRadius: 999,
-              background: 'linear-gradient(160deg, rgba(255,255,255,0.14), rgba(52,52,56,0.22))',
-              backdropFilter: 'blur(38px) saturate(190%) brightness(1.16)',
-              WebkitBackdropFilter: 'blur(38px) saturate(190%) brightness(1.16)',
-              border: '1px solid rgba(255, 255, 255, 0.22)',
-              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 10px 28px rgba(0, 0, 0, 0.4)',
+              background: 'linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.16))',
+              backdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
+              WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
+              border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.4)',
               fontSize: 11,
-              color: 'rgba(245, 245, 247, 0.86)',
+              color: 'var(--mh-accent-soft)',
             }}
           >
-            <Orbit size={12} color="#ffffff" />
+            <Orbit size={12} color="var(--mh-accent)" />
             <span>{INTERACTION_HINT[interactionMode]}</span>
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ padding: '1px 6px', fontSize: 10, color: '#ffffff' }}
+              style={{ padding: '1px 6px', fontSize: 10, color: 'var(--mh-accent)' }}
               onClick={() => window.dispatchEvent(new Event('meloharbor:reset3dView'))}
               title="重置 3D 粒子与歌词视角"
             >
@@ -314,7 +314,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   borderRadius: '50%',
                   background:
                     'radial-gradient(circle, #1c1c1e 0%, #09090b 32%, #141416 48%, #070709 66%, #18181b 84%, #0a0a0c 100%)',
-                  border: '1.5px solid rgba(255, 255, 255, 0.22)',
+                  border: '1.5px solid rgba(var(--mh-accent-rgb), 0.36)',
                   boxShadow: '0 22px 58px rgba(0,0,0,0.72)',
                   display: 'flex',
                   alignItems: 'center',
@@ -327,8 +327,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     height: 106,
                     borderRadius: '50%',
                     overflow: 'hidden',
-                    border: '1.5px solid rgba(255, 255, 255, 0.28)',
-                    background: 'linear-gradient(135deg, #27272a, #111113)',
+                    border: '1.5px solid rgba(var(--mh-accent-rgb), 0.42)',
+                    background: 'linear-gradient(135deg, #252018, #0e0c09)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -337,7 +337,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   {currentCoverUrl ? (
                     <img src={currentCoverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ) : (
-                    <Disc3 size={38} color="#d1d1d6" />
+                    <Disc3 size={38} color="var(--mh-accent)" />
                   )}
                 </div>
               </div>
@@ -351,9 +351,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   height: 306,
                   borderRadius: 24,
                   overflow: 'hidden',
-                  border: '1px solid rgba(255, 255, 255, 0.24)',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
                   boxShadow: '0 26px 64px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
-                  background: 'linear-gradient(145deg, #1c1c1e 0%, #101012 58%, #050506 100%)',
+                  background: 'linear-gradient(145deg, #1b1712 0%, #100e0b 58%, #050504 100%)',
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
@@ -477,11 +477,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           gap: 6,
           padding: '6px 12px',
           borderRadius: 999,
-          background: 'linear-gradient(160deg, rgba(255,255,255,0.14), rgba(50,50,56,0.22))',
-          backdropFilter: 'blur(40px) saturate(195%) brightness(1.16)',
-          WebkitBackdropFilter: 'blur(40px) saturate(195%) brightness(1.16)',
-          border: '1px solid rgba(255, 255, 255, 0.22)',
-          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.34)',
+          background: 'linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.16))',
+          backdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
+          WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
+          border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
         }}
       >
         {/* 1. 10-Mode 3D Particle Formation Popover Picker */}
@@ -490,13 +490,13 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             <button
               data-testid="stage-preset-picker-btn"
               className={`mh-btn mh-btn-ghost ${presetMenuOpen ? 'mh-btn-active' : ''}`}
-              style={{ padding: '4px 10px', fontSize: 12, color: '#ffffff' }}
+              style={{ padding: '4px 10px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
               onClick={() => {
                 setPresetMenuOpen(!presetMenuOpen);
                 setImportMenuOpen(false);
               }}
             >
-              <Orbit size={13} /> {currentPresetMeta.name} <ChevronDown size={12} />
+              <Orbit size={13} color="var(--mh-accent)" /> {currentPresetMeta.name} <ChevronDown size={12} />
             </button>
 
             {presetMenuOpen && (
@@ -509,11 +509,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   width: 396,
                   padding: 12,
                   borderRadius: 20,
-                  background: 'linear-gradient(160deg, rgba(255,255,255,0.16), rgba(44,44,50,0.34))',
-                  backdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
-                  WebkitBackdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
-                  border: '1px solid rgba(255, 255, 255, 0.24)',
-                  boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.34)',
+                  background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.62))',
+                  backdropFilter: 'blur(16px) saturate(140%)',
+                  WebkitBackdropFilter: 'blur(16px) saturate(140%)',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+                  boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
                   display: 'grid',
                   gridTemplateColumns: '1fr 1fr',
                   gap: 6,
@@ -592,11 +592,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 width: 214,
                 padding: 8,
                 borderRadius: 16,
-                background: 'linear-gradient(160deg, rgba(255,255,255,0.16), rgba(44,44,50,0.36))',
-                backdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
-                WebkitBackdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
-                border: '1px solid rgba(255, 255, 255, 0.24)',
-                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.32)',
+                background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.64))',
+                backdropFilter: 'blur(16px) saturate(140%)',
+                WebkitBackdropFilter: 'blur(16px) saturate(140%)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 5,

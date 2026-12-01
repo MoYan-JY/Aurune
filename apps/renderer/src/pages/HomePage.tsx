@@ -58,9 +58,22 @@ export const HomePage: React.FC = () => {
     if (!playing) await togglePlay();
   };
 
-  const enterFormation = async (preset: StartidePreset) => {
-    await updateVisualSettings({ scene: 'startide', startidePreset: preset });
-    await enterListening();
+  // Switch 3D particle formation WITHOUT starting playback AND WITHOUT wiping out user's imported background photo!
+  const selectFormation = async (preset: StartidePreset) => {
+    const hasCustomBg =
+      visual.scene === 'harbor' &&
+      (visual.backdropType === 'builtin_video' || Boolean(visual.backdropPath && visual.backdropPath.trim()));
+    if (hasCustomBg) {
+      await updateVisualSettings({
+        startidePreset: preset,
+        overlayParticlesOnCustom: true,
+      });
+    } else {
+      await updateVisualSettings({
+        scene: 'startide',
+        startidePreset: preset,
+      });
+    }
   };
 
   const homeList = (recentTracks.length > 0 ? recentTracks : tracks).slice(0, 4);
@@ -76,30 +89,30 @@ export const HomePage: React.FC = () => {
     {
       id: 'nebula_vortex',
       name: '星云漩涡',
-      sub: '三臂静谧星海',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.11), rgba(28, 28, 30, 0.24))',
-      icon: <Orbit size={20} color="#ffffff" />,
+      sub: '三臂鎏金星海',
+      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.1), rgba(10, 8, 6, 0.14))',
+      icon: <Orbit size={20} color="var(--mh-accent)" />,
     },
     {
-      id: 'quantum_sphere',
-      name: '量子球体',
-      sub: '脉冲谐振球壳',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.09), rgba(24, 24, 26, 0.26))',
-      icon: <Atom size={20} color="#e5e5ea" />,
+      id: 'blackhole_accretion',
+      name: '黑洞吸积盘',
+      sub: '视界光环透镜',
+      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(10, 8, 6, 0.14))',
+      icon: <Atom size={20} color="var(--mh-accent-soft)" />,
     },
     {
       id: 'tidal_ring',
       name: '星环轨道',
-      sub: '多层行星尘环',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.09), rgba(24, 24, 26, 0.26))',
-      icon: <Disc3 size={20} color="#e5e5ea" />,
+      sub: '土星核三层环',
+      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(10, 8, 6, 0.14))',
+      icon: <Disc3 size={20} color="var(--mh-accent-soft)" />,
     },
     {
       id: 'sound_contour',
       name: '声波地形',
-      sub: 'FFT 声学曲面',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.09), rgba(24, 24, 26, 0.26))',
-      icon: <Waves size={20} color="#e5e5ea" />,
+      sub: 'FFT 3D 声学海',
+      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(10, 8, 6, 0.14))',
+      icon: <Waves size={20} color="var(--mh-accent-soft)" />,
     },
   ];
 
@@ -114,7 +127,7 @@ export const HomePage: React.FC = () => {
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        pointerEvents: 'none', // Let empty space receive click-to-ripple 3D interaction!
+        pointerEvents: 'none',
       }}
     >
       {/* Top Hero + Real-Time Spatial Clock */}
@@ -125,12 +138,12 @@ export const HomePage: React.FC = () => {
               style={{
                 width: 28,
                 height: 1.5,
-                background: 'linear-gradient(90deg, #ffffff, rgba(255,255,255,0.2))',
+                background: 'linear-gradient(90deg, var(--mh-accent), transparent)',
                 display: 'inline-block',
               }}
             />
-            <span style={{ color: 'rgba(235, 235, 245, 0.68)', fontSize: 12, letterSpacing: 2.4 }}>
-              3D SPATIAL SOUNDSTAGE · 极简声场
+            <span style={{ color: 'var(--mh-accent)', fontSize: 12, letterSpacing: 2.4 }}>
+              3D SPATIAL SOUNDSTAGE · 黑金声场
             </span>
           </div>
 
@@ -142,8 +155,8 @@ export const HomePage: React.FC = () => {
               fontWeight: 600,
               lineHeight: 1.14,
               letterSpacing: 0.5,
-              color: '#ffffff',
-              textShadow: '0 6px 28px rgba(0, 0, 0, 0.55)',
+              color: '#fffdf8',
+              textShadow: '0 6px 28px rgba(0, 0, 0, 0.65)',
               whiteSpace: 'nowrap',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -152,10 +165,10 @@ export const HomePage: React.FC = () => {
             {currentTrack?.title || '导入音乐进入 3D 声场'}
           </h1>
 
-          <div style={{ fontSize: 14, color: 'rgba(235, 235, 245, 0.72)', marginBottom: 22 }}>
+          <div style={{ fontSize: 14, color: 'var(--mh-mist)', marginBottom: 22 }}>
             {currentTrack
               ? `${currentTrack.artist}  ·  ${currentTrack.album}${currentTrack.audioSpec?.lossless ? `  ·  ${currentTrack.audioSpec.codec} 无损` : ''}`
-              : '单击空白星域触发光波涟漪，开启静谧 3D 空间听歌'}
+              : '按住拖动可旋转 3D 粒子星域，单击触发光波涟漪'}
           </div>
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
@@ -165,7 +178,7 @@ export const HomePage: React.FC = () => {
               style={{ padding: '11px 26px', fontSize: 14, borderRadius: 999 }}
               onClick={() => void enterListening()}
             >
-              <Play size={15} fill="#000000" /> 进入 3D 空间舞台
+              <Play size={15} fill="#0b0906" /> 进入 3D 空间舞台
             </button>
 
             <button
@@ -174,7 +187,7 @@ export const HomePage: React.FC = () => {
               style={{ padding: '10px 15px', fontSize: 13, borderRadius: 999 }}
               onClick={() => void pickBackgroundImage()}
             >
-              <ImagePlus size={14} color="#e5e5ea" /> 导入自己的背景图
+              <ImagePlus size={14} color="var(--mh-accent)" /> 导入自己的背景图
             </button>
 
             <button
@@ -182,15 +195,15 @@ export const HomePage: React.FC = () => {
               style={{ padding: '10px 16px', fontSize: 13, borderRadius: 999 }}
               onClick={() => setCommandBarOpen(true)}
             >
-              <Command size={14} color="#e5e5ea" /> Ctrl+K 搜歌 / AI 排歌
+              <Command size={14} color="var(--mh-accent)" /> Ctrl+K 搜歌 / AI 排歌
             </button>
 
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ padding: '10px 14px', fontSize: 13, color: 'rgba(245,245,247,0.82)' }}
+              style={{ padding: '10px 14px', fontSize: 13, color: 'var(--mh-accent-soft)' }}
               onClick={() => void askAiCopilot('等这首播完，接一首人声少一点的')}
             >
-              <Sparkles size={14} /> “接一首人声少一点的”
+              <Sparkles size={14} color="var(--mh-accent)" /> “接一首人声少一点的”
             </button>
           </div>
         </div>
@@ -201,13 +214,13 @@ export const HomePage: React.FC = () => {
               fontSize: 42,
               fontWeight: 200,
               letterSpacing: 2,
-              color: '#ffffff',
-              textShadow: '0 4px 20px rgba(0, 0, 0, 0.5)',
+              color: 'var(--mh-accent-soft)',
+              textShadow: '0 4px 22px rgba(var(--mh-accent-rgb), 0.22)',
             }}
           >
             {clockStr}
           </div>
-          <div style={{ fontSize: 12, color: 'rgba(235, 235, 245, 0.62)', marginTop: 2 }}>{dateStr}</div>
+          <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 2 }}>{dateStr}</div>
           {listeningSummary && (
             <div
               style={{
@@ -217,16 +230,16 @@ export const HomePage: React.FC = () => {
                 gap: 8,
                 padding: '5px 12px',
                 borderRadius: 999,
-                background: 'rgba(28, 28, 30, 0.28)',
-                backdropFilter: 'blur(28px) saturate(180%)',
-                WebkitBackdropFilter: 'blur(28px) saturate(180%)',
-                border: '1px solid rgba(255, 255, 255, 0.16)',
+                background: 'rgba(12, 10, 8, 0.14)',
+                backdropFilter: 'blur(var(--mh-glass-blur))',
+                WebkitBackdropFilter: 'blur(var(--mh-glass-blur))',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
                 boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.2)',
                 fontSize: 11,
-                color: 'rgba(245, 245, 247, 0.8)',
+                color: 'var(--mh-accent-soft)',
               }}
             >
-              <Clock size={12} color="#e5e5ea" />
+              <Clock size={12} color="var(--mh-accent)" />
               空间聆听 {formatHoursMinutes(listeningSummary.totalListenedMs)}
               {listeningSummary.lateNightPlays > 0 && ` · 深夜 ${listeningSummary.lateNightPlays} 曲`}
             </div>
@@ -234,7 +247,7 @@ export const HomePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Bottom Apple iOS Frosted Glass Dashboard Cards */}
+      {/* Bottom Clear Transparent Glass Dashboard Cards */}
       <div
         style={{
           display: 'grid',
@@ -248,13 +261,13 @@ export const HomePage: React.FC = () => {
         <MeloGlass style={{ padding: '16px 20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ fontSize: 16, fontWeight: 600, color: '#ffffff' }}>我的曲库</span>
+              <span style={{ fontSize: 16, fontWeight: 600, color: '#fffdf8' }}>我的曲库</span>
               <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
                 <Music size={12} style={{ verticalAlign: -1, marginRight: 3 }} />
                 {tracks.length} 首
               </span>
               {favCount > 0 && (
-                <span style={{ fontSize: 12, color: '#f5f5f7' }}>
+                <span style={{ fontSize: 12, color: 'var(--mh-accent)' }}>
                   <Heart size={11} style={{ verticalAlign: -1, marginRight: 3 }} />
                   {favCount}
                 </span>
@@ -290,9 +303,9 @@ export const HomePage: React.FC = () => {
                   border: 'none',
                   background:
                     currentTrack?.trackId === t.trackId
-                      ? 'rgba(255, 255, 255, 0.14)'
+                      ? 'rgba(var(--mh-accent-rgb), 0.16)'
                       : 'transparent',
-                  color: '#f5f5f7',
+                  color: currentTrack?.trackId === t.trackId ? 'var(--mh-accent-soft)' : '#f7f4ee',
                   cursor: 'pointer',
                   fontSize: 13,
                   textAlign: 'left',
@@ -309,33 +322,35 @@ export const HomePage: React.FC = () => {
           </div>
         </MeloGlass>
 
-        {/* Interactive 3D Particle Formations Card */}
+        {/* Interactive 3D Particle Formations Card (switches formation in-place without playing or clearing custom bg!) */}
         <MeloGlass style={{ padding: '16px 20px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-            <span style={{ fontSize: 16, fontWeight: 600, color: '#ffffff' }}>3D 空间粒子矩阵</span>
+            <span style={{ fontSize: 16, fontWeight: 600, color: '#fffdf8' }}>3D 空间粒子矩阵</span>
             <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
-              单击星域触发波纹 · 共 10 种静谧形态
+              点击切换粒子形态（保留自选背景 · 不打断播放）
             </span>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 10, height: 112 }}>
             {spatialFormations.map((fm) => {
-              const isSelected = visual.scene === 'startide' && visual.startidePreset === fm.id;
+              const isSelected =
+                (visual.scene === 'startide' || (visual.scene === 'harbor' && visual.overlayParticlesOnCustom)) &&
+                visual.startidePreset === fm.id;
               return (
                 <button
                   key={fm.id}
                   data-testid={`home-formation-${fm.id}`}
-                  onClick={() => void enterFormation(fm.id)}
+                  onClick={() => void selectFormation(fm.id)}
                   style={{
                     background: fm.bg,
                     border: isSelected
-                      ? '1px solid rgba(255, 255, 255, 0.56)'
-                      : '1px solid rgba(255, 255, 255, 0.13)',
+                      ? '1px solid rgba(var(--mh-accent-rgb), 0.78)'
+                      : '1px solid rgba(var(--mh-accent-rgb), 0.2)',
                     boxShadow: isSelected
-                      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 8px 22px rgba(0, 0, 0, 0.35)'
-                      : 'inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+                      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 22px rgba(var(--mh-accent-rgb), 0.16)'
+                      : 'inset 0 1px 0 rgba(255, 255, 255, 0.12)',
                     borderRadius: 16,
-                    color: '#f5f5f7',
+                    color: '#fffdf8',
                     cursor: 'pointer',
                     display: 'flex',
                     flexDirection: 'column',
@@ -347,7 +362,7 @@ export const HomePage: React.FC = () => {
                 >
                   {fm.icon}
                   <span style={{ fontSize: 13, fontWeight: 600 }}>{fm.name}</span>
-                  <span style={{ fontSize: 10, opacity: 0.68 }}>{fm.sub}</span>
+                  <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{fm.sub}</span>
                 </button>
               );
             })}
