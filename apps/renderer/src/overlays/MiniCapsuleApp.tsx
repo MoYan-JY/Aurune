@@ -43,9 +43,9 @@ export const MiniCapsuleApp: React.FC = () => {
           width: '100%',
           height: '100%',
           borderRadius: 999,
-          background: 'linear-gradient(135deg, rgba(20, 34, 44, 0.90), rgba(10, 18, 26, 0.94))',
-          border: '1px solid rgba(241, 201, 155, 0.36)',
-          boxShadow: '0 10px 26px rgba(0, 0, 0, 0.52)',
+          background: 'linear-gradient(135deg, rgba(10, 16, 36, 0.92), rgba(4, 7, 18, 0.96))',
+          border: '1px solid rgba(124, 232, 255, 0.42)',
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.62), 0 0 20px rgba(124, 232, 255, 0.16)',
           display: 'flex',
           alignItems: 'center',
           gap: 10,
@@ -64,17 +64,17 @@ export const MiniCapsuleApp: React.FC = () => {
             background: 'rgba(255,255,255,0.08)',
           }}
         >
-          <div style={{ width: `${pct}%`, height: '100%', background: '#f1c99b' }} />
+          <div style={{ width: `${pct}%`, height: '100%', background: 'linear-gradient(90deg, #7ce8ff, #a78bfa)' }} />
         </div>
 
-        {/* Mountain-beacon mini badge */}
+        {/* Spatial crest mini badge */}
         <div
           style={{
             width: 40,
             height: 40,
             borderRadius: '50%',
-            background: 'radial-gradient(circle, rgba(241,201,155,0.25), rgba(12,22,30,0.9))',
-            border: '1px solid rgba(241,201,155,0.45)',
+            background: 'radial-gradient(circle, rgba(124,232,255,0.24), rgba(6,10,24,0.94))',
+            border: '1px solid rgba(124,232,255,0.48)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -86,16 +86,16 @@ export const MiniCapsuleApp: React.FC = () => {
             <img src={state.coverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : (
             <svg width="20" height="14" viewBox="0 0 32 22" fill="none">
-              <path d="M1,21 L10,3 L18,18 L23,9 L30,21" stroke="#f1c99b" strokeWidth="2.6" strokeLinecap="round" />
+              <path d="M1,21 L10,3 L18,18 L23,9 L30,21" stroke="#7ce8ff" strokeWidth="2.6" strokeLinecap="round" />
             </svg>
           )}
         </div>
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 13, fontWeight: 600, color: '#fff3d7', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#eef6ff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {state.title}
           </div>
-          <div style={{ fontSize: 11, color: '#b4cbc9', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div style={{ fontSize: 11, color: '#9ab9e2', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {state.currentLyric || state.artist}
           </div>
         </div>

@@ -7,7 +7,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self' meloharbor-local: https: data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' meloharbor-local: https: data: blob:; media-src 'self' meloharbor-local: https: http: blob: data:; connect-src 'self' meloharbor-local: https: http: ws:;"
     />
-    <title>音栈 MeloHarbor</title>
+    <title>音栈 MeloHarbor · 3D Spatial Audio</title>
     <style>
       html,
       body,
@@ -18,13 +18,13 @@
         height: 100%;
         overflow: hidden;
         background: transparent;
-        color: #f3edde;
-        font-family: 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+        color: #eef4ff;
+        font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
         user-select: none;
         -webkit-font-smoothing: antialiased;
       }
 
-      /* Ultra-fast <300ms inline Mountain-Beacon Splash Shell (zero JS wait) */
+      /* Ultra-fast <300ms Spatial Quantum Splash Shell */
       #mh-boot-splash {
         position: fixed;
         inset: 0;
@@ -33,7 +33,8 @@
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        background: radial-gradient(circle at 52% 40%, #152734 0%, #0a141d 55%, #060b10 100%);
+        background:
+          radial-gradient(circle at 50% 44%, rgba(56, 118, 255, 0.22) 0%, rgba(12, 18, 42, 0.92) 48%, #03050c 100%);
         transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1), visibility 520ms;
         cursor: pointer;
       }
@@ -46,26 +47,31 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        animation: mhSplashRise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation: mhSplashRise 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
       }
       .mh-splash-wordmark {
-        font-family: Georgia, 'Times New Roman', serif;
-        font-size: 64px;
-        letter-spacing: 2px;
-        color: #f5e9d2;
-        margin: 12px 0 6px;
-        text-shadow: 0 6px 28px rgba(232, 195, 144, 0.25);
+        font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
+        font-weight: 300;
+        font-size: 54px;
+        letter-spacing: 8px;
+        text-indent: 8px;
+        background: linear-gradient(120deg, #ffffff 0%, #86e8ff 52%, #b095ff 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+        margin: 14px 0 8px;
+        filter: drop-shadow(0 0 28px rgba(114, 224, 255, 0.36));
       }
       .mh-splash-cn {
-        font-size: 16px;
-        letter-spacing: 12px;
-        text-indent: 12px;
-        color: #b4cbc9;
+        font-size: 13px;
+        letter-spacing: 14px;
+        text-indent: 14px;
+        color: rgba(168, 198, 240, 0.85);
       }
       @keyframes mhSplashRise {
         from {
           opacity: 0;
-          transform: translateY(16px) scale(0.98);
+          transform: translateY(16px) scale(0.96);
         }
         to {
           opacity: 1;
@@ -76,25 +82,32 @@
   </head>
   <body>
     <script>
-      // Overlay transparent windows (#desktop-lyrics, #mini-capsule) never show full-window splash
       if (location.hash === '#desktop-lyrics' || location.hash === '#mini-capsule') {
         document.documentElement.dataset.overlay = location.hash.slice(1);
       }
     </script>
     <div id="mh-boot-splash" onclick="this.classList.add('mh-hidden')">
       <div class="mh-splash-mark">
-        <svg width="86" height="58" viewBox="0 0 74 52" fill="none" aria-hidden="true">
+        <svg width="96" height="64" viewBox="0 0 96 64" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="mhSpaceGrad" x1="8" y1="54" x2="88" y2="10" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#6FE7FF" />
+              <stop offset="55%" stop-color="#96B8FF" />
+              <stop offset="100%" stop-color="#B98EFF" />
+            </linearGradient>
+          </defs>
+          <ellipse cx="48" cy="36" rx="42" ry="13" stroke="url(#mhSpaceGrad)" stroke-opacity="0.45" stroke-width="1.4" transform="rotate(-10 48 36)" />
           <path
-            d="M1,49 L24,3 L44,42 L56,19 L72,49"
-            stroke="#E8C390"
-            stroke-width="3.6"
+            d="M14,50 L36,12 L53,43 L64,23 L82,50"
+            stroke="url(#mhSpaceGrad)"
+            stroke-width="3.2"
             stroke-linecap="round"
             stroke-linejoin="round"
           />
-          <circle cx="24" cy="3" r="2.2" fill="#FFF3D7" />
+          <circle cx="36" cy="12" r="3" fill="#E8FAFF" />
         </svg>
-        <div class="mh-splash-wordmark">MeloHarbor</div>
-        <div class="mh-splash-cn">音 栈</div>
+        <div class="mh-splash-wordmark">MELOHARBOR</div>
+        <div class="mh-splash-cn">音 栈 · 空 间 声 场</div>
       </div>
     </div>
     <script>

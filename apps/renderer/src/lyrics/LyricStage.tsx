@@ -1,6 +1,14 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Disc3, AlignCenter, Image as ImageIcon, Repeat, Sparkles, Search } from 'lucide-react';
-import type { LyricLine } from '@meloharbor/shared';
+import React, { useMemo, useState } from 'react';
+import {
+  AlignCenter,
+  Disc3,
+  Image as ImageIcon,
+  Orbit,
+  Repeat,
+  Search,
+  Sparkles,
+} from 'lucide-react';
+import type { LyricLine, StartidePreset } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function renderWordHighlightedLine(line: LyricLine, currentMs: number): React.ReactNode {
@@ -27,10 +35,16 @@ function renderWordHighlightedLine(line: LyricLine, currentMs: number): React.Re
   });
 }
 
+const PRESET_CHIPS: Array<{ id: StartidePreset; label: string }> = [
+  { id: 'nebula_vortex', label: '星云漩涡' },
+  { id: 'quantum_sphere', label: '量子球体' },
+  { id: 'tidal_ring', label: '星环轨道' },
+  { id: 'sound_contour', label: '声波地形' },
+];
+
 export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
-  const builtinAssets = usePlayerStore((s) => s.builtinAssets);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const positionSec = usePlayerStore((s) => s.positionSec);
   const playing = usePlayerStore((s) => s.playing);
@@ -46,7 +60,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [searchingLrc, setSearchingLrc] = useState(false);
-  const activeLineRef = useRef<HTMLButtonElement | null>(null);
 
   const offsetTotalMs = (lyrics?.offsetMs ?? 0) + visual.lyricOffsetMs;
   const effectiveMs = positionSec * 1000 - offsetTotalMs;
@@ -60,12 +73,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
     }
     return idx;
   }, [lyrics, effectiveMs]);
-
-  useEffect(() => {
-    if (visual.stageLayout === 'vinyl' && activeLineRef.current) {
-      activeLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
-  }, [activeIdx, visual.stageLayout]);
 
   const handleFetchOnlineLyrics = async () => {
     if (!currentTrack || searchingLrc) return;
@@ -84,14 +91,19 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   };
 
   const activeLine = activeIdx >= 0 && lyrics ? lyrics.lines[activeIdx] : null;
-  const nextLine = activeIdx + 1 >= 0 && lyrics && activeIdx + 1 < lyrics.lines.length
-    ? lyrics.lines[activeIdx + 1]
-    : null;
+  const nextLine =
+    activeIdx + 1 >= 0 && lyrics && activeIdx + 1 < lyrics.lines.length
+      ? lyrics.lines[activeIdx + 1]
+      : null;
+
+  // When in Spatial 3D Particle Universe ('startide'), lyrics live NATIVELY inside the Three.js 3D Scene!
+  const lyricsRenderedInWebGL3D = visual.scene === 'startide';
 
   return (
     <div
       data-testid="lyric-stage"
       data-layout={visual.stageLayout}
+      data-lyrics-3d={lyricsRenderedInWebGL3D ? 'true' : 'false'}
       style={{
         position: 'relative',
         width: '100%',
@@ -101,22 +113,89 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         alignItems: 'center',
         justifyContent: 'center',
         padding: '0 44px',
+        pointerEvents: 'none', // Let mouse drags/wheel/clicks pass directly to the 3D Space canvas!
       }}
     >
-      {/* Layout 1: Panoramic Centered Grand Typography */}
-      {visual.stageLayout === 'panoramic' && (
+      {/* In Spatial 3D mode, keep screen-reader & test mirror synced while visible lyrics float in WebGL 3D space */}
+      {lyricsRenderedInWebGL3D ? (
+        <>
+          <div className="mh-sr-only" data-testid="stage-active-lyric">
+            {activeLine?.text || currentTrack?.title || '音栈 MeloHarbor · 3D 空间声场'}
+          </div>
+          <div className="mh-sr-only" data-testid="stage-next-lyric">
+            {nextLine?.text || ''}
+          </div>
+
+          {/* Subtle floating 3D interaction hint (auto-fades on 3s idle) */}
+          <div
+            className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+            style={{
+              position: 'absolute',
+              top: 10,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 8,
+              padding: '5px 14px',
+              borderRadius: 999,
+              background: 'rgba(8, 14, 30, 0.48)',
+              backdropFilter: 'blur(14px)',
+              border: '1px solid rgba(124, 232, 255, 0.2)',
+              fontSize: 11,
+              color: 'rgba(182, 214, 250, 0.85)',
+              letterSpacing: 0.4,
+            }}
+          >
+            <Orbit size={12} color="#7ce8ff" />
+            <span>3D 空间歌词 · 拖动旋转星海 · 滚轮缩放景深 · 点击歌词跳转 · 双击回正</span>
+          </div>
+        </>
+      ) : (
+        /* Spatial CSS 3D Perspective Lyrics when using Silk / Darkroom / Custom Video */
         <div
           style={{
-            maxWidth: 1120,
+            maxWidth: 1080,
             textAlign: 'center',
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
             gap: 12,
+            perspective: '1000px',
+            pointerEvents: 'auto',
           }}
         >
+          {visual.stageLayout === 'vinyl' && (
+            <div
+              className={`mh-vinyl-disc ${playing ? '' : 'paused'}`}
+              style={{
+                width: 168,
+                height: 168,
+                borderRadius: '50%',
+                padding: 18,
+                marginBottom: 8,
+                background:
+                  'radial-gradient(circle, #141f3a 0%, #070b18 55%, #121c36 100%)',
+                boxShadow:
+                  '0 18px 46px rgba(0,0,0,0.65), 0 0 28px rgba(124, 232, 255, 0.24)',
+                border: '1.5px solid rgba(124, 232, 255, 0.42)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              {currentCoverUrl ? (
+                <img
+                  src={currentCoverUrl}
+                  alt=""
+                  style={{ width: 104, height: 104, borderRadius: '50%', objectFit: 'cover' }}
+                />
+              ) : (
+                <Disc3 size={52} color="#7ce8ff" />
+              )}
+            </div>
+          )}
+
           {activeLine && visual.showRomaji && activeLine.romaji && (
-            <div className="mh-lyric-sub" style={{ fontSize: 15, letterSpacing: 0.6, opacity: 0.8 }}>
+            <div className="mh-lyric-sub" style={{ fontSize: 14 }}>
               {activeLine.romaji}
             </div>
           )}
@@ -127,29 +206,33 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             style={{
               fontSize: visual.lyricSize,
               lineHeight: 1.32,
-              fontWeight: 500,
+              fontWeight: 600,
               letterSpacing: 1.2,
-              wordBreak: 'break-word',
+              transform: 'translateZ(24px)',
             }}
           >
             {activeLine
               ? renderWordHighlightedLine(activeLine, effectiveMs)
-              : currentTrack?.title || '选择一首歌，进入音栈舞台'}
+              : currentTrack?.title || '选择一首歌，进入 3D 空间声场'}
           </div>
 
           {activeLine && visual.showTranslation && activeLine.translation && (
-            <div className="mh-lyric-sub" style={{ fontSize: Math.max(15, visual.lyricSize * 0.36) }}>
+            <div className="mh-lyric-sub" style={{ fontSize: Math.max(15, visual.lyricSize * 0.34) }}>
               {activeLine.translation}
             </div>
           )}
 
           {visual.showNextLine && (
-            <div
+            <button
               data-testid="stage-next-lyric"
               className="mh-lyric-sub"
+              onClick={() => nextLine && seekTo(Math.max(0, (nextLine.startMs + offsetTotalMs) / 1000))}
               style={{
-                fontSize: Math.max(15, Math.min(22, visual.lyricSize * 0.33)),
-                opacity: 0.72,
+                background: 'transparent',
+                border: 'none',
+                cursor: nextLine ? 'pointer' : 'default',
+                fontSize: Math.max(15, Math.min(21, visual.lyricSize * 0.32)),
+                opacity: 0.7,
                 marginTop: 6,
                 minHeight: 26,
               }}
@@ -159,228 +242,78 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 : !lyrics?.lines.length && currentTrack
                   ? `${currentTrack.artist}  ·  ${currentTrack.album}`
                   : ''}
-            </div>
+            </button>
           )}
         </div>
       )}
 
-      {/* Layout 2: Floating Matte Vinyl + Interactive Scrolling Lyrics */}
-      {visual.stageLayout === 'vinyl' && (
-        <div
-          style={{
-            width: '100%',
-            maxWidth: 1120,
-            height: '76%',
-            display: 'grid',
-            gridTemplateColumns: 'minmax(260px, 360px) 1fr',
-            gap: 48,
-            alignItems: 'center',
-          }}
-        >
-          {/* Floating Vinyl Disc + Track Spec */}
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 22 }}>
-            <div
-              className={`mh-vinyl-disc ${playing ? '' : 'paused'}`}
-              style={{
-                width: 280,
-                height: 280,
-                borderRadius: '50%',
-                padding: 26,
-                background:
-                  'radial-gradient(circle at 50% 50%, #1c242b 0%, #0c1116 48%, #1a2128 52%, #090d11 72%, #1d252c 100%)',
-                boxShadow:
-                  '0 24px 60px rgba(0,0,0,0.62), inset 0 0 0 2px rgba(241,201,155,0.22)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <div
-                style={{
-                  width: 176,
-                  height: 176,
-                  borderRadius: '50%',
-                  overflow: 'hidden',
-                  border: '3px solid rgba(241, 201, 155, 0.35)',
-                  position: 'relative',
-                }}
-              >
-                <img
-                  src={currentCoverUrl || builtinAssets.harborImage}
-                  alt=""
-                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                />
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: '50%',
-                    left: '50%',
-                    width: 22,
-                    height: 22,
-                    transform: 'translate(-50%, -50%)',
-                    borderRadius: '50%',
-                    background: '#0d151c',
-                    border: '2px solid rgba(241, 201, 155, 0.5)',
-                  }}
-                />
-              </div>
-            </div>
-
-            <div style={{ textAlign: 'center' }}>
-              <div className="mh-lyric-core" style={{ fontSize: 26 }}>
-                {currentTrack?.title || '暂无播放曲目'}
-              </div>
-              <div className="mh-lyric-sub" style={{ fontSize: 13, marginTop: 6, opacity: 0.82 }}>
-                {currentTrack
-                  ? `${currentTrack.artist} · ${currentTrack.album}`
-                  : 'MeloHarbor'}
-              </div>
-              {currentTrack?.audioSpec?.codec && (
-                <div
-                  style={{
-                    display: 'inline-block',
-                    marginTop: 10,
-                    padding: '3px 10px',
-                    borderRadius: 999,
-                    fontSize: 11,
-                    background: currentTrack.audioSpec.lossless
-                      ? 'rgba(241, 201, 155, 0.18)'
-                      : 'rgba(255,255,255,0.08)',
-                    border: '1px solid rgba(241, 201, 155, 0.35)',
-                    color: '#f5d9b2',
-                  }}
-                >
-                  {currentTrack.audioSpec.codec}
-                  {currentTrack.audioSpec.bitDepth ? ` ${currentTrack.audioSpec.bitDepth}bit` : ''}
-                  {currentTrack.audioSpec.sampleRate
-                    ? ` / ${(currentTrack.audioSpec.sampleRate / 1000).toFixed(1)}kHz`
-                    : ''}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Interactive Scrolling Lyrics Column */}
-          <div
-            style={{
-              height: '100%',
-              overflowY: 'auto',
-              padding: '32% 16px',
-              maskImage: 'linear-gradient(transparent 0%, #000 18%, #000 82%, transparent 100%)',
-              WebkitMaskImage: 'linear-gradient(transparent 0%, #000 18%, #000 82%, transparent 100%)',
-            }}
-          >
-            {lyrics && lyrics.lines.length > 0 ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-                {lyrics.lines.map((line, i) => {
-                  const isActive = i === activeIdx;
-                  return (
-                    <button
-                      key={`${line.startMs}_${i}`}
-                      ref={isActive ? activeLineRef : null}
-                      onClick={() => seekTo(Math.max(0, (line.startMs + offsetTotalMs) / 1000))}
-                      style={{
-                        textAlign: 'left',
-                        background: 'transparent',
-                        border: 'none',
-                        cursor: 'pointer',
-                        padding: '4px 0',
-                        opacity: isActive ? 1 : 0.48,
-                        transform: isActive ? 'scale(1.03)' : 'scale(1)',
-                        transformOrigin: 'left center',
-                        transition: 'all 260ms cubic-bezier(0.22, 1, 0.36, 1)',
-                      }}
-                    >
-                      {visual.showRomaji && line.romaji && (
-                        <div className="mh-lyric-sub" style={{ fontSize: 12, marginBottom: 2 }}>
-                          {line.romaji}
-                        </div>
-                      )}
-                      <div
-                        className="mh-lyric-core"
-                        style={{
-                          fontSize: isActive ? Math.min(34, visual.lyricSize * 0.62) : 20,
-                        }}
-                      >
-                        {isActive ? renderWordHighlightedLine(line, effectiveMs) : line.text}
-                      </div>
-                      {visual.showTranslation && line.translation && (
-                        <div className="mh-lyric-sub" style={{ fontSize: 14, marginTop: 4 }}>
-                          {line.translation}
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div style={{ textAlign: 'left', paddingTop: 40 }}>
-                <div className="mh-lyric-sub" style={{ fontSize: 17 }}>
-                  纯器乐或暂未找到同步歌词
-                </div>
-                {currentTrack && (
-                  <button
-                    className="mh-btn"
-                    style={{ marginTop: 14 }}
-                    disabled={searchingLrc}
-                    onClick={() => void handleFetchOnlineLyrics()}
-                  >
-                    <Search size={14} />
-                    {searchingLrc ? '正在联网检索 .lrc…' : '在线补全并保存 .lrc'}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Subtle Stage Micro-Toolbar (fades cleanly after 3s idle!) */}
+      {/* Floating Spatial Stage Micro-Toolbar (pointerEvents: auto, fades after 3s idle) */}
       <div
         className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
         style={{
           position: 'absolute',
-          bottom: 18,
+          bottom: 16,
+          pointerEvents: 'auto',
           display: 'flex',
           alignItems: 'center',
-          gap: 8,
+          flexWrap: 'wrap',
+          justifyContent: 'center',
+          gap: 6,
           padding: '6px 12px',
           borderRadius: 999,
-          background: 'rgba(12, 22, 30, 0.56)',
-          backdropFilter: 'blur(16px)',
-          border: '1px solid rgba(255, 243, 215, 0.16)',
+          background: 'rgba(7, 12, 26, 0.62)',
+          backdropFilter: 'blur(18px)',
+          border: '1px solid rgba(124, 232, 255, 0.22)',
+          boxShadow: '0 10px 32px rgba(2, 5, 16, 0.5)',
         }}
       >
+        {/* Quick 3D Formation Switcher right on Stage */}
+        {lyricsRenderedInWebGL3D && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, paddingRight: 6, borderRight: '1px solid rgba(145,198,255,0.16)' }}>
+            {PRESET_CHIPS.map((p) => (
+              <button
+                key={p.id}
+                data-testid={`stage-preset-${p.id}`}
+                className={`mh-btn mh-btn-ghost ${visual.startidePreset === p.id ? 'mh-btn-active' : ''}`}
+                style={{ padding: '4px 9px', fontSize: 11 }}
+                onClick={() => void updateVisualSettings({ startidePreset: p.id })}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        )}
+
         <button
-          className={`mh-btn mh-btn-ghost ${visual.stageLayout === 'panoramic' ? 'mh-btn-active' : ''}`}
+          className={`mh-btn mh-btn-ghost ${visual.stageLayout === 'vinyl' ? 'mh-btn-active' : ''}`}
           style={{ padding: '4px 10px', fontSize: 12 }}
           onClick={() =>
             void updateVisualSettings({
               stageLayout: visual.stageLayout === 'panoramic' ? 'vinyl' : 'panoramic',
             })
           }
-          title="切换全景大字 / 黑胶滚动版式"
+          title="切换 3D 全景星廊 / 3D 全息黑胶版式"
         >
-          {visual.stageLayout === 'panoramic' ? <Disc3 size={14} /> : <AlignCenter size={14} />}
-          {visual.stageLayout === 'panoramic' ? '黑胶版式' : '全景大字'}
+          {visual.stageLayout === 'panoramic' ? <Disc3 size={13} /> : <AlignCenter size={13} />}
+          {visual.stageLayout === 'panoramic' ? '3D 黑胶' : '全景星廊'}
         </button>
 
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 8px', fontSize: 12 }}
+          style={{ padding: '4px 7px', fontSize: 11 }}
           onClick={() => void updateVisualSettings({ lyricOffsetMs: visual.lyricOffsetMs - 200 })}
           title="歌词提前 0.2 秒"
         >
           -0.2s
         </button>
-        <span style={{ fontSize: 11, color: 'var(--mh-mist)', minWidth: 44, textAlign: 'center' }}>
+        <span style={{ fontSize: 11, color: 'var(--mh-mist)', minWidth: 36, textAlign: 'center' }}>
           {visual.lyricOffsetMs === 0
             ? '同步'
             : `${visual.lyricOffsetMs > 0 ? '+' : ''}${(visual.lyricOffsetMs / 1000).toFixed(1)}s`}
         </span>
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 8px', fontSize: 12 }}
+          style={{ padding: '4px 7px', fontSize: 11 }}
           onClick={() => void updateVisualSettings({ lyricOffsetMs: visual.lyricOffsetMs + 200 })}
           title="歌词延后 0.2 秒"
         >
@@ -389,18 +322,18 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
         <button
           className={`mh-btn mh-btn-ghost ${loopA !== null ? 'mh-btn-active' : ''}`}
-          style={{ padding: '4px 10px', fontSize: 12 }}
+          style={{ padding: '4px 9px', fontSize: 12 }}
           onClick={toggleAbLoopPoint}
           title="设定 A-B 段落复读"
         >
           <Repeat size={13} />
-          {loopA === null ? 'A-B 复读' : loopB === null ? '定 B 点' : '取消 A-B'}
+          {loopA === null ? 'A-B' : loopB === null ? '定 B 点' : '取消 A-B'}
         </button>
 
         {!lyrics?.lines.length && currentTrack && (
           <button
             className="mh-btn mh-btn-ghost"
-            style={{ padding: '4px 10px', fontSize: 12 }}
+            style={{ padding: '4px 9px', fontSize: 12 }}
             disabled={searchingLrc}
             onClick={() => void handleFetchOnlineLyrics()}
           >
@@ -411,9 +344,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 10px', fontSize: 12 }}
+          style={{ padding: '4px 9px', fontSize: 12 }}
           onClick={() => setLyricPosterOpen(true)}
-          title="生成融合当前海湾画面的歌词海报卡"
+          title="生成空间歌词海报卡"
         >
           <ImageIcon size={13} />
           海报卡
@@ -421,7 +354,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 10px', fontSize: 12, color: '#f1c99b' }}
+          style={{ padding: '4px 10px', fontSize: 12, color: '#7ce8ff' }}
           onClick={() => setAiDrawerOpen(true)}
           title="召唤 AI 听歌副驾安排下一首"
         >

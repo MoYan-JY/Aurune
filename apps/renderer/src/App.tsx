@@ -39,7 +39,6 @@ export const App: React.FC = () => {
   const importDroppedPaths = usePlayerStore((s) => s.importDroppedPaths);
   const dismissToast = usePlayerStore((s) => s.dismissToast);
 
-  // 3-second distraction-free idle hide on Stage page
   const [chromeVisible, setChromeVisible] = useState(true);
   const lastActivityRef = useRef(Date.now());
   const hoverHoldRef = useRef(false);
@@ -48,7 +47,6 @@ export const App: React.FC = () => {
     void bootstrap();
   }, [bootstrap]);
 
-  // Idle auto-hide clock
   useEffect(() => {
     const wake = () => {
       lastActivityRef.current = Date.now();
@@ -84,7 +82,6 @@ export const App: React.FC = () => {
     };
   }, [page, playing, scenePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, autoHideSec]);
 
-  // Global keyboard shortcuts + exact layered Esc dismissal (CommandBar -> Poster -> Panel -> Queue -> AI -> Fullscreen -> Home)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -152,7 +149,6 @@ export const App: React.FC = () => {
     replayCurrentLine,
   ]);
 
-  // Drag-and-drop audio import anywhere in the app
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     const files = Array.from(e.dataTransfer.files);
@@ -176,10 +172,10 @@ export const App: React.FC = () => {
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
     >
-      {/* Persistent Shared Stage Backdrop (NEVER unmounts on page/track switch!) */}
+      {/* Persistent Shared 3D Spatial Particle Universe (NEVER unmounts!) */}
       <StageBackdrop />
 
-      {/* Main Foreground Chrome Shell */}
+      {/* Main Foreground Chrome Shell (pointerEvents: none on shell so empty space reaches 3D canvas!) */}
       <div
         style={{
           position: 'relative',
@@ -189,9 +185,10 @@ export const App: React.FC = () => {
           display: 'grid',
           gridTemplateRows: '52px 1fr 82px',
           padding: '10px 26px 14px',
+          pointerEvents: 'none',
         }}
       >
-        {/* Frameless Titlebar & Navigation */}
+        {/* Frameless Cosmic Titlebar & Navigation */}
         <header
           className={`app-drag mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
           onMouseEnter={() => {
@@ -204,32 +201,42 @@ export const App: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            pointerEvents: 'auto',
           }}
         >
           <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {/* Original MeloHarbor Mountain-Beacon Emblem */}
             <div
-              style={{ display: 'flex', alignItems: 'center', gap: 9, marginRight: 16, cursor: 'pointer' }}
+              style={{ display: 'flex', alignItems: 'center', gap: 10, marginRight: 16, cursor: 'pointer' }}
               onClick={() => navigate('home')}
             >
-              <svg width="30" height="22" viewBox="0 0 32 23" fill="none" aria-hidden="true">
+              <svg width="32" height="22" viewBox="0 0 36 24" fill="none" aria-hidden="true">
+                <defs>
+                  <linearGradient id="mhNavLogo" x1="2" y1="21" x2="34" y2="3" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#6FE8FF" />
+                    <stop offset="100%" stopColor="#A78BFA" />
+                  </linearGradient>
+                </defs>
+                <ellipse cx="18" cy="14" rx="16" ry="5" stroke="url(#mhNavLogo)" strokeOpacity="0.45" strokeWidth="1.2" transform="rotate(-10 18 14)" />
                 <path
-                  d="M1,21 L10,3 L18,18 L23,9 L30,21"
-                  stroke="#FFDBA3"
-                  strokeWidth="2.8"
+                  d="M4,21 L13,4 L20,17 L25,9 L32,21"
+                  stroke="url(#mhNavLogo)"
+                  strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
                 />
               </svg>
               <span
                 style={{
-                  fontFamily: 'Georgia, "Times New Roman", serif',
-                  fontSize: 22,
-                  color: '#f5ebd6',
-                  letterSpacing: 0.4,
+                  fontWeight: 500,
+                  fontSize: 18,
+                  letterSpacing: 2.2,
+                  background: 'linear-gradient(120deg, #ffffff 0%, #86ecff 65%, #b69eff 100%)',
+                  WebkitBackgroundClip: 'text',
+                  backgroundClip: 'text',
+                  color: 'transparent',
                 }}
               >
-                MeloHarbor
+                MELOHARBOR
               </span>
             </div>
 
@@ -252,7 +259,7 @@ export const App: React.FC = () => {
               className={`mh-btn ${page === 'stage' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
               onClick={() => navigate('stage')}
             >
-              舞台
+              3D 舞台
             </button>
           </div>
 
@@ -264,12 +271,12 @@ export const App: React.FC = () => {
               onClick={() => setCommandBarOpen(true)}
               title="全局命令条 (Ctrl+K)"
             >
-              <Command size={13} color="#f1c99b" /> Ctrl+K
+              <Command size={13} color="#7ce8ff" /> Ctrl+K
             </button>
             <button
               data-testid="nav-ai-copilot"
               className={`mh-btn ${aiDrawerOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 12, color: '#f4d3a1' }}
+              style={{ fontSize: 12, color: '#9ee8ff' }}
               onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
             >
               <Sparkles size={13} /> AI 副驾
@@ -279,7 +286,7 @@ export const App: React.FC = () => {
               className={`mh-btn ${scenePanelOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
               onClick={() => setScenePanelOpen(!scenePanelOpen)}
             >
-              <SlidersHorizontal size={13} /> 调景
+              <SlidersHorizontal size={13} /> 空间调景
             </button>
             <button
               className="mh-btn mh-btn-ghost"
@@ -316,13 +323,20 @@ export const App: React.FC = () => {
         </header>
 
         {/* Active View */}
-        <main style={{ minHeight: 0, overflow: 'hidden', position: 'relative' }}>
+        <main
+          style={{
+            minHeight: 0,
+            overflow: 'hidden',
+            position: 'relative',
+            pointerEvents: page === 'library' ? 'auto' : 'none',
+          }}
+        >
           {page === 'home' && <HomePage />}
           {page === 'library' && <LibraryPage />}
           {page === 'stage' && <StagePage chromeVisible={chromeVisible} />}
         </main>
 
-        {/* Bottom MeloGlass Playback Bar */}
+        {/* Bottom Spatial Glass Playback Bar */}
         <footer
           onMouseEnter={() => {
             hoverHoldRef.current = true;
@@ -330,7 +344,7 @@ export const App: React.FC = () => {
           onMouseLeave={() => {
             hoverHoldRef.current = false;
           }}
-          style={{ display: 'flex', alignItems: 'flex-end' }}
+          style={{ display: 'flex', alignItems: 'flex-end', pointerEvents: 'auto' }}
         >
           <PlayerBar chromeVisible={chromeVisible} />
         </footer>
@@ -344,11 +358,11 @@ export const App: React.FC = () => {
       <LyricPosterModal />
       <PerformanceHud />
 
-      {/* Toast Notifications */}
+      {/* Toast Notifications (placed cleanly at top: 104 so it never overlaps 3D hint pill) */}
       <div
         style={{
           position: 'fixed',
-          top: 68,
+          top: 104,
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 120,
@@ -366,17 +380,17 @@ export const App: React.FC = () => {
               pointerEvents: 'auto',
               padding: '9px 18px',
               borderRadius: 999,
-              background: 'rgba(14, 24, 34, 0.88)',
-              backdropFilter: 'blur(16px)',
+              background: 'rgba(8, 14, 30, 0.90)',
+              backdropFilter: 'blur(18px)',
               border:
                 t.tone === 'success'
-                  ? '1px solid rgba(124, 218, 184, 0.45)'
+                  ? '1px solid rgba(114, 232, 212, 0.5)'
                   : t.tone === 'warn'
-                    ? '1px solid rgba(243, 168, 134, 0.5)'
-                    : '1px solid rgba(241, 201, 155, 0.35)',
-              color: '#f5efe0',
+                    ? '1px solid rgba(255, 166, 158, 0.5)'
+                    : '1px solid rgba(124, 232, 255, 0.42)',
+              color: '#eef6ff',
               fontSize: 13,
-              boxShadow: '0 10px 30px rgba(0,0,0,0.45)',
+              boxShadow: '0 10px 30px rgba(0,0,0,0.52)',
               cursor: 'pointer',
             }}
           >

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+﻿import React, { useEffect, useState } from 'react';
 import { Lock, Unlock } from 'lucide-react';
 import type { DesktopLyricBroadcast } from '@meloharbor/shared';
 
@@ -43,9 +43,9 @@ export const DesktopLyricsApp: React.FC = () => {
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        background: data.locked ? 'transparent' : 'rgba(10, 18, 26, 0.56)',
+        background: data.locked ? 'transparent' : 'rgba(6, 11, 26, 0.62)',
         borderRadius: data.locked ? 0 : 16,
-        border: data.locked ? 'none' : '1px solid rgba(241, 201, 155, 0.35)',
+        border: data.locked ? 'none' : '1px solid rgba(124, 232, 255, 0.42)',
         padding: '8px 20px',
         textAlign: 'center',
         position: 'relative',
@@ -62,7 +62,7 @@ export const DesktopLyricsApp: React.FC = () => {
             alignItems: 'center',
             gap: 6,
             fontSize: 11,
-            color: '#f1c99b',
+            color: '#7ce8ff',
           }}
         >
           <span>拖动定位 · Ctrl+Alt+L 锁定穿透</span>

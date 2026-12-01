@@ -333,8 +333,8 @@ function createMainWindow(): BrowserWindow {
     minHeight: 620,
     frame: false,
     show: false,
-    backgroundColor: '#080E14',
-    title: '音栈 MeloHarbor',
+    backgroundColor: '#03050c',
+    title: '音栈 MeloHarbor · 3D Spatial',
     icon: nativeCtrl.getAppIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
