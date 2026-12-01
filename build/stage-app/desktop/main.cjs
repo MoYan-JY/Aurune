@@ -206,7 +206,9 @@ function handleLocalProtocolRequest(request, policy) {
         status: 416,
         headers: {
           "Content-Range": `bytes */${fileSize}`,
-          "Accept-Ranges": "bytes"
+          "Accept-Ranges": "bytes",
+          "Access-Control-Allow-Origin": "*",
+          "Cross-Origin-Resource-Policy": "cross-origin"
         }
       });
     }
@@ -221,7 +223,9 @@ function handleLocalProtocolRequest(request, policy) {
         "Content-Length": String(chunkSize),
         "Content-Range": `bytes ${start}-${end}/${fileSize}`,
         "Accept-Ranges": "bytes",
-        "Cache-Control": "private, max-age=3600"
+        "Cache-Control": "private, max-age=3600",
+        "Access-Control-Allow-Origin": "*",
+        "Cross-Origin-Resource-Policy": "cross-origin"
       }
     });
   }
@@ -233,7 +237,9 @@ function handleLocalProtocolRequest(request, policy) {
       "Content-Type": contentType,
       "Content-Length": String(fileSize),
       "Accept-Ranges": "bytes",
-      "Cache-Control": "private, max-age=3600"
+      "Cache-Control": "private, max-age=3600",
+      "Access-Control-Allow-Origin": "*",
+      "Cross-Origin-Resource-Policy": "cross-origin"
     }
   });
 }
@@ -1404,6 +1410,8 @@ function registerIpcHandlers() {
   proxy("library:deleteTrack", "library:deleteTrack", (trackId) => ({ trackId }));
   proxy("library:toggleFavorite", "library:toggleFavorite", (trackId) => ({ trackId }));
   proxy("library:updateTrackMeta", "library:updateTrackMeta", (trackId, patch) => ({ trackId, patch }));
+  proxy("library:ensureTrackCover", "library:ensureTrackCover", (trackId) => ({ trackId }));
+  proxy("library:rescanMissingCovers", "library:rescanMissingCovers");
   proxy("library:relocateMissing", "library:relocateMissing", (searchFolder) => ({ searchFolder }));
   proxy("library:addWatchedFolder", "library:addWatchedFolder", (folder) => ({ folder }));
   proxy("library:removeWatchedFolder", "library:removeWatchedFolder", (folder) => ({ folder }));

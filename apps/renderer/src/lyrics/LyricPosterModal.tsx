@@ -88,10 +88,10 @@ export const LyricPosterModal: React.FC = () => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Pure Obsidian Monochrome Background
+      // Pure Obsidian & Warm Champagne-Gold Poster Background
       const bgGrad = ctx.createRadialGradient(W * 0.5, headerZoneH * 0.65, 40, W * 0.5, H * 0.45, H * 0.85);
-      bgGrad.addColorStop(0, '#18181b');
-      bgGrad.addColorStop(0.45, '#09090b');
+      bgGrad.addColorStop(0, '#1e1911');
+      bgGrad.addColorStop(0.45, '#0b0907');
       bgGrad.addColorStop(1, '#000000');
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
@@ -181,11 +181,11 @@ export const LyricPosterModal: React.FC = () => {
         });
       }
 
-      // Frosted Apple-Style Glass Quote Card
+      // Transparent Black-Gold Quote Card
       const cardY = headerZoneH;
       ctx.save();
-      ctx.fillStyle = 'rgba(24, 24, 26, 0.56)';
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.fillStyle = 'rgba(14, 12, 9, 0.52)';
+      ctx.strokeStyle = 'rgba(230, 195, 122, 0.42)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(cardX, cardY, cardW, cardH, 28);
@@ -194,8 +194,8 @@ export const LyricPosterModal: React.FC = () => {
       ctx.restore();
 
       const accentGrad = ctx.createLinearGradient(cardX + 48, 0, cardX + 120, 0);
-      accentGrad.addColorStop(0, '#ffffff');
-      accentGrad.addColorStop(1, 'rgba(255, 255, 255, 0.25)');
+      accentGrad.addColorStop(0, '#e6c37a');
+      accentGrad.addColorStop(1, 'rgba(230, 195, 122, 0.25)');
       ctx.fillStyle = accentGrad;
       ctx.fillRect(cardX + 48, cardY + 46, 56, 3.5);
 

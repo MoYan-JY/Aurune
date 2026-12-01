@@ -224,6 +224,8 @@ export function handleLocalProtocolRequest(
         headers: {
           'Content-Range': `bytes */${fileSize}`,
           'Accept-Ranges': 'bytes',
+          'Access-Control-Allow-Origin': '*',
+          'Cross-Origin-Resource-Policy': 'cross-origin',
         },
       });
     }
@@ -241,6 +243,8 @@ export function handleLocalProtocolRequest(
         'Content-Range': `bytes ${start}-${end}/${fileSize}`,
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'private, max-age=3600',
+        'Access-Control-Allow-Origin': '*',
+        'Cross-Origin-Resource-Policy': 'cross-origin',
       },
     });
   }
@@ -254,6 +258,8 @@ export function handleLocalProtocolRequest(
       'Content-Length': String(fileSize),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=3600',
+      'Access-Control-Allow-Origin': '*',
+      'Cross-Origin-Resource-Policy': 'cross-origin',
     },
   });
 }

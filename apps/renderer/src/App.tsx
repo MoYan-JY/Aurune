@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Command, Maximize2, Minimize2, Minus, SlidersHorizontal, Sparkles, Square, X } from 'lucide-react';
+import { Command, Maximize2, Minimize2, Minus, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
 import { StageBackdrop } from './stage/StageBackdrop';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { StagePage } from './pages/StagePage';
 import { PlayerBar } from './components/PlayerBar';
 import { ScenePanel } from './components/ScenePanel';
+import { MeCenterDrawer } from './components/MeCenterDrawer';
 import { QueueDrawer } from './components/QueueDrawer';
 import { AiCopilotDrawer } from './components/AiCopilotDrawer';
 import { PerformanceHud } from './components/PerformanceHud';
@@ -13,11 +14,20 @@ import { CommandBar } from './command-bar/CommandBar';
 import { LyricPosterModal } from './lyrics/LyricPosterModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 
+function hexToRgbTuple(hex: string): [number, number, number] {
+  const clean = (hex || '#e6c37a').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
+  const n = parseInt(full, 16);
+  if (Number.isNaN(n)) return [230, 195, 122];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+}
+
 export const App: React.FC = () => {
   const bootstrap = usePlayerStore((s) => s.bootstrap);
   const page = usePlayerStore((s) => s.page);
   const playing = usePlayerStore((s) => s.playing);
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
+  const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const commandBarOpen = usePlayerStore((s) => s.commandBarOpen);
   const aiDrawerOpen = usePlayerStore((s) => s.aiDrawerOpen);
@@ -25,10 +35,14 @@ export const App: React.FC = () => {
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
   const autoHideSec = usePlayerStore((s) => s.settings.visual.autoHideControlsSec);
+  const themeAccent = usePlayerStore((s) => s.settings.visual.themeAccent);
+  const glassOpacity = usePlayerStore((s) => s.settings.visual.glassOpacity);
+  const glassBlur = usePlayerStore((s) => s.settings.visual.glassBlur);
   const toasts = usePlayerStore((s) => s.toasts);
 
   const navigate = usePlayerStore((s) => s.navigate);
   const setScenePanelOpen = usePlayerStore((s) => s.setScenePanelOpen);
+  const setMePanelOpen = usePlayerStore((s) => s.setMePanelOpen);
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
   const setCommandBarOpen = usePlayerStore((s) => s.setCommandBarOpen);
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
@@ -47,6 +61,21 @@ export const App: React.FC = () => {
     void bootstrap();
   }, [bootstrap]);
 
+  // Apply user-customizable Black-Gold accent & Clear Transparent Glass CSS tokens live!
+  useEffect(() => {
+    const accent = themeAccent || '#e6c37a';
+    const [r, g, b] = hexToRgbTuple(accent);
+    const sr = Math.min(255, Math.round(r + (255 - r) * 0.45));
+    const sg = Math.min(255, Math.round(g + (255 - g) * 0.45));
+    const sb = Math.min(255, Math.round(b + (255 - b) * 0.45));
+    const root = document.documentElement.style;
+    root.setProperty('--mh-accent', accent);
+    root.setProperty('--mh-accent-rgb', `${r}, ${g}, ${b}`);
+    root.setProperty('--mh-accent-soft', `rgb(${sr}, ${sg}, ${sb})`);
+    root.setProperty('--mh-smoke-alpha', String(typeof glassOpacity === 'number' ? glassOpacity : 0.06));
+    root.setProperty('--mh-glass-blur', `${typeof glassBlur === 'number' ? glassBlur : 8}px`);
+  }, [themeAccent, glassOpacity, glassBlur]);
+
   useEffect(() => {
     const wake = () => {
       lastActivityRef.current = Date.now();
@@ -62,6 +91,7 @@ export const App: React.FC = () => {
         !playing ||
         hoverHoldRef.current ||
         scenePanelOpen ||
+        mePanelOpen ||
         queueOpen ||
         commandBarOpen ||
         aiDrawerOpen ||
@@ -80,7 +110,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, playing, scenePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, autoHideSec]);
+  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, autoHideSec]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -105,6 +135,7 @@ export const App: React.FC = () => {
         e.preventDefault();
         if (commandBarOpen) setCommandBarOpen(false);
         else if (lyricPosterOpen) setLyricPosterOpen(false);
+        else if (mePanelOpen) setMePanelOpen(false);
         else if (scenePanelOpen) setScenePanelOpen(false);
         else if (queueOpen) setQueueOpen(false);
         else if (aiDrawerOpen) setAiDrawerOpen(false);
@@ -132,6 +163,7 @@ export const App: React.FC = () => {
   }, [
     commandBarOpen,
     lyricPosterOpen,
+    mePanelOpen,
     scenePanelOpen,
     queueOpen,
     aiDrawerOpen,
@@ -140,6 +172,7 @@ export const App: React.FC = () => {
     page,
     setCommandBarOpen,
     setLyricPosterOpen,
+    setMePanelOpen,
     setScenePanelOpen,
     setQueueOpen,
     setAiDrawerOpen,
@@ -210,16 +243,10 @@ export const App: React.FC = () => {
               onClick={() => navigate('home')}
             >
               <svg width="32" height="22" viewBox="0 0 36 24" fill="none" aria-hidden="true">
-                <defs>
-                  <linearGradient id="mhNavLogo" x1="2" y1="21" x2="34" y2="3" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#FFFFFF" />
-                    <stop offset="100%" stopColor="#AEAEB2" />
-                  </linearGradient>
-                </defs>
-                <ellipse cx="18" cy="14" rx="16" ry="5" stroke="url(#mhNavLogo)" strokeOpacity="0.35" strokeWidth="1.2" transform="rotate(-10 18 14)" />
+                <ellipse cx="18" cy="14" rx="16" ry="5" stroke="var(--mh-accent)" strokeOpacity="0.45" strokeWidth="1.2" transform="rotate(-10 18 14)" />
                 <path
                   d="M4,21 L13,4 L20,17 L25,9 L32,21"
-                  stroke="url(#mhNavLogo)"
+                  stroke="var(--mh-accent)"
                   strokeWidth="2.5"
                   strokeLinecap="round"
                   strokeLinejoin="round"
@@ -230,7 +257,7 @@ export const App: React.FC = () => {
                   fontWeight: 500,
                   fontSize: 18,
                   letterSpacing: 2.2,
-                  color: '#f5f5f7',
+                  color: 'var(--mh-accent-soft)',
                 }}
               >
                 MELOHARBOR
@@ -268,22 +295,38 @@ export const App: React.FC = () => {
               onClick={() => setCommandBarOpen(true)}
               title="全局命令条 (Ctrl+K)"
             >
-              <Command size={13} color="#e5e5ea" /> Ctrl+K
+              <Command size={13} color="var(--mh-accent)" /> Ctrl+K
             </button>
             <button
               data-testid="nav-ai-copilot"
               className={`mh-btn ${aiDrawerOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 12, color: '#f5f5f7' }}
+              style={{ fontSize: 12, color: 'var(--mh-accent-soft)' }}
               onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
             >
-              <Sparkles size={13} /> AI 副驾
+              <Sparkles size={13} color="var(--mh-accent)" /> AI 副驾
             </button>
             <button
               data-testid="nav-scene-panel"
               className={`mh-btn ${scenePanelOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ fontSize: 12 }}
               onClick={() => setScenePanelOpen(!scenePanelOpen)}
             >
               <SlidersHorizontal size={13} /> 空间调景
+            </button>
+            <button
+              data-testid="nav-me-center"
+              className={`mh-btn ${mePanelOpen ? 'mh-btn-active' : ''}`}
+              style={{
+                fontSize: 12,
+                padding: '6px 12px',
+                borderRadius: 999,
+                color: 'var(--mh-accent-soft)',
+                borderColor: 'rgba(var(--mh-accent-rgb), 0.38)',
+              }}
+              onClick={() => setMePanelOpen(!mePanelOpen)}
+              title="我的 · 个人中心、主题调色与全部设置"
+            >
+              <User size={13} color="var(--mh-accent)" /> 我的
             </button>
             <button
               className="mh-btn mh-btn-ghost"
@@ -349,13 +392,14 @@ export const App: React.FC = () => {
 
       {/* Drawers, Command Bar, Poster Modal & Diagnostics HUD */}
       <ScenePanel />
+      <MeCenterDrawer />
       <QueueDrawer />
       <AiCopilotDrawer />
       <CommandBar />
       <LyricPosterModal />
       <PerformanceHud />
 
-      {/* Toast Notifications (placed cleanly at top: 104 so it never overlaps 3D hint pill) */}
+      {/* Toast Notifications (Transparent Black-Gold Glass) */}
       <div
         style={{
           position: 'fixed',
@@ -377,18 +421,18 @@ export const App: React.FC = () => {
               pointerEvents: 'auto',
               padding: '9px 18px',
               borderRadius: 999,
-              background: 'linear-gradient(160deg, rgba(255,255,255,0.16), rgba(46,46,52,0.34))',
-              backdropFilter: 'blur(38px) saturate(195%) brightness(1.16)',
-              WebkitBackdropFilter: 'blur(38px) saturate(195%) brightness(1.16)',
+              background: 'linear-gradient(155deg, rgba(255,255,255,0.08), rgba(10,8,6,0.34))',
+              backdropFilter: 'blur(var(--mh-glass-blur)) saturate(135%)',
+              WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(135%)',
               border:
                 t.tone === 'success'
-                  ? '1px solid rgba(255, 255, 255, 0.36)'
+                  ? '1px solid rgba(var(--mh-accent-rgb), 0.55)'
                   : t.tone === 'warn'
                     ? '1px solid rgba(255, 166, 158, 0.5)'
-                    : '1px solid rgba(255, 255, 255, 0.24)',
-              color: '#ffffff',
+                    : '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+              color: '#fffdf8',
               fontSize: 13,
-              boxShadow: '0 14px 36px rgba(0,0,0,0.52), inset 0 1px 0 rgba(255,255,255,0.34)',
+              boxShadow: '0 14px 36px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.22)',
               cursor: 'pointer',
             }}
           >
