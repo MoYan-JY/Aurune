@@ -76,32 +76,32 @@ function renderMeloHarborIconRgba(size) {
       if (dist <= 0.8) {
         const aa = Math.max(0, Math.min(1, 0.8 - dist));
         const gradT = y / size;
-        const r = Math.round(18 - gradT * 10);
-        const g = Math.round(35 - gradT * 18);
-        const b = Math.round(48 - gradT * 22);
+        const r = Math.round(11 + gradT * 10);
+        const g = Math.round(18 + gradT * 4);
+        const b = Math.round(44 - gradT * 16);
         blendPx(x, y, r, g, b, aa);
         if (dist > -Math.max(1.2, size * 0.028)) {
-          blendPx(x, y, 241, 201, 155, aa * 0.52);
+          blendPx(x, y, 124, 232, 255, aa * 0.62);
         }
       }
     }
   }
 
-  // Soft golden lighthouse glow behind peak
+  // Soft cyan-violet quantum glow behind peak
   const peakX = size * 0.41;
   const peakY = size * 0.27;
-  const glowR = size * 0.34;
+  const glowR = size * 0.36;
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
       const d = Math.hypot(x - peakX, y - peakY);
       if (d < glowR) {
-        const falloff = Math.pow(1 - d / glowR, 2.2) * 0.28;
-        blendPx(x, y, 245, 208, 152, falloff);
+        const falloff = Math.pow(1 - d / glowR, 2.1) * 0.34;
+        blendPx(x, y, 120, 214, 255, falloff);
       }
     }
   }
 
-  // Original MeloHarbor Mountain-Beacon stroke: M0,49 L24,2 44,42 56,19 72,49
+  // Spatial Peak + Orbit Crest
   const pts = [
     [0.17, 0.71],
     [0.41, 0.27],
@@ -119,25 +119,29 @@ function renderMeloHarborIconRgba(size) {
       const px = x0 + (x1 - x0) * t;
       const py = y0 + (y1 - y0) * t;
       const rad = Math.ceil(strokeR + 1.5);
+      const gradX = px / size;
+      const sr = Math.round(112 + gradX * 68);
+      const sg = Math.round(234 - gradX * 82);
+      const sb = 255;
       for (let dy = -rad; dy <= rad; dy++) {
         for (let dx = -rad; dx <= rad; dx++) {
           const d = Math.hypot(dx, dy);
           if (d <= strokeR + 0.9) {
             const aa = Math.max(0, Math.min(1, strokeR + 0.9 - d));
-            blendPx(px + dx, py + dy, 244, 208, 160, aa);
+            blendPx(px + dx, py + dy, sr, sg, sb, aa);
           }
         }
       }
     }
   }
 
-  // Luminous ivory beacon dot at summit
+  // Luminous starlight beacon dot at summit
   const dotR = Math.max(1.3, size * 0.038);
   for (let dy = -Math.ceil(dotR + 2); dy <= Math.ceil(dotR + 2); dy++) {
     for (let dx = -Math.ceil(dotR + 2); dx <= Math.ceil(dotR + 2); dx++) {
       const d = Math.hypot(dx, dy);
       if (d <= dotR + 0.8) {
-        blendPx(peakX + dx, peakY + dy, 255, 245, 218, Math.max(0, Math.min(1, dotR + 0.8 - d)));
+        blendPx(peakX + dx, peakY + dy, 238, 250, 255, Math.max(0, Math.min(1, dotR + 0.8 - d)));
       }
     }
   }

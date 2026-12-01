@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Disc,
@@ -273,7 +273,7 @@ export const LibraryPage: React.FC = () => {
                   gap: 8,
                   padding: '0 12px',
                   borderRadius: 10,
-                  background: isCurrent ? 'rgba(241, 201, 155, 0.14)' : 'transparent',
+                  background: isCurrent ? 'rgba(124, 232, 255, 0.14)' : 'transparent',
                   opacity: isMissing ? 0.5 : 1,
                   fontSize: 13,
                 }}
@@ -291,11 +291,11 @@ export const LibraryPage: React.FC = () => {
                   }
                   title="播放"
                 >
-                  <Play size={13} color={isCurrent ? '#f1c99b' : '#ddd'} />
+                  <Play size={13} color={isCurrent ? '#7ce8ff' : '#ddd'} />
                 </button>
 
                 <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <span style={{ color: isCurrent ? '#ffe7bc' : '#f3edde', fontWeight: isCurrent ? 600 : 400 }}>
+                  <span style={{ color: isCurrent ? '#9eeeff' : '#f3edde', fontWeight: isCurrent ? 600 : 400 }}>
                     {t.title}
                   </span>
                   {t.localLosslessMatchId && (
@@ -342,7 +342,7 @@ export const LibraryPage: React.FC = () => {
                   {t.album}
                 </div>
 
-                <div style={{ fontSize: 11, color: t.audioSpec.lossless ? '#f1c99b' : 'var(--mh-mist)' }}>
+                <div style={{ fontSize: 11, color: t.audioSpec.lossless ? '#7ce8ff' : 'var(--mh-mist)' }}>
                   {t.source !== 'local' ? `${t.source.toUpperCase()} · ` : ''}
                   {t.audioSpec.codec}
                   {t.audioSpec.bitDepth ? ` ${t.audioSpec.bitDepth}b` : ''}
@@ -359,7 +359,7 @@ export const LibraryPage: React.FC = () => {
                     onClick={() => void toggleFavorite(t.trackId)}
                     title="收藏/取消收藏"
                   >
-                    <Heart size={13} fill={t.isFavorite ? '#f1c99b' : 'none'} color={t.isFavorite ? '#f1c99b' : '#bbb'} />
+                    <Heart size={13} fill={t.isFavorite ? '#7ce8ff' : 'none'} color={t.isFavorite ? '#7ce8ff' : '#bbb'} />
                   </button>
                   <button
                     className="mh-btn mh-btn-ghost"
@@ -410,7 +410,7 @@ export const LibraryPage: React.FC = () => {
         <div style={{ display: 'grid', gridTemplateColumns: '204px 1fr', gap: 18, height: '100%' }}>
           {/* Left Library Sidebar */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderRight: '1px solid rgba(255,255,255,0.08)', paddingRight: 12 }}>
-            <div style={{ fontSize: 18, fontWeight: 600, color: '#fff3d7', marginBottom: 6 }}>音乐大脑</div>
+            <div style={{ fontSize: 18, fontWeight: 600, color: '#eef6ff', marginBottom: 6 }}>音乐大脑</div>
             {navItems.map((item) => (
               <button
                 key={item.id}
@@ -464,7 +464,7 @@ export const LibraryPage: React.FC = () => {
                       width: '100%',
                       padding: '8px 12px 8px 34px',
                       borderRadius: 10,
-                      border: '1px solid rgba(255, 243, 215, 0.18)',
+                      border: '1px solid rgba(145, 204, 255, 0.18)',
                       background: 'rgba(10, 18, 25, 0.65)',
                       color: '#fff',
                       fontSize: 13,
@@ -495,7 +495,7 @@ export const LibraryPage: React.FC = () => {
                   </button>
                 )}
                 {scanProgress && (
-                  <span style={{ fontSize: 12, color: '#f1c99b' }}>
+                  <span style={{ fontSize: 12, color: '#7ce8ff' }}>
                     扫描中 {scanProgress.scanned}/{scanProgress.total}
                   </span>
                 )}
@@ -527,7 +527,7 @@ export const LibraryPage: React.FC = () => {
                       textAlign: 'left',
                       padding: 12,
                       borderRadius: 14,
-                      border: '1px solid rgba(255, 243, 215, 0.14)',
+                      border: '1px solid rgba(145, 204, 255, 0.14)',
                       background: 'linear-gradient(155deg, rgba(28,44,56,0.55), rgba(12,20,28,0.72))',
                       color: '#f3edde',
                       cursor: 'pointer',
@@ -540,14 +540,14 @@ export const LibraryPage: React.FC = () => {
                         borderRadius: 10,
                         marginBottom: 10,
                         background:
-                          'radial-gradient(circle at 35% 30%, rgba(241,201,155,0.34), rgba(14,28,38,0.92))',
+                          'radial-gradient(circle at 35% 30%, rgba(124, 232, 255,0.34), rgba(14,28,38,0.92))',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         overflow: 'hidden',
                       }}
                     >
-                      <Disc size={44} color="rgba(241, 201, 155, 0.62)" />
+                      <Disc size={44} color="rgba(124, 232, 255, 0.62)" />
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {al.album}
@@ -571,7 +571,7 @@ export const LibraryPage: React.FC = () => {
                     onClick={() => setSelectedArtist(ar.artist)}
                   >
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ar.artist}</span>
-                    <span style={{ fontSize: 11, color: '#f1c99b' }}>{ar.count} 首</span>
+                    <span style={{ fontSize: 11, color: '#7ce8ff' }}>{ar.count} 首</span>
                   </button>
                 ))}
               </div>
@@ -607,7 +607,7 @@ export const LibraryPage: React.FC = () => {
                     onClick={() => setSelectedFolder(f.folder)}
                   >
                     <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <FolderOpen size={15} color="#f1c99b" />
+                      <FolderOpen size={15} color="#7ce8ff" />
                       {f.folder}
                     </span>
                     <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>{f.count} 首</span>
@@ -659,7 +659,7 @@ export const LibraryPage: React.FC = () => {
                         borderRadius: 10,
                         background:
                           selectedPlaylistId === pl.playlistId
-                            ? 'rgba(241, 201, 155, 0.16)'
+                            ? 'rgba(124, 232, 255, 0.16)'
                             : 'rgba(255,255,255,0.04)',
                         cursor: 'pointer',
                       }}
@@ -730,7 +730,7 @@ export const LibraryPage: React.FC = () => {
                           borderRadius: 14,
                           border: acc?.loggedIn
                             ? '1px solid rgba(114, 210, 178, 0.45)'
-                            : '1px solid rgba(255, 243, 215, 0.14)',
+                            : '1px solid rgba(145, 204, 255, 0.14)',
                           background: 'rgba(12, 22, 30, 0.62)',
                           display: 'flex',
                           flexDirection: 'column',
@@ -837,9 +837,9 @@ export const LibraryPage: React.FC = () => {
                           }}
                         >
                           <div>
-                            <span style={{ color: '#fff3d7' }}>{t.title}</span>
+                            <span style={{ color: '#eef6ff' }}>{t.title}</span>
                             <span style={{ color: 'var(--mh-text-muted)', marginLeft: 8 }}>{t.artist}</span>
-                            <span style={{ fontSize: 11, color: '#f1c99b', marginLeft: 8 }}>
+                            <span style={{ fontSize: 11, color: '#7ce8ff', marginLeft: 8 }}>
                               [{t.source.toUpperCase()}]
                             </span>
                             {t.localLosslessMatchId && (
@@ -932,7 +932,7 @@ export const LibraryPage: React.FC = () => {
           onClick={() => setEditingTrack(null)}
         >
           <MeloGlass dense style={{ width: 420, padding: 22 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 14, color: '#fff3d7' }}>
+            <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 14, color: '#eef6ff' }}>
               编辑标签与封面
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -971,7 +971,7 @@ export const LibraryPage: React.FC = () => {
                   替换自定义封面…
                 </button>
                 {editCoverPath && (
-                  <span style={{ fontSize: 11, color: '#f1c99b', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                  <span style={{ fontSize: 11, color: '#7ce8ff', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     已选新封面
                   </span>
                 )}

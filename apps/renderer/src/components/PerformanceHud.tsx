@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+﻿import React, { useEffect, useState } from 'react';
 import { Activity, Trash2, X } from 'lucide-react';
 import type { PerformanceTelemetry } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
@@ -74,7 +74,7 @@ export const PerformanceHud: React.FC = () => {
 
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, color: '#dce6e8' }}>
         <div>实时帧率</div>
-        <div style={{ textAlign: 'right', color: fps >= 55 ? '#9ee8d2' : '#f1c99b', fontWeight: 600 }}>
+        <div style={{ textAlign: 'right', color: fps >= 55 ? '#9ee8d2' : '#7ce8ff', fontWeight: 600 }}>
           {fps} FPS ({frameMs} ms)
         </div>
         <div>画质档位</div>
@@ -82,7 +82,7 @@ export const PerformanceHud: React.FC = () => {
         <div>总工作集内存</div>
         <div style={{ textAlign: 'right' }}>{tel?.memoryRssMb ?? '--'} MB</div>
         <div>视频硬解活跃</div>
-        <div style={{ textAlign: 'right', color: tel?.videoDecodingActive ? '#f1c99b' : '#9ee8d2' }}>
+        <div style={{ textAlign: 'right', color: tel?.videoDecodingActive ? '#7ce8ff' : '#9ee8d2' }}>
           {tel?.videoDecodingActive ? '活跃解码' : '0% 已停算'}
         </div>
         <div>渲染自愈次数</div>

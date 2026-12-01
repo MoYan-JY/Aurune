@@ -483,7 +483,7 @@ function createMountainBeaconIcon(size = 32) {
       const d = Math.hypot(x - cx + 0.5, y - cy + 0.5);
       if (d <= radius) {
         const edge = Math.min(1, radius - d + 0.5);
-        setPx(x, y, 16, 30, 40, edge * 245);
+        setPx(x, y, 7, 13, 30, edge * 250);
       }
     }
   }
@@ -509,7 +509,7 @@ function createMountainBeaconIcon(size = 32) {
           const dist = Math.hypot(dx, dy);
           if (dist <= thickness) {
             const aa = Math.max(0, 1 - Math.max(0, dist - (thickness - 0.8)));
-            setPx(px + dx, py + dy, 241, 201, 155, aa * 255);
+            setPx(px + dx, py + dy, 124, 232, 255, aa * 255);
           }
         }
       }
@@ -932,8 +932,8 @@ function createMainWindow() {
     minHeight: 620,
     frame: false,
     show: false,
-    backgroundColor: "#080E14",
-    title: "\u97F3\u6808 MeloHarbor",
+    backgroundColor: "#03050c",
+    title: "\u97F3\u6808 MeloHarbor \xB7 3D Spatial",
     icon: nativeCtrl.getAppIcon(),
     webPreferences: {
       preload: import_node_path3.default.join(__dirname, "preload.cjs"),

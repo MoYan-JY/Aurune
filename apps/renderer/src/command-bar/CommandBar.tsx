@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Command, Flame, Moon, Music, Orbit, Search, Sparkles, Waves, Monitor, Activity } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 import { MeloGlass } from '../glass/MeloGlass';
@@ -95,7 +95,7 @@ export const CommandBar: React.FC = () => {
       {
         id: 'sleep-30',
         label: '开启睡眠定时：30 分钟后 10 秒渐弱暂停',
-        icon: <Moon size={14} color="#f1c99b" />,
+        icon: <Moon size={14} color="#7ce8ff" />,
         run: () => setSleepTimer('minutes', 30),
       },
       {
@@ -107,7 +107,7 @@ export const CommandBar: React.FC = () => {
       {
         id: 'overlay-mini',
         label: '开关迷你悬浮胶囊窗',
-        icon: <Monitor size={14} color="#f1c99b" />,
+        icon: <Monitor size={14} color="#7ce8ff" />,
         run: () => toggleMiniCapsule(),
       },
       {
@@ -156,7 +156,7 @@ export const CommandBar: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingBottom: 12, borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
-          <Command size={16} color="#f1c99b" />
+          <Command size={16} color="#7ce8ff" />
           <input
             ref={inputRef}
             data-testid="command-bar-input"
@@ -182,7 +182,7 @@ export const CommandBar: React.FC = () => {
               flex: 1,
               background: 'transparent',
               border: 'none',
-              color: '#fff6e2',
+              color: '#f2f7ff',
               fontSize: 15,
               outline: 'none',
             }}
@@ -199,7 +199,7 @@ export const CommandBar: React.FC = () => {
               style={{ justifyContent: 'flex-start', padding: '10px 12px', textAlign: 'left' }}
               onClick={() => void askAiCopilot(query.trim())}
             >
-              <Sparkles size={15} color="#f1c99b" />
+              <Sparkles size={15} color="#7ce8ff" />
               <span>交给 AI 听歌副驾 2.0：「{query.trim()}」</span>
             </button>
           )}
@@ -227,7 +227,7 @@ export const CommandBar: React.FC = () => {
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Music size={13} color="#f1c99b" />
+                    <Music size={13} color="#7ce8ff" />
                     <span>{t.title}</span>
                   </span>
                   <span style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
