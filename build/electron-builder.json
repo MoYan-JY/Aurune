@@ -1,0 +1,60 @@
+{
+  "appId": "com.meloharbor.player",
+  "productName": "MeloHarbor",
+  "copyright": "Copyright © 2026 MeloHarbor",
+  "electronVersion": "36.9.5",
+  "directories": {
+    "app": "D:\\AI-My Player\\MeloHarbor-Next\\build\\stage-app",
+    "output": "D:\\AI-My Player\\MeloHarbor-Next\\release"
+  },
+  "asar": true,
+  "files": [
+    "desktop/**/*",
+    "package.json"
+  ],
+  "extraResources": [
+    {
+      "from": "D:\\AI-My Player\\MeloHarbor-Next\\apps\\core-service\\dist",
+      "to": "core-service"
+    },
+    {
+      "from": "D:\\AI-My Player\\MeloHarbor-Next\\apps\\renderer\\dist",
+      "to": "renderer"
+    },
+    {
+      "from": "D:\\AI-My Player\\MeloHarbor-Next\\assets",
+      "to": "assets"
+    }
+  ],
+  "win": {
+    "icon": "D:\\AI-My Player\\MeloHarbor-Next\\build\\icon.ico",
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      },
+      {
+        "target": "zip",
+        "arch": [
+          "x64"
+        ]
+      }
+    ],
+    "artifactName": "MeloHarbor-${version}-Windows-Portable.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "perMachine": false,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "音栈 MeloHarbor",
+    "uninstallDisplayName": "音栈 MeloHarbor 1.0.0",
+    "deleteAppDataOnUninstall": false,
+    "artifactName": "MeloHarbor-Setup-${version}.${ext}",
+    "installerIcon": "D:\\AI-My Player\\MeloHarbor-Next\\build\\icon.ico",
+    "uninstallerIcon": "D:\\AI-My Player\\MeloHarbor-Next\\build\\icon.ico"
+  }
+}
