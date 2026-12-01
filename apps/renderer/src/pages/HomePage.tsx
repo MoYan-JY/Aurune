@@ -3,13 +3,14 @@ import {
   Atom,
   Clock,
   Command,
+  Disc3,
   Heart,
+  ImagePlus,
   Music,
   Orbit,
   Play,
   Sparkles,
   Waves,
-  Disc3,
 } from 'lucide-react';
 import type { StartidePreset } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
@@ -35,6 +36,7 @@ export const HomePage: React.FC = () => {
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
+  const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const setCommandBarOpen = usePlayerStore((s) => s.setCommandBarOpen);
   const askAiCopilot = usePlayerStore((s) => s.askAiCopilot);
 
@@ -167,6 +169,15 @@ export const HomePage: React.FC = () => {
               onClick={() => void enterListening()}
             >
               <Play size={15} fill="#050914" /> 进入 3D 空间舞台
+            </button>
+
+            <button
+              data-testid="home-import-bg-btn"
+              className="mh-btn"
+              style={{ padding: '10px 15px', fontSize: 13 }}
+              onClick={() => void pickBackgroundImage()}
+            >
+              <ImagePlus size={14} color="#a78bfa" /> 导入自己的背景图
             </button>
 
             <button

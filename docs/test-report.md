@@ -30,23 +30,23 @@
 
 全部测试在隔离临时 `--user-data-dir` 下运行，零触碰用户真实配置与旧版 `session.xml`：
 
-1. **PASS 1**：冷启动与山形灯塔启动壳（窗体 1.09s 就绪），自动导入原创内置曲目并渲染港湾主页 Hero《灯塔来信》。
+1. **PASS 1**：冷启动与深空星穹启动壳就绪，全屏 WebGL2 交互式 3D 空间粒子宇宙启动，自动导入原创内置曲目并渲染主页（含「导入自己的背景图」快捷入口）。
 2. **PASS 2**：M1 曲库/队列彻底解耦（清空队列后曲库 3 首歌仍在）、拼音首字母搜索 `sjhs` 命中《山涧回声》、专辑墙与港湾立体唱片架渲染、M3 多平台严格顺序 `1. 网易云音乐 → 2. 酷狗音乐 → 3. QQ 音乐`。
-3. **PASS 3**：双 Deck 音频实时播放、同步 LRC 歌词显示、连续快速切歌 8 次防 `playbackEpoch` 竞态零报错。
-4. **PASS 4**：持久化共享舞台跨「主页 → 曲库 → 舞台」DOM 与视频实例零重建、双缓冲 `<video>` 双重强制静音（`muted === true, volume === 0` 严格 0 漏音）、打开调景面板触发景深呼吸模糊（`data-dof="true"`）、GPU `backdrop-filter` 实时液态玻璃生效、四场景（海湾 / 星潮 3D / 流光 / 暗室）顺滑切换、暗室自动停算视频解码（所有 `<video>` `paused === true`）。
+3. **PASS 3**：WebGL 原生 3D 空间歌词与粒子**分离交互**验证（`分离交互 → 空间联动 → 锁定歌词` 循环切换）、**10 种 3D 粒子形态**切换（星云涡旋、量子星核、DNA 双螺旋、极光星带、黑洞吸积盘、星河瀑布、赛博矩阵、潮汐星环、声波地形、封面微粒浮雕）、**右侧大封面 3D 黑胶版式**验证、**歌词海报卡 20 句选句上限**验证、连续快速切歌 8 次防 `playbackEpoch` 竞态零报错。
+4. **PASS 4**：场景切换防歌词重复回归验证（星河流动 → 自选背景/视频无文件回退时，WebGL 3D 歌词与 DOM 歌词通过 `isWebGL3DLyricsActive` 严格互斥，零重复）、非 3D 场景下的右侧大封面黑胶 2 栏版式、双缓冲 `<video>` 双重强制静音（`muted === true, volume === 0` 严格 0 漏音）与图片/视频上层叠加 3D 粒子、调景面板景深呼吸模糊（`data-dof="true"`）、暗室自动停算视频解码。
 5. **PASS 5**：`Ctrl + K` 全局玻璃命令条呼出 → 输入「等这首播完，接一首人声少一点的」→ AI 听歌副驾 2.0 经 `Playability Gate` 展示真实本地无损候选与透明中文理由 → 应用「本曲后播放」→ 「一键撤销本次 AI 安排」。
-6. **PASS 6**：重启 Electron 实例（复用隔离目录）后，视觉场景与用户配置 100% 持久恢复，全程 **0 例 `pageerror`**。
+6. **PASS 6**：重启 Electron 实例（复用隔离目录）后，3D 粒子形态（`quantum_sphere`）与用户配置 100% 持久恢复，全程 **0 例 `pageerror`**。
 
 ---
 
 ## 4. 打包后实机二进制冒烟与双轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`（ASAR + `resources/core-service/index.mjs` + `resources/renderer/` + `resources/assets/`），在隔离目录中成功拉起 `UtilityProcess`、打开 SQLite WAL、进入舞台并渲染同步歌词《港湾还亮着一盏灯》，**0 异常报错**。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`（ASAR + `resources/core-service/index.mjs` + `resources/renderer/` + `resources/assets/`），在隔离目录中完成主页 3D 粒子、10 种形态弹窗、分离交互三态切换、右侧大封面黑胶、20 句海报卡、图片导入双入口（舞台背景图 / 当前歌曲封面）、以及「星河流动 → 自选背景」零歌词重复全项验证，**0 异常报错**。
 - **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
-  - `release/MeloHarbor-Setup-1.0.0.exe`（92.00 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `A73EDD2C08858F339958F1A4C183BCD3FF1AA2AB85058D50C651445CBB4D49FC`
-  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.46 MB，绿色便携免安装包）  
-    `SHA-256`: `82C3BF9A15E354D950B00166F51CC581C2FCA92F4E133039712DEBA5C0DA6B88`
+  - `release/MeloHarbor-Setup-1.0.0.exe`（92.01 MB，NSIS 自定义安装/卸载包）  
+    `SHA-256`: `3D8CB66B8714C937C93115740664583CAD7E40CF86A0C963CE394913090B0F1F`
+  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.47 MB，绿色便携免安装包）  
+    `SHA-256`: `E0144EBABBC88B0D1BD6F3152780A8B7CBB0FEEFD3AA3B2D3EE9D561854DEC67`
 
 ---
 

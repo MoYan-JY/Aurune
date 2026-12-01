@@ -1,16 +1,27 @@
 import React, { useEffect, useState } from 'react';
+import type { VisualSettings } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { DualVideoWallpaper } from './DualVideoWallpaper';
 import { SpatialParticleUniverse } from './SpatialParticleUniverse';
 import { AmbientSilkShader } from './AmbientSilkShader';
 
 /**
- * Persistent Shared 3D Spatial Stage Backdrop:
- * Mounted ONCE at app root — NEVER unmounts when navigating Home / Library / Stage
- * or switching tracks!
- * Default & Primary Background: Interactive 3D Spatial Particle Universe (with native 3D Lyrics on Stage).
- * Custom local video / Wallpaper Engine / Silk / OLED Darkroom remain available on demand.
+ * SINGLE SOURCE OF TRUTH shared between StageBackdrop and LyricStage!
+ * Guarantees WebGL 3D lyrics and DOM lyrics NEVER render simultaneously (eliminates duplicate lyrics bug).
  */
+export function isWebGL3DLyricsActive(visual: VisualSettings): boolean {
+  if (visual.scene === 'startide') return true;
+  if (visual.scene === 'harbor') {
+    const hasCustomMedia =
+      visual.backdropType === 'builtin_video' ||
+      Boolean(visual.backdropPath && visual.backdropPath.trim());
+    // If user switched to custom media without choosing a file yet, OR explicitly overlays 3D particles on their photo/video:
+    if (!hasCustomMedia) return true;
+    return Boolean(visual.overlayParticlesOnCustom);
+  }
+  return false;
+}
+
 export const StageBackdrop: React.FC = () => {
   const page = usePlayerStore((s) => s.page);
   const visual = usePlayerStore((s) => s.settings.visual);
@@ -30,19 +41,23 @@ export const StageBackdrop: React.FC = () => {
   const isCustomMediaScene = visual.scene === 'harbor';
   const isSilkScene = visual.scene === 'silk';
   const isDarkroomScene = visual.scene === 'darkroom';
-  const isSpatial3DScene = visual.scene === 'startide';
+  const hasCustomMedia =
+    isCustomMediaScene &&
+    (visual.backdropType === 'builtin_video' ||
+      Boolean(visual.backdropPath && visual.backdropPath.trim()));
 
-  // Resolve optional custom video/image/WE media only when user explicitly selects custom media mode
+  const webglActive = isWebGL3DLyricsActive(visual);
+  const transparentParticleOverlay = hasCustomMedia && webglActive;
+
   useEffect(() => {
-    if (!isCustomMediaScene) return;
+    if (!hasCustomMedia) {
+      setResolvedMediaUrl('');
+      return;
+    }
     let cancelled = false;
     const resolve = async () => {
       if (visual.backdropType === 'builtin_video') {
         setResolvedMediaUrl(builtinAssets.harborVideo);
-        return;
-      }
-      if (!visual.backdropPath) {
-        setResolvedMediaUrl('');
         return;
       }
       const url = await window.meloharbor.toLocalMediaUrl(visual.backdropPath);
@@ -52,17 +67,16 @@ export const StageBackdrop: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [isCustomMediaScene, visual.backdropType, visual.backdropPath, builtinAssets]);
+  }, [hasCustomMedia, visual.backdropType, visual.backdropPath, builtinAssets]);
 
-  // Keep adaptive smoke balanced for deep cosmic 3D universe
   useEffect(() => {
-    if (isSpatial3DScene || isDarkroomScene) {
+    if (!hasCustomMedia) {
       setBackdropLuminance(0.16);
     }
-  }, [isSpatial3DScene, isDarkroomScene, setBackdropLuminance]);
+  }, [hasCustomMedia, setBackdropLuminance]);
 
   const isVideoBackdrop =
-    isCustomMediaScene &&
+    hasCustomMedia &&
     (visual.backdropType === 'builtin_video' ||
       visual.backdropType === 'video' ||
       (visual.backdropType === 'wallpaper_engine' &&
@@ -77,39 +91,27 @@ export const StageBackdrop: React.FC = () => {
       data-scene={visual.scene}
       data-dof={dofActive ? 'true' : 'false'}
     >
-      {/* 1. Primary Default: Interactive 3D Spatial Particle Universe + Native 3D Spatial Lyrics */}
-      {isSpatial3DScene && (
-        <SpatialParticleUniverse
-          preset={visual.startidePreset}
-          active={!windowMinimized}
-          showLyricsIn3D={page === 'stage'}
-          motion={visual.motion}
-          qualityTier={visual.qualityTier}
-          coverImageUrl={currentCoverUrl || ''}
-        />
-      )}
-
-      {/* 2. Optional Custom Muted Video / Wallpaper Engine / Image Background */}
-      {isCustomMediaScene && (
+      {/* Layer 1: Custom User Photo / Muted Video / Wallpaper Engine (when chosen) */}
+      {hasCustomMedia && resolvedMediaUrl && (
         <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-          {isVideoBackdrop && resolvedMediaUrl ? (
+          {isVideoBackdrop ? (
             <DualVideoWallpaper
               videoUrl={resolvedMediaUrl}
-              active={isCustomMediaScene && !windowMinimized}
+              active={!windowMinimized}
               focusX={visual.backdropFocusX}
               focusY={visual.backdropFocusY}
               portraitBlurFill={visual.portraitBlurFill}
               onFallbackImage={() => {
-                pushToast('自定义视频读取失败，已切换回 3D 粒子空间', 'warn');
+                pushToast('自定义视频读取失败，已切回 3D 粒子宇宙', 'warn');
                 void updateVisualSettings({ scene: 'startide', backdropPath: '' });
               }}
             />
-          ) : resolvedMediaUrl ? (
+          ) : (
             <img
               src={resolvedMediaUrl}
               alt=""
               onError={() => {
-                pushToast('自定义背景图片无法读取，已切换回 3D 粒子空间', 'warn');
+                pushToast('自定义图片读取失败，已切回 3D 粒子宇宙', 'warn');
                 void updateVisualSettings({ scene: 'startide', backdropPath: '' });
               }}
               style={{
@@ -121,20 +123,11 @@ export const StageBackdrop: React.FC = () => {
                 objectPosition: `${Math.round(visual.backdropFocusX * 100)}% ${Math.round(visual.backdropFocusY * 100)}%`,
               }}
             />
-          ) : (
-            <SpatialParticleUniverse
-              preset={visual.startidePreset}
-              active={!windowMinimized}
-              showLyricsIn3D={page === 'stage'}
-              motion={visual.motion}
-              qualityTier={visual.qualityTier}
-              coverImageUrl={currentCoverUrl || ''}
-            />
           )}
         </div>
       )}
 
-      {/* 3. Ambient Silk (Cosmic Cover-Color GPU Fluid Shader) */}
+      {/* Layer 2: Cosmic Silk GPU Fluid Shader */}
       {isSilkScene && (
         <AmbientSilkShader
           active={!windowMinimized}
@@ -144,29 +137,40 @@ export const StageBackdrop: React.FC = () => {
         />
       )}
 
-      {/* 4. Darkroom (True OLED #000000 zero-GPU-cost darkroom) */}
+      {/* Layer 3: OLED Darkroom */}
       {isDarkroomScene && (
         <div
           data-testid="darkroom-stage"
-          style={{
-            position: 'absolute',
-            inset: 0,
-            background: '#000000',
-          }}
+          style={{ position: 'absolute', inset: 0, background: '#000000' }}
         />
       )}
 
-      {/* Subtle user dim overlay (never blocks 3D pointer interaction) */}
+      {/* Subtle Dim Veil behind 3D Particles & Lyrics */}
       {!isDarkroomScene && visual.dim > 0.06 && (
         <div
           style={{
             position: 'absolute',
             inset: 0,
             background: '#030612',
-            opacity: isSpatial3DScene ? visual.dim * 0.45 : visual.dim,
+            opacity: hasCustomMedia ? visual.dim : visual.dim * 0.42,
             pointerEvents: 'none',
             transition: 'opacity 220ms ease',
           }}
+        />
+      )}
+
+      {/* Layer 4: Persistent Interactive 3D Spatial Particle Universe + Native 3D Lyrics
+          (Rendered either full-screen opaque in 'startide' OR transparent overlay over user's photo/video!) */}
+      {webglActive && (
+        <SpatialParticleUniverse
+          preset={visual.startidePreset}
+          active={!windowMinimized}
+          showLyricsIn3D={page === 'stage'}
+          interactionMode={visual.interactionMode || 'split'}
+          transparentBg={transparentParticleOverlay}
+          motion={visual.motion}
+          qualityTier={visual.qualityTier}
+          coverImageUrl={currentCoverUrl || ''}
         />
       )}
     </div>
