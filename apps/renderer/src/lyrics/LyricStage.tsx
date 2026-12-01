@@ -335,7 +335,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   }}
                 >
                   {currentCoverUrl ? (
-                    <img src={currentCoverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                    <img
+                      src={currentCoverUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                    />
                   ) : (
                     <Disc3 size={38} color="var(--mh-accent)" />
                   )}
@@ -364,6 +369,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   <img
                     src={currentCoverUrl}
                     alt={currentTrack?.title || '专辑封面'}
+                    referrerPolicy="no-referrer"
                     style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                   />
                 ) : (
@@ -553,7 +559,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           </button>
         )}
 
-        {/* 3. Layout Switcher (Panoramic vs Right-Side Large Cover + Vinyl) */}
+        {/* 3. Layout Switcher (Panoramic Lyrics vs Vinyl View) */}
         <button
           data-testid="stage-layout-toggle"
           className={`mh-btn mh-btn-ghost ${visual.stageLayout === 'vinyl' ? 'mh-btn-active' : ''}`}
@@ -563,10 +569,10 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               stageLayout: visual.stageLayout === 'panoramic' ? 'vinyl' : 'panoramic',
             })
           }
-          title="切换全屏 3D 歌词 / 右侧大封面黑胶版式"
+          title="切换全景歌词 / 黑胶视图"
         >
           {visual.stageLayout === 'panoramic' ? <Disc3 size={13} /> : <AlignCenter size={13} />}
-          {visual.stageLayout === 'panoramic' ? '右侧大封面黑胶' : '全屏空间歌词'}
+          {visual.stageLayout === 'panoramic' ? '黑胶视图' : '全景歌词'}
         </button>
 
         {/* 4. Direct Import Image Popover (Background Image OR Song Cover!) */}

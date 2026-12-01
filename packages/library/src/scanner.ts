@@ -154,18 +154,138 @@ export class LibraryScanner {
     return null;
   }
 
+  public async cacheRemoteCoverUrl(remoteUrl: string): Promise<string | null> {
+    if (!remoteUrl || !/^https?:\/\//i.test(remoteUrl)) return null;
+    const normalizedUrl = remoteUrl.replace(/^http:\/\//i, 'https://');
+    const urlHash = crypto.createHash('sha256').update(normalizedUrl).digest('hex').slice(0, 20);
+    for (const ext of ['.jpg', '.png', '.webp']) {
+      const existing = path.join(this.coverCacheDir, `remote_${urlHash}${ext}`);
+      if (fs.existsSync(existing)) return existing;
+    }
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 9000);
+    try {
+      const headers: Record<string, string> = {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+        Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+      };
+      if (/126\.net|163\.com/i.test(normalizedUrl)) {
+        headers.Referer = 'https://music.163.com/';
+      } else if (/kugou\.com/i.test(normalizedUrl)) {
+        headers.Referer = 'https://www.kugou.com/';
+      } else if (/gtimg\.cn|qq\.com/i.test(normalizedUrl)) {
+        headers.Referer = 'https://y.qq.com/';
+      }
+
+      let res = await fetch(normalizedUrl, { headers, signal: ctrl.signal });
+      if (!res.ok && normalizedUrl !== remoteUrl) {
+        res = await fetch(remoteUrl, { headers, signal: ctrl.signal });
+      }
+      if (!res.ok) return null;
+
+      const contentType = (res.headers.get('content-type') || 'image/jpeg').toLowerCase();
+      if (!contentType.includes('image') && !contentType.includes('octet-stream')) return null;
+
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.byteLength < 64 || buf.byteLength > MAX_COVER_BYTES) return null;
+
+      const ext = contentType.includes('png')
+        ? '.png'
+        : contentType.includes('webp')
+          ? '.webp'
+          : '.jpg';
+      const outPath = path.join(this.coverCacheDir, `remote_${urlHash}${ext}`);
+      if (!fs.existsSync(outPath)) {
+        fs.writeFileSync(outPath, buf);
+      }
+      return outPath;
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   public async ensureTrackCover(trackId: string): Promise<Track | null> {
     const track = this.db.getTrackById(trackId);
     if (!track) return null;
+
+    // 1. Remote cover URL (NetEase / KuGou / QQ) -> download & cache locally so meloharbor-local:// serves it CORS-free for 3D Vinyl & Cover Relief!
+    if (track.coverCacheKey && /^https?:\/\//i.test(track.coverCacheKey)) {
+      const cached = await this.cacheRemoteCoverUrl(track.coverCacheKey);
+      if (cached) {
+        return this.db.updateTrackMetadata(trackId, { coverCacheKey: cached }) ?? track;
+      }
+      return track;
+    }
+
+    // 2. Already cached local file
     if (track.coverCacheKey && fs.existsSync(track.coverCacheKey)) {
       return track;
     }
-    if (track.source !== 'local' || !track.filePath || !fs.existsSync(track.filePath)) {
-      return track;
+
+    // 3. Local track missing cover -> extract embedded ID3/FLAC artwork or sidecar cover.jpg
+    if (track.source === 'local' && track.filePath && fs.existsSync(track.filePath)) {
+      const extracted = await this.extractCoverForAudioFile(track.filePath);
+      if (extracted) {
+        return this.db.updateTrackMetadata(trackId, { coverCacheKey: extracted }) ?? track;
+      }
     }
-    const extracted = await this.extractCoverForAudioFile(track.filePath);
-    if (!extracted) return track;
-    return this.db.updateTrackMetadata(trackId, { coverCacheKey: extracted }) ?? track;
+
+    // 4. Fallback: if providerMeta kept a remoteCoverUrl, try caching it
+    const metaUrl =
+      typeof track.providerMeta?.remoteCoverUrl === 'string'
+        ? track.providerMeta.remoteCoverUrl
+        : null;
+    if (metaUrl && /^https?:\/\//i.test(metaUrl)) {
+      const cached = await this.cacheRemoteCoverUrl(metaUrl);
+      if (cached) {
+        return this.db.updateTrackMetadata(trackId, { coverCacheKey: cached }) ?? track;
+      }
+    }
+
+    return track;
+  }
+
+  public async cacheRemoteTrackCovers(
+    maxUniqueUrls = 100
+  ): Promise<{ checked: number; cached: number; coverPaths: string[] }> {
+    const all = this.db.listTracks().tracks;
+    const byUrl = new Map<string, Track[]>();
+    for (const t of all) {
+      if (t.coverCacheKey && /^https?:\/\//i.test(t.coverCacheKey)) {
+        const norm = t.coverCacheKey.replace(/^http:\/\//i, 'https://');
+        const list = byUrl.get(norm) ?? [];
+        list.push(t);
+        byUrl.set(norm, list);
+      }
+    }
+
+    const entries = Array.from(byUrl.entries()).slice(0, maxUniqueUrls);
+    let idx = 0;
+    let cached = 0;
+    const coverPaths: string[] = [];
+
+    const worker = async () => {
+      while (idx < entries.length) {
+        const [url, group] = entries[idx++];
+        const localPath = await this.cacheRemoteCoverUrl(url);
+        if (localPath) {
+          coverPaths.push(localPath);
+          for (const tr of group) {
+            this.db.updateTrackMetadata(tr.trackId, { coverCacheKey: localPath });
+            cached += 1;
+          }
+        }
+      }
+    };
+
+    const workers = Array.from({ length: Math.min(4, Math.max(1, entries.length)) }, () => worker());
+    await Promise.all(workers);
+
+    return { checked: entries.length, cached, coverPaths };
   }
 
   public async rescanMissingCovers(): Promise<{ checked: number; extracted: number; coverPaths: string[] }> {
@@ -184,6 +304,13 @@ export class LibraryScanner {
         extracted += 1;
       }
     }
+
+    // Also cache remote http(s) covers locally so existing NetEase/KuGou/QQ tracks render CORS-free in 3D Vinyl & Album Wall!
+    const remoteRep = await this.cacheRemoteTrackCovers(120);
+    checked += remoteRep.checked;
+    extracted += remoteRep.cached;
+    coverPaths.push(...remoteRep.coverPaths);
+
     return { checked, extracted, coverPaths };
   }
 

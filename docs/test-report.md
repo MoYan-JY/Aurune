@@ -13,7 +13,7 @@
 
 ---
 
-## 2. Vitest 单元与集成测试（6 个套件 · 16 项测试全部通过）
+## 2. Vitest 单元与集成测试（6 个套件 · 17 项测试全部通过）
 
 | 测试文件 | 覆盖里程碑与门禁 | 结果 |
 |---|---|---|
@@ -21,7 +21,7 @@
 | `tests/unit/m0-v0-migrator.test.ts` | 旧版 `session.xml` 全字段无损迁移、原 XML 字节与 mtime 严格只读未改动、自定义壁纸移动后温和回退内置港湾、旧路径重映射 | **2/2 PASS** |
 | `tests/unit/m1-library-and-relocate.test.ts` | SQLite WAL 模式验证、三首歌曲库/队列彻底解耦与跨歌单独立可播、拼音首字母 `sjhs` 瞬时检索、重扫零重复、移动 3 首文件后内容指纹 100% 重定位并保留收藏/多歌单、LRC 双语/罗马音 + YRC/KRC/QRC 逐字解析、Wallpaper Engine 安全过滤（跳过 `web`/`scene` 钩子） | **3/3 PASS** |
 | `tests/unit/m2-meloscene-and-epochs.test.ts` | `.meloscene` 导出严格剔除本机绝对路径与零账号隐私字段、导入完整复现氛围参数、本地港湾听歌日志统计 | **2/2 PASS** |
-| `tests/unit/m3-providers-and-vault.test.ts` | 严格优先级 `netease -> kugou -> qq`、DPAPI 凭据库密文落盘零明文、网易云私密歌单同步、VIP 整曲 vs 30s 试听检测、本地无损优先匹配、Token 过期容错、登出 `accountEpoch++` 与 DB/Vault/Partition 三重零残留清零 | **2/2 PASS** |
+| `tests/unit/m3-providers-and-vault.test.ts` | 严格优先级 `netease -> kugou -> qq`、DPAPI 凭据库密文落盘零明文、网易云 `trackIds` 批拉全量歌曲、酷狗 `KuGoo` 复合 Cookie 解析 + 云歌单（`v7/get_all_list` + `v4/get_list_all_file`）完整导入与多平台并存、远程 `http://` 封面自动下载本地缓存、VIP 整曲 vs 30s 试听检测、本地无损优先匹配、Token 过期容错、登出 `accountEpoch++` 与 DB/Vault/Partition 三重零残留清零 | **3/3 PASS** |
 | `tests/unit/m4-acoustic-and-ai-dj.test.ts` | 纯 TS EBU R128 响度分析（+12 dB 实测 ~12 LU 差值）、纯器乐 vs 居中人声 `Vocalness` 区分、内置《灯塔来信.wav》分析、离线中文意图解析（单曲接歌 & 6 首半小时渐变纯音乐旅程）、强制 `Playability Gate`（零幻觉、拒绝 `trial_only` 与磁盘缺失曲）、`queueEpoch` 并发冲突作废与一键撤销锁 | **3/3 PASS** |
 
 ---
@@ -41,12 +41,12 @@
 
 ## 4. 打包后实机二进制冒烟与双轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证黑金默认主题（`#e6c37a`）、清透透明玻璃（`blur: 8px`、`smoke: 0.06`）、右上角「我的」集成设置中心与主题自由调色、主页 3D 矩阵点击不自动播放且保留自选背景、本地协议跨域头（`Access-Control-Allow-Origin: *`）使 3D 黑胶封面与封面浮雕真图 100% 正常显示、3D 舞台粒子与歌词分离拖动修复、以及重塑后的星际黑洞吸积盘，**0 异常报错**。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程 5s 稳定运行、SQLite WAL 数据库自动初始化、在线与本地专辑封面全链路正常显示（CSP `http:` 放行 + `https://` 升级 + 本地 `covers/` 跨域缓存）、半透体积光黑洞吸积盘（在自选风景照与深空下皆自然融合）、精简文案（「黑胶视图」/「全景歌词」及去除冗余说明）、真正的 3D 立体唱片架 vs 平面网格模式切换，以及网易云/酷狗/QQ 全量歌单曲目拉取，**0 异常报错**。
 - **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
-  - `release/MeloHarbor-Setup-1.0.0.exe`（92.01 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `AF0443754245CBF1373CCD7E38DB025C168E5F358000AA2E095D6D8B89512054`
-  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.47 MB，绿色便携免安装包）  
-    `SHA-256`: `C3F30067A30843A3BC19EDAB7B0769F486DF03A397BC2B0ACC47FFAE3A897A07`
+  - `release/MeloHarbor-Setup-1.0.0.exe`（92.03 MB，NSIS 自定义安装/卸载包）  
+    `SHA-256`: `6CFDBF777CC5CDFD3CED67A8183692DD4D2834234EF5F41182BAA293566A27C2`
+  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.49 MB，绿色便携免安装包）  
+    `SHA-256`: `FA4EC9BE213E52215CD46C0B9FD5926D627D0B48A0F10C2A3A2AE77058B0475D`
 
 ---
 

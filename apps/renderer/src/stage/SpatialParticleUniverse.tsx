@@ -100,6 +100,100 @@ void main() {
 }
 `;
 
+// Volumetric translucent gravitational core shader — blends organically over BOTH dark space AND scenic photos!
+const BLACKHOLE_CORE_VERT = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const BLACKHOLE_CORE_FRAG = `
+uniform float uTime;
+uniform float uBass;
+uniform float uTransparentBg;
+uniform vec3 uAccent;
+varying vec2 vUv;
+
+void main() {
+  vec2 p = (vUv - 0.5) * 2.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+  float ang = atan(p.y, p.x);
+
+  // Subtle relativistic Doppler brightening on approaching left limb
+  float doppler = 0.8 + 0.28 * cos(ang + 0.65);
+
+  // Organic swirling plasma turbulence inside the gravitational photon sphere
+  float swirl1 = 0.5 + 0.5 * sin(ang * 3.0 - uTime * 0.55 + r * 11.0);
+  float swirl2 = 0.5 + 0.5 * cos(ang * 5.0 + uTime * 0.38 - r * 14.0);
+  float plasma = mix(swirl1, swirl2, 0.45);
+
+  // Soft translucent obsidian-indigo gravity well (NEVER a harsh opaque pitch-black sticker!)
+  float wellMask = smoothstep(0.46, 0.08, r);
+  float wellAlpha = wellMask * mix(0.76, 0.46, uTransparentBg);
+
+  // Incandescent double photon ring & gravitational lensing bloom
+  float innerRing = exp(-pow((r - 0.41) * 14.5, 2.0)) * (0.85 + 0.35 * plasma + uBass * 0.22) * doppler;
+  float outerLens = exp(-pow((r - 0.51) * 7.2, 2.0)) * (0.48 + 0.28 * swirl2) * doppler;
+  float corona = smoothstep(0.98, 0.38, r) * (0.24 + 0.14 * plasma);
+
+  // Faint golden dust wisps curving softly across the translucent dark core
+  float innerVeil = wellMask * (0.06 + 0.07 * plasma) * smoothstep(0.04, 0.38, r);
+
+  vec3 colCore = vec3(0.04, 0.03, 0.06) + uAccent * innerVeil * 1.4;
+  vec3 colHot = mix(uAccent, vec3(1.0, 0.96, 0.86), 0.72);
+  vec3 colAmber = mix(vec3(0.86, 0.42, 0.14), uAccent, 0.58);
+
+  vec3 glowCol = colHot * innerRing * 1.25 + colAmber * (outerLens * 0.95 + corona * 0.72);
+  float glowAlpha = clamp(innerRing * 0.92 + outerLens * 0.56 + corona * 0.34, 0.0, 0.92);
+
+  // Smoothly composite translucent core + glowing relativistic photon aura
+  float outAlpha = clamp(max(wellAlpha, glowAlpha) * smoothstep(1.0, 0.84, r), 0.0, 0.94);
+  vec3 finalCol = mix(colCore, glowCol, clamp(glowAlpha * 1.15, 0.0, 1.0));
+  gl_FragColor = vec4(finalCol, outAlpha);
+}
+`;
+
+// Tilted volumetric swirling accretion disk plane (additive plasma streaks + concentric golden bands)
+const BLACKHOLE_DISK_FRAG = `
+uniform float uTime;
+uniform float uBass;
+uniform vec3 uAccent;
+varying vec2 vUv;
+
+void main() {
+  vec2 p = (vUv - 0.5) * 2.0;
+  float r = length(p);
+  if (r < 0.21 || r > 0.98) discard;
+  float ang = atan(p.y, p.x);
+
+  // Multi-arm logarithmic spiral plasma bands
+  float spiralA = 0.5 + 0.5 * sin(ang * 2.0 - log(max(r, 0.05)) * 9.5 - uTime * 0.48);
+  float spiralB = 0.5 + 0.5 * sin(ang * 4.0 - log(max(r, 0.05)) * 14.0 - uTime * 0.32 + 1.4);
+  float rings = 0.5 + 0.5 * sin(r * 34.0 - uTime * 0.4);
+  float density = (0.45 + 0.55 * spiralA) * (0.62 + 0.38 * spiralB) * (0.72 + 0.28 * rings);
+
+  // Radial envelope: luminous inner ISCO edge fading smoothly to gossamer outer wisps
+  float innerFade = smoothstep(0.21, 0.30, r);
+  float outerFade = pow(smoothstep(0.98, 0.28, r), 1.65);
+  float doppler = 0.78 + 0.30 * cos(ang + 0.55);
+
+  float heat = smoothstep(0.86, 0.24, r);
+  vec3 colInner = mix(uAccent, vec3(1.0, 0.95, 0.84), 0.78);
+  vec3 colMid = mix(vec3(0.95, 0.62, 0.24), uAccent, 0.52);
+  vec3 colOuter = vec3(0.55, 0.24, 0.14);
+
+  vec3 col = heat > 0.55
+    ? mix(colMid, colInner, (heat - 0.55) / 0.45)
+    : mix(colOuter, colMid, heat / 0.55);
+
+  float alpha = innerFade * outerFade * density * doppler * (0.46 + uBass * 0.16);
+  gl_FragColor = vec4(col * (0.95 + heat * 0.45), clamp(alpha, 0.0, 0.72));
+}
+`;
+
 interface LyricPlaneSlot {
   mesh: THREE.Mesh;
   material: THREE.MeshBasicMaterial;
@@ -417,56 +511,42 @@ function computeFormationTargets(
         tmpCol.lerpColors(cAccentLight, cAccentDeep, Math.random());
       }
     } else if (preset === 'blackhole_accretion') {
-      // ICONIC INTERSTELLAR GARGANTUA BLACK HOLE:
-      // 1) Tilted swirling luminous Accretion Disk
-      // 2) Upper & Lower Gravitational-Lensed Einstein Light Arches curving over the black Event Horizon!
-      // 3) Subtle vertical polar plasma jets
-      if (i < count * 0.62) {
-        // Primary tilted accretion disk around r = 1.98..8.8
-        const f = i / (count * 0.62);
-        const r = 1.98 + Math.pow(f, 1.55) * 6.8;
-        const a = f * Math.PI * 2 * 37 + (Math.random() - 0.5) * 0.14;
-        const thickness = 0.05 + (r - 1.95) * 0.025;
+      // CINEMATIC LUMINOUS ACCRETION DISK:
+      // 74% multi-arm logarithmic swirling golden-amber accretion disk + 26% curved gravitational-lensing photon arches
+      if (i < count * 0.74) {
+        const f = i / (count * 0.74);
+        const arm = i % 4;
+        const r = 1.65 + Math.pow(f, 1.42) * 7.2;
+        const spiralAngle = Math.log(r) * 2.8 + (arm / 4) * Math.PI * 2 + f * Math.PI * 2 * 18;
+        const jitterA = (Math.random() - 0.5) * (0.28 + (r - 1.6) * 0.045);
+        const a = spiralAngle + jitterA;
+        const thickness = 0.06 + Math.pow((r - 1.6) / 7.2, 1.3) * 0.34;
         const lx = Math.cos(a) * r;
         const ly = (Math.random() - 0.5) * thickness;
         const lz = Math.sin(a) * r;
-        const [ry, rz] = rotatePointX(ly, lz, 0.32);
-        const [rx, ry2] = rotatePointZ(lx, ry, -0.14);
+        const [ry, rz] = rotatePointX(ly, lz, 0.44);
+        const [rx, ry2] = rotatePointZ(lx, ry, -0.16);
         x = rx;
         y = ry2;
         z = rz - 1.4;
-        const heat = Math.max(0, 1 - (r - 1.98) / 5.6);
-        if (heat > 0.62) tmpCol.lerpColors(cAmberHot, cPure, (heat - 0.62) / 0.38);
-        else tmpCol.lerpColors(cAmberDeep, cAmberHot, heat / 0.62);
-      } else if (i < count * 0.9) {
-        // Gravitational-Lensed Upper & Lower Einstein Arches (curves right OVER & UNDER the black sphere!)
-        const isUpper = i % 2 === 0;
-        const rArch = 1.88 + Math.pow(Math.random(), 1.8) * 1.45;
-        // Semicircle in X-Y plane, curving behind the event horizon
-        const theta = (Math.random() * 0.94 + 0.03) * Math.PI;
-        const lx = Math.cos(theta) * rArch * 1.08;
-        const ly = (isUpper ? 1 : -1) * Math.sin(theta) * rArch * (isUpper ? 1.05 : 0.86);
-        const lz = -0.35 - Math.sin(theta) * 0.85 + (Math.random() - 0.5) * 0.16;
-        const [rx, ry] = rotatePointZ(lx, ly, -0.14);
-        x = rx;
-        y = ry;
-        z = lz - 1.4;
-        const edgeHeat = Math.max(0, 1 - (rArch - 1.88) / 1.45);
-        tmpCol.lerpColors(cAmberHot, cPure, edgeHeat * 0.88);
+        const heat = Math.max(0, 1 - (r - 1.65) / 6.4);
+        if (heat > 0.65) tmpCol.lerpColors(cAccentLight, cPure, (heat - 0.65) / 0.35);
+        else if (heat > 0.3) tmpCol.lerpColors(cAmberHot, cAccentLight, (heat - 0.3) / 0.35);
+        else tmpCol.lerpColors(cAmberDeep, cAmberHot, heat / 0.3);
       } else {
-        // Relativistic Polar Plasma Jets
-        const sign = i % 2 === 0 ? 1 : -1;
-        const distY = 2.0 + Math.pow(Math.random(), 0.78) * 6.8;
-        const spread = 0.06 + (distY - 2.0) * 0.055;
-        const a = Math.random() * Math.PI * 2;
-        const lx = Math.cos(a) * spread * Math.random();
-        const ly = sign * distY;
-        const lz = Math.sin(a) * spread * Math.random();
-        const [rx, ry] = rotatePointZ(lx, ly, -0.14);
+        // Upper & Lower Curved Gravitational-Lensing Einstein Photon Halos (harmonious crescent arcs)
+        const isUpper = i % 2 === 0;
+        const rArch = 1.62 + Math.pow(Math.random(), 1.9) * 1.55;
+        const theta = (Math.random() * 0.9 + 0.05) * Math.PI;
+        const lx = Math.cos(theta) * rArch * 1.12;
+        const ly = (isUpper ? 1 : -1) * Math.sin(theta) * rArch * (isUpper ? 1.02 : 0.84);
+        const lz = -0.25 - Math.sin(theta) * 0.72 + (Math.random() - 0.5) * 0.2;
+        const [rx, ry] = rotatePointZ(lx, ly, -0.16);
         x = rx;
         y = ry;
         z = lz - 1.4;
-        tmpCol.lerpColors(cPure, cAccent, Math.min(1, (distY - 2.0) / 6.5));
+        const edgeHeat = Math.max(0, 1 - (rArch - 1.62) / 1.55);
+        tmpCol.lerpColors(cAccent, cPure, edgeHeat * 0.84);
       }
     } else if (preset === 'cover_particles') {
       // TRUE 1:1 SQUARE HIGH-DEFINITION 3D ALBUM COVER RELIEF!
@@ -825,40 +905,46 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     particleGroup.add(mainCloud);
     disposables.push(mainGeo, mainMat);
 
-    // 2B. Dedicated Iconic Black Hole Singularity & Photon Ring Group (only visible in blackhole_accretion!)
+    // 2B. Volumetric Translucent Gravitational Core & Luminous Swirling Plasma Accretion Disk
     const blackholeCoreGroup = new THREE.Group();
     blackholeCoreGroup.position.set(0, 0, -1.4);
-    blackholeCoreGroup.rotation.z = -0.14;
+    blackholeCoreGroup.rotation.z = -0.16;
     blackholeCoreGroup.visible = propsRef.current.preset === 'blackhole_accretion';
     particleGroup.add(blackholeCoreGroup);
 
-    const ehGeo = new THREE.SphereGeometry(1.74, 48, 36);
-    const ehMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
-    const ehMesh = new THREE.Mesh(ehGeo, ehMat);
-    blackholeCoreGroup.add(ehMesh);
+    const blackholeUniforms = {
+      uTime: sharedUniforms.uTime,
+      uBass: sharedUniforms.uBass,
+      uTransparentBg: { value: propsRef.current.transparentBg ? 1 : 0 },
+      uAccent: { value: new THREE.Color(propsRef.current.themeAccent || '#e6c37a') },
+    };
 
-    const photonGeo = new THREE.TorusGeometry(1.79, 0.048, 16, 128);
-    const photonMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0cc,
+    const bhCoreGeo = new THREE.PlaneGeometry(6.6, 6.6);
+    const bhCoreMat = new THREE.ShaderMaterial({
+      vertexShader: BLACKHOLE_CORE_VERT,
+      fragmentShader: BLACKHOLE_CORE_FRAG,
+      uniforms: blackholeUniforms,
       transparent: true,
-      opacity: 0.92,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
+      side: THREE.DoubleSide,
     });
-    const photonRing = new THREE.Mesh(photonGeo, photonMat);
-    blackholeCoreGroup.add(photonRing);
+    const bhCoreMesh = new THREE.Mesh(bhCoreGeo, bhCoreMat);
+    blackholeCoreGroup.add(bhCoreMesh);
 
-    const lensHaloGeo = new THREE.TorusGeometry(1.94, 0.025, 12, 128);
-    const lensHaloMat = new THREE.MeshBasicMaterial({
-      color: 0xffa63d,
+    const bhDiskGeo = new THREE.PlaneGeometry(14.8, 14.8);
+    const bhDiskMat = new THREE.ShaderMaterial({
+      vertexShader: BLACKHOLE_CORE_VERT,
+      fragmentShader: BLACKHOLE_DISK_FRAG,
+      uniforms: blackholeUniforms,
       transparent: true,
-      opacity: 0.52,
-      blending: THREE.AdditiveBlending,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
     });
-    const lensHalo = new THREE.Mesh(lensHaloGeo, lensHaloMat);
-    blackholeCoreGroup.add(lensHalo);
-    disposables.push(ehGeo, ehMat, photonGeo, photonMat, lensHaloGeo, lensHaloMat);
+    const bhDiskMesh = new THREE.Mesh(bhDiskGeo, bhDiskMat);
+    bhDiskMesh.rotation.x = Math.PI * 0.5 - 0.44;
+    blackholeCoreGroup.add(bhDiskMesh);
+    disposables.push(bhCoreGeo, bhCoreMat, bhDiskGeo, bhDiskMat);
 
     // Subtle accent orbital ring (hidden during blackhole & cover_particles so those stay ultra crisp!)
     const ringGeo1 = new THREE.TorusGeometry(6.5, 0.0045, 8, 128);
@@ -1225,6 +1311,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     let lastCoverKey = '';
     let loadedCoverImg: HTMLImageElement | null = null;
     let loadedCoverUrl = '';
+    let coverLoadSeq = 0;
 
     const sampleCanvasIntoCoverParticles = (source: CanvasImageSource) => {
       try {
@@ -1259,6 +1346,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       lastCoverKey = key;
 
       if (!url) {
+        coverLoadSeq += 1;
         loadedCoverImg = null;
         loadedCoverUrl = '';
         renderAlbumSleeveCanvas(sleeveCanvas, title, artist, accent, null);
@@ -1279,9 +1367,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         return;
       }
 
+      const mySeq = ++coverLoadSeq;
       const img = new Image();
       img.crossOrigin = 'anonymous';
+      img.referrerPolicy = 'no-referrer';
       img.onload = () => {
+        if (mySeq !== coverLoadSeq) return;
         loadedCoverImg = img;
         loadedCoverUrl = url;
         renderAlbumSleeveCanvas(sleeveCanvas, title, artist, accent, img);
@@ -1291,6 +1382,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         }
       };
       img.onerror = () => {
+        if (mySeq !== coverLoadSeq) return;
         loadedCoverImg = null;
         loadedCoverUrl = '';
         renderAlbumSleeveCanvas(sleeveCanvas, title, artist, accent, null);
@@ -1340,6 +1432,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         activeAccent = curAccent;
         ringMat1.color.set(curAccent || '#e6c37a');
         discRimMat.color.set(curAccent || '#e6c37a');
+        blackholeUniforms.uAccent.value.set(curAccent || '#e6c37a');
 
         if (activePreset === 'cover_particles') {
           syncCoverVisuals(curCover, curTitle, curArtist, curAccent, true);
@@ -1350,6 +1443,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       } else {
         syncCoverVisuals(curCover, curTitle, curArtist, curAccent, false);
       }
+
+      blackholeUniforms.uTransparentBg.value = isTransBg ? 1 : 0;
 
       // Toggle dedicated Black Hole singularity sphere & orbital guide ring cleanly
       const isBlackhole = activePreset === 'blackhole_accretion';
@@ -1398,10 +1493,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       sharedUniforms.uBass.value = audio.bass;
 
       if (isBlackhole) {
-        const ehPulse = 1 + audio.bass * 0.045;
-        photonRing.scale.setScalar(ehPulse);
-        lensHalo.scale.setScalar(1 + audio.bass * 0.07);
-        lensHalo.rotation.z = t * 0.12 * mot;
+        const corePulse = 1 + audio.bass * 0.04;
+        bhCoreMesh.scale.setScalar(corePulse);
+        bhDiskMesh.scale.setScalar(1 + audio.bass * 0.055);
       }
 
       // Animate 10 Sculptural Formations smoothly & calmly
@@ -1467,11 +1561,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           ty = ry * (1 + audio.bass * 0.05);
           tz = rz;
         } else if (isBlackhole) {
-          // Only swirl the tilted accretion disk (first 62%); keep Einstein arches & polar jets majestically aligned around the Event Horizon!
-          if (i < count * 0.62) {
+          // Swirl the multi-arm accretion disk (first 74%) with gentle Keplerian shear; keep Einstein lensing arches aligned!
+          if (i < count * 0.74) {
             const cz = tz + 1.4;
             const rPlane = Math.hypot(tx, cz);
-            const ang = t * spinSpeed * (0.55 + 0.9 / (1 + rPlane * 0.45));
+            const ang = t * spinSpeed * (0.42 + 0.72 / (1 + rPlane * 0.45));
             const ca = Math.cos(ang);
             const sa = Math.sin(ang);
             const rx = tx * ca - cz * sa;

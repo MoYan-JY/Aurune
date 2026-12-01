@@ -755,6 +755,13 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       searchIndex.indexTracks(allTracks);
       enqueueAcousticAnalysis();
       emitEvent('library:changed', { provider: params.provider });
+      // Non-blocking background caching of synced remote album covers into local covers/ for CORS-free 3D Vinyl & Relief
+      void scanner.cacheRemoteTrackCovers(120).then(async (rep) => {
+        if (rep.cached > 0) {
+          await allowPathsInProtocol(rep.coverPaths);
+          emitEvent('library:changed', { coversCached: rep.cached });
+        }
+      });
       return result;
     }
 

@@ -327,7 +327,7 @@ export const HomePage: React.FC = () => {
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <span style={{ fontSize: 16, fontWeight: 600, color: '#fffdf8' }}>3D 空间粒子矩阵</span>
             <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
-              点击切换粒子形态（保留自选背景 · 不打断播放）
+              点击切换粒子形态
             </span>
           </div>
 
