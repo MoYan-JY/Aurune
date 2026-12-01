@@ -1,18 +1,19 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Cpu,
   Download,
   Film,
+  FolderOpen,
   Image as ImageIcon,
+  Monitor,
   Moon,
+  Orbit,
   Sliders,
   Sparkles,
   Upload,
   Volume2,
   X,
-  Monitor,
-  FolderOpen,
-  Cpu,
 } from 'lucide-react';
 import type { EqPresetId, QualityTier, SceneId, StartidePreset } from '@meloharbor/shared';
 import { EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
@@ -74,7 +75,7 @@ export const ScenePanel: React.FC = () => {
       backdropType: kind,
       backdropPath: picked[0],
     });
-    pushToast(kind === 'video' ? '已载入本地静音循环视频背景' : '已切换本地背景图片', 'success');
+    pushToast(kind === 'video' ? '已载入自定义静音循环视频背景' : '已切换自定义背景图片', 'success');
   };
 
   return (
@@ -86,21 +87,19 @@ export const ScenePanel: React.FC = () => {
         top: 66,
         right: 22,
         bottom: 94,
-        width: 372,
+        width: 376,
         zIndex: 60,
         padding: 18,
       }}
     >
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-        {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <div style={{ fontSize: 18, fontWeight: 600, color: '#fff3d7' }}>舞台调景与工坊</div>
+          <div style={{ fontSize: 17, fontWeight: 600, color: '#eef6ff' }}>3D 空间调景与工坊</div>
           <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
             <X size={17} />
           </button>
         </div>
 
-        {/* 3 Sub-Tabs */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 14 }}>
           <button
             data-testid="panel-tab-visual"
@@ -108,7 +107,7 @@ export const ScenePanel: React.FC = () => {
             style={{ fontSize: 12, padding: '6px 8px' }}
             onClick={() => setTab('visual')}
           >
-            <Sparkles size={13} /> 视觉调景
+            <Orbit size={13} /> 3D 空间
           </button>
           <button
             data-testid="panel-tab-audio"
@@ -129,25 +128,24 @@ export const ScenePanel: React.FC = () => {
         </div>
 
         <div style={{ flex: 1, overflowY: 'auto', paddingRight: 4, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* TAB 1: VISUAL & SCENE PACKS */}
           {tab === 'visual' && (
             <>
               <div>
-                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>舞台场景（4+1）</div>
+                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>空间模式</div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
                   {(
                     [
-                      ['harbor', '海湾'],
-                      ['startide', '星潮 3D'],
-                      ['silk', '流光'],
-                      ['darkroom', '暗室'],
+                      ['startide', '3D 粒子'],
+                      ['silk', '宇宙流光'],
+                      ['darkroom', 'OLED 暗室'],
+                      ['harbor', '自选媒体'],
                     ] as Array<[SceneId, string]>
                   ).map(([id, label]) => (
                     <button
                       key={id}
                       data-testid={`panel-scene-${id}`}
                       className={`mh-btn ${visual.scene === id ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 12, padding: '7px 4px' }}
+                      style={{ fontSize: 11, padding: '7px 4px' }}
                       onClick={() => void updateVisualSettings({ scene: id })}
                     >
                       {label}
@@ -158,17 +156,22 @@ export const ScenePanel: React.FC = () => {
 
               {visual.scene === 'startide' && (
                 <div>
-                  <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>星潮 3D 原创预设</div>
+                  <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
+                    3D 空间粒子形态（支持鼠标吸引 / 拖拽 / 滚轮缩放 / 点击波纹）
+                  </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
                     {(
                       [
-                        ['tidal_ring', '潮汐星环'],
+                        ['nebula_vortex', '星云漩涡'],
+                        ['quantum_sphere', '量子球体'],
+                        ['tidal_ring', '星环轨道'],
                         ['sound_contour', '声波地形'],
-                        ['cover_particles', '封面微粒'],
+                        ['cover_particles', '封面浮雕'],
                       ] as Array<[StartidePreset, string]>
                     ).map(([id, label]) => (
                       <button
                         key={id}
+                        data-testid={`panel-preset-${id}`}
                         className={`mh-btn ${visual.startidePreset === id ? 'mh-btn-active' : ''}`}
                         style={{ fontSize: 11, padding: '6px 4px' }}
                         onClick={() => void updateVisualSettings({ startidePreset: id })}
@@ -180,137 +183,11 @@ export const ScenePanel: React.FC = () => {
                 </div>
               )}
 
-              <div>
-                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>海湾背景媒体（强制静音循环）</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickBackdrop('image')}>
-                    <ImageIcon size={13} /> 本地图片…
-                  </button>
-                  <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickBackdrop('video')}>
-                    <Film size={13} /> 本地视频…
-                  </button>
-                  <button
-                    data-testid="panel-demo-video-btn"
-                    className={`mh-btn ${visual.backdropType === 'builtin_video' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 12 }}
-                    onClick={() =>
-                      void updateVisualSettings({
-                        scene: 'harbor',
-                        backdropType: 'builtin_video',
-                        backdropPath: '',
-                      })
-                    }
-                  >
-                    试听港湾环游视频
-                  </button>
-                  <button
-                    className="mh-btn"
-                    style={{ fontSize: 12 }}
-                    onClick={() =>
-                      void updateVisualSettings({
-                        scene: 'harbor',
-                        backdropType: 'builtin_harbor',
-                        backdropPath: '',
-                      })
-                    }
-                  >
-                    恢复默认港湾图
-                  </button>
-                </div>
-
-                {/* Wallpaper Engine Safe Direct Indexer */}
-                <div style={{ marginTop: 8 }}>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <button
-                      className="mh-btn"
-                      style={{ flex: 1, fontSize: 12 }}
-                      onClick={async () => {
-                        await scanWallpaperEngine();
-                        setShowWeList(true);
-                      }}
-                    >
-                      <FolderOpen size={13} color="#f1c99b" /> 扫描 Wallpaper Engine 本地壁纸
-                    </button>
-                    <button
-                      className="mh-btn"
-                      style={{ fontSize: 12 }}
-                      onClick={async () => {
-                        const picked = await window.meloharbor.pickFiles('folder');
-                        if (picked[0]) {
-                          await scanWallpaperEngine(picked[0]);
-                          setShowWeList(true);
-                        }
-                      }}
-                      title="指定 Steam workshop/431960 目录"
-                    >
-                      自选目录
-                    </button>
-                  </div>
-                  {showWeList && (
-                    <div
-                      style={{
-                        marginTop: 6,
-                        maxHeight: 130,
-                        overflowY: 'auto',
-                        padding: 8,
-                        borderRadius: 10,
-                        background: 'rgba(8,14,20,0.6)',
-                        border: '1px solid rgba(255,255,255,0.1)',
-                      }}
-                    >
-                      {wallpaperEngineItems.length === 0 ? (
-                        <div style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
-                          {wallpaperEngineRoot
-                            ? '该目录未发现标准视频/图片型壁纸项目（已自动跳过 web/scene 钩子项目）'
-                            : '未自动检测到 Steam Wallpaper Engine 目录，可点击右侧自选目录'}
-                        </div>
-                      ) : (
-                        wallpaperEngineItems.map((we) => (
-                          <button
-                            key={we.id}
-                            className="mh-btn mh-btn-ghost"
-                            style={{ width: '100%', justifyContent: 'space-between', padding: '5px 8px', fontSize: 12 }}
-                            onClick={() =>
-                              void updateVisualSettings({
-                                scene: 'harbor',
-                                backdropType: 'wallpaper_engine',
-                                backdropPath: we.filePath,
-                              })
-                            }
-                          >
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {we.title}
-                            </span>
-                            <span style={{ fontSize: 10, color: '#f1c99b' }}>{we.type}</span>
-                          </button>
-                        ))
-                      )}
-                    </div>
-                  )}
-                </div>
-              </div>
-
               {/* Sliders */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>背景压暗</span>
-                    <span>{Math.round(visual.dim * 100)}%</span>
-                  </span>
-                  <input
-                    className="mh-slider"
-                    type="range"
-                    min={0.05}
-                    max={0.8}
-                    step={0.01}
-                    value={visual.dim}
-                    onChange={(e) => void updateVisualSettings({ dim: Number(e.target.value) })}
-                  />
-                </label>
-
-                <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>环境动感</span>
+                    <span>粒子动能速率</span>
                     <span>{visual.motion.toFixed(2)}x</span>
                   </span>
                   <input
@@ -326,7 +203,7 @@ export const ScenePanel: React.FC = () => {
 
                 <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>歌词字号</span>
+                    <span>空间歌词字号</span>
                     <span>{visual.lyricSize}px</span>
                   </span>
                   <input
@@ -342,17 +219,17 @@ export const ScenePanel: React.FC = () => {
 
                 <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>画面纵深焦点 (Y)</span>
-                    <span>{Math.round(visual.backdropFocusY * 100)}%</span>
+                    <span>深空压暗强度</span>
+                    <span>{Math.round(visual.dim * 100)}%</span>
                   </span>
                   <input
                     className="mh-slider"
                     type="range"
-                    min={0}
-                    max={1}
-                    step={0.02}
-                    value={visual.backdropFocusY}
-                    onChange={(e) => void updateVisualSettings({ backdropFocusY: Number(e.target.value) })}
+                    min={0.05}
+                    max={0.8}
+                    step={0.01}
+                    value={visual.dim}
+                    onChange={(e) => void updateVisualSettings({ dim: Number(e.target.value) })}
                   />
                 </label>
               </div>
@@ -362,18 +239,10 @@ export const ScenePanel: React.FC = () => {
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={visual.portraitBlurFill}
-                    onChange={(e) => void updateVisualSettings({ portraitBlurFill: e.target.checked })}
-                  />
-                  竖屏视频智能双层毛玻璃补边（防裁切）
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
                     checked={visual.showNextLine}
                     onChange={(e) => void updateVisualSettings({ showNextLine: e.target.checked })}
                   />
-                  舞台显示下一行歌词
+                  在 3D 空间中展示上下文歌词走廊
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
@@ -394,27 +263,122 @@ export const ScenePanel: React.FC = () => {
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
-                    checked={visual.spark}
-                    onChange={(e) => void updateVisualSettings({ spark: e.target.checked })}
-                  />
-                  随音乐浮动的暖金微光
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
                     checked={visual.glassDispersion}
                     onChange={(e) => void updateVisualSettings({ glassDispersion: e.target.checked })}
                   />
-                  液态玻璃 2.0 极致微色散描边
+                  液态玻璃 2.0 青紫微色散高光
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={visual.adaptiveSmoke}
-                    onChange={(e) => void updateVisualSettings({ adaptiveSmoke: e.target.checked })}
-                  />
-                  背景亮度自适应烟熏护航
-                </label>
+              </div>
+
+              {/* Optional Custom Media / Video / Wallpaper Engine */}
+              <div style={{ borderTop: '1px solid rgba(145,198,255,0.12)', paddingTop: 10 }}>
+                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
+                  可选：自选静音视频 / Wallpaper Engine 壁纸
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickBackdrop('video')}>
+                    <Film size={13} /> 自选静音视频…
+                  </button>
+                  <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickBackdrop('image')}>
+                    <ImageIcon size={13} /> 自选图片…
+                  </button>
+                  <button
+                    data-testid="panel-demo-video-btn"
+                    className={`mh-btn ${visual.scene === 'harbor' && visual.backdropType === 'builtin_video' ? 'mh-btn-active' : ''}`}
+                    style={{ fontSize: 12 }}
+                    onClick={() =>
+                      void updateVisualSettings({
+                        scene: 'harbor',
+                        backdropType: 'builtin_video',
+                        backdropPath: '',
+                      })
+                    }
+                  >
+                    静音循环演示视频
+                  </button>
+                  <button
+                    className="mh-btn"
+                    style={{ fontSize: 12, color: '#7ce8ff' }}
+                    onClick={() =>
+                      void updateVisualSettings({
+                        scene: 'startide',
+                        startidePreset: 'nebula_vortex',
+                        backdropPath: '',
+                      })
+                    }
+                  >
+                    <Sparkles size={12} /> 回到 3D 粒子空间
+                  </button>
+                </div>
+
+                <div style={{ marginTop: 8 }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <button
+                      className="mh-btn"
+                      style={{ flex: 1, fontSize: 12 }}
+                      onClick={async () => {
+                        await scanWallpaperEngine();
+                        setShowWeList(true);
+                      }}
+                    >
+                      <FolderOpen size={13} color="#7ce8ff" /> 扫描 Wallpaper Engine
+                    </button>
+                    <button
+                      className="mh-btn"
+                      style={{ fontSize: 12 }}
+                      onClick={async () => {
+                        const picked = await window.meloharbor.pickFiles('folder');
+                        if (picked[0]) {
+                          await scanWallpaperEngine(picked[0]);
+                          setShowWeList(true);
+                        }
+                      }}
+                    >
+                      自选目录
+                    </button>
+                  </div>
+                  {showWeList && (
+                    <div
+                      style={{
+                        marginTop: 6,
+                        maxHeight: 120,
+                        overflowY: 'auto',
+                        padding: 8,
+                        borderRadius: 10,
+                        background: 'rgba(6, 10, 24, 0.72)',
+                        border: '1px solid rgba(145,198,255,0.14)',
+                      }}
+                    >
+                      {wallpaperEngineItems.length === 0 ? (
+                        <div style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
+                          {wallpaperEngineRoot
+                            ? '该目录未发现标准视频/图片型壁纸项目'
+                            : '未自动检测到 Steam Wallpaper Engine 目录'}
+                        </div>
+                      ) : (
+                        wallpaperEngineItems.map((we) => (
+                          <button
+                            key={we.id}
+                            className="mh-btn mh-btn-ghost"
+                            style={{ width: '100%', justifyContent: 'space-between', padding: '5px 8px', fontSize: 12 }}
+                            onClick={() =>
+                              void updateVisualSettings({
+                                scene: 'harbor',
+                                backdropType: 'wallpaper_engine',
+                                backdropPath: we.filePath,
+                              })
+                            }
+                          >
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {we.title}
+                            </span>
+                            <span style={{ fontSize: 10, color: '#7ce8ff' }}>{we.type}</span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* 4-Tier Performance Quality */}
@@ -441,13 +405,13 @@ export const ScenePanel: React.FC = () => {
                 </div>
               </div>
 
-              {/* .meloscene Pack Export / Import */}
+              {/* .meloscene Export / Import */}
               <div style={{ display: 'flex', gap: 8, paddingTop: 4 }}>
                 <button
                   className="mh-btn"
                   style={{ flex: 1, fontSize: 12 }}
                   onClick={async () => {
-                    const res = await window.meloharbor.exportScenePack('我的音栈港湾氛围');
+                    const res = await window.meloharbor.exportScenePack('我的 3D 空间声场');
                     if (res.saved) pushToast('已导出 .meloscene 场景包（零账号隐私）', 'success');
                   }}
                 >
@@ -472,7 +436,7 @@ export const ScenePanel: React.FC = () => {
             </>
           )}
 
-          {/* TAB 2: AUDIOPHILE AUDIO CRAFT */}
+          {/* TAB 2: AUDIO CRAFT */}
           {tab === 'audio' && (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
@@ -513,7 +477,6 @@ export const ScenePanel: React.FC = () => {
                 )}
               </div>
 
-              {/* 10-Band EQ + 5 Presets */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>10 段专业均衡器 (EQ)</span>
@@ -553,13 +516,13 @@ export const ScenePanel: React.FC = () => {
                     gap: 8,
                     padding: 10,
                     borderRadius: 12,
-                    background: 'rgba(8, 15, 22, 0.55)',
+                    background: 'rgba(6, 10, 24, 0.6)',
                     opacity: audio.eqEnabled ? 1 : 0.45,
                   }}
                 >
                   {EQ_FREQUENCIES.map((freq, idx) => (
                     <div key={freq} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-                      <span style={{ fontSize: 10, color: '#f1c99b' }}>
+                      <span style={{ fontSize: 10, color: '#7ce8ff' }}>
                         {(audio.eqBands[idx] ?? 0) > 0 ? '+' : ''}
                         {(audio.eqBands[idx] ?? 0).toFixed(1)}
                       </span>
@@ -585,7 +548,6 @@ export const ScenePanel: React.FC = () => {
                 </div>
               </div>
 
-              {/* Playback Speed & Output Device */}
               <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <span style={{ display: 'flex', justifyContent: 'space-between' }}>
                   <span>播放倍速</span>
@@ -614,9 +576,9 @@ export const ScenePanel: React.FC = () => {
                     width: '100%',
                     padding: '7px 10px',
                     borderRadius: 8,
-                    background: 'rgba(10,18,25,0.85)',
-                    color: '#fff',
-                    border: '1px solid rgba(255,255,255,0.18)',
+                    background: 'rgba(8,14,30,0.9)',
+                    color: '#eef4ff',
+                    border: '1px solid rgba(145,198,255,0.2)',
                     fontSize: 12,
                   }}
                 >
@@ -629,7 +591,6 @@ export const ScenePanel: React.FC = () => {
                 </select>
               </div>
 
-              {/* Sleep Timer (10s gentle fade-out) */}
               <div>
                 <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
                   <Moon size={12} style={{ verticalAlign: -1, marginRight: 4 }} />
@@ -643,18 +604,10 @@ export const ScenePanel: React.FC = () => {
                   >
                     15 分钟
                   </button>
-                  <button
-                    className="mh-btn"
-                    style={{ fontSize: 11 }}
-                    onClick={() => void setSleepTimer('minutes', 30)}
-                  >
+                  <button className="mh-btn" style={{ fontSize: 11 }} onClick={() => void setSleepTimer('minutes', 30)}>
                     30 分钟
                   </button>
-                  <button
-                    className="mh-btn"
-                    style={{ fontSize: 11 }}
-                    onClick={() => void setSleepTimer('minutes', 60)}
-                  >
+                  <button className="mh-btn" style={{ fontSize: 11 }} onClick={() => void setSleepTimer('minutes', 60)}>
                     60 分钟
                   </button>
                   <button
@@ -673,7 +626,7 @@ export const ScenePanel: React.FC = () => {
                   </button>
                   <button
                     className="mh-btn"
-                    style={{ fontSize: 11, color: '#f3a48e' }}
+                    style={{ fontSize: 11, color: '#ff9fa8' }}
                     onClick={() => void setSleepTimer('off')}
                   >
                     关闭定时
@@ -683,7 +636,7 @@ export const ScenePanel: React.FC = () => {
             </>
           )}
 
-          {/* TAB 3: DESKTOP INTEGRATION & AI COPILOT CONFIG */}
+          {/* TAB 3: DESKTOP & AI */}
           {tab === 'system' && (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -745,10 +698,9 @@ export const ScenePanel: React.FC = () => {
                 </label>
               </div>
 
-              {/* AI Copilot Engine Settings (M4) */}
-              <div style={{ borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ borderTop: '1px solid rgba(145,198,255,0.12)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
-                  <Cpu size={13} style={{ verticalAlign: -2, marginRight: 5, color: '#f1c99b' }} />
+                  <Cpu size={13} style={{ verticalAlign: -2, marginRight: 5, color: '#7ce8ff' }} />
                   AI 听歌副驾 2.0 引擎配置
                 </div>
                 <select
@@ -763,9 +715,9 @@ export const ScenePanel: React.FC = () => {
                     width: '100%',
                     padding: '7px 10px',
                     borderRadius: 8,
-                    background: 'rgba(10,18,25,0.85)',
-                    color: '#fff',
-                    border: '1px solid rgba(255,255,255,0.18)',
+                    background: 'rgba(8,14,30,0.9)',
+                    color: '#eef4ff',
+                    border: '1px solid rgba(145,198,255,0.2)',
                     fontSize: 12,
                   }}
                 >
@@ -780,13 +732,13 @@ export const ScenePanel: React.FC = () => {
                       value={aiBaseUrl}
                       onChange={(e) => setAiBaseUrl(e.target.value)}
                       placeholder="API Base URL (如 http://127.0.0.1:11434/v1)"
-                      style={{ padding: 7, borderRadius: 8, background: 'rgba(8,16,22,0.8)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
+                      style={{ padding: 7, borderRadius: 8, background: 'rgba(6,10,24,0.85)', border: '1px solid rgba(145,198,255,0.2)', color: '#fff', fontSize: 12 }}
                     />
                     <input
                       value={aiModel}
                       onChange={(e) => setAiModel(e.target.value)}
                       placeholder="模型名称 (如 qwen2.5:7b / gemini-2.5-flash)"
-                      style={{ padding: 7, borderRadius: 8, background: 'rgba(8,16,22,0.8)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
+                      style={{ padding: 7, borderRadius: 8, background: 'rgba(6,10,24,0.85)', border: '1px solid rgba(145,198,255,0.2)', color: '#fff', fontSize: 12 }}
                     />
                     {ai.mode === 'openai_compatible' && (
                       <input
@@ -794,7 +746,7 @@ export const ScenePanel: React.FC = () => {
                         value={aiApiKeyInput}
                         onChange={(e) => setAiApiKeyInput(e.target.value)}
                         placeholder={ai.hasApiKey ? '已安全加密存储至 DPAPI（留空保持不变）' : '输入 API Key（DPAPI 加密存储）'}
-                        style={{ padding: 7, borderRadius: 8, background: 'rgba(8,16,22,0.8)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
+                        style={{ padding: 7, borderRadius: 8, background: 'rgba(6,10,24,0.85)', border: '1px solid rgba(145,198,255,0.2)', color: '#fff', fontSize: 12 }}
                       />
                     )}
                     <button

@@ -43,10 +43,10 @@
 
 - **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`（ASAR + `resources/core-service/index.mjs` + `resources/renderer/` + `resources/assets/`），在隔离目录中成功拉起 `UtilityProcess`、打开 SQLite WAL、进入舞台并渲染同步歌词《港湾还亮着一盏灯》，**0 异常报错**。
 - **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
-  - `release/MeloHarbor-Setup-1.0.0.exe`（91.98 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `FF0DEF093942E9772A1477A2125A0AF3A0DCD90C9737583DAFA8F98A8E1B7409`
-  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.45 MB，绿色便携免安装包）  
-    `SHA-256`: `F591DC7A4EF3A2E0ABF2392A9C555B268A40EE249A81C2E241AC51008829D4DC`
+  - `release/MeloHarbor-Setup-1.0.0.exe`（92.00 MB，NSIS 自定义安装/卸载包）  
+    `SHA-256`: `A73EDD2C08858F339958F1A4C183BCD3FF1AA2AB85058D50C651445CBB4D49FC`
+  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.46 MB，绿色便携免安装包）  
+    `SHA-256`: `82C3BF9A15E354D950B00166F51CC581C2FCA92F4E133039712DEBA5C0DA6B88`
 
 ---
 

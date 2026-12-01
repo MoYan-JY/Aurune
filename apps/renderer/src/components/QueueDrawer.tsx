@@ -1,4 +1,4 @@
-import React from 'react';
+﻿import React from 'react';
 import { ArrowDown, ArrowUp, Sparkles, Trash2, X } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -34,7 +34,7 @@ export const QueueDrawer: React.FC = () => {
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
           <div>
-            <div style={{ fontSize: 17, fontWeight: 600, color: '#fff3d7' }}>播放队列</div>
+            <div style={{ fontSize: 17, fontWeight: 600, color: '#eef6ff' }}>播放队列</div>
             <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
               {queueItems.length} 首待播 · 与曲库完全解耦 · 锁 #{queueEpoch}
             </div>
@@ -74,8 +74,8 @@ export const QueueDrawer: React.FC = () => {
                     gap: 8,
                     padding: '8px 10px',
                     borderRadius: 10,
-                    background: active ? 'rgba(241, 201, 155, 0.17)' : 'rgba(255,255,255,0.03)',
-                    border: active ? '1px solid rgba(241, 201, 155, 0.35)' : '1px solid transparent',
+                    background: active ? 'rgba(124, 232, 255, 0.17)' : 'rgba(255,255,255,0.03)',
+                    border: active ? '1px solid rgba(124, 232, 255, 0.35)' : '1px solid transparent',
                     cursor: 'pointer',
                   }}
                 >
@@ -86,7 +86,7 @@ export const QueueDrawer: React.FC = () => {
                     <div
                       style={{
                         fontSize: 13,
-                        color: active ? '#ffe8bf' : '#f1ecde',
+                        color: active ? '#9eeeff' : '#f1ecde',
                         fontWeight: active ? 600 : 400,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -100,7 +100,7 @@ export const QueueDrawer: React.FC = () => {
                         {item.track?.artist || ''}
                       </span>
                       {isAi && (
-                        <span style={{ color: '#f1c99b', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        <span style={{ color: '#7ce8ff', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                           <Sparkles size={10} /> AI
                         </span>
                       )}

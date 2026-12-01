@@ -82,8 +82,13 @@ export interface AcousticProfile {
   analyzedAt: string;
 }
 
-export type SceneId = 'harbor' | 'startide' | 'silk' | 'darkroom';
-export type StartidePreset = 'tidal_ring' | 'sound_contour' | 'cover_particles';
+export type SceneId = 'startide' | 'silk' | 'darkroom' | 'harbor';
+export type StartidePreset =
+  | 'nebula_vortex'
+  | 'quantum_sphere'
+  | 'tidal_ring'
+  | 'sound_contour'
+  | 'cover_particles';
 export type StageLayout = 'panoramic' | 'vinyl';
 export type QualityTier = 'ultra' | 'balanced' | 'eco' | 'still';
 export type BackdropType =
