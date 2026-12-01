@@ -64,7 +64,7 @@ export const PerformanceHud: React.FC = () => {
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: '#9ee8d2' }}>
+        <span style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600, color: '#ffffff' }}>
           <Activity size={14} /> 实时性能诊断浮层
         </span>
         <button className="mh-btn mh-btn-ghost" style={{ padding: 3 }} onClick={() => setOpen(false)}>
@@ -72,9 +72,9 @@ export const PerformanceHud: React.FC = () => {
         </button>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, color: '#dce6e8' }}>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, color: '#e5e5ea' }}>
         <div>实时帧率</div>
-        <div style={{ textAlign: 'right', color: fps >= 55 ? '#9ee8d2' : '#7ce8ff', fontWeight: 600 }}>
+        <div style={{ textAlign: 'right', color: '#ffffff', fontWeight: 600 }}>
           {fps} FPS ({frameMs} ms)
         </div>
         <div>画质档位</div>
@@ -82,7 +82,7 @@ export const PerformanceHud: React.FC = () => {
         <div>总工作集内存</div>
         <div style={{ textAlign: 'right' }}>{tel?.memoryRssMb ?? '--'} MB</div>
         <div>视频硬解活跃</div>
-        <div style={{ textAlign: 'right', color: tel?.videoDecodingActive ? '#7ce8ff' : '#9ee8d2' }}>
+        <div style={{ textAlign: 'right', color: '#e5e5ea' }}>
           {tel?.videoDecodingActive ? '活跃解码' : '0% 已停算'}
         </div>
         <div>渲染自愈次数</div>

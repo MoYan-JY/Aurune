@@ -43,9 +43,10 @@ export const DesktopLyricsApp: React.FC = () => {
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        background: data.locked ? 'transparent' : 'rgba(6, 11, 26, 0.62)',
-        borderRadius: data.locked ? 0 : 16,
-        border: data.locked ? 'none' : '1px solid rgba(124, 232, 255, 0.42)',
+        background: data.locked ? 'transparent' : 'rgba(24, 24, 26, 0.42)',
+        backdropFilter: data.locked ? 'none' : 'blur(28px) saturate(180%)',
+        borderRadius: data.locked ? 0 : 18,
+        border: data.locked ? 'none' : '1px solid rgba(255, 255, 255, 0.2)',
         padding: '8px 20px',
         textAlign: 'center',
         position: 'relative',
@@ -62,7 +63,7 @@ export const DesktopLyricsApp: React.FC = () => {
             alignItems: 'center',
             gap: 6,
             fontSize: 11,
-            color: '#7ce8ff',
+            color: '#e5e5ea',
           }}
         >
           <span>拖动定位 · Ctrl+Alt+L 锁定穿透</span>

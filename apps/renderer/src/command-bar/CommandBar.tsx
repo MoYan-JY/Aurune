@@ -58,8 +58,8 @@ export const CommandBar: React.FC = () => {
     () => [
       {
         id: 'scene-harbor',
-        label: '切换到「海湾」实景/视频舞台',
-        icon: <Waves size={14} color="#9ee0f0" />,
+        label: '切换到「自选媒体」实景/视频舞台',
+        icon: <Waves size={14} color="#e5e5ea" />,
         run: async () => {
           await updateVisualSettings({ scene: 'harbor' });
           navigate('stage');
@@ -67,8 +67,8 @@ export const CommandBar: React.FC = () => {
       },
       {
         id: 'scene-startide',
-        label: '切换到「星潮 3D」音频交互舞台',
-        icon: <Orbit size={14} color="#d6c2ff" />,
+        label: '切换到「3D 粒子」静谧星域舞台',
+        icon: <Orbit size={14} color="#ffffff" />,
         run: async () => {
           await updateVisualSettings({ scene: 'startide' });
           navigate('stage');
@@ -77,7 +77,7 @@ export const CommandBar: React.FC = () => {
       {
         id: 'scene-silk',
         label: '切换到「流光」封面流体舞台',
-        icon: <Flame size={14} color="#ffd0a1" />,
+        icon: <Flame size={14} color="#e5e5ea" />,
         run: async () => {
           await updateVisualSettings({ scene: 'silk' });
           navigate('stage');
@@ -86,7 +86,7 @@ export const CommandBar: React.FC = () => {
       {
         id: 'scene-darkroom',
         label: '切换到「暗室」OLED 极简零耗舞台',
-        icon: <Moon size={14} color="#b4c8d8" />,
+        icon: <Moon size={14} color="#d1d1d6" />,
         run: async () => {
           await updateVisualSettings({ scene: 'darkroom' });
           navigate('stage');
@@ -95,25 +95,25 @@ export const CommandBar: React.FC = () => {
       {
         id: 'sleep-30',
         label: '开启睡眠定时：30 分钟后 10 秒渐弱暂停',
-        icon: <Moon size={14} color="#7ce8ff" />,
+        icon: <Moon size={14} color="#e5e5ea" />,
         run: () => setSleepTimer('minutes', 30),
       },
       {
         id: 'overlay-lyrics',
         label: '开关独立桌面悬浮歌词窗',
-        icon: <Monitor size={14} color="#b4cbc9" />,
+        icon: <Monitor size={14} color="#e5e5ea" />,
         run: () => toggleDesktopLyrics(),
       },
       {
         id: 'overlay-mini',
         label: '开关迷你悬浮胶囊窗',
-        icon: <Monitor size={14} color="#7ce8ff" />,
+        icon: <Monitor size={14} color="#e5e5ea" />,
         run: () => toggleMiniCapsule(),
       },
       {
         id: 'perf-hud',
         label: '开关实时性能诊断浮层 (Ctrl+Shift+P)',
-        icon: <Activity size={14} color="#9ee8d2" />,
+        icon: <Activity size={14} color="#e5e5ea" />,
         run: () => setPerfHudOpen(!perfHudOpen),
       },
     ],
@@ -141,7 +141,7 @@ export const CommandBar: React.FC = () => {
         position: 'fixed',
         inset: 0,
         zIndex: 95,
-        background: 'rgba(4, 9, 15, 0.56)',
+        background: 'rgba(0, 0, 0, 0.52)',
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'center',
@@ -155,8 +155,8 @@ export const CommandBar: React.FC = () => {
         style={{ width: 620, maxWidth: '92vw', padding: 16 }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingBottom: 12, borderBottom: '1px solid rgba(255,255,255,0.1)' }}>
-          <Command size={16} color="#7ce8ff" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingBottom: 12, borderBottom: '1px solid rgba(255,255,255,0.12)' }}>
+          <Command size={16} color="#ffffff" />
           <input
             ref={inputRef}
             data-testid="command-bar-input"
@@ -182,7 +182,7 @@ export const CommandBar: React.FC = () => {
               flex: 1,
               background: 'transparent',
               border: 'none',
-              color: '#f2f7ff',
+              color: '#ffffff',
               fontSize: 15,
               outline: 'none',
             }}
@@ -199,7 +199,7 @@ export const CommandBar: React.FC = () => {
               style={{ justifyContent: 'flex-start', padding: '10px 12px', textAlign: 'left' }}
               onClick={() => void askAiCopilot(query.trim())}
             >
-              <Sparkles size={15} color="#7ce8ff" />
+              <Sparkles size={15} color="#ffffff" />
               <span>交给 AI 听歌副驾 2.0：「{query.trim()}」</span>
             </button>
           )}
@@ -227,7 +227,7 @@ export const CommandBar: React.FC = () => {
                   }}
                 >
                   <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Music size={13} color="#7ce8ff" />
+                    <Music size={13} color="#e5e5ea" />
                     <span>{t.title}</span>
                   </span>
                   <span style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
