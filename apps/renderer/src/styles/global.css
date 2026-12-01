@@ -305,16 +305,175 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
   transform: scale(1.22);
 }
 
+/* Genuine 3D Perspective Vinyl Record Shelf (立体唱片架) vs Flat Square Grid (平面网格) */
 .mh-record-shelf {
-  perspective: 1100px;
+  perspective: 1200px;
 }
-.mh-record-card {
-  transform-style: preserve-3d;
-  transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 280ms ease;
+
+.mh-shelf-tier {
+  position: relative;
+  display: flex;
+  flex-direction: column;
 }
-.mh-record-card:hover {
-  transform: translateY(-10px) rotateY(-8deg) rotateX(4deg) scale(1.04);
-  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.65), 0 0 22px rgba(var(--mh-accent-rgb), 0.24);
+
+.mh-shelf-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 26px;
+  padding: 6px 16px 0;
+  align-items: end;
+}
+
+.mh-shelf-item {
+  background: transparent;
+  border: none;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.mh-shelf-3d-stage {
+  position: relative;
+  width: 82%;
+  aspect-ratio: 1;
+  perspective: 900px;
+  margin-bottom: 0;
+}
+
+.mh-shelf-vinyl {
+  position: absolute;
+  top: 5%;
+  right: -24%;
+  width: 90%;
+  height: 90%;
+  border-radius: 50%;
+  background:
+    repeating-radial-gradient(
+      circle at center,
+      rgba(255, 255, 255, 0.04) 0px,
+      rgba(255, 255, 255, 0.04) 1px,
+      transparent 1px,
+      transparent 4px
+    ),
+    radial-gradient(circle, #1c1914 0%, #090807 34%, #15120e 52%, #070707 74%, #191612 92%, #0a0908 100%);
+  border: 1px solid rgba(var(--mh-accent-rgb), 0.38);
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.68);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: translateX(0px) rotate(0deg);
+  transition: transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  z-index: 1;
+}
+
+.mh-shelf-vinyl-label {
+  width: 36%;
+  height: 36%;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1.5px solid rgba(var(--mh-accent-rgb), 0.56);
+  background: #14110c;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mh-shelf-jacket {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px 10px 10px 8px;
+  overflow: hidden;
+  border: 1px solid rgba(var(--mh-accent-rgb), 0.34);
+  box-shadow:
+    -8px 14px 26px rgba(0, 0, 0, 0.72),
+    -3px 0 0 rgba(255, 250, 236, 0.16),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26);
+  transform-origin: left center;
+  transform: rotateY(-24deg) rotateX(6deg);
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 320ms ease, border-color 240ms ease;
+}
+
+.mh-shelf-spine {
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 7px;
+  background: linear-gradient(90deg, rgba(255, 255, 255, 0.28), rgba(0, 0, 0, 0.35));
+  z-index: 3;
+  pointer-events: none;
+}
+
+.mh-shelf-sheen {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(128deg, rgba(255, 255, 255, 0.18) 0%, rgba(255, 255, 255, 0) 42%, rgba(0, 0, 0, 0.22) 100%);
+  pointer-events: none;
+}
+
+.mh-shelf-item:hover .mh-shelf-jacket {
+  transform: rotateY(-4deg) rotateX(0deg) translateY(-10px) scale(1.04);
+  border-color: rgba(var(--mh-accent-rgb), 0.78);
+  box-shadow:
+    0 22px 42px rgba(0, 0, 0, 0.78),
+    0 0 24px rgba(var(--mh-accent-rgb), 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+
+.mh-shelf-item:hover .mh-shelf-vinyl {
+  transform: translateX(22px) translateY(-6px) rotate(36deg);
+}
+
+.mh-shelf-meta {
+  width: 100%;
+  padding-top: 24px;
+  position: relative;
+  z-index: 4;
+}
+
+.mh-shelf-ledge {
+  position: relative;
+  height: 12px;
+  margin-top: -56px;
+  margin-bottom: 44px;
+  border-radius: 6px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--mh-accent-rgb), 0.32) 0%,
+    rgba(28, 23, 16, 0.68) 26%,
+    rgba(8, 7, 5, 0.82) 100%
+  );
+  border-top: 1px solid rgba(var(--mh-accent-rgb), 0.56);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.72);
+  box-shadow:
+    0 14px 26px rgba(0, 0, 0, 0.65),
+    inset 0 1px 0 rgba(255, 252, 240, 0.28);
+  transform: perspective(700px) rotateX(22deg);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.mh-flat-album-card {
+  text-align: left;
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid rgba(var(--mh-accent-rgb), 0.16);
+  background: rgba(14, 12, 10, 0.24);
+  color: #f7f4ee;
+  cursor: pointer;
+  transition: background 180ms ease, border-color 180ms ease;
+}
+
+.mh-flat-album-card:hover {
+  background: rgba(var(--mh-accent-rgb), 0.1);
+  border-color: rgba(var(--mh-accent-rgb), 0.42);
 }
 
 .mh-chrome-fade {

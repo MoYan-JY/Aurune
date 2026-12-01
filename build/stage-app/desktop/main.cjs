@@ -357,6 +357,32 @@ function getProviderPartitionName(provider) {
 
 // src/provider-login.ts
 var import_electron = require("electron");
+function hasKugouCompleteAuth(allCookies) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const c of allCookies) {
+    if (c.value) byName.set(c.name, c.value);
+  }
+  let token = byName.get("t") || "";
+  let userId = byName.get("KugooID") || byName.get("userid") || "";
+  const compound = byName.get("KuGoo");
+  if (compound) {
+    const decoded = (() => {
+      try {
+        return decodeURIComponent(compound);
+      } catch {
+        return compound;
+      }
+    })();
+    const tMatch = /(?:^|&)t=([^&]+)/.exec(decoded);
+    const idMatch = /(?:^|&)KugooID=([^&]+)/i.exec(decoded);
+    if (!token && tMatch?.[1]) token = tMatch[1];
+    if (!userId && idMatch?.[1]) userId = idMatch[1];
+  }
+  return {
+    ok: token.length > 6 && userId.length > 2 && userId !== "0",
+    userId: userId || void 0
+  };
+}
 var PROVIDER_LOGIN_CONFIG = {
   netease: {
     title: "\u767B\u5F55\u7F51\u6613\u4E91\u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
@@ -425,33 +451,55 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
         sandbox: true
       }
     });
-    const checkCookies = async () => {
-      if (settled) return;
+    let settlingCookies = false;
+    const checkCookies = async (immediate = false) => {
+      if (settled || settlingCookies) return;
       try {
         const allCookies = await ses.cookies.get({});
-        const hasAuth = cfg.requiredAnyCookie.some(
-          (name) => allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
-        );
+        let hasAuth = false;
+        let detectedUserId;
+        if (provider === "kugou") {
+          const kg = hasKugouCompleteAuth(allCookies);
+          hasAuth = kg.ok;
+          detectedUserId = kg.userId;
+        } else {
+          hasAuth = cfg.requiredAnyCookie.some(
+            (name) => allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
+          );
+          detectedUserId = allCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value;
+        }
         if (!hasAuth) return;
-        const cookieHeader = allCookies.map((c) => `${c.name}=${c.value}`).join("; ");
-        const uidCookie = allCookies.find((c) => cfg.userIdCookies.includes(c.name));
+        if (!immediate) {
+          settlingCookies = true;
+          await new Promise((r) => setTimeout(r, 600));
+          settlingCookies = false;
+          if (settled) return;
+        }
+        const freshCookies = await ses.cookies.get({});
+        const cookieHeader = freshCookies.map((c) => `${c.name}=${c.value}`).join("; ");
+        if (provider === "kugou") {
+          detectedUserId = hasKugouCompleteAuth(freshCookies).userId || detectedUserId;
+        } else {
+          detectedUserId = freshCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value || detectedUserId;
+        }
         const cred = {
           provider,
           cookieHeader,
-          userId: uidCookie?.value,
+          userId: detectedUserId,
           updatedAt: (/* @__PURE__ */ new Date()).toISOString()
         };
         vault2.saveProviderCredential(cred);
         finish(cred);
       } catch {
+        settlingCookies = false;
       }
     };
     const pollTimer = setInterval(() => {
-      void checkCookies();
+      void checkCookies(false);
     }, 1500);
     loginWin.on("closed", () => {
       if (!settled) {
-        void checkCookies().finally(() => {
+        void checkCookies(true).finally(() => {
           if (!settled) {
             settled = true;
             clearInterval(pollTimer);
@@ -1277,7 +1325,10 @@ function registerIpcHandlers() {
   });
   import_electron3.ipcMain.handle("media:toLocalUrl", (_ev, filePath) => {
     if (!filePath) return "";
-    if (filePath.startsWith("http://") || filePath.startsWith("https://") || filePath.startsWith("meloharbor-local://")) {
+    if (filePath.startsWith("http://")) {
+      return filePath.replace(/^http:\/\//i, "https://");
+    }
+    if (filePath.startsWith("https://") || filePath.startsWith("meloharbor-local://")) {
       return filePath;
     }
     allowLocalFile(protocolPolicy, filePath);

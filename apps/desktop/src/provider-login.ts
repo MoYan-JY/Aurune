@@ -14,6 +14,35 @@ interface ProviderLoginConfig {
   userIdCookies: string[];
 }
 
+function hasKugouCompleteAuth(allCookies: Electron.Cookie[]): { ok: boolean; userId?: string } {
+  const byName = new Map<string, string>();
+  for (const c of allCookies) {
+    if (c.value) byName.set(c.name, c.value);
+  }
+  let token = byName.get('t') || '';
+  let userId = byName.get('KugooID') || byName.get('userid') || '';
+
+  const compound = byName.get('KuGoo');
+  if (compound) {
+    const decoded = (() => {
+      try {
+        return decodeURIComponent(compound);
+      } catch {
+        return compound;
+      }
+    })();
+    const tMatch = /(?:^|&)t=([^&]+)/.exec(decoded);
+    const idMatch = /(?:^|&)KugooID=([^&]+)/i.exec(decoded);
+    if (!token && tMatch?.[1]) token = tMatch[1];
+    if (!userId && idMatch?.[1]) userId = idMatch[1];
+  }
+
+  return {
+    ok: token.length > 6 && userId.length > 2 && userId !== '0',
+    userId: userId || undefined,
+  };
+}
+
 const PROVIDER_LOGIN_CONFIG: Record<ProviderId, ProviderLoginConfig> = {
   netease: {
     title: '登录网易云音乐 · 音栈隔离授权窗',
@@ -96,38 +125,66 @@ export function openIsolatedProviderLogin(
       },
     });
 
-    const checkCookies = async () => {
-      if (settled) return;
+    let settlingCookies = false;
+    const checkCookies = async (immediate = false) => {
+      if (settled || settlingCookies) return;
       try {
         const allCookies = await ses.cookies.get({});
-        const hasAuth = cfg.requiredAnyCookie.some((name) =>
-          allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
-        );
+        let hasAuth = false;
+        let detectedUserId: string | undefined;
+
+        if (provider === 'kugou') {
+          const kg = hasKugouCompleteAuth(allCookies);
+          hasAuth = kg.ok;
+          detectedUserId = kg.userId;
+        } else {
+          hasAuth = cfg.requiredAnyCookie.some((name) =>
+            allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
+          );
+          detectedUserId = allCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value;
+        }
+
         if (!hasAuth) return;
 
-        const cookieHeader = allCookies.map((c) => `${c.name}=${c.value}`).join('; ');
-        const uidCookie = allCookies.find((c) => cfg.userIdCookies.includes(c.name));
+        // Allow 600ms for companion cookies (kg_mid, kg_dfid, KuGoo, uin) to finish flushing before closing login window
+        if (!immediate) {
+          settlingCookies = true;
+          await new Promise((r) => setTimeout(r, 600));
+          settlingCookies = false;
+          if (settled) return;
+        }
+
+        const freshCookies = await ses.cookies.get({});
+        const cookieHeader = freshCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+        if (provider === 'kugou') {
+          detectedUserId = hasKugouCompleteAuth(freshCookies).userId || detectedUserId;
+        } else {
+          detectedUserId =
+            freshCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value || detectedUserId;
+        }
+
         const cred: StoredProviderCredential = {
           provider,
           cookieHeader,
-          userId: uidCookie?.value,
+          userId: detectedUserId,
           updatedAt: new Date().toISOString(),
         };
         vault.saveProviderCredential(cred);
         finish(cred);
       } catch {
+        settlingCookies = false;
         // Ignore transient cookie read errors while navigating
       }
     };
 
     const pollTimer = setInterval(() => {
-      void checkCookies();
+      void checkCookies(false);
     }, 1500);
 
     loginWin.on('closed', () => {
       if (!settled) {
         // Do one final cookie read in case user closed window right after login
-        void checkCookies().finally(() => {
+        void checkCookies(true).finally(() => {
           if (!settled) {
             settled = true;
             clearInterval(pollTimer);
