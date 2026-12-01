@@ -117,6 +117,8 @@ interface PlayerStoreState {
   updateVisualSettings: (patch: Partial<AppSettings['visual']>) => Promise<void>;
   updateAudioSettings: (patch: Partial<AppSettings['audio']>) => Promise<void>;
   updateDesktopSettings: (patch: Partial<AppSettings['desktop']>) => Promise<void>;
+  pickBackgroundImage: () => Promise<void>;
+  pickCurrentTrackCover: () => Promise<void>;
   bumpBackdropToken: () => number;
 
   // Library & Playlists & Queue
@@ -681,6 +683,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const nextDesktop = { ...cur.desktop, ...patch };
     const updated = await window.meloharbor.updateSettings({ desktop: nextDesktop });
     set({ settings: updated });
+  },
+
+  pickBackgroundImage: async () => {
+    const picked = await window.meloharbor.pickFiles('image');
+    if (!picked[0]) return;
+    await get().updateVisualSettings({
+      scene: 'harbor',
+      backdropType: 'image',
+      backdropPath: picked[0],
+    });
+    get().pushToast('已导入自定义背景图片（支持在背景图上叠加 3D 交互粒子）', 'success');
+  },
+
+  pickCurrentTrackCover: async () => {
+    const st = get();
+    if (!st.currentTrack) {
+      st.pushToast('请先选择一首正在播放的歌曲', 'warn');
+      return;
+    }
+    const picked = await window.meloharbor.pickFiles('cover');
+    if (!picked[0]) return;
+    const updated = await window.meloharbor.libraryUpdateTrackMeta(st.currentTrack.trackId, {
+      coverFilePath: picked[0],
+    });
+    if (updated?.coverCacheKey) {
+      const coverUrl = await window.meloharbor.toLocalMediaUrl(updated.coverCacheKey);
+      set({ currentTrack: updated, currentCoverUrl: coverUrl });
+      await st.refreshLibrary();
+      st.pushToast(`已更新《${updated.title}》的专辑封面图片`, 'success');
+    }
   },
 
   importAudioFiles: async () => {

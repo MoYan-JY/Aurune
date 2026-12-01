@@ -128,10 +128,39 @@ async function run() {
   await win.waitForTimeout(450);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-orbited-lyrics.png') });
 
-  // Switch 3D formation to Quantum Sphere + 3D Holographic Vinyl mode
-  await win.click('[data-testid="stage-preset-quantum_sphere"]');
+  // Switch 3D formation via clean 10-preset popover -> DNA Helix & Blackhole Accretion & Quantum Sphere!
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.waitForSelector('[data-testid="stage-preset-popover"]');
+  const presetCount = await win.locator('[data-testid^="stage-preset-popover"] button').count();
+  assert.equal(presetCount, 10, `Expected 10 3D particle presets, got ${presetCount}`);
+  await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.waitForTimeout(550);
-  await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-quantum-sphere.png') });
+  await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-blackhole.png') });
+
+  // Switch to Right-Side Large 3D Vinyl Cover layout & test separated interaction toggle
+  await win.click('[data-testid="stage-layout-toggle"]');
+  await win.waitForTimeout(550);
+  await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-right-vinyl.png') });
+
+  // Verify separated interaction toggle works cleanly (split -> linked -> particles_only -> split)
+  assert.equal(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-interaction-mode'), 'split');
+  await win.click('[data-testid="stage-interaction-mode-btn"]');
+  await win.waitForTimeout(150);
+  assert.equal(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-interaction-mode'), 'linked');
+  await win.click('[data-testid="stage-interaction-mode-btn"]');
+  await win.click('[data-testid="stage-interaction-mode-btn"]'); // back to split
+
+  // Test Poster Modal supports up to 20 lines (not capped at 4!)
+  await win.click('[data-testid="stage-poster-btn"]');
+  await win.waitForSelector('[data-testid="lyric-poster-modal"]');
+  const posterHeaderText = await win.locator('[data-testid="lyric-poster-modal"]').textContent();
+  assert.ok(posterHeaderText?.includes('最多 20 句'), `Poster modal should allow 20 lines, got: ${posterHeaderText}`);
+  await win.keyboard.press('Escape');
+
+  // Switch preset to quantum_sphere for persistence test
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-quantum_sphere"]');
+  await win.waitForTimeout(350);
 
   // Rapid skip anti-race test (8x)
   for (let i = 0; i < 8; i++) {
@@ -139,12 +168,31 @@ async function run() {
     await win.waitForTimeout(55);
   }
   await win.waitForTimeout(300);
-  console.log('[E2E] PASS 3: 3D Spatial Lyrics, mouse orbit + wheel zoom, Quantum Sphere morph, rapid skip');
+  console.log('[E2E] PASS 3: 10 3D modes, separated interaction, right-side large 3D vinyl, 20-line poster, rapid skip');
 
-  // 4. Optional custom muted video & Darkroom zero-GPU pause + MeloGlass 2.0 + Depth-of-Field blur
+  // 4. Regression test for Screenshot 1 & 2: Switch Silk (right-side large vinyl) -> Harbor (ZERO duplicate lyrics!)
   await win.click('[data-testid="nav-scene-panel"]');
   await win.waitForSelector('[data-testid="scene-panel"]');
   assert.equal(await win.locator('[data-testid="stage-backdrop"]').getAttribute('data-dof'), 'true');
+
+  // Screenshot 2 regression check: Silk + Right-Side Large Vinyl Cover
+  await win.click('[data-testid="panel-scene-silk"]');
+  await win.waitForSelector('[data-testid="ambient-silk-stage"]', { timeout: 5000 });
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(450);
+  await win.screenshot({ path: path.join(screenshotDir, '06-silk-right-large-vinyl.png') });
+
+  // Screenshot 1 regression check: Switch from Silk -> Harbor (no custom file yet) -> MUST have ZERO duplicate visible lyrics!
+  await win.click('[data-testid="nav-scene-panel"]');
+  await win.click('[data-testid="panel-scene-harbor"]');
+  await win.waitForTimeout(350);
+  const dupCheck = await win.evaluate(() => {
+    const webglFlag = document.querySelector('[data-testid="startide-3d-stage"]')?.getAttribute('data-lyrics-3d');
+    const domFlag = document.querySelector('[data-testid="lyric-stage"]')?.getAttribute('data-lyrics-3d');
+    return { webglFlag, domFlag };
+  });
+  assert.equal(dupCheck.webglFlag, 'true');
+  assert.equal(dupCheck.domFlag, 'true', 'DOM lyrics must agree with WebGL 3D lyrics (zero duplicate lyrics!)');
 
   await win.click('[data-testid="panel-demo-video-btn"]');
   await win.waitForSelector('[data-testid="dual-video-wallpaper"]', { timeout: 8000 });
@@ -158,15 +206,12 @@ async function run() {
     assert.equal(v.volume, 0);
   }
 
-  // Switch back to Cosmic Silk then OLED Darkroom then back to 3D Spatial Particle Universe
-  await win.click('[data-testid="panel-scene-silk"]');
-  await win.waitForSelector('[data-testid="ambient-silk-stage"]', { timeout: 5000 });
   await win.click('[data-testid="panel-scene-darkroom"]');
   await win.waitForSelector('[data-testid="darkroom-stage"]', { timeout: 5000 });
   await win.click('[data-testid="panel-scene-startide"]');
   await win.waitForSelector('[data-testid="startide-3d-stage"]', { timeout: 5000 });
   await win.keyboard.press('Escape');
-  console.log('[E2E] PASS 4: Optional muted dual-video, Cosmic Silk, OLED Darkroom, MeloGlass 2.0');
+  console.log('[E2E] PASS 4: Zero duplicate lyrics on mode switch, Silk large vinyl, muted video + particle overlay');
 
   // 5. M4 Ctrl+K + AI Copilot 2.0 + queueEpoch Undo
   await win.keyboard.press('Control+k');

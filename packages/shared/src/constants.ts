@@ -68,6 +68,8 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   scene: 'startide',
   startidePreset: 'nebula_vortex',
   stageLayout: 'panoramic',
+  interactionMode: 'split',
+  overlayParticlesOnCustom: true,
   backdropType: 'builtin_harbor',
   backdropPath: '',
   backdropFocusX: 0.5,
