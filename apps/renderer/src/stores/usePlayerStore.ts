@@ -1,0 +1,1094 @@
+import { create } from 'zustand';
+import type {
+  AcousticProfile,
+  AiProposal,
+  AppSettings,
+  ListeningLogSummary,
+  ParsedLyrics,
+  PerformanceTelemetry,
+  Playlist,
+  ProviderAccountStatus,
+  ProviderId,
+  QueueItem,
+  QueueOrigin,
+  ScanProgressEvent,
+  SleepTimerState,
+  Track,
+  WallpaperEngineItem,
+} from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
+
+export type PageId = 'home' | 'library' | 'stage';
+
+export interface ToastNotice {
+  id: string;
+  message: string;
+  tone: 'info' | 'success' | 'warn';
+}
+
+interface PlayerStoreState {
+  ready: boolean;
+  page: PageId;
+  settings: AppSettings;
+  builtinAssets: {
+    harborImage: string;
+    tideImage: string;
+    harborVideo: string;
+    demoTracksDir: string;
+  };
+  gpuInfo: {
+    adapter: string;
+    isDiscrete: boolean;
+    recommendedTier: AppSettings['visual']['qualityTier'];
+  };
+
+  // Core data
+  tracks: Track[];
+  playlists: Playlist[];
+  queueItems: QueueItem[];
+  currentQueueItemId: string | null;
+  currentTrack: Track | null;
+  currentCoverUrl: string | null;
+  currentAcoustic: AcousticProfile | null;
+  lyrics: ParsedLyrics | null;
+  recentTracks: Track[];
+  listeningSummary: ListeningLogSummary | null;
+  providerAccounts: ProviderAccountStatus[];
+  wallpaperEngineItems: WallpaperEngineItem[];
+  wallpaperEngineRoot: string | null;
+
+  // Four Anti-Race Transaction Locks
+  playbackEpoch: number;
+  backdropToken: number;
+  queueEpoch: number;
+
+  // Live Playback Clock & State
+  playing: boolean;
+  positionSec: number;
+  durationSec: number;
+  loopA: number | null;
+  loopB: number | null;
+  sleepTimer: SleepTimerState;
+
+  // UI Overlays & Panels
+  scenePanelOpen: boolean;
+  queueOpen: boolean;
+  commandBarOpen: boolean;
+  aiDrawerOpen: boolean;
+  perfHudOpen: boolean;
+  lyricPosterOpen: boolean;
+  desktopLyricsOpen: boolean;
+  desktopLyricsLocked: boolean;
+  miniCapsuleOpen: boolean;
+  windowMaximized: boolean;
+  windowFullscreen: boolean;
+  windowMinimized: boolean;
+  backdropLuminance: number; // 0 (dark) .. 1 (bright snow)
+  scanProgress: ScanProgressEvent | null;
+
+  // AI Copilot 2.0 state
+  aiLoading: boolean;
+  aiProposal: AiProposal | null;
+  aiPreviewActive: boolean;
+  aiPreviewTrack: Track | null;
+  aiPreviewRemainingSec: number;
+
+  // Performance & Toast
+  telemetry: PerformanceTelemetry | null;
+  toasts: ToastNotice[];
+  activeVideoElementRef: HTMLVideoElement | null;
+
+  // Actions
+  bootstrap: () => Promise<void>;
+  navigate: (page: PageId) => void;
+  setScenePanelOpen: (open: boolean) => void;
+  setQueueOpen: (open: boolean) => void;
+  setCommandBarOpen: (open: boolean) => void;
+  setAiDrawerOpen: (open: boolean) => void;
+  setPerfHudOpen: (open: boolean) => void;
+  setLyricPosterOpen: (open: boolean) => void;
+  setBackdropLuminance: (lum: number) => void;
+  setActiveVideoElementRef: (el: HTMLVideoElement | null) => void;
+  pushToast: (message: string, tone?: ToastNotice['tone']) => void;
+  dismissToast: (id: string) => void;
+
+  // Settings & Visual
+  updateVisualSettings: (patch: Partial<AppSettings['visual']>) => Promise<void>;
+  updateAudioSettings: (patch: Partial<AppSettings['audio']>) => Promise<void>;
+  updateDesktopSettings: (patch: Partial<AppSettings['desktop']>) => Promise<void>;
+  bumpBackdropToken: () => number;
+
+  // Library & Playlists & Queue
+  refreshLibrary: () => Promise<void>;
+  refreshQueue: () => Promise<void>;
+  refreshAccounts: () => Promise<void>;
+  importAudioFiles: () => Promise<void>;
+  importAudioFolder: () => Promise<void>;
+  importDroppedPaths: (paths: string[]) => Promise<void>;
+  playTrackFromList: (trackIds: string[], startTrackId: string, origin?: QueueOrigin, goToStage?: boolean) => Promise<void>;
+  playQueueItem: (queueItemId: string, autoPlay?: boolean, startSec?: number) => Promise<void>;
+  togglePlay: () => Promise<void>;
+  stepTrack: (delta: -1 | 1) => Promise<void>;
+  seekTo: (sec: number) => void;
+  replayCurrentLine: () => void;
+  toggleAbLoopPoint: () => void;
+  clearAbLoop: () => void;
+  clearQueue: () => Promise<void>;
+  removeQueueItem: (queueItemId: string) => Promise<void>;
+  reorderQueue: (fromIdx: number, toIdx: number) => Promise<void>;
+  toggleFavorite: (trackId: string) => Promise<void>;
+
+  // Providers (M3)
+  loginProvider: (provider: ProviderId) => Promise<void>;
+  syncProviderPlaylists: (provider: ProviderId) => Promise<void>;
+  logoutProvider: (provider: ProviderId) => Promise<void>;
+
+  // AI Copilot (M4)
+  askAiCopilot: (prompt: string) => Promise<void>;
+  previewAiCandidate: (track: Track) => Promise<void>;
+  stopAiPreview: () => void;
+  applyAiProposal: (trackIds: string[]) => Promise<void>;
+  undoAiProposal: () => Promise<void>;
+
+  // Overlays & Sleep Timer (M5)
+  toggleDesktopLyrics: () => Promise<void>;
+  toggleDesktopLyricsLock: () => Promise<void>;
+  toggleMiniCapsule: () => Promise<void>;
+  setSleepTimer: (mode: SleepTimerState['mode'], minutes?: number) => Promise<void>;
+  scanWallpaperEngine: (customRoot?: string) => Promise<void>;
+  sampleAudioMetrics: () => RealtimeAudioMetrics;
+}
+
+let audioEngine: AudioCraftEngine | null = null;
+let lastSavedPosTs = 0;
+let currentPlayStartedAt = 0;
+let currentPlayedTrackId: string | null = null;
+
+function getLyricLineAt(lyrics: ParsedLyrics | null, timeSec: number, offsetMs: number): {
+  current: string;
+  next: string;
+  translation: string;
+} {
+  if (!lyrics || lyrics.lines.length === 0) {
+    return { current: '', next: '', translation: '' };
+  }
+  const tMs = timeSec * 1000 - (lyrics.offsetMs + offsetMs);
+  let idx = -1;
+  for (let i = 0; i < lyrics.lines.length; i++) {
+    if (lyrics.lines[i].startMs <= tMs) idx = i;
+    else break;
+  }
+  if (idx < 0) {
+    return { current: '', next: lyrics.lines[0]?.text ?? '', translation: '' };
+  }
+  return {
+    current: lyrics.lines[idx].text,
+    next: lyrics.lines[idx + 1]?.text ?? '',
+    translation: lyrics.lines[idx].translation ?? '',
+  };
+}
+
+async function resolvePlayableUrl(
+  track: Track,
+  playbackEpoch: number
+): Promise<{ url: string | null; reason?: string; isTrial?: boolean; localRedirectTrack?: Track }> {
+  if (track.source === 'local') {
+    if (!track.filePath || track.playability === 'missing_file') {
+      return { url: null, reason: '本地音频文件已移动或缺失，请在曲库使用“定位缺失文件”一键找回' };
+    }
+    const url = await window.meloharbor.toLocalMediaUrl(track.filePath);
+    return { url };
+  }
+
+  const res = await window.meloharbor.providerResolveStream(track.trackId, playbackEpoch);
+  if (res.url?.startsWith('local-priority://')) {
+    const localId = res.url.replace('local-priority://', '');
+    const all = await window.meloharbor.libraryListTracks({ source: 'local' });
+    const match = all.tracks.find((t) => t.trackId === localId);
+    if (match?.filePath) {
+      const localUrl = await window.meloharbor.toLocalMediaUrl(match.filePath);
+      return { url: localUrl, reason: res.reason, localRedirectTrack: match };
+    }
+  }
+  return {
+    url: res.url,
+    reason: res.reason,
+    isTrial: res.isTrial,
+  };
+}
+
+export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
+  ready: false,
+  page: 'home',
+  settings: DEFAULT_APP_SETTINGS,
+  builtinAssets: {
+    harborImage: '',
+    tideImage: '',
+    harborVideo: '',
+    demoTracksDir: '',
+  },
+  gpuInfo: {
+    adapter: 'Hardware GPU',
+    isDiscrete: true,
+    recommendedTier: 'ultra',
+  },
+
+  tracks: [],
+  playlists: [],
+  queueItems: [],
+  currentQueueItemId: null,
+  currentTrack: null,
+  currentCoverUrl: null,
+  currentAcoustic: null,
+  lyrics: null,
+  recentTracks: [],
+  listeningSummary: null,
+  providerAccounts: [],
+  wallpaperEngineItems: [],
+  wallpaperEngineRoot: null,
+
+  playbackEpoch: 0,
+  backdropToken: 1,
+  queueEpoch: 1,
+
+  playing: false,
+  positionSec: 0,
+  durationSec: 0,
+  loopA: null,
+  loopB: null,
+  sleepTimer: { active: false, mode: 'off', endsAtMs: null, fadeOutSec: 10, fading: false },
+
+  scenePanelOpen: false,
+  queueOpen: false,
+  commandBarOpen: false,
+  aiDrawerOpen: false,
+  perfHudOpen: false,
+  lyricPosterOpen: false,
+  desktopLyricsOpen: false,
+  desktopLyricsLocked: true,
+  miniCapsuleOpen: false,
+  windowMaximized: false,
+  windowFullscreen: false,
+  windowMinimized: false,
+  backdropLuminance: 0.25,
+  scanProgress: null,
+
+  aiLoading: false,
+  aiProposal: null,
+  aiPreviewActive: false,
+  aiPreviewTrack: null,
+  aiPreviewRemainingSec: 0,
+
+  telemetry: null,
+  toasts: [],
+  activeVideoElementRef: null,
+
+  pushToast: (message, tone = 'info') => {
+    const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, tone }] }));
+    setTimeout(() => {
+      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+    }, 3600);
+  },
+
+  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  setBackdropLuminance: (lum) => set({ backdropLuminance: lum }),
+  setActiveVideoElementRef: (el) => set({ activeVideoElementRef: el }),
+
+  navigate: (page) =>
+    set({
+      page,
+      scenePanelOpen: false,
+      queueOpen: false,
+    }),
+
+  setScenePanelOpen: (open) =>
+    set((s) => ({
+      scenePanelOpen: open,
+      queueOpen: open ? false : s.queueOpen,
+      aiDrawerOpen: open ? false : s.aiDrawerOpen,
+    })),
+
+  setQueueOpen: (open) =>
+    set((s) => ({
+      queueOpen: open,
+      scenePanelOpen: open ? false : s.scenePanelOpen,
+      aiDrawerOpen: open ? false : s.aiDrawerOpen,
+    })),
+
+  setCommandBarOpen: (open) => set({ commandBarOpen: open }),
+  setAiDrawerOpen: (open) =>
+    set((s) => ({
+      aiDrawerOpen: open,
+      scenePanelOpen: open ? false : s.scenePanelOpen,
+      queueOpen: open ? false : s.queueOpen,
+    })),
+  setPerfHudOpen: (open) => set({ perfHudOpen: open }),
+  setLyricPosterOpen: (open) => set({ lyricPosterOpen: open }),
+
+  bumpBackdropToken: () => {
+    const next = get().backdropToken + 1;
+    set({ backdropToken: next });
+    return next;
+  },
+
+  bootstrap: async () => {
+    if (get().ready) return;
+    const boot = await window.meloharbor.getBootstrap();
+
+    // Auto-select quality tier on first boot if autoQualityTier enabled
+    let settings = boot.settings;
+    if (settings.visual.autoQualityTier && settings.visual.qualityTier !== boot.gpuInfo.recommendedTier) {
+      settings = await window.meloharbor.updateSettings({
+        visual: { ...settings.visual, qualityTier: boot.gpuInfo.recommendedTier },
+      });
+    }
+
+    audioEngine = new AudioCraftEngine(settings.audio, {
+      onTimeUpdate: (pos, dur) => {
+        const state = get();
+        set({ positionSec: pos, durationSec: dur });
+
+        // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays
+        const lrcLine = getLyricLineAt(state.lyrics, pos, state.settings.visual.lyricOffsetMs);
+        if (state.desktopLyricsOpen && state.currentTrack) {
+          window.meloharbor.broadcastDesktopLyrics({
+            text: lrcLine.current || state.currentTrack.title,
+            nextText: lrcLine.next,
+            translation: lrcLine.translation,
+            title: state.currentTrack.title,
+            artist: state.currentTrack.artist,
+            playing: state.playing,
+            locked: state.desktopLyricsLocked,
+            fontSize: state.settings.desktop.desktopLyricsFontSize,
+          });
+        }
+        if (state.miniCapsuleOpen && state.currentTrack) {
+          window.meloharbor.broadcastMiniCapsule({
+            title: state.currentTrack.title,
+            artist: state.currentTrack.artist,
+            coverUrl: state.currentCoverUrl,
+            playing: state.playing,
+            positionSec: pos,
+            durationSec: dur,
+            currentLyric: lrcLine.current || state.currentTrack.artist,
+          });
+        }
+
+        // Persist resume position gently every 5 seconds
+        const now = Date.now();
+        if (now - lastSavedPosTs > 5000 && state.currentTrack) {
+          lastSavedPosTs = now;
+          void window.meloharbor.updateSettings({
+            playback: {
+              currentTrackId: state.currentTrack.trackId,
+              currentQueueItemId: state.currentQueueItemId,
+              positionSec: pos,
+            },
+          });
+        }
+      },
+      onPlaybackStateChange: (playing) => {
+        const st = get();
+        set({ playing });
+        if (st.currentTrack) {
+          window.meloharbor.updateSmtc({
+            title: st.currentTrack.title,
+            artist: st.currentTrack.artist,
+            album: st.currentTrack.album,
+            coverPath: st.currentTrack.coverCacheKey,
+            playing,
+            positionSec: st.positionSec,
+            durationSec: st.durationSec,
+          });
+        }
+      },
+      onTrackEnded: async (epoch) => {
+        const st = get();
+        if (epoch !== st.playbackEpoch) return;
+
+        // Record play history for Harbor Listening Log
+        if (currentPlayedTrackId && currentPlayStartedAt > 0) {
+          const listenedMs = Math.max(1000, Date.now() - currentPlayStartedAt);
+          void window.meloharbor.libraryRecordPlayHistory(
+            currentPlayedTrackId,
+            st.settings.visual.scene,
+            listenedMs
+          );
+          currentPlayStartedAt = 0;
+        }
+
+        // Cooperative Sleep Timer: end_of_track / end_of_album
+        if (st.sleepTimer.active && st.sleepTimer.mode === 'end_of_track') {
+          await window.meloharbor.sleepTimerSet({ mode: 'off' });
+          set({ playing: false });
+          st.pushToast('本曲已播完，睡眠定时已轻柔停止播放', 'info');
+          return;
+        }
+
+        const mode = st.settings.audio.playMode;
+        if (mode === 'repeat_one' && st.currentQueueItemId) {
+          await st.playQueueItem(st.currentQueueItemId, true, 0);
+          return;
+        }
+
+        const idx = st.queueItems.findIndex((q) => q.queueItemId === st.currentQueueItemId);
+        if (idx < 0) return;
+
+        // Sleep Timer: end_of_album checks if next track changes album
+        if (st.sleepTimer.active && st.sleepTimer.mode === 'end_of_album') {
+          const nextItem = st.queueItems[idx + 1];
+          if (!nextItem || nextItem.track?.album !== st.currentTrack?.album) {
+            await window.meloharbor.sleepTimerSet({ mode: 'off' });
+            set({ playing: false });
+            st.pushToast('本张专辑已播完，睡眠定时已停止播放', 'info');
+            return;
+          }
+        }
+
+        if (mode === 'shuffle' && st.queueItems.length > 1) {
+          let rand = idx;
+          while (rand === idx) rand = Math.floor(Math.random() * st.queueItems.length);
+          await st.playQueueItem(st.queueItems[rand].queueItemId, true, 0);
+          return;
+        }
+
+        if (idx + 1 < st.queueItems.length) {
+          await st.playQueueItem(st.queueItems[idx + 1].queueItemId, true, 0);
+        } else if (mode === 'repeat_all' && st.queueItems.length > 0) {
+          await st.playQueueItem(st.queueItems[0].queueItemId, true, 0);
+        } else {
+          set({ playing: false });
+        }
+      },
+      onGaplessAdvanced: async (nextTrack) => {
+        const st = get();
+        const matchingItem = st.queueItems.find((q) => q.trackId === nextTrack.trackId);
+        if (matchingItem) {
+          await window.meloharbor.queueSetCurrent(matchingItem.queueItemId);
+          const lrc = await window.meloharbor.lyricsLoadForTrack(nextTrack.trackId);
+          const coverUrl = nextTrack.coverCacheKey
+            ? await window.meloharbor.toLocalMediaUrl(nextTrack.coverCacheKey)
+            : null;
+          const acoustic = await window.meloharbor.libraryGetAcousticProfile(nextTrack.trackId);
+          set({
+            currentQueueItemId: matchingItem.queueItemId,
+            currentTrack: nextTrack,
+            currentCoverUrl: coverUrl,
+            currentAcoustic: acoustic,
+            lyrics: lrc,
+            playbackEpoch: audioEngine?.getPlaybackEpoch() ?? st.playbackEpoch + 1,
+          });
+          currentPlayedTrackId = nextTrack.trackId;
+          currentPlayStartedAt = Date.now();
+          void preloadStandbyTrack();
+        }
+      },
+      onError: (msg, epoch) => {
+        if (epoch !== get().playbackEpoch) return;
+        get().pushToast(msg, 'warn');
+        set({ playing: false });
+      },
+      onPreviewStateChange: (active, track, remainingSec) => {
+        set({
+          aiPreviewActive: active,
+          aiPreviewTrack: track,
+          aiPreviewRemainingSec: remainingSec,
+        });
+      },
+    });
+
+    audioEngine.bindMediaSessionActions({
+      onPlay: () => void get().togglePlay(),
+      onPause: () => void get().togglePlay(),
+      onPrev: () => void get().stepTrack(-1),
+      onNext: () => void get().stepTrack(1),
+      onSeek: (sec) => get().seekTo(sec),
+    });
+
+    const preloadStandbyTrack = async () => {
+      const st = get();
+      if (!audioEngine || st.queueItems.length < 2) return;
+      const idx = st.queueItems.findIndex((i) => i.queueItemId === st.currentQueueItemId);
+      const nextItem = idx >= 0 ? st.queueItems[idx + 1] : null;
+      if (!nextItem?.track || nextItem.track.source !== 'local' || !nextItem.track.filePath) {
+        audioEngine.preloadNextTrack(null, null);
+        return;
+      }
+      const nextUrl = await window.meloharbor.toLocalMediaUrl(nextItem.track.filePath);
+      const nextAcoustic = await window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId);
+      audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextAcoustic);
+    };
+
+    const [winState, sleep] = await Promise.all([
+      window.meloharbor.getWindowState(),
+      window.meloharbor.sleepTimerGet(),
+    ]);
+
+    set({
+      ready: true,
+      settings,
+      builtinAssets: boot.builtinAssets,
+      gpuInfo: boot.gpuInfo,
+      windowMaximized: winState.maximized,
+      windowFullscreen: winState.fullscreen,
+      windowMinimized: winState.minimized,
+      desktopLyricsLocked: settings.desktop.desktopLyricsLocked,
+      sleepTimer: sleep,
+    });
+
+    await Promise.all([get().refreshLibrary(), get().refreshQueue(), get().refreshAccounts()]);
+
+    // Restore last playing track & resume position (paused, ready to continue)
+    const snap = get();
+    const targetItem =
+      snap.queueItems.find((i) => i.queueItemId === settings.playback.currentQueueItemId) ??
+      snap.queueItems.find((i) => i.trackId === settings.playback.currentTrackId) ??
+      snap.queueItems.find((i) => i.queueItemId === snap.currentQueueItemId) ??
+      snap.queueItems[0];
+    if (targetItem) {
+      await get().playQueueItem(targetItem.queueItemId, false, settings.playback.positionSec || 0);
+    }
+
+    // Wire IPC event bus
+    window.meloharbor.onEvent('window:state', (p) => {
+      const ws = p as { maximized: boolean; fullscreen: boolean; minimized: boolean };
+      set({
+        windowMaximized: ws.maximized,
+        windowFullscreen: ws.fullscreen,
+        windowMinimized: ws.minimized,
+      });
+    });
+
+    window.meloharbor.onEvent('playback:command', (p) => {
+      const cmd = (p as { command?: string })?.command;
+      if (cmd === 'toggle') void get().togglePlay();
+      else if (cmd === 'prev') void get().stepTrack(-1);
+      else if (cmd === 'next') void get().stepTrack(1);
+    });
+
+    window.meloharbor.onEvent('library:changed', () => {
+      void get().refreshLibrary();
+    });
+
+    window.meloharbor.onEvent('queue:changed', (p) => {
+      const q = p as { queueEpoch: number; items: QueueItem[]; currentQueueItemId: string | null };
+      set({
+        queueEpoch: q.queueEpoch,
+        queueItems: q.items,
+        currentQueueItemId: q.currentQueueItemId,
+      });
+      void preloadStandbyTrack();
+    });
+
+    window.meloharbor.onEvent('scan:progress', (p) => {
+      const ev = p as ScanProgressEvent;
+      set({ scanProgress: ev.done ? null : ev });
+    });
+
+    window.meloharbor.onEvent('sleepTimer:changed', (p) => {
+      set({ sleepTimer: p as SleepTimerState });
+    });
+
+    window.meloharbor.onEvent('sleepTimer:fadeNow', (p) => {
+      const fadeSec = Number((p as { fadeOutSec?: number })?.fadeOutSec ?? 10);
+      audioEngine?.performSleepFadeOut(fadeSec);
+      get().pushToast(`睡眠定时启动：正在 ${fadeSec} 秒内温柔渐弱暂停`, 'info');
+    });
+
+    window.meloharbor.onEvent('overlay:lyricsLockChanged', (p) => {
+      const locked = Boolean((p as { locked?: boolean })?.locked);
+      set({ desktopLyricsLocked: locked });
+    });
+
+    window.meloharbor.onEvent('system:crashRecovered', () => {
+      get().pushToast('已自动从渲染异常恢复，正在续播先前曲目与进度', 'success');
+    });
+
+    window.meloharbor.onEvent('system:gpuReset', () => {
+      get().bumpBackdropToken();
+      get().pushToast('检测到显卡驱动重置，已无感重建沉浸舞台', 'info');
+    });
+
+    // Dismiss inline HTML mountain-beacon splash gracefully once hydrated
+    const splash = document.getElementById('mh-boot-splash');
+    if (splash) {
+      setTimeout(() => splash.classList.add('mh-hidden'), 620);
+    }
+
+    // Save exact second on window unload
+    window.addEventListener('beforeunload', () => {
+      const st = get();
+      if (st.currentTrack) {
+        void window.meloharbor.updateSettings({
+          playback: {
+            currentTrackId: st.currentTrack.trackId,
+            currentQueueItemId: st.currentQueueItemId,
+            positionSec: audioEngine?.getCurrentTime() ?? st.positionSec,
+          },
+        });
+      }
+    });
+  },
+
+  refreshLibrary: async () => {
+    const [libRes, playlists, recent, summary] = await Promise.all([
+      window.meloharbor.libraryListTracks(),
+      window.meloharbor.playlistList(),
+      window.meloharbor.libraryGetRecentTracks(12),
+      window.meloharbor.libraryGetListeningSummary(),
+    ]);
+    set({
+      tracks: libRes.tracks,
+      playlists,
+      recentTracks: recent,
+      listeningSummary: summary,
+    });
+  },
+
+  refreshQueue: async () => {
+    const snap = await window.meloharbor.queueGet();
+    set({
+      queueEpoch: snap.queueEpoch,
+      queueItems: snap.items,
+      currentQueueItemId: snap.currentQueueItemId,
+    });
+  },
+
+  refreshAccounts: async () => {
+    const accounts = await window.meloharbor.providerGetAccounts();
+    set({ providerAccounts: accounts });
+  },
+
+  updateVisualSettings: async (patch) => {
+    const cur = get().settings;
+    const nextVisual = { ...cur.visual, ...patch };
+    const updated = await window.meloharbor.updateSettings({ visual: nextVisual });
+    set({ settings: updated });
+  },
+
+  updateAudioSettings: async (patch) => {
+    const cur = get().settings;
+    const nextAudio = { ...cur.audio, ...patch };
+    audioEngine?.applySettings(nextAudio);
+    const updated = await window.meloharbor.updateSettings({ audio: nextAudio });
+    set({ settings: updated });
+  },
+
+  updateDesktopSettings: async (patch) => {
+    const cur = get().settings;
+    const nextDesktop = { ...cur.desktop, ...patch };
+    const updated = await window.meloharbor.updateSettings({ desktop: nextDesktop });
+    set({ settings: updated });
+  },
+
+  importAudioFiles: async () => {
+    const picked = await window.meloharbor.pickFiles('audio');
+    if (picked.length === 0) return;
+    await get().importDroppedPaths(picked);
+  },
+
+  importAudioFolder: async () => {
+    const picked = await window.meloharbor.pickFiles('folder');
+    if (picked.length === 0) return;
+    await get().importDroppedPaths(picked);
+  },
+
+  importDroppedPaths: async (paths) => {
+    const res = await window.meloharbor.libraryImportPaths(paths);
+    await get().refreshLibrary();
+    get().pushToast(
+      `导入完成：新增 ${res.added} 首，更新 ${res.updated} 首`,
+      res.added > 0 ? 'success' : 'info'
+    );
+    if (res.tracks.length > 0 && get().queueItems.length === 0) {
+      await get().playTrackFromList(
+        res.tracks.map((t) => t.trackId),
+        res.tracks[0].trackId,
+        'manual',
+        false
+      );
+    }
+  },
+
+  playTrackFromList: async (trackIds, startTrackId, origin = 'manual', goToStage = true) => {
+    if (trackIds.length === 0) return;
+    const snap = await window.meloharbor.queueSetTracks(trackIds, startTrackId, origin);
+    set({
+      queueEpoch: snap.queueEpoch,
+      queueItems: snap.items,
+      currentQueueItemId: snap.currentQueueItemId,
+      aiProposal: null, // queueEpoch advanced -> stale proposal cleared
+    });
+    const targetItem =
+      snap.items.find((i) => i.queueItemId === snap.currentQueueItemId) ??
+      snap.items.find((i) => i.trackId === startTrackId) ??
+      snap.items[0];
+    if (targetItem) {
+      await get().playQueueItem(targetItem.queueItemId, true, 0);
+      if (goToStage) set({ page: 'stage' });
+    }
+  },
+
+  playQueueItem: async (queueItemId, autoPlay = true, startSec = 0) => {
+    const st = get();
+    const item = st.queueItems.find((i) => i.queueItemId === queueItemId);
+    const track = item?.track;
+    if (!item || !track || !audioEngine) return;
+
+    // Record play history of previous track if played > 3s
+    if (currentPlayedTrackId && currentPlayStartedAt > 0) {
+      const elapsed = Date.now() - currentPlayStartedAt;
+      if (elapsed > 3000) {
+        void window.meloharbor.libraryRecordPlayHistory(
+          currentPlayedTrackId,
+          st.settings.visual.scene,
+          elapsed
+        );
+      }
+    }
+
+    // Increment playbackEpoch immediately for strict anti-race protection
+    const myEpoch = st.playbackEpoch + 1;
+    set({
+      playbackEpoch: myEpoch,
+      currentQueueItemId: queueItemId,
+      currentTrack: track,
+      loopA: null,
+      loopB: null,
+      positionSec: startSec,
+      durationSec: track.durationMs / 1000,
+    });
+
+    const [resolved, lyrics, acoustic, coverUrl] = await Promise.all([
+      resolvePlayableUrl(track, myEpoch),
+      window.meloharbor.lyricsLoadForTrack(track.trackId),
+      window.meloharbor.libraryGetAcousticProfile(track.trackId),
+      track.coverCacheKey
+        ? window.meloharbor.toLocalMediaUrl(track.coverCacheKey)
+        : Promise.resolve(null),
+    ]);
+
+    // Anti-race playbackEpoch check: drop stale async resolution immediately!
+    if (get().playbackEpoch !== myEpoch) return;
+
+    set({
+      lyrics,
+      currentAcoustic: acoustic,
+      currentCoverUrl: coverUrl,
+    });
+
+    if (!resolved.url) {
+      get().pushToast(resolved.reason || '该曲目当前不可播放', 'warn');
+      set({ playing: false });
+      return;
+    }
+
+    if (resolved.localRedirectTrack) {
+      get().pushToast(`已优先匹配本地无损版本 (${resolved.localRedirectTrack.audioSpec.codec})`, 'success');
+    } else if (resolved.isTrial) {
+      get().pushToast(resolved.reason || '当前仅平台试听片段', 'warn');
+    }
+
+    await window.meloharbor.queueSetCurrent(queueItemId);
+    if (get().playbackEpoch !== myEpoch) return;
+
+    const engineEpoch = await audioEngine.loadAndPlay({
+      track,
+      url: resolved.url,
+      startPositionSec: startSec,
+      autoPlay,
+      acousticProfile: acoustic,
+      coverUrl,
+      useCrossfade: autoPlay && st.playing && st.settings.audio.crossfadeEnabled,
+    });
+
+    set({ playbackEpoch: engineEpoch });
+    currentPlayedTrackId = track.trackId;
+    currentPlayStartedAt = autoPlay ? Date.now() : 0;
+
+    // Pre-arm standby Deck B for true 0ms live-album Gapless transition
+    const idx = get().queueItems.findIndex((i) => i.queueItemId === queueItemId);
+    const nextItem = idx >= 0 ? get().queueItems[idx + 1] : null;
+    if (nextItem?.track?.source === 'local' && nextItem.track.filePath) {
+      const nextUrl = await window.meloharbor.toLocalMediaUrl(nextItem.track.filePath);
+      const nextProf = await window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId);
+      if (get().playbackEpoch === engineEpoch) {
+        audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextProf);
+      }
+    } else {
+      audioEngine.preloadNextTrack(null, null);
+    }
+  },
+
+  togglePlay: async () => {
+    const st = get();
+    if (!audioEngine) return;
+    if (!st.currentTrack) {
+      if (st.queueItems.length > 0) {
+        await st.playQueueItem(st.queueItems[0].queueItemId, true, 0);
+      } else if (st.tracks.length > 0) {
+        await st.playTrackFromList(
+          st.tracks.map((t) => t.trackId),
+          st.tracks[0].trackId,
+          'manual',
+          false
+        );
+      }
+      return;
+    }
+
+    if (st.playing) {
+      audioEngine.pause();
+    } else {
+      if (!audioEngine.getDuration() && st.currentQueueItemId) {
+        await st.playQueueItem(st.currentQueueItemId, true, st.positionSec);
+      } else {
+        await audioEngine.play();
+      }
+      if (currentPlayStartedAt === 0) currentPlayStartedAt = Date.now();
+    }
+  },
+
+  stepTrack: async (delta) => {
+    const st = get();
+    if (st.queueItems.length === 0) return;
+    const idx = st.queueItems.findIndex((i) => i.queueItemId === st.currentQueueItemId);
+    const nextIdx =
+      idx < 0
+        ? 0
+        : (idx + delta + st.queueItems.length) % st.queueItems.length;
+    await st.playQueueItem(st.queueItems[nextIdx].queueItemId, true, 0);
+  },
+
+  seekTo: (sec) => {
+    audioEngine?.seek(sec);
+    set({ positionSec: sec });
+  },
+
+  replayCurrentLine: () => {
+    const st = get();
+    if (!audioEngine) return;
+    const t = st.positionSec;
+    if (st.lyrics && st.lyrics.lines.length > 0) {
+      const offsetTotal = st.lyrics.offsetMs + st.settings.visual.lyricOffsetMs;
+      const tMs = t * 1000 - offsetTotal;
+      let idx = -1;
+      for (let i = 0; i < st.lyrics.lines.length; i++) {
+        if (st.lyrics.lines[i].startMs <= tMs) idx = i;
+        else break;
+      }
+      if (idx >= 0) {
+        const target = Math.max(0, (st.lyrics.lines[idx].startMs + offsetTotal) / 1000 - 0.35);
+        st.seekTo(target);
+        return;
+      }
+    }
+    st.seekTo(Math.max(0, t - 10));
+  },
+
+  toggleAbLoopPoint: () => {
+    const st = get();
+    if (st.loopA === null) {
+      set({ loopA: st.positionSec, loopB: null });
+      st.pushToast(`已设定 A 点 (${Math.floor(st.positionSec)}s)，再次点击设定 B 点`, 'info');
+    } else if (st.loopB === null) {
+      const b = Math.max(st.loopA + 1, st.positionSec);
+      audioEngine?.setAbLoop(st.loopA, b);
+      set({ loopB: b });
+      st.pushToast(`已开启 A-B 复读 (${Math.floor(st.loopA)}s - ${Math.floor(b)}s)`, 'success');
+    } else {
+      st.clearAbLoop();
+      st.pushToast('已关闭 A-B 复读', 'info');
+    }
+  },
+
+  clearAbLoop: () => {
+    audioEngine?.clearAbLoop();
+    set({ loopA: null, loopB: null });
+  },
+
+  clearQueue: async () => {
+    const snap = await window.meloharbor.queueClear();
+    audioEngine?.pause();
+    set({
+      queueEpoch: snap.queueEpoch,
+      queueItems: snap.items,
+      currentQueueItemId: null,
+      aiProposal: null,
+    });
+    get().pushToast('待播队列已清空（您的本地曲库与歌单保持完整）', 'info');
+  },
+
+  removeQueueItem: async (queueItemId) => {
+    const snap = await window.meloharbor.queueRemoveItem(queueItemId);
+    set({
+      queueEpoch: snap.queueEpoch,
+      queueItems: snap.items,
+      currentQueueItemId: snap.currentQueueItemId,
+      aiProposal: null,
+    });
+  },
+
+  reorderQueue: async (fromIdx, toIdx) => {
+    const snap = await window.meloharbor.queueReorder(fromIdx, toIdx);
+    set({
+      queueEpoch: snap.queueEpoch,
+      queueItems: snap.items,
+      aiProposal: null,
+    });
+  },
+
+  toggleFavorite: async (trackId) => {
+    const updated = await window.meloharbor.libraryToggleFavorite(trackId);
+    if (!updated) return;
+    set((s) => ({
+      tracks: s.tracks.map((t) => (t.trackId === trackId ? updated : t)),
+      currentTrack: s.currentTrack?.trackId === trackId ? updated : s.currentTrack,
+    }));
+  },
+
+  // ---- Providers (M3) ----
+  loginProvider: async (provider) => {
+    const status = await window.meloharbor.providerOpenLogin(provider);
+    await get().refreshAccounts();
+    if (status.loggedIn) {
+      get().pushToast(`${status.nickname || provider} 授权成功，正在同步歌单…`, 'success');
+      await get().syncProviderPlaylists(provider);
+    }
+  },
+
+  syncProviderPlaylists: async (provider) => {
+    try {
+      const res = await window.meloharbor.providerSyncPlaylists(provider);
+      await Promise.all([get().refreshLibrary(), get().refreshAccounts()]);
+      get().pushToast(`同步完成：${res.playlists.length} 个歌单，共 ${res.trackCount} 首曲目`, 'success');
+    } catch (err) {
+      get().pushToast(`同步失败：${(err as Error).message}`, 'warn');
+    }
+  },
+
+  logoutProvider: async (provider) => {
+    const res = await window.meloharbor.providerLogout(provider);
+    await Promise.all([get().refreshLibrary(), get().refreshQueue(), get().refreshAccounts()]);
+    get().pushToast(
+      `已退出账号并彻底清理 ${res.purgedPlaylists} 个私密/平台歌单与 ${res.purgedTracks} 条缓存曲目`,
+      'info'
+    );
+  },
+
+  // ---- AI Copilot 2.0 (M4) ----
+  askAiCopilot: async (prompt) => {
+    const trimmed = prompt.trim();
+    if (!trimmed) return;
+    set({ aiLoading: true, aiDrawerOpen: true, commandBarOpen: false });
+    try {
+      const st = get();
+      const proposal = await window.meloharbor.aiRequestProposal(
+        trimmed,
+        st.currentTrack?.trackId ?? null,
+        st.queueEpoch
+      );
+      set({ aiProposal: proposal, aiLoading: false });
+    } catch (err) {
+      set({ aiLoading: false });
+      get().pushToast(`AI 副驾分析失败：${(err as Error).message}`, 'warn');
+    }
+  },
+
+  previewAiCandidate: async (track) => {
+    if (!audioEngine) return;
+    const resolved = await resolvePlayableUrl(track, get().playbackEpoch);
+    if (!resolved.url) {
+      get().pushToast(resolved.reason || '该候选曲目无法试听', 'warn');
+      return;
+    }
+    await audioEngine.startPreview(track, resolved.url, get().settings.ai.defaultPreviewSec || 15);
+  },
+
+  stopAiPreview: () => {
+    audioEngine?.stopPreview(true);
+  },
+
+  applyAiProposal: async (trackIds) => {
+    const st = get();
+    if (!st.aiProposal) return;
+    audioEngine?.stopPreview(true);
+    const res = await window.meloharbor.aiApplyProposal(
+      st.aiProposal.proposalId,
+      trackIds,
+      st.queueEpoch
+    );
+    if (!res.applied) {
+      get().pushToast(res.reason || '旧提案因队列变动已自动作废', 'warn');
+      return;
+    }
+    set({
+      queueEpoch: res.queue.queueEpoch,
+      queueItems: res.queue.items,
+      aiProposal: { ...st.aiProposal, applied: true },
+    });
+    get().pushToast(`已安排 ${trackIds.length} 首曲目在本曲后播放，随时可一键撤销`, 'success');
+  },
+
+  undoAiProposal: async () => {
+    const st = get();
+    if (!st.aiProposal) return;
+    const res = await window.meloharbor.aiUndoProposal(st.aiProposal.proposalId);
+    set({
+      queueEpoch: res.queue.queueEpoch,
+      queueItems: res.queue.items,
+      aiProposal: { ...st.aiProposal, applied: false, undone: true },
+    });
+    get().pushToast('已撤销 AI 编排，队列已恢复原状', 'info');
+  },
+
+  // ---- Overlays & Sleep Timer (M5) ----
+  toggleDesktopLyrics: async () => {
+    const open = await window.meloharbor.toggleDesktopLyrics();
+    set({ desktopLyricsOpen: open });
+    await get().updateDesktopSettings({ desktopLyricsEnabled: open });
+  },
+
+  toggleDesktopLyricsLock: async () => {
+    const next = !get().desktopLyricsLocked;
+    const locked = await window.meloharbor.setDesktopLyricsLocked(next);
+    set({ desktopLyricsLocked: locked });
+    await get().updateDesktopSettings({ desktopLyricsLocked: locked });
+    get().pushToast(locked ? '桌面歌词已锁定（鼠标穿透）' : '桌面歌词已解锁（可自由拖动）', 'info');
+  },
+
+  toggleMiniCapsule: async () => {
+    const open = await window.meloharbor.toggleMiniCapsule();
+    set({ miniCapsuleOpen: open });
+    await get().updateDesktopSettings({ miniCapsuleEnabled: open });
+  },
+
+  setSleepTimer: async (mode, minutes) => {
+    const state = await window.meloharbor.sleepTimerSet({ mode, minutes, fadeOutSec: 10 });
+    set({ sleepTimer: state });
+    if (mode === 'off') get().pushToast('已关闭睡眠定时', 'info');
+    else if (mode === 'minutes') get().pushToast(`睡眠定时已设：${minutes} 分钟后 10 秒渐弱暂停`, 'success');
+    else if (mode === 'end_of_track') get().pushToast('将在本曲播完后停止播放', 'success');
+    else if (mode === 'end_of_album') get().pushToast('将在本张专辑播完后停止播放', 'success');
+  },
+
+  scanWallpaperEngine: async (customRoot) => {
+    const res = await window.meloharbor.wallpaperEngineScan(customRoot);
+    set({
+      wallpaperEngineRoot: res.rootPath,
+      wallpaperEngineItems: res.items,
+    });
+    if (res.rootPath && customRoot) {
+      await get().updateDesktopSettings({ wallpaperEnginePath: res.rootPath });
+    }
+  },
+
+  sampleAudioMetrics: () => {
+    if (!audioEngine) {
+      return { bass: 0, mid: 0, treble: 0, energy: 0, bins: new Uint8Array(1024) };
+    }
+    return audioEngine.sampleRealtimeMetrics();
+  },
+}));

@@ -1,0 +1,320 @@
+import React, { useState } from 'react';
+import { Check, Headphones, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
+import { MeloGlass } from '../glass/MeloGlass';
+import { usePlayerStore } from '../stores/usePlayerStore';
+
+const QUICK_PROMPTS = [
+  '等这首播完，接一首人声少一点的',
+  '接下来半小时逐步过渡到纯音乐，排 6 首',
+  '来一首深夜安静治愈的本地无损',
+];
+
+export const AiCopilotDrawer: React.FC = () => {
+  const open = usePlayerStore((s) => s.aiDrawerOpen);
+  const setOpen = usePlayerStore((s) => s.setAiDrawerOpen);
+  const aiLoading = usePlayerStore((s) => s.aiLoading);
+  const aiProposal = usePlayerStore((s) => s.aiProposal);
+  const aiPreviewActive = usePlayerStore((s) => s.aiPreviewActive);
+  const aiPreviewTrack = usePlayerStore((s) => s.aiPreviewTrack);
+  const aiPreviewRemainingSec = usePlayerStore((s) => s.aiPreviewRemainingSec);
+  const queueEpoch = usePlayerStore((s) => s.queueEpoch);
+
+  const askAiCopilot = usePlayerStore((s) => s.askAiCopilot);
+  const previewAiCandidate = usePlayerStore((s) => s.previewAiCandidate);
+  const stopAiPreview = usePlayerStore((s) => s.stopAiPreview);
+  const applyAiProposal = usePlayerStore((s) => s.applyAiProposal);
+  const undoAiProposal = usePlayerStore((s) => s.undoAiProposal);
+
+  const [prompt, setPrompt] = useState('');
+
+  if (!open) return null;
+
+  const isStale = Boolean(aiProposal && !aiProposal.applied && aiProposal.queueEpoch !== queueEpoch);
+
+  const handleSubmit = async () => {
+    if (!prompt.trim()) return;
+    await askAiCopilot(prompt);
+  };
+
+  // Visual Journey Curve SVG for multi-track AI journeys
+  const renderJourneyCurve = () => {
+    if (!aiProposal || aiProposal.intent.kind !== 'journey' || aiProposal.candidates.length < 2) {
+      return null;
+    }
+    const pts = aiProposal.candidates;
+    const W = 320;
+    const H = 64;
+    const toPath = (vals: number[]) =>
+      vals
+        .map((v, i) => {
+          const x = 14 + (i / Math.max(1, vals.length - 1)) * (W - 28);
+          const y = H - 10 - v * (H - 22);
+          return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`;
+        })
+        .join(' ');
+
+    const energyPath = toPath(pts.map((c) => c.acoustic?.energy ?? c.targetEnergy ?? 0.4));
+    const vocalPath = toPath(pts.map((c) => c.acoustic?.vocalness ?? c.targetVocalness ?? 0.3));
+
+    return (
+      <div
+        style={{
+          padding: 10,
+          borderRadius: 12,
+          background: 'rgba(8,14,22,0.58)',
+          border: '1px solid rgba(241,201,155,0.16)',
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--mh-mist)', marginBottom: 4 }}>
+          <span>氛围旅程曲线预览</span>
+          <span>
+            <span style={{ color: '#f1c99b' }}>● 能量</span>{' '}
+            <span style={{ color: '#7ed4e6', marginLeft: 6 }}>● 人声占比</span>
+          </span>
+        </div>
+        <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`}>
+          <path d={energyPath} fill="none" stroke="#f1c99b" strokeWidth="2.2" strokeLinecap="round" />
+          <path d={vocalPath} fill="none" stroke="#7ed4e6" strokeWidth="2.2" strokeDasharray="4 3" strokeLinecap="round" />
+        </svg>
+      </div>
+    );
+  };
+
+  return (
+    <MeloGlass
+      dense
+      data-testid="ai-copilot-drawer"
+      style={{
+        position: 'fixed',
+        top: 66,
+        right: 22,
+        bottom: 94,
+        width: 382,
+        zIndex: 62,
+        padding: 18,
+      }}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Sparkles size={17} color="#f1c99b" />
+            <span style={{ fontSize: 17, fontWeight: 600, color: '#fff3d7' }}>AI 听歌副驾 2.0</span>
+          </div>
+          <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* Prompt Input */}
+        <div style={{ display: 'flex', gap: 6 }}>
+          <input
+            data-testid="ai-prompt-input"
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && void handleSubmit()}
+            placeholder="例如：等这首播完，接一首人声少一点的…"
+            style={{
+              flex: 1,
+              padding: '8px 12px',
+              borderRadius: 10,
+              border: '1px solid rgba(241, 201, 155, 0.25)',
+              background: 'rgba(10, 18, 25, 0.72)',
+              color: '#fff',
+              fontSize: 12,
+              outline: 'none',
+            }}
+          />
+          <button
+            data-testid="ai-submit-btn"
+            className="mh-btn mh-btn-gold"
+            disabled={aiLoading}
+            onClick={() => void handleSubmit()}
+          >
+            <Send size={13} />
+          </button>
+        </div>
+
+        {/* Quick Prompts */}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {QUICK_PROMPTS.map((q) => (
+            <button
+              key={q}
+              className="mh-btn"
+              style={{ fontSize: 11, padding: '4px 9px' }}
+              onClick={() => {
+                setPrompt(q);
+                void askAiCopilot(q);
+              }}
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+
+        {/* Active 15s Preview Banner */}
+        {aiPreviewActive && aiPreviewTrack && (
+          <div
+            style={{
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              padding: '8px 12px',
+              borderRadius: 10,
+              background: 'rgba(241, 201, 155, 0.16)',
+              border: '1px solid rgba(241, 201, 155, 0.42)',
+              fontSize: 12,
+            }}
+          >
+            <span>
+              试听《{aiPreviewTrack.title}》({aiPreviewRemainingSec}s 后自动续播原曲)
+            </span>
+            <button
+              className="mh-btn"
+              style={{ padding: '3px 8px', fontSize: 11 }}
+              onClick={stopAiPreview}
+            >
+              <Square size={11} /> 停止试听
+            </button>
+          </div>
+        )}
+
+        {/* Proposal Body */}
+        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+          {aiLoading && (
+            <div style={{ padding: 26, textAlign: 'center', color: '#f1c99b', fontSize: 13 }}>
+              正在结合声学特征与可播性门控为您甄选…
+            </div>
+          )}
+
+          {!aiLoading && aiProposal && (
+            <>
+              <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
+                <ShieldCheck size={13} color="#9ee8d2" style={{ verticalAlign: -2, marginRight: 5 }} />
+                {aiProposal.summary}
+                <div style={{ fontSize: 11, opacity: 0.72, marginTop: 3 }}>
+                  引擎：{aiProposal.engineUsed === 'offline_rules' ? '离线声学规则' : aiProposal.engineUsed} ·
+                  已过滤 {aiProposal.filteredOutCount} 首不可播/试听/排除曲目 · 队列锁 #{aiProposal.queueEpoch}
+                </div>
+              </div>
+
+              {isStale && (
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: 'rgba(243, 164, 142, 0.16)',
+                    border: '1px solid rgba(243, 164, 142, 0.4)',
+                    fontSize: 12,
+                    color: '#f7c2b0',
+                  }}
+                >
+                  您已手动切歌或修改了队列，此旧提案已自动作废。请重新生成以匹配新队列。
+                </div>
+              )}
+
+              {renderJourneyCurve()}
+
+              {aiProposal.candidates.map((cand) => {
+                const isThisPreview = aiPreviewActive && aiPreviewTrack?.trackId === cand.track.trackId;
+                return (
+                  <div
+                    key={cand.track.trackId}
+                    data-testid={`ai-cand-${cand.track.trackId}`}
+                    style={{
+                      padding: 12,
+                      borderRadius: 12,
+                      background: 'rgba(12, 22, 30, 0.64)',
+                      border: '1px solid rgba(255, 243, 215, 0.14)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ fontWeight: 600, fontSize: 13, color: '#fff3d7' }}>
+                        {cand.track.title}
+                      </div>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: '2px 7px',
+                          borderRadius: 99,
+                          background: 'rgba(241, 201, 155, 0.15)',
+                          color: '#f1c99b',
+                        }}
+                      >
+                        {cand.sourceBadge}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
+                      {cand.track.artist} · {cand.reason}
+                    </div>
+                    <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+                      <button
+                        className="mh-btn"
+                        style={{ fontSize: 11, padding: '4px 10px' }}
+                        onClick={() =>
+                          isThisPreview ? stopAiPreview() : void previewAiCandidate(cand.track)
+                        }
+                      >
+                        <Headphones size={12} /> {isThisPreview ? '结束试听' : '15s 试听'}
+                      </button>
+                      {aiProposal.intent.kind === 'single_next' && !aiProposal.applied && !isStale && (
+                        <button
+                          data-testid={`ai-apply-single-${cand.track.trackId}`}
+                          className="mh-btn mh-btn-gold"
+                          style={{ fontSize: 11, padding: '4px 10px', flex: 1 }}
+                          onClick={() => void applyAiProposal([cand.track.trackId])}
+                        >
+                          <Check size={12} /> 本曲后播放
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Journey Batch Confirm / Undo / Refresh */}
+              <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
+                {aiProposal.intent.kind === 'journey' &&
+                  aiProposal.candidates.length > 0 &&
+                  !aiProposal.applied &&
+                  !isStale && (
+                    <button
+                      data-testid="ai-apply-journey-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ flex: 1, fontSize: 12 }}
+                      onClick={() =>
+                        void applyAiProposal(aiProposal.candidates.map((c) => c.track.trackId))
+                      }
+                    >
+                      <Check size={13} /> 全部加入本曲后播放
+                    </button>
+                  )}
+
+                {aiProposal.applied && !aiProposal.undone && (
+                  <button
+                    data-testid="ai-undo-btn"
+                    className="mh-btn"
+                    style={{ flex: 1, fontSize: 12, color: '#f3c399' }}
+                    onClick={() => void undoAiProposal()}
+                  >
+                    <Undo2 size={13} /> 一键撤销本次 AI 安排
+                  </button>
+                )}
+
+                <button
+                  className="mh-btn"
+                  style={{ fontSize: 12 }}
+                  onClick={() => void askAiCopilot(aiProposal.intent.rawPrompt)}
+                >
+                  <RefreshCw size={12} /> 换一批
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </MeloGlass>
+  );
+};

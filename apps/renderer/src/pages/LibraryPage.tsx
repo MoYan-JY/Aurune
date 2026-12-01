@@ -1,0 +1,989 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import {
+  Disc,
+  Edit3,
+  ExternalLink,
+  FolderOpen,
+  FolderSearch,
+  Heart,
+  ListMusic,
+  Music,
+  Play,
+  Plus,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  Trash2,
+  User,
+  LogOut,
+  LogIn,
+  Clock,
+  Layers,
+  Grid,
+} from 'lucide-react';
+import { pinyin } from 'pinyin-pro';
+import type { ProviderId, Track } from '@meloharbor/shared';
+import { MeloGlass } from '../glass/MeloGlass';
+import { usePlayerStore } from '../stores/usePlayerStore';
+
+type LibraryTab = 'all' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'providers';
+
+function formatDur(ms: number): string {
+  const s = Math.max(0, Math.floor((ms || 0) / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+export const LibraryPage: React.FC = () => {
+  const tracks = usePlayerStore((s) => s.tracks);
+  const playlists = usePlayerStore((s) => s.playlists);
+  const recentTracks = usePlayerStore((s) => s.recentTracks);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const providerAccounts = usePlayerStore((s) => s.providerAccounts);
+  const settings = usePlayerStore((s) => s.settings);
+  const scanProgress = usePlayerStore((s) => s.scanProgress);
+
+  const importAudioFiles = usePlayerStore((s) => s.importAudioFiles);
+  const importAudioFolder = usePlayerStore((s) => s.importAudioFolder);
+  const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
+  const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
+  const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
+  const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
+  const loginProvider = usePlayerStore((s) => s.loginProvider);
+  const syncProviderPlaylists = usePlayerStore((s) => s.syncProviderPlaylists);
+  const logoutProvider = usePlayerStore((s) => s.logoutProvider);
+  const pushToast = usePlayerStore((s) => s.pushToast);
+
+  const [tab, setTab] = useState<LibraryTab>('all');
+  const [search, setSearch] = useState('');
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
+  const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
+  const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+
+  // Tag & Cover editor modal state
+  const [editingTrack, setEditingTrack] = useState<Track | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArtist, setEditArtist] = useState('');
+  const [editAlbum, setEditAlbum] = useState('');
+  const [editCoverPath, setEditCoverPath] = useState<string | undefined>(undefined);
+
+  // Add-to-playlist menu
+  const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
+
+  // Aggregated online search (M3)
+  const [onlineQuery, setOnlineQuery] = useState('');
+  const [onlineResults, setOnlineResults] = useState<Track[]>([]);
+  const [onlineSearching, setOnlineSearching] = useState(false);
+
+  const listParentRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (tab === 'playlists' && selectedPlaylistId) {
+      void window.meloharbor.playlistGetTracks(selectedPlaylistId).then(setPlaylistTracks);
+    }
+  }, [tab, selectedPlaylistId, playlists]);
+
+  // Fast client-side multi-field + Chinese pinyin/initials search
+  const displayedTracks = useMemo(() => {
+    let base: Track[] = tracks;
+    if (tab === 'favorites') base = tracks.filter((t) => t.isFavorite);
+    else if (tab === 'recent') base = recentTracks;
+    else if (tab === 'playlists' && selectedPlaylistId) base = playlistTracks;
+    else if (tab === 'albums' && selectedAlbum) base = tracks.filter((t) => t.album === selectedAlbum);
+    else if (tab === 'artists' && selectedArtist) base = tracks.filter((t) => t.artist === selectedArtist);
+    else if (tab === 'folders' && selectedFolder) base = tracks.filter((t) => t.folderPath === selectedFolder);
+
+    const q = search.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((t) => {
+      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec.codec}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      if (/[\u4e00-\u9fff]/.test(hay)) {
+        try {
+          const initials = pinyin(hay, { pattern: 'first', toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (initials.includes(q)) return true;
+          const full = pinyin(hay, { toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (full.includes(q)) return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    });
+  }, [tab, tracks, recentTracks, playlistTracks, selectedPlaylistId, selectedAlbum, selectedArtist, selectedFolder, search]);
+
+  const rowVirtualizer = useVirtualizer({
+    count: displayedTracks.length,
+    getScrollElement: () => listParentRef.current,
+    estimateSize: () => 52,
+    overscan: 8,
+  });
+
+  // Groupings for Albums / Artists / Folders
+  const albums = useMemo(() => {
+    const map = new Map<string, { album: string; artist: string; count: number; cover: string | null; trackIds: string[] }>();
+    for (const t of tracks) {
+      const cur = map.get(t.album) ?? { album: t.album, artist: t.artist, count: 0, cover: t.coverCacheKey, trackIds: [] };
+      cur.count += 1;
+      if (!cur.cover && t.coverCacheKey) cur.cover = t.coverCacheKey;
+      cur.trackIds.push(t.trackId);
+      map.set(t.album, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => a.album.localeCompare(b.album, 'zh-CN'));
+  }, [tracks]);
+
+  const artists = useMemo(() => {
+    const map = new Map<string, { artist: string; count: number; trackIds: string[] }>();
+    for (const t of tracks) {
+      const cur = map.get(t.artist) ?? { artist: t.artist, count: 0, trackIds: [] };
+      cur.count += 1;
+      cur.trackIds.push(t.trackId);
+      map.set(t.artist, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.count - a.count);
+  }, [tracks]);
+
+  const folders = useMemo(() => {
+    const map = new Map<string, { folder: string; count: number; trackIds: string[] }>();
+    for (const t of tracks) {
+      if (!t.folderPath) continue;
+      const cur = map.get(t.folderPath) ?? { folder: t.folderPath, count: 0, trackIds: [] };
+      cur.count += 1;
+      cur.trackIds.push(t.trackId);
+      map.set(t.folderPath, cur);
+    }
+    return Array.from(map.values());
+  }, [tracks]);
+
+  const missingCount = useMemo(
+    () => tracks.filter((t) => t.playability === 'missing_file').length,
+    [tracks]
+  );
+
+  const handleRelocateMissing = async () => {
+    const picked = await window.meloharbor.pickFiles('folder');
+    if (picked.length === 0) return;
+    const report = await window.meloharbor.libraryRelocateMissing(picked[0]);
+    await refreshLibrary();
+    pushToast(
+      `指纹重定位完成：找回 ${report.matched} 首曲目，剩余缺失 ${report.remainingMissing} 首`,
+      report.matched > 0 ? 'success' : 'info'
+    );
+  };
+
+  const handleCreatePlaylist = async () => {
+    const name = newPlaylistName.trim();
+    if (!name) return;
+    const pl = await window.meloharbor.playlistCreate(name);
+    setNewPlaylistName('');
+    await refreshLibrary();
+    setSelectedPlaylistId(pl.playlistId);
+    pushToast(`已创建歌单「${pl.name}」`, 'success');
+  };
+
+  const handleSaveTrackEdit = async () => {
+    if (!editingTrack) return;
+    await window.meloharbor.libraryUpdateTrackMeta(editingTrack.trackId, {
+      title: editTitle,
+      artist: editArtist,
+      album: editAlbum,
+      ...(editCoverPath !== undefined ? { coverFilePath: editCoverPath } : {}),
+    });
+    setEditingTrack(null);
+    await refreshLibrary();
+    pushToast('曲目标签与封面已保存', 'success');
+  };
+
+  const handleOnlineSearch = async () => {
+    const q = onlineQuery.trim();
+    if (!q || onlineSearching) return;
+    setOnlineSearching(true);
+    try {
+      const res = await window.meloharbor.providerSearch(q);
+      setOnlineResults(res);
+      if (res.length === 0) pushToast('三平台聚合搜索未返回结果，请检查网络或已授权账号', 'info');
+    } finally {
+      setOnlineSearching(false);
+    }
+  };
+
+  const show3dShelf =
+    settings.visual.recordShelf3D &&
+    settings.visual.qualityTier !== 'eco' &&
+    settings.visual.qualityTier !== 'still';
+
+  const navItems: Array<{ id: LibraryTab; label: string; icon: React.ReactNode }> = [
+    { id: 'all', label: `全部歌曲 (${tracks.length})`, icon: <Music size={14} /> },
+    { id: 'albums', label: '专辑墙 / 唱片架', icon: <Disc size={14} /> },
+    { id: 'artists', label: '歌手', icon: <User size={14} /> },
+    { id: 'folders', label: '文件夹', icon: <FolderOpen size={14} /> },
+    { id: 'favorites', label: '我喜欢的', icon: <Heart size={14} /> },
+    { id: 'playlists', label: `自建歌单 (${playlists.length})`, icon: <ListMusic size={14} /> },
+    { id: 'recent', label: '最近播放', icon: <Clock size={14} /> },
+    { id: 'providers', label: '多平台账号', icon: <ShieldCheck size={14} /> },
+  ];
+
+  const renderTrackTable = (list: Track[], origin: 'manual' | 'playlist' = 'manual') => (
+    <div
+      ref={listParentRef}
+      data-testid="virtual-track-list"
+      style={{ flex: 1, overflowY: 'auto', position: 'relative', marginTop: 8 }}
+    >
+      {list.length === 0 ? (
+        <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
+          暂无曲目，可点击右上角导入本地音频或拖放文件到窗口
+        </div>
+      ) : (
+        <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
+          {rowVirtualizer.getVirtualItems().map((vRow) => {
+            const t = list[vRow.index];
+            if (!t) return null;
+            const isCurrent = currentTrack?.trackId === t.trackId;
+            const isMissing = t.playability === 'missing_file';
+            const isRestricted =
+              t.playability === 'trial_only' ||
+              t.playability === 'vip_required' ||
+              t.playability === 'unavailable';
+
+            return (
+              <div
+                key={t.trackId}
+                data-testid={`track-row-${vRow.index}`}
+                onDoubleClick={() =>
+                  void playTrackFromList(
+                    list.map((x) => x.trackId),
+                    t.trackId,
+                    origin,
+                    true
+                  )
+                }
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: '100%',
+                  height: 48,
+                  transform: `translateY(${vRow.start}px)`,
+                  display: 'grid',
+                  gridTemplateColumns: '34px 2.1fr 1.2fr 1.2fr 110px 64px 128px',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '0 12px',
+                  borderRadius: 10,
+                  background: isCurrent ? 'rgba(241, 201, 155, 0.14)' : 'transparent',
+                  opacity: isMissing ? 0.5 : 1,
+                  fontSize: 13,
+                }}
+              >
+                <button
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 4 }}
+                  onClick={() =>
+                    void playTrackFromList(
+                      list.map((x) => x.trackId),
+                      t.trackId,
+                      origin,
+                      true
+                    )
+                  }
+                  title="播放"
+                >
+                  <Play size={13} color={isCurrent ? '#f1c99b' : '#ddd'} />
+                </button>
+
+                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <span style={{ color: isCurrent ? '#ffe7bc' : '#f3edde', fontWeight: isCurrent ? 600 : 400 }}>
+                    {t.title}
+                  </span>
+                  {t.localLosslessMatchId && (
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 99,
+                        background: 'rgba(104, 198, 168, 0.22)',
+                        color: '#9ee8d2',
+                      }}
+                    >
+                      本地无损优先
+                    </span>
+                  )}
+                  {isMissing && (
+                    <span style={{ marginLeft: 6, fontSize: 10, color: '#f3a48e' }}>文件已移动</span>
+                  )}
+                  {isRestricted && (
+                    <span
+                      style={{
+                        marginLeft: 6,
+                        fontSize: 10,
+                        padding: '1px 6px',
+                        borderRadius: 99,
+                        background: 'rgba(241, 165, 118, 0.22)',
+                        color: '#f5be95',
+                      }}
+                    >
+                      {t.playability === 'trial_only'
+                        ? '仅试听'
+                        : t.playability === 'vip_required'
+                          ? '需会员'
+                          : '无版权'}
+                    </span>
+                  )}
+                </div>
+
+                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
+                  {t.artist}
+                </div>
+                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
+                  {t.album}
+                </div>
+
+                <div style={{ fontSize: 11, color: t.audioSpec.lossless ? '#f1c99b' : 'var(--mh-mist)' }}>
+                  {t.source !== 'local' ? `${t.source.toUpperCase()} · ` : ''}
+                  {t.audioSpec.codec}
+                  {t.audioSpec.bitDepth ? ` ${t.audioSpec.bitDepth}b` : ''}
+                </div>
+
+                <div style={{ fontSize: 12, color: 'var(--mh-text-muted)', textAlign: 'right' }}>
+                  {formatDur(t.durationMs)}
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                  <button
+                    className="mh-btn mh-btn-ghost"
+                    style={{ padding: 4 }}
+                    onClick={() => void toggleFavorite(t.trackId)}
+                    title="收藏/取消收藏"
+                  >
+                    <Heart size={13} fill={t.isFavorite ? '#f1c99b' : 'none'} color={t.isFavorite ? '#f1c99b' : '#bbb'} />
+                  </button>
+                  <button
+                    className="mh-btn mh-btn-ghost"
+                    style={{ padding: 4 }}
+                    onClick={() => setAddMenuTrackId(addMenuTrackId === t.trackId ? null : t.trackId)}
+                    title="加入歌单"
+                  >
+                    <Plus size={13} />
+                  </button>
+                  {t.source === 'local' && (
+                    <button
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 4 }}
+                      onClick={() => {
+                        setEditingTrack(t);
+                        setEditTitle(t.title);
+                        setEditArtist(t.artist);
+                        setEditAlbum(t.album);
+                        setEditCoverPath(undefined);
+                      }}
+                      title="编辑标签与封面"
+                    >
+                      <Edit3 size={13} />
+                    </button>
+                  )}
+                  {t.externalUrl && (
+                    <button
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 4 }}
+                      onClick={() => void window.meloharbor.openExternalUrl(t.externalUrl!)}
+                      title="在平台官网打开"
+                    >
+                      <ExternalLink size={13} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div data-testid="library-page" style={{ height: '100%', maxWidth: 1240, margin: '0 auto', padding: '10px 8px 14px' }}>
+      <MeloGlass dense style={{ height: '100%', padding: 18 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: '204px 1fr', gap: 18, height: '100%' }}>
+          {/* Left Library Sidebar */}
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderRight: '1px solid rgba(255,255,255,0.08)', paddingRight: 12 }}>
+            <div style={{ fontSize: 18, fontWeight: 600, color: '#fff3d7', marginBottom: 6 }}>音乐大脑</div>
+            {navItems.map((item) => (
+              <button
+                key={item.id}
+                data-testid={`lib-tab-${item.id}`}
+                className={`mh-btn ${tab === item.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ justifyContent: 'flex-start', padding: '8px 12px', fontSize: 13 }}
+                onClick={() => {
+                  setTab(item.id);
+                  setSelectedAlbum(null);
+                  setSelectedArtist(null);
+                  setSelectedFolder(null);
+                }}
+              >
+                {item.icon}
+                <span>{item.label}</span>
+              </button>
+            ))}
+
+            <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button className="mh-btn" onClick={() => void importAudioFiles()}>
+                <Plus size={14} /> 导入本地歌曲
+              </button>
+              <button className="mh-btn" onClick={() => void importAudioFolder()}>
+                <FolderOpen size={14} /> 导入文件夹
+              </button>
+              {missingCount > 0 && (
+                <button
+                  className="mh-btn"
+                  style={{ borderColor: 'rgba(241, 165, 118, 0.5)', color: '#f5be95' }}
+                  onClick={() => void handleRelocateMissing()}
+                >
+                  <FolderSearch size={14} /> 定位缺失 ({missingCount})
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Right Workspace */}
+          <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+            {/* Top Search & Action Bar */}
+            {tab !== 'providers' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+                <div style={{ position: 'relative', flex: 1 }}>
+                  <Search size={14} style={{ position: 'absolute', left: 12, top: 11, opacity: 0.6 }} />
+                  <input
+                    data-testid="library-search-input"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="瞬时搜索歌名 / 歌手 / 专辑 / 拼音首字母（如 sjhs）…"
+                    style={{
+                      width: '100%',
+                      padding: '8px 12px 8px 34px',
+                      borderRadius: 10,
+                      border: '1px solid rgba(255, 243, 215, 0.18)',
+                      background: 'rgba(10, 18, 25, 0.65)',
+                      color: '#fff',
+                      fontSize: 13,
+                      outline: 'none',
+                    }}
+                  />
+                </div>
+                {tab === 'albums' && !selectedAlbum && (
+                  <button
+                    className={`mh-btn ${show3dShelf ? 'mh-btn-active' : ''}`}
+                    onClick={() => void updateVisualSettings({ recordShelf3D: !settings.visual.recordShelf3D })}
+                    title="切换港湾立体唱片架 / 高速平面网格"
+                  >
+                    {show3dShelf ? <Layers size={14} /> : <Grid size={14} />}
+                    {show3dShelf ? '港湾立体唱片架' : '平面网格'}
+                  </button>
+                )}
+                {(selectedAlbum || selectedArtist || selectedFolder) && (
+                  <button
+                    className="mh-btn"
+                    onClick={() => {
+                      setSelectedAlbum(null);
+                      setSelectedArtist(null);
+                      setSelectedFolder(null);
+                    }}
+                  >
+                    返回总览
+                  </button>
+                )}
+                {scanProgress && (
+                  <span style={{ fontSize: 12, color: '#f1c99b' }}>
+                    扫描中 {scanProgress.scanned}/{scanProgress.total}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {/* Tab Views */}
+            {(tab === 'all' || tab === 'favorites' || tab === 'recent') && renderTrackTable(displayedTracks)}
+
+            {tab === 'albums' && !selectedAlbum && (
+              <div
+                className={show3dShelf ? 'mh-record-shelf' : ''}
+                style={{
+                  flex: 1,
+                  overflowY: 'auto',
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(168px, 1fr))',
+                  gap: 16,
+                  padding: '10px 4px',
+                  alignContent: 'start',
+                }}
+              >
+                {albums.map((al) => (
+                  <button
+                    key={al.album}
+                    className={show3dShelf ? 'mh-record-card' : ''}
+                    onClick={() => setSelectedAlbum(al.album)}
+                    style={{
+                      textAlign: 'left',
+                      padding: 12,
+                      borderRadius: 14,
+                      border: '1px solid rgba(255, 243, 215, 0.14)',
+                      background: 'linear-gradient(155deg, rgba(28,44,56,0.55), rgba(12,20,28,0.72))',
+                      color: '#f3edde',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: '100%',
+                        aspectRatio: '1',
+                        borderRadius: 10,
+                        marginBottom: 10,
+                        background:
+                          'radial-gradient(circle at 35% 30%, rgba(241,201,155,0.34), rgba(14,28,38,0.92))',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <Disc size={44} color="rgba(241, 201, 155, 0.62)" />
+                    </div>
+                    <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {al.album}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginTop: 3 }}>
+                      {al.artist} · {al.count} 首
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {tab === 'albums' && selectedAlbum && renderTrackTable(displayedTracks)}
+
+            {tab === 'artists' && !selectedArtist && (
+              <div style={{ flex: 1, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, alignContent: 'start', paddingTop: 6 }}>
+                {artists.map((ar) => (
+                  <button
+                    key={ar.artist}
+                    className="mh-btn"
+                    style={{ justifyContent: 'space-between', padding: '14px 16px' }}
+                    onClick={() => setSelectedArtist(ar.artist)}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ar.artist}</span>
+                    <span style={{ fontSize: 11, color: '#f1c99b' }}>{ar.count} 首</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {tab === 'artists' && selectedArtist && renderTrackTable(displayedTracks)}
+
+            {tab === 'folders' && !selectedFolder && (
+              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                    已索引文件夹（支持增量监控与指纹重定位）
+                  </span>
+                  <button
+                    className="mh-btn"
+                    style={{ fontSize: 12 }}
+                    onClick={async () => {
+                      const picked = await window.meloharbor.pickFiles('folder');
+                      if (picked[0]) {
+                        await window.meloharbor.libraryAddWatchedFolder(picked[0]);
+                        await refreshLibrary();
+                        pushToast(`已添加监控目录：${picked[0]}`, 'success');
+                      }
+                    }}
+                  >
+                    <Plus size={13} /> 添加监控文件夹
+                  </button>
+                </div>
+                {folders.map((f) => (
+                  <button
+                    key={f.folder}
+                    className="mh-btn"
+                    style={{ justifyContent: 'space-between', padding: '10px 14px' }}
+                    onClick={() => setSelectedFolder(f.folder)}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <FolderOpen size={15} color="#f1c99b" />
+                      {f.folder}
+                    </span>
+                    <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>{f.count} 首</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {tab === 'folders' && selectedFolder && renderTrackTable(displayedTracks)}
+
+            {/* Custom & Synced Playlists Tab */}
+            {tab === 'playlists' && (
+              <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '220px 1fr', gap: 14, minHeight: 0 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto' }}>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <input
+                      data-testid="new-playlist-input"
+                      value={newPlaylistName}
+                      onChange={(e) => setNewPlaylistName(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && void handleCreatePlaylist()}
+                      placeholder="新建歌单名称…"
+                      style={{
+                        flex: 1,
+                        padding: '6px 10px',
+                        borderRadius: 8,
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        background: 'rgba(10,18,24,0.65)',
+                        color: '#fff',
+                        fontSize: 12,
+                      }}
+                    />
+                    <button
+                      data-testid="create-playlist-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ padding: '6px 10px' }}
+                      onClick={() => void handleCreatePlaylist()}
+                    >
+                      <Plus size={14} />
+                    </button>
+                  </div>
+
+                  {playlists.map((pl) => (
+                    <div
+                      key={pl.playlistId}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        padding: '8px 10px',
+                        borderRadius: 10,
+                        background:
+                          selectedPlaylistId === pl.playlistId
+                            ? 'rgba(241, 201, 155, 0.16)'
+                            : 'rgba(255,255,255,0.04)',
+                        cursor: 'pointer',
+                      }}
+                      onClick={() => setSelectedPlaylistId(pl.playlistId)}
+                    >
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {pl.name}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                          {pl.provider !== 'local' ? `${pl.provider.toUpperCase()} · ` : ''}
+                          {pl.isPrivate ? '私密 · ' : ''}
+                          {pl.trackCount} 首
+                        </div>
+                      </div>
+                      {pl.kind === 'custom' && (
+                        <button
+                          className="mh-btn mh-btn-ghost"
+                          style={{ padding: 4 }}
+                          onClick={async (e) => {
+                            e.stopPropagation();
+                            await window.meloharbor.playlistDelete(pl.playlistId);
+                            if (selectedPlaylistId === pl.playlistId) setSelectedPlaylistId(null);
+                            await refreshLibrary();
+                          }}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                  {selectedPlaylistId ? (
+                    renderTrackTable(displayedTracks, 'playlist')
+                  ) : (
+                    <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
+                      选择左侧歌单查看曲目，或在歌曲列表中点击「+」加入歌单
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* M3 Multi-Platform Accounts & Aggregated Search (NetEase -> KuGou -> QQ) */}
+            {tab === 'providers' && (
+              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6 }}>
+                  合规声明：严格按 <b>1. 网易云音乐 → 2. 酷狗音乐 → 3. QQ 音乐</b> 顺序接入。
+                  仅服务您自有账号授权，所有 Cookie 经 Windows DPAPI 加密与独立 Session Partition 隔离；绝不绕过 DRM，退出账号即刻彻底焚毁私密歌单与凭据。
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
+                  {(['netease', 'kugou', 'qq'] as ProviderId[]).map((pid, orderIdx) => {
+                    const acc = providerAccounts.find((a) => a.provider === pid);
+                    const nameMap: Record<ProviderId, string> = {
+                      netease: '1. 网易云音乐',
+                      kugou: '2. 酷狗音乐',
+                      qq: '3. QQ 音乐',
+                    };
+                    return (
+                      <div
+                        key={pid}
+                        data-testid={`provider-card-${pid}`}
+                        style={{
+                          padding: 14,
+                          borderRadius: 14,
+                          border: acc?.loggedIn
+                            ? '1px solid rgba(114, 210, 178, 0.45)'
+                            : '1px solid rgba(255, 243, 215, 0.14)',
+                          background: 'rgba(12, 22, 30, 0.62)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontWeight: 600, fontSize: 14 }}>{nameMap[pid]}</span>
+                          <span
+                            style={{
+                              fontSize: 11,
+                              padding: '2px 8px',
+                              borderRadius: 99,
+                              background: acc?.loggedIn
+                                ? 'rgba(98, 206, 168, 0.2)'
+                                : 'rgba(255,255,255,0.08)',
+                              color: acc?.loggedIn ? '#9be8cf' : '#bbb',
+                            }}
+                          >
+                            {acc?.loggedIn ? acc.vipLabel || '已授权' : `优先级 #${orderIdx + 1}`}
+                          </span>
+                        </div>
+
+                        <div style={{ fontSize: 12, color: 'var(--mh-text-muted)', minHeight: 34 }}>
+                          {acc?.loggedIn
+                            ? `当前账号：${acc.nickname || acc.userId}`
+                            : acc?.lastError || '未登录 · 点击打开独立安全隔离登录窗'}
+                        </div>
+
+                        <div style={{ display: 'flex', gap: 6, marginTop: 'auto' }}>
+                          {!acc?.loggedIn ? (
+                            <button
+                              className="mh-btn mh-btn-gold"
+                              style={{ flex: 1, fontSize: 12 }}
+                              onClick={() => void loginProvider(pid)}
+                            >
+                              <LogIn size={13} /> 隔离窗扫码登录
+                            </button>
+                          ) : (
+                            <>
+                              <button
+                                className="mh-btn"
+                                style={{ flex: 1, fontSize: 12 }}
+                                onClick={() => void syncProviderPlaylists(pid)}
+                              >
+                                <RefreshCw size={12} /> 同步歌单
+                              </button>
+                              <button
+                                className="mh-btn"
+                                style={{ fontSize: 12, color: '#f3a48e' }}
+                                onClick={() => void logoutProvider(pid)}
+                                title="退出并彻底清除 DPAPI 凭据、Partition Cookie 与私密歌单"
+                              >
+                                <LogOut size={12} /> 登出焚毁
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Cross-platform Aggregated Search */}
+                <div style={{ marginTop: 6 }}>
+                  <div style={{ fontSize: 14, fontWeight: 600, marginBottom: 8 }}>跨平台聚合搜歌（支持本地无损优先匹配）</div>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <input
+                      value={onlineQuery}
+                      onChange={(e) => setOnlineQuery(e.target.value)}
+                      onKeyDown={(e) => e.key === 'Enter' && void handleOnlineSearch()}
+                      placeholder="输入歌名或歌手，同时检索网易云 / 酷狗 / QQ…"
+                      style={{
+                        flex: 1,
+                        padding: '8px 12px',
+                        borderRadius: 10,
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        background: 'rgba(10,18,25,0.7)',
+                        color: '#fff',
+                        fontSize: 13,
+                      }}
+                    />
+                    <button
+                      className="mh-btn mh-btn-gold"
+                      disabled={onlineSearching}
+                      onClick={() => void handleOnlineSearch()}
+                    >
+                      <Search size={14} /> {onlineSearching ? '检索中…' : '聚合搜索'}
+                    </button>
+                  </div>
+                  {onlineResults.length > 0 && (
+                    <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      {onlineResults.map((t) => (
+                        <div
+                          key={t.trackId}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            padding: '7px 12px',
+                            borderRadius: 8,
+                            background: 'rgba(255,255,255,0.04)',
+                            fontSize: 13,
+                          }}
+                        >
+                          <div>
+                            <span style={{ color: '#fff3d7' }}>{t.title}</span>
+                            <span style={{ color: 'var(--mh-text-muted)', marginLeft: 8 }}>{t.artist}</span>
+                            <span style={{ fontSize: 11, color: '#f1c99b', marginLeft: 8 }}>
+                              [{t.source.toUpperCase()}]
+                            </span>
+                            {t.localLosslessMatchId && (
+                              <span style={{ fontSize: 10, color: '#9ee8d2', marginLeft: 6 }}>本地有无损</span>
+                            )}
+                          </div>
+                          <button
+                            className="mh-btn"
+                            style={{ padding: '4px 10px', fontSize: 12 }}
+                            onClick={() =>
+                              void playTrackFromList(
+                                onlineResults.map((x) => x.trackId),
+                                t.trackId,
+                                'manual',
+                                true
+                              )
+                            }
+                          >
+                            播放
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </MeloGlass>
+
+      {/* Quick Add-to-Playlist Popover */}
+      {addMenuTrackId && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 80,
+            background: 'rgba(4,9,14,0.45)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          onClick={() => setAddMenuTrackId(null)}
+        >
+          <MeloGlass dense style={{ width: 320, padding: 18 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>加入自建歌单</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
+              {playlists.filter((p) => p.kind === 'custom').length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--mh-text-muted)' }}>
+                  暂无自建歌单，请先在「自建歌单」标签页新建。
+                </div>
+              ) : (
+                playlists
+                  .filter((p) => p.kind === 'custom')
+                  .map((pl) => (
+                    <button
+                      key={pl.playlistId}
+                      className="mh-btn"
+                      style={{ justifyContent: 'space-between' }}
+                      onClick={async () => {
+                        await window.meloharbor.playlistAddTracks(pl.playlistId, [addMenuTrackId]);
+                        setAddMenuTrackId(null);
+                        await refreshLibrary();
+                        pushToast(`已加入歌单「${pl.name}」`, 'success');
+                      }}
+                    >
+                      <span>{pl.name}</span>
+                      <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>{pl.trackCount} 首</span>
+                    </button>
+                  ))
+              )}
+            </div>
+          </MeloGlass>
+        </div>
+      )}
+
+      {/* In-App Track Tag & Cover Editor Modal (T1.2) */}
+      {editingTrack && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 85,
+            background: 'rgba(4,9,14,0.6)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          onClick={() => setEditingTrack(null)}
+        >
+          <MeloGlass dense style={{ width: 420, padding: 22 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 14, color: '#fff3d7' }}>
+              编辑标签与封面
+            </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <label style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                歌曲名
+                <input
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  style={{ width: '100%', marginTop: 4, padding: 8, borderRadius: 8, background: 'rgba(8,16,22,0.8)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff' }}
+                />
+              </label>
+              <label style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                歌手
+                <input
+                  value={editArtist}
+                  onChange={(e) => setEditArtist(e.target.value)}
+                  style={{ width: '100%', marginTop: 4, padding: 8, borderRadius: 8, background: 'rgba(8,16,22,0.8)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff' }}
+                />
+              </label>
+              <label style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                专辑
+                <input
+                  value={editAlbum}
+                  onChange={(e) => setEditAlbum(e.target.value)}
+                  style={{ width: '100%', marginTop: 4, padding: 8, borderRadius: 8, background: 'rgba(8,16,22,0.8)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff' }}
+                />
+              </label>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 4 }}>
+                <button
+                  className="mh-btn"
+                  onClick={async () => {
+                    const picked = await window.meloharbor.pickFiles('cover');
+                    if (picked[0]) setEditCoverPath(picked[0]);
+                  }}
+                >
+                  替换自定义封面…
+                </button>
+                {editCoverPath && (
+                  <span style={{ fontSize: 11, color: '#f1c99b', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    已选新封面
+                  </span>
+                )}
+              </div>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 10 }}>
+                <button className="mh-btn" onClick={() => setEditingTrack(null)}>取消</button>
+                <button className="mh-btn mh-btn-gold" onClick={() => void handleSaveTrackEdit()}>保存修改</button>
+              </div>
+            </div>
+          </MeloGlass>
+        </div>
+      )}
+    </div>
+  );
+};

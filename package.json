@@ -1,0 +1,32 @@
+{
+  "name": "meloharbor-next",
+  "version": "1.0.0",
+  "private": true,
+  "description": "音栈 MeloHarbor v1.0 Flagship — Immersive Windows Music Player",
+  "license": "Proprietary",
+  "type": "module",
+  "scripts": {
+    "build:shared": "pnpm --filter @meloharbor/shared build",
+    "build:packages": "pnpm --filter @meloharbor/shared build && pnpm --filter @meloharbor/library build && pnpm --filter @meloharbor/audio-analysis build && pnpm --filter @meloharbor/providers build && pnpm --filter @meloharbor/ai-dj build",
+    "build:core": "pnpm --filter @meloharbor/core-service build",
+    "build:desktop": "pnpm --filter @meloharbor/desktop build",
+    "build:renderer": "pnpm --filter @meloharbor/renderer build",
+    "build": "pnpm build:packages && pnpm build:core && pnpm build:desktop && pnpm build:renderer",
+    "dev": "node scripts/dev.mjs",
+    "qa": "node scripts/qa-launch.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "node scripts/run-e2e.mjs",
+    "typecheck": "pnpm -r typecheck",
+    "pack:win": "node scripts/package-win.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "electron": "^36.3.2",
+    "electron-builder": "^26.0.12",
+    "esbuild": "^0.25.4",
+    "playwright": "^1.52.0",
+    "typescript": "^5.8.3",
+    "vitest": "^3.1.4"
+  }
+}

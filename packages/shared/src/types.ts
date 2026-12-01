@@ -1,0 +1,376 @@
+export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq';
+export type ProviderId = 'netease' | 'kugou' | 'qq';
+
+export type PlayabilityState =
+  | 'playable'
+  | 'trial_only'
+  | 'vip_required'
+  | 'missing_file'
+  | 'unavailable';
+
+export interface AudioSpec {
+  codec: string;
+  container?: string;
+  bitDepth?: number;
+  sampleRate?: number;
+  bitrate?: number; // bps
+  channels?: number;
+  lossless: boolean;
+}
+
+export interface Track {
+  trackId: string;
+  source: TrackSource;
+  nativeId: string;
+  filePath: string | null;
+  contentFingerprint: string | null;
+  dedupeKey: string;
+  title: string;
+  artist: string;
+  album: string;
+  discNumber: number;
+  trackNumber: number;
+  durationMs: number;
+  audioSpec: AudioSpec;
+  coverCacheKey: string | null;
+  lyricRef: string | null;
+  playability: PlayabilityState;
+  playabilityReason?: string | null;
+  externalUrl?: string | null;
+  isFavorite: boolean;
+  addedAt: string;
+  folderPath?: string | null;
+  localLosslessMatchId?: string | null;
+  providerMeta?: Record<string, unknown> | null;
+}
+
+export type PlaylistKind = 'favorites' | 'custom' | 'provider_synced';
+
+export interface Playlist {
+  playlistId: string;
+  kind: PlaylistKind;
+  provider: TrackSource;
+  providerPlaylistId: string | null;
+  name: string;
+  description?: string | null;
+  coverOverride: string | null;
+  isPrivate: boolean;
+  trackCount: number;
+  updatedAt: string;
+}
+
+export type QueueOrigin = 'manual' | 'playlist' | 'ai_single' | 'ai_journey';
+
+export interface QueueItem {
+  queueItemId: string;
+  trackId: string;
+  position: number;
+  origin: QueueOrigin;
+  aiProposalId: string | null;
+  track?: Track;
+}
+
+export interface AcousticProfile {
+  trackId: string;
+  integratedLufs: number;
+  truePeakDb: number;
+  bpm: number;
+  energy: number; // 0..1
+  vocalness: number; // 0..1
+  brightness: number; // 0..1
+  moodTags: string[];
+  analyzedAt: string;
+}
+
+export type SceneId = 'harbor' | 'startide' | 'silk' | 'darkroom';
+export type StartidePreset = 'tidal_ring' | 'sound_contour' | 'cover_particles';
+export type StageLayout = 'panoramic' | 'vinyl';
+export type QualityTier = 'ultra' | 'balanced' | 'eco' | 'still';
+export type BackdropType =
+  | 'builtin_harbor'
+  | 'builtin_video'
+  | 'image'
+  | 'video'
+  | 'wallpaper_engine';
+
+export type PlayMode = 'sequence' | 'repeat_all' | 'repeat_one' | 'shuffle';
+
+export type EqPresetId =
+  | 'flat'
+  | 'harbor_warm'
+  | 'vocal_air'
+  | 'midnight_bass'
+  | 'acoustic_live'
+  | 'custom';
+
+export interface PlayHistoryEntry {
+  id: number;
+  trackId: string;
+  sceneUsed: SceneId;
+  playedAt: string;
+  listenedMs: number;
+  track?: Track;
+}
+
+export interface ListeningLogSummary {
+  totalListenedMs: number;
+  totalPlays: number;
+  lateNightPlays: number; // 22:00 - 05:00
+  favoriteScene: SceneId;
+  recentDaysMs: Array<{ date: string; listenedMs: number }>;
+  topTracks: Array<{ track: Track; playCount: number; listenedMs: number }>;
+}
+
+export interface VisualSettings {
+  scene: SceneId;
+  startidePreset: StartidePreset;
+  stageLayout: StageLayout;
+  backdropType: BackdropType;
+  backdropPath: string;
+  backdropFocusX: number; // 0..1
+  backdropFocusY: number; // 0..1
+  portraitBlurFill: boolean;
+  motion: number; // 0..1.5
+  dim: number; // 0.05..0.85
+  lyricSize: number; // 28..86
+  showNextLine: boolean;
+  showTranslation: boolean;
+  showRomaji: boolean;
+  lyricOffsetMs: number;
+  spark: boolean;
+  glassDispersion: boolean;
+  adaptiveSmoke: boolean;
+  qualityTier: QualityTier;
+  autoQualityTier: boolean;
+  recordShelf3D: boolean;
+  autoHideControlsSec: number;
+}
+
+export interface AudioSettings {
+  volume: number; // 0..1
+  muted: boolean;
+  playMode: PlayMode;
+  gaplessEnabled: boolean;
+  replayGainEnabled: boolean;
+  targetLufs: number; // -14 default
+  eqEnabled: boolean;
+  eqPreset: EqPresetId;
+  eqBands: number[]; // 10 bands, -12..+12 dB
+  crossfadeEnabled: boolean;
+  crossfadeSec: number; // 0..12
+  autoMixEnabled: boolean;
+  playbackRate: number; // 0.5..2.0
+  outputDeviceId: string; // 'default' or sinkId
+}
+
+export interface DesktopSettings {
+  closeToTray: boolean;
+  globalHotkeysEnabled: boolean;
+  desktopLyricsEnabled: boolean;
+  desktopLyricsLocked: boolean;
+  desktopLyricsFontSize: number;
+  desktopLyricsY: number;
+  miniCapsuleEnabled: boolean;
+  preferredLocalLossless: boolean;
+  watchedFolders: string[];
+  wallpaperEnginePath: string;
+}
+
+export interface AiSettings {
+  mode: 'offline_rules' | 'openai_compatible' | 'ollama';
+  baseUrl: string;
+  model: string;
+  hasApiKey: boolean;
+  defaultPreviewSec: number;
+}
+
+export interface PlaybackResumeState {
+  currentTrackId: string | null;
+  currentQueueItemId: string | null;
+  positionSec: number;
+}
+
+export interface AppSettings {
+  visual: VisualSettings;
+  audio: AudioSettings;
+  desktop: DesktopSettings;
+  ai: AiSettings;
+  playback: PlaybackResumeState;
+  migratedFromV0: boolean;
+}
+
+export interface MeloScenePack {
+  format: 'meloharbor.scene';
+  version: '1.0';
+  name: string;
+  description?: string;
+  createdAt: string;
+  visual: Omit<VisualSettings, 'backdropPath'> & {
+    backdropType: 'builtin_harbor' | 'builtin_video' | 'image' | 'video' | 'wallpaper_engine';
+    backdropHint?: string;
+  };
+  eqPreset?: EqPresetId;
+  eqBands?: number[];
+}
+
+export interface LyricWord {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface LyricLine {
+  startMs: number;
+  endMs: number;
+  text: string;
+  translation?: string;
+  romaji?: string;
+  words?: LyricWord[];
+}
+
+export interface ParsedLyrics {
+  format: 'lrc' | 'yrc' | 'krc' | 'qrc' | 'plain';
+  offsetMs: number;
+  lines: LyricLine[];
+  sourceLabel?: string;
+  raw?: string;
+}
+
+export interface WallpaperEngineItem {
+  id: string;
+  title: string;
+  type: 'video' | 'image';
+  filePath: string;
+  previewPath: string | null;
+  projectDir: string;
+  tags: string[];
+}
+
+export interface ProviderAccountStatus {
+  provider: ProviderId;
+  loggedIn: boolean;
+  accountEpoch: number;
+  userId: string | null;
+  nickname: string | null;
+  avatarUrl: string | null;
+  isVip: boolean;
+  vipLevel: number;
+  vipLabel: string | null;
+  expiresAt: string | null;
+  lastCheckedAt: string | null;
+  lastError: string | null;
+  desktopCapabilityNote: string;
+}
+
+export interface ProviderStreamResolution {
+  trackId: string;
+  provider: ProviderId;
+  url: string | null;
+  playability: PlayabilityState;
+  reason?: string;
+  externalUrl?: string;
+  isTrial: boolean;
+  trialDurationMs?: number;
+  audioSpec?: Partial<AudioSpec>;
+  headers?: Record<string, string>;
+  expiresAt?: number;
+}
+
+export interface AiIntent {
+  kind: 'single_next' | 'journey';
+  rawPrompt: string;
+  count: number;
+  targetVocalness?: number; // 0..1
+  vocalnessDelta?: number; // e.g. -0.35 for "less vocals"
+  targetEnergy?: number; // 0..1
+  energyDelta?: number;
+  targetBrightness?: number; // 0..1
+  bpmMin?: number;
+  bpmMax?: number;
+  curve?: 'calm_down' | 'energize' | 'steady' | 'instrumental_fade';
+  durationMinutes?: number;
+  keywords: string[];
+  preferLossless?: boolean;
+}
+
+export interface AiCandidate {
+  track: Track;
+  acoustic: AcousticProfile | null;
+  score: number;
+  reason: string;
+  sourceBadge: string;
+  playabilityVerified: boolean;
+  stepIndex?: number;
+  targetEnergy?: number;
+  targetVocalness?: number;
+}
+
+export interface AiProposal {
+  proposalId: string;
+  queueEpoch: number;
+  createdAt: string;
+  intent: AiIntent;
+  engineUsed: 'offline_rules' | 'openai_compatible' | 'ollama';
+  summary: string;
+  candidates: AiCandidate[];
+  filteredOutCount: number;
+  applied: boolean;
+  undone: boolean;
+}
+
+export interface QueueSnapshot {
+  queueEpoch: number;
+  items: QueueItem[];
+  currentQueueItemId: string | null;
+}
+
+export interface ScanProgressEvent {
+  jobId: string;
+  scanned: number;
+  total: number;
+  added: number;
+  updated: number;
+  skipped: number;
+  done: boolean;
+  currentFile?: string;
+}
+
+export interface AnalysisProgressEvent {
+  analyzed: number;
+  total: number;
+  currentTrackTitle?: string;
+  done: boolean;
+}
+
+export interface RelocateReport {
+  matched: number;
+  remainingMissing: number;
+  relocatedTrackIds: string[];
+}
+
+export interface PerformanceTelemetry {
+  fps: number;
+  frameTimeMs: number;
+  gpuTier: QualityTier;
+  memoryRssMb: number;
+  rendererHeapMb: number;
+  videoDecodingActive: boolean;
+  activeScene: SceneId;
+  windowMinimized: boolean;
+  crashRecoveryCount: number;
+}
+
+export interface SleepTimerState {
+  active: boolean;
+  mode: 'off' | 'minutes' | 'end_of_track' | 'end_of_album';
+  endsAtMs: number | null;
+  fadeOutSec: number;
+  fading: boolean;
+}
+
+export interface EpochSnapshot {
+  playbackEpoch: number;
+  backdropToken: number;
+  queueEpoch: number;
+  accountEpoch: Record<ProviderId, number>;
+}

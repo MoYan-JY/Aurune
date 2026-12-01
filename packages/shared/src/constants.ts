@@ -1,0 +1,139 @@
+import type {
+  AppSettings,
+  AudioSettings,
+  DesktopSettings,
+  EqPresetId,
+  VisualSettings,
+} from './types.js';
+
+export const APP_NAME = '音栈 MeloHarbor';
+export const APP_VERSION = '1.0.0';
+export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
+
+export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
+
+export const EQ_PRESETS: Record<Exclude<EqPresetId, 'custom'>, { label: string; bands: number[] }> = {
+  flat: {
+    label: '原生平直',
+    bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  },
+  harbor_warm: {
+    label: '港湾暖声',
+    bands: [2.5, 2.0, 1.5, 0.5, 0, -0.5, 0.5, 1.5, 2.0, 1.0],
+  },
+  vocal_air: {
+    label: '清澈人声',
+    bands: [-1.5, -1.0, 0, 1.0, 2.5, 3.0, 2.5, 1.5, 1.0, 0.5],
+  },
+  midnight_bass: {
+    label: '深夜低潜',
+    bands: [4.5, 3.5, 2.0, 0.5, -0.5, -1.0, 0, 0.5, 1.0, 0.5],
+  },
+  acoustic_live: {
+    label: '现场原声',
+    bands: [1.0, 0.5, 0, 0.5, 1.0, 1.5, 2.0, 2.5, 2.0, 1.5],
+  },
+};
+
+export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
+  '.flac',
+  '.wav',
+  '.mp3',
+  '.m4a',
+  '.aac',
+  '.ogg',
+  '.opus',
+  '.wma',
+  '.alac',
+  '.aiff',
+  '.aif',
+]);
+
+export const SUPPORTED_IMAGE_EXTENSIONS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.bmp',
+]);
+
+export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
+  '.mp4',
+  '.m4v',
+  '.mov',
+  '.webm',
+]);
+
+export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
+  scene: 'harbor',
+  startidePreset: 'tidal_ring',
+  stageLayout: 'panoramic',
+  backdropType: 'builtin_harbor',
+  backdropPath: '',
+  backdropFocusX: 0.5,
+  backdropFocusY: 0.5,
+  portraitBlurFill: true,
+  motion: 1.0,
+  dim: 0.22,
+  lyricSize: 54,
+  showNextLine: true,
+  showTranslation: true,
+  showRomaji: false,
+  lyricOffsetMs: 0,
+  spark: true,
+  glassDispersion: true,
+  adaptiveSmoke: true,
+  qualityTier: 'ultra',
+  autoQualityTier: true,
+  recordShelf3D: true,
+  autoHideControlsSec: 3,
+};
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  volume: 0.65,
+  muted: false,
+  playMode: 'sequence',
+  gaplessEnabled: true,
+  replayGainEnabled: true,
+  targetLufs: -14,
+  eqEnabled: false,
+  eqPreset: 'flat',
+  eqBands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+  crossfadeEnabled: false,
+  crossfadeSec: 3.5,
+  autoMixEnabled: false,
+  playbackRate: 1.0,
+  outputDeviceId: 'default',
+};
+
+export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
+  closeToTray: false,
+  globalHotkeysEnabled: true,
+  desktopLyricsEnabled: false,
+  desktopLyricsLocked: true,
+  desktopLyricsFontSize: 30,
+  desktopLyricsY: 0.85,
+  miniCapsuleEnabled: false,
+  preferredLocalLossless: true,
+  watchedFolders: [],
+  wallpaperEnginePath: '',
+};
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  visual: DEFAULT_VISUAL_SETTINGS,
+  audio: DEFAULT_AUDIO_SETTINGS,
+  desktop: DEFAULT_DESKTOP_SETTINGS,
+  ai: {
+    mode: 'offline_rules',
+    baseUrl: 'http://127.0.0.1:11434/v1',
+    model: 'qwen2.5:7b',
+    hasApiKey: false,
+    defaultPreviewSec: 15,
+  },
+  playback: {
+    currentTrackId: null,
+    currentQueueItemId: null,
+    positionSec: 0,
+  },
+  migratedFromV0: false,
+};
