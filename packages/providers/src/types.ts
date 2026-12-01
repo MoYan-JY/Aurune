@@ -1,0 +1,56 @@
+import type {
+  ParsedLyrics,
+  Playlist,
+  ProviderAccountStatus,
+  ProviderId,
+  ProviderStreamResolution,
+  Track,
+} from '@meloharbor/shared';
+
+export interface ProviderCredential {
+  provider: ProviderId;
+  cookieHeader: string;
+  userId?: string;
+  token?: string;
+  updatedAt: string;
+}
+
+export interface CredentialVaultPort {
+  getCredential: (provider: ProviderId) => Promise<ProviderCredential | null>;
+  saveCredential: (cred: ProviderCredential) => Promise<void>;
+  deleteCredential: (provider: ProviderId) => Promise<void>;
+  clearSessionPartition: (provider: ProviderId) => Promise<void>;
+}
+
+export interface ProviderPlaylistPayload {
+  playlist: Omit<Playlist, 'trackCount' | 'updatedAt'>;
+  tracks: Array<Omit<Track, 'addedAt' | 'dedupeKey'>>;
+}
+
+export interface MusicProvider {
+  readonly id: ProviderId;
+  readonly displayName: string;
+  readonly loginUrl: string;
+  readonly cookieDomains: string[];
+  readonly authCookieNames: string[];
+  readonly desktopCapabilityNote: string;
+
+  checkAccount(cred: ProviderCredential | null, accountEpoch: number): Promise<ProviderAccountStatus>;
+
+  fetchUserPlaylists(cred: ProviderCredential): Promise<ProviderPlaylistPayload[]>;
+
+  searchTracks(query: string, cred: ProviderCredential | null, limit?: number): Promise<Array<Omit<Track, 'addedAt' | 'dedupeKey'>>>;
+
+  resolveStream(
+    nativeId: string,
+    cred: ProviderCredential | null,
+    meta?: Record<string, unknown> | null
+  ): Promise<ProviderStreamResolution>;
+
+  fetchLyrics(
+    nativeId: string,
+    cred: ProviderCredential | null
+  ): Promise<ParsedLyrics | null>;
+
+  getExternalTrackUrl(nativeId: string): string;
+}

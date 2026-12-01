@@ -1,0 +1,120 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type { MeloHarborBridge } from '@meloharbor/shared';
+
+const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
+
+ipcRenderer.on('meloharbor:event', (_ev, msg: { channel?: string; payload?: unknown }) => {
+  if (!msg?.channel) return;
+  const set = eventListeners.get(msg.channel);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn(msg.payload);
+    } catch {
+      // isolate subscriber errors
+    }
+  }
+});
+
+const api: MeloHarborBridge = {
+  getBootstrap: () => ipcRenderer.invoke('app:getBootstrap'),
+  windowControl: (action) => ipcRenderer.invoke('window:control', action),
+  getWindowState: () => ipcRenderer.invoke('window:getState'),
+  toggleMiniCapsule: (open) => ipcRenderer.invoke('overlay:toggleMini', open),
+  toggleDesktopLyrics: (open) => ipcRenderer.invoke('overlay:toggleLyrics', open),
+  setDesktopLyricsLocked: (locked) => ipcRenderer.invoke('overlay:setLyricsLocked', locked),
+  broadcastDesktopLyrics: (payload) => ipcRenderer.send('overlay:broadcastLyrics', payload),
+  broadcastMiniCapsule: (payload) => ipcRenderer.send('overlay:broadcastMini', payload),
+  sendPlaybackCommandFromOverlay: (cmd) => ipcRenderer.send('overlay:command', cmd),
+  updateSmtc: (payload) => ipcRenderer.send('native:updateSmtc', payload),
+  getTelemetry: () => ipcRenderer.invoke('system:getTelemetry'),
+  triggerMemoryTrim: () => ipcRenderer.invoke('system:trimMemory'),
+
+  toLocalMediaUrl: (filePath) => ipcRenderer.invoke('media:toLocalUrl', filePath),
+  pickFiles: (kind) => ipcRenderer.invoke('dialog:pickFiles', kind),
+  saveDataUrlPng: (dataUrl, defaultName) => ipcRenderer.invoke('media:saveDataUrlPng', dataUrl, defaultName),
+  copyDataUrlToClipboard: (dataUrl) => ipcRenderer.invoke('media:copyDataUrlClipboard', dataUrl),
+  openExternalUrl: (url) => ipcRenderer.invoke('shell:openExternal', url),
+  revealInFolder: (filePath) => ipcRenderer.invoke('shell:revealInFolder', filePath),
+
+  getSettings: () => ipcRenderer.invoke('settings:get'),
+  updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
+  exportScenePack: (name, description) => ipcRenderer.invoke('scene:export', name, description),
+  importScenePack: (filePath) => ipcRenderer.invoke('scene:import', filePath),
+
+  libraryListTracks: (query) => ipcRenderer.invoke('library:listTracks', query),
+  libraryImportPaths: (paths) => ipcRenderer.invoke('library:importPaths', paths),
+  libraryDeleteTrack: (trackId) => ipcRenderer.invoke('library:deleteTrack', trackId),
+  libraryToggleFavorite: (trackId) => ipcRenderer.invoke('library:toggleFavorite', trackId),
+  libraryUpdateTrackMeta: (trackId, patch) => ipcRenderer.invoke('library:updateTrackMeta', trackId, patch),
+  libraryRelocateMissing: (searchFolder) => ipcRenderer.invoke('library:relocateMissing', searchFolder),
+  libraryAddWatchedFolder: (folder) => ipcRenderer.invoke('library:addWatchedFolder', folder),
+  libraryRemoveWatchedFolder: (folder) => ipcRenderer.invoke('library:removeWatchedFolder', folder),
+  libraryGetAcousticProfile: (trackId) => ipcRenderer.invoke('library:getAcousticProfile', trackId),
+  libraryTriggerAnalysis: (trackIds) => ipcRenderer.invoke('library:triggerAnalysis', trackIds),
+  libraryRecordPlayHistory: (trackId, sceneUsed, listenedMs) =>
+    ipcRenderer.invoke('library:recordPlayHistory', trackId, sceneUsed, listenedMs),
+  libraryGetListeningSummary: () => ipcRenderer.invoke('library:getListeningSummary'),
+  libraryGetRecentTracks: (limit) => ipcRenderer.invoke('library:getRecentTracks', limit),
+
+  playlistList: () => ipcRenderer.invoke('playlist:list'),
+  playlistCreate: (name, coverOverride) => ipcRenderer.invoke('playlist:create', name, coverOverride),
+  playlistRename: (playlistId, name) => ipcRenderer.invoke('playlist:rename', playlistId, name),
+  playlistDelete: (playlistId) => ipcRenderer.invoke('playlist:delete', playlistId),
+  playlistGetTracks: (playlistId) => ipcRenderer.invoke('playlist:getTracks', playlistId),
+  playlistAddTracks: (playlistId, trackIds) => ipcRenderer.invoke('playlist:addTracks', playlistId, trackIds),
+  playlistRemoveTrack: (playlistId, trackId) => ipcRenderer.invoke('playlist:removeTrack', playlistId, trackId),
+  playlistReorderTracks: (playlistId, orderedTrackIds) =>
+    ipcRenderer.invoke('playlist:reorderTracks', playlistId, orderedTrackIds),
+
+  queueGet: () => ipcRenderer.invoke('queue:get'),
+  queueSetTracks: (trackIds, startTrackId, origin) =>
+    ipcRenderer.invoke('queue:setTracks', trackIds, startTrackId, origin),
+  queueEnqueue: (trackIds, mode, origin, aiProposalId) =>
+    ipcRenderer.invoke('queue:enqueue', trackIds, mode, origin, aiProposalId),
+  queueRemoveItem: (queueItemId) => ipcRenderer.invoke('queue:removeItem', queueItemId),
+  queueReorder: (fromIndex, toIndex) => ipcRenderer.invoke('queue:reorder', fromIndex, toIndex),
+  queueClear: () => ipcRenderer.invoke('queue:clear'),
+  queueSetCurrent: (queueItemId) => ipcRenderer.invoke('queue:setCurrent', queueItemId),
+
+  lyricsLoadForTrack: (trackId) => ipcRenderer.invoke('lyrics:loadForTrack', trackId),
+  lyricsSearchOnlineAndSave: (trackId, query) => ipcRenderer.invoke('lyrics:searchOnlineAndSave', trackId, query),
+
+  wallpaperEngineScan: (customRoot) => ipcRenderer.invoke('wallpaperEngine:scan', customRoot),
+
+  providerGetAccounts: () => ipcRenderer.invoke('provider:getAccounts'),
+  providerOpenLogin: (provider) => ipcRenderer.invoke('provider:openLogin', provider),
+  providerCheckSession: (provider) => ipcRenderer.invoke('provider:checkSession', provider),
+  providerSyncPlaylists: (provider) => ipcRenderer.invoke('provider:syncPlaylists', provider),
+  providerSearch: (query, providers) => ipcRenderer.invoke('provider:search', query, providers),
+  providerResolveStream: (trackId, playbackEpoch) =>
+    ipcRenderer.invoke('provider:resolveStream', trackId, playbackEpoch),
+  providerLogout: (provider) => ipcRenderer.invoke('provider:logout', provider),
+
+  aiSetApiKey: (apiKey) => ipcRenderer.invoke('ai:setApiKey', apiKey),
+  aiClearApiKey: () => ipcRenderer.invoke('ai:clearApiKey'),
+  aiUpdateConfig: (patch) => ipcRenderer.invoke('ai:updateConfig', patch),
+  aiRequestProposal: (prompt, currentTrackId, queueEpoch) =>
+    ipcRenderer.invoke('ai:requestProposal', prompt, currentTrackId, queueEpoch),
+  aiApplyProposal: (proposalId, selectedTrackIds, expectedQueueEpoch) =>
+    ipcRenderer.invoke('ai:applyProposal', proposalId, selectedTrackIds, expectedQueueEpoch),
+  aiUndoProposal: (proposalId) => ipcRenderer.invoke('ai:undoProposal', proposalId),
+  aiInvalidateProposals: (newQueueEpoch) => ipcRenderer.invoke('ai:invalidateProposals', newQueueEpoch),
+
+  sleepTimerSet: (config) => ipcRenderer.invoke('sleepTimer:set', config),
+  sleepTimerGet: () => ipcRenderer.invoke('sleepTimer:get'),
+
+  onEvent: (channel, listener) => {
+    let set = eventListeners.get(channel);
+    if (!set) {
+      set = new Set();
+      eventListeners.set(channel, set);
+    }
+    set.add(listener);
+    return () => {
+      set?.delete(listener);
+    };
+  },
+};
+
+contextBridge.exposeInMainWorld('meloharbor', api);

@@ -1,0 +1,1127 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import type {
+  AcousticProfile,
+  AppSettings,
+  AudioSpec,
+  ListeningLogSummary,
+  PlayHistoryEntry,
+  PlayabilityState,
+  Playlist,
+  PlaylistKind,
+  ProviderId,
+  QueueItem,
+  QueueOrigin,
+  QueueSnapshot,
+  SceneId,
+  Track,
+  TrackSource,
+} from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+
+interface TrackRow {
+  track_id: string;
+  source: TrackSource;
+  native_id: string;
+  file_path: string | null;
+  content_fingerprint: string | null;
+  dedupe_key: string;
+  title: string;
+  artist: string;
+  album: string;
+  disc_number: number;
+  track_number: number;
+  duration_ms: number;
+  audio_spec: string;
+  cover_cache_key: string | null;
+  lyric_ref: string | null;
+  playability: PlayabilityState;
+  playability_reason: string | null;
+  external_url: string | null;
+  is_favorite: number;
+  added_at: string;
+  folder_path: string | null;
+  provider_meta: string | null;
+}
+
+interface PlaylistRow {
+  playlist_id: string;
+  kind: PlaylistKind;
+  provider: TrackSource;
+  provider_playlist_id: string | null;
+  name: string;
+  description: string | null;
+  cover_override: string | null;
+  is_private: number;
+  updated_at: string;
+  track_count?: number;
+}
+
+interface AcousticRow {
+  track_id: string;
+  integrated_lufs: number;
+  true_peak_db: number;
+  bpm: number;
+  energy: number;
+  vocalness: number;
+  brightness: number;
+  mood_tags: string;
+  analyzed_at: string;
+}
+
+function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export function buildDedupeKey(title: string, artist: string, durationMs: number): string {
+  const norm = (s: string) =>
+    s
+      .toLowerCase()
+      .replace(/[\s\-_.,'"()[\]{}（）【】·•/\\]+/g, '')
+      .trim();
+  const durBucket = Math.round((durationMs || 0) / 3000); // 3-second bucket tolerance
+  return `${norm(title)}|${norm(artist)}|${durBucket}`;
+}
+
+export class LibraryDatabase {
+  public readonly db: DatabaseSync;
+  public readonly dbPath: string;
+  private queueEpoch = 1;
+  private accountEpochs: Record<ProviderId, number> = {
+    netease: 1,
+    kugou: 1,
+    qq: 1,
+  };
+
+  constructor(dbPath: string) {
+    this.dbPath = dbPath;
+    if (dbPath !== ':memory:') {
+      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+    }
+    this.db = new DatabaseSync(dbPath);
+    this.initSchema();
+    this.loadEpochs();
+  }
+
+  private initSchema(): void {
+    this.db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+      PRAGMA foreign_keys = ON;
+      PRAGMA temp_store = MEMORY;
+      PRAGMA busy_timeout = 5000;
+
+      CREATE TABLE IF NOT EXISTS tracks (
+        track_id TEXT PRIMARY KEY,
+        source TEXT NOT NULL DEFAULT 'local',
+        native_id TEXT NOT NULL,
+        file_path TEXT,
+        content_fingerprint TEXT,
+        dedupe_key TEXT NOT NULL DEFAULT '',
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL DEFAULT '未知歌手',
+        album TEXT NOT NULL DEFAULT '未知专辑',
+        disc_number INTEGER NOT NULL DEFAULT 1,
+        track_number INTEGER NOT NULL DEFAULT 0,
+        duration_ms INTEGER NOT NULL DEFAULT 0,
+        audio_spec TEXT NOT NULL DEFAULT '{}',
+        cover_cache_key TEXT,
+        lyric_ref TEXT,
+        playability TEXT NOT NULL DEFAULT 'playable',
+        playability_reason TEXT,
+        external_url TEXT,
+        is_favorite INTEGER NOT NULL DEFAULT 0,
+        added_at TEXT NOT NULL,
+        folder_path TEXT,
+        provider_meta TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tracks_source_native ON tracks(source, native_id);
+      CREATE INDEX IF NOT EXISTS idx_tracks_fingerprint ON tracks(content_fingerprint);
+      CREATE INDEX IF NOT EXISTS idx_tracks_dedupe ON tracks(dedupe_key);
+      CREATE INDEX IF NOT EXISTS idx_tracks_album ON tracks(album);
+      CREATE INDEX IF NOT EXISTS idx_tracks_artist ON tracks(artist);
+      CREATE INDEX IF NOT EXISTS idx_tracks_folder ON tracks(folder_path);
+      CREATE INDEX IF NOT EXISTS idx_tracks_favorite ON tracks(is_favorite);
+
+      CREATE TABLE IF NOT EXISTS playlists (
+        playlist_id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL DEFAULT 'custom',
+        provider TEXT NOT NULL DEFAULT 'local',
+        provider_playlist_id TEXT,
+        name TEXT NOT NULL,
+        description TEXT,
+        cover_override TEXT,
+        is_private INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_playlists_provider ON playlists(provider, provider_playlist_id);
+
+      CREATE TABLE IF NOT EXISTS playlist_items (
+        playlist_id TEXT NOT NULL,
+        track_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        added_at TEXT NOT NULL,
+        PRIMARY KEY (playlist_id, track_id),
+        FOREIGN KEY (playlist_id) REFERENCES playlists(playlist_id) ON DELETE CASCADE,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_playlist_items_pos ON playlist_items(playlist_id, position);
+
+      CREATE TABLE IF NOT EXISTS queue_items (
+        queue_item_id TEXT PRIMARY KEY,
+        track_id TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        origin TEXT NOT NULL DEFAULT 'manual',
+        ai_proposal_id TEXT,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_queue_pos ON queue_items(position);
+
+      CREATE TABLE IF NOT EXISTS acoustic_profiles (
+        track_id TEXT PRIMARY KEY,
+        integrated_lufs REAL NOT NULL DEFAULT -14.0,
+        true_peak_db REAL NOT NULL DEFAULT -1.0,
+        bpm REAL NOT NULL DEFAULT 100.0,
+        energy REAL NOT NULL DEFAULT 0.5,
+        vocalness REAL NOT NULL DEFAULT 0.5,
+        brightness REAL NOT NULL DEFAULT 0.5,
+        mood_tags TEXT NOT NULL DEFAULT '[]',
+        analyzed_at TEXT NOT NULL,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS play_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        track_id TEXT NOT NULL,
+        scene_used TEXT NOT NULL DEFAULT 'harbor',
+        played_at TEXT NOT NULL,
+        listened_ms INTEGER NOT NULL DEFAULT 0,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_history_played ON play_history(played_at DESC);
+
+      CREATE TABLE IF NOT EXISTS app_kv (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+  }
+
+  private loadEpochs(): void {
+    const qe = this.getKv<number>('queueEpoch');
+    if (typeof qe === 'number' && qe >= 1) this.queueEpoch = qe;
+    const ae = this.getKv<Record<ProviderId, number>>('accountEpochs');
+    if (ae) {
+      this.accountEpochs = {
+        netease: ae.netease || 1,
+        kugou: ae.kugou || 1,
+        qq: ae.qq || 1,
+      };
+    }
+  }
+
+  public getJournalMode(): string {
+    const row = this.db.prepare('PRAGMA journal_mode').get() as { journal_mode?: string } | undefined;
+    return String(row?.journal_mode ?? '').toLowerCase();
+  }
+
+  public close(): void {
+    this.db.close();
+  }
+
+  public getKv<T>(key: string): T | null {
+    const row = this.db.prepare('SELECT value FROM app_kv WHERE key = ?').get(key) as
+      | { value: string }
+      | undefined;
+    if (!row) return null;
+    return safeJsonParse<T | null>(row.value, null);
+  }
+
+  public setKv(key: string, value: unknown): void {
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO app_kv (key, value, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
+      )
+      .run(key, JSON.stringify(value), now);
+  }
+
+  public getSettings(): AppSettings {
+    const stored = this.getKv<Partial<AppSettings>>('settings');
+    if (!stored) return structuredClone(DEFAULT_APP_SETTINGS);
+    return {
+      visual: { ...DEFAULT_APP_SETTINGS.visual, ...(stored.visual ?? {}) },
+      audio: { ...DEFAULT_APP_SETTINGS.audio, ...(stored.audio ?? {}) },
+      desktop: { ...DEFAULT_APP_SETTINGS.desktop, ...(stored.desktop ?? {}) },
+      ai: { ...DEFAULT_APP_SETTINGS.ai, ...(stored.ai ?? {}) },
+      playback: { ...DEFAULT_APP_SETTINGS.playback, ...(stored.playback ?? {}) },
+      migratedFromV0: Boolean(stored.migratedFromV0),
+    };
+  }
+
+  public updateSettings(patch: Partial<AppSettings>): AppSettings {
+    const current = this.getSettings();
+    const merged: AppSettings = {
+      visual: { ...current.visual, ...(patch.visual ?? {}) },
+      audio: { ...current.audio, ...(patch.audio ?? {}) },
+      desktop: { ...current.desktop, ...(patch.desktop ?? {}) },
+      ai: { ...current.ai, ...(patch.ai ?? {}) },
+      playback: { ...current.playback, ...(patch.playback ?? {}) },
+      migratedFromV0:
+        patch.migratedFromV0 !== undefined ? patch.migratedFromV0 : current.migratedFromV0,
+    };
+    this.setKv('settings', merged);
+    return merged;
+  }
+
+  public getQueueEpoch(): number {
+    return this.queueEpoch;
+  }
+
+  public bumpQueueEpoch(): number {
+    this.queueEpoch += 1;
+    this.setKv('queueEpoch', this.queueEpoch);
+    return this.queueEpoch;
+  }
+
+  public getAccountEpoch(provider: ProviderId): number {
+    return this.accountEpochs[provider] ?? 1;
+  }
+
+  public bumpAccountEpoch(provider: ProviderId): number {
+    this.accountEpochs[provider] = (this.accountEpochs[provider] ?? 1) + 1;
+    this.setKv('accountEpochs', this.accountEpochs);
+    return this.accountEpochs[provider];
+  }
+
+  private mapTrackRow(row: TrackRow, localLosslessIndex?: Map<string, string>): Track {
+    const audioSpec = safeJsonParse<AudioSpec>(row.audio_spec, {
+      codec: 'unknown',
+      lossless: false,
+    });
+    const localMatch =
+      row.source !== 'local' && localLosslessIndex && row.dedupe_key
+        ? localLosslessIndex.get(row.dedupe_key) ?? null
+        : null;
+    return {
+      trackId: row.track_id,
+      source: row.source,
+      nativeId: row.native_id,
+      filePath: row.file_path,
+      contentFingerprint: row.content_fingerprint,
+      dedupeKey: row.dedupe_key,
+      title: row.title,
+      artist: row.artist,
+      album: row.album,
+      discNumber: row.disc_number,
+      trackNumber: row.track_number,
+      durationMs: row.duration_ms,
+      audioSpec,
+      coverCacheKey: row.cover_cache_key,
+      lyricRef: row.lyric_ref,
+      playability: row.playability,
+      playabilityReason: row.playability_reason,
+      externalUrl: row.external_url,
+      isFavorite: Boolean(row.is_favorite),
+      addedAt: row.added_at,
+      folderPath: row.folder_path,
+      localLosslessMatchId: localMatch,
+      providerMeta: safeJsonParse<Record<string, unknown> | null>(row.provider_meta, null),
+    };
+  }
+
+  private buildLocalLosslessIndex(): Map<string, string> {
+    const rows = this.db
+      .prepare(
+        `SELECT track_id, dedupe_key, audio_spec FROM tracks
+         WHERE source = 'local' AND playability = 'playable' AND dedupe_key != ''`
+      )
+      .all() as unknown as Array<{ track_id: string; dedupe_key: string; audio_spec: string }>;
+    const map = new Map<string, string>();
+    for (const r of rows) {
+      const spec = safeJsonParse<AudioSpec>(r.audio_spec, { codec: '', lossless: false });
+      if (spec.lossless && !map.has(r.dedupe_key)) {
+        map.set(r.dedupe_key, r.track_id);
+      }
+    }
+    return map;
+  }
+
+  public upsertTrack(track: Omit<Track, 'addedAt' | 'dedupeKey'> & { addedAt?: string; dedupeKey?: string }): Track {
+    const now = track.addedAt ?? new Date().toISOString();
+    const dedupeKey = track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs);
+    const folderPath = track.filePath ? path.dirname(track.filePath) : track.folderPath ?? null;
+
+    this.db
+      .prepare(
+        `INSERT INTO tracks (
+          track_id, source, native_id, file_path, content_fingerprint, dedupe_key,
+          title, artist, album, disc_number, track_number, duration_ms,
+          audio_spec, cover_cache_key, lyric_ref, playability, playability_reason,
+          external_url, is_favorite, added_at, folder_path, provider_meta
+        ) VALUES (
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?,
+          ?, ?, ?, ?, ?
+        )
+        ON CONFLICT(track_id) DO UPDATE SET
+          file_path = excluded.file_path,
+          content_fingerprint = COALESCE(excluded.content_fingerprint, tracks.content_fingerprint),
+          dedupe_key = excluded.dedupe_key,
+          title = excluded.title,
+          artist = excluded.artist,
+          album = excluded.album,
+          disc_number = excluded.disc_number,
+          track_number = excluded.track_number,
+          duration_ms = CASE WHEN excluded.duration_ms > 0 THEN excluded.duration_ms ELSE tracks.duration_ms END,
+          audio_spec = excluded.audio_spec,
+          cover_cache_key = COALESCE(excluded.cover_cache_key, tracks.cover_cache_key),
+          lyric_ref = COALESCE(excluded.lyric_ref, tracks.lyric_ref),
+          playability = excluded.playability,
+          playability_reason = excluded.playability_reason,
+          external_url = COALESCE(excluded.external_url, tracks.external_url),
+          folder_path = excluded.folder_path,
+          provider_meta = COALESCE(excluded.provider_meta, tracks.provider_meta)`
+      )
+      .run(
+        track.trackId,
+        track.source,
+        track.nativeId,
+        track.filePath,
+        track.contentFingerprint,
+        dedupeKey,
+        track.title,
+        track.artist,
+        track.album,
+        track.discNumber,
+        track.trackNumber,
+        Math.round(track.durationMs),
+        JSON.stringify(track.audioSpec),
+        track.coverCacheKey,
+        track.lyricRef,
+        track.playability,
+        track.playabilityReason ?? null,
+        track.externalUrl ?? null,
+        track.isFavorite ? 1 : 0,
+        now,
+        folderPath,
+        track.providerMeta ? JSON.stringify(track.providerMeta) : null
+      );
+
+    return this.getTrackById(track.trackId)!;
+  }
+
+  public getTrackById(trackId: string): Track | null {
+    const row = this.db.prepare('SELECT * FROM tracks WHERE track_id = ?').get(trackId) as unknown as
+      | TrackRow
+      | undefined;
+    if (!row) return null;
+    const localIdx = row.source !== 'local' ? this.buildLocalLosslessIndex() : undefined;
+    return this.mapTrackRow(row, localIdx);
+  }
+
+  public getTrackByFilePath(filePath: string): Track | null {
+    const normalized = path.resolve(filePath);
+    const row = this.db
+      .prepare('SELECT * FROM tracks WHERE source = ? AND lower(file_path) = lower(?)')
+      .get('local', normalized) as unknown as TrackRow | undefined;
+    return row ? this.mapTrackRow(row) : null;
+  }
+
+  public findTrackByFingerprint(fingerprint: string): Track | null {
+    const row = this.db
+      .prepare('SELECT * FROM tracks WHERE source = ? AND content_fingerprint = ?')
+      .get('local', fingerprint) as unknown as TrackRow | undefined;
+    return row ? this.mapTrackRow(row) : null;
+  }
+
+  public listTracks(filters?: {
+    source?: string;
+    favoriteOnly?: boolean;
+    folder?: string;
+    album?: string;
+    artist?: string;
+    limit?: number;
+    offset?: number;
+  }): { tracks: Track[]; total: number } {
+    const clauses: string[] = [];
+    const args: Array<string | number> = [];
+
+    if (filters?.source && filters.source !== 'all') {
+      clauses.push('source = ?');
+      args.push(filters.source);
+    }
+    if (filters?.favoriteOnly) {
+      clauses.push('is_favorite = 1');
+    }
+    if (filters?.folder) {
+      clauses.push('lower(folder_path) = lower(?)');
+      args.push(path.resolve(filters.folder));
+    }
+    if (filters?.album) {
+      clauses.push('album = ?');
+      args.push(filters.album);
+    }
+    if (filters?.artist) {
+      clauses.push('artist = ?');
+      args.push(filters.artist);
+    }
+
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const countRow = this.db
+      .prepare(`SELECT COUNT(*) as cnt FROM tracks ${where}`)
+      .get(...args) as { cnt: number };
+
+    let sql = `SELECT * FROM tracks ${where} ORDER BY album COLLATE NOCASE ASC, disc_number ASC, track_number ASC, added_at DESC`;
+    const listArgs = [...args];
+    if (typeof filters?.limit === 'number' && filters.limit > 0) {
+      sql += ' LIMIT ? OFFSET ?';
+      listArgs.push(filters.limit, Math.max(0, filters.offset ?? 0));
+    }
+
+    const rows = this.db.prepare(sql).all(...listArgs) as unknown as TrackRow[];
+    const localIdx = this.buildLocalLosslessIndex();
+    return {
+      tracks: rows.map((r) => this.mapTrackRow(r, localIdx)),
+      total: Number(countRow.cnt ?? 0),
+    };
+  }
+
+  public deleteTrack(trackId: string): void {
+    this.db.prepare('DELETE FROM tracks WHERE track_id = ?').run(trackId);
+  }
+
+  public toggleFavorite(trackId: string): Track | null {
+    const existing = this.getTrackById(trackId);
+    if (!existing) return null;
+    const next = existing.isFavorite ? 0 : 1;
+    this.db.prepare('UPDATE tracks SET is_favorite = ? WHERE track_id = ?').run(next, trackId);
+    return this.getTrackById(trackId);
+  }
+
+  public updateTrackMetadata(
+    trackId: string,
+    patch: { title?: string; artist?: string; album?: string; coverCacheKey?: string | null; lyricRef?: string | null }
+  ): Track | null {
+    const existing = this.getTrackById(trackId);
+    if (!existing) return null;
+    const title = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title;
+    const artist = patch.artist !== undefined ? patch.artist.trim() || existing.artist : existing.artist;
+    const album = patch.album !== undefined ? patch.album.trim() || existing.album : existing.album;
+    const coverCacheKey = patch.coverCacheKey !== undefined ? patch.coverCacheKey : existing.coverCacheKey;
+    const lyricRef = patch.lyricRef !== undefined ? patch.lyricRef : existing.lyricRef;
+    const dedupeKey = buildDedupeKey(title, artist, existing.durationMs);
+
+    this.db
+      .prepare(
+        `UPDATE tracks SET title = ?, artist = ?, album = ?, dedupe_key = ?, cover_cache_key = ?, lyric_ref = ?
+         WHERE track_id = ?`
+      )
+      .run(title, artist, album, dedupeKey, coverCacheKey, lyricRef, trackId);
+    return this.getTrackById(trackId);
+  }
+
+  public markLocalTrackPlayability(trackId: string, playability: PlayabilityState, filePath?: string | null): void {
+    if (filePath !== undefined) {
+      const folderPath = filePath ? path.dirname(filePath) : null;
+      this.db
+        .prepare(
+          `UPDATE tracks SET playability = ?, file_path = ?, folder_path = ?, native_id = COALESCE(?, native_id)
+           WHERE track_id = ?`
+        )
+        .run(playability, filePath, folderPath, filePath, trackId);
+    } else {
+      this.db.prepare('UPDATE tracks SET playability = ? WHERE track_id = ?').run(playability, trackId);
+    }
+  }
+
+  public refreshLocalMissingStatuses(): { missingCount: number; restoredCount: number } {
+    const rows = this.db
+      .prepare(`SELECT track_id, file_path, playability FROM tracks WHERE source = 'local'`)
+      .all() as unknown as Array<{ track_id: string; file_path: string | null; playability: PlayabilityState }>;
+    let missingCount = 0;
+    let restoredCount = 0;
+    const stmt = this.db.prepare('UPDATE tracks SET playability = ? WHERE track_id = ?');
+    for (const r of rows) {
+      const exists = Boolean(r.file_path && fs.existsSync(r.file_path));
+      if (!exists && r.playability !== 'missing_file') {
+        stmt.run('missing_file', r.track_id);
+        missingCount += 1;
+      } else if (exists && r.playability === 'missing_file') {
+        stmt.run('playable', r.track_id);
+        restoredCount += 1;
+      } else if (!exists) {
+        missingCount += 1;
+      }
+    }
+    return { missingCount, restoredCount };
+  }
+
+  // ---- Playlists ----
+
+  public listPlaylists(): Playlist[] {
+    const rows = this.db
+      .prepare(
+        `SELECT p.*, COUNT(pi.track_id) AS track_count
+         FROM playlists p
+         LEFT JOIN playlist_items pi ON p.playlist_id = pi.playlist_id
+         GROUP BY p.playlist_id
+         ORDER BY p.kind ASC, p.updated_at DESC`
+      )
+      .all() as unknown as PlaylistRow[];
+    return rows.map((r) => ({
+      playlistId: r.playlist_id,
+      kind: r.kind,
+      provider: r.provider,
+      providerPlaylistId: r.provider_playlist_id,
+      name: r.name,
+      description: r.description,
+      coverOverride: r.cover_override,
+      isPrivate: Boolean(r.is_private),
+      trackCount: Number(r.track_count ?? 0),
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public createPlaylist(params: {
+    playlistId?: string;
+    name: string;
+    kind?: PlaylistKind;
+    provider?: TrackSource;
+    providerPlaylistId?: string | null;
+    description?: string | null;
+    coverOverride?: string | null;
+    isPrivate?: boolean;
+  }): Playlist {
+    const playlistId = params.playlistId ?? `pl_${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    this.db
+      .prepare(
+        `INSERT INTO playlists (
+          playlist_id, kind, provider, provider_playlist_id, name, description, cover_override, is_private, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(playlist_id) DO UPDATE SET
+          name = excluded.name,
+          description = excluded.description,
+          cover_override = COALESCE(excluded.cover_override, playlists.cover_override),
+          is_private = excluded.is_private,
+          updated_at = excluded.updated_at`
+      )
+      .run(
+        playlistId,
+        params.kind ?? 'custom',
+        params.provider ?? 'local',
+        params.providerPlaylistId ?? null,
+        params.name.trim() || '未命名歌单',
+        params.description ?? null,
+        params.coverOverride ?? null,
+        params.isPrivate ? 1 : 0,
+        now
+      );
+    return this.listPlaylists().find((p) => p.playlistId === playlistId)!;
+  }
+
+  public renamePlaylist(playlistId: string, name: string): Playlist | null {
+    const now = new Date().toISOString();
+    const res = this.db
+      .prepare('UPDATE playlists SET name = ?, updated_at = ? WHERE playlist_id = ?')
+      .run(name.trim() || '未命名歌单', now, playlistId);
+    if (res.changes === 0) return null;
+    return this.listPlaylists().find((p) => p.playlistId === playlistId) ?? null;
+  }
+
+  public deletePlaylist(playlistId: string): void {
+    this.db.prepare('DELETE FROM playlists WHERE playlist_id = ?').run(playlistId);
+  }
+
+  public getPlaylistTracks(playlistId: string): Track[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.* FROM playlist_items pi
+         JOIN tracks t ON t.track_id = pi.track_id
+         WHERE pi.playlist_id = ?
+         ORDER BY pi.position ASC`
+      )
+      .all(playlistId) as unknown as TrackRow[];
+    const localIdx = this.buildLocalLosslessIndex();
+    return rows.map((r) => this.mapTrackRow(r, localIdx));
+  }
+
+  public addTracksToPlaylist(playlistId: string, trackIds: string[]): void {
+    const maxRow = this.db
+      .prepare('SELECT COALESCE(MAX(position), -1) AS maxPos FROM playlist_items WHERE playlist_id = ?')
+      .get(playlistId) as { maxPos: number };
+    let pos = Number(maxRow.maxPos ?? -1) + 1;
+    const now = new Date().toISOString();
+    const stmt = this.db.prepare(
+      `INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    this.db.exec('BEGIN');
+    try {
+      for (const tid of trackIds) {
+        const res = stmt.run(playlistId, tid, pos, now);
+        if (res.changes > 0) pos += 1;
+      }
+      this.db.prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?').run(now, playlistId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public replacePlaylistTracks(playlistId: string, trackIds: string[]): void {
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('DELETE FROM playlist_items WHERE playlist_id = ?').run(playlistId);
+      const stmt = this.db.prepare(
+        `INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at)
+         VALUES (?, ?, ?, ?)`
+      );
+      trackIds.forEach((tid, idx) => stmt.run(playlistId, tid, idx, now));
+      this.db.prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?').run(now, playlistId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public removeTrackFromPlaylist(playlistId: string, trackId: string): void {
+    this.db
+      .prepare('DELETE FROM playlist_items WHERE playlist_id = ? AND track_id = ?')
+      .run(playlistId, trackId);
+  }
+
+  // ---- Decoupled Playback Queue (with queueEpoch) ----
+
+  public getQueueSnapshot(): QueueSnapshot {
+    const rows = this.db
+      .prepare(
+        `SELECT q.queue_item_id, q.track_id, q.position, q.origin, q.ai_proposal_id, t.*
+         FROM queue_items q
+         JOIN tracks t ON t.track_id = q.track_id
+         ORDER BY q.position ASC`
+      )
+      .all() as unknown as Array<
+      TrackRow & {
+        queue_item_id: string;
+        position: number;
+        origin: QueueOrigin;
+        ai_proposal_id: string | null;
+      }
+    >;
+    const localIdx = this.buildLocalLosslessIndex();
+    const items: QueueItem[] = rows.map((r) => ({
+      queueItemId: r.queue_item_id,
+      trackId: r.track_id,
+      position: r.position,
+      origin: r.origin,
+      aiProposalId: r.ai_proposal_id,
+      track: this.mapTrackRow(r, localIdx),
+    }));
+    const currentQueueItemId = this.getKv<string>('currentQueueItemId');
+    const validCurrent =
+      currentQueueItemId && items.some((i) => i.queueItemId === currentQueueItemId)
+        ? currentQueueItemId
+        : items[0]?.queueItemId ?? null;
+    return {
+      queueEpoch: this.queueEpoch,
+      items,
+      currentQueueItemId: validCurrent,
+    };
+  }
+
+  public setQueueTracks(
+    trackIds: string[],
+    startTrackId?: string | null,
+    origin: QueueOrigin = 'manual'
+  ): QueueSnapshot {
+    this.db.exec('BEGIN');
+    let startQueueItemId: string | null = null;
+    try {
+      this.db.prepare('DELETE FROM queue_items').run();
+      const stmt = this.db.prepare(
+        `INSERT INTO queue_items (queue_item_id, track_id, position, origin, ai_proposal_id)
+         VALUES (?, ?, ?, ?, NULL)`
+      );
+      trackIds.forEach((tid, idx) => {
+        const qid = `qi_${crypto.randomUUID()}`;
+        stmt.run(qid, tid, idx, origin);
+        if (startTrackId && tid === startTrackId && !startQueueItemId) {
+          startQueueItemId = qid;
+        }
+      });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    this.bumpQueueEpoch();
+    this.setKv('currentQueueItemId', startQueueItemId);
+    return this.getQueueSnapshot();
+  }
+
+  public enqueueTracks(
+    trackIds: string[],
+    mode: 'next' | 'end',
+    origin: QueueOrigin = 'manual',
+    aiProposalId: string | null = null,
+    options?: { skipEpochBump?: boolean }
+  ): QueueSnapshot {
+    const snap = this.getQueueSnapshot();
+    const existing = snap.items;
+    let insertPos = existing.length;
+
+    if (mode === 'next' && snap.currentQueueItemId) {
+      const idx = existing.findIndex((i) => i.queueItemId === snap.currentQueueItemId);
+      insertPos = idx >= 0 ? idx + 1 : 0;
+    } else if (mode === 'next') {
+      insertPos = 0;
+    }
+
+    const newEntries = trackIds.map((tid) => ({
+      queueItemId: `qi_${crypto.randomUUID()}`,
+      trackId: tid,
+      origin,
+      aiProposalId,
+    }));
+
+    const combined = [
+      ...existing.slice(0, insertPos).map((e) => ({
+        queueItemId: e.queueItemId,
+        trackId: e.trackId,
+        origin: e.origin,
+        aiProposalId: e.aiProposalId,
+      })),
+      ...newEntries,
+      ...existing.slice(insertPos).map((e) => ({
+        queueItemId: e.queueItemId,
+        trackId: e.trackId,
+        origin: e.origin,
+        aiProposalId: e.aiProposalId,
+      })),
+    ];
+
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('DELETE FROM queue_items').run();
+      const stmt = this.db.prepare(
+        `INSERT INTO queue_items (queue_item_id, track_id, position, origin, ai_proposal_id)
+         VALUES (?, ?, ?, ?, ?)`
+      );
+      combined.forEach((item, idx) => {
+        stmt.run(item.queueItemId, item.trackId, idx, item.origin, item.aiProposalId);
+      });
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (!options?.skipEpochBump) {
+      this.bumpQueueEpoch();
+    }
+    return this.getQueueSnapshot();
+  }
+
+  public removeQueueItem(queueItemId: string): QueueSnapshot {
+    this.db.prepare('DELETE FROM queue_items WHERE queue_item_id = ?').run(queueItemId);
+    this.renumberQueue();
+    this.bumpQueueEpoch();
+    return this.getQueueSnapshot();
+  }
+
+  public removeQueueItemsByProposal(aiProposalId: string): QueueSnapshot {
+    this.db.prepare('DELETE FROM queue_items WHERE ai_proposal_id = ?').run(aiProposalId);
+    this.renumberQueue();
+    this.bumpQueueEpoch();
+    return this.getQueueSnapshot();
+  }
+
+  public reorderQueue(fromIndex: number, toIndex: number): QueueSnapshot {
+    const snap = this.getQueueSnapshot();
+    const items = [...snap.items];
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= items.length ||
+      toIndex >= items.length ||
+      fromIndex === toIndex
+    ) {
+      return snap;
+    }
+    const [moved] = items.splice(fromIndex, 1);
+    items.splice(toIndex, 0, moved);
+
+    this.db.exec('BEGIN');
+    try {
+      const stmt = this.db.prepare('UPDATE queue_items SET position = ? WHERE queue_item_id = ?');
+      items.forEach((item, idx) => stmt.run(idx, item.queueItemId));
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    this.bumpQueueEpoch();
+    return this.getQueueSnapshot();
+  }
+
+  public clearQueue(): QueueSnapshot {
+    this.db.prepare('DELETE FROM queue_items').run();
+    this.setKv('currentQueueItemId', null);
+    this.bumpQueueEpoch();
+    return this.getQueueSnapshot();
+  }
+
+  public setCurrentQueueItem(queueItemId: string | null): QueueSnapshot {
+    this.setKv('currentQueueItemId', queueItemId);
+    this.bumpQueueEpoch();
+    return this.getQueueSnapshot();
+  }
+
+  private renumberQueue(): void {
+    const rows = this.db
+      .prepare('SELECT queue_item_id FROM queue_items ORDER BY position ASC')
+      .all() as unknown as Array<{ queue_item_id: string }>;
+    const stmt = this.db.prepare('UPDATE queue_items SET position = ? WHERE queue_item_id = ?');
+    rows.forEach((r, idx) => stmt.run(idx, r.queue_item_id));
+  }
+
+  // ---- Acoustic Profiles ----
+
+  public upsertAcousticProfile(profile: AcousticProfile): void {
+    this.db
+      .prepare(
+        `INSERT INTO acoustic_profiles (
+          track_id, integrated_lufs, true_peak_db, bpm, energy, vocalness, brightness, mood_tags, analyzed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(track_id) DO UPDATE SET
+          integrated_lufs = excluded.integrated_lufs,
+          true_peak_db = excluded.true_peak_db,
+          bpm = excluded.bpm,
+          energy = excluded.energy,
+          vocalness = excluded.vocalness,
+          brightness = excluded.brightness,
+          mood_tags = excluded.mood_tags,
+          analyzed_at = excluded.analyzed_at`
+      )
+      .run(
+        profile.trackId,
+        profile.integratedLufs,
+        profile.truePeakDb,
+        profile.bpm,
+        profile.energy,
+        profile.vocalness,
+        profile.brightness,
+        JSON.stringify(profile.moodTags),
+        profile.analyzedAt
+      );
+  }
+
+  public getAcousticProfile(trackId: string): AcousticProfile | null {
+    const row = this.db
+      .prepare('SELECT * FROM acoustic_profiles WHERE track_id = ?')
+      .get(trackId) as unknown as AcousticRow | undefined;
+    if (!row) return null;
+    return {
+      trackId: row.track_id,
+      integratedLufs: row.integrated_lufs,
+      truePeakDb: row.true_peak_db,
+      bpm: row.bpm,
+      energy: row.energy,
+      vocalness: row.vocalness,
+      brightness: row.brightness,
+      moodTags: safeJsonParse<string[]>(row.mood_tags, []),
+      analyzedAt: row.analyzed_at,
+    };
+  }
+
+  public listAllAcousticProfiles(): Map<string, AcousticProfile> {
+    const rows = this.db.prepare('SELECT * FROM acoustic_profiles').all() as unknown as AcousticRow[];
+    const map = new Map<string, AcousticProfile>();
+    for (const row of rows) {
+      map.set(row.track_id, {
+        trackId: row.track_id,
+        integratedLufs: row.integrated_lufs,
+        truePeakDb: row.true_peak_db,
+        bpm: row.bpm,
+        energy: row.energy,
+        vocalness: row.vocalness,
+        brightness: row.brightness,
+        moodTags: safeJsonParse<string[]>(row.mood_tags, []),
+        analyzedAt: row.analyzed_at,
+      });
+    }
+    return map;
+  }
+
+  // ---- Play History & Harbor Listening Log ----
+
+  public recordPlayHistory(trackId: string, sceneUsed: SceneId, listenedMs: number): void {
+    const track = this.getTrackById(trackId);
+    if (!track) return;
+    this.db
+      .prepare(
+        `INSERT INTO play_history (track_id, scene_used, played_at, listened_ms)
+         VALUES (?, ?, ?, ?)`
+      )
+      .run(trackId, sceneUsed, new Date().toISOString(), Math.max(0, Math.round(listenedMs)));
+  }
+
+  public getRecentTracks(limit = 20): Track[] {
+    const rows = this.db
+      .prepare(
+        `SELECT t.* FROM tracks t
+         JOIN (
+           SELECT track_id, MAX(played_at) AS last_played
+           FROM play_history
+           GROUP BY track_id
+         ) h ON h.track_id = t.track_id
+         ORDER BY h.last_played DESC
+         LIMIT ?`
+      )
+      .all(limit) as unknown as TrackRow[];
+    const localIdx = this.buildLocalLosslessIndex();
+    return rows.map((r) => this.mapTrackRow(r, localIdx));
+  }
+
+  public getListeningSummary(): ListeningLogSummary {
+    const entries = this.db
+      .prepare('SELECT id, track_id, scene_used, played_at, listened_ms FROM play_history ORDER BY played_at DESC')
+      .all() as unknown as Array<{
+      id: number;
+      track_id: string;
+      scene_used: SceneId;
+      played_at: string;
+      listened_ms: number;
+    }>;
+
+    let totalListenedMs = 0;
+    let lateNightPlays = 0;
+    const sceneCount: Record<SceneId, number> = {
+      harbor: 0,
+      startide: 0,
+      silk: 0,
+      darkroom: 0,
+    };
+    const dayMap = new Map<string, number>();
+    const trackStats = new Map<string, { playCount: number; listenedMs: number }>();
+
+    for (const e of entries) {
+      totalListenedMs += e.listened_ms;
+      const dt = new Date(e.played_at);
+      const hr = dt.getHours();
+      if (hr >= 22 || hr < 5) lateNightPlays += 1;
+      if (e.scene_used in sceneCount) sceneCount[e.scene_used] += 1;
+      const dayKey = dt.toISOString().slice(0, 10);
+      dayMap.set(dayKey, (dayMap.get(dayKey) ?? 0) + e.listened_ms);
+
+      const cur = trackStats.get(e.track_id) ?? { playCount: 0, listenedMs: 0 };
+      cur.playCount += 1;
+      cur.listenedMs += e.listened_ms;
+      trackStats.set(e.track_id, cur);
+    }
+
+    let favoriteScene: SceneId = 'harbor';
+    let bestCount = -1;
+    (Object.keys(sceneCount) as SceneId[]).forEach((s) => {
+      if (sceneCount[s] > bestCount) {
+        bestCount = sceneCount[s];
+        favoriteScene = s;
+      }
+    });
+
+    const recentDaysMs = Array.from(dayMap.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .slice(-7)
+      .map(([date, listenedMs]) => ({ date, listenedMs }));
+
+    const topTracks: ListeningLogSummary['topTracks'] = [];
+    const sortedTrackStats = Array.from(trackStats.entries())
+      .sort((a, b) => b[1].listenedMs - a[1].listenedMs)
+      .slice(0, 5);
+    for (const [tid, st] of sortedTrackStats) {
+      const tr = this.getTrackById(tid);
+      if (tr) topTracks.push({ track: tr, playCount: st.playCount, listenedMs: st.listenedMs });
+    }
+
+    return {
+      totalListenedMs,
+      totalPlays: entries.length,
+      lateNightPlays,
+      favoriteScene,
+      recentDaysMs,
+      topTracks,
+    };
+  }
+
+  public getPlayHistory(limit = 50): PlayHistoryEntry[] {
+    const rows = this.db
+      .prepare('SELECT id, track_id, scene_used, played_at, listened_ms FROM play_history ORDER BY played_at DESC LIMIT ?')
+      .all(limit) as unknown as Array<{
+      id: number;
+      track_id: string;
+      scene_used: SceneId;
+      played_at: string;
+      listened_ms: number;
+    }>;
+    return rows.map((r) => ({
+      id: r.id,
+      trackId: r.track_id,
+      sceneUsed: r.scene_used,
+      playedAt: r.played_at,
+      listenedMs: r.listened_ms,
+      track: this.getTrackById(r.track_id) ?? undefined,
+    }));
+  }
+
+  // ---- Provider Logout Zero-Residue Purge (M3 Security Gate) ----
+
+  public purgeProviderData(provider: ProviderId): {
+    accountEpoch: number;
+    purgedPlaylists: number;
+    purgedTracks: number;
+  } {
+    const accountEpoch = this.bumpAccountEpoch(provider);
+    let purgedPlaylists = 0;
+    let purgedTracks = 0;
+
+    this.db.exec('BEGIN');
+    try {
+      const pRes = this.db.prepare('DELETE FROM playlists WHERE provider = ?').run(provider);
+      purgedPlaylists = Number(pRes.changes ?? 0);
+
+      // Remove provider tracks (cascades playlist_items, queue_items, acoustic_profiles, play_history)
+      const tRes = this.db.prepare('DELETE FROM tracks WHERE source = ?').run(provider);
+      purgedTracks = Number(tRes.changes ?? 0);
+
+      this.renumberQueue();
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    this.bumpQueueEpoch();
+    return { accountEpoch, purgedPlaylists, purgedTracks };
+  }
+}
