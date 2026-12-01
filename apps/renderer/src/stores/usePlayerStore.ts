@@ -146,6 +146,7 @@ interface PlayerStoreState {
   // Providers (M3)
   loginProvider: (provider: ProviderId) => Promise<void>;
   syncProviderPlaylists: (provider: ProviderId) => Promise<void>;
+  syncAllProviders: () => Promise<void>;
   logoutProvider: (provider: ProviderId) => Promise<void>;
 
   // AI Copilot (M4)
@@ -637,11 +638,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       get().pushToast('检测到显卡驱动重置，已无感重建沉浸舞台', 'info');
     });
 
-    // Dismiss inline HTML mountain-beacon splash gracefully once hydrated
-    const splash = document.getElementById('mh-boot-splash');
-    if (splash) {
-      setTimeout(() => splash.classList.add('mh-hidden'), 620);
-    }
+    // Hold 100% opaque obsidian-gold splash cleanly for a full 3.0s default before revealing HomePage
+    const splashWin = window as unknown as {
+      __mhSplashStartTs?: number;
+      __mhDismissSplash?: () => void;
+    };
+    const splashElapsed = performance.now() - (splashWin.__mhSplashStartTs ?? 0);
+    const splashRemainingMs = Math.max(0, 3000 - splashElapsed);
+    setTimeout(() => {
+      if (splashWin.__mhDismissSplash) {
+        splashWin.__mhDismissSplash();
+      } else {
+        document.body.classList.remove('mh-booting');
+        const splash = document.getElementById('mh-boot-splash');
+        if (splash) splash.classList.add('mh-hidden');
+      }
+    }, splashRemainingMs);
 
     // Save exact second on window unload
     window.addEventListener('beforeunload', () => {
@@ -1064,19 +1076,72 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       qq: 'QQ 音乐',
     };
     const label = labelMap[provider] || provider;
+    const cleanErr = (err: unknown) =>
+      String(err instanceof Error ? err.message : err)
+        .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+        .replace(/^Error:\s*/i, '')
+        .trim();
     try {
       const res = await window.meloharbor.providerSyncPlaylists(provider);
       await Promise.all([get().refreshLibrary(), get().refreshAccounts()]);
       if (res.trackCount === 0) {
         get().pushToast(
-          `${label}已同步 ${res.playlists.length} 个歌单，但未拉取到曲目（如该账号有私密/自建歌单，请登出后重新扫码授权重试）`,
+          `${label}已同步 ${res.playlists.length} 个歌单，但未拉取到曲目（如账号有歌单请登出后重新扫码授权）`,
           'warn'
         );
       } else {
         get().pushToast(`${label}同步完成：${res.playlists.length} 个歌单，共 ${res.trackCount} 首曲目`, 'success');
       }
     } catch (err) {
-      get().pushToast(`${label}同步失败：${(err as Error).message}`, 'warn');
+      get().pushToast(`${label}同步失败：${cleanErr(err)}`, 'warn');
+    }
+  },
+
+  syncAllProviders: async () => {
+    const labelMap: Record<ProviderId, string> = {
+      netease: '网易云',
+      kugou: '酷狗',
+      qq: 'QQ音乐',
+    };
+    const cleanErr = (err: unknown) =>
+      String(err instanceof Error ? err.message : err)
+        .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+        .replace(/^Error:\s*/i, '')
+        .trim();
+    const loggedInIds = get()
+      .providerAccounts.filter((a) => a.loggedIn)
+      .map((a) => a.provider);
+    if (loggedInIds.length === 0) {
+      get().pushToast('请先登录至少一个音乐平台账号', 'info');
+      return;
+    }
+
+    get().pushToast(`正在并行同步 ${loggedInIds.map((p) => labelMap[p]).join(' / ')} 歌单…`, 'info');
+    const results = await Promise.allSettled(
+      loggedInIds.map(async (pid) => ({
+        pid,
+        res: await window.meloharbor.providerSyncPlaylists(pid),
+      }))
+    );
+    await Promise.all([get().refreshLibrary(), get().refreshAccounts()]);
+
+    const okParts: string[] = [];
+    const failParts: string[] = [];
+    results.forEach((r, idx) => {
+      const pid = loggedInIds[idx];
+      if (r.status === 'fulfilled') {
+        okParts.push(`${labelMap[pid]} ${r.value.res.trackCount} 首`);
+      } else {
+        failParts.push(`${labelMap[pid]}（${cleanErr(r.reason)}）`);
+      }
+    });
+
+    if (okParts.length > 0 && failParts.length === 0) {
+      get().pushToast(`全部平台同步完成：${okParts.join(' · ')}`, 'success');
+    } else if (okParts.length > 0) {
+      get().pushToast(`部分同步完成：${okParts.join(' · ')}；失败：${failParts.join('，')}`, 'warn');
+    } else {
+      get().pushToast(`同步失败：${failParts.join('，')}`, 'warn');
     }
   },
 

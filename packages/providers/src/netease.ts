@@ -6,6 +6,7 @@ import type {
   Track,
 } from '@meloharbor/shared';
 import type { MusicProvider, ProviderCredential, ProviderPlaylistPayload } from './types.js';
+import { providerFetchJson } from './http.js';
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
@@ -15,33 +16,25 @@ async function fetchNeteaseJson<T>(
   cred: ProviderCredential | null,
   options?: { method?: 'GET' | 'POST'; body?: URLSearchParams; timeoutMs?: number }
 ): Promise<T> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), options?.timeoutMs ?? 9000);
-  try {
-    const headers: Record<string, string> = {
-      'User-Agent': USER_AGENT,
-      Referer: 'https://music.163.com/',
-      Origin: 'https://music.163.com',
-    };
-    if (cred?.cookieHeader) {
-      headers.Cookie = cred.cookieHeader;
-    }
-    if (options?.body) {
-      headers['Content-Type'] = 'application/x-www-form-urlencoded';
-    }
-    const res = await fetch(url, {
-      method: options?.method ?? 'GET',
-      headers,
-      body: options?.body?.toString(),
-      signal: ctrl.signal,
-    });
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status}`);
-    }
-    return (await res.json()) as T;
-  } finally {
-    clearTimeout(timer);
+  const headers: Record<string, string> = {
+    'User-Agent': USER_AGENT,
+    Referer: 'https://music.163.com/',
+    Origin: 'https://music.163.com',
+  };
+  if (cred?.cookieHeader) {
+    headers.Cookie = cred.cookieHeader;
   }
+  if (options?.body) {
+    headers['Content-Type'] = 'application/x-www-form-urlencoded';
+  }
+  return providerFetchJson<T>({
+    url,
+    method: options?.method ?? 'GET',
+    headers,
+    body: options?.body?.toString(),
+    timeoutMs: options?.timeoutMs ?? 15_000,
+    provider: 'netease',
+  });
 }
 
 export class NeteaseMusicProvider implements MusicProvider {

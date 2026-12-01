@@ -41,12 +41,12 @@
 
 ## 4. 打包后实机二进制冒烟与双轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程 5s 稳定运行、SQLite WAL 数据库自动初始化、在线与本地专辑封面全链路正常显示（CSP `http:` 放行 + `https://` 升级 + 本地 `covers/` 跨域缓存）、半透体积光黑洞吸积盘（在自选风景照与深空下皆自然融合）、精简文案（「黑胶视图」/「全景歌词」及去除冗余说明）、真正的 3D 立体唱片架 vs 平面网格模式切换，以及网易云/酷狗/QQ 全量歌单曲目拉取，**0 异常报错**。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程 5s 稳定运行、SQLite WAL 数据库自动初始化、全不透明 3 秒启动页（含版权署名、零主页内容透出）、36,864 微粒超清 GPU 3D 封面浮雕、Electron 主进程 `net.fetch` 代理通道直通酷狗网关（修复 `fetch failed` 与 `%u` 昵称解码）、QQ 音乐隔离窗实机成功加载登录页、三平台并行一键同步与同名歌曲去重合并 + 行内平台 LOGO 标注，以及版权归属（青岛萬视工坊传媒工作室 · 作者 MoYan），**0 异常报错**。
 - **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
   - `release/MeloHarbor-Setup-1.0.0.exe`（92.03 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `6CFDBF777CC5CDFD3CED67A8183692DD4D2834234EF5F41182BAA293566A27C2`
+    `SHA-256`: `D6FC730EB20AF767049499FA7F053B3F6686093217529AC811340373E848E909`
   - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.49 MB，绿色便携免安装包）  
-    `SHA-256`: `FA4EC9BE213E52215CD46C0B9FD5926D627D0B48A0F10C2A3A2AE77058B0475D`
+    `SHA-256`: `2B02D9913C05FC332AD6B85ABB07071C6A4B79F7E3C93D0BCF7E19F5940324C0`
 
 ---
 
