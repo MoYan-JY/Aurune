@@ -1,0 +1,1569 @@
+"use strict";
+var __create = Object.create;
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __getProtoOf = Object.getPrototypeOf;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__getProtoOf(mod)) : {}, __copyProps(
+  // If the importer is in node compatibility mode or this is not an ESM
+  // file that has been converted to a CommonJS file using a Babel-
+  // compatible transform (i.e. "__esModule" has not been set), then set
+  // "default" to the CommonJS "module.exports" for node compatibility.
+  isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target,
+  mod
+));
+
+// src/main.ts
+var import_node_crypto3 = __toESM(require("node:crypto"), 1);
+var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_path3 = __toESM(require("node:path"), 1);
+var import_electron3 = require("electron");
+
+// ../../packages/shared/dist/constants.js
+var LOCAL_PROTOCOL_SCHEME = "meloharbor-local";
+
+// src/protocol-core.ts
+var import_node_crypto = __toESM(require("node:crypto"), 1);
+var import_node_fs = __toESM(require("node:fs"), 1);
+var import_node_path = __toESM(require("node:path"), 1);
+var import_node_stream = require("node:stream");
+var MIME_MAP = {
+  ".flac": "audio/flac",
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".aac": "audio/aac",
+  ".ogg": "audio/ogg",
+  ".opus": "audio/opus",
+  ".wma": "audio/x-ms-wma",
+  ".aiff": "audio/aiff",
+  ".aif": "audio/aiff",
+  ".mp4": "video/mp4",
+  ".m4v": "video/mp4",
+  ".mov": "video/quicktime",
+  ".webm": "video/webm",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+  ".lrc": "text/plain; charset=utf-8"
+};
+function createLocalProtocolPolicy(initialRoots = []) {
+  const token = import_node_crypto.default.randomBytes(24).toString("hex");
+  const policy = {
+    capabilityToken: token,
+    allowedFiles: /* @__PURE__ */ new Set(),
+    allowedRoots: /* @__PURE__ */ new Set()
+  };
+  for (const root of initialRoots) {
+    allowRootDirectory(policy, root);
+  }
+  return policy;
+}
+function allowLocalFile(policy, filePath) {
+  const resolved = import_node_path.default.resolve(filePath);
+  policy.allowedFiles.add(resolved.toLowerCase());
+}
+function allowRootDirectory(policy, dirPath) {
+  const resolved = import_node_path.default.resolve(dirPath);
+  const withSep = resolved.endsWith(import_node_path.default.sep) ? resolved : `${resolved}${import_node_path.default.sep}`;
+  policy.allowedRoots.add(withSep.toLowerCase());
+}
+function buildLocalMediaUrl(filePath, capabilityToken) {
+  const resolved = import_node_path.default.resolve(filePath);
+  const encodedPath = Buffer.from(resolved, "utf8").toString("base64url");
+  return `meloharbor-local://media/file?p=${encodedPath}&token=${encodeURIComponent(capabilityToken)}`;
+}
+function timingSafeTokenMatch(expected, actual) {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  if (a.length !== b.length) return false;
+  return import_node_crypto.default.timingSafeEqual(a, b);
+}
+function validateRequestedPath(policy, rawPath) {
+  if (!rawPath || rawPath.includes("\0")) {
+    return { ok: false, status: 403, reason: "Invalid or null-byte path" };
+  }
+  if (rawPath.startsWith("\\\\") || rawPath.startsWith("//") || /(^|[\\/])\.\.([\\/]|$)/.test(rawPath)) {
+    return { ok: false, status: 403, reason: "Path traversal or UNC path denied" };
+  }
+  const resolved = import_node_path.default.resolve(rawPath);
+  const lower = resolved.toLowerCase();
+  let permitted = policy.allowedFiles.has(lower);
+  if (!permitted) {
+    for (const root of policy.allowedRoots) {
+      if (lower.startsWith(root)) {
+        permitted = true;
+        break;
+      }
+    }
+  }
+  if (!permitted) {
+    return { ok: false, status: 403, reason: "Path is not in capability allowlist" };
+  }
+  if (import_node_fs.default.existsSync(resolved)) {
+    try {
+      const real = import_node_fs.default.realpathSync(resolved);
+      const realLower = real.toLowerCase();
+      let realPermitted = policy.allowedFiles.has(realLower) || policy.allowedFiles.has(lower);
+      if (!realPermitted) {
+        for (const root of policy.allowedRoots) {
+          if (realLower.startsWith(root)) {
+            realPermitted = true;
+            break;
+          }
+        }
+      }
+      if (!realPermitted) {
+        return { ok: false, status: 403, reason: "Symlink target outside allowlist" };
+      }
+    } catch {
+      return { ok: false, status: 403, reason: "Failed to verify real path" };
+    }
+  }
+  return { ok: true, resolvedPath: resolved };
+}
+function parseByteRange(rangeHeader, fileSize) {
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+  if (!match) return null;
+  const [, startStr, endStr] = match;
+  if (startStr === "" && endStr === "") return null;
+  if (startStr === "") {
+    const suffix = Number(endStr);
+    if (!Number.isFinite(suffix) || suffix <= 0) return null;
+    const start2 = Math.max(0, fileSize - suffix);
+    const end2 = fileSize - 1;
+    return start2 <= end2 ? { start: start2, end: end2 } : null;
+  }
+  const start = Number(startStr);
+  const end = endStr === "" ? fileSize - 1 : Math.min(fileSize - 1, Number(endStr));
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= fileSize || start > end) {
+    return null;
+  }
+  return { start, end };
+}
+function handleLocalProtocolRequest(request, policy) {
+  let url;
+  try {
+    url = new URL(request.url);
+  } catch {
+    return new Response("Malformed URL", { status: 400 });
+  }
+  if (url.protocol !== "meloharbor-local:") {
+    return new Response("Invalid protocol", { status: 403 });
+  }
+  const token = url.searchParams.get("token") ?? request.headers.get("x-meloharbor-token") ?? "";
+  if (!token || !timingSafeTokenMatch(policy.capabilityToken, token)) {
+    return new Response("Forbidden: invalid capability token", { status: 403 });
+  }
+  let rawPath = "";
+  const b64 = url.searchParams.get("p");
+  if (b64) {
+    try {
+      rawPath = Buffer.from(b64, "base64url").toString("utf8");
+    } catch {
+      return new Response("Bad encoded path", { status: 400 });
+    }
+  } else {
+    rawPath = url.searchParams.get("path") ?? decodeURIComponent(url.pathname);
+  }
+  const check = validateRequestedPath(policy, rawPath);
+  if (!check.ok) {
+    return new Response(`Forbidden: ${check.reason}`, { status: check.status });
+  }
+  const filePath = check.resolvedPath;
+  if (!import_node_fs.default.existsSync(filePath)) {
+    return new Response("Not Found", { status: 404 });
+  }
+  let stat;
+  try {
+    stat = import_node_fs.default.statSync(filePath);
+    if (!stat.isFile()) {
+      return new Response("Forbidden: not a file", { status: 403 });
+    }
+  } catch {
+    return new Response("Not Found", { status: 404 });
+  }
+  const ext = import_node_path.default.extname(filePath).toLowerCase();
+  const contentType = MIME_MAP[ext] ?? "application/octet-stream";
+  const fileSize = stat.size;
+  const rangeHeader = request.headers.get("range");
+  if (rangeHeader) {
+    const parsed = parseByteRange(rangeHeader, fileSize);
+    if (!parsed) {
+      return new Response("Range Not Satisfiable", {
+        status: 416,
+        headers: {
+          "Content-Range": `bytes */${fileSize}`,
+          "Accept-Ranges": "bytes"
+        }
+      });
+    }
+    const { start, end } = parsed;
+    const chunkSize = end - start + 1;
+    const nodeStream2 = import_node_fs.default.createReadStream(filePath, { start, end });
+    const webStream2 = import_node_stream.Readable.toWeb(nodeStream2);
+    return new Response(webStream2, {
+      status: 206,
+      headers: {
+        "Content-Type": contentType,
+        "Content-Length": String(chunkSize),
+        "Content-Range": `bytes ${start}-${end}/${fileSize}`,
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, max-age=3600"
+      }
+    });
+  }
+  const nodeStream = import_node_fs.default.createReadStream(filePath);
+  const webStream = import_node_stream.Readable.toWeb(nodeStream);
+  return new Response(webStream, {
+    status: 200,
+    headers: {
+      "Content-Type": contentType,
+      "Content-Length": String(fileSize),
+      "Accept-Ranges": "bytes",
+      "Cache-Control": "private, max-age=3600"
+    }
+  });
+}
+
+// src/vault.ts
+var import_node_crypto2 = __toESM(require("node:crypto"), 1);
+var import_node_fs2 = __toESM(require("node:fs"), 1);
+var import_node_path2 = __toESM(require("node:path"), 1);
+var DpapiCredentialVault = class {
+  vaultPath;
+  safeStorage;
+  fallbackKey;
+  constructor(userDataDir, safeStorageImpl) {
+    this.vaultPath = import_node_path2.default.join(userDataDir, "vault.bin");
+    this.safeStorage = safeStorageImpl;
+    this.fallbackKey = import_node_crypto2.default.createHash("sha256").update(`meloharbor-vault:${userDataDir}:${process.env.COMPUTERNAME ?? "local"}`).digest();
+  }
+  encrypt(plain) {
+    if (this.safeStorage.isEncryptionAvailable()) {
+      const buf = this.safeStorage.encryptString(plain);
+      return { b64: buf.toString("base64"), usedDpapi: true };
+    }
+    const iv = import_node_crypto2.default.randomBytes(12);
+    const cipher = import_node_crypto2.default.createCipheriv("aes-256-gcm", this.fallbackKey, iv);
+    const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return { b64: Buffer.concat([iv, tag, enc]).toString("base64"), usedDpapi: false };
+  }
+  decrypt(b64, usedDpapi) {
+    try {
+      const buf = Buffer.from(b64, "base64");
+      if (usedDpapi) {
+        return this.safeStorage.decryptString(buf);
+      }
+      const iv = buf.subarray(0, 12);
+      const tag = buf.subarray(12, 28);
+      const enc = buf.subarray(28);
+      const decipher = import_node_crypto2.default.createDecipheriv("aes-256-gcm", this.fallbackKey, iv);
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+    } catch {
+      return null;
+    }
+  }
+  readDisk() {
+    if (!import_node_fs2.default.existsSync(this.vaultPath)) {
+      return { version: 1, dpapi: this.safeStorage.isEncryptionAvailable(), providers: {} };
+    }
+    try {
+      return JSON.parse(import_node_fs2.default.readFileSync(this.vaultPath, "utf8"));
+    } catch {
+      return { version: 1, dpapi: this.safeStorage.isEncryptionAvailable(), providers: {} };
+    }
+  }
+  writeDisk(data) {
+    import_node_fs2.default.mkdirSync(import_node_path2.default.dirname(this.vaultPath), { recursive: true });
+    const tmp = `${this.vaultPath}.${process.pid}.tmp`;
+    import_node_fs2.default.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: "utf8", mode: 384 });
+    import_node_fs2.default.renameSync(tmp, this.vaultPath);
+  }
+  getProviderCredential(provider) {
+    const data = this.readDisk();
+    const blob = data.providers[provider];
+    if (!blob) return null;
+    const raw = this.decrypt(blob, data.dpapi);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw);
+    } catch {
+      return null;
+    }
+  }
+  saveProviderCredential(cred) {
+    const data = this.readDisk();
+    const { b64, usedDpapi } = this.encrypt(JSON.stringify(cred));
+    data.dpapi = usedDpapi;
+    data.providers[cred.provider] = b64;
+    this.writeDisk(data);
+  }
+  deleteProviderCredential(provider) {
+    const data = this.readDisk();
+    if (provider in data.providers) {
+      delete data.providers[provider];
+      this.writeDisk(data);
+    }
+  }
+  setAiApiKey(apiKey) {
+    const data = this.readDisk();
+    const trimmed = apiKey.trim();
+    if (!trimmed) {
+      delete data.aiApiKey;
+    } else {
+      const { b64, usedDpapi } = this.encrypt(trimmed);
+      data.dpapi = usedDpapi;
+      data.aiApiKey = b64;
+    }
+    this.writeDisk(data);
+  }
+  getAiApiKey() {
+    const data = this.readDisk();
+    if (!data.aiApiKey) return null;
+    return this.decrypt(data.aiApiKey, data.dpapi);
+  }
+  hasAiApiKey() {
+    const data = this.readDisk();
+    return Boolean(data.aiApiKey);
+  }
+  getVaultFilePath() {
+    return this.vaultPath;
+  }
+};
+function getProviderPartitionName(provider) {
+  return `persist:meloharbor-provider-${provider}`;
+}
+
+// src/provider-login.ts
+var import_electron = require("electron");
+var PROVIDER_LOGIN_CONFIG = {
+  netease: {
+    title: "\u767B\u5F55\u7F51\u6613\u4E91\u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
+    loginUrl: "https://music.163.com/#/login",
+    cookieUrlFilter: ["https://music.163.com"],
+    requiredAnyCookie: ["MUSIC_U"],
+    userIdCookies: ["__csrf"]
+  },
+  kugou: {
+    title: "\u767B\u5F55\u9177\u72D7\u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
+    loginUrl: "https://www.kugou.com/",
+    cookieUrlFilter: ["https://www.kugou.com", "https://kugou.com"],
+    requiredAnyCookie: ["t", "KugooID"],
+    userIdCookies: ["KugooID", "userid"]
+  },
+  qq: {
+    title: "\u767B\u5F55 QQ \u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
+    loginUrl: "https://y.qq.com/",
+    cookieUrlFilter: ["https://y.qq.com", "https://qq.com"],
+    requiredAnyCookie: ["qm_keyst", "qqmusic_key"],
+    userIdCookies: ["uin", "wxuin"]
+  }
+};
+async function clearProviderSessionPartition(provider) {
+  const partName = getProviderPartitionName(provider);
+  const ses = import_electron.session.fromPartition(partName);
+  await ses.clearStorageData({
+    storages: [
+      "cookies",
+      "filesystem",
+      "indexdb",
+      "localstorage",
+      "shadercache",
+      "websql",
+      "serviceworkers",
+      "cachestorage"
+    ]
+  });
+  await ses.clearCache();
+}
+function openIsolatedProviderLogin(provider, parentWindow, vault2) {
+  const cfg = PROVIDER_LOGIN_CONFIG[provider];
+  const partition = getProviderPartitionName(provider);
+  const ses = import_electron.session.fromPartition(partition);
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (cred) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(pollTimer);
+      if (!loginWin.isDestroyed()) loginWin.close();
+      resolve(cred);
+    };
+    const loginWin = new import_electron.BrowserWindow({
+      width: 560,
+      height: 700,
+      title: cfg.title,
+      parent: parentWindow ?? void 0,
+      modal: false,
+      autoHideMenuBar: true,
+      backgroundColor: "#121a20",
+      webPreferences: {
+        partition,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true
+      }
+    });
+    const checkCookies = async () => {
+      if (settled) return;
+      try {
+        const allCookies = await ses.cookies.get({});
+        const hasAuth = cfg.requiredAnyCookie.some(
+          (name) => allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
+        );
+        if (!hasAuth) return;
+        const cookieHeader = allCookies.map((c) => `${c.name}=${c.value}`).join("; ");
+        const uidCookie = allCookies.find((c) => cfg.userIdCookies.includes(c.name));
+        const cred = {
+          provider,
+          cookieHeader,
+          userId: uidCookie?.value,
+          updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        vault2.saveProviderCredential(cred);
+        finish(cred);
+      } catch {
+      }
+    };
+    const pollTimer = setInterval(() => {
+      void checkCookies();
+    }, 1500);
+    loginWin.on("closed", () => {
+      if (!settled) {
+        void checkCookies().finally(() => {
+          if (!settled) {
+            settled = true;
+            clearInterval(pollTimer);
+            resolve(vault2.getProviderCredential(provider));
+          }
+        });
+      }
+    });
+    void loginWin.loadURL(cfg.loginUrl);
+  });
+}
+
+// src/windows-native.ts
+var import_electron2 = require("electron");
+function createMountainBeaconIcon(size = 32) {
+  const buf = Buffer.alloc(size * size * 4, 0);
+  const setPx = (x, y, r, g, b, a) => {
+    const xi = Math.round(x);
+    const yi = Math.round(y);
+    if (xi < 0 || yi < 0 || xi >= size || yi >= size) return;
+    const idx = (yi * size + xi) * 4;
+    const alpha = Math.max(0, Math.min(255, Math.round(a)));
+    if (alpha > buf[idx + 3]) {
+      buf[idx] = r;
+      buf[idx + 1] = g;
+      buf[idx + 2] = b;
+      buf[idx + 3] = alpha;
+    }
+  };
+  const cx = size / 2;
+  const cy = size / 2;
+  const radius = size * 0.46;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const d = Math.hypot(x - cx + 0.5, y - cy + 0.5);
+      if (d <= radius) {
+        const edge = Math.min(1, radius - d + 0.5);
+        setPx(x, y, 16, 30, 40, edge * 245);
+      }
+    }
+  }
+  const pts = [
+    [0.16, 0.72],
+    [0.42, 0.24],
+    [0.6, 0.65],
+    [0.71, 0.42],
+    [0.84, 0.72]
+  ];
+  const drawLine = (p0, p1, thickness) => {
+    const x0 = p0[0] * size;
+    const y0 = p0[1] * size;
+    const x1 = p1[0] * size;
+    const y1 = p1[1] * size;
+    const steps = Math.max(12, Math.ceil(Math.hypot(x1 - x0, y1 - y0) * 3));
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps;
+      const px = x0 + (x1 - x0) * t;
+      const py = y0 + (y1 - y0) * t;
+      for (let dy = -thickness; dy <= thickness; dy++) {
+        for (let dx = -thickness; dx <= thickness; dx++) {
+          const dist = Math.hypot(dx, dy);
+          if (dist <= thickness) {
+            const aa = Math.max(0, 1 - Math.max(0, dist - (thickness - 0.8)));
+            setPx(px + dx, py + dy, 241, 201, 155, aa * 255);
+          }
+        }
+      }
+    }
+  };
+  const stroke = Math.max(1.2, size * 0.068);
+  for (let i = 0; i < pts.length - 1; i++) {
+    drawLine(pts[i], pts[i + 1], stroke);
+  }
+  return import_electron2.nativeImage.createFromBuffer(buf, { width: size, height: size });
+}
+function createGlyphIcon(kind) {
+  const size = 24;
+  const buf = Buffer.alloc(size * size * 4, 0);
+  const put = (x, y, r = 243, g = 235, b = 216, a = 255) => {
+    const xi = Math.round(x);
+    const yi = Math.round(y);
+    if (xi < 0 || yi < 0 || xi >= size || yi >= size) return;
+    const i = (yi * size + xi) * 4;
+    buf[i] = r;
+    buf[i + 1] = g;
+    buf[i + 2] = b;
+    buf[i + 3] = a;
+  };
+  if (kind === "play") {
+    for (let y = 4; y <= 19; y++) {
+      const progress = 1 - Math.abs(y - 11.5) / 7.5;
+      const maxX = Math.round(6 + progress * 12);
+      for (let x = 6; x <= maxX; x++) put(x, y, 241, 201, 155, 255);
+    }
+  } else if (kind === "pause") {
+    for (let y = 5; y <= 18; y++) {
+      for (let x = 6; x <= 9; x++) put(x, y, 241, 201, 155, 255);
+      for (let x = 14; x <= 17; x++) put(x, y, 241, 201, 155, 255);
+    }
+  } else if (kind === "prev") {
+    for (let y = 5; y <= 18; y++) {
+      for (let x = 5; x <= 7; x++) put(x, y);
+      const progress = 1 - Math.abs(y - 11.5) / 6.5;
+      const minX = Math.round(18 - progress * 9);
+      for (let x = minX; x <= 18; x++) put(x, y);
+    }
+  } else if (kind === "next") {
+    for (let y = 5; y <= 18; y++) {
+      for (let x = 16; x <= 18; x++) put(x, y);
+      const progress = 1 - Math.abs(y - 11.5) / 6.5;
+      const maxX = Math.round(5 + progress * 9);
+      for (let x = 5; x <= maxX; x++) put(x, y);
+    }
+  }
+  return import_electron2.nativeImage.createFromBuffer(buf, { width: size, height: size });
+}
+var WindowsNativeController = class {
+  tray = null;
+  callbacks;
+  isPlaying = false;
+  desktopLyricsLocked = true;
+  appIcon;
+  iconPrev;
+  iconPlay;
+  iconPause;
+  iconNext;
+  constructor(callbacks) {
+    this.callbacks = callbacks;
+    this.appIcon = createMountainBeaconIcon(32);
+    this.iconPrev = createGlyphIcon("prev");
+    this.iconPlay = createGlyphIcon("play");
+    this.iconPause = createGlyphIcon("pause");
+    this.iconNext = createGlyphIcon("next");
+  }
+  getAppIcon() {
+    return this.appIcon;
+  }
+  setupTray() {
+    if (this.tray) return;
+    try {
+      this.tray = new import_electron2.Tray(this.appIcon);
+      this.tray.setToolTip("\u97F3\u6808 MeloHarbor \xB7 \u6C89\u6D78\u5F0F\u97F3\u4E50\u64AD\u653E\u5668");
+      this.tray.on("double-click", () => this.callbacks.onShowMain());
+      this.refreshTrayMenu();
+    } catch {
+    }
+  }
+  refreshTrayMenu() {
+    if (!this.tray) return;
+    const menu = import_electron2.Menu.buildFromTemplate([
+      { label: "\u663E\u793A\u97F3\u6808\u4E3B\u7A97\u53E3", click: () => this.callbacks.onShowMain() },
+      { type: "separator" },
+      {
+        label: this.isPlaying ? "\u6682\u505C\u64AD\u653E" : "\u7EE7\u7EED\u64AD\u653E",
+        click: () => this.callbacks.onPlaybackCommand("toggle")
+      },
+      { label: "\u4E0A\u4E00\u9996", click: () => this.callbacks.onPlaybackCommand("prev") },
+      { label: "\u4E0B\u4E00\u9996", click: () => this.callbacks.onPlaybackCommand("next") },
+      { type: "separator" },
+      { label: "\u8FF7\u4F60\u60AC\u6D6E\u80F6\u56CA\u7A97", click: () => this.callbacks.onToggleMiniCapsule() },
+      { label: "\u5F00\u5173\u684C\u9762\u60AC\u6D6E\u6B4C\u8BCD", click: () => this.callbacks.onToggleDesktopLyrics() },
+      {
+        label: this.desktopLyricsLocked ? "\u89E3\u9501\u684C\u9762\u6B4C\u8BCD\uFF08\u5141\u8BB8\u62D6\u52A8\uFF09" : "\u9501\u5B9A\u684C\u9762\u6B4C\u8BCD\uFF08\u9F20\u6807\u7A7F\u900F\uFF09",
+        click: () => this.callbacks.onToggleDesktopLyricsLock()
+      },
+      { type: "separator" },
+      { label: "\u9000\u51FA\u97F3\u6808 MeloHarbor", click: () => this.callbacks.onQuit() }
+    ]);
+    this.tray.setContextMenu(menu);
+  }
+  updateTaskbarThumbar(mainWindow2, playing) {
+    this.isPlaying = playing;
+    this.refreshTrayMenu();
+    if (!mainWindow2 || mainWindow2.isDestroyed() || process.platform !== "win32") return;
+    try {
+      mainWindow2.setThumbarButtons([
+        {
+          tooltip: "\u4E0A\u4E00\u9996",
+          icon: this.iconPrev,
+          click: () => this.callbacks.onPlaybackCommand("prev")
+        },
+        {
+          tooltip: playing ? "\u6682\u505C" : "\u64AD\u653E",
+          icon: playing ? this.iconPause : this.iconPlay,
+          click: () => this.callbacks.onPlaybackCommand("toggle")
+        },
+        {
+          tooltip: "\u4E0B\u4E00\u9996",
+          icon: this.iconNext,
+          click: () => this.callbacks.onPlaybackCommand("next")
+        }
+      ]);
+    } catch {
+    }
+  }
+  setDesktopLyricsLockState(locked) {
+    this.desktopLyricsLocked = locked;
+    this.refreshTrayMenu();
+  }
+  registerGlobalHotkeys(enabled) {
+    import_electron2.globalShortcut.unregisterAll();
+    if (!enabled) return;
+    const safeReg = (accel, fn) => {
+      try {
+        import_electron2.globalShortcut.register(accel, fn);
+      } catch {
+      }
+    };
+    safeReg("MediaPlayPause", () => this.callbacks.onPlaybackCommand("toggle"));
+    safeReg("MediaNextTrack", () => this.callbacks.onPlaybackCommand("next"));
+    safeReg("MediaPreviousTrack", () => this.callbacks.onPlaybackCommand("prev"));
+    safeReg("CommandOrControl+Alt+L", () => this.callbacks.onToggleDesktopLyricsLock());
+  }
+  attachPowerMonitor() {
+    import_electron2.powerMonitor.on("suspend", () => this.callbacks.onSystemSuspend());
+    import_electron2.powerMonitor.on("lock-screen", () => this.callbacks.onSystemSuspend());
+    import_electron2.powerMonitor.on("resume", () => this.callbacks.onSystemResume());
+    import_electron2.powerMonitor.on("unlock-screen", () => this.callbacks.onSystemResume());
+  }
+  dispose() {
+    import_electron2.globalShortcut.unregisterAll();
+    this.tray?.destroy();
+    this.tray = null;
+  }
+};
+
+// src/main.ts
+import_electron3.protocol.registerSchemesAsPrivileged([
+  {
+    scheme: LOCAL_PROTOCOL_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+      bypassCSP: false
+    }
+  }
+]);
+if (process.platform === "win32") {
+  import_electron3.app.setAppUserModelId("com.meloharbor.player");
+}
+var isDev = Boolean(process.env.MELOHARBOR_DEV_URL);
+var devRendererUrl = process.env.MELOHARBOR_DEV_URL || "";
+function resolveAssetsDir() {
+  const candidates = [
+    import_node_path3.default.join(process.resourcesPath ?? "", "assets"),
+    import_node_path3.default.resolve(__dirname, "../../../assets"),
+    import_node_path3.default.resolve(process.cwd(), "assets")
+  ];
+  for (const c of candidates) {
+    if (c && import_node_fs3.default.existsSync(c)) return c;
+  }
+  return import_node_path3.default.resolve(__dirname, "../../../assets");
+}
+function resolveRendererHtml() {
+  const candidates = [
+    import_node_path3.default.resolve(__dirname, "../../renderer/dist/index.html"),
+    import_node_path3.default.join(process.resourcesPath ?? "", "renderer/index.html")
+  ];
+  for (const c of candidates) {
+    if (import_node_fs3.default.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+function resolveCoreServiceEntry() {
+  const candidates = [
+    import_node_path3.default.resolve(__dirname, "../../core-service/dist/index.mjs"),
+    import_node_path3.default.join(process.resourcesPath ?? "", "core-service/index.mjs")
+  ];
+  for (const c of candidates) {
+    if (import_node_fs3.default.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+var builtinAssetsDir = resolveAssetsDir();
+var protocolPolicy = createLocalProtocolPolicy([builtinAssetsDir]);
+var vault;
+var nativeCtrl;
+var coreProc = null;
+var coreReadyPromise = null;
+var mainWindow = null;
+var miniWindow = null;
+var lyricsWindow = null;
+var isQuitting = false;
+var desktopLyricsLocked = true;
+var crashRecoveryCount = 0;
+var windowMinimized = false;
+var minimizeTrimTimer = null;
+var lastGpuInfo = {
+  adapter: "Hardware GPU",
+  isDiscrete: true,
+  recommendedTier: "ultra"
+};
+var sleepTimerState = {
+  active: false,
+  mode: "off",
+  endsAtMs: null,
+  fadeOutSec: 10,
+  fading: false
+};
+var sleepTimerHandle = null;
+var pendingCoreCalls = /* @__PURE__ */ new Map();
+function broadcastToMain(channel, payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("meloharbor:event", { channel, payload });
+  }
+}
+function callCore(method, params) {
+  return new Promise(async (resolve, reject) => {
+    try {
+      if (coreReadyPromise) await coreReadyPromise;
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    if (!coreProc) {
+      reject(new Error("Core UtilityProcess is not running"));
+      return;
+    }
+    const id = `rpc_${import_node_crypto3.default.randomUUID()}`;
+    const timer = setTimeout(() => {
+      pendingCoreCalls.delete(id);
+      reject(new Error(`Core RPC timeout (${method})`));
+    }, 3e4);
+    pendingCoreCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    });
+    const req = { id, method, params };
+    coreProc.postMessage(req);
+  });
+}
+async function handleReverseCoreRpc(method, params) {
+  switch (method) {
+    case "protocol:allow": {
+      const paths = params.paths ?? [];
+      const isDir = Boolean(params.isDir);
+      for (const p of paths) {
+        if (!p) continue;
+        if (isDir) allowRootDirectory(protocolPolicy, p);
+        else allowLocalFile(protocolPolicy, p);
+      }
+      return true;
+    }
+    case "vault:getProvider":
+      return vault.getProviderCredential(params.provider);
+    case "vault:saveProvider":
+      vault.saveProviderCredential(params.cred);
+      return true;
+    case "vault:deleteProvider":
+      vault.deleteProviderCredential(params.provider);
+      return true;
+    case "vault:clearPartition":
+      await clearProviderSessionPartition(params.provider);
+      return true;
+    case "vault:getAiKey":
+      return vault.getAiApiKey();
+    default:
+      throw new Error(`Unknown reverse RPC: ${method}`);
+  }
+}
+function spawnCoreService() {
+  const entry = resolveCoreServiceEntry();
+  coreReadyPromise = new Promise((resolve, reject) => {
+    let settled = false;
+    const proc = import_electron3.utilityProcess.fork(entry, [], {
+      serviceName: "MeloHarborCoreService",
+      stdio: "pipe"
+    });
+    coreProc = proc;
+    proc.on("message", async (msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.__ready) {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+        return;
+      }
+      if (msg.__event && typeof msg.event === "string") {
+        broadcastToMain(msg.event, msg.payload);
+        return;
+      }
+      if (msg.__reverseRpc && typeof msg.id === "string" && typeof msg.method === "string") {
+        try {
+          const result = await handleReverseCoreRpc(
+            msg.method,
+            msg.params ?? {}
+          );
+          proc.postMessage({ __reverseReply: true, id: msg.id, ok: true, result });
+        } catch (err) {
+          proc.postMessage({
+            __reverseReply: true,
+            id: msg.id,
+            ok: false,
+            error: { message: err instanceof Error ? err.message : String(err) }
+          });
+        }
+        return;
+      }
+      const resp = msg;
+      if (resp.id && pendingCoreCalls.has(resp.id)) {
+        const p = pendingCoreCalls.get(resp.id);
+        pendingCoreCalls.delete(resp.id);
+        if (resp.ok) p.resolve(resp.result);
+        else p.reject(new Error(resp.error?.message ?? "Core RPC failed"));
+      }
+    });
+    proc.on("exit", (code) => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Core service exited prematurely with code ${code}`));
+      }
+      for (const [id, p] of pendingCoreCalls) {
+        p.reject(new Error("Core service exited"));
+        pendingCoreCalls.delete(id);
+      }
+      coreProc = null;
+      if (!isQuitting) {
+        setTimeout(async () => {
+          try {
+            await spawnCoreService();
+            await initCoreService();
+            broadcastToMain("system:coreRecovered", {});
+          } catch {
+          }
+        }, 500);
+      }
+    });
+  });
+  return coreReadyPromise;
+}
+async function initCoreService() {
+  const userDataDir = import_electron3.app.getPath("userData");
+  allowRootDirectory(protocolPolicy, import_node_path3.default.join(userDataDir, "covers"));
+  await callCore("init", {
+    userDataDir,
+    builtinAssetsDir,
+    skipV0Migration: process.env.MELOHARBOR_SKIP_V0_MIGRATION === "1",
+    v0SessionPathOverride: process.env.MELOHARBOR_V0_SESSION_OVERRIDE || void 0
+  });
+}
+async function detectGpuCapabilities() {
+  try {
+    const info = await import_electron3.app.getGPUInfo("basic");
+    const devices = info.gpuDevice ?? [];
+    const desc = devices.map((d) => d.description || "").filter(Boolean).join(" + ");
+    const isDiscrete = /nvidia|geforce|rtx|gtx|radeon rx|arc a\d/i.test(desc) || devices.some((d) => d.vendorId === 4318 || d.vendorId === 4098);
+    const recommendedTier = isDiscrete ? "ultra" : "balanced";
+    lastGpuInfo = {
+      adapter: desc || "Integrated Graphics",
+      isDiscrete,
+      recommendedTier
+    };
+  } catch {
+    lastGpuInfo = {
+      adapter: "Hardware GPU",
+      isDiscrete: false,
+      recommendedTier: "balanced"
+    };
+  }
+}
+function getOverlayUrl(hash) {
+  if (isDev) {
+    return `${devRendererUrl}#${hash}`;
+  }
+  const fileUrl = new URL(`file:///${resolveRendererHtml().replace(/\\/g, "/")}`);
+  fileUrl.hash = hash;
+  return fileUrl.toString();
+}
+function createMainWindow() {
+  const win = new import_electron3.BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 900,
+    minHeight: 620,
+    frame: false,
+    show: false,
+    backgroundColor: "#080E14",
+    title: "\u97F3\u6808 MeloHarbor",
+    icon: nativeCtrl.getAppIcon(),
+    webPreferences: {
+      preload: import_node_path3.default.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false
+      // Keep audio clock accurate even when minimized
+    }
+  });
+  win.once("ready-to-show", () => {
+    win.show();
+    nativeCtrl.updateTaskbarThumbar(win, false);
+  });
+  win.on("minimize", () => {
+    windowMinimized = true;
+    broadcastToMain("window:state", {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+      minimized: true
+    });
+    if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
+    minimizeTrimTimer = setTimeout(() => {
+      if (windowMinimized) {
+        void import_electron3.session.defaultSession.clearCache();
+      }
+    }, 12e3);
+  });
+  win.on("restore", () => {
+    windowMinimized = false;
+    if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
+    broadcastToMain("window:state", {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+      minimized: false
+    });
+  });
+  win.on("maximize", () => {
+    broadcastToMain("window:state", { maximized: true, fullscreen: win.isFullScreen(), minimized: false });
+  });
+  win.on("unmaximize", () => {
+    broadcastToMain("window:state", { maximized: false, fullscreen: win.isFullScreen(), minimized: false });
+  });
+  win.on("enter-full-screen", () => {
+    broadcastToMain("window:state", { maximized: win.isMaximized(), fullscreen: true, minimized: false });
+  });
+  win.on("leave-full-screen", () => {
+    broadcastToMain("window:state", { maximized: win.isMaximized(), fullscreen: false, minimized: false });
+  });
+  win.on("close", async (e) => {
+    if (isQuitting) return;
+    try {
+      const settings = await callCore("settings:get");
+      if (settings.desktop.closeToTray) {
+        e.preventDefault();
+        win.hide();
+        windowMinimized = true;
+        broadcastToMain("window:state", { maximized: false, fullscreen: false, minimized: true });
+      }
+    } catch {
+    }
+  });
+  win.webContents.on("render-process-gone", (_ev, details) => {
+    if (isQuitting) return;
+    if (details.reason !== "clean-exit") {
+      crashRecoveryCount += 1;
+      setTimeout(() => {
+        if (!win.isDestroyed()) {
+          void loadMainRenderer(win);
+          win.webContents.once("did-finish-load", () => {
+            broadcastToMain("system:crashRecovered", {
+              count: crashRecoveryCount,
+              reason: details.reason
+            });
+          });
+        }
+      }, 300);
+    }
+  });
+  void loadMainRenderer(win);
+  return win;
+}
+async function loadMainRenderer(win) {
+  if (isDev) {
+    await win.loadURL(devRendererUrl);
+  } else {
+    await win.loadFile(resolveRendererHtml());
+  }
+}
+function toggleMiniCapsuleWindow(forceOpen) {
+  const shouldOpen = forceOpen !== void 0 ? forceOpen : !(miniWindow && !miniWindow.isDestroyed());
+  if (!shouldOpen) {
+    if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
+    miniWindow = null;
+    return false;
+  }
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.show();
+    return true;
+  }
+  const display = import_electron3.screen.getPrimaryDisplay().workArea;
+  miniWindow = new import_electron3.BrowserWindow({
+    width: 348,
+    height: 76,
+    x: display.x + display.width - 372,
+    y: display.y + display.height - 100,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: false,
+    skipTaskbar: true,
+    hasShadow: true,
+    webPreferences: {
+      preload: import_node_path3.default.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  miniWindow.setAlwaysOnTop(true, "floating");
+  miniWindow.on("closed", () => {
+    miniWindow = null;
+  });
+  void miniWindow.loadURL(getOverlayUrl("mini-capsule"));
+  return true;
+}
+function toggleDesktopLyricsWindow(forceOpen) {
+  const shouldOpen = forceOpen !== void 0 ? forceOpen : !(lyricsWindow && !lyricsWindow.isDestroyed());
+  if (!shouldOpen) {
+    if (lyricsWindow && !lyricsWindow.isDestroyed()) lyricsWindow.close();
+    lyricsWindow = null;
+    return false;
+  }
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    lyricsWindow.show();
+    return true;
+  }
+  const display = import_electron3.screen.getPrimaryDisplay().workArea;
+  const width = Math.min(920, Math.round(display.width * 0.62));
+  const height = 118;
+  lyricsWindow = new import_electron3.BrowserWindow({
+    width,
+    height,
+    x: Math.round(display.x + (display.width - width) / 2),
+    y: Math.round(display.y + display.height - height - 38),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: true,
+    skipTaskbar: true,
+    focusable: !desktopLyricsLocked,
+    hasShadow: false,
+    webPreferences: {
+      preload: import_node_path3.default.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  });
+  lyricsWindow.setAlwaysOnTop(true, "screen-saver");
+  applyDesktopLyricsLock(desktopLyricsLocked);
+  lyricsWindow.on("closed", () => {
+    lyricsWindow = null;
+  });
+  void lyricsWindow.loadURL(getOverlayUrl("desktop-lyrics"));
+  return true;
+}
+function applyDesktopLyricsLock(locked) {
+  desktopLyricsLocked = locked;
+  nativeCtrl?.setDesktopLyricsLockState(locked);
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    lyricsWindow.setIgnoreMouseEvents(locked, { forward: true });
+    lyricsWindow.setFocusable(!locked);
+    lyricsWindow.webContents.send("meloharbor:event", {
+      channel: "overlay:lyricsLockChanged",
+      payload: { locked }
+    });
+  }
+  broadcastToMain("overlay:lyricsLockChanged", { locked });
+}
+function configureSleepTimer(config) {
+  if (sleepTimerHandle) {
+    clearTimeout(sleepTimerHandle);
+    sleepTimerHandle = null;
+  }
+  const fadeOutSec = Math.max(3, Math.min(30, config.fadeOutSec ?? 10));
+  if (config.mode === "off") {
+    sleepTimerState = { active: false, mode: "off", endsAtMs: null, fadeOutSec, fading: false };
+    broadcastToMain("sleepTimer:changed", sleepTimerState);
+    return sleepTimerState;
+  }
+  if (config.mode === "minutes") {
+    const mins = Math.max(1, Math.min(360, config.minutes ?? 30));
+    const endsAtMs = Date.now() + mins * 6e4;
+    sleepTimerState = { active: true, mode: "minutes", endsAtMs, fadeOutSec, fading: false };
+    const triggerInMs = Math.max(500, mins * 6e4 - fadeOutSec * 1e3);
+    sleepTimerHandle = setTimeout(() => {
+      sleepTimerState = { ...sleepTimerState, fading: true };
+      broadcastToMain("sleepTimer:fadeNow", { fadeOutSec });
+      broadcastToMain("sleepTimer:changed", sleepTimerState);
+      setTimeout(() => {
+        sleepTimerState = { active: false, mode: "off", endsAtMs: null, fadeOutSec, fading: false };
+        broadcastToMain("sleepTimer:changed", sleepTimerState);
+      }, fadeOutSec * 1e3 + 500);
+    }, triggerInMs);
+  } else {
+    sleepTimerState = {
+      active: true,
+      mode: config.mode,
+      endsAtMs: null,
+      fadeOutSec,
+      fading: false
+    };
+  }
+  broadcastToMain("sleepTimer:changed", sleepTimerState);
+  return sleepTimerState;
+}
+function registerIpcHandlers() {
+  import_electron3.ipcMain.handle("app:getBootstrap", async () => {
+    const settings = await callCore("settings:get");
+    const demoDir = import_node_path3.default.join(builtinAssetsDir, "media");
+    return {
+      settings,
+      protocolToken: protocolPolicy.capabilityToken,
+      builtinAssets: {
+        harborImage: buildLocalMediaUrl(import_node_path3.default.join(builtinAssetsDir, "art/harbor.jpg"), protocolPolicy.capabilityToken),
+        tideImage: buildLocalMediaUrl(import_node_path3.default.join(builtinAssetsDir, "art/tide.jpg"), protocolPolicy.capabilityToken),
+        harborVideo: buildLocalMediaUrl(import_node_path3.default.join(builtinAssetsDir, "media/\u6E2F\u6E7E\u73AF\u6E38.mp4"), protocolPolicy.capabilityToken),
+        demoTracksDir: demoDir
+      },
+      appVersion: import_electron3.app.getVersion() || "1.0.0",
+      platform: process.platform,
+      userDataDir: import_electron3.app.getPath("userData"),
+      gpuInfo: lastGpuInfo
+    };
+  });
+  import_electron3.ipcMain.handle("window:control", (_ev, action) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    switch (action) {
+      case "minimize":
+        mainWindow.minimize();
+        break;
+      case "maximize":
+        mainWindow.maximize();
+        break;
+      case "unmaximize":
+        mainWindow.unmaximize();
+        break;
+      case "toggleMaximize":
+        if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+        else if (mainWindow.isMaximized()) mainWindow.unmaximize();
+        else mainWindow.maximize();
+        break;
+      case "fullscreen":
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        break;
+      case "showMain":
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        break;
+      case "close":
+        mainWindow.close();
+        break;
+    }
+  });
+  import_electron3.ipcMain.handle("window:getState", () => ({
+    maximized: Boolean(mainWindow?.isMaximized()),
+    fullscreen: Boolean(mainWindow?.isFullScreen()),
+    minimized: Boolean(mainWindow?.isMinimized() || windowMinimized)
+  }));
+  import_electron3.ipcMain.handle("overlay:toggleMini", (_ev, open) => toggleMiniCapsuleWindow(open));
+  import_electron3.ipcMain.handle("overlay:toggleLyrics", (_ev, open) => toggleDesktopLyricsWindow(open));
+  import_electron3.ipcMain.handle("overlay:setLyricsLocked", (_ev, locked) => {
+    applyDesktopLyricsLock(Boolean(locked));
+    return desktopLyricsLocked;
+  });
+  import_electron3.ipcMain.on("overlay:broadcastLyrics", (_ev, payload) => {
+    if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+      lyricsWindow.webContents.send("meloharbor:event", {
+        channel: "overlay:lyricsData",
+        payload: { ...payload, locked: desktopLyricsLocked }
+      });
+    }
+  });
+  import_electron3.ipcMain.on("overlay:broadcastMini", (_ev, payload) => {
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.webContents.send("meloharbor:event", {
+        channel: "overlay:miniData",
+        payload
+      });
+    }
+  });
+  import_electron3.ipcMain.on("overlay:command", (_ev, cmd) => {
+    if (cmd === "showMain") {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
+      return;
+    }
+    if (cmd === "closeMini") {
+      toggleMiniCapsuleWindow(false);
+      return;
+    }
+    if (cmd === "toggleLyricsLock") {
+      applyDesktopLyricsLock(!desktopLyricsLocked);
+      return;
+    }
+    broadcastToMain("playback:command", { command: cmd });
+  });
+  import_electron3.ipcMain.on("native:updateSmtc", (_ev, payload) => {
+    nativeCtrl?.updateTaskbarThumbar(mainWindow, payload.playing);
+  });
+  import_electron3.ipcMain.handle("system:getTelemetry", async () => {
+    const metrics = import_electron3.app.getAppMetrics();
+    const totalKb = metrics.reduce((sum, m) => sum + (m.memory?.workingSetSize ?? 0), 0);
+    const settings = await callCore("settings:get");
+    return {
+      fps: 60,
+      frameTimeMs: 16.6,
+      gpuTier: settings.visual.qualityTier,
+      memoryRssMb: Math.round(totalKb / 1024),
+      rendererHeapMb: Math.round(process.memoryUsage().heapUsed / (1024 * 1024)),
+      videoDecodingActive: !windowMinimized && settings.visual.scene === "harbor" && (settings.visual.backdropType === "video" || settings.visual.backdropType === "builtin_video" || settings.visual.backdropType === "wallpaper_engine"),
+      activeScene: settings.visual.scene,
+      windowMinimized,
+      crashRecoveryCount
+    };
+  });
+  import_electron3.ipcMain.handle("system:trimMemory", async () => {
+    await import_electron3.session.defaultSession.clearCache();
+    return { trimmed: true };
+  });
+  import_electron3.ipcMain.handle("media:toLocalUrl", (_ev, filePath) => {
+    if (!filePath) return "";
+    if (filePath.startsWith("http://") || filePath.startsWith("https://") || filePath.startsWith("meloharbor-local://")) {
+      return filePath;
+    }
+    allowLocalFile(protocolPolicy, filePath);
+    return buildLocalMediaUrl(filePath, protocolPolicy.capabilityToken);
+  });
+  import_electron3.ipcMain.handle("dialog:pickFiles", async (_ev, kind) => {
+    if (!mainWindow) return [];
+    if (kind === "save_meloscene") {
+      const r2 = await import_electron3.dialog.showSaveDialog(mainWindow, {
+        title: "\u5BFC\u51FA\u97F3\u6808\u573A\u666F\u5305 (.meloscene)",
+        defaultPath: "\u6211\u7684\u6E2F\u6E7E\u6C1B\u56F4.meloscene",
+        filters: [{ name: "\u97F3\u6808\u573A\u666F\u5305", extensions: ["meloscene"] }]
+      });
+      return r2.canceled || !r2.filePath ? [] : [r2.filePath];
+    }
+    if (kind === "save_png") {
+      const r2 = await import_electron3.dialog.showSaveDialog(mainWindow, {
+        title: "\u5BFC\u51FA\u6B4C\u8BCD\u6D77\u62A5\u5361 PNG",
+        defaultPath: "\u97F3\u6808\u6B4C\u8BCD\u6D77\u62A5.png",
+        filters: [{ name: "PNG \u56FE\u50CF", extensions: ["png"] }]
+      });
+      return r2.canceled || !r2.filePath ? [] : [r2.filePath];
+    }
+    if (kind === "folder") {
+      const r2 = await import_electron3.dialog.showOpenDialog(mainWindow, {
+        title: "\u9009\u62E9\u672C\u5730\u97F3\u4E50\u6587\u4EF6\u5939",
+        properties: ["openDirectory"]
+      });
+      return r2.canceled ? [] : r2.filePaths;
+    }
+    const filtersMap = {
+      audio: [
+        { name: "\u97F3\u9891\u6587\u4EF6", extensions: ["flac", "wav", "mp3", "m4a", "aac", "ogg", "opus", "wma", "aiff"] }
+      ],
+      image: [{ name: "\u80CC\u666F\u56FE\u7247", extensions: ["jpg", "jpeg", "png", "webp", "bmp"] }],
+      cover: [{ name: "\u4E13\u8F91\u5C01\u9762\u56FE\u7247", extensions: ["jpg", "jpeg", "png", "webp"] }],
+      video: [{ name: "\u5FAA\u73AF\u89C6\u9891\u80CC\u666F", extensions: ["mp4", "m4v", "mov", "webm"] }],
+      meloscene: [{ name: "\u97F3\u6808\u573A\u666F\u5305", extensions: ["meloscene", "json"] }]
+    };
+    const r = await import_electron3.dialog.showOpenDialog(mainWindow, {
+      title: "\u9009\u62E9\u6587\u4EF6",
+      properties: kind === "audio" ? ["openFile", "multiSelections"] : ["openFile"],
+      filters: filtersMap[kind] ?? []
+    });
+    if (!r.canceled) {
+      for (const fp of r.filePaths) allowLocalFile(protocolPolicy, fp);
+    }
+    return r.canceled ? [] : r.filePaths;
+  });
+  import_electron3.ipcMain.handle("media:saveDataUrlPng", async (_ev, dataUrl, defaultName) => {
+    if (!mainWindow) return { saved: false };
+    const r = await import_electron3.dialog.showSaveDialog(mainWindow, {
+      title: "\u4FDD\u5B58\u97F3\u6808\u6B4C\u8BCD\u6D77\u62A5\u5361",
+      defaultPath: defaultName || "\u97F3\u6808\u6B4C\u8BCD\u6D77\u62A5.png",
+      filters: [{ name: "PNG \u56FE\u50CF", extensions: ["png"] }]
+    });
+    if (r.canceled || !r.filePath) return { saved: false };
+    const base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
+    import_node_fs3.default.writeFileSync(r.filePath, Buffer.from(base64, "base64"));
+    return { saved: true, filePath: r.filePath };
+  });
+  import_electron3.ipcMain.handle("media:copyDataUrlClipboard", (_ev, dataUrl) => {
+    const img = import_electron3.nativeImage.createFromDataURL(dataUrl);
+    if (img.isEmpty()) return false;
+    import_electron3.clipboard.writeImage(img);
+    return true;
+  });
+  import_electron3.ipcMain.handle("shell:openExternal", async (_ev, url) => {
+    if (url.startsWith("https://") || url.startsWith("http://")) {
+      await import_electron3.shell.openExternal(url);
+    }
+  });
+  import_electron3.ipcMain.handle("shell:revealInFolder", (_ev, filePath) => {
+    if (filePath && import_node_fs3.default.existsSync(filePath)) {
+      import_electron3.shell.showItemInFolder(filePath);
+    }
+  });
+  import_electron3.ipcMain.handle("settings:get", () => callCore("settings:get"));
+  import_electron3.ipcMain.handle("settings:update", async (_ev, patch) => {
+    const updated = await callCore("settings:update", { patch });
+    if (patch.desktop?.globalHotkeysEnabled !== void 0) {
+      nativeCtrl?.registerGlobalHotkeys(updated.desktop.globalHotkeysEnabled);
+    }
+    return updated;
+  });
+  import_electron3.ipcMain.handle("scene:export", async (_ev, name, description) => {
+    const pack = await callCore("scene:export", { name, description });
+    if (!mainWindow) return { saved: false, pack };
+    const r = await import_electron3.dialog.showSaveDialog(mainWindow, {
+      title: "\u5BFC\u51FA .meloscene \u573A\u666F\u5305",
+      defaultPath: `${name.replace(/[\\/:*?"<>|]/g, "_") || "meloharbor-scene"}.meloscene`,
+      filters: [{ name: "\u97F3\u6808\u573A\u666F\u5305", extensions: ["meloscene"] }]
+    });
+    if (r.canceled || !r.filePath) return { saved: false, pack };
+    import_node_fs3.default.writeFileSync(r.filePath, JSON.stringify(pack, null, 2), "utf8");
+    return { saved: true, filePath: r.filePath, pack };
+  });
+  import_electron3.ipcMain.handle("scene:import", async (_ev, explicitPath) => {
+    let targetPath = explicitPath;
+    if (!targetPath && mainWindow) {
+      const r = await import_electron3.dialog.showOpenDialog(mainWindow, {
+        title: "\u5BFC\u5165 .meloscene \u573A\u666F\u5305",
+        properties: ["openFile"],
+        filters: [{ name: "\u97F3\u6808\u573A\u666F\u5305", extensions: ["meloscene", "json"] }]
+      });
+      if (r.canceled || r.filePaths.length === 0) return { imported: false };
+      targetPath = r.filePaths[0];
+    }
+    if (!targetPath || !import_node_fs3.default.existsSync(targetPath)) {
+      return { imported: false, error: "\u6587\u4EF6\u4E0D\u5B58\u5728" };
+    }
+    try {
+      const pack = JSON.parse(import_node_fs3.default.readFileSync(targetPath, "utf8"));
+      const res = await callCore("scene:import", {
+        pack
+      });
+      return { imported: true, settings: res.settings, pack: res.pack };
+    } catch (err) {
+      return { imported: false, error: err.message };
+    }
+  });
+  const proxy = (ipcName, coreMethod, mapArgs) => {
+    import_electron3.ipcMain.handle(
+      ipcName,
+      (_ev, ...args) => callCore(coreMethod, mapArgs ? mapArgs(...args) : args[0])
+    );
+  };
+  proxy("library:listTracks", "library:listTracks", (query) => ({ query }));
+  proxy("library:importPaths", "library:importPaths", (paths) => ({ paths }));
+  proxy("library:deleteTrack", "library:deleteTrack", (trackId) => ({ trackId }));
+  proxy("library:toggleFavorite", "library:toggleFavorite", (trackId) => ({ trackId }));
+  proxy("library:updateTrackMeta", "library:updateTrackMeta", (trackId, patch) => ({ trackId, patch }));
+  proxy("library:relocateMissing", "library:relocateMissing", (searchFolder) => ({ searchFolder }));
+  proxy("library:addWatchedFolder", "library:addWatchedFolder", (folder) => ({ folder }));
+  proxy("library:removeWatchedFolder", "library:removeWatchedFolder", (folder) => ({ folder }));
+  proxy("library:getAcousticProfile", "library:getAcousticProfile", (trackId) => ({ trackId }));
+  proxy("library:triggerAnalysis", "library:triggerAnalysis", (trackIds) => ({ trackIds }));
+  proxy("library:recordPlayHistory", "library:recordPlayHistory", (trackId, sceneUsed, listenedMs) => ({
+    trackId,
+    sceneUsed,
+    listenedMs
+  }));
+  proxy("library:getListeningSummary", "library:getListeningSummary");
+  proxy("library:getRecentTracks", "library:getRecentTracks", (limit) => ({ limit }));
+  proxy("playlist:list", "playlist:list");
+  proxy("playlist:create", "playlist:create", (name, coverOverride) => ({ name, coverOverride }));
+  proxy("playlist:rename", "playlist:rename", (playlistId, name) => ({ playlistId, name }));
+  proxy("playlist:delete", "playlist:delete", (playlistId) => ({ playlistId }));
+  proxy("playlist:getTracks", "playlist:getTracks", (playlistId) => ({ playlistId }));
+  proxy("playlist:addTracks", "playlist:addTracks", (playlistId, trackIds) => ({ playlistId, trackIds }));
+  proxy("playlist:removeTrack", "playlist:removeTrack", (playlistId, trackId) => ({ playlistId, trackId }));
+  proxy("playlist:reorderTracks", "playlist:reorderTracks", (playlistId, orderedTrackIds) => ({
+    playlistId,
+    orderedTrackIds
+  }));
+  proxy("queue:get", "queue:get");
+  proxy("queue:setTracks", "queue:setTracks", (trackIds, startTrackId, origin) => ({
+    trackIds,
+    startTrackId,
+    origin
+  }));
+  proxy("queue:enqueue", "queue:enqueue", (trackIds, mode, origin, aiProposalId) => ({
+    trackIds,
+    mode,
+    origin,
+    aiProposalId
+  }));
+  proxy("queue:removeItem", "queue:removeItem", (queueItemId) => ({ queueItemId }));
+  proxy("queue:reorder", "queue:reorder", (fromIndex, toIndex) => ({ fromIndex, toIndex }));
+  proxy("queue:clear", "queue:clear");
+  proxy("queue:setCurrent", "queue:setCurrent", (queueItemId) => ({ queueItemId }));
+  proxy("lyrics:loadForTrack", "lyrics:loadForTrack", (trackId) => ({ trackId }));
+  proxy("lyrics:searchOnlineAndSave", "lyrics:searchOnlineAndSave", (trackId, query) => ({
+    trackId,
+    query
+  }));
+  proxy("wallpaperEngine:scan", "wallpaperEngine:scan", (customRoot) => ({ customRoot }));
+  proxy("provider:getAccounts", "provider:getAccounts");
+  proxy("provider:checkSession", "provider:checkSession", (provider) => ({ provider }));
+  proxy("provider:syncPlaylists", "provider:syncPlaylists", (provider) => ({ provider }));
+  proxy("provider:search", "provider:search", (query, providers) => ({ query, providers }));
+  proxy("provider:resolveStream", "provider:resolveStream", (trackId, playbackEpoch) => ({
+    trackId,
+    playbackEpoch
+  }));
+  proxy("provider:logout", "provider:logout", (provider) => ({ provider }));
+  import_electron3.ipcMain.handle("provider:openLogin", async (_ev, provider) => {
+    await openIsolatedProviderLogin(provider, mainWindow, vault);
+    return callCore("provider:checkSession", { provider });
+  });
+  import_electron3.ipcMain.handle("ai:setApiKey", async (_ev, apiKey) => {
+    vault.setAiApiKey(apiKey);
+    const hasApiKey = vault.hasAiApiKey();
+    const cur = await callCore("settings:get");
+    await callCore("settings:update", { patch: { ai: { ...cur.ai, hasApiKey } } });
+    return { saved: true, hasApiKey };
+  });
+  import_electron3.ipcMain.handle("ai:clearApiKey", async () => {
+    vault.setAiApiKey("");
+    const cur = await callCore("settings:get");
+    await callCore("settings:update", { patch: { ai: { ...cur.ai, hasApiKey: false } } });
+  });
+  import_electron3.ipcMain.handle("ai:updateConfig", async (_ev, patch) => {
+    const cur = await callCore("settings:get");
+    const updated = await callCore("settings:update", {
+      patch: { ai: { ...cur.ai, ...patch, hasApiKey: vault.hasAiApiKey() } }
+    });
+    return updated.ai;
+  });
+  proxy("ai:requestProposal", "ai:requestProposal", (prompt, currentTrackId, queueEpoch) => ({
+    prompt,
+    currentTrackId,
+    queueEpoch
+  }));
+  proxy("ai:applyProposal", "ai:applyProposal", (proposalId, selectedTrackIds, expectedQueueEpoch) => ({
+    proposalId,
+    selectedTrackIds,
+    expectedQueueEpoch
+  }));
+  proxy("ai:undoProposal", "ai:undoProposal", (proposalId) => ({ proposalId }));
+  proxy("ai:invalidateProposals", "ai:invalidateProposals", (newQueueEpoch) => ({ newQueueEpoch }));
+  import_electron3.ipcMain.handle("sleepTimer:set", (_ev, config) => configureSleepTimer(config));
+  import_electron3.ipcMain.handle("sleepTimer:get", () => sleepTimerState);
+}
+import_electron3.app.on("child-process-gone", (_ev, details) => {
+  if (isQuitting) return;
+  if (details.type === "GPU") {
+    crashRecoveryCount += 1;
+    broadcastToMain("system:gpuReset", { count: crashRecoveryCount, reason: details.reason });
+  }
+});
+import_electron3.app.whenReady().then(async () => {
+  vault = new DpapiCredentialVault(import_electron3.app.getPath("userData"), import_electron3.safeStorage);
+  import_electron3.protocol.handle(
+    LOCAL_PROTOCOL_SCHEME,
+    (request) => handleLocalProtocolRequest(request, protocolPolicy)
+  );
+  nativeCtrl = new WindowsNativeController({
+    onShowMain: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
+    },
+    onPlaybackCommand: (cmd) => broadcastToMain("playback:command", { command: cmd }),
+    onToggleMiniCapsule: () => {
+      toggleMiniCapsuleWindow();
+    },
+    onToggleDesktopLyrics: () => {
+      toggleDesktopLyricsWindow();
+    },
+    onToggleDesktopLyricsLock: () => {
+      applyDesktopLyricsLock(!desktopLyricsLocked);
+    },
+    onQuit: () => {
+      isQuitting = true;
+      import_electron3.app.quit();
+    },
+    onSystemSuspend: () => {
+      broadcastToMain("system:powerState", { suspended: true });
+    },
+    onSystemResume: () => {
+      broadcastToMain("system:powerState", { suspended: false });
+    }
+  });
+  registerIpcHandlers();
+  await detectGpuCapabilities();
+  await spawnCoreService();
+  await initCoreService();
+  mainWindow = createMainWindow();
+  nativeCtrl.setupTray();
+  nativeCtrl.attachPowerMonitor();
+  const settings = await callCore("settings:get");
+  nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
+  desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
+});
+import_electron3.app.on("before-quit", async () => {
+  isQuitting = true;
+  if (sleepTimerHandle) clearTimeout(sleepTimerHandle);
+  nativeCtrl?.dispose();
+  if (coreProc) {
+    try {
+      await callCore("shutdown");
+    } catch {
+    }
+    coreProc.kill();
+  }
+});
+import_electron3.app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    import_electron3.app.quit();
+  }
+});
+//# sourceMappingURL=main.cjs.map

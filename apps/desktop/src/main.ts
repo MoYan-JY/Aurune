@@ -1,0 +1,1049 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  BrowserWindow,
+  app,
+  clipboard,
+  dialog,
+  ipcMain,
+  nativeImage,
+  protocol,
+  safeStorage,
+  screen,
+  session,
+  shell,
+  utilityProcess,
+  type UtilityProcess,
+} from 'electron';
+import type {
+  AppSettings,
+  CoreRpcRequest,
+  CoreRpcResponse,
+  DesktopLyricBroadcast,
+  MeloScenePack,
+  MiniCapsuleState,
+  PerformanceTelemetry,
+  ProviderAccountStatus,
+  ProviderId,
+  QualityTier,
+  SleepTimerState,
+  SmtcTrackPayload,
+} from '@meloharbor/shared';
+import { LOCAL_PROTOCOL_SCHEME } from '@meloharbor/shared';
+import {
+  allowLocalFile,
+  allowRootDirectory,
+  buildLocalMediaUrl,
+  createLocalProtocolPolicy,
+  handleLocalProtocolRequest,
+} from './protocol-core.js';
+import { DpapiCredentialVault, type StoredProviderCredential } from './vault.js';
+import { clearProviderSessionPartition, openIsolatedProviderLogin } from './provider-login.js';
+import { WindowsNativeController } from './windows-native.js';
+
+// Register privileged custom protocol BEFORE app.whenReady()
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: LOCAL_PROTOCOL_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true,
+      bypassCSP: false,
+    },
+  },
+]);
+
+// Ensure consistent Windows AppUserModelId for SMTC & Taskbar grouping
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.meloharbor.player');
+}
+
+const isDev = Boolean(process.env.MELOHARBOR_DEV_URL);
+const devRendererUrl = process.env.MELOHARBOR_DEV_URL || '';
+
+function resolveAssetsDir(): string {
+  const candidates = [
+    path.join(process.resourcesPath ?? '', 'assets'),
+    path.resolve(__dirname, '../../../assets'),
+    path.resolve(process.cwd(), 'assets'),
+  ];
+  for (const c of candidates) {
+    if (c && fs.existsSync(c)) return c;
+  }
+  return path.resolve(__dirname, '../../../assets');
+}
+
+function resolveRendererHtml(): string {
+  const candidates = [
+    path.resolve(__dirname, '../../renderer/dist/index.html'),
+    path.join(process.resourcesPath ?? '', 'renderer/index.html'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+function resolveCoreServiceEntry(): string {
+  const candidates = [
+    path.resolve(__dirname, '../../core-service/dist/index.mjs'),
+    path.join(process.resourcesPath ?? '', 'core-service/index.mjs'),
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return candidates[0];
+}
+
+const builtinAssetsDir = resolveAssetsDir();
+const protocolPolicy = createLocalProtocolPolicy([builtinAssetsDir]);
+
+let vault: DpapiCredentialVault;
+let nativeCtrl: WindowsNativeController;
+let coreProc: UtilityProcess | null = null;
+let coreReadyPromise: Promise<void> | null = null;
+let mainWindow: BrowserWindow | null = null;
+let miniWindow: BrowserWindow | null = null;
+let lyricsWindow: BrowserWindow | null = null;
+let isQuitting = false;
+let desktopLyricsLocked = true;
+let crashRecoveryCount = 0;
+let windowMinimized = false;
+let minimizeTrimTimer: ReturnType<typeof setTimeout> | null = null;
+let lastGpuInfo: { adapter: string; isDiscrete: boolean; recommendedTier: QualityTier } = {
+  adapter: 'Hardware GPU',
+  isDiscrete: true,
+  recommendedTier: 'ultra',
+};
+
+let sleepTimerState: SleepTimerState = {
+  active: false,
+  mode: 'off',
+  endsAtMs: null,
+  fadeOutSec: 10,
+  fading: false,
+};
+let sleepTimerHandle: ReturnType<typeof setTimeout> | null = null;
+
+const pendingCoreCalls = new Map<
+  string,
+  { resolve: (val: unknown) => void; reject: (err: Error) => void }
+>();
+
+function broadcastToMain(channel: string, payload: unknown): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('meloharbor:event', { channel, payload });
+  }
+}
+
+function callCore<T>(method: string, params?: Record<string, unknown>): Promise<T> {
+  return new Promise<T>(async (resolve, reject) => {
+    try {
+      if (coreReadyPromise) await coreReadyPromise;
+    } catch (err) {
+      reject(err);
+      return;
+    }
+    if (!coreProc) {
+      reject(new Error('Core UtilityProcess is not running'));
+      return;
+    }
+    const id = `rpc_${crypto.randomUUID()}`;
+    const timer = setTimeout(() => {
+      pendingCoreCalls.delete(id);
+      reject(new Error(`Core RPC timeout (${method})`));
+    }, 30_000);
+    pendingCoreCalls.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val as T);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
+    const req: CoreRpcRequest = { id, method, params };
+    coreProc.postMessage(req);
+  });
+}
+
+async function handleReverseCoreRpc(method: string, params: Record<string, unknown>): Promise<unknown> {
+  switch (method) {
+    case 'protocol:allow': {
+      const paths = (params.paths as string[]) ?? [];
+      const isDir = Boolean(params.isDir);
+      for (const p of paths) {
+        if (!p) continue;
+        if (isDir) allowRootDirectory(protocolPolicy, p);
+        else allowLocalFile(protocolPolicy, p);
+      }
+      return true;
+    }
+    case 'vault:getProvider':
+      return vault.getProviderCredential(params.provider as ProviderId);
+    case 'vault:saveProvider':
+      vault.saveProviderCredential(params.cred as StoredProviderCredential);
+      return true;
+    case 'vault:deleteProvider':
+      vault.deleteProviderCredential(params.provider as ProviderId);
+      return true;
+    case 'vault:clearPartition':
+      await clearProviderSessionPartition(params.provider as ProviderId);
+      return true;
+    case 'vault:getAiKey':
+      return vault.getAiApiKey();
+    default:
+      throw new Error(`Unknown reverse RPC: ${method}`);
+  }
+}
+
+function spawnCoreService(): Promise<void> {
+  const entry = resolveCoreServiceEntry();
+  coreReadyPromise = new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const proc = utilityProcess.fork(entry, [], {
+      serviceName: 'MeloHarborCoreService',
+      stdio: 'pipe',
+    });
+    coreProc = proc;
+
+    proc.on('message', async (msg: Record<string, unknown>) => {
+      if (!msg || typeof msg !== 'object') return;
+      if (msg.__ready) {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+        return;
+      }
+      if (msg.__event && typeof msg.event === 'string') {
+        broadcastToMain(msg.event, msg.payload);
+        return;
+      }
+      if (msg.__reverseRpc && typeof msg.id === 'string' && typeof msg.method === 'string') {
+        try {
+          const result = await handleReverseCoreRpc(
+            msg.method,
+            (msg.params as Record<string, unknown>) ?? {}
+          );
+          proc.postMessage({ __reverseReply: true, id: msg.id, ok: true, result });
+        } catch (err) {
+          proc.postMessage({
+            __reverseReply: true,
+            id: msg.id,
+            ok: false,
+            error: { message: err instanceof Error ? err.message : String(err) },
+          });
+        }
+        return;
+      }
+
+      const resp = msg as unknown as CoreRpcResponse;
+      if (resp.id && pendingCoreCalls.has(resp.id)) {
+        const p = pendingCoreCalls.get(resp.id)!;
+        pendingCoreCalls.delete(resp.id);
+        if (resp.ok) p.resolve(resp.result);
+        else p.reject(new Error(resp.error?.message ?? 'Core RPC failed'));
+      }
+    });
+
+    proc.on('exit', (code) => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(`Core service exited prematurely with code ${code}`));
+      }
+      for (const [id, p] of pendingCoreCalls) {
+        p.reject(new Error('Core service exited'));
+        pendingCoreCalls.delete(id);
+      }
+      coreProc = null;
+      // Self-heal core utility process if not quitting
+      if (!isQuitting) {
+        setTimeout(async () => {
+          try {
+            await spawnCoreService();
+            await initCoreService();
+            broadcastToMain('system:coreRecovered', {});
+          } catch {
+            // Retry silently on next action
+          }
+        }, 500);
+      }
+    });
+  });
+
+  return coreReadyPromise;
+}
+
+async function initCoreService(): Promise<void> {
+  const userDataDir = app.getPath('userData');
+  allowRootDirectory(protocolPolicy, path.join(userDataDir, 'covers'));
+  await callCore('init', {
+    userDataDir,
+    builtinAssetsDir,
+    skipV0Migration: process.env.MELOHARBOR_SKIP_V0_MIGRATION === '1',
+    v0SessionPathOverride: process.env.MELOHARBOR_V0_SESSION_OVERRIDE || undefined,
+  });
+}
+
+async function detectGpuCapabilities(): Promise<void> {
+  try {
+    const info = (await app.getGPUInfo('basic')) as {
+      gpuDevice?: Array<{ vendorId?: number; deviceId?: number; description?: string }>;
+    };
+    const devices = info.gpuDevice ?? [];
+    const desc = devices.map((d) => d.description || '').filter(Boolean).join(' + ');
+    const isDiscrete =
+      /nvidia|geforce|rtx|gtx|radeon rx|arc a\d/i.test(desc) ||
+      devices.some((d) => d.vendorId === 0x10de || d.vendorId === 0x1002);
+    const recommendedTier: QualityTier = isDiscrete ? 'ultra' : 'balanced';
+    lastGpuInfo = {
+      adapter: desc || 'Integrated Graphics',
+      isDiscrete,
+      recommendedTier,
+    };
+  } catch {
+    lastGpuInfo = {
+      adapter: 'Hardware GPU',
+      isDiscrete: false,
+      recommendedTier: 'balanced',
+    };
+  }
+}
+
+function getOverlayUrl(hash: string): string {
+  if (isDev) {
+    return `${devRendererUrl}#${hash}`;
+  }
+  const fileUrl = new URL(`file:///${resolveRendererHtml().replace(/\\/g, '/')}`);
+  fileUrl.hash = hash;
+  return fileUrl.toString();
+}
+
+function createMainWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    minWidth: 900,
+    minHeight: 620,
+    frame: false,
+    show: false,
+    backgroundColor: '#080E14',
+    title: '音栈 MeloHarbor',
+    icon: nativeCtrl.getAppIcon(),
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false, // Keep audio clock accurate even when minimized
+    },
+  });
+
+  // Ultra-fast <300ms mountain-beacon reveal on ready-to-show
+  win.once('ready-to-show', () => {
+    win.show();
+    nativeCtrl.updateTaskbarThumbar(win, false);
+  });
+
+  win.on('minimize', () => {
+    windowMinimized = true;
+    broadcastToMain('window:state', {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+      minimized: true,
+    });
+    // Background working-set cache trim after 12s minimized
+    if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
+    minimizeTrimTimer = setTimeout(() => {
+      if (windowMinimized) {
+        void session.defaultSession.clearCache();
+      }
+    }, 12_000);
+  });
+
+  win.on('restore', () => {
+    windowMinimized = false;
+    if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
+    broadcastToMain('window:state', {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+      minimized: false,
+    });
+  });
+
+  win.on('maximize', () => {
+    broadcastToMain('window:state', { maximized: true, fullscreen: win.isFullScreen(), minimized: false });
+  });
+  win.on('unmaximize', () => {
+    broadcastToMain('window:state', { maximized: false, fullscreen: win.isFullScreen(), minimized: false });
+  });
+  win.on('enter-full-screen', () => {
+    broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: true, minimized: false });
+  });
+  win.on('leave-full-screen', () => {
+    broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: false, minimized: false });
+  });
+
+  win.on('close', async (e) => {
+    if (isQuitting) return;
+    try {
+      const settings = await callCore<AppSettings>('settings:get');
+      if (settings.desktop.closeToTray) {
+        e.preventDefault();
+        win.hide();
+        windowMinimized = true;
+        broadcastToMain('window:state', { maximized: false, fullscreen: false, minimized: true });
+      }
+    } catch {
+      // Allow close cleanly
+    }
+  });
+
+  // Renderer Crash & GPU TDR Self-Healing Guard (T5.3)
+  win.webContents.on('render-process-gone', (_ev, details) => {
+    if (isQuitting) return;
+    if (details.reason !== 'clean-exit') {
+      crashRecoveryCount += 1;
+      setTimeout(() => {
+        if (!win.isDestroyed()) {
+          void loadMainRenderer(win);
+          win.webContents.once('did-finish-load', () => {
+            broadcastToMain('system:crashRecovered', {
+              count: crashRecoveryCount,
+              reason: details.reason,
+            });
+          });
+        }
+      }, 300);
+    }
+  });
+
+  void loadMainRenderer(win);
+  return win;
+}
+
+async function loadMainRenderer(win: BrowserWindow): Promise<void> {
+  if (isDev) {
+    await win.loadURL(devRendererUrl);
+  } else {
+    await win.loadFile(resolveRendererHtml());
+  }
+}
+
+function toggleMiniCapsuleWindow(forceOpen?: boolean): boolean {
+  const shouldOpen = forceOpen !== undefined ? forceOpen : !(miniWindow && !miniWindow.isDestroyed());
+  if (!shouldOpen) {
+    if (miniWindow && !miniWindow.isDestroyed()) miniWindow.close();
+    miniWindow = null;
+    return false;
+  }
+
+  if (miniWindow && !miniWindow.isDestroyed()) {
+    miniWindow.show();
+    return true;
+  }
+
+  const display = screen.getPrimaryDisplay().workArea;
+  miniWindow = new BrowserWindow({
+    width: 348,
+    height: 76,
+    x: display.x + display.width - 372,
+    y: display.y + display.height - 100,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: false,
+    skipTaskbar: true,
+    hasShadow: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  miniWindow.setAlwaysOnTop(true, 'floating');
+  miniWindow.on('closed', () => {
+    miniWindow = null;
+  });
+  void miniWindow.loadURL(getOverlayUrl('mini-capsule'));
+  return true;
+}
+
+function toggleDesktopLyricsWindow(forceOpen?: boolean): boolean {
+  const shouldOpen = forceOpen !== undefined ? forceOpen : !(lyricsWindow && !lyricsWindow.isDestroyed());
+  if (!shouldOpen) {
+    if (lyricsWindow && !lyricsWindow.isDestroyed()) lyricsWindow.close();
+    lyricsWindow = null;
+    return false;
+  }
+
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    lyricsWindow.show();
+    return true;
+  }
+
+  const display = screen.getPrimaryDisplay().workArea;
+  const width = Math.min(920, Math.round(display.width * 0.62));
+  const height = 118;
+  lyricsWindow = new BrowserWindow({
+    width,
+    height,
+    x: Math.round(display.x + (display.width - width) / 2),
+    y: Math.round(display.y + display.height - height - 38),
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: true,
+    skipTaskbar: true,
+    focusable: !desktopLyricsLocked,
+    hasShadow: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  lyricsWindow.setAlwaysOnTop(true, 'screen-saver');
+  applyDesktopLyricsLock(desktopLyricsLocked);
+  lyricsWindow.on('closed', () => {
+    lyricsWindow = null;
+  });
+  void lyricsWindow.loadURL(getOverlayUrl('desktop-lyrics'));
+  return true;
+}
+
+function applyDesktopLyricsLock(locked: boolean): void {
+  desktopLyricsLocked = locked;
+  nativeCtrl?.setDesktopLyricsLockState(locked);
+  if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+    lyricsWindow.setIgnoreMouseEvents(locked, { forward: true });
+    lyricsWindow.setFocusable(!locked);
+    lyricsWindow.webContents.send('meloharbor:event', {
+      channel: 'overlay:lyricsLockChanged',
+      payload: { locked },
+    });
+  }
+  broadcastToMain('overlay:lyricsLockChanged', { locked });
+}
+
+function configureSleepTimer(config: {
+  mode: SleepTimerState['mode'];
+  minutes?: number;
+  fadeOutSec?: number;
+}): SleepTimerState {
+  if (sleepTimerHandle) {
+    clearTimeout(sleepTimerHandle);
+    sleepTimerHandle = null;
+  }
+  const fadeOutSec = Math.max(3, Math.min(30, config.fadeOutSec ?? 10));
+
+  if (config.mode === 'off') {
+    sleepTimerState = { active: false, mode: 'off', endsAtMs: null, fadeOutSec, fading: false };
+    broadcastToMain('sleepTimer:changed', sleepTimerState);
+    return sleepTimerState;
+  }
+
+  if (config.mode === 'minutes') {
+    const mins = Math.max(1, Math.min(360, config.minutes ?? 30));
+    const endsAtMs = Date.now() + mins * 60_000;
+    sleepTimerState = { active: true, mode: 'minutes', endsAtMs, fadeOutSec, fading: false };
+    const triggerInMs = Math.max(500, mins * 60_000 - fadeOutSec * 1000);
+    sleepTimerHandle = setTimeout(() => {
+      sleepTimerState = { ...sleepTimerState, fading: true };
+      broadcastToMain('sleepTimer:fadeNow', { fadeOutSec });
+      broadcastToMain('sleepTimer:changed', sleepTimerState);
+      setTimeout(() => {
+        sleepTimerState = { active: false, mode: 'off', endsAtMs: null, fadeOutSec, fading: false };
+        broadcastToMain('sleepTimer:changed', sleepTimerState);
+      }, fadeOutSec * 1000 + 500);
+    }, triggerInMs);
+  } else {
+    // end_of_track / end_of_album handled cooperatively with renderer playback engine
+    sleepTimerState = {
+      active: true,
+      mode: config.mode,
+      endsAtMs: null,
+      fadeOutSec,
+      fading: false,
+    };
+  }
+
+  broadcastToMain('sleepTimer:changed', sleepTimerState);
+  return sleepTimerState;
+}
+
+function registerIpcHandlers(): void {
+  ipcMain.handle('app:getBootstrap', async () => {
+    const settings = await callCore<AppSettings>('settings:get');
+    const demoDir = path.join(builtinAssetsDir, 'media');
+    return {
+      settings,
+      protocolToken: protocolPolicy.capabilityToken,
+      builtinAssets: {
+        harborImage: buildLocalMediaUrl(path.join(builtinAssetsDir, 'art/harbor.jpg'), protocolPolicy.capabilityToken),
+        tideImage: buildLocalMediaUrl(path.join(builtinAssetsDir, 'art/tide.jpg'), protocolPolicy.capabilityToken),
+        harborVideo: buildLocalMediaUrl(path.join(builtinAssetsDir, 'media/港湾环游.mp4'), protocolPolicy.capabilityToken),
+        demoTracksDir: demoDir,
+      },
+      appVersion: app.getVersion() || '1.0.0',
+      platform: process.platform,
+      userDataDir: app.getPath('userData'),
+      gpuInfo: lastGpuInfo,
+    };
+  });
+
+  ipcMain.handle('window:control', (_ev, action: string) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    switch (action) {
+      case 'minimize':
+        mainWindow.minimize();
+        break;
+      case 'maximize':
+        mainWindow.maximize();
+        break;
+      case 'unmaximize':
+        mainWindow.unmaximize();
+        break;
+      case 'toggleMaximize':
+        if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+        else if (mainWindow.isMaximized()) mainWindow.unmaximize();
+        else mainWindow.maximize();
+        break;
+      case 'fullscreen':
+        mainWindow.setFullScreen(!mainWindow.isFullScreen());
+        break;
+      case 'showMain':
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+        break;
+      case 'close':
+        mainWindow.close();
+        break;
+    }
+  });
+
+  ipcMain.handle('window:getState', () => ({
+    maximized: Boolean(mainWindow?.isMaximized()),
+    fullscreen: Boolean(mainWindow?.isFullScreen()),
+    minimized: Boolean(mainWindow?.isMinimized() || windowMinimized),
+  }));
+
+  ipcMain.handle('overlay:toggleMini', (_ev, open?: boolean) => toggleMiniCapsuleWindow(open));
+  ipcMain.handle('overlay:toggleLyrics', (_ev, open?: boolean) => toggleDesktopLyricsWindow(open));
+  ipcMain.handle('overlay:setLyricsLocked', (_ev, locked: boolean) => {
+    applyDesktopLyricsLock(Boolean(locked));
+    return desktopLyricsLocked;
+  });
+
+  ipcMain.on('overlay:broadcastLyrics', (_ev, payload: DesktopLyricBroadcast) => {
+    if (lyricsWindow && !lyricsWindow.isDestroyed()) {
+      lyricsWindow.webContents.send('meloharbor:event', {
+        channel: 'overlay:lyricsData',
+        payload: { ...payload, locked: desktopLyricsLocked },
+      });
+    }
+  });
+
+  ipcMain.on('overlay:broadcastMini', (_ev, payload: MiniCapsuleState) => {
+    if (miniWindow && !miniWindow.isDestroyed()) {
+      miniWindow.webContents.send('meloharbor:event', {
+        channel: 'overlay:miniData',
+        payload,
+      });
+    }
+  });
+
+  ipcMain.on('overlay:command', (_ev, cmd: string) => {
+    if (cmd === 'showMain') {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
+      return;
+    }
+    if (cmd === 'closeMini') {
+      toggleMiniCapsuleWindow(false);
+      return;
+    }
+    if (cmd === 'toggleLyricsLock') {
+      applyDesktopLyricsLock(!desktopLyricsLocked);
+      return;
+    }
+    broadcastToMain('playback:command', { command: cmd });
+  });
+
+  ipcMain.on('native:updateSmtc', (_ev, payload: SmtcTrackPayload) => {
+    nativeCtrl?.updateTaskbarThumbar(mainWindow, payload.playing);
+  });
+
+  ipcMain.handle('system:getTelemetry', async (): Promise<PerformanceTelemetry> => {
+    const metrics = app.getAppMetrics();
+    const totalKb = metrics.reduce((sum, m) => sum + (m.memory?.workingSetSize ?? 0), 0);
+    const settings = await callCore<AppSettings>('settings:get');
+    return {
+      fps: 60,
+      frameTimeMs: 16.6,
+      gpuTier: settings.visual.qualityTier,
+      memoryRssMb: Math.round(totalKb / 1024),
+      rendererHeapMb: Math.round(process.memoryUsage().heapUsed / (1024 * 1024)),
+      videoDecodingActive:
+        !windowMinimized &&
+        settings.visual.scene === 'harbor' &&
+        (settings.visual.backdropType === 'video' ||
+          settings.visual.backdropType === 'builtin_video' ||
+          settings.visual.backdropType === 'wallpaper_engine'),
+      activeScene: settings.visual.scene,
+      windowMinimized,
+      crashRecoveryCount,
+    };
+  });
+
+  ipcMain.handle('system:trimMemory', async () => {
+    await session.defaultSession.clearCache();
+    return { trimmed: true };
+  });
+
+  ipcMain.handle('media:toLocalUrl', (_ev, filePath: string) => {
+    if (!filePath) return '';
+    if (filePath.startsWith('http://') || filePath.startsWith('https://') || filePath.startsWith('meloharbor-local://')) {
+      return filePath;
+    }
+    allowLocalFile(protocolPolicy, filePath);
+    return buildLocalMediaUrl(filePath, protocolPolicy.capabilityToken);
+  });
+
+  ipcMain.handle('dialog:pickFiles', async (_ev, kind: string): Promise<string[]> => {
+    if (!mainWindow) return [];
+    if (kind === 'save_meloscene') {
+      const r = await dialog.showSaveDialog(mainWindow, {
+        title: '导出音栈场景包 (.meloscene)',
+        defaultPath: '我的港湾氛围.meloscene',
+        filters: [{ name: '音栈场景包', extensions: ['meloscene'] }],
+      });
+      return r.canceled || !r.filePath ? [] : [r.filePath];
+    }
+    if (kind === 'save_png') {
+      const r = await dialog.showSaveDialog(mainWindow, {
+        title: '导出歌词海报卡 PNG',
+        defaultPath: '音栈歌词海报.png',
+        filters: [{ name: 'PNG 图像', extensions: ['png'] }],
+      });
+      return r.canceled || !r.filePath ? [] : [r.filePath];
+    }
+    if (kind === 'folder') {
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '选择本地音乐文件夹',
+        properties: ['openDirectory'],
+      });
+      return r.canceled ? [] : r.filePaths;
+    }
+
+    const filtersMap: Record<string, Electron.FileFilter[]> = {
+      audio: [
+        { name: '音频文件', extensions: ['flac', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff'] },
+      ],
+      image: [{ name: '背景图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp'] }],
+      cover: [{ name: '专辑封面图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
+      video: [{ name: '循环视频背景', extensions: ['mp4', 'm4v', 'mov', 'webm'] }],
+      meloscene: [{ name: '音栈场景包', extensions: ['meloscene', 'json'] }],
+    };
+
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: '选择文件',
+      properties: kind === 'audio' ? ['openFile', 'multiSelections'] : ['openFile'],
+      filters: filtersMap[kind] ?? [],
+    });
+    if (!r.canceled) {
+      for (const fp of r.filePaths) allowLocalFile(protocolPolicy, fp);
+    }
+    return r.canceled ? [] : r.filePaths;
+  });
+
+  ipcMain.handle('media:saveDataUrlPng', async (_ev, dataUrl: string, defaultName: string) => {
+    if (!mainWindow) return { saved: false };
+    const r = await dialog.showSaveDialog(mainWindow, {
+      title: '保存音栈歌词海报卡',
+      defaultPath: defaultName || '音栈歌词海报.png',
+      filters: [{ name: 'PNG 图像', extensions: ['png'] }],
+    });
+    if (r.canceled || !r.filePath) return { saved: false };
+    const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
+    fs.writeFileSync(r.filePath, Buffer.from(base64, 'base64'));
+    return { saved: true, filePath: r.filePath };
+  });
+
+  ipcMain.handle('media:copyDataUrlClipboard', (_ev, dataUrl: string) => {
+    const img = nativeImage.createFromDataURL(dataUrl);
+    if (img.isEmpty()) return false;
+    clipboard.writeImage(img);
+    return true;
+  });
+
+  ipcMain.handle('shell:openExternal', async (_ev, url: string) => {
+    if (url.startsWith('https://') || url.startsWith('http://')) {
+      await shell.openExternal(url);
+    }
+  });
+
+  ipcMain.handle('shell:revealInFolder', (_ev, filePath: string) => {
+    if (filePath && fs.existsSync(filePath)) {
+      shell.showItemInFolder(filePath);
+    }
+  });
+
+  // Settings & Scene Pack
+  ipcMain.handle('settings:get', () => callCore('settings:get'));
+  ipcMain.handle('settings:update', async (_ev, patch: Partial<AppSettings>) => {
+    const updated = await callCore<AppSettings>('settings:update', { patch });
+    if (patch.desktop?.globalHotkeysEnabled !== undefined) {
+      nativeCtrl?.registerGlobalHotkeys(updated.desktop.globalHotkeysEnabled);
+    }
+    return updated;
+  });
+
+  ipcMain.handle('scene:export', async (_ev, name: string, description?: string) => {
+    const pack = await callCore<MeloScenePack>('scene:export', { name, description });
+    if (!mainWindow) return { saved: false, pack };
+    const r = await dialog.showSaveDialog(mainWindow, {
+      title: '导出 .meloscene 场景包',
+      defaultPath: `${name.replace(/[\\/:*?"<>|]/g, '_') || 'meloharbor-scene'}.meloscene`,
+      filters: [{ name: '音栈场景包', extensions: ['meloscene'] }],
+    });
+    if (r.canceled || !r.filePath) return { saved: false, pack };
+    fs.writeFileSync(r.filePath, JSON.stringify(pack, null, 2), 'utf8');
+    return { saved: true, filePath: r.filePath, pack };
+  });
+
+  ipcMain.handle('scene:import', async (_ev, explicitPath?: string) => {
+    let targetPath = explicitPath;
+    if (!targetPath && mainWindow) {
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '导入 .meloscene 场景包',
+        properties: ['openFile'],
+        filters: [{ name: '音栈场景包', extensions: ['meloscene', 'json'] }],
+      });
+      if (r.canceled || r.filePaths.length === 0) return { imported: false };
+      targetPath = r.filePaths[0];
+    }
+    if (!targetPath || !fs.existsSync(targetPath)) {
+      return { imported: false, error: '文件不存在' };
+    }
+    try {
+      const pack = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as MeloScenePack;
+      const res = await callCore<{ settings: AppSettings; pack: MeloScenePack }>('scene:import', {
+        pack,
+      });
+      return { imported: true, settings: res.settings, pack: res.pack };
+    } catch (err) {
+      return { imported: false, error: (err as Error).message };
+    }
+  });
+
+  // Core Service Pass-through RPCs
+  const proxy = (ipcName: string, coreMethod: string, mapArgs?: (...args: unknown[]) => Record<string, unknown>) => {
+    ipcMain.handle(ipcName, (_ev, ...args) =>
+      callCore(coreMethod, mapArgs ? mapArgs(...args) : (args[0] as Record<string, unknown>))
+    );
+  };
+
+  proxy('library:listTracks', 'library:listTracks', (query) => ({ query }));
+  proxy('library:importPaths', 'library:importPaths', (paths) => ({ paths }));
+  proxy('library:deleteTrack', 'library:deleteTrack', (trackId) => ({ trackId }));
+  proxy('library:toggleFavorite', 'library:toggleFavorite', (trackId) => ({ trackId }));
+  proxy('library:updateTrackMeta', 'library:updateTrackMeta', (trackId, patch) => ({ trackId, patch }));
+  proxy('library:relocateMissing', 'library:relocateMissing', (searchFolder) => ({ searchFolder }));
+  proxy('library:addWatchedFolder', 'library:addWatchedFolder', (folder) => ({ folder }));
+  proxy('library:removeWatchedFolder', 'library:removeWatchedFolder', (folder) => ({ folder }));
+  proxy('library:getAcousticProfile', 'library:getAcousticProfile', (trackId) => ({ trackId }));
+  proxy('library:triggerAnalysis', 'library:triggerAnalysis', (trackIds) => ({ trackIds }));
+  proxy('library:recordPlayHistory', 'library:recordPlayHistory', (trackId, sceneUsed, listenedMs) => ({
+    trackId,
+    sceneUsed,
+    listenedMs,
+  }));
+  proxy('library:getListeningSummary', 'library:getListeningSummary');
+  proxy('library:getRecentTracks', 'library:getRecentTracks', (limit) => ({ limit }));
+
+  proxy('playlist:list', 'playlist:list');
+  proxy('playlist:create', 'playlist:create', (name, coverOverride) => ({ name, coverOverride }));
+  proxy('playlist:rename', 'playlist:rename', (playlistId, name) => ({ playlistId, name }));
+  proxy('playlist:delete', 'playlist:delete', (playlistId) => ({ playlistId }));
+  proxy('playlist:getTracks', 'playlist:getTracks', (playlistId) => ({ playlistId }));
+  proxy('playlist:addTracks', 'playlist:addTracks', (playlistId, trackIds) => ({ playlistId, trackIds }));
+  proxy('playlist:removeTrack', 'playlist:removeTrack', (playlistId, trackId) => ({ playlistId, trackId }));
+  proxy('playlist:reorderTracks', 'playlist:reorderTracks', (playlistId, orderedTrackIds) => ({
+    playlistId,
+    orderedTrackIds,
+  }));
+
+  proxy('queue:get', 'queue:get');
+  proxy('queue:setTracks', 'queue:setTracks', (trackIds, startTrackId, origin) => ({
+    trackIds,
+    startTrackId,
+    origin,
+  }));
+  proxy('queue:enqueue', 'queue:enqueue', (trackIds, mode, origin, aiProposalId) => ({
+    trackIds,
+    mode,
+    origin,
+    aiProposalId,
+  }));
+  proxy('queue:removeItem', 'queue:removeItem', (queueItemId) => ({ queueItemId }));
+  proxy('queue:reorder', 'queue:reorder', (fromIndex, toIndex) => ({ fromIndex, toIndex }));
+  proxy('queue:clear', 'queue:clear');
+  proxy('queue:setCurrent', 'queue:setCurrent', (queueItemId) => ({ queueItemId }));
+
+  proxy('lyrics:loadForTrack', 'lyrics:loadForTrack', (trackId) => ({ trackId }));
+  proxy('lyrics:searchOnlineAndSave', 'lyrics:searchOnlineAndSave', (trackId, query) => ({
+    trackId,
+    query,
+  }));
+
+  proxy('wallpaperEngine:scan', 'wallpaperEngine:scan', (customRoot) => ({ customRoot }));
+
+  // Providers (M3)
+  proxy('provider:getAccounts', 'provider:getAccounts');
+  proxy('provider:checkSession', 'provider:checkSession', (provider) => ({ provider }));
+  proxy('provider:syncPlaylists', 'provider:syncPlaylists', (provider) => ({ provider }));
+  proxy('provider:search', 'provider:search', (query, providers) => ({ query, providers }));
+  proxy('provider:resolveStream', 'provider:resolveStream', (trackId, playbackEpoch) => ({
+    trackId,
+    playbackEpoch,
+  }));
+  proxy('provider:logout', 'provider:logout', (provider) => ({ provider }));
+
+  ipcMain.handle('provider:openLogin', async (_ev, provider: ProviderId) => {
+    await openIsolatedProviderLogin(provider, mainWindow, vault);
+    return callCore<ProviderAccountStatus>('provider:checkSession', { provider });
+  });
+
+  // AI DJ 2.0 (M4)
+  ipcMain.handle('ai:setApiKey', async (_ev, apiKey: string) => {
+    vault.setAiApiKey(apiKey);
+    const hasApiKey = vault.hasAiApiKey();
+    const cur = await callCore<AppSettings>('settings:get');
+    await callCore('settings:update', { patch: { ai: { ...cur.ai, hasApiKey } } });
+    return { saved: true, hasApiKey };
+  });
+
+  ipcMain.handle('ai:clearApiKey', async () => {
+    vault.setAiApiKey('');
+    const cur = await callCore<AppSettings>('settings:get');
+    await callCore('settings:update', { patch: { ai: { ...cur.ai, hasApiKey: false } } });
+  });
+
+  ipcMain.handle('ai:updateConfig', async (_ev, patch: Partial<AppSettings['ai']>) => {
+    const cur = await callCore<AppSettings>('settings:get');
+    const updated = await callCore<AppSettings>('settings:update', {
+      patch: { ai: { ...cur.ai, ...patch, hasApiKey: vault.hasAiApiKey() } },
+    });
+    return updated.ai;
+  });
+
+  proxy('ai:requestProposal', 'ai:requestProposal', (prompt, currentTrackId, queueEpoch) => ({
+    prompt,
+    currentTrackId,
+    queueEpoch,
+  }));
+  proxy('ai:applyProposal', 'ai:applyProposal', (proposalId, selectedTrackIds, expectedQueueEpoch) => ({
+    proposalId,
+    selectedTrackIds,
+    expectedQueueEpoch,
+  }));
+  proxy('ai:undoProposal', 'ai:undoProposal', (proposalId) => ({ proposalId }));
+  proxy('ai:invalidateProposals', 'ai:invalidateProposals', (newQueueEpoch) => ({ newQueueEpoch }));
+
+  // Sleep Timer
+  ipcMain.handle('sleepTimer:set', (_ev, config) => configureSleepTimer(config));
+  ipcMain.handle('sleepTimer:get', () => sleepTimerState);
+}
+
+app.on('child-process-gone', (_ev, details) => {
+  if (isQuitting) return;
+  if (details.type === 'GPU') {
+    crashRecoveryCount += 1;
+    broadcastToMain('system:gpuReset', { count: crashRecoveryCount, reason: details.reason });
+  }
+});
+
+app.whenReady().then(async () => {
+  vault = new DpapiCredentialVault(app.getPath('userData'), safeStorage);
+
+  // Register capability-token secured meloharbor-local:// protocol with Range 206 support
+  protocol.handle(LOCAL_PROTOCOL_SCHEME, (request) =>
+    handleLocalProtocolRequest(request, protocolPolicy)
+  );
+
+  nativeCtrl = new WindowsNativeController({
+    onShowMain: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.show();
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.focus();
+      }
+    },
+    onPlaybackCommand: (cmd) => broadcastToMain('playback:command', { command: cmd }),
+    onToggleMiniCapsule: () => {
+      toggleMiniCapsuleWindow();
+    },
+    onToggleDesktopLyrics: () => {
+      toggleDesktopLyricsWindow();
+    },
+    onToggleDesktopLyricsLock: () => {
+      applyDesktopLyricsLock(!desktopLyricsLocked);
+    },
+    onQuit: () => {
+      isQuitting = true;
+      app.quit();
+    },
+    onSystemSuspend: () => {
+      broadcastToMain('system:powerState', { suspended: true });
+    },
+    onSystemResume: () => {
+      broadcastToMain('system:powerState', { suspended: false });
+    },
+  });
+
+  registerIpcHandlers();
+  await detectGpuCapabilities();
+  await spawnCoreService();
+  await initCoreService();
+
+  mainWindow = createMainWindow();
+  nativeCtrl.setupTray();
+  nativeCtrl.attachPowerMonitor();
+
+  const settings = await callCore<AppSettings>('settings:get');
+  nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
+  desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
+});
+
+app.on('before-quit', async () => {
+  isQuitting = true;
+  if (sleepTimerHandle) clearTimeout(sleepTimerHandle);
+  nativeCtrl?.dispose();
+  if (coreProc) {
+    try {
+      await callCore('shutdown');
+    } catch {
+      // ignore
+    }
+    coreProc.kill();
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});

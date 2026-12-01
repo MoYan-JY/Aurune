@@ -1,0 +1,8 @@
+{
+  "name": "meloharbor",
+  "productName": "音栈 MeloHarbor",
+  "version": "1.0.0",
+  "description": "音栈 MeloHarbor v1.0 旗舰版 — 沉浸式无损桌面音乐播放器",
+  "author": "MeloHarbor",
+  "main": "desktop/main.cjs"
+}

@@ -1,0 +1,387 @@
+import type {
+  ParsedLyrics,
+  PlayabilityState,
+  ProviderAccountStatus,
+  ProviderStreamResolution,
+  Track,
+} from '@meloharbor/shared';
+import type { MusicProvider, ProviderCredential, ProviderPlaylistPayload } from './types.js';
+
+const USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+
+function extractCookieValue(cookieHeader: string, key: string): string | null {
+  const m = new RegExp(`(?:^|;\\s*)${key}=([^;]+)`).exec(cookieHeader);
+  return m ? decodeURIComponent(m[1]) : null;
+}
+
+async function fetchQqJson<T>(
+  url: string,
+  cred: ProviderCredential | null,
+  options?: { method?: 'GET' | 'POST'; jsonBody?: unknown; timeoutMs?: number }
+): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), options?.timeoutMs ?? 9000);
+  try {
+    const headers: Record<string, string> = {
+      'User-Agent': USER_AGENT,
+      Referer: 'https://y.qq.com/',
+      Origin: 'https://y.qq.com',
+    };
+    if (cred?.cookieHeader) {
+      headers.Cookie = cred.cookieHeader;
+    }
+    if (options?.jsonBody) {
+      headers['Content-Type'] = 'application/json; charset=utf-8';
+    }
+    const res = await fetch(url, {
+      method: options?.method ?? 'GET',
+      headers,
+      body: options?.jsonBody ? JSON.stringify(options.jsonBody) : undefined,
+      signal: ctrl.signal,
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as T;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export class QQMusicProvider implements MusicProvider {
+  public readonly id = 'qq' as const;
+  public readonly displayName = 'QQ 音乐';
+  public readonly loginUrl = 'https://y.qq.com/';
+  public readonly cookieDomains = ['.y.qq.com', '.qq.com', 'y.qq.com'];
+  public readonly authCookieNames = ['qm_keyst', 'qqmusic_key', 'uin'];
+  public readonly desktopCapabilityNote =
+    '使用用户自有 QQ 音乐账号微信/QQ 扫码网页授权（独立 Partition + Windows DPAPI 加密）；支持绿钻/超级会员权益识别与 QRC/LRC 歌词，严格遵守版权与试听边界。';
+
+  public getExternalTrackUrl(nativeId: string): string {
+    return `https://y.qq.com/n/ryqq/songDetail/${encodeURIComponent(nativeId)}`;
+  }
+
+  public async checkAccount(
+    cred: ProviderCredential | null,
+    accountEpoch: number
+  ): Promise<ProviderAccountStatus> {
+    const base: ProviderAccountStatus = {
+      provider: 'qq',
+      loggedIn: false,
+      accountEpoch,
+      userId: null,
+      nickname: null,
+      avatarUrl: null,
+      isVip: false,
+      vipLevel: 0,
+      vipLabel: null,
+      expiresAt: null,
+      lastCheckedAt: new Date().toISOString(),
+      lastError: null,
+      desktopCapabilityNote: this.desktopCapabilityNote,
+    };
+
+    if (!cred?.cookieHeader) return base;
+    const qmKey =
+      extractCookieValue(cred.cookieHeader, 'qm_keyst') ||
+      extractCookieValue(cred.cookieHeader, 'qqmusic_key');
+    const rawUin =
+      extractCookieValue(cred.cookieHeader, 'uin') ||
+      extractCookieValue(cred.cookieHeader, 'wxuin') ||
+      cred.userId;
+
+    if (!qmKey || !rawUin) return base;
+    const uin = rawUin.replace(/^[o0]+/i, '');
+
+    try {
+      const res = await fetchQqJson<{
+        code?: number;
+        data?: {
+          creator?: {
+            nick?: string;
+            headpic?: string;
+            lvinfo?: Array<{ name?: string }>;
+          };
+        };
+      }>(
+        `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&cid=205360838&userid=${encodeURIComponent(uin)}&reqfrom=1`,
+        cred
+      );
+
+      if (res.code !== 0 && !res.data?.creator) {
+        return {
+          ...base,
+          loggedIn: true,
+          userId: uin,
+          nickname: `QQ 音乐用户`,
+          vipLabel: '已授权会话',
+        };
+      }
+
+      const lvNames = (res.data?.creator?.lvinfo ?? []).map((x) => x.name ?? '').join(' ');
+      const isVip = /绿钻|超级会员|vip|svip/i.test(lvNames);
+      return {
+        ...base,
+        loggedIn: true,
+        userId: uin,
+        nickname: res.data?.creator?.nick || 'QQ 音乐用户',
+        avatarUrl: res.data?.creator?.headpic ?? null,
+        isVip,
+        vipLevel: isVip ? 1 : 0,
+        vipLabel: isVip ? '豪华绿钻 / SVIP' : '普通账号',
+      };
+    } catch (err) {
+      return {
+        ...base,
+        loggedIn: Boolean(qmKey && uin),
+        userId: uin,
+        nickname: 'QQ 音乐用户',
+        lastError: `权益探针网络受限：${(err as Error).message}`,
+      };
+    }
+  }
+
+  public async fetchUserPlaylists(cred: ProviderCredential): Promise<ProviderPlaylistPayload[]> {
+    const status = await this.checkAccount(cred, 0);
+    if (!status.loggedIn || !status.userId) {
+      throw new Error('QQ 音乐账号未登录或会话已失效');
+    }
+
+    try {
+      const res = await fetchQqJson<{
+        code?: number;
+        data?: {
+          mydiss?: {
+            list?: Array<{
+              dissid?: string | number;
+              title?: string;
+              picurl?: string;
+              isshow?: number;
+            }>;
+          };
+        };
+      }>(
+        `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&cid=205360838&userid=${encodeURIComponent(status.userId)}&reqfrom=1`,
+        cred
+      );
+
+      const lists = res.data?.mydiss?.list ?? [];
+      return lists.slice(0, 15).map((item) => {
+        const pid = String(item.dissid ?? '');
+        return {
+          playlist: {
+            playlistId: `qq_pl_${pid}`,
+            kind: 'provider_synced',
+            provider: 'qq',
+            providerPlaylistId: pid,
+            name: item.title || 'QQ 音乐歌单',
+            description: null,
+            coverOverride: item.picurl ?? null,
+            isPrivate: Number(item.isshow ?? 1) === 0,
+          },
+          tracks: [],
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  public async searchTracks(
+    query: string,
+    cred: ProviderCredential | null,
+    limit = 20
+  ): Promise<Array<Omit<Track, 'addedAt' | 'dedupeKey'>>> {
+    try {
+      const res = await fetchQqJson<{
+        code?: number;
+        req?: {
+          data?: {
+            body?: {
+              song?: {
+                list?: Array<{
+                  mid: string;
+                  title: string;
+                  singer?: Array<{ name: string }>;
+                  album?: { name?: string; mid?: string };
+                  interval?: number;
+                  pay?: { pay_play?: number };
+                  file?: { size_flac?: number };
+                }>;
+              };
+            };
+          };
+        };
+      }>('https://u.y.qq.com/cgi-bin/musicu.fcg', cred, {
+        method: 'POST',
+        jsonBody: {
+          req: {
+            module: 'music.search.SearchCgiService',
+            method: 'DoSearchForQQMusicDesktop',
+            param: {
+              query,
+              num_per_page: limit,
+              page_num: 1,
+              search_type: 0,
+            },
+          },
+        },
+      });
+
+      const list = res.req?.data?.body?.song?.list ?? [];
+      return list.map((s) => {
+        const payPlay = Number(s.pay?.pay_play ?? 0) === 1;
+        const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
+        const albumMid = s.album?.mid;
+        return {
+          trackId: `qq:${s.mid}`,
+          source: 'qq',
+          nativeId: s.mid,
+          filePath: null,
+          contentFingerprint: null,
+          title: s.title || '未知曲目',
+          artist: (s.singer ?? []).map((x) => x.name).join(' / ') || '未知歌手',
+          album: s.album?.name || 'QQ 音乐',
+          discNumber: 1,
+          trackNumber: 0,
+          durationMs: Math.round(Number(s.interval ?? 0) * 1000),
+          audioSpec: {
+            codec: (s.file?.size_flac ?? 0) > 0 ? 'FLAC' : 'MP3',
+            lossless: (s.file?.size_flac ?? 0) > 0,
+          },
+          coverCacheKey: albumMid
+            ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+            : null,
+          lyricRef: `provider:qq:${s.mid}`,
+          playability,
+          playabilityReason: payPlay ? '需 QQ 音乐豪华绿钻 / SVIP 权益' : null,
+          externalUrl: this.getExternalTrackUrl(s.mid),
+          isFavorite: false,
+          folderPath: null,
+          providerMeta: { songmid: s.mid, albumMid },
+        };
+      });
+    } catch {
+      return [];
+    }
+  }
+
+  public async resolveStream(
+    nativeId: string,
+    cred: ProviderCredential | null
+  ): Promise<ProviderStreamResolution> {
+    const externalUrl = this.getExternalTrackUrl(nativeId);
+    const uin =
+      (cred?.cookieHeader && extractCookieValue(cred.cookieHeader, 'uin'))?.replace(/^[o0]+/i, '') ||
+      '0';
+
+    try {
+      const res = await fetchQqJson<{
+        code?: number;
+        req_0?: {
+          data?: {
+            sip?: string[];
+            midurlinfo?: Array<{
+              purl?: string;
+              trybegin?: number;
+              tryend?: number;
+            }>;
+          };
+        };
+      }>('https://u.y.qq.com/cgi-bin/musicu.fcg', cred, {
+        method: 'POST',
+        jsonBody: {
+          req_0: {
+            module: 'vkey.GetVkeyServer',
+            method: 'CgiGetVkey',
+            param: {
+              guid: '10000',
+              songmid: [nativeId],
+              songtype: [0],
+              uin,
+              loginflag: cred?.cookieHeader ? 1 : 0,
+              platform: '20',
+            },
+          },
+        },
+      });
+
+      const info = res.req_0?.data?.midurlinfo?.[0];
+      const sip = res.req_0?.data?.sip?.[0] || 'https://ws.stream.qqmusic.qq.com/';
+      if (!info?.purl) {
+        return {
+          trackId: `qq:${nativeId}`,
+          provider: 'qq',
+          url: null,
+          playability: 'vip_required',
+          reason: '需 QQ 音乐绿钻 / 超级会员权益或受版权限制',
+          externalUrl,
+          isTrial: false,
+        };
+      }
+
+      const fullUrl = `${sip.replace(/^http:\/\//i, 'https://')}${info.purl}`;
+      if (info.tryend && info.tryend > (info.trybegin ?? 0)) {
+        return {
+          trackId: `qq:${nativeId}`,
+          provider: 'qq',
+          url: fullUrl,
+          playability: 'trial_only',
+          reason: '平台仅开放试听片段（需豪华绿钻整曲权益）',
+          externalUrl,
+          isTrial: true,
+          trialDurationMs: Math.max(30_000, info.tryend - (info.trybegin ?? 0)),
+        };
+      }
+
+      return {
+        trackId: `qq:${nativeId}`,
+        provider: 'qq',
+        url: fullUrl,
+        playability: 'playable',
+        externalUrl,
+        isTrial: false,
+        audioSpec: { codec: 'M4A', lossless: false },
+        expiresAt: Date.now() + 15 * 60 * 1000,
+      };
+    } catch (err) {
+      return {
+        trackId: `qq:${nativeId}`,
+        provider: 'qq',
+        url: null,
+        playability: 'unavailable',
+        reason: `QQ 音乐音源请求失败：${(err as Error).message}`,
+        externalUrl,
+        isTrial: false,
+      };
+    }
+  }
+
+  public async fetchLyrics(
+    nativeId: string,
+    cred: ProviderCredential | null
+  ): Promise<ParsedLyrics | null> {
+    try {
+      const res = await fetchQqJson<{
+        lyric?: string;
+        trans?: string;
+      }>(
+        `https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid=${encodeURIComponent(nativeId)}&format=json&nobase64=1`,
+        cred
+      );
+      if (!res.lyric) return null;
+      return {
+        format: 'lrc',
+        offsetMs: 0,
+        lines: [],
+        sourceLabel: 'QQ 音乐歌词',
+        raw: JSON.stringify({
+          primary: res.lyric,
+          translation: res.trans ?? null,
+          hintFormat: 'lrc',
+        }),
+      };
+    } catch {
+      return null;
+    }
+  }
+}

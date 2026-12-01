@@ -1,0 +1,133 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { createRequire } from 'node:module';
+import { generateWindowsIcon } from './generate-icon.mjs';
+
+const require = createRequire(import.meta.url);
+const rootDir = process.cwd();
+const stageDir = path.join(rootDir, 'build', 'stage-app');
+const releaseDir = path.join(rootDir, 'release');
+const iconIco = path.join(rootDir, 'build', 'icon.ico');
+const iconPng = path.join(rootDir, 'assets', 'brand', 'meloharbor-icon-256.png');
+
+// Read exact installed Electron version so electron-builder uses the exact same runtime
+const electronPkg = require('electron/package.json');
+const electronVersion = electronPkg.version;
+console.log(`[pack] Staging MeloHarbor v1.0.0 for Electron ${electronVersion}`);
+
+// 1. Generate original MeloHarbor golden mountain-beacon icon (.ico + .png)
+generateWindowsIcon(iconIco, iconPng);
+
+// 2. Prepare clean zero-symlink app stage directory
+fs.rmSync(stageDir, { recursive: true, force: true });
+fs.mkdirSync(path.join(stageDir, 'desktop'), { recursive: true });
+fs.mkdirSync(releaseDir, { recursive: true });
+
+fs.copyFileSync(path.join(rootDir, 'apps/desktop/dist/main.cjs'), path.join(stageDir, 'desktop/main.cjs'));
+fs.copyFileSync(path.join(rootDir, 'apps/desktop/dist/preload.cjs'), path.join(stageDir, 'desktop/preload.cjs'));
+
+fs.writeFileSync(
+  path.join(stageDir, 'package.json'),
+  JSON.stringify(
+    {
+      name: 'meloharbor',
+      productName: '音栈 MeloHarbor',
+      version: '1.0.0',
+      description: '音栈 MeloHarbor v1.0 旗舰版 — 沉浸式无损桌面音乐播放器',
+      author: 'MeloHarbor',
+      main: 'desktop/main.cjs',
+    },
+    null,
+    2
+  )
+);
+
+// 3. Write electron-builder config (outputs BOTH NSIS Setup EXE + Green Portable ZIP!)
+const ebConfig = {
+  appId: 'com.meloharbor.player',
+  productName: 'MeloHarbor',
+  copyright: 'Copyright © 2026 MeloHarbor',
+  electronVersion,
+  directories: {
+    app: stageDir,
+    output: releaseDir,
+  },
+  asar: true,
+  files: ['desktop/**/*', 'package.json'],
+  extraResources: [
+    { from: path.join(rootDir, 'apps/core-service/dist'), to: 'core-service' },
+    { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer' },
+    { from: path.join(rootDir, 'assets'), to: 'assets' },
+  ],
+  win: {
+    icon: iconIco,
+    target: [
+      { target: 'nsis', arch: ['x64'] },
+      { target: 'zip', arch: ['x64'] },
+    ],
+    artifactName: 'MeloHarbor-${version}-Windows-Portable.${ext}',
+  },
+  nsis: {
+    oneClick: false,
+    allowToChangeInstallationDirectory: true,
+    perMachine: false,
+    createDesktopShortcut: true,
+    createStartMenuShortcut: true,
+    shortcutName: '音栈 MeloHarbor',
+    uninstallDisplayName: '音栈 MeloHarbor 1.0.0',
+    deleteAppDataOnUninstall: false,
+    artifactName: 'MeloHarbor-Setup-${version}.${ext}',
+    installerIcon: iconIco,
+    uninstallerIcon: iconIco,
+  },
+};
+
+const ebConfigPath = path.join(rootDir, 'build', 'electron-builder.json');
+fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2));
+
+// 4. Invoke electron-builder via Node directly (100% immune to spaces in workspace path)
+const builderCli = require.resolve('electron-builder/cli.js');
+const res = spawnSync(
+  process.execPath,
+  [builderCli, '--win', '--x64', '--config', ebConfigPath, '--publish', 'never'],
+  {
+    stdio: 'inherit',
+    env: {
+      ...process.env,
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false',
+    },
+  }
+);
+
+if (res.status !== 0) {
+  console.error(`[pack] electron-builder failed with exit code ${res.status}`);
+  process.exit(res.status ?? 1);
+}
+
+// 5. Compute SHA-256 verification report for both deliverables
+const artifacts = [
+  'MeloHarbor-Setup-1.0.0.exe',
+  'MeloHarbor-1.0.0-Windows-Portable.zip',
+];
+
+const hashLines = [];
+for (const name of artifacts) {
+  const full = path.join(releaseDir, name);
+  if (!fs.existsSync(full)) {
+    throw new Error(`Expected release artifact missing: ${full}`);
+  }
+  const stat = fs.statSync(full);
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex').toUpperCase();
+  hashLines.push(`${hash}  ${name}  (${(stat.size / (1024 * 1024)).toFixed(2)} MB)`);
+  console.log(`[SHA-256] ${hash}  ${name}  (${(stat.size / (1024 * 1024)).toFixed(2)} MB)`);
+}
+
+const sumsPath = path.join(releaseDir, 'SHA256SUMS.txt');
+fs.writeFileSync(
+  sumsPath,
+  `# 音栈 MeloHarbor v1.0.0 Windows 双轨发版 SHA-256 校验清单\n# 生成时间: ${new Date().toISOString()}\n\n${hashLines.join('\n')}\n`,
+  'utf8'
+);
+console.log(`[pack] SHA-256 report written to ${sumsPath}`);

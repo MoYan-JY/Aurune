@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' meloharbor-local: https: data: blob:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' meloharbor-local: https: data: blob:; media-src 'self' meloharbor-local: https: http: blob: data:; connect-src 'self' meloharbor-local: https: http: ws:;"
+    />
+    <title>音栈 MeloHarbor</title>
+    <style>
+      html,
+      body,
+      #root {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+        color: #f3edde;
+        font-family: 'Microsoft YaHei UI', 'Segoe UI', system-ui, sans-serif;
+        user-select: none;
+        -webkit-font-smoothing: antialiased;
+      }
+
+      /* Ultra-fast <300ms inline Mountain-Beacon Splash Shell (zero JS wait) */
+      #mh-boot-splash {
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        background: radial-gradient(circle at 52% 40%, #152734 0%, #0a141d 55%, #060b10 100%);
+        transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1), visibility 520ms;
+        cursor: pointer;
+      }
+      #mh-boot-splash.mh-hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .mh-splash-mark {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        animation: mhSplashRise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      .mh-splash-wordmark {
+        font-family: Georgia, 'Times New Roman', serif;
+        font-size: 64px;
+        letter-spacing: 2px;
+        color: #f5e9d2;
+        margin: 12px 0 6px;
+        text-shadow: 0 6px 28px rgba(232, 195, 144, 0.25);
+      }
+      .mh-splash-cn {
+        font-size: 16px;
+        letter-spacing: 12px;
+        text-indent: 12px;
+        color: #b4cbc9;
+      }
+      @keyframes mhSplashRise {
+        from {
+          opacity: 0;
+          transform: translateY(16px) scale(0.98);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      // Overlay transparent windows (#desktop-lyrics, #mini-capsule) never show full-window splash
+      if (location.hash === '#desktop-lyrics' || location.hash === '#mini-capsule') {
+        document.documentElement.dataset.overlay = location.hash.slice(1);
+      }
+    </script>
+    <div id="mh-boot-splash" onclick="this.classList.add('mh-hidden')">
+      <div class="mh-splash-mark">
+        <svg width="86" height="58" viewBox="0 0 74 52" fill="none" aria-hidden="true">
+          <path
+            d="M1,49 L24,3 L44,42 L56,19 L72,49"
+            stroke="#E8C390"
+            stroke-width="3.6"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+          <circle cx="24" cy="3" r="2.2" fill="#FFF3D7" />
+        </svg>
+        <div class="mh-splash-wordmark">MeloHarbor</div>
+        <div class="mh-splash-cn">音 栈</div>
+      </div>
+    </div>
+    <script>
+      if (document.documentElement.dataset.overlay) {
+        var sp = document.getElementById('mh-boot-splash');
+        if (sp) sp.remove();
+      }
+    </script>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

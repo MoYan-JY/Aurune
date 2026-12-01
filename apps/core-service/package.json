@@ -1,0 +1,18 @@
+{
+  "name": "@meloharbor/core-service",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "dependencies": {
+    "@meloharbor/shared": "workspace:*",
+    "@meloharbor/library": "workspace:*",
+    "@meloharbor/audio-analysis": "workspace:*",
+    "@meloharbor/providers": "workspace:*",
+    "@meloharbor/ai-dj": "workspace:*"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

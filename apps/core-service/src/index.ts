@@ -1,0 +1,808 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import type {
+  AppSettings,
+  CoreEventMessage,
+  CoreRpcRequest,
+  CoreRpcResponse,
+  MeloScenePack,
+  ParsedLyrics,
+  ProviderId,
+  QueueOrigin,
+  SceneId,
+  TrackMetadataPatch,
+} from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import {
+  LibraryDatabase,
+  LibraryScanner,
+  LibrarySearchIndex,
+  autoParseLyrics,
+  getDefaultV0SessionPath,
+  loadLyricsFromFile,
+  parseV0SessionXml,
+  relocateMissingTracks,
+  scanWallpaperEngineProjects,
+  searchOnlineLyrics,
+} from '@meloharbor/library';
+import { analyzeTrackFile } from '@meloharbor/audio-analysis';
+import {
+  ProviderGateway,
+  type CredentialVaultPort,
+  type ProviderCredential,
+} from '@meloharbor/providers';
+import { AiDjService } from '@meloharbor/ai-dj';
+
+interface ParentPortLike {
+  on(event: 'message', listener: (ev: { data: unknown }) => void): void;
+  postMessage(message: unknown): void;
+}
+
+const parentPort = (process as unknown as { parentPort?: ParentPortLike }).parentPort;
+
+let db: LibraryDatabase;
+let scanner: LibraryScanner;
+let searchIndex: LibrarySearchIndex;
+let gateway: ProviderGateway;
+let aiDj: AiDjService;
+let userDataDir = '';
+let builtinAssetsDir = '';
+let analysisRunning = false;
+const analysisQueue: string[] = [];
+
+// Reverse RPC to Main process (for DPAPI vault & protocol allowlist updates)
+const pendingMainRequests = new Map<
+  string,
+  { resolve: (val: unknown) => void; reject: (err: Error) => void }
+>();
+
+function callMain<T>(method: string, params?: unknown): Promise<T> {
+  if (!parentPort) return Promise.reject(new Error('No parentPort available'));
+  const id = `core_${crypto.randomUUID()}`;
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingMainRequests.delete(id);
+      reject(new Error(`Main RPC timeout: ${method}`));
+    }, 15_000);
+    pendingMainRequests.set(id, {
+      resolve: (val) => {
+        clearTimeout(timer);
+        resolve(val as T);
+      },
+      reject: (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    });
+    parentPort.postMessage({ __reverseRpc: true, id, method, params });
+  });
+}
+
+function emitEvent(event: string, payload: unknown): void {
+  const msg: CoreEventMessage = { event, payload };
+  parentPort?.postMessage({ __event: true, ...msg });
+}
+
+async function allowPathsInProtocol(pathsToAllow: Array<string | null | undefined>, isDir = false): Promise<void> {
+  const clean = pathsToAllow.filter((p): p is string => Boolean(p && !p.startsWith('http')));
+  if (clean.length === 0) return;
+  try {
+    await callMain('protocol:allow', { paths: clean, isDir });
+  } catch {
+    // Non-fatal in isolated tests
+  }
+}
+
+async function runBackgroundAnalysisLoop(): Promise<void> {
+  if (analysisRunning) return;
+  analysisRunning = true;
+  try {
+    const totalInitial = analysisQueue.length;
+    let doneCount = 0;
+    while (analysisQueue.length > 0) {
+      const trackId = analysisQueue.shift()!;
+      const track = db.getTrackById(trackId);
+      if (!track) continue;
+
+      const existing = db.getAcousticProfile(trackId);
+      if (!existing) {
+        let lyricLineCount = 0;
+        if (track.lyricRef && fs.existsSync(track.lyricRef)) {
+          const parsed = loadLyricsFromFile(track.lyricRef);
+          lyricLineCount = parsed?.lines.length ?? 0;
+        }
+        const profile = analyzeTrackFile(track, {
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          hasSyncedLyrics: lyricLineCount > 0,
+          lyricLineCount,
+        });
+        db.upsertAcousticProfile(profile);
+      }
+
+      doneCount += 1;
+      emitEvent('analysis:progress', {
+        analyzed: doneCount,
+        total: Math.max(totalInitial, doneCount + analysisQueue.length),
+        currentTrackTitle: track.title,
+        done: analysisQueue.length === 0,
+      });
+
+      // Single-core idle throttle: yield 35ms between tracks so playback & UI stay locked at 60fps
+      await new Promise((r) => setTimeout(r, 35));
+    }
+  } finally {
+    analysisRunning = false;
+  }
+}
+
+function enqueueAcousticAnalysis(trackIds?: string[]): number {
+  const targetIds =
+    trackIds && trackIds.length > 0
+      ? trackIds
+      : db
+          .listTracks()
+          .tracks.filter((t) => !db.getAcousticProfile(t.trackId))
+          .map((t) => t.trackId);
+
+  let queued = 0;
+  for (const id of targetIds) {
+    if (!analysisQueue.includes(id)) {
+      analysisQueue.push(id);
+      queued += 1;
+    }
+  }
+  if (analysisQueue.length > 0) {
+    void runBackgroundAnalysisLoop();
+  }
+  return queued;
+}
+
+async function initCore(params: {
+  userDataDir: string;
+  builtinAssetsDir: string;
+  skipV0Migration?: boolean;
+  v0SessionPathOverride?: string;
+}): Promise<{ settings: AppSettings; trackCount: number; migratedV0: boolean }> {
+  userDataDir = params.userDataDir;
+  builtinAssetsDir = params.builtinAssetsDir;
+
+  const dbPath = path.join(userDataDir, 'meloharbor.db');
+  const coverCacheDir = path.join(userDataDir, 'covers');
+  db = new LibraryDatabase(dbPath);
+  scanner = new LibraryScanner(db, coverCacheDir);
+  searchIndex = new LibrarySearchIndex();
+
+  await allowPathsInProtocol([coverCacheDir, builtinAssetsDir], true);
+
+  const vaultPort: CredentialVaultPort = {
+    getCredential: (provider) => callMain<ProviderCredential | null>('vault:getProvider', { provider }),
+    saveCredential: (cred) => callMain<void>('vault:saveProvider', { cred }),
+    deleteCredential: (provider) => callMain<void>('vault:deleteProvider', { provider }),
+    clearSessionPartition: (provider) => callMain<void>('vault:clearPartition', { provider }),
+  };
+
+  gateway = new ProviderGateway(vaultPort, {
+    getAccountEpoch: (p) => db.getAccountEpoch(p),
+    bumpAccountEpoch: (p) => db.bumpAccountEpoch(p),
+    getTrackById: (id) => db.getTrackById(id),
+    upsertTrack: (t) => db.upsertTrack(t),
+    createPlaylist: (args) => db.createPlaylist(args),
+    replacePlaylistTracks: (pid, tids) => db.replacePlaylistTracks(pid, tids),
+    purgeProviderData: (p) => db.purgeProviderData(p),
+  });
+
+  aiDj = new AiDjService({
+    listAllTracks: () => db.listTracks().tracks,
+    getTrackById: (id) => db.getTrackById(id),
+    getAcousticProfile: (id) => db.getAcousticProfile(id),
+    listAllAcousticProfiles: () => db.listAllAcousticProfiles(),
+    getQueueSnapshot: () => db.getQueueSnapshot(),
+    enqueueTracks: (ids, mode, origin, propId, opts) =>
+      db.enqueueTracks(ids, mode, origin, propId, opts),
+    removeQueueItemsByProposal: (propId) => db.removeQueueItemsByProposal(propId),
+  });
+
+  let settings = db.getSettings();
+  let migratedV0 = false;
+
+  // T0.4 Lossless READ-ONLY migration from legacy %LOCALAPPDATA%\NightListeningDesk\session.xml
+  if (!settings.migratedFromV0 && !params.skipV0Migration) {
+    const v0Path = params.v0SessionPathOverride || getDefaultV0SessionPath();
+    const demoDir = path.join(builtinAssetsDir, 'media');
+    const mig = parseV0SessionXml(v0Path, { fallbackDemoDir: demoDir });
+    if (mig.found) {
+      const existingFiles = mig.trackPaths.filter((p) => fs.existsSync(p));
+      if (existingFiles.length > 0) {
+        const res = await scanner.importPaths(existingFiles);
+        const importedIds = res.tracks.map((t) => t.trackId);
+        let startTrackId: string | null = null;
+        if (mig.lastTrackPath) {
+          const matched = db.getTrackByFilePath(mig.lastTrackPath);
+          startTrackId = matched?.trackId ?? importedIds[0] ?? null;
+        }
+        if (importedIds.length > 0 && db.getQueueSnapshot().items.length === 0) {
+          db.setQueueTracks(importedIds, startTrackId, 'manual');
+        }
+        settings = db.updateSettings({
+          visual: { ...settings.visual, ...mig.settingsPatch.visual },
+          audio: { ...settings.audio, ...mig.settingsPatch.audio },
+          playback: {
+            ...settings.playback,
+            currentTrackId: startTrackId,
+            positionSec: mig.resumePositionSec,
+          },
+          migratedFromV0: true,
+        });
+      } else {
+        settings = db.updateSettings({
+          visual: { ...settings.visual, ...mig.settingsPatch.visual },
+          audio: { ...settings.audio, ...mig.settingsPatch.audio },
+          migratedFromV0: true,
+        });
+      }
+      migratedV0 = true;
+    } else {
+      settings = db.updateSettings({ migratedFromV0: true });
+    }
+  }
+
+  // Ensure built-in original MeloHarbor demo tracks are present on first boot
+  const currentLib = db.listTracks();
+  if (currentLib.total === 0) {
+    const demoMediaDir = path.join(builtinAssetsDir, 'media');
+    if (fs.existsSync(demoMediaDir)) {
+      const imported = await scanner.importPaths([demoMediaDir]);
+      // Annotate built-in demo tracks with clean original MeloHarbor metadata
+      for (const tr of imported.tracks) {
+        if (tr.title === '灯塔来信' || tr.title === '薄暮航线' || tr.title === '山涧回声') {
+          db.updateTrackMetadata(tr.trackId, {
+            artist: 'MeloHarbor 原创器乐',
+            album: '港湾来信 · 演示专辑',
+          });
+        }
+      }
+      const updatedTracks = db.listTracks().tracks;
+      const lighthouse = updatedTracks.find((t) => t.title === '灯塔来信') ?? updatedTracks[0];
+      if (updatedTracks.length > 0) {
+        db.setQueueTracks(
+          updatedTracks.map((t) => t.trackId),
+          lighthouse?.trackId ?? null,
+          'manual'
+        );
+      }
+    }
+  }
+
+  // Refresh local missing statuses & allowlist all existing local files + custom backdrop
+  db.refreshLocalMissingStatuses();
+  const allTracks = db.listTracks().tracks;
+  searchIndex.indexTracks(allTracks);
+  await allowPathsInProtocol([
+    ...allTracks.map((t) => t.filePath),
+    ...allTracks.map((t) => t.coverCacheKey),
+    settings.visual.backdropPath || null,
+  ]);
+
+  // Activate watched folders
+  for (const folder of settings.desktop.watchedFolders) {
+    scanner.watchFolder(folder, () => emitEvent('library:changed', {}));
+  }
+
+  // Kick off low-priority background acoustic analysis for unanalyzed tracks
+  enqueueAcousticAnalysis();
+
+  return {
+    settings: db.getSettings(),
+    trackCount: allTracks.length,
+    migratedV0,
+  };
+}
+
+async function handleRpc(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
+  switch (method) {
+    case 'init':
+      return initCore(params as Parameters<typeof initCore>[0]);
+
+    case 'settings:get':
+      return db.getSettings();
+
+    case 'settings:update': {
+      const patch = params.patch as Partial<AppSettings>;
+      const updated = db.updateSettings(patch);
+      if (updated.visual.backdropPath) {
+        await allowPathsInProtocol([updated.visual.backdropPath]);
+      }
+      return updated;
+    }
+
+    case 'scene:export': {
+      const name = String(params.name || '我的音栈氛围');
+      const description = params.description ? String(params.description) : undefined;
+      const settings = db.getSettings();
+      // Strictly strip local private paths & account data — zero privacy leakage!
+      const { backdropPath, ...safeVisual } = settings.visual;
+      const pack: MeloScenePack = {
+        format: 'meloharbor.scene',
+        version: '1.0',
+        name,
+        description,
+        createdAt: new Date().toISOString(),
+        visual: {
+          ...safeVisual,
+          backdropType:
+            safeVisual.backdropType === 'builtin_video' ? 'builtin_video' : 'builtin_harbor',
+          backdropHint: backdropPath ? path.basename(backdropPath) : undefined,
+        },
+        eqPreset: settings.audio.eqPreset,
+        eqBands: settings.audio.eqBands,
+      };
+      return pack;
+    }
+
+    case 'scene:import': {
+      const pack = params.pack as MeloScenePack;
+      if (!pack || pack.format !== 'meloharbor.scene' || !pack.visual) {
+        throw new Error('无效的 .meloscene 场景包格式');
+      }
+      const current = db.getSettings();
+      const nextVisual = {
+        ...current.visual,
+        ...pack.visual,
+        backdropPath: '', // Never blindly trust external absolute paths
+        backdropType:
+          pack.visual.backdropType === 'builtin_video'
+            ? ('builtin_video' as const)
+            : ('builtin_harbor' as const),
+      };
+      const nextAudio = {
+        ...current.audio,
+        ...(pack.eqPreset ? { eqPreset: pack.eqPreset } : {}),
+        ...(Array.isArray(pack.eqBands) && pack.eqBands.length === 10
+          ? { eqBands: pack.eqBands }
+          : {}),
+      };
+      const updated = db.updateSettings({ visual: nextVisual, audio: nextAudio });
+      return { settings: updated, pack };
+    }
+
+    // ---- Library ----
+    case 'library:listTracks': {
+      const q = (params.query ?? {}) as {
+        search?: string;
+        source?: string;
+        favoriteOnly?: boolean;
+        folder?: string;
+        album?: string;
+        artist?: string;
+        limit?: number;
+        offset?: number;
+      };
+      if (q.search && q.search.trim()) {
+        const all = db.listTracks({
+          source: q.source,
+          favoriteOnly: q.favoriteOnly,
+          folder: q.folder,
+          album: q.album,
+          artist: q.artist,
+        });
+        const filtered = searchIndex.filter(all.tracks, q.search);
+        const start = Math.max(0, q.offset ?? 0);
+        const sliced =
+          typeof q.limit === 'number' && q.limit > 0
+            ? filtered.slice(start, start + q.limit)
+            : filtered;
+        return { tracks: sliced, total: filtered.length };
+      }
+      return db.listTracks(q);
+    }
+
+    case 'library:importPaths': {
+      const paths = Array.isArray(params.paths) ? (params.paths as string[]) : [];
+      const res = await scanner.importPaths(paths, {
+        concurrency: 4,
+        onProgress: (ev) => emitEvent('scan:progress', ev),
+      });
+      searchIndex.indexTracks(res.tracks);
+      await allowPathsInProtocol([
+        ...res.tracks.map((t) => t.filePath),
+        ...res.tracks.map((t) => t.coverCacheKey),
+      ]);
+      enqueueAcousticAnalysis(res.tracks.map((t) => t.trackId));
+      emitEvent('library:changed', { added: res.added, updated: res.updated });
+      return res;
+    }
+
+    case 'library:deleteTrack': {
+      db.deleteTrack(String(params.trackId));
+      emitEvent('library:changed', {});
+      return true;
+    }
+
+    case 'library:toggleFavorite': {
+      const updated = db.toggleFavorite(String(params.trackId));
+      emitEvent('library:changed', {});
+      return updated;
+    }
+
+    case 'library:updateTrackMeta': {
+      const trackId = String(params.trackId);
+      const patch = (params.patch ?? {}) as TrackMetadataPatch;
+      let coverCacheKey: string | null | undefined;
+      if (patch.coverFilePath) {
+        coverCacheKey = scanner.saveCustomCoverFromFile(patch.coverFilePath);
+        if (coverCacheKey) await allowPathsInProtocol([coverCacheKey]);
+      } else if (patch.coverFilePath === null) {
+        coverCacheKey = null;
+      }
+      const updated = db.updateTrackMetadata(trackId, {
+        title: patch.title,
+        artist: patch.artist,
+        album: patch.album,
+        ...(coverCacheKey !== undefined ? { coverCacheKey } : {}),
+      });
+      if (updated) searchIndex.indexTracks([updated]);
+      emitEvent('library:changed', {});
+      return updated;
+    }
+
+    case 'library:relocateMissing': {
+      const folder = String(params.searchFolder || '');
+      const report = relocateMissingTracks(db, folder);
+      if (report.relocatedTrackIds.length > 0) {
+        const paths = report.relocatedTrackIds
+          .map((id) => db.getTrackById(id)?.filePath)
+          .filter(Boolean);
+        await allowPathsInProtocol(paths);
+      }
+      emitEvent('library:changed', { relocated: report.matched });
+      return report;
+    }
+
+    case 'library:addWatchedFolder': {
+      const folder = path.resolve(String(params.folder || ''));
+      const settings = db.getSettings();
+      const set = new Set(settings.desktop.watchedFolders);
+      set.add(folder);
+      const next = Array.from(set);
+      db.updateSettings({ desktop: { ...settings.desktop, watchedFolders: next } });
+      scanner.watchFolder(folder, () => emitEvent('library:changed', {}));
+      await scanner.importPaths([folder], {
+        onProgress: (ev) => emitEvent('scan:progress', ev),
+      });
+      return next;
+    }
+
+    case 'library:removeWatchedFolder': {
+      const folder = path.resolve(String(params.folder || ''));
+      const settings = db.getSettings();
+      const next = settings.desktop.watchedFolders.filter(
+        (f) => f.toLowerCase() !== folder.toLowerCase()
+      );
+      db.updateSettings({ desktop: { ...settings.desktop, watchedFolders: next } });
+      await scanner.unwatchFolder(folder);
+      return next;
+    }
+
+    case 'library:getAcousticProfile':
+      return db.getAcousticProfile(String(params.trackId));
+
+    case 'library:triggerAnalysis': {
+      const ids = Array.isArray(params.trackIds) ? (params.trackIds as string[]) : undefined;
+      return { queued: enqueueAcousticAnalysis(ids) };
+    }
+
+    case 'library:recordPlayHistory': {
+      db.recordPlayHistory(
+        String(params.trackId),
+        (params.sceneUsed as SceneId) || 'harbor',
+        Number(params.listenedMs || 0)
+      );
+      return true;
+    }
+
+    case 'library:getListeningSummary':
+      return db.getListeningSummary();
+
+    case 'library:getRecentTracks':
+      return db.getRecentTracks(Number(params.limit || 20));
+
+    // ---- Playlists ----
+    case 'playlist:list':
+      return db.listPlaylists();
+
+    case 'playlist:create':
+      return db.createPlaylist({
+        name: String(params.name || '新建歌单'),
+        coverOverride: (params.coverOverride as string | null) ?? null,
+      });
+
+    case 'playlist:rename':
+      return db.renamePlaylist(String(params.playlistId), String(params.name || ''));
+
+    case 'playlist:delete':
+      db.deletePlaylist(String(params.playlistId));
+      return true;
+
+    case 'playlist:getTracks':
+      return db.getPlaylistTracks(String(params.playlistId));
+
+    case 'playlist:addTracks':
+      db.addTracksToPlaylist(
+        String(params.playlistId),
+        Array.isArray(params.trackIds) ? (params.trackIds as string[]) : []
+      );
+      return true;
+
+    case 'playlist:removeTrack':
+      db.removeTrackFromPlaylist(String(params.playlistId), String(params.trackId));
+      return true;
+
+    case 'playlist:reorderTracks':
+      db.replacePlaylistTracks(
+        String(params.playlistId),
+        Array.isArray(params.orderedTrackIds) ? (params.orderedTrackIds as string[]) : []
+      );
+      return true;
+
+    // ---- Decoupled Playback Queue ----
+    case 'queue:get':
+      return db.getQueueSnapshot();
+
+    case 'queue:setTracks': {
+      const snap = db.setQueueTracks(
+        (params.trackIds as string[]) ?? [],
+        (params.startTrackId as string | null) ?? null,
+        (params.origin as QueueOrigin) ?? 'manual'
+      );
+      aiDj.invalidateProposalsForEpoch(snap.queueEpoch);
+      emitEvent('queue:changed', snap);
+      return snap;
+    }
+
+    case 'queue:enqueue': {
+      const snap = db.enqueueTracks(
+        (params.trackIds as string[]) ?? [],
+        (params.mode as 'next' | 'end') ?? 'end',
+        (params.origin as QueueOrigin) ?? 'manual',
+        (params.aiProposalId as string | null) ?? null
+      );
+      aiDj.invalidateProposalsForEpoch(snap.queueEpoch);
+      emitEvent('queue:changed', snap);
+      return snap;
+    }
+
+    case 'queue:removeItem': {
+      const snap = db.removeQueueItem(String(params.queueItemId));
+      aiDj.invalidateProposalsForEpoch(snap.queueEpoch);
+      emitEvent('queue:changed', snap);
+      return snap;
+    }
+
+    case 'queue:reorder': {
+      const snap = db.reorderQueue(Number(params.fromIndex), Number(params.toIndex));
+      aiDj.invalidateProposalsForEpoch(snap.queueEpoch);
+      emitEvent('queue:changed', snap);
+      return snap;
+    }
+
+    case 'queue:clear': {
+      const snap = db.clearQueue();
+      aiDj.invalidateProposalsForEpoch(snap.queueEpoch);
+      emitEvent('queue:changed', snap);
+      return snap;
+    }
+
+    case 'queue:setCurrent': {
+      const snap = db.setCurrentQueueItem((params.queueItemId as string | null) ?? null);
+      aiDj.invalidateProposalsForEpoch(snap.queueEpoch);
+      emitEvent('queue:changed', snap);
+      return snap;
+    }
+
+    // ---- Lyrics 2.0 ----
+    case 'lyrics:loadForTrack': {
+      const track = db.getTrackById(String(params.trackId));
+      if (!track) return null;
+
+      if (track.lyricRef && !track.lyricRef.startsWith('provider:') && fs.existsSync(track.lyricRef)) {
+        return loadLyricsFromFile(track.lyricRef);
+      }
+
+      if (track.filePath) {
+        const sibling = track.filePath.replace(/\.[^.]+$/, '.lrc');
+        if (fs.existsSync(sibling)) {
+          return loadLyricsFromFile(sibling);
+        }
+      }
+
+      // Provider online lyrics
+      if (track.source !== 'local') {
+        const provLrc = await gateway.fetchLyrics(track.trackId);
+        if (provLrc?.raw) {
+          try {
+            const bundle = JSON.parse(provLrc.raw) as {
+              primary: string;
+              translation?: string | null;
+              romaji?: string | null;
+              hintFormat?: ParsedLyrics['format'];
+            };
+            const parsed = autoParseLyrics(bundle.primary, {
+              translationRaw: bundle.translation,
+              romajiRaw: bundle.romaji,
+              hintFormat: bundle.hintFormat,
+            });
+            parsed.sourceLabel = provLrc.sourceLabel;
+            return parsed;
+          } catch {
+            return autoParseLyrics(provLrc.raw);
+          }
+        }
+      }
+      return null;
+    }
+
+    case 'lyrics:searchOnlineAndSave': {
+      const track = db.getTrackById(String(params.trackId));
+      if (!track) {
+        return { saved: false, lyrics: null, message: '曲目不存在' };
+      }
+      const queryTitle = params.query ? String(params.query) : track.title;
+      const found = await searchOnlineLyrics(
+        queryTitle,
+        track.artist,
+        track.durationMs > 0 ? track.durationMs / 1000 : undefined
+      );
+      if (!found) {
+        return { saved: false, lyrics: null, message: '未在线匹配到可用歌词，可调整关键词重试' };
+      }
+
+      let savedPath: string;
+      if (track.filePath && fs.existsSync(path.dirname(track.filePath))) {
+        savedPath = track.filePath.replace(/\.[^.]+$/, '.lrc');
+      } else {
+        const lyricDir = path.join(userDataDir, 'lyrics');
+        fs.mkdirSync(lyricDir, { recursive: true });
+        savedPath = path.join(lyricDir, `${track.trackId.replace(/[^a-zA-Z0-9_-]/g, '_')}.lrc`);
+      }
+
+      fs.writeFileSync(savedPath, found.rawLrc, 'utf8');
+      db.updateTrackMetadata(track.trackId, { lyricRef: savedPath });
+      const parsed = autoParseLyrics(found.rawLrc);
+      parsed.sourceLabel = found.sourceLabel;
+      return { saved: true, lyrics: parsed, savedPath, message: `已保存歌词至 ${path.basename(savedPath)}` };
+    }
+
+    // ---- Wallpaper Engine ----
+    case 'wallpaperEngine:scan': {
+      const customRoot = params.customRoot ? String(params.customRoot) : undefined;
+      const settings = db.getSettings();
+      const res = scanWallpaperEngineProjects(customRoot || settings.desktop.wallpaperEnginePath || undefined);
+      if (res.rootPath) {
+        await allowPathsInProtocol([res.rootPath], true);
+      }
+      return res;
+    }
+
+    // ---- Providers (M3) ----
+    case 'provider:getAccounts':
+      return gateway.getAllAccountStatuses();
+
+    case 'provider:checkSession':
+      return gateway.checkSession(params.provider as ProviderId);
+
+    case 'provider:syncPlaylists': {
+      const result = await gateway.syncPlaylists(params.provider as ProviderId);
+      const allTracks = db.listTracks().tracks;
+      searchIndex.indexTracks(allTracks);
+      enqueueAcousticAnalysis();
+      emitEvent('library:changed', { provider: params.provider });
+      return result;
+    }
+
+    case 'provider:search':
+      return gateway.search(
+        String(params.query || ''),
+        Array.isArray(params.providers) ? (params.providers as ProviderId[]) : undefined
+      );
+
+    case 'provider:resolveStream': {
+      const settings = db.getSettings();
+      return gateway.resolveStream(String(params.trackId), {
+        preferLocalLossless: settings.desktop.preferredLocalLossless,
+      });
+    }
+
+    case 'provider:logout': {
+      const res = await gateway.logout(params.provider as ProviderId);
+      emitEvent('library:changed', { provider: params.provider, loggedOut: true });
+      emitEvent('queue:changed', db.getQueueSnapshot());
+      return res;
+    }
+
+    // ---- AI DJ 2.0 (M4) ----
+    case 'ai:requestProposal': {
+      const settings = db.getSettings();
+      const apiKey = await callMain<string | null>('vault:getAiKey');
+      const proposal = await aiDj.createProposal({
+        prompt: String(params.prompt || ''),
+        currentTrackId: (params.currentTrackId as string | null) ?? null,
+        expectedQueueEpoch: Number(params.queueEpoch ?? db.getQueueEpoch()),
+        config: settings.ai,
+        apiKey,
+      });
+      return proposal;
+    }
+
+    case 'ai:applyProposal': {
+      const res = aiDj.applyProposal(
+        String(params.proposalId),
+        Array.isArray(params.selectedTrackIds) ? (params.selectedTrackIds as string[]) : [],
+        Number(params.expectedQueueEpoch)
+      );
+      if (res.applied) emitEvent('queue:changed', res.queue);
+      return res;
+    }
+
+    case 'ai:undoProposal': {
+      const res = aiDj.undoProposal(String(params.proposalId));
+      emitEvent('queue:changed', res.queue);
+      return res;
+    }
+
+    case 'ai:invalidateProposals': {
+      aiDj.invalidateProposalsForEpoch(Number(params.newQueueEpoch));
+      return true;
+    }
+
+    case 'shutdown': {
+      await scanner?.closeAllWatchers();
+      db?.close();
+      return true;
+    }
+
+    default:
+      throw new Error(`Unknown core RPC method: ${method}`);
+  }
+}
+
+if (parentPort) {
+  parentPort.on('message', async (ev) => {
+    const data = ev.data as Record<string, unknown>;
+    if (!data || typeof data !== 'object') return;
+
+    // Reverse RPC reply from Main
+    if (data.__reverseReply && typeof data.id === 'string') {
+      const pending = pendingMainRequests.get(data.id);
+      if (pending) {
+        pendingMainRequests.delete(data.id);
+        if (data.ok) pending.resolve(data.result);
+        else pending.reject(new Error(String((data.error as { message?: string })?.message || 'Main RPC error')));
+      }
+      return;
+    }
+
+    const req = data as unknown as CoreRpcRequest;
+    if (!req.id || !req.method) return;
+
+    try {
+      const result = await handleRpc(req.method, (req.params as Record<string, unknown>) ?? {});
+      const resp: CoreRpcResponse = { id: req.id, ok: true, result };
+      parentPort.postMessage(resp);
+    } catch (err) {
+      const resp: CoreRpcResponse = {
+        id: req.id,
+        ok: false,
+        error: {
+          code: 'CORE_ERROR',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      };
+      parentPort.postMessage(resp);
+    }
+  });
+
+  parentPort.postMessage({ __ready: true });
+}
