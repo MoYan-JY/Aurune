@@ -1,15 +1,21 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
+  ChevronDown,
   Disc3,
+  Hand,
   Image as ImageIcon,
+  ImagePlus,
   Orbit,
   Repeat,
+  RotateCcw,
   Search,
   Sparkles,
 } from 'lucide-react';
-import type { LyricLine, StartidePreset } from '@meloharbor/shared';
+import type { LyricLine, SpatialInteractionMode } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { isWebGL3DLyricsActive } from '../stage/StageBackdrop';
+import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 
 function renderWordHighlightedLine(line: LyricLine, currentMs: number): React.ReactNode {
   if (!line.words || line.words.length === 0) {
@@ -35,12 +41,17 @@ function renderWordHighlightedLine(line: LyricLine, currentMs: number): React.Re
   });
 }
 
-const PRESET_CHIPS: Array<{ id: StartidePreset; label: string }> = [
-  { id: 'nebula_vortex', label: '星云漩涡' },
-  { id: 'quantum_sphere', label: '量子球体' },
-  { id: 'tidal_ring', label: '星环轨道' },
-  { id: 'sound_contour', label: '声波地形' },
-];
+const INTERACTION_CYCLE: SpatialInteractionMode[] = ['split', 'linked', 'particles_only'];
+const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
+  split: '分离交互',
+  linked: '空间联动',
+  particles_only: '锁定歌词',
+};
+const INTERACTION_HINT: Record<SpatialInteractionMode, string> = {
+  split: '分离交互 · 拖空白转粒子 · 拖歌词区调歌词视角 · 点歌词跳转 · 双击回正',
+  linked: '空间联动 · 拖动同轴旋转粒子与 3D 歌词 · 滚轮缩放 · 双击回正',
+  particles_only: '歌词已锁定 · 自由旋转与缩放 3D 粒子而不晃动歌词 · 双击回正',
+};
 
 export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -54,12 +65,17 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
   const seekTo = usePlayerStore((s) => s.seekTo);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
+  const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
+  const pickCurrentTrackCover = usePlayerStore((s) => s.pickCurrentTrackCover);
   const toggleAbLoopPoint = usePlayerStore((s) => s.toggleAbLoopPoint);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [searchingLrc, setSearchingLrc] = useState(false);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const activeDomLineRef = useRef<HTMLButtonElement | null>(null);
 
   const offsetTotalMs = (lyrics?.offsetMs ?? 0) + visual.lyricOffsetMs;
   const effectiveMs = positionSec * 1000 - offsetTotalMs;
@@ -73,6 +89,16 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
     }
     return idx;
   }, [lyrics, effectiveMs]);
+
+  // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
+  const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);
+  const interactionMode: SpatialInteractionMode = visual.interactionMode || 'split';
+
+  useEffect(() => {
+    if (!lyricsRenderedInWebGL3D && visual.stageLayout === 'vinyl' && activeDomLineRef.current) {
+      activeDomLineRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeIdx, lyricsRenderedInWebGL3D, visual.stageLayout]);
 
   const handleFetchOnlineLyrics = async () => {
     if (!currentTrack || searchingLrc) return;
@@ -90,14 +116,21 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
     }
   };
 
+  const cycleInteractionMode = () => {
+    const idx = INTERACTION_CYCLE.indexOf(interactionMode);
+    const next = INTERACTION_CYCLE[(idx + 1) % INTERACTION_CYCLE.length];
+    void updateVisualSettings({ interactionMode: next });
+    pushToast(`已切换交互模式：${INTERACTION_LABEL[next]}`, 'info');
+  };
+
   const activeLine = activeIdx >= 0 && lyrics ? lyrics.lines[activeIdx] : null;
   const nextLine =
     activeIdx + 1 >= 0 && lyrics && activeIdx + 1 < lyrics.lines.length
       ? lyrics.lines[activeIdx + 1]
       : null;
 
-  // When in Spatial 3D Particle Universe ('startide'), lyrics live NATIVELY inside the Three.js 3D Scene!
-  const lyricsRenderedInWebGL3D = visual.scene === 'startide';
+  const currentPresetMeta =
+    SPATIAL_PRESET_CATALOG.find((p) => p.id === visual.startidePreset) ?? SPATIAL_PRESET_CATALOG[0];
 
   return (
     <div
@@ -112,11 +145,15 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '0 44px',
-        pointerEvents: 'none', // Let mouse drags/wheel/clicks pass directly to the 3D Space canvas!
+        padding: '0 40px',
+        pointerEvents: 'none',
+      }}
+      onClick={() => {
+        if (presetMenuOpen) setPresetMenuOpen(false);
+        if (importMenuOpen) setImportMenuOpen(false);
       }}
     >
-      {/* In Spatial 3D mode, keep screen-reader & test mirror synced while visible lyrics float in WebGL 3D space */}
+      {/* MODE A: WebGL Native 3D Spatial Lyrics (rendered inside SpatialParticleUniverse!) */}
       {lyricsRenderedInWebGL3D ? (
         <>
           <div className="mh-sr-only" data-testid="stage-active-lyric">
@@ -126,31 +163,252 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             {nextLine?.text || ''}
           </div>
 
-          {/* Subtle floating 3D interaction hint (auto-fades on 3s idle) */}
+          {/* Crisp Top Hint Pill showing active interaction mode */}
           <div
+            data-stage-ui="true"
             className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
             style={{
               position: 'absolute',
-              top: 10,
+              top: 8,
+              pointerEvents: 'auto',
               display: 'inline-flex',
               alignItems: 'center',
               gap: 8,
               padding: '5px 14px',
               borderRadius: 999,
-              background: 'rgba(8, 14, 30, 0.48)',
+              background: 'rgba(8, 14, 30, 0.54)',
               backdropFilter: 'blur(14px)',
-              border: '1px solid rgba(124, 232, 255, 0.2)',
+              border: '1px solid rgba(124, 232, 255, 0.22)',
               fontSize: 11,
-              color: 'rgba(182, 214, 250, 0.85)',
-              letterSpacing: 0.4,
+              color: 'rgba(186, 218, 252, 0.88)',
             }}
           >
             <Orbit size={12} color="#7ce8ff" />
-            <span>3D 空间歌词 · 拖动旋转星海 · 滚轮缩放景深 · 点击歌词跳转 · 双击回正</span>
+            <span>{INTERACTION_HINT[interactionMode]}</span>
+            <button
+              className="mh-btn mh-btn-ghost"
+              style={{ padding: '1px 6px', fontSize: 10, color: '#7ce8ff' }}
+              onClick={() => window.dispatchEvent(new Event('meloharbor:reset3dView'))}
+              title="重置 3D 粒子与歌词视角"
+            >
+              <RotateCcw size={10} /> 回正
+            </button>
           </div>
+
+          {/* In Right-Side 3D Vinyl mode, offer a subtle hoverable "更换封面" pill below the right 3D cover */}
+          {visual.stageLayout === 'vinyl' && (
+            <div
+              data-stage-ui="true"
+              className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+              style={{
+                position: 'absolute',
+                right: '11%',
+                bottom: 84,
+                pointerEvents: 'auto',
+              }}
+            >
+              <button
+                className="mh-btn"
+                style={{ fontSize: 11, padding: '5px 12px', borderRadius: 999 }}
+                onClick={() => void pickCurrentTrackCover()}
+              >
+                <ImagePlus size={12} color="#7ce8ff" /> 替换当前歌曲封面
+              </button>
+            </div>
+          )}
         </>
+      ) : visual.stageLayout === 'vinyl' ? (
+        /* MODE B1: Non-WebGL (Silk / Darkroom / Clean Photo) — LARGE RIGHT-SIDE ALBUM COVER + VINYL + LEFT SCROLLING LYRICS */
+        <div
+          data-stage-ui="true"
+          style={{
+            width: '100%',
+            maxWidth: 1160,
+            height: '78%',
+            display: 'grid',
+            gridTemplateColumns: '1.22fr 0.95fr',
+            gap: 44,
+            alignItems: 'center',
+            pointerEvents: 'auto',
+          }}
+        >
+          {/* Left: Interactive Scrolling Multi-Line Lyrics */}
+          <div
+            style={{
+              height: '100%',
+              overflowY: 'auto',
+              padding: '30% 18px',
+              maskImage: 'linear-gradient(transparent 0%, #000 18%, #000 82%, transparent 100%)',
+              WebkitMaskImage: 'linear-gradient(transparent 0%, #000 18%, #000 82%, transparent 100%)',
+            }}
+          >
+            {lyrics && lyrics.lines.length > 0 ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+                {lyrics.lines.map((line, i) => {
+                  const isActive = i === activeIdx;
+                  return (
+                    <button
+                      key={`${line.startMs}_${i}`}
+                      ref={isActive ? activeDomLineRef : null}
+                      data-testid={isActive ? 'stage-active-lyric' : undefined}
+                      onClick={() => seekTo(Math.max(0, (line.startMs + offsetTotalMs) / 1000))}
+                      style={{
+                        textAlign: 'left',
+                        background: 'transparent',
+                        border: 'none',
+                        cursor: 'pointer',
+                        padding: '4px 0',
+                        opacity: isActive ? 1 : 0.48,
+                        transform: isActive ? 'scale(1.03)' : 'scale(1)',
+                        transformOrigin: 'left center',
+                        transition: 'all 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+                      }}
+                    >
+                      {visual.showRomaji && line.romaji && (
+                        <div className="mh-lyric-sub" style={{ fontSize: 12, marginBottom: 2 }}>
+                          {line.romaji}
+                        </div>
+                      )}
+                      <div
+                        className="mh-lyric-core"
+                        style={{
+                          fontSize: isActive ? Math.min(36, visual.lyricSize * 0.66) : 20,
+                        }}
+                      >
+                        {isActive ? renderWordHighlightedLine(line, effectiveMs) : line.text}
+                      </div>
+                      {visual.showTranslation && line.translation && (
+                        <div className="mh-lyric-sub" style={{ fontSize: 14, marginTop: 4 }}>
+                          {line.translation}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div style={{ textAlign: 'left', paddingTop: 40 }}>
+                <div data-testid="stage-active-lyric" className="mh-lyric-core" style={{ fontSize: 34 }}>
+                  {currentTrack?.title || '音栈 MeloHarbor'}
+                </div>
+                <div className="mh-lyric-sub" style={{ fontSize: 15, marginTop: 10 }}>
+                  {currentTrack ? `${currentTrack.artist} · ${currentTrack.album}` : '暂无同步歌词'}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Right: LARGE Luminous Album Cover Sleeve + Peeking Spinning Vinyl Disc! */}
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 18 }}>
+            <div style={{ position: 'relative', width: 390, height: 320, display: 'flex', alignItems: 'center' }}>
+              {/* Spinning Vinyl Disc peeking out behind the right edge of the sleeve */}
+              <div
+                className={`mh-vinyl-disc ${playing ? '' : 'paused'}`}
+                style={{
+                  position: 'absolute',
+                  right: 0,
+                  width: 288,
+                  height: 288,
+                  borderRadius: '50%',
+                  background:
+                    'radial-gradient(circle, #182542 0%, #070b18 32%, #0e162c 48%, #060914 66%, #131e38 84%, #080d1d 100%)',
+                  border: '2px solid rgba(124, 232, 255, 0.45)',
+                  boxShadow: '0 22px 58px rgba(0,0,0,0.68), 0 0 32px rgba(124, 232, 255, 0.18)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <div
+                  style={{
+                    width: 106,
+                    height: 106,
+                    borderRadius: '50%',
+                    overflow: 'hidden',
+                    border: '2px solid rgba(124, 232, 255, 0.5)',
+                    background: 'linear-gradient(135deg, #1b3564, #281b56)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  {currentCoverUrl ? (
+                    <img src={currentCoverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                  ) : (
+                    <Disc3 size={38} color="#7ce8ff" />
+                  )}
+                </div>
+              </div>
+
+              {/* Large Front Album Cover Card (306 x 306) */}
+              <div
+                style={{
+                  position: 'relative',
+                  zIndex: 2,
+                  width: 306,
+                  height: 306,
+                  borderRadius: 24,
+                  overflow: 'hidden',
+                  border: '1.5px solid rgba(134, 232, 255, 0.5)',
+                  boxShadow: '0 26px 64px rgba(2, 6, 18, 0.72), 0 0 36px rgba(124, 232, 255, 0.18)',
+                  background: 'linear-gradient(145deg, #13284f 0%, #1d1646 58%, #070c1c 100%)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {currentCoverUrl ? (
+                  <img
+                    src={currentCoverUrl}
+                    alt={currentTrack?.title || '专辑封面'}
+                    style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                  />
+                ) : (
+                  <div style={{ textAlign: 'center', padding: 24 }}>
+                    <div
+                      style={{
+                        fontSize: 82,
+                        fontWeight: 600,
+                        background: 'linear-gradient(135deg, #ffffff, #7ce8ff, #a78bfa)',
+                        WebkitBackgroundClip: 'text',
+                        backgroundClip: 'text',
+                        color: 'transparent',
+                        lineHeight: 1.1,
+                      }}
+                    >
+                      {(currentTrack?.title || '音').slice(0, 1)}
+                    </div>
+                    <div style={{ fontSize: 18, fontWeight: 600, color: '#eef6ff', marginTop: 12 }}>
+                      {currentTrack?.title || 'MeloHarbor'}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 6 }}>
+                      {currentTrack?.artist || '点击下方可导入自定义封面图'}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
+              <div style={{ fontSize: 18, fontWeight: 600, color: '#eef6ff' }}>
+                {currentTrack?.title || '未选择曲目'}
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                {currentTrack ? `${currentTrack.artist} · ${currentTrack.album}` : ''}
+              </div>
+              <button
+                className="mh-btn"
+                style={{ fontSize: 11, padding: '5px 14px', borderRadius: 999 }}
+                onClick={() => void pickCurrentTrackCover()}
+              >
+                <ImagePlus size={12} color="#7ce8ff" /> 替换当前歌曲封面
+              </button>
+            </div>
+          </div>
+        </div>
       ) : (
-        /* Spatial CSS 3D Perspective Lyrics when using Silk / Darkroom / Custom Video */
+        /* MODE B2: Non-WebGL Panoramic Centered Lyrics */
         <div
           style={{
             maxWidth: 1080,
@@ -159,69 +417,28 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             flexDirection: 'column',
             alignItems: 'center',
             gap: 12,
-            perspective: '1000px',
             pointerEvents: 'auto',
           }}
         >
-          {visual.stageLayout === 'vinyl' && (
-            <div
-              className={`mh-vinyl-disc ${playing ? '' : 'paused'}`}
-              style={{
-                width: 168,
-                height: 168,
-                borderRadius: '50%',
-                padding: 18,
-                marginBottom: 8,
-                background:
-                  'radial-gradient(circle, #141f3a 0%, #070b18 55%, #121c36 100%)',
-                boxShadow:
-                  '0 18px 46px rgba(0,0,0,0.65), 0 0 28px rgba(124, 232, 255, 0.24)',
-                border: '1.5px solid rgba(124, 232, 255, 0.42)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              {currentCoverUrl ? (
-                <img
-                  src={currentCoverUrl}
-                  alt=""
-                  style={{ width: 104, height: 104, borderRadius: '50%', objectFit: 'cover' }}
-                />
-              ) : (
-                <Disc3 size={52} color="#7ce8ff" />
-              )}
-            </div>
-          )}
-
           {activeLine && visual.showRomaji && activeLine.romaji && (
             <div className="mh-lyric-sub" style={{ fontSize: 14 }}>
               {activeLine.romaji}
             </div>
           )}
-
           <div
             data-testid="stage-active-lyric"
             className="mh-lyric-core"
-            style={{
-              fontSize: visual.lyricSize,
-              lineHeight: 1.32,
-              fontWeight: 600,
-              letterSpacing: 1.2,
-              transform: 'translateZ(24px)',
-            }}
+            style={{ fontSize: visual.lyricSize, lineHeight: 1.32, fontWeight: 600, letterSpacing: 1.2 }}
           >
             {activeLine
               ? renderWordHighlightedLine(activeLine, effectiveMs)
-              : currentTrack?.title || '选择一首歌，进入 3D 空间声场'}
+              : currentTrack?.title || '选择一首歌，进入空间舞台'}
           </div>
-
           {activeLine && visual.showTranslation && activeLine.translation && (
             <div className="mh-lyric-sub" style={{ fontSize: Math.max(15, visual.lyricSize * 0.34) }}>
               {activeLine.translation}
             </div>
           )}
-
           {visual.showNextLine && (
             <button
               data-testid="stage-next-lyric"
@@ -247,44 +464,97 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         </div>
       )}
 
-      {/* Floating Spatial Stage Micro-Toolbar (pointerEvents: auto, fades after 3s idle) */}
+      {/* Clean, Grouped Stage Floating Micro-Toolbar (decluttered!) */}
       <div
+        data-stage-ui="true"
         className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+        onClick={(e) => e.stopPropagation()}
         style={{
           position: 'absolute',
           bottom: 16,
           pointerEvents: 'auto',
           display: 'flex',
           alignItems: 'center',
-          flexWrap: 'wrap',
-          justifyContent: 'center',
           gap: 6,
           padding: '6px 12px',
           borderRadius: 999,
-          background: 'rgba(7, 12, 26, 0.62)',
-          backdropFilter: 'blur(18px)',
-          border: '1px solid rgba(124, 232, 255, 0.22)',
-          boxShadow: '0 10px 32px rgba(2, 5, 16, 0.5)',
+          background: 'rgba(7, 12, 26, 0.72)',
+          backdropFilter: 'blur(20px)',
+          border: '1px solid rgba(124, 232, 255, 0.24)',
+          boxShadow: '0 10px 32px rgba(2, 5, 16, 0.56)',
         }}
       >
-        {/* Quick 3D Formation Switcher right on Stage */}
+        {/* 1. 10-Mode 3D Particle Formation Popover Picker */}
         {lyricsRenderedInWebGL3D && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 4, paddingRight: 6, borderRight: '1px solid rgba(145,198,255,0.16)' }}>
-            {PRESET_CHIPS.map((p) => (
-              <button
-                key={p.id}
-                data-testid={`stage-preset-${p.id}`}
-                className={`mh-btn mh-btn-ghost ${visual.startidePreset === p.id ? 'mh-btn-active' : ''}`}
-                style={{ padding: '4px 9px', fontSize: 11 }}
-                onClick={() => void updateVisualSettings({ startidePreset: p.id })}
+          <div style={{ position: 'relative' }}>
+            <button
+              data-testid="stage-preset-picker-btn"
+              className={`mh-btn mh-btn-ghost ${presetMenuOpen ? 'mh-btn-active' : ''}`}
+              style={{ padding: '4px 10px', fontSize: 12, color: '#9eeeff' }}
+              onClick={() => {
+                setPresetMenuOpen(!presetMenuOpen);
+                setImportMenuOpen(false);
+              }}
+            >
+              <Orbit size={13} /> {currentPresetMeta.name} <ChevronDown size={12} />
+            </button>
+
+            {presetMenuOpen && (
+              <div
+                data-testid="stage-preset-popover"
+                style={{
+                  position: 'absolute',
+                  bottom: 44,
+                  left: 0,
+                  width: 396,
+                  padding: 12,
+                  borderRadius: 16,
+                  background: 'rgba(7, 12, 28, 0.94)',
+                  backdropFilter: 'blur(24px)',
+                  border: '1px solid rgba(124, 232, 255, 0.34)',
+                  boxShadow: '0 18px 46px rgba(0, 0, 0, 0.72)',
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 6,
+                  zIndex: 80,
+                }}
               >
-                {p.label}
-              </button>
-            ))}
+                {SPATIAL_PRESET_CATALOG.map((p) => (
+                  <button
+                    key={p.id}
+                    data-testid={`stage-preset-${p.id}`}
+                    className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                    style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 10px', gap: 2 }}
+                    onClick={() => {
+                      void updateVisualSettings({ startidePreset: p.id });
+                      setPresetMenuOpen(false);
+                    }}
+                  >
+                    <span style={{ fontSize: 12, fontWeight: 600 }}>{p.name}</span>
+                    <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{p.sub}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
+        {/* 2. Separated Interaction Mode Toggle (Split / Linked / Lock Lyrics) */}
+        {lyricsRenderedInWebGL3D && (
+          <button
+            data-testid="stage-interaction-mode-btn"
+            className="mh-btn mh-btn-ghost"
+            style={{ padding: '4px 10px', fontSize: 12 }}
+            onClick={cycleInteractionMode}
+            title="切换鼠标交互：分离交互（粒子与歌词独立）/ 空间联动 / 锁定歌词"
+          >
+            <Hand size={13} color="#7ce8ff" /> {INTERACTION_LABEL[interactionMode]}
+          </button>
+        )}
+
+        {/* 3. Layout Switcher (Panoramic vs Right-Side Large Cover + Vinyl) */}
         <button
+          data-testid="stage-layout-toggle"
           className={`mh-btn mh-btn-ghost ${visual.stageLayout === 'vinyl' ? 'mh-btn-active' : ''}`}
           style={{ padding: '4px 10px', fontSize: 12 }}
           onClick={() =>
@@ -292,74 +562,119 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               stageLayout: visual.stageLayout === 'panoramic' ? 'vinyl' : 'panoramic',
             })
           }
-          title="切换 3D 全景星廊 / 3D 全息黑胶版式"
+          title="切换全屏 3D 歌词 / 右侧大封面黑胶版式"
         >
           {visual.stageLayout === 'panoramic' ? <Disc3 size={13} /> : <AlignCenter size={13} />}
-          {visual.stageLayout === 'panoramic' ? '3D 黑胶' : '全景星廊'}
+          {visual.stageLayout === 'panoramic' ? '右侧大封面黑胶' : '全屏空间歌词'}
         </button>
 
+        {/* 4. Direct Import Image Popover (Background Image OR Song Cover!) */}
+        <div style={{ position: 'relative' }}>
+          <button
+            data-testid="stage-import-image-btn"
+            className={`mh-btn mh-btn-ghost ${importMenuOpen ? 'mh-btn-active' : ''}`}
+            style={{ padding: '4px 10px', fontSize: 12 }}
+            onClick={() => {
+              setImportMenuOpen(!importMenuOpen);
+              setPresetMenuOpen(false);
+            }}
+          >
+            <ImagePlus size={13} color="#a78bfa" /> 导入图片
+          </button>
+
+          {importMenuOpen && (
+            <div
+              style={{
+                position: 'absolute',
+                bottom: 44,
+                left: 0,
+                width: 210,
+                padding: 8,
+                borderRadius: 14,
+                background: 'rgba(7, 12, 28, 0.94)',
+                backdropFilter: 'blur(24px)',
+                border: '1px solid rgba(124, 232, 255, 0.34)',
+                boxShadow: '0 16px 40px rgba(0, 0, 0, 0.72)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 5,
+                zIndex: 80,
+              }}
+            >
+              <button
+                className="mh-btn mh-btn-ghost"
+                style={{ justifyContent: 'flex-start', fontSize: 12 }}
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  void pickBackgroundImage();
+                }}
+              >
+                <ImageIcon size={13} color="#7ce8ff" /> 导入为舞台背景图…
+              </button>
+              <button
+                className="mh-btn mh-btn-ghost"
+                style={{ justifyContent: 'flex-start', fontSize: 12 }}
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  void pickCurrentTrackCover();
+                }}
+              >
+                <Disc3 size={13} color="#a78bfa" /> 导入为当前歌曲封面…
+              </button>
+            </div>
+          )}
+        </div>
+
+        <span style={{ width: 1, height: 16, background: 'rgba(145,198,255,0.18)', margin: '0 2px' }} />
+
+        {/* 5. Sync / A-B / Poster / AI */}
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 7px', fontSize: 11 }}
+          style={{ padding: '4px 6px', fontSize: 11 }}
           onClick={() => void updateVisualSettings({ lyricOffsetMs: visual.lyricOffsetMs - 200 })}
-          title="歌词提前 0.2 秒"
+          title="歌词提前 0.2s"
         >
           -0.2s
         </button>
-        <span style={{ fontSize: 11, color: 'var(--mh-mist)', minWidth: 36, textAlign: 'center' }}>
-          {visual.lyricOffsetMs === 0
-            ? '同步'
-            : `${visual.lyricOffsetMs > 0 ? '+' : ''}${(visual.lyricOffsetMs / 1000).toFixed(1)}s`}
-        </span>
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 7px', fontSize: 11 }}
+          style={{ padding: '4px 6px', fontSize: 11 }}
           onClick={() => void updateVisualSettings({ lyricOffsetMs: visual.lyricOffsetMs + 200 })}
-          title="歌词延后 0.2 秒"
+          title="歌词延后 0.2s"
         >
           +0.2s
         </button>
-
         <button
           className={`mh-btn mh-btn-ghost ${loopA !== null ? 'mh-btn-active' : ''}`}
-          style={{ padding: '4px 9px', fontSize: 12 }}
+          style={{ padding: '4px 8px', fontSize: 12 }}
           onClick={toggleAbLoopPoint}
-          title="设定 A-B 段落复读"
         >
-          <Repeat size={13} />
-          {loopA === null ? 'A-B' : loopB === null ? '定 B 点' : '取消 A-B'}
+          <Repeat size={13} /> {loopA === null ? 'A-B' : loopB === null ? 'B点' : '关A-B'}
         </button>
-
         {!lyrics?.lines.length && currentTrack && (
           <button
             className="mh-btn mh-btn-ghost"
-            style={{ padding: '4px 9px', fontSize: 12 }}
+            style={{ padding: '4px 8px', fontSize: 12 }}
             disabled={searchingLrc}
             onClick={() => void handleFetchOnlineLyrics()}
           >
-            <Search size={13} />
-            {searchingLrc ? '检索中…' : '补全歌词'}
+            <Search size={13} /> 补词
           </button>
         )}
-
         <button
+          data-testid="stage-poster-btn"
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 9px', fontSize: 12 }}
+          style={{ padding: '4px 8px', fontSize: 12 }}
           onClick={() => setLyricPosterOpen(true)}
-          title="生成空间歌词海报卡"
         >
-          <ImageIcon size={13} />
-          海报卡
+          <ImageIcon size={13} /> 海报卡
         </button>
-
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 10px', fontSize: 12, color: '#7ce8ff' }}
+          style={{ padding: '4px 9px', fontSize: 12, color: '#7ce8ff' }}
           onClick={() => setAiDrawerOpen(true)}
-          title="召唤 AI 听歌副驾安排下一首"
         >
-          <Sparkles size={13} />
-          AI 接歌
+          <Sparkles size={13} /> AI
         </button>
       </div>
     </div>
