@@ -146,41 +146,145 @@ export class QQMusicProvider implements MusicProvider {
       throw new Error('QQ 音乐账号未登录或会话已失效');
     }
 
+    const res = await fetchQqJson<{
+      code?: number;
+      data?: {
+        mymusic?: Array<{
+          id?: string | number;
+          title?: string;
+          laypic?: string;
+        }>;
+        mydiss?: {
+          list?: Array<{
+            dissid?: string | number;
+            title?: string;
+            picurl?: string;
+            isshow?: number;
+          }>;
+        };
+      };
+    }>(
+      `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&cid=205360838&userid=${encodeURIComponent(status.userId)}&reqfrom=1`,
+      cred
+    );
+
+    const rawPlaylists: Array<{ dissid: string; title: string; picurl: string | null; isPrivate: boolean }> = [];
+    const seenPid = new Set<string>();
+
+    // Include "我喜欢" favorite playlist from mymusic first
+    for (const mm of res.data?.mymusic ?? []) {
+      const pid = String(mm.id ?? '');
+      if (pid && pid !== '0' && !seenPid.has(pid)) {
+        seenPid.add(pid);
+        rawPlaylists.push({
+          dissid: pid,
+          title: mm.title || '我喜欢（QQ 音乐）',
+          picurl: mm.laypic ? mm.laypic.replace(/^http:\/\//i, 'https://') : null,
+          isPrivate: true,
+        });
+      }
+    }
+
+    for (const item of res.data?.mydiss?.list ?? []) {
+      const pid = String(item.dissid ?? '');
+      if (pid && pid !== '0' && !seenPid.has(pid)) {
+        seenPid.add(pid);
+        rawPlaylists.push({
+          dissid: pid,
+          title: item.title || 'QQ 音乐歌单',
+          picurl: item.picurl ? item.picurl.replace(/^http:\/\//i, 'https://') : null,
+          isPrivate: Number(item.isshow ?? 1) === 0,
+        });
+      }
+    }
+
+    const payloads: ProviderPlaylistPayload[] = [];
+    for (const pl of rawPlaylists.slice(0, 30)) {
+      const tracks = await this.fetchPlaylistTracks(pl.dissid, cred);
+      payloads.push({
+        playlist: {
+          playlistId: `qq_pl_${pl.dissid}`,
+          kind: 'provider_synced',
+          provider: 'qq',
+          providerPlaylistId: pl.dissid,
+          name: pl.title,
+          description: null,
+          coverOverride: pl.picurl,
+          isPrivate: pl.isPrivate,
+        },
+        tracks,
+      });
+    }
+    return payloads;
+  }
+
+  private async fetchPlaylistTracks(
+    disstid: string,
+    cred: ProviderCredential
+  ): Promise<Array<Omit<Track, 'addedAt' | 'dedupeKey'>>> {
     try {
       const res = await fetchQqJson<{
         code?: number;
-        data?: {
-          mydiss?: {
-            list?: Array<{
-              dissid?: string | number;
-              title?: string;
-              picurl?: string;
-              isshow?: number;
-            }>;
-          };
-        };
+        cdlist?: Array<{
+          songlist?: Array<{
+            songmid?: string;
+            mid?: string;
+            songname?: string;
+            name?: string;
+            singer?: Array<{ name: string }>;
+            albumname?: string;
+            albummid?: string;
+            album?: { name?: string; mid?: string };
+            interval?: number;
+            pay?: { payplay?: number; pay_play?: number };
+            sizeflac?: number;
+            file?: { size_flac?: number };
+          }>;
+        }>;
       }>(
-        `https://c.y.qq.com/rsc/fcgi-bin/fcg_get_profile_homepage.fcg?format=json&cid=205360838&userid=${encodeURIComponent(status.userId)}&reqfrom=1`,
-        cred
+        `https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&disstid=${encodeURIComponent(disstid)}&format=json`,
+        cred,
+        { timeoutMs: 12000 }
       );
 
-      const lists = res.data?.mydiss?.list ?? [];
-      return lists.slice(0, 15).map((item) => {
-        const pid = String(item.dissid ?? '');
-        return {
-          playlist: {
-            playlistId: `qq_pl_${pid}`,
-            kind: 'provider_synced',
-            provider: 'qq',
-            providerPlaylistId: pid,
-            name: item.title || 'QQ 音乐歌单',
-            description: null,
-            coverOverride: item.picurl ?? null,
-            isPrivate: Number(item.isshow ?? 1) === 0,
-          },
-          tracks: [],
-        };
-      });
+      const list = res.cdlist?.[0]?.songlist ?? [];
+      return list
+        .filter((s) => Boolean(s.songmid || s.mid))
+        .map((s) => {
+          const mid = String(s.songmid || s.mid || '');
+          const payPlay = Number(s.pay?.payplay ?? s.pay?.pay_play ?? 0) === 1;
+          const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
+          const albumMid = s.albummid || s.album?.mid || '';
+          const cover = albumMid
+            ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+            : null;
+          const hasFlac = Number(s.sizeflac ?? s.file?.size_flac ?? 0) > 0;
+          return {
+            trackId: `qq:${mid}`,
+            source: 'qq',
+            nativeId: mid,
+            filePath: null,
+            contentFingerprint: null,
+            title: s.songname || s.name || '未知曲目',
+            artist: (s.singer ?? []).map((x) => x.name).join(' / ') || '未知歌手',
+            album: s.albumname || s.album?.name || 'QQ 音乐',
+            discNumber: 1,
+            trackNumber: 0,
+            durationMs: Math.round(Number(s.interval ?? 0) * 1000),
+            audioSpec: {
+              codec: hasFlac ? 'FLAC' : 'MP3',
+              lossless: hasFlac,
+            },
+            coverCacheKey: cover,
+            lyricRef: `provider:qq:${mid}`,
+            playability,
+            playabilityReason: payPlay ? '需 QQ 音乐豪华绿钻 / SVIP 权益' : null,
+            externalUrl: this.getExternalTrackUrl(mid),
+            isFavorite: false,
+            folderPath: null,
+            providerMeta: { songmid: mid, albumMid, remoteCoverUrl: cover },
+          };
+        });
     } catch {
       return [];
     }

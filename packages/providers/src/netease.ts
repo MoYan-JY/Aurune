@@ -142,8 +142,8 @@ export class NeteaseMusicProvider implements MusicProvider {
     }
 
     const payloads: ProviderPlaylistPayload[] = [];
-    // Limit detail fetch to top 20 user playlists to stay polite and responsive
-    for (const pl of listRes.playlist.slice(0, 20)) {
+    // Fetch up to 50 user playlists so full user library syncs completely
+    for (const pl of listRes.playlist.slice(0, 50)) {
       const isPrivate = Number(pl.privacy ?? 0) === 10 || Number(pl.specialType ?? 0) === 5;
       const tracks = await this.fetchPlaylistTracks(String(pl.id), cred);
       payloads.push({
@@ -154,7 +154,7 @@ export class NeteaseMusicProvider implements MusicProvider {
           providerPlaylistId: String(pl.id),
           name: pl.name,
           description: pl.description ?? null,
-          coverOverride: pl.coverImgUrl ?? null,
+          coverOverride: pl.coverImgUrl ? pl.coverImgUrl.replace(/^http:\/\//i, 'https://') : null,
           isPrivate,
         },
         tracks,
@@ -162,6 +162,39 @@ export class NeteaseMusicProvider implements MusicProvider {
     }
 
     return payloads;
+  }
+
+  private async fetchSongsByIds(
+    ids: number[],
+    cred: ProviderCredential
+  ): Promise<{ songs: NeteaseSongItem[]; privileges: NeteasePrivilegeItem[] }> {
+    const songs: NeteaseSongItem[] = [];
+    const privileges: NeteasePrivilegeItem[] = [];
+    const CHUNK = 300;
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const slice = ids.slice(i, i + CHUNK);
+      try {
+        const body = new URLSearchParams({
+          c: JSON.stringify(slice.map((id) => ({ id }))),
+        });
+        const res = await fetchNeteaseJson<{
+          code?: number;
+          songs?: NeteaseSongItem[];
+          privileges?: NeteasePrivilegeItem[];
+        }>('https://music.163.com/api/v3/song/detail', cred, {
+          method: 'POST',
+          body,
+          timeoutMs: 12000,
+        });
+        if (res.code === 200) {
+          if (Array.isArray(res.songs)) songs.push(...res.songs);
+          if (Array.isArray(res.privileges)) privileges.push(...res.privileges);
+        }
+      } catch {
+        // Continue remaining batches cleanly
+      }
+    }
+    return { songs, privileges };
   }
 
   private async fetchPlaylistTracks(
@@ -176,7 +209,9 @@ export class NeteaseMusicProvider implements MusicProvider {
           trackIds?: Array<{ id: number }>;
         };
         privileges?: Array<NeteasePrivilegeItem>;
-      }>(`https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(playlistId)}&n=200`, cred);
+      }>(`https://music.163.com/api/v6/playlist/detail?id=${encodeURIComponent(playlistId)}&n=1000`, cred, {
+        timeoutMs: 12000,
+      });
 
       if (detail.code !== 200 || !detail.playlist) return [];
       const privMap = new Map<number, NeteasePrivilegeItem>();
@@ -184,8 +219,30 @@ export class NeteaseMusicProvider implements MusicProvider {
         privMap.set(p.id, p);
       }
 
-      const rawSongs = detail.playlist.tracks ?? [];
-      return rawSongs.map((s) => this.mapSongToTrack(s, privMap.get(s.id)));
+      const songMap = new Map<number, NeteaseSongItem>();
+      for (const s of detail.playlist.tracks ?? []) {
+        songMap.set(s.id, s);
+      }
+
+      // NetEase often truncates playlist.tracks to 10-20 songs while returning ALL IDs in playlist.trackIds!
+      const allIds = (detail.playlist.trackIds ?? []).map((x) => Number(x.id)).filter((n) => n > 0);
+      const missingIds = allIds.filter((id) => !songMap.has(id)).slice(0, 1500);
+      if (missingIds.length > 0) {
+        const extra = await this.fetchSongsByIds(missingIds, cred);
+        for (const p of extra.privileges) privMap.set(p.id, p);
+        for (const s of extra.songs) songMap.set(s.id, s);
+      }
+
+      if (allIds.length > 0) {
+        const ordered: Array<Omit<Track, 'addedAt' | 'dedupeKey'>> = [];
+        for (const id of allIds) {
+          const song = songMap.get(id);
+          if (song) ordered.push(this.mapSongToTrack(song, privMap.get(id)));
+        }
+        return ordered;
+      }
+
+      return Array.from(songMap.values()).map((s) => this.mapSongToTrack(s, privMap.get(s.id)));
     } catch {
       return [];
     }
@@ -352,7 +409,8 @@ export class NeteaseMusicProvider implements MusicProvider {
     const idStr = String(song.id);
     const artists = (song.ar ?? song.artists ?? []).map((a) => a.name).filter(Boolean).join(' / ') || '未知歌手';
     const album = song.al?.name ?? song.album?.name ?? '未知专辑';
-    const cover = song.al?.picUrl ?? song.album?.picUrl ?? null;
+    const rawCover = song.al?.picUrl ?? song.album?.picUrl ?? null;
+    const cover = rawCover ? rawCover.replace(/^http:\/\//i, 'https://') : null;
     const durationMs = Number(song.dt ?? song.duration ?? 0);
 
     let playability: PlayabilityState = 'playable';
@@ -394,7 +452,7 @@ export class NeteaseMusicProvider implements MusicProvider {
       externalUrl: this.getExternalTrackUrl(idStr),
       isFavorite: false,
       folderPath: null,
-      providerMeta: { fee: song.fee ?? priv?.fee ?? 0 },
+      providerMeta: { fee: song.fee ?? priv?.fee ?? 0, remoteCoverUrl: cover },
     };
   }
 }
