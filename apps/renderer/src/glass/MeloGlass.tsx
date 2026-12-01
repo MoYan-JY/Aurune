@@ -36,16 +36,18 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
   const qualityTier = usePlayerStore((s) => s.settings.visual.qualityTier);
   const glassDispersion = usePlayerStore((s) => s.settings.visual.glassDispersion);
   const adaptiveSmoke = usePlayerStore((s) => s.settings.visual.adaptiveSmoke);
+  const userGlassOpacity = usePlayerStore((s) => s.settings.visual.glassOpacity);
+  const userGlassBlur = usePlayerStore((s) => s.settings.visual.glassBlur);
   const backdropLuminance = usePlayerStore((s) => s.backdropLuminance);
 
-  // Apple iPhone Ultra-Thin Frosted Glass transparency: high-transparency milky crystal frost over pure black,
-  // gently raising tint on bright wallpapers to guarantee contrast.
-  const baseSmoke = dense ? 0.22 : 0.12;
-  const smokeBoost = adaptiveSmoke ? Math.max(0, backdropLuminance - 0.36) * 0.32 : 0;
-  const smokeAlpha = Math.min(0.56, baseSmoke + smokeBoost);
+  // Crystal Clear Transparent Glass (透明玻璃): user-tunable opacity & optical clarity blur!
+  const baseOpacity = typeof userGlassOpacity === 'number' ? userGlassOpacity : 0.06;
+  const baseSmoke = dense ? Math.min(0.55, baseOpacity + 0.14) : baseOpacity;
+  const smokeBoost = adaptiveSmoke ? Math.max(0, backdropLuminance - 0.38) * 0.28 : 0;
+  const smokeAlpha = Math.min(0.62, baseSmoke + smokeBoost);
 
-  const blurPx =
-    qualityTier === 'still' ? 12 : qualityTier === 'eco' ? 20 : qualityTier === 'balanced' ? 32 : 42;
+  const rawBlur = typeof userGlassBlur === 'number' ? userGlassBlur : 8;
+  const blurPx = qualityTier === 'still' ? Math.min(4, rawBlur) : rawBlur;
   const useDispersion = glassDispersion && qualityTier === 'ultra';
 
   const setPointerVars = useCallback((clientX: number, clientY: number, active: number, glow: number) => {

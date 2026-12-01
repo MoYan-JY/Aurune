@@ -153,6 +153,9 @@ export interface VisualSettings {
   spark: boolean;
   glassDispersion: boolean;
   adaptiveSmoke: boolean;
+  themeAccent: string; // Default Black-Gold '#e6c37a', customizable by user
+  glassOpacity: number; // 0..0.45 transparent glass tint opacity
+  glassBlur: number; // 0..40 px glass optical blur
   qualityTier: QualityTier;
   autoQualityTier: boolean;
   recordShelf3D: boolean;

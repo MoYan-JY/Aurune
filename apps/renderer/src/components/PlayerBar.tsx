@@ -168,11 +168,11 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               title={`切换循环模式（当前：${MODE_LABEL[audio.playMode]}）`}
             >
               {audio.playMode === 'repeat_one' ? (
-                <Repeat1 size={14} color="#ffffff" />
+                <Repeat1 size={14} color="var(--mh-accent)" />
               ) : audio.playMode === 'shuffle' ? (
-                <Shuffle size={14} color="#ffffff" />
+                <Shuffle size={14} color="var(--mh-accent)" />
               ) : (
-                <Repeat size={14} color={audio.playMode === 'repeat_all' ? '#ffffff' : 'rgba(235,235,245,0.6)'} />
+                <Repeat size={14} color={audio.playMode === 'repeat_all' ? 'var(--mh-accent)' : 'rgba(235,228,214,0.62)'} />
               )}
               <span style={{ fontSize: 11 }}>{MODE_LABEL[audio.playMode]}</span>
             </button>

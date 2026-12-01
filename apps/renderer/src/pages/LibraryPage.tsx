@@ -135,6 +135,29 @@ export const LibraryPage: React.FC = () => {
     return Array.from(map.values()).sort((a, b) => a.album.localeCompare(b.album, 'zh-CN'));
   }, [tracks]);
 
+  const [albumCoverUrls, setAlbumCoverUrls] = useState<Record<string, string>>({});
+  useEffect(() => {
+    if (tab !== 'albums') return;
+    let cancelled = false;
+    const resolveAll = async () => {
+      const next: Record<string, string> = {};
+      for (const al of albums) {
+        if (al.cover) {
+          try {
+            next[al.album] = await window.meloharbor.toLocalMediaUrl(al.cover);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+      if (!cancelled) setAlbumCoverUrls(next);
+    };
+    void resolveAll();
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, albums]);
+
   const artists = useMemo(() => {
     const map = new Map<string, { artist: string; count: number; trackIds: string[] }>();
     for (const t of tracks) {
@@ -273,7 +296,7 @@ export const LibraryPage: React.FC = () => {
                   gap: 8,
                   padding: '0 12px',
                   borderRadius: 10,
-                  background: isCurrent ? 'rgba(255, 255, 255, 0.14)' : 'transparent',
+                  background: isCurrent ? 'rgba(var(--mh-accent-rgb), 0.16)' : 'transparent',
                   opacity: isMissing ? 0.5 : 1,
                   fontSize: 13,
                 }}
@@ -291,11 +314,11 @@ export const LibraryPage: React.FC = () => {
                   }
                   title="播放"
                 >
-                  <Play size={13} color={isCurrent ? '#ffffff' : 'rgba(235,235,245,0.68)'} />
+                  <Play size={13} color={isCurrent ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)'} />
                 </button>
 
                 <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <span style={{ color: isCurrent ? '#ffffff' : '#f5f5f7', fontWeight: isCurrent ? 600 : 400 }}>
+                  <span style={{ color: isCurrent ? 'var(--mh-accent-soft)' : '#f7f4ee', fontWeight: isCurrent ? 600 : 400 }}>
                     {t.title}
                   </span>
                   {t.localLosslessMatchId && (
@@ -342,7 +365,7 @@ export const LibraryPage: React.FC = () => {
                   {t.album}
                 </div>
 
-                <div style={{ fontSize: 11, color: t.audioSpec.lossless ? '#ffffff' : 'var(--mh-mist)' }}>
+                <div style={{ fontSize: 11, color: t.audioSpec.lossless ? 'var(--mh-accent)' : 'var(--mh-mist)' }}>
                   {t.source !== 'local' ? `${t.source.toUpperCase()} · ` : ''}
                   {t.audioSpec.codec}
                   {t.audioSpec.bitDepth ? ` ${t.audioSpec.bitDepth}b` : ''}
@@ -359,7 +382,7 @@ export const LibraryPage: React.FC = () => {
                     onClick={() => void toggleFavorite(t.trackId)}
                     title="收藏/取消收藏"
                   >
-                    <Heart size={13} fill={t.isFavorite ? '#ffffff' : 'none'} color={t.isFavorite ? '#ffffff' : 'rgba(235,235,245,0.6)'} />
+                    <Heart size={13} fill={t.isFavorite ? 'var(--mh-accent)' : 'none'} color={t.isFavorite ? 'var(--mh-accent)' : 'rgba(235,228,214,0.6)'} />
                   </button>
                   <button
                     className="mh-btn mh-btn-ghost"
@@ -527,9 +550,9 @@ export const LibraryPage: React.FC = () => {
                       textAlign: 'left',
                       padding: 12,
                       borderRadius: 16,
-                      border: '1px solid rgba(255, 255, 255, 0.14)',
-                      background: 'linear-gradient(155deg, rgba(255,255,255,0.08), rgba(20,20,22,0.36))',
-                      color: '#f5f5f7',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                      background: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(14,12,10,0.34))',
+                      color: '#f7f4ee',
                       cursor: 'pointer',
                     }}
                   >
@@ -540,14 +563,22 @@ export const LibraryPage: React.FC = () => {
                         borderRadius: 12,
                         marginBottom: 10,
                         background:
-                          'radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.14), rgba(16, 16, 18, 0.92))',
+                          'radial-gradient(circle at 35% 30%, rgba(var(--mh-accent-rgb), 0.22), rgba(12, 10, 8, 0.92))',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                         overflow: 'hidden',
                       }}
                     >
-                      <Disc size={44} color="rgba(255, 255, 255, 0.45)" />
+                      {albumCoverUrls[al.album] ? (
+                        <img
+                          src={albumCoverUrls[al.album]}
+                          alt={al.album}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                        />
+                      ) : (
+                        <Disc size={44} color="rgba(var(--mh-accent-rgb), 0.56)" />
+                      )}
                     </div>
                     <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                       {al.album}
