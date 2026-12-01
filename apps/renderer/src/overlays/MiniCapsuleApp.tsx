@@ -43,9 +43,11 @@ export const MiniCapsuleApp: React.FC = () => {
           width: '100%',
           height: '100%',
           borderRadius: 999,
-          background: 'linear-gradient(135deg, rgba(10, 16, 36, 0.92), rgba(4, 7, 18, 0.96))',
-          border: '1px solid rgba(124, 232, 255, 0.42)',
-          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.62), 0 0 20px rgba(124, 232, 255, 0.16)',
+          background: 'linear-gradient(155deg, rgba(40, 40, 44, 0.56), rgba(16, 16, 18, 0.72))',
+          backdropFilter: 'blur(34px) saturate(190%)',
+          WebkitBackdropFilter: 'blur(34px) saturate(190%)',
+          border: '1px solid rgba(255, 255, 255, 0.2)',
+          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
           display: 'flex',
           alignItems: 'center',
           gap: 10,
@@ -61,20 +63,20 @@ export const MiniCapsuleApp: React.FC = () => {
             right: 16,
             bottom: 0,
             height: 2,
-            background: 'rgba(255,255,255,0.08)',
+            background: 'rgba(255,255,255,0.1)',
           }}
         >
-          <div style={{ width: `${pct}%`, height: '100%', background: 'linear-gradient(90deg, #7ce8ff, #a78bfa)' }} />
+          <div style={{ width: `${pct}%`, height: '100%', background: '#ffffff' }} />
         </div>
 
-        {/* Spatial crest mini badge */}
+        {/* Minimalist monochrome mini badge */}
         <div
           style={{
             width: 40,
             height: 40,
             borderRadius: '50%',
-            background: 'radial-gradient(circle, rgba(124,232,255,0.24), rgba(6,10,24,0.94))',
-            border: '1px solid rgba(124,232,255,0.48)',
+            background: 'radial-gradient(circle, rgba(255,255,255,0.12), rgba(14,14,16,0.92))',
+            border: '1px solid rgba(255,255,255,0.22)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -86,16 +88,16 @@ export const MiniCapsuleApp: React.FC = () => {
             <img src={state.coverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : (
             <svg width="20" height="14" viewBox="0 0 32 22" fill="none">
-              <path d="M1,21 L10,3 L18,18 L23,9 L30,21" stroke="#7ce8ff" strokeWidth="2.6" strokeLinecap="round" />
+              <path d="M1,21 L10,3 L18,18 L23,9 L30,21" stroke="#ffffff" strokeWidth="2.6" strokeLinecap="round" />
             </svg>
           )}
         </div>
 
         <div style={{ flex: 1, minWidth: 0 }}>
-          <div style={{ fontSize: 13, fontWeight: 600, color: '#eef6ff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: '#ffffff', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {state.title}
           </div>
-          <div style={{ fontSize: 11, color: '#9ab9e2', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <div style={{ fontSize: 11, color: 'rgba(235, 235, 245, 0.62)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {state.currentLyric || state.artist}
           </div>
         </div>
@@ -113,7 +115,7 @@ export const MiniCapsuleApp: React.FC = () => {
             style={{ padding: 6, borderRadius: '50%' }}
             onClick={() => window.meloharbor.sendPlaybackCommandFromOverlay('toggle')}
           >
-            {state.playing ? <Pause size={13} fill="#16222b" /> : <Play size={13} fill="#16222b" />}
+            {state.playing ? <Pause size={13} fill="#000000" /> : <Play size={13} fill="#000000" />}
           </button>
           <button
             className="mh-btn mh-btn-ghost"

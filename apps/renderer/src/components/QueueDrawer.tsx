@@ -34,7 +34,7 @@ export const QueueDrawer: React.FC = () => {
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
           <div>
-            <div style={{ fontSize: 17, fontWeight: 600, color: '#eef6ff' }}>播放队列</div>
+            <div style={{ fontSize: 17, fontWeight: 600, color: '#ffffff' }}>播放队列</div>
             <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
               {queueItems.length} 首待播 · 与曲库完全解耦 · 锁 #{queueEpoch}
             </div>
@@ -74,8 +74,8 @@ export const QueueDrawer: React.FC = () => {
                     gap: 8,
                     padding: '8px 10px',
                     borderRadius: 10,
-                    background: active ? 'rgba(124, 232, 255, 0.17)' : 'rgba(255,255,255,0.03)',
-                    border: active ? '1px solid rgba(124, 232, 255, 0.35)' : '1px solid transparent',
+                    background: active ? 'rgba(255, 255, 255, 0.14)' : 'rgba(255,255,255,0.03)',
+                    border: active ? '1px solid rgba(255, 255, 255, 0.28)' : '1px solid transparent',
                     cursor: 'pointer',
                   }}
                 >
@@ -86,7 +86,7 @@ export const QueueDrawer: React.FC = () => {
                     <div
                       style={{
                         fontSize: 13,
-                        color: active ? '#9eeeff' : '#f1ecde',
+                        color: active ? '#ffffff' : '#f5f5f7',
                         fontWeight: active ? 600 : 400,
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
@@ -100,7 +100,7 @@ export const QueueDrawer: React.FC = () => {
                         {item.track?.artist || ''}
                       </span>
                       {isAi && (
-                        <span style={{ color: '#7ce8ff', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        <span style={{ color: '#e5e5ea', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                           <Sparkles size={10} /> AI
                         </span>
                       )}

@@ -81,12 +81,12 @@ function extractFourPaletteColors(
   imageUrl: string,
   cb: (colors: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]]) => void
 ): void {
-  // Default deep cosmic obsidian / quantum cyan / nebula violet palette
+  // Default pure obsidian charcoal / brushed titanium / pearl mist palette
   const fallback: [[number, number, number], [number, number, number], [number, number, number], [number, number, number]] = [
-    [0.02, 0.04, 0.11],
-    [0.08, 0.22, 0.42],
-    [0.24, 0.14, 0.46],
-    [0.44, 0.86, 0.98],
+    [0.01, 0.01, 0.012],
+    [0.08, 0.08, 0.09],
+    [0.16, 0.16, 0.18],
+    [0.44, 0.44, 0.48],
   ];
   if (!imageUrl) {
     cb(fallback);

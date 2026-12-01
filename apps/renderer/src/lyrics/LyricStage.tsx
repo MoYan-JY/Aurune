@@ -48,9 +48,9 @@ const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
   particles_only: '锁定歌词',
 };
 const INTERACTION_HINT: Record<SpatialInteractionMode, string> = {
-  split: '分离交互 · 拖空白转粒子 · 拖歌词区调歌词视角 · 点歌词跳转 · 双击回正',
-  linked: '空间联动 · 拖动同轴旋转粒子与 3D 歌词 · 滚轮缩放 · 双击回正',
-  particles_only: '歌词已锁定 · 自由旋转与缩放 3D 粒子而不晃动歌词 · 双击回正',
+  split: '分离交互 · 单击星域触发光波 · 拖歌词区调歌词视角 · 点歌词跳转 · 双击回正',
+  linked: '空间联动 · 按住拖动同轴旋转 · 单击触发光波 · 双击回正',
+  particles_only: '歌词已锁定 · 单击星域触发光波 · 按住拖动粒子视角 · 双击回正',
 };
 
 export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
@@ -176,18 +176,20 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               gap: 8,
               padding: '5px 14px',
               borderRadius: 999,
-              background: 'rgba(8, 14, 30, 0.54)',
-              backdropFilter: 'blur(14px)',
-              border: '1px solid rgba(124, 232, 255, 0.22)',
+              background: 'linear-gradient(160deg, rgba(255,255,255,0.14), rgba(52,52,56,0.22))',
+              backdropFilter: 'blur(38px) saturate(190%) brightness(1.16)',
+              WebkitBackdropFilter: 'blur(38px) saturate(190%) brightness(1.16)',
+              border: '1px solid rgba(255, 255, 255, 0.22)',
+              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 10px 28px rgba(0, 0, 0, 0.4)',
               fontSize: 11,
-              color: 'rgba(186, 218, 252, 0.88)',
+              color: 'rgba(245, 245, 247, 0.86)',
             }}
           >
-            <Orbit size={12} color="#7ce8ff" />
+            <Orbit size={12} color="#ffffff" />
             <span>{INTERACTION_HINT[interactionMode]}</span>
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ padding: '1px 6px', fontSize: 10, color: '#7ce8ff' }}
+              style={{ padding: '1px 6px', fontSize: 10, color: '#ffffff' }}
               onClick={() => window.dispatchEvent(new Event('meloharbor:reset3dView'))}
               title="重置 3D 粒子与歌词视角"
             >
@@ -212,7 +214,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 style={{ fontSize: 11, padding: '5px 12px', borderRadius: 999 }}
                 onClick={() => void pickCurrentTrackCover()}
               >
-                <ImagePlus size={12} color="#7ce8ff" /> 替换当前歌曲封面
+                <ImagePlus size={12} color="#e5e5ea" /> 替换当前歌曲封面
               </button>
             </div>
           )}
@@ -311,9 +313,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   height: 288,
                   borderRadius: '50%',
                   background:
-                    'radial-gradient(circle, #182542 0%, #070b18 32%, #0e162c 48%, #060914 66%, #131e38 84%, #080d1d 100%)',
-                  border: '2px solid rgba(124, 232, 255, 0.45)',
-                  boxShadow: '0 22px 58px rgba(0,0,0,0.68), 0 0 32px rgba(124, 232, 255, 0.18)',
+                    'radial-gradient(circle, #1c1c1e 0%, #09090b 32%, #141416 48%, #070709 66%, #18181b 84%, #0a0a0c 100%)',
+                  border: '1.5px solid rgba(255, 255, 255, 0.22)',
+                  boxShadow: '0 22px 58px rgba(0,0,0,0.72)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -325,8 +327,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     height: 106,
                     borderRadius: '50%',
                     overflow: 'hidden',
-                    border: '2px solid rgba(124, 232, 255, 0.5)',
-                    background: 'linear-gradient(135deg, #1b3564, #281b56)',
+                    border: '1.5px solid rgba(255, 255, 255, 0.28)',
+                    background: 'linear-gradient(135deg, #27272a, #111113)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -335,7 +337,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   {currentCoverUrl ? (
                     <img src={currentCoverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                   ) : (
-                    <Disc3 size={38} color="#7ce8ff" />
+                    <Disc3 size={38} color="#d1d1d6" />
                   )}
                 </div>
               </div>
@@ -349,9 +351,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   height: 306,
                   borderRadius: 24,
                   overflow: 'hidden',
-                  border: '1.5px solid rgba(134, 232, 255, 0.5)',
-                  boxShadow: '0 26px 64px rgba(2, 6, 18, 0.72), 0 0 36px rgba(124, 232, 255, 0.18)',
-                  background: 'linear-gradient(145deg, #13284f 0%, #1d1646 58%, #070c1c 100%)',
+                  border: '1px solid rgba(255, 255, 255, 0.24)',
+                  boxShadow: '0 26px 64px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                  background: 'linear-gradient(145deg, #1c1c1e 0%, #101012 58%, #050506 100%)',
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
@@ -369,17 +371,14 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     <div
                       style={{
                         fontSize: 82,
-                        fontWeight: 600,
-                        background: 'linear-gradient(135deg, #ffffff, #7ce8ff, #a78bfa)',
-                        WebkitBackgroundClip: 'text',
-                        backgroundClip: 'text',
-                        color: 'transparent',
+                        fontWeight: 500,
+                        color: '#ffffff',
                         lineHeight: 1.1,
                       }}
                     >
                       {(currentTrack?.title || '音').slice(0, 1)}
                     </div>
-                    <div style={{ fontSize: 18, fontWeight: 600, color: '#eef6ff', marginTop: 12 }}>
+                    <div style={{ fontSize: 18, fontWeight: 600, color: '#f5f5f7', marginTop: 12 }}>
                       {currentTrack?.title || 'MeloHarbor'}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 6 }}>
@@ -391,7 +390,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             </div>
 
             <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
-              <div style={{ fontSize: 18, fontWeight: 600, color: '#eef6ff' }}>
+              <div style={{ fontSize: 18, fontWeight: 600, color: '#ffffff' }}>
                 {currentTrack?.title || '未选择曲目'}
               </div>
               <div style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
@@ -402,7 +401,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 style={{ fontSize: 11, padding: '5px 14px', borderRadius: 999 }}
                 onClick={() => void pickCurrentTrackCover()}
               >
-                <ImagePlus size={12} color="#7ce8ff" /> 替换当前歌曲封面
+                <ImagePlus size={12} color="#e5e5ea" /> 替换当前歌曲封面
               </button>
             </div>
           </div>
@@ -464,7 +463,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         </div>
       )}
 
-      {/* Clean, Grouped Stage Floating Micro-Toolbar (decluttered!) */}
+      {/* Clean, Grouped Stage Floating Micro-Toolbar (Apple iPhone Liquid Frosted Pill) */}
       <div
         data-stage-ui="true"
         className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
@@ -478,10 +477,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           gap: 6,
           padding: '6px 12px',
           borderRadius: 999,
-          background: 'rgba(7, 12, 26, 0.72)',
-          backdropFilter: 'blur(20px)',
-          border: '1px solid rgba(124, 232, 255, 0.24)',
-          boxShadow: '0 10px 32px rgba(2, 5, 16, 0.56)',
+          background: 'linear-gradient(160deg, rgba(255,255,255,0.14), rgba(50,50,56,0.22))',
+          backdropFilter: 'blur(40px) saturate(195%) brightness(1.16)',
+          WebkitBackdropFilter: 'blur(40px) saturate(195%) brightness(1.16)',
+          border: '1px solid rgba(255, 255, 255, 0.22)',
+          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.34)',
         }}
       >
         {/* 1. 10-Mode 3D Particle Formation Popover Picker */}
@@ -490,7 +490,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             <button
               data-testid="stage-preset-picker-btn"
               className={`mh-btn mh-btn-ghost ${presetMenuOpen ? 'mh-btn-active' : ''}`}
-              style={{ padding: '4px 10px', fontSize: 12, color: '#9eeeff' }}
+              style={{ padding: '4px 10px', fontSize: 12, color: '#ffffff' }}
               onClick={() => {
                 setPresetMenuOpen(!presetMenuOpen);
                 setImportMenuOpen(false);
@@ -504,15 +504,16 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 data-testid="stage-preset-popover"
                 style={{
                   position: 'absolute',
-                  bottom: 44,
+                  bottom: 46,
                   left: 0,
                   width: 396,
                   padding: 12,
-                  borderRadius: 16,
-                  background: 'rgba(7, 12, 28, 0.94)',
-                  backdropFilter: 'blur(24px)',
-                  border: '1px solid rgba(124, 232, 255, 0.34)',
-                  boxShadow: '0 18px 46px rgba(0, 0, 0, 0.72)',
+                  borderRadius: 20,
+                  background: 'linear-gradient(160deg, rgba(255,255,255,0.16), rgba(44,44,50,0.34))',
+                  backdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
+                  WebkitBackdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
+                  border: '1px solid rgba(255, 255, 255, 0.24)',
+                  boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.34)',
                   display: 'grid',
                   gridTemplateColumns: '1fr 1fr',
                   gap: 6,
@@ -546,9 +547,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             className="mh-btn mh-btn-ghost"
             style={{ padding: '4px 10px', fontSize: 12 }}
             onClick={cycleInteractionMode}
-            title="切换鼠标交互：分离交互（粒子与歌词独立）/ 空间联动 / 锁定歌词"
+            title="切换鼠标交互：分离交互（粒子仅单击波纹）/ 空间联动 / 锁定歌词"
           >
-            <Hand size={13} color="#7ce8ff" /> {INTERACTION_LABEL[interactionMode]}
+            <Hand size={13} color="#e5e5ea" /> {INTERACTION_LABEL[interactionMode]}
           </button>
         )}
 
@@ -579,22 +580,23 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               setPresetMenuOpen(false);
             }}
           >
-            <ImagePlus size={13} color="#a78bfa" /> 导入图片
+            <ImagePlus size={13} color="#e5e5ea" /> 导入图片
           </button>
 
           {importMenuOpen && (
             <div
               style={{
                 position: 'absolute',
-                bottom: 44,
+                bottom: 46,
                 left: 0,
-                width: 210,
+                width: 214,
                 padding: 8,
-                borderRadius: 14,
-                background: 'rgba(7, 12, 28, 0.94)',
-                backdropFilter: 'blur(24px)',
-                border: '1px solid rgba(124, 232, 255, 0.34)',
-                boxShadow: '0 16px 40px rgba(0, 0, 0, 0.72)',
+                borderRadius: 16,
+                background: 'linear-gradient(160deg, rgba(255,255,255,0.16), rgba(44,44,50,0.36))',
+                backdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
+                WebkitBackdropFilter: 'blur(42px) saturate(195%) brightness(1.16)',
+                border: '1px solid rgba(255, 255, 255, 0.24)',
+                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.32)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 5,
@@ -609,7 +611,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   void pickBackgroundImage();
                 }}
               >
-                <ImageIcon size={13} color="#7ce8ff" /> 导入为舞台背景图…
+                <ImageIcon size={13} color="#ffffff" /> 导入为舞台背景图…
               </button>
               <button
                 className="mh-btn mh-btn-ghost"
@@ -619,13 +621,13 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   void pickCurrentTrackCover();
                 }}
               >
-                <Disc3 size={13} color="#a78bfa" /> 导入为当前歌曲封面…
+                <Disc3 size={13} color="#d1d1d6" /> 导入为当前歌曲封面…
               </button>
             </div>
           )}
         </div>
 
-        <span style={{ width: 1, height: 16, background: 'rgba(145,198,255,0.18)', margin: '0 2px' }} />
+        <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
         {/* 5. Sync / A-B / Poster / AI */}
         <button
@@ -671,7 +673,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         </button>
         <button
           className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 9px', fontSize: 12, color: '#7ce8ff' }}
+          style={{ padding: '4px 9px', fontSize: 12, color: '#ffffff' }}
           onClick={() => setAiDrawerOpen(true)}
         >
           <Sparkles size={13} /> AI

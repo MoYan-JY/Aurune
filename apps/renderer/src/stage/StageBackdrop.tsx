@@ -145,14 +145,14 @@ export const StageBackdrop: React.FC = () => {
         />
       )}
 
-      {/* Subtle Dim Veil behind 3D Particles & Lyrics */}
+      {/* Subtle Pure-Black Dim Veil behind 3D Particles & Lyrics */}
       {!isDarkroomScene && visual.dim > 0.06 && (
         <div
           style={{
             position: 'absolute',
             inset: 0,
-            background: '#030612',
-            opacity: hasCustomMedia ? visual.dim : visual.dim * 0.42,
+            background: '#000000',
+            opacity: hasCustomMedia ? visual.dim : visual.dim * 0.35,
             pointerEvents: 'none',
             transition: 'opacity 220ms ease',
           }}
