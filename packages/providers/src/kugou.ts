@@ -7,6 +7,7 @@ import type {
   Track,
 } from '@meloharbor/shared';
 import type { MusicProvider, ProviderCredential, ProviderPlaylistPayload } from './types.js';
+import { providerFetchJson } from './http.js';
 
 const USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
@@ -26,10 +27,14 @@ interface KugouParsedAuth {
 }
 
 function safeDecode(val: string): string {
+  // KuGou web cookies frequently use legacy JS escape() %uXXXX UTF-16 encoding (e.g. %u6cab%u8a00 -> 沫言)!
+  const unescapedU = val.replace(/%u([0-9a-fA-F]{4})/gi, (_m, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16))
+  );
   try {
-    return decodeURIComponent(val);
+    return decodeURIComponent(unescapedU);
   } catch {
-    return val;
+    return unescapedU;
   }
 }
 
@@ -106,31 +111,25 @@ async function fetchKugouJson<T>(
     timeoutMs?: number;
   }
 ): Promise<T> {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), options?.timeoutMs ?? 10000);
-  try {
-    const headers: Record<string, string> = {
-      'User-Agent': USER_AGENT,
-      Referer: 'https://www.kugou.com/',
-      ...(options?.headers ?? {}),
-    };
-    if (cred?.cookieHeader) {
-      headers.Cookie = cred.cookieHeader;
-    }
-    if (options?.body && !headers['Content-Type']) {
-      headers['Content-Type'] = 'application/json';
-    }
-    const res = await fetch(url, {
-      method: options?.method ?? 'GET',
-      headers,
-      body: options?.body,
-      signal: ctrl.signal,
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return (await res.json()) as T;
-  } finally {
-    clearTimeout(timer);
+  const headers: Record<string, string> = {
+    'User-Agent': USER_AGENT,
+    Referer: 'https://www.kugou.com/',
+    ...(options?.headers ?? {}),
+  };
+  if (cred?.cookieHeader) {
+    headers.Cookie = cred.cookieHeader;
   }
+  if (options?.body && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+  return providerFetchJson<T>({
+    url,
+    method: options?.method ?? 'GET',
+    headers,
+    body: options?.body,
+    timeoutMs: options?.timeoutMs ?? 15_000,
+    provider: 'kugou',
+  });
 }
 
 interface KugouGatewayResp<T> {

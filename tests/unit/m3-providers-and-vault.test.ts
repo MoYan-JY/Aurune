@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { mergeTracksBySong, type Track } from '@meloharbor/shared';
 import { LibraryDatabase, LibraryScanner } from '@meloharbor/library';
 import {
   KugouMusicProvider,
@@ -10,6 +11,7 @@ import {
   PROVIDER_PRIORITY_ORDER,
   ProviderGateway,
   parseKugouAuth,
+  sanitizeCookieHeader,
   signKugouGateway,
   type CredentialVaultPort,
   type ProviderCredential,
@@ -227,11 +229,11 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-m3-multi-'));
     const origFetch = globalThis.fetch;
     try {
-      // 1. Verify KuGou compound cookie parsing & deterministic gateway signature
+      // 1. Verify KuGou compound cookie parsing (including legacy %uXXXX UTF-16 nickname!) & ASCII cookie sanitization
       const parsedKg = parseKugouAuth({
         provider: 'kugou',
         cookieHeader:
-          'kg_mid=abc123mid; kg_dfid=dfid999; KuGoo=KugooID=2218366288&NickName=%E6%B2%AB%E8%A8%80&Pic=http%3A%2F%2Fimge.kugou.com%2Favatar.jpg&t=kg_secret_token_888',
+          'kg_mid=abc123mid; kg_dfid=dfid999; KuGoo=KugooID=2218366288&NickName=%u6cab%u8a00&Pic=http%3A%2F%2Fimge.kugou.com%2Favatar.jpg&t=kg_secret_token_888',
         updatedAt: new Date().toISOString(),
       });
       expect(parsedKg).not.toBeNull();
@@ -241,6 +243,42 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
       expect(parsedKg?.avatarUrl).toBe('https://imge.kugou.com/avatar.jpg');
       expect(parsedKg?.mid).toBe('abc123mid');
       expect(parsedKg?.dfid).toBe('dfid999');
+
+      // Sanitizer guarantees non-ASCII cookie chars never trigger ByteString / fetch failed errors!
+      const cleanCookie = sanitizeCookieHeader('KugooID=123; NickName=沫言\r\n; t=abc');
+      expect(cleanCookie).not.toMatch(/[^\x20-\x7e]/);
+      expect(cleanCookie).toContain('KugooID=123');
+
+      // Verify cross-platform song merging collapses identical songs across Local/NetEase/KuGou/QQ into 1 row with ordered logos!
+      const makeTrack = (partial: Partial<Track> & Pick<Track, 'trackId' | 'source' | 'title' | 'artist'>): Track => ({
+        nativeId: partial.trackId,
+        filePath: partial.source === 'local' ? `C:\\music\\${partial.trackId}.flac` : null,
+        contentFingerprint: null,
+        dedupeKey: '',
+        album: '16未成年',
+        discNumber: 1,
+        trackNumber: 1,
+        durationMs: 234_000,
+        audioSpec: { codec: partial.source === 'local' ? 'FLAC' : 'MP3', lossless: partial.source === 'local' },
+        coverCacheKey: null,
+        lyricRef: null,
+        playability: 'playable',
+        isFavorite: false,
+        addedAt: new Date().toISOString(),
+        ...partial,
+      });
+      const merged = mergeTracksBySong([
+        makeTrack({ trackId: 'netease:1', source: 'netease', title: '爱丫爱丫', artist: 'By2', coverCacheKey: 'https://p1.music.126.net/by2.jpg' }),
+        makeTrack({ trackId: 'kugou:1', source: 'kugou', title: '爱丫爱丫', artist: 'BY2' }),
+        makeTrack({ trackId: 'qq:1', source: 'qq', title: '爱丫爱丫', artist: 'By2' }),
+        makeTrack({ trackId: 'loc:1', source: 'local', title: '爱丫爱丫', artist: 'By2' }),
+        makeTrack({ trackId: 'kugou:2', source: 'kugou', title: '晴天', artist: '周杰伦' }),
+      ]);
+      expect(merged.length).toBe(2);
+      expect(merged[0].primary.trackId).toBe('loc:1'); // Local lossless prioritized!
+      expect(merged[0].primary.coverCacheKey).toBe('https://p1.music.126.net/by2.jpg'); // Inherited cover cleanly!
+      expect(merged[0].sources).toEqual(['local', 'netease', 'kugou', 'qq']);
+      expect(merged[1].sources).toEqual(['kugou']);
 
       const sig = signKugouGateway({ appid: '1005', userid: '2218366288' }, 'OIlwieks28dk2k092lksi2UIkp');
       expect(sig).toMatch(/^[a-f0-9]{32}$/);
