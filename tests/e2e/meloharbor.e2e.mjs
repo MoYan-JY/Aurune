@@ -58,6 +58,10 @@ async function run() {
   const heroTitle = await win.locator('[data-testid="home-hero-title"]').textContent();
   assert.equal(heroTitle?.trim(), '灯塔来信', `Expected hero title 灯塔来信, got ${heroTitle}`);
 
+  // Verify clean copy on Home 3D Matrix (no wordy parenthetical explanation!)
+  const homeText = await win.locator('[data-testid="home-page"]').textContent();
+  assert.ok(!homeText?.includes('保留自选背景'), 'Home 3D matrix header must not contain verbose parenthetical explanation');
+
   // Regression: Clicking 3D matrix button on Home MUST NOT start playback AND MUST stay on Home!
   await win.click('[data-testid="home-formation-blackhole_accretion"]');
   await win.waitForTimeout(350);
@@ -98,12 +102,49 @@ async function run() {
   await win.fill('[data-testid="library-search-input"]', '');
   await win.waitForTimeout(150);
 
+  // Attach covers to demo tracks first so Album Wall 3D Shelf vs Flat Grid clearly displays covers!
+  const sampleCoverPath0 = path.resolve('assets/art/harbor.jpg');
+  const sampleCoverPath1 = path.resolve('assets/art/tide.jpg');
+  await win.evaluate(async ([c0, c1]) => {
+    const lib = await window.meloharbor.libraryListTracks();
+    for (let i = 0; i < lib.tracks.length; i++) {
+      await window.meloharbor.libraryUpdateTrackMeta(lib.tracks[i].trackId, {
+        album: i === 0 ? '港湾来信' : i === 1 ? '薄暮航线' : '山涧回声',
+        coverFilePath: i % 2 === 0 ? c0 : c1,
+      });
+    }
+  }, [sampleCoverPath0, sampleCoverPath1]);
+  await win.waitForTimeout(300);
+
   await win.click('[data-testid="lib-tab-albums"]');
-  await win.waitForTimeout(250);
-  await win.screenshot({ path: path.join(screenshotDir, '02-spatial-library.png') });
+  await win.waitForSelector('[data-testid="album-wall-container"]');
+  await win.waitForTimeout(350);
+  // Verify distinct 3D Record Shelf mode vs Flat Grid mode!
+  assert.equal(
+    await win.locator('[data-testid="album-wall-container"]').getAttribute('data-view-mode'),
+    '3d-shelf',
+    'Album wall must default to genuine 3D Record Shelf mode'
+  );
+  await win.screenshot({ path: path.join(screenshotDir, '02-spatial-library-3d-shelf.png') });
+  await win.click('[data-testid="album-mode-grid"]');
+  await win.waitForTimeout(300);
+  assert.equal(
+    await win.locator('[data-testid="album-wall-container"]').getAttribute('data-view-mode'),
+    'flat-grid',
+    'Clicking 平面网格 must switch Album Wall to Flat Grid mode'
+  );
+  await win.screenshot({ path: path.join(screenshotDir, '02-spatial-library-flat-grid.png') });
+  await win.click('[data-testid="album-mode-3d"]');
+  await win.waitForTimeout(200);
 
   await win.click('[data-testid="lib-tab-providers"]');
   await win.waitForSelector('[data-testid="provider-card-netease"]');
+  const providersText = await win.locator('[data-testid="library-page"]').textContent();
+  assert.ok(
+    !providersText?.includes('1. 网易云音乐 → 2. 酷狗音乐'),
+    'Providers compliance banner must not contain internal sequence spec wording'
+  );
+  await win.screenshot({ path: path.join(screenshotDir, '02-providers-tab.png') });
   const providerOrder = await win.evaluate(() =>
     Array.from(document.querySelectorAll('[data-testid^="provider-card-"]')).map((el) =>
       el.getAttribute('data-testid')
@@ -203,11 +244,15 @@ async function run() {
   await win.waitForTimeout(950);
   await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-cover-relief.png') });
 
-  // Switch to Right-Side Large 3D Vinyl Cover layout (showing real album cover!) & test separated interaction toggle
+  // Switch to Right-Side Large 3D Vinyl Cover layout (showing real album cover!) & verify crisp toolbar label!
+  const layoutBtnTextBefore = (await win.locator('[data-testid="stage-layout-toggle"]').textContent())?.trim();
+  assert.equal(layoutBtnTextBefore, '黑胶视图', `Expected crisp label 黑胶视图, got ${layoutBtnTextBefore}`);
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.click('[data-testid="stage-layout-toggle"]');
   await win.waitForTimeout(850);
+  const layoutBtnTextAfter = (await win.locator('[data-testid="stage-layout-toggle"]').textContent())?.trim();
+  assert.equal(layoutBtnTextAfter, '全景歌词', `Expected crisp label 全景歌词, got ${layoutBtnTextAfter}`);
   await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-right-vinyl.png') });
 
   // Verify separated interaction toggle works cleanly (split -> linked -> particles_only -> split)
@@ -274,10 +319,23 @@ async function run() {
     assert.equal(v.volume, 0);
   }
 
-  // Regression: With custom background media active, clicking Home 3D matrix MUST preserve custom background!
+  // Regression: With custom background photo active, clicking Home 3D matrix MUST preserve custom background AND blackhole blends softly!
   await win.keyboard.press('Escape');
   await win.click('[data-testid="nav-home"]');
-  await win.waitForSelector('[data-testid="home-formation-tidal_ring"]');
+  await win.evaluate(async (bgImg) => {
+    await window.meloharbor.updateSettings({
+      visual: {
+        scene: 'harbor',
+        backdropType: 'image',
+        backdropPath: bgImg,
+        overlayParticlesOnCustom: true,
+        startidePreset: 'blackhole_accretion',
+      },
+    });
+  }, sampleCoverPath0);
+  await win.click('[data-testid="home-formation-blackhole_accretion"]');
+  await win.waitForTimeout(650);
+  await win.screenshot({ path: path.join(screenshotDir, '01b-blackhole-over-photo.png') });
   await win.click('[data-testid="home-formation-tidal_ring"]');
   await win.waitForTimeout(300);
   assert.equal(

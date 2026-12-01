@@ -136,27 +136,62 @@ export const LibraryPage: React.FC = () => {
   }, [tracks]);
 
   const [albumCoverUrls, setAlbumCoverUrls] = useState<Record<string, string>>({});
+  const [failedAlbumCovers, setFailedAlbumCovers] = useState<Record<string, boolean>>({});
   useEffect(() => {
     if (tab !== 'albums') return;
     let cancelled = false;
     const resolveAll = async () => {
       const next: Record<string, string> = {};
-      for (const al of albums) {
-        if (al.cover) {
+      await Promise.all(
+        albums.map(async (al) => {
+          if (!al.cover) return;
           try {
-            next[al.album] = await window.meloharbor.toLocalMediaUrl(al.cover);
+            const url = await window.meloharbor.toLocalMediaUrl(al.cover);
+            if (url) next[al.album] = url.replace(/^http:\/\//i, 'https://');
           } catch {
             // Ignore
           }
-        }
+        })
+      );
+      if (!cancelled) {
+        setAlbumCoverUrls(next);
+        setFailedAlbumCovers({});
       }
-      if (!cancelled) setAlbumCoverUrls(next);
     };
     void resolveAll();
     return () => {
       cancelled = true;
     };
   }, [tab, albums]);
+
+  const filteredAlbums = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return albums;
+    return albums.filter((al) => {
+      const hay = `${al.album} ${al.artist}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      if (/[\u4e00-\u9fff]/.test(hay)) {
+        try {
+          const initials = pinyin(hay, { pattern: 'first', toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (initials.includes(q)) return true;
+          const full = pinyin(hay, { toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (full.includes(q)) return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    });
+  }, [albums, search]);
+
+  const albumShelfRows = useMemo(() => {
+    const rows: Array<typeof filteredAlbums> = [];
+    const perRow = 4;
+    for (let i = 0; i < filteredAlbums.length; i += perRow) {
+      rows.push(filteredAlbums.slice(i, i + perRow));
+    }
+    return rows;
+  }, [filteredAlbums]);
 
   const artists = useMemo(() => {
     const map = new Map<string, { artist: string; count: number; trackIds: string[] }>();
@@ -233,10 +268,7 @@ export const LibraryPage: React.FC = () => {
     }
   };
 
-  const show3dShelf =
-    settings.visual.recordShelf3D &&
-    settings.visual.qualityTier !== 'eco' &&
-    settings.visual.qualityTier !== 'still';
+  const show3dShelf = settings.visual.recordShelf3D;
 
   const navItems: Array<{ id: LibraryTab; label: string; icon: React.ReactNode }> = [
     { id: 'all', label: `全部歌曲 (${tracks.length})`, icon: <Music size={14} /> },
@@ -496,14 +528,34 @@ export const LibraryPage: React.FC = () => {
                   />
                 </div>
                 {tab === 'albums' && !selectedAlbum && (
-                  <button
-                    className={`mh-btn ${show3dShelf ? 'mh-btn-active' : ''}`}
-                    onClick={() => void updateVisualSettings({ recordShelf3D: !settings.visual.recordShelf3D })}
-                    title="切换立体唱片架 / 高速平面网格"
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      padding: 3,
+                      borderRadius: 12,
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                      background: 'rgba(10, 8, 6, 0.24)',
+                      gap: 3,
+                    }}
                   >
-                    {show3dShelf ? <Layers size={14} /> : <Grid size={14} />}
-                    {show3dShelf ? '立体唱片架' : '平面网格'}
-                  </button>
+                    <button
+                      data-testid="album-mode-3d"
+                      className={`mh-btn mh-btn-ghost ${show3dShelf ? 'mh-btn-active' : ''}`}
+                      style={{ padding: '5px 11px', fontSize: 12, borderRadius: 9 }}
+                      onClick={() => void updateVisualSettings({ recordShelf3D: true })}
+                    >
+                      <Layers size={13} /> 立体唱片架
+                    </button>
+                    <button
+                      data-testid="album-mode-grid"
+                      className={`mh-btn mh-btn-ghost ${!show3dShelf ? 'mh-btn-active' : ''}`}
+                      style={{ padding: '5px 11px', fontSize: 12, borderRadius: 9 }}
+                      onClick={() => void updateVisualSettings({ recordShelf3D: false })}
+                    >
+                      <Grid size={13} /> 平面网格
+                    </button>
+                  </div>
                 )}
                 {(selectedAlbum || selectedArtist || selectedFolder) && (
                   <button
@@ -529,66 +581,167 @@ export const LibraryPage: React.FC = () => {
             {(tab === 'all' || tab === 'favorites' || tab === 'recent') && renderTrackTable(displayedTracks)}
 
             {tab === 'albums' && !selectedAlbum && (
-              <div
-                className={show3dShelf ? 'mh-record-shelf' : ''}
-                style={{
-                  flex: 1,
-                  overflowY: 'auto',
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(168px, 1fr))',
-                  gap: 16,
-                  padding: '10px 4px',
-                  alignContent: 'start',
-                }}
-              >
-                {albums.map((al) => (
-                  <button
-                    key={al.album}
-                    className={show3dShelf ? 'mh-record-card' : ''}
-                    onClick={() => setSelectedAlbum(al.album)}
-                    style={{
-                      textAlign: 'left',
-                      padding: 12,
-                      borderRadius: 16,
-                      border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
-                      background: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(14,12,10,0.34))',
-                      color: '#f7f4ee',
-                      cursor: 'pointer',
-                    }}
-                  >
-                    <div
-                      style={{
-                        width: '100%',
-                        aspectRatio: '1',
-                        borderRadius: 12,
-                        marginBottom: 10,
-                        background:
-                          'radial-gradient(circle at 35% 30%, rgba(var(--mh-accent-rgb), 0.22), rgba(12, 10, 8, 0.92))',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        overflow: 'hidden',
-                      }}
-                    >
-                      {albumCoverUrls[al.album] ? (
-                        <img
-                          src={albumCoverUrls[al.album]}
-                          alt={al.album}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      ) : (
-                        <Disc size={44} color="rgba(var(--mh-accent-rgb), 0.56)" />
-                      )}
+              show3dShelf ? (
+                /* 3D PERSPECTIVE RECORD SHELF: Angled vinyl jackets + peeking grooved discs + physical shelf ledges! */
+                <div
+                  data-testid="album-wall-container"
+                  data-view-mode="3d-shelf"
+                  className="mh-record-shelf"
+                  style={{
+                    flex: 1,
+                    overflowY: 'auto',
+                    padding: '18px 14px 28px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 34,
+                  }}
+                >
+                  {albumShelfRows.map((row, rowIdx) => (
+                    <div key={rowIdx} className="mh-shelf-tier">
+                      <div className="mh-shelf-row">
+                        {row.map((al) => {
+                          const coverSrc = albumCoverUrls[al.album];
+                          const showImg = Boolean(coverSrc && !failedAlbumCovers[al.album]);
+                          return (
+                            <button
+                              key={al.album}
+                              className="mh-shelf-item"
+                              onClick={() => setSelectedAlbum(al.album)}
+                              title={`${al.album} · ${al.artist} (${al.count} 首)`}
+                            >
+                              <div className="mh-shelf-3d-stage">
+                                {/* Peeking Grooved Black-Gold Vinyl Disc behind jacket */}
+                                <div className="mh-shelf-vinyl" aria-hidden="true">
+                                  <div className="mh-shelf-vinyl-label">
+                                    {showImg ? (
+                                      <img
+                                        src={coverSrc}
+                                        alt=""
+                                        referrerPolicy="no-referrer"
+                                        style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                                      />
+                                    ) : (
+                                      <Disc size={18} color="var(--mh-accent)" />
+                                    )}
+                                  </div>
+                                </div>
+                                {/* 3D Angled Vinyl Jacket + Left Spine */}
+                                <div className="mh-shelf-jacket">
+                                  <div className="mh-shelf-spine" aria-hidden="true" />
+                                  {showImg ? (
+                                    <img
+                                      src={coverSrc}
+                                      alt={al.album}
+                                      referrerPolicy="no-referrer"
+                                      onError={() =>
+                                        setFailedAlbumCovers((prev) => ({ ...prev, [al.album]: true }))
+                                      }
+                                      style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                                    />
+                                  ) : (
+                                    <div
+                                      style={{
+                                        width: '100%',
+                                        height: '100%',
+                                        display: 'flex',
+                                        flexDirection: 'column',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        gap: 6,
+                                        background:
+                                          'radial-gradient(circle at 35% 30%, rgba(var(--mh-accent-rgb), 0.22), rgba(10, 8, 6, 0.94))',
+                                      }}
+                                    >
+                                      <Disc size={44} color="rgba(var(--mh-accent-rgb), 0.62)" />
+                                      <span style={{ fontSize: 11, color: 'var(--mh-accent-soft)', opacity: 0.85, maxWidth: '82%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                        {al.album}
+                                      </span>
+                                    </div>
+                                  )}
+                                  <div className="mh-shelf-sheen" aria-hidden="true" />
+                                </div>
+                              </div>
+                              <div className="mh-shelf-meta">
+                                <div style={{ fontSize: 13, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {al.album}
+                                </div>
+                                <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {al.artist} · {al.count} 首
+                                </div>
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {/* Physical 3D Obsidian-Gold Display Shelf Ledge */}
+                      <div className="mh-shelf-ledge" aria-hidden="true" />
                     </div>
-                    <div style={{ fontSize: 13, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {al.album}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginTop: 3 }}>
-                      {al.artist} · {al.count} 首
-                    </div>
-                  </button>
-                ))}
-              </div>
+                  ))}
+                </div>
+              ) : (
+                /* CLEAN FLAT SQUARE ALBUM GRID: Minimalist 5-column wall, zero 3D tilt or shelf ledges */
+                <div
+                  data-testid="album-wall-container"
+                  data-view-mode="flat-grid"
+                  style={{
+                    flex: 1,
+                    overflowY: 'auto',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(156px, 1fr))',
+                    gap: 14,
+                    padding: '10px 4px',
+                    alignContent: 'start',
+                  }}
+                >
+                  {filteredAlbums.map((al) => {
+                    const coverSrc = albumCoverUrls[al.album];
+                    const showImg = Boolean(coverSrc && !failedAlbumCovers[al.album]);
+                    return (
+                      <button
+                        key={al.album}
+                        className="mh-flat-album-card"
+                        onClick={() => setSelectedAlbum(al.album)}
+                      >
+                        <div
+                          style={{
+                            width: '100%',
+                            aspectRatio: '1',
+                            borderRadius: 12,
+                            marginBottom: 9,
+                            background:
+                              'radial-gradient(circle at 35% 30%, rgba(var(--mh-accent-rgb), 0.18), rgba(10, 8, 6, 0.92))',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            overflow: 'hidden',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.16)',
+                          }}
+                        >
+                          {showImg ? (
+                            <img
+                              src={coverSrc}
+                              alt={al.album}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedAlbumCovers((prev) => ({ ...prev, [al.album]: true }))
+                              }
+                              style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                            />
+                          ) : (
+                            <Disc size={40} color="rgba(var(--mh-accent-rgb), 0.56)" />
+                          )}
+                        </div>
+                        <div style={{ fontSize: 13, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {al.album}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginTop: 3, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {al.artist} · {al.count} 首
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )
             )}
             {tab === 'albums' && selectedAlbum && renderTrackTable(displayedTracks)}
 
@@ -740,17 +893,16 @@ export const LibraryPage: React.FC = () => {
             {tab === 'providers' && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6 }}>
-                  合规声明：严格按 <b>1. 网易云音乐 → 2. 酷狗音乐 → 3. QQ 音乐</b> 顺序接入。
-                  仅服务您自有账号授权，所有 Cookie 经 Windows DPAPI 加密与独立 Session Partition 隔离；绝不绕过 DRM，退出账号即刻彻底焚毁私密歌单与凭据。
+                  合规声明：仅服务您自有账号授权，所有 Cookie 经 Windows DPAPI 加密与独立 Session Partition 隔离；绝不绕过 DRM，退出账号即刻彻底焚毁私密歌单与凭据。
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
-                  {(['netease', 'kugou', 'qq'] as ProviderId[]).map((pid, orderIdx) => {
+                  {(['netease', 'kugou', 'qq'] as ProviderId[]).map((pid) => {
                     const acc = providerAccounts.find((a) => a.provider === pid);
                     const nameMap: Record<ProviderId, string> = {
-                      netease: '1. 网易云音乐',
-                      kugou: '2. 酷狗音乐',
-                      qq: '3. QQ 音乐',
+                      netease: '网易云音乐',
+                      kugou: '酷狗音乐',
+                      qq: 'QQ 音乐',
                     };
                     return (
                       <div
@@ -760,9 +912,9 @@ export const LibraryPage: React.FC = () => {
                           padding: 14,
                           borderRadius: 16,
                           border: acc?.loggedIn
-                            ? '1px solid rgba(255, 255, 255, 0.36)'
+                            ? '1px solid rgba(var(--mh-accent-rgb), 0.44)'
                             : '1px solid rgba(255, 255, 255, 0.14)',
-                          background: 'rgba(255, 255, 255, 0.05)',
+                          background: 'rgba(255, 255, 255, 0.04)',
                           display: 'flex',
                           flexDirection: 'column',
                           gap: 8,
@@ -781,7 +933,7 @@ export const LibraryPage: React.FC = () => {
                               color: acc?.loggedIn ? '#9be8cf' : '#bbb',
                             }}
                           >
-                            {acc?.loggedIn ? acc.vipLabel || '已授权' : `优先级 #${orderIdx + 1}`}
+                            {acc?.loggedIn ? acc.vipLabel || '已授权' : '未授权'}
                           </span>
                         </div>
 

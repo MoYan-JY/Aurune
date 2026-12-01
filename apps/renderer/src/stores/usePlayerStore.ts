@@ -485,13 +485,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         if (matchingItem) {
           await window.meloharbor.queueSetCurrent(matchingItem.queueItemId);
           const lrc = await window.meloharbor.lyricsLoadForTrack(nextTrack.trackId);
-          const coverUrl = nextTrack.coverCacheKey
-            ? await window.meloharbor.toLocalMediaUrl(nextTrack.coverCacheKey)
+          let trackWithCover = nextTrack;
+          if (!trackWithCover.coverCacheKey || /^https?:\/\//i.test(trackWithCover.coverCacheKey)) {
+            try {
+              const ensured = await window.meloharbor.libraryEnsureTrackCover(trackWithCover.trackId);
+              if (ensured?.coverCacheKey) trackWithCover = ensured;
+            } catch {
+              // Non-fatal fallback
+            }
+          }
+          const coverUrl = trackWithCover.coverCacheKey
+            ? await window.meloharbor.toLocalMediaUrl(trackWithCover.coverCacheKey)
             : null;
           const acoustic = await window.meloharbor.libraryGetAcousticProfile(nextTrack.trackId);
           set({
             currentQueueItemId: matchingItem.queueItemId,
-            currentTrack: nextTrack,
+            currentTrack: trackWithCover,
             currentCoverUrl: coverUrl,
             currentAcoustic: acoustic,
             lyrics: lrc,
@@ -656,11 +665,33 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       window.meloharbor.libraryGetRecentTracks(12),
       window.meloharbor.libraryGetListeningSummary(),
     ]);
+    const st = get();
+    let updatedCurrent = st.currentTrack;
+    let updatedCoverUrl = st.currentCoverUrl;
+    if (st.currentTrack) {
+      const fresh = libRes.tracks.find((t) => t.trackId === st.currentTrack!.trackId);
+      if (fresh) {
+        updatedCurrent = fresh;
+        if (
+          fresh.coverCacheKey &&
+          !/^https?:\/\//i.test(fresh.coverCacheKey) &&
+          (!st.currentCoverUrl || /^https?:\/\//i.test(st.currentCoverUrl))
+        ) {
+          try {
+            updatedCoverUrl = await window.meloharbor.toLocalMediaUrl(fresh.coverCacheKey);
+          } catch {
+            // Ignore
+          }
+        }
+      }
+    }
     set({
       tracks: libRes.tracks,
       playlists,
       recentTracks: recent,
       listeningSummary: summary,
+      currentTrack: updatedCurrent,
+      currentCoverUrl: updatedCoverUrl,
     });
   },
 
@@ -810,7 +841,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     const ensureCoverPromise = async (): Promise<{ coverUrl: string | null; trackWithCover: Track }> => {
       let targetTrack = track;
-      if (targetTrack.source === 'local' && !targetTrack.coverCacheKey) {
+      // Ensure BOTH local tracks (embedded/sidecar extraction) AND online tracks (remote http/https -> local CORS-free cache!)
+      if (!targetTrack.coverCacheKey || /^https?:\/\//i.test(targetTrack.coverCacheKey)) {
         try {
           const updated = await window.meloharbor.libraryEnsureTrackCover(targetTrack.trackId);
           if (updated?.coverCacheKey) {
@@ -1026,12 +1058,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   syncProviderPlaylists: async (provider) => {
+    const labelMap: Record<ProviderId, string> = {
+      netease: '网易云音乐',
+      kugou: '酷狗音乐',
+      qq: 'QQ 音乐',
+    };
+    const label = labelMap[provider] || provider;
     try {
       const res = await window.meloharbor.providerSyncPlaylists(provider);
       await Promise.all([get().refreshLibrary(), get().refreshAccounts()]);
-      get().pushToast(`同步完成：${res.playlists.length} 个歌单，共 ${res.trackCount} 首曲目`, 'success');
+      if (res.trackCount === 0) {
+        get().pushToast(
+          `${label}已同步 ${res.playlists.length} 个歌单，但未拉取到曲目（如该账号有私密/自建歌单，请登出后重新扫码授权重试）`,
+          'warn'
+        );
+      } else {
+        get().pushToast(`${label}同步完成：${res.playlists.length} 个歌单，共 ${res.trackCount} 首曲目`, 'success');
+      }
     } catch (err) {
-      get().pushToast(`同步失败：${(err as Error).message}`, 'warn');
+      get().pushToast(`${label}同步失败：${(err as Error).message}`, 'warn');
     }
   },
 

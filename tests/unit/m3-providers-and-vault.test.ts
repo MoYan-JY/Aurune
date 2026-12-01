@@ -1,12 +1,16 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { LibraryDatabase } from '@meloharbor/library';
+import { describe, expect, it, vi } from 'vitest';
+import { LibraryDatabase, LibraryScanner } from '@meloharbor/library';
 import {
+  KugouMusicProvider,
   MockMusicProvider,
+  NeteaseMusicProvider,
   PROVIDER_PRIORITY_ORDER,
   ProviderGateway,
+  parseKugouAuth,
+  signKugouGateway,
   type CredentialVaultPort,
   type ProviderCredential,
 } from '@meloharbor/providers';
@@ -215,6 +219,187 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
 
       db.close();
     } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('syncs BOTH NetEase (full trackIds batch + https cover) AND KuGou (cloudlist playlists + tracks + covers) without losing either, and caches remote covers locally', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-m3-multi-'));
+    const origFetch = globalThis.fetch;
+    try {
+      // 1. Verify KuGou compound cookie parsing & deterministic gateway signature
+      const parsedKg = parseKugouAuth({
+        provider: 'kugou',
+        cookieHeader:
+          'kg_mid=abc123mid; kg_dfid=dfid999; KuGoo=KugooID=2218366288&NickName=%E6%B2%AB%E8%A8%80&Pic=http%3A%2F%2Fimge.kugou.com%2Favatar.jpg&t=kg_secret_token_888',
+        updatedAt: new Date().toISOString(),
+      });
+      expect(parsedKg).not.toBeNull();
+      expect(parsedKg?.userId).toBe('2218366288');
+      expect(parsedKg?.token).toBe('kg_secret_token_888');
+      expect(parsedKg?.nickname).toBe('沫言');
+      expect(parsedKg?.avatarUrl).toBe('https://imge.kugou.com/avatar.jpg');
+      expect(parsedKg?.mid).toBe('abc123mid');
+      expect(parsedKg?.dfid).toBe('dfid999');
+
+      const sig = signKugouGateway({ appid: '1005', userid: '2218366288' }, 'OIlwieks28dk2k092lksi2UIkp');
+      expect(sig).toMatch(/^[a-f0-9]{32}$/);
+
+      // 2. Mock network endpoints for NetEase trackIds batching, KuGou v7/get_all_list + v4/get_list_all_file, and remote cover image download
+      const fakePng = Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        Buffer.alloc(128, 0x42),
+      ]);
+      globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        // NetEase account
+        if (url.includes('/api/nuser/account/get')) {
+          return new Response(
+            JSON.stringify({ code: 200, account: { id: 101, vipType: 11 }, profile: { userId: 101, nickname: '网易测试', vipType: 11 } }),
+            { status: 200 }
+          );
+        }
+        // NetEase playlist list
+        if (url.includes('/api/user/playlist')) {
+          return new Response(
+            JSON.stringify({ code: 200, playlist: [{ id: 5001, name: '网易喜欢', coverImgUrl: 'http://p1.music.126.net/pl.jpg', privacy: 0 }] }),
+            { status: 200 }
+          );
+        }
+        // NetEase detail returns truncated tracks (1 item) while trackIds has 2 items!
+        if (url.includes('/api/v6/playlist/detail')) {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              playlist: {
+                tracks: [{ id: 11, name: '爱丫爱丫', dt: 234000, ar: [{ name: 'By2' }], al: { name: '16未成年', picUrl: 'http://p1.music.126.net/by2.jpg' } }],
+                trackIds: [{ id: 11 }, { id: 12 }],
+              },
+              privileges: [{ id: 11, st: 0, maxBrLevel: 'lossless' }],
+            }),
+            { status: 200 }
+          );
+        }
+        // NetEase batch v3/song/detail fills missing track #12!
+        if (url.includes('/api/v3/song/detail')) {
+          return new Response(
+            JSON.stringify({
+              code: 200,
+              songs: [{ id: 12, name: '我知道', dt: 215000, ar: [{ name: 'By2' }], al: { name: '16未成年', picUrl: 'http://p1.music.126.net/by2.jpg' } }],
+              privileges: [{ id: 12, st: 0, maxBrLevel: 'exhigh' }],
+            }),
+            { status: 200 }
+          );
+        }
+        // KuGou VIP check
+        if (url.includes('v1/get_union_vip')) {
+          return new Response(JSON.stringify({ status: 1, error_code: 0, data: { is_vip: 1, vip_type: 6 } }), { status: 200 });
+        }
+        // KuGou playlist list
+        if (url.includes('v7/get_all_list')) {
+          return new Response(
+            JSON.stringify({
+              status: 1,
+              error_code: 0,
+              data: {
+                info: [
+                  { listid: 2, global_collection_id: 'kg_fav_2', name: '我喜欢', pic: 'http://imge.kugou.com/{size}/fav.jpg', is_pri: 1 },
+                ],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        // KuGou playlist songs
+        if (url.includes('v4/get_list_all_file')) {
+          return new Response(
+            JSON.stringify({
+              status: 1,
+              error_code: 0,
+              data: {
+                info: [
+                  {
+                    hash: 'HASH_KG_001',
+                    mixsongid: 9001,
+                    name: '周杰伦 - 晴天',
+                    albuminfo: { id: 77, name: '叶惠美' },
+                    timelen: 269000,
+                    trans_param: { union_cover: 'http://imge.kugou.com/stdmusic/{size}/yhm.jpg' },
+                    relate_goods: [{ hash: 'HASH_KG_001', level: 4, bitrate: 999 }],
+                  },
+                  {
+                    hash: 'HASH_KG_002',
+                    mixsongid: 9002,
+                    songname: '夜曲',
+                    singerinfo: [{ name: '周杰伦' }],
+                    album_name: '十一月的萧邦',
+                    timelen: 226000,
+                    cover: 'http://imge.kugou.com/stdmusic/{size}/xb.jpg',
+                  },
+                ],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        // Remote cover download
+        if (url.includes('p1.music.126.net/by2.jpg') || url.includes('imge.kugou.com')) {
+          return new Response(fakePng, { status: 200, headers: { 'Content-Type': 'image/png' } });
+        }
+        return new Response('{}', { status: 404 });
+      }) as unknown as typeof fetch;
+
+      const db = new LibraryDatabase(path.join(tmpDir, 'multi.db'));
+      const scanner = new LibraryScanner(db, path.join(tmpDir, 'covers'));
+      const credStore = new Map<string, ProviderCredential>([
+        ['netease', { provider: 'netease', cookieHeader: 'MUSIC_U=ne_valid_cookie', updatedAt: new Date().toISOString() }],
+        [
+          'kugou',
+          {
+            provider: 'kugou',
+            cookieHeader: 'KugooID=2218366288; t=kg_token_123456; kg_mid=mid1; kg_dfid=df1',
+            updatedAt: new Date().toISOString(),
+          },
+        ],
+      ]);
+      const vaultPort: CredentialVaultPort = {
+        getCredential: async (p) => credStore.get(p) ?? null,
+        saveCredential: async (c) => void credStore.set(c.provider, c),
+        deleteCredential: async (p) => void credStore.delete(p),
+        clearSessionPartition: async () => {},
+      };
+
+      const gw = new ProviderGateway(vaultPort, db, {
+        netease: new NeteaseMusicProvider(),
+        kugou: new KugouMusicProvider(),
+      });
+
+      const neSync = await gw.syncPlaylists('netease');
+      expect(neSync.trackCount).toBe(2); // Both #11 and batched #12!
+      const kgSync = await gw.syncPlaylists('kugou');
+      expect(kgSync.playlists.length).toBe(1);
+      expect(kgSync.trackCount).toBe(2); // Both KuGou songs imported!
+
+      // Confirm BOTH NetEase AND KuGou tracks coexist completely in unified library!
+      const all = db.listTracks().tracks;
+      expect(all.filter((t) => t.source === 'netease').length).toBe(2);
+      expect(all.filter((t) => t.source === 'kugou').length).toBe(2);
+      const by2 = db.getTrackById('netease:11');
+      const jay = db.getTrackById('kugou:9001');
+      expect(by2?.coverCacheKey).toBe('https://p1.music.126.net/by2.jpg');
+      expect(jay?.title).toBe('晴天');
+      expect(jay?.artist).toBe('周杰伦');
+      expect(jay?.coverCacheKey).toBe('https://imge.kugou.com/stdmusic/400/yhm.jpg');
+
+      // Confirm ensureTrackCover downloads remote https:// cover into local covers/ for CORS-free 3D Vinyl & Cover Relief!
+      const cachedBy2 = await scanner.ensureTrackCover('netease:11');
+      expect(cachedBy2?.coverCacheKey).toBeTruthy();
+      expect(cachedBy2!.coverCacheKey!.startsWith('http')).toBe(false);
+      expect(fs.existsSync(cachedBy2!.coverCacheKey!)).toBe(true);
+
+      db.close();
+    } finally {
+      globalThis.fetch = origFetch;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

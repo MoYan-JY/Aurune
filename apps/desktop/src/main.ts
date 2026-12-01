@@ -715,7 +715,10 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('media:toLocalUrl', (_ev, filePath: string) => {
     if (!filePath) return '';
-    if (filePath.startsWith('http://') || filePath.startsWith('https://') || filePath.startsWith('meloharbor-local://')) {
+    if (filePath.startsWith('http://')) {
+      return filePath.replace(/^http:\/\//i, 'https://');
+    }
+    if (filePath.startsWith('https://') || filePath.startsWith('meloharbor-local://')) {
       return filePath;
     }
     allowLocalFile(protocolPolicy, filePath);
