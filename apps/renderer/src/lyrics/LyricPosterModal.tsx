@@ -88,11 +88,11 @@ export const LyricPosterModal: React.FC = () => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Deep Cosmic Nebula Background
+      // Pure Obsidian Monochrome Background
       const bgGrad = ctx.createRadialGradient(W * 0.5, headerZoneH * 0.65, 40, W * 0.5, H * 0.45, H * 0.85);
-      bgGrad.addColorStop(0, '#16285a');
-      bgGrad.addColorStop(0.42, '#091128');
-      bgGrad.addColorStop(1, '#03050c');
+      bgGrad.addColorStop(0, '#18181b');
+      bgGrad.addColorStop(0.45, '#09090b');
+      bgGrad.addColorStop(1, '#000000');
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
@@ -124,26 +124,26 @@ export const LyricPosterModal: React.FC = () => {
         drawSource(activeVideoRef, activeVideoRef.videoWidth, activeVideoRef.videoHeight, 0.75);
       }
 
-      // Luminous starfield sparkles
-      for (let i = 0; i < 280; i++) {
+      // Delicate monochrome starlight dust
+      for (let i = 0; i < 240; i++) {
         const px = (i * 419) % W;
         const py = (i * 733) % H;
-        const r = 0.9 + (i % 4) * 0.75;
+        const r = 0.85 + (i % 3) * 0.65;
         ctx.fillStyle =
           i % 3 === 0
-            ? 'rgba(124, 232, 255, 0.65)'
+            ? 'rgba(255, 255, 255, 0.52)'
             : i % 3 === 1
-              ? 'rgba(167, 139, 250, 0.52)'
-              : 'rgba(235, 246, 255, 0.72)';
+              ? 'rgba(220, 220, 226, 0.36)'
+              : 'rgba(180, 180, 190, 0.28)';
         ctx.beginPath();
         ctx.arc(px, py, r, 0, Math.PI * 2);
         ctx.fill();
       }
 
       const veil = ctx.createLinearGradient(0, 0, 0, H);
-      veil.addColorStop(0, 'rgba(3, 5, 14, 0.22)');
-      veil.addColorStop(0.35, 'rgba(5, 9, 22, 0.5)');
-      veil.addColorStop(1, 'rgba(3, 5, 12, 0.92)');
+      veil.addColorStop(0, 'rgba(0, 0, 0, 0.2)');
+      veil.addColorStop(0.35, 'rgba(0, 0, 0, 0.48)');
+      veil.addColorStop(1, 'rgba(0, 0, 0, 0.92)');
       ctx.fillStyle = veil;
       ctx.fillRect(0, 0, W, H);
 
@@ -169,8 +169,8 @@ export const LyricPosterModal: React.FC = () => {
               cov.naturalHeight * sc
             );
             ctx.restore();
-            ctx.strokeStyle = 'rgba(124, 232, 255, 0.55)';
-            ctx.lineWidth = 3;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+            ctx.lineWidth = 2.5;
             ctx.beginPath();
             ctx.roundRect(cx, cy, cSize, cSize, 26);
             ctx.stroke();
@@ -181,11 +181,11 @@ export const LyricPosterModal: React.FC = () => {
         });
       }
 
-      // Frosted Cosmic Glass Quote Card
+      // Frosted Apple-Style Glass Quote Card
       const cardY = headerZoneH;
       ctx.save();
-      ctx.fillStyle = 'rgba(8, 14, 32, 0.68)';
-      ctx.strokeStyle = 'rgba(124, 232, 255, 0.36)';
+      ctx.fillStyle = 'rgba(24, 24, 26, 0.56)';
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
       ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.roundRect(cardX, cardY, cardW, cardH, 28);
@@ -194,21 +194,21 @@ export const LyricPosterModal: React.FC = () => {
       ctx.restore();
 
       const accentGrad = ctx.createLinearGradient(cardX + 48, 0, cardX + 120, 0);
-      accentGrad.addColorStop(0, '#7ce8ff');
-      accentGrad.addColorStop(1, '#a78bfa');
+      accentGrad.addColorStop(0, '#ffffff');
+      accentGrad.addColorStop(1, 'rgba(255, 255, 255, 0.25)');
       ctx.fillStyle = accentGrad;
-      ctx.fillRect(cardX + 48, cardY + 46, 56, 4);
+      ctx.fillRect(cardX + 48, cardY + 46, 56, 3.5);
 
       let y = cardY + cardPaddingTop + 14;
       for (const item of wrappedItems) {
-        ctx.fillStyle = '#f2f7ff';
+        ctx.fillStyle = '#ffffff';
         ctx.font = `500 ${mainFontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
         for (const chunk of item.chunks) {
           ctx.fillText(chunk, cardX + 48, y);
           y += lineStep;
         }
         if (item.translation) {
-          ctx.fillStyle = 'rgba(182, 214, 248, 0.76)';
+          ctx.fillStyle = 'rgba(235, 235, 245, 0.65)';
           ctx.font = '400 21px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
           ctx.fillText(item.translation.slice(0, 48), cardX + 48, y - 10);
           y += 30;
@@ -216,13 +216,13 @@ export const LyricPosterModal: React.FC = () => {
         y += 14;
       }
 
-      // Footer Track Meta & MeloHarbor Spatial Seal
+      // Footer Track Meta & MeloHarbor Monochrome Seal
       const footerY = cardY + cardH - 72;
-      ctx.fillStyle = '#7ce8ff';
+      ctx.fillStyle = '#ffffff';
       ctx.font = '600 25px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
       ctx.fillText(`《${currentTrack?.title || '音栈'}》`, cardX + 48, footerY);
 
-      ctx.fillStyle = 'rgba(176, 206, 240, 0.85)';
+      ctx.fillStyle = 'rgba(235, 235, 245, 0.68)';
       ctx.font = '400 18px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
       ctx.fillText(
         `${currentTrack?.artist || 'MeloHarbor'} · ${currentTrack?.album || '3D Spatial'}`,
@@ -232,8 +232,8 @@ export const LyricPosterModal: React.FC = () => {
 
       ctx.save();
       ctx.translate(cardX + cardW - 210, footerY - 18);
-      ctx.strokeStyle = '#7ce8ff';
-      ctx.lineWidth = 2.8;
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.6;
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -243,7 +243,7 @@ export const LyricPosterModal: React.FC = () => {
       ctx.lineTo(29, 9);
       ctx.lineTo(38, 24);
       ctx.stroke();
-      ctx.fillStyle = '#eef6ff';
+      ctx.fillStyle = '#f5f5f7';
       ctx.font = '500 19px "Segoe UI Variable Display", sans-serif';
       ctx.fillText('MELOHARBOR', 48, 21);
       ctx.restore();
@@ -274,8 +274,8 @@ export const LyricPosterModal: React.FC = () => {
         position: 'fixed',
         inset: 0,
         zIndex: 90,
-        background: 'rgba(3, 6, 16, 0.74)',
-        backdropFilter: 'blur(12px)',
+        background: 'rgba(0, 0, 0, 0.56)',
+        backdropFilter: 'blur(16px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -290,7 +290,7 @@ export const LyricPosterModal: React.FC = () => {
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
           <div>
-            <div style={{ fontSize: 19, fontWeight: 600, color: '#eef6ff' }}>
+            <div style={{ fontSize: 19, fontWeight: 600, color: '#ffffff' }}>
               空间歌词海报卡（已选 {selectedIndices.length} / 最多 {MAX_POSTER_LINES} 句）
             </div>
             <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 2 }}>
@@ -332,7 +332,7 @@ export const LyricPosterModal: React.FC = () => {
                   }
                 }}
               >
-                <ImagePlus size={12} color="#7ce8ff" /> 换海报背景图…
+                <ImagePlus size={12} color="#ffffff" /> 换海报背景图…
               </button>
               {customPosterBgUrl && (
                 <button
@@ -376,10 +376,10 @@ export const LyricPosterModal: React.FC = () => {
                 width: 296,
                 height: 430,
                 overflowY: 'auto',
-                borderRadius: 14,
-                border: '1px solid rgba(124, 232, 255, 0.36)',
-                boxShadow: '0 14px 36px rgba(0,0,0,0.6)',
-                background: '#040712',
+                borderRadius: 16,
+                border: '1px solid rgba(255, 255, 255, 0.2)',
+                boxShadow: '0 14px 36px rgba(0,0,0,0.65)',
+                background: '#000000',
               }}
             >
               {previewUrl && (

@@ -102,7 +102,7 @@ export const ScenePanel: React.FC = () => {
     >
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <div style={{ fontSize: 17, fontWeight: 600, color: '#eef6ff' }}>3D 空间调景与工坊</div>
+          <div style={{ fontSize: 17, fontWeight: 600, color: '#ffffff' }}>3D 空间调景与工坊</div>
           <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
             <X size={17} />
           </button>
@@ -293,12 +293,12 @@ export const ScenePanel: React.FC = () => {
                     checked={visual.glassDispersion}
                     onChange={(e) => void updateVisualSettings({ glassDispersion: e.target.checked })}
                   />
-                  液态玻璃 2.0 青紫微色散高光
+                  液态磨砂玻璃高光边缘折射
                 </label>
               </div>
 
               {/* Import Own Images / Custom Video / Wallpaper Engine */}
-              <div style={{ borderTop: '1px solid rgba(145,198,255,0.12)', paddingTop: 10 }}>
+              <div style={{ borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 10 }}>
                 <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
                   导入自己的图片 / 静音视频 / Wallpaper Engine
                 </div>
@@ -307,7 +307,7 @@ export const ScenePanel: React.FC = () => {
                     <ImageIcon size={13} /> 导入背景图片…
                   </button>
                   <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickCurrentTrackCover()}>
-                    <ImageIcon size={13} color="#a78bfa" /> 替换当前歌封面…
+                    <ImageIcon size={13} color="#e5e5ea" /> 替换当前歌封面…
                   </button>
                   <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void pickBackdrop('video')}>
                     <Film size={13} /> 自选静音视频…
@@ -339,7 +339,7 @@ export const ScenePanel: React.FC = () => {
 
                 <button
                   className="mh-btn"
-                  style={{ width: '100%', fontSize: 12, color: '#7ce8ff', marginTop: 6 }}
+                  style={{ width: '100%', fontSize: 12, color: '#ffffff', marginTop: 6 }}
                   onClick={() =>
                     void updateVisualSettings({
                       scene: 'startide',
@@ -348,7 +348,7 @@ export const ScenePanel: React.FC = () => {
                     })
                   }
                 >
-                  <Sparkles size={12} /> 回到纯 3D 深空粒子宇宙
+                  <Sparkles size={12} /> 回到纯黑 3D 粒子宇宙
                 </button>
 
                 <div style={{ marginTop: 8 }}>
@@ -361,7 +361,7 @@ export const ScenePanel: React.FC = () => {
                         setShowWeList(true);
                       }}
                     >
-                      <FolderOpen size={13} color="#7ce8ff" /> 扫描 Wallpaper Engine
+                      <FolderOpen size={13} color="#e5e5ea" /> 扫描 Wallpaper Engine
                     </button>
                     <button
                       className="mh-btn"
@@ -384,9 +384,9 @@ export const ScenePanel: React.FC = () => {
                         maxHeight: 120,
                         overflowY: 'auto',
                         padding: 8,
-                        borderRadius: 10,
-                        background: 'rgba(6, 10, 24, 0.72)',
-                        border: '1px solid rgba(145,198,255,0.14)',
+                        borderRadius: 12,
+                        background: 'rgba(18, 18, 20, 0.45)',
+                        border: '1px solid rgba(255,255,255,0.14)',
                       }}
                     >
                       {wallpaperEngineItems.length === 0 ? (
@@ -412,7 +412,7 @@ export const ScenePanel: React.FC = () => {
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {we.title}
                             </span>
-                            <span style={{ fontSize: 10, color: '#7ce8ff' }}>{we.type}</span>
+                            <span style={{ fontSize: 10, color: '#e5e5ea' }}>{we.type}</span>
                           </button>
                         ))
                       )}
@@ -556,13 +556,14 @@ export const ScenePanel: React.FC = () => {
                     gap: 8,
                     padding: 10,
                     borderRadius: 12,
-                    background: 'rgba(6, 10, 24, 0.6)',
+                    background: 'rgba(255, 255, 255, 0.05)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
                     opacity: audio.eqEnabled ? 1 : 0.45,
                   }}
                 >
                   {EQ_FREQUENCIES.map((freq, idx) => (
                     <div key={freq} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-                      <span style={{ fontSize: 10, color: '#7ce8ff' }}>
+                      <span style={{ fontSize: 10, color: '#ffffff' }}>
                         {(audio.eqBands[idx] ?? 0) > 0 ? '+' : ''}
                         {(audio.eqBands[idx] ?? 0).toFixed(1)}
                       </span>
@@ -615,10 +616,10 @@ export const ScenePanel: React.FC = () => {
                   style={{
                     width: '100%',
                     padding: '7px 10px',
-                    borderRadius: 8,
-                    background: 'rgba(8,14,30,0.9)',
-                    color: '#eef4ff',
-                    border: '1px solid rgba(145,198,255,0.2)',
+                    borderRadius: 10,
+                    background: 'rgba(24,24,26,0.72)',
+                    color: '#f5f5f7',
+                    border: '1px solid rgba(255,255,255,0.16)',
                     fontSize: 12,
                   }}
                 >
@@ -738,9 +739,9 @@ export const ScenePanel: React.FC = () => {
                 </label>
               </div>
 
-              <div style={{ borderTop: '1px solid rgba(145,198,255,0.12)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
-                  <Cpu size={13} style={{ verticalAlign: -2, marginRight: 5, color: '#7ce8ff' }} />
+                  <Cpu size={13} style={{ verticalAlign: -2, marginRight: 5, color: '#ffffff' }} />
                   AI 听歌副驾 2.0 引擎配置
                 </div>
                 <select
@@ -754,10 +755,10 @@ export const ScenePanel: React.FC = () => {
                   style={{
                     width: '100%',
                     padding: '7px 10px',
-                    borderRadius: 8,
-                    background: 'rgba(8,14,30,0.9)',
-                    color: '#eef4ff',
-                    border: '1px solid rgba(145,198,255,0.2)',
+                    borderRadius: 10,
+                    background: 'rgba(24,24,26,0.72)',
+                    color: '#f5f5f7',
+                    border: '1px solid rgba(255,255,255,0.16)',
                     fontSize: 12,
                   }}
                 >
@@ -772,13 +773,13 @@ export const ScenePanel: React.FC = () => {
                       value={aiBaseUrl}
                       onChange={(e) => setAiBaseUrl(e.target.value)}
                       placeholder="API Base URL (如 http://127.0.0.1:11434/v1)"
-                      style={{ padding: 7, borderRadius: 8, background: 'rgba(6,10,24,0.85)', border: '1px solid rgba(145,198,255,0.2)', color: '#fff', fontSize: 12 }}
+                      style={{ padding: 7, borderRadius: 10, background: 'rgba(24,24,26,0.58)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
                     />
                     <input
                       value={aiModel}
                       onChange={(e) => setAiModel(e.target.value)}
                       placeholder="模型名称 (如 qwen2.5:7b / gemini-2.5-flash)"
-                      style={{ padding: 7, borderRadius: 8, background: 'rgba(6,10,24,0.85)', border: '1px solid rgba(145,198,255,0.2)', color: '#fff', fontSize: 12 }}
+                      style={{ padding: 7, borderRadius: 10, background: 'rgba(24,24,26,0.58)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
                     />
                     {ai.mode === 'openai_compatible' && (
                       <input
@@ -786,7 +787,7 @@ export const ScenePanel: React.FC = () => {
                         value={aiApiKeyInput}
                         onChange={(e) => setAiApiKeyInput(e.target.value)}
                         placeholder={ai.hasApiKey ? '已安全加密存储至 DPAPI（留空保持不变）' : '输入 API Key（DPAPI 加密存储）'}
-                        style={{ padding: 7, borderRadius: 8, background: 'rgba(6,10,24,0.85)', border: '1px solid rgba(145,198,255,0.2)', color: '#fff', fontSize: 12 }}
+                        style={{ padding: 7, borderRadius: 10, background: 'rgba(24,24,26,0.58)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
                       />
                     )}
                     <button
