@@ -194,6 +194,75 @@ void main() {
 }
 `;
 
+// Ultra-HD 36,864-particle GPU 3D Album Cover Micro-Particle Relief (192x192 true portrait fidelity!)
+const COVER_RELIEF_VERT = `
+attribute vec3 aColor;
+attribute float aLuma;
+attribute float aSeed;
+uniform float uTime;
+uniform float uMotion;
+uniform float uBass;
+uniform float uPixelRatio;
+uniform float uViewportHeight;
+uniform float uCellWorld;
+uniform vec3 uShockOrigin;
+uniform float uShockRadius;
+uniform float uShockStrength;
+varying vec3 vColor;
+varying float vSparkle;
+
+void main() {
+  // Base 3D relief extrusion from pixel luminance + subtle living bass pulse
+  float reliefZ = (aLuma - 0.36) * (1.75 + uBass * 0.65);
+  vec3 localPos = vec3(position.x, position.y, reliefZ);
+
+  // Subtle living 3D sway so relief depth is palpable even at rest
+  float swayAng = sin(uTime * 0.32 * uMotion) * 0.13;
+  float ca = cos(swayAng);
+  float sa = sin(swayAng);
+  vec3 pos = vec3(
+    localPos.x * ca - localPos.z * sa,
+    localPos.y + sin(uTime * 0.55 * uMotion + position.x * 0.45) * 0.03,
+    localPos.x * sa + localPos.z * ca - 1.4
+  );
+
+  // Interactive single-click 3D shockwave ripple radiating across cover particles
+  float sDist = distance(pos, uShockOrigin);
+  float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.15, 2.0)) * uShockStrength;
+  if (sWave > 0.001 && sDist > 0.001) {
+    vec3 dir = normalize(pos - uShockOrigin);
+    pos += dir * sWave * 0.58 + vec3(0.0, 0.0, sWave * 0.65);
+  }
+
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  float dist = max(1.4, -mvPosition.z);
+  // Exact perspective projection of cell size so 192x192 micro-particles tile cleanly with zero gaps or blocky overlap!
+  // 2 * tan(54deg / 2) = 1.01905
+  float cellPx = (uCellWorld / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
+  float sizeScale = 1.16 + aLuma * 0.18 + sWave * 0.55;
+  gl_PointSize = clamp(cellPx * sizeScale, 1.8, 28.0);
+  gl_Position = projectionMatrix * mvPosition;
+
+  vColor = mix(aColor, vec3(1.0, 0.97, 0.9), clamp(sWave * 0.65, 0.0, 0.78));
+  vSparkle = clamp(sWave + 0.06 * sin(uTime * 1.2 + aSeed * 6.283), 0.0, 1.0);
+}
+`;
+
+const COVER_RELIEF_FRAG = `
+varying vec3 vColor;
+varying float vSparkle;
+
+void main() {
+  vec2 uv = gl_PointCoord - vec2(0.5);
+  float d = length(uv);
+  if (d > 0.5) discard;
+  // Crisp micro-grain bead: sharp readable image core + delicate soft outer edge
+  float edge = smoothstep(0.5, 0.2, d);
+  vec3 col = vColor * (1.03 + vSparkle * 0.24);
+  gl_FragColor = vec4(col, edge * 0.98);
+}
+`;
+
 interface LyricPlaneSlot {
   mesh: THREE.Mesh;
   material: THREE.MeshBasicMaterial;
@@ -905,6 +974,57 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     particleGroup.add(mainCloud);
     disposables.push(mainGeo, mainMat);
 
+    // 2A. Dedicated Ultra-HD GPU 3D Album Cover Micro-Particle Relief (192x192 = 36,864 pts on ultra!)
+    const coverSide = qualityTier === 'ultra' ? 192 : qualityTier === 'balanced' ? 144 : 96;
+    const coverCount = coverSide * coverSide;
+    const coverWorldSize = 7.6;
+    const coverBasePos = new Float32Array(coverCount * 3);
+    const coverColors = new Float32Array(coverCount * 3);
+    const coverLumas = new Float32Array(coverCount);
+    const coverSeeds = new Float32Array(coverCount);
+
+    for (let i = 0; i < coverCount; i++) {
+      const cx = i % coverSide;
+      const cy = Math.floor(i / coverSide);
+      coverBasePos[i * 3] = (cx / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize;
+      coverBasePos[i * 3 + 1] = -(cy / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize;
+      coverBasePos[i * 3 + 2] = 0;
+      coverColors[i * 3] = 0.9;
+      coverColors[i * 3 + 1] = 0.76;
+      coverColors[i * 3 + 2] = 0.48;
+      coverLumas[i] = 0.4;
+      coverSeeds[i] = Math.random();
+    }
+
+    const coverReliefUniforms = {
+      uTime: sharedUniforms.uTime,
+      uMotion: { value: propsRef.current.motion },
+      uBass: sharedUniforms.uBass,
+      uPixelRatio: sharedUniforms.uPixelRatio,
+      uViewportHeight: { value: container.clientHeight || window.innerHeight },
+      uCellWorld: { value: coverWorldSize / Math.max(1, coverSide - 1) },
+      uShockOrigin: sharedUniforms.uShockOrigin,
+      uShockRadius: sharedUniforms.uShockRadius,
+      uShockStrength: sharedUniforms.uShockStrength,
+    };
+
+    const coverReliefGeo = new THREE.BufferGeometry();
+    coverReliefGeo.setAttribute('position', new THREE.BufferAttribute(coverBasePos, 3));
+    coverReliefGeo.setAttribute('aColor', new THREE.BufferAttribute(coverColors, 3));
+    coverReliefGeo.setAttribute('aLuma', new THREE.BufferAttribute(coverLumas, 1));
+    coverReliefGeo.setAttribute('aSeed', new THREE.BufferAttribute(coverSeeds, 1));
+    const coverReliefMat = new THREE.ShaderMaterial({
+      vertexShader: COVER_RELIEF_VERT,
+      fragmentShader: COVER_RELIEF_FRAG,
+      uniforms: coverReliefUniforms,
+      transparent: true,
+      depthWrite: true,
+    });
+    const coverReliefCloud = new THREE.Points(coverReliefGeo, coverReliefMat);
+    coverReliefCloud.visible = propsRef.current.preset === 'cover_particles';
+    particleGroup.add(coverReliefCloud);
+    disposables.push(coverReliefGeo, coverReliefMat);
+
     // 2B. Volumetric Translucent Gravitational Core & Luminous Swirling Plasma Accretion Disk
     const blackholeCoreGroup = new THREE.Group();
     blackholeCoreGroup.position.set(0, 0, -1.4);
@@ -1304,10 +1424,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
+      coverReliefUniforms.uViewportHeight.value = h;
     };
     window.addEventListener('resize', onResize);
 
-    // Reliable Cover Image Cache -> powers BOTH 3D Vinyl Sleeve AND 3D Cover Particles Relief!
+    // Reliable Cover Image Cache -> powers BOTH 3D Vinyl Sleeve AND Ultra-HD 36k 3D Cover Particles Relief!
     let lastCoverKey = '';
     let loadedCoverImg: HTMLImageElement | null = null;
     let loadedCoverUrl = '';
@@ -1315,22 +1436,48 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     const sampleCanvasIntoCoverParticles = (source: CanvasImageSource) => {
       try {
-        const cols = 72;
-        const rows = 72;
         const c = document.createElement('canvas');
-        c.width = cols;
-        c.height = rows;
+        c.width = coverSide;
+        c.height = coverSide;
         const c2 = c.getContext('2d');
         if (!c2) return;
-        c2.drawImage(source, 0, 0, cols, rows);
-        const data = c2.getImageData(0, 0, cols, rows).data;
-        computeFormationTargets('cover_particles', count, targetPos, targetCol, propsRef.current.themeAccent, {
-          cols,
-          rows,
-          data,
-        });
+        // Center-crop square cover aspect cleanly so portraits never stretch!
+        const sw =
+          source instanceof HTMLImageElement
+            ? source.naturalWidth || source.width
+            : source instanceof HTMLCanvasElement
+              ? source.width
+              : coverSide;
+        const sh =
+          source instanceof HTMLImageElement
+            ? source.naturalHeight || source.height
+            : source instanceof HTMLCanvasElement
+              ? source.height
+              : coverSide;
+        const minSide = Math.max(1, Math.min(sw, sh));
+        const sx = (sw - minSide) / 2;
+        const sy = (sh - minSide) / 2;
+        c2.drawImage(source, sx, sy, minSide, minSide, 0, 0, coverSide, coverSide);
+        const data = c2.getImageData(0, 0, coverSide, coverSide).data;
+
+        const colAttr = coverReliefGeo.getAttribute('aColor') as THREE.BufferAttribute;
+        const lumaAttr = coverReliefGeo.getAttribute('aLuma') as THREE.BufferAttribute;
+        for (let i = 0; i < coverCount; i++) {
+          const p = i * 4;
+          const R = data[p] / 255;
+          const G = data[p + 1] / 255;
+          const B = data[p + 2] / 255;
+          const luma = 0.2126 * R + 0.7152 * G + 0.0722 * B;
+          // Preserve vivid crisp sRGB portrait detail without washing out highlights or muddying faces
+          coverColors[i * 3] = Math.min(1, Math.pow(R, 0.94) * 1.05 + 0.02);
+          coverColors[i * 3 + 1] = Math.min(1, Math.pow(G, 0.94) * 1.05 + 0.02);
+          coverColors[i * 3 + 2] = Math.min(1, Math.pow(B, 0.94) * 1.05 + 0.02);
+          coverLumas[i] = luma;
+        }
+        colAttr.needsUpdate = true;
+        lumaAttr.needsUpdate = true;
       } catch {
-        // Keep existing targets safely
+        // Keep existing cover relief safely
       }
     };
 
@@ -1351,9 +1498,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         loadedCoverUrl = '';
         renderAlbumSleeveCanvas(sleeveCanvas, title, artist, accent, null);
         sleeveTexture.needsUpdate = true;
-        if (propsRef.current.preset === 'cover_particles') {
-          sampleCanvasIntoCoverParticles(sleeveCanvas);
-        }
+        sampleCanvasIntoCoverParticles(sleeveCanvas);
         return;
       }
 
@@ -1361,9 +1506,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       if (loadedCoverImg && loadedCoverUrl === url && loadedCoverImg.naturalWidth > 0) {
         renderAlbumSleeveCanvas(sleeveCanvas, title, artist, accent, loadedCoverImg);
         sleeveTexture.needsUpdate = true;
-        if (propsRef.current.preset === 'cover_particles') {
-          sampleCanvasIntoCoverParticles(loadedCoverImg);
-        }
+        sampleCanvasIntoCoverParticles(loadedCoverImg);
         return;
       }
 
@@ -1377,9 +1520,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         loadedCoverUrl = url;
         renderAlbumSleeveCanvas(sleeveCanvas, title, artist, accent, img);
         sleeveTexture.needsUpdate = true;
-        if (propsRef.current.preset === 'cover_particles') {
-          sampleCanvasIntoCoverParticles(img);
-        }
+        sampleCanvasIntoCoverParticles(img);
       };
       img.onerror = () => {
         if (mySeq !== coverLoadSeq) return;
@@ -1387,9 +1528,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         loadedCoverUrl = '';
         renderAlbumSleeveCanvas(sleeveCanvas, title, artist, accent, null);
         sleeveTexture.needsUpdate = true;
-        if (propsRef.current.preset === 'cover_particles') {
-          sampleCanvasIntoCoverParticles(sleeveCanvas);
-        }
+        sampleCanvasIntoCoverParticles(sleeveCanvas);
       };
       img.src = url;
     };
@@ -1446,11 +1585,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       blackholeUniforms.uTransparentBg.value = isTransBg ? 1 : 0;
 
-      // Toggle dedicated Black Hole singularity sphere & orbital guide ring cleanly
+      // Toggle dedicated Black Hole singularity, Ultra-HD 36k Cover Relief, and orbital guide ring cleanly
       const isBlackhole = activePreset === 'blackhole_accretion';
       const isCoverRelief = activePreset === 'cover_particles';
       blackholeCoreGroup.visible = isBlackhole;
+      coverReliefCloud.visible = isCoverRelief;
+      mainCloud.visible = !isCoverRelief;
       ring1.visible = !isBlackhole && !isCoverRelief;
+      coverReliefUniforms.uMotion.value = mot;
 
       // Switch blending smoothly so album cover particles display true vibrant colors!
       const wantBlending = isCoverRelief ? THREE.NormalBlending : THREE.AdditiveBlending;

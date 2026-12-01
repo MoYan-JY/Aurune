@@ -42,12 +42,32 @@ async function run() {
 
   console.log(`[E2E] Window opened in ${firstFrameMs} ms`);
 
+  // 0. Verify 100% Opaque 3-Second Startup Splash (ZERO HomePage bleed-through!) & Copyright Attribution
+  const splashState = await win.evaluate(() => {
+    const sp = document.getElementById('mh-boot-splash');
+    const root = document.getElementById('root');
+    return {
+      hasBootingClass: document.body.classList.contains('mh-booting'),
+      rootVisibility: root ? getComputedStyle(root).visibility : '',
+      splashBg: sp ? getComputedStyle(sp).backgroundColor : '',
+      splashText: sp ? sp.textContent || '' : '',
+    };
+  });
+  console.log('[E2E] Startup splash check:', splashState);
+  assert.equal(splashState.hasBootingClass, true, 'Body must have mh-booting class hiding HomePage during splash');
+  assert.equal(splashState.rootVisibility, 'hidden', '#root HomePage must be completely hidden during splash phase');
+  assert.equal(splashState.splashBg, 'rgb(0, 0, 0)', 'Splash background must be 100% opaque black');
+  assert.ok(splashState.splashText.includes('青岛萬视工坊传媒工作室'), 'Splash must display studio copyright');
+  assert.ok(splashState.splashText.includes('MoYan'), 'Splash must display author MoYan');
+  await win.screenshot({ path: path.join(screenshotDir, '00-startup-splash.png') });
+
+  // Wait for default 3.0s splash hold to auto-dismiss cleanly (verify it stays >1.5s then finishes by ~3.8s)
+  await win.waitForTimeout(1200);
+  const stillShowingAt1s = await win.evaluate(() => document.body.classList.contains('mh-booting'));
+  assert.equal(stillShowingAt1s, true, 'Splash must still be displayed past 1.2s (3s default hold)');
+  await win.waitForFunction(() => !document.body.classList.contains('mh-booting'), { timeout: 6000 });
   await win.waitForSelector('[data-testid="home-hero-title"]', { timeout: 15000 });
-  const splash = win.locator('#mh-boot-splash');
-  if (await splash.isVisible().catch(() => false)) {
-    await splash.click({ force: true }).catch(() => {});
-  }
-  await win.waitForTimeout(800);
+  await win.waitForTimeout(600);
 
   // 1. Verify NEW DEFAULT Black-Gold + Clear Transparent Glass + 3D Particle Universe on HomePage
   const defaultScene = await win.locator('[data-testid="stage-backdrop"]').getAttribute('data-scene');
@@ -76,9 +96,13 @@ async function run() {
   await win.waitForTimeout(350);
   await win.screenshot({ path: path.join(screenshotDir, '01-spatial-home.png') });
 
-  // Verify Top-Right "我的" Center with integrated Black-Gold Theme & Transparent Glass settings!
+  // Verify Top-Right "我的" Center with integrated Black-Gold Theme, Transparent Glass & Copyright Attribution!
   await win.click('[data-testid="nav-me-center"]');
   await win.waitForSelector('[data-testid="me-panel"]');
+  const copyrightText = await win.locator('[data-testid="me-copyright-card"]').textContent();
+  assert.ok(copyrightText?.includes('青岛萬视工坊传媒工作室'), 'Me panel must display studio copyright');
+  assert.ok(copyrightText?.includes('MoYan'), 'Me panel must display author MoYan');
+  await win.screenshot({ path: path.join(screenshotDir, '02-me-center-profile.png') });
   await win.click('[data-testid="me-tab-theme"]');
   await win.waitForTimeout(250);
   const accentVal = await win.locator('[data-testid="theme-color-picker"]').inputValue();
@@ -86,7 +110,7 @@ async function run() {
   await win.screenshot({ path: path.join(screenshotDir, '02-me-center-theme.png') });
   await win.keyboard.press('Escape');
   await win.waitForTimeout(200);
-  console.log('[E2E] PASS 1: Black-Gold transparent glass, Home matrix no-autoplay, Top-Right My Settings');
+  console.log('[E2E] PASS 1: 3s opaque splash, Black-Gold glass, Home matrix no-autoplay, Top-Right My Settings & Copyright');
 
   // 2. Verify M1 Library Decoupling, Pinyin Search, 3D Shelf & M3 order under persistent 3D backdrop
   await win.evaluate(() => {
@@ -95,6 +119,11 @@ async function run() {
   await win.click('[data-testid="nav-library"]');
   await win.waitForSelector('[data-testid="virtual-track-list"]');
   assert.equal(await win.locator('[data-testid^="track-row-"]').count(), 3);
+  assert.ok(
+    (await win.locator('[data-testid="track-source-logos-0"] svg').count()) >= 1,
+    'Song row must display crisp inline platform logo SVG right after song title'
+  );
+  await win.screenshot({ path: path.join(screenshotDir, '02-all-tracks-logos.png') });
 
   await win.fill('[data-testid="library-search-input"]', 'sjhs');
   await win.waitForTimeout(200);

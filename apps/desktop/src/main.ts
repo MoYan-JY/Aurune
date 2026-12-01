@@ -8,6 +8,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  net,
   protocol,
   safeStorage,
   screen,
@@ -153,10 +154,11 @@ function callCore<T>(method: string, params?: Record<string, unknown>): Promise<
       return;
     }
     const id = `rpc_${crypto.randomUUID()}`;
+    const timeoutMs = method === 'provider:syncPlaylists' || method === 'library:importPaths' ? 120_000 : 30_000;
     const timer = setTimeout(() => {
       pendingCoreCalls.delete(id);
       reject(new Error(`Core RPC timeout (${method})`));
-    }, 30_000);
+    }, timeoutMs);
     pendingCoreCalls.set(id, {
       resolve: (val) => {
         clearTimeout(timer);
@@ -197,6 +199,28 @@ async function handleReverseCoreRpc(method: string, params: Record<string, unkno
       return true;
     case 'vault:getAiKey':
       return vault.getAiApiKey();
+    case 'net:fetch': {
+      const url = String(params.url || '');
+      const method = String(params.method || 'GET');
+      const headers = (params.headers as Record<string, string>) ?? {};
+      const body = typeof params.body === 'string' ? params.body : undefined;
+      const timeoutMs = Math.max(3000, Math.min(30_000, Number(params.timeoutMs || 18_000)));
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await net.fetch(url, {
+          method,
+          headers,
+          body,
+          signal: ctrl.signal,
+          bypassCustomProtocolHandlers: true,
+        });
+        const text = await res.text();
+        return { ok: res.ok, status: res.status, text };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     default:
       throw new Error(`Unknown reverse RPC: ${method}`);
   }

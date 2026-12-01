@@ -1,0 +1,115 @@
+import React from 'react';
+import type { TrackSource } from '@meloharbor/shared';
+
+export const PLATFORM_DISPLAY_NAME: Record<TrackSource, string> = {
+  local: '本地曲库',
+  netease: '网易云音乐',
+  kugou: '酷狗音乐',
+  qq: 'QQ 音乐',
+};
+
+interface PlatformLogoBadgeProps {
+  source: TrackSource;
+  size?: number;
+  title?: string;
+  onClick?: (e: React.MouseEvent) => void;
+}
+
+/**
+ * Clean-room original geometric vector platform source emblems displayed inline after song titles:
+ * - NetEase: Crimson circular vinyl-note emblem
+ * - KuGou: Sapphire blue K-wave emblem
+ * - QQ Music: Emerald-gold circular note emblem
+ * - Local: Black-gold Hi-Res disc emblem
+ */
+export const PlatformLogoBadge: React.FC<PlatformLogoBadgeProps> = ({
+  source,
+  size = 16,
+  title,
+  onClick,
+}) => {
+  const label = title || `来源：${PLATFORM_DISPLAY_NAME[source]}`;
+
+  const renderSvg = () => {
+    if (source === 'netease') {
+      return (
+        <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="10" cy="10" r="9.2" fill="#E60026" />
+          <path
+            d="M11.6 4.8C10.5 4.9 9.7 5.8 9.9 7.1L10.8 11.4C11 12.2 10.4 13 9.5 13C8.5 13 7.8 12.2 7.8 11.2C7.8 9.9 8.9 8.9 10.4 8.9C12.1 8.9 13.5 10.1 13.5 11.7C13.5 13.6 11.9 15 9.8 15C7.3 15 5.4 13.1 5.4 10.7C5.4 8.4 7.1 6.7 9.4 6.5"
+            stroke="#FFFFFF"
+            strokeWidth="1.55"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="12.9" cy="5.5" r="1.15" fill="#FFFFFF" />
+        </svg>
+      );
+    }
+
+    if (source === 'kugou') {
+      return (
+        <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="0.8" y="0.8" width="18.4" height="18.4" rx="5.2" fill="#1E88FF" />
+          <path
+            d="M6.8 5.2V14.8M13.5 5.5L8.2 10.1L13.8 14.8"
+            stroke="#FFFFFF"
+            strokeWidth="2.15"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      );
+    }
+
+    if (source === 'qq') {
+      return (
+        <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <circle cx="10" cy="10" r="9.2" fill="#12C968" />
+          <path
+            d="M12.6 5.4V12.2C12.6 13.5 11.4 14.5 9.9 14.5C8.5 14.5 7.4 13.6 7.4 12.4C7.4 11.2 8.5 10.3 9.9 10.3C10.5 10.3 11 10.5 11.4 10.8V6.4L14.4 5.6V7.5L12.6 8"
+            fill="#FFE249"
+          />
+          <path
+            d="M11.6 5.8L14.4 5.1V7.3L11.6 8V12.4C11.6 13.5 10.6 14.3 9.4 14.3C8.2 14.3 7.3 13.5 7.3 12.4C7.3 11.3 8.2 10.5 9.4 10.5C10.1 10.5 10.7 10.8 11.1 11.2V5.8H11.6Z"
+            fill="#FFFFFF"
+            fillOpacity="0.92"
+          />
+        </svg>
+      );
+    }
+
+    // Local lossless / local library obsidian-gold disc emblem
+    return (
+      <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+        <circle cx="10" cy="10" r="8.8" fill="#17130C" stroke="#E6C37A" strokeWidth="1.4" />
+        <circle cx="10" cy="10" r="4.8" stroke="#E6C37A" strokeOpacity="0.45" strokeWidth="1" />
+        <circle cx="10" cy="10" r="2.1" fill="#E6C37A" />
+      </svg>
+    );
+  };
+
+  return (
+    <span
+      data-testid={`platform-logo-${source}`}
+      data-source={source}
+      title={label}
+      onClick={onClick}
+      role={onClick ? 'button' : undefined}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: size,
+        height: size,
+        flexShrink: 0,
+        verticalAlign: 'middle',
+        cursor: onClick ? 'pointer' : 'default',
+        filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.55))',
+        transition: 'transform 140ms ease, filter 140ms ease',
+      }}
+    >
+      {renderSvg()}
+    </span>
+  );
+};

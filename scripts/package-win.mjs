@@ -36,7 +36,7 @@ fs.writeFileSync(
       productName: '音栈 MeloHarbor',
       version: '1.0.0',
       description: '音栈 MeloHarbor v1.0 旗舰版 — 沉浸式无损桌面音乐播放器',
-      author: 'MeloHarbor',
+      author: 'MoYan · 青岛萬视工坊传媒工作室',
       main: 'desktop/main.cjs',
     },
     null,
@@ -48,7 +48,7 @@ fs.writeFileSync(
 const ebConfig = {
   appId: 'com.meloharbor.player',
   productName: 'MeloHarbor',
-  copyright: 'Copyright © 2026 MeloHarbor',
+  copyright: 'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan',
   electronVersion,
   directories: {
     app: stageDir,

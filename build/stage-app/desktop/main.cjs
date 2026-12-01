@@ -357,6 +357,7 @@ function getProviderPartitionName(provider) {
 
 // src/provider-login.ts
 var import_electron = require("electron");
+var CHROME_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
 function hasKugouCompleteAuth(allCookies) {
   const byName = /* @__PURE__ */ new Map();
   for (const c of allCookies) {
@@ -383,10 +384,25 @@ function hasKugouCompleteAuth(allCookies) {
     userId: userId || void 0
   };
 }
+function hasQqCompleteAuth(allCookies) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const c of allCookies) {
+    if (c.value) byName.set(c.name, c.value);
+  }
+  const key = byName.get("qm_keyst") || byName.get("qqmusic_key") || "";
+  const rawUin = byName.get("uin") || byName.get("wxuin") || byName.get("p_uin") || "";
+  const cleanUin = rawUin.replace(/^[o0]+/i, "");
+  return {
+    ok: key.length > 6 && cleanUin.length > 3,
+    userId: cleanUin || void 0
+  };
+}
 var PROVIDER_LOGIN_CONFIG = {
   netease: {
     title: "\u767B\u5F55\u7F51\u6613\u4E91\u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
     loginUrl: "https://music.163.com/#/login",
+    width: 640,
+    height: 720,
     cookieUrlFilter: ["https://music.163.com"],
     requiredAnyCookie: ["MUSIC_U"],
     userIdCookies: ["__csrf"]
@@ -394,16 +410,22 @@ var PROVIDER_LOGIN_CONFIG = {
   kugou: {
     title: "\u767B\u5F55\u9177\u72D7\u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
     loginUrl: "https://www.kugou.com/",
+    width: 980,
+    height: 720,
     cookieUrlFilter: ["https://www.kugou.com", "https://kugou.com"],
     requiredAnyCookie: ["t", "KugooID"],
     userIdCookies: ["KugooID", "userid"]
   },
   qq: {
     title: "\u767B\u5F55 QQ \u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
-    loginUrl: "https://y.qq.com/",
+    // /n/ryqq/profile opens QQ Music's official QQ & WeChat QR login modal immediately and loads reliably!
+    loginUrl: "https://y.qq.com/n/ryqq/profile",
+    fallbackLoginUrl: "https://graph.qq.com/oauth2.0/authorize?response_type=code&client_id=100497308&redirect_uri=https%3A%2F%2Fy.qq.com%2Fportal%2Fwx_redirect.html%3Flogin_type%3D1%26surl%3Dhttps%3A%2F%2Fy.qq.com%2Fn%2Fryqq%2Fprofile&state=state&display=pc",
+    width: 980,
+    height: 740,
     cookieUrlFilter: ["https://y.qq.com", "https://qq.com"],
     requiredAnyCookie: ["qm_keyst", "qqmusic_key"],
-    userIdCookies: ["uin", "wxuin"]
+    userIdCookies: ["uin", "wxuin", "p_uin"]
   }
 };
 async function clearProviderSessionPartition(provider) {
@@ -427,28 +449,65 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
   const cfg = PROVIDER_LOGIN_CONFIG[provider];
   const partition = getProviderPartitionName(provider);
   const ses = import_electron.session.fromPartition(partition);
+  ses.setUserAgent(CHROME_USER_AGENT);
   return new Promise((resolve) => {
     let settled = false;
+    let triedFallback = false;
+    const childPopups = /* @__PURE__ */ new Set();
     const finish = (cred) => {
       if (settled) return;
       settled = true;
       clearInterval(pollTimer);
+      for (const pop of childPopups) {
+        if (!pop.isDestroyed()) pop.close();
+      }
+      childPopups.clear();
       if (!loginWin.isDestroyed()) loginWin.close();
       resolve(cred);
     };
     const loginWin = new import_electron.BrowserWindow({
-      width: 560,
-      height: 700,
+      width: cfg.width,
+      height: cfg.height,
       title: cfg.title,
       parent: parentWindow ?? void 0,
       modal: false,
       autoHideMenuBar: true,
-      backgroundColor: "#121a20",
+      backgroundColor: "#ffffff",
       webPreferences: {
         partition,
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true
+      }
+    });
+    loginWin.webContents.setUserAgent(CHROME_USER_AGENT);
+    loginWin.webContents.setWindowOpenHandler(({ url }) => {
+      if (/^https?:\/\//i.test(url)) {
+        const popup = new import_electron.BrowserWindow({
+          width: 780,
+          height: 660,
+          title: cfg.title,
+          parent: loginWin,
+          autoHideMenuBar: true,
+          backgroundColor: "#ffffff",
+          webPreferences: {
+            partition,
+            nodeIntegration: false,
+            contextIsolation: true,
+            sandbox: true
+          }
+        });
+        popup.webContents.setUserAgent(CHROME_USER_AGENT);
+        childPopups.add(popup);
+        popup.on("closed", () => childPopups.delete(popup));
+        void popup.loadURL(url, { userAgent: CHROME_USER_AGENT });
+      }
+      return { action: "deny" };
+    });
+    loginWin.webContents.on("did-fail-load", (_ev, errorCode, _desc, _validatedUrl, isMainFrame) => {
+      if (isMainFrame && errorCode !== -3 && cfg.fallbackLoginUrl && !triedFallback && !loginWin.isDestroyed()) {
+        triedFallback = true;
+        void loginWin.loadURL(cfg.fallbackLoginUrl, { userAgent: CHROME_USER_AGENT });
       }
     });
     let settlingCookies = false;
@@ -462,6 +521,10 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
           const kg = hasKugouCompleteAuth(allCookies);
           hasAuth = kg.ok;
           detectedUserId = kg.userId;
+        } else if (provider === "qq") {
+          const qq = hasQqCompleteAuth(allCookies);
+          hasAuth = qq.ok;
+          detectedUserId = qq.userId;
         } else {
           hasAuth = cfg.requiredAnyCookie.some(
             (name) => allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
@@ -479,6 +542,8 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
         const cookieHeader = freshCookies.map((c) => `${c.name}=${c.value}`).join("; ");
         if (provider === "kugou") {
           detectedUserId = hasKugouCompleteAuth(freshCookies).userId || detectedUserId;
+        } else if (provider === "qq") {
+          detectedUserId = hasQqCompleteAuth(freshCookies).userId || detectedUserId;
         } else {
           detectedUserId = freshCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value || detectedUserId;
         }
@@ -508,7 +573,7 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
         });
       }
     });
-    void loginWin.loadURL(cfg.loginUrl);
+    void loginWin.loadURL(cfg.loginUrl, { userAgent: CHROME_USER_AGENT });
   });
 }
 
@@ -822,10 +887,11 @@ function callCore(method, params) {
       return;
     }
     const id = `rpc_${import_node_crypto3.default.randomUUID()}`;
+    const timeoutMs = method === "provider:syncPlaylists" || method === "library:importPaths" ? 12e4 : 3e4;
     const timer = setTimeout(() => {
       pendingCoreCalls.delete(id);
       reject(new Error(`Core RPC timeout (${method})`));
-    }, 3e4);
+    }, timeoutMs);
     pendingCoreCalls.set(id, {
       resolve: (val) => {
         clearTimeout(timer);
@@ -865,6 +931,28 @@ async function handleReverseCoreRpc(method, params) {
       return true;
     case "vault:getAiKey":
       return vault.getAiApiKey();
+    case "net:fetch": {
+      const url = String(params.url || "");
+      const method2 = String(params.method || "GET");
+      const headers = params.headers ?? {};
+      const body = typeof params.body === "string" ? params.body : void 0;
+      const timeoutMs = Math.max(3e3, Math.min(3e4, Number(params.timeoutMs || 18e3)));
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await import_electron3.net.fetch(url, {
+          method: method2,
+          headers,
+          body,
+          signal: ctrl.signal,
+          bypassCustomProtocolHandlers: true
+        });
+        const text = await res.text();
+        return { ok: res.ok, status: res.status, text };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     default:
       throw new Error(`Unknown reverse RPC: ${method}`);
   }
