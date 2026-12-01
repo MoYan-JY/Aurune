@@ -56,11 +56,13 @@ describe('M0: meloharbor-local:// capability token, Range 206 & anti-traversal',
     const fileBytes = fs.readFileSync(sampleWav);
     const url = buildLocalMediaUrl(sampleWav, policy.capabilityToken);
 
-    // Full read -> 200
+    // Full read -> 200 (+ CORS headers so WebGL/Canvas cover textures never fail from file://!)
     const fullRes = handleLocalProtocolRequest(new Request(url), policy);
     expect(fullRes.status).toBe(200);
     expect(fullRes.headers.get('Accept-Ranges')).toBe('bytes');
     expect(fullRes.headers.get('Content-Type')).toBe('audio/wav');
+    expect(fullRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(fullRes.headers.get('Cross-Origin-Resource-Policy')).toBe('cross-origin');
     expect(Number(fullRes.headers.get('Content-Length'))).toBe(fileBytes.length);
 
     // Partial Range read -> 206
@@ -71,6 +73,7 @@ describe('M0: meloharbor-local:// capability token, Range 206 & anti-traversal',
       policy
     );
     expect(rangeRes.status).toBe(206);
+    expect(rangeRes.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(rangeRes.headers.get('Content-Range')).toBe(`bytes ${start}-${end}/${fileBytes.length}`);
     const body = Buffer.from(await rangeRes.arrayBuffer());
     expect(body.length).toBe(end - start + 1);

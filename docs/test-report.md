@@ -41,12 +41,12 @@
 
 ## 4. 打包后实机二进制冒烟与双轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证纯黑主题（`#000000`）、高透苹果风磨砂玻璃（`blur(42px) saturate(1.95) brightness(1.16)`、`smoke: 0.120`）、静谧慢速整体自转粒子与仅单击触发波纹交互、10 种形态弹窗、右侧大封面黑胶、20 句海报卡、以及零歌词重复，**0 异常报错**。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证黑金默认主题（`#e6c37a`）、清透透明玻璃（`blur: 8px`、`smoke: 0.06`）、右上角「我的」集成设置中心与主题自由调色、主页 3D 矩阵点击不自动播放且保留自选背景、本地协议跨域头（`Access-Control-Allow-Origin: *`）使 3D 黑胶封面与封面浮雕真图 100% 正常显示、3D 舞台粒子与歌词分离拖动修复、以及重塑后的星际黑洞吸积盘，**0 异常报错**。
 - **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
   - `release/MeloHarbor-Setup-1.0.0.exe`（92.01 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `4E1FE4A0119B13CBB21AF5E257F19EE7298A4699ABBB2EC77D1BF2165162B477`
+    `SHA-256`: `AF0443754245CBF1373CCD7E38DB025C168E5F358000AA2E095D6D8B89512054`
   - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.47 MB，绿色便携免安装包）  
-    `SHA-256`: `B259945F926FE2085439103182D5B70FD63852DD870AECBDF9658553221FAA3C`
+    `SHA-256`: `C3F30067A30843A3BC19EDAB7B0769F486DF03A397BC2B0ACC47FFAE3A897A07`
 
 ---
 

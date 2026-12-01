@@ -861,6 +861,8 @@ function registerIpcHandlers(): void {
   proxy('library:deleteTrack', 'library:deleteTrack', (trackId) => ({ trackId }));
   proxy('library:toggleFavorite', 'library:toggleFavorite', (trackId) => ({ trackId }));
   proxy('library:updateTrackMeta', 'library:updateTrackMeta', (trackId, patch) => ({ trackId, patch }));
+  proxy('library:ensureTrackCover', 'library:ensureTrackCover', (trackId) => ({ trackId }));
+  proxy('library:rescanMissingCovers', 'library:rescanMissingCovers');
   proxy('library:relocateMissing', 'library:relocateMissing', (searchFolder) => ({ searchFolder }));
   proxy('library:addWatchedFolder', 'library:addWatchedFolder', (folder) => ({ folder }));
   proxy('library:removeWatchedFolder', 'library:removeWatchedFolder', (folder) => ({ folder }));

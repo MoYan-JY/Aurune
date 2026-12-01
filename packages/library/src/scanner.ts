@@ -10,7 +10,7 @@ import { buildDedupeKey } from './database.js';
 import { computeFileFingerprint } from './fingerprint.js';
 import { findSidecarLyricFile } from './lyrics.js';
 
-const MAX_COVER_BYTES = 12_000_000; // 12MB safety ceiling so hi-res FLAC covers never get skipped!
+const MAX_COVER_BYTES = 24_000_000; // 24MB safety ceiling so hi-res FLAC covers never get skipped!
 const LOSSLESS_CODECS = new Set(['flac', 'pcm', 'wav', 'alac', 'aiff', 'ape', 'wavpack', 'dsd']);
 
 function collectAudioFiles(inputPaths: string[]): string[] {
@@ -99,6 +99,92 @@ export class LibraryScanner {
     const ext = path.extname(sourceImagePath).toLowerCase();
     const mime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
     return this.saveCoverBuffer(buf, mime);
+  }
+
+  public findSidecarCoverPath(audioFilePath: string): string | null {
+    const dir = path.dirname(audioFilePath);
+    const ext = path.extname(audioFilePath);
+    const baseName = path.basename(audioFilePath, ext);
+    const candidates = [
+      `${baseName}.jpg`,
+      `${baseName}.jpeg`,
+      `${baseName}.png`,
+      `${baseName}.webp`,
+      'cover.jpg',
+      'cover.jpeg',
+      'cover.png',
+      'cover.webp',
+      'folder.jpg',
+      'folder.png',
+      'front.jpg',
+      'front.png',
+      'album.jpg',
+    ];
+    for (const coverName of candidates) {
+      const candidate = path.join(dir, coverName);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  public async extractCoverForAudioFile(filePath: string): Promise<string | null> {
+    const resolved = path.resolve(filePath);
+    if (!fs.existsSync(resolved)) return null;
+    try {
+      const meta = await parseFile(resolved, { duration: false, skipCovers: false });
+      const pics = meta.common.picture;
+      if (pics && pics.length > 0) {
+        const front =
+          pics.find((p) => /front/i.test(p.type || '')) ??
+          pics.slice().sort((a, b) => (b.data?.byteLength ?? 0) - (a.data?.byteLength ?? 0))[0];
+        if (front?.data && front.data.byteLength > 0 && front.data.byteLength <= MAX_COVER_BYTES) {
+          const saved = this.saveCoverBuffer(front.data, front.format);
+          if (saved) return saved;
+        }
+      }
+    } catch {
+      // Fall back to sidecar check
+    }
+    const sidecar = this.findSidecarCoverPath(resolved);
+    if (sidecar) {
+      return this.saveCustomCoverFromFile(sidecar);
+    }
+    return null;
+  }
+
+  public async ensureTrackCover(trackId: string): Promise<Track | null> {
+    const track = this.db.getTrackById(trackId);
+    if (!track) return null;
+    if (track.coverCacheKey && fs.existsSync(track.coverCacheKey)) {
+      return track;
+    }
+    if (track.source !== 'local' || !track.filePath || !fs.existsSync(track.filePath)) {
+      return track;
+    }
+    const extracted = await this.extractCoverForAudioFile(track.filePath);
+    if (!extracted) return track;
+    return this.db.updateTrackMetadata(trackId, { coverCacheKey: extracted }) ?? track;
+  }
+
+  public async rescanMissingCovers(): Promise<{ checked: number; extracted: number; coverPaths: string[] }> {
+    const all = this.db.listTracks({ source: 'local' }).tracks;
+    let checked = 0;
+    let extracted = 0;
+    const coverPaths: string[] = [];
+    for (const t of all) {
+      if (t.coverCacheKey && fs.existsSync(t.coverCacheKey)) continue;
+      if (!t.filePath || !fs.existsSync(t.filePath)) continue;
+      checked += 1;
+      const saved = await this.extractCoverForAudioFile(t.filePath);
+      if (saved) {
+        this.db.updateTrackMetadata(t.trackId, { coverCacheKey: saved });
+        coverPaths.push(saved);
+        extracted += 1;
+      }
+    }
+    return { checked, extracted, coverPaths };
   }
 
   public async scanSingleFile(filePath: string): Promise<{ track: Track; isNew: boolean } | null> {
