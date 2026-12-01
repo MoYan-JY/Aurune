@@ -38,13 +38,14 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
   const adaptiveSmoke = usePlayerStore((s) => s.settings.visual.adaptiveSmoke);
   const backdropLuminance = usePlayerStore((s) => s.backdropLuminance);
 
-  // Adaptive smoke opacity: raises slightly on bright snow wallpapers (lum > 0.55) to guarantee contrast
-  const baseSmoke = dense ? 0.62 : 0.36;
-  const smokeBoost = adaptiveSmoke ? Math.max(0, backdropLuminance - 0.32) * 0.42 : 0;
-  const smokeAlpha = Math.min(0.84, baseSmoke + smokeBoost);
+  // Apple iPhone Ultra-Thin Frosted Glass transparency: high-transparency milky crystal frost over pure black,
+  // gently raising tint on bright wallpapers to guarantee contrast.
+  const baseSmoke = dense ? 0.22 : 0.12;
+  const smokeBoost = adaptiveSmoke ? Math.max(0, backdropLuminance - 0.36) * 0.32 : 0;
+  const smokeAlpha = Math.min(0.56, baseSmoke + smokeBoost);
 
   const blurPx =
-    qualityTier === 'still' ? 8 : qualityTier === 'eco' ? 14 : qualityTier === 'balanced' ? 20 : 26;
+    qualityTier === 'still' ? 12 : qualityTier === 'eco' ? 20 : qualityTier === 'balanced' ? 32 : 42;
   const useDispersion = glassDispersion && qualityTier === 'ultra';
 
   const setPointerVars = useCallback((clientX: number, clientY: number, active: number, glow: number) => {

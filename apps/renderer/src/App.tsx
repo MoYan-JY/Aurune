@@ -212,11 +212,11 @@ export const App: React.FC = () => {
               <svg width="32" height="22" viewBox="0 0 36 24" fill="none" aria-hidden="true">
                 <defs>
                   <linearGradient id="mhNavLogo" x1="2" y1="21" x2="34" y2="3" gradientUnits="userSpaceOnUse">
-                    <stop offset="0%" stopColor="#6FE8FF" />
-                    <stop offset="100%" stopColor="#A78BFA" />
+                    <stop offset="0%" stopColor="#FFFFFF" />
+                    <stop offset="100%" stopColor="#AEAEB2" />
                   </linearGradient>
                 </defs>
-                <ellipse cx="18" cy="14" rx="16" ry="5" stroke="url(#mhNavLogo)" strokeOpacity="0.45" strokeWidth="1.2" transform="rotate(-10 18 14)" />
+                <ellipse cx="18" cy="14" rx="16" ry="5" stroke="url(#mhNavLogo)" strokeOpacity="0.35" strokeWidth="1.2" transform="rotate(-10 18 14)" />
                 <path
                   d="M4,21 L13,4 L20,17 L25,9 L32,21"
                   stroke="url(#mhNavLogo)"
@@ -230,10 +230,7 @@ export const App: React.FC = () => {
                   fontWeight: 500,
                   fontSize: 18,
                   letterSpacing: 2.2,
-                  background: 'linear-gradient(120deg, #ffffff 0%, #86ecff 65%, #b69eff 100%)',
-                  WebkitBackgroundClip: 'text',
-                  backgroundClip: 'text',
-                  color: 'transparent',
+                  color: '#f5f5f7',
                 }}
               >
                 MELOHARBOR
@@ -271,12 +268,12 @@ export const App: React.FC = () => {
               onClick={() => setCommandBarOpen(true)}
               title="全局命令条 (Ctrl+K)"
             >
-              <Command size={13} color="#7ce8ff" /> Ctrl+K
+              <Command size={13} color="#e5e5ea" /> Ctrl+K
             </button>
             <button
               data-testid="nav-ai-copilot"
               className={`mh-btn ${aiDrawerOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 12, color: '#9ee8ff' }}
+              style={{ fontSize: 12, color: '#f5f5f7' }}
               onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
             >
               <Sparkles size={13} /> AI 副驾
@@ -380,17 +377,18 @@ export const App: React.FC = () => {
               pointerEvents: 'auto',
               padding: '9px 18px',
               borderRadius: 999,
-              background: 'rgba(8, 14, 30, 0.90)',
-              backdropFilter: 'blur(18px)',
+              background: 'linear-gradient(160deg, rgba(255,255,255,0.16), rgba(46,46,52,0.34))',
+              backdropFilter: 'blur(38px) saturate(195%) brightness(1.16)',
+              WebkitBackdropFilter: 'blur(38px) saturate(195%) brightness(1.16)',
               border:
                 t.tone === 'success'
-                  ? '1px solid rgba(114, 232, 212, 0.5)'
+                  ? '1px solid rgba(255, 255, 255, 0.36)'
                   : t.tone === 'warn'
                     ? '1px solid rgba(255, 166, 158, 0.5)'
-                    : '1px solid rgba(124, 232, 255, 0.42)',
-              color: '#eef6ff',
+                    : '1px solid rgba(255, 255, 255, 0.24)',
+              color: '#ffffff',
               fontSize: 13,
-              boxShadow: '0 10px 30px rgba(0,0,0,0.52)',
+              boxShadow: '0 14px 36px rgba(0,0,0,0.52), inset 0 1px 0 rgba(255,255,255,0.34)',
               cursor: 'pointer',
             }}
           >

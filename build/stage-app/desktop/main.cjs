@@ -932,7 +932,7 @@ function createMainWindow() {
     minHeight: 620,
     frame: false,
     show: false,
-    backgroundColor: "#03050c",
+    backgroundColor: "#000000",
     title: "\u97F3\u6808 MeloHarbor \xB7 3D Spatial",
     icon: nativeCtrl.getAppIcon(),
     webPreferences: {
