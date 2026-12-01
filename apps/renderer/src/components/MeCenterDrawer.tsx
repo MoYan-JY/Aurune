@@ -26,6 +26,7 @@ import {
 import type { EqPresetId, ProviderId, QualityTier } from '@meloharbor/shared';
 import { EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { PlatformLogoBadge } from './PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 type MeTab = 'profile' | 'theme' | 'audio' | 'system';
@@ -73,6 +74,7 @@ export const MeCenterDrawer: React.FC = () => {
   const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
   const loginProvider = usePlayerStore((s) => s.loginProvider);
   const syncProviderPlaylists = usePlayerStore((s) => s.syncProviderPlaylists);
+  const syncAllProviders = usePlayerStore((s) => s.syncAllProviders);
   const logoutProvider = usePlayerStore((s) => s.logoutProvider);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
   const toggleDesktopLyrics = usePlayerStore((s) => s.toggleDesktopLyrics);
@@ -330,11 +332,18 @@ export const MeCenterDrawer: React.FC = () => {
 
               {/* Multi-Platform Accounts */}
               <div style={{ borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.16)', paddingTop: 10 }}>
-                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 8 }}>
-                  我的平台账号授权（1. 网易云 → 2. 酷狗 → 3. QQ）
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>我的平台账号授权（支持三平台同时登录同步）</span>
+                  <button
+                    className="mh-btn"
+                    style={{ fontSize: 11, padding: '3px 8px' }}
+                    onClick={() => void syncAllProviders()}
+                  >
+                    <RefreshCw size={11} /> 全部同步
+                  </button>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  {(['netease', 'kugou', 'qq'] as ProviderId[]).map((pid, idx) => {
+                  {(['netease', 'kugou', 'qq'] as ProviderId[]).map((pid) => {
                     const acc = providerAccounts.find((a) => a.provider === pid);
                     const labels: Record<ProviderId, string> = {
                       netease: '网易云音乐',
@@ -356,8 +365,9 @@ export const MeCenterDrawer: React.FC = () => {
                         }}
                       >
                         <div style={{ minWidth: 0 }}>
-                          <div style={{ fontSize: 13, fontWeight: 600, color: '#fffdf8' }}>
-                            {idx + 1}. {labels[pid]}
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, fontWeight: 600, color: '#fffdf8' }}>
+                            <PlatformLogoBadge source={pid} size={15} />
+                            {labels[pid]}
                           </div>
                           <div style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
                             {acc?.loggedIn ? `已授权：${acc.nickname || acc.userId}` : '未登录 · DPAPI 安全隔离'}
@@ -394,6 +404,33 @@ export const MeCenterDrawer: React.FC = () => {
                       </div>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Brand Copyright & Author Attribution */}
+              <div
+                data-testid="me-copyright-card"
+                style={{
+                  borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.16)',
+                  paddingTop: 12,
+                  marginTop: 2,
+                }}
+              >
+                <div
+                  style={{
+                    padding: '11px 14px',
+                    borderRadius: 14,
+                    background: 'rgba(var(--mh-accent-rgb), 0.06)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: 'var(--mh-accent-soft)' }}>音栈 MeloHarbor v1.0 旗舰版</div>
+                  <div style={{ color: 'var(--mh-mist)' }}>版权归属：青岛萬视工坊传媒工作室</div>
+                  <div style={{ color: 'var(--mh-text-muted)' }}>作者：MoYan</div>
                 </div>
               </div>
             </>

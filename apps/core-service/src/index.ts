@@ -29,8 +29,10 @@ import {
 import { analyzeTrackFile } from '@meloharbor/audio-analysis';
 import {
   ProviderGateway,
+  setProviderHttpTransport,
   type CredentialVaultPort,
   type ProviderCredential,
+  type ProviderHttpResponse,
 } from '@meloharbor/providers';
 import { AiDjService } from '@meloharbor/ai-dj';
 
@@ -64,7 +66,7 @@ function callMain<T>(method: string, params?: unknown): Promise<T> {
     const timer = setTimeout(() => {
       pendingMainRequests.delete(id);
       reject(new Error(`Main RPC timeout: ${method}`));
-    }, 15_000);
+    }, 25_000);
     pendingMainRequests.set(id, {
       resolve: (val) => {
         clearTimeout(timer);
@@ -176,6 +178,20 @@ async function initCore(params: {
   searchIndex = new LibrarySearchIndex();
 
   await allowPathsInProtocol([coverCacheDir, builtinAssetsDir], true);
+
+  // Route provider HTTP calls through Electron Main net.fetch (honors Windows system proxy, HTTP/2, BoringSSL!)
+  if (parentPort) {
+    setProviderHttpTransport((req) =>
+      callMain<ProviderHttpResponse>('net:fetch', {
+        url: req.url,
+        method: req.method ?? 'GET',
+        headers: req.headers ?? {},
+        body: req.body,
+        timeoutMs: req.timeoutMs ?? 18_000,
+        provider: req.provider,
+      })
+    );
+  }
 
   const vaultPort: CredentialVaultPort = {
     getCredential: (provider) => callMain<ProviderCredential | null>('vault:getProvider', { provider }),

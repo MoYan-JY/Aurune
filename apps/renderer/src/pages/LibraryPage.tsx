@@ -23,8 +23,14 @@ import {
   Grid,
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
-import type { ProviderId, Track } from '@meloharbor/shared';
+import {
+  mergeTracksBySong,
+  type MergedTrackEntry,
+  type ProviderId,
+  type Track,
+} from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { PlatformLogoBadge, PLATFORM_DISPLAY_NAME } from '../components/PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 type LibraryTab = 'all' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'providers';
@@ -51,6 +57,7 @@ export const LibraryPage: React.FC = () => {
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const loginProvider = usePlayerStore((s) => s.loginProvider);
   const syncProviderPlaylists = usePlayerStore((s) => s.syncProviderPlaylists);
+  const syncAllProviders = usePlayerStore((s) => s.syncAllProviders);
   const logoutProvider = usePlayerStore((s) => s.logoutProvider);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
@@ -86,20 +93,35 @@ export const LibraryPage: React.FC = () => {
     }
   }, [tab, selectedPlaylistId, playlists]);
 
-  // Fast client-side multi-field + Chinese pinyin/initials search
-  const displayedTracks = useMemo(() => {
-    let base: Track[] = tracks;
-    if (tab === 'favorites') base = tracks.filter((t) => t.isFavorite);
-    else if (tab === 'recent') base = recentTracks;
-    else if (tab === 'playlists' && selectedPlaylistId) base = playlistTracks;
-    else if (tab === 'albums' && selectedAlbum) base = tracks.filter((t) => t.album === selectedAlbum);
-    else if (tab === 'artists' && selectedArtist) base = tracks.filter((t) => t.artist === selectedArtist);
-    else if (tab === 'folders' && selectedFolder) base = tracks.filter((t) => t.folderPath === selectedFolder);
+  // Deduplicate & merge identical songs across Local / NetEase / KuGou / QQ in "全部歌曲"
+  const mergedAllEntries = useMemo(() => mergeTracksBySong(tracks), [tracks]);
+
+  // Fast client-side multi-field + Chinese pinyin/initials search (returns MergedTrackEntry[] uniformly)
+  const displayedEntries = useMemo<MergedTrackEntry[]>(() => {
+    let base: MergedTrackEntry[];
+    if (tab === 'all') {
+      base = mergedAllEntries;
+    } else {
+      let list: Track[] = tracks;
+      if (tab === 'favorites') list = tracks.filter((t) => t.isFavorite);
+      else if (tab === 'recent') list = recentTracks;
+      else if (tab === 'playlists' && selectedPlaylistId) list = playlistTracks;
+      else if (tab === 'albums' && selectedAlbum) list = tracks.filter((t) => t.album === selectedAlbum);
+      else if (tab === 'artists' && selectedArtist) list = tracks.filter((t) => t.artist === selectedArtist);
+      else if (tab === 'folders' && selectedFolder) list = tracks.filter((t) => t.folderPath === selectedFolder);
+      base = list.map((t) => ({
+        key: t.trackId,
+        primary: t,
+        sources: [t.source],
+        variants: [t],
+      }));
+    }
 
     const q = search.trim().toLowerCase();
     if (!q) return base;
-    return base.filter((t) => {
-      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec.codec}`.toLowerCase();
+    return base.filter((entry) => {
+      const t = entry.primary;
+      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec.codec} ${entry.sources.join(' ')}`.toLowerCase();
       if (hay.includes(q)) return true;
       if (/[\u4e00-\u9fff]/.test(hay)) {
         try {
@@ -113,10 +135,21 @@ export const LibraryPage: React.FC = () => {
       }
       return false;
     });
-  }, [tab, tracks, recentTracks, playlistTracks, selectedPlaylistId, selectedAlbum, selectedArtist, selectedFolder, search]);
+  }, [
+    tab,
+    mergedAllEntries,
+    tracks,
+    recentTracks,
+    playlistTracks,
+    selectedPlaylistId,
+    selectedAlbum,
+    selectedArtist,
+    selectedFolder,
+    search,
+  ]);
 
   const rowVirtualizer = useVirtualizer({
-    count: displayedTracks.length,
+    count: displayedEntries.length,
     getScrollElement: () => listParentRef.current,
     estimateSize: () => 52,
     overscan: 8,
@@ -271,7 +304,7 @@ export const LibraryPage: React.FC = () => {
   const show3dShelf = settings.visual.recordShelf3D;
 
   const navItems: Array<{ id: LibraryTab; label: string; icon: React.ReactNode }> = [
-    { id: 'all', label: `全部歌曲 (${tracks.length})`, icon: <Music size={14} /> },
+    { id: 'all', label: `全部歌曲 (${mergedAllEntries.length})`, icon: <Music size={14} /> },
     { id: 'albums', label: '专辑墙 / 唱片架', icon: <Disc size={14} /> },
     { id: 'artists', label: '歌手', icon: <User size={14} /> },
     { id: 'folders', label: '文件夹', icon: <FolderOpen size={14} /> },
@@ -281,183 +314,216 @@ export const LibraryPage: React.FC = () => {
     { id: 'providers', label: '多平台账号', icon: <ShieldCheck size={14} /> },
   ];
 
-  const renderTrackTable = (list: Track[], origin: 'manual' | 'playlist' = 'manual') => (
-    <div
-      ref={listParentRef}
-      data-testid="virtual-track-list"
-      style={{ flex: 1, overflowY: 'auto', position: 'relative', marginTop: 8 }}
-    >
-      {list.length === 0 ? (
-        <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
-          暂无曲目，可点击右上角导入本地音频或拖放文件到窗口
-        </div>
-      ) : (
-        <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
-          {rowVirtualizer.getVirtualItems().map((vRow) => {
-            const t = list[vRow.index];
-            if (!t) return null;
-            const isCurrent = currentTrack?.trackId === t.trackId;
-            const isMissing = t.playability === 'missing_file';
-            const isRestricted =
-              t.playability === 'trial_only' ||
-              t.playability === 'vip_required' ||
-              t.playability === 'unavailable';
+  const renderTrackTable = (entries: MergedTrackEntry[], origin: 'manual' | 'playlist' = 'manual') => {
+    const orderedIds = entries.map((e) => e.primary.trackId);
+    return (
+      <div
+        ref={listParentRef}
+        data-testid="virtual-track-list"
+        style={{ flex: 1, overflowY: 'auto', position: 'relative', marginTop: 8 }}
+      >
+        {entries.length === 0 ? (
+          <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
+            暂无曲目，可点击左下角导入本地音频或登录多平台同步歌单
+          </div>
+        ) : (
+          <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
+            {rowVirtualizer.getVirtualItems().map((vRow) => {
+              const entry = entries[vRow.index];
+              if (!entry) return null;
+              const t = entry.primary;
+              const isCurrent = entry.variants.some((v) => v.trackId === currentTrack?.trackId);
+              const isMissing = t.playability === 'missing_file';
+              const isRestricted =
+                t.playability === 'trial_only' ||
+                t.playability === 'vip_required' ||
+                t.playability === 'unavailable';
 
-            return (
-              <div
-                key={t.trackId}
-                data-testid={`track-row-${vRow.index}`}
-                onDoubleClick={() =>
-                  void playTrackFromList(
-                    list.map((x) => x.trackId),
-                    t.trackId,
-                    origin,
-                    true
-                  )
-                }
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  width: '100%',
-                  height: 48,
-                  transform: `translateY(${vRow.start}px)`,
-                  display: 'grid',
-                  gridTemplateColumns: '34px 2.1fr 1.2fr 1.2fr 110px 64px 128px',
-                  alignItems: 'center',
-                  gap: 8,
-                  padding: '0 12px',
-                  borderRadius: 10,
-                  background: isCurrent ? 'rgba(var(--mh-accent-rgb), 0.16)' : 'transparent',
-                  opacity: isMissing ? 0.5 : 1,
-                  fontSize: 13,
-                }}
-              >
-                <button
-                  className="mh-btn mh-btn-ghost"
-                  style={{ padding: 4 }}
-                  onClick={() =>
-                    void playTrackFromList(
-                      list.map((x) => x.trackId),
-                      t.trackId,
-                      origin,
-                      true
-                    )
+              return (
+                <div
+                  key={entry.key}
+                  data-testid={`track-row-${vRow.index}`}
+                  onDoubleClick={() =>
+                    void playTrackFromList(orderedIds, t.trackId, origin, true)
                   }
-                  title="播放"
+                  style={{
+                    position: 'absolute',
+                    top: 0,
+                    left: 0,
+                    width: '100%',
+                    height: 48,
+                    transform: `translateY(${vRow.start}px)`,
+                    display: 'grid',
+                    gridTemplateColumns: '34px 2.35fr 1.15fr 1.15fr 92px 58px 124px',
+                    alignItems: 'center',
+                    gap: 8,
+                    padding: '0 12px',
+                    borderRadius: 10,
+                    background: isCurrent ? 'rgba(var(--mh-accent-rgb), 0.16)' : 'transparent',
+                    opacity: isMissing ? 0.5 : 1,
+                    fontSize: 13,
+                  }}
                 >
-                  <Play size={13} color={isCurrent ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)'} />
-                </button>
-
-                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  <span style={{ color: isCurrent ? 'var(--mh-accent-soft)' : '#f7f4ee', fontWeight: isCurrent ? 600 : 400 }}>
-                    {t.title}
-                  </span>
-                  {t.localLosslessMatchId && (
-                    <span
-                      style={{
-                        marginLeft: 6,
-                        fontSize: 10,
-                        padding: '1px 6px',
-                        borderRadius: 99,
-                        background: 'rgba(255, 255, 255, 0.14)',
-                        color: '#f5f5f7',
-                      }}
-                    >
-                      本地无损优先
-                    </span>
-                  )}
-                  {isMissing && (
-                    <span style={{ marginLeft: 6, fontSize: 10, color: '#f3a48e' }}>文件已移动</span>
-                  )}
-                  {isRestricted && (
-                    <span
-                      style={{
-                        marginLeft: 6,
-                        fontSize: 10,
-                        padding: '1px 6px',
-                        borderRadius: 99,
-                        background: 'rgba(241, 165, 118, 0.22)',
-                        color: '#f5be95',
-                      }}
-                    >
-                      {t.playability === 'trial_only'
-                        ? '仅试听'
-                        : t.playability === 'vip_required'
-                          ? '需会员'
-                          : '无版权'}
-                    </span>
-                  )}
-                </div>
-
-                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
-                  {t.artist}
-                </div>
-                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
-                  {t.album}
-                </div>
-
-                <div style={{ fontSize: 11, color: t.audioSpec.lossless ? 'var(--mh-accent)' : 'var(--mh-mist)' }}>
-                  {t.source !== 'local' ? `${t.source.toUpperCase()} · ` : ''}
-                  {t.audioSpec.codec}
-                  {t.audioSpec.bitDepth ? ` ${t.audioSpec.bitDepth}b` : ''}
-                </div>
-
-                <div style={{ fontSize: 12, color: 'var(--mh-text-muted)', textAlign: 'right' }}>
-                  {formatDur(t.durationMs)}
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
                   <button
                     className="mh-btn mh-btn-ghost"
                     style={{ padding: 4 }}
-                    onClick={() => void toggleFavorite(t.trackId)}
-                    title="收藏/取消收藏"
+                    onClick={() => void playTrackFromList(orderedIds, t.trackId, origin, true)}
+                    title="播放"
                   >
-                    <Heart size={13} fill={t.isFavorite ? 'var(--mh-accent)' : 'none'} color={t.isFavorite ? 'var(--mh-accent)' : 'rgba(235,228,214,0.6)'} />
+                    <Play size={13} color={isCurrent ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)'} />
                   </button>
-                  <button
-                    className="mh-btn mh-btn-ghost"
-                    style={{ padding: 4 }}
-                    onClick={() => setAddMenuTrackId(addMenuTrackId === t.trackId ? null : t.trackId)}
-                    title="加入歌单"
+
+                  {/* Song Title + Inline Platform Source LOGO Badges right after song name! */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      minWidth: 0,
+                      overflow: 'hidden',
+                    }}
                   >
-                    <Plus size={13} />
-                  </button>
-                  {t.source === 'local' && (
-                    <button
-                      className="mh-btn mh-btn-ghost"
-                      style={{ padding: 4 }}
-                      onClick={() => {
-                        setEditingTrack(t);
-                        setEditTitle(t.title);
-                        setEditArtist(t.artist);
-                        setEditAlbum(t.album);
-                        setEditCoverPath(undefined);
+                    <span
+                      style={{
+                        color: isCurrent ? 'var(--mh-accent-soft)' : '#f7f4ee',
+                        fontWeight: isCurrent ? 600 : 400,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
                       }}
-                      title="编辑标签与封面"
                     >
-                      <Edit3 size={13} />
-                    </button>
-                  )}
-                  {t.externalUrl && (
+                      {t.title}
+                    </span>
+
+                    <span
+                      data-testid={`track-source-logos-${vRow.index}`}
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
+                    >
+                      {entry.sources.map((src) => {
+                        const variant = entry.variants.find((v) => v.source === src) ?? t;
+                        return (
+                          <PlatformLogoBadge
+                            key={src}
+                            source={src}
+                            size={15}
+                            title={`来源：${PLATFORM_DISPLAY_NAME[src]}${entry.variants.length > 1 ? '（点击使用此源播放）' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const listForVariant = orderedIds.map((id) =>
+                                id === t.trackId ? variant.trackId : id
+                              );
+                              void playTrackFromList(listForVariant, variant.trackId, origin, true);
+                            }}
+                          />
+                        );
+                      })}
+                    </span>
+
+                    {t.localLosslessMatchId && !entry.sources.includes('local') && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: '1px 6px',
+                          borderRadius: 99,
+                          background: 'rgba(255, 255, 255, 0.14)',
+                          color: '#f5f5f7',
+                          flexShrink: 0,
+                        }}
+                      >
+                        本地无损优先
+                      </span>
+                    )}
+                    {isMissing && (
+                      <span style={{ fontSize: 10, color: '#f3a48e', flexShrink: 0 }}>文件已移动</span>
+                    )}
+                    {isRestricted && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: '1px 6px',
+                          borderRadius: 99,
+                          background: 'rgba(241, 165, 118, 0.22)',
+                          color: '#f5be95',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {t.playability === 'trial_only'
+                          ? '仅试听'
+                          : t.playability === 'vip_required'
+                            ? '需会员'
+                            : '无版权'}
+                      </span>
+                    )}
+                  </div>
+
+                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
+                    {t.artist}
+                  </div>
+                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
+                    {t.album}
+                  </div>
+
+                  <div style={{ fontSize: 11, color: t.audioSpec.lossless ? 'var(--mh-accent)' : 'var(--mh-mist)' }}>
+                    {t.audioSpec.codec}
+                    {t.audioSpec.bitDepth ? ` ${t.audioSpec.bitDepth}b` : ''}
+                  </div>
+
+                  <div style={{ fontSize: 12, color: 'var(--mh-text-muted)', textAlign: 'right' }}>
+                    {formatDur(t.durationMs)}
+                  </div>
+
+                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
                     <button
                       className="mh-btn mh-btn-ghost"
                       style={{ padding: 4 }}
-                      onClick={() => void window.meloharbor.openExternalUrl(t.externalUrl!)}
-                      title="在平台官网打开"
+                      onClick={() => void toggleFavorite(t.trackId)}
+                      title="收藏/取消收藏"
                     >
-                      <ExternalLink size={13} />
+                      <Heart size={13} fill={t.isFavorite ? 'var(--mh-accent)' : 'none'} color={t.isFavorite ? 'var(--mh-accent)' : 'rgba(235,228,214,0.6)'} />
                     </button>
-                  )}
+                    <button
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 4 }}
+                      onClick={() => setAddMenuTrackId(addMenuTrackId === t.trackId ? null : t.trackId)}
+                      title="加入歌单"
+                    >
+                      <Plus size={13} />
+                    </button>
+                    {t.source === 'local' && (
+                      <button
+                        className="mh-btn mh-btn-ghost"
+                        style={{ padding: 4 }}
+                        onClick={() => {
+                          setEditingTrack(t);
+                          setEditTitle(t.title);
+                          setEditArtist(t.artist);
+                          setEditAlbum(t.album);
+                          setEditCoverPath(undefined);
+                        }}
+                        title="编辑标签与封面"
+                      >
+                        <Edit3 size={13} />
+                      </button>
+                    )}
+                    {t.externalUrl && (
+                      <button
+                        className="mh-btn mh-btn-ghost"
+                        style={{ padding: 4 }}
+                        onClick={() => void window.meloharbor.openExternalUrl(t.externalUrl!)}
+                        title="在平台官网打开"
+                      >
+                        <ExternalLink size={13} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
-    </div>
-  );
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div data-testid="library-page" style={{ height: '100%', maxWidth: 1240, margin: '0 auto', padding: '10px 8px 14px' }}>
@@ -500,6 +566,19 @@ export const LibraryPage: React.FC = () => {
                   <FolderSearch size={14} /> 定位缺失 ({missingCount})
                 </button>
               )}
+              <div
+                style={{
+                  marginTop: 6,
+                  fontSize: 10,
+                  lineHeight: 1.5,
+                  color: 'rgba(230, 214, 184, 0.42)',
+                  textAlign: 'center',
+                }}
+              >
+                © 青岛萬视工坊传媒工作室
+                <br />
+                作者：MoYan
+              </div>
             </div>
           </div>
 
@@ -578,7 +657,7 @@ export const LibraryPage: React.FC = () => {
             )}
 
             {/* Tab Views */}
-            {(tab === 'all' || tab === 'favorites' || tab === 'recent') && renderTrackTable(displayedTracks)}
+            {(tab === 'all' || tab === 'favorites' || tab === 'recent') && renderTrackTable(displayedEntries)}
 
             {tab === 'albums' && !selectedAlbum && (
               show3dShelf ? (
@@ -743,7 +822,7 @@ export const LibraryPage: React.FC = () => {
                 </div>
               )
             )}
-            {tab === 'albums' && selectedAlbum && renderTrackTable(displayedTracks)}
+            {tab === 'albums' && selectedAlbum && renderTrackTable(displayedEntries)}
 
             {tab === 'artists' && !selectedArtist && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, alignContent: 'start', paddingTop: 6 }}>
@@ -760,7 +839,7 @@ export const LibraryPage: React.FC = () => {
                 ))}
               </div>
             )}
-            {tab === 'artists' && selectedArtist && renderTrackTable(displayedTracks)}
+            {tab === 'artists' && selectedArtist && renderTrackTable(displayedEntries)}
 
             {tab === 'folders' && !selectedFolder && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6 }}>
@@ -799,7 +878,7 @@ export const LibraryPage: React.FC = () => {
                 ))}
               </div>
             )}
-            {tab === 'folders' && selectedFolder && renderTrackTable(displayedTracks)}
+            {tab === 'folders' && selectedFolder && renderTrackTable(displayedEntries)}
 
             {/* Custom & Synced Playlists Tab */}
             {tab === 'playlists' && (
@@ -879,7 +958,7 @@ export const LibraryPage: React.FC = () => {
 
                 <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
                   {selectedPlaylistId ? (
-                    renderTrackTable(displayedTracks, 'playlist')
+                    renderTrackTable(displayedEntries, 'playlist')
                   ) : (
                     <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
                       选择左侧歌单查看曲目，或在歌曲列表中点击「+」加入歌单
@@ -889,11 +968,21 @@ export const LibraryPage: React.FC = () => {
               </div>
             )}
 
-            {/* M3 Multi-Platform Accounts & Aggregated Search (NetEase -> KuGou -> QQ) */}
+            {/* M3 Multi-Platform Accounts & Aggregated Search */}
             {tab === 'providers' && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6 }}>
-                  合规声明：仅服务您自有账号授权，所有 Cookie 经 Windows DPAPI 加密与独立 Session Partition 隔离；绝不绕过 DRM，退出账号即刻彻底焚毁私密歌单与凭据。
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                  <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6 }}>
+                    合规声明：支持网易云、酷狗、QQ 音乐三平台同时授权登录与并行同步歌单，同名曲目在「全部歌曲」中自动合并并标注平台徽标；Cookie 经 Windows DPAPI 加密与独立会话隔离，绝不绕过 DRM。
+                  </div>
+                  <button
+                    data-testid="sync-all-providers-btn"
+                    className="mh-btn mh-btn-gold"
+                    style={{ fontSize: 12, flexShrink: 0, padding: '7px 14px' }}
+                    onClick={() => void syncAllProviders()}
+                  >
+                    <RefreshCw size={13} /> 一键同步全部已登录平台
+                  </button>
                 </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
@@ -921,7 +1010,10 @@ export const LibraryPage: React.FC = () => {
                         }}
                       >
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span style={{ fontWeight: 600, fontSize: 14 }}>{nameMap[pid]}</span>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, fontWeight: 600, fontSize: 14 }}>
+                            <PlatformLogoBadge source={pid} size={18} />
+                            {nameMap[pid]}
+                          </span>
                           <span
                             style={{
                               fontSize: 11,
@@ -1019,14 +1111,12 @@ export const LibraryPage: React.FC = () => {
                             fontSize: 13,
                           }}
                         >
-                          <div>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                             <span style={{ color: '#ffffff' }}>{t.title}</span>
-                            <span style={{ color: 'var(--mh-text-muted)', marginLeft: 8 }}>{t.artist}</span>
-                            <span style={{ fontSize: 11, color: '#e5e5ea', marginLeft: 8 }}>
-                              [{t.source.toUpperCase()}]
-                            </span>
+                            <PlatformLogoBadge source={t.source} size={15} />
+                            <span style={{ color: 'var(--mh-text-muted)', marginLeft: 4 }}>{t.artist}</span>
                             {t.localLosslessMatchId && (
-                              <span style={{ fontSize: 10, color: '#f5f5f7', marginLeft: 6 }}>本地有无损</span>
+                              <span style={{ fontSize: 10, color: '#f5f5f7', marginLeft: 4 }}>本地有无损</span>
                             )}
                           </div>
                           <button

@@ -24,17 +24,26 @@
         -webkit-font-smoothing: antialiased;
       }
 
-      /* Ultra-fast <300ms Black-Gold Obsidian Splash Shell */
+      /* 100% Opaque 3-Second Black-Gold Obsidian Splash Shell (ZERO HomePage bleed-through!) */
+      body.mh-booting #root {
+        opacity: 0 !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+      #root {
+        transition: opacity 480ms cubic-bezier(0.22, 1, 0.36, 1);
+      }
       #mh-boot-splash {
         position: fixed;
         inset: 0;
-        z-index: 9999;
+        z-index: 99999;
         display: flex;
         flex-direction: column;
         align-items: center;
         justify-content: center;
-        background:
-          radial-gradient(circle at 50% 44%, rgba(230, 195, 122, 0.1) 0%, #080705 48%, #000000 100%);
+        background-color: #000000;
+        background-image: radial-gradient(circle at 50% 44%, #1a150c 0%, #090806 46%, #000000 100%);
+        opacity: 1;
         transition: opacity 520ms cubic-bezier(0.22, 1, 0.36, 1), visibility 520ms;
         cursor: pointer;
       }
@@ -47,7 +56,7 @@
         display: flex;
         flex-direction: column;
         align-items: center;
-        animation: mhSplashRise 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation: mhSplashRise 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
       }
       .mh-splash-wordmark {
         font-family: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
@@ -66,7 +75,37 @@
         font-size: 13px;
         letter-spacing: 14px;
         text-indent: 14px;
-        color: rgba(230, 195, 122, 0.78);
+        color: rgba(230, 195, 122, 0.82);
+      }
+      .mh-splash-bar-track {
+        margin-top: 30px;
+        width: 176px;
+        height: 2px;
+        border-radius: 999px;
+        background: rgba(230, 195, 122, 0.16);
+        overflow: hidden;
+      }
+      .mh-splash-bar-fill {
+        width: 100%;
+        height: 100%;
+        background: linear-gradient(90deg, rgba(230, 195, 122, 0.3), #f6e4bc 65%, #e6c37a 100%);
+        transform-origin: left center;
+        animation: mhSplashBar 3s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+      }
+      .mh-splash-copyright {
+        position: absolute;
+        bottom: 30px;
+        font-size: 11px;
+        letter-spacing: 1.6px;
+        color: rgba(230, 214, 184, 0.48);
+      }
+      @keyframes mhSplashBar {
+        from {
+          transform: scaleX(0);
+        }
+        to {
+          transform: scaleX(1);
+        }
       }
       @keyframes mhSplashRise {
         from {
@@ -80,13 +119,20 @@
       }
     </style>
   </head>
-  <body>
+  <body class="mh-booting">
     <script>
+      window.__mhSplashStartTs = performance.now();
+      window.__mhDismissSplash = function () {
+        document.body.classList.remove('mh-booting');
+        var sp = document.getElementById('mh-boot-splash');
+        if (sp) sp.classList.add('mh-hidden');
+      };
       if (location.hash === '#desktop-lyrics' || location.hash === '#mini-capsule') {
         document.documentElement.dataset.overlay = location.hash.slice(1);
+        document.body.classList.remove('mh-booting');
       }
     </script>
-    <div id="mh-boot-splash" onclick="this.classList.add('mh-hidden')">
+    <div id="mh-boot-splash" onclick="window.__mhDismissSplash && window.__mhDismissSplash()">
       <div class="mh-splash-mark">
         <svg width="96" height="64" viewBox="0 0 96 64" fill="none" aria-hidden="true">
           <defs>
@@ -108,7 +154,11 @@
         </svg>
         <div class="mh-splash-wordmark">MELOHARBOR</div>
         <div class="mh-splash-cn">音 栈 · 空 间 声 场</div>
+        <div class="mh-splash-bar-track">
+          <div class="mh-splash-bar-fill"></div>
+        </div>
       </div>
+      <div class="mh-splash-copyright">© 青岛萬视工坊传媒工作室 · 作者：MoYan</div>
     </div>
     <script>
       if (document.documentElement.dataset.overlay) {

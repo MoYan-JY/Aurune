@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './http.js';
 export * from './netease.js';
 export * from './kugou.js';
 export * from './qq.js';
