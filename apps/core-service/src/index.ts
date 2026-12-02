@@ -239,17 +239,17 @@ async function initCore(params: {
     db.setKv('spatialThemeV2Applied', true);
   }
 
-  // One-time upgrade for Black-Gold theme + Clear Transparent Glass defaults
-  if (!db.getKv<boolean>('blackGoldClearGlassV3Applied')) {
+  // One-time upgrade for Ultra-Clear Liquid Crystal Glass 3.0 defaults (2% tint, 4px feather blur)
+  if (!db.getKv<boolean>('liquidCrystalGlassV4Applied')) {
     settings = db.updateSettings({
       visual: {
         ...settings.visual,
         themeAccent: settings.visual.themeAccent || '#e6c37a',
-        glassOpacity: 0.06,
-        glassBlur: 8,
+        glassOpacity: 0.02,
+        glassBlur: 4,
       },
     });
-    db.setKv('blackGoldClearGlassV3Applied', true);
+    db.setKv('liquidCrystalGlassV4Applied', true);
   }
 
   // T0.4 Lossless READ-ONLY migration from legacy %LOCALAPPDATA%\NightListeningDesk\session.xml

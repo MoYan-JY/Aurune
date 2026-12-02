@@ -1,4 +1,5 @@
-import { BrowserWindow, session } from 'electron';
+import crypto from 'node:crypto';
+import { BrowserWindow, net, session } from 'electron';
 import type { ProviderId } from '@meloharbor/shared';
 import {
   DpapiCredentialVault,
@@ -8,6 +9,332 @@ import {
 
 const CHROME_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+
+const KUGOU_APP_ID = '1005';
+const KUGOU_CLIENT_VER = '12569';
+const KUGOU_SIGN_SALT = 'OIlwieks28dk2k092lksi2UIkp';
+
+function signKugouParams(params: Record<string, string>): string {
+  const sorted = Object.keys(params)
+    .sort()
+    .map((k) => `${k}=${params[k]}`)
+    .join('');
+  return crypto
+    .createHash('md5')
+    .update(KUGOU_SIGN_SALT + sorted + KUGOU_SIGN_SALT)
+    .digest('hex')
+    .toLowerCase();
+}
+
+function escapeHtmlText(s: string): string {
+  return s
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function buildKugouQrHtml(params: {
+  qrDataUrl: string;
+  statusText: string;
+  subText: string;
+  expired?: boolean;
+  error?: boolean;
+}): string {
+  const imgBlock = params.qrDataUrl
+    ? `<div class="qr-box ${params.expired ? 'expired' : ''}">
+         <img src="${params.qrDataUrl}" alt="酷狗官方登录二维码" />
+         ${params.expired ? '<a class="refresh-overlay" href="https://meloharbor.local/refresh-qr">二维码已过期<br/>点击刷新</a>' : ''}
+       </div>`
+    : `<div class="qr-box loading"><span>${escapeHtmlText(params.error ? '二维码获取失败' : '正在生成酷狗官方二维码…')}</span></div>`;
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 24%, #1a1610 0%, #0a0907 58%, #040404 100%);
+    color: #fffdf8;
+    font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none;
+  }
+  .card {
+    width: 348px; padding: 28px 24px 24px; border-radius: 24px;
+    background: linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.42));
+    border: 1px solid rgba(230, 195, 122, 0.34);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.68), inset 0 1px 0 rgba(255,255,255,0.28);
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 9px; margin-bottom: 6px;
+  }
+  .badge {
+    width: 24px; height: 24px; border-radius: 7px; background: #1e88ff;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 14px; color: #fff;
+  }
+  .title { font-size: 17px; font-weight: 600; letter-spacing: 0.4px; }
+  .hint { font-size: 12px; color: rgba(236, 222, 194, 0.72); margin-bottom: 18px; }
+  .qr-box {
+    position: relative; width: 214px; height: 214px; padding: 12px;
+    border-radius: 18px; background: #ffffff;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.48), 0 0 0 1px rgba(230,195,122,0.45);
+    display: flex; align-items: center; justify-content: center;
+    box-sizing: border-box;
+  }
+  .qr-box img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .qr-box.loading { background: rgba(255,255,255,0.06); color: #e6c37a; font-size: 12px; }
+  .qr-box.expired img { opacity: 0.18; filter: blur(2px); }
+  .refresh-overlay {
+    position: absolute; inset: 0; border-radius: 18px;
+    background: rgba(10, 9, 7, 0.76); color: #f6e4bc;
+    display: flex; align-items: center; justify-content: center;
+    text-decoration: none; font-size: 13px; font-weight: 600; line-height: 1.6;
+  }
+  .status {
+    margin-top: 18px; font-size: 13px; font-weight: 500;
+    color: ${params.error ? '#ff9c8a' : '#f6e4bc'};
+  }
+  .sub {
+    margin-top: 6px; font-size: 11px; color: rgba(235,228,214,0.58);
+    line-height: 1.5; min-height: 18px;
+  }
+  .btn {
+    margin-top: 16px; display: inline-block; padding: 7px 18px; border-radius: 999px;
+    border: 1px solid rgba(230,195,122,0.42); background: rgba(230,195,122,0.12);
+    color: #fffdf8; text-decoration: none; font-size: 12px;
+  }
+  .btn:hover { background: rgba(230,195,122,0.26); }
+  .foot {
+    margin-top: 16px; font-size: 10px; color: rgba(230,214,184,0.42);
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <span class="badge">K</span>
+      <span class="title">酷狗音乐 · 官方扫码授权</span>
+    </div>
+    <div class="hint">直连酷狗云歌单协议 · Windows DPAPI 硬件加密</div>
+    ${imgBlock}
+    <div class="status">${escapeHtmlText(params.statusText)}</div>
+    <div class="sub">${escapeHtmlText(params.subText)}</div>
+    <a class="btn" href="https://meloharbor.local/refresh-qr">刷新二维码</a>
+    <div class="foot">支持「我喜欢」与全部自建/收藏云歌单同步</div>
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * Opens an isolated official KuGou App QR authorization window (appid=1005).
+ * Unlike www.kugou.com web cookies (a_id=1014, which KuGou cloudlist rejects with 20010),
+ * scanning this official KuGou App QR issues a genuine appid=1005 session token that unlocks
+ * v7/get_all_list & v4/get_list_all_file full cloud playlist sync!
+ */
+function openKugouAppQrLogin(
+  parentWindow: BrowserWindow | null,
+  vault: DpapiCredentialVault
+): Promise<StoredProviderCredential | null> {
+  const partition = getProviderPartitionName('kugou');
+  const mid = crypto.createHash('md5').update(`mh-kg-${crypto.randomUUID()}`).digest('hex');
+
+  return new Promise<StoredProviderCredential | null>((resolve) => {
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let currentQrKey = '';
+    let currentQrImg = '';
+
+    const finish = (cred: StoredProviderCredential | null) => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (!qrWin.isDestroyed()) qrWin.close();
+      resolve(cred);
+    };
+
+    const qrWin = new BrowserWindow({
+      width: 440,
+      height: 550,
+      resizable: false,
+      title: '登录酷狗音乐 · 音栈官方扫码授权',
+      parent: parentWindow ?? undefined,
+      modal: false,
+      autoHideMenuBar: true,
+      backgroundColor: '#0a0907',
+      webPreferences: {
+        partition,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+
+    const renderPage = (opts: Parameters<typeof buildKugouQrHtml>[0]) => {
+      if (settled || qrWin.isDestroyed()) return;
+      const html = buildKugouQrHtml(opts);
+      void qrWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    };
+
+    const fetchNewQr = async () => {
+      if (settled) return;
+      currentQrKey = '';
+      renderPage({
+        qrDataUrl: '',
+        statusText: '正在连接酷狗官方登录服务…',
+        subText: '请稍候片刻',
+      });
+      try {
+        const params: Record<string, string> = {
+          appid: KUGOU_APP_ID,
+          clientver: KUGOU_CLIENT_VER,
+          clienttime: String(Math.floor(Date.now() / 1000)),
+          mid,
+          uuid: mid,
+          dfid: '-',
+          plat: '4',
+          qrcode_txt: `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${KUGOU_APP_ID}&`,
+          type: '1',
+        };
+        params.signature = signKugouParams(params);
+        const res = await net.fetch(
+          `https://login-user.kugou.com/v2/qrcode?${new URLSearchParams(params).toString()}`,
+          {
+            headers: { 'User-Agent': CHROME_USER_AGENT },
+            bypassCustomProtocolHandlers: true,
+          }
+        );
+        const json = (await res.json()) as {
+          status?: number;
+          error_code?: number;
+          data?: { qrcode?: string; qrcode_img?: string };
+        };
+        if (json.status === 1 && json.data?.qrcode && json.data?.qrcode_img) {
+          currentQrKey = json.data.qrcode;
+          currentQrImg = json.data.qrcode_img;
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: '请打开手机「酷狗音乐」App 扫码登录',
+            subText: '打开酷狗音乐 App → 右上角或“我的”扫一扫',
+          });
+        } else {
+          renderPage({
+            qrDataUrl: '',
+            statusText: `二维码获取失败（错误码 ${json.error_code ?? res.status}）`,
+            subText: '请检查网络连接后点击下方刷新二维码重试',
+            error: true,
+          });
+        }
+      } catch (err) {
+        renderPage({
+          qrDataUrl: '',
+          statusText: '无法连接酷狗登录服务器',
+          subText: err instanceof Error ? err.message : String(err),
+          error: true,
+        });
+      }
+    };
+
+    const pollQr = async () => {
+      if (settled || !currentQrKey) return;
+      try {
+        const params: Record<string, string> = {
+          appid: KUGOU_APP_ID,
+          clientver: KUGOU_CLIENT_VER,
+          clienttime: String(Math.floor(Date.now() / 1000)),
+          mid,
+          uuid: mid,
+          dfid: '-',
+          plat: '4',
+          qrcode: currentQrKey,
+        };
+        params.signature = signKugouParams(params);
+        const res = await net.fetch(
+          `https://login-user.kugou.com/v2/get_userinfo_qrcode?${new URLSearchParams(params).toString()}`,
+          {
+            headers: { 'User-Agent': CHROME_USER_AGENT },
+            bypassCustomProtocolHandlers: true,
+          }
+        );
+        const json = (await res.json()) as {
+          status?: number;
+          data?: {
+            status?: number;
+            userid?: number | string;
+            token?: string;
+            nickname?: string;
+            pic?: string;
+          };
+        };
+        const st = Number(json.data?.status ?? -1);
+        if (st === 0) {
+          currentQrKey = '';
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: '二维码已过期',
+            subText: '请点击二维码或下方按钮重新生成',
+            expired: true,
+          });
+        } else if (st === 2) {
+          const nick = json.data?.nickname || '';
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: nick ? `已识别账号「${nick}」` : '已扫描二维码',
+            subText: '请在手机酷狗音乐 App 上点击「确认登录」',
+          });
+        } else if (st === 4 && json.data?.userid && json.data?.token) {
+          const uid = String(json.data.userid);
+          const tok = String(json.data.token);
+          const nick = String(json.data.nickname || '');
+          const pic = String(json.data.pic || '');
+          const cookieHeader = [
+            `KugooID=${uid}`,
+            `t=${tok}`,
+            `kg_mid=${mid}`,
+            `kg_dfid=-`,
+            `kg_appid=${KUGOU_APP_ID}`,
+            `KuGoo=KugooID=${uid}&NickName=${encodeURIComponent(nick)}&Pic=${encodeURIComponent(pic)}&t=${tok}&a_id=${KUGOU_APP_ID}`,
+          ].join('; ');
+          const cred: StoredProviderCredential = {
+            provider: 'kugou',
+            cookieHeader,
+            userId: uid,
+            token: tok,
+            updatedAt: new Date().toISOString(),
+          };
+          vault.saveProviderCredential(cred);
+          finish(cred);
+        }
+      } catch {
+        // Transient network hiccup — keep polling cleanly
+      }
+    };
+
+    qrWin.webContents.on('will-navigate', (ev, url) => {
+      if (url.startsWith('https://meloharbor.local/refresh-qr')) {
+        ev.preventDefault();
+        void fetchNewQr();
+      }
+    });
+
+    qrWin.on('closed', () => {
+      if (!settled) {
+        settled = true;
+        if (pollTimer) clearInterval(pollTimer);
+        resolve(vault.getProviderCredential('kugou'));
+      }
+    });
+
+    void fetchNewQr();
+    pollTimer = setInterval(() => {
+      void pollQr();
+    }, 1800);
+  });
+}
 
 interface ProviderLoginConfig {
   title: string;
@@ -124,6 +451,9 @@ export function openIsolatedProviderLogin(
   parentWindow: BrowserWindow | null,
   vault: DpapiCredentialVault
 ): Promise<StoredProviderCredential | null> {
+  if (provider === 'kugou') {
+    return openKugouAppQrLogin(parentWindow, vault);
+  }
   const cfg = PROVIDER_LOGIN_CONFIG[provider];
   const partition = getProviderPartitionName(provider);
   const ses = session.fromPartition(partition);
@@ -205,11 +535,7 @@ export function openIsolatedProviderLogin(
         let hasAuth = false;
         let detectedUserId: string | undefined;
 
-        if (provider === 'kugou') {
-          const kg = hasKugouCompleteAuth(allCookies);
-          hasAuth = kg.ok;
-          detectedUserId = kg.userId;
-        } else if (provider === 'qq') {
+        if (provider === 'qq') {
           const qq = hasQqCompleteAuth(allCookies);
           hasAuth = qq.ok;
           detectedUserId = qq.userId;
@@ -222,7 +548,7 @@ export function openIsolatedProviderLogin(
 
         if (!hasAuth) return;
 
-        // Allow 600ms for companion cookies (kg_mid, kg_dfid, KuGoo, uin) to finish flushing before closing login window
+        // Allow 600ms for companion cookies (uin, wxuin, __csrf) to finish flushing before closing login window
         if (!immediate) {
           settlingCookies = true;
           await new Promise((r) => setTimeout(r, 600));
@@ -232,9 +558,7 @@ export function openIsolatedProviderLogin(
 
         const freshCookies = await ses.cookies.get({});
         const cookieHeader = freshCookies.map((c) => `${c.name}=${c.value}`).join('; ');
-        if (provider === 'kugou') {
-          detectedUserId = hasKugouCompleteAuth(freshCookies).userId || detectedUserId;
-        } else if (provider === 'qq') {
+        if (provider === 'qq') {
           detectedUserId = hasQqCompleteAuth(freshCookies).userId || detectedUserId;
         } else {
           detectedUserId =
