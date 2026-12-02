@@ -4521,9 +4521,15 @@ import_electron3.app.whenReady().then(async () => {
       urls: [
         ...qishuiCdnUrls,
         "https://*.music.126.net/*",
+        "https://*.126.net/*",
         "https://*.kugou.com/*",
+        "https://*.kugou.net/*",
+        "https://*.kgimg.com/*",
         "https://*.qq.com/*",
-        "https://*.qpic.cn/*"
+        "https://*.qpic.cn/*",
+        "https://*.qcloud.com/*",
+        "https://*.myqcloud.com/*",
+        "https://*.kuwo.cn/*"
       ]
     },
     (details, callback) => {

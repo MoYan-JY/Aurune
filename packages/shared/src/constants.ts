@@ -127,7 +127,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   },
   soundscape: {
     reverbRoom: 'off',
-    reverbWet: 0.28,
+    reverbWet: 0.44,
     ambientMix: {
       rain: 0,
       waves: 0,

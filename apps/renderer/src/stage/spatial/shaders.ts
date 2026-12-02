@@ -5,6 +5,7 @@ attribute vec3 aColor;
 uniform float uTime;
 uniform float uPixelRatio;
 uniform float uBass;
+uniform float uEnergy;
 uniform float uCoverMode;
 uniform vec3 uShockOrigin;
 uniform float uShockRadius;
@@ -17,6 +18,16 @@ varying float vCoverMode;
 void main() {
   vec3 pos = position;
 
+  // Tasteful organic emotion & rhythm radial breathing ripple (disabled in Cover Relief mode to keep portrait sharp)
+  float radialLen = length(pos);
+  if (uCoverMode < 0.5 && radialLen > 0.05) {
+    float ripple = sin(radialLen * 0.72 - uTime * (1.25 + uEnergy * 0.95) + aPhase * 0.5);
+    float sway = cos(uTime * (0.65 + uEnergy * 0.55) + aPhase);
+    vec3 dir = pos / radialLen;
+    pos += dir * ripple * (uBass * 0.16 + uEnergy * 0.065);
+    pos.y += sway * (0.03 + uEnergy * 0.09 + uBass * 0.06);
+  }
+
   float sDist = distance(pos, uShockOrigin);
   float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.05, 2.0)) * uShockStrength;
   if (sWave > 0.001 && sDist > 0.001) {
@@ -25,17 +36,19 @@ void main() {
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float depthScale = 290.0 / max(1.6, -mvPosition.z);
-  float twinkle = mix(0.84 + 0.16 * sin(uTime * 0.72 + aPhase), 1.0, uCoverMode);
-  float baseMul = mix(1.0 + uBass * 0.14, 1.55 + uBass * 0.08, uCoverMode);
+  float twinkleSpeed = 0.72 + uEnergy * 0.85;
+  float twinkle = mix(0.8 + (0.2 + uBass * 0.14) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
+  float baseMul = mix(1.0 + uBass * 0.34 + uEnergy * 0.16, 1.55 + uBass * 0.08, uCoverMode);
   float size = aSize * (baseMul + sWave * 0.82) * twinkle;
 
   gl_PointSize = clamp(size * depthScale * uPixelRatio, 1.35, 38.0);
   gl_Position = projectionMatrix * mvPosition;
 
-  vColor = mix(aColor, vec3(1.0, 0.96, 0.86), clamp(sWave * 0.78, 0.0, 0.9));
+  float rhythmTint = clamp(sWave * 0.78 + uBass * 0.22 + uEnergy * 0.12, 0.0, 0.9);
+  vColor = mix(aColor, vec3(1.0, 0.96, 0.86), mix(rhythmTint, clamp(sWave * 0.78, 0.0, 0.9), uCoverMode));
   float depthFade = smoothstep(56.0, 4.5, -mvPosition.z);
-  vAlpha = mix(clamp((0.48 + 0.52 * twinkle) * depthFade, 0.14, 0.96), 0.96, uCoverMode);
-  vGlow = clamp(sWave, 0.0, 1.0);
+  vAlpha = mix(clamp((0.46 + 0.54 * twinkle + uBass * 0.12) * depthFade, 0.14, 0.98), 0.96, uCoverMode);
+  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.34 + uEnergy * 0.18), 0.0, 1.0);
   vCoverMode = uCoverMode;
 }
 `;
