@@ -250,14 +250,41 @@ async function run() {
   await win.waitForTimeout(450);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-orbited-lyrics.png') });
 
-  // Switch 3D formation via clean 10-preset popover -> Iconic Interstellar Blackhole Accretion!
+  // Switch 3D formation via clean 11-preset popover -> Iconic Interstellar Blackhole Accretion!
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.waitForSelector('[data-testid="stage-preset-popover"]');
   const presetCount = await win.locator('[data-testid^="stage-preset-popover"] button').count();
-  assert.equal(presetCount, 10, `Expected 10 3D particle presets, got ${presetCount}`);
+  assert.equal(presetCount, 11, `Expected 11 3D particle presets, got ${presetCount}`);
   await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-blackhole.png') });
+
+  // Verify NEW Three-Body Tri-Solar Orbit (三体三日) & Pure-Lyrics 3D Particle Dissolve (词粒消散) & One-Click 3D Particles Toggle!
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-star_waterfall"]');
+  await win.waitForTimeout(850);
+  await win.screenshot({ path: path.join(screenshotDir, '04c-stage-3d-three-body.png') });
+
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-lyric_dissolve"]');
+  await win.waitForTimeout(750);
+  await win.screenshot({ path: path.join(screenshotDir, '04d-stage-3d-lyric-dissolve.png') });
+
+  // Toggle 3D Particles OFF -> verify data-particles-enabled="false" -> toggle back ON!
+  await win.click('[data-testid="stage-particles-toggle"]');
+  await win.waitForTimeout(200);
+  assert.equal(
+    await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-particles-enabled'),
+    'false',
+    'Clicking 关粒子 must disable background 3D particles cleanly'
+  );
+  await win.click('[data-testid="stage-particles-toggle"]');
+  await win.waitForTimeout(200);
+  assert.equal(
+    await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-particles-enabled'),
+    'true',
+    'Clicking 开粒子 must re-enable background 3D particles cleanly'
+  );
 
   // Verify upgraded 4D Tesseract Hypercube + Collapsible Right-Side Song Directory (scroll, hover shimmer, Play Next ADD + CANCEL)!
   await win.click('[data-testid="stage-preset-picker-btn"]');
@@ -313,6 +340,36 @@ async function run() {
   await win.click('[data-testid="stage-directory-collapse"]');
   await win.waitForTimeout(250);
   assert.equal(await win.locator('[data-testid="stage-song-directory"]').count(), 0, 'Stage Song Directory must collapse cleanly');
+
+  // Verify Long-Press Vertical Drag Reorder in QueueDrawer!
+  await win.click('[data-testid="btn-toggle-queue"]');
+  await win.waitForSelector('[data-testid="queue-drawer"]', { timeout: 5000 });
+  const orderBeforeDrag = await win.evaluate(async () =>
+    (await window.meloharbor.queueGet()).items.map((x) => x.trackId)
+  );
+  if (orderBeforeDrag.length >= 2) {
+    const box0 = await win.locator('[data-testid="queue-item-0"]').boundingBox();
+    const box1 = await win.locator('[data-testid="queue-item-1"]').boundingBox();
+    assert.ok(box0 && box1, 'Queue items 0 and 1 must have bounding boxes');
+    await win.mouse.move(box0.x + box0.width * 0.4, box0.y + box0.height * 0.5);
+    await win.mouse.down();
+    await win.waitForTimeout(220); // long-press lift!
+    await win.mouse.move(box1.x + box1.width * 0.4, box1.y + box1.height * 0.75, { steps: 10 });
+    await win.waitForTimeout(80);
+    await win.mouse.up();
+    await win.waitForTimeout(300);
+    const orderAfterDrag = await win.evaluate(async () =>
+      (await window.meloharbor.queueGet()).items.map((x) => x.trackId)
+    );
+    assert.equal(
+      orderAfterDrag[0],
+      orderBeforeDrag[1],
+      `Long-press drag reorder must swap track 0 and 1: before=${JSON.stringify(orderBeforeDrag)} after=${JSON.stringify(orderAfterDrag)}`
+    );
+    assert.equal(orderAfterDrag[1], orderBeforeDrag[0]);
+  }
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
 
   // Attach a real local cover image to the active track & verify CORS-clean loading in BOTH 3D Vinyl AND Cover Relief!
   const sampleCoverPath = path.resolve('assets/art/harbor.jpg');

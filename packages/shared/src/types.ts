@@ -93,7 +93,8 @@ export type StartidePreset =
   | 'cyber_cube'
   | 'tidal_ring'
   | 'sound_contour'
-  | 'cover_particles';
+  | 'cover_particles'
+  | 'lyric_dissolve';
 export type StageLayout = 'panoramic' | 'vinyl';
 export type SpatialInteractionMode = 'split' | 'linked' | 'particles_only';
 export type QualityTier = 'ultra' | 'balanced' | 'eco' | 'still';
@@ -137,6 +138,7 @@ export interface VisualSettings {
   startidePreset: StartidePreset;
   stageLayout: StageLayout;
   interactionMode: SpatialInteractionMode;
+  particlesEnabled?: boolean;
   overlayParticlesOnCustom: boolean;
   backdropType: BackdropType;
   backdropPath: string;
