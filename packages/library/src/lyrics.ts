@@ -18,6 +18,50 @@ function decodeLyricBuffer(buf: Buffer): string {
   }
 }
 
+const BARE_SPEAKER_LABEL_RE = /^[^:：\n，。！？,!?()（）[\]【】]{1,18}[:：]$/;
+
+function isBareSpeakerLabel(text: string): boolean {
+  const s = text.trim();
+  if (!s || s.length > 19) return false;
+  return BARE_SPEAKER_LABEL_RE.test(s);
+}
+
+function isLikelyBilingualPair(a: string, b: string): boolean {
+  if (isBareSpeakerLabel(a) || isBareSpeakerLabel(b)) return false;
+  const aCjk = /[\u4e00-\u9fff]/.test(a);
+  const bCjk = /[\u4e00-\u9fff]/.test(b);
+  const aKana = /[\u3040-\u30ff]/.test(a);
+  const bKana = /[\u3040-\u30ff]/.test(b);
+  const aHangul = /[\uac00-\ud7af]/.test(a);
+  const bHangul = /[\uac00-\ud7af]/.test(b);
+  const aLatin = /[A-Za-z]{2,}/.test(a);
+  const bLatin = /[A-Za-z]{2,}/.test(b);
+
+  if (aKana !== bKana) return true;
+  if (aHangul !== bHangul) return true;
+  if (aCjk && !aKana && !aHangul && bLatin && !bCjk) return true;
+  if (bCjk && !bKana && !bHangul && aLatin && !aCjk) return true;
+  return false;
+}
+
+function stripLeadingBareSpeakerLines(lines: LyricLine[]): LyricLine[] {
+  const out: LyricLine[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const cur = lines[i];
+    const next = lines[i + 1];
+    if (
+      isBareSpeakerLabel(cur.text) &&
+      next &&
+      !isBareSpeakerLabel(next.text) &&
+      next.startMs - cur.startMs <= 3000
+    ) {
+      continue;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
 function parseOffsetMs(raw: string): number {
   const m = /\[offset:\s*([+-]?\d+)\s*\]/i.exec(raw);
   return m ? Number(m[1]) || 0 : 0;
@@ -60,7 +104,7 @@ export function parseYrc(raw: string): ParsedLyrics {
   }
 
   lines.sort((a, b) => a.startMs - b.startMs);
-  return { format: 'yrc', offsetMs, lines, raw };
+  return { format: 'yrc', offsetMs, lines: stripLeadingBareSpeakerLines(lines), raw };
 }
 
 /**
@@ -100,7 +144,7 @@ export function parseKrc(raw: string): ParsedLyrics {
   }
 
   lines.sort((a, b) => a.startMs - b.startMs);
-  return { format: 'krc', offsetMs, lines, raw };
+  return { format: 'krc', offsetMs, lines: stripLeadingBareSpeakerLines(lines), raw };
 }
 
 /**
@@ -140,7 +184,7 @@ export function parseQrc(raw: string): ParsedLyrics {
   }
 
   lines.sort((a, b) => a.startMs - b.startMs);
-  return { format: 'qrc', offsetMs, lines, raw };
+  return { format: 'qrc', offsetMs, lines: stripLeadingBareSpeakerLines(lines), raw };
 }
 
 /**
@@ -192,13 +236,50 @@ export function parseLrc(
 
   rawEntries.sort((a, b) => a.startMs - b.startMs);
 
-  // Merge duplicate timestamps inside same file as bilingual translation (e.g. JP + CN)
+  // Filter out empty lines and bare speaker cues (e.g. "Garyu：", "Val:", "男：") that immediately precede an actual lyric line
+  const cleanedEntries: Array<{ startMs: number; text: string; words?: LyricWord[] }> = [];
+  for (let i = 0; i < rawEntries.length; i++) {
+    const entry = rawEntries[i];
+    const clean = entry.text.replace(/\s+/g, ' ').trim();
+    if (!clean) continue;
+    if (isBareSpeakerLabel(clean)) {
+      let hasFollowingLyric = false;
+      for (let j = i + 1; j < rawEntries.length; j++) {
+        const nextText = rawEntries[j].text.trim();
+        if (!nextText) continue;
+        if (rawEntries[j].startMs - entry.startMs <= 3000 && !isBareSpeakerLabel(nextText)) {
+          hasFollowingLyric = true;
+        }
+        break;
+      }
+      if (hasFollowingLyric) continue;
+    }
+    cleanedEntries.push({ ...entry, text: clean });
+  }
+
+  // Merge duplicate timestamps inside same file ONLY when they form a genuine bilingual pair (e.g. JP+CN, EN+CN, CN+EN).
+  // Same-language Chinese pairs are never demoted to tiny subtitles!
   const merged: LyricLine[] = [];
-  for (const entry of rawEntries) {
-    if (!entry.text) continue;
+  for (const entry of cleanedEntries) {
     const prev = merged[merged.length - 1];
-    if (prev && Math.abs(prev.startMs - entry.startMs) <= 40 && !prev.translation) {
-      prev.translation = entry.text;
+    if (prev && Math.abs(prev.startMs - entry.startMs) <= 40) {
+      if (prev.text === entry.text) {
+        continue;
+      }
+      if (!prev.translation && isLikelyBilingualPair(prev.text, entry.text)) {
+        prev.translation = entry.text;
+        continue;
+      }
+      if (!prev.words && !entry.words && prev.text.length + entry.text.length <= 22) {
+        prev.text = `${prev.text}  ${entry.text}`;
+        continue;
+      }
+      merged.push({
+        startMs: prev.startMs + 20,
+        endMs: prev.startMs + 4020,
+        text: entry.text,
+        words: entry.words,
+      });
     } else {
       merged.push({
         startMs: entry.startMs,

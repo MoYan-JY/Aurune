@@ -9,6 +9,7 @@ import {
   ImagePlus,
   ListMusic,
   Orbit,
+  Palette,
   Repeat,
   RotateCcw,
   Search,
@@ -178,7 +179,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           </div>
 
           {/* In Right-Side 3D Vinyl mode, offer a subtle hoverable "更换封面" pill below the right 3D cover */}
-          {visual.stageLayout === 'vinyl' && (
+          {visual.stageLayout === 'vinyl' &&
+            visual.startidePreset !== 'astrolabe_clock' &&
+            visual.startidePreset !== 'kinetic_editorial' && (
             <div
               data-stage-ui="true"
               className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
@@ -280,34 +283,48 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             )}
           </div>
 
-          {/* Right: LARGE Luminous Album Cover Sleeve + Peeking Spinning Vinyl Disc! */}
+          {/* Right: LARGE Luminous Album Cover Sleeve + Half-Peeking Spinning Vinyl Disc (Outer 1/3 Black + Inner 2/3 Cover!) */}
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 18 }}>
-            <div style={{ position: 'relative', width: 390, height: 320, display: 'flex', alignItems: 'center' }}>
-              {/* Spinning Vinyl Disc peeking sleekly out behind the right edge of the sleeve */}
+            <div style={{ position: 'relative', width: 448, height: 316, display: 'flex', alignItems: 'center' }}>
+              {/* Spinning Vinyl Disc: centered on sleeve's right edge (x=306px) so cleanly HALF (50%) peeks out!
+                  Diameter 276px -> outer 1/3 black vinyl (46px rim), inner 2/3 cover fill (184px diameter = exact 2/3!), spinning smoothly! */}
               <div
                 className={`mh-vinyl-disc ${playing ? '' : 'paused'}`}
                 style={{
                   position: 'absolute',
-                  right: 18,
-                  width: 252,
-                  height: 252,
+                  left: 168,
+                  width: 276,
+                  height: 276,
                   borderRadius: '50%',
                   background:
-                    'radial-gradient(circle, #1c1c1e 0%, #09090b 36%, #161618 52%, #08080a 68%, #18181b 84%, #0a0a0c 100%)',
-                  border: '1.5px solid rgba(var(--mh-accent-rgb), 0.42)',
-                  boxShadow: '0 22px 58px rgba(0,0,0,0.72)',
+                    'repeating-radial-gradient(circle, #0d0d0f 0px, #0d0d0f 4px, #191817 5px, #0a0a0c 6px)',
+                  border: '1.5px solid rgba(var(--mh-accent-rgb), 0.52)',
+                  boxShadow: '0 22px 58px rgba(0,0,0,0.74), inset 0 0 18px rgba(255,255,255,0.06)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                 }}
               >
+                {/* Rotating specular highlight wedge so outer black 1/3 spin is unmistakably visible */}
                 <div
                   style={{
-                    width: 118,
-                    height: 118,
+                    position: 'absolute',
+                    inset: 0,
+                    borderRadius: '50%',
+                    background:
+                      'conic-gradient(from 18deg, transparent 0deg, rgba(255,255,255,0.09) 28deg, transparent 58deg, transparent 180deg, rgba(255,255,255,0.09) 208deg, transparent 238deg)',
+                    pointerEvents: 'none',
+                  }}
+                />
+                {/* Inner 2/3 Full-Bleed Rotating Album Cover Fill (184 / 276 = 66.7%) */}
+                <div
+                  style={{
+                    position: 'relative',
+                    width: 184,
+                    height: 184,
                     borderRadius: '50%',
                     overflow: 'hidden',
-                    border: '1.5px solid rgba(var(--mh-accent-rgb), 0.46)',
+                    border: '1.5px solid rgba(var(--mh-accent-rgb), 0.56)',
                     background: 'linear-gradient(135deg, #252018, #0e0c09)',
                     display: 'flex',
                     alignItems: 'center',
@@ -322,8 +339,19 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                       style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                     />
                   ) : (
-                    <Disc3 size={38} color="var(--mh-accent)" />
+                    <Disc3 size={56} color="var(--mh-accent)" />
                   )}
+                  {/* Tiny center turntable spindle hole */}
+                  <div
+                    style={{
+                      position: 'absolute',
+                      width: 14,
+                      height: 14,
+                      borderRadius: '50%',
+                      background: '#09090b',
+                      border: '1.5px solid rgba(var(--mh-accent-rgb), 0.65)',
+                    }}
+                  />
                 </div>
               </div>
 
@@ -494,8 +522,10 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     position: 'absolute',
                     bottom: 46,
                     left: 0,
-                    width: 408,
-                    padding: 12,
+                    width: 438,
+                    maxHeight: '62vh',
+                    overflowY: 'auto',
+                    padding: 10,
                     borderRadius: 20,
                     background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.68))',
                     backdropFilter: 'blur(16px) saturate(140%)',
@@ -640,7 +670,20 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
         <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
-        {/* 5. Sync / A-B / Poster / AI */}
+        {/* 5. Adaptive Cover Palette + Sync / A-B / Poster / AI */}
+        <button
+          data-testid="stage-adaptive-accent-btn"
+          className={`mh-btn ${visual.adaptiveCoverAccent ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ padding: '4px 8px', fontSize: 12 }}
+          onClick={() => {
+            const next = !visual.adaptiveCoverAccent;
+            void updateVisualSettings({ adaptiveCoverAccent: next });
+            pushToast(next ? '已开启封面智能取色（舞台光色随专辑封面流动）' : '已切回自定义黑金主题色', 'info');
+          }}
+          title="根据当前歌曲专辑封面自动提取舞台光色"
+        >
+          <Palette size={13} color={visual.adaptiveCoverAccent ? 'var(--mh-accent)' : '#e5e5ea'} /> 取色
+        </button>
         <button
           className="mh-btn mh-btn-ghost"
           style={{ padding: '4px 6px', fontSize: 11 }}

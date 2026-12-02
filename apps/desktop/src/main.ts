@@ -213,11 +213,16 @@ async function handleReverseCoreRpc(method: string, params: Record<string, unkno
           method,
           headers,
           body,
+          credentials: params.credentials === 'omit' ? 'omit' : undefined,
           signal: ctrl.signal,
           bypassCustomProtocolHandlers: true,
         });
         const text = await res.text();
-        return { ok: res.ok, status: res.status, text };
+        const respHeaders: Record<string, string> = {};
+        res.headers.forEach((v, k) => {
+          respHeaders[k.toLowerCase()] = v;
+        });
+        return { ok: res.ok, status: res.status, text, headers: respHeaders };
       } finally {
         clearTimeout(timer);
       }
