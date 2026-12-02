@@ -167,6 +167,7 @@ export const StageBackdrop: React.FC = () => {
           preset={visual.startidePreset}
           active={!windowMinimized}
           showLyricsIn3D={page === 'stage'}
+          particlesEnabled={visual.particlesEnabled !== false}
           interactionMode={visual.interactionMode || 'split'}
           transparentBg={transparentParticleOverlay}
           motion={visual.motion}

@@ -1,9 +1,10 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Check,
   ChevronLeft,
   ChevronRight,
+  GripVertical,
   ListMusic,
   ListPlus,
   Play,
@@ -48,10 +49,100 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
   const playQueueItem = usePlayerStore((s) => s.playQueueItem);
   const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
+  const reorderQueue = usePlayerStore((s) => s.reorderQueue);
+  const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [mode, setMode] = useState<'library' | 'queue'>('library');
   const [query, setQuery] = useState('');
   const listRef = useRef<HTMLDivElement | null>(null);
+  const [queueDrag, setQueueDrag] = useState<{ fromIdx: number; overIdx: number; offsetY: number } | null>(null);
+  const suppressClickRef = useRef(false);
+  const dragCtxRef = useRef<{
+    fromIdx: number;
+    overIdx: number;
+    startY: number;
+    activated: boolean;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+
+  const canDragQueue = mode === 'queue' && !query.trim() && queueItems.length >= 2;
+
+  useEffect(() => {
+    const onMove = (ev: PointerEvent) => {
+      const ctx = dragCtxRef.current;
+      if (!ctx) return;
+      const dy = ev.clientY - ctx.startY;
+      if (!ctx.activated) {
+        if (Math.abs(dy) < 7) return;
+        if (ctx.timer) {
+          clearTimeout(ctx.timer);
+          ctx.timer = null;
+        }
+        ctx.activated = true;
+      }
+      ev.preventDefault();
+      const rowStep = 52;
+      const overIdx = Math.max(
+        0,
+        Math.min(queueItems.length - 1, ctx.fromIdx + Math.round(dy / rowStep))
+      );
+      ctx.overIdx = overIdx;
+      setQueueDrag({ fromIdx: ctx.fromIdx, overIdx, offsetY: dy });
+    };
+
+    const onUp = () => {
+      const ctx = dragCtxRef.current;
+      if (!ctx) return;
+      if (ctx.timer) clearTimeout(ctx.timer);
+      dragCtxRef.current = null;
+      if (ctx.activated) {
+        suppressClickRef.current = true;
+        setTimeout(() => {
+          suppressClickRef.current = false;
+        }, 120);
+        if (ctx.overIdx !== ctx.fromIdx) {
+          void reorderQueue(ctx.fromIdx, ctx.overIdx).then(() => {
+            pushToast('已调整播放队列顺序', 'info');
+          });
+        }
+      }
+      setQueueDrag(null);
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+    return () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+  }, [queueItems.length, reorderQueue, pushToast]);
+
+  const startQueueRowPress = (idx: number, e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canDragQueue || e.button !== 0) return;
+    if ((e.target as Element).closest('[data-testid^="stage-dir-next-"]')) return;
+    const isGrip = Boolean((e.target as Element).closest('[data-drag-grip="true"]'));
+    if (dragCtxRef.current?.timer) clearTimeout(dragCtxRef.current.timer);
+    const ctx = {
+      fromIdx: idx,
+      overIdx: idx,
+      startY: e.clientY,
+      activated: isGrip,
+      timer: null as ReturnType<typeof setTimeout> | null,
+    };
+    dragCtxRef.current = ctx;
+    if (isGrip) {
+      setQueueDrag({ fromIdx: idx, overIdx: idx, offsetY: 0 });
+    } else {
+      ctx.timer = setTimeout(() => {
+        if (dragCtxRef.current !== ctx) return;
+        ctx.activated = true;
+        ctx.timer = null;
+        setQueueDrag({ fromIdx: idx, overIdx: idx, offsetY: 0 });
+      }, 160);
+    }
+  };
 
   const mergedLibrary = useMemo(() => (open ? mergeTracksBySong(tracks) : []), [open, tracks]);
 
@@ -317,30 +408,71 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
                       activeQueueIds.has(playNextQid)
                   );
 
+                  const isDragged = canDragQueue && queueDrag?.fromIdx === vRow.index;
+                  const isDropTarget =
+                    canDragQueue &&
+                    queueDrag !== null &&
+                    queueDrag.overIdx === vRow.index &&
+                    queueDrag.fromIdx !== vRow.index;
+
                   return (
                     <div
                       key={row.key}
                       data-testid={`stage-dir-row-${vRow.index}`}
                       className="mh-track-row-glow"
+                      onPointerDown={(e) => startQueueRowPress(vRow.index, e)}
                       style={{
                         position: 'absolute',
                         top: 0,
                         left: 0,
                         width: '100%',
                         height: 48,
-                        transform: `translateY(${vRow.start}px)`,
+                        transform: `translateY(${vRow.start + (isDragged ? queueDrag.offsetY : 0)}px)${isDragged ? ' scale(1.02)' : ''}`,
+                        zIndex: isDragged ? 20 : 1,
                         display: 'flex',
                         alignItems: 'center',
                         gap: 8,
                         padding: '0 8px',
                         borderRadius: 11,
-                        background: isCurrent ? 'rgba(var(--mh-accent-rgb), 0.16)' : 'transparent',
-                        borderColor: isCurrent ? 'rgba(var(--mh-accent-rgb), 0.42)' : 'transparent',
+                        background: isDragged
+                          ? 'rgba(var(--mh-accent-rgb), 0.26)'
+                          : isCurrent
+                            ? 'rgba(var(--mh-accent-rgb), 0.16)'
+                            : 'transparent',
+                        borderColor: isDragged
+                          ? 'rgba(var(--mh-accent-rgb), 0.85)'
+                          : isCurrent
+                            ? 'rgba(var(--mh-accent-rgb), 0.42)'
+                            : 'transparent',
+                        boxShadow: isDragged
+                          ? '0 12px 26px rgba(0,0,0,0.6), 0 0 18px rgba(var(--mh-accent-rgb), 0.35)'
+                          : isDropTarget && queueDrag.fromIdx > vRow.index
+                            ? 'inset 0 2.5px 0 rgba(var(--mh-accent-rgb), 0.96)'
+                            : isDropTarget && queueDrag.fromIdx < vRow.index
+                              ? 'inset 0 -2.5px 0 rgba(var(--mh-accent-rgb), 0.96)'
+                              : undefined,
+                        cursor: canDragQueue ? (isDragged ? 'grabbing' : 'grab') : undefined,
+                        userSelect: queueDrag ? 'none' : undefined,
                       }}
                     >
+                      {canDragQueue && (
+                        <span
+                          data-drag-grip="true"
+                          title="长按上下拖拽调序"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            color: isDragged ? 'var(--mh-accent)' : 'rgba(235, 228, 214, 0.36)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <GripVertical size={12} />
+                        </span>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
+                          if (suppressClickRef.current) return;
                           if (mode === 'queue' && row.queueItemId) {
                             void playQueueItem(row.queueItemId, true, 0);
                           } else {

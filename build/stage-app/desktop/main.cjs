@@ -725,12 +725,18 @@ var PROVIDER_LOGIN_CONFIG = {
     userIdCookies: ["uin", "wxuin", "p_uin"]
   },
   qishui: {
-    title: "\u767B\u5F55\u6C7D\u6C34\u97F3\u4E50\uFF08\u6296\u97F3\u8D26\u53F7\uFF09\xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
-    loginUrl: "https://music.douyin.com/qishui",
-    fallbackLoginUrl: "https://music.douyin.com/",
-    width: 1020,
+    title: "\u767B\u5F55\u6C7D\u6C34\u97F3\u4E50\uFF08\u6296\u97F3\u8D26\u53F7\u626B\u7801 / \u9A8C\u8BC1\u7801\uFF09\xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
+    // creator.douyin.com renders the official Douyin App QR & SMS login immediately (unlike music.douyin.com/qishui which is an app download landing page)
+    loginUrl: "https://creator.douyin.com/",
+    fallbackLoginUrl: "https://www.douyin.com/user/self",
+    width: 1060,
     height: 760,
-    cookieUrlFilter: ["https://music.douyin.com", "https://api.qishui.com", "https://www.douyin.com"],
+    cookieUrlFilter: [
+      "https://creator.douyin.com",
+      "https://www.douyin.com",
+      "https://music.douyin.com",
+      "https://api.qishui.com"
+    ],
     requiredAnyCookie: ["sessionid", "sessionid_ss", "sid_tt"],
     userIdCookies: ["uid_tt", "uid_tt_ss"]
   }
@@ -855,21 +861,36 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
         }
         if (provider === "qishui" && !loginWin.isDestroyed()) {
           try {
-            const pageMeta = await loginWin.webContents.executeJavaScript(`(() => {
+            const pageMeta = await loginWin.webContents.executeJavaScript(`(async () => {
+              try {
+                const r = await fetch('/web/api/media/user/info/', { credentials: 'include' });
+                if (r.ok) {
+                  const j = await r.json();
+                  const u = j?.user || j?.data?.user || j?.data || {};
+                  if (u.nickname || u.nick_name) {
+                    return {
+                      nick: String(u.nickname || u.nick_name || ''),
+                      uid: String(u.uid || u.id || u.sec_uid || ''),
+                      avatar: String(u.avatar_larger?.url_list?.[0] || u.avatar_thumb?.url_list?.[0] || u.avatar_url || ''),
+                    };
+                  }
+                }
+              } catch {}
               try {
                 for (let i = 0; i < localStorage.length; i++) {
                   const raw = localStorage.getItem(localStorage.key(i) || '') || '';
                   if (raw.includes('nickname')) {
                     const m = /"nickname"\\s*:\\s*"([^"]{1,40})"/.exec(raw);
                     const idm = /"(?:uid|user_id|id)"\\s*:\\s*"?(\\d{5,24})"?/.exec(raw);
-                    if (m && m[1]) return { nick: m[1], uid: idm ? idm[1] : '' };
+                    if (m && m[1]) return { nick: m[1], uid: idm ? idm[1] : '', avatar: '' };
                   }
                 }
               } catch {}
-              return { nick: '', uid: '' };
+              return { nick: '', uid: '', avatar: '' };
             })()`);
             if (pageMeta?.nick) deduped.set("qishui_nick", encodeURIComponent(pageMeta.nick));
             if (pageMeta?.uid) deduped.set("qishui_uid", pageMeta.uid);
+            if (pageMeta?.avatar) deduped.set("qishui_avatar", encodeURIComponent(pageMeta.avatar));
           } catch {
           }
         }
