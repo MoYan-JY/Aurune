@@ -19,9 +19,9 @@ import {
 } from '@meloharbor/providers';
 import { DpapiCredentialVault } from '../../apps/desktop/src/vault.js';
 
-describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Logout Isolation', () => {
-  it('enforces priority order NetEase -> KuGou -> QQ and encrypts credentials with zero plaintext on disk', () => {
-    expect(PROVIDER_PRIORITY_ORDER).toEqual(['netease', 'kugou', 'qq']);
+describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ -> Qishui), DPAPI Vault & Logout Isolation', () => {
+  it('enforces priority order NetEase -> KuGou -> QQ -> Qishui and encrypts credentials with zero plaintext on disk', () => {
+    expect(PROVIDER_PRIORITY_ORDER).toEqual(['netease', 'kugou', 'qq', 'qishui']);
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-vault-'));
     try {
@@ -272,13 +272,14 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
         makeTrack({ trackId: 'netease:1', source: 'netease', title: '爱丫爱丫', artist: 'By2', coverCacheKey: 'https://p1.music.126.net/by2.jpg' }),
         makeTrack({ trackId: 'kugou:1', source: 'kugou', title: '爱丫爱丫', artist: 'BY2' }),
         makeTrack({ trackId: 'qq:1', source: 'qq', title: '爱丫爱丫', artist: 'By2' }),
+        makeTrack({ trackId: 'qishui:1', source: 'qishui', title: '爱丫爱丫', artist: 'By2' }),
         makeTrack({ trackId: 'loc:1', source: 'local', title: '爱丫爱丫', artist: 'By2' }),
         makeTrack({ trackId: 'kugou:2', source: 'kugou', title: '晴天', artist: '周杰伦' }),
       ]);
       expect(merged.length).toBe(2);
       expect(merged[0].primary.trackId).toBe('loc:1'); // Local lossless prioritized!
       expect(merged[0].primary.coverCacheKey).toBe('https://p1.music.126.net/by2.jpg'); // Inherited cover cleanly!
-      expect(merged[0].sources).toEqual(['local', 'netease', 'kugou', 'qq']);
+      expect(merged[0].sources).toEqual(['local', 'netease', 'kugou', 'qq', 'qishui']);
       expect(merged[1].sources).toEqual(['kugou']);
 
       const sig = signKugouGateway({ appid: '1005', userid: '2218366288' }, 'OIlwieks28dk2k092lksi2UIkp');
@@ -295,6 +296,20 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('kugou.com')) seenKugouUrls.push(url);
+        // KuGou lyrics search & download (with numeric mixsongid nativeId -> real hash/keyword lookup!)
+        if (url.includes('lyrics.kugou.com/search')) {
+          return new Response(
+            JSON.stringify({ candidates: [{ id: '99123', accesskey: 'ABC123KEY', score: 95 }] }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('lyrics.kugou.com/download')) {
+          const sampleLrc = '[00:01.00]故事的小黄花\n[00:05.20]从出生那年就飘着';
+          return new Response(
+            JSON.stringify({ content: Buffer.from(sampleLrc, 'utf8').toString('base64') }),
+            { status: 200 }
+          );
+        }
         // KuGou device registration
         if (url.includes('r_register_dev')) {
           return new Response(JSON.stringify({ status: 1, error_code: 0, data: { dfid: 'registered_dfid_live' } }), { status: 200 });
@@ -470,6 +485,13 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
       const v5Url = seenKugouUrls.find((u) => u.includes('/v5/url')) || '';
       expect(v5Url).toContain('quality=flac');
       expect(v5Url).toContain('pidversion=3001');
+
+      // Verify KuGou numeric mixsongid track fetches synced lyrics via meta.hash / keyword fallback!
+      const kgLyrics = await gw.fetchLyrics('kugou:9001');
+      expect(kgLyrics).not.toBeNull();
+      expect(kgLyrics?.raw).toContain('故事的小黄花');
+      const lrcSearchUrl = seenKugouUrls.find((u) => u.includes('lyrics.kugou.com/search')) || '';
+      expect(lrcSearchUrl).toContain('hash=');
 
       // Confirm BOTH NetEase AND KuGou tracks coexist completely in unified library!
       const all = db.listTracks().tracks;

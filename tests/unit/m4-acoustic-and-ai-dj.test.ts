@@ -88,6 +88,16 @@ describe('M4: Acoustic DSP (LUFS / Vocalness), Offline Intent, Playability Gate 
     expect(journey.durationMinutes).toBe(30);
     expect(journey.curve).toBe('instrumental_fade');
     expect(journey.targetVocalness).toBeLessThan(0.2);
+    expect(journey.searchQuery).toBeUndefined();
+
+    // Explicit song request parses searchQuery cleanly while pure mood prompts stay acoustic
+    const songReq = parseAiIntentOffline('给我放一首春娇与志明');
+    expect(songReq.kind).toBe('single_next');
+    expect(songReq.searchQuery).toBe('春娇与志明');
+
+    const moodPrompt = parseAiIntentOffline('来一首深夜安静治愈的本地无损');
+    expect(moodPrompt.searchQuery).toBeUndefined();
+    expect(moodPrompt.preferLossless).toBe(true);
   });
 
   it('enforces mandatory Playability Gate (zero hallucinations/trials) and queueEpoch transactional undo lock', async () => {
@@ -301,6 +311,78 @@ describe('M4: Acoustic DSP (LUFS / Vocalness), Offline Intent, Playability Gate 
       const undone = ai.undoProposal(freshProp.proposalId);
       expect(undone.undone).toBe(true);
       expect(undone.queue.items.map((i) => i.trackId)).toEqual(['cand_inst_2']);
+
+      // Explicit online song request ("给我放一首春娇与志明") searches synced/online platforms & admits authorized VIP tracks while rejecting trial_only!
+      const onlineSearchCalls: string[] = [];
+      const aiOnline = new AiDjService({
+        listAllTracks: () => db.listTracks().tracks,
+        getTrackById: (id) => db.getTrackById(id),
+        getAcousticProfile: (id) => db.getAcousticProfile(id),
+        listAllAcousticProfiles: () => db.listAllAcousticProfiles(),
+        getQueueSnapshot: () => db.getQueueSnapshot(),
+        enqueueTracks: (ids, mode, origin, propId, opts) =>
+          db.enqueueTracks(ids, mode, origin, propId, opts),
+        removeQueueItemsByProposal: (propId) => db.removeQueueItemsByProposal(propId),
+        getAuthorizedProviders: async () => ['kugou', 'netease'],
+        searchOnlineTracks: async (q) => {
+          onlineSearchCalls.push(q);
+          return [
+            {
+              trackId: 'kugou:cjyzm',
+              source: 'kugou',
+              nativeId: 'cjyzm',
+              filePath: null,
+              contentFingerprint: null,
+              dedupeKey: '春娇与志明|街道办gdc|70',
+              title: '春娇与志明',
+              artist: '街道办GDC / 欧阳耀莹',
+              album: '春娇与志明',
+              discNumber: 1,
+              trackNumber: 1,
+              durationMs: 211_000,
+              audioSpec: { codec: 'FLAC', lossless: true },
+              coverCacheKey: null,
+              lyricRef: null,
+              playability: 'vip_required',
+              isFavorite: false,
+              addedAt: new Date().toISOString(),
+            },
+            {
+              trackId: 'netease:cjyzm_trial',
+              source: 'netease',
+              nativeId: 'cjyzm_trial',
+              filePath: null,
+              contentFingerprint: null,
+              dedupeKey: '春娇与志明试听|未知|10',
+              title: '春娇与志明 (试听版)',
+              artist: '试听歌手',
+              album: '试听',
+              discNumber: 1,
+              trackNumber: 1,
+              durationMs: 30_000,
+              audioSpec: { codec: 'MP3', lossless: false },
+              coverCacheKey: null,
+              lyricRef: null,
+              playability: 'trial_only',
+              isFavorite: false,
+              addedAt: new Date().toISOString(),
+            },
+          ];
+        },
+      });
+
+      const songProp = await aiOnline.createProposal({
+        prompt: '给我放一首春娇与志明',
+        currentTrackId: 'cand_inst_2',
+        expectedQueueEpoch: manualQueue.queueEpoch,
+        config: DEFAULT_APP_SETTINGS.ai,
+        apiKey: null,
+      });
+      expect(onlineSearchCalls).toEqual(['春娇与志明']);
+      expect(songProp.candidates[0].track.trackId).toBe('kugou:cjyzm');
+      expect(songProp.candidates[0].sourceBadge).toBe('酷狗音乐');
+      expect(songProp.candidates[0].reason).toContain('精准匹配「春娇与志明」');
+      expect(songProp.candidates.map((c) => c.track.trackId)).not.toContain('netease:cjyzm_trial');
 
       db.close();
     } finally {

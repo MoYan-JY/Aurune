@@ -197,7 +197,21 @@ async function run() {
     'provider-card-netease',
     'provider-card-kugou',
     'provider-card-qq',
+    'provider-card-qishui',
   ]);
+
+  // Verify Ctrl+K CommandBar shows platform logo badges beside every matching track!
+  await win.keyboard.press('Control+k');
+  await win.waitForSelector('[data-testid="command-bar-input"]', { timeout: 5000 });
+  await win.fill('[data-testid="command-bar-input"]', '灯塔');
+  await win.waitForTimeout(200);
+  assert.ok(
+    (await win.locator('[data-testid="command-bar-track-0"] svg').count()) >= 1,
+    'CommandBar search result must display platform logo badge'
+  );
+  await win.screenshot({ path: path.join(screenshotDir, '02b-command-bar-logos.png') });
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(180);
 
   await win.click('[data-testid="lib-tab-all"]');
   await win.click('[data-testid="btn-toggle-queue"]');
@@ -245,18 +259,57 @@ async function run() {
   await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-blackhole.png') });
 
-  // Verify upgraded 4D Tesseract Hypercube + Collapsible Right-Side Song Directory + Play Next ("下一首播放")!
+  // Verify upgraded 4D Tesseract Hypercube + Collapsible Right-Side Song Directory (scroll, hover shimmer, Play Next ADD + CANCEL)!
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.click('[data-testid="stage-preset-cyber_cube"]');
   await win.waitForTimeout(700);
   await win.click('[data-testid="stage-directory-toggle"]');
   await win.waitForSelector('[data-testid="stage-song-directory"]', { timeout: 5000 });
+
+  // Verify bounded flex scroll viewport inside Stage Song Directory
+  const dirScrollMetrics = await win.evaluate(() => {
+    const el = document.querySelector('[data-testid="stage-directory-scroll"]');
+    if (!el) return null;
+    const style = getComputedStyle(el);
+    return {
+      overflowY: style.overflowY,
+      clientHeight: el.clientHeight,
+      windowHeight: window.innerHeight,
+    };
+  });
+  assert.ok(
+    dirScrollMetrics &&
+      dirScrollMetrics.overflowY === 'auto' &&
+      dirScrollMetrics.clientHeight > 120 &&
+      dirScrollMetrics.clientHeight < dirScrollMetrics.windowHeight,
+    `Stage Song Directory scroll container must have bounded scrollable height, got ${JSON.stringify(dirScrollMetrics)}`
+  );
+
+  // Verify Play Next toggle: 1st click adds -> active=true; 2nd click cancels -> active=false & queue restored!
   const queueLenBeforeNext = await win.evaluate(async () => (await window.meloharbor.queueGet()).items.length);
   await win.click('[data-testid="stage-dir-next-0"]');
   await win.waitForTimeout(300);
   const queueLenAfterNext = await win.evaluate(async () => (await window.meloharbor.queueGet()).items.length);
   assert.equal(queueLenAfterNext, queueLenBeforeNext + 1, 'Play Next button in Stage Song Directory must insert track into queue');
+  assert.equal(
+    await win.locator('[data-testid="stage-dir-next-0"]').getAttribute('data-play-next-active'),
+    'true',
+    'Play Next button must highlight as active after queueing'
+  );
+  // Hover row 1 to verify streaming-gold border shimmer in visual capture
+  await win.hover('[data-testid="stage-dir-row-1"]');
+  await win.waitForTimeout(250);
   await win.screenshot({ path: path.join(screenshotDir, '04b-stage-3d-cyber-cube-directory.png') });
+  // Click Play Next again to CANCEL!
+  await win.click('[data-testid="stage-dir-next-0"]');
+  await win.waitForTimeout(300);
+  const queueLenAfterCancel = await win.evaluate(async () => (await window.meloharbor.queueGet()).items.length);
+  assert.equal(queueLenAfterCancel, queueLenBeforeNext, 'Clicking Play Next a second time must cancel the queued next track');
+  assert.equal(
+    await win.locator('[data-testid="stage-dir-next-0"]').getAttribute('data-play-next-active'),
+    'false',
+    'Play Next button must reset active state after cancellation'
+  );
   await win.click('[data-testid="stage-directory-collapse"]');
   await win.waitForTimeout(250);
   assert.equal(await win.locator('[data-testid="stage-song-directory"]').count(), 0, 'Stage Song Directory must collapse cleanly');
@@ -303,15 +356,19 @@ async function run() {
   await win.waitForTimeout(950);
   await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-cover-relief.png') });
 
-  // Switch to Right-Side Large 3D Vinyl Cover layout (showing real album cover!) & verify crisp toolbar label!
+  // Switch to Right-Side Large 3D Vinyl Cover WHILE cover_particles is active (Screenshot 2 & 4 regression check: ZERO diagonal slicing, ZERO corner cutout!)
   const layoutBtnTextBefore = (await win.locator('[data-testid="stage-layout-toggle"]').textContent())?.trim();
   assert.equal(layoutBtnTextBefore, '黑胶视图', `Expected crisp label 黑胶视图, got ${layoutBtnTextBefore}`);
-  await win.click('[data-testid="stage-preset-picker-btn"]');
-  await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.click('[data-testid="stage-layout-toggle"]');
-  await win.waitForTimeout(850);
+  await win.waitForTimeout(900);
   const layoutBtnTextAfter = (await win.locator('[data-testid="stage-layout-toggle"]').textContent())?.trim();
   assert.equal(layoutBtnTextAfter, '全景歌词', `Expected crisp label 全景歌词, got ${layoutBtnTextAfter}`);
+  await win.screenshot({ path: path.join(screenshotDir, '05b-stage-vinyl-over-cover.png') });
+
+  // Also capture Right-Side Large 3D Vinyl Cover over Interstellar Blackhole
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-blackhole_accretion"]');
+  await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-right-vinyl.png') });
 
   // Verify separated interaction toggle works cleanly (split -> linked -> particles_only -> split)
