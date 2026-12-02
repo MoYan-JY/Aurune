@@ -89,6 +89,104 @@ export type StartidePreset = BuiltinStageModeId;
 export type StageLayout = 'panoramic' | 'vinyl';
 export type SpatialInteractionMode = 'split' | 'linked' | 'particles_only';
 export type QualityTier = 'ultra' | 'balanced' | 'eco' | 'still';
+export type BeatFxMode = 'off' | 'analyzed_only' | 'auto_analyze';
+export type StemPresetId = 'original' | 'ktv' | 'vocals_only' | 'rhythm_only' | 'custom';
+export type ReverbRoomId = 'off' | 'vinyl_studio' | 'harbor_hall' | 'vinyl_lounge' | 'concert_hall';
+export type AmbientSoundId = 'rain' | 'waves' | 'fireplace' | 'night_wind' | 'vinyl_crackle';
+export type SoundscapeRecipeId = 'rainy_monologue' | 'deep_pomodoro' | 'harbor_sleep';
+
+export interface TrackBeatGrid {
+  trackId: string;
+  bpm: number;
+  confidence: number; // 0..1
+  beats: number[]; // seconds
+  downbeats: number[]; // seconds
+  drumOnsets?: number[]; // seconds
+  outroSlopeDbPerSec: number; // dB/s (<-1.5 triggers tailRide)
+  introSilenceSec: number;
+  chromaProfile: number[]; // 12 pitch classes C..B
+  musicalKey: string;
+  camelotKey: string; // e.g., '8A', '11B'
+  decoderUsed: 'wav_ts' | 'ffmpeg_pipe' | 'renderer_offline' | 'heuristic';
+  engineUsed: 'ts_spectral_flux' | 'onnx_beat_net';
+  analyzedAt: string;
+}
+
+export interface StemGains {
+  vocals: number; // 0..1.5
+  drums: number; // 0..1.5
+  bass: number; // 0..1.5
+  other: number; // 0..1.5
+}
+
+export interface StemMixerSettings {
+  enabled: boolean;
+  preset: StemPresetId;
+  gains: StemGains;
+  pitchSemitones: number; // -6..+6
+  useOnnxDemucs: boolean;
+}
+
+export interface SoundscapeSettings {
+  reverbRoom: ReverbRoomId;
+  reverbWet: number; // 0..0.85
+  ambientMix: Record<AmbientSoundId, number>; // 0..1
+  keepAmbientOnPause: boolean;
+  activeRecipe: SoundscapeRecipeId | null;
+  pomodoroEndsAtMs?: number | null;
+}
+
+export interface HiFiSettings {
+  enabled: boolean;
+  mpvPath: string;
+  exclusiveMode: boolean;
+  audioDevice: string;
+}
+
+export interface HiFiRuntimeStatus {
+  available: boolean;
+  active: boolean;
+  mpvPath: string | null;
+  mpvVersion: string | null;
+  exclusiveActive: boolean;
+  sampleRate?: number;
+  bitDepth?: number;
+  codec?: string;
+  deviceLabel?: string;
+  lastError?: string | null;
+}
+
+export interface OnnxModelStatus {
+  id: 'beat_key_onnx' | 'demucs_stem_onnx';
+  name: string;
+  license: string;
+  sizeMb: number;
+  installed: boolean;
+  sha256Expected: string;
+  localPath?: string | null;
+  description: string;
+}
+
+export interface AudioAnalysisRuntimeStatus {
+  ffmpegPath: string | null;
+  ffmpegVersion: string | null;
+  hasRubberband: boolean;
+  workerActive: boolean;
+  rssMb: number;
+  queuedJobs: number;
+  models: OnnxModelStatus[];
+}
+
+export interface AiEnvironmentAction {
+  scene?: SceneId;
+  stageMode?: StartidePreset;
+  reverbRoom?: ReverbRoomId;
+  reverbWet?: number;
+  ambientMix?: Partial<Record<AmbientSoundId, number>>;
+  recipe?: SoundscapeRecipeId;
+  sleepTimerMinutes?: number;
+  summaryLabel: string;
+}
 export type BackdropType =
   | 'builtin_harbor'
   | 'builtin_video'
@@ -149,6 +247,7 @@ export interface VisualSettings {
   adaptiveCoverAccent?: boolean;
   weatherSyncEnabled?: boolean;
   chorusIgnitionEnabled?: boolean;
+  beatFxMode?: BeatFxMode;
   randomModePerSong?: boolean;
   aiThemeEnabled?: boolean;
   modeTunings?: Partial<Record<string, Partial<StageModeTuning>>>;
@@ -176,6 +275,10 @@ export interface AudioSettings {
   autoMixEnabled: boolean;
   playbackRate: number; // 0.5..2.0
   outputDeviceId: string; // 'default' or sinkId
+  ffmpegPath?: string;
+  stemMixer?: StemMixerSettings;
+  soundscape?: SoundscapeSettings;
+  hifi?: HiFiSettings;
 }
 
 export interface DesktopSettings {
@@ -346,6 +449,8 @@ export interface AiIntent {
   searchQuery?: string;
   keywords: string[];
   preferLossless?: boolean;
+  harmonicFlow?: boolean;
+  environmentAction?: AiEnvironmentAction;
 }
 
 export interface AiCandidate {
@@ -358,6 +463,9 @@ export interface AiCandidate {
   stepIndex?: number;
   targetEnergy?: number;
   targetVocalness?: number;
+  camelotKey?: string;
+  bpm?: number;
+  harmonicScore?: number;
 }
 
 export interface AiProposal {
@@ -371,6 +479,7 @@ export interface AiProposal {
   filteredOutCount: number;
   applied: boolean;
   undone: boolean;
+  environmentAction?: AiEnvironmentAction;
 }
 
 export interface QueueSnapshot {

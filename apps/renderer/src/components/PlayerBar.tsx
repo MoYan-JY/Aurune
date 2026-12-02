@@ -9,8 +9,10 @@ import {
   Repeat1,
   RotateCcw,
   Shuffle,
+  Sliders,
   Volume2,
   VolumeX,
+  Waves,
   Subtitles,
   PictureInPicture2,
 } from 'lucide-react';
@@ -38,6 +40,8 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const durationSec = usePlayerStore((s) => s.durationSec);
   const audio = usePlayerStore((s) => s.settings.audio);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
+  const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
+  const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
   const desktopLyricsOpen = usePlayerStore((s) => s.desktopLyricsOpen);
   const miniCapsuleOpen = usePlayerStore((s) => s.miniCapsuleOpen);
   const loopA = usePlayerStore((s) => s.loopA);
@@ -48,6 +52,8 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const seekTo = usePlayerStore((s) => s.seekTo);
   const replayCurrentLine = usePlayerStore((s) => s.replayCurrentLine);
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+  const setStemPopoverOpen = usePlayerStore((s) => s.setStemPopoverOpen);
+  const setSoundscapePopoverOpen = usePlayerStore((s) => s.setSoundscapePopoverOpen);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const toggleDesktopLyrics = usePlayerStore((s) => s.toggleDesktopLyrics);
   const toggleMiniCapsule = usePlayerStore((s) => s.toggleMiniCapsule);
@@ -107,7 +113,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
         </div>
 
         {/* Bottom Controls Row */}
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr auto 1fr', alignItems: 'center', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(160px, 0.9fr) auto minmax(360px, 1.4fr)', alignItems: 'center', gap: 10 }}>
           {/* Left: Track Title & Clock */}
           <div
             style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, cursor: 'pointer' }}
@@ -178,11 +184,36 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             </button>
           </div>
 
-          {/* Right: Replay, Overlays, Queue, Volume */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 6 }}>
+          {/* Right: StemMixer, Soundscape, Replay, Overlays, Queue, Volume */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexWrap: 'nowrap' }}>
+            <button
+              data-testid="btn-toggle-stem-mixer"
+              className={`mh-btn mh-btn-ghost ${stemPopoverOpen || audio.stemMixer?.enabled ? 'mh-btn-active' : ''}`}
+              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setStemPopoverOpen(!stemPopoverOpen)}
+              title="四轨人声分离与练唱升降调工坊"
+            >
+              <Sliders size={13} /> 分轨
+            </button>
+            <button
+              data-testid="btn-toggle-soundscape"
+              className={`mh-btn mh-btn-ghost ${
+                soundscapePopoverOpen ||
+                (audio.soundscape &&
+                  (audio.soundscape.reverbRoom !== 'off' ||
+                    Object.values(audio.soundscape.ambientMix).some((v) => v > 0.01)))
+                  ? 'mh-btn-active'
+                  : ''
+              }`}
+              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setSoundscapePopoverOpen(!soundscapePopoverOpen)}
+              title="港湾声景配方与空间混响"
+            >
+              <Waves size={13} /> 声景
+            </button>
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ fontSize: 12, padding: '5px 8px' }}
+              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={replayCurrentLine}
               title="单句重听 (快捷键 R)"
             >
@@ -190,7 +221,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             </button>
             <button
               className={`mh-btn mh-btn-ghost ${desktopLyricsOpen ? 'mh-btn-active' : ''}`}
-              style={{ padding: 6 }}
+              style={{ padding: 6, flexShrink: 0 }}
               onClick={() => void toggleDesktopLyrics()}
               title="桌面悬浮歌词"
             >
@@ -198,7 +229,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             </button>
             <button
               className={`mh-btn mh-btn-ghost ${miniCapsuleOpen ? 'mh-btn-active' : ''}`}
-              style={{ padding: 6 }}
+              style={{ padding: 6, flexShrink: 0 }}
               onClick={() => void toggleMiniCapsule()}
               title="迷你悬浮胶囊窗"
             >
@@ -207,14 +238,14 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             <button
               data-testid="btn-toggle-queue"
               className={`mh-btn mh-btn-ghost ${queueOpen ? 'mh-btn-active' : ''}`}
-              style={{ fontSize: 12, padding: '5px 8px' }}
+              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={() => setQueueOpen(!queueOpen)}
             >
               <ListMusic size={14} /> 队列
             </button>
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ padding: 5 }}
+              style={{ padding: 5, flexShrink: 0 }}
               onClick={() => void updateAudioSettings({ muted: !audio.muted })}
             >
               {audio.muted || audio.volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
@@ -227,7 +258,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               step={0.01}
               value={audio.muted ? 0 : audio.volume}
               onChange={(e) => void updateAudioSettings({ muted: false, volume: Number(e.target.value) })}
-              style={{ width: 68 }}
+              style={{ width: 62, flexShrink: 0 }}
               title={`音量 ${Math.round(audio.volume * 100)}%`}
             />
           </div>

@@ -1,9 +1,11 @@
+import type { BeatFxMode, TrackBeatGrid } from '@meloharbor/shared';
+
 /**
- * T1.1 High-Frequency Playback Clock (Decoupled from React & Zustand State)
+ * T1.1 High-Frequency Playback Clock + T2.2 BeatClockPublisher (Decoupled from React & Zustand)
  *
- * Driven directly by AudioCraftEngine's rAF loop at native display refresh rate,
- * allowing WebGL / Canvas2D stage renderers and discrete lyric index tracking
- * to sample sub-millisecond playback timestamps with ZERO 60Hz React re-renders.
+ * Driven directly by AudioCraftEngine's rAF loop (or Hi-Fi MPV IPC clock) at native display
+ * refresh rate, allowing all 19 WebGL/Canvas2D stage renderers to sample sub-millisecond
+ * playback timestamps and real beat/downbeat/drum transient pulses with ZERO 60Hz React re-renders.
  */
 
 export interface PlaybackClockSnapshot {
@@ -82,3 +84,114 @@ export class PlaybackClock {
 }
 
 export const playbackClock = new PlaybackClock();
+
+export interface BeatPulseSample {
+  beatPulse: number; // 0..1 crisp beat transient decay
+  downbeatPulse: number; // 0..1 strong bar-1 accent
+  drumPulse: number; // 0..1 percussive onset transient
+  phase01: number; // 0..1 position inside current beat
+  bpm: number;
+  active: boolean;
+}
+
+function findLatestTimestampBefore(arr: readonly number[], t: number): { idx: number; elapsed: number } {
+  if (arr.length === 0 || t < arr[0]) return { idx: -1, elapsed: Number.POSITIVE_INFINITY };
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (arr[mid] <= t) lo = mid;
+    else hi = mid - 1;
+  }
+  return { idx: lo, elapsed: Math.max(0, t - arr[lo]) };
+}
+
+/**
+ * T2.2 Real-Beat Visual Pulse Publisher (Zero React Re-renders):
+ * Evaluates smooth exponential decay pulses (0..1) from the active track's `TrackBeatGrid`
+ * against the high-frequency `PlaybackClock`, respecting the 3-state `BeatFxMode` switch.
+ */
+export class BeatClockPublisher {
+  private grid: TrackBeatGrid | null = null;
+  private mode: BeatFxMode = 'analyzed_only';
+  private smoothBeat = 0;
+  private smoothDownbeat = 0;
+
+  public setBeatGrid(grid: TrackBeatGrid | null): void {
+    this.grid = grid;
+    if (!grid) {
+      this.smoothBeat = 0;
+      this.smoothDownbeat = 0;
+    }
+  }
+
+  public getBeatGrid(): TrackBeatGrid | null {
+    return this.grid;
+  }
+
+  public setMode(mode: BeatFxMode): void {
+    this.mode = mode;
+    if (mode === 'off') {
+      this.smoothBeat = 0;
+      this.smoothDownbeat = 0;
+    }
+  }
+
+  public getMode(): BeatFxMode {
+    return this.mode;
+  }
+
+  public sample(clock: PlaybackClock = playbackClock): BeatPulseSample {
+    if (this.mode === 'off' || !this.grid || !clock.isPlaying()) {
+      this.smoothBeat *= 0.84;
+      this.smoothDownbeat *= 0.84;
+      return {
+        beatPulse: this.smoothBeat > 0.004 ? this.smoothBeat : 0,
+        downbeatPulse: this.smoothDownbeat > 0.004 ? this.smoothDownbeat : 0,
+        drumPulse: 0,
+        phase01: 0,
+        bpm: this.grid?.bpm ?? 0,
+        active: false,
+      };
+    }
+
+    const t = clock.getTimeSec();
+    const { beats, downbeats, drumOnsets, bpm } = this.grid;
+
+    const bHit = findLatestTimestampBefore(beats, t);
+    const rawBeat = bHit.idx >= 0 ? Math.exp(-bHit.elapsed / 0.135) : 0;
+
+    const dbHit = findLatestTimestampBefore(downbeats, t);
+    const rawDownbeat = dbHit.idx >= 0 ? Math.exp(-dbHit.elapsed / 0.22) : 0;
+
+    const drHit = drumOnsets?.length ? findLatestTimestampBefore(drumOnsets, t) : { idx: -1, elapsed: 99 };
+    const rawDrum = drHit.idx >= 0 ? Math.exp(-drHit.elapsed / 0.095) : 0;
+
+    let phase01 = 0;
+    if (bHit.idx >= 0) {
+      const period =
+        bHit.idx + 1 < beats.length
+          ? Math.max(0.2, beats[bHit.idx + 1] - beats[bHit.idx])
+          : 60 / Math.max(60, bpm || 100);
+      phase01 = Math.max(0, Math.min(1, bHit.elapsed / period));
+    }
+
+    // Fast attack, smooth exponential release (never jitters)
+    this.smoothBeat = rawBeat > this.smoothBeat ? rawBeat : this.smoothBeat + (rawBeat - this.smoothBeat) * 0.28;
+    this.smoothDownbeat =
+      rawDownbeat > this.smoothDownbeat
+        ? rawDownbeat
+        : this.smoothDownbeat + (rawDownbeat - this.smoothDownbeat) * 0.22;
+
+    return {
+      beatPulse: Math.max(0, Math.min(1, this.smoothBeat)),
+      downbeatPulse: Math.max(0, Math.min(1, this.smoothDownbeat)),
+      drumPulse: Math.max(0, Math.min(1, rawDrum)),
+      phase01,
+      bpm: bpm || 100,
+      active: true,
+    };
+  }
+}
+
+export const beatClockPublisher = new BeatClockPublisher();

@@ -27,7 +27,12 @@ import {
   scanWallpaperEngineProjects,
   searchOnlineLyrics,
 } from '@meloharbor/library';
-import { analyzeTrackFile } from '@meloharbor/audio-analysis';
+import {
+  AudioAnalysisScheduler,
+  analyzeTrackFile,
+  probeFfmpeg,
+  renderPitchShiftedWavWithFfmpeg,
+} from '@meloharbor/audio-analysis';
 import {
   ProviderGateway,
   setProviderHttpTransport,
@@ -49,6 +54,7 @@ let scanner: LibraryScanner;
 let searchIndex: LibrarySearchIndex;
 let gateway: ProviderGateway;
 let aiDj: AiDjService;
+let analysisScheduler: AudioAnalysisScheduler;
 let userDataDir = '';
 let builtinAssetsDir = '';
 let analysisRunning = false;
@@ -212,11 +218,18 @@ async function initCore(params: {
     purgeProviderData: (p) => db.purgeProviderData(p),
   });
 
+  analysisScheduler = new AudioAnalysisScheduler({
+    idleExitMs: 30_000,
+    modelsDir: path.join(userDataDir, 'models'),
+  });
+
   aiDj = new AiDjService({
     listAllTracks: () => db.listTracks().tracks,
     getTrackById: (id) => db.getTrackById(id),
     getAcousticProfile: (id) => db.getAcousticProfile(id),
     listAllAcousticProfiles: () => db.listAllAcousticProfiles(),
+    getTrackBeatGrid: (id) => db.getTrackBeatGrid(id),
+    listAllTrackBeatGrids: () => db.listAllTrackBeatGrids(),
     getQueueSnapshot: () => db.getQueueSnapshot(),
     enqueueTracks: (ids, mode, origin, propId, opts) =>
       db.enqueueTracks(ids, mode, origin, propId, opts),
@@ -919,7 +932,202 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       return true;
     }
 
+    // ---- Sprint 2 (T2.1 / T2.3 / T2.4): Beat/Key Analysis, Pitch Shift & Hi-Fi Source ----
+    case 'analysis:getBeatGrid':
+      return db.getTrackBeatGrid(String(params.trackId));
+
+    case 'analysis:requestTrack': {
+      const trackId = String(params.trackId);
+      const force = Boolean(params.force);
+      const priority =
+        params.priority === 'transition' || params.priority === 'on_screen' || params.priority === 'background'
+          ? params.priority
+          : 'on_screen';
+      const playbackEpoch =
+        typeof params.playbackEpoch === 'number' ? params.playbackEpoch : undefined;
+      const deadlineMs =
+        typeof params.deadlineMs === 'number' ? params.deadlineMs : undefined;
+
+      if (playbackEpoch !== undefined) {
+        analysisScheduler.updatePlaybackEpoch(playbackEpoch);
+      }
+
+      if (!force) {
+        const cached = db.getTrackBeatGrid(trackId);
+        if (cached) return cached;
+      }
+
+      const track = db.getTrackById(trackId);
+      if (!track) return null;
+
+      if (track.filePath && fs.existsSync(track.filePath)) {
+        const settings = db.getSettings();
+        const grid = await analysisScheduler.schedule({
+          trackId,
+          filePath: track.filePath,
+          kind: 'beats_and_key',
+          priority,
+          playbackEpoch,
+          deadlineMs,
+          ffmpegPath: settings.audio.ffmpegPath || null,
+        });
+        if (grid) {
+          db.upsertTrackBeatGrid(grid);
+          emitEvent('analysis:beatGridReady', grid);
+          return grid;
+        }
+        return null;
+      }
+
+      // Deterministic lightweight fallback for remote streams without local file
+      const profile = db.getAcousticProfile(trackId);
+      const bpm = Math.max(68, Math.min(168, Math.round(profile?.bpm || 104)));
+      const durSec = Math.max(15, (track.durationMs || 180_000) / 1000);
+      const interval = 60 / bpm;
+      const beats: number[] = [];
+      const downbeats: number[] = [];
+      for (let t = 0.25, idx = 0; t < durSec; t += interval, idx++) {
+        const rounded = Math.round(t * 1000) / 1000;
+        beats.push(rounded);
+        if (idx % 4 === 0) downbeats.push(rounded);
+      }
+      const fallbackGrid = {
+        trackId,
+        bpm,
+        confidence: 0.42,
+        beats,
+        downbeats,
+        drumOnsets: beats.slice(0, 600),
+        outroSlopeDbPerSec: -1.1,
+        introSilenceSec: 0.25,
+        chromaProfile: Array.from({ length: 12 }, (_, i) => (i === 0 ? 1 : 0.25)),
+        musicalKey: 'A minor',
+        camelotKey: '8A',
+        decoderUsed: 'heuristic' as const,
+        engineUsed: 'ts_spectral_flux' as const,
+        analyzedAt: new Date().toISOString(),
+      };
+      db.upsertTrackBeatGrid(fallbackGrid);
+      emitEvent('analysis:beatGridReady', fallbackGrid);
+      return fallbackGrid;
+    }
+
+    case 'analysis:getStatus': {
+      const settings = db.getSettings();
+      return analysisScheduler.buildRuntimeStatus(settings.audio.ffmpegPath || null);
+    }
+
+    case 'analysis:setFfmpegPath': {
+      const ffmpegPath = String(params.ffmpegPath || '').trim();
+      const cur = db.getSettings();
+      db.updateSettings({
+        audio: {
+          ...cur.audio,
+          ffmpegPath,
+        },
+      });
+      probeFfmpeg(ffmpegPath || null, true);
+      return analysisScheduler.buildRuntimeStatus(ffmpegPath || null);
+    }
+
+    case 'analysis:verifyOrInstallModel': {
+      const modelId = String(params.modelId) as 'beat_key_onnx' | 'demucs_stem_onnx';
+      const localModelPath = typeof params.localModelPath === 'string' ? params.localModelPath : '';
+      const mgr = analysisScheduler.getModelManager();
+      const settings = db.getSettings();
+      if (!mgr) {
+        return {
+          ok: false,
+          message: '模型目录未初始化',
+          status: analysisScheduler.buildRuntimeStatus(settings.audio.ffmpegPath || null),
+        };
+      }
+      if (!localModelPath) {
+        return {
+          ok: false,
+          message: '请选择本地 .onnx 模型文件进行 SHA-256 校验与安装',
+          status: analysisScheduler.buildRuntimeStatus(settings.audio.ffmpegPath || null),
+        };
+      }
+      const res = mgr.verifyAndInstallLocalModel(modelId, localModelPath);
+      return {
+        ok: res.ok,
+        message: res.message,
+        status: analysisScheduler.buildRuntimeStatus(settings.audio.ffmpegPath || null),
+      };
+    }
+
+    case 'analysis:removeModel': {
+      const modelId = String(params.modelId) as 'beat_key_onnx' | 'demucs_stem_onnx';
+      analysisScheduler.getModelManager()?.removeModel(modelId);
+      const settings = db.getSettings();
+      return analysisScheduler.buildRuntimeStatus(settings.audio.ffmpegPath || null);
+    }
+
+    case 'analysis:renderPitchShift': {
+      const trackId = String(params.trackId);
+      const semitones = Math.max(-6, Math.min(6, Math.round(Number(params.semitones || 0))));
+      if (semitones === 0) {
+        return { ok: true, method: 'webaudio_fallback' as const, message: '原调无需重采样' };
+      }
+      const track = db.getTrackById(trackId);
+      if (!track?.filePath || !fs.existsSync(track.filePath)) {
+        return {
+          ok: false,
+          method: 'webaudio_fallback' as const,
+          message: '在线曲目或缺失本地文件，将使用实时前端变调兜底',
+        };
+      }
+      const settings = db.getSettings();
+      const pitchCacheDir = path.join(userDataDir, 'pitch-cache');
+      const res = await renderPitchShiftedWavWithFfmpeg({
+        inputPath: track.filePath,
+        semitones,
+        cacheDir: pitchCacheDir,
+        ffmpegPath: settings.audio.ffmpegPath || null,
+      });
+      if (res.ok && res.outputPath) {
+        await allowPathsInProtocol([res.outputPath]);
+        return {
+          ok: true,
+          outputPath: res.outputPath,
+          method: 'ffmpeg_rubberband' as const,
+          message: `FFmpeg librubberband ${semitones > 0 ? `+${semitones}` : semitones} 半音渲染完成`,
+        };
+      }
+      return {
+        ok: false,
+        method: 'webaudio_fallback' as const,
+        message: res.message || 'FFmpeg 变调不可用，回退至前端实时变调',
+      };
+    }
+
+    case 'hifi:resolveTrackSource': {
+      const trackId = String(params.trackId);
+      const track = db.getTrackById(trackId);
+      if (!track) return { ok: false, error: '曲目不存在' };
+      if (track.filePath && fs.existsSync(track.filePath)) {
+        return { ok: true, sourcePathOrUrl: track.filePath };
+      }
+      const settings = db.getSettings();
+      const resolved = await gateway.resolveStream(trackId, {
+        preferLocalLossless: settings.desktop.preferredLocalLossless,
+      });
+      if (resolved.url?.startsWith('local-priority://')) {
+        const localId = resolved.url.replace('local-priority://', '');
+        const localTrack = db.getTrackById(localId);
+        if (localTrack?.filePath && fs.existsSync(localTrack.filePath)) {
+          return { ok: true, sourcePathOrUrl: localTrack.filePath };
+        }
+      }
+      if (resolved.url && /^https?:\/\//i.test(resolved.url)) {
+        return { ok: true, sourcePathOrUrl: resolved.url };
+      }
+      return { ok: false, error: resolved.reason || '该曲目无法获取 Hi-Fi 音频流' };
+    }
+
     case 'shutdown': {
+      analysisScheduler?.dispose();
       await scanner?.closeAllWatchers();
       db?.close();
       return true;

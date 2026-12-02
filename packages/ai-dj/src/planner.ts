@@ -8,6 +8,7 @@ import type {
   ProviderId,
   QueueSnapshot,
   Track,
+  TrackBeatGrid,
 } from '@meloharbor/shared';
 import { parseAiIntentWithEngine } from './llm-client.js';
 import { runPlayabilityGate } from './playability-gate.js';
@@ -17,6 +18,8 @@ export interface AiDjStorePort {
   getTrackById(trackId: string): Track | null;
   getAcousticProfile(trackId: string): AcousticProfile | null;
   listAllAcousticProfiles(): Map<string, AcousticProfile>;
+  getTrackBeatGrid?(trackId: string): TrackBeatGrid | null;
+  listAllTrackBeatGrids?(): Map<string, TrackBeatGrid>;
   getQueueSnapshot(): QueueSnapshot;
   enqueueTracks(
     trackIds: string[],
@@ -28,6 +31,51 @@ export interface AiDjStorePort {
   removeQueueItemsByProposal(aiProposalId: string): QueueSnapshot;
   getAuthorizedProviders?: () => Promise<ProviderId[]> | ProviderId[];
   searchOnlineTracks?: (query: string) => Promise<Track[]>;
+}
+
+/**
+ * Camelot Wheel Harmonic Flow compatibility (1.0 / 0.85 / 0.70 / 0.40) + BPM smoothness.
+ */
+export function computeHarmonicFlowScore(
+  prevGrid: { camelotKey?: string | null; bpm?: number | null } | null,
+  candGrid: { camelotKey?: string | null; bpm?: number | null } | null
+): { keyCompat: number; bpmBonus: number; totalBonus: number } {
+  const parse = (code?: string | null): { num: number; letter: 'A' | 'B' } | null => {
+    if (!code) return null;
+    const m = /^(\d{1,2})\s*([AB])$/i.exec(code.trim());
+    if (!m) return null;
+    const num = Number(m[1]);
+    return num >= 1 && num <= 12 ? { num, letter: m[2].toUpperCase() as 'A' | 'B' } : null;
+  };
+
+  let keyCompat = 0.85;
+  const a = parse(prevGrid?.camelotKey);
+  const b = parse(candGrid?.camelotKey);
+  if (a && b) {
+    const rawDiff = Math.abs(a.num - b.num);
+    const ringDist = Math.min(rawDiff, 12 - rawDiff);
+    const sameMode = a.letter === b.letter;
+    if (ringDist === 0 || (ringDist === 1 && sameMode)) keyCompat = 1.0;
+    else if ((ringDist === 1 && !sameMode) || (ringDist === 2 && sameMode)) keyCompat = 0.85;
+    else if (ringDist <= 3) keyCompat = 0.7;
+    else keyCompat = 0.4;
+  }
+
+  let bpmBonus = 0;
+  if (prevGrid?.bpm && prevGrid.bpm > 0 && candGrid?.bpm && candGrid.bpm > 0) {
+    const ratio = candGrid.bpm / prevGrid.bpm;
+    const folded = Math.min(Math.abs(ratio - 1), Math.abs(ratio * 2 - 1), Math.abs(ratio * 0.5 - 1));
+    if (folded <= 0.06) bpmBonus = 0.22;
+    else if (folded <= 0.12) bpmBonus = 0.12;
+    else if (folded > 0.22) bpmBonus = -0.14;
+  }
+
+  const keyBonus = (keyCompat - 0.7) * 0.85; // +0.255 for 1.0, +0.1275 for 0.85, 0 for 0.7, -0.255 for 0.4
+  return {
+    keyCompat,
+    bpmBonus,
+    totalBonus: Math.round((keyBonus + bpmBonus) * 1000) / 1000,
+  };
 }
 
 function sourceBadgeForTrack(track: Track): string {
@@ -266,20 +314,27 @@ export class AiDjService {
     }
 
     const profileMap = this.store.listAllAcousticProfiles();
+    const beatGridMap = this.store.listAllTrackBeatGrids?.() ?? new Map<string, TrackBeatGrid>();
+    const currentBeatGrid = params.currentTrackId
+      ? (beatGridMap.get(params.currentTrackId) ?? this.store.getTrackBeatGrid?.(params.currentTrackId) ?? null)
+      : null;
     let candidates: AiCandidate[] = [];
 
     if (intent.kind === 'journey') {
       candidates = this.planJourneyCurve(
         gate.admitted,
         profileMap,
+        beatGridMap,
         intent,
-        currentProfile
+        currentProfile,
+        currentBeatGrid
       );
     } else {
       const scored = gate.admitted
         .map((track) => {
           const profile = profileMap.get(track.trackId) ?? null;
-          const score = scoreTrackForTarget(
+          const grid = beatGridMap.get(track.trackId) ?? null;
+          const baseScore = scoreTrackForTarget(
             track,
             profile,
             {
@@ -294,13 +349,29 @@ export class AiDjService {
             },
             currentProfile
           );
+          const harmonic = computeHarmonicFlowScore(
+            currentBeatGrid ?? (currentProfile ? { bpm: currentProfile.bpm } : null),
+            grid ?? (profile ? { bpm: profile.bpm } : null)
+          );
+          const score =
+            Math.round((baseScore + (intent.harmonicFlow || currentBeatGrid ? harmonic.totalBonus : 0)) * 1000) /
+            1000;
+          const harmonicNote =
+            currentBeatGrid && grid
+              ? ` · 谐波 ${currentBeatGrid.camelotKey}→${grid.camelotKey} (${Math.round(harmonic.keyCompat * 100)}%)`
+              : grid
+                ? ` · 调性 ${grid.camelotKey}`
+                : '';
           return {
             track,
             acoustic: profile,
             score,
-            reason: buildTrackReason(track, profile, intent, currentProfile),
+            reason: `${buildTrackReason(track, profile, intent, currentProfile)}${harmonicNote}`,
             sourceBadge: sourceBadgeForTrack(track),
             playabilityVerified: true,
+            camelotKey: grid?.camelotKey,
+            bpm: grid?.bpm ?? profile?.bpm,
+            harmonicScore: harmonic.keyCompat,
           };
         })
         .sort((a, b) => b.score - a.score)
@@ -309,16 +380,22 @@ export class AiDjService {
       candidates = scored;
     }
 
+    const envPrefix = intent.environmentAction
+      ? `【控场：${intent.environmentAction.summaryLabel}】`
+      : '';
+
     const summary =
       candidates.length === 0
-        ? '曲库中没有符合可播性门控的候选曲目（试听与无版权曲目已自动过滤）'
+        ? envPrefix
+          ? `${envPrefix}已就绪（当前曲库无额外符合门控的新曲目）`
+          : '曲库中没有符合可播性门控的候选曲目（试听与无版权曲目已自动过滤）'
         : intent.searchQuery
           ? matchedSearchCount > 0
-            ? `已从本地与${usedOnlineSearch ? '在线聚合平台' : '同步曲库'}精准找到 ${Math.min(matchedSearchCount, candidates.length)} 首「${intent.searchQuery}」相关可播曲目`
-            : `未在本地及已连接在线平台检索到「${intent.searchQuery}」，以下为您推荐最贴近的真实可播曲目`
+            ? `${envPrefix}已从本地与${usedOnlineSearch ? '在线聚合平台' : '同步曲库'}精准找到 ${Math.min(matchedSearchCount, candidates.length)} 首「${intent.searchQuery}」相关可播曲目`
+            : `${envPrefix}未在本地及已连接在线平台检索到「${intent.searchQuery}」，以下为您推荐最贴近的真实可播曲目`
           : intent.kind === 'journey'
-            ? `已按「${intent.curve === 'instrumental_fade' ? '渐入纯器乐' : intent.curve === 'energize' ? '渐进提神' : '平稳沉静'}」曲线规划 ${candidates.length} 首真实可播曲目`
-            : `已从本人真实可播曲库甄选 ${candidates.length} 首候选项，可在不打断当前歌曲的前提下 15 秒试听`;
+            ? `${envPrefix}已按「${intent.curve === 'instrumental_fade' ? '渐入纯器乐' : intent.curve === 'energize' ? '渐进提神' : '平稳沉静'} + Camelot 谐波顺接」规划 ${candidates.length} 首真实可播曲目`
+            : `${envPrefix}已从本人真实可播曲库甄选 ${candidates.length} 首候选项，可在不打断当前歌曲的前提下 15 秒试听`;
 
     const proposal: AiProposal = {
       proposalId: `prop_${crypto.randomUUID().slice(0, 12)}`,
@@ -331,6 +408,7 @@ export class AiDjService {
       filteredOutCount: gate.rejected.length,
       applied: false,
       undone: false,
+      environmentAction: intent.environmentAction,
     };
 
     this.proposals.set(proposal.proposalId, proposal);
@@ -340,8 +418,10 @@ export class AiDjService {
   private planJourneyCurve(
     admitted: Track[],
     profileMap: Map<string, AcousticProfile>,
+    beatGridMap: Map<string, TrackBeatGrid>,
     intent: AiIntent,
-    currentProfile: AcousticProfile | null
+    currentProfile: AcousticProfile | null,
+    currentBeatGrid: TrackBeatGrid | null
   ): AiCandidate[] {
     const steps = Math.min(intent.count, admitted.length);
     if (steps <= 0) return [];
@@ -361,6 +441,8 @@ export class AiDjService {
 
     const remaining = [...admitted];
     const picked: AiCandidate[] = [];
+    let anchorGrid: { camelotKey?: string | null; bpm?: number | null } | null =
+      currentBeatGrid ?? (currentProfile ? { bpm: currentProfile.bpm } : null);
 
     for (let step = 0; step < steps; step++) {
       const t = steps === 1 ? 1 : (step + 1) / steps;
@@ -369,10 +451,12 @@ export class AiDjService {
 
       let bestIdx = 0;
       let bestScore = -Infinity;
+      let bestHarmonicCompat = 0.85;
       for (let i = 0; i < remaining.length; i++) {
         const track = remaining[i];
         const profile = profileMap.get(track.trackId) ?? null;
-        const s = scoreTrackForTarget(
+        const grid = beatGridMap.get(track.trackId) ?? null;
+        const base = scoreTrackForTarget(
           track,
           profile,
           {
@@ -384,25 +468,43 @@ export class AiDjService {
           },
           currentProfile
         );
+        const harmonic = computeHarmonicFlowScore(
+          anchorGrid,
+          grid ?? (profile ? { bpm: profile.bpm } : null)
+        );
+        const s = Math.round((base + harmonic.totalBonus * 1.15) * 1000) / 1000;
         if (s > bestScore) {
           bestScore = s;
           bestIdx = i;
+          bestHarmonicCompat = harmonic.keyCompat;
         }
       }
 
       const [chosen] = remaining.splice(bestIdx, 1);
       const profile = profileMap.get(chosen.trackId) ?? null;
+      const grid = beatGridMap.get(chosen.trackId) ?? null;
+      const harmonicTag =
+        anchorGrid?.camelotKey && grid?.camelotKey
+          ? ` · 谐波 ${anchorGrid.camelotKey}→${grid.camelotKey}`
+          : grid?.camelotKey
+            ? ` · 调性 ${grid.camelotKey}`
+            : '';
       picked.push({
         track: chosen,
         acoustic: profile,
         score: bestScore,
-        reason: `第 ${step + 1}/${steps} 站 · ${buildTrackReason(chosen, profile, intent, currentProfile)}`,
+        reason: `第 ${step + 1}/${steps} 站 · ${buildTrackReason(chosen, profile, intent, currentProfile)}${harmonicTag}`,
         sourceBadge: sourceBadgeForTrack(chosen),
         playabilityVerified: true,
         stepIndex: step,
         targetEnergy: Math.round(targetEnergy * 100) / 100,
         targetVocalness: Math.round(targetVocalness * 100) / 100,
+        camelotKey: grid?.camelotKey,
+        bpm: grid?.bpm ?? profile?.bpm,
+        harmonicScore: bestHarmonicCompat,
       });
+
+      anchorGrid = grid ?? (profile ? { bpm: profile.bpm } : anchorGrid);
     }
 
     return picked;
