@@ -65,9 +65,13 @@ const ebConfig = {
     icon: iconIco,
     target: [
       { target: 'nsis', arch: ['x64'] },
+      { target: 'portable', arch: ['x64'] },
       { target: 'zip', arch: ['x64'] },
     ],
     artifactName: 'MeloHarbor-${version}-Windows-Portable.${ext}',
+  },
+  portable: {
+    artifactName: 'MeloHarbor-${version}-Portable.${ext}',
   },
   nsis: {
     oneClick: false,
@@ -106,9 +110,10 @@ if (res.status !== 0) {
   process.exit(res.status ?? 1);
 }
 
-// 5. Compute SHA-256 verification report for both deliverables
+// 5. Compute SHA-256 verification report for all three deliverables
 const artifacts = [
   'MeloHarbor-Setup-1.0.0.exe',
+  'MeloHarbor-1.0.0-Portable.exe',
   'MeloHarbor-1.0.0-Windows-Portable.zip',
 ];
 
