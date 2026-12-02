@@ -241,7 +241,12 @@ export class ProviderGateway {
     const provider = this.getProvider(providerId);
     const epochBefore = this.store.getAccountEpoch(providerId);
     const cred = await this.vault.getCredential(providerId);
-    const res = await provider.resolveStream(track.nativeId, cred, track.providerMeta);
+    const res = await provider.resolveStream(track.nativeId, cred, {
+      ...(track.providerMeta ?? {}),
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+    });
 
     if (this.store.getAccountEpoch(providerId) !== epochBefore) {
       return {
