@@ -338,9 +338,36 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
             { status: 200 }
           );
         }
-        // KuGou VIP check
+        // KuGou VIP check (Super VIP busi_vip detection!)
         if (url.includes('v1/get_union_vip')) {
-          return new Response(JSON.stringify({ status: 1, error_code: 0, data: { is_vip: 1, vip_type: 6 } }), { status: 200 });
+          return new Response(
+            JSON.stringify({
+              status: 1,
+              error_code: 0,
+              data: {
+                is_vip: 1,
+                vip_type: 6,
+                busi_vip: [
+                  { product_type: 'vip', is_vip: 1, vip_end_time: '2028-01-01 00:00:00' },
+                  { product_type: 'svip', is_vip: 1, vip_end_time: '2028-06-01 00:00:00' },
+                ],
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        // KuGou v5/url tracker stream resolution (verifying quality & pidversion!)
+        if (url.includes('/v5/url')) {
+          return new Response(
+            JSON.stringify({
+              status: 1,
+              error_code: 0,
+              bitRate: 999,
+              extName: 'flac',
+              url: ['http://fsandroid.kugou.com/v3/hash_kg_001/yp/full/test_quflac.flac'],
+            }),
+            { status: 200 }
+          );
         }
         // KuGou playlist list
         if (url.includes('v7/get_all_list')) {
@@ -366,13 +393,13 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
               data: {
                 songs: [
                   {
-                    hash: 'HASH_KG_001',
+                    hash: '48C685F679FFC7CF08B8A8341CA9DB44',
                     mixsongid: 9001,
                     name: '周杰伦 - 晴天',
                     albuminfo: { id: 77, name: '叶惠美' },
                     timelen: 269000,
                     trans_param: { union_cover: 'http://imge.kugou.com/stdmusic/{size}/yhm.jpg' },
-                    relate_goods: [{ hash: 'HASH_KG_001', level: 4, bitrate: 999 }],
+                    relate_goods: [{ hash: '857879479E698D729640A5716DC3E56F', level: 4, bitrate: 999 }],
                   },
                   {
                     hash: 'HASH_KG_002',
@@ -426,6 +453,7 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
       const kgSync = await gw.syncPlaylists('kugou');
       expect(kgSync.playlists.length).toBe(1);
       expect(kgSync.trackCount).toBe(2); // Both KuGou songs imported!
+      expect(kgSync.account.vipLabel).toBe('酷狗超级 VIP');
       // Verify live-critical KuGou gateway query params (preventing 20010 parameter rejection!)
       const v7Url = seenKugouUrls.find((u) => u.includes('v7/get_all_list')) || '';
       expect(v7Url).toContain('page=1');
@@ -433,6 +461,15 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
       expect(v7Url).toContain('uuid=');
       const vipUrl = seenKugouUrls.find((u) => u.includes('v1/get_union_vip')) || '';
       expect(vipUrl).toContain('busi_type=concept');
+
+      // Verify KuGou v5/url stream playback resolution sends `quality=flac` & `pidversion=3001` and returns full playable URL!
+      const kgStream = await gw.resolveStream('kugou:9001');
+      expect(kgStream.playability).toBe('playable');
+      expect(kgStream.url).toContain('https://fsandroid.kugou.com/');
+      expect(kgStream.audioSpec?.lossless).toBe(true);
+      const v5Url = seenKugouUrls.find((u) => u.includes('/v5/url')) || '';
+      expect(v5Url).toContain('quality=flac');
+      expect(v5Url).toContain('pidversion=3001');
 
       // Confirm BOTH NetEase AND KuGou tracks coexist completely in unified library!
       const all = db.listTracks().tracks;

@@ -6,6 +6,7 @@ import {
   Hand,
   Image as ImageIcon,
   ImagePlus,
+  ListMusic,
   Orbit,
   Repeat,
   RotateCcw,
@@ -70,6 +71,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const toggleAbLoopPoint = usePlayerStore((s) => s.toggleAbLoopPoint);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
+  const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
+  const setStageDirectoryOpen = usePlayerStore((s) => s.setStageDirectoryOpen);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [searchingLrc, setSearchingLrc] = useState(false);
@@ -225,7 +228,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           data-stage-ui="true"
           style={{
             width: '100%',
-            maxWidth: 1160,
+            maxWidth: 'min(1560px, 92vw)',
             height: '78%',
             display: 'grid',
             gridTemplateColumns: '1.22fr 0.95fr',
@@ -676,6 +679,15 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           onClick={() => setLyricPosterOpen(true)}
         >
           <ImageIcon size={13} /> 海报卡
+        </button>
+        <button
+          data-testid="stage-toolbar-directory-btn"
+          className={`mh-btn mh-btn-ghost ${stageDirectoryOpen ? 'mh-btn-active' : ''}`}
+          style={{ padding: '4px 9px', fontSize: 12 }}
+          onClick={() => setStageDirectoryOpen(!stageDirectoryOpen)}
+          title="展开/收起右侧歌曲目录"
+        >
+          <ListMusic size={13} color="var(--mh-accent-soft)" /> 目录
         </button>
         <button
           className="mh-btn mh-btn-ghost"
