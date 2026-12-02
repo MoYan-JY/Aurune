@@ -2,7 +2,7 @@ import type { AcousticProfile, AudioSettings, Track, TrackBeatGrid } from '@melo
 import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES } from '@meloharbor/shared';
 import { playbackClock } from './playbackClock';
 import { planAutomixTransition, type AutomixTransitionPlan } from './automixPlanner';
-import { createStemMixerNode } from './StemMixerWorklet';
+import { NativeStemMixerBus } from './StemMixerWorklet';
 import { SoundscapeMixer } from './SoundscapeMixer';
 
 export interface RealtimeAudioMetrics {
@@ -67,7 +67,7 @@ export class AudioCraftEngine {
   private activeDeckIdx: 0 | 1 = 0;
 
   private replayGainNode: GainNode | null = null;
-  private stemMixerNode: AudioWorkletNode | null = null;
+  private nativeStemBus: NativeStemMixerBus | null = null;
   private soundscapeMixer: SoundscapeMixer | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private masterGainNode: GainNode | null = null;
@@ -156,12 +156,18 @@ export class AudioCraftEngine {
     this.analyserNode = analyser;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-    // Chain: ReplayGain -> [StemMixerWorklet spliced async] -> EQ[0..9] -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
+    // Chain: ReplayGain -> NativeStemMixerBus -> EQ[0..9] -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
+    const nativeStemBus = new NativeStemMixerBus(ctx);
+    this.nativeStemBus = nativeStemBus;
+    const stemInitial = this.settings.stemMixer ?? DEFAULT_APP_SETTINGS.audio.stemMixer!;
+    nativeStemBus.applyConfig(Boolean(stemInitial.enabled), stemInitial.gains);
+
     const soundscapeInitial = this.settings.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
     const soundscape = new SoundscapeMixer(ctx, limiter, soundscapeInitial);
     this.soundscapeMixer = soundscape;
 
-    let prev: AudioNode = replayGain;
+    replayGain.connect(nativeStemBus.input);
+    let prev: AudioNode = nativeStemBus.output;
     for (const f of filters) {
       prev.connect(f);
       prev = f;
@@ -171,20 +177,6 @@ export class AudioCraftEngine {
     masterGain.connect(limiter);
     limiter.connect(analyser);
     analyser.connect(ctx.destination);
-
-    // Async splice AudioWorklet StemMixer right after ReplayGain without blocking playback start
-    void createStemMixerNode(ctx).then((node) => {
-      if (!node || !this.ctx || !this.replayGainNode || this.eqFilters.length === 0) return;
-      try {
-        this.replayGainNode.disconnect(this.eqFilters[0]);
-        this.replayGainNode.connect(node);
-        node.connect(this.eqFilters[0]);
-        this.stemMixerNode = node;
-        this.pushStemConfigToWorklet();
-      } catch {
-        // Fallback: keep direct replayGain -> EQ connection intact
-      }
-    });
 
     const makeDeck = (deckIndex: 0 | 1): DeckNodes => {
       const audio = new Audio();
@@ -232,22 +224,13 @@ export class AudioCraftEngine {
   }
 
   private pushStemConfigToWorklet(): void {
-    if (!this.stemMixerNode) return;
+    if (!this.nativeStemBus) return;
     const stem = this.settings.stemMixer ?? DEFAULT_APP_SETTINGS.audio.stemMixer!;
-    this.stemMixerNode.port.postMessage({
-      type: 'setConfig',
-      enabled: Boolean(stem.enabled),
-      gains: stem.gains,
-    });
+    this.nativeStemBus.applyConfig(Boolean(stem.enabled), stem.gains);
   }
 
   private bumpStemGeneration(): void {
-    if (!this.stemMixerNode) return;
     this.stemGenCounter += 1;
-    this.stemMixerNode.port.postMessage({
-      type: 'bumpGen',
-      gen: this.stemGenCounter,
-    });
   }
 
   public setCurrentBeatGrid(grid: TrackBeatGrid | null): void {
@@ -1050,7 +1033,7 @@ export class AudioCraftEngine {
     this.stopPreview(false);
     this.soundscapeMixer?.dispose();
     this.soundscapeMixer = null;
-    this.stemMixerNode = null;
+    this.nativeStemBus = null;
     if (this.decks) {
       for (const d of this.decks) {
         d.audio.pause();

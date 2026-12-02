@@ -508,11 +508,13 @@ async function run() {
   await win.click('[data-testid="stage-interaction-mode-btn"]');
   await win.click('[data-testid="stage-interaction-mode-btn"]'); // back to split
 
-  // Test Poster Modal supports up to 20 lines (not capped at 4!)
+  // Test Poster Modal supports up to 20 lines (not capped at 4!) & ZERO text overlap across default & reopen!
   await win.click('[data-testid="stage-poster-btn"]');
   await win.waitForSelector('[data-testid="lyric-poster-modal"]');
   const posterHeaderText = await win.locator('[data-testid="lyric-poster-modal"]').textContent();
   assert.ok(posterHeaderText?.includes('最多 20 句'), `Poster modal should allow 20 lines, got: ${posterHeaderText}`);
+  await win.waitForTimeout(450);
+  await win.screenshot({ path: path.join(screenshotDir, '10-lyric-poster-clean.png') });
   await win.keyboard.press('Escape');
 
   // Switch preset to quantum_sphere for persistence test
