@@ -16,10 +16,11 @@ export const SPATIAL_PRESET_CATALOG: Array<{
   { id: 'nebula_vortex', name: '星云漩涡', sub: '三臂鎏金星海' },
   { id: 'blackhole_accretion', name: '黑洞吸积盘', sub: '视界光环与引力透镜' },
   { id: 'cover_particles', name: '封面浮雕', sub: '专辑封面 3D 微粒韵律声浪' },
+  { id: 'star_waterfall', name: '三体三日', sub: '三日凌空引力环绕' },
+  { id: 'lyric_dissolve', name: '词粒消散', sub: '仅歌词 3D 粒子聚合消散' },
   { id: 'quantum_sphere', name: '量子球体', sub: '谐振球壳与能级环' },
   { id: 'dna_helix', name: '双螺旋星链', sub: '3D 量子生命螺旋' },
   { id: 'aurora_ribbon', name: '极光丝带', sub: '流动光幕丝绸' },
-  { id: 'star_waterfall', name: '星瀑流星雨', sub: '银河纵深光瀑' },
   { id: 'cyber_cube', name: '超立方矩阵', sub: '四维嵌套晶格与光核' },
   { id: 'tidal_ring', name: '星环轨道', sub: '土星核与三层尘环' },
   { id: 'sound_contour', name: '声波地形', sub: 'FFT 3D 发光波浪海' },
@@ -29,6 +30,7 @@ interface SpatialParticleUniverseProps {
   preset: StartidePreset;
   active: boolean;
   showLyricsIn3D: boolean;
+  particlesEnabled?: boolean;
   interactionMode: SpatialInteractionMode;
   transparentBg?: boolean;
   motion: number;
@@ -234,15 +236,15 @@ void main() {
   float driftZ = sin(uTime * 0.72 * uMotion + aSeed * 12.566) * 0.025;
   vec3 localPos = vec3(position.x + driftX, position.y + driftY, position.z + waveZ + driftZ);
 
-  // Subtle floating breath sway (and recede softly in Vinyl View so right-side sleeve never clashes!)
+  // Subtle floating breath sway; in Vinyl View gracefully glide LEFT so Cover Relief never overlaps the right-side Vinyl!
   float swayAng = sin(uTime * 0.26 * uMotion) * 0.05;
   float ca = cos(swayAng);
   float sa = sin(swayAng);
-  float vinylScale = mix(1.0, 0.88, uVinylFade);
+  float vinylScale = mix(1.0, 0.70, uVinylFade);
   vec3 pos = vec3(
-    (localPos.x * ca - localPos.z * sa) * vinylScale,
+    (localPos.x * ca - localPos.z * sa) * vinylScale - uVinylFade * 3.15,
     (localPos.y + sin(uTime * 0.48 * uMotion) * 0.035) * vinylScale,
-    localPos.x * sa + localPos.z * ca - 1.35 - uVinylFade * 2.2
+    localPos.x * sa + localPos.z * ca - 1.35 - uVinylFade * 1.15
   );
 
   // Interactive single-click 3D liquid shockwave radiating across the silk particle sheet
@@ -290,10 +292,239 @@ void main() {
   if (grain > 0.49) discard;
   float edge = smoothstep(0.49, 0.19, grain);
   vec3 col = vColor * (1.04 + vSparkle * 0.16);
-  float baseOpacity = mix(0.92, 0.22, uVinylFade);
+  float baseOpacity = mix(0.92, 0.56, uVinylFade);
   gl_FragColor = vec4(col, edge * frameAlpha * baseOpacity);
 }
 `;
+
+// Volumetric Three-Body Solar Corona Shader (glowing photosphere + turbulent plasma rays)
+const SOLAR_STAR_FRAG = `
+uniform float uTime;
+uniform float uBass;
+uniform float uPhase;
+uniform vec3 uColorCore;
+uniform vec3 uColorCorona;
+varying vec2 vUv;
+
+void main() {
+  vec2 p = (vUv - 0.5) * 2.0;
+  float r = length(p);
+  if (r > 1.0) discard;
+
+  float ang = atan(p.y, p.x);
+  float rays = 0.78
+    + 0.14 * sin(ang * 7.0 + uTime * 0.9 + uPhase)
+    + 0.08 * cos(ang * 13.0 - uTime * 1.35 + uPhase * 2.0);
+  float core = smoothstep(0.32, 0.04, r);
+  float photosphere = smoothstep(0.46, 0.18, r);
+  float corona = exp(-r * 3.1) * rays * (0.82 + uBass * 0.26);
+  float outerHalo = pow(smoothstep(1.0, 0.22, r), 2.4) * 0.36 * rays;
+
+  vec3 col = uColorCore * (core * 1.45 + photosphere * 0.65)
+    + uColorCorona * (corona * 1.15 + outerHalo);
+  float alpha = clamp(core + corona * 0.88 + outerHalo * 0.65, 0.0, 0.98) * smoothstep(1.0, 0.82, r);
+  gl_FragColor = vec4(col, alpha);
+}
+`;
+
+// Pure-Lyrics 3D Particle Dissolve & Coalesce Shader (ONLY lyrics rendered as 3D dispersing stardust!)
+const LYRIC_DISSOLVE_VERT = `
+attribute vec3 aScatter;
+attribute float aSeed;
+attribute vec3 aColor;
+uniform float uTime;
+uniform float uBass;
+uniform float uProgress; // -1 -> 0 assembling from dust; 0 steady legible calligraphy; 0 -> +1 windblown 3D dissolve!
+uniform float uPixelRatio;
+uniform float uViewportHeight;
+uniform float uXShift;
+varying vec3 vColor;
+varying float vAlpha;
+varying float vKeep;
+varying float vHeat;
+
+void main() {
+  if (aSeed < 0.0) {
+    vKeep = 0.0;
+    vAlpha = 0.0;
+    vColor = vec3(0.0);
+    vHeat = 0.0;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    return;
+  }
+  vKeep = 1.0;
+
+  vec3 pos = position;
+  pos.x += uXShift;
+  float alpha = 0.96;
+  float heat = 0.0;
+  float sizeMul = 1.0;
+
+  if (uProgress < -0.001) {
+    // Entering / coalescing from swirling stardust into razor-sharp lyrics
+    float raw = clamp(-uProgress, 0.0, 1.0);
+    float p = clamp((raw - aSeed * 0.26) / 0.74, 0.0, 1.0);
+    float ease = p * p * (3.0 - 2.0 * p);
+    float swirl = sin(p * 4.5 + aSeed * 12.0) * 0.22 * ease;
+    pos += aScatter * ease * 1.55 + vec3(swirl, -ease * 0.55, ease * 0.75);
+    alpha = (1.0 - ease * 0.94) * 0.96;
+    heat = ease * 0.65;
+    sizeMul = 1.0 + ease * 0.35;
+  } else if (uProgress > 0.001) {
+    // Outgoing windblown 3D stardust dissolve sweeping gracefully across the lyric!
+    float p = clamp((uProgress - aSeed * 0.34) / 0.66, 0.0, 1.0);
+    float pPow = pow(p, 1.32);
+    float curlX = sin(p * 5.6 + aSeed * 15.0 + position.y * 2.4) * 0.30 * p;
+    float curlY = cos(p * 4.2 + aSeed * 11.0 + position.x * 1.6) * 0.18 * p;
+    pos += aScatter * pPow * 2.75 + vec3(curlX, pPow * 1.18 + curlY, pPow * 1.15);
+    alpha = (1.0 - smoothstep(0.18, 1.0, p)) * 0.96;
+    heat = clamp(p * 1.25, 0.0, 1.0);
+    sizeMul = mix(1.0, 0.45, p) + sin(p * 3.14159) * 0.28;
+  } else {
+    // Steady singing hold: ultra-crisp legible particles with whisper-fine shimmer & delicate edge embers
+    float breath = sin(uTime * 2.1 + aSeed * 18.84);
+    float isEdgeEmber = step(0.93, fract(aSeed * 19.37));
+    float emberPhase = fract(uTime * 0.42 + aSeed * 7.13);
+    pos.x += breath * 0.004 + isEdgeEmber * emberPhase * aScatter.x * 0.55;
+    pos.y += cos(uTime * 1.8 + aSeed * 14.0) * 0.004 + isEdgeEmber * emberPhase * 0.48;
+    pos.z += isEdgeEmber * emberPhase * 0.25;
+    alpha = mix(0.97, (1.0 - emberPhase) * 0.75, isEdgeEmber);
+    heat = isEdgeEmber * emberPhase * 0.85;
+  }
+
+  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
+  float dist = max(1.6, -mvPosition.z);
+  float basePx = (0.032 / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
+  gl_PointSize = clamp(basePx * sizeMul * (1.0 + uBass * 0.12), 1.3, 8.2);
+  gl_Position = projectionMatrix * mvPosition;
+
+  vec3 emberCol = vec3(1.0, 0.82, 0.44);
+  vColor = mix(aColor * (1.05 + uBass * 0.14), emberCol, heat);
+  vAlpha = alpha;
+  vHeat = heat;
+}
+`;
+
+const LYRIC_DISSOLVE_FRAG = `
+varying vec3 vColor;
+varying float vAlpha;
+varying float vKeep;
+varying float vHeat;
+
+void main() {
+  if (vKeep < 0.5 || vAlpha <= 0.01) discard;
+  vec2 uv = gl_PointCoord - vec2(0.5);
+  float d = length(uv);
+  if (d > 0.5) discard;
+  float core = smoothstep(0.5, 0.10, d);
+  float hot = pow(smoothstep(0.28, 0.0, d), 2.0);
+  vec3 col = vColor + vec3(1.0, 0.98, 0.92) * hot * (0.45 + vHeat * 0.35);
+  gl_FragColor = vec4(col, core * vAlpha);
+}
+`;
+
+function getThreeBodySunPos(sunIdx: number, t: number, mot: number): [number, number, number] {
+  const m = Math.max(0.15, mot);
+  if (sunIdx === 0) {
+    // Sun Alpha: sweeping golden figure-8 orbit
+    const w = t * 0.34 * m;
+    return [3.95 * Math.cos(w), 1.55 * Math.sin(w * 2.0), -2.0 + 2.35 * Math.sin(w)];
+  }
+  if (sunIdx === 1) {
+    // Sun Beta: inclined cyan-blue main-sequence companion
+    const w = t * 0.42 * m + 2.094;
+    return [3.65 * Math.cos(w), 2.15 * Math.sin(w + 0.58), -2.0 + 2.55 * Math.sin(w)];
+  }
+  // Sun Gamma: counter-inclined crimson dwarf
+  const w = t * 0.28 * m + 4.189;
+  return [3.45 * Math.cos(w), -1.85 * Math.cos(w * 1.24), -2.0 + 2.25 * Math.sin(w)];
+}
+
+function sampleLyricTextToParticles(
+  text: string,
+  posArr: Float32Array,
+  scatterArr: Float32Array,
+  seedArr: Float32Array,
+  colArr: Float32Array,
+  maxCount: number,
+  accentHex: string,
+  lyricSize: number
+): void {
+  const clean = (text || '').trim();
+  seedArr.fill(-1);
+  if (!clean) return;
+
+  const W = 1280;
+  const H = 224;
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  let fontSize = Math.max(54, Math.min(108, Math.round(lyricSize * 1.62)));
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  while (ctx.measureText(clean).width > W - 96 && fontSize > 34) {
+    fontSize -= 4;
+    ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  }
+
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(clean, W / 2, H / 2);
+
+  const imgData = ctx.getImageData(0, 0, W, H).data;
+  const pixels: number[] = [];
+  for (let y = 0; y < H; y += 2) {
+    for (let x = 0; x < W; x += 2) {
+      if (imgData[(y * W + x) * 4 + 3] > 55) {
+        pixels.push(x, y);
+      }
+    }
+  }
+  const totalPixels = pixels.length / 2;
+  if (totalPixels === 0) return;
+
+  const [ar, ag, ab] = parseHexToRgb(accentHex);
+  const cr = ar / 255;
+  const cg = ag / 255;
+  const cb = ab / 255;
+
+  const take = Math.min(maxCount, totalPixels);
+  const step = totalPixels / take;
+  const worldW = 8.4;
+  const worldH = (H / W) * worldW;
+
+  for (let i = 0; i < take; i++) {
+    const pIdx = Math.min(totalPixels - 1, Math.floor(i * step)) * 2;
+    const px = pixels[pIdx];
+    const py = pixels[pIdx + 1];
+    const u = px / W;
+    const v = py / H;
+
+    const i3 = i * 3;
+    posArr[i3] = (u - 0.5) * worldW + (Math.random() - 0.5) * 0.012;
+    posArr[i3 + 1] = -(v - 0.5) * worldH + (Math.random() - 0.5) * 0.012;
+    posArr[i3 + 2] = 0.65 + (Math.random() - 0.5) * 0.04;
+
+    // Windblown rightward + upward buoyant 3D dispersion vector
+    scatterArr[i3] = 0.25 + (Math.random() - 0.28) * 1.15;
+    scatterArr[i3 + 1] = 0.35 + Math.random() * 1.05;
+    scatterArr[i3 + 2] = (Math.random() - 0.3) * 1.35;
+
+    // Left-to-right gentle stagger with organic noise
+    seedArr[i] = Math.max(0.001, Math.min(0.999, u * 0.64 + Math.random() * 0.36));
+
+    // Luminous warm-ivory to champagne-gold horizontal gradient
+    const mixAmt = Math.min(1, Math.max(0, (u - 0.2) * 1.15));
+    colArr[i3] = 1.0 * (1 - mixAmt * 0.35) + Math.min(1, cr + 0.14) * (mixAmt * 0.35);
+    colArr[i3 + 1] = 0.99 * (1 - mixAmt * 0.35) + Math.min(1, cg + 0.14) * (mixAmt * 0.35);
+    colArr[i3 + 2] = 0.96 * (1 - mixAmt * 0.35) + Math.min(1, cb + 0.12) * (mixAmt * 0.35);
+  }
+}
 
 interface LyricPlaneSlot {
   mesh: THREE.Mesh;
@@ -795,27 +1026,79 @@ function computeFormationTargets(
       else if (vFrac < 0.65) tmpCol.lerpColors(cAurora, cAccentLight, (vFrac - 0.25) / 0.4);
       else tmpCol.lerpColors(cAccentLight, cViolet, (vFrac - 0.65) / 0.35);
     } else if (preset === 'star_waterfall') {
-      // Sculptural Celestial Cascade: 5 graceful curved falling light ribbons pooling into a concentric starlight mirror!
-      if (i < count * 0.72) {
-        const stream = i % 5;
-        const streamX = (stream - 2) * 3.1;
-        const streamZ = -1.6 - Math.abs(stream - 2) * 0.75;
-        const localW = (Math.random() - 0.5) * (0.65 + (stream === 2 ? 0.35 : 0));
-        const fallT = Math.random(); // 0 = top crest, 1 = bottom pool
-        x = streamX + localW + Math.sin(fallT * Math.PI * 1.4 + stream) * 0.32;
-        y = 6.2 - fallT * 11.4;
-        z = streamZ + Math.sin(fallT * Math.PI * 0.6) * 1.45 + (Math.random() - 0.5) * 0.25;
-        tmpCol.lerpColors(cPure, stream % 2 === 0 ? cAccentLight : cIce, fallT * 0.75);
-      } else {
-        // Concentric rippling mist pool at base of cascade
-        const ring = (i % 6) + 1;
+      // THREE-BODY TRI-SOLAR ORBITAL SYSTEM (三体·三日环绕): 3 incandescent orbiting suns + sweeping 3D figure-8 trails + Trisolaris crystal planet!
+      const pCorona = count * 0.36;
+      const pTrail = count * 0.78;
+      const pPlanet = count * 0.92;
+      const cSunGold = new THREE.Color('#ffcf6b');
+      const cSunBlue = new THREE.Color('#80d4ff');
+      const cSunRed = new THREE.Color('#ff724c');
+
+      if (i < pCorona) {
+        // Dense coronal photosphere shells & flare prominences anchored on the 3 suns
+        const sunIdx = i % 3;
+        const [sx, sy, sz] = getThreeBodySunPos(sunIdx, 0, 1);
+        const baseR = sunIdx === 0 ? 0.88 : sunIdx === 1 ? 0.68 : 0.56;
+        const shellR = baseR * (0.45 + Math.pow(Math.random(), 0.72) * 0.95);
         const a = Math.random() * Math.PI * 2;
-        const r = ring * 1.25 + (Math.random() - 0.5) * 0.32;
-        x = Math.cos(a) * r * 1.35;
-        y = -5.1 + (Math.random() - 0.5) * 0.22;
-        z = Math.sin(a) * r * 0.65 - 1.5;
-        tmpCol.lerpColors(cPure, cAccent, ring / 6);
+        const phi = Math.acos(2 * Math.random() - 1);
+        x = sx + shellR * Math.sin(phi) * Math.cos(a);
+        y = sy + shellR * Math.cos(phi);
+        z = sz + shellR * Math.sin(phi) * Math.sin(a);
+        const sc = sunIdx === 0 ? cSunGold : sunIdx === 1 ? cSunBlue : cSunRed;
+        tmpCol.lerpColors(cPure, sc, Math.min(1, shellR / (baseR * 1.3)));
+      } else if (i < pTrail) {
+        // Sweeping luminous figure-8 / three-body orbital ribbons trailing behind each sun!
+        const sunIdx = i % 3;
+        const frac = (i - pCorona) / Math.max(1, pTrail - pCorona);
+        const [tx0, ty0, tz0] = getThreeBodySunPos(sunIdx, -frac * 5.2, 1);
+        const spread = 0.06 + frac * 0.28;
+        x = tx0 + (Math.random() - 0.5) * spread;
+        y = ty0 + (Math.random() - 0.5) * spread;
+        z = tz0 + (Math.random() - 0.5) * spread;
+        const sc = sunIdx === 0 ? cSunGold : sunIdx === 1 ? cSunBlue : cSunRed;
+        tmpCol.lerpColors(cPure, sc, 0.35 + frac * 0.6);
+      } else if (i < pPlanet) {
+        // Trisolaris planet + fine tilted golden ring orbiting the shared gravitational center
+        const localIdx = i - pTrail;
+        const localTotal = Math.max(1, pPlanet - pTrail);
+        if (localIdx < localTotal * 0.55) {
+          const idx = localIdx / (localTotal * 0.55);
+          const phi = Math.acos(1 - 2 * idx);
+          const theta = Math.PI * (1 + Math.sqrt(5)) * localIdx;
+          const r = 0.44;
+          x = r * Math.sin(phi) * Math.cos(theta);
+          y = r * Math.cos(phi);
+          z = r * Math.sin(phi) * Math.sin(theta) - 2.0;
+          tmpCol.lerpColors(cIce, cPure, 0.45);
+        } else {
+          const ang = Math.random() * Math.PI * 2;
+          const r = 0.68 + Math.random() * 0.44;
+          const lx = Math.cos(ang) * r;
+          const ly = (Math.random() - 0.5) * 0.03;
+          const lz = Math.sin(ang) * r;
+          const [ry, rz] = rotatePointX(ly, lz, 0.62);
+          x = lx;
+          y = ry;
+          z = rz - 2.0;
+          tmpCol.lerpColors(cAccent, cPure, 0.5);
+        }
+      } else {
+        // Subtle deep gravitational stardust halo
+        const r = 4.6 + Math.random() * 4.4;
+        const a = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        x = r * Math.sin(phi) * Math.cos(a);
+        y = r * Math.cos(phi) * 0.72;
+        z = r * Math.sin(phi) * Math.sin(a) - 2.0;
+        tmpCol.lerpColors(cAccentDeep, cAccentLight, Math.random());
       }
+    } else if (preset === 'lyric_dissolve') {
+      // Background formation stays quiescent (hidden during lyric_dissolve mode)
+      x = 0;
+      y = 0;
+      z = -20;
+      tmpCol.copy(cAccent);
     } else if (preset === 'cyber_cube') {
       // ARCHITECTURAL 4D TESSERACT SANCTUARY (triple nested golden-ratio cubes + vertex light-beads + subtle crystal face lattice + equatorial calibration ring!)
       const p0 = count * 0.28; // Outer cube crisp double-rail edges
@@ -1008,6 +1291,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
   preset,
   active,
   showLyricsIn3D,
+  particlesEnabled = true,
   interactionMode,
   transparentBg = false,
   motion,
@@ -1021,6 +1305,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
   const propsRef = useRef({
     preset,
     showLyricsIn3D,
+    particlesEnabled,
     interactionMode,
     transparentBg,
     motion,
@@ -1030,6 +1315,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
   propsRef.current = {
     preset,
     showLyricsIn3D,
+    particlesEnabled,
     interactionMode,
     transparentBg,
     motion,
@@ -1282,7 +1568,134 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     blackholeCoreGroup.add(bhDiskMesh);
     disposables.push(bhCoreGeo, bhCoreMat, bhDiskGeo, bhDiskMat);
 
-    // Subtle accent orbital ring (hidden during blackhole & cover_particles so those stay ultra crisp!)
+    // 2C. Three-Body Tri-Solar Volumetric Glowing Suns + Tilted Gravitational Orbit Guides!
+    const threeBodyGroup = new THREE.Group();
+    threeBodyGroup.visible =
+      propsRef.current.particlesEnabled && propsRef.current.preset === 'star_waterfall';
+    particleGroup.add(threeBodyGroup);
+
+    const sunSpecs: Array<{
+      size: number;
+      core: string;
+      corona: string;
+      phase: number;
+      ringRadius: number;
+      tiltX: number;
+      tiltY: number;
+    }> = [
+      { size: 2.85, core: '#fff9e6', corona: '#ffb03a', phase: 0.0, ringRadius: 4.15, tiltX: 1.15, tiltY: 0.24 },
+      { size: 2.30, core: '#f0fbff', corona: '#56b8ff', phase: 2.1, ringRadius: 3.85, tiltX: 0.72, tiltY: -0.52 },
+      { size: 1.98, core: '#fff1e6', corona: '#ff643c', phase: 4.2, ringRadius: 3.55, tiltX: 1.48, tiltY: 0.68 },
+    ];
+    const sunMeshes: THREE.Mesh[] = [];
+    for (const spec of sunSpecs) {
+      const sGeo = new THREE.PlaneGeometry(spec.size, spec.size);
+      const sMat = new THREE.ShaderMaterial({
+        vertexShader: BLACKHOLE_CORE_VERT,
+        fragmentShader: SOLAR_STAR_FRAG,
+        uniforms: {
+          uTime: sharedUniforms.uTime,
+          uBass: sharedUniforms.uBass,
+          uPhase: { value: spec.phase },
+          uColorCore: { value: new THREE.Color(spec.core) },
+          uColorCorona: { value: new THREE.Color(spec.corona) },
+        },
+        transparent: true,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+      });
+      const sMesh = new THREE.Mesh(sGeo, sMat);
+      sMesh.renderOrder = 5;
+      threeBodyGroup.add(sMesh);
+      sunMeshes.push(sMesh);
+      disposables.push(sGeo, sMat);
+
+      const orbitGeo = new THREE.TorusGeometry(spec.ringRadius, 0.0055, 6, 128);
+      const orbitMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(spec.corona),
+        transparent: true,
+        opacity: 0.16,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const orbitMesh = new THREE.Mesh(orbitGeo, orbitMat);
+      orbitMesh.position.set(0, 0, -2.0);
+      orbitMesh.rotation.set(spec.tiltX, spec.tiltY, 0);
+      threeBodyGroup.add(orbitMesh);
+      disposables.push(orbitGeo, orbitMat);
+    }
+
+    // Precompute deterministic per-particle local offsets for Three-Body corona & Trisolaris planet so orbits never jitter
+    const threeBodySeedA = new Float32Array(count);
+    const threeBodySeedB = new Float32Array(count);
+    const threeBodySeedR = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      threeBodySeedA[i] = Math.random() * Math.PI * 2;
+      threeBodySeedB[i] = Math.acos(2 * Math.random() - 1);
+      threeBodySeedR[i] = 0.42 + Math.pow(Math.random(), 0.75) * 0.92;
+    }
+
+    // 2D. Pure-Lyrics 3D Particle Dissolve Dual-Buffer System (ONLY lyrics as coalescing/dissolving 3D stardust!)
+    const dissolveMaxPts = qualityTier === 'ultra' ? 11500 : qualityTier === 'balanced' ? 6500 : 3200;
+    interface DissolveBufferSlot {
+      points: THREE.Points;
+      geo: THREE.BufferGeometry;
+      mat: THREE.ShaderMaterial;
+      posArr: Float32Array;
+      scatterArr: Float32Array;
+      seedArr: Float32Array;
+      colArr: Float32Array;
+      progress: number;
+      mode: 'idle' | 'entering' | 'steady' | 'dissolving';
+    }
+    const dissolveSlots: DissolveBufferSlot[] = [];
+    for (let s = 0; s < 2; s++) {
+      const posArr = new Float32Array(dissolveMaxPts * 3);
+      const scatterArr = new Float32Array(dissolveMaxPts * 3);
+      const seedArr = new Float32Array(dissolveMaxPts).fill(-1);
+      const colArr = new Float32Array(dissolveMaxPts * 3);
+      const dGeo = new THREE.BufferGeometry();
+      dGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+      dGeo.setAttribute('aScatter', new THREE.BufferAttribute(scatterArr, 3));
+      dGeo.setAttribute('aSeed', new THREE.BufferAttribute(seedArr, 1));
+      dGeo.setAttribute('aColor', new THREE.BufferAttribute(colArr, 3));
+      const dMat = new THREE.ShaderMaterial({
+        vertexShader: LYRIC_DISSOLVE_VERT,
+        fragmentShader: LYRIC_DISSOLVE_FRAG,
+        uniforms: {
+          uTime: sharedUniforms.uTime,
+          uBass: sharedUniforms.uBass,
+          uProgress: { value: 0 },
+          uPixelRatio: sharedUniforms.uPixelRatio,
+          uViewportHeight: { value: container.clientHeight || window.innerHeight },
+          uXShift: { value: 0 },
+        },
+        transparent: true,
+        depthTest: false,
+        depthWrite: false,
+      });
+      const pts = new THREE.Points(dGeo, dMat);
+      pts.renderOrder = 22;
+      pts.visible = false;
+      lyricsGroup.add(pts);
+      disposables.push(dGeo, dMat);
+      dissolveSlots.push({
+        points: pts,
+        geo: dGeo,
+        mat: dMat,
+        posArr,
+        scatterArr,
+        seedArr,
+        colArr,
+        progress: 0,
+        mode: 'idle',
+      });
+    }
+    let activeDissolveSlot = 0;
+    let lastDissolveTextKey = '';
+
+    // Subtle accent orbital ring (hidden during blackhole, three-body, cover_particles & lyric_dissolve!)
     const ringGeo1 = new THREE.TorusGeometry(6.5, 0.0045, 8, 128);
     const ringMat1 = new THREE.MeshBasicMaterial({
       color: new THREE.Color(propsRef.current.themeAccent || '#e6c37a'),
@@ -1365,11 +1778,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     sleeveTexture.needsUpdate = true;
 
     // Explicit renderOrder + depthWrite:false + depthTest:false prevents BOTH diagonal particle slicing AND transparent corner cutout artifacts!
+    // Sleek, balanced LP vinyl proportions (slender black groove ring + generous center cover label tucked gracefully behind sleeve!)
     const vinylDiscGroup = new THREE.Group();
-    vinylDiscGroup.position.set(1.22, 0, -0.05);
+    vinylDiscGroup.position.set(0.72, 0, -0.05);
     vinylGroup.add(vinylDiscGroup);
 
-    const discBodyGeo = new THREE.RingGeometry(0.68, 1.82, 72);
+    const discBodyGeo = new THREE.RingGeometry(0.78, 1.54, 72);
     const discBodyMat = new THREE.MeshBasicMaterial({
       color: 0x0d0c0a,
       transparent: true,
@@ -1382,11 +1796,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     discBodyMesh.renderOrder = 11;
     vinylDiscGroup.add(discBodyMesh);
 
-    const grooveGeo = new THREE.RingGeometry(1.12, 1.15, 72);
+    const grooveGeo = new THREE.RingGeometry(0.98, 1.005, 72);
     const grooveMat = new THREE.MeshBasicMaterial({
-      color: 0x7c6f56,
+      color: 0x8b7c5e,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.36,
       depthTest: false,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -1395,16 +1809,21 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     grooveMesh1.renderOrder = 12;
     vinylDiscGroup.add(grooveMesh1);
 
-    const grooveGeo2 = new THREE.RingGeometry(1.48, 1.51, 72);
+    const grooveGeo2 = new THREE.RingGeometry(1.18, 1.205, 72);
     const grooveMesh2 = new THREE.Mesh(grooveGeo2, grooveMat);
     grooveMesh2.renderOrder = 12;
     vinylDiscGroup.add(grooveMesh2);
 
-    const discRimGeo = new THREE.TorusGeometry(1.83, 0.018, 12, 96);
+    const grooveGeo3 = new THREE.RingGeometry(1.37, 1.395, 72);
+    const grooveMesh3 = new THREE.Mesh(grooveGeo3, grooveMat);
+    grooveMesh3.renderOrder = 12;
+    vinylDiscGroup.add(grooveMesh3);
+
+    const discRimGeo = new THREE.TorusGeometry(1.55, 0.015, 12, 96);
     const discRimMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(propsRef.current.themeAccent || '#e6c37a'),
       transparent: true,
-      opacity: 0.52,
+      opacity: 0.56,
       blending: THREE.AdditiveBlending,
       depthTest: false,
       depthWrite: false,
@@ -1413,7 +1832,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     discRim.renderOrder = 12;
     vinylDiscGroup.add(discRim);
 
-    const centerLabelGeo = new THREE.CircleGeometry(0.7, 48);
+    const centerLabelGeo = new THREE.CircleGeometry(0.81, 48);
     const centerLabelMat = new THREE.MeshBasicMaterial({
       map: sleeveTexture,
       transparent: true,
@@ -1426,7 +1845,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     centerLabel.renderOrder = 13;
     vinylDiscGroup.add(centerLabel);
 
-    const sleeveGeo = new THREE.PlaneGeometry(3.95, 3.95);
+    const sleeveGeo = new THREE.PlaneGeometry(3.92, 3.92);
     const sleeveMat = new THREE.MeshBasicMaterial({
       map: sleeveTexture,
       transparent: true,
@@ -1447,6 +1866,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       discBodyMat,
       grooveGeo,
       grooveGeo2,
+      grooveGeo3,
       grooveMat,
       discRimGeo,
       discRimMat,
@@ -1664,6 +2084,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       camera.updateProjectionMatrix();
       renderer.setSize(w, h);
       coverReliefUniforms.uViewportHeight.value = h;
+      for (const ds of dissolveSlots) {
+        ds.mat.uniforms.uViewportHeight.value = h;
+      }
     };
     window.addEventListener('resize', onResize);
 
@@ -1774,6 +2197,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     let activePreset = propsRef.current.preset;
     let activeAccent = propsRef.current.themeAccent;
+    let prevActiveLineIdx = -999;
+    let prevTrackIdForLyrics = '';
+    let lineShiftProgress = 1;
+    let lineShiftDir = 1;
     let rafId = 0;
     let lastRender = 0;
     const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
@@ -1790,6 +2217,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       const {
         preset: wantPreset,
         showLyricsIn3D: wantLyrics,
+        particlesEnabled: showBgParticles,
         transparentBg: isTransBg,
         motion: mot,
         coverImageUrl: curCover,
@@ -1797,7 +2225,6 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       } = propsRef.current;
 
       renderer.setClearColor(0x000000, isTransBg ? 0 : 1);
-      bgPoints.visible = !isTransBg;
 
       const storeState = usePlayerStore.getState();
       const curTitle = storeState.currentTrack?.title || 'MeloHarbor';
@@ -1818,19 +2245,28 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           computeFormationTargets(activePreset, count, targetPos, targetCol, curAccent);
           syncCoverVisuals(curCover, curTitle, curArtist, curAccent, false);
         }
+        if (activePreset === 'lyric_dissolve') {
+          lastDissolveTextKey = '';
+        }
       } else {
         syncCoverVisuals(curCover, curTitle, curArtist, curAccent, false);
       }
 
       blackholeUniforms.uTransparentBg.value = isTransBg ? 1 : 0;
 
-      // Toggle dedicated Black Hole singularity, Ultra-HD 36k Cover Relief, and orbital guide ring cleanly
+      // Toggle Black Hole, Three-Body Suns, Cover Relief, Pure-Lyric Dissolve & Global 3D Particle Switch cleanly!
       const isBlackhole = activePreset === 'blackhole_accretion';
       const isCoverRelief = activePreset === 'cover_particles';
-      blackholeCoreGroup.visible = isBlackhole;
-      coverReliefCloud.visible = isCoverRelief;
-      mainCloud.visible = !isCoverRelief;
-      ring1.visible = !isBlackhole && !isCoverRelief;
+      const isThreeBody = activePreset === 'star_waterfall';
+      const isLyricDissolve = activePreset === 'lyric_dissolve';
+      const renderBgField = Boolean(showBgParticles) && !isLyricDissolve;
+
+      bgPoints.visible = !isTransBg && renderBgField;
+      blackholeCoreGroup.visible = renderBgField && isBlackhole;
+      threeBodyGroup.visible = renderBgField && isThreeBody;
+      coverReliefCloud.visible = renderBgField && isCoverRelief;
+      mainCloud.visible = renderBgField && !isCoverRelief;
+      ring1.visible = renderBgField && !isBlackhole && !isCoverRelief && !isThreeBody;
       coverReliefUniforms.uMotion.value = mot;
 
       // Switch blending smoothly so album cover particles display true vibrant colors!
@@ -1874,135 +2310,169 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       sharedUniforms.uBass.value = audio.bass;
       coverReliefUniforms.uMid.value = audio.mid;
 
-      if (isBlackhole) {
+      if (renderBgField && isBlackhole) {
         const corePulse = 1 + audio.bass * 0.04;
         bhCoreMesh.scale.setScalar(corePulse);
         bhDiskMesh.scale.setScalar(1 + audio.bass * 0.055);
       }
 
-      // Animate 10 Sculptural Formations smoothly & calmly
-      const posAttr = mainGeo.getAttribute('position') as THREE.BufferAttribute;
-      const colAttr = mainGeo.getAttribute('aColor') as THREE.BufferAttribute;
+      // Live Three-Body Tri-Solar Orbital Choreography (3 real-time glowing suns!)
+      const liveSunPos: Array<[number, number, number]> = [
+        getThreeBodySunPos(0, t, mot),
+        getThreeBodySunPos(1, t, mot),
+        getThreeBodySunPos(2, t, mot),
+      ];
+      if (renderBgField && isThreeBody) {
+        const invParentQ = particleGroup.quaternion.clone().invert().multiply(camera.quaternion);
+        for (let s = 0; s < 3; s++) {
+          const [sx, sy, sz] = liveSunPos[s];
+          sunMeshes[s].position.set(sx, sy, sz);
+          sunMeshes[s].quaternion.copy(invParentQ);
+          sunMeshes[s].scale.setScalar(1 + audio.bass * 0.1 + Math.sin(t * 1.4 + s * 2.1) * 0.04);
+        }
+      }
 
-      const isContour = activePreset === 'sound_contour';
-      const isWaterfall = activePreset === 'star_waterfall';
-      const isAurora = activePreset === 'aurora_ribbon';
-      const isCube = activePreset === 'cyber_cube';
-      const isDna = activePreset === 'dna_helix';
+      // Skip heavy 10,000-particle CPU update whenever background particles are OFF or hidden!
+      if (mainCloud.visible) {
+        const posAttr = mainGeo.getAttribute('position') as THREE.BufferAttribute;
+        const colAttr = mainGeo.getAttribute('aColor') as THREE.BufferAttribute;
 
-      const spinSpeed = isBlackhole
-        ? 0.075 * mot
-        : isDna
-          ? 0.042 * mot
-          : isCube
-            ? 0.036 * mot
-            : activePreset === 'nebula_vortex'
-              ? 0.024 * mot
-              : 0.022 * mot;
+        const isContour = activePreset === 'sound_contour';
+        const isAurora = activePreset === 'aurora_ribbon';
+        const isCube = activePreset === 'cyber_cube';
+        const isDna = activePreset === 'dna_helix';
 
-      const sharedAng = t * spinSpeed;
-      const sharedCa = Math.cos(sharedAng);
-      const sharedSa = Math.sin(sharedAng);
-      const unifiedPulse = 1 + audio.bass * 0.05 + Math.sin(t * 0.35 * mot) * 0.01;
-      const coverSwayAng = Math.sin(t * 0.28 * mot) * 0.14;
-      const coverCa = Math.cos(coverSwayAng);
-      const coverSa = Math.sin(coverSwayAng);
+        const spinSpeed = isBlackhole
+          ? 0.075 * mot
+          : isDna
+            ? 0.042 * mot
+            : isCube
+              ? 0.036 * mot
+              : activePreset === 'nebula_vortex'
+                ? 0.024 * mot
+                : 0.022 * mot;
 
-      for (let i = 0; i < count; i++) {
-        const i3 = i * 3;
-        let tx = targetPos[i3];
-        let ty = targetPos[i3 + 1];
-        let tz = targetPos[i3 + 2];
+        const sharedAng = t * spinSpeed;
+        const sharedCa = Math.cos(sharedAng);
+        const sharedSa = Math.sin(sharedAng);
+        const unifiedPulse = 1 + audio.bass * 0.05 + Math.sin(t * 0.35 * mot) * 0.01;
+        const pCorona = count * 0.36;
+        const pTrail = count * 0.78;
+        const pPlanet = count * 0.92;
+        const planetAng = t * 0.52 * Math.max(0.2, mot);
+        const planetCx = Math.cos(planetAng) * 1.25;
+        const planetCy = Math.sin(planetAng * 1.3) * 0.45;
+        const planetCz = -2.0 + Math.sin(planetAng) * 1.15;
 
-        if (isCoverRelief) {
-          // Keep Album Cover facing the viewer cleanly with gentle living 3D breathing sway!
-          const cz = tz + 1.4;
-          const rx = tx * coverCa - cz * coverSa;
-          const rz = tx * coverSa + cz * coverCa - 1.4;
-          tx = rx;
-          ty = ty + Math.sin(t * 0.5) * 0.04;
-          tz = rz + audio.bass * 0.18;
-        } else if (isWaterfall) {
-          if (i < count * 0.72) {
-            const fallSpeed = (0.52 + (i % 5) * 0.08 + audio.energy * 0.32) * mot;
-            let fy = ty - ((t * fallSpeed + pPhases[i] * 1.8) % 11.4);
-            if (fy < -5.2) fy += 11.4;
-            ty = fy;
-            tx += Math.sin(t * 0.35 + pPhases[i]) * 0.08;
+        for (let i = 0; i < count; i++) {
+          const i3 = i * 3;
+          let tx = targetPos[i3];
+          let ty = targetPos[i3 + 1];
+          let tz = targetPos[i3 + 2];
+
+          if (isThreeBody) {
+            if (i < pCorona) {
+              // Live coronal photosphere shell riding around each of the 3 orbiting suns
+              const sunIdx = i % 3;
+              const [sx, sy, sz] = liveSunPos[sunIdx];
+              const baseR = (sunIdx === 0 ? 0.88 : sunIdx === 1 ? 0.68 : 0.56) * (1 + audio.bass * 0.14);
+              const r = baseR * threeBodySeedR[i];
+              const a = threeBodySeedA[i] + t * (0.45 + sunIdx * 0.15) * mot;
+              const phi = threeBodySeedB[i];
+              tx = sx + r * Math.sin(phi) * Math.cos(a);
+              ty = sy + r * Math.cos(phi);
+              tz = sz + r * Math.sin(phi) * Math.sin(a);
+            } else if (i < pTrail) {
+              // Sweeping luminous orbital light ribbon trailing behind each moving sun
+              const sunIdx = i % 3;
+              const frac = (i - pCorona) / Math.max(1, pTrail - pCorona);
+              const lag = frac * 5.2;
+              const [rx, ry, rz] = getThreeBodySunPos(sunIdx, t - lag, mot);
+              const wisp = (0.04 + frac * 0.24) * Math.sin(pPhases[i] * 3.1 + t * 0.6);
+              tx = rx + wisp;
+              ty = ry + Math.cos(pPhases[i] * 2.7) * (0.04 + frac * 0.2);
+              tz = rz + Math.sin(pPhases[i] * 1.9) * (0.04 + frac * 0.2);
+            } else if (i < pPlanet) {
+              // Orbiting Trisolaris crystal planet + tilted ring in the gravitational center
+              tx = targetPos[i3] + planetCx;
+              ty = targetPos[i3 + 1] + planetCy;
+              tz = (targetPos[i3 + 2] + 2.0) + planetCz;
+            } else {
+              // Slow majestic cosmic background rotation
+              const cz = tz + 2.0;
+              tx = tx * sharedCa - cz * sharedSa;
+              tz = tx * sharedSa + cz * sharedCa - 2.0;
+            }
+          } else if (isAurora) {
+            ty += Math.sin(tx * 0.38 + t * 0.28 * mot + pPhases[i] * 0.2) * (0.28 + audio.mid * 0.42);
+            tz += Math.cos(tx * 0.26 - t * 0.2 * mot) * (0.34 + audio.bass * 0.38);
+          } else if (isContour) {
+            const binIdx = Math.min(180, Math.floor((Math.abs(tx) / 9) * 140));
+            const fft = (audio.bins[binIdx] ?? 0) / 255;
+            ty +=
+              Math.sin(tx * 0.45 + t * 0.3 * mot) * Math.cos(tz * 0.42 - t * 0.22 * mot) * (0.26 + audio.bass * 0.45) +
+              fft * 1.15;
+          } else if (isDna) {
+            const ry = ty * sharedCa - (tz + 1.8) * sharedSa;
+            const rz = ty * sharedSa + (tz + 1.8) * sharedCa - 1.8;
+            ty = ry * (1 + audio.bass * 0.05);
+            tz = rz;
+          } else if (isBlackhole) {
+            if (i >= count * 0.14 && i < count * 0.76) {
+              const cz = tz + 1.4;
+              const rPlane = Math.hypot(tx, cz);
+              const ang = t * spinSpeed * (0.42 + 0.72 / (1 + rPlane * 0.45));
+              const ca = Math.cos(ang);
+              const sa = Math.sin(ang);
+              const rx = tx * ca - cz * sa;
+              const rz = tx * sa + cz * ca - 1.4;
+              tx = rx * unifiedPulse;
+              ty = ty * unifiedPulse;
+              tz = rz;
+            } else {
+              tx *= unifiedPulse;
+              ty *= unifiedPulse;
+            }
           } else {
-            // Subtle breathing ripple in the starlight mist pool
-            const rPool = Math.hypot(tx, tz + 1.5);
-            ty += Math.sin(rPool * 1.6 - t * 1.4 * mot) * (0.06 + audio.bass * 0.14);
-          }
-        } else if (isAurora) {
-          ty += Math.sin(tx * 0.38 + t * 0.28 * mot + pPhases[i] * 0.2) * (0.28 + audio.mid * 0.42);
-          tz += Math.cos(tx * 0.26 - t * 0.2 * mot) * (0.34 + audio.bass * 0.38);
-        } else if (isContour) {
-          const binIdx = Math.min(180, Math.floor((Math.abs(tx) / 9) * 140));
-          const fft = (audio.bins[binIdx] ?? 0) / 255;
-          ty +=
-            Math.sin(tx * 0.45 + t * 0.3 * mot) * Math.cos(tz * 0.42 - t * 0.22 * mot) * (0.26 + audio.bass * 0.45) +
-            fft * 1.15;
-        } else if (isDna) {
-          const ry = ty * sharedCa - (tz + 1.8) * sharedSa;
-          const rz = ty * sharedSa + (tz + 1.8) * sharedCa - 1.8;
-          ty = ry * (1 + audio.bass * 0.05);
-          tz = rz;
-        } else if (isBlackhole) {
-          // Swirl the multi-arm accretion disk (14%..76%) with gentle Keplerian shear; keep photon ring & Einstein arches aligned!
-          if (i >= count * 0.14 && i < count * 0.76) {
-            const cz = tz + 1.4;
-            const rPlane = Math.hypot(tx, cz);
-            const ang = t * spinSpeed * (0.42 + 0.72 / (1 + rPlane * 0.45));
-            const ca = Math.cos(ang);
-            const sa = Math.sin(ang);
-            const rx = tx * ca - cz * sa;
-            const rz = tx * sa + cz * ca - 1.4;
+            const zCenter = activePreset === 'nebula_vortex' ? -2.2 : activePreset === 'cyber_cube' ? -1.8 : -1.6;
+            const cz = tz - zCenter;
+            const rx = tx * sharedCa - cz * sharedSa;
+            const rz = tx * sharedSa + cz * sharedCa + zCenter;
             tx = rx * unifiedPulse;
             ty = ty * unifiedPulse;
             tz = rz;
-          } else {
-            tx *= unifiedPulse;
-            ty *= unifiedPulse;
           }
-        } else {
-          // Coherent solid-body rotation around each formation's center so shapes stay crisp & sculptural!
-          const zCenter = activePreset === 'nebula_vortex' ? -2.2 : activePreset === 'cyber_cube' ? -1.8 : -1.6;
-          const cz = tz - zCenter;
-          const rx = tx * sharedCa - cz * sharedSa;
-          const rz = tx * sharedSa + cz * sharedCa + zCenter;
-          tx = rx * unifiedPulse;
-          ty = ty * unifiedPulse;
-          tz = rz;
+
+          const stiffness = isThreeBody ? 0.14 : 0.055;
+          const damping = isThreeBody ? 0.78 : 0.85;
+          velPos[i3] += (tx - curPos[i3]) * stiffness;
+          velPos[i3 + 1] += (ty - curPos[i3 + 1]) * stiffness;
+          velPos[i3 + 2] += (tz - curPos[i3 + 2]) * stiffness;
+
+          velPos[i3] *= damping;
+          velPos[i3 + 1] *= damping;
+          velPos[i3 + 2] *= damping;
+
+          curPos[i3] += velPos[i3];
+          curPos[i3 + 1] += velPos[i3 + 1];
+          curPos[i3 + 2] += velPos[i3 + 2];
+
+          curCol[i3] += (targetCol[i3] - curCol[i3]) * 0.075;
+          curCol[i3 + 1] += (targetCol[i3 + 1] - curCol[i3 + 1]) * 0.075;
+          curCol[i3 + 2] += (targetCol[i3 + 2] - curCol[i3 + 2]) * 0.075;
         }
-
-        velPos[i3] += (tx - curPos[i3]) * 0.055;
-        velPos[i3 + 1] += (ty - curPos[i3 + 1]) * 0.055;
-        velPos[i3 + 2] += (tz - curPos[i3 + 2]) * 0.055;
-
-        velPos[i3] *= 0.85;
-        velPos[i3 + 1] *= 0.85;
-        velPos[i3 + 2] *= 0.85;
-
-        curPos[i3] += velPos[i3];
-        curPos[i3 + 1] += velPos[i3 + 1];
-        curPos[i3 + 2] += velPos[i3 + 2];
-
-        curCol[i3] += (targetCol[i3] - curCol[i3]) * 0.075;
-        curCol[i3 + 1] += (targetCol[i3 + 1] - curCol[i3 + 1]) * 0.075;
-        curCol[i3 + 2] += (targetCol[i3 + 2] - curCol[i3 + 2]) * 0.075;
+        posAttr.needsUpdate = true;
+        colAttr.needsUpdate = true;
       }
-      posAttr.needsUpdate = true;
-      colAttr.needsUpdate = true;
 
       ring1.rotation.z = t * 0.018 * mot;
       ring1.scale.setScalar(1 + audio.bass * 0.04);
 
-      // ---- 3D Spatial Lyrics + LARGE RIGHT-SIDE 3D VINYL COVER ----
+      // ---- 3D Spatial Lyrics + LARGE RIGHT-SIDE 3D VINYL COVER + PURE LYRIC PARTICLE DISSOLVE ----
       lyricsGroup.visible = wantLyrics;
       const isVinylMode = wantLyrics && storeState.settings.visual.stageLayout === 'vinyl';
       vinylGroup.visible = isVinylMode;
-      // Gently recede Cover Relief into a soft atmospheric backdrop whenever Vinyl View is open (zero double-cover clash!)
+      // Gently glide Cover Relief LEFT in Vinyl View so it never overlaps the right-side album cover!
       coverReliefUniforms.uVinylFade.value +=
         ((isVinylMode ? 1 : 0) - coverReliefUniforms.uVinylFade.value) * 0.14;
 
@@ -2028,6 +2498,28 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           else break;
         }
 
+        // Expressive Line-Change Transition Animation Trigger (physical glide + pitch settle + luminous pop!)
+        const curTrackId = currentTrack?.trackId ?? '';
+        const lineStepY = isVinylMode ? 1.15 : 1.32;
+        if (curTrackId !== prevTrackIdForLyrics) {
+          prevTrackIdForLyrics = curTrackId;
+          prevActiveLineIdx = activeIdx;
+          lineShiftProgress = 0;
+          lineShiftDir = 1;
+        } else if (activeIdx !== prevActiveLineIdx) {
+          const dir = activeIdx >= prevActiveLineIdx ? 1 : -1;
+          lineShiftDir = dir;
+          lineShiftProgress = 0;
+          prevActiveLineIdx = activeIdx;
+          // Shift each slot's Y smoothly from the outgoing neighbor position so lines physically flow upward/downward!
+          for (let s = 0; s < SLOT_COUNT; s++) {
+            lyricSlots[s].currentY -= dir * lineStepY * 0.88;
+          }
+        }
+        lineShiftProgress = Math.min(1, lineShiftProgress + dt * 2.15);
+        const easeOut = 1 - Math.pow(1 - lineShiftProgress, 3);
+        const transitionPop = Math.sin(lineShiftProgress * Math.PI);
+
         state.hoveredSlotIdx = -1;
         state.hoveringLyricZone = false;
         if (state.pointerInside && !state.draggingTarget) {
@@ -2048,10 +2540,85 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         lyricHitZone.position.x = xShift;
         const midSlot = Math.floor(SLOT_COUNT / 2);
 
+        // Update Pure-Lyrics 3D Particle Dissolve Dual Buffers when in `lyric_dissolve` mode!
+        if (isLyricDissolve) {
+          const activeText =
+            (activeIdx >= 0 && lines[activeIdx]?.text) ||
+            currentTrack?.title ||
+            '音栈 MeloHarbor · 词粒消散';
+          const textKey = `${curTrackId}|${activeIdx}|${activeText}|${settings.visual.lyricSize}|${curAccent}`;
+          if (textKey !== lastDissolveTextKey) {
+            const wasEmpty = lastDissolveTextKey === '';
+            lastDissolveTextKey = textKey;
+
+            if (!wasEmpty) {
+              const oldSlot = dissolveSlots[activeDissolveSlot];
+              oldSlot.mode = 'dissolving';
+              oldSlot.progress = 0.005;
+              activeDissolveSlot = 1 - activeDissolveSlot;
+            }
+            const nextSlot = dissolveSlots[activeDissolveSlot];
+            sampleLyricTextToParticles(
+              activeText,
+              nextSlot.posArr,
+              nextSlot.scatterArr,
+              nextSlot.seedArr,
+              nextSlot.colArr,
+              dissolveMaxPts,
+              curAccent,
+              settings.visual.lyricSize
+            );
+            (nextSlot.geo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+            (nextSlot.geo.getAttribute('aScatter') as THREE.BufferAttribute).needsUpdate = true;
+            (nextSlot.geo.getAttribute('aSeed') as THREE.BufferAttribute).needsUpdate = true;
+            (nextSlot.geo.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+            nextSlot.mode = 'entering';
+            nextSlot.progress = wasEmpty ? -0.32 : -0.95;
+          }
+
+          for (const ds of dissolveSlots) {
+            ds.mat.uniforms.uXShift.value = xShift;
+            if (ds.mode === 'entering') {
+              ds.progress = Math.min(0, ds.progress + dt * 1.75);
+              if (ds.progress >= 0) {
+                ds.progress = 0;
+                ds.mode = 'steady';
+              }
+              ds.points.visible = true;
+              ds.mat.uniforms.uProgress.value = ds.progress;
+            } else if (ds.mode === 'steady') {
+              ds.points.visible = true;
+              ds.mat.uniforms.uProgress.value = 0;
+            } else if (ds.mode === 'dissolving') {
+              ds.progress = Math.min(1, ds.progress + dt * 0.72);
+              ds.mat.uniforms.uProgress.value = ds.progress;
+              if (ds.progress >= 1) {
+                ds.mode = 'idle';
+                ds.points.visible = false;
+              } else {
+                ds.points.visible = true;
+              }
+            } else {
+              ds.points.visible = false;
+            }
+          }
+        } else {
+          for (const ds of dissolveSlots) {
+            ds.points.visible = false;
+          }
+        }
+
         for (let s = 0; s < SLOT_COUNT; s++) {
           const slot = lyricSlots[s];
           const delta = s - midSlot;
           const lineIdx = lines.length > 0 ? activeIdx + delta : delta === 0 ? 0 : -1;
+
+          // In `lyric_dissolve` mode, ONLY lyrics are 3D dissolving particles (keep optional faint next-line hint below)
+          if (isLyricDissolve && (delta === 0 || delta < 0 || delta > 1)) {
+            slot.mesh.visible = false;
+            slot.lineIndex = -1;
+            continue;
+          }
 
           if (lines.length > 0 && (lineIdx < 0 || lineIdx >= lines.length)) {
             slot.mesh.visible = false;
@@ -2097,22 +2664,35 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           }
 
           const absD = Math.abs(delta);
-          const targetY = -delta * (isVinylMode ? 1.15 : 1.32) + (isActive ? Math.sin(t * 0.5) * 0.018 : 0);
-          const targetZ = isActive ? 0.65 + audio.bass * 0.08 : -0.8 - Math.pow(absD, 1.3) * 1.1;
-          const targetScale = isActive ? (isVinylMode ? 0.92 : 1.1) : Math.max(0.56, 0.82 - absD * 0.08);
-          const targetOpacity = isActive ? 1.0 : Math.max(0.1, 0.64 - absD * 0.14);
+          const targetY = -delta * lineStepY + (isActive ? Math.sin(t * 0.5) * 0.018 : 0);
+          const targetZ = isActive
+            ? 0.65 + audio.bass * 0.08 + transitionPop * 0.32
+            : -0.8 - Math.pow(absD, 1.3) * 1.1;
+          const baseScale = isActive ? (isVinylMode ? 0.92 : 1.1) : Math.max(0.56, 0.82 - absD * 0.08);
+          const targetScale = isActive
+            ? baseScale * (0.9 + 0.1 * easeOut + transitionPop * 0.075)
+            : baseScale;
+          const targetOpacity = isActive
+            ? 0.42 + 0.58 * easeOut
+            : isLyricDissolve
+              ? 0.28
+              : Math.max(0.1, 0.64 - absD * 0.14);
 
-          slot.currentY += (targetY - slot.currentY) * 0.14;
-          slot.currentZ += (targetZ - slot.currentZ) * 0.14;
-          slot.currentScale += (targetScale - slot.currentScale) * 0.14;
-          slot.currentOpacity += (targetOpacity - slot.currentOpacity) * 0.14;
+          slot.currentY += (targetY - slot.currentY) * 0.17;
+          slot.currentZ += (targetZ - slot.currentZ) * 0.16;
+          slot.currentScale += (targetScale - slot.currentScale) * 0.18;
+          slot.currentOpacity += (targetOpacity - slot.currentOpacity) * 0.16;
 
+          const activePitchKick = isActive ? lineShiftDir * (1 - easeOut) * 0.24 : 0;
           slot.mesh.position.set(xShift, slot.currentY, slot.currentZ);
-          slot.mesh.rotation.set(delta * 0.1, isVinylMode ? 0.12 : 0, 0);
+          slot.mesh.rotation.set(delta * 0.1 + activePitchKick, isVinylMode ? 0.12 : 0, 0);
           slot.mesh.scale.setScalar(slot.currentScale);
           slot.material.opacity = slot.currentOpacity;
         }
       } else {
+        for (const ds of dissolveSlots) {
+          ds.points.visible = false;
+        }
         container.style.cursor = state.draggingTarget ? 'grabbing' : 'grab';
       }
 
@@ -2143,6 +2723,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       data-testid="startide-3d-stage"
       data-spatial-3d="true"
       data-lyrics-3d={showLyricsIn3D ? 'true' : 'false'}
+      data-particles-enabled={particlesEnabled ? 'true' : 'false'}
       data-interaction-mode={interactionMode}
       data-preset={preset}
       style={{

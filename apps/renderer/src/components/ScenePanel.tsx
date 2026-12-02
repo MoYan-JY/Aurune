@@ -166,7 +166,7 @@ export const ScenePanel: React.FC = () => {
                 <>
                   <div>
                     <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
-                      3D 空间粒子形态（共 10 种，实时平滑形变）
+                      3D 空间粒子形态（共 11 种，实时平滑形变）
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5 }}>
                       {SPATIAL_PRESET_CATALOG.map((p) => (
@@ -175,7 +175,7 @@ export const ScenePanel: React.FC = () => {
                           data-testid={`panel-preset-${p.id}`}
                           className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : ''}`}
                           style={{ fontSize: 11, padding: '6px 8px', justifyContent: 'space-between' }}
-                          onClick={() => void updateVisualSettings({ startidePreset: p.id })}
+                          onClick={() => void updateVisualSettings({ startidePreset: p.id, particlesEnabled: true })}
                         >
                           <span>{p.name}</span>
                           <span style={{ fontSize: 10, opacity: 0.68 }}>{p.sub.slice(0, 4)}</span>
@@ -263,6 +263,14 @@ export const ScenePanel: React.FC = () => {
 
               {/* Toggles */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 12 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={visual.particlesEnabled !== false}
+                    onChange={(e) => void updateVisualSettings({ particlesEnabled: e.target.checked })}
+                  />
+                  开启背景 3D 空间粒子特效
+                </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
