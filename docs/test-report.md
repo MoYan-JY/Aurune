@@ -13,7 +13,7 @@
 
 ---
 
-## 2. Vitest 单元与集成测试（7 个套件 · 23 项测试全部通过）
+## 2. Vitest 单元与集成测试（7 个套件 · 24 项测试全部通过）
 
 | 测试文件 | 覆盖里程碑与门禁 | 结果 |
 |---|---|---|
@@ -45,11 +45,11 @@
 - **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程稳定运行与 SQLite WAL 数据库初始化，全部 13 种 3D/文字 PV 模式、半露 1/3-2/3 转动黑胶、封面智能取色及 `qishui-music-api@0.2.2` 汽水车机扫码协议均运行稳定，**0 异常报错**。
 - **三轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
   - `release/MeloHarbor-1.0.0-Portable.exe`（85.14 MB，单文件免安装直接运行版 EXE）  
-    `SHA-256`: `CC2EFE1C42E0242E25953B3DCC133D7AA887AA24EA670739200133B3D52C9BFE`
+    `SHA-256`: `AC9BFC50E1F7F74A7241446A751777E73FD18121AC515D1E3DEA32886FCCE58D`
   - `release/MeloHarbor-Setup-1.0.0.exe`（92.13 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `38CA73564509B9C7479C2C2A31D2BBBCA36BD69547ED31D6D901CFD5A7E6C479`
-  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.60 MB，绿色解压便携包）  
-    `SHA-256`: `5D866DC2B12B0DDB9BC78E199423E3BE7604DB46F68871924A895EE52C94E40F`
+    `SHA-256`: `689EC797A77506FA3EDE0E8A2E06CAB38969975106E6873BA60C1EA8DF3F9864`
+  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.61 MB，绿色解压便携包）  
+    `SHA-256`: `05A59D05EAB1749E95EB97F029EF8FEAA134FF5AD398679E208AFEAF76DE9930`
 
 ---
 

@@ -1,10 +1,11 @@
-import type {
-  ParsedLyrics,
-  Playlist,
-  ProviderAccountStatus,
-  ProviderId,
-  ProviderStreamResolution,
-  Track,
+import {
+  buildCrossPlatformMergeKey,
+  type ParsedLyrics,
+  type Playlist,
+  type ProviderAccountStatus,
+  type ProviderId,
+  type ProviderStreamResolution,
+  type Track,
 } from '@meloharbor/shared';
 import type { CredentialVaultPort, MusicProvider } from './types.js';
 import { NeteaseMusicProvider } from './netease.js';
@@ -18,6 +19,7 @@ export interface ProviderLibraryStore {
   getAccountEpoch(provider: ProviderId): number;
   bumpAccountEpoch(provider: ProviderId): number;
   getTrackById(trackId: string): Track | null;
+  listTracks?(filter?: { search?: string }): { tracks: Track[]; total: number };
   upsertTrack(track: Omit<Track, 'addedAt' | 'dedupeKey'>): Track;
   createPlaylist(params: {
     playlistId?: string;
@@ -61,7 +63,9 @@ export class ProviderGateway {
     for (const id of PROVIDER_PRIORITY_ORDER) {
       try {
         const cred = await this.vault.getCredential(id);
-        if (cred && cred.cookieHeader && cred.cookieHeader.trim().length > 4) {
+        const hasCookie = Boolean(cred?.cookieHeader && cred.cookieHeader.trim().length > 4);
+        const hasToken = Boolean(cred?.token && cred.token.trim().length > 4);
+        if (hasCookie || hasToken) {
           authorized.push(id);
         }
       } catch {
@@ -269,7 +273,141 @@ export class ProviderGateway {
       });
     }
 
+    // Cross-Platform Authorized Full-Track Auto-Fallback:
+    // If the requested platform only offers a preview/VIP-gated clip or failed, seamlessly check the user's
+    // OTHER authorized accounts (e.g., KuGou Super VIP / NetEase / QQ) or local files for the exact same song!
+    if (!res.url || res.isTrial || res.playability !== 'playable') {
+      const alt = await this.tryAuthorizedCrossPlatformFullTrack(track, providerId, res);
+      if (alt) {
+        return alt;
+      }
+    }
+
     return res;
+  }
+
+  private async tryAuthorizedCrossPlatformFullTrack(
+    track: Track,
+    failedProviderId: ProviderId,
+    failedRes: ProviderStreamResolution
+  ): Promise<ProviderStreamResolution | null> {
+    const mergeKey = buildCrossPlatformMergeKey(track);
+    if (!mergeKey || mergeKey.startsWith('id:')) return null;
+
+    const authorized = await this.getAuthorizedProviders();
+    const otherAuthorized = authorized
+      .filter((p) => p !== failedProviderId)
+      .sort((a, b) => {
+        const aVip = this.accountCache.get(a)?.isVip ? 1 : 0;
+        const bVip = this.accountCache.get(b)?.isVip ? 1 : 0;
+        if (aVip !== bVip) return bVip - aVip;
+        return PROVIDER_PRIORITY_ORDER.indexOf(a) - PROVIDER_PRIORITY_ORDER.indexOf(b);
+      });
+
+    const failedProviderName = this.getProvider(failedProviderId).displayName;
+    const failedReasonShort = failedRes.isTrial
+      ? '仅提供试听片段'
+      : failedRes.playability === 'vip_required'
+        ? '需该平台会员'
+        : '暂不可播';
+
+    const triedProviders = new Set<ProviderId>();
+
+    // Step 1: Check same-song variants already stored in the user's library (instant local or authorized platform match!)
+    if (this.store.listTracks) {
+      const candidates = this.store
+        .listTracks({ search: track.title })
+        .tracks.filter(
+          (cand) =>
+            cand.trackId !== track.trackId &&
+            buildCrossPlatformMergeKey(cand) === mergeKey
+        );
+
+      const localHit = candidates.find(
+        (c) => c.source === 'local' && c.playability === 'playable' && Boolean(c.filePath)
+      );
+      if (localHit) {
+        return {
+          trackId: localHit.trackId,
+          provider: failedProviderId,
+          url: `local-priority://${localHit.trackId}`,
+          playability: 'playable',
+          reason: `${failedProviderName}${failedReasonShort}，已自动切换至本地无损版本 (${localHit.audioSpec.codec})`,
+          isTrial: false,
+          audioSpec: localHit.audioSpec,
+        };
+      }
+
+      const authRank = (src: Track['source']): number => {
+        const idx = otherAuthorized.indexOf(src as ProviderId);
+        return idx >= 0 ? idx : 999;
+      };
+      const onlineMatches = candidates
+        .filter((c) => c.source !== 'local' && otherAuthorized.includes(c.source as ProviderId))
+        .sort((a, b) => authRank(a.source) - authRank(b.source));
+
+      for (const cand of onlineMatches) {
+        const altPid = cand.source as ProviderId;
+        triedProviders.add(altPid);
+        try {
+          const altProv = this.getProvider(altPid);
+          const altCred = await this.vault.getCredential(altPid);
+          const altRes = await altProv.resolveStream(cand.nativeId, altCred, {
+            ...(cand.providerMeta ?? {}),
+            title: cand.title,
+            artist: cand.artist,
+            album: cand.album,
+          });
+          if (altRes.url && altRes.playability === 'playable' && !altRes.isTrial) {
+            const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec.codec})` : '';
+            return {
+              ...altRes,
+              trackId: track.trackId,
+              reason: `${failedProviderName}${failedReasonShort}，已自动切换至您已授权的 ${altProv.displayName} 完整版${codecSuffix}`,
+            };
+          }
+        } catch {
+          // Try next authorized variant
+        }
+      }
+    }
+
+    // Step 2: Search user's remaining logged-in VIP/authorized platforms for an exact title+artist match
+    const searchQuery = `${track.title} ${track.artist && track.artist !== '未知歌手' ? track.artist : ''}`.trim();
+    if (!searchQuery) return null;
+
+    for (const altPid of otherAuthorized) {
+      if (triedProviders.has(altPid)) continue;
+      try {
+        const altProv = this.getProvider(altPid);
+        const altCred = await this.vault.getCredential(altPid);
+        if (!altCred) continue;
+        const hits = await altProv.searchTracks(searchQuery, altCred, 8);
+        const exactMatches = hits.filter(
+          (h) => buildCrossPlatformMergeKey(h as Track) === mergeKey
+        );
+        for (const match of exactMatches.slice(0, 2)) {
+          const altRes = await altProv.resolveStream(match.nativeId, altCred, {
+            ...(match.providerMeta ?? {}),
+            title: match.title,
+            artist: match.artist,
+            album: match.album,
+          });
+          if (altRes.url && altRes.playability === 'playable' && !altRes.isTrial) {
+            const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec.codec})` : '';
+            return {
+              ...altRes,
+              trackId: track.trackId,
+              reason: `${failedProviderName}${failedReasonShort}，已自动切换至您已授权的 ${altProv.displayName} 完整版${codecSuffix}`,
+            };
+          }
+        }
+      } catch {
+        // Continue to next authorized platform
+      }
+    }
+
+    return null;
   }
 
   public async fetchLyrics(trackId: string): Promise<ParsedLyrics | null> {

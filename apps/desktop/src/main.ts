@@ -1028,25 +1028,44 @@ app.whenReady().then(async () => {
     handleLocalProtocolRequest(request, protocolPolicy)
   );
 
+  const qishuiCdnUrls = [
+    'https://*.365yg.com/*',
+    'https://*.zjcdn.com/*',
+    'https://*.douyinvod.com/*',
+    'https://*.douyinscdn.com/*',
+    'https://*.douyinpic.com/*',
+    'https://*.bytefcdn.com/*',
+    'https://*.bytecdn.cn/*',
+    'https://*.byteicdn.com/*',
+    'https://*.volccdn.com/*',
+    'https://*.volces.com/*',
+    'https://*.snssdk.com/*',
+    'https://*.ibytedtos.com/*',
+    'https://*.bytetos.com/*',
+    'https://*.pstatp.com/*',
+  ];
+
+  // ByteDance / Qishui audio & cover CDNs reject file:// Referer headers with 403 Forbidden in packaged Electron!
+  // Stripping Referer on these trusted media CDNs restores clean 206 Partial Content playback.
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: qishuiCdnUrls },
+    (details, callback) => {
+      const requestHeaders = { ...details.requestHeaders };
+      for (const k of Object.keys(requestHeaders)) {
+        if (k.toLowerCase() === 'referer') {
+          delete requestHeaders[k];
+        }
+      }
+      callback({ requestHeaders });
+    }
+  );
+
   // Ensure trusted music & cover CDN responses include CORS headers so WebAudio <audio crossOrigin="anonymous">
   // and 3D FFT visualizers never get CORS-blocked across NetEase, KuGou, QQ, and Qishui CDNs.
   session.defaultSession.webRequest.onHeadersReceived(
     {
       urls: [
-        'https://*.365yg.com/*',
-        'https://*.zjcdn.com/*',
-        'https://*.douyinvod.com/*',
-        'https://*.douyinscdn.com/*',
-        'https://*.douyinpic.com/*',
-        'https://*.bytefcdn.com/*',
-        'https://*.bytecdn.cn/*',
-        'https://*.byteicdn.com/*',
-        'https://*.volccdn.com/*',
-        'https://*.volces.com/*',
-        'https://*.snssdk.com/*',
-        'https://*.ibytedtos.com/*',
-        'https://*.bytetos.com/*',
-        'https://*.pstatp.com/*',
+        ...qishuiCdnUrls,
         'https://*.music.126.net/*',
         'https://*.kugou.com/*',
         'https://*.qq.com/*',
