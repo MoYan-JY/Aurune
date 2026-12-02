@@ -43,11 +43,13 @@
 ## 4. 打包后实机二进制冒烟与双轨发版校验（SHA-256）
 
 - **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程稳定运行与 SQLite WAL 数据库初始化，全部 13 种 3D/文字 PV 模式、半露 1/3-2/3 转动黑胶、封面智能取色及 `qishui-music-api@0.2.2` 汽水车机扫码协议均运行稳定，**0 异常报错**。
-- **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
+- **三轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
+  - `release/MeloHarbor-1.0.0-Portable.exe`（85.13 MB，单文件免安装直接运行版 EXE）  
+    `SHA-256`: `7F18624CFCE000FD058314274FE917F2E0FA6ECF447ECF11ACA5BFBC54DF3FB6`
   - `release/MeloHarbor-Setup-1.0.0.exe`（92.12 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `2A478BEE5BC3898F6F5D59C5D480DEDBD9C24A0CDAAD0C7EF69E05DD54EE8E57`
-  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.59 MB，绿色便携免安装包）  
-    `SHA-256`: `A8C678C31D895264BF80BFA4529C3377343754D8B46EC76FA6CAFF28E8609318`
+    `SHA-256`: `1EF8E9A0890B3C295D562CFFF214715990338381F10D3FA63EB4E7B559C2562C`
+  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.59 MB，绿色解压便携包）  
+    `SHA-256`: `4DAAFE3250645F97870AA15CAD4B52CD01737A859A722F345396E721C67E1379`
 
 ---
 
