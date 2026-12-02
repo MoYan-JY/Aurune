@@ -41,6 +41,7 @@ import {
 } from './protocol-core.js';
 import { DpapiCredentialVault, type StoredProviderCredential } from './vault.js';
 import { clearProviderSessionPartition, openIsolatedProviderLogin } from './provider-login.js';
+import { fetchLocalWeather } from './weather.js';
 import { WindowsNativeController } from './windows-native.js';
 
 // Register privileged custom protocol BEFORE app.whenReady()
@@ -736,6 +737,15 @@ function registerIpcHandlers(): void {
     await session.defaultSession.clearCache();
     return { trimmed: true };
   });
+
+  ipcMain.handle(
+    'system:getLocalWeather',
+    async (_ev, customCity?: string, forceRefresh?: boolean) => {
+      return fetchLocalWeather(customCity, Boolean(forceRefresh), (url, init) =>
+        net.fetch(url, init)
+      );
+    }
+  );
 
   ipcMain.handle('media:toLocalUrl', (_ev, filePath: string) => {
     if (!filePath) return '';
