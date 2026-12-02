@@ -29,6 +29,7 @@ export const App: React.FC = () => {
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
+  const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
   const commandBarOpen = usePlayerStore((s) => s.commandBarOpen);
   const aiDrawerOpen = usePlayerStore((s) => s.aiDrawerOpen);
   const lyricPosterOpen = usePlayerStore((s) => s.lyricPosterOpen);
@@ -44,6 +45,7 @@ export const App: React.FC = () => {
   const setScenePanelOpen = usePlayerStore((s) => s.setScenePanelOpen);
   const setMePanelOpen = usePlayerStore((s) => s.setMePanelOpen);
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
+  const setStageDirectoryOpen = usePlayerStore((s) => s.setStageDirectoryOpen);
   const setCommandBarOpen = usePlayerStore((s) => s.setCommandBarOpen);
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
@@ -138,6 +140,7 @@ export const App: React.FC = () => {
         else if (mePanelOpen) setMePanelOpen(false);
         else if (scenePanelOpen) setScenePanelOpen(false);
         else if (queueOpen) setQueueOpen(false);
+        else if (stageDirectoryOpen) setStageDirectoryOpen(false);
         else if (aiDrawerOpen) setAiDrawerOpen(false);
         else if (windowFullscreen) void window.meloharbor.windowControl('fullscreen');
         else if (page !== 'home') navigate('home');
@@ -166,6 +169,7 @@ export const App: React.FC = () => {
     mePanelOpen,
     scenePanelOpen,
     queueOpen,
+    stageDirectoryOpen,
     aiDrawerOpen,
     windowFullscreen,
     perfHudOpen,
@@ -175,6 +179,7 @@ export const App: React.FC = () => {
     setMePanelOpen,
     setScenePanelOpen,
     setQueueOpen,
+    setStageDirectoryOpen,
     setAiDrawerOpen,
     setPerfHudOpen,
     navigate,

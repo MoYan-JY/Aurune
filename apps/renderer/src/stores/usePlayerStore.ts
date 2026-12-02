@@ -75,6 +75,7 @@ interface PlayerStoreState {
   scenePanelOpen: boolean;
   mePanelOpen: boolean;
   queueOpen: boolean;
+  stageDirectoryOpen: boolean;
   commandBarOpen: boolean;
   aiDrawerOpen: boolean;
   perfHudOpen: boolean;
@@ -106,6 +107,7 @@ interface PlayerStoreState {
   setScenePanelOpen: (open: boolean) => void;
   setMePanelOpen: (open: boolean) => void;
   setQueueOpen: (open: boolean) => void;
+  setStageDirectoryOpen: (open: boolean) => void;
   setCommandBarOpen: (open: boolean) => void;
   setAiDrawerOpen: (open: boolean) => void;
   setPerfHudOpen: (open: boolean) => void;
@@ -131,6 +133,7 @@ interface PlayerStoreState {
   importAudioFolder: () => Promise<void>;
   importDroppedPaths: (paths: string[]) => Promise<void>;
   playTrackFromList: (trackIds: string[], startTrackId: string, origin?: QueueOrigin, goToStage?: boolean) => Promise<void>;
+  enqueuePlayNext: (trackId: string, title?: string) => Promise<void>;
   playQueueItem: (queueItemId: string, autoPlay?: boolean, startSec?: number) => Promise<void>;
   togglePlay: () => Promise<void>;
   stepTrack: (delta: -1 | 1) => Promise<void>;
@@ -267,6 +270,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   scenePanelOpen: false,
   mePanelOpen: false,
   queueOpen: false,
+  stageDirectoryOpen: false,
   commandBarOpen: false,
   aiDrawerOpen: false,
   perfHudOpen: false,
@@ -333,6 +337,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       mePanelOpen: open ? false : s.mePanelOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
     })),
+
+  setStageDirectoryOpen: (open) => set({ stageDirectoryOpen: open }),
 
   setCommandBarOpen: (open) => set({ commandBarOpen: open }),
   setAiDrawerOpen: (open) =>
@@ -819,6 +825,27 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       await get().playQueueItem(targetItem.queueItemId, true, 0);
       if (goToStage) set({ page: 'stage' });
     }
+  },
+
+  enqueuePlayNext: async (trackId, title) => {
+    const st = get();
+    const resolvedTitle =
+      title ||
+      st.tracks.find((t) => t.trackId === trackId)?.title ||
+      st.queueItems.find((q) => q.trackId === trackId)?.track?.title ||
+      '该曲目';
+    const snap = await window.meloharbor.queueEnqueue([trackId], 'next', 'manual');
+    set({
+      queueEpoch: snap.queueEpoch,
+      queueItems: snap.items,
+      currentQueueItemId: snap.currentQueueItemId,
+      aiProposal: null,
+    });
+    // If nothing was playing yet, gently ready the first queued track without abruptly jumping pages
+    if (!st.currentTrack && snap.items.length > 0) {
+      await get().playQueueItem(snap.items[0].queueItemId, false, 0);
+    }
+    get().pushToast(`已将《${resolvedTitle}》添加到下一首播放`, 'success');
   },
 
   playQueueItem: async (queueItemId, autoPlay = true, startSec = 0) => {

@@ -8,6 +8,7 @@ import {
   FolderSearch,
   Heart,
   ListMusic,
+  ListPlus,
   Music,
   Play,
   Plus,
@@ -52,6 +53,7 @@ export const LibraryPage: React.FC = () => {
   const importAudioFiles = usePlayerStore((s) => s.importAudioFiles);
   const importAudioFolder = usePlayerStore((s) => s.importAudioFolder);
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
+  const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
@@ -474,6 +476,15 @@ export const LibraryPage: React.FC = () => {
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
                     <button
+                      data-testid={`btn-play-next-${vRow.index}`}
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 4 }}
+                      onClick={() => void enqueuePlayNext(t.trackId, t.title)}
+                      title="下一首播放"
+                    >
+                      <ListPlus size={13} color="var(--mh-accent-soft)" />
+                    </button>
+                    <button
                       className="mh-btn mh-btn-ghost"
                       style={{ padding: 4 }}
                       onClick={() => void toggleFavorite(t.trackId)}
@@ -526,7 +537,16 @@ export const LibraryPage: React.FC = () => {
   };
 
   return (
-    <div data-testid="library-page" style={{ height: '100%', maxWidth: 1240, margin: '0 auto', padding: '10px 8px 14px' }}>
+    <div
+      data-testid="library-page"
+      style={{
+        width: '100%',
+        height: '100%',
+        maxWidth: 'min(1760px, 95vw)',
+        margin: '0 auto',
+        padding: '10px clamp(10px, 2vw, 34px) 14px',
+      }}
+    >
       <MeloGlass dense style={{ height: '100%', padding: 18 }}>
         <div style={{ display: 'grid', gridTemplateColumns: '204px 1fr', gap: 18, height: '100%' }}>
           {/* Left Library Sidebar */}
@@ -1136,20 +1156,30 @@ export const LibraryPage: React.FC = () => {
                               <span style={{ fontSize: 10, color: '#f5f5f7', marginLeft: 4 }}>本地有无损</span>
                             )}
                           </div>
-                          <button
-                            className="mh-btn"
-                            style={{ padding: '4px 10px', fontSize: 12 }}
-                            onClick={() =>
-                              void playTrackFromList(
-                                onlineResults.map((x) => x.trackId),
-                                t.trackId,
-                                'manual',
-                                true
-                              )
-                            }
-                          >
-                            播放
-                          </button>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                            <button
+                              className="mh-btn mh-btn-ghost"
+                              style={{ padding: '4px 8px', fontSize: 12 }}
+                              title="下一首播放"
+                              onClick={() => void enqueuePlayNext(t.trackId, t.title)}
+                            >
+                              <ListPlus size={13} color="var(--mh-accent-soft)" /> 下一首
+                            </button>
+                            <button
+                              className="mh-btn"
+                              style={{ padding: '4px 10px', fontSize: 12 }}
+                              onClick={() =>
+                                void playTrackFromList(
+                                  onlineResults.map((x) => x.trackId),
+                                  t.trackId,
+                                  'manual',
+                                  true
+                                )
+                              }
+                            >
+                              播放
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>

@@ -20,7 +20,7 @@ export const SPATIAL_PRESET_CATALOG: Array<{
   { id: 'dna_helix', name: '双螺旋星链', sub: '3D 量子生命螺旋' },
   { id: 'aurora_ribbon', name: '极光丝带', sub: '流动光幕丝绸' },
   { id: 'star_waterfall', name: '星瀑流星雨', sub: '银河纵深光瀑' },
-  { id: 'cyber_cube', name: '超立方矩阵', sub: '双层晶格棱线立方体' },
+  { id: 'cyber_cube', name: '超立方矩阵', sub: '四维嵌套晶格与光核' },
   { id: 'tidal_ring', name: '星环轨道', sub: '土星核与三层尘环' },
   { id: 'sound_contour', name: '声波地形', sub: 'FFT 3D 发光波浪海' },
 ];
@@ -63,17 +63,17 @@ void main() {
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  float depthScale = 305.0 / max(1.6, -mvPosition.z);
-  float twinkle = mix(0.86 + 0.14 * sin(uTime * 0.65 + aPhase), 1.0, uCoverMode);
-  float baseMul = mix(1.0 + uBass * 0.16, 1.55 + uBass * 0.08, uCoverMode);
-  float size = aSize * (baseMul + sWave * 0.85) * twinkle;
+  float depthScale = 290.0 / max(1.6, -mvPosition.z);
+  float twinkle = mix(0.84 + 0.16 * sin(uTime * 0.72 + aPhase), 1.0, uCoverMode);
+  float baseMul = mix(1.0 + uBass * 0.14, 1.55 + uBass * 0.08, uCoverMode);
+  float size = aSize * (baseMul + sWave * 0.82) * twinkle;
 
-  gl_PointSize = clamp(size * depthScale * uPixelRatio, 1.6, 54.0);
+  gl_PointSize = clamp(size * depthScale * uPixelRatio, 1.35, 38.0);
   gl_Position = projectionMatrix * mvPosition;
 
   vColor = mix(aColor, vec3(1.0, 0.96, 0.86), clamp(sWave * 0.78, 0.0, 0.9));
-  float depthFade = smoothstep(54.0, 5.0, -mvPosition.z);
-  vAlpha = mix(clamp((0.46 + 0.54 * twinkle) * depthFade, 0.12, 0.96), 0.96, uCoverMode);
+  float depthFade = smoothstep(56.0, 4.5, -mvPosition.z);
+  vAlpha = mix(clamp((0.48 + 0.52 * twinkle) * depthFade, 0.14, 0.96), 0.96, uCoverMode);
   vGlow = clamp(sWave, 0.0, 1.0);
   vCoverMode = uCoverMode;
 }
@@ -90,12 +90,13 @@ void main() {
   float d = length(uv);
   if (d > 0.5) discard;
 
-  float core = smoothstep(0.5, mix(0.04, 0.18, vCoverMode), d);
-  float hot = pow(smoothstep(0.30, 0.0, d), 2.3);
-  vec3 starCol = vColor * (0.88 + vGlow * 0.62) + vec3(1.0, 0.97, 0.9) * hot * 0.72;
+  // Jewel-like pinpoint star core + delicate luminous halo (refined, crisp, never muddy!)
+  float halo = pow(smoothstep(0.5, 0.02, d), mix(2.1, 1.05, vCoverMode));
+  float hotCore = pow(smoothstep(0.24, 0.0, d), 2.8);
+  vec3 starCol = vColor * (0.94 + vGlow * 0.65) + vec3(1.0, 0.98, 0.92) * hotCore * 0.88;
   vec3 coverCol = vColor * (1.02 + vGlow * 0.45);
   vec3 col = mix(starCol, coverCol, vCoverMode);
-  float alpha = pow(core, mix(1.6, 1.05, vCoverMode)) * vAlpha;
+  float alpha = clamp(halo * 0.86 + hotCore * 0.55, 0.0, 1.0) * vAlpha;
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -248,17 +249,17 @@ void main() {
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.4, -mvPosition.z);
-  // Exact perspective projection of cell size so 192x192 micro-particles render crystal-clear with rhythmic sparkle!
+  // Ultra-fine 320x320 organic silk-woven micro-grain: razor-sharp photographic detail with zero moiré grid lines!
   float cellPx = (uCellWorld / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  float crestBoost = 1.0 + clamp(waveZ * 0.22, -0.06, 0.16);
-  float sizeScale = 1.14 * crestBoost + sWave * 0.48;
-  gl_PointSize = clamp(cellPx * sizeScale, 1.8, 26.0);
+  float crestBoost = 1.0 + clamp(waveZ * 0.14, -0.04, 0.10);
+  float sizeScale = 1.48 * crestBoost + sWave * 0.36;
+  gl_PointSize = clamp(cellPx * sizeScale, 1.5, 18.0);
   gl_Position = projectionMatrix * mvPosition;
 
   // Subtle crest sheen light catches the rhythmic waves naturally like silk
-  float waveSheen = clamp(waveZ * 0.24, 0.0, 0.18);
-  vColor = mix(aColor * (1.0 + waveSheen), vec3(1.0, 0.97, 0.9), clamp(sWave * 0.62, 0.0, 0.75));
-  vSparkle = clamp(sWave + waveSheen + 0.04 * sin(uTime * 1.1 + aSeed * 6.283), 0.0, 1.0);
+  float waveSheen = clamp(waveZ * 0.20, 0.0, 0.14);
+  vColor = mix(aColor * (1.0 + waveSheen), vec3(1.0, 0.97, 0.9), clamp(sWave * 0.58, 0.0, 0.72));
+  vSparkle = clamp(sWave + waveSheen + 0.03 * sin(uTime * 1.1 + aSeed * 6.283), 0.0, 1.0);
 }
 `;
 
@@ -274,12 +275,15 @@ void main() {
   float frameAlpha = 1.0 - smoothstep(-0.02, 0.025, boxDist);
   if (frameAlpha <= 0.01) discard;
 
+  // Soft squircle micro-grain eliminates harsh circular-packing dark grid voids while staying tactile & luminous
   vec2 uv = gl_PointCoord - vec2(0.5);
-  float d = length(uv);
-  if (d > 0.5) discard;
-  float edge = smoothstep(0.5, 0.22, d);
-  vec3 col = vColor * (1.02 + vSparkle * 0.18);
-  gl_FragColor = vec4(col, edge * frameAlpha * 0.96);
+  float dCircle = length(uv);
+  float dSquare = max(abs(uv.x), abs(uv.y));
+  float grain = mix(dCircle, dSquare, 0.55);
+  if (grain > 0.52) discard;
+  float edge = smoothstep(0.52, 0.28, grain);
+  vec3 col = vColor * (1.02 + vSparkle * 0.15);
+  gl_FragColor = vec4(col, edge * frameAlpha * 0.97);
 }
 `;
 
@@ -445,67 +449,100 @@ function drawLyricSlotCanvas(
   ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
 
   if (params.isActive) {
-    ctx.shadowColor = params.isHovered
-      ? `rgba(${ar}, ${ag}, ${ab}, 0.78)`
-      : `rgba(${ar}, ${ag}, ${ab}, 0.45)`;
-    ctx.shadowBlur = 28;
-
-    if (params.line?.words && params.line.words.length > 0) {
-      const totalWidth = ctx.measureText(mainText).width;
-      const startX = (W - totalWidth) / 2;
-      let cursorX = startX;
-      ctx.textAlign = 'left';
-      for (const word of params.line.words) {
-        const wWidth = ctx.measureText(word.text).width;
-        const dur = Math.max(1, word.endMs - word.startMs);
-        const pct =
-          params.effectiveMs <= word.startMs
-            ? 0
-            : params.effectiveMs >= word.endMs
-              ? 1
-              : (params.effectiveMs - word.startMs) / dur;
-        if (pct >= 1) {
-          ctx.fillStyle = '#fffdf8';
-          ctx.fillText(word.text, cursorX, centerY);
-        } else if (pct <= 0) {
-          ctx.fillStyle = 'rgba(235, 228, 214, 0.36)';
-          ctx.fillText(word.text, cursorX, centerY);
-        } else {
-          const grad = ctx.createLinearGradient(cursorX, 0, cursorX + wWidth, 0);
-          grad.addColorStop(0, '#fffdf8');
-          grad.addColorStop(Math.max(0.01, pct), `rgb(${ar}, ${ag}, ${ab})`);
-          grad.addColorStop(Math.min(0.99, pct + 0.04), 'rgba(235, 228, 214, 0.36)');
-          grad.addColorStop(1, 'rgba(235, 228, 214, 0.36)');
-          ctx.fillStyle = grad;
-          ctx.fillText(word.text, cursorX, centerY);
+    // Multi-pass cinematic bloom: outer warm champagne aura + mid ivory halo + crisp glowing core!
+    const drawActiveText = () => {
+      if (params.line?.words && params.line.words.length > 0) {
+        const totalWidth = ctx.measureText(mainText).width;
+        const startX = (W - totalWidth) / 2;
+        let cursorX = startX;
+        ctx.textAlign = 'left';
+        for (const word of params.line.words) {
+          const wWidth = ctx.measureText(word.text).width;
+          const dur = Math.max(1, word.endMs - word.startMs);
+          const pct =
+            params.effectiveMs <= word.startMs
+              ? 0
+              : params.effectiveMs >= word.endMs
+                ? 1
+                : (params.effectiveMs - word.startMs) / dur;
+          if (pct >= 1) {
+            ctx.fillStyle = '#fffdf8';
+            ctx.fillText(word.text, cursorX, centerY);
+          } else if (pct <= 0) {
+            ctx.fillStyle = 'rgba(235, 228, 214, 0.36)';
+            ctx.fillText(word.text, cursorX, centerY);
+          } else {
+            const grad = ctx.createLinearGradient(cursorX, 0, cursorX + wWidth, 0);
+            grad.addColorStop(0, '#fffdf8');
+            grad.addColorStop(Math.max(0.01, pct), `rgb(${ar}, ${ag}, ${ab})`);
+            grad.addColorStop(Math.min(0.99, pct + 0.04), 'rgba(235, 228, 214, 0.36)');
+            grad.addColorStop(1, 'rgba(235, 228, 214, 0.36)');
+            ctx.fillStyle = grad;
+            ctx.fillText(word.text, cursorX, centerY);
+          }
+          cursorX += wWidth;
         }
-        cursorX += wWidth;
+        ctx.textAlign = 'center';
+      } else {
+        const grad = ctx.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
+        grad.addColorStop(0, '#fffbf2');
+        grad.addColorStop(0.5, '#ffffff');
+        grad.addColorStop(1, `rgb(${Math.min(255, ar + 36)}, ${Math.min(255, ag + 36)}, ${Math.min(255, ab + 36)})`);
+        ctx.fillStyle = grad;
+        ctx.fillText(mainText, W / 2, centerY);
       }
-      ctx.textAlign = 'center';
-    } else {
-      const grad = ctx.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
-      grad.addColorStop(0, '#fffaf0');
-      grad.addColorStop(0.5, '#ffffff');
-      grad.addColorStop(1, `rgb(${Math.min(255, ar + 30)}, ${Math.min(255, ag + 30)}, ${Math.min(255, ab + 30)})`);
-      ctx.fillStyle = grad;
-      ctx.fillText(mainText, W / 2, centerY);
-    }
+    };
 
-    const lineW = Math.min(W * 0.38, Math.max(150, ctx.measureText(mainText).width * 0.38));
+    // Pass 1: Wide ethereal golden bloom halo
+    ctx.save();
+    ctx.shadowColor = params.isHovered
+      ? `rgba(${ar}, ${ag}, ${ab}, 0.95)`
+      : `rgba(${ar}, ${ag}, ${ab}, 0.72)`;
+    ctx.shadowBlur = 46;
+    ctx.globalAlpha = 0.72;
+    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.85)`;
+    ctx.fillText(mainText, W / 2, centerY);
+    ctx.restore();
+
+    // Pass 2: Tight bright ivory-white core luminescence
+    ctx.save();
+    ctx.shadowColor = 'rgba(255, 250, 236, 0.78)';
+    ctx.shadowBlur = 18;
+    drawActiveText();
+    ctx.restore();
+
+    // Pass 3: Razor-crisp foreground stroke readability over any bright background
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
+    ctx.shadowBlur = 8;
+    drawActiveText();
+    ctx.restore();
+
+    // Glowing luminous underline light-beam
+    const lineW = Math.min(W * 0.42, Math.max(170, ctx.measureText(mainText).width * 0.42));
     const barGrad = ctx.createLinearGradient(W / 2 - lineW / 2, 0, W / 2 + lineW / 2, 0);
     barGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-    barGrad.addColorStop(0.5, `rgba(${ar}, ${ag}, ${ab}, 0.82)`);
+    barGrad.addColorStop(0.35, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
+    barGrad.addColorStop(0.5, 'rgba(255, 252, 244, 0.96)');
+    barGrad.addColorStop(0.65, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
     barGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-    ctx.shadowBlur = 12;
+    ctx.save();
+    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
+    ctx.shadowBlur = 18;
     ctx.fillStyle = barGrad;
-    ctx.fillRect(W / 2 - lineW / 2, centerY + fontSize * 0.64, lineW, 2.5);
+    ctx.fillRect(W / 2 - lineW / 2, centerY + fontSize * 0.64, lineW, 2.8);
+    ctx.restore();
   } else {
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.92)';
-    ctx.shadowBlur = 16;
+    ctx.save();
+    ctx.shadowColor = params.isHovered
+      ? `rgba(${ar}, ${ag}, ${ab}, 0.75)`
+      : `rgba(${ar}, ${ag}, ${ab}, 0.28)`;
+    ctx.shadowBlur = params.isHovered ? 24 : 14;
     ctx.fillStyle = params.isHovered
-      ? `rgba(${Math.min(255, ar + 40)}, ${Math.min(255, ag + 40)}, ${Math.min(255, ab + 40)}, 0.95)`
-      : 'rgba(235, 230, 220, 0.52)';
+      ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.96)`
+      : 'rgba(242, 236, 224, 0.60)';
     ctx.fillText(mainText, W / 2, centerY);
+    ctx.restore();
   }
 
   if (subText) {
@@ -545,10 +582,12 @@ function computeFormationTargets(
   const cAccentDeep = cAccent.clone().multiplyScalar(0.46);
   const cAmberHot = new THREE.Color('#ffb54a');
   const cAmberDeep = new THREE.Color('#b85418');
-  const cAurora = new THREE.Color('#9be3c8');
+  const cAurora = new THREE.Color('#82e6c8');
+  const cIce = new THREE.Color('#a8d4ff');
+  const cViolet = new THREE.Color('#bba0ff');
   const tmpCol = new THREE.Color();
 
-  // Precompute 12 edges of unit cube for crisp hypercube wireframe
+  // Precompute 12 edges + 8 vertices of unit cube for precision architectural hypercube sculpture
   const cubeEdges: Array<[[number, number, number], [number, number, number]]> = [
     [[-1, -1, -1], [1, -1, -1]], [[1, -1, -1], [1, 1, -1]], [[1, 1, -1], [-1, 1, -1]], [[-1, 1, -1], [-1, -1, -1]],
     [[-1, -1, 1], [1, -1, 1]], [[1, -1, 1], [1, 1, 1]], [[1, 1, 1], [-1, 1, 1]], [[-1, 1, 1], [-1, -1, 1]],
@@ -562,54 +601,65 @@ function computeFormationTargets(
     let z = 0;
 
     if (preset === 'nebula_vortex') {
-      // Sculptural tilted 3-arm Black-Gold Spiral Galaxy (angled cleanly toward viewer!)
-      if (i < count * 0.14) {
-        // Luminous golden galactic nucleus
-        const r = Math.pow(Math.random(), 1.6) * 2.1;
+      // Gallery-grade 3-arm Logarithmic Spiral Galaxy with incandescent core, dust ridges & champagne star-halo
+      if (i < count * 0.16) {
+        const r = Math.pow(Math.random(), 1.8) * 2.25;
         const a = Math.random() * Math.PI * 2;
         const phi = Math.acos(2 * Math.random() - 1);
         x = r * Math.sin(phi) * Math.cos(a);
-        y = r * Math.cos(phi) * 0.45;
-        z = r * Math.sin(phi) * Math.sin(a);
-        tmpCol.lerpColors(cPure, cAccentLight, r / 2.1);
-      } else if (i < count * 0.9) {
+        y = r * Math.cos(phi) * 0.42;
+        z = r * Math.sin(phi) * Math.sin(a) - 2.0;
+        tmpCol.lerpColors(cPure, cAccentLight, r / 2.25);
+      } else if (i < count * 0.88) {
         const arms = 3;
         const arm = i % arms;
-        const tArm = (i - count * 0.14) / (count * 0.76);
-        const radius = 1.5 + Math.pow(tArm, 0.74) * 10.6;
-        const spin = radius * 0.42 + (arm / arms) * Math.PI * 2;
-        const spread = (Math.random() - 0.5) * (0.28 + radius * 0.085);
-        const lx = Math.cos(spin) * radius + spread;
-        const ly = (Math.random() - 0.5) * (0.35 + radius * 0.05);
-        const lz = Math.sin(spin) * radius + (Math.random() - 0.5) * (0.28 + radius * 0.085);
-        // Tilt toward camera so spiral arms look sweeping and iconic
-        const [ry, rz] = rotatePointX(ly, lz, 0.68);
+        const tArm = (i - count * 0.16) / (count * 0.72);
+        const radius = 1.4 + Math.pow(tArm, 0.72) * 10.2;
+        const isRidge = i % 3 !== 0; // 2/3 tight luminous core arm, 1/3 gossamer trailing dust veil
+        const spin = radius * 0.46 + (arm / arms) * Math.PI * 2 + (isRidge ? 0 : 0.24);
+        const spreadAmp = isRidge ? 0.18 + radius * 0.045 : 0.52 + radius * 0.12;
+        const lx = Math.cos(spin) * radius + (Math.random() - 0.5) * spreadAmp;
+        const ly = (Math.random() - 0.5) * (isRidge ? 0.22 + radius * 0.035 : 0.6 + radius * 0.06);
+        const lz = Math.sin(spin) * radius + (Math.random() - 0.5) * spreadAmp;
+        const [ry, rz] = rotatePointX(ly, lz, 0.66);
         const [rx, ry2] = rotatePointZ(lx, ry, -0.18);
         x = rx;
         y = ry2;
-        z = rz - 2.2;
-        const tCol = Math.min(1, radius / 11.8);
-        if (tCol < 0.35) tmpCol.lerpColors(cPure, cAccent, tCol / 0.35);
-        else tmpCol.lerpColors(cAccent, cAccentDeep, (tCol - 0.35) / 0.65);
+        z = rz - 2.0;
+        const tCol = Math.min(1, radius / 11.4);
+        if (tCol < 0.3) tmpCol.lerpColors(cPure, cAccentLight, tCol / 0.3);
+        else if (tCol < 0.7) tmpCol.lerpColors(cAccentLight, cAccent, (tCol - 0.3) / 0.4);
+        else tmpCol.lerpColors(cAccent, isRidge ? cIce : cAccentDeep, (tCol - 0.7) / 0.3);
       } else {
         const a = Math.random() * Math.PI * 2;
-        const r = 4.5 + Math.random() * 10.0;
-        x = Math.cos(a) * r;
-        y = (Math.random() - 0.5) * 7.2;
-        z = Math.sin(a) * r * 0.5 - 3.6;
-        tmpCol.lerpColors(cAccentLight, cAccentDeep, Math.random());
+        const r = 3.8 + Math.random() * 9.8;
+        const lx = Math.cos(a) * r;
+        const ly = (Math.random() - 0.5) * 6.2;
+        const lz = Math.sin(a) * r * 0.55;
+        x = lx;
+        y = ly;
+        z = lz - 3.2;
+        tmpCol.lerpColors(cAccentLight, cIce, Math.random() * 0.55);
       }
     } else if (preset === 'blackhole_accretion') {
-      // CINEMATIC LUMINOUS ACCRETION DISK:
-      // 74% multi-arm logarithmic swirling golden-amber accretion disk + 26% curved gravitational-lensing photon arches
-      if (i < count * 0.74) {
-        const f = i / (count * 0.74);
+      // Gargantua Cinematic Accretion Disk: inner incandescent photon sparks + 4-arm Keplerian disk + Einstein lensing arches
+      if (i < count * 0.14) {
+        // Razor-crisp inner photon-ring sparks hugging the event horizon
+        const a = (i / (count * 0.14)) * Math.PI * 2 + (Math.random() - 0.5) * 0.05;
+        const r = 1.66 + Math.pow(Math.random(), 2.2) * 0.32;
+        const [rx, ry] = rotatePointZ(Math.cos(a) * r, Math.sin(a) * r, -0.16);
+        x = rx;
+        y = ry;
+        z = -1.4 + (Math.random() - 0.5) * 0.14;
+        tmpCol.lerpColors(cPure, cAccentLight, Math.random() * 0.5);
+      } else if (i < count * 0.76) {
+        const f = (i - count * 0.14) / (count * 0.62);
         const arm = i % 4;
-        const r = 1.65 + Math.pow(f, 1.42) * 7.2;
-        const spiralAngle = Math.log(r) * 2.8 + (arm / 4) * Math.PI * 2 + f * Math.PI * 2 * 18;
-        const jitterA = (Math.random() - 0.5) * (0.28 + (r - 1.6) * 0.045);
+        const r = 1.72 + Math.pow(f, 1.38) * 7.2;
+        const spiralAngle = Math.log(r) * 3.1 + (arm / 4) * Math.PI * 2 + f * Math.PI * 2 * 16;
+        const jitterA = (Math.random() - 0.5) * (0.22 + (r - 1.7) * 0.04);
         const a = spiralAngle + jitterA;
-        const thickness = 0.06 + Math.pow((r - 1.6) / 7.2, 1.3) * 0.34;
+        const thickness = 0.05 + Math.pow((r - 1.7) / 7.2, 1.35) * 0.30;
         const lx = Math.cos(a) * r;
         const ly = (Math.random() - 0.5) * thickness;
         const lz = Math.sin(a) * r;
@@ -618,27 +668,26 @@ function computeFormationTargets(
         x = rx;
         y = ry2;
         z = rz - 1.4;
-        const heat = Math.max(0, 1 - (r - 1.65) / 6.4);
+        const heat = Math.max(0, 1 - (r - 1.72) / 6.6);
         if (heat > 0.65) tmpCol.lerpColors(cAccentLight, cPure, (heat - 0.65) / 0.35);
         else if (heat > 0.3) tmpCol.lerpColors(cAmberHot, cAccentLight, (heat - 0.3) / 0.35);
         else tmpCol.lerpColors(cAmberDeep, cAmberHot, heat / 0.3);
       } else {
-        // Upper & Lower Curved Gravitational-Lensing Einstein Photon Halos (harmonious crescent arcs)
+        // Upper & Lower Curved Gravitational-Lensing Einstein Photon Halos
         const isUpper = i % 2 === 0;
-        const rArch = 1.62 + Math.pow(Math.random(), 1.9) * 1.55;
-        const theta = (Math.random() * 0.9 + 0.05) * Math.PI;
+        const rArch = 1.66 + Math.pow(Math.random(), 2.1) * 1.45;
+        const theta = (Math.random() * 0.88 + 0.06) * Math.PI;
         const lx = Math.cos(theta) * rArch * 1.12;
         const ly = (isUpper ? 1 : -1) * Math.sin(theta) * rArch * (isUpper ? 1.02 : 0.84);
-        const lz = -0.25 - Math.sin(theta) * 0.72 + (Math.random() - 0.5) * 0.2;
+        const lz = -0.22 - Math.sin(theta) * 0.68 + (Math.random() - 0.5) * 0.16;
         const [rx, ry] = rotatePointZ(lx, ly, -0.16);
         x = rx;
         y = ry;
         z = lz - 1.4;
-        const edgeHeat = Math.max(0, 1 - (rArch - 1.62) / 1.55);
-        tmpCol.lerpColors(cAccent, cPure, edgeHeat * 0.84);
+        const edgeHeat = Math.max(0, 1 - (rArch - 1.66) / 1.45);
+        tmpCol.lerpColors(cAccent, cPure, edgeHeat * 0.86);
       }
     } else if (preset === 'cover_particles') {
-      // TRUE 1:1 SQUARE HIGH-DEFINITION 3D ALBUM COVER RELIEF!
       const side = Math.ceil(Math.sqrt(count));
       const cx = i % side;
       const cy = Math.floor(i / side);
@@ -652,160 +701,322 @@ function computeFormationTargets(
         const R = coverPixels.data[pIdx] / 255;
         const G = coverPixels.data[pIdx + 1] / 255;
         const B = coverPixels.data[pIdx + 2] / 255;
-        const lum = 0.2126 * R + 0.7152 * G + 0.0722 * B;
-        z = (lum - 0.35) * 2.2 - 1.4;
-        // Preserve authentic vivid album colors so the cover portrait is crystal clear!
+        z = -1.4;
         tmpCol.setRGB(
-          Math.min(1, Math.pow(R, 0.9) * 1.08 + 0.04),
-          Math.min(1, Math.pow(G, 0.9) * 1.08 + 0.04),
-          Math.min(1, Math.pow(B, 0.9) * 1.08 + 0.04)
+          Math.min(1, Math.pow(R, 0.92) * 1.06 + 0.03),
+          Math.min(1, Math.pow(G, 0.92) * 1.06 + 0.03),
+          Math.min(1, Math.pow(B, 0.92) * 1.06 + 0.03)
         );
       } else {
-        z = Math.sin(x * 0.55) * Math.cos(y * 0.55) * 0.9 - 1.4;
+        z = -1.4;
         tmpCol.lerpColors(cAccentLight, cAccentDeep, u);
       }
     } else if (preset === 'quantum_sphere') {
-      // Geodesic Fibonacci Sphere + 2 Crisp Orthogonal Energy Rings
-      if (i < count * 0.72) {
-        const idx = i / (count * 0.72);
+      // Concentric Dual-Shell Geodesic Dyson Sphere + Meridian Arcs + 3 Tilted Gyroscopic Energy Rings
+      if (i < count * 0.22) {
+        // Luminous inner quantum nucleus shell
+        const idx = i / (count * 0.22);
         const phi = Math.acos(1 - 2 * idx);
         const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-        const r = 3.85 + (Math.random() - 0.5) * 0.14;
+        const r = 1.95 + (Math.random() - 0.5) * 0.08;
         x = r * Math.sin(phi) * Math.cos(theta);
         y = r * Math.cos(phi);
         z = r * Math.sin(phi) * Math.sin(theta) - 1.6;
-        tmpCol.lerpColors(cPure, cAccent, (Math.cos(phi) + 1) * 0.5);
+        tmpCol.lerpColors(cPure, cAccentLight, (Math.cos(phi) + 1) * 0.45);
+      } else if (i < count * 0.68) {
+        // Outer crystalline geodesic sphere + subtle latitude bands
+        const idx = (i - count * 0.22) / (count * 0.46);
+        const phi = Math.acos(1 - 2 * idx);
+        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
+        const bandHighlight = Math.abs(Math.sin(phi * 6)) < 0.14;
+        const r = 3.85 + (bandHighlight ? 0.06 : 0) + (Math.random() - 0.5) * 0.06;
+        x = r * Math.sin(phi) * Math.cos(theta);
+        y = r * Math.cos(phi);
+        z = r * Math.sin(phi) * Math.sin(theta) - 1.6;
+        tmpCol.copy(bandHighlight ? cPure : cAccent).lerp(cIce, bandHighlight ? 0.18 : 0.08);
       } else {
-        const isRingA = i % 2 === 0;
-        const angle = (i / (count * 0.28)) * Math.PI * 2;
-        const r = isRingA ? 5.65 : 6.45;
-        const lx = Math.cos(angle) * r;
-        const ly = (Math.random() - 0.5) * 0.12;
-        const lz = Math.sin(angle) * r;
-        const [ry, rz] = rotatePointX(ly, lz, isRingA ? 0.52 : -0.64);
-        const [rx, ry2] = rotatePointZ(lx, ry, isRingA ? 0.28 : -0.35);
+        // 3 mutually tilted gossamer gyroscopic rings
+        const ringIdx = i % 3;
+        const angle = ((i - count * 0.68) / (count * 0.32)) * Math.PI * 2 * 3;
+        const r = ringIdx === 0 ? 5.15 : ringIdx === 1 ? 5.95 : 6.75;
+        const lx = Math.cos(angle) * r + (Math.random() - 0.5) * 0.07;
+        const ly = (Math.random() - 0.5) * 0.07;
+        const lz = Math.sin(angle) * r + (Math.random() - 0.5) * 0.07;
+        const tiltX = ringIdx === 0 ? 0.55 : ringIdx === 1 ? -0.68 : 1.15;
+        const tiltZ = ringIdx === 0 ? 0.26 : ringIdx === 1 ? -0.38 : 0.58;
+        const [ry, rz] = rotatePointX(ly, lz, tiltX);
+        const [rx, ry2] = rotatePointZ(lx, ry, tiltZ);
         x = rx;
         y = ry2;
         z = rz - 1.6;
-        tmpCol.copy(isRingA ? cAccentLight : cAccent);
+        tmpCol.copy(ringIdx === 0 ? cPure : ringIdx === 1 ? cAccentLight : cIce);
       }
     } else if (preset === 'dna_helix') {
-      const isRung = i % 6 === 0;
-      const tH = (u - 0.5) * 16.4;
-      const angle = tH * 0.7;
-      const rHelix = 2.65;
-      let lx = 0;
-      let ly = 0;
-      let lz = 0;
-      if (isRung) {
-        const bridge = (Math.random() - 0.5) * 2;
-        lx = tH * 0.88;
-        ly = Math.cos(angle) * rHelix * bridge;
-        lz = Math.sin(angle) * rHelix * bridge;
-        tmpCol.lerpColors(cPure, cAccentLight, Math.abs(bridge));
-      } else {
+      // Sculptural Quantized Double Helix: 2 glowing braided phosphate strands + 28 crisp discrete base-pair rungs + junction nodes!
+      if (i < count * 0.64) {
         const strand = i % 2 === 0 ? 0 : Math.PI;
-        const jitter = (Math.random() - 0.5) * 0.18;
-        lx = tH * 0.88;
-        ly = Math.cos(angle + strand) * rHelix + jitter;
-        lz = Math.sin(angle + strand) * rHelix + jitter;
-        tmpCol.copy(strand === 0 ? cPure : cAccent);
+        const tLocal = (i / (count * 0.64) - 0.5) * 16.4;
+        const angle = tLocal * 0.68;
+        const rHelix = 2.55;
+        // Thin braided ribbon thickness for silky architectural depth
+        const subAngle = (i % 5) * 1.256;
+        const tubeR = 0.11;
+        const lx = tLocal * 0.88;
+        const ly = Math.cos(angle + strand) * rHelix + Math.cos(subAngle) * tubeR;
+        const lz = Math.sin(angle + strand) * rHelix + Math.sin(subAngle) * tubeR;
+        const [rx, ry] = rotatePointZ(lx, ly, 0.22);
+        x = rx;
+        y = ry;
+        z = lz - 1.8;
+        tmpCol.lerpColors(strand === 0 ? cPure : cAccent, strand === 0 ? cAccentLight : cIce, 0.32);
+      } else if (i < count * 0.90) {
+        // 28 discrete evenly spaced base-pair rungs (crisp architectural ladder, zero random fog!)
+        const rungCount = 28;
+        const rungIdx = i % rungCount;
+        const tRung = ((rungIdx + 0.5) / rungCount - 0.5) * 15.6;
+        const angle = tRung * 0.68;
+        const bridge = (Math.random() - 0.5) * 2;
+        const rHelix = 2.52;
+        const lx = tRung * 0.88 + (Math.random() - 0.5) * 0.04;
+        const ly = Math.cos(angle) * rHelix * bridge;
+        const lz = Math.sin(angle) * rHelix * bridge;
+        const [rx, ry] = rotatePointZ(lx, ly, 0.22);
+        x = rx;
+        y = ry;
+        z = lz - 1.8;
+        tmpCol.lerpColors(cAccentLight, bridge >= 0 ? cPure : cIce, Math.abs(bridge) * 0.72);
+      } else {
+        // Luminous nucleotide junction light-beads at each rung anchor
+        const rungCount = 28;
+        const rungIdx = i % rungCount;
+        const strand = (Math.floor(i / rungCount) % 2) * Math.PI;
+        const tRung = ((rungIdx + 0.5) / rungCount - 0.5) * 15.6;
+        const angle = tRung * 0.68;
+        const rHelix = 2.55;
+        const lx = tRung * 0.88 + (Math.random() - 0.5) * 0.14;
+        const ly = Math.cos(angle + strand) * rHelix + (Math.random() - 0.5) * 0.14;
+        const lz = Math.sin(angle + strand) * rHelix + (Math.random() - 0.5) * 0.14;
+        const [rx, ry] = rotatePointZ(lx, ly, 0.22);
+        x = rx;
+        y = ry;
+        z = lz - 1.8;
+        tmpCol.copy(cPure);
       }
-      const [rx, ry] = rotatePointZ(lx, ly, 0.22);
-      x = rx;
-      y = ry;
-      z = lz - 1.8;
     } else if (preset === 'aurora_ribbon') {
-      const curtain = i % 3;
-      const s = (Math.random() - 0.5) * 19.0;
-      const h = (Math.random() - 0.5) * 5.6;
-      const wave = Math.sin(s * 0.4 + curtain * 2.1) * 2.2;
+      // 4 Flowing Silk-Curtain Aurora Waves with crisp vertical magnetic light striations & emerald-gold-violet spectrum
+      const curtain = i % 4;
+      const tCurtain = Math.floor(i / 4) / Math.max(1, Math.floor(count / 4));
+      const s = (tCurtain - 0.5) * 20.0 + (Math.random() - 0.5) * 0.16;
+      // Quantized vertical shimmer columns along the curtain
+      const vFrac = Math.pow(Math.random(), 0.78); // denser luminous lower hem, gossamer rising crown
+      const h = (vFrac - 0.42) * 5.8;
+      const wave =
+        Math.sin(s * 0.34 + curtain * 1.55) * 2.1 +
+        Math.cos(s * 0.18 - curtain * 0.9) * 1.1;
       x = s;
-      y = h + Math.cos(s * 0.26 + curtain) * 1.15 + (curtain - 1) * 1.1;
-      z = wave - 3.0 + (curtain - 1) * 2.0;
-      const hNorm = Math.max(0, Math.min(1, (h + 2.8) / 5.6));
-      if (hNorm < 0.48) tmpCol.lerpColors(cAurora, cAccentLight, hNorm / 0.48);
-      else tmpCol.lerpColors(cAccentLight, cAccent, (hNorm - 0.48) / 0.52);
+      y = h + Math.cos(s * 0.24 + curtain * 1.2) * 0.95 + (curtain - 1.5) * 0.65;
+      z = wave - 2.6 + (curtain - 1.5) * 1.45;
+      if (vFrac < 0.25) tmpCol.lerpColors(cPure, cAurora, vFrac / 0.25);
+      else if (vFrac < 0.65) tmpCol.lerpColors(cAurora, cAccentLight, (vFrac - 0.25) / 0.4);
+      else tmpCol.lerpColors(cAccentLight, cViolet, (vFrac - 0.65) / 0.35);
     } else if (preset === 'star_waterfall') {
-      x = (Math.random() - 0.5) * 19.0;
-      y = (Math.random() - 0.5) * 14.0;
-      z = (Math.random() - 0.5) * 10.0 - 2.0;
-      const lane = Math.abs(Math.sin(x * 0.45));
-      tmpCol.lerpColors(cAccent, lane > 0.55 ? cPure : cAccentLight, Math.random());
+      // Sculptural Celestial Cascade: 5 graceful curved falling light ribbons pooling into a concentric starlight mirror!
+      if (i < count * 0.72) {
+        const stream = i % 5;
+        const streamX = (stream - 2) * 3.1;
+        const streamZ = -1.6 - Math.abs(stream - 2) * 0.75;
+        const localW = (Math.random() - 0.5) * (0.65 + (stream === 2 ? 0.35 : 0));
+        const fallT = Math.random(); // 0 = top crest, 1 = bottom pool
+        x = streamX + localW + Math.sin(fallT * Math.PI * 1.4 + stream) * 0.32;
+        y = 6.2 - fallT * 11.4;
+        z = streamZ + Math.sin(fallT * Math.PI * 0.6) * 1.45 + (Math.random() - 0.5) * 0.25;
+        tmpCol.lerpColors(cPure, stream % 2 === 0 ? cAccentLight : cIce, fallT * 0.75);
+      } else {
+        // Concentric rippling mist pool at base of cascade
+        const ring = (i % 6) + 1;
+        const a = Math.random() * Math.PI * 2;
+        const r = ring * 1.25 + (Math.random() - 0.5) * 0.32;
+        x = Math.cos(a) * r * 1.35;
+        y = -5.1 + (Math.random() - 0.5) * 0.22;
+        z = Math.sin(a) * r * 0.65 - 1.5;
+        tmpCol.lerpColors(cPure, cAccent, ring / 6);
+      }
     } else if (preset === 'cyber_cube') {
-      // Crisp Dual-Nested 3D Tesseract / Wireframe Hypercube (outer edges + inner edges + diagonal struts!)
-      const isOuter = i < count * 0.58;
-      const isInner = !isOuter && i < count * 0.88;
+      // ARCHITECTURAL 4D TESSERACT SANCTUARY (triple nested golden-ratio cubes + vertex light-beads + subtle crystal face lattice + equatorial calibration ring!)
+      const p0 = count * 0.28; // Outer cube crisp double-rail edges
+      const p1 = count * 0.50; // Middle golden-ratio cube rotated 45 deg around Y
+      const p2 = count * 0.64; // Inner hyper-core cube
+      const p3 = count * 0.78; // 8 diagonal 4D hyper-struts + central singularity core
+      const p4 = count * 0.86; // Luminous corner vertex star-nodes
+      const p5 = count * 0.93; // Subtle crystal face grid lattice (restrained & clean!)
       let lx = 0;
       let ly = 0;
       let lz = 0;
-      if (isOuter || isInner) {
+
+      if (i < p0) {
         const edge = cubeEdges[i % cubeEdges.length];
         const tEdge = Math.random();
-        const half = isOuter ? 3.55 : 1.75;
-        const jitter = (Math.random() - 0.5) * 0.08;
-        lx = (edge[0][0] + (edge[1][0] - edge[0][0]) * tEdge) * half + jitter;
-        ly = (edge[0][1] + (edge[1][1] - edge[0][1]) * tEdge) * half + jitter;
-        lz = (edge[0][2] + (edge[1][2] - edge[0][2]) * tEdge) * half + jitter;
-        tmpCol.copy(isOuter ? cAccentLight : cPure);
-      } else {
-        // 8 diagonal tesseract struts connecting inner & outer corners!
-        const cornerIdx = i % 8;
+        const rail = i % 2 === 0 ? 3.85 : 3.72; // crisp beveled double-rail
+        const jitter = (Math.random() - 0.5) * 0.035;
+        lx = (edge[0][0] + (edge[1][0] - edge[0][0]) * tEdge) * rail + jitter;
+        ly = (edge[0][1] + (edge[1][1] - edge[0][1]) * tEdge) * rail + jitter;
+        lz = (edge[0][2] + (edge[1][2] - edge[0][2]) * tEdge) * rail + jitter;
+        tmpCol.lerpColors(cAccent, cPure, Math.abs(tEdge - 0.5) * 1.4);
+      } else if (i < p1) {
+        // Middle nested cube rotated 45° for sacred diamond-cube crystal geometry!
+        const edge = cubeEdges[i % cubeEdges.length];
+        const tEdge = Math.random();
+        const half = 2.48;
+        const cx = (edge[0][0] + (edge[1][0] - edge[0][0]) * tEdge) * half;
+        const cy = (edge[0][1] + (edge[1][1] - edge[0][1]) * tEdge) * half;
+        const cz = (edge[0][2] + (edge[1][2] - edge[0][2]) * tEdge) * half;
+        const c45 = Math.SQRT1_2;
+        lx = cx * c45 - cz * c45;
+        ly = cy;
+        lz = cx * c45 + cz * c45;
+        tmpCol.lerpColors(cAccentLight, cIce, 0.28);
+      } else if (i < p2) {
+        const edge = cubeEdges[i % cubeEdges.length];
+        const tEdge = Math.random();
+        const half = 1.26;
+        lx = (edge[0][0] + (edge[1][0] - edge[0][0]) * tEdge) * half;
+        ly = (edge[0][1] + (edge[1][1] - edge[0][1]) * tEdge) * half;
+        lz = (edge[0][2] + (edge[1][2] - edge[0][2]) * tEdge) * half;
+        tmpCol.lerpColors(cPure, cAccentLight, 0.4);
+      } else if (i < p3) {
+        if (i % 5 === 0) {
+          // Central incandescent quantum core gem
+          const r = Math.pow(Math.random(), 1.5) * 0.55;
+          const a = Math.random() * Math.PI * 2;
+          const phi = Math.acos(2 * Math.random() - 1);
+          lx = r * Math.sin(phi) * Math.cos(a);
+          ly = r * Math.cos(phi);
+          lz = r * Math.sin(phi) * Math.sin(a);
+          tmpCol.copy(cPure);
+        } else {
+          // 8 diagonal tesseract hyper-struts connecting inner <-> outer vertices
+          const cornerIdx = i % 8;
+          const sx = cornerIdx & 1 ? 1 : -1;
+          const sy = cornerIdx & 2 ? 1 : -1;
+          const sz = cornerIdx & 4 ? 1 : -1;
+          const tStrut = Math.random();
+          const half = 1.26 + tStrut * (3.85 - 1.26);
+          lx = sx * half;
+          ly = sy * half;
+          lz = sz * half;
+          tmpCol.lerpColors(cPure, cAccent, tStrut);
+        }
+      } else if (i < p4) {
+        // Luminous precision light-beads at all 16 inner & outer corners
+        const isOuterCorner = i % 2 === 0;
+        const cornerIdx = Math.floor(i / 2) % 8;
+        const half = isOuterCorner ? 3.85 : 1.26;
         const sx = cornerIdx & 1 ? 1 : -1;
         const sy = cornerIdx & 2 ? 1 : -1;
         const sz = cornerIdx & 4 ? 1 : -1;
-        const tStrut = Math.random();
-        const half = 1.75 + tStrut * (3.55 - 1.75);
-        lx = sx * half;
-        ly = sy * half;
-        lz = sz * half;
-        tmpCol.lerpColors(cPure, cAccent, tStrut);
+        const r = Math.pow(Math.random(), 1.8) * 0.22;
+        const a = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        lx = sx * half + r * Math.sin(phi) * Math.cos(a);
+        ly = sy * half + r * Math.cos(phi);
+        lz = sz * half + r * Math.sin(phi) * Math.sin(a);
+        tmpCol.copy(cPure);
+      } else if (i < p5) {
+        // Delicate architectural crosshairs on the 6 faces of the outer cube (clean, zero clutter!)
+        const face = i % 6;
+        const tLine = (Math.random() - 0.5) * 2 * 3.82;
+        const axis = Math.floor(i / 6) % 2;
+        const uCoord = axis === 0 ? tLine : 0;
+        const vCoord = axis === 1 ? tLine : 0;
+        const h = 3.82;
+        if (face === 0) { lx = uCoord; ly = vCoord; lz = h; }
+        else if (face === 1) { lx = uCoord; ly = vCoord; lz = -h; }
+        else if (face === 2) { lx = h; ly = uCoord; lz = vCoord; }
+        else if (face === 3) { lx = -h; ly = uCoord; lz = vCoord; }
+        else if (face === 4) { lx = uCoord; ly = h; lz = vCoord; }
+        else { lx = uCoord; ly = -h; lz = vCoord; }
+        tmpCol.lerpColors(cAccentDeep, cAccentLight, 0.55);
+      } else {
+        // Sleek equatorial calibration halo orbiting the hypercube
+        const a = ((i - p5) / Math.max(1, count - p5)) * Math.PI * 2;
+        const r = 5.95 + (Math.random() - 0.5) * 0.08;
+        lx = Math.cos(a) * r;
+        ly = (Math.random() - 0.5) * 0.06;
+        lz = Math.sin(a) * r;
+        tmpCol.lerpColors(cAccent, cPure, 0.45);
       }
-      // Isometric 3D tilt so cube geometry is immediately unmistakable!
-      const [ry, rz] = rotatePointX(ly, lz, 0.48);
-      const [rx, ry2] = rotatePointZ(lx, ry, 0.25);
+
+      const [ry, rz] = rotatePointX(ly, lz, 0.44);
+      const [rx, ry2] = rotatePointZ(lx, ry, 0.22);
       x = rx;
       y = ry2;
       z = rz - 1.8;
     } else if (preset === 'tidal_ring') {
-      // Iconic Saturn-like Glowing Planet Core + 3 Crisp Steeply Tilted Concentric Rings!
+      // Sculpted Saturnian Planet with Equatorial Cloud Bands + 4 Concentric Rings with Crisp Cassini Division + 3 Orbiting Moonlets
       if (i < count * 0.24) {
         const idx = i / (count * 0.24);
         const phi = Math.acos(1 - 2 * idx);
         const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-        const r = 1.85;
+        const r = 1.92;
         x = r * Math.sin(phi) * Math.cos(theta);
-        y = r * Math.cos(phi);
+        y = r * Math.cos(phi) * 0.92; // authentic oblate planetary elegance
         z = r * Math.sin(phi) * Math.sin(theta) - 1.6;
-        tmpCol.lerpColors(cPure, cAccent, (Math.cos(phi) + 1) * 0.5);
-      } else {
-        const band = i % 3;
-        const baseR = band === 0 ? 3.2 : band === 1 ? 5.2 : 7.6;
-        const angle = (i / count) * Math.PI * 2 * 23 + Math.random() * 0.08;
-        const r = baseR + (Math.random() - 0.5) * (0.42 + band * 0.22);
+        const band = 0.5 + 0.5 * Math.sin(phi * 10);
+        tmpCol.lerpColors(cAccent, cPure, band * 0.68);
+      } else if (i < count * 0.96) {
+        // 4 Rings with genuine Cassini dark gap between r=4.85 and r=5.45!
+        const band = i % 4;
+        const ringRanges: Array<[number, number]> = [
+          [2.75, 3.55], // Inner C ring
+          [3.65, 4.85], // Dense luminous B ring
+          [5.48, 6.65], // Crisp outer A ring (after Cassini gap!)
+          [7.05, 7.65], // Gossamer F ring
+        ];
+        const [rMin, rMax] = ringRanges[band];
+        const angle = (i / count) * Math.PI * 2 * 31 + Math.random() * 0.05;
+        const r = rMin + Math.random() * (rMax - rMin);
         const lx = Math.cos(angle) * r;
-        const ly = (Math.random() - 0.5) * 0.1;
+        const ly = (Math.random() - 0.5) * 0.06;
         const lz = Math.sin(angle) * r;
-        const [ry, rz] = rotatePointX(ly, lz, 0.62);
+        const [ry, rz] = rotatePointX(ly, lz, 0.6);
         const [rx, ry2] = rotatePointZ(lx, ry, -0.22);
         x = rx;
         y = ry2;
         z = rz - 1.6;
-        tmpCol.copy(band === 0 ? cPure : band === 1 ? cAccentLight : cAccent);
+        tmpCol.copy(band === 1 ? cPure : band === 2 ? cAccentLight : band === 0 ? cAccent : cIce);
+      } else {
+        // 3 delicate glowing shepherd moonlets
+        const moonIdx = i % 3;
+        const mAng = moonIdx * 2.15 + 0.4;
+        const mR = moonIdx === 0 ? 5.16 : moonIdx === 1 ? 6.85 : 8.15;
+        const rDot = Math.pow(Math.random(), 1.6) * 0.24;
+        const a = Math.random() * Math.PI * 2;
+        const phi = Math.acos(2 * Math.random() - 1);
+        const lx = Math.cos(mAng) * mR + rDot * Math.sin(phi) * Math.cos(a);
+        const ly = rDot * Math.cos(phi);
+        const lz = Math.sin(mAng) * mR + rDot * Math.sin(phi) * Math.sin(a);
+        const [ry, rz] = rotatePointX(ly, lz, 0.6);
+        const [rx, ry2] = rotatePointZ(lx, ry, -0.22);
+        x = rx;
+        y = ry2;
+        z = rz - 1.6;
+        tmpCol.copy(cPure);
       }
     } else {
-      // sound_contour: Tilted 3D Perspective Topographic FFT Wave Terrain!
+      // sound_contour: Architectural 100x100 Concentric Harmonic Wave Amphitheater
       const side = Math.ceil(Math.sqrt(count));
       const row = Math.floor(i / side);
       const col = i % side;
-      const gx = (col / Math.max(1, side - 1) - 0.5) * 18.0;
-      const gz = (row / Math.max(1, side - 1) - 0.5) * 12.0;
-      const gy = -1.6 + Math.sin(gx * 0.48) * Math.cos(gz * 0.45) * 0.65;
-      const [ry, rz] = rotatePointX(gy, gz, 0.34);
+      const gx = (col / Math.max(1, side - 1) - 0.5) * 19.0;
+      const gz = (row / Math.max(1, side - 1) - 0.5) * 13.0;
+      const radial = Math.hypot(gx * 0.72, gz);
+      const gy = -1.7 + Math.cos(radial * 0.85) * 0.48 * Math.exp(-radial * 0.08) + Math.sin(gx * 0.42) * 0.28;
+      const [ry, rz] = rotatePointX(gy, gz, 0.36);
       x = gx;
       y = ry;
       z = rz - 2.2;
-      tmpCol.lerpColors(cAccentDeep, cAccentLight, Math.max(0, Math.min(1, 0.5 + Math.sin(gx * 0.32) * 0.5)));
+      const crest = Math.max(0, Math.min(1, 0.52 + Math.cos(radial * 0.85) * 0.48));
+      tmpCol.lerpColors(cAccentDeep, crest > 0.72 ? cPure : cAccentLight, crest);
     }
 
     outPos[i * 3] = x;
@@ -952,8 +1163,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     scene.add(bgPoints);
     disposables.push(bgGeo, bgMat);
 
-    // 2. Primary 3D Particle Cloud (4624 = 68x68 square for crisp album cover relief!)
-    const count = qualityTier === 'ultra' ? 4624 : qualityTier === 'balanced' ? 2500 : 1225;
+    // 2. Primary 3D Architectural Particle Cloud (10,000 ultra-fine luminous points on ultra!)
+    const count = qualityTier === 'ultra' ? 10000 : qualityTier === 'balanced' ? 5625 : 2500;
     const curPos = new Float32Array(count * 3);
     const velPos = new Float32Array(count * 3);
     const curCol = new Float32Array(count * 3);
@@ -973,7 +1184,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     curCol.set(targetCol);
 
     for (let i = 0; i < count; i++) {
-      pSizes[i] = 0.08 + Math.pow(Math.random(), 2.2) * 0.16;
+      // Refined jewel-like micro-star distribution (crisp filigree + rare bright anchor stars)
+      pSizes[i] = 0.052 + Math.pow(Math.random(), 2.8) * 0.135;
       pPhases[i] = Math.random() * Math.PI * 2;
     }
 
@@ -994,8 +1206,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     particleGroup.add(mainCloud);
     disposables.push(mainGeo, mainMat);
 
-    // 2A. Dedicated Ultra-HD GPU 3D Album Cover Micro-Particle Relief (192x192 = 36,864 pts on ultra!)
-    const coverSide = qualityTier === 'ultra' ? 192 : qualityTier === 'balanced' ? 144 : 96;
+    // 2A. Dedicated Ultra-HD 320x320 (102,400 micro-particles!) GPU 3D Album Cover Silk Wave Tapestry
+    const coverSide = qualityTier === 'ultra' ? 320 : qualityTier === 'balanced' ? 224 : 144;
     const coverCount = coverSide * coverSide;
     const coverWorldSize = 7.6;
     const coverBasePos = new Float32Array(coverCount * 3);
@@ -1003,11 +1215,15 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const coverLumas = new Float32Array(coverCount);
     const coverSeeds = new Float32Array(coverCount);
 
+    const cellStep = coverWorldSize / Math.max(1, coverSide - 1);
     for (let i = 0; i < coverCount; i++) {
       const cx = i % coverSide;
       const cy = Math.floor(i / coverSide);
-      coverBasePos[i * 3] = (cx / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize;
-      coverBasePos[i * 3 + 1] = -(cy / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize;
+      // Subtle organic sub-cell silk jitter breaks Cartesian screen-door moiré completely while preserving 320x320 sharpness!
+      const jx = (Math.random() - 0.5) * cellStep * 0.36;
+      const jy = (Math.random() - 0.5) * cellStep * 0.36;
+      coverBasePos[i * 3] = (cx / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize + jx;
+      coverBasePos[i * 3 + 1] = -(cy / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize + jy;
       coverBasePos[i * 3 + 2] = 0;
       coverColors[i * 3] = 0.9;
       coverColors[i * 3 + 1] = 0.76;
@@ -1040,9 +1256,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       fragmentShader: COVER_RELIEF_FRAG,
       uniforms: coverReliefUniforms,
       transparent: true,
-      depthWrite: true,
+      depthWrite: false,
     });
     const coverReliefCloud = new THREE.Points(coverReliefGeo, coverReliefMat);
+    coverReliefCloud.renderOrder = 2;
     coverReliefCloud.visible = propsRef.current.preset === 'cover_particles';
     particleGroup.add(coverReliefCloud);
     disposables.push(coverReliefGeo, coverReliefMat);
@@ -1102,10 +1319,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     particleGroup.add(ring1);
     disposables.push(ringGeo1, ringMat1);
 
-    // 3. Native 3D Spatial Lyrics Corridor (9 high-DPI planes inside lyricsGroup)
+    // 3. Native 3D Spatial Lyrics Corridor (9 high-DPI luminous bloom planes inside lyricsGroup)
     const SLOT_COUNT = 9;
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const planeGeo = new THREE.PlaneGeometry(8.4, 1.22);
+    const planeGeo = new THREE.PlaneGeometry(8.6, 1.48);
     disposables.push(planeGeo);
 
     // Compact hit zone tightly hugging the 3D lyrics so outer 3D space cleanly drags particles in split mode!
@@ -1119,8 +1336,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const lyricSlots: LyricPlaneSlot[] = [];
     for (let i = 0; i < SLOT_COUNT; i++) {
       const canvas = document.createElement('canvas');
-      canvas.width = 1536;
-      canvas.height = 224;
+      canvas.width = 1600;
+      canvas.height = 276;
       const ctx = canvas.getContext('2d')!;
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
@@ -1132,10 +1349,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         map: texture,
         transparent: true,
         opacity: 0,
+        depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
       });
       const mesh = new THREE.Mesh(planeGeo, material);
+      mesh.renderOrder = 20;
       mesh.userData = { slotIndex: i };
       lyricsGroup.add(mesh);
       disposables.push(texture, material);
@@ -1706,11 +1925,17 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           ty = ty + Math.sin(t * 0.5) * 0.04;
           tz = rz + audio.bass * 0.18;
         } else if (isWaterfall) {
-          const fallSpeed = (0.42 + (i % 4) * 0.1 + audio.energy * 0.32) * mot;
-          let fy = ty - ((t * fallSpeed + pPhases[i] * 2) % 14);
-          if (fy < -7) fy += 14;
-          ty = fy;
-          tx += Math.sin(t * 0.25 + pPhases[i]) * 0.06;
+          if (i < count * 0.72) {
+            const fallSpeed = (0.52 + (i % 5) * 0.08 + audio.energy * 0.32) * mot;
+            let fy = ty - ((t * fallSpeed + pPhases[i] * 1.8) % 11.4);
+            if (fy < -5.2) fy += 11.4;
+            ty = fy;
+            tx += Math.sin(t * 0.35 + pPhases[i]) * 0.08;
+          } else {
+            // Subtle breathing ripple in the starlight mist pool
+            const rPool = Math.hypot(tx, tz + 1.5);
+            ty += Math.sin(rPool * 1.6 - t * 1.4 * mot) * (0.06 + audio.bass * 0.14);
+          }
         } else if (isAurora) {
           ty += Math.sin(tx * 0.38 + t * 0.28 * mot + pPhases[i] * 0.2) * (0.28 + audio.mid * 0.42);
           tz += Math.cos(tx * 0.26 - t * 0.2 * mot) * (0.34 + audio.bass * 0.38);
@@ -1726,8 +1951,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           ty = ry * (1 + audio.bass * 0.05);
           tz = rz;
         } else if (isBlackhole) {
-          // Swirl the multi-arm accretion disk (first 74%) with gentle Keplerian shear; keep Einstein lensing arches aligned!
-          if (i < count * 0.74) {
+          // Swirl the multi-arm accretion disk (14%..76%) with gentle Keplerian shear; keep photon ring & Einstein arches aligned!
+          if (i >= count * 0.14 && i < count * 0.76) {
             const cz = tz + 1.4;
             const rPlane = Math.hypot(tx, cz);
             const ang = t * spinSpeed * (0.42 + 0.72 / (1 + rPlane * 0.45));

@@ -6,6 +6,7 @@ import {
   Disc3,
   Heart,
   ImagePlus,
+  ListPlus,
   Music,
   Orbit,
   Play,
@@ -36,6 +37,7 @@ export const HomePage: React.FC = () => {
   const navigate = usePlayerStore((s) => s.navigate);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
+  const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const setCommandBarOpen = usePlayerStore((s) => s.setCommandBarOpen);
@@ -112,10 +114,11 @@ export const HomePage: React.FC = () => {
     <div
       data-testid="home-page"
       style={{
+        width: '100%',
         height: '100%',
-        maxWidth: 1240,
+        maxWidth: 'min(1760px, 95vw)',
         margin: '0 auto',
-        padding: '6px 8px 14px',
+        padding: '6px clamp(10px, 2vw, 36px) 16px',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
@@ -241,8 +244,8 @@ export const HomePage: React.FC = () => {
         style={{
           display: 'grid',
           gridTemplateColumns: '1.15fr 1.15fr',
-          gap: 16,
-          minHeight: 186,
+          gap: 'clamp(16px, 2.2vw, 34px)',
+          minHeight: 192,
           pointerEvents: 'auto',
         }}
       >
@@ -273,40 +276,63 @@ export const HomePage: React.FC = () => {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             {homeList.map((t) => (
-              <button
+              <div
                 key={t.trackId}
-                onClick={() =>
-                  void playTrackFromList(
-                    tracks.map((x) => x.trackId),
-                    t.trackId,
-                    'manual',
-                    true
-                  )
-                }
                 style={{
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
-                  padding: '6px 10px',
+                  padding: '4px 8px 4px 10px',
                   borderRadius: 10,
-                  border: 'none',
                   background:
                     currentTrack?.trackId === t.trackId
                       ? 'rgba(var(--mh-accent-rgb), 0.16)'
                       : 'transparent',
                   color: currentTrack?.trackId === t.trackId ? 'var(--mh-accent-soft)' : '#f7f4ee',
-                  cursor: 'pointer',
                   fontSize: 13,
-                  textAlign: 'left',
                 }}
               >
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {t.title}
-                </span>
-                <span style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginLeft: 12 }}>
-                  {t.artist}
-                </span>
-              </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void playTrackFromList(
+                      tracks.map((x) => x.trackId),
+                      t.trackId,
+                      'manual',
+                      true
+                    )
+                  }
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'inherit',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    padding: '2px 0',
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {t.title}
+                  </span>
+                  <span style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginLeft: 12, flexShrink: 0 }}>
+                    {t.artist}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 4, marginLeft: 6, flexShrink: 0 }}
+                  title="下一首播放"
+                  onClick={() => void enqueuePlayNext(t.trackId, t.title)}
+                >
+                  <ListPlus size={13} color="var(--mh-accent-soft)" />
+                </button>
+              </div>
             ))}
           </div>
         </MeloGlass>
