@@ -17,7 +17,10 @@ import type {
   QueueSnapshot,
   SceneId,
   Track,
+  TrackLyricPrefs,
+  TrackMoodTheme,
   TrackSource,
+  TrackThemePalette,
 } from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 
@@ -217,6 +220,26 @@ export class LibraryDatabase {
         key TEXT PRIMARY KEY,
         value TEXT NOT NULL,
         updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS track_lyric_prefs (
+        track_id TEXT PRIMARY KEY,
+        offset_ms INTEGER NOT NULL DEFAULT 0,
+        preferred_source TEXT,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS track_themes (
+        track_id TEXT PRIMARY KEY,
+        mood_label TEXT NOT NULL,
+        poet_line TEXT,
+        dark_palette TEXT NOT NULL,
+        light_palette TEXT NOT NULL,
+        source TEXT NOT NULL DEFAULT 'cover_fallback',
+        model_used TEXT,
+        generated_at TEXT NOT NULL,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
       );
     `);
   }
@@ -1125,5 +1148,124 @@ export class LibraryDatabase {
 
     this.bumpQueueEpoch();
     return { accountEpoch, purgedPlaylists, purgedTracks };
+  }
+
+  // ---- Per-Track Lyric Offset & Source Preferences (T1.3) ----
+
+  public getTrackLyricPrefs(trackId: string): TrackLyricPrefs | null {
+    const row = this.db
+      .prepare('SELECT track_id, offset_ms, preferred_source, updated_at FROM track_lyric_prefs WHERE track_id = ?')
+      .get(trackId) as
+      | {
+          track_id: string;
+          offset_ms: number;
+          preferred_source: string | null;
+          updated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      trackId: row.track_id,
+      offsetMs: Number(row.offset_ms) || 0,
+      preferredSource: row.preferred_source ?? null,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  public saveTrackLyricPrefs(
+    trackId: string,
+    patch: { offsetMs: number; preferredSource?: string | null }
+  ): TrackLyricPrefs {
+    const now = new Date().toISOString();
+    const clampedOffset = Math.max(-15000, Math.min(15000, Math.round(patch.offsetMs)));
+    const existing = this.getTrackLyricPrefs(trackId);
+    const preferredSource =
+      patch.preferredSource !== undefined ? patch.preferredSource : (existing?.preferredSource ?? null);
+
+    this.db
+      .prepare(
+        `INSERT INTO track_lyric_prefs (track_id, offset_ms, preferred_source, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(track_id) DO UPDATE SET
+           offset_ms = excluded.offset_ms,
+           preferred_source = excluded.preferred_source,
+           updated_at = excluded.updated_at`
+      )
+      .run(trackId, clampedOffset, preferredSource, now);
+
+    return {
+      trackId,
+      offsetMs: clampedOffset,
+      preferredSource,
+      updatedAt: now,
+    };
+  }
+
+  // ---- Per-Track AI Mood Themes Cache (T1.4) ----
+
+  public getTrackTheme(trackId: string): TrackMoodTheme | null {
+    const row = this.db
+      .prepare(
+        `SELECT track_id, mood_label, poet_line, dark_palette, light_palette, source, model_used, generated_at
+         FROM track_themes WHERE track_id = ?`
+      )
+      .get(trackId) as
+      | {
+          track_id: string;
+          mood_label: string;
+          poet_line: string | null;
+          dark_palette: string;
+          light_palette: string;
+          source: TrackMoodTheme['source'];
+          model_used: string | null;
+          generated_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    const dark = safeJsonParse<TrackThemePalette | null>(row.dark_palette, null);
+    const light = safeJsonParse<TrackThemePalette | null>(row.light_palette, null);
+    if (!dark || !light) return null;
+    return {
+      trackId: row.track_id,
+      moodLabel: row.mood_label,
+      poetLine: row.poet_line ?? undefined,
+      dark,
+      light,
+      source: row.source,
+      modelUsed: row.model_used ?? undefined,
+      generatedAt: row.generated_at,
+    };
+  }
+
+  public saveTrackTheme(theme: TrackMoodTheme): TrackMoodTheme {
+    this.db
+      .prepare(
+        `INSERT INTO track_themes (
+          track_id, mood_label, poet_line, dark_palette, light_palette, source, model_used, generated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(track_id) DO UPDATE SET
+          mood_label = excluded.mood_label,
+          poet_line = excluded.poet_line,
+          dark_palette = excluded.dark_palette,
+          light_palette = excluded.light_palette,
+          source = excluded.source,
+          model_used = excluded.model_used,
+          generated_at = excluded.generated_at`
+      )
+      .run(
+        theme.trackId,
+        theme.moodLabel,
+        theme.poetLine ?? null,
+        JSON.stringify(theme.dark),
+        JSON.stringify(theme.light),
+        theme.source,
+        theme.modelUsed ?? null,
+        theme.generatedAt
+      );
+    return theme;
+  }
+
+  public deleteTrackTheme(trackId: string): void {
+    this.db.prepare('DELETE FROM track_themes WHERE track_id = ?').run(trackId);
   }
 }

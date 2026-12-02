@@ -9,10 +9,16 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./lyric-layout": {
+      "types": "./dist/lyric-layout.d.ts",
+      "import": "./dist/lyric-layout.js"
     }
   },
   "dependencies": {
+    "@chenglou/pretext": "^1.0.0",
     "@meloharbor/shared": "workspace:*",
+    "budoux": "^0.10.5",
     "chokidar": "^4.0.3",
     "fast-xml-parser": "^5.2.3",
     "music-metadata": "^11.2.1",

@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@chenglou/pretext": "^1.0.0",
     "@meloharbor/shared": "workspace:*",
     "@tanstack/react-virtual": "^3.13.9",
     "lucide-react": "^0.511.0",
