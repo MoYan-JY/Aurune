@@ -189,6 +189,7 @@ async function initCore(params: {
         body: req.body,
         timeoutMs: req.timeoutMs ?? 18_000,
         provider: req.provider,
+        credentials: req.credentials,
       })
     );
   }
