@@ -179,6 +179,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       uTime: { value: 0 },
       uPixelRatio: { value: dpr },
       uBass: { value: 0 },
+      uEnergy: { value: 0 },
       uCoverMode: { value: propsRef.current.preset === 'cover_particles' ? 1 : 0 },
       uShockOrigin: { value: new THREE.Vector3(0, 0, 0) },
       uShockRadius: { value: 100 },
@@ -1079,23 +1080,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       if (wasClick && !isInteractiveUiTarget(e.target)) {
         updateNdc(e.clientX, e.clientY);
         raycaster.setFromCamera(pointerNdc, camera);
-        if (propsRef.current.showLyricsIn3D && lyricsGroup.visible) {
-          const hits = raycaster.intersectObjects(
-            lyricSlots.filter((s) => s.mesh.visible && s.currentOpacity > 0.12).map((s) => s.mesh),
-            false
-          );
-          if (hits.length > 0) {
-            const slotIdx = hits[0].object.userData.slotIndex as number;
-            const slot = lyricSlots[slotIdx];
-            if (slot && slot.lineIndex >= 0) {
-              const st = usePlayerStore.getState();
-              const offsetTotal = (st.lyrics?.offsetMs ?? 0) + st.settings.visual.lyricOffsetMs;
-              st.seekTo(Math.max(0, (slot.startMs + offsetTotal) / 1000));
-              triggerShockwave(hits[0].point);
-              return;
-            }
-          }
-        }
+        // Click triggers a refined spatial particle shockwave only (click-lyric-to-seek intentionally disabled!)
         if (raycaster.ray.intersectPlane(pointerPlane, pointerWorld)) {
           triggerShockwave(pointerWorld);
         }
@@ -1273,6 +1258,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     let lineShiftProgress = 1;
     let lineShiftDir = 1;
     let chorusEnergy = 0;
+    let smoothBass = 0;
+    let smoothMid = 0;
+    let smoothEnergy = 0;
+    let flowPhase = 0;
     let rafId = 0;
     let lastRender = 0;
     const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
@@ -1384,14 +1373,38 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       const rawAudio = sampleAudioMetrics();
       const beatFx = beatClockPublisher.sample(activeClock);
-      const chorusLift = chorusEnergy * 0.32 * intensityScale;
-      const beatLift = (beatFx.beatPulse * 0.24 + beatFx.downbeatPulse * 0.18 + beatFx.drumPulse * 0.12) * intensityScale;
+      const acousticEnergy = storeState.currentAcoustic?.energy ?? 0.45;
+      const acousticTempoMul = storeState.currentAcoustic?.bpm
+        ? Math.max(0.75, Math.min(1.42, storeState.currentAcoustic.bpm / 104))
+        : 1.0;
+      const playingFactor = storeState.playing ? 1.0 : 0.22;
+      const chorusLift = chorusEnergy * 0.34 * intensityScale;
+      const beatLift = (beatFx.beatPulse * 0.28 + beatFx.downbeatPulse * 0.22 + beatFx.drumPulse * 0.14) * intensityScale;
+      const targetBass = Math.min(1, rawAudio.bass * 1.18 * intensityScale + chorusLift + beatLift);
+      const targetMid = Math.min(1, rawAudio.mid * 1.12 * intensityScale + chorusLift * 0.65 + beatFx.drumPulse * 0.16);
+      const targetEnergy = Math.min(
+        1,
+        (rawAudio.energy * 0.82 + acousticEnergy * 0.26 * playingFactor) * intensityScale +
+          chorusLift * 0.72 +
+          beatLift * 0.65
+      );
+      // Silky musical attack/release envelope: responsive to beats & emotional swells without jitter!
+      smoothBass += (targetBass - smoothBass) * (targetBass > smoothBass ? 0.24 : 0.085);
+      smoothMid += (targetMid - smoothMid) * (targetMid > smoothMid ? 0.2 : 0.08);
+      smoothEnergy += (targetEnergy - smoothEnergy) * 0.055;
+
       const audio = {
         ...rawAudio,
-        bass: Math.min(1, rawAudio.bass * intensityScale + chorusLift + beatLift),
-        mid: Math.min(1, rawAudio.mid * intensityScale + chorusLift * 0.65 + beatFx.drumPulse * 0.14),
-        energy: Math.min(1, rawAudio.energy * intensityScale + chorusLift * 0.8 + beatLift * 0.75),
+        bass: smoothBass,
+        mid: smoothMid,
+        energy: smoothEnergy,
       };
+      // Smoothly integrated rhythmic orbital phase (accelerates organically on chorus & beats, never jumps!)
+      flowPhase +=
+        dt *
+        mot *
+        acousticTempoMul *
+        (0.85 + smoothEnergy * 0.68 + smoothBass * 0.92 + chorusEnergy * 0.42);
 
       // ZERO hover parallax! Smoothly eases ONLY to user's deliberate drag/wheel targets!
       state.pCurYaw += (state.pTargetYaw - state.pCurYaw) * 0.085;
@@ -1402,8 +1415,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       particleGroup.rotation.x = state.pCurPitch;
       particleGroup.position.z = state.pCurZ;
 
-      bgPoints.rotation.y = state.pCurYaw * 0.25 + t * 0.002 * mot;
-      bgPoints.rotation.x = state.pCurPitch * 0.2;
+      bgPoints.rotation.y = state.pCurYaw * 0.25 + flowPhase * 0.0045;
+      bgPoints.rotation.x = state.pCurPitch * 0.2 + Math.sin(t * 0.28) * (0.008 + smoothEnergy * 0.015);
 
       state.lCurYaw += (state.lTargetYaw - state.lCurYaw) * 0.09;
       state.lCurPitch += (state.lTargetPitch - state.lCurPitch) * 0.09;
@@ -1422,12 +1435,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       sharedUniforms.uTime.value = t;
       sharedUniforms.uBass.value = audio.bass;
+      sharedUniforms.uEnergy.value = audio.energy;
       coverReliefUniforms.uMid.value = audio.mid;
 
       if (renderBgField && isBlackhole) {
-        const corePulse = 1 + audio.bass * 0.04;
+        const corePulse = 1 + audio.bass * 0.075 + audio.energy * 0.03;
         bhCoreMesh.scale.setScalar(corePulse);
-        bhDiskMesh.scale.setScalar(1 + audio.bass * 0.055);
+        bhDiskMesh.scale.setScalar(1 + audio.bass * 0.095 + chorusEnergy * 0.04);
       }
 
       // Live Three-Body Tri-Solar Orbital Choreography (3 real-time glowing suns!)
@@ -1457,19 +1471,25 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         const isDna = activePreset === 'dna_helix';
 
         const spinSpeed = isBlackhole
-          ? 0.075 * mot
+          ? 0.092
           : isDna
-            ? 0.042 * mot
+            ? 0.052
             : isCube
-              ? 0.036 * mot
+              ? 0.044
               : activePreset === 'nebula_vortex'
-                ? 0.024 * mot
-                : 0.022 * mot;
+                ? 0.036
+                : 0.03;
 
-        const sharedAng = t * spinSpeed;
+        const sharedAng = flowPhase * spinSpeed;
         const sharedCa = Math.cos(sharedAng);
         const sharedSa = Math.sin(sharedAng);
-        const unifiedPulse = 1 + audio.bass * 0.05 + Math.sin(t * 0.35 * mot) * 0.01;
+        const unifiedPulse =
+          1 +
+          audio.bass * 0.115 +
+          audio.energy * 0.045 +
+          chorusEnergy * 0.04 +
+          Math.sin(t * 0.55 * mot) * 0.016;
+        const swayAmp = 0.035 + audio.energy * 0.11 + audio.mid * 0.09;
         const pCorona = count * 0.36;
         const pTrail = count * 0.78;
         const pPlanet = count * 0.92;
@@ -1535,13 +1555,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             if (i >= count * 0.14 && i < count * 0.76) {
               const cz = tz + 1.4;
               const rPlane = Math.hypot(tx, cz);
-              const ang = t * spinSpeed * (0.42 + 0.72 / (1 + rPlane * 0.45));
+              const ang = flowPhase * spinSpeed * (0.48 + 0.78 / (1 + rPlane * 0.45));
               const ca = Math.cos(ang);
               const sa = Math.sin(ang);
               const rx = tx * ca - cz * sa;
               const rz = tx * sa + cz * ca - 1.4;
               tx = rx * unifiedPulse;
-              ty = ty * unifiedPulse;
+              ty = ty * unifiedPulse + Math.sin(pPhases[i] * 1.4 + flowPhase * 0.55) * swayAmp * 0.55;
               tz = rz;
             } else {
               tx *= unifiedPulse;
@@ -1553,7 +1573,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             const rx = tx * sharedCa - cz * sharedSa;
             const rz = tx * sharedSa + cz * sharedCa + zCenter;
             tx = rx * unifiedPulse;
-            ty = ty * unifiedPulse;
+            ty = ty * unifiedPulse + Math.sin(pPhases[i] * 1.6 + flowPhase * 0.7) * swayAmp;
             tz = rz;
           }
 
@@ -1679,16 +1699,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         if (state.pointerInside && !state.draggingTarget) {
           raycaster.setFromCamera(pointerNdc, camera);
           state.hoveringLyricZone = raycaster.intersectObject(lyricHitZone, false).length > 0;
-          const hits = raycaster.intersectObjects(
-            lyricSlots.filter((s) => s.mesh.visible && s.currentOpacity > 0.15).map((s) => s.mesh),
-            false
-          );
-          if (hits.length > 0) {
-            state.hoveredSlotIdx = hits[0].object.userData.slotIndex as number;
-          }
         }
-        container.style.cursor =
-          state.draggingTarget ? 'grabbing' : state.hoveredSlotIdx >= 0 ? 'pointer' : 'grab';
+        container.style.cursor = state.draggingTarget ? 'grabbing' : 'grab';
 
         const xShift = isVinylMode ? -2.62 : showAstrolabeStage ? 2.28 : 0;
         lyricHitZone.position.x = xShift;
