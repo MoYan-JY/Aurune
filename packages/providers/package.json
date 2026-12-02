@@ -12,7 +12,8 @@
     }
   },
   "dependencies": {
-    "@meloharbor/shared": "workspace:*"
+    "@meloharbor/shared": "workspace:*",
+    "qishui-music-api": "0.2.2"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

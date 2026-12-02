@@ -5,8 +5,9 @@
   "type": "module",
   "main": "./dist/main.cjs",
   "dependencies": {
+    "@meloharbor/library": "workspace:*",
     "@meloharbor/shared": "workspace:*",
-    "@meloharbor/library": "workspace:*"
+    "qishui-music-api": "0.2.2"
   },
   "scripts": {
     "build": "node build.mjs",

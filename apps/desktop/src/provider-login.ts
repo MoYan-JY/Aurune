@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
 import { BrowserWindow, net, session } from 'electron';
+import {
+  createQishuiApi,
+  createQishuiDeviceId,
+  type QishuiSession,
+  type QishuiSessionStore,
+} from 'qishui-music-api';
 import type { ProviderId } from '@meloharbor/shared';
 import {
   DpapiCredentialVault,
@@ -388,6 +394,315 @@ function openKugouAppQrLogin(
   });
 }
 
+function buildQishuiQrHtml(params: {
+  qrDataUrl: string;
+  statusText: string;
+  subText: string;
+  expired?: boolean;
+  error?: boolean;
+}): string {
+  const imgBlock = params.qrDataUrl
+    ? `<div class="qr-box ${params.expired ? 'expired' : ''}">
+         <img src="${params.qrDataUrl}" alt="汽水音乐官方抖音扫码登录" />
+         ${params.expired ? '<a class="refresh-overlay" href="https://meloharbor.local/refresh-qr">二维码已过期<br/>点击刷新</a>' : ''}
+       </div>`
+    : `<div class="qr-box loading"><span>${escapeHtmlText(params.error ? '二维码获取失败' : '正在生成汽水官方授权二维码…')}</span></div>`;
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 22%, #0e1f1a 0%, #090b0a 56%, #040405 100%);
+    color: #fffdf8;
+    font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none;
+  }
+  .card {
+    width: 356px; padding: 28px 24px 24px; border-radius: 24px;
+    background: linear-gradient(155deg, rgba(255,255,255,0.06), rgba(8,14,12,0.52));
+    border: 1px solid rgba(20, 240, 168, 0.34);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.72), inset 0 1px 0 rgba(255,255,255,0.24);
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+  }
+  .brand { display: inline-flex; align-items: center; gap: 9px; margin-bottom: 6px; }
+  .badge {
+    width: 24px; height: 24px; border-radius: 7px;
+    background: linear-gradient(135deg, #12ef9f, #06b6d4);
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 13px; color: #04130f;
+  }
+  .title { font-size: 17px; font-weight: 600; letter-spacing: 0.4px; }
+  .hint { font-size: 12px; color: rgba(186, 245, 224, 0.72); margin-bottom: 18px; }
+  .qr-box {
+    position: relative; width: 214px; height: 214px; padding: 12px;
+    border-radius: 18px; background: #ffffff;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.48), 0 0 0 1px rgba(20,240,168,0.48);
+    display: flex; align-items: center; justify-content: center;
+    box-sizing: border-box;
+  }
+  .qr-box img { width: 100%; height: 100%; display: block; }
+  .qr-box.loading { background: rgba(255,255,255,0.06); color: #7ef7cd; font-size: 12px; }
+  .qr-box.expired img { opacity: 0.18; filter: blur(2px); }
+  .refresh-overlay {
+    position: absolute; inset: 0; border-radius: 18px;
+    background: rgba(6, 12, 10, 0.78); color: #9effdd;
+    display: flex; align-items: center; justify-content: center;
+    text-decoration: none; font-size: 13px; font-weight: 600; line-height: 1.6;
+  }
+  .status {
+    margin-top: 18px; font-size: 13px; font-weight: 500;
+    color: ${params.error ? '#ff9c8a' : '#a8ffe0'};
+  }
+  .sub {
+    margin-top: 6px; font-size: 11px; color: rgba(226,238,233,0.62);
+    line-height: 1.5; min-height: 18px;
+  }
+  .btn {
+    margin-top: 16px; display: inline-block; padding: 7px 18px; border-radius: 999px;
+    border: 1px solid rgba(20,240,168,0.42); background: rgba(20,240,168,0.12);
+    color: #fffdf8; text-decoration: none; font-size: 12px;
+  }
+  .btn:hover { background: rgba(20,240,168,0.24); }
+  .foot { margin-top: 16px; font-size: 10px; color: rgba(214,234,226,0.45); }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <span class="badge">汽</span>
+      <span class="title">汽水音乐 · 官方抖音扫码授权</span>
+    </div>
+    <div class="hint">直连汽水车机开放协议 · Windows DPAPI 硬件加密</div>
+    ${imgBlock}
+    <div class="status">${escapeHtmlText(params.statusText)}</div>
+    <div class="sub">${escapeHtmlText(params.subText)}</div>
+    <a class="btn" href="https://meloharbor.local/refresh-qr">刷新二维码</a>
+    <div class="foot">支持「我喜欢」、自建/收藏歌单完整同步与逐字歌词</div>
+  </div>
+</body>
+</html>`;
+}
+
+/**
+ * Opens a clean official Qishui Music Car-Protocol Douyin QR authorization window
+ * powered by the MIT-licensed qishui-music-api package. Only active user-initiated
+ * QR sessions are stored, hardware-encrypted via Windows DPAPI.
+ */
+function openQishuiAppQrLogin(
+  parentWindow: BrowserWindow | null,
+  vault: DpapiCredentialVault
+): Promise<StoredProviderCredential | null> {
+  const partition = getProviderPartitionName('qishui');
+  const deviceId = createQishuiDeviceId();
+  let currentSession: QishuiSession | null = null;
+  let revision = 0;
+
+  const sessions: QishuiSessionStore = {
+    deviceId,
+    get revision() {
+      return revision;
+    },
+    get: () => currentSession,
+    set(value: QishuiSession) {
+      currentSession = value;
+      revision += 1;
+    },
+    clear() {
+      currentSession = null;
+      revision += 1;
+    },
+  };
+
+  const qishuiNetFetch = ((input: string | URL | { url: string }, init?: RequestInit) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    return net.fetch(url, {
+      ...(init ?? {}),
+      credentials: 'omit',
+      bypassCustomProtocolHandlers: true,
+    });
+  }) as typeof globalThis.fetch;
+
+  const api = createQishuiApi({
+    deviceId,
+    sessions,
+    fetch: qishuiNetFetch,
+    log: () => {},
+    warn: () => {},
+  });
+
+  return new Promise<StoredProviderCredential | null>((resolve) => {
+    let settled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let currentQrKey = '';
+    let currentQrImg = '';
+
+    const finish = (cred: StoredProviderCredential | null) => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (currentQrKey) {
+        void api.request('login_qr_cancel', { key: currentQrKey }).catch(() => {});
+        currentQrKey = '';
+      }
+      if (!qrWin.isDestroyed()) qrWin.close();
+      resolve(cred);
+    };
+
+    const qrWin = new BrowserWindow({
+      width: 446,
+      height: 556,
+      resizable: false,
+      title: '登录汽水音乐 · 音栈官方抖音扫码授权',
+      parent: parentWindow ?? undefined,
+      modal: false,
+      autoHideMenuBar: true,
+      backgroundColor: '#070a09',
+      webPreferences: {
+        partition,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      },
+    });
+
+    const renderPage = (opts: Parameters<typeof buildQishuiQrHtml>[0]) => {
+      if (settled || qrWin.isDestroyed()) return;
+      const html = buildQishuiQrHtml(opts);
+      void qrWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    };
+
+    const fetchNewQr = async () => {
+      if (settled) return;
+      if (currentQrKey) {
+        void api.request('login_qr_cancel', { key: currentQrKey }).catch(() => {});
+        currentQrKey = '';
+      }
+      renderPage({
+        qrDataUrl: '',
+        statusText: '正在连接汽水音乐开放授权服务…',
+        subText: '请稍候片刻',
+      });
+      try {
+        const keyRes = await api.request<{ key: string }>('login_qr_key');
+        if (!keyRes.ok || !keyRes.data?.key) {
+          renderPage({
+            qrDataUrl: '',
+            statusText: '二维码生成失败',
+            subText: keyRes.ok ? '上游未返回二维码会话' : keyRes.error.message,
+            error: true,
+          });
+          return;
+        }
+        const imgRes = await api.request<{ imageUrl: string }>('login_qr_create', {
+          key: keyRes.data.key,
+        });
+        if (!imgRes.ok || !imgRes.data?.imageUrl) {
+          renderPage({
+            qrDataUrl: '',
+            statusText: '二维码渲染失败',
+            subText: imgRes.ok ? '未获取到二维码图像' : imgRes.error.message,
+            error: true,
+          });
+          return;
+        }
+        currentQrKey = keyRes.data.key;
+        currentQrImg = imgRes.data.imageUrl;
+        renderPage({
+          qrDataUrl: currentQrImg,
+          statusText: '请使用手机「抖音」或「汽水音乐」扫一扫',
+          subText: '扫码并在手机端确认授权，即可完整同步个人歌单',
+        });
+      } catch (err) {
+        renderPage({
+          qrDataUrl: '',
+          statusText: '无法连接汽水授权服务器',
+          subText: err instanceof Error ? err.message : String(err),
+          error: true,
+        });
+      }
+    };
+
+    const pollQr = async () => {
+      if (settled || !currentQrKey) return;
+      try {
+        const res = await api.request<{ state: string }>('login_qr_check', {
+          key: currentQrKey,
+        });
+        if (!res.ok) return;
+        const st = res.data?.state;
+        if (st === 'scanned') {
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: '已扫描二维码',
+            subText: '请在手机「抖音 / 汽水音乐」上点击确认授权登录',
+          });
+        } else if (st === 'expired') {
+          currentQrKey = '';
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: '二维码已过期',
+            subText: '请点击二维码或下方按钮重新生成',
+            expired: true,
+          });
+        } else if (st === 'error') {
+          currentQrKey = '';
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: '已取消或拒绝授权',
+            subText: '如需登录请点击下方按钮刷新二维码',
+            expired: true,
+            error: true,
+          });
+        } else if (st === 'confirmed') {
+          const sess = sessions.get();
+          if (sess && sess.userId) {
+            currentQrKey = '';
+            const cred: StoredProviderCredential = {
+              provider: 'qishui',
+              cookieHeader: '',
+              userId: sess.userId,
+              token: JSON.stringify(sess),
+              updatedAt: new Date().toISOString(),
+            };
+            vault.saveProviderCredential(cred);
+            finish(cred);
+          }
+        }
+      } catch {
+        // Transient network hiccup — keep polling cleanly
+      }
+    };
+
+    qrWin.webContents.on('will-navigate', (ev, url) => {
+      if (url.startsWith('https://meloharbor.local/refresh-qr')) {
+        ev.preventDefault();
+        void fetchNewQr();
+      }
+    });
+
+    qrWin.on('closed', () => {
+      if (!settled) {
+        settled = true;
+        if (pollTimer) clearInterval(pollTimer);
+        if (currentQrKey) {
+          void api.request('login_qr_cancel', { key: currentQrKey }).catch(() => {});
+          currentQrKey = '';
+        }
+        resolve(vault.getProviderCredential('qishui'));
+      }
+    });
+
+    void fetchNewQr();
+    pollTimer = setInterval(() => {
+      void pollQr();
+    }, 1800);
+  });
+}
+
 interface ProviderLoginConfig {
   title: string;
   loginUrl: string;
@@ -540,6 +855,9 @@ export function openIsolatedProviderLogin(
   if (provider === 'kugou') {
     return openKugouAppQrLogin(parentWindow, vault);
   }
+  if (provider === 'qishui') {
+    return openQishuiAppQrLogin(parentWindow, vault);
+  }
   const cfg = PROVIDER_LOGIN_CONFIG[provider];
   const partition = getProviderPartitionName(provider);
   const ses = session.fromPartition(partition);
@@ -625,10 +943,6 @@ export function openIsolatedProviderLogin(
           const qq = hasQqCompleteAuth(allCookies);
           hasAuth = qq.ok;
           detectedUserId = qq.userId;
-        } else if (provider === 'qishui') {
-          const qs = hasQishuiCompleteAuth(allCookies);
-          hasAuth = qs.ok;
-          detectedUserId = qs.userId;
         } else {
           hasAuth = cfg.requiredAnyCookie.some((name) =>
             allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
@@ -638,7 +952,7 @@ export function openIsolatedProviderLogin(
 
         if (!hasAuth) return;
 
-        // Allow 600ms for companion cookies (uin, wxuin, __csrf, uid_tt) to finish flushing before closing login window
+        // Allow 600ms for companion cookies (uin, wxuin, __csrf) to finish flushing before closing login window
         if (!immediate) {
           settlingCookies = true;
           await new Promise((r) => setTimeout(r, 700));
@@ -651,51 +965,12 @@ export function openIsolatedProviderLogin(
         for (const c of freshCookies) {
           if (c.name && c.value) deduped.set(c.name, c.value);
         }
-        if (provider === 'qishui' && !loginWin.isDestroyed()) {
-          try {
-            const pageMeta = (await loginWin.webContents.executeJavaScript(`(async () => {
-              try {
-                const r = await fetch('/web/api/media/user/info/', { credentials: 'include' });
-                if (r.ok) {
-                  const j = await r.json();
-                  const u = j?.user || j?.data?.user || j?.data || {};
-                  if (u.nickname || u.nick_name) {
-                    return {
-                      nick: String(u.nickname || u.nick_name || ''),
-                      uid: String(u.uid || u.id || u.sec_uid || ''),
-                      avatar: String(u.avatar_larger?.url_list?.[0] || u.avatar_thumb?.url_list?.[0] || u.avatar_url || ''),
-                    };
-                  }
-                }
-              } catch {}
-              try {
-                for (let i = 0; i < localStorage.length; i++) {
-                  const raw = localStorage.getItem(localStorage.key(i) || '') || '';
-                  if (raw.includes('nickname')) {
-                    const m = /"nickname"\\s*:\\s*"([^"]{1,40})"/.exec(raw);
-                    const idm = /"(?:uid|user_id|id)"\\s*:\\s*"?(\\d{5,24})"?/.exec(raw);
-                    if (m && m[1]) return { nick: m[1], uid: idm ? idm[1] : '', avatar: '' };
-                  }
-                }
-              } catch {}
-              return { nick: '', uid: '', avatar: '' };
-            })()`)) as { nick?: string; uid?: string; avatar?: string } | null;
-            if (pageMeta?.nick) deduped.set('qishui_nick', encodeURIComponent(pageMeta.nick));
-            if (pageMeta?.uid) deduped.set('qishui_uid', pageMeta.uid);
-            if (pageMeta?.avatar) deduped.set('qishui_avatar', encodeURIComponent(pageMeta.avatar));
-          } catch {
-            // Optional metadata extraction — ignore if page is mid-redirect
-          }
-        }
 
         const cookieHeader = Array.from(deduped.entries())
           .map(([k, v]) => `${k}=${v}`)
           .join('; ');
         if (provider === 'qq') {
           detectedUserId = hasQqCompleteAuth(freshCookies).userId || detectedUserId;
-        } else if (provider === 'qishui') {
-          detectedUserId =
-            deduped.get('qishui_uid') || hasQishuiCompleteAuth(freshCookies).userId || detectedUserId;
         } else {
           detectedUserId =
             freshCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value || detectedUserId;
