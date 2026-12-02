@@ -1,8 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import type { VisualSettings } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { DualVideoWallpaper } from './DualVideoWallpaper';
-import { SpatialParticleUniverse } from './SpatialParticleUniverse';
+import { StageHostCanvas, mapLocalWeatherToStageSignal } from './StageHostCanvas';
 import { AmbientSilkShader } from './AmbientSilkShader';
 
 /**
@@ -28,15 +28,34 @@ export const StageBackdrop: React.FC = () => {
   const builtinAssets = usePlayerStore((s) => s.builtinAssets);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const adaptiveCoverHex = usePlayerStore((s) => s.adaptiveCoverHex);
+  const currentMoodTheme = usePlayerStore((s) => s.currentMoodTheme);
+  const localWeather = usePlayerStore((s) => s.localWeather);
+  const isChorusActive = usePlayerStore((s) => s.isChorusActive);
   const windowMinimized = usePlayerStore((s) => s.windowMinimized);
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const commandBarOpen = usePlayerStore((s) => s.commandBarOpen);
   const aiDrawerOpen = usePlayerStore((s) => s.aiDrawerOpen);
+  const stageWorkbenchOpen = usePlayerStore((s) => s.stageWorkbenchOpen);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const setBackdropLuminance = usePlayerStore((s) => s.setBackdropLuminance);
   const pushToast = usePlayerStore((s) => s.pushToast);
+
+  const weatherSignal = useMemo(
+    () => mapLocalWeatherToStageSignal(localWeather, visual.weatherSyncEnabled !== false),
+    [localWeather, visual.weatherSyncEnabled]
+  );
+
+  const effectiveAccent =
+    visual.aiThemeEnabled && currentMoodTheme?.dark?.accent
+      ? currentMoodTheme.dark.accent
+      : visual.adaptiveCoverAccent && adaptiveCoverHex
+        ? adaptiveCoverHex
+        : visual.themeAccent || '#e6c37a';
+
+  const activeTuning = visual.modeTunings?.[visual.startidePreset] ?? null;
+  const chorusSignal = visual.chorusIgnitionEnabled !== false && isChorusActive;
 
   const [resolvedMediaUrl, setResolvedMediaUrl] = useState<string>('');
 
@@ -84,7 +103,8 @@ export const StageBackdrop: React.FC = () => {
       (visual.backdropType === 'wallpaper_engine' &&
         /\.(mp4|m4v|mov|webm)$/i.test(visual.backdropPath)));
 
-  const dofActive = scenePanelOpen || mePanelOpen || queueOpen || commandBarOpen || aiDrawerOpen;
+  const dofActive =
+    scenePanelOpen || mePanelOpen || queueOpen || commandBarOpen || aiDrawerOpen || stageWorkbenchOpen;
 
   return (
     <div
@@ -161,24 +181,23 @@ export const StageBackdrop: React.FC = () => {
         />
       )}
 
-      {/* Layer 4: Persistent Interactive 3D Spatial Particle Universe + Native 3D Lyrics
-          (Rendered either full-screen opaque in 'startide' OR transparent overlay over user's photo/video!) */}
+      {/* Layer 4: Unified 19-Mode StageHostCanvas (14 Three.js Spatial + 5 Original Clean-Room Engines) */}
       {webglActive && (
-        <SpatialParticleUniverse
-          preset={visual.startidePreset}
-          active={!windowMinimized}
-          showLyricsIn3D={page === 'stage'}
+        <StageHostCanvas
+          surface="main"
+          modeId={visual.startidePreset}
+          active={!windowMinimized && !stageWorkbenchOpen}
+          showLyrics={page === 'stage'}
           particlesEnabled={visual.particlesEnabled !== false}
           interactionMode={visual.interactionMode || 'split'}
           transparentBg={transparentParticleOverlay}
           motion={visual.motion}
           qualityTier={visual.qualityTier}
           coverImageUrl={currentCoverUrl || ''}
-          themeAccent={
-            visual.adaptiveCoverAccent && adaptiveCoverHex
-              ? adaptiveCoverHex
-              : visual.themeAccent || '#e6c37a'
-          }
+          themeAccent={effectiveAccent}
+          chorusActive={chorusSignal}
+          weatherSignal={weatherSignal}
+          tuning={activeTuning}
         />
       )}
     </div>

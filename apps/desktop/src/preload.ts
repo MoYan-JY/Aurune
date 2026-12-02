@@ -83,6 +83,12 @@ const api: MeloHarborBridge = {
 
   lyricsLoadForTrack: (trackId) => ipcRenderer.invoke('lyrics:loadForTrack', trackId),
   lyricsSearchOnlineAndSave: (trackId, query) => ipcRenderer.invoke('lyrics:searchOnlineAndSave', trackId, query),
+  lyricsGetTrackPrefs: (trackId) => ipcRenderer.invoke('lyrics:getTrackPrefs', trackId),
+  lyricsSaveTrackPrefs: (trackId, patch) => ipcRenderer.invoke('lyrics:saveTrackPrefs', trackId, patch),
+
+  themeGetForTrack: (trackId) => ipcRenderer.invoke('theme:getForTrack', trackId),
+  themeGenerateForTrack: (trackId, options) =>
+    ipcRenderer.invoke('theme:generateForTrack', trackId, options),
 
   wallpaperEngineScan: (customRoot) => ipcRenderer.invoke('wallpaperEngine:scan', customRoot),
 

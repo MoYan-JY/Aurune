@@ -254,11 +254,11 @@ async function run() {
   await win.mouse.dblclick(640, 340);
   await win.waitForTimeout(350);
 
-  // Switch 3D formation via clean 13-preset popover -> Iconic Interstellar Blackhole Accretion!
+  // Switch 3D formation via clean 19-preset popover -> Iconic Interstellar Blackhole Accretion!
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.waitForSelector('[data-testid="stage-preset-popover"]');
   const presetCount = await win.locator('[data-testid^="stage-preset-popover"] button').count();
-  assert.equal(presetCount, 13, `Expected 13 3D particle & typography PV presets, got ${presetCount}`);
+  assert.equal(presetCount, 19, `Expected 19 stage & typography PV presets (13 legacy + 6 new v1.5), got ${presetCount}`);
   await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-blackhole.png') });
@@ -284,6 +284,45 @@ async function run() {
   await win.click('[data-testid="stage-preset-kinetic_editorial"]');
   await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '04f-stage-kinetic-editorial.png') });
+
+  // Verify Sprint 1 (v1.5) 6 Brand-New Clean-Room Original Modes!
+  const v15Modes = [
+    ['rain_pane', '04g-stage-rain-pane.png'],
+    ['tide_editorial', '04h-stage-tide-editorial.png'],
+    ['echo_scroll', '04i-stage-echo-scroll.png'],
+    ['duet_dialogue', '04j-stage-duet-dialogue.png'],
+    ['orbit_ring', '04k-stage-orbit-ring.png'],
+    ['minimal_still', '04l-stage-minimal-still.png'],
+  ];
+  for (const [modeId, fileName] of v15Modes) {
+    await win.click('[data-testid="stage-preset-picker-btn"]');
+    await win.click(`[data-testid="stage-preset-${modeId}"]`);
+    await win.waitForTimeout(550);
+    const activePresetAttr = await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset');
+    assert.equal(activePresetAttr, modeId, `Stage must switch cleanly to new v1.5 mode ${modeId}, got ${activePresetAttr}`);
+    const dom3dAgree = await win.locator('[data-testid="lyric-stage"]').getAttribute('data-lyrics-3d');
+    assert.equal(dom3dAgree, 'true', `Zero duplicate DOM lyrics invariant must hold for ${modeId}`);
+    await win.screenshot({ path: path.join(screenshotDir, fileName) });
+  }
+
+  // Verify E3 Visual Tuning Workbench Modal + Live Simulation + Slider Tuning + T1.4 AI WCAG Theme Generation!
+  await win.click('[data-testid="stage-workbench-btn"]');
+  await win.waitForSelector('[data-testid="stage-workbench-modal"]', { timeout: 5000 });
+  await win.click('[data-testid="workbench-mode-rain_pane"]');
+  await win.click('[data-testid="workbench-sim-chorus"]');
+  await win.locator('[data-testid="workbench-slider-glow"]').fill('1.35');
+  await win.click('[data-testid="workbench-save-snapshot-btn"]');
+  await win.click('[data-testid="workbench-gen-aitheme-btn"]');
+  await win.waitForTimeout(650);
+  await win.screenshot({ path: path.join(screenshotDir, '04m-stage-workbench.png') });
+  await win.click('[data-testid="workbench-toggle-aitheme"]'); // turn back off so Black-Gold baseline check stays clean
+  await win.click('[data-testid="workbench-close-btn"]');
+  await win.waitForSelector('[data-testid="stage-workbench-modal"]', { state: 'detached', timeout: 5000 });
+
+  // Return to a 3D Three.js spatial preset before testing 3D particle toggle & right-side 3D vinyl!
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-nebula_vortex"]');
+  await win.waitForTimeout(350);
 
   // Toggle 3D Particles OFF -> verify data-particles-enabled="false" -> toggle back ON!
   await win.click('[data-testid="stage-particles-toggle"]');

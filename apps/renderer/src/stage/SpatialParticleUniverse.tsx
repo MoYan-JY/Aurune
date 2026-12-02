@@ -1,34 +1,29 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import type {
-  LyricLine,
+  ParsedLyrics,
   QualityTier,
   SpatialInteractionMode,
+  StageModeTuning,
+  StageSurfaceKind,
+  StageWeatherSignal,
   StartidePreset,
 } from '@meloharbor/shared';
+import { DEFAULT_STAGE_MODE_TUNING, STAGE_MODE_MANIFEST } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { playbackClock, type PlaybackClock } from '../audio/playbackClock';
 
 export const SPATIAL_PRESET_CATALOG: Array<{
   id: StartidePreset;
   name: string;
   sub: string;
-}> = [
-  { id: 'nebula_vortex', name: '星云漩涡', sub: '三臂鎏金星海' },
-  { id: 'blackhole_accretion', name: '黑洞吸积盘', sub: '视界光环与引力透镜' },
-  { id: 'cover_particles', name: '封面浮雕', sub: '专辑封面 3D 微粒韵律声浪' },
-  { id: 'star_waterfall', name: '三体三日', sub: '三日凌空引力环绕' },
-  { id: 'lyric_dissolve', name: '词粒消散', sub: '仅歌词 3D 粒子聚合消散' },
-  { id: 'astrolabe_clock', name: '时计星盘', sub: '精密星盘封面 · 指针韵律歌词' },
-  { id: 'kinetic_editorial', name: '浮光辞境', sub: '文字 PV 艺术排版 · 声律巨幕' },
-  { id: 'quantum_sphere', name: '量子球体', sub: '谐振球壳与能级环' },
-  { id: 'dna_helix', name: '双螺旋星链', sub: '3D 量子生命螺旋' },
-  { id: 'aurora_ribbon', name: '极光丝带', sub: '流动光幕丝绸' },
-  { id: 'cyber_cube', name: '超立方矩阵', sub: '四维嵌套晶格与光核' },
-  { id: 'tidal_ring', name: '星环轨道', sub: '土星核与三层尘环' },
-  { id: 'sound_contour', name: '声波地形', sub: 'FFT 3D 发光波浪海' },
-];
+}> = STAGE_MODE_MANIFEST.map((m) => ({
+  id: m.id,
+  name: m.name,
+  sub: m.sub,
+}));
 
-interface SpatialParticleUniverseProps {
+export interface SpatialParticleUniverseProps {
   preset: StartidePreset;
   active: boolean;
   showLyricsIn3D: boolean;
@@ -39,1797 +34,40 @@ interface SpatialParticleUniverseProps {
   qualityTier: QualityTier;
   coverImageUrl: string;
   themeAccent?: string;
+  surface?: StageSurfaceKind;
+  clock?: PlaybackClock;
+  chorusActive?: boolean;
+  weatherSignal?: StageWeatherSignal | null;
+  tuning?: StageModeTuning;
+  overrideLyrics?: ParsedLyrics | null;
+  overrideTrack?: { title: string; artist: string; album?: string } | null;
 }
 
-const PARTICLE_VERT = `
-attribute float aSize;
-attribute float aPhase;
-attribute vec3 aColor;
-uniform float uTime;
-uniform float uPixelRatio;
-uniform float uBass;
-uniform float uCoverMode;
-uniform vec3 uShockOrigin;
-uniform float uShockRadius;
-uniform float uShockStrength;
-varying vec3 vColor;
-varying float vAlpha;
-varying float vGlow;
-varying float vCoverMode;
-
-void main() {
-  vec3 pos = position;
-
-  float sDist = distance(pos, uShockOrigin);
-  float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.05, 2.0)) * uShockStrength;
-  if (sWave > 0.001 && sDist > 0.001) {
-    pos += normalize(pos - uShockOrigin) * sWave * 0.72;
-  }
-
-  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  float depthScale = 290.0 / max(1.6, -mvPosition.z);
-  float twinkle = mix(0.84 + 0.16 * sin(uTime * 0.72 + aPhase), 1.0, uCoverMode);
-  float baseMul = mix(1.0 + uBass * 0.14, 1.55 + uBass * 0.08, uCoverMode);
-  float size = aSize * (baseMul + sWave * 0.82) * twinkle;
-
-  gl_PointSize = clamp(size * depthScale * uPixelRatio, 1.35, 38.0);
-  gl_Position = projectionMatrix * mvPosition;
-
-  vColor = mix(aColor, vec3(1.0, 0.96, 0.86), clamp(sWave * 0.78, 0.0, 0.9));
-  float depthFade = smoothstep(56.0, 4.5, -mvPosition.z);
-  vAlpha = mix(clamp((0.48 + 0.52 * twinkle) * depthFade, 0.14, 0.96), 0.96, uCoverMode);
-  vGlow = clamp(sWave, 0.0, 1.0);
-  vCoverMode = uCoverMode;
-}
-`;
-
-const PARTICLE_FRAG = `
-varying vec3 vColor;
-varying float vAlpha;
-varying float vGlow;
-varying float vCoverMode;
-
-void main() {
-  vec2 uv = gl_PointCoord - vec2(0.5);
-  float d = length(uv);
-  if (d > 0.5) discard;
-
-  // Jewel-like pinpoint star core + delicate luminous halo (refined, crisp, never muddy!)
-  float halo = pow(smoothstep(0.5, 0.02, d), mix(2.1, 1.05, vCoverMode));
-  float hotCore = pow(smoothstep(0.24, 0.0, d), 2.8);
-  vec3 starCol = vColor * (0.94 + vGlow * 0.65) + vec3(1.0, 0.98, 0.92) * hotCore * 0.88;
-  vec3 coverCol = vColor * (1.02 + vGlow * 0.45);
-  vec3 col = mix(starCol, coverCol, vCoverMode);
-  float alpha = clamp(halo * 0.86 + hotCore * 0.55, 0.0, 1.0) * vAlpha;
-  gl_FragColor = vec4(col, alpha);
-}
-`;
-
-// Volumetric translucent gravitational core shader — blends organically over BOTH dark space AND scenic photos!
-const BLACKHOLE_CORE_VERT = `
-varying vec2 vUv;
-void main() {
-  vUv = uv;
-  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-}
-`;
-
-const BLACKHOLE_CORE_FRAG = `
-uniform float uTime;
-uniform float uBass;
-uniform float uTransparentBg;
-uniform vec3 uAccent;
-varying vec2 vUv;
-
-void main() {
-  vec2 p = (vUv - 0.5) * 2.0;
-  float r = length(p);
-  if (r > 1.0) discard;
-  float ang = atan(p.y, p.x);
-
-  // Subtle relativistic Doppler brightening on approaching left limb
-  float doppler = 0.8 + 0.28 * cos(ang + 0.65);
-
-  // Organic swirling plasma turbulence inside the gravitational photon sphere
-  float swirl1 = 0.5 + 0.5 * sin(ang * 3.0 - uTime * 0.55 + r * 11.0);
-  float swirl2 = 0.5 + 0.5 * cos(ang * 5.0 + uTime * 0.38 - r * 14.0);
-  float plasma = mix(swirl1, swirl2, 0.45);
-
-  // Soft translucent obsidian-indigo gravity well (NEVER a harsh opaque pitch-black sticker!)
-  float wellMask = smoothstep(0.46, 0.08, r);
-  float wellAlpha = wellMask * mix(0.76, 0.46, uTransparentBg);
-
-  // Incandescent double photon ring & gravitational lensing bloom
-  float innerRing = exp(-pow((r - 0.41) * 14.5, 2.0)) * (0.85 + 0.35 * plasma + uBass * 0.22) * doppler;
-  float outerLens = exp(-pow((r - 0.51) * 7.2, 2.0)) * (0.48 + 0.28 * swirl2) * doppler;
-  float corona = smoothstep(0.98, 0.38, r) * (0.24 + 0.14 * plasma);
-
-  // Faint golden dust wisps curving softly across the translucent dark core
-  float innerVeil = wellMask * (0.06 + 0.07 * plasma) * smoothstep(0.04, 0.38, r);
-
-  vec3 colCore = vec3(0.04, 0.03, 0.06) + uAccent * innerVeil * 1.4;
-  vec3 colHot = mix(uAccent, vec3(1.0, 0.96, 0.86), 0.72);
-  vec3 colAmber = mix(vec3(0.86, 0.42, 0.14), uAccent, 0.58);
-
-  vec3 glowCol = colHot * innerRing * 1.25 + colAmber * (outerLens * 0.95 + corona * 0.72);
-  float glowAlpha = clamp(innerRing * 0.92 + outerLens * 0.56 + corona * 0.34, 0.0, 0.92);
-
-  // Smoothly composite translucent core + glowing relativistic photon aura
-  float outAlpha = clamp(max(wellAlpha, glowAlpha) * smoothstep(1.0, 0.84, r), 0.0, 0.94);
-  vec3 finalCol = mix(colCore, glowCol, clamp(glowAlpha * 1.15, 0.0, 1.0));
-  gl_FragColor = vec4(finalCol, outAlpha);
-}
-`;
-
-// Tilted volumetric swirling accretion disk plane (additive plasma streaks + concentric golden bands)
-const BLACKHOLE_DISK_FRAG = `
-uniform float uTime;
-uniform float uBass;
-uniform vec3 uAccent;
-varying vec2 vUv;
-
-void main() {
-  vec2 p = (vUv - 0.5) * 2.0;
-  float r = length(p);
-  if (r < 0.21 || r > 0.98) discard;
-  float ang = atan(p.y, p.x);
-
-  // Multi-arm logarithmic spiral plasma bands
-  float spiralA = 0.5 + 0.5 * sin(ang * 2.0 - log(max(r, 0.05)) * 9.5 - uTime * 0.48);
-  float spiralB = 0.5 + 0.5 * sin(ang * 4.0 - log(max(r, 0.05)) * 14.0 - uTime * 0.32 + 1.4);
-  float rings = 0.5 + 0.5 * sin(r * 34.0 - uTime * 0.4);
-  float density = (0.45 + 0.55 * spiralA) * (0.62 + 0.38 * spiralB) * (0.72 + 0.28 * rings);
-
-  // Radial envelope: luminous inner ISCO edge fading smoothly to gossamer outer wisps
-  float innerFade = smoothstep(0.21, 0.30, r);
-  float outerFade = pow(smoothstep(0.98, 0.28, r), 1.65);
-  float doppler = 0.78 + 0.30 * cos(ang + 0.55);
-
-  float heat = smoothstep(0.86, 0.24, r);
-  vec3 colInner = mix(uAccent, vec3(1.0, 0.95, 0.84), 0.78);
-  vec3 colMid = mix(vec3(0.95, 0.62, 0.24), uAccent, 0.52);
-  vec3 colOuter = vec3(0.55, 0.24, 0.14);
-
-  vec3 col = heat > 0.55
-    ? mix(colMid, colInner, (heat - 0.55) / 0.45)
-    : mix(colOuter, colMid, heat / 0.55);
-
-  float alpha = innerFade * outerFade * density * doppler * (0.46 + uBass * 0.16);
-  gl_FragColor = vec4(col * (0.95 + heat * 0.45), clamp(alpha, 0.0, 0.72));
-}
-`;
-
-// Ultra-HD 320x320 GPU 3D Album Cover Flat Silk Acoustic Wave (airy micro-particles + smooth rhythmic music waves)
-const COVER_RELIEF_VERT = `
-attribute vec3 aColor;
-attribute float aLuma;
-attribute float aSeed;
-uniform float uTime;
-uniform float uMotion;
-uniform float uBass;
-uniform float uMid;
-uniform float uPixelRatio;
-uniform float uViewportHeight;
-uniform float uCellWorld;
-uniform float uHalfSize;
-uniform float uVinylFade;
-uniform vec3 uShockOrigin;
-uniform float uShockRadius;
-uniform float uShockStrength;
-varying vec3 vColor;
-varying float vSparkle;
-varying vec2 vPlaneUv;
-
-void main() {
-  vec2 uvPlane = position.xy / max(0.001, uHalfSize); // -1..1 across square cover
-  vPlaneUv = uvPlane;
-
-  // Smooth continuous flat-plane acoustic silk wave dancing to the music rhythm (NO luminance face warping!)
-  float distC = length(uvPlane);
-  float beatAmp = 0.08 + uBass * 0.42 + uMid * 0.15;
-  float waveA = sin(uvPlane.x * 3.1 - uTime * 1.55 * uMotion + uvPlane.y * 0.9) * beatAmp;
-  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.56);
-  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.032 + uBass * 0.20);
-  float waveZ = waveA + waveB + radialRipple;
-
-  // Delicate per-particle airy breathing drift so cover feels gently dispersed & particulate
-  float driftX = sin(uTime * 0.58 * uMotion + aSeed * 6.2831) * 0.009;
-  float driftY = cos(uTime * 0.50 * uMotion + aSeed * 6.2831) * 0.009;
-  float driftZ = sin(uTime * 0.72 * uMotion + aSeed * 12.566) * 0.025;
-  vec3 localPos = vec3(position.x + driftX, position.y + driftY, position.z + waveZ + driftZ);
-
-  // Subtle floating breath sway; in Vinyl View gracefully glide LEFT so Cover Relief never overlaps the right-side Vinyl!
-  float swayAng = sin(uTime * 0.26 * uMotion) * 0.05;
-  float ca = cos(swayAng);
-  float sa = sin(swayAng);
-  float vinylScale = mix(1.0, 0.70, uVinylFade);
-  vec3 pos = vec3(
-    (localPos.x * ca - localPos.z * sa) * vinylScale - uVinylFade * 3.15,
-    (localPos.y + sin(uTime * 0.48 * uMotion) * 0.035) * vinylScale,
-    localPos.x * sa + localPos.z * ca - 1.35 - uVinylFade * 1.15
-  );
-
-  // Interactive single-click 3D liquid shockwave radiating across the silk particle sheet
-  float sDist = distance(pos, uShockOrigin);
-  float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.2, 2.0)) * uShockStrength;
-  if (sWave > 0.001 && sDist > 0.001) {
-    vec3 dir = normalize(pos - uShockOrigin);
-    pos += dir * sWave * 0.36 + vec3(0.0, 0.0, sWave * 0.52);
-  }
-
-  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  float dist = max(1.4, -mvPosition.z);
-  // Crisp airy 320x320 micro-particles: slightly finer dot diameter with delicate spacing while keeping sharp legibility!
-  float cellPx = (uCellWorld / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  float crestBoost = 1.0 + clamp(waveZ * 0.12, -0.04, 0.08);
-  float sizeScale = 1.12 * crestBoost + sWave * 0.32;
-  gl_PointSize = clamp(cellPx * sizeScale, 1.1, 14.0);
-  gl_Position = projectionMatrix * mvPosition;
-
-  // Subtle crest sheen light catches the rhythmic waves naturally like silk
-  float waveSheen = clamp(waveZ * 0.20, 0.0, 0.14);
-  vColor = mix(aColor * (1.0 + waveSheen), vec3(1.0, 0.97, 0.9), clamp(sWave * 0.58, 0.0, 0.72));
-  vSparkle = clamp(sWave + waveSheen + 0.04 * sin(uTime * 1.1 + aSeed * 6.283), 0.0, 1.0);
-}
-`;
-
-const COVER_RELIEF_FRAG = `
-uniform float uVinylFade;
-varying vec3 vColor;
-varying float vSparkle;
-varying vec2 vPlaneUv;
-
-void main() {
-  // Smooth rounded-rectangle framing so the floating cover tapestry has refined Apple-style corners
-  vec2 q = abs(vPlaneUv) - vec2(0.84, 0.84);
-  float boxDist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.14;
-  float frameAlpha = 1.0 - smoothstep(-0.02, 0.025, boxDist);
-  if (frameAlpha <= 0.01) discard;
-
-  // Finer circular luminous particle grain for an airy starry-silk texture
-  vec2 uv = gl_PointCoord - vec2(0.5);
-  float dCircle = length(uv);
-  float dSquare = max(abs(uv.x), abs(uv.y));
-  float grain = mix(dCircle, dSquare, 0.22);
-  if (grain > 0.49) discard;
-  float edge = smoothstep(0.49, 0.19, grain);
-  vec3 col = vColor * (1.04 + vSparkle * 0.16);
-  float baseOpacity = mix(0.92, 0.56, uVinylFade);
-  gl_FragColor = vec4(col, edge * frameAlpha * baseOpacity);
-}
-`;
-
-// Volumetric Three-Body Solar Corona Shader (glowing photosphere + turbulent plasma rays)
-const SOLAR_STAR_FRAG = `
-uniform float uTime;
-uniform float uBass;
-uniform float uPhase;
-uniform vec3 uColorCore;
-uniform vec3 uColorCorona;
-varying vec2 vUv;
-
-void main() {
-  vec2 p = (vUv - 0.5) * 2.0;
-  float r = length(p);
-  if (r > 1.0) discard;
-
-  float ang = atan(p.y, p.x);
-  float rays = 0.78
-    + 0.14 * sin(ang * 7.0 + uTime * 0.9 + uPhase)
-    + 0.08 * cos(ang * 13.0 - uTime * 1.35 + uPhase * 2.0);
-  float core = smoothstep(0.32, 0.04, r);
-  float photosphere = smoothstep(0.46, 0.18, r);
-  float corona = exp(-r * 3.1) * rays * (0.82 + uBass * 0.26);
-  float outerHalo = pow(smoothstep(1.0, 0.22, r), 2.4) * 0.36 * rays;
-
-  vec3 col = uColorCore * (core * 1.45 + photosphere * 0.65)
-    + uColorCorona * (corona * 1.15 + outerHalo);
-  float alpha = clamp(core + corona * 0.88 + outerHalo * 0.65, 0.0, 0.98) * smoothstep(1.0, 0.82, r);
-  gl_FragColor = vec4(col, alpha);
-}
-`;
-
-// Pure-Lyrics 3D Particle Dissolve & Coalesce Shader (musical alive singing motion + 6 varied dissolve styles + 4 varied enter styles!)
-const LYRIC_DISSOLVE_VERT = `
-attribute vec3 aScatter;
-attribute float aSeed;
-attribute vec2 aGlyphUv;
-attribute vec3 aColor;
-uniform float uTime;
-uniform float uBass;
-uniform float uMid;
-uniform float uProgress; // -1 -> 0 assembling from dust; 0 dynamic singing calligraphy; 0 -> +1 multi-style 3D dissolve!
-uniform float uDissolveStyle; // 0: right wind, 1: left wind, 2: radial burst, 3: 3D vortex spiral, 4: starlight rain, 5: phoenix wave shear
-uniform float uEnterStyle;    // 0: L->R sweep, 1: R->L sweep, 2: radial coalesce, 3: rising mist
-uniform float uPixelRatio;
-uniform float uViewportHeight;
-uniform float uXShift;
-varying vec3 vColor;
-varying float vAlpha;
-varying float vKeep;
-varying float vHeat;
-varying float vGlint;
-
-void main() {
-  if (aSeed < 0.0) {
-    vKeep = 0.0;
-    vAlpha = 0.0;
-    vColor = vec3(0.0);
-    vHeat = 0.0;
-    vGlint = 0.0;
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    gl_PointSize = 0.0;
-    return;
-  }
-  vKeep = 1.0;
-
-  vec3 pos = position;
-  // Refined dignified singing motion: keep character baseline crisp & level with whisper-gentle buoyancy & micro-breath
-  float globalFloatY = sin(uTime * 1.15) * 0.018;
-  float subtleWaveY = sin(position.x * 0.42 - uTime * 1.45) * (0.005 + uBass * 0.007);
-  float subtleWaveZ = cos(position.x * 0.36 - uTime * 1.15) * (0.010 + uBass * 0.018);
-  float beatBreath = 1.0 + uBass * 0.011 + sin(uTime * 1.35) * 0.003;
-  pos.x = pos.x * beatBreath + uXShift;
-  pos.y = pos.y * beatBreath + globalFloatY + subtleWaveY;
-  pos.z += subtleWaveZ;
-
-  // Delicate luminous calligraphy sheen gliding smoothly left-to-right across the lyrics
-  float sweepPos = fract(uTime * 0.19) * 1.48 - 0.24;
-  float glint = exp(-pow((aGlyphUv.x - sweepPos) * 4.4, 2.0)) * (0.36 + uMid * 0.34);
-
-  float alpha = 0.96;
-  float heat = 0.0;
-  float sizeMul = 1.0;
-
-  // Radial geometry relative to lyric center (for burst & vortex choreography)
-  vec2 centered = vec2(position.x * 0.24, position.y * 1.15);
-  float rDist = length(centered);
-  vec2 rDir = rDist > 0.001 ? centered / rDist : vec2(1.0, 0.0);
-  float randNoise = fract(aSeed * 37.719);
-
-  if (uProgress < -0.001) {
-    // Varied multi-style coalescing entry from stardust into crisp lyrics
-    float raw = clamp(-uProgress, 0.0, 1.0);
-    float delay = aGlyphUv.x * 0.24 + randNoise * 0.10;
-    if (uEnterStyle > 0.5 && uEnterStyle < 1.5) {
-      delay = (1.0 - aGlyphUv.x) * 0.24 + randNoise * 0.10;
-    } else if (uEnterStyle >= 1.5 && uEnterStyle < 2.5) {
-      delay = clamp(rDist * 0.20, 0.0, 0.26) + randNoise * 0.08;
-    } else if (uEnterStyle >= 2.5) {
-      delay = aGlyphUv.y * 0.22 + randNoise * 0.12;
-    }
-    float p = clamp((raw - delay) / max(0.2, 1.0 - delay), 0.0, 1.0);
-    float ease = p * p * (3.0 - 2.0 * p);
-
-    if (uEnterStyle < 0.5) {
-      float swirl = sin(p * 4.8 + randNoise * 12.0) * 0.26 * ease;
-      pos += vec3(-ease * 1.9 + aScatter.x * ease * 0.9, swirl + aScatter.y * ease * 0.7, ease * 0.85 + aScatter.z * ease * 0.6);
-    } else if (uEnterStyle < 1.5) {
-      float swirl = cos(p * 4.8 + randNoise * 12.0) * 0.26 * ease;
-      pos += vec3(ease * 1.9 - aScatter.x * ease * 0.9, swirl + aScatter.y * ease * 0.7, ease * 0.85 + aScatter.z * ease * 0.6);
-    } else if (uEnterStyle < 2.5) {
-      pos += vec3(rDir.x * ease * 2.15 + aScatter.x * ease * 0.65, rDir.y * ease * 1.55 + aScatter.y * ease * 0.55, ease * 1.65);
-    } else {
-      pos += vec3(sin(p * 5.2 + aGlyphUv.x * 9.0) * 0.35 * ease, -ease * 1.65 - aScatter.y * ease * 0.55, ease * 0.65 + aScatter.z * ease * 0.7);
-    }
-    alpha = (1.0 - ease * 0.94) * 0.97;
-    heat = ease * 0.70;
-    sizeMul = 1.0 + ease * 0.38;
-  } else if (uProgress > 0.001) {
-    // 6 distinct non-repetitive 3D particle dissolve choreographies!
-    float style = floor(uDissolveStyle + 0.5);
-    float stagger = aGlyphUv.x * 0.30 + randNoise * 0.10;
-    if (style > 0.5 && style < 1.5) {
-      stagger = (1.0 - aGlyphUv.x) * 0.30 + randNoise * 0.10;
-    } else if (style >= 1.5 && style < 2.5) {
-      stagger = clamp(rDist * 0.24, 0.0, 0.28) + randNoise * 0.10;
-    } else if (style >= 2.5 && style < 3.5) {
-      stagger = clamp((1.0 - min(1.0, rDist * 0.75)) * 0.26, 0.0, 0.28) + randNoise * 0.10;
-    } else if (style >= 3.5 && style < 4.5) {
-      stagger = (1.0 - aGlyphUv.y) * 0.26 + randNoise * 0.12;
-    } else if (style >= 4.5) {
-      stagger = abs(aGlyphUv.x - 0.5) * 0.42 + randNoise * 0.12;
-    }
-    float p = clamp((uProgress - stagger) / max(0.24, 1.0 - stagger), 0.0, 1.0);
-    float pPow = pow(p, 1.28);
-
-    if (style < 0.5) {
-      // Style 0: Rightward Silk Wind Sweep
-      float curlX = sin(p * 5.8 + randNoise * 14.0 + position.y * 2.5) * 0.34 * p;
-      float curlY = cos(p * 4.4 + randNoise * 11.0 + position.x * 1.7) * 0.22 * p;
-      pos += aScatter * pPow * 2.4 + vec3(pPow * 1.9 + curlX, pPow * 1.05 + curlY, pPow * 1.05);
-    } else if (style < 1.5) {
-      // Style 1: Leftward Counter-Wind Drift
-      float curlX = cos(p * 5.2 + randNoise * 13.0) * 0.32 * p;
-      float curlY = sin(p * 4.6 + position.x * 1.9 + randNoise * 9.0) * 0.24 * p;
-      pos += vec3(-pPow * 2.2 - abs(aScatter.x) * pPow * 1.15 + curlX, -pPow * 0.55 + aScatter.y * pPow * 0.85 + curlY, -pPow * 1.25 + aScatter.z * pPow * 0.7);
-    } else if (style < 2.5) {
-      // Style 2: Radial Supernova Burst
-      float burst = 1.25 + randNoise * 1.35;
-      pos += vec3(rDir.x * pPow * 2.95 * burst + aScatter.x * pPow * 0.65, rDir.y * pPow * 2.05 * burst + aScatter.y * pPow * 0.55, (randNoise - 0.35) * pPow * 3.1);
-    } else if (style < 3.5) {
-      // Style 3: 3D Galactic Vortex Spiral
-      float theta = pPow * (3.2 + randNoise * 1.8) * (aGlyphUv.x > 0.5 ? 1.0 : -1.0);
-      float ca = cos(theta);
-      float sa = sin(theta);
-      vec2 rel = vec2(position.x, position.y);
-      vec2 spun = vec2(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca) * (1.0 + pPow * 0.65);
-      pos.x = spun.x + uXShift + aScatter.x * pPow * 0.55;
-      pos.y = spun.y + pPow * 0.45 + aScatter.y * pPow * 0.55;
-      pos.z -= pPow * 2.6 + sin(theta) * 0.55 * p;
-    } else if (style < 4.5) {
-      // Style 4: Cascading Starlight Rain
-      float sway = sin(p * 6.4 + randNoise * 18.0 + position.x * 1.4) * 0.42 * p;
-      float drop = p * p * (2.6 + randNoise * 1.8);
-      pos += vec3(sway + (randNoise - 0.5) * 0.65 * p, -drop, (randNoise - 0.4) * 1.4 * pPow);
-    } else {
-      // Style 5: Phoenix Embers & Opposing Harmonic Wave Shear
-      float halfSign = aGlyphUv.y > 0.5 ? 1.0 : -1.0;
-      float ribbon = sin(position.x * 2.2 + p * 6.5 + randNoise * 8.0) * 0.48 * p;
-      pos += vec3(halfSign * pPow * 2.35 + aScatter.x * pPow * 0.65, pPow * 1.75 + ribbon + abs(aScatter.y) * pPow * 0.85, halfSign * pPow * 1.15);
-    }
-
-    alpha = (1.0 - smoothstep(0.16, 1.0, p)) * 0.96;
-    heat = clamp(p * 1.32, 0.0, 1.0);
-    sizeMul = mix(1.0, 0.42, p) + sin(p * 3.14159) * 0.34;
-  } else {
-    // Steady singing hold: razor-crisp legible characters with whisper-subtle stardust wisp (~3%) & traveling sheen
-    float breath = sin(uTime * 1.6 + randNoise * 18.84);
-    float isEdgeEmber = step(0.968, fract(aSeed * 23.17));
-    float emberPhase = fract(uTime * 0.38 + randNoise * 7.13);
-    pos.x += breath * 0.002 + isEdgeEmber * emberPhase * aScatter.x * 0.42;
-    pos.y += cos(uTime * 1.4 + randNoise * 14.0) * 0.002 + isEdgeEmber * emberPhase * (0.38 + uBass * 0.18);
-    pos.z += isEdgeEmber * emberPhase * 0.20;
-    alpha = mix(0.97, (1.0 - emberPhase) * 0.68, isEdgeEmber);
-    heat = isEdgeEmber * emberPhase * 0.78 + glint * 0.28;
-    sizeMul = 1.0 + glint * 0.14;
-  }
-
-  vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  float dist = max(1.6, -mvPosition.z);
-  float basePx = (0.027 / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  gl_PointSize = clamp(basePx * sizeMul * (1.0 + uBass * 0.06), 1.25, 6.8);
-  gl_Position = projectionMatrix * mvPosition;
-
-  vec3 emberCol = vec3(1.0, 0.84, 0.48);
-  vColor = mix(aColor * (1.06 + uBass * 0.16 + glint * 0.24), emberCol, clamp(heat, 0.0, 1.0));
-  vAlpha = alpha;
-  vHeat = heat;
-  vGlint = glint;
-}
-`;
-
-const LYRIC_DISSOLVE_FRAG = `
-varying vec3 vColor;
-varying float vAlpha;
-varying float vKeep;
-varying float vHeat;
-varying float vGlint;
-
-void main() {
-  if (vKeep < 0.5 || vAlpha <= 0.01) discard;
-  vec2 uv = gl_PointCoord - vec2(0.5);
-  float d = length(uv);
-  if (d > 0.5) discard;
-  float core = smoothstep(0.5, 0.10, d);
-  float hot = pow(smoothstep(0.28, 0.0, d), 2.0);
-  vec3 col = vColor + vec3(1.0, 0.98, 0.92) * hot * (0.46 + vHeat * 0.36 + vGlint * 0.28);
-  gl_FragColor = vec4(col, core * vAlpha);
-}
-`;
-
-function getThreeBodySunPos(sunIdx: number, t: number, mot: number): [number, number, number] {
-  const m = Math.max(0.15, mot);
-  if (sunIdx === 0) {
-    // Sun Alpha: sweeping golden figure-8 orbit
-    const w = t * 0.34 * m;
-    return [3.95 * Math.cos(w), 1.55 * Math.sin(w * 2.0), -2.0 + 2.35 * Math.sin(w)];
-  }
-  if (sunIdx === 1) {
-    // Sun Beta: inclined cyan-blue main-sequence companion
-    const w = t * 0.42 * m + 2.094;
-    return [3.65 * Math.cos(w), 2.15 * Math.sin(w + 0.58), -2.0 + 2.55 * Math.sin(w)];
-  }
-  // Sun Gamma: counter-inclined crimson dwarf
-  const w = t * 0.28 * m + 4.189;
-  return [3.45 * Math.cos(w), -1.85 * Math.cos(w * 1.24), -2.0 + 2.25 * Math.sin(w)];
-}
-
-function sampleLyricTextToParticles(
-  text: string,
-  posArr: Float32Array,
-  scatterArr: Float32Array,
-  seedArr: Float32Array,
-  glyphUvArr: Float32Array,
-  colArr: Float32Array,
-  maxCount: number,
-  accentHex: string,
-  lyricSize: number
-): void {
-  const clean = (text || '').trim();
-  seedArr.fill(-1);
-  if (!clean) return;
-
-  const W = 1680;
-  const H = 240;
-  const canvas = document.createElement('canvas');
-  canvas.width = W;
-  canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  // Consistent uniform typographic sizing across short and long lines!
-  let fontSize = Math.max(54, Math.min(82, Math.round(lyricSize * 1.38)));
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-  while (ctx.measureText(clean).width > W - 110 && fontSize > 36) {
-    fontSize -= 2;
-    ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-  }
-
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillText(clean, W / 2, H / 2);
-
-  const imgData = ctx.getImageData(0, 0, W, H).data;
-  const pixels: number[] = [];
-  let minX = W;
-  let maxX = 0;
-  let minY = H;
-  let maxY = 0;
-  for (let y = 0; y < H; y += 2) {
-    for (let x = 0; x < W; x += 2) {
-      if (imgData[(y * W + x) * 4 + 3] > 55) {
-        pixels.push(x, y);
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
-        if (y > maxY) maxY = y;
-      }
-    }
-  }
-  const totalPixels = pixels.length / 2;
-  if (totalPixels === 0) return;
-
-  const [ar, ag, ab] = parseHexToRgb(accentHex);
-  const cr = ar / 255;
-  const cg = ag / 255;
-  const cb = ab / 255;
-
-  const take = Math.min(maxCount, totalPixels);
-  const step = totalPixels / take;
-  const worldW = 9.2;
-  const worldH = (H / W) * worldW;
-  const spanX = Math.max(1, maxX - minX);
-  const spanY = Math.max(1, maxY - minY);
-
-  for (let i = 0; i < take; i++) {
-    const pIdx = Math.min(totalPixels - 1, Math.floor(i * step)) * 2;
-    const px = pixels[pIdx];
-    const py = pixels[pIdx + 1];
-    const u = px / W;
-    const v = py / H;
-    const gu = (px - minX) / spanX;
-    const gv = 1 - (py - minY) / spanY; // 0 bottom .. 1 top
-
-    const i3 = i * 3;
-    const i2 = i * 2;
-    posArr[i3] = (u - 0.5) * worldW + (Math.random() - 0.5) * 0.012;
-    posArr[i3 + 1] = -(v - 0.5) * worldH + (Math.random() - 0.5) * 0.012;
-    posArr[i3 + 2] = 0.65 + (Math.random() - 0.5) * 0.04;
-
-    // 3D dispersion direction vector modulated dynamically by each shader dissolve style
-    scatterArr[i3] = 0.25 + (Math.random() - 0.3) * 1.2;
-    scatterArr[i3 + 1] = 0.35 + Math.random() * 1.1;
-    scatterArr[i3 + 2] = (Math.random() - 0.35) * 1.45;
-
-    seedArr[i] = Math.max(0.001, Math.min(0.999, gu * 0.62 + Math.random() * 0.38));
-    glyphUvArr[i2] = gu;
-    glyphUvArr[i2 + 1] = gv;
-
-    // Luminous warm-ivory to champagne-gold horizontal gradient
-    const mixAmt = Math.min(1, Math.max(0, (gu - 0.12) * 1.12));
-    colArr[i3] = 1.0 * (1 - mixAmt * 0.36) + Math.min(1, cr + 0.14) * (mixAmt * 0.36);
-    colArr[i3 + 1] = 0.99 * (1 - mixAmt * 0.36) + Math.min(1, cg + 0.14) * (mixAmt * 0.36);
-    colArr[i3 + 2] = 0.96 * (1 - mixAmt * 0.36) + Math.min(1, cb + 0.12) * (mixAmt * 0.36);
-  }
-}
-
-interface LyricPlaneSlot {
-  mesh: THREE.Mesh;
-  material: THREE.MeshBasicMaterial;
-  canvas: HTMLCanvasElement;
-  ctx: CanvasRenderingContext2D;
-  texture: THREE.CanvasTexture;
-  renderedKey: string;
-  lineIndex: number;
-  startMs: number;
-  currentY: number;
-  currentZ: number;
-  currentScale: number;
-  currentOpacity: number;
-}
-
-function parseHexToRgb(hex: string): [number, number, number] {
-  const clean = (hex || '#e6c37a').replace('#', '').trim();
-  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
-  const n = parseInt(full, 16);
-  if (Number.isNaN(n)) return [230, 195, 122];
-  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
-}
-
-function renderAstrolabeDialCanvas(canvas: HTMLCanvasElement, accentHex: string): void {
-  const S = canvas.width;
-  const cx = S / 2;
-  const cy = S / 2;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const [ar, ag, ab] = parseHexToRgb(accentHex);
-  ctx.clearRect(0, 0, S, S);
-
-  // Translucent obsidian horology bezel backing ring so fine ticks stay crisp over bright photos
-  ctx.save();
-  const bg = ctx.createRadialGradient(cx, cy, S * 0.28, cx, cy, S * 0.46);
-  bg.addColorStop(0, 'rgba(8, 7, 6, 0.72)');
-  bg.addColorStop(0.75, 'rgba(10, 9, 7, 0.58)');
-  bg.addColorStop(1, 'rgba(6, 5, 4, 0)');
-  ctx.fillStyle = bg;
-  ctx.beginPath();
-  ctx.arc(cx, cy, S * 0.46, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Outer & inner hairline compass circles
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.55)`;
-  ctx.lineWidth = 2.2;
-  ctx.beginPath();
-  ctx.arc(cx, cy, S * 0.435, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.28)`;
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.arc(cx, cy, S * 0.355, 0, Math.PI * 2);
-  ctx.stroke();
-
-  // Dashed astronomical azimuth ring
-  ctx.save();
-  ctx.setLineDash([8, 12]);
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.42)`;
-  ctx.lineWidth = 1.6;
-  ctx.beginPath();
-  ctx.arc(cx, cy, S * 0.395, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.restore();
-
-  // 120 precision vernier ticks + 60 minute ticks + 12 cardinal hour diamonds
-  for (let i = 0; i < 120; i++) {
-    const ang = (i / 120) * Math.PI * 2;
-    const isHour = i % 10 === 0;
-    const isMin = i % 2 === 0;
-    const rOuter = S * 0.432;
-    const rInner = isHour ? S * 0.368 : isMin ? S * 0.402 : S * 0.417;
-    ctx.strokeStyle = isHour
-      ? `rgba(255, 250, 236, 0.94)`
-      : isMin
-        ? `rgba(${ar}, ${ag}, ${ab}, 0.62)`
-        : `rgba(${ar}, ${ag}, ${ab}, 0.26)`;
-    ctx.lineWidth = isHour ? 3.2 : isMin ? 1.8 : 1.1;
-    ctx.beginPath();
-    ctx.moveTo(cx + Math.cos(ang) * rInner, cy + Math.sin(ang) * rInner);
-    ctx.lineTo(cx + Math.cos(ang) * rOuter, cy + Math.sin(ang) * rOuter);
-    ctx.stroke();
-
-    if (isHour) {
-      const rx = cx + Math.cos(ang) * (S * 0.342);
-      const ry = cy + Math.sin(ang) * (S * 0.342);
-      ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.92)`;
-      ctx.beginPath();
-      ctx.arc(rx, ry, i % 30 === 0 ? 5.5 : 3.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-  }
-  ctx.restore();
-}
-
-function renderAstrolabeGearCanvas(canvas: HTMLCanvasElement, accentHex: string): void {
-  const S = canvas.width;
-  const cx = S / 2;
-  const cy = S / 2;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const [ar, ag, ab] = parseHexToRgb(accentHex);
-  ctx.clearRect(0, 0, S, S);
-
-  ctx.save();
-  // Precision machined outer escapement ring with 72 golden gear teeth
-  const rBase = S * 0.448;
-  const rTip = S * 0.472;
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.52)`;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  for (let i = 0; i < 72; i++) {
-    const a0 = (i / 72) * Math.PI * 2;
-    const a1 = ((i + 0.35) / 72) * Math.PI * 2;
-    const a2 = ((i + 0.55) / 72) * Math.PI * 2;
-    const a3 = ((i + 0.9) / 72) * Math.PI * 2;
-    const pts: Array<[number, number]> = [
-      [cx + Math.cos(a0) * rBase, cy + Math.sin(a0) * rBase],
-      [cx + Math.cos(a1) * rTip, cy + Math.sin(a1) * rTip],
-      [cx + Math.cos(a2) * rTip, cy + Math.sin(a2) * rTip],
-      [cx + Math.cos(a3) * rBase, cy + Math.sin(a3) * rBase],
-    ];
-    if (i === 0) ctx.moveTo(pts[0][0], pts[0][1]);
-    else ctx.lineTo(pts[0][0], pts[0][1]);
-    ctx.lineTo(pts[1][0], pts[1][1]);
-    ctx.lineTo(pts[2][0], pts[2][1]);
-    ctx.lineTo(pts[3][0], pts[3][1]);
-  }
-  ctx.closePath();
-  ctx.stroke();
-
-  // Four subtle celestial orbital crescent arcs & star diamonds
-  for (let q = 0; q < 4; q++) {
-    const baseAng = q * (Math.PI / 2) + Math.PI / 4;
-    ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.36)`;
-    ctx.lineWidth = 2.4;
-    ctx.beginPath();
-    ctx.arc(cx, cy, S * 0.486, baseAng - 0.32, baseAng + 0.32);
-    ctx.stroke();
-
-    const sx = cx + Math.cos(q * (Math.PI / 2)) * (S * 0.484);
-    const sy = cy + Math.sin(q * (Math.PI / 2)) * (S * 0.484);
-    ctx.fillStyle = '#fff9eb';
-    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
-    ctx.shadowBlur = 14;
-    ctx.beginPath();
-    ctx.arc(sx, sy, 5.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
-}
-
-function renderAstrolabePointerCanvas(canvas: HTMLCanvasElement, accentHex: string): void {
-  const W = canvas.width;
-  const H = canvas.height;
-  const cy = H / 2;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const [ar, ag, ab] = parseHexToRgb(accentHex);
-  ctx.clearRect(0, 0, W, H);
-
-  ctx.save();
-  const grad = ctx.createLinearGradient(16, cy, W - 28, cy);
-  grad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.25)`);
-  grad.addColorStop(0.28, `rgba(${ar}, ${ag}, ${ab}, 0.88)`);
-  grad.addColorStop(0.82, '#fffbf0');
-  grad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-
-  ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
-  ctx.shadowBlur = 18;
-  ctx.fillStyle = grad;
-  ctx.beginPath();
-  ctx.moveTo(20, cy - 3);
-  ctx.lineTo(W - 44, cy - 1.4);
-  ctx.lineTo(W - 14, cy);
-  ctx.lineTo(W - 44, cy + 1.4);
-  ctx.lineTo(20, cy + 3);
-  ctx.closePath();
-  ctx.fill();
-
-  // Luminous sightline diamond bead near tip
-  ctx.fillStyle = '#fffdf7';
-  ctx.beginPath();
-  ctx.moveTo(W - 64, cy);
-  ctx.lineTo(W - 52, cy - 9);
-  ctx.lineTo(W - 40, cy);
-  ctx.lineTo(W - 52, cy + 9);
-  ctx.closePath();
-  ctx.fill();
-
-  // Compass pivot jewel at dial edge
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.92)`;
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.arc(26, cy, 10, 0, Math.PI * 2);
-  ctx.stroke();
-  ctx.fillStyle = '#fffdf7';
-  ctx.beginPath();
-  ctx.arc(26, cy, 4, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.restore();
-}
-
-function renderEditorialFrameCanvas(canvas: HTMLCanvasElement, accentHex: string): void {
-  const W = canvas.width;
-  const H = canvas.height;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const [ar, ag, ab] = parseHexToRgb(accentHex);
-  ctx.clearRect(0, 0, W, H);
-
-  ctx.save();
-  const padX = 110;
-  const padY = 86;
-  const arm = 54;
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.44)`;
-  ctx.lineWidth = 2;
-
-  // 4 Swiss-editorial corner registration brackets
-  const corners: Array<[number, number, number, number]> = [
-    [padX, padY, 1, 1],
-    [W - padX, padY, -1, 1],
-    [padX, H - padY, 1, -1],
-    [W - padX, H - padY, -1, -1],
-  ];
-  for (const [x, y, sx, sy] of corners) {
-    ctx.beginPath();
-    ctx.moveTo(x + sx * arm, y);
-    ctx.lineTo(x, y);
-    ctx.lineTo(x, y + sy * arm);
-    ctx.stroke();
-  }
-
-  // Subtle horizontal golden rule wisps left & right of center
-  const leftGrad = ctx.createLinearGradient(padX, 0, padX + 260, 0);
-  leftGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.35)`);
-  leftGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-  ctx.strokeStyle = leftGrad;
-  ctx.lineWidth = 1.4;
-  ctx.beginPath();
-  ctx.moveTo(padX, H / 2);
-  ctx.lineTo(padX + 260, H / 2);
-  ctx.stroke();
-
-  const rightGrad = ctx.createLinearGradient(W - padX, 0, W - padX - 260, 0);
-  rightGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.35)`);
-  rightGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-  ctx.strokeStyle = rightGrad;
-  ctx.beginPath();
-  ctx.moveTo(W - padX, H / 2);
-  ctx.lineTo(W - padX - 260, H / 2);
-  ctx.stroke();
-
-  // Minimal editorial coordinate watermark neatly tucked inside upper safe margin (never clipped by bottom PlayerBar!)
-  ctx.font = '500 18px "Segoe UI Variable Display", monospace';
-  ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.48)`;
-  ctx.textAlign = 'left';
-  ctx.fillText('MELOHARBOR // TYPOGRAPHY PV', padX + 18, padY + 28);
-  ctx.textAlign = 'right';
-  ctx.fillText('EDITION 3D · SOUNDSTAGE', W - padX - 18, padY + 28);
-  ctx.restore();
-}
-
-function splitEditorialPoeticLine(text: string): [string, string] {
-  const clean = text.trim();
-  if (clean.length <= 13) return [clean, ''];
-  // Prefer natural double-space / punctuation pause near center
-  const mid = Math.floor(clean.length / 2);
-  let bestSplit = -1;
-  let bestDist = 999;
-  for (let i = 3; i < clean.length - 3; i++) {
-    const ch = clean[i];
-    if (' ,，、。！？!?·—'.includes(ch)) {
-      const d = Math.abs(i - mid);
-      if (d < bestDist) {
-        bestDist = d;
-        bestSplit = i;
-      }
-    }
-  }
-  if (bestSplit > 0 && bestDist <= Math.ceil(clean.length * 0.3)) {
-    const a = clean.slice(0, bestSplit).trim();
-    const b = clean.slice(bestSplit + 1).trim();
-    if (a && b) return [a, b];
-  }
-  return [clean, ''];
-}
-
-function drawEditorialPvCanvas(
-  ctx: CanvasRenderingContext2D,
-  canvas: HTMLCanvasElement,
-  params: {
-    text: string;
-    translation: string;
-    eyebrow: string;
-    lyricSize: number;
-    accentHex: string;
-  }
-): void {
-  const W = canvas.width;
-  const H = canvas.height;
-  const [ar, ag, ab] = parseHexToRgb(params.accentHex);
-  ctx.clearRect(0, 0, W, H);
-  if (!params.text) return;
-
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  // Top spaced editorial eyebrow (track title & line counter)
-  if (params.eyebrow) {
-    ctx.font = '500 24px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillStyle = `rgba(${Math.min(255, ar + 30)}, ${Math.min(255, ag + 30)}, ${Math.min(255, ab + 30)}, 0.84)`;
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-    ctx.shadowBlur = 10;
-    ctx.fillText(params.eyebrow, W / 2, H * 0.17);
-  }
-
-  const [partA, partB] = splitEditorialPoeticLine(params.text);
-  const hasTwoLines = Boolean(partB);
-  const fontFamily = '"STZhongsong", "Songti SC", "Georgia", "Segoe UI Variable Display", "Microsoft YaHei UI", serif';
-  let fontPx = Math.max(66, Math.min(96, Math.round(params.lyricSize * (hasTwoLines ? 1.42 : 1.56))));
-  ctx.font = `700 ${fontPx}px ${fontFamily}`;
-  const longest = partA.length >= partB.length ? partA : partB;
-  while (ctx.measureText(longest).width > W - 180 && fontPx > 44) {
-    fontPx -= 3;
-    ctx.font = `700 ${fontPx}px ${fontFamily}`;
-  }
-
-  const drawCalligraphy = (lineStr: string, yPos: number, goldenEmph: boolean) => {
-    // Soft bloom pass
-    ctx.save();
-    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, ${goldenEmph ? 0.88 : 0.65})`;
-    ctx.shadowBlur = 46;
-    ctx.globalAlpha = 0.72;
-    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
-    ctx.fillText(lineStr, W / 2, yPos);
-    ctx.restore();
-
-    // Luminous crisp foreground pass
-    ctx.save();
-    const grad = ctx.createLinearGradient(W * 0.22, 0, W * 0.78, 0);
-    if (goldenEmph) {
-      grad.addColorStop(0, `rgb(${Math.min(255, ar + 54)}, ${Math.min(255, ag + 52)}, ${Math.min(255, ab + 44)})`);
-      grad.addColorStop(0.5, '#fffdf7');
-      grad.addColorStop(1, `rgb(${ar}, ${ag}, ${ab})`);
-    } else {
-      grad.addColorStop(0, '#fffdf8');
-      grad.addColorStop(0.6, '#ffffff');
-      grad.addColorStop(1, `rgb(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 40)})`);
-    }
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
-    ctx.shadowBlur = 12;
-    ctx.fillStyle = grad;
-    ctx.fillText(lineStr, W / 2, yPos);
-    ctx.restore();
-  };
-
-  if (hasTwoLines) {
-    drawCalligraphy(partA, H * 0.40, false);
-    drawCalligraphy(partB, H * 0.60, true);
-  } else {
-    drawCalligraphy(partA, H * 0.48, false);
-  }
-
-  // Refined luminous golden signature divider + center diamond
-  const ruleY = hasTwoLines ? H * 0.74 : H * 0.66;
-  const ruleW = Math.min(620, Math.max(240, ctx.measureText(longest).width * 0.52));
-  const rGrad = ctx.createLinearGradient(W / 2 - ruleW / 2, 0, W / 2 + ruleW / 2, 0);
-  rGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-  rGrad.addColorStop(0.42, `rgba(${ar}, ${ag}, ${ab}, 0.72)`);
-  rGrad.addColorStop(0.5, '#fffdf7');
-  rGrad.addColorStop(0.58, `rgba(${ar}, ${ag}, ${ab}, 0.72)`);
-  rGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-  ctx.fillStyle = rGrad;
-  ctx.fillRect(W / 2 - ruleW / 2, ruleY, ruleW, 2.2);
-
-  ctx.fillStyle = '#fffdf7';
-  ctx.beginPath();
-  ctx.moveTo(W / 2, ruleY - 6);
-  ctx.lineTo(W / 2 + 6, ruleY + 1);
-  ctx.lineTo(W / 2, ruleY + 8);
-  ctx.lineTo(W / 2 - 6, ruleY + 1);
-  ctx.closePath();
-  ctx.fill();
-
-  if (params.translation) {
-    ctx.font = '400 32px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillStyle = `rgba(${Math.min(255, ar + 55)}, ${Math.min(255, ag + 55)}, ${Math.min(255, ab + 48)}, 0.88)`;
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = 12;
-    ctx.fillText(params.translation, W / 2, ruleY + 46);
-  }
-
-  ctx.restore();
-}
-
-function renderFullBleedDiscCoverCanvas(
-  canvas: HTMLCanvasElement,
-  title: string,
-  artist: string,
-  accentHex: string,
-  img?: HTMLImageElement | null
-): void {
-  const S = canvas.width;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const [ar, ag, ab] = parseHexToRgb(accentHex);
-  ctx.clearRect(0, 0, S, S);
-
-  if (img && img.naturalWidth > 0) {
-    const scale = Math.max(S / img.naturalWidth, S / img.naturalHeight);
-    const dw = img.naturalWidth * scale;
-    const dh = img.naturalHeight * scale;
-    ctx.drawImage(img, (S - dw) / 2, (S - dh) / 2, dw, dh);
-
-    // Subtle analog paper-label sheen so rotation is even more tactile and luxurious
-    const sheen = ctx.createLinearGradient(0, 0, S, S);
-    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.10)');
-    sheen.addColorStop(0.45, 'rgba(255, 255, 255, 0)');
-    sheen.addColorStop(1, 'rgba(0, 0, 0, 0.22)');
-    ctx.fillStyle = sheen;
-    ctx.fillRect(0, 0, S, S);
-  } else {
-    const bg = ctx.createRadialGradient(S * 0.42, S * 0.36, 12, S * 0.5, S * 0.5, S * 0.62);
-    bg.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.48)`);
-    bg.addColorStop(0.55, '#19150f');
-    bg.addColorStop(1, '#080706');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, S, S);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = '#fff9eb';
-    ctx.font = '600 132px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillText((title || '音').slice(0, 1), S / 2, S * 0.45);
-    ctx.font = '500 28px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.85)`;
-    ctx.fillText((artist || 'MeloHarbor').slice(0, 16), S / 2, S * 0.72);
-  }
-}
-
-function renderAlbumSleeveCanvas(
-  canvas: HTMLCanvasElement,
-  title: string,
-  artist: string,
-  accentHex: string,
-  img?: HTMLImageElement | null
-): void {
-  const S = canvas.width;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-  const [ar, ag, ab] = parseHexToRgb(accentHex);
-  ctx.clearRect(0, 0, S, S);
-
-  ctx.save();
-  const inset = 8;
-  const rad = 46;
-  ctx.beginPath();
-  ctx.roundRect(inset, inset, S - inset * 2, S - inset * 2, rad);
-  ctx.clip();
-
-  if (img && img.naturalWidth > 0) {
-    const scale = Math.max((S - inset * 2) / img.naturalWidth, (S - inset * 2) / img.naturalHeight);
-    const dw = img.naturalWidth * scale;
-    const dh = img.naturalHeight * scale;
-    ctx.drawImage(img, (S - dw) / 2, (S - dh) / 2, dw, dh);
-
-    const sheen = ctx.createLinearGradient(0, 0, S, S);
-    sheen.addColorStop(0, 'rgba(255, 255, 255, 0.14)');
-    sheen.addColorStop(0.35, 'rgba(255, 255, 255, 0)');
-    sheen.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
-    ctx.fillStyle = sheen;
-    ctx.fillRect(0, 0, S, S);
-  } else {
-    // Luxury Black-Gold Obsidian Album Sleeve Fallback
-    const bg = ctx.createLinearGradient(0, 0, S, S);
-    bg.addColorStop(0, '#1a1712');
-    bg.addColorStop(0.55, '#0e0c09');
-    bg.addColorStop(1, '#040404');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, S, S);
-
-    const g1 = ctx.createRadialGradient(S * 0.34, S * 0.32, 10, S * 0.34, S * 0.32, S * 0.54);
-    g1.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0.24)`);
-    g1.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g1;
-    ctx.fillRect(0, 0, S, S);
-
-    ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.24)`;
-    ctx.lineWidth = 2;
-    for (let r = 80; r <= 230; r += 48) {
-      ctx.beginPath();
-      ctx.arc(S / 2, S * 0.44, r, 0, Math.PI * 2);
-      ctx.stroke();
-    }
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = `rgb(${Math.min(255, ar + 26)}, ${Math.min(255, ag + 26)}, ${Math.min(255, ab + 24)})`;
-    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.48)`;
-    ctx.shadowBlur = 24;
-    ctx.font = '500 118px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillText((title || '音').slice(0, 1), S / 2, S * 0.44);
-
-    ctx.shadowBlur = 10;
-    ctx.font = '600 34px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillStyle = '#faf6ee';
-    ctx.fillText(title.slice(0, 14), S / 2, S * 0.78);
-
-    ctx.font = '400 22px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.78)`;
-    ctx.fillText((artist || 'MeloHarbor').slice(0, 20), S / 2, S * 0.86);
-  }
-  ctx.restore();
-
-  ctx.save();
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.52)`;
-  ctx.lineWidth = 2.5;
-  ctx.beginPath();
-  ctx.roundRect(inset, inset, S - inset * 2, S - inset * 2, rad);
-  ctx.stroke();
-  ctx.restore();
-}
-
-function drawLyricSlotCanvas(
-  ctx: CanvasRenderingContext2D,
-  canvas: HTMLCanvasElement,
-  params: {
-    line: LyricLine | null;
-    fallbackTitle: string;
-    fallbackSub: string;
-    isActive: boolean;
-    isHovered: boolean;
-    effectiveMs: number;
-    lyricSize: number;
-    showTranslation: boolean;
-    showRomaji: boolean;
-    accentHex: string;
-  }
-): void {
-  const W = canvas.width;
-  const H = canvas.height;
-  const [ar, ag, ab] = parseHexToRgb(params.accentHex);
-  ctx.clearRect(0, 0, W, H);
-
-  const mainText = params.line ? params.line.text : params.fallbackTitle;
-  const subText = params.line
-    ? params.showTranslation && params.line.translation
-      ? params.line.translation
-      : ''
-    : params.fallbackSub;
-  const romaText = params.line && params.showRomaji && params.line.romaji ? params.line.romaji : '';
-
-  if (!mainText) return;
-
-  ctx.save();
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-
-  // Uniform balanced typographic scale so short (4-char) and long (22-char) lines never wildly jump in size!
-  const activePx = Math.max(46, Math.min(72, Math.round(params.lyricSize * 1.22)));
-  const inactivePx = Math.round(activePx * 0.76);
-  let fontSize = params.isActive ? activePx : inactivePx;
-  ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-
-  while (ctx.measureText(mainText).width > W - 120 && fontSize > 34) {
-    fontSize -= 2;
-    ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-  }
-
-  const centerY = subText && romaText ? H * 0.5 : subText ? H * 0.43 : romaText ? H * 0.56 : H * 0.5;
-
-  if (romaText) {
-    ctx.font = `400 28px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    ctx.fillStyle = params.isActive ? `rgba(${ar}, ${ag}, ${ab}, 0.85)` : 'rgba(218, 212, 200, 0.46)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = 12;
-    ctx.fillText(romaText, W / 2, centerY - fontSize * 0.72);
-  }
-
-  ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-
-  if (params.isActive) {
-    // Unified luminous active lyric with multi-pass champagne-gold bloom (no word-by-word scan dimming by default)
-    const drawActiveText = () => {
-      const grad = ctx.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
-      grad.addColorStop(0, '#fffbf2');
-      grad.addColorStop(0.5, '#ffffff');
-      grad.addColorStop(1, `rgb(${Math.min(255, ar + 36)}, ${Math.min(255, ag + 36)}, ${Math.min(255, ab + 36)})`);
-      ctx.fillStyle = grad;
-      ctx.fillText(mainText, W / 2, centerY);
-    };
-
-    // Pass 1: Wide ethereal golden bloom halo
-    ctx.save();
-    ctx.shadowColor = params.isHovered
-      ? `rgba(${ar}, ${ag}, ${ab}, 0.95)`
-      : `rgba(${ar}, ${ag}, ${ab}, 0.72)`;
-    ctx.shadowBlur = 46;
-    ctx.globalAlpha = 0.72;
-    ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.85)`;
-    ctx.fillText(mainText, W / 2, centerY);
-    ctx.restore();
-
-    // Pass 2: Tight bright ivory-white core luminescence
-    ctx.save();
-    ctx.shadowColor = 'rgba(255, 250, 236, 0.78)';
-    ctx.shadowBlur = 18;
-    drawActiveText();
-    ctx.restore();
-
-    // Pass 3: Razor-crisp foreground stroke readability over any bright background
-    ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
-    ctx.shadowBlur = 8;
-    drawActiveText();
-    ctx.restore();
-
-    // Glowing luminous underline light-beam
-    const lineW = Math.min(W * 0.42, Math.max(170, ctx.measureText(mainText).width * 0.42));
-    const barGrad = ctx.createLinearGradient(W / 2 - lineW / 2, 0, W / 2 + lineW / 2, 0);
-    barGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-    barGrad.addColorStop(0.35, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
-    barGrad.addColorStop(0.5, 'rgba(255, 252, 244, 0.96)');
-    barGrad.addColorStop(0.65, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
-    barGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-    ctx.save();
-    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = barGrad;
-    ctx.fillRect(W / 2 - lineW / 2, centerY + fontSize * 0.64, lineW, 2.8);
-    ctx.restore();
-  } else {
-    ctx.save();
-    ctx.shadowColor = params.isHovered
-      ? `rgba(${ar}, ${ag}, ${ab}, 0.75)`
-      : `rgba(${ar}, ${ag}, ${ab}, 0.28)`;
-    ctx.shadowBlur = params.isHovered ? 24 : 14;
-    ctx.fillStyle = params.isHovered
-      ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.96)`
-      : 'rgba(242, 236, 224, 0.60)';
-    ctx.fillText(mainText, W / 2, centerY);
-    ctx.restore();
-  }
-
-  if (subText) {
-    ctx.font = `400 ${params.isActive ? 32 : 24}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    ctx.fillStyle = params.isActive ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.86)` : 'rgba(205, 200, 190, 0.45)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = 12;
-    ctx.fillText(subText, W / 2, centerY + fontSize * 0.92);
-  }
-
-  ctx.restore();
-}
-
-function rotatePointX(y: number, z: number, angle: number): [number, number] {
-  const c = Math.cos(angle);
-  const s = Math.sin(angle);
-  return [y * c - z * s, y * s + z * c];
-}
-
-function rotatePointZ(x: number, y: number, angle: number): [number, number] {
-  const c = Math.cos(angle);
-  const s = Math.sin(angle);
-  return [x * c - y * s, x * s + y * c];
-}
-
-function computeFormationTargets(
-  preset: StartidePreset,
-  count: number,
-  outPos: Float32Array,
-  outCol: Float32Array,
-  accentHex: string,
-  coverPixels?: { cols: number; rows: number; data: Uint8ClampedArray } | null
-): void {
-  const cPure = new THREE.Color('#fffdf7');
-  const cAccent = new THREE.Color(accentHex || '#e6c37a');
-  const cAccentLight = cAccent.clone().lerp(cPure, 0.48);
-  const cAccentDeep = cAccent.clone().multiplyScalar(0.46);
-  const cAmberHot = new THREE.Color('#ffb54a');
-  const cAmberDeep = new THREE.Color('#b85418');
-  const cAurora = new THREE.Color('#82e6c8');
-  const cIce = new THREE.Color('#a8d4ff');
-  const cViolet = new THREE.Color('#bba0ff');
-  const tmpCol = new THREE.Color();
-
-  // Precompute 12 edges + 8 vertices of unit cube for precision architectural hypercube sculpture
-  const cubeEdges: Array<[[number, number, number], [number, number, number]]> = [
-    [[-1, -1, -1], [1, -1, -1]], [[1, -1, -1], [1, 1, -1]], [[1, 1, -1], [-1, 1, -1]], [[-1, 1, -1], [-1, -1, -1]],
-    [[-1, -1, 1], [1, -1, 1]], [[1, -1, 1], [1, 1, 1]], [[1, 1, 1], [-1, 1, 1]], [[-1, 1, 1], [-1, -1, 1]],
-    [[-1, -1, -1], [-1, -1, 1]], [[1, -1, -1], [1, -1, 1]], [[1, 1, -1], [1, 1, 1]], [[-1, 1, -1], [-1, 1, 1]],
-  ];
-
-  for (let i = 0; i < count; i++) {
-    const u = i / Math.max(1, count - 1);
-    let x = 0;
-    let y = 0;
-    let z = 0;
-
-    if (preset === 'nebula_vortex') {
-      // Gallery-grade 3-arm Logarithmic Spiral Galaxy with incandescent core, dust ridges & champagne star-halo
-      if (i < count * 0.16) {
-        const r = Math.pow(Math.random(), 1.8) * 2.25;
-        const a = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        x = r * Math.sin(phi) * Math.cos(a);
-        y = r * Math.cos(phi) * 0.42;
-        z = r * Math.sin(phi) * Math.sin(a) - 2.0;
-        tmpCol.lerpColors(cPure, cAccentLight, r / 2.25);
-      } else if (i < count * 0.88) {
-        const arms = 3;
-        const arm = i % arms;
-        const tArm = (i - count * 0.16) / (count * 0.72);
-        const radius = 1.4 + Math.pow(tArm, 0.72) * 10.2;
-        const isRidge = i % 3 !== 0; // 2/3 tight luminous core arm, 1/3 gossamer trailing dust veil
-        const spin = radius * 0.46 + (arm / arms) * Math.PI * 2 + (isRidge ? 0 : 0.24);
-        const spreadAmp = isRidge ? 0.18 + radius * 0.045 : 0.52 + radius * 0.12;
-        const lx = Math.cos(spin) * radius + (Math.random() - 0.5) * spreadAmp;
-        const ly = (Math.random() - 0.5) * (isRidge ? 0.22 + radius * 0.035 : 0.6 + radius * 0.06);
-        const lz = Math.sin(spin) * radius + (Math.random() - 0.5) * spreadAmp;
-        const [ry, rz] = rotatePointX(ly, lz, 0.66);
-        const [rx, ry2] = rotatePointZ(lx, ry, -0.18);
-        x = rx;
-        y = ry2;
-        z = rz - 2.0;
-        const tCol = Math.min(1, radius / 11.4);
-        if (tCol < 0.3) tmpCol.lerpColors(cPure, cAccentLight, tCol / 0.3);
-        else if (tCol < 0.7) tmpCol.lerpColors(cAccentLight, cAccent, (tCol - 0.3) / 0.4);
-        else tmpCol.lerpColors(cAccent, isRidge ? cIce : cAccentDeep, (tCol - 0.7) / 0.3);
-      } else {
-        const a = Math.random() * Math.PI * 2;
-        const r = 3.8 + Math.random() * 9.8;
-        const lx = Math.cos(a) * r;
-        const ly = (Math.random() - 0.5) * 6.2;
-        const lz = Math.sin(a) * r * 0.55;
-        x = lx;
-        y = ly;
-        z = lz - 3.2;
-        tmpCol.lerpColors(cAccentLight, cIce, Math.random() * 0.55);
-      }
-    } else if (preset === 'blackhole_accretion') {
-      // Gargantua Cinematic Accretion Disk: inner incandescent photon sparks + 4-arm Keplerian disk + Einstein lensing arches
-      if (i < count * 0.14) {
-        // Razor-crisp inner photon-ring sparks hugging the event horizon
-        const a = (i / (count * 0.14)) * Math.PI * 2 + (Math.random() - 0.5) * 0.05;
-        const r = 1.66 + Math.pow(Math.random(), 2.2) * 0.32;
-        const [rx, ry] = rotatePointZ(Math.cos(a) * r, Math.sin(a) * r, -0.16);
-        x = rx;
-        y = ry;
-        z = -1.4 + (Math.random() - 0.5) * 0.14;
-        tmpCol.lerpColors(cPure, cAccentLight, Math.random() * 0.5);
-      } else if (i < count * 0.76) {
-        const f = (i - count * 0.14) / (count * 0.62);
-        const arm = i % 4;
-        const r = 1.72 + Math.pow(f, 1.38) * 7.2;
-        const spiralAngle = Math.log(r) * 3.1 + (arm / 4) * Math.PI * 2 + f * Math.PI * 2 * 16;
-        const jitterA = (Math.random() - 0.5) * (0.22 + (r - 1.7) * 0.04);
-        const a = spiralAngle + jitterA;
-        const thickness = 0.05 + Math.pow((r - 1.7) / 7.2, 1.35) * 0.30;
-        const lx = Math.cos(a) * r;
-        const ly = (Math.random() - 0.5) * thickness;
-        const lz = Math.sin(a) * r;
-        const [ry, rz] = rotatePointX(ly, lz, 0.44);
-        const [rx, ry2] = rotatePointZ(lx, ry, -0.16);
-        x = rx;
-        y = ry2;
-        z = rz - 1.4;
-        const heat = Math.max(0, 1 - (r - 1.72) / 6.6);
-        if (heat > 0.65) tmpCol.lerpColors(cAccentLight, cPure, (heat - 0.65) / 0.35);
-        else if (heat > 0.3) tmpCol.lerpColors(cAmberHot, cAccentLight, (heat - 0.3) / 0.35);
-        else tmpCol.lerpColors(cAmberDeep, cAmberHot, heat / 0.3);
-      } else {
-        // Upper & Lower Curved Gravitational-Lensing Einstein Photon Halos
-        const isUpper = i % 2 === 0;
-        const rArch = 1.66 + Math.pow(Math.random(), 2.1) * 1.45;
-        const theta = (Math.random() * 0.88 + 0.06) * Math.PI;
-        const lx = Math.cos(theta) * rArch * 1.12;
-        const ly = (isUpper ? 1 : -1) * Math.sin(theta) * rArch * (isUpper ? 1.02 : 0.84);
-        const lz = -0.22 - Math.sin(theta) * 0.68 + (Math.random() - 0.5) * 0.16;
-        const [rx, ry] = rotatePointZ(lx, ly, -0.16);
-        x = rx;
-        y = ry;
-        z = lz - 1.4;
-        const edgeHeat = Math.max(0, 1 - (rArch - 1.66) / 1.45);
-        tmpCol.lerpColors(cAccent, cPure, edgeHeat * 0.86);
-      }
-    } else if (preset === 'cover_particles') {
-      const side = Math.ceil(Math.sqrt(count));
-      const cx = i % side;
-      const cy = Math.floor(i / side);
-      const sizeWorld = 7.4;
-      x = (cx / Math.max(1, side - 1) - 0.5) * sizeWorld;
-      y = -(cy / Math.max(1, side - 1) - 0.5) * sizeWorld;
-      if (coverPixels && coverPixels.cols > 0 && coverPixels.rows > 0) {
-        const px = Math.min(coverPixels.cols - 1, Math.floor((cx / side) * coverPixels.cols));
-        const py = Math.min(coverPixels.rows - 1, Math.floor((cy / side) * coverPixels.rows));
-        const pIdx = (py * coverPixels.cols + px) * 4;
-        const R = coverPixels.data[pIdx] / 255;
-        const G = coverPixels.data[pIdx + 1] / 255;
-        const B = coverPixels.data[pIdx + 2] / 255;
-        z = -1.4;
-        tmpCol.setRGB(
-          Math.min(1, Math.pow(R, 0.92) * 1.06 + 0.03),
-          Math.min(1, Math.pow(G, 0.92) * 1.06 + 0.03),
-          Math.min(1, Math.pow(B, 0.92) * 1.06 + 0.03)
-        );
-      } else {
-        z = -1.4;
-        tmpCol.lerpColors(cAccentLight, cAccentDeep, u);
-      }
-    } else if (preset === 'quantum_sphere') {
-      // Concentric Dual-Shell Geodesic Dyson Sphere + Meridian Arcs + 3 Tilted Gyroscopic Energy Rings
-      if (i < count * 0.22) {
-        // Luminous inner quantum nucleus shell
-        const idx = i / (count * 0.22);
-        const phi = Math.acos(1 - 2 * idx);
-        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-        const r = 1.95 + (Math.random() - 0.5) * 0.08;
-        x = r * Math.sin(phi) * Math.cos(theta);
-        y = r * Math.cos(phi);
-        z = r * Math.sin(phi) * Math.sin(theta) - 1.6;
-        tmpCol.lerpColors(cPure, cAccentLight, (Math.cos(phi) + 1) * 0.45);
-      } else if (i < count * 0.68) {
-        // Outer crystalline geodesic sphere + subtle latitude bands
-        const idx = (i - count * 0.22) / (count * 0.46);
-        const phi = Math.acos(1 - 2 * idx);
-        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-        const bandHighlight = Math.abs(Math.sin(phi * 6)) < 0.14;
-        const r = 3.85 + (bandHighlight ? 0.06 : 0) + (Math.random() - 0.5) * 0.06;
-        x = r * Math.sin(phi) * Math.cos(theta);
-        y = r * Math.cos(phi);
-        z = r * Math.sin(phi) * Math.sin(theta) - 1.6;
-        tmpCol.copy(bandHighlight ? cPure : cAccent).lerp(cIce, bandHighlight ? 0.18 : 0.08);
-      } else {
-        // 3 mutually tilted gossamer gyroscopic rings
-        const ringIdx = i % 3;
-        const angle = ((i - count * 0.68) / (count * 0.32)) * Math.PI * 2 * 3;
-        const r = ringIdx === 0 ? 5.15 : ringIdx === 1 ? 5.95 : 6.75;
-        const lx = Math.cos(angle) * r + (Math.random() - 0.5) * 0.07;
-        const ly = (Math.random() - 0.5) * 0.07;
-        const lz = Math.sin(angle) * r + (Math.random() - 0.5) * 0.07;
-        const tiltX = ringIdx === 0 ? 0.55 : ringIdx === 1 ? -0.68 : 1.15;
-        const tiltZ = ringIdx === 0 ? 0.26 : ringIdx === 1 ? -0.38 : 0.58;
-        const [ry, rz] = rotatePointX(ly, lz, tiltX);
-        const [rx, ry2] = rotatePointZ(lx, ry, tiltZ);
-        x = rx;
-        y = ry2;
-        z = rz - 1.6;
-        tmpCol.copy(ringIdx === 0 ? cPure : ringIdx === 1 ? cAccentLight : cIce);
-      }
-    } else if (preset === 'dna_helix') {
-      // Sculptural Quantized Double Helix: 2 glowing braided phosphate strands + 28 crisp discrete base-pair rungs + junction nodes!
-      if (i < count * 0.64) {
-        const strand = i % 2 === 0 ? 0 : Math.PI;
-        const tLocal = (i / (count * 0.64) - 0.5) * 16.4;
-        const angle = tLocal * 0.68;
-        const rHelix = 2.55;
-        // Thin braided ribbon thickness for silky architectural depth
-        const subAngle = (i % 5) * 1.256;
-        const tubeR = 0.11;
-        const lx = tLocal * 0.88;
-        const ly = Math.cos(angle + strand) * rHelix + Math.cos(subAngle) * tubeR;
-        const lz = Math.sin(angle + strand) * rHelix + Math.sin(subAngle) * tubeR;
-        const [rx, ry] = rotatePointZ(lx, ly, 0.22);
-        x = rx;
-        y = ry;
-        z = lz - 1.8;
-        tmpCol.lerpColors(strand === 0 ? cPure : cAccent, strand === 0 ? cAccentLight : cIce, 0.32);
-      } else if (i < count * 0.90) {
-        // 28 discrete evenly spaced base-pair rungs (crisp architectural ladder, zero random fog!)
-        const rungCount = 28;
-        const rungIdx = i % rungCount;
-        const tRung = ((rungIdx + 0.5) / rungCount - 0.5) * 15.6;
-        const angle = tRung * 0.68;
-        const bridge = (Math.random() - 0.5) * 2;
-        const rHelix = 2.52;
-        const lx = tRung * 0.88 + (Math.random() - 0.5) * 0.04;
-        const ly = Math.cos(angle) * rHelix * bridge;
-        const lz = Math.sin(angle) * rHelix * bridge;
-        const [rx, ry] = rotatePointZ(lx, ly, 0.22);
-        x = rx;
-        y = ry;
-        z = lz - 1.8;
-        tmpCol.lerpColors(cAccentLight, bridge >= 0 ? cPure : cIce, Math.abs(bridge) * 0.72);
-      } else {
-        // Luminous nucleotide junction light-beads at each rung anchor
-        const rungCount = 28;
-        const rungIdx = i % rungCount;
-        const strand = (Math.floor(i / rungCount) % 2) * Math.PI;
-        const tRung = ((rungIdx + 0.5) / rungCount - 0.5) * 15.6;
-        const angle = tRung * 0.68;
-        const rHelix = 2.55;
-        const lx = tRung * 0.88 + (Math.random() - 0.5) * 0.14;
-        const ly = Math.cos(angle + strand) * rHelix + (Math.random() - 0.5) * 0.14;
-        const lz = Math.sin(angle + strand) * rHelix + (Math.random() - 0.5) * 0.14;
-        const [rx, ry] = rotatePointZ(lx, ly, 0.22);
-        x = rx;
-        y = ry;
-        z = lz - 1.8;
-        tmpCol.copy(cPure);
-      }
-    } else if (preset === 'aurora_ribbon') {
-      // 4 Flowing Silk-Curtain Aurora Waves with crisp vertical magnetic light striations & emerald-gold-violet spectrum
-      const curtain = i % 4;
-      const tCurtain = Math.floor(i / 4) / Math.max(1, Math.floor(count / 4));
-      const s = (tCurtain - 0.5) * 20.0 + (Math.random() - 0.5) * 0.16;
-      // Quantized vertical shimmer columns along the curtain
-      const vFrac = Math.pow(Math.random(), 0.78); // denser luminous lower hem, gossamer rising crown
-      const h = (vFrac - 0.42) * 5.8;
-      const wave =
-        Math.sin(s * 0.34 + curtain * 1.55) * 2.1 +
-        Math.cos(s * 0.18 - curtain * 0.9) * 1.1;
-      x = s;
-      y = h + Math.cos(s * 0.24 + curtain * 1.2) * 0.95 + (curtain - 1.5) * 0.65;
-      z = wave - 2.6 + (curtain - 1.5) * 1.45;
-      if (vFrac < 0.25) tmpCol.lerpColors(cPure, cAurora, vFrac / 0.25);
-      else if (vFrac < 0.65) tmpCol.lerpColors(cAurora, cAccentLight, (vFrac - 0.25) / 0.4);
-      else tmpCol.lerpColors(cAccentLight, cViolet, (vFrac - 0.65) / 0.35);
-    } else if (preset === 'star_waterfall') {
-      // THREE-BODY TRI-SOLAR ORBITAL SYSTEM (三体·三日环绕): 3 incandescent orbiting suns + sweeping 3D figure-8 trails + Trisolaris crystal planet!
-      const pCorona = count * 0.36;
-      const pTrail = count * 0.78;
-      const pPlanet = count * 0.92;
-      const cSunGold = new THREE.Color('#ffcf6b');
-      const cSunBlue = new THREE.Color('#80d4ff');
-      const cSunRed = new THREE.Color('#ff724c');
-
-      if (i < pCorona) {
-        // Dense coronal photosphere shells & flare prominences anchored on the 3 suns
-        const sunIdx = i % 3;
-        const [sx, sy, sz] = getThreeBodySunPos(sunIdx, 0, 1);
-        const baseR = sunIdx === 0 ? 0.88 : sunIdx === 1 ? 0.68 : 0.56;
-        const shellR = baseR * (0.45 + Math.pow(Math.random(), 0.72) * 0.95);
-        const a = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        x = sx + shellR * Math.sin(phi) * Math.cos(a);
-        y = sy + shellR * Math.cos(phi);
-        z = sz + shellR * Math.sin(phi) * Math.sin(a);
-        const sc = sunIdx === 0 ? cSunGold : sunIdx === 1 ? cSunBlue : cSunRed;
-        tmpCol.lerpColors(cPure, sc, Math.min(1, shellR / (baseR * 1.3)));
-      } else if (i < pTrail) {
-        // Sweeping luminous figure-8 / three-body orbital ribbons trailing behind each sun!
-        const sunIdx = i % 3;
-        const frac = (i - pCorona) / Math.max(1, pTrail - pCorona);
-        const [tx0, ty0, tz0] = getThreeBodySunPos(sunIdx, -frac * 5.2, 1);
-        const spread = 0.06 + frac * 0.28;
-        x = tx0 + (Math.random() - 0.5) * spread;
-        y = ty0 + (Math.random() - 0.5) * spread;
-        z = tz0 + (Math.random() - 0.5) * spread;
-        const sc = sunIdx === 0 ? cSunGold : sunIdx === 1 ? cSunBlue : cSunRed;
-        tmpCol.lerpColors(cPure, sc, 0.35 + frac * 0.6);
-      } else if (i < pPlanet) {
-        // Trisolaris planet + fine tilted golden ring orbiting the shared gravitational center
-        const localIdx = i - pTrail;
-        const localTotal = Math.max(1, pPlanet - pTrail);
-        if (localIdx < localTotal * 0.55) {
-          const idx = localIdx / (localTotal * 0.55);
-          const phi = Math.acos(1 - 2 * idx);
-          const theta = Math.PI * (1 + Math.sqrt(5)) * localIdx;
-          const r = 0.44;
-          x = r * Math.sin(phi) * Math.cos(theta);
-          y = r * Math.cos(phi);
-          z = r * Math.sin(phi) * Math.sin(theta) - 2.0;
-          tmpCol.lerpColors(cIce, cPure, 0.45);
-        } else {
-          const ang = Math.random() * Math.PI * 2;
-          const r = 0.68 + Math.random() * 0.44;
-          const lx = Math.cos(ang) * r;
-          const ly = (Math.random() - 0.5) * 0.03;
-          const lz = Math.sin(ang) * r;
-          const [ry, rz] = rotatePointX(ly, lz, 0.62);
-          x = lx;
-          y = ry;
-          z = rz - 2.0;
-          tmpCol.lerpColors(cAccent, cPure, 0.5);
-        }
-      } else {
-        // Subtle deep gravitational stardust halo
-        const r = 4.6 + Math.random() * 4.4;
-        const a = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        x = r * Math.sin(phi) * Math.cos(a);
-        y = r * Math.cos(phi) * 0.72;
-        z = r * Math.sin(phi) * Math.sin(a) - 2.0;
-        tmpCol.lerpColors(cAccentDeep, cAccentLight, Math.random());
-      }
-    } else if (preset === 'lyric_dissolve') {
-      // Background formation stays quiescent (hidden during lyric_dissolve mode)
-      x = 0;
-      y = 0;
-      z = -20;
-      tmpCol.copy(cAccent);
-    } else if (preset === 'astrolabe_clock' || preset === 'kinetic_editorial') {
-      // Serene perimeter constellation stardust ring framing Typography PV stages without cluttering lyrics!
-      const angle = (i / Math.max(1, count)) * Math.PI * 2 * 19 + Math.random() * 0.24;
-      const r = 4.8 + Math.pow(Math.random(), 0.78) * 7.6;
-      const lx = Math.cos(angle) * r;
-      const ly = (Math.random() - 0.5) * 7.2;
-      const lz = Math.sin(angle) * r * 0.55 - 3.6;
-      x = lx;
-      y = ly;
-      z = lz;
-      tmpCol.lerpColors(cAccentDeep, i % 5 === 0 ? cPure : cAccentLight, Math.random() * 0.85);
-    } else if (preset === 'cyber_cube') {
-      // ARCHITECTURAL 4D TESSERACT SANCTUARY (triple nested golden-ratio cubes + vertex light-beads + subtle crystal face lattice + equatorial calibration ring!)
-      const p0 = count * 0.28; // Outer cube crisp double-rail edges
-      const p1 = count * 0.50; // Middle golden-ratio cube rotated 45 deg around Y
-      const p2 = count * 0.64; // Inner hyper-core cube
-      const p3 = count * 0.78; // 8 diagonal 4D hyper-struts + central singularity core
-      const p4 = count * 0.86; // Luminous corner vertex star-nodes
-      const p5 = count * 0.93; // Subtle crystal face grid lattice (restrained & clean!)
-      let lx = 0;
-      let ly = 0;
-      let lz = 0;
-
-      if (i < p0) {
-        const edge = cubeEdges[i % cubeEdges.length];
-        const tEdge = Math.random();
-        const rail = i % 2 === 0 ? 3.85 : 3.72; // crisp beveled double-rail
-        const jitter = (Math.random() - 0.5) * 0.035;
-        lx = (edge[0][0] + (edge[1][0] - edge[0][0]) * tEdge) * rail + jitter;
-        ly = (edge[0][1] + (edge[1][1] - edge[0][1]) * tEdge) * rail + jitter;
-        lz = (edge[0][2] + (edge[1][2] - edge[0][2]) * tEdge) * rail + jitter;
-        tmpCol.lerpColors(cAccent, cPure, Math.abs(tEdge - 0.5) * 1.4);
-      } else if (i < p1) {
-        // Middle nested cube rotated 45° for sacred diamond-cube crystal geometry!
-        const edge = cubeEdges[i % cubeEdges.length];
-        const tEdge = Math.random();
-        const half = 2.48;
-        const cx = (edge[0][0] + (edge[1][0] - edge[0][0]) * tEdge) * half;
-        const cy = (edge[0][1] + (edge[1][1] - edge[0][1]) * tEdge) * half;
-        const cz = (edge[0][2] + (edge[1][2] - edge[0][2]) * tEdge) * half;
-        const c45 = Math.SQRT1_2;
-        lx = cx * c45 - cz * c45;
-        ly = cy;
-        lz = cx * c45 + cz * c45;
-        tmpCol.lerpColors(cAccentLight, cIce, 0.28);
-      } else if (i < p2) {
-        const edge = cubeEdges[i % cubeEdges.length];
-        const tEdge = Math.random();
-        const half = 1.26;
-        lx = (edge[0][0] + (edge[1][0] - edge[0][0]) * tEdge) * half;
-        ly = (edge[0][1] + (edge[1][1] - edge[0][1]) * tEdge) * half;
-        lz = (edge[0][2] + (edge[1][2] - edge[0][2]) * tEdge) * half;
-        tmpCol.lerpColors(cPure, cAccentLight, 0.4);
-      } else if (i < p3) {
-        if (i % 5 === 0) {
-          // Central incandescent quantum core gem
-          const r = Math.pow(Math.random(), 1.5) * 0.55;
-          const a = Math.random() * Math.PI * 2;
-          const phi = Math.acos(2 * Math.random() - 1);
-          lx = r * Math.sin(phi) * Math.cos(a);
-          ly = r * Math.cos(phi);
-          lz = r * Math.sin(phi) * Math.sin(a);
-          tmpCol.copy(cPure);
-        } else {
-          // 8 diagonal tesseract hyper-struts connecting inner <-> outer vertices
-          const cornerIdx = i % 8;
-          const sx = cornerIdx & 1 ? 1 : -1;
-          const sy = cornerIdx & 2 ? 1 : -1;
-          const sz = cornerIdx & 4 ? 1 : -1;
-          const tStrut = Math.random();
-          const half = 1.26 + tStrut * (3.85 - 1.26);
-          lx = sx * half;
-          ly = sy * half;
-          lz = sz * half;
-          tmpCol.lerpColors(cPure, cAccent, tStrut);
-        }
-      } else if (i < p4) {
-        // Luminous precision light-beads at all 16 inner & outer corners
-        const isOuterCorner = i % 2 === 0;
-        const cornerIdx = Math.floor(i / 2) % 8;
-        const half = isOuterCorner ? 3.85 : 1.26;
-        const sx = cornerIdx & 1 ? 1 : -1;
-        const sy = cornerIdx & 2 ? 1 : -1;
-        const sz = cornerIdx & 4 ? 1 : -1;
-        const r = Math.pow(Math.random(), 1.8) * 0.22;
-        const a = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        lx = sx * half + r * Math.sin(phi) * Math.cos(a);
-        ly = sy * half + r * Math.cos(phi);
-        lz = sz * half + r * Math.sin(phi) * Math.sin(a);
-        tmpCol.copy(cPure);
-      } else if (i < p5) {
-        // Delicate architectural crosshairs on the 6 faces of the outer cube (clean, zero clutter!)
-        const face = i % 6;
-        const tLine = (Math.random() - 0.5) * 2 * 3.82;
-        const axis = Math.floor(i / 6) % 2;
-        const uCoord = axis === 0 ? tLine : 0;
-        const vCoord = axis === 1 ? tLine : 0;
-        const h = 3.82;
-        if (face === 0) { lx = uCoord; ly = vCoord; lz = h; }
-        else if (face === 1) { lx = uCoord; ly = vCoord; lz = -h; }
-        else if (face === 2) { lx = h; ly = uCoord; lz = vCoord; }
-        else if (face === 3) { lx = -h; ly = uCoord; lz = vCoord; }
-        else if (face === 4) { lx = uCoord; ly = h; lz = vCoord; }
-        else { lx = uCoord; ly = -h; lz = vCoord; }
-        tmpCol.lerpColors(cAccentDeep, cAccentLight, 0.55);
-      } else {
-        // Sleek equatorial calibration halo orbiting the hypercube
-        const a = ((i - p5) / Math.max(1, count - p5)) * Math.PI * 2;
-        const r = 5.95 + (Math.random() - 0.5) * 0.08;
-        lx = Math.cos(a) * r;
-        ly = (Math.random() - 0.5) * 0.06;
-        lz = Math.sin(a) * r;
-        tmpCol.lerpColors(cAccent, cPure, 0.45);
-      }
-
-      const [ry, rz] = rotatePointX(ly, lz, 0.44);
-      const [rx, ry2] = rotatePointZ(lx, ry, 0.22);
-      x = rx;
-      y = ry2;
-      z = rz - 1.8;
-    } else if (preset === 'tidal_ring') {
-      // Sculpted Saturnian Planet with Equatorial Cloud Bands + 4 Concentric Rings with Crisp Cassini Division + 3 Orbiting Moonlets
-      if (i < count * 0.24) {
-        const idx = i / (count * 0.24);
-        const phi = Math.acos(1 - 2 * idx);
-        const theta = Math.PI * (1 + Math.sqrt(5)) * i;
-        const r = 1.92;
-        x = r * Math.sin(phi) * Math.cos(theta);
-        y = r * Math.cos(phi) * 0.92; // authentic oblate planetary elegance
-        z = r * Math.sin(phi) * Math.sin(theta) - 1.6;
-        const band = 0.5 + 0.5 * Math.sin(phi * 10);
-        tmpCol.lerpColors(cAccent, cPure, band * 0.68);
-      } else if (i < count * 0.96) {
-        // 4 Rings with genuine Cassini dark gap between r=4.85 and r=5.45!
-        const band = i % 4;
-        const ringRanges: Array<[number, number]> = [
-          [2.75, 3.55], // Inner C ring
-          [3.65, 4.85], // Dense luminous B ring
-          [5.48, 6.65], // Crisp outer A ring (after Cassini gap!)
-          [7.05, 7.65], // Gossamer F ring
-        ];
-        const [rMin, rMax] = ringRanges[band];
-        const angle = (i / count) * Math.PI * 2 * 31 + Math.random() * 0.05;
-        const r = rMin + Math.random() * (rMax - rMin);
-        const lx = Math.cos(angle) * r;
-        const ly = (Math.random() - 0.5) * 0.06;
-        const lz = Math.sin(angle) * r;
-        const [ry, rz] = rotatePointX(ly, lz, 0.6);
-        const [rx, ry2] = rotatePointZ(lx, ry, -0.22);
-        x = rx;
-        y = ry2;
-        z = rz - 1.6;
-        tmpCol.copy(band === 1 ? cPure : band === 2 ? cAccentLight : band === 0 ? cAccent : cIce);
-      } else {
-        // 3 delicate glowing shepherd moonlets
-        const moonIdx = i % 3;
-        const mAng = moonIdx * 2.15 + 0.4;
-        const mR = moonIdx === 0 ? 5.16 : moonIdx === 1 ? 6.85 : 8.15;
-        const rDot = Math.pow(Math.random(), 1.6) * 0.24;
-        const a = Math.random() * Math.PI * 2;
-        const phi = Math.acos(2 * Math.random() - 1);
-        const lx = Math.cos(mAng) * mR + rDot * Math.sin(phi) * Math.cos(a);
-        const ly = rDot * Math.cos(phi);
-        const lz = Math.sin(mAng) * mR + rDot * Math.sin(phi) * Math.sin(a);
-        const [ry, rz] = rotatePointX(ly, lz, 0.6);
-        const [rx, ry2] = rotatePointZ(lx, ry, -0.22);
-        x = rx;
-        y = ry2;
-        z = rz - 1.6;
-        tmpCol.copy(cPure);
-      }
-    } else {
-      // sound_contour: Architectural 100x100 Concentric Harmonic Wave Amphitheater
-      const side = Math.ceil(Math.sqrt(count));
-      const row = Math.floor(i / side);
-      const col = i % side;
-      const gx = (col / Math.max(1, side - 1) - 0.5) * 19.0;
-      const gz = (row / Math.max(1, side - 1) - 0.5) * 13.0;
-      const radial = Math.hypot(gx * 0.72, gz);
-      const gy = -1.7 + Math.cos(radial * 0.85) * 0.48 * Math.exp(-radial * 0.08) + Math.sin(gx * 0.42) * 0.28;
-      const [ry, rz] = rotatePointX(gy, gz, 0.36);
-      x = gx;
-      y = ry;
-      z = rz - 2.2;
-      const crest = Math.max(0, Math.min(1, 0.52 + Math.cos(radial * 0.85) * 0.48));
-      tmpCol.lerpColors(cAccentDeep, crest > 0.72 ? cPure : cAccentLight, crest);
-    }
-
-    outPos[i * 3] = x;
-    outPos[i * 3 + 1] = y;
-    outPos[i * 3 + 2] = z;
-
-    outCol[i * 3] = tmpCol.r;
-    outCol[i * 3 + 1] = tmpCol.g;
-    outCol[i * 3 + 2] = tmpCol.b;
-  }
-}
-
+import {
+  PARTICLE_VERT,
+  PARTICLE_FRAG,
+  BLACKHOLE_CORE_VERT,
+  BLACKHOLE_CORE_FRAG,
+  BLACKHOLE_DISK_FRAG,
+  COVER_RELIEF_VERT,
+  COVER_RELIEF_FRAG,
+  SOLAR_STAR_FRAG,
+  LYRIC_DISSOLVE_VERT,
+  LYRIC_DISSOLVE_FRAG,
+} from './spatial/shaders';
+import {
+  type LyricPlaneSlot,
+  sampleLyricTextToParticles,
+  renderAstrolabeDialCanvas,
+  renderAstrolabeGearCanvas,
+  renderAstrolabePointerCanvas,
+  renderEditorialFrameCanvas,
+  drawEditorialPvCanvas,
+  renderFullBleedDiscCoverCanvas,
+  renderAlbumSleeveCanvas,
+  drawLyricSlotCanvas,
+} from './spatial/canvases';
+import { computeFormationTargets, getThreeBodySunPos } from './spatial/formations';
 export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = ({
   preset,
   active,
@@ -1841,6 +79,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
   qualityTier,
   coverImageUrl,
   themeAccent = '#e6c37a',
+  surface = 'main',
+  clock = playbackClock,
+  chorusActive = false,
+  weatherSignal = null,
+  tuning = DEFAULT_STAGE_MODE_TUNING,
+  overrideLyrics = null,
+  overrideTrack = null,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const sampleAudioMetrics = usePlayerStore((s) => s.sampleAudioMetrics);
@@ -1854,6 +99,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     motion,
     coverImageUrl,
     themeAccent,
+    surface,
+    clock,
+    chorusActive,
+    weatherSignal,
+    tuning,
+    overrideLyrics,
+    overrideTrack,
   });
   propsRef.current = {
     preset,
@@ -1864,6 +116,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     motion,
     coverImageUrl,
     themeAccent,
+    surface,
+    clock,
+    chorusActive,
+    weatherSignal,
+    tuning,
+    overrideLyrics,
+    overrideTrack,
   };
 
   useEffect(() => {
@@ -3013,6 +1272,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     let prevTrackIdForLyrics = '';
     let lineShiftProgress = 1;
     let lineShiftDir = 1;
+    let chorusEnergy = 0;
     let rafId = 0;
     let lastRender = 0;
     const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
@@ -3031,16 +1291,32 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         showLyricsIn3D: wantLyrics,
         particlesEnabled: showBgParticles,
         transparentBg: isTransBg,
-        motion: mot,
+        motion: rawMot,
         coverImageUrl: curCover,
         themeAccent: curAccent,
+        clock: activeClock,
+        chorusActive: chorusFlag,
+        weatherSignal: weatherSig,
+        tuning: modeTuning,
+        overrideLyrics: customLyrics,
+        overrideTrack: customTrack,
       } = propsRef.current;
+
+      // E2: Smooth chorus energy ignition (0..1) + E3 speed/intensity tuning
+      const targetChorus = chorusFlag ? 1 : 0;
+      chorusEnergy += (targetChorus - chorusEnergy) * Math.min(1, dt * 3.2);
+      const speedScale = modeTuning?.speed ?? 1;
+      const intensityScale = modeTuning?.intensity ?? 1;
+      const glowScale = modeTuning?.glow ?? 1;
+      const fontScale = modeTuning?.fontScale ?? 1;
+      const weatherSpeedBoost = weatherSig?.weatherKind === 'storm' ? 1.2 : weatherSig?.weatherKind === 'snow' ? 0.85 : 1.0;
+      const mot = rawMot * speedScale * weatherSpeedBoost * (1 + chorusEnergy * 0.34);
 
       renderer.setClearColor(0x000000, isTransBg ? 0 : 1);
 
       const storeState = usePlayerStore.getState();
-      const curTitle = storeState.currentTrack?.title || 'MeloHarbor';
-      const curArtist = storeState.currentTrack?.artist || '3D Spatial';
+      const curTitle = customTrack?.title || storeState.currentTrack?.title || 'MeloHarbor';
+      const curArtist = customTrack?.artist || storeState.currentTrack?.artist || '3D Spatial';
 
       const presetChanged = wantPreset !== activePreset;
       const accentChanged = curAccent !== activeAccent;
@@ -3086,6 +1362,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       const isLyricDissolve = activePreset === 'lyric_dissolve';
       const isAstrolabe = activePreset === 'astrolabe_clock';
       const isEditorial = activePreset === 'kinetic_editorial';
+      const isOrbitRing = activePreset === 'orbit_ring';
       const renderBgField = Boolean(showBgParticles) && !isLyricDissolve;
 
       bgPoints.visible = !isTransBg && renderBgField;
@@ -3105,7 +1382,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       }
       sharedUniforms.uCoverMode.value += ((isCoverRelief ? 1 : 0) - sharedUniforms.uCoverMode.value) * 0.12;
 
-      const audio = sampleAudioMetrics();
+      const rawAudio = sampleAudioMetrics();
+      const chorusLift = chorusEnergy * 0.32 * intensityScale;
+      const audio = {
+        ...rawAudio,
+        bass: Math.min(1, rawAudio.bass * intensityScale + chorusLift),
+        mid: Math.min(1, rawAudio.mid * intensityScale + chorusLift * 0.65),
+        energy: Math.min(1, rawAudio.energy * intensityScale + chorusLift * 0.8),
+      };
 
       // ZERO hover parallax! Smoothly eases ONLY to user's deliberate drag/wheel targets!
       state.pCurYaw += (state.pTargetYaw - state.pCurYaw) * 0.085;
@@ -3293,15 +1577,19 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         colAttr.needsUpdate = true;
       }
 
-      ring1.rotation.z = t * 0.018 * mot;
-      ring1.scale.setScalar(1 + audio.bass * 0.04);
+      ring1.rotation.z = t * (isOrbitRing ? 0.065 : 0.018) * mot;
+      ring1.scale.setScalar((isOrbitRing ? 1.18 : 1.0) + audio.bass * 0.05 * glowScale + chorusEnergy * 0.08);
 
       // ---- 3D Spatial Lyrics + LARGE RIGHT-SIDE 3D VINYL COVER + TYPOGRAPHY PV STAGES + PURE LYRIC PARTICLE DISSOLVE ----
       lyricsGroup.visible = wantLyrics;
       const showAstrolabeStage = wantLyrics && isAstrolabe;
       const showEditorialStage = wantLyrics && isEditorial;
       const isVinylMode =
-        wantLyrics && !showAstrolabeStage && !showEditorialStage && storeState.settings.visual.stageLayout === 'vinyl';
+        wantLyrics &&
+        !showAstrolabeStage &&
+        !showEditorialStage &&
+        !isOrbitRing &&
+        storeState.settings.visual.stageLayout === 'vinyl';
       vinylGroup.visible = isVinylMode;
       astrolabeGroup.visible = showAstrolabeStage;
       editorialGroup.visible = showEditorialStage;
@@ -3336,9 +1624,24 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       }
 
       if (wantLyrics) {
-        const { lyrics, positionSec, currentTrack, settings } = storeState;
-        const offsetTotal = (lyrics?.offsetMs ?? 0) + settings.visual.lyricOffsetMs;
+        const { lyrics: storeLyrics, currentTrack: storeTrack, settings, trackLyricOffsetMs } = storeState;
+        const lyrics = customLyrics ?? storeLyrics;
+        const currentTrack = customTrack
+          ? {
+              trackId: 'workbench_sim',
+              title: customTrack.title,
+              artist: customTrack.artist,
+              album: customTrack.album ?? '视觉调参实验台',
+            }
+          : storeTrack;
+        const positionSec = customLyrics
+          ? (t * 0.65) % Math.max(4, ((customLyrics.lines[customLyrics.lines.length - 1]?.endMs ?? 12000) + 1500) / 1000)
+          : activeClock.getTimeSec();
+        const offsetTotal =
+          (lyrics?.offsetMs ?? 0) +
+          (customLyrics ? 0 : settings.visual.lyricOffsetMs + trackLyricOffsetMs);
         const effectiveMs = positionSec * 1000 - offsetTotal;
+        const effectiveLyricSize = Math.round(settings.visual.lyricSize * fontScale);
         const lines = lyrics?.lines ?? [];
 
         let activeIdx = -1;
@@ -3566,7 +1869,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           const isActive = delta === 0;
           const isHovered = state.hoveredSlotIdx === s;
-          const key = `${lineIdx}|${isActive}|${isHovered}|${settings.visual.lyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}`;
+          const key = `${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}`;
 
           if (slot.renderedKey !== key) {
             slot.renderedKey = key;
@@ -3579,7 +1882,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               isActive,
               isHovered,
               effectiveMs,
-              lyricSize: settings.visual.lyricSize,
+              lyricSize: effectiveLyricSize,
               showTranslation: settings.visual.showTranslation,
               showRomaji: settings.visual.showRomaji,
               accentHex: curAccent,
@@ -3588,13 +1891,42 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           }
 
           const absD = Math.abs(delta);
+          if (isOrbitRing) {
+            // orbit_ring (星轨环词): curved inclined 3D celestial orbit! Active line glides front-and-center spotlight.
+            const orbitAng = delta * 0.48 + Math.sin(t * 0.25 * Math.max(0.2, mot)) * 0.04;
+            const radiusX = 5.15;
+            const radiusZ = 3.1;
+            const orbitX = Math.sin(orbitAng) * radiusX;
+            const orbitY = -delta * 0.92 + Math.sin(orbitAng * 1.4) * 0.28 + (isActive ? Math.sin(t * 0.7) * 0.03 : 0);
+            const orbitZ = Math.cos(orbitAng) * radiusZ - 2.15 + (isActive ? 0.52 + chorusEnergy * 0.22 + transitionPop * 0.28 : 0);
+            const targetScale = isActive
+              ? (1.06 + chorusEnergy * 0.08 + transitionPop * 0.07) * (0.92 + 0.08 * easeOut)
+              : Math.max(0.54, 0.84 - absD * 0.1);
+            const targetOpacity = isActive ? 0.48 + 0.52 * easeOut : Math.max(0.14, 0.66 - absD * 0.16);
+
+            slot.currentY += (orbitY - slot.currentY) * 0.16;
+            slot.currentZ += (orbitZ - slot.currentZ) * 0.16;
+            slot.currentScale += (targetScale - slot.currentScale) * 0.18;
+            slot.currentOpacity += (targetOpacity - slot.currentOpacity) * 0.16;
+
+            slot.mesh.position.set(orbitX, slot.currentY, slot.currentZ);
+            slot.mesh.rotation.set(
+              delta * 0.08 + (isActive ? lineShiftDir * (1 - easeOut) * 0.18 : 0),
+              -orbitAng * 0.42,
+              -orbitAng * 0.06
+            );
+            slot.mesh.scale.setScalar(slot.currentScale);
+            slot.material.opacity = slot.currentOpacity;
+            continue;
+          }
+
           const targetY = showEditorialStage
             ? delta < 0
               ? 2.48
               : -2.42
             : -delta * lineStepY + (isActive ? Math.sin(t * 0.5) * 0.018 : 0);
           const targetZ = isActive
-            ? 0.65 + audio.bass * 0.08 + transitionPop * 0.32
+            ? 0.65 + audio.bass * 0.08 + chorusEnergy * 0.18 + transitionPop * 0.32
             : -0.8 - Math.pow(absD, 1.3) * 1.1;
           const baseScale = isActive
             ? isVinylMode || showAstrolabeStage
@@ -3663,7 +1995,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
   return (
     <div
       ref={hostRef}
-      data-testid="startide-3d-stage"
+      data-testid={surface === 'main' ? 'startide-3d-stage' : `stage-surface-${surface}`}
+      data-surface={surface}
       data-spatial-3d="true"
       data-lyrics-3d={showLyricsIn3D ? 'true' : 'false'}
       data-particles-enabled={particlesEnabled ? 'true' : 'false'}
@@ -3676,3 +2009,4 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     />
   );
 };
+

@@ -12,6 +12,7 @@ import { AiCopilotDrawer } from './components/AiCopilotDrawer';
 import { PerformanceHud } from './components/PerformanceHud';
 import { CommandBar } from './command-bar/CommandBar';
 import { LyricPosterModal } from './lyrics/LyricPosterModal';
+import { StageWorkbenchModal } from './components/StageWorkbenchModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -34,11 +35,14 @@ export const App: React.FC = () => {
   const commandBarOpen = usePlayerStore((s) => s.commandBarOpen);
   const aiDrawerOpen = usePlayerStore((s) => s.aiDrawerOpen);
   const lyricPosterOpen = usePlayerStore((s) => s.lyricPosterOpen);
+  const stageWorkbenchOpen = usePlayerStore((s) => s.stageWorkbenchOpen);
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
   const autoHideSec = usePlayerStore((s) => s.settings.visual.autoHideControlsSec);
   const themeAccent = usePlayerStore((s) => s.settings.visual.themeAccent);
   const adaptiveCoverAccent = usePlayerStore((s) => s.settings.visual.adaptiveCoverAccent);
+  const aiThemeEnabled = usePlayerStore((s) => s.settings.visual.aiThemeEnabled);
+  const currentMoodTheme = usePlayerStore((s) => s.currentMoodTheme);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const adaptiveCoverHex = usePlayerStore((s) => s.adaptiveCoverHex);
   const setAdaptiveCoverHex = usePlayerStore((s) => s.setAdaptiveCoverHex);
@@ -54,6 +58,7 @@ export const App: React.FC = () => {
   const setCommandBarOpen = usePlayerStore((s) => s.setCommandBarOpen);
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
+  const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const setPerfHudOpen = usePlayerStore((s) => s.setPerfHudOpen);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const replayCurrentLine = usePlayerStore((s) => s.replayCurrentLine);
@@ -83,9 +88,14 @@ export const App: React.FC = () => {
     };
   }, [adaptiveCoverAccent, currentCoverUrl, setAdaptiveCoverHex]);
 
-  // Apply user-customizable Black-Gold (or Cover-Driven Adaptive) accent & Clear Transparent Glass CSS tokens live!
+  // Apply AI Mood Theme / Cover-Driven Adaptive / Black-Gold accent & Clear Transparent Glass CSS tokens live!
   useEffect(() => {
-    const accent = (adaptiveCoverAccent && adaptiveCoverHex) ? adaptiveCoverHex : (themeAccent || '#e6c37a');
+    const accent =
+      aiThemeEnabled && currentMoodTheme?.dark?.accent
+        ? currentMoodTheme.dark.accent
+        : adaptiveCoverAccent && adaptiveCoverHex
+          ? adaptiveCoverHex
+          : themeAccent || '#e6c37a';
     const [r, g, b] = hexToRgbTuple(accent);
     const sr = Math.min(255, Math.round(r + (255 - r) * 0.45));
     const sg = Math.min(255, Math.round(g + (255 - g) * 0.45));
@@ -96,7 +106,7 @@ export const App: React.FC = () => {
     root.setProperty('--mh-accent-soft', `rgb(${sr}, ${sg}, ${sb})`);
     root.setProperty('--mh-smoke-alpha', String(typeof glassOpacity === 'number' ? glassOpacity : 0.02));
     root.setProperty('--mh-glass-blur', `${typeof glassBlur === 'number' ? glassBlur : 4}px`);
-  }, [themeAccent, adaptiveCoverAccent, adaptiveCoverHex, glassOpacity, glassBlur]);
+  }, [themeAccent, adaptiveCoverAccent, adaptiveCoverHex, aiThemeEnabled, currentMoodTheme, glassOpacity, glassBlur]);
 
   useEffect(() => {
     const wake = () => {
@@ -117,7 +127,8 @@ export const App: React.FC = () => {
         queueOpen ||
         commandBarOpen ||
         aiDrawerOpen ||
-        lyricPosterOpen;
+        lyricPosterOpen ||
+        stageWorkbenchOpen;
       if (hold) {
         setChromeVisible(true);
       } else {
@@ -132,7 +143,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, autoHideSec]);
+  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, autoHideSec]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -156,6 +167,7 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (commandBarOpen) setCommandBarOpen(false);
+        else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
         else if (lyricPosterOpen) setLyricPosterOpen(false);
         else if (mePanelOpen) setMePanelOpen(false);
         else if (scenePanelOpen) setScenePanelOpen(false);
@@ -185,6 +197,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     commandBarOpen,
+    stageWorkbenchOpen,
     lyricPosterOpen,
     mePanelOpen,
     scenePanelOpen,
@@ -195,6 +208,7 @@ export const App: React.FC = () => {
     perfHudOpen,
     page,
     setCommandBarOpen,
+    setStageWorkbenchOpen,
     setLyricPosterOpen,
     setMePanelOpen,
     setScenePanelOpen,
@@ -422,6 +436,7 @@ export const App: React.FC = () => {
       <AiCopilotDrawer />
       <CommandBar />
       <LyricPosterModal />
+      <StageWorkbenchModal />
       <PerformanceHud />
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}
