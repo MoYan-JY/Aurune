@@ -54,6 +54,7 @@ function renderWeatherIcon(kind: WeatherIconKind): React.ReactNode {
 export const LocalTimeWeatherWidget: React.FC = () => {
   const savedCity = usePlayerStore((s) => s.settings.desktop.weatherCity ?? '');
   const updateDesktopSettings = usePlayerStore((s) => s.updateDesktopSettings);
+  const setLocalWeather = usePlayerStore((s) => s.setLocalWeather);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [now, setNow] = useState(() => new Date());
@@ -81,6 +82,7 @@ export const LocalTimeWeatherWidget: React.FC = () => {
       const result = await api.getLocalWeather(cityOverride || undefined, forceRefresh);
       if (result) {
         setWeather(result);
+        setLocalWeather(result);
         setFailed(false);
       } else {
         setFailed(true);
@@ -90,7 +92,7 @@ export const LocalTimeWeatherWidget: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [setLocalWeather]);
 
   useEffect(() => {
     void loadWeather(savedCity, false);
@@ -116,6 +118,7 @@ export const LocalTimeWeatherWidget: React.FC = () => {
       }
       await updateDesktopSettings({ weatherCity: target });
       setWeather(result);
+      setLocalWeather(result);
       setFailed(false);
       setEditingCity(false);
       pushToast(target ? `天气城市已切换为 ${result.city}` : `已恢复自动定位：${result.city}`, 'success');

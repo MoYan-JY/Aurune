@@ -19,6 +19,8 @@ import type {
   SceneId,
   SleepTimerState,
   Track,
+  TrackLyricPrefs,
+  TrackMoodTheme,
   WallpaperEngineItem,
 } from './types.js';
 
@@ -156,9 +158,15 @@ export interface MeloHarborBridge {
   queueClear: () => Promise<QueueSnapshot>;
   queueSetCurrent: (queueItemId: string | null) => Promise<QueueSnapshot>;
 
-  // Lyrics
+  // Lyrics & Per-Track Prefs
   lyricsLoadForTrack: (trackId: string) => Promise<ParsedLyrics | null>;
   lyricsSearchOnlineAndSave: (trackId: string, query?: string) => Promise<{ saved: boolean; lyrics: ParsedLyrics | null; savedPath?: string; message: string }>;
+  lyricsGetTrackPrefs: (trackId: string) => Promise<TrackLyricPrefs | null>;
+  lyricsSaveTrackPrefs: (trackId: string, patch: { offsetMs?: number; preferredSource?: string | null }) => Promise<TrackLyricPrefs>;
+
+  // AI Mood Themes (T1.4)
+  themeGetForTrack: (trackId: string) => Promise<TrackMoodTheme | null>;
+  themeGenerateForTrack: (trackId: string, options?: { force?: boolean; fallbackAccent?: string | null }) => Promise<TrackMoodTheme | null>;
 
   // Wallpaper Engine
   wallpaperEngineScan: (customRoot?: string) => Promise<{ rootPath: string | null; items: WallpaperEngineItem[] }>;

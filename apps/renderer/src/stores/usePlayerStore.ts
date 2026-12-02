@@ -4,6 +4,7 @@ import type {
   AiProposal,
   AppSettings,
   ListeningLogSummary,
+  LocalWeatherInfo,
   ParsedLyrics,
   PerformanceTelemetry,
   Playlist,
@@ -14,10 +15,12 @@ import type {
   ScanProgressEvent,
   SleepTimerState,
   Track,
+  TrackMoodTheme,
   WallpaperEngineItem,
 } from '@meloharbor/shared';
-import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import { BUILTIN_STAGE_MODE_IDS, DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
+import { playbackClock } from '../audio/playbackClock';
 
 export type PageId = 'home' | 'library' | 'stage';
 
@@ -52,8 +55,13 @@ interface PlayerStoreState {
   currentTrack: Track | null;
   currentCoverUrl: string | null;
   adaptiveCoverHex: string | null;
+  currentMoodTheme: TrackMoodTheme | null;
+  localWeather: LocalWeatherInfo | null;
   currentAcoustic: AcousticProfile | null;
   lyrics: ParsedLyrics | null;
+  trackLyricOffsetMs: number;
+  activeLyricIndex: number;
+  isChorusActive: boolean;
   recentTracks: Track[];
   listeningSummary: ListeningLogSummary | null;
   providerAccounts: ProviderAccountStatus[];
@@ -82,6 +90,7 @@ interface PlayerStoreState {
   aiDrawerOpen: boolean;
   perfHudOpen: boolean;
   lyricPosterOpen: boolean;
+  stageWorkbenchOpen: boolean;
   desktopLyricsOpen: boolean;
   desktopLyricsLocked: boolean;
   miniCapsuleOpen: boolean;
@@ -114,8 +123,12 @@ interface PlayerStoreState {
   setAiDrawerOpen: (open: boolean) => void;
   setPerfHudOpen: (open: boolean) => void;
   setLyricPosterOpen: (open: boolean) => void;
+  setStageWorkbenchOpen: (open: boolean) => void;
   setBackdropLuminance: (lum: number) => void;
   setAdaptiveCoverHex: (hex: string | null) => void;
+  setLocalWeather: (weather: LocalWeatherInfo | null) => void;
+  adjustTrackLyricOffset: (deltaMs: number) => Promise<void>;
+  refreshTrackMoodTheme: (force?: boolean) => Promise<void>;
   setActiveVideoElementRef: (el: HTMLVideoElement | null) => void;
   pushToast: (message: string, tone?: ToastNotice['tone']) => void;
   dismissToast: (id: string) => void;
@@ -176,6 +189,27 @@ let lastSavedPosTs = 0;
 let currentPlayStartedAt = 0;
 let currentPlayedTrackId: string | null = null;
 
+function computeDiscreteLyricState(
+  lyrics: ParsedLyrics | null,
+  timeSec: number,
+  totalOffsetMs: number
+): { activeLyricIndex: number; isChorusActive: boolean } {
+  if (!lyrics || lyrics.lines.length === 0) {
+    return { activeLyricIndex: -1, isChorusActive: false };
+  }
+  const tMs = timeSec * 1000 - (lyrics.offsetMs + totalOffsetMs);
+  let idx = -1;
+  for (let i = 0; i < lyrics.lines.length; i++) {
+    if (lyrics.lines[i].startMs <= tMs) idx = i;
+    else break;
+  }
+  const activeLine = idx >= 0 ? lyrics.lines[idx] : null;
+  return {
+    activeLyricIndex: idx,
+    isChorusActive: Boolean(activeLine?.isChorus),
+  };
+}
+
 function getLyricLineAt(lyrics: ParsedLyrics | null, timeSec: number, offsetMs: number): {
   current: string;
   next: string;
@@ -184,12 +218,7 @@ function getLyricLineAt(lyrics: ParsedLyrics | null, timeSec: number, offsetMs: 
   if (!lyrics || lyrics.lines.length === 0) {
     return { current: '', next: '', translation: '' };
   }
-  const tMs = timeSec * 1000 - (lyrics.offsetMs + offsetMs);
-  let idx = -1;
-  for (let i = 0; i < lyrics.lines.length; i++) {
-    if (lyrics.lines[i].startMs <= tMs) idx = i;
-    else break;
-  }
+  const { activeLyricIndex: idx } = computeDiscreteLyricState(lyrics, timeSec, offsetMs);
   if (idx < 0) {
     return { current: '', next: lyrics.lines[0]?.text ?? '', translation: '' };
   }
@@ -253,8 +282,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   currentTrack: null,
   currentCoverUrl: null,
   adaptiveCoverHex: null,
+  currentMoodTheme: null,
+  localWeather: null,
   currentAcoustic: null,
   lyrics: null,
+  trackLyricOffsetMs: 0,
+  activeLyricIndex: -1,
+  isChorusActive: false,
   recentTracks: [],
   listeningSummary: null,
   providerAccounts: [],
@@ -280,6 +314,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   aiDrawerOpen: false,
   perfHudOpen: false,
   lyricPosterOpen: false,
+  stageWorkbenchOpen: false,
   desktopLyricsOpen: false,
   desktopLyricsLocked: true,
   miniCapsuleOpen: false,
@@ -310,7 +345,57 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   setBackdropLuminance: (lum) => set({ backdropLuminance: lum }),
   setAdaptiveCoverHex: (hex) => set({ adaptiveCoverHex: hex }),
+  setLocalWeather: (weather) => set({ localWeather: weather }),
+  setStageWorkbenchOpen: (open) => set({ stageWorkbenchOpen: open }),
   setActiveVideoElementRef: (el) => set({ activeVideoElementRef: el }),
+
+  adjustTrackLyricOffset: async (deltaMs) => {
+    const st = get();
+    if (st.currentTrack) {
+      const nextTrackOffset = Math.max(-15000, Math.min(15000, st.trackLyricOffsetMs + deltaMs));
+      const disc = computeDiscreteLyricState(
+        st.lyrics,
+        playbackClock.getTimeSec(),
+        st.settings.visual.lyricOffsetMs + nextTrackOffset
+      );
+      set({
+        trackLyricOffsetMs: nextTrackOffset,
+        activeLyricIndex: disc.activeLyricIndex,
+        isChorusActive: disc.isChorusActive,
+      });
+      try {
+        await window.meloharbor.lyricsSaveTrackPrefs(st.currentTrack.trackId, {
+          offsetMs: nextTrackOffset,
+        });
+      } catch {
+        // non-fatal
+      }
+      st.pushToast(
+        `《${st.currentTrack.title}》单曲歌词偏移：${nextTrackOffset >= 0 ? '+' : ''}${(nextTrackOffset / 1000).toFixed(1)}s`,
+        'info'
+      );
+      return;
+    }
+    const nextGlobal = Math.max(-15000, Math.min(15000, st.settings.visual.lyricOffsetMs + deltaMs));
+    await st.updateVisualSettings({ lyricOffsetMs: nextGlobal });
+  },
+
+  refreshTrackMoodTheme: async (force = false) => {
+    const st = get();
+    const track = st.currentTrack;
+    if (!track) return;
+    try {
+      const theme = await window.meloharbor.themeGenerateForTrack(track.trackId, {
+        force,
+        fallbackAccent: st.adaptiveCoverHex,
+      });
+      if (get().currentTrack?.trackId === track.trackId && theme) {
+        set({ currentMoodTheme: theme });
+      }
+    } catch {
+      // Seamless fallback to cover adaptive accent or themeAccent
+    }
+  },
 
   navigate: (page) =>
     set({
@@ -375,13 +460,33 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       });
     }
 
+    // Subscribe ONCE to high-frequency playbackClock to update ONLY discrete lyric line & chorus state (~0.2Hz!)
+    playbackClock.subscribe((snap) => {
+      const st = get();
+      if (!st.lyrics || st.lyrics.lines.length === 0) {
+        if (st.activeLyricIndex !== -1 || st.isChorusActive) {
+          set({ activeLyricIndex: -1, isChorusActive: false });
+        }
+        return;
+      }
+      const totalOffset = st.settings.visual.lyricOffsetMs + st.trackLyricOffsetMs;
+      const next = computeDiscreteLyricState(st.lyrics, snap.positionSec, totalOffset);
+      if (next.activeLyricIndex !== st.activeLyricIndex || next.isChorusActive !== st.isChorusActive) {
+        set({
+          activeLyricIndex: next.activeLyricIndex,
+          isChorusActive: next.isChorusActive,
+        });
+      }
+    });
+
     audioEngine = new AudioCraftEngine(settings.audio, {
       onTimeUpdate: (pos, dur) => {
         const state = get();
         set({ positionSec: pos, durationSec: dur });
 
         // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays
-        const lrcLine = getLyricLineAt(state.lyrics, pos, state.settings.visual.lyricOffsetMs);
+        const totalOffset = state.settings.visual.lyricOffsetMs + state.trackLyricOffsetMs;
+        const lrcLine = getLyricLineAt(state.lyrics, pos, totalOffset);
         if (state.desktopLyricsOpen && state.currentTrack) {
           window.meloharbor.broadcastDesktopLyrics({
             text: lrcLine.current || state.currentTrack.title,
@@ -946,11 +1051,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return { coverUrl: url, trackWithCover: targetTrack };
     };
 
-    const [resolved, lyrics, acoustic, coverRes] = await Promise.all([
+    const [resolved, lyrics, acoustic, coverRes, lyricPrefs, cachedTheme] = await Promise.all([
       resolvePlayableUrl(track, myEpoch),
       window.meloharbor.lyricsLoadForTrack(track.trackId),
       window.meloharbor.libraryGetAcousticProfile(track.trackId),
       ensureCoverPromise(),
+      window.meloharbor.lyricsGetTrackPrefs(track.trackId).catch(() => null),
+      window.meloharbor.themeGetForTrack(track.trackId).catch(() => null),
     ]);
     const coverUrl = coverRes.coverUrl;
     const effectiveTrack = coverRes.trackWithCover;
@@ -958,12 +1065,38 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // Anti-race playbackEpoch check: drop stale async resolution immediately!
     if (get().playbackEpoch !== myEpoch) return;
 
+    const trackOffsetMs = lyricPrefs?.offsetMs ?? 0;
+    const initialDiscrete = computeDiscreteLyricState(
+      lyrics,
+      startSec,
+      get().settings.visual.lyricOffsetMs + trackOffsetMs
+    );
+
     set({
       currentTrack: effectiveTrack,
       lyrics,
+      trackLyricOffsetMs: trackOffsetMs,
+      activeLyricIndex: initialDiscrete.activeLyricIndex,
+      isChorusActive: initialDiscrete.isChorusActive,
+      currentMoodTheme: cachedTheme ?? null,
       currentAcoustic: acoustic,
       currentCoverUrl: coverUrl,
     });
+
+    // E3: Random stage mode per song when enabled (skip on initial boot resume)
+    const visualNow = get().settings.visual;
+    if (visualNow.randomModePerSong && autoPlay && st.currentTrack && st.currentTrack.trackId !== track.trackId) {
+      const pool = BUILTIN_STAGE_MODE_IDS.filter((id) => id !== visualNow.startidePreset);
+      if (pool.length > 0) {
+        const picked = pool[Math.floor(Math.random() * pool.length)];
+        void get().updateVisualSettings({ startidePreset: picked });
+      }
+    }
+
+    // T1.4: Generate/hydrate AI dual-state mood theme asynchronously (never blocks playback!)
+    if (visualNow.aiThemeEnabled && !cachedTheme) {
+      void get().refreshTrackMoodTheme(false);
+    }
 
     if (!resolved.url) {
       get().pushToast(resolved.reason || '该曲目当前不可播放', 'warn');
@@ -1055,15 +1188,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   seekTo: (sec) => {
     audioEngine?.seek(sec);
-    set({ positionSec: sec });
+    const st = get();
+    const disc = computeDiscreteLyricState(
+      st.lyrics,
+      sec,
+      st.settings.visual.lyricOffsetMs + st.trackLyricOffsetMs
+    );
+    set({
+      positionSec: sec,
+      activeLyricIndex: disc.activeLyricIndex,
+      isChorusActive: disc.isChorusActive,
+    });
   },
 
   replayCurrentLine: () => {
     const st = get();
     if (!audioEngine) return;
-    const t = st.positionSec;
+    const t = playbackClock.getTimeSec();
     if (st.lyrics && st.lyrics.lines.length > 0) {
-      const offsetTotal = st.lyrics.offsetMs + st.settings.visual.lyricOffsetMs;
+      const offsetTotal = st.lyrics.offsetMs + st.settings.visual.lyricOffsetMs + st.trackLyricOffsetMs;
       const tMs = t * 1000 - offsetTotal;
       let idx = -1;
       for (let i = 0; i < st.lyrics.lines.length; i++) {

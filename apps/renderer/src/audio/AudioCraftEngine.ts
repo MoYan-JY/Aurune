@@ -1,5 +1,6 @@
 import type { AcousticProfile, AudioSettings, Track } from '@meloharbor/shared';
 import { EQ_FREQUENCIES } from '@meloharbor/shared';
+import { playbackClock } from './playbackClock';
 
 export interface RealtimeAudioMetrics {
   bass: number; // 0..1
@@ -423,6 +424,7 @@ export class AudioCraftEngine {
     if (!deck?.url) return;
     if (deck.audio.ended) deck.audio.currentTime = 0;
     await deck.audio.play();
+    playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), true);
     this.callbacks.onPlaybackStateChange(true);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
   }
@@ -431,6 +433,7 @@ export class AudioCraftEngine {
     const deck = this.getActiveDeck();
     if (!deck) return;
     deck.audio.pause();
+    playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), false);
     this.callbacks.onPlaybackStateChange(false);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
   }
@@ -449,7 +452,9 @@ export class AudioCraftEngine {
         ? Math.max(0, Math.min(dur - 0.05, positionSec))
         : Math.max(0, positionSec);
     deck.audio.currentTime = clamped;
-    this.callbacks.onTimeUpdate(clamped, Number.isFinite(dur) ? dur : 0);
+    const safeDur = Number.isFinite(dur) ? dur : 0;
+    playbackClock.update(clamped, safeDur, !deck.audio.paused && !deck.audio.ended);
+    this.callbacks.onTimeUpdate(clamped, safeDur);
   }
 
   public getCurrentTime(): number {
@@ -724,6 +729,10 @@ export class AudioCraftEngine {
 
       const cur = deck.audio.currentTime || 0;
       const dur = Number.isFinite(deck.audio.duration) ? deck.audio.duration : 0;
+      const isPlayingNow = !deck.audio.paused && !deck.audio.ended;
+
+      // Feed high-frequency monotonic playbackClock every frame (zero React re-renders!)
+      playbackClock.update(cur, dur, isPlayingNow);
 
       // A-B Loop enforcement
       if (
@@ -757,8 +766,9 @@ export class AudioCraftEngine {
         }
       }
 
-      // Emit position updates at ~20Hz for smooth lyrics & progress bar
-      if (now - lastEmit >= 45) {
+      // Throttle React/Zustand progress-bar clock updates to 250ms (4Hz) —
+      // all 3D/Canvas stage modes & discrete lyric transitions read playbackClock directly!
+      if (now - lastEmit >= 250) {
         lastEmit = now;
         this.callbacks.onTimeUpdate(cur, dur);
       }
