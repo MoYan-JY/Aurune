@@ -13,34 +13,10 @@ import {
   Search,
   Sparkles,
 } from 'lucide-react';
-import type { LyricLine, SpatialInteractionMode } from '@meloharbor/shared';
+import type { SpatialInteractionMode } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { isWebGL3DLyricsActive } from '../stage/StageBackdrop';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
-
-function renderWordHighlightedLine(line: LyricLine, currentMs: number): React.ReactNode {
-  if (!line.words || line.words.length === 0) {
-    return line.text;
-  }
-  return line.words.map((w, idx) => {
-    const dur = Math.max(1, w.endMs - w.startMs);
-    const pct =
-      currentMs <= w.startMs
-        ? 0
-        : currentMs >= w.endMs
-          ? 100
-          : Math.round(((currentMs - w.startMs) / dur) * 100);
-    return (
-      <span
-        key={idx}
-        className={`mh-lyric-word ${pct > 0 ? 'filled' : ''}`}
-        style={{ ['--word-fill' as string]: `${pct}%` }}
-      >
-        {w.text}
-      </span>
-    );
-  });
-}
 
 const INTERACTION_CYCLE: SpatialInteractionMode[] = ['split', 'linked', 'particles_only'];
 const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
@@ -280,7 +256,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                           fontSize: isActive ? Math.min(36, visual.lyricSize * 0.66) : 20,
                         }}
                       >
-                        {isActive ? renderWordHighlightedLine(line, effectiveMs) : line.text}
+                        {line.text}
                       </div>
                       {visual.showTranslation && line.translation && (
                         <div className="mh-lyric-sub" style={{ fontSize: 14, marginTop: 4 }}>
@@ -439,7 +415,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             style={{ fontSize: visual.lyricSize, lineHeight: 1.32, fontWeight: 600, letterSpacing: 1.2 }}
           >
             {activeLine
-              ? renderWordHighlightedLine(activeLine, effectiveMs)
+              ? activeLine.text
               : currentTrack?.title || '选择一首歌，进入空间舞台'}
           </div>
           {activeLine && visual.showTranslation && activeLine.translation && (

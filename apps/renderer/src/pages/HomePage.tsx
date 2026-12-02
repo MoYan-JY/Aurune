@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   Atom,
+  Check,
   Clock,
   Command,
   Disc3,
@@ -16,6 +17,7 @@ import {
 import type { StartidePreset } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { LocalTimeWeatherWidget } from '../components/LocalTimeWeatherWidget';
+import { PlatformLogoBadge } from '../components/PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function formatHoursMinutes(ms: number): string {
@@ -29,6 +31,9 @@ function formatHoursMinutes(ms: number): string {
 export const HomePage: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const tracks = usePlayerStore((s) => s.tracks);
+  const queueItems = usePlayerStore((s) => s.queueItems);
+  const playNextQueueIds = usePlayerStore((s) => s.playNextQueueIds);
+  const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const recentTracks = usePlayerStore((s) => s.recentTracks);
   const listeningSummary = usePlayerStore((s) => s.listeningSummary);
   const visual = usePlayerStore((s) => s.settings.visual);
@@ -275,65 +280,79 @@ export const HomePage: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {homeList.map((t) => (
-              <div
-                key={t.trackId}
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  padding: '4px 8px 4px 10px',
-                  borderRadius: 10,
-                  background:
-                    currentTrack?.trackId === t.trackId
-                      ? 'rgba(var(--mh-accent-rgb), 0.16)'
-                      : 'transparent',
-                  color: currentTrack?.trackId === t.trackId ? 'var(--mh-accent-soft)' : '#f7f4ee',
-                  fontSize: 13,
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={() =>
-                    void playTrackFromList(
-                      tracks.map((x) => x.trackId),
-                      t.trackId,
-                      'manual',
-                      true
-                    )
-                  }
+            {homeList.map((t) => {
+              const qid = playNextQueueIds[t.trackId];
+              const isNext = Boolean(
+                qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
+              );
+              return (
+                <div
+                  key={t.trackId}
+                  className="mh-track-row-glow"
                   style={{
-                    flex: 1,
-                    minWidth: 0,
                     display: 'flex',
                     justifyContent: 'space-between',
                     alignItems: 'center',
-                    border: 'none',
-                    background: 'transparent',
-                    color: 'inherit',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    padding: '2px 0',
+                    padding: '4px 8px 4px 10px',
+                    borderRadius: 10,
+                    background:
+                      currentTrack?.trackId === t.trackId
+                        ? 'rgba(var(--mh-accent-rgb), 0.16)'
+                        : 'transparent',
+                    color: currentTrack?.trackId === t.trackId ? 'var(--mh-accent-soft)' : '#f7f4ee',
+                    fontSize: 13,
                   }}
                 >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {t.title}
-                  </span>
-                  <span style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginLeft: 12, flexShrink: 0 }}>
-                    {t.artist}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  className="mh-btn mh-btn-ghost"
-                  style={{ padding: 4, marginLeft: 6, flexShrink: 0 }}
-                  title="下一首播放"
-                  onClick={() => void enqueuePlayNext(t.trackId, t.title)}
-                >
-                  <ListPlus size={13} color="var(--mh-accent-soft)" />
-                </button>
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void playTrackFromList(
+                        tracks.map((x) => x.trackId),
+                        t.trackId,
+                        'manual',
+                        true
+                      )
+                    }
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      border: 'none',
+                      background: 'transparent',
+                      color: 'inherit',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      padding: '2px 0',
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {t.title}
+                      </span>
+                      <PlatformLogoBadge source={t.source} size={13} />
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginLeft: 12, flexShrink: 0 }}>
+                      {t.artist}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`mh-btn ${isNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                    style={{ padding: 4, marginLeft: 6, flexShrink: 0 }}
+                    title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
+                    onClick={() => void enqueuePlayNext(t.trackId, t.title)}
+                  >
+                    {isNext ? (
+                      <Check size={13} color="var(--mh-accent)" />
+                    ) : (
+                      <ListPlus size={13} color="var(--mh-accent-soft)" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </MeloGlass>
 

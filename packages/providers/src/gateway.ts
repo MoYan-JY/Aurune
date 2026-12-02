@@ -10,8 +10,9 @@ import type { CredentialVaultPort, MusicProvider } from './types.js';
 import { NeteaseMusicProvider } from './netease.js';
 import { KugouMusicProvider } from './kugou.js';
 import { QQMusicProvider } from './qq.js';
+import { QishuiMusicProvider } from './qishui.js';
 
-export const PROVIDER_PRIORITY_ORDER: ProviderId[] = ['netease', 'kugou', 'qq'];
+export const PROVIDER_PRIORITY_ORDER: ProviderId[] = ['netease', 'kugou', 'qq', 'qishui'];
 
 export interface ProviderLibraryStore {
   getAccountEpoch(provider: ProviderId): number;
@@ -52,6 +53,22 @@ export class ProviderGateway {
     this.providers.set('netease', customProviders?.netease ?? new NeteaseMusicProvider());
     this.providers.set('kugou', customProviders?.kugou ?? new KugouMusicProvider());
     this.providers.set('qq', customProviders?.qq ?? new QQMusicProvider());
+    this.providers.set('qishui', customProviders?.qishui ?? new QishuiMusicProvider());
+  }
+
+  public async getAuthorizedProviders(): Promise<ProviderId[]> {
+    const authorized: ProviderId[] = [];
+    for (const id of PROVIDER_PRIORITY_ORDER) {
+      try {
+        const cred = await this.vault.getCredential(id);
+        if (cred && cred.cookieHeader && cred.cookieHeader.trim().length > 4) {
+          authorized.push(id);
+        }
+      } catch {
+        // Ignore transient vault error for single provider
+      }
+    }
+    return authorized;
   }
 
   public getProvider(id: ProviderId): MusicProvider {
@@ -256,7 +273,13 @@ export class ProviderGateway {
     const providerId = track.source as ProviderId;
     const provider = this.getProvider(providerId);
     const cred = await this.vault.getCredential(providerId);
-    return provider.fetchLyrics(track.nativeId, cred);
+    return provider.fetchLyrics(track.nativeId, cred, {
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      durationMs: track.durationMs,
+      meta: track.providerMeta,
+    });
   }
 
   /**

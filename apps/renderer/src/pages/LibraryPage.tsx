@@ -1,6 +1,7 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  Check,
   Disc,
   Edit3,
   ExternalLink,
@@ -46,6 +47,9 @@ export const LibraryPage: React.FC = () => {
   const playlists = usePlayerStore((s) => s.playlists);
   const recentTracks = usePlayerStore((s) => s.recentTracks);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const queueItems = usePlayerStore((s) => s.queueItems);
+  const playNextQueueIds = usePlayerStore((s) => s.playNextQueueIds);
+  const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const providerAccounts = usePlayerStore((s) => s.providerAccounts);
   const settings = usePlayerStore((s) => s.settings);
   const scanProgress = usePlayerStore((s) => s.scanProgress);
@@ -345,6 +349,7 @@ export const LibraryPage: React.FC = () => {
                 <div
                   key={entry.key}
                   data-testid={`track-row-${vRow.index}`}
+                  className="mh-track-row-glow"
                   onDoubleClick={() =>
                     void playTrackFromList(orderedIds, t.trackId, origin, true)
                   }
@@ -475,15 +480,28 @@ export const LibraryPage: React.FC = () => {
                   </div>
 
                   <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
-                    <button
-                      data-testid={`btn-play-next-${vRow.index}`}
-                      className="mh-btn mh-btn-ghost"
-                      style={{ padding: 4 }}
-                      onClick={() => void enqueuePlayNext(t.trackId, t.title)}
-                      title="下一首播放"
-                    >
-                      <ListPlus size={13} color="var(--mh-accent-soft)" />
-                    </button>
+                    {(() => {
+                      const qid = playNextQueueIds[t.trackId];
+                      const isNext = Boolean(
+                        qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
+                      );
+                      return (
+                        <button
+                          data-testid={`btn-play-next-${vRow.index}`}
+                          data-play-next-active={isNext ? 'true' : 'false'}
+                          className={`mh-btn ${isNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{ padding: 4 }}
+                          onClick={() => void enqueuePlayNext(t.trackId, t.title)}
+                          title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
+                        >
+                          {isNext ? (
+                            <Check size={13} color="var(--mh-accent)" />
+                          ) : (
+                            <ListPlus size={13} color="var(--mh-accent-soft)" />
+                          )}
+                        </button>
+                      );
+                    })()}
                     <button
                       className="mh-btn mh-btn-ghost"
                       style={{ padding: 4 }}
@@ -993,7 +1011,7 @@ export const LibraryPage: React.FC = () => {
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                   <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6 }}>
-                    合规声明：支持网易云、酷狗、QQ 音乐三平台同时授权登录与并行同步歌单，同名曲目在「全部歌曲」中自动合并并标注平台徽标；Cookie 经 Windows DPAPI 加密与独立会话隔离，绝不绕过 DRM。
+                    合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐四平台同时授权登录与并行同步歌单，同名曲目在「全部歌曲」中自动合并并标注平台徽标；Cookie 经 Windows DPAPI 加密与独立会话隔离，绝不绕过 DRM。
                   </div>
                   <button
                     data-testid="sync-all-providers-btn"
@@ -1005,13 +1023,14 @@ export const LibraryPage: React.FC = () => {
                   </button>
                 </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 12 }}>
-                  {(['netease', 'kugou', 'qq'] as ProviderId[]).map((pid) => {
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(240px, 1fr))', gap: 12 }}>
+                  {(['netease', 'kugou', 'qq', 'qishui'] as ProviderId[]).map((pid) => {
                     const acc = providerAccounts.find((a) => a.provider === pid);
                     const nameMap: Record<ProviderId, string> = {
                       netease: '网易云音乐',
                       kugou: '酷狗音乐',
                       qq: 'QQ 音乐',
+                      qishui: '汽水音乐',
                     };
                     return (
                       <div
@@ -1114,7 +1133,7 @@ export const LibraryPage: React.FC = () => {
                       value={onlineQuery}
                       onChange={(e) => setOnlineQuery(e.target.value)}
                       onKeyDown={(e) => e.key === 'Enter' && void handleOnlineSearch()}
-                      placeholder="输入歌名或歌手，同时检索网易云 / 酷狗 / QQ…"
+                      placeholder="输入歌名或歌手，同时检索网易云 / 酷狗 / QQ / 汽水…"
                       style={{
                         flex: 1,
                         padding: '8px 12px',
@@ -1157,14 +1176,27 @@ export const LibraryPage: React.FC = () => {
                             )}
                           </div>
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                            <button
-                              className="mh-btn mh-btn-ghost"
-                              style={{ padding: '4px 8px', fontSize: 12 }}
-                              title="下一首播放"
-                              onClick={() => void enqueuePlayNext(t.trackId, t.title)}
-                            >
-                              <ListPlus size={13} color="var(--mh-accent-soft)" /> 下一首
-                            </button>
+                            {(() => {
+                              const qid = playNextQueueIds[t.trackId];
+                              const isNext = Boolean(
+                                qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
+                              );
+                              return (
+                                <button
+                                  className={`mh-btn ${isNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                                  style={{ padding: '4px 8px', fontSize: 12 }}
+                                  title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
+                                  onClick={() => void enqueuePlayNext(t.trackId, t.title)}
+                                >
+                                  {isNext ? (
+                                    <Check size={13} color="var(--mh-accent)" />
+                                  ) : (
+                                    <ListPlus size={13} color="var(--mh-accent-soft)" />
+                                  )}{' '}
+                                  {isNext ? '已排下一首' : '下一首'}
+                                </button>
+                              );
+                            })()}
                             <button
                               className="mh-btn"
                               style={{ padding: '4px 10px', fontSize: 12 }}

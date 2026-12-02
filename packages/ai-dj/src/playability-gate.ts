@@ -18,6 +18,7 @@ export function runPlayabilityGate(
   options?: {
     excludeTrackIds?: Set<string>;
     verifyLocalDisk?: boolean;
+    authorizedProviders?: Set<string>;
   }
 ): PlayabilityGateResult {
   const admitted: Track[] = [];
@@ -47,7 +48,12 @@ export function runPlayabilityGate(
       continue;
     }
 
-    if (track.playability !== 'playable') {
+    const isAuthorizedVip =
+      track.playability === 'vip_required' &&
+      track.source !== 'local' &&
+      Boolean(options?.authorizedProviders?.has(track.source));
+
+    if (track.playability !== 'playable' && !isAuthorizedVip) {
       const mapReason: Record<string, string> = {
         trial_only: '仅支持试听片段，已被可播性门控过滤',
         vip_required: '缺少会员整曲权益，已被可播性门控过滤',
