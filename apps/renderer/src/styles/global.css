@@ -310,22 +310,23 @@ textarea {
     inset 0 1px 0 rgba(255, 255, 255, 0.38);
 }
 
-/* Warm-White & Champagne Lyrics */
+/* Warm-White & Champagne Lyrics with Cinematic Bloom Glow */
 .mh-lyric-core {
   font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif;
-  color: #fffdf8;
+  color: #fffdf9;
   text-shadow:
-    0 0 24px rgba(var(--mh-accent-rgb), 0.34),
-    0 2px 14px rgba(0, 0, 0, 0.9),
-    0 1px 2px rgba(0, 0, 0, 0.95);
+    0 0 12px rgba(255, 250, 238, 0.72),
+    0 0 28px rgba(var(--mh-accent-rgb), 0.62),
+    0 0 56px rgba(var(--mh-accent-rgb), 0.34),
+    0 2px 14px rgba(0, 0, 0, 0.85);
   transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1), opacity 320ms ease;
 }
 
 .mh-lyric-sub {
-  color: rgba(235, 224, 202, 0.76);
+  color: rgba(242, 232, 212, 0.84);
   text-shadow:
-    0 2px 12px rgba(0, 0, 0, 0.9),
-    0 1px 2px rgba(0, 0, 0, 0.94);
+    0 0 14px rgba(var(--mh-accent-rgb), 0.34),
+    0 2px 12px rgba(0, 0, 0, 0.88);
 }
 
 .mh-lyric-word {

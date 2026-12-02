@@ -62,7 +62,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   return (
     <div
       className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
-      style={{ width: '100%', maxWidth: 1080, margin: '0 auto' }}
+      style={{ width: '100%', maxWidth: 'min(1380px, 88vw)', margin: '0 auto' }}
     >
       <MeloGlass data-testid="player-bar" style={{ padding: '8px 18px 10px' }}>
         {/* Progress Slider with optional A-B Loop indicator */}
