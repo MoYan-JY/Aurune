@@ -23,7 +23,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 
 // src/main.ts
-var import_node_crypto3 = __toESM(require("node:crypto"), 1);
+var import_node_crypto4 = __toESM(require("node:crypto"), 1);
 var import_node_fs3 = __toESM(require("node:fs"), 1);
 var import_node_path3 = __toESM(require("node:path"), 1);
 var import_electron3 = require("electron");
@@ -356,33 +356,277 @@ function getProviderPartitionName(provider) {
 }
 
 // src/provider-login.ts
+var import_node_crypto3 = __toESM(require("node:crypto"), 1);
 var import_electron = require("electron");
 var CHROME_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36";
-function hasKugouCompleteAuth(allCookies) {
-  const byName = /* @__PURE__ */ new Map();
-  for (const c of allCookies) {
-    if (c.value) byName.set(c.name, c.value);
+var KUGOU_APP_ID = "1005";
+var KUGOU_CLIENT_VER = "12569";
+var KUGOU_SIGN_SALT = "OIlwieks28dk2k092lksi2UIkp";
+function signKugouParams(params) {
+  const sorted = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join("");
+  return import_node_crypto3.default.createHash("md5").update(KUGOU_SIGN_SALT + sorted + KUGOU_SIGN_SALT).digest("hex").toLowerCase();
+}
+function escapeHtmlText(s) {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+function buildKugouQrHtml(params) {
+  const imgBlock = params.qrDataUrl ? `<div class="qr-box ${params.expired ? "expired" : ""}">
+         <img src="${params.qrDataUrl}" alt="\u9177\u72D7\u5B98\u65B9\u767B\u5F55\u4E8C\u7EF4\u7801" />
+         ${params.expired ? '<a class="refresh-overlay" href="https://meloharbor.local/refresh-qr">\u4E8C\u7EF4\u7801\u5DF2\u8FC7\u671F<br/>\u70B9\u51FB\u5237\u65B0</a>' : ""}
+       </div>` : `<div class="qr-box loading"><span>${escapeHtmlText(params.error ? "\u4E8C\u7EF4\u7801\u83B7\u53D6\u5931\u8D25" : "\u6B63\u5728\u751F\u6210\u9177\u72D7\u5B98\u65B9\u4E8C\u7EF4\u7801\u2026")}</span></div>`;
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+    background: radial-gradient(circle at 50% 24%, #1a1610 0%, #0a0907 58%, #040404 100%);
+    color: #fffdf8;
+    font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    user-select: none;
   }
-  let token = byName.get("t") || "";
-  let userId = byName.get("KugooID") || byName.get("userid") || "";
-  const compound = byName.get("KuGoo");
-  if (compound) {
-    const decoded = (() => {
-      try {
-        return decodeURIComponent(compound);
-      } catch {
-        return compound;
+  .card {
+    width: 348px; padding: 28px 24px 24px; border-radius: 24px;
+    background: linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.42));
+    border: 1px solid rgba(230, 195, 122, 0.34);
+    box-shadow: 0 24px 60px rgba(0,0,0,0.68), inset 0 1px 0 rgba(255,255,255,0.28);
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+  }
+  .brand {
+    display: inline-flex; align-items: center; gap: 9px; margin-bottom: 6px;
+  }
+  .badge {
+    width: 24px; height: 24px; border-radius: 7px; background: #1e88ff;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 14px; color: #fff;
+  }
+  .title { font-size: 17px; font-weight: 600; letter-spacing: 0.4px; }
+  .hint { font-size: 12px; color: rgba(236, 222, 194, 0.72); margin-bottom: 18px; }
+  .qr-box {
+    position: relative; width: 214px; height: 214px; padding: 12px;
+    border-radius: 18px; background: #ffffff;
+    box-shadow: 0 14px 36px rgba(0,0,0,0.48), 0 0 0 1px rgba(230,195,122,0.45);
+    display: flex; align-items: center; justify-content: center;
+    box-sizing: border-box;
+  }
+  .qr-box img { width: 100%; height: 100%; display: block; image-rendering: pixelated; }
+  .qr-box.loading { background: rgba(255,255,255,0.06); color: #e6c37a; font-size: 12px; }
+  .qr-box.expired img { opacity: 0.18; filter: blur(2px); }
+  .refresh-overlay {
+    position: absolute; inset: 0; border-radius: 18px;
+    background: rgba(10, 9, 7, 0.76); color: #f6e4bc;
+    display: flex; align-items: center; justify-content: center;
+    text-decoration: none; font-size: 13px; font-weight: 600; line-height: 1.6;
+  }
+  .status {
+    margin-top: 18px; font-size: 13px; font-weight: 500;
+    color: ${params.error ? "#ff9c8a" : "#f6e4bc"};
+  }
+  .sub {
+    margin-top: 6px; font-size: 11px; color: rgba(235,228,214,0.58);
+    line-height: 1.5; min-height: 18px;
+  }
+  .btn {
+    margin-top: 16px; display: inline-block; padding: 7px 18px; border-radius: 999px;
+    border: 1px solid rgba(230,195,122,0.42); background: rgba(230,195,122,0.12);
+    color: #fffdf8; text-decoration: none; font-size: 12px;
+  }
+  .btn:hover { background: rgba(230,195,122,0.26); }
+  .foot {
+    margin-top: 16px; font-size: 10px; color: rgba(230,214,184,0.42);
+  }
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">
+      <span class="badge">K</span>
+      <span class="title">\u9177\u72D7\u97F3\u4E50 \xB7 \u5B98\u65B9\u626B\u7801\u6388\u6743</span>
+    </div>
+    <div class="hint">\u76F4\u8FDE\u9177\u72D7\u4E91\u6B4C\u5355\u534F\u8BAE \xB7 Windows DPAPI \u786C\u4EF6\u52A0\u5BC6</div>
+    ${imgBlock}
+    <div class="status">${escapeHtmlText(params.statusText)}</div>
+    <div class="sub">${escapeHtmlText(params.subText)}</div>
+    <a class="btn" href="https://meloharbor.local/refresh-qr">\u5237\u65B0\u4E8C\u7EF4\u7801</a>
+    <div class="foot">\u652F\u6301\u300C\u6211\u559C\u6B22\u300D\u4E0E\u5168\u90E8\u81EA\u5EFA/\u6536\u85CF\u4E91\u6B4C\u5355\u540C\u6B65</div>
+  </div>
+</body>
+</html>`;
+}
+function openKugouAppQrLogin(parentWindow, vault2) {
+  const partition = getProviderPartitionName("kugou");
+  const mid = import_node_crypto3.default.createHash("md5").update(`mh-kg-${import_node_crypto3.default.randomUUID()}`).digest("hex");
+  return new Promise((resolve) => {
+    let settled = false;
+    let pollTimer = null;
+    let currentQrKey = "";
+    let currentQrImg = "";
+    const finish = (cred) => {
+      if (settled) return;
+      settled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (!qrWin.isDestroyed()) qrWin.close();
+      resolve(cred);
+    };
+    const qrWin = new import_electron.BrowserWindow({
+      width: 440,
+      height: 550,
+      resizable: false,
+      title: "\u767B\u5F55\u9177\u72D7\u97F3\u4E50 \xB7 \u97F3\u6808\u5B98\u65B9\u626B\u7801\u6388\u6743",
+      parent: parentWindow ?? void 0,
+      modal: false,
+      autoHideMenuBar: true,
+      backgroundColor: "#0a0907",
+      webPreferences: {
+        partition,
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true
       }
-    })();
-    const tMatch = /(?:^|&)t=([^&]+)/.exec(decoded);
-    const idMatch = /(?:^|&)KugooID=([^&]+)/i.exec(decoded);
-    if (!token && tMatch?.[1]) token = tMatch[1];
-    if (!userId && idMatch?.[1]) userId = idMatch[1];
-  }
-  return {
-    ok: token.length > 6 && userId.length > 2 && userId !== "0",
-    userId: userId || void 0
-  };
+    });
+    const renderPage = (opts) => {
+      if (settled || qrWin.isDestroyed()) return;
+      const html = buildKugouQrHtml(opts);
+      void qrWin.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    };
+    const fetchNewQr = async () => {
+      if (settled) return;
+      currentQrKey = "";
+      renderPage({
+        qrDataUrl: "",
+        statusText: "\u6B63\u5728\u8FDE\u63A5\u9177\u72D7\u5B98\u65B9\u767B\u5F55\u670D\u52A1\u2026",
+        subText: "\u8BF7\u7A0D\u5019\u7247\u523B"
+      });
+      try {
+        const params = {
+          appid: KUGOU_APP_ID,
+          clientver: KUGOU_CLIENT_VER,
+          clienttime: String(Math.floor(Date.now() / 1e3)),
+          mid,
+          uuid: mid,
+          dfid: "-",
+          plat: "4",
+          qrcode_txt: `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${KUGOU_APP_ID}&`,
+          type: "1"
+        };
+        params.signature = signKugouParams(params);
+        const res = await import_electron.net.fetch(
+          `https://login-user.kugou.com/v2/qrcode?${new URLSearchParams(params).toString()}`,
+          {
+            headers: { "User-Agent": CHROME_USER_AGENT },
+            bypassCustomProtocolHandlers: true
+          }
+        );
+        const json = await res.json();
+        if (json.status === 1 && json.data?.qrcode && json.data?.qrcode_img) {
+          currentQrKey = json.data.qrcode;
+          currentQrImg = json.data.qrcode_img;
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: "\u8BF7\u6253\u5F00\u624B\u673A\u300C\u9177\u72D7\u97F3\u4E50\u300DApp \u626B\u7801\u767B\u5F55",
+            subText: "\u6253\u5F00\u9177\u72D7\u97F3\u4E50 App \u2192 \u53F3\u4E0A\u89D2\u6216\u201C\u6211\u7684\u201D\u626B\u4E00\u626B"
+          });
+        } else {
+          renderPage({
+            qrDataUrl: "",
+            statusText: `\u4E8C\u7EF4\u7801\u83B7\u53D6\u5931\u8D25\uFF08\u9519\u8BEF\u7801 ${json.error_code ?? res.status}\uFF09`,
+            subText: "\u8BF7\u68C0\u67E5\u7F51\u7EDC\u8FDE\u63A5\u540E\u70B9\u51FB\u4E0B\u65B9\u5237\u65B0\u4E8C\u7EF4\u7801\u91CD\u8BD5",
+            error: true
+          });
+        }
+      } catch (err) {
+        renderPage({
+          qrDataUrl: "",
+          statusText: "\u65E0\u6CD5\u8FDE\u63A5\u9177\u72D7\u767B\u5F55\u670D\u52A1\u5668",
+          subText: err instanceof Error ? err.message : String(err),
+          error: true
+        });
+      }
+    };
+    const pollQr = async () => {
+      if (settled || !currentQrKey) return;
+      try {
+        const params = {
+          appid: KUGOU_APP_ID,
+          clientver: KUGOU_CLIENT_VER,
+          clienttime: String(Math.floor(Date.now() / 1e3)),
+          mid,
+          uuid: mid,
+          dfid: "-",
+          plat: "4",
+          qrcode: currentQrKey
+        };
+        params.signature = signKugouParams(params);
+        const res = await import_electron.net.fetch(
+          `https://login-user.kugou.com/v2/get_userinfo_qrcode?${new URLSearchParams(params).toString()}`,
+          {
+            headers: { "User-Agent": CHROME_USER_AGENT },
+            bypassCustomProtocolHandlers: true
+          }
+        );
+        const json = await res.json();
+        const st = Number(json.data?.status ?? -1);
+        if (st === 0) {
+          currentQrKey = "";
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: "\u4E8C\u7EF4\u7801\u5DF2\u8FC7\u671F",
+            subText: "\u8BF7\u70B9\u51FB\u4E8C\u7EF4\u7801\u6216\u4E0B\u65B9\u6309\u94AE\u91CD\u65B0\u751F\u6210",
+            expired: true
+          });
+        } else if (st === 2) {
+          const nick = json.data?.nickname || "";
+          renderPage({
+            qrDataUrl: currentQrImg,
+            statusText: nick ? `\u5DF2\u8BC6\u522B\u8D26\u53F7\u300C${nick}\u300D` : "\u5DF2\u626B\u63CF\u4E8C\u7EF4\u7801",
+            subText: "\u8BF7\u5728\u624B\u673A\u9177\u72D7\u97F3\u4E50 App \u4E0A\u70B9\u51FB\u300C\u786E\u8BA4\u767B\u5F55\u300D"
+          });
+        } else if (st === 4 && json.data?.userid && json.data?.token) {
+          const uid = String(json.data.userid);
+          const tok = String(json.data.token);
+          const nick = String(json.data.nickname || "");
+          const pic = String(json.data.pic || "");
+          const cookieHeader = [
+            `KugooID=${uid}`,
+            `t=${tok}`,
+            `kg_mid=${mid}`,
+            `kg_dfid=-`,
+            `kg_appid=${KUGOU_APP_ID}`,
+            `KuGoo=KugooID=${uid}&NickName=${encodeURIComponent(nick)}&Pic=${encodeURIComponent(pic)}&t=${tok}&a_id=${KUGOU_APP_ID}`
+          ].join("; ");
+          const cred = {
+            provider: "kugou",
+            cookieHeader,
+            userId: uid,
+            token: tok,
+            updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+          };
+          vault2.saveProviderCredential(cred);
+          finish(cred);
+        }
+      } catch {
+      }
+    };
+    qrWin.webContents.on("will-navigate", (ev, url) => {
+      if (url.startsWith("https://meloharbor.local/refresh-qr")) {
+        ev.preventDefault();
+        void fetchNewQr();
+      }
+    });
+    qrWin.on("closed", () => {
+      if (!settled) {
+        settled = true;
+        if (pollTimer) clearInterval(pollTimer);
+        resolve(vault2.getProviderCredential("kugou"));
+      }
+    });
+    void fetchNewQr();
+    pollTimer = setInterval(() => {
+      void pollQr();
+    }, 1800);
+  });
 }
 function hasQqCompleteAuth(allCookies) {
   const byName = /* @__PURE__ */ new Map();
@@ -446,6 +690,9 @@ async function clearProviderSessionPartition(provider) {
   await ses.clearCache();
 }
 function openIsolatedProviderLogin(provider, parentWindow, vault2) {
+  if (provider === "kugou") {
+    return openKugouAppQrLogin(parentWindow, vault2);
+  }
   const cfg = PROVIDER_LOGIN_CONFIG[provider];
   const partition = getProviderPartitionName(provider);
   const ses = import_electron.session.fromPartition(partition);
@@ -517,11 +764,7 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
         const allCookies = await ses.cookies.get({});
         let hasAuth = false;
         let detectedUserId;
-        if (provider === "kugou") {
-          const kg = hasKugouCompleteAuth(allCookies);
-          hasAuth = kg.ok;
-          detectedUserId = kg.userId;
-        } else if (provider === "qq") {
+        if (provider === "qq") {
           const qq = hasQqCompleteAuth(allCookies);
           hasAuth = qq.ok;
           detectedUserId = qq.userId;
@@ -540,9 +783,7 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
         }
         const freshCookies = await ses.cookies.get({});
         const cookieHeader = freshCookies.map((c) => `${c.name}=${c.value}`).join("; ");
-        if (provider === "kugou") {
-          detectedUserId = hasKugouCompleteAuth(freshCookies).userId || detectedUserId;
-        } else if (provider === "qq") {
+        if (provider === "qq") {
           detectedUserId = hasQqCompleteAuth(freshCookies).userId || detectedUserId;
         } else {
           detectedUserId = freshCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value || detectedUserId;
@@ -886,7 +1127,7 @@ function callCore(method, params) {
       reject(new Error("Core UtilityProcess is not running"));
       return;
     }
-    const id = `rpc_${import_node_crypto3.default.randomUUID()}`;
+    const id = `rpc_${import_node_crypto4.default.randomUUID()}`;
     const timeoutMs = method === "provider:syncPlaylists" || method === "library:importPaths" ? 12e4 : 3e4;
     const timer = setTimeout(() => {
       pendingCoreCalls.delete(id);

@@ -90,28 +90,28 @@ export const HomePage: React.FC = () => {
       id: 'nebula_vortex',
       name: '星云漩涡',
       sub: '三臂鎏金星海',
-      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.1), rgba(10, 8, 6, 0.14))',
+      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.06), rgba(var(--mh-accent-rgb), 0.04))',
       icon: <Orbit size={20} color="var(--mh-accent)" />,
     },
     {
       id: 'blackhole_accretion',
       name: '黑洞吸积盘',
       sub: '视界光环透镜',
-      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(10, 8, 6, 0.14))',
+      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.05), rgba(var(--mh-accent-rgb), 0.035))',
       icon: <Atom size={20} color="var(--mh-accent-soft)" />,
     },
     {
       id: 'tidal_ring',
       name: '星环轨道',
       sub: '土星核三层环',
-      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(10, 8, 6, 0.14))',
+      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.05), rgba(var(--mh-accent-rgb), 0.035))',
       icon: <Disc3 size={20} color="var(--mh-accent-soft)" />,
     },
     {
       id: 'sound_contour',
       name: '声波地形',
       sub: 'FFT 3D 声学海',
-      bg: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.08), rgba(10, 8, 6, 0.14))',
+      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.05), rgba(var(--mh-accent-rgb), 0.035))',
       icon: <Waves size={20} color="var(--mh-accent-soft)" />,
     },
   ];
@@ -340,24 +340,15 @@ export const HomePage: React.FC = () => {
                 <button
                   key={fm.id}
                   data-testid={`home-formation-${fm.id}`}
+                  className={`mh-btn ${isSelected ? 'mh-btn-active' : ''}`}
                   onClick={() => void selectFormation(fm.id)}
                   style={{
                     background: fm.bg,
-                    border: isSelected
-                      ? '1px solid rgba(var(--mh-accent-rgb), 0.78)'
-                      : '1px solid rgba(var(--mh-accent-rgb), 0.2)',
-                    boxShadow: isSelected
-                      ? 'inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 8px 22px rgba(var(--mh-accent-rgb), 0.16)'
-                      : 'inset 0 1px 0 rgba(255, 255, 255, 0.12)',
                     borderRadius: 16,
                     color: '#fffdf8',
-                    cursor: 'pointer',
-                    display: 'flex',
                     flexDirection: 'column',
-                    alignItems: 'center',
-                    justifyContent: 'center',
                     gap: 6,
-                    transition: 'transform 160ms ease, border-color 160ms ease',
+                    padding: '10px 6px',
                   }}
                 >
                   {fm.icon}
