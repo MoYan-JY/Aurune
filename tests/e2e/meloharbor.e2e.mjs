@@ -78,6 +78,20 @@ async function run() {
   const heroTitle = await win.locator('[data-testid="home-hero-title"]').textContent();
   assert.equal(heroTitle?.trim(), '灯塔来信', `Expected hero title 灯塔来信, got ${heroTitle}`);
 
+  // Verify Local Time & Real-Time Weather Liquid Glass Widget on HomePage
+  await win.waitForSelector('[data-testid="home-time-weather-widget"]', { timeout: 8000 });
+  const clockText = (await win.locator('[data-testid="home-local-clock"]').textContent())?.trim() || '';
+  assert.match(clockText, /^\d{2}:\d{2}:\d{2}$/, `Expected live HH:MM:SS clock, got "${clockText}"`);
+  const dateText = (await win.locator('[data-testid="home-local-date"]').textContent())?.trim() || '';
+  assert.ok(dateText.includes('年') && dateText.includes('月'), `Expected full local date, got "${dateText}"`);
+  // Wait briefly for real-time local weather to populate from Main-process Open-Meteo + China-direct IP geo
+  await win.waitForSelector('[data-testid="home-weather-temp"]', { timeout: 10000 });
+  const weatherTemp = (await win.locator('[data-testid="home-weather-temp"]').textContent())?.trim() || '';
+  const weatherCity = (await win.locator('[data-testid="home-weather-city-btn"]').textContent())?.trim() || '';
+  assert.match(weatherTemp, /^-?\d+°$/, `Expected live temperature in °C, got "${weatherTemp}"`);
+  assert.ok(weatherCity.length > 0, `Expected detected local city, got empty`);
+  console.log(`[E2E] Live Local Time & Weather verified: ${clockText} | ${dateText} | ${weatherCity} ${weatherTemp}`);
+
   // Verify clean copy on Home 3D Matrix (no wordy parenthetical explanation!)
   const homeText = await win.locator('[data-testid="home-page"]').textContent();
   assert.ok(!homeText?.includes('保留自选背景'), 'Home 3D matrix header must not contain verbose parenthetical explanation');

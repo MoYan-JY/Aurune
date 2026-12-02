@@ -122,6 +122,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   preferredLocalLossless: true,
   watchedFolders: [],
   wallpaperEnginePath: '',
+  weatherCity: '',
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
