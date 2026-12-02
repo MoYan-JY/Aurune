@@ -13,6 +13,7 @@ import { PerformanceHud } from './components/PerformanceHud';
 import { CommandBar } from './command-bar/CommandBar';
 import { LyricPosterModal } from './lyrics/LyricPosterModal';
 import { usePlayerStore } from './stores/usePlayerStore';
+import { extractCoverAccentColor } from './utils/coverPalette';
 
 function hexToRgbTuple(hex: string): [number, number, number] {
   const clean = (hex || '#e6c37a').replace('#', '').trim();
@@ -37,6 +38,10 @@ export const App: React.FC = () => {
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
   const autoHideSec = usePlayerStore((s) => s.settings.visual.autoHideControlsSec);
   const themeAccent = usePlayerStore((s) => s.settings.visual.themeAccent);
+  const adaptiveCoverAccent = usePlayerStore((s) => s.settings.visual.adaptiveCoverAccent);
+  const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
+  const adaptiveCoverHex = usePlayerStore((s) => s.adaptiveCoverHex);
+  const setAdaptiveCoverHex = usePlayerStore((s) => s.setAdaptiveCoverHex);
   const glassOpacity = usePlayerStore((s) => s.settings.visual.glassOpacity);
   const glassBlur = usePlayerStore((s) => s.settings.visual.glassBlur);
   const toasts = usePlayerStore((s) => s.toasts);
@@ -63,9 +68,24 @@ export const App: React.FC = () => {
     void bootstrap();
   }, [bootstrap]);
 
-  // Apply user-customizable Black-Gold accent & Clear Transparent Glass CSS tokens live!
+  // Extract luminous accent color dynamically from current album cover when 「封面取色」 is enabled!
   useEffect(() => {
-    const accent = themeAccent || '#e6c37a';
+    if (!adaptiveCoverAccent || !currentCoverUrl) {
+      setAdaptiveCoverHex(null);
+      return;
+    }
+    let cancelled = false;
+    void extractCoverAccentColor(currentCoverUrl).then((hex) => {
+      if (!cancelled) setAdaptiveCoverHex(hex);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [adaptiveCoverAccent, currentCoverUrl, setAdaptiveCoverHex]);
+
+  // Apply user-customizable Black-Gold (or Cover-Driven Adaptive) accent & Clear Transparent Glass CSS tokens live!
+  useEffect(() => {
+    const accent = (adaptiveCoverAccent && adaptiveCoverHex) ? adaptiveCoverHex : (themeAccent || '#e6c37a');
     const [r, g, b] = hexToRgbTuple(accent);
     const sr = Math.min(255, Math.round(r + (255 - r) * 0.45));
     const sg = Math.min(255, Math.round(g + (255 - g) * 0.45));
@@ -76,7 +96,7 @@ export const App: React.FC = () => {
     root.setProperty('--mh-accent-soft', `rgb(${sr}, ${sg}, ${sb})`);
     root.setProperty('--mh-smoke-alpha', String(typeof glassOpacity === 'number' ? glassOpacity : 0.02));
     root.setProperty('--mh-glass-blur', `${typeof glassBlur === 'number' ? glassBlur : 4}px`);
-  }, [themeAccent, glassOpacity, glassBlur]);
+  }, [themeAccent, adaptiveCoverAccent, adaptiveCoverHex, glassOpacity, glassBlur]);
 
   useEffect(() => {
     const wake = () => {

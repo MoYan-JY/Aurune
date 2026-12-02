@@ -86,6 +86,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   spark: true,
   glassDispersion: true,
   adaptiveSmoke: true,
+  adaptiveCoverAccent: false,
   themeAccent: '#e6c37a',
   glassOpacity: 0.02,
   glassBlur: 4,

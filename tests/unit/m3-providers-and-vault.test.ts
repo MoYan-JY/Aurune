@@ -10,6 +10,7 @@ import {
   NeteaseMusicProvider,
   PROVIDER_PRIORITY_ORDER,
   ProviderGateway,
+  QishuiMusicProvider,
   parseKugouAuth,
   sanitizeCookieHeader,
   signKugouGateway,
@@ -515,5 +516,28 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ -> Qishui), DPAPI V
       globalThis.fetch = origFetch;
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('upgrades Qishui Music to car-protocol session validation and cleanly prompts legacy web cookies to re-scan', async () => {
+    const provider = new QishuiMusicProvider();
+    // Legacy creator.douyin.com web cookie without car-protocol JSON token must prompt clean re-scan instead of syncing 0 playlists
+    const legacyStatus = await provider.checkAccount(
+      {
+        provider: 'qishui',
+        cookieHeader: 'sessionid=legacy_web_cookie_123456789; uid_tt=123456',
+        updatedAt: new Date().toISOString(),
+      },
+      1
+    );
+    expect(legacyStatus.loggedIn).toBe(false);
+    expect(legacyStatus.lastError).toContain('扫码');
+
+    await expect(
+      provider.fetchUserPlaylists({
+        provider: 'qishui',
+        cookieHeader: 'sessionid=legacy_web_cookie_123456789',
+        updatedAt: new Date().toISOString(),
+      })
+    ).rejects.toThrow(/扫码/);
   });
 });

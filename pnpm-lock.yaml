@@ -56,6 +56,9 @@ importers:
       '@meloharbor/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      qishui-music-api:
+        specifier: 0.2.2
+        version: 0.2.2
 
   apps/renderer:
     dependencies:
@@ -138,6 +141,9 @@ importers:
       '@meloharbor/shared':
         specifier: workspace:*
         version: link:../shared
+      qishui-music-api:
+        specifier: 0.2.2
+        version: 0.2.2
 
   packages/shared: {}
 
@@ -1601,6 +1607,10 @@ packages:
   pvutils@1.2.0:
     resolution: {integrity: sha512-BbubeCEyTuQjVMakvJQ/Sxbc93F2pwmbsxONT/ZRrwU7Ua38d8unYTwXpTVLAKJ4BDuH9IGztCjQcd/N/39Dvg==}
     engines: {node: '>=16.0.0'}
+
+  qishui-music-api@0.2.2:
+    resolution: {integrity: sha512-zYUbYJJs2YOwwpe3BeySqg8hvh6X88RFdZr2lULKoak2QBlFTHavXlQjuzYV77MOtH0vcwML5hMCHDb3Vq3T0g==}
+    engines: {node: '>=24.0.0'}
 
   quick-lru@5.1.1:
     resolution: {integrity: sha512-WuyALRjWPDGtt/wzJiadO5AXY+8hZ80hVpe6MyivgraREW751X3SbhRvG3eLKOYN+8VEvqLcf3wdnt44Z4S4SA==}
@@ -3580,6 +3590,8 @@ snapshots:
       tslib: 2.9.1
 
   pvutils@1.2.0: {}
+
+  qishui-music-api@0.2.2: {}
 
   quick-lru@5.1.1: {}
 

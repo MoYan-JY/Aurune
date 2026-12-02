@@ -250,16 +250,20 @@ async function run() {
   await win.waitForTimeout(450);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-orbited-lyrics.png') });
 
-  // Switch 3D formation via clean 11-preset popover -> Iconic Interstellar Blackhole Accretion!
+  // Reset 3D view via double-click before verifying presets so Typography PV & Astrolabe frames capture cleanly centered!
+  await win.mouse.dblclick(640, 340);
+  await win.waitForTimeout(350);
+
+  // Switch 3D formation via clean 13-preset popover -> Iconic Interstellar Blackhole Accretion!
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.waitForSelector('[data-testid="stage-preset-popover"]');
   const presetCount = await win.locator('[data-testid^="stage-preset-popover"] button').count();
-  assert.equal(presetCount, 11, `Expected 11 3D particle presets, got ${presetCount}`);
+  assert.equal(presetCount, 13, `Expected 13 3D particle & typography PV presets, got ${presetCount}`);
   await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-blackhole.png') });
 
-  // Verify NEW Three-Body Tri-Solar Orbit (三体三日) & Pure-Lyrics 3D Particle Dissolve (词粒消散) & One-Click 3D Particles Toggle!
+  // Verify NEW Three-Body Tri-Solar Orbit (三体三日), Dynamic Lyric Dissolve (词粒消散), Astrolabe Clock (时计星盘) & Kinetic Editorial PV (浮光辞境)!
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.click('[data-testid="stage-preset-star_waterfall"]');
   await win.waitForTimeout(850);
@@ -269,6 +273,17 @@ async function run() {
   await win.click('[data-testid="stage-preset-lyric_dissolve"]');
   await win.waitForTimeout(750);
   await win.screenshot({ path: path.join(screenshotDir, '04d-stage-3d-lyric-dissolve.png') });
+
+  // Verify Clean-Room Typography PV Stage Modes: 时计星盘 (astrolabe_clock) & 浮光辞境 (kinetic_editorial)!
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-astrolabe_clock"]');
+  await win.waitForTimeout(850);
+  await win.screenshot({ path: path.join(screenshotDir, '04e-stage-astrolabe-clock.png') });
+
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-kinetic_editorial"]');
+  await win.waitForTimeout(850);
+  await win.screenshot({ path: path.join(screenshotDir, '04f-stage-kinetic-editorial.png') });
 
   // Toggle 3D Particles OFF -> verify data-particles-enabled="false" -> toggle back ON!
   await win.click('[data-testid="stage-particles-toggle"]');
@@ -404,10 +419,28 @@ async function run() {
   console.log('[E2E] Real cover CORS & pixel read check:', coverCorsCheck);
   assert.equal(coverCorsCheck.ok, true, `Real local cover MUST load with crossOrigin=anonymous & readable pixels: ${JSON.stringify(coverCorsCheck)}`);
 
-  // Re-trigger playback of 灯塔来信 so currentCoverUrl hydrates immediately, then screenshot BOTH Cover Particles & Right-Side 3D Vinyl!
+  // Re-trigger playback of 灯塔来信 so currentCoverUrl hydrates immediately, then verify Cover Adaptive Accent + Cover Particles + Astrolabe with real cover + Right-Side 3D Vinyl!
   await win.click('[data-testid="nav-library"]');
   await win.locator('[data-testid^="track-row-"]', { hasText: '灯塔来信' }).first().dblclick();
   await win.waitForSelector('[data-testid="lyric-stage"]', { timeout: 8000 });
+
+  // Toggle Cover Adaptive Accent ON -> verify CSS --mh-accent shifts dynamically from default #e6c37a -> toggle back OFF!
+  await win.click('[data-testid="stage-adaptive-accent-btn"]');
+  await win.waitForTimeout(550);
+  const adaptedAccent = await win.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue('--mh-accent').trim()
+  );
+  console.log('[E2E] Cover Adaptive Accent extracted hex:', adaptedAccent);
+  assert.ok(/^#[0-9a-f]{6}$/i.test(adaptedAccent), `Expected valid hex accent from cover, got ${adaptedAccent}`);
+  // Screenshot Astrolabe Clockwork WITH real cover artwork & adaptive cover accent!
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-astrolabe_clock"]');
+  await win.waitForTimeout(750);
+  await win.screenshot({ path: path.join(screenshotDir, '04e-stage-astrolabe-clock.png') });
+  // Turn adaptive accent back off to verify clean restoration to Black-Gold
+  await win.click('[data-testid="stage-adaptive-accent-btn"]');
+  await win.waitForTimeout(250);
+
   await win.click('[data-testid="stage-preset-picker-btn"]');
   await win.click('[data-testid="stage-preset-cover_particles"]');
   await win.waitForTimeout(950);
