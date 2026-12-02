@@ -11,7 +11,7 @@ import type {
 } from '@meloharbor/shared';
 import { DEFAULT_STAGE_MODE_TUNING, STAGE_MODE_MANIFEST } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
-import { playbackClock, type PlaybackClock } from '../audio/playbackClock';
+import { beatClockPublisher, playbackClock, type PlaybackClock } from '../audio/playbackClock';
 
 export const SPATIAL_PRESET_CATALOG: Array<{
   id: StartidePreset;
@@ -1383,12 +1383,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       sharedUniforms.uCoverMode.value += ((isCoverRelief ? 1 : 0) - sharedUniforms.uCoverMode.value) * 0.12;
 
       const rawAudio = sampleAudioMetrics();
+      const beatFx = beatClockPublisher.sample(activeClock);
       const chorusLift = chorusEnergy * 0.32 * intensityScale;
+      const beatLift = (beatFx.beatPulse * 0.24 + beatFx.downbeatPulse * 0.18 + beatFx.drumPulse * 0.12) * intensityScale;
       const audio = {
         ...rawAudio,
-        bass: Math.min(1, rawAudio.bass * intensityScale + chorusLift),
-        mid: Math.min(1, rawAudio.mid * intensityScale + chorusLift * 0.65),
-        energy: Math.min(1, rawAudio.energy * intensityScale + chorusLift * 0.8),
+        bass: Math.min(1, rawAudio.bass * intensityScale + chorusLift + beatLift),
+        mid: Math.min(1, rawAudio.mid * intensityScale + chorusLift * 0.65 + beatFx.drumPulse * 0.14),
+        energy: Math.min(1, rawAudio.energy * intensityScale + chorusLift * 0.8 + beatLift * 0.75),
       };
 
       // ZERO hover parallax! Smoothly eases ONLY to user's deliberate drag/wheel targets!

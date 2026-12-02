@@ -60,7 +60,7 @@
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "音栈 MeloHarbor",
-    "uninstallDisplayName": "音栈 MeloHarbor 1.0.0",
+    "uninstallDisplayName": "音栈 MeloHarbor 1.7.0",
     "deleteAppDataOnUninstall": false,
     "artifactName": "MeloHarbor-Setup-${version}.${ext}",
     "installerIcon": "D:\\AI-My Player\\MeloHarbor-Next\\build\\icon.ico",

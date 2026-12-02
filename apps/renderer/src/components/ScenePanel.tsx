@@ -16,12 +16,13 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  BeatFxMode,
   EqPresetId,
   QualityTier,
   SceneId,
   SpatialInteractionMode,
 } from '@meloharbor/shared';
-import { EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
@@ -39,10 +40,15 @@ export const ScenePanel: React.FC = () => {
   const desktopLyricsLocked = usePlayerStore((s) => s.desktopLyricsLocked);
   const miniCapsuleOpen = usePlayerStore((s) => s.miniCapsuleOpen);
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
+  const analysisStatus = usePlayerStore((s) => s.analysisStatus);
+  const hifiStatus = usePlayerStore((s) => s.hifiStatus);
 
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const updateDesktopSettings = usePlayerStore((s) => s.updateDesktopSettings);
+  const refreshAnalysisStatus = usePlayerStore((s) => s.refreshAnalysisStatus);
+  const probeHiFiMpv = usePlayerStore((s) => s.probeHiFiMpv);
+  const toggleHiFiMode = usePlayerStore((s) => s.toggleHiFiMode);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const pickCurrentTrackCover = usePlayerStore((s) => s.pickCurrentTrackCover);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
@@ -70,7 +76,8 @@ export const ScenePanel: React.FC = () => {
         setAudioDevices(devs.filter((d) => d.kind === 'audiooutput'));
       });
     }
-  }, [open, settings.ai.baseUrl, settings.ai.model]);
+    void refreshAnalysisStatus();
+  }, [open, settings.ai.baseUrl, settings.ai.model, refreshAnalysisStatus]);
 
   if (!open) return null;
 
@@ -215,6 +222,30 @@ export const ScenePanel: React.FC = () => {
                           className={`mh-btn ${(visual.interactionMode || 'split') === mode ? 'mh-btn-active' : ''}`}
                           style={{ fontSize: 11, padding: '6px 4px' }}
                           onClick={() => void updateVisualSettings({ interactionMode: mode })}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
+                      BeatFX 真节拍舞台联动（三档 · 零高频重渲染）
+                    </div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                      {(
+                        [
+                          ['off', '关闭'],
+                          ['analyzed_only', '仅已分析'],
+                          ['auto_analyze', '自动分析'],
+                        ] as Array<[BeatFxMode, string]>
+                      ).map(([mode, label]) => (
+                        <button
+                          key={mode}
+                          data-testid={`beatfx-mode-${mode}`}
+                          className={`mh-btn ${(visual.beatFxMode ?? 'analyzed_only') === mode ? 'mh-btn-active' : ''}`}
+                          style={{ fontSize: 11, padding: '6px 4px' }}
+                          onClick={() => void updateVisualSettings({ beatFxMode: mode })}
                         >
                           {label}
                         </button>
@@ -528,13 +559,22 @@ export const ScenePanel: React.FC = () => {
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
+                    data-testid="toggle-automix-v2"
+                    type="checkbox"
+                    checked={audio.autoMixEnabled}
+                    onChange={(e) => void updateAudioSettings({ autoMixEnabled: e.target.checked })}
+                  />
+                  AutoMix 2.0 真节拍智能过渡（Bass Swap / 踩点切 / 余韵托举）
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
                     type="checkbox"
                     checked={audio.crossfadeEnabled}
                     onChange={(e) => void updateAudioSettings({ crossfadeEnabled: e.target.checked })}
                   />
-                  非专辑队列平滑 Crossfade / AutoMix（{audio.crossfadeSec.toFixed(1)}s）
+                  非专辑队列平滑 Crossfade（{audio.crossfadeSec.toFixed(1)}s）
                 </label>
-                {audio.crossfadeEnabled && (
+                {(audio.crossfadeEnabled || audio.autoMixEnabled) && (
                   <input
                     className="mh-slider"
                     type="range"
@@ -702,6 +742,150 @@ export const ScenePanel: React.FC = () => {
                   >
                     关闭定时
                   </button>
+                </div>
+              </div>
+
+              {/* Sprint 2 (T2.1): Local FFmpeg & Optional ONNX Models Runtime Card */}
+              <div
+                data-testid="analysis-runtime-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>端侧音频分析与可选 ONNX 模型</span>
+                  <span style={{ fontSize: 10.5, color: 'var(--mh-accent-soft)' }}>
+                    RSS {analysisStatus?.rssMb ?? 0} MB
+                  </span>
+                </div>
+                <div
+                  style={{
+                    padding: '7px 9px',
+                    borderRadius: 10,
+                    background: 'rgba(255,255,255,0.04)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                    fontSize: 11,
+                    color: 'var(--mh-mist)',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  <div>
+                    本机 FFmpeg：
+                    {analysisStatus?.ffmpegPath ? (
+                      <span style={{ color: '#9ee8be' }}>
+                        已就绪 ({analysisStatus.ffmpegVersion || 'OK'}
+                        {analysisStatus.hasRubberband ? ' · librubberband 保速变调可用' : ''})
+                      </span>
+                    ) : (
+                      <span>未探测到外部 FFmpeg（默认内置纯 TS + WebAudio 兜底）</span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 10, opacity: 0.72 }}>
+                    零打包合规隔离：仅运行时外部进程调用，绝不内置捆绑二进制
+                  </div>
+                </div>
+                {analysisStatus?.models && analysisStatus.models.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    {analysisStatus.models.map((m) => (
+                      <div
+                        key={m.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          padding: '6px 9px',
+                          borderRadius: 9,
+                          background: 'rgba(255,255,255,0.04)',
+                          border: '1px solid rgba(255,255,255,0.08)',
+                          fontSize: 11,
+                        }}
+                      >
+                        <div style={{ minWidth: 0 }}>
+                          <div style={{ color: '#fff', fontWeight: 500 }}>{m.name}</div>
+                          <div style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
+                            {m.installed ? `已安装校验 (${m.sizeMb} MB)` : '可选导入 · 默认零模型开箱可用'}
+                          </div>
+                        </div>
+                        {m.installed ? (
+                          <button
+                            className="mh-btn"
+                            style={{ fontSize: 10.5, padding: '3px 8px', color: '#ff9fa8' }}
+                            onClick={async () => {
+                              const st = await window.meloharbor.analysisRemoveModel(m.id);
+                              usePlayerStore.setState({ analysisStatus: st });
+                              pushToast(`已清理可选模型 ${m.name}`, 'info');
+                            }}
+                          >
+                            清理
+                          </button>
+                        ) : (
+                          <button
+                            className="mh-btn"
+                            style={{ fontSize: 10.5, padding: '3px 8px' }}
+                            onClick={async () => {
+                              const r = await window.meloharbor.analysisVerifyOrInstallModel(m.id);
+                              usePlayerStore.setState({ analysisStatus: r.status });
+                              pushToast(r.message, r.ok ? 'success' : 'info');
+                            }}
+                          >
+                            导入校验
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Sprint 2 (T2.4): Optional External MPV WASAPI Exclusive Hi-Fi Mode */}
+              <div
+                data-testid="hifi-wasapi-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>Hi-Fi WASAPI 独占直通 (可选外部 MPV)</span>
+                  <button
+                    data-testid="btn-probe-mpv"
+                    className="mh-btn mh-btn-ghost"
+                    style={{ fontSize: 10.5, padding: '3px 8px' }}
+                    onClick={async () => {
+                      const st = await probeHiFiMpv();
+                      pushToast(
+                        st.available
+                          ? `已探测到外部 MPV (${st.mpvVersion || 'OK'})`
+                          : st.lastError || '未探测到 mpv.exe',
+                        st.available ? 'success' : 'info'
+                      );
+                    }}
+                  >
+                    探测本机 MPV
+                  </button>
+                </div>
+                <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    data-testid="toggle-hifi-wasapi"
+                    type="checkbox"
+                    checked={Boolean((audio.hifi ?? DEFAULT_APP_SETTINGS.audio.hifi!).enabled)}
+                    onChange={(e) => void toggleHiFiMode(e.target.checked)}
+                  />
+                  启用 WASAPI Exclusive 位精确直通（绕过系统混音器）
+                </label>
+                <div style={{ fontSize: 10.5, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
+                  状态：
+                  {hifiStatus?.available
+                    ? `已就绪 (${hifiStatus.mpvVersion || 'mpv'})`
+                    : '未检测到本机 mpv.exe（默认使用内置 WebAudio 引擎）'}
+                  。提示：开启独占直通时，WebAudio 10 段 EQ、分轨人声分离与港湾声景混响将自动旁路以保证母带原样输出。
                 </div>
               </div>
             </>

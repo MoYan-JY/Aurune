@@ -114,6 +114,22 @@ const api: MeloHarborBridge = {
   sleepTimerSet: (config) => ipcRenderer.invoke('sleepTimer:set', config),
   sleepTimerGet: () => ipcRenderer.invoke('sleepTimer:get'),
 
+  // Sprint 2 (T2.1 / T2.3 / T2.4)
+  analysisGetBeatGrid: (trackId) => ipcRenderer.invoke('analysis:getBeatGrid', trackId),
+  analysisRequestTrack: (trackId, options) => ipcRenderer.invoke('analysis:requestTrack', trackId, options),
+  analysisGetStatus: () => ipcRenderer.invoke('analysis:getStatus'),
+  analysisSetFfmpegPath: (ffmpegPath) => ipcRenderer.invoke('analysis:setFfmpegPath', ffmpegPath),
+  analysisVerifyOrInstallModel: (modelId, localModelPath) =>
+    ipcRenderer.invoke('analysis:verifyOrInstallModel', modelId, localModelPath),
+  analysisRemoveModel: (modelId) => ipcRenderer.invoke('analysis:removeModel', modelId),
+  analysisRenderPitchShift: (trackId, semitones) =>
+    ipcRenderer.invoke('analysis:renderPitchShift', trackId, semitones),
+
+  hifiGetStatus: () => ipcRenderer.invoke('hifi:getStatus'),
+  hifiProbeMpv: (customPath) => ipcRenderer.invoke('hifi:probeMpv', customPath),
+  hifiLoadAndPlay: (trackId, startSec) => ipcRenderer.invoke('hifi:loadAndPlay', trackId, startSec),
+  hifiCommand: (command, value) => ipcRenderer.invoke('hifi:command', command, value),
+
   onEvent: (channel, listener) => {
     let set = eventListeners.get(channel);
     if (!set) {

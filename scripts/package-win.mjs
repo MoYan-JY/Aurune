@@ -12,10 +12,12 @@ const releaseDir = path.join(rootDir, 'release');
 const iconIco = path.join(rootDir, 'build', 'icon.ico');
 const iconPng = path.join(rootDir, 'assets', 'brand', 'meloharbor-icon-256.png');
 
-// Read exact installed Electron version so electron-builder uses the exact same runtime
+// Read exact installed Electron version & root package version so electron-builder matches 100%
+const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const appVersion = rootPkg.version || '1.7.0';
 const electronPkg = require('electron/package.json');
 const electronVersion = electronPkg.version;
-console.log(`[pack] Staging MeloHarbor v1.0.0 for Electron ${electronVersion}`);
+console.log(`[pack] Staging MeloHarbor v${appVersion} for Electron ${electronVersion}`);
 
 // 1. Generate original MeloHarbor golden mountain-beacon icon (.ico + .png)
 generateWindowsIcon(iconIco, iconPng);
@@ -34,8 +36,8 @@ fs.writeFileSync(
     {
       name: 'meloharbor',
       productName: '音栈 MeloHarbor',
-      version: '1.0.0',
-      description: '音栈 MeloHarbor v1.0 旗舰版 — 沉浸式无损桌面音乐播放器',
+      version: appVersion,
+      description: `音栈 MeloHarbor v${appVersion} — 星港跃迁沉浸式无损桌面音乐播放器`,
       author: 'MoYan · 青岛萬视工坊传媒工作室',
       main: 'desktop/main.cjs',
     },
@@ -80,7 +82,7 @@ const ebConfig = {
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
     shortcutName: '音栈 MeloHarbor',
-    uninstallDisplayName: '音栈 MeloHarbor 1.0.0',
+    uninstallDisplayName: `音栈 MeloHarbor ${appVersion}`,
     deleteAppDataOnUninstall: false,
     artifactName: 'MeloHarbor-Setup-${version}.${ext}',
     installerIcon: iconIco,
@@ -112,9 +114,9 @@ if (res.status !== 0) {
 
 // 5. Compute SHA-256 verification report for all three deliverables
 const artifacts = [
-  'MeloHarbor-Setup-1.0.0.exe',
-  'MeloHarbor-1.0.0-Portable.exe',
-  'MeloHarbor-1.0.0-Windows-Portable.zip',
+  `MeloHarbor-Setup-${appVersion}.exe`,
+  `MeloHarbor-${appVersion}-Portable.exe`,
+  `MeloHarbor-${appVersion}-Windows-Portable.zip`,
 ];
 
 const hashLines = [];
@@ -132,7 +134,7 @@ for (const name of artifacts) {
 const sumsPath = path.join(releaseDir, 'SHA256SUMS.txt');
 fs.writeFileSync(
   sumsPath,
-  `# 音栈 MeloHarbor v1.0.0 Windows 双轨发版 SHA-256 校验清单\n# 生成时间: ${new Date().toISOString()}\n\n${hashLines.join('\n')}\n`,
+  `# 音栈 MeloHarbor v${appVersion} Windows 三轨发版 SHA-256 校验清单\n# 生成时间: ${new Date().toISOString()}\n\n${hashLines.join('\n')}\n`,
   'utf8'
 );
 console.log(`[pack] SHA-256 report written to ${sumsPath}`);

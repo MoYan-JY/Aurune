@@ -6,8 +6,8 @@ import { PlatformLogoBadge } from './PlatformBadge';
 
 const QUICK_PROMPTS = [
   '等这首播完，接一首人声少一点的',
-  '接下来半小时逐步过渡到纯音乐，排 6 首',
-  '来一首深夜安静治愈的本地无损',
+  '外面在下雨，帮我切雨窗手笺、开细雨声和唱片室混响，再接 3 首舒缓曲目',
+  '接下来半小时逐步过渡到纯音乐，谐波平滑排 6 首',
 ];
 
 export const AiCopilotDrawer: React.FC = () => {
@@ -101,7 +101,7 @@ export const AiCopilotDrawer: React.FC = () => {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Sparkles size={17} color="#ffffff" />
-            <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff' }}>AI 听歌副驾 2.0</span>
+            <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff' }}>AI 听歌副驾 3.0</span>
           </div>
           <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
             <X size={16} />
@@ -215,6 +215,26 @@ export const AiCopilotDrawer: React.FC = () => {
                 </div>
               )}
 
+              {aiProposal.environmentAction && (
+                <div
+                  data-testid="ai-env-action-banner"
+                  style={{
+                    padding: '9px 12px',
+                    borderRadius: 12,
+                    background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                    fontSize: 11.5,
+                    color: '#fffdf8',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <div style={{ fontWeight: 600, color: 'var(--mh-accent-soft)', marginBottom: 2 }}>
+                    多域控场编排（确认后原子生效 · 支持一键撤销）
+                  </div>
+                  <div>{aiProposal.environmentAction.summaryLabel}</div>
+                </div>
+              )}
+
               {renderJourneyCurve()}
 
               {aiProposal.candidates.map((cand) => {
@@ -240,18 +260,35 @@ export const AiCopilotDrawer: React.FC = () => {
                         </span>
                         <PlatformLogoBadge source={cand.track.source} size={14} />
                       </div>
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: '2px 7px',
-                          borderRadius: 99,
-                          background: 'rgba(255, 255, 255, 0.12)',
-                          color: '#f5f5f7',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {cand.sourceBadge}
-                      </span>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                        {cand.camelotKey && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              padding: '2px 6px',
+                              borderRadius: 99,
+                              background: 'rgba(var(--mh-accent-rgb), 0.2)',
+                              border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                              color: 'var(--mh-accent-soft)',
+                            }}
+                            title="Camelot 调性与节拍"
+                          >
+                            {cand.camelotKey}
+                            {cand.bpm ? ` · ${Math.round(cand.bpm)}` : ''}
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '2px 7px',
+                            borderRadius: 99,
+                            background: 'rgba(255, 255, 255, 0.12)',
+                            color: '#f5f5f7',
+                          }}
+                        >
+                          {cand.sourceBadge}
+                        </span>
+                      </div>
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
                       {cand.track.artist} · {cand.reason}
@@ -295,10 +332,10 @@ export const AiCopilotDrawer: React.FC = () => {
                 );
               })}
 
-              {/* Journey Batch Confirm / Undo / Refresh */}
+              {/* Journey / Multi-Domain Batch Confirm / Undo / Refresh */}
               <div style={{ display: 'flex', gap: 8, marginTop: 4 }}>
-                {aiProposal.intent.kind === 'journey' &&
-                  aiProposal.candidates.length > 0 &&
+                {(aiProposal.intent.kind === 'journey' || Boolean(aiProposal.environmentAction)) &&
+                  (aiProposal.candidates.length > 0 || Boolean(aiProposal.environmentAction)) &&
                   !aiProposal.applied &&
                   !isStale && (
                     <button
@@ -309,7 +346,10 @@ export const AiCopilotDrawer: React.FC = () => {
                         void applyAiProposal(aiProposal.candidates.map((c) => c.track.trackId))
                       }
                     >
-                      <Check size={13} /> 全部加入本曲后播放
+                      <Check size={13} />{' '}
+                      {aiProposal.environmentAction
+                        ? `一键控场${aiProposal.candidates.length > 0 ? `并加入 ${aiProposal.candidates.length} 首` : ''}`
+                        : '全部加入本曲后播放'}
                     </button>
                   )}
 

@@ -300,7 +300,7 @@ var require_client = __commonJS({
 // ../../node_modules/.pnpm/qishui-music-api@0.2.2/node_modules/qishui-music-api/src/auth.cjs
 var require_auth = __commonJS({
   "../../node_modules/.pnpm/qishui-music-api@0.2.2/node_modules/qishui-music-api/src/auth.cjs"(exports2, module2) {
-    var crypto5 = require("node:crypto");
+    var crypto6 = require("node:crypto");
     var { QISHUI_PREFIX: PREFIX, QISHUI_CLIENT_KEY: CLIENT_KEY, createQishuiGuard, readQishuiGuard, qishuiCredentialExpiry } = require_protocol();
     var { QishuiError } = require_client();
     var { isAccountId } = require_protocol();
@@ -316,7 +316,7 @@ var require_auth = __commonJS({
       customize_params: '{"source":"pc_auth","not_skip_confirm":"true"}',
       source_from: "native",
       device_platform: "android",
-      app_identity: crypto5.createHash("md5").update("com.luna.music.car").digest("hex"),
+      app_identity: crypto6.createHash("md5").update("com.luna.music.car").digest("hex"),
       signature: "cf9024ea72d9c71813238b13ea107a3d"
     });
     function createAuth(client, { log = console.info, onSignOut = () => {
@@ -402,7 +402,7 @@ var require_auth = __commonJS({
           const data = result.data.data;
           if (!data?.token || !data.qrcode) throw new QishuiError("invalid-response", "QR code is missing");
           if (mine !== generation) throw new QishuiError("unavailable", "Sign-in was cancelled");
-          const key = crypto5.randomBytes(16).toString("hex");
+          const key = crypto6.randomBytes(16).toString("hex");
           pending.set(key, { token: data.token, qr: `data:image/png;base64,${data.qrcode}`, expires: Date.now() + 3e5 });
           log("[Qishui] Sign-in QR created");
           return { key };
@@ -1150,8 +1150,8 @@ var require_qishui_music_api = __commonJS({
 });
 
 // src/main.ts
-var import_node_crypto4 = __toESM(require("node:crypto"), 1);
-var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_crypto5 = __toESM(require("node:crypto"), 1);
+var import_node_fs4 = __toESM(require("node:fs"), 1);
 var import_node_path3 = __toESM(require("node:path"), 1);
 var import_electron3 = require("electron");
 
@@ -3217,6 +3217,297 @@ var WindowsNativeController = class {
   }
 };
 
+// src/hifi-engine.ts
+var import_node_crypto4 = __toESM(require("node:crypto"), 1);
+var import_node_fs3 = __toESM(require("node:fs"), 1);
+var import_node_net = __toESM(require("node:net"), 1);
+var import_node_child_process = require("node:child_process");
+var DEFAULT_MPV_CANDIDATES = [
+  "D:\\Tools\\mpv\\mpv.exe",
+  "C:\\Tools\\mpv\\mpv.exe",
+  "C:\\Program Files\\mpv\\mpv.exe",
+  "C:\\mpv\\mpv.exe",
+  "mpv"
+];
+function sanitizeWasapiDeviceName(raw) {
+  const input = String(raw ?? "").trim();
+  if (!input || input.toLowerCase() === "auto" || input.toLowerCase() === "default") {
+    return "auto";
+  }
+  if (input.startsWith("-")) {
+    return "auto";
+  }
+  const cleaned = input.replace(/[\r\n\t\0"'`$;&|<>\\*?[\]=]+/g, "").replace(/^[-]+/, "").trim().slice(0, 120);
+  if (!cleaned) return "auto";
+  if (cleaned.startsWith("wasapi/")) return cleaned;
+  return `wasapi/${cleaned}`;
+}
+function buildMpvExclusiveArgs(params) {
+  const safeDevice = sanitizeWasapiDeviceName(params.audioDevice);
+  const args = [
+    "--no-config",
+    "--no-video",
+    "--af=",
+    "--replaygain=no",
+    "--volume=100",
+    "--idle=yes",
+    "--keep-open=yes",
+    "--ao=wasapi",
+    `--audio-exclusive=${params.exclusiveMode ? "yes" : "no"}`,
+    `--input-ipc-server=${params.pipeName}`
+  ];
+  if (safeDevice !== "auto") {
+    args.push(`--audio-device=${safeDevice}`);
+  }
+  return args;
+}
+function probeMpvBinary(customPath) {
+  const candidates = [];
+  if (customPath && customPath.trim()) candidates.push(customPath.trim());
+  if (process.env.MELOHARBOR_MPV_PATH) candidates.push(process.env.MELOHARBOR_MPV_PATH);
+  for (const c of DEFAULT_MPV_CANDIDATES) {
+    if (!candidates.includes(c)) candidates.push(c);
+  }
+  for (const candidate of candidates) {
+    try {
+      if (candidate !== "mpv" && !import_node_fs3.default.existsSync(candidate)) continue;
+      const res = (0, import_node_child_process.spawnSync)(candidate, ["--version"], {
+        encoding: "utf8",
+        timeout: 3e3,
+        windowsHide: true
+      });
+      if (res.status === 0 && res.stdout) {
+        const firstLine = res.stdout.split(/\r?\n/)[0]?.trim() ?? "";
+        const verMatch = /mpv\s+([^\s]+)/i.exec(firstLine);
+        return {
+          available: true,
+          mpvPath: candidate,
+          mpvVersion: verMatch ? verMatch[1] : firstLine.slice(0, 48)
+        };
+      }
+    } catch {
+    }
+  }
+  return { available: false, mpvPath: null, mpvVersion: null };
+}
+var HiFiMpvController = class {
+  child = null;
+  socket = null;
+  pipeName = "";
+  status = {
+    available: false,
+    active: false,
+    mpvPath: null,
+    mpvVersion: null,
+    exclusiveActive: false,
+    lastError: null
+  };
+  lastPosSec = 0;
+  lastDurSec = 0;
+  isPaused = true;
+  reqId = 1;
+  onClock;
+  onStatus;
+  onTrackEnded;
+  constructor(callbacks) {
+    this.onClock = callbacks.onClock;
+    this.onStatus = callbacks.onStatus;
+    this.onTrackEnded = callbacks.onTrackEnded;
+  }
+  probe(customPath) {
+    const p = probeMpvBinary(customPath);
+    this.status = {
+      ...this.status,
+      available: p.available,
+      mpvPath: p.mpvPath,
+      mpvVersion: p.mpvVersion,
+      lastError: p.available ? null : "\u672A\u5728\u672C\u673A\u63A2\u6D4B\u5230 mpv.exe\uFF08\u53EF\u5728\u8BBE\u7F6E\u4E2D\u624B\u52A8\u6307\u5B9A\u8DEF\u5F84\uFF1B\u9ED8\u8BA4\u4F7F\u7528\u5185\u7F6E WebAudio \u5F15\u64CE\uFF09"
+    };
+    return { ...this.status };
+  }
+  getStatus() {
+    return { ...this.status };
+  }
+  sendIpc(command) {
+    if (!this.socket || this.socket.destroyed) return;
+    const payload = JSON.stringify({ command, request_id: this.reqId++ }) + "\n";
+    try {
+      this.socket.write(payload);
+    } catch {
+    }
+  }
+  async ensureStarted(options) {
+    if (this.child && !this.child.killed && this.socket && !this.socket.destroyed) {
+      return true;
+    }
+    const p = this.probe(options.customPath);
+    if (!p.available || !p.mpvPath) {
+      return false;
+    }
+    this.stop();
+    const nonce = import_node_crypto4.default.randomBytes(6).toString("hex");
+    this.pipeName = `\\\\.\\pipe\\meloharbor-hifi-${process.pid}-${nonce}`;
+    const args = buildMpvExclusiveArgs({
+      pipeName: this.pipeName,
+      exclusiveMode: options.exclusiveMode,
+      audioDevice: options.audioDevice
+    });
+    const child = (0, import_node_child_process.spawn)(p.mpvPath, args, {
+      stdio: ["ignore", "ignore", "pipe"],
+      windowsHide: true
+    });
+    this.child = child;
+    child.on("exit", () => {
+      this.child = null;
+      this.socket?.destroy();
+      this.socket = null;
+      this.status = { ...this.status, active: false, exclusiveActive: false };
+      this.onStatus({ ...this.status });
+    });
+    for (let attempt = 0; attempt < 25; attempt++) {
+      if (!this.child || this.child.killed) return false;
+      const connected = await new Promise((resolve) => {
+        const sock = import_node_net.default.createConnection(this.pipeName);
+        sock.once("connect", () => resolve(sock));
+        sock.once("error", () => {
+          sock.destroy();
+          resolve(null);
+        });
+      });
+      if (connected) {
+        this.socket = connected;
+        this.attachSocketListeners(connected);
+        this.sendIpc(["observe_property", 1, "time-pos"]);
+        this.sendIpc(["observe_property", 2, "duration"]);
+        this.sendIpc(["observe_property", 3, "pause"]);
+        this.sendIpc(["observe_property", 4, "audio-params"]);
+        this.status = {
+          ...this.status,
+          active: true,
+          exclusiveActive: options.exclusiveMode,
+          deviceLabel: sanitizeWasapiDeviceName(options.audioDevice),
+          lastError: null
+        };
+        this.onStatus({ ...this.status });
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    this.stop();
+    this.status = { ...this.status, lastError: "MPV Named Pipe IPC \u8FDE\u63A5\u8D85\u65F6" };
+    this.onStatus({ ...this.status });
+    return false;
+  }
+  attachSocketListeners(sock) {
+    let buffer = "";
+    sock.on("data", (chunk) => {
+      buffer += chunk.toString("utf8");
+      let nl = buffer.indexOf("\n");
+      while (nl >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        nl = buffer.indexOf("\n");
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          if (msg.event === "property-change") {
+            if (msg.name === "time-pos" && typeof msg.data === "number") {
+              this.lastPosSec = msg.data;
+              this.emitClock();
+            } else if (msg.name === "duration" && typeof msg.data === "number") {
+              this.lastDurSec = msg.data;
+              this.emitClock();
+            } else if (msg.name === "pause" && typeof msg.data === "boolean") {
+              this.isPaused = msg.data;
+              this.emitClock();
+            } else if (msg.name === "audio-params" && msg.data && typeof msg.data === "object") {
+              const ap = msg.data;
+              const bitDepth = ap.format && /32|float/.test(ap.format) ? 32 : ap.format && /24/.test(ap.format) ? 24 : 16;
+              this.status = {
+                ...this.status,
+                sampleRate: ap.samplerate,
+                bitDepth,
+                codec: ap.format
+              };
+              this.onStatus({ ...this.status });
+            }
+          } else if (msg.event === "end-file" && msg.reason === "eof") {
+            this.onTrackEnded();
+          }
+        } catch {
+        }
+      }
+    });
+  }
+  emitClock() {
+    this.onClock({
+      positionSec: this.lastPosSec,
+      durationSec: this.lastDurSec,
+      playing: !this.isPaused,
+      sampleRate: this.status.sampleRate,
+      bitDepth: this.status.bitDepth,
+      codec: this.status.codec
+    });
+  }
+  async loadAndPlay(params) {
+    const ok = await this.ensureStarted({
+      customPath: params.customMpvPath,
+      exclusiveMode: params.exclusiveMode,
+      audioDevice: params.audioDevice
+    });
+    if (!ok) return this.getStatus();
+    this.sendIpc(["loadfile", params.sourcePathOrUrl, "replace"]);
+    this.sendIpc(["set_property", "pause", false]);
+    if (params.startSec && params.startSec > 0.2) {
+      setTimeout(() => {
+        this.sendIpc(["seek", params.startSec, "absolute"]);
+      }, 180);
+    }
+    this.isPaused = false;
+    return this.getStatus();
+  }
+  command(cmd, value) {
+    if (cmd === "stop") {
+      this.stop();
+      return this.getStatus();
+    }
+    if (!this.socket || this.socket.destroyed) return this.getStatus();
+    if (cmd === "play") {
+      this.isPaused = false;
+      this.sendIpc(["set_property", "pause", false]);
+    } else if (cmd === "pause") {
+      this.isPaused = true;
+      this.sendIpc(["set_property", "pause", true]);
+    } else if (cmd === "seek" && typeof value === "number") {
+      this.lastPosSec = Math.max(0, value);
+      this.sendIpc(["seek", this.lastPosSec, "absolute"]);
+    }
+    this.emitClock();
+    return this.getStatus();
+  }
+  stop() {
+    if (this.socket && !this.socket.destroyed) {
+      this.sendIpc(["quit"]);
+      this.socket.destroy();
+    }
+    this.socket = null;
+    if (this.child && !this.child.killed) {
+      try {
+        this.child.kill("SIGTERM");
+      } catch {
+      }
+    }
+    this.child = null;
+    this.isPaused = true;
+    this.status = {
+      ...this.status,
+      active: false,
+      exclusiveActive: false
+    };
+    this.onStatus({ ...this.status });
+  }
+};
+
 // src/main.ts
 import_electron3.protocol.registerSchemesAsPrivileged([
   {
@@ -3243,7 +3534,7 @@ function resolveAssetsDir() {
     import_node_path3.default.resolve(process.cwd(), "assets")
   ];
   for (const c of candidates) {
-    if (c && import_node_fs3.default.existsSync(c)) return c;
+    if (c && import_node_fs4.default.existsSync(c)) return c;
   }
   return import_node_path3.default.resolve(__dirname, "../../../assets");
 }
@@ -3253,7 +3544,7 @@ function resolveRendererHtml() {
     import_node_path3.default.join(process.resourcesPath ?? "", "renderer/index.html")
   ];
   for (const c of candidates) {
-    if (import_node_fs3.default.existsSync(c)) return c;
+    if (import_node_fs4.default.existsSync(c)) return c;
   }
   return candidates[0];
 }
@@ -3263,7 +3554,7 @@ function resolveCoreServiceEntry() {
     import_node_path3.default.join(process.resourcesPath ?? "", "core-service/index.mjs")
   ];
   for (const c of candidates) {
-    if (import_node_fs3.default.existsSync(c)) return c;
+    if (import_node_fs4.default.existsSync(c)) return c;
   }
   return candidates[0];
 }
@@ -3271,6 +3562,7 @@ var builtinAssetsDir = resolveAssetsDir();
 var protocolPolicy = createLocalProtocolPolicy([builtinAssetsDir]);
 var vault;
 var nativeCtrl;
+var hifiCtrl;
 var coreProc = null;
 var coreReadyPromise = null;
 var mainWindow = null;
@@ -3312,7 +3604,7 @@ function callCore(method, params) {
       reject(new Error("Core UtilityProcess is not running"));
       return;
     }
-    const id = `rpc_${import_node_crypto4.default.randomUUID()}`;
+    const id = `rpc_${import_node_crypto5.default.randomUUID()}`;
     const timeoutMs = method === "provider:syncPlaylists" || method === "library:importPaths" ? 12e4 : 3e4;
     const timer = setTimeout(() => {
       pendingCoreCalls.delete(id);
@@ -3916,7 +4208,7 @@ function registerIpcHandlers() {
     });
     if (r.canceled || !r.filePath) return { saved: false };
     const base64 = dataUrl.replace(/^data:image\/png;base64,/, "");
-    import_node_fs3.default.writeFileSync(r.filePath, Buffer.from(base64, "base64"));
+    import_node_fs4.default.writeFileSync(r.filePath, Buffer.from(base64, "base64"));
     return { saved: true, filePath: r.filePath };
   });
   import_electron3.ipcMain.handle("media:copyDataUrlClipboard", (_ev, dataUrl) => {
@@ -3931,7 +4223,7 @@ function registerIpcHandlers() {
     }
   });
   import_electron3.ipcMain.handle("shell:revealInFolder", (_ev, filePath) => {
-    if (filePath && import_node_fs3.default.existsSync(filePath)) {
+    if (filePath && import_node_fs4.default.existsSync(filePath)) {
       import_electron3.shell.showItemInFolder(filePath);
     }
   });
@@ -3952,7 +4244,7 @@ function registerIpcHandlers() {
       filters: [{ name: "\u97F3\u6808\u573A\u666F\u5305", extensions: ["meloscene"] }]
     });
     if (r.canceled || !r.filePath) return { saved: false, pack };
-    import_node_fs3.default.writeFileSync(r.filePath, JSON.stringify(pack, null, 2), "utf8");
+    import_node_fs4.default.writeFileSync(r.filePath, JSON.stringify(pack, null, 2), "utf8");
     return { saved: true, filePath: r.filePath, pack };
   });
   import_electron3.ipcMain.handle("scene:import", async (_ev, explicitPath) => {
@@ -3966,11 +4258,11 @@ function registerIpcHandlers() {
       if (r.canceled || r.filePaths.length === 0) return { imported: false };
       targetPath = r.filePaths[0];
     }
-    if (!targetPath || !import_node_fs3.default.existsSync(targetPath)) {
+    if (!targetPath || !import_node_fs4.default.existsSync(targetPath)) {
       return { imported: false, error: "\u6587\u4EF6\u4E0D\u5B58\u5728" };
     }
     try {
-      const pack = JSON.parse(import_node_fs3.default.readFileSync(targetPath, "utf8"));
+      const pack = JSON.parse(import_node_fs4.default.readFileSync(targetPath, "utf8"));
       const res = await callCore("scene:import", {
         pack
       });
@@ -4093,6 +4385,95 @@ function registerIpcHandlers() {
   proxy("ai:invalidateProposals", "ai:invalidateProposals", (newQueueEpoch) => ({ newQueueEpoch }));
   import_electron3.ipcMain.handle("sleepTimer:set", (_ev, config) => configureSleepTimer(config));
   import_electron3.ipcMain.handle("sleepTimer:get", () => sleepTimerState);
+  proxy("analysis:getBeatGrid", "analysis:getBeatGrid", (trackId) => ({ trackId }));
+  proxy("analysis:requestTrack", "analysis:requestTrack", (trackId, options) => ({
+    trackId,
+    ...options ?? {}
+  }));
+  proxy("analysis:getStatus", "analysis:getStatus");
+  proxy("analysis:setFfmpegPath", "analysis:setFfmpegPath", (ffmpegPath) => ({ ffmpegPath }));
+  proxy("analysis:removeModel", "analysis:removeModel", (modelId) => ({ modelId }));
+  import_electron3.ipcMain.handle(
+    "analysis:verifyOrInstallModel",
+    async (_ev, modelId, localModelPath) => {
+      let chosenPath = localModelPath;
+      if (!chosenPath && mainWindow) {
+        const res = await import_electron3.dialog.showOpenDialog(mainWindow, {
+          title: "\u9009\u62E9\u672C\u5730\u53EF\u9009 ONNX \u6A21\u578B\u6587\u4EF6\uFF08SHA-256 \u6821\u9A8C\u5B89\u88C5\uFF09",
+          properties: ["openFile"],
+          filters: [{ name: "ONNX \u6A21\u578B", extensions: ["onnx"] }]
+        });
+        if (!res.canceled && res.filePaths[0]) {
+          chosenPath = res.filePaths[0];
+        }
+      }
+      return callCore("analysis:verifyOrInstallModel", {
+        modelId,
+        localModelPath: chosenPath ?? ""
+      });
+    }
+  );
+  import_electron3.ipcMain.handle("analysis:renderPitchShift", async (_ev, trackId, semitones) => {
+    const res = await callCore("analysis:renderPitchShift", { trackId, semitones });
+    if (res.ok && res.outputPath) {
+      allowLocalFile(protocolPolicy, res.outputPath);
+      return {
+        ok: true,
+        shiftedUrl: buildLocalMediaUrl(res.outputPath, protocolPolicy.capabilityToken),
+        method: res.method,
+        message: res.message
+      };
+    }
+    return {
+      ok: res.ok,
+      method: res.method,
+      message: res.message
+    };
+  });
+  import_electron3.ipcMain.handle("hifi:getStatus", () => hifiCtrl.getStatus());
+  import_electron3.ipcMain.handle("hifi:probeMpv", async (_ev, customPath) => {
+    const settings = await callCore("settings:get");
+    const pathToUse = customPath !== void 0 ? customPath : settings.audio.hifi?.mpvPath;
+    if (customPath !== void 0) {
+      await callCore("settings:update", {
+        patch: {
+          audio: {
+            ...settings.audio,
+            hifi: {
+              ...settings.audio.hifi ?? { enabled: false, mpvPath: "", exclusiveMode: true, audioDevice: "" },
+              mpvPath: customPath
+            }
+          }
+        }
+      });
+    }
+    return hifiCtrl.probe(pathToUse);
+  });
+  import_electron3.ipcMain.handle("hifi:loadAndPlay", async (_ev, trackId, startSec) => {
+    const settings = await callCore("settings:get");
+    const resolved = await callCore(
+      "hifi:resolveTrackSource",
+      { trackId }
+    );
+    if (!resolved.ok || !resolved.sourcePathOrUrl) {
+      return {
+        ...hifiCtrl.getStatus(),
+        active: false,
+        lastError: resolved.error || "\u65E0\u6CD5\u89E3\u6790 Hi-Fi \u97F3\u6E90\u8DEF\u5F84"
+      };
+    }
+    return hifiCtrl.loadAndPlay({
+      sourcePathOrUrl: resolved.sourcePathOrUrl,
+      startSec,
+      customMpvPath: settings.audio.hifi?.mpvPath || null,
+      exclusiveMode: settings.audio.hifi?.exclusiveMode ?? true,
+      audioDevice: settings.audio.hifi?.audioDevice || null
+    });
+  });
+  import_electron3.ipcMain.handle(
+    "hifi:command",
+    (_ev, command, value) => hifiCtrl.command(command, value)
+  );
 }
 import_electron3.app.on("child-process-gone", (_ev, details) => {
   if (isQuitting) return;
@@ -4188,6 +4569,11 @@ import_electron3.app.whenReady().then(async () => {
       broadcastToMain("system:powerState", { suspended: false });
     }
   });
+  hifiCtrl = new HiFiMpvController({
+    onClock: (ev) => broadcastToMain("hifi:clock", ev),
+    onStatus: (st) => broadcastToMain("hifi:status", st),
+    onTrackEnded: () => broadcastToMain("hifi:ended", {})
+  });
   registerIpcHandlers();
   await detectGpuCapabilities();
   await spawnCoreService();
@@ -4198,10 +4584,12 @@ import_electron3.app.whenReady().then(async () => {
   const settings = await callCore("settings:get");
   nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
   desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
+  hifiCtrl.probe(settings.audio.hifi?.mpvPath || null);
 });
 import_electron3.app.on("before-quit", async () => {
   isQuitting = true;
   if (sleepTimerHandle) clearTimeout(sleepTimerHandle);
+  hifiCtrl?.stop();
   nativeCtrl?.dispose();
   if (coreProc) {
     try {
