@@ -1155,6 +1155,263 @@ var import_node_fs3 = __toESM(require("node:fs"), 1);
 var import_node_path3 = __toESM(require("node:path"), 1);
 var import_electron3 = require("electron");
 
+// ../../packages/shared/dist/stage-modes.js
+var LEGACY_SPATIAL_MODE_IDS = [
+  "nebula_vortex",
+  "blackhole_accretion",
+  "cover_particles",
+  "star_waterfall",
+  "lyric_dissolve",
+  "astrolabe_clock",
+  "kinetic_editorial",
+  "quantum_sphere",
+  "dna_helix",
+  "aurora_ribbon",
+  "cyber_cube",
+  "tidal_ring",
+  "sound_contour"
+];
+var NEW_V15_STAGE_MODE_IDS = [
+  "rain_pane",
+  "tide_editorial",
+  "echo_scroll",
+  "duet_dialogue",
+  "orbit_ring",
+  "minimal_still"
+];
+var BUILTIN_STAGE_MODE_IDS = [
+  ...LEGACY_SPATIAL_MODE_IDS,
+  ...NEW_V15_STAGE_MODE_IDS
+];
+var DEFAULT_STAGE_MODE_TUNING = {
+  intensity: 1,
+  density: 1,
+  glow: 1,
+  speed: 1,
+  blur: 1,
+  fontScale: 1
+};
+var BUILTIN_STAGE_MODE_META = [
+  // ---- Original 13 3D & Typography PV Modes (100% Backwards-Compatible) ----
+  {
+    id: "nebula_vortex",
+    name: "\u661F\u4E91\u6F29\u6DA1",
+    sub: "\u4E09\u81C2\u938F\u91D1\u661F\u6D77",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "blackhole_accretion",
+    name: "\u9ED1\u6D1E\u5438\u79EF\u76D8",
+    sub: "\u89C6\u754C\u5149\u73AF\u4E0E\u5F15\u529B\u900F\u955C",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "cover_particles",
+    name: "\u5C01\u9762\u6D6E\u96D5",
+    sub: "\u4E13\u8F91\u5C01\u9762 3D \u5FAE\u7C92\u58F0\u6D6A",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "star_waterfall",
+    name: "\u4E09\u4F53\u4E09\u65E5",
+    sub: "\u4E09\u65E5\u51CC\u7A7A\u5F15\u529B\u73AF\u7ED5",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "lyric_dissolve",
+    name: "\u8BCD\u7C92\u6D88\u6563",
+    sub: "\u7EAF\u6B4C\u8BCD 3D \u5FAE\u7C92\u805A\u5408\u6D88\u6563",
+    category: "typography_pv",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "astrolabe_clock",
+    name: "\u65F6\u8BA1\u661F\u76D8",
+    sub: "\u7CBE\u5BC6\u661F\u76D8\u5C01\u9762 \xB7 \u6307\u9488\u6B4C\u8BCD",
+    category: "typography_pv",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "kinetic_editorial",
+    name: "\u6D6E\u5149\u8F9E\u5883",
+    sub: "\u6587\u5B57 PV \u827A\u672F\u6392\u7248 \xB7 \u58F0\u5F8B\u5DE8\u5E55",
+    category: "typography_pv",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "quantum_sphere",
+    name: "\u91CF\u5B50\u7403\u4F53",
+    sub: "\u8C10\u632F\u7403\u58F3\u4E0E\u80FD\u7EA7\u73AF",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "dna_helix",
+    name: "\u53CC\u87BA\u65CB\u661F\u94FE",
+    sub: "3D \u91CF\u5B50\u751F\u547D\u87BA\u65CB",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "aurora_ribbon",
+    name: "\u6781\u5149\u4E1D\u5E26",
+    sub: "\u6D41\u52A8\u5149\u5E55\u4E1D\u7EF8",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "cyber_cube",
+    name: "\u8D85\u7ACB\u65B9\u77E9\u9635",
+    sub: "\u56DB\u7EF4\u5D4C\u5957\u6676\u683C\u4E0E\u5149\u6838",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "tidal_ring",
+    name: "\u661F\u73AF\u8F68\u9053",
+    sub: "\u571F\u661F\u6838\u4E0E\u4E09\u5C42\u5C18\u73AF",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "sound_contour",
+    name: "\u58F0\u6CE2\u5730\u5F62",
+    sub: "FFT 3D \u53D1\u5149\u6CE2\u6D6A\u6D77",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  // ---- 6 Brand-New Clean-Room Original Modes (Sprint 1 v1.5) ----
+  {
+    id: "rain_pane",
+    name: "\u96E8\u7A97\u624B\u7B3A",
+    sub: "\u96E8\u6EF4\u6298\u5C04\u73BB\u7483 \xB7 \u6D77\u6E2F\u6563\u666F\u7B14\u89E6",
+    category: "atmospheric",
+    engine: "webgl_shader",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    isNewInV15: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, blur: 1.15 }
+  },
+  {
+    id: "tide_editorial",
+    name: "\u6F6E\u6C50\u8BD7\u7A3F",
+    sub: "\u51FA\u7248\u7EA7\u7F51\u683C \xB7 \u9542\u7A7A\u5DE8\u5B57\u7FFB\u9875",
+    category: "typography_pv",
+    engine: "canvas2d",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    isNewInV15: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, fontScale: 1.08 }
+  },
+  {
+    id: "echo_scroll",
+    name: "\u6D41\u5149\u53E0\u5F71",
+    sub: "\u591A\u666F\u6DF1\u5806\u53E0 \xB7 \u67D4\u7126\u955C\u5934\u8FFD\u8E2A",
+    category: "typography_pv",
+    engine: "canvas2d",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    isNewInV15: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, blur: 1.1 }
+  },
+  {
+    id: "duet_dialogue",
+    name: "\u53CC\u58F0\u5BF9\u767D",
+    sub: "\u89D2\u8272\u548C\u58F0\u8BC6\u522B \xB7 \u5DE6\u53F3\u6DB2\u6001\u6C14\u6CE1",
+    category: "typography_pv",
+    engine: "dom_glass",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    isNewInV15: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "orbit_ring",
+    name: "\u661F\u8F68\u73AF\u8BCD",
+    sub: "3D \u900F\u660E\u661F\u73AF \xB7 \u7EB5\u6DF1\u73AF\u7ED5\u63A8\u8FDB",
+    category: "spatial_3d",
+    engine: "three_spatial",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: true,
+    isNewInV15: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING }
+  },
+  {
+    id: "minimal_still",
+    name: "\u9759\u8C27\u6781\u7B80",
+    sub: "\u96F6\u52A8\u6548\u6781\u7701\u7535 \xB7 \u7EAF\u7CB9\u5C45\u4E2D\u8BD7\u884C",
+    category: "minimal",
+    engine: "dom_glass",
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    isNewInV15: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, speed: 0.2, glow: 0.65 }
+  }
+];
+var BUILTIN_SET = new Set(BUILTIN_STAGE_MODE_IDS);
+
 // ../../packages/shared/dist/constants.js
 var LOCAL_PROTOCOL_SCHEME = "meloharbor-local";
 
@@ -3778,6 +4035,16 @@ function registerIpcHandlers() {
   proxy("lyrics:searchOnlineAndSave", "lyrics:searchOnlineAndSave", (trackId, query) => ({
     trackId,
     query
+  }));
+  proxy("lyrics:getTrackPrefs", "lyrics:getTrackPrefs", (trackId) => ({ trackId }));
+  proxy("lyrics:saveTrackPrefs", "lyrics:saveTrackPrefs", (trackId, patch) => ({
+    trackId,
+    ...patch ?? {}
+  }));
+  proxy("theme:getForTrack", "theme:getForTrack", (trackId) => ({ trackId }));
+  proxy("theme:generateForTrack", "theme:generateForTrack", (trackId, options) => ({
+    trackId,
+    ...options ?? {}
   }));
   proxy("wallpaperEngine:scan", "wallpaperEngine:scan", (customRoot) => ({ customRoot }));
   proxy("provider:getAccounts", "provider:getAccounts");

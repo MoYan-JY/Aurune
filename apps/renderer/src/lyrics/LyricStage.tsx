@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
   ChevronDown,
@@ -13,12 +13,13 @@ import {
   Repeat,
   RotateCcw,
   Search,
+  Sliders,
   Sparkles,
 } from 'lucide-react';
 import type { SpatialInteractionMode } from '@meloharbor/shared';
+import { STAGE_MODE_MANIFEST } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { isWebGL3DLyricsActive } from '../stage/StageBackdrop';
-import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 
 const INTERACTION_CYCLE: SpatialInteractionMode[] = ['split', 'linked', 'particles_only'];
 const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
@@ -36,7 +37,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const lyrics = usePlayerStore((s) => s.lyrics);
-  const positionSec = usePlayerStore((s) => s.positionSec);
+  const activeIdx = usePlayerStore((s) => s.activeLyricIndex);
+  const isChorusActive = usePlayerStore((s) => s.isChorusActive);
+  const trackLyricOffsetMs = usePlayerStore((s) => s.trackLyricOffsetMs);
   const playing = usePlayerStore((s) => s.playing);
   const visual = usePlayerStore((s) => s.settings.visual);
   const loopA = usePlayerStore((s) => s.loopA);
@@ -44,10 +47,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
   const seekTo = usePlayerStore((s) => s.seekTo);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
+  const adjustTrackLyricOffset = usePlayerStore((s) => s.adjustTrackLyricOffset);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const pickCurrentTrackCover = usePlayerStore((s) => s.pickCurrentTrackCover);
   const toggleAbLoopPoint = usePlayerStore((s) => s.toggleAbLoopPoint);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
+  const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
   const setStageDirectoryOpen = usePlayerStore((s) => s.setStageDirectoryOpen);
@@ -58,18 +63,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const activeDomLineRef = useRef<HTMLButtonElement | null>(null);
 
-  const offsetTotalMs = (lyrics?.offsetMs ?? 0) + visual.lyricOffsetMs;
-  const effectiveMs = positionSec * 1000 - offsetTotalMs;
-
-  const activeIdx = useMemo(() => {
-    if (!lyrics || lyrics.lines.length === 0) return -1;
-    let idx = -1;
-    for (let i = 0; i < lyrics.lines.length; i++) {
-      if (lyrics.lines[i].startMs <= effectiveMs) idx = i;
-      else break;
-    }
-    return idx;
-  }, [lyrics, effectiveMs]);
+  const offsetTotalMs = (lyrics?.offsetMs ?? 0) + visual.lyricOffsetMs + trackLyricOffsetMs;
 
   // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
   const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);
@@ -111,13 +105,15 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
       : null;
 
   const currentPresetMeta =
-    SPATIAL_PRESET_CATALOG.find((p) => p.id === visual.startidePreset) ?? SPATIAL_PRESET_CATALOG[0];
+    STAGE_MODE_MANIFEST.find((p) => p.id === visual.startidePreset) ?? STAGE_MODE_MANIFEST[0];
 
   return (
     <div
       data-testid="lyric-stage"
       data-layout={visual.stageLayout}
       data-lyrics-3d={lyricsRenderedInWebGL3D ? 'true' : 'false'}
+      data-active-lyric-index={activeIdx}
+      data-chorus-active={isChorusActive ? 'true' : 'false'}
       style={{
         position: 'relative',
         width: '100%',
@@ -144,7 +140,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             {nextLine?.text || ''}
           </div>
 
-          {/* Crisp Top Hint Pill showing active interaction mode */}
+          {/* Crisp Top Hint Pill showing active interaction mode (only on interactive Three.js 3D stages!) */}
+          {currentPresetMeta.engine === 'three_spatial' && (
           <div
             data-stage-ui="true"
             className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
@@ -177,11 +174,14 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               <RotateCcw size={10} /> 回正
             </button>
           </div>
+          )}
 
           {/* In Right-Side 3D Vinyl mode, offer a subtle hoverable "更换封面" pill below the right 3D cover */}
           {visual.stageLayout === 'vinyl' &&
+            currentPresetMeta.engine === 'three_spatial' &&
             visual.startidePreset !== 'astrolabe_clock' &&
-            visual.startidePreset !== 'kinetic_editorial' && (
+            visual.startidePreset !== 'kinetic_editorial' &&
+            visual.startidePreset !== 'orbit_ring' && (
             <div
               data-stage-ui="true"
               className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
@@ -538,7 +538,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     zIndex: 80,
                   }}
                 >
-                  {SPATIAL_PRESET_CATALOG.map((p) => (
+                  {STAGE_MODE_MANIFEST.map((p) => (
                     <button
                       key={p.id}
                       data-testid={`stage-preset-${p.id}`}
@@ -549,7 +549,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                         setPresetMenuOpen(false);
                       }}
                     >
-                      <span style={{ fontSize: 12, fontWeight: 600 }}>{p.name}</span>
+                      <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        {p.name}
+                        {p.isNewInV15 && (
+                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
+                        )}
+                      </span>
                       <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{p.sub}</span>
                     </button>
                   ))}
@@ -687,16 +692,16 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         <button
           className="mh-btn mh-btn-ghost"
           style={{ padding: '4px 6px', fontSize: 11 }}
-          onClick={() => void updateVisualSettings({ lyricOffsetMs: visual.lyricOffsetMs - 200 })}
-          title="歌词提前 0.2s"
+          onClick={() => void adjustTrackLyricOffset(-200)}
+          title="当前曲目歌词提前 0.2s（单曲持久化）"
         >
           -0.2s
         </button>
         <button
           className="mh-btn mh-btn-ghost"
           style={{ padding: '4px 6px', fontSize: 11 }}
-          onClick={() => void updateVisualSettings({ lyricOffsetMs: visual.lyricOffsetMs + 200 })}
-          title="歌词延后 0.2s"
+          onClick={() => void adjustTrackLyricOffset(200)}
+          title="当前曲目歌词延后 0.2s（单曲持久化）"
         >
           +0.2s
         </button>
@@ -717,6 +722,15 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             <Search size={13} /> 补词
           </button>
         )}
+        <button
+          data-testid="stage-workbench-btn"
+          className="mh-btn mh-btn-ghost"
+          style={{ padding: '4px 8px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
+          onClick={() => setStageWorkbenchOpen(true)}
+          title="打开视觉调参实验台（19 套引擎精细调参、语境模拟与 .meloscene 导出）"
+        >
+          <Sliders size={13} color="var(--mh-accent)" /> 实验台
+        </button>
         <button
           data-testid="stage-poster-btn"
           className="mh-btn mh-btn-ghost"

@@ -51,6 +51,7 @@ export const ScenePanel: React.FC = () => {
   const toggleDesktopLyricsLock = usePlayerStore((s) => s.toggleDesktopLyricsLock);
   const toggleMiniCapsule = usePlayerStore((s) => s.toggleMiniCapsule);
   const setPerfHudOpen = usePlayerStore((s) => s.setPerfHudOpen);
+  const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<PanelTab>('visual');
@@ -165,8 +166,21 @@ export const ScenePanel: React.FC = () => {
               {(visual.scene === 'startide' || (visual.scene === 'harbor' && visual.overlayParticlesOnCustom)) && (
                 <>
                   <div>
-                    <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
-                      3D 空间粒子与文字 PV 形态（共 13 种，实时平滑形变）
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                      <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                        空间舞台与词境引擎（共 {SPATIAL_PRESET_CATALOG.length} 套）
+                      </span>
+                      <button
+                        data-testid="panel-open-workbench-btn"
+                        className="mh-btn mh-btn-gold"
+                        style={{ fontSize: 10.5, padding: '3px 9px' }}
+                        onClick={() => {
+                          setOpen(false);
+                          setStageWorkbenchOpen(true);
+                        }}
+                      >
+                        <Sliders size={11} /> 调参实验台
+                      </button>
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5 }}>
                       {SPATIAL_PRESET_CATALOG.map((p) => (

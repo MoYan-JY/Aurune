@@ -19,6 +19,7 @@ import {
   LibraryScanner,
   LibrarySearchIndex,
   autoParseLyrics,
+  findSidecarLyricFile,
   getDefaultV0SessionPath,
   loadLyricsFromFile,
   parseV0SessionXml,
@@ -34,7 +35,7 @@ import {
   type ProviderCredential,
   type ProviderHttpResponse,
 } from '@meloharbor/providers';
-import { AiDjService } from '@meloharbor/ai-dj';
+import { AiDjService, generateTrackMoodTheme } from '@meloharbor/ai-dj';
 
 interface ParentPortLike {
   on(event: 'message', listener: (ev: { data: unknown }) => void): void;
@@ -687,8 +688,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       }
 
       if (track.filePath) {
-        const sibling = track.filePath.replace(/\.[^.]+$/, '.lrc');
-        if (fs.existsSync(sibling)) {
+        const sibling = findSidecarLyricFile(track.filePath);
+        if (sibling) {
           return loadLyricsFromFile(sibling);
         }
       }
@@ -768,6 +769,65 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const parsed = autoParseLyrics(found.rawLrc);
       parsed.sourceLabel = found.sourceLabel;
       return { saved: true, lyrics: parsed, savedPath, message: `已保存歌词至 ${path.basename(savedPath)}` };
+    }
+
+    case 'lyrics:getTrackPrefs':
+      return db.getTrackLyricPrefs(String(params.trackId));
+
+    case 'lyrics:saveTrackPrefs':
+      return db.saveTrackLyricPrefs(String(params.trackId), {
+        offsetMs: Number(params.offsetMs ?? 0),
+        preferredSource:
+          params.preferredSource !== undefined
+            ? (params.preferredSource as string | null)
+            : undefined,
+      });
+
+    // ---- AI Mood Theme (T1.4) ----
+    case 'theme:getForTrack':
+      return db.getTrackTheme(String(params.trackId));
+
+    case 'theme:generateForTrack': {
+      const trackId = String(params.trackId);
+      const force = Boolean(params.force);
+      const fallbackAccentHex =
+        typeof params.fallbackAccent === 'string'
+          ? params.fallbackAccent
+          : typeof params.fallbackAccentHex === 'string'
+            ? params.fallbackAccentHex
+            : null;
+      const lyricSampleOverride =
+        typeof params.lyricSample === 'string' ? params.lyricSample : undefined;
+
+      if (!force) {
+        const cached = db.getTrackTheme(trackId);
+        if (cached) return cached;
+      }
+
+      const track = db.getTrackById(trackId);
+      if (!track) return null;
+
+      let lyricSample = lyricSampleOverride;
+      if (!lyricSample) {
+        const loaded = (await handleRpc('lyrics:loadForTrack', { trackId })) as ParsedLyrics | null;
+        if (loaded?.lines?.length) {
+          lyricSample = loaded.lines
+            .slice(0, 14)
+            .map((l) => l.text)
+            .join('\n');
+        }
+      }
+
+      const settings = db.getSettings();
+      const apiKey = await callMain<string | null>('vault:getAiKey');
+      const generated = await generateTrackMoodTheme({
+        track,
+        lyricSample,
+        config: settings.ai,
+        apiKey,
+        fallbackAccentHex,
+      });
+      return db.saveTrackTheme(generated);
     }
 
     // ---- Wallpaper Engine ----

@@ -1,3 +1,5 @@
+import type { BuiltinStageModeId, StageModeTuning } from './stage-modes.js';
+
 export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq' | 'qishui';
 export type ProviderId = 'netease' | 'kugou' | 'qq' | 'qishui';
 
@@ -83,20 +85,7 @@ export interface AcousticProfile {
 }
 
 export type SceneId = 'startide' | 'silk' | 'darkroom' | 'harbor';
-export type StartidePreset =
-  | 'nebula_vortex'
-  | 'quantum_sphere'
-  | 'dna_helix'
-  | 'aurora_ribbon'
-  | 'blackhole_accretion'
-  | 'star_waterfall'
-  | 'cyber_cube'
-  | 'tidal_ring'
-  | 'sound_contour'
-  | 'cover_particles'
-  | 'lyric_dissolve'
-  | 'astrolabe_clock'
-  | 'kinetic_editorial';
+export type StartidePreset = BuiltinStageModeId;
 export type StageLayout = 'panoramic' | 'vinyl';
 export type SpatialInteractionMode = 'split' | 'linked' | 'particles_only';
 export type QualityTier = 'ultra' | 'balanced' | 'eco' | 'still';
@@ -158,6 +147,11 @@ export interface VisualSettings {
   glassDispersion: boolean;
   adaptiveSmoke: boolean;
   adaptiveCoverAccent?: boolean;
+  weatherSyncEnabled?: boolean;
+  chorusIgnitionEnabled?: boolean;
+  randomModePerSong?: boolean;
+  aiThemeEnabled?: boolean;
+  modeTunings?: Partial<Record<string, Partial<StageModeTuning>>>;
   themeAccent: string; // Default Black-Gold '#e6c37a', customizable by user
   glassOpacity: number; // 0..0.45 transparent glass tint opacity
   glassBlur: number; // 0..40 px glass optical blur
@@ -248,14 +242,52 @@ export interface LyricLine {
   translation?: string;
   romaji?: string;
   words?: LyricWord[];
+  kind?: 'lyric' | 'credit' | 'interlude';
+  role?: 'lead' | 'bg' | 'duet_a' | 'duet_b';
+  speaker?: string;
+  isChorus?: boolean;
+  chorusOrigin?: 'source_tag' | 'section_marker' | 'repetition_cluster';
+  bgText?: string;
 }
 
 export interface ParsedLyrics {
-  format: 'lrc' | 'yrc' | 'krc' | 'qrc' | 'plain';
+  format: 'lrc' | 'yrc' | 'krc' | 'qrc' | 'ttml' | 'vtt' | 'plain';
   offsetMs: number;
   lines: LyricLine[];
+  credits?: string[];
+  hasChorus?: boolean;
   sourceLabel?: string;
   raw?: string;
+}
+
+export interface TrackLyricPrefs {
+  trackId: string;
+  offsetMs: number;
+  preferredSource?: string | null;
+  updatedAt: string;
+}
+
+export interface TrackThemePalette {
+  accent: string;
+  accentSoft: string;
+  bgPrimary: string;
+  bgSecondary: string;
+  textPrimary: string;
+  textSecondary: string;
+  wordGradientFrom: string;
+  wordGradientTo: string;
+  contrastRatio: number;
+}
+
+export interface TrackMoodTheme {
+  trackId: string;
+  moodLabel: string;
+  poetLine?: string;
+  dark: TrackThemePalette;
+  light: TrackThemePalette;
+  source: 'ai_llm' | 'cover_fallback' | 'rule_fallback';
+  modelUsed?: string;
+  generatedAt: string;
 }
 
 export interface WallpaperEngineItem {

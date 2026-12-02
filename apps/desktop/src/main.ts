@@ -952,6 +952,17 @@ function registerIpcHandlers(): void {
     trackId,
     query,
   }));
+  proxy('lyrics:getTrackPrefs', 'lyrics:getTrackPrefs', (trackId) => ({ trackId }));
+  proxy('lyrics:saveTrackPrefs', 'lyrics:saveTrackPrefs', (trackId, patch) => ({
+    trackId,
+    ...((patch as Record<string, unknown>) ?? {}),
+  }));
+
+  proxy('theme:getForTrack', 'theme:getForTrack', (trackId) => ({ trackId }));
+  proxy('theme:generateForTrack', 'theme:generateForTrack', (trackId, options) => ({
+    trackId,
+    ...((options as Record<string, unknown>) ?? {}),
+  }));
 
   proxy('wallpaperEngine:scan', 'wallpaperEngine:scan', (customRoot) => ({ customRoot }));
 
