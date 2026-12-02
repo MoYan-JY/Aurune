@@ -1,6 +1,9 @@
-import type { AcousticProfile, AudioSettings, Track } from '@meloharbor/shared';
-import { EQ_FREQUENCIES } from '@meloharbor/shared';
+import type { AcousticProfile, AudioSettings, Track, TrackBeatGrid } from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES } from '@meloharbor/shared';
 import { playbackClock } from './playbackClock';
+import { planAutomixTransition, type AutomixTransitionPlan } from './automixPlanner';
+import { createStemMixerNode } from './StemMixerWorklet';
+import { SoundscapeMixer } from './SoundscapeMixer';
 
 export interface RealtimeAudioMetrics {
   bass: number; // 0..1
@@ -22,10 +25,23 @@ export interface AudioDeckCallbacks {
 interface DeckNodes {
   audio: HTMLAudioElement;
   source: MediaElementAudioSourceNode;
+  lowCut: BiquadFilterNode; // High-pass for DJ Bass Swap (default 20Hz transparent)
+  highCut: BiquadFilterNode; // Low-pass filter (default 20000Hz transparent)
   gain: GainNode;
   track: Track | null;
   url: string | null;
   epoch: number;
+}
+
+function setPreservesPitch(audio: HTMLAudioElement, preserve: boolean): void {
+  const el = audio as HTMLAudioElement & {
+    preservesPitch?: boolean;
+    mozPreservesPitch?: boolean;
+    webkitPreservesPitch?: boolean;
+  };
+  el.preservesPitch = preserve;
+  el.mozPreservesPitch = preserve;
+  el.webkitPreservesPitch = preserve;
 }
 
 /**
@@ -51,17 +67,24 @@ export class AudioCraftEngine {
   private activeDeckIdx: 0 | 1 = 0;
 
   private replayGainNode: GainNode | null = null;
+  private stemMixerNode: AudioWorkletNode | null = null;
+  private soundscapeMixer: SoundscapeMixer | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private masterGainNode: GainNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private analyserNode: AnalyserNode | null = null;
   private freqBins: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(1024));
 
-  // Sample-accurate WebAudio buffer bridge for true 0ms live-album gapless handoff
+  // Sample-accurate WebAudio buffer bridge & AutoMix 2.0 Beat Grids
+  private currentBeatGrid: TrackBeatGrid | null = null;
   private preloadedGaplessTrack: Track | null = null;
   private preloadedGaplessUrl: string | null = null;
   private preloadedGaplessProfile: AcousticProfile | null = null;
+  private preloadedBeatGrid: TrackBeatGrid | null = null;
   private gaplessArmed = false;
+  private lastAutomixPlan: AutomixTransitionPlan | null = null;
+  private pitchFallbackRatio = 1;
+  private stemGenCounter = 1;
 
   // Separate non-disruptive 15s AI preview audio
   private previewAudio: HTMLAudioElement | null = null;
@@ -133,28 +156,58 @@ export class AudioCraftEngine {
     this.analyserNode = analyser;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-    // Chain: ReplayGain -> EQ[0..9] -> MasterGain -> Limiter -> Analyser -> Destination
+    // Chain: ReplayGain -> [StemMixerWorklet spliced async] -> EQ[0..9] -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
+    const soundscapeInitial = this.settings.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
+    const soundscape = new SoundscapeMixer(ctx, limiter, soundscapeInitial);
+    this.soundscapeMixer = soundscape;
+
     let prev: AudioNode = replayGain;
     for (const f of filters) {
       prev.connect(f);
       prev = f;
     }
-    prev.connect(masterGain);
+    prev.connect(soundscape.musicInput);
+    soundscape.musicOutput.connect(masterGain);
     masterGain.connect(limiter);
     limiter.connect(analyser);
     analyser.connect(ctx.destination);
+
+    // Async splice AudioWorklet StemMixer right after ReplayGain without blocking playback start
+    void createStemMixerNode(ctx).then((node) => {
+      if (!node || !this.ctx || !this.replayGainNode || this.eqFilters.length === 0) return;
+      try {
+        this.replayGainNode.disconnect(this.eqFilters[0]);
+        this.replayGainNode.connect(node);
+        node.connect(this.eqFilters[0]);
+        this.stemMixerNode = node;
+        this.pushStemConfigToWorklet();
+      } catch {
+        // Fallback: keep direct replayGain -> EQ connection intact
+      }
+    });
 
     const makeDeck = (deckIndex: 0 | 1): DeckNodes => {
       const audio = new Audio();
       audio.crossOrigin = 'anonymous';
       audio.preload = 'auto';
+      setPreservesPitch(audio, true);
       const source = ctx.createMediaElementSource(audio);
+      const lowCut = ctx.createBiquadFilter();
+      lowCut.type = 'highpass';
+      lowCut.frequency.value = 20;
+      lowCut.Q.value = 0.707;
+      const highCut = ctx.createBiquadFilter();
+      highCut.type = 'lowpass';
+      highCut.frequency.value = 20000;
+      highCut.Q.value = 0.707;
       const gain = ctx.createGain();
       gain.gain.value = deckIndex === 0 ? 1 : 0;
-      source.connect(gain);
+      source.connect(lowCut);
+      lowCut.connect(highCut);
+      highCut.connect(gain);
       gain.connect(replayGain);
 
-      const deck: DeckNodes = { audio, source, gain, track: null, url: null, epoch: 0 };
+      const deck: DeckNodes = { audio, source, lowCut, highCut, gain, track: null, url: null, epoch: 0 };
 
       audio.addEventListener('ended', () => {
         if (deckIndex !== this.activeDeckIdx) return;
@@ -176,6 +229,78 @@ export class AudioCraftEngine {
       void this.setOutputDevice(this.settings.outputDeviceId);
     }
     this.startClockLoop();
+  }
+
+  private pushStemConfigToWorklet(): void {
+    if (!this.stemMixerNode) return;
+    const stem = this.settings.stemMixer ?? DEFAULT_APP_SETTINGS.audio.stemMixer!;
+    this.stemMixerNode.port.postMessage({
+      type: 'setConfig',
+      enabled: Boolean(stem.enabled),
+      gains: stem.gains,
+    });
+  }
+
+  private bumpStemGeneration(): void {
+    if (!this.stemMixerNode) return;
+    this.stemGenCounter += 1;
+    this.stemMixerNode.port.postMessage({
+      type: 'bumpGen',
+      gen: this.stemGenCounter,
+    });
+  }
+
+  public setCurrentBeatGrid(grid: TrackBeatGrid | null): void {
+    this.currentBeatGrid = grid;
+  }
+
+  public getLastAutomixPlan(): AutomixTransitionPlan | null {
+    return this.lastAutomixPlan;
+  }
+
+  /**
+   * E5 Practice/Pitch Workshop: hot-swaps active deck audio URL with FFmpeg librubberband
+   * pitch-shifted WAV while preserving exact playback position and play state.
+   */
+  public async applyPitchShiftedUrl(url: string): Promise<void> {
+    const deck = this.getActiveDeck();
+    if (!deck || !deck.track) return;
+    const wasPlaying = !deck.audio.paused && !deck.audio.ended;
+    const savedPos = deck.audio.currentTime || 0;
+    this.pitchFallbackRatio = 1;
+    setPreservesPitch(deck.audio, true);
+    deck.url = url;
+    deck.audio.src = url;
+    deck.audio.playbackRate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
+    deck.audio.load();
+    this.bumpStemGeneration();
+    await new Promise<void>((resolve) => {
+      const done = () => resolve();
+      deck.audio.addEventListener('loadedmetadata', done, { once: true });
+      setTimeout(done, 800);
+    });
+    if (savedPos > 0.05) {
+      const dur = deck.audio.duration;
+      deck.audio.currentTime = Number.isFinite(dur) && dur > 0 ? Math.min(savedPos, Math.max(0, dur - 0.25)) : savedPos;
+    }
+    if (wasPlaying) {
+      await deck.audio.play().catch(() => {});
+    }
+  }
+
+  /**
+   * Pure frontend pitch fallback when FFmpeg librubberband isn't applicable (e.g. online streams):
+   * Shifts pitch by semitones while resetting preservesPitch=true immediately when semitones == 0.
+   */
+  public applyPitchFallbackSemitones(semitones: number): void {
+    const clamped = Math.max(-6, Math.min(6, semitones));
+    this.pitchFallbackRatio = clamped === 0 ? 1 : Math.pow(2, clamped / 12);
+    if (!this.decks) return;
+    const baseRate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
+    for (const d of this.decks) {
+      setPreservesPitch(d.audio, clamped === 0);
+      d.audio.playbackRate = Math.max(0.5, Math.min(2.0, baseRate * this.pitchFallbackRatio));
+    }
   }
 
   private getActiveDeck(): DeckNodes | null {
@@ -257,8 +382,10 @@ export class AudioCraftEngine {
           newDeck.audio.pause();
           return epoch;
         }
+        this.soundscapeMixer?.setMusicPlaying(true);
         this.callbacks.onPlaybackStateChange(true);
       } catch {
+        this.soundscapeMixer?.setMusicPlaying(false);
         this.callbacks.onPlaybackStateChange(false);
       }
     } else {
@@ -281,11 +408,14 @@ export class AudioCraftEngine {
             deck.audio.pause();
             return epoch;
           }
+          this.soundscapeMixer?.setMusicPlaying(true);
           this.callbacks.onPlaybackStateChange(true);
         } catch {
+          this.soundscapeMixer?.setMusicPlaying(false);
           this.callbacks.onPlaybackStateChange(false);
         }
       } else {
+        this.soundscapeMixer?.setMusicPlaying(false);
         this.callbacks.onPlaybackStateChange(false);
       }
     }
@@ -304,9 +434,19 @@ export class AudioCraftEngine {
     deck.track = track;
     deck.url = url;
     deck.epoch = epoch;
+    this.pitchFallbackRatio = 1;
+    setPreservesPitch(deck.audio, true);
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      deck.lowCut.frequency.cancelScheduledValues(now);
+      deck.lowCut.frequency.setValueAtTime(20, now);
+      deck.highCut.frequency.cancelScheduledValues(now);
+      deck.highCut.frequency.setValueAtTime(20000, now);
+    }
     deck.audio.src = url;
-    deck.audio.playbackRate = this.settings.playbackRate;
+    deck.audio.playbackRate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
     deck.audio.load();
+    this.bumpStemGeneration();
     if (startPositionSec > 0.05) {
       const seekOnce = () => {
         if (deck.epoch !== this.playbackEpoch) return;
@@ -323,16 +463,18 @@ export class AudioCraftEngine {
 
   /**
    * Pre-arms standby Deck B with the next track for true 0ms Gapless album transition
-   * (or smooth AutoMix crossfade before track end).
+   * (or four-state real-beat AutoMix 2.0 crossfade before track end).
    */
   public preloadNextTrack(
     nextTrack: Track | null,
     nextUrl: string | null,
-    profile?: AcousticProfile | null
+    profile?: AcousticProfile | null,
+    beatGrid?: TrackBeatGrid | null
   ): void {
     this.preloadedGaplessTrack = nextTrack;
     this.preloadedGaplessUrl = nextUrl;
     this.preloadedGaplessProfile = profile ?? null;
+    this.preloadedBeatGrid = beatGrid ?? null;
     this.gaplessArmed = false;
 
     const standby = this.getStandbyDeck();
@@ -345,8 +487,9 @@ export class AudioCraftEngine {
     standby.track = nextTrack;
     standby.url = nextUrl;
     standby.epoch = -1; // Standby marker
+    setPreservesPitch(standby.audio, true);
     standby.audio.src = nextUrl;
-    standby.audio.playbackRate = this.settings.playbackRate;
+    standby.audio.playbackRate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
     standby.audio.load();
     this.gaplessArmed = true;
   }
@@ -360,23 +503,30 @@ export class AudioCraftEngine {
     return a.album === b.album && a.artist === b.artist;
   }
 
-  private triggerGaplessOrCrossfadeHandoff(isGapless: boolean): void {
+  private triggerGaplessOrCrossfadeHandoff(isGapless: boolean, plan?: AutomixTransitionPlan): void {
     if (this.crossfadeInProgress || !this.decks || !this.ctx || !this.preloadedGaplessTrack) return;
     const oldDeck = this.getActiveDeck()!;
     const nextIdx: 0 | 1 = this.activeDeckIdx === 0 ? 1 : 0;
     const nextDeck = this.decks[nextIdx];
     const nextTrack = this.preloadedGaplessTrack;
     const nextProfile = this.preloadedGaplessProfile;
+    const nextBeatGrid = this.preloadedBeatGrid;
 
     this.crossfadeInProgress = true;
     const newEpoch = ++this.playbackEpoch;
     this.activeDeckIdx = nextIdx;
     nextDeck.epoch = newEpoch;
-    nextDeck.audio.currentTime = 0;
+    nextDeck.audio.currentTime = plan ? Math.max(0, plan.entryOffsetSec) : 0;
+    setPreservesPitch(nextDeck.audio, true);
+    setPreservesPitch(oldDeck.audio, true);
 
     const now = this.ctx.currentTime;
+    const baseRate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
+
     if (isGapless) {
       // Sample-tight 18ms micro-crossfade stitch at exact end eliminates DC click with 0ms silence gap!
+      nextDeck.lowCut.frequency.setValueAtTime(20, now);
+      oldDeck.lowCut.frequency.setValueAtTime(20, now);
       nextDeck.gain.gain.cancelScheduledValues(now);
       nextDeck.gain.gain.setValueAtTime(0.001, now);
       nextDeck.gain.gain.linearRampToValueAtTime(1.0, now + 0.018);
@@ -389,8 +539,93 @@ export class AudioCraftEngine {
         oldDeck.audio.currentTime = 0;
         this.crossfadeInProgress = false;
       }, 60);
+    } else if (plan && this.settings.autoMixEnabled) {
+      this.lastAutomixPlan = plan;
+      const fadeSec = Math.max(0.04, plan.durationSec);
+
+      if (plan.strategy === 'beatCut') {
+        // 40ms beat-snapped hard cut for hot openings or clashing keys
+        nextDeck.lowCut.frequency.setValueAtTime(20, now);
+        oldDeck.lowCut.frequency.setValueAtTime(20, now);
+        nextDeck.gain.gain.cancelScheduledValues(now);
+        nextDeck.gain.gain.setValueAtTime(0.001, now);
+        nextDeck.gain.gain.linearRampToValueAtTime(1.0, now + 0.04);
+
+        oldDeck.gain.gain.cancelScheduledValues(now);
+        oldDeck.gain.gain.setValueAtTime(oldDeck.gain.gain.value, now);
+        oldDeck.gain.gain.linearRampToValueAtTime(0.0001, now + 0.04);
+      } else if (plan.strategy === 'bassSwap') {
+        // True DJ Bass Swap using independent Deck A/B High-Pass BiquadFilterNodes + ±6% pitch-preserved tempo bend!
+        const swapTime = now + fadeSec * plan.bassSwapAtFraction;
+        nextDeck.lowCut.frequency.cancelScheduledValues(now);
+        nextDeck.lowCut.frequency.setValueAtTime(240, now);
+        nextDeck.lowCut.frequency.setValueAtTime(240, Math.max(now + 0.05, swapTime - 0.15));
+        nextDeck.lowCut.frequency.exponentialRampToValueAtTime(20, swapTime + 0.25);
+
+        oldDeck.lowCut.frequency.cancelScheduledValues(now);
+        oldDeck.lowCut.frequency.setValueAtTime(20, now);
+        oldDeck.lowCut.frequency.setValueAtTime(20, Math.max(now + 0.05, swapTime - 0.15));
+        oldDeck.lowCut.frequency.exponentialRampToValueAtTime(260, swapTime + 0.25);
+
+        nextDeck.gain.gain.cancelScheduledValues(now);
+        nextDeck.gain.gain.setValueAtTime(0.001, now);
+        nextDeck.gain.gain.linearRampToValueAtTime(1.0, now + fadeSec * 0.85);
+
+        oldDeck.gain.gain.cancelScheduledValues(now);
+        oldDeck.gain.gain.setValueAtTime(oldDeck.gain.gain.value, now);
+        oldDeck.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+
+        // Smooth ±6% tempo bend locked with preservesPitch = true
+        oldDeck.audio.playbackRate = baseRate * plan.outgoingTempoTarget;
+        nextDeck.audio.playbackRate = baseRate * plan.incomingTempoStart;
+        const bendSteps = 10;
+        for (let step = 1; step <= bendSteps; step++) {
+          const frac = step / bendSteps;
+          setTimeout(() => {
+            if (nextDeck.epoch === newEpoch) {
+              const rate = plan.incomingTempoStart + (1 - plan.incomingTempoStart) * frac;
+              nextDeck.audio.playbackRate = Math.max(0.5, Math.min(2.0, baseRate * rate));
+            }
+          }, Math.round(fadeSec * 1000 * frac));
+        }
+      } else if (plan.strategy === 'tailRide') {
+        // Outgoing track decays gently (<-1.5 dB/s); hold its natural reverb tail while incoming blooms cleanly
+        nextDeck.lowCut.frequency.setValueAtTime(20, now);
+        oldDeck.lowCut.frequency.setValueAtTime(20, now);
+        nextDeck.gain.gain.cancelScheduledValues(now);
+        nextDeck.gain.gain.setValueAtTime(0.001, now);
+        nextDeck.gain.gain.linearRampToValueAtTime(1.0, now + fadeSec * 0.72);
+
+        oldDeck.gain.gain.cancelScheduledValues(now);
+        oldDeck.gain.gain.setValueAtTime(oldDeck.gain.gain.value, now);
+        oldDeck.gain.gain.setValueAtTime(oldDeck.gain.gain.value * 0.85, now + fadeSec * 0.55);
+        oldDeck.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      } else {
+        // plainBlend equal-power scaled by Camelot compatibility
+        nextDeck.lowCut.frequency.setValueAtTime(20, now);
+        oldDeck.lowCut.frequency.setValueAtTime(20, now);
+        nextDeck.gain.gain.cancelScheduledValues(now);
+        nextDeck.gain.gain.setValueAtTime(0.001, now);
+        nextDeck.gain.gain.linearRampToValueAtTime(1.0, now + fadeSec);
+
+        oldDeck.gain.gain.cancelScheduledValues(now);
+        oldDeck.gain.gain.setValueAtTime(oldDeck.gain.gain.value, now);
+        oldDeck.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
+      }
+
+      setTimeout(() => {
+        oldDeck.audio.pause();
+        oldDeck.audio.currentTime = 0;
+        oldDeck.audio.playbackRate = baseRate;
+        if (this.ctx) {
+          oldDeck.lowCut.frequency.setValueAtTime(20, this.ctx.currentTime);
+        }
+        this.crossfadeInProgress = false;
+      }, fadeSec * 1000 + 100);
     } else {
       const fadeSec = Math.max(1.0, Math.min(8, this.settings.crossfadeSec));
+      nextDeck.lowCut.frequency.setValueAtTime(20, now);
+      oldDeck.lowCut.frequency.setValueAtTime(20, now);
       nextDeck.gain.gain.cancelScheduledValues(now);
       nextDeck.gain.gain.setValueAtTime(0.001, now);
       nextDeck.gain.gain.linearRampToValueAtTime(1.0, now + fadeSec);
@@ -405,12 +640,15 @@ export class AudioCraftEngine {
       }, fadeSec * 1000 + 80);
     }
 
+    this.currentBeatGrid = nextBeatGrid;
     this.applyReplayGain(nextProfile);
     this.preloadedGaplessTrack = null;
     this.preloadedGaplessUrl = null;
+    this.preloadedBeatGrid = null;
     this.gaplessArmed = false;
 
     void nextDeck.audio.play().then(() => {
+      this.soundscapeMixer?.setMusicPlaying(true);
       this.callbacks.onGaplessAdvanced(nextTrack);
       this.callbacks.onPlaybackStateChange(true);
     });
@@ -424,6 +662,7 @@ export class AudioCraftEngine {
     if (!deck?.url) return;
     if (deck.audio.ended) deck.audio.currentTime = 0;
     await deck.audio.play();
+    this.soundscapeMixer?.setMusicPlaying(true);
     playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), true);
     this.callbacks.onPlaybackStateChange(true);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
@@ -433,6 +672,7 @@ export class AudioCraftEngine {
     const deck = this.getActiveDeck();
     if (!deck) return;
     deck.audio.pause();
+    this.soundscapeMixer?.setMusicPlaying(false);
     playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), false);
     this.callbacks.onPlaybackStateChange(false);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
@@ -452,6 +692,7 @@ export class AudioCraftEngine {
         ? Math.max(0, Math.min(dur - 0.05, positionSec))
         : Math.max(0, positionSec);
     deck.audio.currentTime = clamped;
+    this.bumpStemGeneration();
     const safeDur = Number.isFinite(dur) ? dur : 0;
     playbackClock.update(clamped, safeDur, !deck.audio.paused && !deck.audio.ended);
     this.callbacks.onTimeUpdate(clamped, safeDur);
@@ -497,9 +738,26 @@ export class AudioCraftEngine {
 
     if (this.decks) {
       for (const d of this.decks) {
-        d.audio.playbackRate = Math.max(0.5, Math.min(2.0, next.playbackRate || 1));
+        d.audio.playbackRate = Math.max(
+          0.5,
+          Math.min(2.0, (next.playbackRate || 1) * this.pitchFallbackRatio)
+        );
       }
     }
+
+    // Sync StemMixer AudioWorklet gains & enable state
+    this.pushStemConfigToWorklet();
+
+    // Sync SoundscapeMixer (lazy-bootstrap AudioContext if user turns on ambient layers while idle!)
+    const sc = next.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
+    const hasAmbient = Object.values(sc.ambientMix).some((v) => Number(v) > 0.01);
+    if (hasAmbient && !this.ctx) {
+      this.ensureContext();
+    }
+    if (this.ctx && hasAmbient && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    this.soundscapeMixer?.applySettings(sc);
 
     this.applyReplayGain(this.currentProfile);
 
@@ -744,7 +1002,7 @@ export class AudioCraftEngine {
         deck.audio.currentTime = this.loopA;
       }
 
-      // Gapless / Crossfade lookahead scheduler
+      // Gapless / Four-State AutoMix 2.0 / Crossfade lookahead scheduler
       if (
         dur > 2 &&
         !deck.audio.paused &&
@@ -757,9 +1015,19 @@ export class AudioCraftEngine {
         const consecutiveAlbum = this.isConsecutiveAlbumPair(deck.track, this.preloadedGaplessTrack);
         if (this.settings.gaplessEnabled && consecutiveAlbum && remaining <= 0.095) {
           this.triggerGaplessOrCrossfadeHandoff(true);
+        } else if (!consecutiveAlbum && this.settings.autoMixEnabled) {
+          const plan = planAutomixTransition({
+            outgoing: this.currentBeatGrid,
+            incoming: this.preloadedBeatGrid,
+            outgoingDurationSec: dur,
+            baseCrossfadeSec: Math.max(2.0, this.settings.crossfadeSec || 5.0),
+          });
+          if (remaining <= plan.triggerRemainingSec) {
+            this.triggerGaplessOrCrossfadeHandoff(false, plan);
+          }
         } else if (
           !consecutiveAlbum &&
-          (this.settings.crossfadeEnabled || this.settings.autoMixEnabled) &&
+          this.settings.crossfadeEnabled &&
           remaining <= Math.max(1.2, this.settings.crossfadeSec)
         ) {
           this.triggerGaplessOrCrossfadeHandoff(false);
@@ -780,6 +1048,9 @@ export class AudioCraftEngine {
   public dispose(): void {
     if (this.rafClock !== null) cancelAnimationFrame(this.rafClock);
     this.stopPreview(false);
+    this.soundscapeMixer?.dispose();
+    this.soundscapeMixer = null;
+    this.stemMixerNode = null;
     if (this.decks) {
       for (const d of this.decks) {
         d.audio.pause();

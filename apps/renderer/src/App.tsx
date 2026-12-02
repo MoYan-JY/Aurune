@@ -13,6 +13,8 @@ import { PerformanceHud } from './components/PerformanceHud';
 import { CommandBar } from './command-bar/CommandBar';
 import { LyricPosterModal } from './lyrics/LyricPosterModal';
 import { StageWorkbenchModal } from './components/StageWorkbenchModal';
+import { StemMixerPopover } from './components/StemMixerPopover';
+import { SoundscapePopover } from './components/SoundscapePopover';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -36,6 +38,9 @@ export const App: React.FC = () => {
   const aiDrawerOpen = usePlayerStore((s) => s.aiDrawerOpen);
   const lyricPosterOpen = usePlayerStore((s) => s.lyricPosterOpen);
   const stageWorkbenchOpen = usePlayerStore((s) => s.stageWorkbenchOpen);
+  const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
+  const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
+  const hifiStatus = usePlayerStore((s) => s.hifiStatus);
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
   const autoHideSec = usePlayerStore((s) => s.settings.visual.autoHideControlsSec);
@@ -59,6 +64,8 @@ export const App: React.FC = () => {
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
+  const setStemPopoverOpen = usePlayerStore((s) => s.setStemPopoverOpen);
+  const setSoundscapePopoverOpen = usePlayerStore((s) => s.setSoundscapePopoverOpen);
   const setPerfHudOpen = usePlayerStore((s) => s.setPerfHudOpen);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const replayCurrentLine = usePlayerStore((s) => s.replayCurrentLine);
@@ -128,7 +135,9 @@ export const App: React.FC = () => {
         commandBarOpen ||
         aiDrawerOpen ||
         lyricPosterOpen ||
-        stageWorkbenchOpen;
+        stageWorkbenchOpen ||
+        stemPopoverOpen ||
+        soundscapePopoverOpen;
       if (hold) {
         setChromeVisible(true);
       } else {
@@ -143,7 +152,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, autoHideSec]);
+  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, autoHideSec]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -167,6 +176,8 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (commandBarOpen) setCommandBarOpen(false);
+        else if (stemPopoverOpen) setStemPopoverOpen(false);
+        else if (soundscapePopoverOpen) setSoundscapePopoverOpen(false);
         else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
         else if (lyricPosterOpen) setLyricPosterOpen(false);
         else if (mePanelOpen) setMePanelOpen(false);
@@ -197,6 +208,8 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     commandBarOpen,
+    stemPopoverOpen,
+    soundscapePopoverOpen,
     stageWorkbenchOpen,
     lyricPosterOpen,
     mePanelOpen,
@@ -208,6 +221,8 @@ export const App: React.FC = () => {
     perfHudOpen,
     page,
     setCommandBarOpen,
+    setStemPopoverOpen,
+    setSoundscapePopoverOpen,
     setStageWorkbenchOpen,
     setLyricPosterOpen,
     setMePanelOpen,
@@ -327,6 +342,26 @@ export const App: React.FC = () => {
           </div>
 
           <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {hifiStatus?.active && (
+              <span
+                data-testid="hifi-master-badge"
+                style={{
+                  fontSize: 10.5,
+                  padding: '3px 9px',
+                  borderRadius: 999,
+                  background: 'rgba(var(--mh-accent-rgb), 0.2)',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.52)',
+                  color: 'var(--mh-accent-soft)',
+                  letterSpacing: 0.4,
+                  fontWeight: 600,
+                }}
+                title="Hi-Fi WASAPI 独占位精确直通已启用（WebAudio DSP 已旁路）"
+              >
+                Hi-Fi {hifiStatus.exclusiveActive ? 'WASAPI 独占' : '直通'}
+                {hifiStatus.sampleRate ? ` · ${Math.round(hifiStatus.sampleRate / 1000)}kHz` : ''}
+                {hifiStatus.bitDepth ? `/${hifiStatus.bitDepth}bit` : ''}
+              </span>
+            )}
             <button
               data-testid="nav-command-bar"
               className="mh-btn mh-btn-ghost"
@@ -437,19 +472,22 @@ export const App: React.FC = () => {
       <CommandBar />
       <LyricPosterModal />
       <StageWorkbenchModal />
+      <StemMixerPopover />
+      <SoundscapePopover />
       <PerformanceHud />
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}
       <div
         style={{
           position: 'fixed',
-          top: 104,
+          top: 64,
           left: '50%',
           transform: 'translateX(-50%)',
           zIndex: 120,
           display: 'flex',
           flexDirection: 'column',
-          gap: 8,
+          alignItems: 'center',
+          gap: 6,
           pointerEvents: 'none',
         }}
       >

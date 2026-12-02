@@ -7,7 +7,7 @@ import type {
 } from './types.js';
 
 export const APP_NAME = '音栈 MeloHarbor';
-export const APP_VERSION = '1.0.0';
+export const APP_VERSION = '1.7.0';
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
@@ -89,6 +89,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   adaptiveCoverAccent: false,
   weatherSyncEnabled: false,
   chorusIgnitionEnabled: true,
+  beatFxMode: 'analyzed_only',
   randomModePerSong: false,
   aiThemeEnabled: false,
   modeTunings: {},
@@ -116,6 +117,34 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   autoMixEnabled: false,
   playbackRate: 1.0,
   outputDeviceId: 'default',
+  ffmpegPath: '',
+  stemMixer: {
+    enabled: false,
+    preset: 'original',
+    gains: { vocals: 1, drums: 1, bass: 1, other: 1 },
+    pitchSemitones: 0,
+    useOnnxDemucs: false,
+  },
+  soundscape: {
+    reverbRoom: 'off',
+    reverbWet: 0.28,
+    ambientMix: {
+      rain: 0,
+      waves: 0,
+      fireplace: 0,
+      night_wind: 0,
+      vinyl_crackle: 0,
+    },
+    keepAmbientOnPause: true,
+    activeRecipe: null,
+    pomodoroEndsAtMs: null,
+  },
+  hifi: {
+    enabled: false,
+    mpvPath: '',
+    exclusiveMode: true,
+    audioDevice: 'auto',
+  },
 };
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {

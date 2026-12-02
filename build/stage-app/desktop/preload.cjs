@@ -91,6 +91,18 @@ var api = {
   aiInvalidateProposals: (newQueueEpoch) => import_electron.ipcRenderer.invoke("ai:invalidateProposals", newQueueEpoch),
   sleepTimerSet: (config) => import_electron.ipcRenderer.invoke("sleepTimer:set", config),
   sleepTimerGet: () => import_electron.ipcRenderer.invoke("sleepTimer:get"),
+  // Sprint 2 (T2.1 / T2.3 / T2.4)
+  analysisGetBeatGrid: (trackId) => import_electron.ipcRenderer.invoke("analysis:getBeatGrid", trackId),
+  analysisRequestTrack: (trackId, options) => import_electron.ipcRenderer.invoke("analysis:requestTrack", trackId, options),
+  analysisGetStatus: () => import_electron.ipcRenderer.invoke("analysis:getStatus"),
+  analysisSetFfmpegPath: (ffmpegPath) => import_electron.ipcRenderer.invoke("analysis:setFfmpegPath", ffmpegPath),
+  analysisVerifyOrInstallModel: (modelId, localModelPath) => import_electron.ipcRenderer.invoke("analysis:verifyOrInstallModel", modelId, localModelPath),
+  analysisRemoveModel: (modelId) => import_electron.ipcRenderer.invoke("analysis:removeModel", modelId),
+  analysisRenderPitchShift: (trackId, semitones) => import_electron.ipcRenderer.invoke("analysis:renderPitchShift", trackId, semitones),
+  hifiGetStatus: () => import_electron.ipcRenderer.invoke("hifi:getStatus"),
+  hifiProbeMpv: (customPath) => import_electron.ipcRenderer.invoke("hifi:probeMpv", customPath),
+  hifiLoadAndPlay: (trackId, startSec) => import_electron.ipcRenderer.invoke("hifi:loadAndPlay", trackId, startSec),
+  hifiCommand: (command, value) => import_electron.ipcRenderer.invoke("hifi:command", command, value),
   onEvent: (channel, listener) => {
     let set = eventListeners.get(channel);
     if (!set) {

@@ -1,43 +1,48 @@
-# 音栈 MeloHarbor v1.5（Sprint 1 · 星港跃迁）自动化测试、合规与发版报告
+# 音栈 MeloHarbor v1.7.0（Sprint 2 · 星港跃迁）自动化测试、合规与发版报告
 
 > **验证日期**：2026-12-03  
+> **版本**：`v1.7.0`（建立在 Sprint 1 `v1.5` 之上，完整落地 T2.1 / T2.2 / T2.3 / T2.4 与拓展 E4 / E5 / E6）  
 > **工程路径**：`d:\AI-My Player\MeloHarbor-Next\`  
-> **测试环境**：Windows 11 24H2 (10.0.26100.0) · Intel Core i9-14900HX · 31.8 GB RAM · NVIDIA GeForce RTX 4070 Laptop GPU · Node.js v22.23.5 · pnpm 10.34.9 · Electron 36.9.5 (Node v22.19.0 + built-in `node:sqlite`)
+> **测试环境**：Windows 11 24H2 (10.0.26100.0) · Intel Core i9-14900HX · 31.8 GB RAM · NVIDIA GeForce RTX 4070 Laptop GPU · Node.js v22.23.5 · pnpm 10.34.9 · Electron 36.9.5 (Node v22.19.0 + built-in `node:sqlite`) · 外部探测 FFmpeg 9.0.2 (`D:\Tools\ffmpeg\bin\ffmpeg.exe`, `--enable-librubberband`)
 
 ---
 
-## 1. Sprint 1 (v1.5) 核心交付与全量编译门禁
+## 1. Sprint 2 (v1.7.0) 核心交付与全量编译门禁
 
-- **T1.1 高频播放时钟解耦**：新增 `apps/renderer/src/audio/playbackClock.ts`，`AudioCraftEngine` 每帧直写单调高频时钟，React 进度条更新降频至 `250ms`；`usePlayerStore.ts` 与 `LyricStage.tsx` 彻底移除 `positionSec` 订阅，仅响应离散 `activeLyricIndex` 与 `isChorusActive`，消灭播放期间 60Hz React 重渲染。
-- **T1.2 19 套声明式舞台注册表 + 3D 模块拆分 + 6 套原创模式 + E1/E2/E3**：
-  - 新建 `packages/shared/src/stage-modes.ts`、`apps/renderer/src/stage/registry.ts`、`apps/renderer/src/stage/StageHostCanvas.tsx`；
-  - 将原 3,678 行 `SpatialParticleUniverse.tsx` 拆分为 `spatial/shaders.ts`、`spatial/canvases.ts`、`spatial/formations.ts` 与精简主组件，100% 向下兼容全部 13 套既有 3D / 文字 PV 模式；
-  - 新增 6 套 100% 净室原创模式：`rain_pane`（雨窗手笺 WebGL 折射玻璃）、`tide_editorial`（潮汐诗稿 Canvas2D 出版级网格 + `@chenglou/pretext` 语义折行）、`echo_scroll`（流光叠影多景深柔焦追踪）、`duet_dialogue`（双声对白左右液态气泡 + `x-bg` 和声）、`orbit_ring`（星轨环词 3D 双倾角透明星环）、`minimal_still`（静谧极简零动效极省电）；
-  - 全量接入 **E1 气象共鸣**（联动 `LocalTimeWeatherWidget` 实时 `localWeather`）、**E2 副歌高潮编舞**（平滑 `chorusEnergy` 0..1 递进）、**E3 视觉调参实验台**（`StageWorkbenchModal` 实时预览、5 种语境模拟、快照 A/B 对比、6 维单模式参数、每歌随机舞台与 `.meloscene` 导出）。
-- **T1.3 Lyrics 3.0 + CJK 语义排版 + SQLite 单曲持久化**：
-  - 升级 `packages/library/src/lyrics.ts`：新增 AMLL TTML 解析（`itunes:songPart="Chorus"`、`ttm:role="x-bg"` 背景和声、`x-translation`/`x-roman`、多声部 `ttm:agent`）、WebVTT 解析、三级副歌自动识别（`source_tag` → `section_marker` → `repetition_cluster`）、制作人员行折叠（`classifyStaffCredits`）、防串词版本感知评分（`scoreLyricCandidate`）；
-  - 新增 `packages/library/src/lyric-layout.ts`：`budoux` + `Intl.Segmenter` 无损 CJK 语义分词 + **双指针逐字-语义词组跨边界局部合并对齐算法** + `@chenglou/pretext` 平衡防孤字折行；
-  - `packages/library/src/database.ts` 新增 `track_lyric_prefs` 与 `track_themes` 两张 WAL 表（级联清理、单曲偏移持久化）。
-- **T1.4 AI「一曲一境」双态主题引擎 + WCAG AA 消毒**：
-  - 新增 `packages/ai-dj/src/theme-sanitizer.ts`（暗/亮双态严格 WCAG AA ≥ 4.5:1 对比度自动修复）与 `packages/ai-dj/src/theme-generator.ts`（复用 OpenAI-compatible / Ollama 客户端，断网或无 Key 时无感回退封面取色/规则色盘并缓存至 SQLite `track_themes`）。
+- **T2.1 跨格式统一解码 + 端侧 AI 音频分析抢占调度器**：
+  - 新建 `packages/audio-analysis/src/decoder.ts`：WAV 走纯 TS 快速通道，MP3 / FLAC / M4A / OGG / OPUS 通过运行时探测本机 FFmpeg PCM 管道（44.1kHz Stereo Float32 一次解码，绝不打包/静态链接）并支持 `librubberband` 保共振峰升降调缓存渲染；
+  - 新建 `packages/audio-analysis/src/beat-and-key.ts`：纯 TS 频谱通量 + 12 半音 Krumhansl-Schmuckler 色度提取，零模型开箱输出真实 `bpm`、`beats[]`、`downbeats[]`、`drumOnsets[]`、`outroSlopeDbPerSec`、`introSilenceSec`、`chromaProfile[12]`、`camelotKey`；内置 `OnnxModelManager` 支持设置页可选导入/SHA-256 校验/一键清理 `.onnx` 模型；
+  - 新建 `packages/audio-analysis/src/scheduler.ts` 并接入 `apps/core-service/src/index.ts`：按 `transition`（最小 deadline 余量优先）> `on_screen` > `background` 抢占调度，强绑定 `playbackEpoch` 在块边界立即丢弃/中止过期任务，空闲 30s 自动释放归还 OS 内存；
+  - `packages/library/src/database.ts` 新增 `track_beat_grids` WAL 表（随曲目删除自动级联清理）。
+- **T2.2 真实节拍视觉驱动（BeatFX）+ 四态真节拍 AutoMix 2.0**：
+  - 新建 `apps/renderer/src/audio/automixPlanner.ts` 并升级 `AudioCraftEngine.ts`：双 Deck 各挂独立高通/低通 `BiquadFilterNode` 实现真 DJ Bass Swap；落地四态策略机（`beatCut` 40ms 踩点硬切 / `bassSwap` 低频互换 / `tailRide` 尾奏斜率 `< -1.5 dB/s` 余韵托举 / `plainBlend` 兜底）+ Camelot 调性兼容度时长缩放（`1.0 / 0.85 / 0.70 / 0.40`）+ 显式锁定 `preservesPitch = true` 的 `±6%` 速度微弯；
+  - `apps/renderer/src/audio/playbackClock.ts` 新增 `BeatClockPublisher`，零 React 重渲染平滑注入全 19 套舞台（与既有 `chorusEnergy` 叠加无冲突），空间调景面板提供三档开关（`关闭` / `仅已分析` / `自动分析`）。
+- **T2.3 实时四轨人声分离 StemMixer +【拓展 E5】练唱/扒谱变调工坊**：
+  - 新建 `apps/renderer/src/audio/StemMixerWorklet.ts`：8 声道 `Int16Array ±2.0` 量化缓冲、零冗余精确推导 `other = orig - drums - bass - vocals`、`15ms` 指数抗拉链增益平滑、`0.95` 拐点 C1 连续 `tanh` 软限幅防削波、`gen`/`playGen` 双代数 `5ms` 无爆音切换；内置零下载 Mid/Side + 三段分频实时消人声 DSP 兜底；
+  - 新建 `apps/renderer/src/components/StemMixerPopover.tsx` 并接入 `PlayerBar.tsx`：4 轨推子 + 4 预设（原曲平衡 / KTV 消人声 / 纯人声提取 / 鼓贝斯律动）+ E5 独立升降调（`±6` 半音，优先本机 FFmpeg `librubberband` / 兜底前端变调）与保调变速（`0.5x–1.5x`）解耦控制，联动单句重听 (`R`) 与 A-B 复读。
+- **T2.4 【拓展 E4】AI 听歌副驾 3.0 +【拓展 E6】港湾声景配方/空间 IR 混响 + 可选 Hi-Fi WASAPI 独占**：
+  - 升级 `packages/ai-dj/`（`rule-parser.ts` / `planner.ts`）与 `AiCopilotDrawer.tsx`：新增 Camelot 谐波平滑排歌（Harmonic Flow）与一句话多域控场（同步编排舞台模式 + 空间混响 + 环境声层 + 队列，全程受 `queueEpoch` 保护并支持一键事务级全量回滚）；
+  - 新建 `apps/renderer/src/audio/SoundscapeMixer.ts` 与 `SoundscapePopover.tsx`：4 套程序化空间卷积 IR（深夜唱片室 / 海湾礼堂 / 黑胶酒馆 / 金色音乐厅）+ 5 路程序化零膨胀环境白噪音层（细雨叩窗 / 海浪潮汐 / 壁炉微火 / 深夜港风 / 黑胶底噪，支持暂停歌曲继续陪伴）+ 3 套沉浸配方（雨夜独白 / 25min 深空番茄钟 / 30min 海港入眠）+ 天气感知推荐；
+  - 新建 `apps/desktop/src/hifi-engine.ts`：可选本机 `mpv.exe` WASAPI Exclusive Named Pipe JSON IPC 控制器（`--no-config --no-video --af= --replaygain=no --audio-exclusive=yes --volume=100`），严格消毒设备名防注入，回传实时 `playbackClock` 驱动歌词与舞台，顶栏展示母带徽标并明确提示旁路 WebAudio DSP。
 - **编译与类型检查**：
-  - `pnpm typecheck`（覆盖全部工作区项目）：**通过（0 错误）**
+  - `pnpm typecheck`（覆盖全部 8 个工作区子项目）：**通过（0 错误）**
   - `pnpm build`（5 个核心包 + `core-service` + `desktop` + `renderer` Vite 6）：**通过（0 错误）**
 
 ---
 
-## 2. Vitest 单元与集成测试（8 个套件 · 32 项测试全部通过）
+## 2. Vitest 单元与集成测试（9 个套件 · 38 项测试全部通过）
 
 | 测试文件 | 覆盖里程碑与门禁 | 结果 |
 |---|---|---|
 | `tests/unit/m0-protocol-security.test.ts` | `meloharbor-local://` capability token 校验、路径穿越/UNC/白名单拦截、Range 206/416/404 | **4/4 PASS** |
 | `tests/unit/m0-v0-migrator.test.ts` | 旧版 `session.xml` 无损只读迁移与自定义壁纸温和回退 | **2/2 PASS** |
-| `tests/unit/m1-library-and-relocate.test.ts` | SQLite WAL、曲库/队列解耦、拼音检索、内容指纹重定位、LRC/YRC/KRC/QRC 与对唱说话人标签归属、Wallpaper Engine 安全过滤 | **3/3 PASS** |
+| `tests/unit/m1-library-and-relocate.test.ts` | SQLite WAL、曲库/队列解耦、拼音检索、内容指纹重定位、LRC/YRC/KRC/QRC 与对唱标签归属 | **3/3 PASS** |
 | `tests/unit/m2-meloscene-and-epochs.test.ts` | `.meloscene` 零隐私路径导出与复现、港湾听歌日志统计 | **2/2 PASS** |
-| `tests/unit/m3-providers-and-vault.test.ts` | 四平台优先级 `netease -> kugou -> qq -> qishui`、DPAPI 密文库、汽水车机协议、跨平台无损优先与登出零残留 | **5/5 PASS** |
+| `tests/unit/m3-providers-and-vault.test.ts` | 四平台优先级 `netease -> kugou -> qq -> qishui`、DPAPI 密文库、汽水车机协议、登出零残留 | **5/5 PASS** |
 | `tests/unit/m4-acoustic-and-ai-dj.test.ts` | EBU R128 响度分析、Vocalness、AI 副驾离线规则与 Playability Gate、`queueEpoch` 撤销锁 | **3/3 PASS** |
 | `tests/unit/m5-local-weather.test.ts` | 国内直连腾讯气象主引擎 + Open-Meteo 兜底、WMO 天气码映射与缓存 | **5/5 PASS** |
-| `tests/unit/m6-sprint1-v15.test.ts` | **Sprint 1 专项验收**：19 套舞台 Manifest 与调参归一化、AMLL TTML（含 `x-bg`/`Chorus`/双声部）、WebVTT、制作人员折叠、三级副歌检测、防串词版本感知评分、CJK 语义分词 + 双指针跨边界逐字对齐 + 防孤字换行、SQLite `track_lyric_prefs`/`track_themes` 持久化、WCAG AA ≥ 4.5:1 强制消毒与无 Key/离线封面回退 | **8/8 PASS** |
+| `tests/unit/m6-sprint1-v15.test.ts` | Sprint 1 专项：19 套舞台 Manifest、AMLL TTML/WebVTT、三级副歌、制作人折叠、双指针 CJK 语义分词对齐、AI WCAG AA 双态主题、SQLite 偏移持久化 | **8/8 PASS** |
+| `tests/unit/m7-sprint2-v17.test.ts` | **Sprint 2 专项验收**：本机 FFmpeg 9.0.2 真实 WAV/MP3/FLAC 跨格式解码 + `librubberband` +2 半音渲染 + `<900MB` RSS；抢占调度器 deadline/epoch 丢弃与空闲退出；四态 AutoMix 2.0 与 Camelot 缩放（`1.0/0.85/0.70/0.40`）+ `±6%` 限幅；StemMixer 8 声道 Int16 量化、`other = orig - drums - bass - vocals` 零冗余推导与 `0.95` `tanh` 软限幅；AI 副驾 3.0 谐波排歌/多域控场/一键撤销与 `track_beat_grids` 级联清理；声景配方与 Hi-Fi 设备名注入消毒 | **6/6 PASS** |
 
 ---
 
@@ -45,31 +50,36 @@
 
 全部测试在隔离临时 `--user-data-dir` 下运行，零触碰用户真实配置与旧版归档：
 
-1. **PASS 1**：3 秒全黑不透明启动页与版权归属展示、默认黑金 3D 粒子宇宙、主页实时时钟与真实本地天气联动（同步写入 `localWeather` 供 E1 气象共鸣使用）、主页矩阵点击不自动播歌、「我的」面板验证。
-2. **PASS 2**：M1 曲库/队列彻底解耦、拼音检索 `sjhs`、3D 唱片架/平面网格切换、四平台顺序与 `Ctrl+K` 平台徽标。
-3. **PASS 3**：3D 空间歌词分离交互与轨道旋转缩放、**19 套舞台预设菜单验证**（13 套既有模式 + 6 套 v1.5 原创模式 `rain_pane`、`tide_editorial`、`echo_scroll`、`duet_dialogue`、`orbit_ring`、`minimal_still` 全部实测切换并截图视觉复核，零重复 DOM 歌词）、**E3 视觉调参实验台**实测（切换模式、副歌高潮模拟、滑杆调参、快照 A、实时生成并缓存 WCAG AA `14.96:1` 双态词境主题）、关/开粒子开关、歌曲目录滚动与下一首添加/取消、队列长按拖拽调序、半露 1/3-2/3 转动黑胶、20 句海报卡与 8 次快速切歌零竞态。
-4. **PASS 4**：Silk / Harbor / Darkroom / Startide 多场景切换零歌词重复、双缓冲静音视频（`muted === true, volume === 0`）、自定义照片叠加粒子保护与景深模糊。
-5. **PASS 5**：`Ctrl+K` AI 听歌副驾 2.0 Playability Gate 筛选、本曲后播放与一键撤销。
+1. **PASS 1**：3 秒全黑不透明启动页与版权归属展示、黑金 3D 粒子宇宙、实时时钟与本地天气联动、主页矩阵不自动播歌、「我的」设置面板。
+2. **PASS 2**：M1 曲库/队列解耦、拼音检索、3D 唱片架/平面网格、四平台顺序与 `Ctrl+K` 平台徽标。
+3. **PASS 3**：3D 空间歌词交互与轨道缩放、19 套舞台预设菜单（含 Sprint 1 6 套新模式）与零重复 DOM 歌词、E3 视觉调参实验台、关/开粒子、歌曲目录、队列长按拖拽调序、1/3-2/3 转动黑胶、20 句海报卡与 8 次快速切歌零竞态。
+4. **PASS 4**：多场景切换零歌词重复、双缓冲静音视频、自定义照片叠加粒子保护与景深模糊。
+5. **PASS 5（Sprint 2 扩展验收）**：
+   - `Ctrl+K` + **AI 听歌副驾 3.0**：常规单曲推荐应用/撤销 + 一句话多域控场（`外面在下雨，帮我切雨窗手笺、开细雨声和唱片室混响，再接 2 首舒缓`）实测原子切换舞台至 `rain_pane` 并在点击「撤销」后完整回滚至 `quantum_sphere`；
+   - **StemMixer & 练唱变调浮层**（`07-stem-mixer-popover.png`）：实测打开浮层、切换 `KTV 消人声`、展示本机 `FFmpeg librubberband 保共振峰` 状态与单行底栏按钮视觉复核；
+   - **港湾声景与空间 IR 混响浮层**（`08-soundscape-popover.png`）：实测切换 `唱片室` IR 与一键激活 `雨夜独白` 配方、天气感知推荐与 5 路程序化环境声层视觉复核；
+   - **BeatFX 三档开关 & 音频工坊 v1.7**（`09-audio-craft-v17.png`）：实测切换 `auto_analyze` 并校验 `data-beat-fx-mode="auto_analyze"`，实测展示本机 FFmpeg 9.0.2 (`librubberband`)、实时 `RSS 117 MB`（远低于 `< 900 MB` 红线）、可选 ONNX 模型管理与 Hi-Fi WASAPI 独占卡片。
 6. **PASS 6**：完整重启 Electron 进程后配置与舞台状态持久恢复，全程 **0 例 `pageerror`**。
 
 ---
 
-## 4. 打包后实机二进制冒烟与三轨发版校验（SHA-256）
+## 4. 打包后实机二进制冒烟、内存水位与三轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`（隔离 `--user-data-dir`），进程稳定存活（`SMOKE_ALIVE=True`）并正确初始化 SQLite WAL 数据库文件（`meloharbor.db` / `meloharbor.db-wal` / `meloharbor.db-shm`）。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`（隔离 `--user-data-dir`），进程稳定存活（`SMOKE_ALIVE=True`），主进程工作集 `118.1 MB`（远低于 `900 MB` 上限），成功初始化 SQLite WAL（`meloharbor.db` / `meloharbor.db-wal` / `meloharbor.db-shm`）。
+- **外部二进制零捆绑审计**：`release\win-unpacked` 内 `ffmpeg.exe` / `ffprobe.exe` / `mpv.exe` / `*rubberband*` 计数为 **0**，严格满足运行时外部探测隔离红线。
 - **三轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
-  - `release/MeloHarbor-1.0.0-Portable.exe`（85.51 MB，单文件免安装直接运行版 EXE）  
-    `SHA-256`: `8F044673E50684849C654F441D0AA347A9400C12B80DD341576B194E1579B6FD`
-  - `release/MeloHarbor-Setup-1.0.0.exe`（92.56 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `8E690A23F9083E8C2222105A357B98F7D01F662E80796A0DBDEA4453E39CF76E`
-  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（118.11 MB，绿色解压便携包）  
-    `SHA-256`: `F634A5415DF60D99CE8D4319AAB9CCC05C209BD7841B80FEFC6B611E0223D1C3`
+  - `release/MeloHarbor-1.7.0-Portable.exe`（85.55 MB，单文件免安装直接运行版 EXE）  
+    `SHA-256`: `8F37F4E595173C5D8A38B3EC6C86B2B8B26A0DC779CFD7D2C3E12CC1BC8526E2`
+  - `release/MeloHarbor-Setup-1.7.0.exe`（92.60 MB，NSIS 自定义安装/卸载包）  
+    `SHA-256`: `5965EF1B93EC1FD8EC11DFA91AA25C34BDBA17DE6B675B39C480F153186CFD7E`
+  - `release/MeloHarbor-1.7.0-Windows-Portable.zip`（118.16 MB，绿色解压便携包）  
+    `SHA-256`: `F71004684E7149EA0BFC1C6EB834D3B5417FB2EFC45C875AD87BC0A29A43E001`
 
 ---
 
 ## 5. 净室原创（Clean-Room）、依赖许可与旧版归档保护审计
 
-- **100% 净室原创**：全部 Sprint 1 新引擎、GLSL 着色器、Canvas2D 排版、双指针对齐算法与 AI 主题消毒器均为独立编写，未复制根目录 AGPL-3.0 `folia-major-*.zip` 或 GPL-3.0 `Mineradio-*.zip` 的任何源码、着色器或资产。
-- **新增依赖许可洁净**：`budoux@0.10.5` (**Apache-2.0**)、`@chenglou/pretext@1.0.0` (**MIT**)，与现有全部 MIT/Apache-2.0/BSD/ISC 依赖完全兼容。
-- **旧版归档零触碰**：`d:\AI-My Player\MeloHarbor-Windows.zip`（`SHA-256: 803BD44E22DF084E94005BE9EC9A1719825EDE5A6915F0F539B541C44A6EAB5C`）及 `d:\AI-My Player\MeloHarbor\` 修改时间保持原样未动。
+- **100% 净室原创**：Sprint 2 全部新增解码器、频谱通量节拍与色度调性提取器、抢占调度器、四态 AutoMix 2.0 规划器、StemMixer AudioWorklet、程序化空间 IR 与声景合成器、AI 副驾 3.0 多域编排器与 Hi-Fi MPV Named Pipe IPC 控制器均 100% 独立原创编写，零复制根目录 `folia-major-*.zip`（AGPL-3.0）或 `Mineradio-*.zip`（GPL-3.0）的任何源码、着色器或二进制。
+- **新增 npm 依赖**：Sprint 2 **零新增第三方 npm 依赖**，沿用全部 MIT / Apache-2.0 / BSD / ISC 洁净依赖。
+- **旧版归档零触碰**：`d:\AI-My Player\MeloHarbor-Windows.zip`（`SHA-256: 803BD44E22DF084E94005BE9EC9A1719825EDE5A6915F0F539B541C44A6EAB5C`）及 `d:\AI-My Player\MeloHarbor\`（`2026-12-02 00:45:41`）完整保持原样未动。
 - **版权归属保留**：完整保留 `版权归属：青岛萬视工坊传媒工作室` 与 `作者：MoYan`。

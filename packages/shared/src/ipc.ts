@@ -3,9 +3,12 @@ import type {
   AiProposal,
   AiSettings,
   AppSettings,
+  AudioAnalysisRuntimeStatus,
+  HiFiRuntimeStatus,
   ListeningLogSummary,
   LocalWeatherInfo,
   MeloScenePack,
+  OnnxModelStatus,
   ParsedLyrics,
   PerformanceTelemetry,
   Playlist,
@@ -19,6 +22,7 @@ import type {
   SceneId,
   SleepTimerState,
   Track,
+  TrackBeatGrid,
   TrackLyricPrefs,
   TrackMoodTheme,
   WallpaperEngineItem,
@@ -192,6 +196,34 @@ export interface MeloHarborBridge {
   // Sleep Timer
   sleepTimerSet: (config: { mode: SleepTimerState['mode']; minutes?: number; fadeOutSec?: number }) => Promise<SleepTimerState>;
   sleepTimerGet: () => Promise<SleepTimerState>;
+
+  // Sprint 2 (T2.1 / T2.3 / T2.4): Beat/Key Analysis, Optional ONNX Models, Pitch Shift & Hi-Fi WASAPI
+  analysisGetBeatGrid: (trackId: string) => Promise<TrackBeatGrid | null>;
+  analysisRequestTrack: (
+    trackId: string,
+    options?: {
+      priority?: 'transition' | 'on_screen' | 'background';
+      playbackEpoch?: number;
+      deadlineMs?: number;
+      force?: boolean;
+    }
+  ) => Promise<TrackBeatGrid | null>;
+  analysisGetStatus: () => Promise<AudioAnalysisRuntimeStatus>;
+  analysisSetFfmpegPath: (ffmpegPath: string) => Promise<AudioAnalysisRuntimeStatus>;
+  analysisVerifyOrInstallModel: (modelId: OnnxModelStatus['id'], localModelPath?: string) => Promise<{ ok: boolean; message: string; status: AudioAnalysisRuntimeStatus }>;
+  analysisRemoveModel: (modelId: OnnxModelStatus['id']) => Promise<AudioAnalysisRuntimeStatus>;
+  analysisRenderPitchShift: (
+    trackId: string,
+    semitones: number
+  ) => Promise<{ ok: boolean; shiftedUrl?: string; method: 'ffmpeg_rubberband' | 'webaudio_fallback'; message?: string }>;
+
+  hifiGetStatus: () => Promise<HiFiRuntimeStatus>;
+  hifiProbeMpv: (customPath?: string) => Promise<HiFiRuntimeStatus>;
+  hifiLoadAndPlay: (trackId: string, startSec?: number) => Promise<HiFiRuntimeStatus>;
+  hifiCommand: (
+    command: 'play' | 'pause' | 'seek' | 'stop',
+    value?: number
+  ) => Promise<HiFiRuntimeStatus>;
 
   // Event Subscriptions
   onEvent: (channel: string, listener: (payload: unknown) => void) => () => void;
