@@ -106,8 +106,8 @@ export const MeCenterDrawer: React.FC = () => {
   const { visual, audio, desktop, ai } = settings;
   const favCount = tracks.filter((t) => t.isFavorite).length;
   const curAccent = visual.themeAccent || '#e6c37a';
-  const curGlassOpacity = typeof visual.glassOpacity === 'number' ? visual.glassOpacity : 0.06;
-  const curGlassBlur = typeof visual.glassBlur === 'number' ? visual.glassBlur : 8;
+  const curGlassOpacity = typeof visual.glassOpacity === 'number' ? visual.glassOpacity : 0.02;
+  const curGlassBlur = typeof visual.glassBlur === 'number' ? visual.glassBlur : 4;
 
   const handleRescanCovers = async () => {
     if (rescanningCovers) return;
@@ -565,12 +565,12 @@ export const MeCenterDrawer: React.FC = () => {
                   onClick={() =>
                     void updateVisualSettings({
                       themeAccent: '#e6c37a',
-                      glassOpacity: 0.06,
-                      glassBlur: 8,
+                      glassOpacity: 0.02,
+                      glassBlur: 4,
                     })
                   }
                 >
-                  <Sparkles size={12} color="var(--mh-accent)" /> 恢复默认「黑金 + 透明玻璃」
+                  <Sparkles size={12} color="var(--mh-accent)" /> 恢复默认「黑金 + 液态水晶玻璃」
                 </button>
               </div>
 

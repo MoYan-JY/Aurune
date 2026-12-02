@@ -14,12 +14,11 @@ export interface MeloGlassProps extends React.HTMLAttributes<HTMLDivElement> {
 }
 
 /**
- * MeloGlass 2.0 + GlassContact:
- * - Real-time 60fps GPU backdrop-filter frosted glass
- * - Cursor-tracking physical specular border highlight
- * - Optional Ultra-tier subtle 3-channel chromatic micro-dispersion
- * - Background-luminance adaptive smoke veil (crystal-clear over both snowy & midnight scenes)
- * - Authentic mouse + multi-touch GlassContact glow & expanding release ripple (never hijacks range sliders)
+ * MeloGlass 3.0 — Apple Liquid Crystal Glass:
+ * - Ultra-high transparency (default 2% tint) + feather-light optical blur (default 4px)
+ * - Real-time cursor-tracking caustic rim refraction + diagonal liquid sheen reflection
+ * - Optional subtle 3-channel chromatic prism bevel dispersion
+ * - Silky dual-ring water-drop release ripple (never hijacks range sliders)
  */
 export const MeloGlass: React.FC<MeloGlassProps> = ({
   children,
@@ -40,36 +39,46 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
   const userGlassBlur = usePlayerStore((s) => s.settings.visual.glassBlur);
   const backdropLuminance = usePlayerStore((s) => s.backdropLuminance);
 
-  // Crystal Clear Transparent Glass (透明玻璃): user-tunable opacity & optical clarity blur!
-  const baseOpacity = typeof userGlassOpacity === 'number' ? userGlassOpacity : 0.06;
-  const baseSmoke = dense ? Math.min(0.55, baseOpacity + 0.14) : baseOpacity;
-  const smokeBoost = adaptiveSmoke ? Math.max(0, backdropLuminance - 0.38) * 0.28 : 0;
-  const smokeAlpha = Math.min(0.62, baseSmoke + smokeBoost);
+  // Ultra-clear Crystal Liquid Glass: keep tint feather-light even on dense drawers/library!
+  const baseOpacity = typeof userGlassOpacity === 'number' ? userGlassOpacity : 0.02;
+  const baseSmoke = dense ? Math.min(0.45, baseOpacity + 0.045) : baseOpacity;
+  const smokeBoost = adaptiveSmoke ? Math.max(0, backdropLuminance - 0.52) * 0.14 : 0;
+  const smokeAlpha = Math.min(0.5, baseSmoke + smokeBoost);
 
-  const rawBlur = typeof userGlassBlur === 'number' ? userGlassBlur : 8;
-  const blurPx = qualityTier === 'still' ? Math.min(4, rawBlur) : rawBlur;
+  const rawBlur = typeof userGlassBlur === 'number' ? userGlassBlur : 4;
+  const effectiveBlur = dense ? Math.min(28, rawBlur + 2) : rawBlur;
+  const blurPx = qualityTier === 'still' ? Math.min(3, effectiveBlur) : effectiveBlur;
   const useDispersion = glassDispersion && qualityTier === 'ultra';
 
   const setPointerVars = useCallback((clientX: number, clientY: number, active: number, glow: number) => {
     const el = cardRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    el.style.setProperty('--gx', `${clientX - rect.left}px`);
-    el.style.setProperty('--gy', `${clientY - rect.top}px`);
+    const lx = clientX - rect.left;
+    const ly = clientY - rect.top;
+    const px = rect.width > 0 ? Math.max(0, Math.min(1, lx / rect.width)) : 0.5;
+    const py = rect.height > 0 ? Math.max(0, Math.min(1, ly / rect.height)) : 0.5;
+    el.style.setProperty('--gx', `${lx}px`);
+    el.style.setProperty('--gy', `${ly}px`);
+    el.style.setProperty('--gx-pct', `${Math.round(px * 100)}%`);
+    el.style.setProperty('--gy-pct', `${Math.round(py * 100)}%`);
     el.style.setProperty('--g-active', String(active));
     el.style.setProperty('--g-glow', String(glow));
   }, []);
 
-  const spawnRipple = useCallback((clientX: number, clientY: number) => {
-    const el = cardRef.current;
-    if (!el || qualityTier === 'still') return;
-    const rect = el.getBoundingClientRect();
-    const id = nextRippleId.current++;
-    setRipples((prev) => [...prev.slice(-3), { id, x: clientX - rect.left, y: clientY - rect.top }]);
-    setTimeout(() => {
-      setRipples((prev) => prev.filter((r) => r.id !== id));
-    }, 380);
-  }, [qualityTier]);
+  const spawnRipple = useCallback(
+    (clientX: number, clientY: number) => {
+      const el = cardRef.current;
+      if (!el || qualityTier === 'still') return;
+      const rect = el.getBoundingClientRect();
+      const id = nextRippleId.current++;
+      setRipples((prev) => [...prev.slice(-3), { id, x: clientX - rect.left, y: clientY - rect.top }]);
+      setTimeout(() => {
+        setRipples((prev) => prev.filter((r) => r.id !== id));
+      }, 460);
+    },
+    [qualityTier]
+  );
 
   const isRangeInput = (target: EventTarget | null) =>
     target instanceof HTMLInputElement && target.type === 'range';
@@ -86,7 +95,7 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
       onPointerMove={
         interactive
           ? (e) => {
-              setPointerVars(e.clientX, e.clientY, 1, e.buttons > 0 ? 0.9 : 0.45);
+              setPointerVars(e.clientX, e.clientY, 1, e.buttons > 0 ? 1 : 0.72);
               rest.onPointerMove?.(e);
             }
           : rest.onPointerMove
@@ -106,7 +115,7 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
           ? (e) => {
               if (!isRangeInput(e.target)) {
                 spawnRipple(e.clientX, e.clientY);
-                setPointerVars(e.clientX, e.clientY, 0.8, 0.35);
+                setPointerVars(e.clientX, e.clientY, 0.9, 0.55);
               }
               rest.onPointerUp?.(e);
             }
@@ -126,6 +135,7 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
       }
       {...rest}
     >
+      {interactive && <div className="melo-glass-sheen" aria-hidden="true" />}
       {interactive && <div className="melo-glass-contact-glow" aria-hidden="true" />}
       {interactive && <div className="melo-glass-specular" aria-hidden="true" />}
       {ripples.map((r) => (
