@@ -17,6 +17,7 @@ import type {
   QueueSnapshot,
   SceneId,
   Track,
+  TrackBeatGrid,
   TrackLyricPrefs,
   TrackMoodTheme,
   TrackSource,
@@ -241,6 +242,24 @@ export class LibraryDatabase {
         generated_at TEXT NOT NULL,
         FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS track_beat_grids (
+        track_id TEXT PRIMARY KEY,
+        bpm REAL NOT NULL DEFAULT 100.0,
+        confidence REAL NOT NULL DEFAULT 0.5,
+        beats_json TEXT NOT NULL DEFAULT '[]',
+        downbeats_json TEXT NOT NULL DEFAULT '[]',
+        drum_onsets_json TEXT NOT NULL DEFAULT '[]',
+        outro_slope REAL NOT NULL DEFAULT -1.0,
+        intro_silence REAL NOT NULL DEFAULT 0.0,
+        chroma_json TEXT NOT NULL DEFAULT '[]',
+        musical_key TEXT NOT NULL DEFAULT 'C major',
+        camelot_key TEXT NOT NULL DEFAULT '8B',
+        decoder_used TEXT NOT NULL DEFAULT 'heuristic',
+        engine_used TEXT NOT NULL DEFAULT 'ts_spectral_flux',
+        analyzed_at TEXT NOT NULL,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+      );
     `);
   }
 
@@ -289,9 +308,33 @@ export class LibraryDatabase {
   public getSettings(): AppSettings {
     const stored = this.getKv<Partial<AppSettings>>('settings');
     if (!stored) return structuredClone(DEFAULT_APP_SETTINGS);
+    const audioStored = stored.audio ?? ({} as Partial<AppSettings['audio']>);
     return {
       visual: { ...DEFAULT_APP_SETTINGS.visual, ...(stored.visual ?? {}) },
-      audio: { ...DEFAULT_APP_SETTINGS.audio, ...(stored.audio ?? {}) },
+      audio: {
+        ...DEFAULT_APP_SETTINGS.audio,
+        ...audioStored,
+        stemMixer: {
+          ...DEFAULT_APP_SETTINGS.audio.stemMixer!,
+          ...(audioStored.stemMixer ?? {}),
+          gains: {
+            ...DEFAULT_APP_SETTINGS.audio.stemMixer!.gains,
+            ...(audioStored.stemMixer?.gains ?? {}),
+          },
+        },
+        soundscape: {
+          ...DEFAULT_APP_SETTINGS.audio.soundscape!,
+          ...(audioStored.soundscape ?? {}),
+          ambientMix: {
+            ...DEFAULT_APP_SETTINGS.audio.soundscape!.ambientMix,
+            ...(audioStored.soundscape?.ambientMix ?? {}),
+          },
+        },
+        hifi: {
+          ...DEFAULT_APP_SETTINGS.audio.hifi!,
+          ...(audioStored.hifi ?? {}),
+        },
+      },
       desktop: { ...DEFAULT_APP_SETTINGS.desktop, ...(stored.desktop ?? {}) },
       ai: { ...DEFAULT_APP_SETTINGS.ai, ...(stored.ai ?? {}) },
       playback: { ...DEFAULT_APP_SETTINGS.playback, ...(stored.playback ?? {}) },
@@ -301,9 +344,33 @@ export class LibraryDatabase {
 
   public updateSettings(patch: Partial<AppSettings>): AppSettings {
     const current = this.getSettings();
+    const audioPatch: Partial<AppSettings['audio']> = patch.audio ?? {};
     const merged: AppSettings = {
       visual: { ...current.visual, ...(patch.visual ?? {}) },
-      audio: { ...current.audio, ...(patch.audio ?? {}) },
+      audio: {
+        ...current.audio,
+        ...audioPatch,
+        stemMixer: {
+          ...current.audio.stemMixer!,
+          ...(audioPatch.stemMixer ?? {}),
+          gains: {
+            ...current.audio.stemMixer!.gains,
+            ...(audioPatch.stemMixer?.gains ?? {}),
+          },
+        },
+        soundscape: {
+          ...current.audio.soundscape!,
+          ...(audioPatch.soundscape ?? {}),
+          ambientMix: {
+            ...current.audio.soundscape!.ambientMix,
+            ...(audioPatch.soundscape?.ambientMix ?? {}),
+          },
+        },
+        hifi: {
+          ...current.audio.hifi!,
+          ...(audioPatch.hifi ?? {}),
+        },
+      },
       desktop: { ...current.desktop, ...(patch.desktop ?? {}) },
       ai: { ...current.ai, ...(patch.ai ?? {}) },
       playback: { ...current.playback, ...(patch.playback ?? {}) },
@@ -1267,5 +1334,128 @@ export class LibraryDatabase {
 
   public deleteTrackTheme(trackId: string): void {
     this.db.prepare('DELETE FROM track_themes WHERE track_id = ?').run(trackId);
+  }
+
+  // ---- Per-Track Beat & Musical Key Grids (Sprint 2 T2.1) ----
+
+  public upsertTrackBeatGrid(grid: TrackBeatGrid): TrackBeatGrid {
+    this.db
+      .prepare(
+        `INSERT INTO track_beat_grids (
+          track_id, bpm, confidence, beats_json, downbeats_json, drum_onsets_json,
+          outro_slope, intro_silence, chroma_json, musical_key, camelot_key,
+          decoder_used, engine_used, analyzed_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(track_id) DO UPDATE SET
+          bpm = excluded.bpm,
+          confidence = excluded.confidence,
+          beats_json = excluded.beats_json,
+          downbeats_json = excluded.downbeats_json,
+          drum_onsets_json = excluded.drum_onsets_json,
+          outro_slope = excluded.outro_slope,
+          intro_silence = excluded.intro_silence,
+          chroma_json = excluded.chroma_json,
+          musical_key = excluded.musical_key,
+          camelot_key = excluded.camelot_key,
+          decoder_used = excluded.decoder_used,
+          engine_used = excluded.engine_used,
+          analyzed_at = excluded.analyzed_at`
+      )
+      .run(
+        grid.trackId,
+        grid.bpm,
+        grid.confidence,
+        JSON.stringify(grid.beats),
+        JSON.stringify(grid.downbeats),
+        JSON.stringify(grid.drumOnsets ?? []),
+        grid.outroSlopeDbPerSec,
+        grid.introSilenceSec,
+        JSON.stringify(grid.chromaProfile),
+        grid.musicalKey,
+        grid.camelotKey,
+        grid.decoderUsed,
+        grid.engineUsed,
+        grid.analyzedAt
+      );
+    return grid;
+  }
+
+  public getTrackBeatGrid(trackId: string): TrackBeatGrid | null {
+    const row = this.db
+      .prepare('SELECT * FROM track_beat_grids WHERE track_id = ?')
+      .get(trackId) as
+      | {
+          track_id: string;
+          bpm: number;
+          confidence: number;
+          beats_json: string;
+          downbeats_json: string;
+          drum_onsets_json: string;
+          outro_slope: number;
+          intro_silence: number;
+          chroma_json: string;
+          musical_key: string;
+          camelot_key: string;
+          decoder_used: TrackBeatGrid['decoderUsed'];
+          engine_used: TrackBeatGrid['engineUsed'];
+          analyzed_at: string;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      trackId: row.track_id,
+      bpm: Number(row.bpm) || 100,
+      confidence: Number(row.confidence) || 0,
+      beats: safeJsonParse<number[]>(row.beats_json, []),
+      downbeats: safeJsonParse<number[]>(row.downbeats_json, []),
+      drumOnsets: safeJsonParse<number[]>(row.drum_onsets_json, []),
+      outroSlopeDbPerSec: Number(row.outro_slope) || -1,
+      introSilenceSec: Number(row.intro_silence) || 0,
+      chromaProfile: safeJsonParse<number[]>(row.chroma_json, []),
+      musicalKey: row.musical_key,
+      camelotKey: row.camelot_key,
+      decoderUsed: row.decoder_used,
+      engineUsed: row.engine_used,
+      analyzedAt: row.analyzed_at,
+    };
+  }
+
+  public listAllTrackBeatGrids(): Map<string, TrackBeatGrid> {
+    const rows = this.db.prepare('SELECT * FROM track_beat_grids').all() as Array<{
+      track_id: string;
+      bpm: number;
+      confidence: number;
+      beats_json: string;
+      downbeats_json: string;
+      drum_onsets_json: string;
+      outro_slope: number;
+      intro_silence: number;
+      chroma_json: string;
+      musical_key: string;
+      camelot_key: string;
+      decoder_used: TrackBeatGrid['decoderUsed'];
+      engine_used: TrackBeatGrid['engineUsed'];
+      analyzed_at: string;
+    }>;
+    const map = new Map<string, TrackBeatGrid>();
+    for (const row of rows) {
+      map.set(row.track_id, {
+        trackId: row.track_id,
+        bpm: Number(row.bpm) || 100,
+        confidence: Number(row.confidence) || 0,
+        beats: safeJsonParse<number[]>(row.beats_json, []),
+        downbeats: safeJsonParse<number[]>(row.downbeats_json, []),
+        drumOnsets: safeJsonParse<number[]>(row.drum_onsets_json, []),
+        outroSlopeDbPerSec: Number(row.outro_slope) || -1,
+        introSilenceSec: Number(row.intro_silence) || 0,
+        chromaProfile: safeJsonParse<number[]>(row.chroma_json, []),
+        musicalKey: row.musical_key,
+        camelotKey: row.camelot_key,
+        decoderUsed: row.decoder_used,
+        engineUsed: row.engine_used,
+        analyzedAt: row.analyzed_at,
+      });
+    }
+    return map;
   }
 }

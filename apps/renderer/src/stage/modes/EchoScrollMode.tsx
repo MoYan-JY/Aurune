@@ -1,5 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { usePlayerStore } from '../../stores/usePlayerStore';
+import { beatClockPublisher } from '../../audio/playbackClock';
 import {
   hexToRgba,
   resolveLyricTimeline,
@@ -91,7 +92,12 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       const elapsed = (now - startTs) / 1000;
       const p = propsRef.current;
       const st = usePlayerStore.getState();
-      const audio = sampleAudioMetrics();
+      const rawAudio = sampleAudioMetrics();
+      const beatFx = beatClockPublisher.sample(p.clock);
+      const audio = {
+        ...rawAudio,
+        bass: Math.min(1, rawAudio.bass + beatFx.beatPulse * 0.24 + beatFx.downbeatPulse * 0.16),
+      };
 
       const timeline = resolveLyricTimeline({
         lyrics: st.lyrics,

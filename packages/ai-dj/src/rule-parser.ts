@@ -1,4 +1,11 @@
-import type { AcousticProfile, AiIntent } from '@meloharbor/shared';
+import type {
+  AcousticProfile,
+  AiEnvironmentAction,
+  AiIntent,
+  AmbientSoundId,
+  ReverbRoomId,
+  StartidePreset,
+} from '@meloharbor/shared';
 
 function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
@@ -151,6 +158,95 @@ export function parseAiIntentOffline(
     }
   }
 
+  // Sprint 2 (E4 AI Copilot 3.0): Multi-Domain Environment Control + Harmonic Flow Intent
+  const envAction: AiEnvironmentAction = { summaryLabel: '' };
+  const envParts: string[] = [];
+
+  const stageRules: Array<[RegExp, StartidePreset, string]> = [
+    [/雨窗手笺|雨窗/, 'rain_pane', '雨窗手笺舞台'],
+    [/潮汐诗稿|诗稿/, 'tide_editorial', '潮汐诗稿舞台'],
+    [/流光叠影|叠影/, 'echo_scroll', '流光叠影舞台'],
+    [/双声对白|对白/, 'duet_dialogue', '双声对白舞台'],
+    [/星轨环词|星轨/, 'orbit_ring', '星轨环词舞台'],
+    [/静谧极简|极简/, 'minimal_still', '静谧极简舞台'],
+    [/时计星盘|星盘/, 'astrolabe_clock', '时计星盘舞台'],
+    [/浮光辞境/, 'kinetic_editorial', '浮光辞境舞台'],
+    [/黑洞/, 'blackhole_accretion', '黑洞吸积盘舞台'],
+    [/星云/, 'nebula_vortex', '星云漩涡舞台'],
+  ];
+  for (const [re, modeId, label] of stageRules) {
+    if (re.test(prompt)) {
+      envAction.scene = 'startide';
+      envAction.stageMode = modeId;
+      envParts.push(`切${label}`);
+      break;
+    }
+  }
+
+  const reverbRules: Array<[RegExp, ReverbRoomId, number, string]> = [
+    [/唱片室混响|深夜唱片室/, 'vinyl_studio', 0.32, '深夜唱片室混响'],
+    [/海湾礼堂|礼堂混响/, 'harbor_hall', 0.36, '海湾礼堂混响'],
+    [/黑胶酒馆|酒馆混响/, 'vinyl_lounge', 0.3, '黑胶酒馆混响'],
+    [/音乐厅混响|音乐厅/, 'concert_hall', 0.38, '金色音乐厅混响'],
+  ];
+  for (const [re, room, wet, label] of reverbRules) {
+    if (re.test(prompt)) {
+      envAction.reverbRoom = room;
+      envAction.reverbWet = wet;
+      envParts.push(`开${label}`);
+      break;
+    }
+  }
+
+  const ambientMix: Partial<Record<AmbientSoundId, number>> = {};
+  if (/细雨声?|雨声|下雨声/.test(prompt)) {
+    ambientMix.rain = 0.45;
+    envParts.push('开细雨声');
+  }
+  if (/海浪声?|潮汐声/.test(prompt)) {
+    ambientMix.waves = 0.46;
+    envParts.push('开海浪声');
+  }
+  if (/壁炉声?|炉火/.test(prompt)) {
+    ambientMix.fireplace = 0.4;
+    envParts.push('开壁炉声');
+  }
+  if (/夜风声?|风声/.test(prompt)) {
+    ambientMix.night_wind = 0.32;
+    envParts.push('开夜风声');
+  }
+  if (/黑胶底噪|底噪/.test(prompt)) {
+    ambientMix.vinyl_crackle = 0.24;
+    envParts.push('开黑胶底噪');
+  }
+  if (Object.keys(ambientMix).length > 0) {
+    envAction.ambientMix = ambientMix;
+  }
+
+  if (/雨夜独白/.test(prompt)) {
+    envAction.recipe = 'rainy_monologue';
+    envParts.push('应用雨夜独白配方');
+  } else if (/番茄钟|专注\s*25/.test(prompt)) {
+    envAction.recipe = 'deep_pomodoro';
+    envParts.push('启动 25min 深空番茄钟');
+  } else if (/海港入眠|入眠配方/.test(prompt)) {
+    envAction.recipe = 'harbor_sleep';
+    envAction.sleepTimerMinutes = 30;
+    envParts.push('启动 30min 海港入眠');
+  }
+
+  if (envParts.length > 0) {
+    envAction.summaryLabel = envParts.join(' + ');
+    intent.environmentAction = envAction;
+  }
+
+  if (
+    isJourney ||
+    /谐波|调性|顺滑|平滑|接歌|过渡|dj|harmonic|flow/.test(lower)
+  ) {
+    intent.harmonicFlow = true;
+  }
+
   // Extract explicit song / artist lookup query (e.g. "给我放一首春娇与志明", "我想听周杰伦的晴天", "冬眠")
   const hasAcousticIntent =
     intent.targetVocalness !== undefined ||
@@ -159,6 +255,7 @@ export function parseAiIntentOffline(
     intent.bpmMin !== undefined ||
     intent.bpmMax !== undefined ||
     Boolean(intent.preferLossless) ||
+    Boolean(intent.environmentAction) ||
     isJourney;
 
   const stripMoodWords = (text: string) =>

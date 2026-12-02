@@ -617,8 +617,73 @@ async function run() {
   await win.locator('[data-testid^="ai-apply-single-"]').first().click();
   await win.waitForSelector('[data-testid="ai-undo-btn"]', { timeout: 5000 });
   await win.click('[data-testid="ai-undo-btn"]');
+
+  // 5b. Sprint 2 (v1.7) E2E Verification: AI Copilot 3.0 Multi-Domain Choreography + Undo, StemMixer, Soundscape & BeatFX/Audio Craft!
+  await win.fill(
+    '[data-testid="ai-prompt-input"]',
+    '外面在下雨，帮我切雨窗手笺、开细雨声和唱片室混响，再接 2 首舒缓'
+  );
+  await win.click('[data-testid="ai-submit-btn"]');
+  await win.waitForSelector('[data-testid="ai-env-action-banner"]', { timeout: 8000 });
+  await win.click('[data-testid="ai-apply-journey-btn"]');
+  await win.waitForTimeout(450);
+  const presetAfterAi = await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset');
+  assert.equal(presetAfterAi, 'rain_pane', `AI Copilot 3.0 must switch stage to rain_pane, got ${presetAfterAi}`);
+  await win.waitForSelector('[data-testid="ai-undo-btn"]', { timeout: 5000 });
+  await win.click('[data-testid="ai-undo-btn"]');
+  await win.waitForTimeout(400);
+  const presetAfterUndo = await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset');
+  assert.equal(
+    presetAfterUndo,
+    'quantum_sphere',
+    `AI Copilot 3.0 Undo must restore stage to quantum_sphere, got ${presetAfterUndo}`
+  );
   await win.keyboard.press('Escape');
-  console.log('[E2E] PASS 5: Ctrl+K CommandBar, AI Copilot Playability Gate, Apply & Undo');
+  await win.waitForTimeout(200);
+
+  // T2.3 + E5: Open StemMixer & Practice Pitch Workshop Popover -> KTV preset + pitch shift!
+  await win.click('[data-testid="btn-toggle-stem-mixer"]');
+  await win.waitForSelector('[data-testid="stem-mixer-popover"]', { timeout: 5000 });
+  await win.click('[data-testid="stem-preset-ktv"]');
+  await win.waitForTimeout(350);
+  await win.screenshot({ path: path.join(screenshotDir, '07-stem-mixer-popover.png') });
+  await win.click('[data-testid="stem-preset-original"]');
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
+
+  // T2.4 + E6: Open Harbor Soundscape & Spatial IR Reverb Popover -> vinyl_studio + rainy_monologue!
+  await win.click('[data-testid="btn-toggle-soundscape"]');
+  await win.waitForSelector('[data-testid="soundscape-popover"]', { timeout: 5000 });
+  await win.click('[data-testid="reverb-room-vinyl_studio"]');
+  await win.click('[data-testid="soundscape-recipe-rainy_monologue"]');
+  await win.waitForTimeout(400);
+  await win.screenshot({ path: path.join(screenshotDir, '08-soundscape-popover.png') });
+  await win.click('[data-testid="soundscape-reset-btn"]');
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
+
+  // T2.1 + T2.2 + T2.4: BeatFX 3-state switch + Audio Craft tab (AutoMix 2.0 + Local FFmpeg + Hi-Fi WASAPI card)!
+  await win.click('[data-testid="nav-scene-panel"]');
+  await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
+  await win.click('[data-testid="beatfx-mode-auto_analyze"]');
+  await win.waitForTimeout(250);
+  assert.equal(
+    await win.locator('[data-testid="stage-backdrop"]').getAttribute('data-beat-fx-mode'),
+    'auto_analyze',
+    'BeatFX 3-state switch must update data-beat-fx-mode cleanly'
+  );
+  await win.click('[data-testid="panel-tab-audio"]');
+  await win.waitForSelector('[data-testid="analysis-runtime-card"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="hifi-wasapi-card"]', { timeout: 5000 });
+  await win.waitForTimeout(400);
+  await win.screenshot({ path: path.join(screenshotDir, '09-audio-craft-v17.png') });
+  // Restore quantum_sphere for Step 6 restart persistence check
+  await win.click('[data-testid="panel-tab-visual"]');
+  await win.keyboard.press('Escape');
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-quantum_sphere"]');
+  await win.waitForTimeout(250);
+  console.log('[E2E] PASS 5: AI Copilot 3.0 Multi-Domain & Undo, StemMixer, Soundscape, BeatFX & Audio Craft v1.7');
 
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();

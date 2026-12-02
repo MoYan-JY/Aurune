@@ -111,6 +111,7 @@ export const StageBackdrop: React.FC = () => {
       className={`stage-backdrop-root ${dofActive ? 'dof-active' : ''}`}
       data-testid="stage-backdrop"
       data-scene={visual.scene}
+      data-beat-fx-mode={visual.beatFxMode ?? 'analyzed_only'}
       data-dof={dofActive ? 'true' : 'false'}
     >
       {/* Layer 1: Custom User Photo / Muted Video / Wallpaper Engine (when chosen) */}

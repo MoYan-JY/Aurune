@@ -3,6 +3,8 @@ import type {
   AcousticProfile,
   AiProposal,
   AppSettings,
+  AudioAnalysisRuntimeStatus,
+  HiFiRuntimeStatus,
   ListeningLogSummary,
   LocalWeatherInfo,
   ParsedLyrics,
@@ -14,13 +16,18 @@ import type {
   QueueOrigin,
   ScanProgressEvent,
   SleepTimerState,
+  SoundscapeRecipeId,
+  SoundscapeSettings,
   Track,
+  TrackBeatGrid,
   TrackMoodTheme,
+  VisualSettings,
   WallpaperEngineItem,
 } from '@meloharbor/shared';
 import { BUILTIN_STAGE_MODE_IDS, DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
-import { playbackClock } from '../audio/playbackClock';
+import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
+import { SOUNDSCAPE_RECIPES } from '../audio/SoundscapeMixer';
 
 export type PageId = 'home' | 'library' | 'stage';
 
@@ -58,6 +65,9 @@ interface PlayerStoreState {
   currentMoodTheme: TrackMoodTheme | null;
   localWeather: LocalWeatherInfo | null;
   currentAcoustic: AcousticProfile | null;
+  currentBeatGrid: TrackBeatGrid | null;
+  analysisStatus: AudioAnalysisRuntimeStatus | null;
+  hifiStatus: HiFiRuntimeStatus | null;
   lyrics: ParsedLyrics | null;
   trackLyricOffsetMs: number;
   activeLyricIndex: number;
@@ -91,6 +101,8 @@ interface PlayerStoreState {
   perfHudOpen: boolean;
   lyricPosterOpen: boolean;
   stageWorkbenchOpen: boolean;
+  stemPopoverOpen: boolean;
+  soundscapePopoverOpen: boolean;
   desktopLyricsOpen: boolean;
   desktopLyricsLocked: boolean;
   miniCapsuleOpen: boolean;
@@ -100,9 +112,13 @@ interface PlayerStoreState {
   backdropLuminance: number; // 0 (dark) .. 1 (bright snow)
   scanProgress: ScanProgressEvent | null;
 
-  // AI Copilot 2.0 state
+  // AI Copilot 3.0 state
   aiLoading: boolean;
   aiProposal: AiProposal | null;
+  aiEnvUndoSnapshot: {
+    visual: Pick<VisualSettings, 'scene' | 'startidePreset'>;
+    soundscape: SoundscapeSettings;
+  } | null;
   aiPreviewActive: boolean;
   aiPreviewTrack: Track | null;
   aiPreviewRemainingSec: number;
@@ -124,6 +140,13 @@ interface PlayerStoreState {
   setPerfHudOpen: (open: boolean) => void;
   setLyricPosterOpen: (open: boolean) => void;
   setStageWorkbenchOpen: (open: boolean) => void;
+  setStemPopoverOpen: (open: boolean) => void;
+  setSoundscapePopoverOpen: (open: boolean) => void;
+  refreshAnalysisStatus: () => Promise<void>;
+  applyPitchSemitones: (semitones: number) => Promise<void>;
+  applySoundscapeRecipe: (recipeId: SoundscapeRecipeId) => Promise<void>;
+  probeHiFiMpv: (customPath?: string) => Promise<HiFiRuntimeStatus>;
+  toggleHiFiMode: (enabled: boolean) => Promise<void>;
   setBackdropLuminance: (lum: number) => void;
   setAdaptiveCoverHex: (hex: string | null) => void;
   setLocalWeather: (weather: LocalWeatherInfo | null) => void;
@@ -285,6 +308,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   currentMoodTheme: null,
   localWeather: null,
   currentAcoustic: null,
+  currentBeatGrid: null,
+  analysisStatus: null,
+  hifiStatus: null,
   lyrics: null,
   trackLyricOffsetMs: 0,
   activeLyricIndex: -1,
@@ -315,6 +341,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   perfHudOpen: false,
   lyricPosterOpen: false,
   stageWorkbenchOpen: false,
+  stemPopoverOpen: false,
+  soundscapePopoverOpen: false,
   desktopLyricsOpen: false,
   desktopLyricsLocked: true,
   miniCapsuleOpen: false,
@@ -326,6 +354,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   aiLoading: false,
   aiProposal: null,
+  aiEnvUndoSnapshot: null,
   aiPreviewActive: false,
   aiPreviewTrack: null,
   aiPreviewRemainingSec: 0,
@@ -336,7 +365,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   pushToast: (message, tone = 'info') => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, tone }] }));
+    set((s) => ({ toasts: [...s.toasts.slice(-1), { id, message, tone }] }));
     setTimeout(() => {
       set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
     }, 3600);
@@ -347,6 +376,127 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setAdaptiveCoverHex: (hex) => set({ adaptiveCoverHex: hex }),
   setLocalWeather: (weather) => set({ localWeather: weather }),
   setStageWorkbenchOpen: (open) => set({ stageWorkbenchOpen: open }),
+  setStemPopoverOpen: (open) =>
+    set((s) => ({
+      stemPopoverOpen: open,
+      soundscapePopoverOpen: open ? false : s.soundscapePopoverOpen,
+    })),
+  setSoundscapePopoverOpen: (open) =>
+    set((s) => ({
+      soundscapePopoverOpen: open,
+      stemPopoverOpen: open ? false : s.stemPopoverOpen,
+    })),
+  refreshAnalysisStatus: async () => {
+    try {
+      const status = await window.meloharbor.analysisGetStatus();
+      set({ analysisStatus: status });
+    } catch {
+      // non-fatal
+    }
+  },
+  applyPitchSemitones: async (semitones) => {
+    const st = get();
+    const clamped = Math.max(-6, Math.min(6, Math.round(semitones)));
+    const curStem = st.settings.audio.stemMixer ?? DEFAULT_APP_SETTINGS.audio.stemMixer!;
+    await st.updateAudioSettings({
+      stemMixer: {
+        ...curStem,
+        pitchSemitones: clamped,
+      },
+    });
+    const track = st.currentTrack;
+    if (!track || !audioEngine) return;
+
+    if (clamped === 0) {
+      audioEngine.applyPitchFallbackSemitones(0);
+      if (track.source === 'local' && track.filePath) {
+        const origUrl = await window.meloharbor.toLocalMediaUrl(track.filePath);
+        await audioEngine.applyPitchShiftedUrl(origUrl);
+      }
+      st.pushToast('已恢复原调 (0 半音)', 'info');
+      return;
+    }
+
+    try {
+      const res = await window.meloharbor.analysisRenderPitchShift(track.trackId, clamped);
+      if (res.ok && res.shiftedUrl) {
+        await audioEngine.applyPitchShiftedUrl(res.shiftedUrl);
+        st.pushToast(
+          `保速升降调已生效：${clamped > 0 ? `+${clamped}` : clamped} 半音 (FFmpeg librubberband)`,
+          'success'
+        );
+        return;
+      }
+    } catch {
+      // fallback below
+    }
+
+    audioEngine.applyPitchFallbackSemitones(clamped);
+    st.pushToast(
+      `已启用实时前端变调：${clamped > 0 ? `+${clamped}` : clamped} 半音`,
+      'info'
+    );
+  },
+  applySoundscapeRecipe: async (recipeId) => {
+    const st = get();
+    const recipe = SOUNDSCAPE_RECIPES.find((r) => r.id === recipeId);
+    if (!recipe) return;
+    const curSc = st.settings.audio.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
+    await st.updateAudioSettings({
+      soundscape: {
+        ...curSc,
+        reverbRoom: recipe.reverbRoom,
+        reverbWet: recipe.reverbWet,
+        ambientMix: { ...recipe.ambientMix },
+        activeRecipe: recipe.id,
+        keepAmbientOnPause: true,
+      },
+    });
+    await st.updateVisualSettings({
+      scene: 'startide',
+      startidePreset: recipe.stageMode,
+    });
+    if (recipe.pomodoroMinutes) {
+      await st.setSleepTimer('minutes', recipe.pomodoroMinutes);
+    } else if (recipe.sleepMinutes) {
+      await st.setSleepTimer('minutes', recipe.sleepMinutes);
+    }
+    st.pushToast(`已激活港湾沉浸配方「${recipe.name}」`, 'success');
+  },
+  probeHiFiMpv: async (customPath) => {
+    const status = await window.meloharbor.hifiProbeMpv(customPath);
+    set({ hifiStatus: status });
+    return status;
+  },
+  toggleHiFiMode: async (enabled) => {
+    const st = get();
+    const curHiFi = st.settings.audio.hifi ?? DEFAULT_APP_SETTINGS.audio.hifi!;
+    if (enabled) {
+      const status = await st.probeHiFiMpv(curHiFi.mpvPath || undefined);
+      if (!status.available) {
+        st.pushToast(
+          status.lastError || '未探测到本机 mpv.exe，继续使用内置 WebAudio 音频引擎',
+          'warn'
+        );
+        return;
+      }
+      await st.updateAudioSettings({ hifi: { ...curHiFi, enabled: true } });
+      audioEngine?.pause();
+      if (st.currentTrack) {
+        const nextSt = await window.meloharbor.hifiLoadAndPlay(
+          st.currentTrack.trackId,
+          playbackClock.getTimeSec()
+        );
+        set({ hifiStatus: nextSt, playing: nextSt.active });
+      }
+      st.pushToast('已开启 Hi-Fi WASAPI 独占直通（WebAudio EQ / 分轨 / 声景已自动旁路）', 'success');
+    } else {
+      await st.updateAudioSettings({ hifi: { ...curHiFi, enabled: false } });
+      const nextSt = await window.meloharbor.hifiCommand('stop');
+      set({ hifiStatus: nextSt, playing: false });
+      st.pushToast('已切回内置 WebAudio 精雕音频引擎', 'info');
+    }
+  },
   setActiveVideoElementRef: (el) => set({ activeVideoElementRef: el }),
 
   adjustTrackLyricOffset: async (deltaMs) => {
@@ -657,17 +807,40 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const idx = st.queueItems.findIndex((i) => i.queueItemId === st.currentQueueItemId);
       const nextItem = idx >= 0 ? st.queueItems[idx + 1] : null;
       if (!nextItem?.track || nextItem.track.source !== 'local' || !nextItem.track.filePath) {
-        audioEngine.preloadNextTrack(null, null);
+        audioEngine.preloadNextTrack(null, null, null, null);
         return;
       }
-      const nextUrl = await window.meloharbor.toLocalMediaUrl(nextItem.track.filePath);
-      const nextAcoustic = await window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId);
-      audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextAcoustic);
+      const [nextUrl, nextAcoustic, cachedGrid] = await Promise.all([
+        window.meloharbor.toLocalMediaUrl(nextItem.track.filePath),
+        window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId),
+        window.meloharbor.analysisGetBeatGrid(nextItem.track.trackId).catch(() => null),
+      ]);
+      audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextAcoustic, cachedGrid);
+      // If AutoMix 2.0 is active and next track isn't analyzed yet, preemptively schedule with 'transition' priority!
+      if (!cachedGrid && st.settings.audio.autoMixEnabled) {
+        const remainingMs = Math.max(4000, (st.durationSec - st.positionSec) * 1000);
+        void window.meloharbor
+          .analysisRequestTrack(nextItem.track.trackId, {
+            priority: 'transition',
+            playbackEpoch: st.playbackEpoch,
+            deadlineMs: Date.now() + remainingMs,
+          })
+          .then((grid) => {
+            if (grid && audioEngine) {
+              audioEngine.preloadNextTrack(nextItem.track!, nextUrl, nextAcoustic, grid);
+            }
+          })
+          .catch(() => {});
+      }
     };
 
-    const [winState, sleep] = await Promise.all([
+    beatClockPublisher.setMode(settings.visual.beatFxMode ?? 'analyzed_only');
+
+    const [winState, sleep, analysisSt, hifiSt] = await Promise.all([
       window.meloharbor.getWindowState(),
       window.meloharbor.sleepTimerGet(),
+      window.meloharbor.analysisGetStatus().catch(() => null),
+      window.meloharbor.hifiGetStatus().catch(() => null),
     ]);
 
     set({
@@ -680,6 +853,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       windowMinimized: winState.minimized,
       desktopLyricsLocked: settings.desktop.desktopLyricsLocked,
       sleepTimer: sleep,
+      analysisStatus: analysisSt,
+      hifiStatus: hifiSt,
     });
 
     await Promise.all([get().refreshLibrary(), get().refreshQueue(), get().refreshAccounts()]);
@@ -753,6 +928,38 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     window.meloharbor.onEvent('system:gpuReset', () => {
       get().bumpBackdropToken();
       get().pushToast('检测到显卡驱动重置，已无感重建沉浸舞台', 'info');
+    });
+
+    // Sprint 2 IPC events: beat grid updates & Hi-Fi MPV live playback clock
+    window.meloharbor.onEvent('analysis:beatGridReady', (p) => {
+      const grid = p as TrackBeatGrid;
+      if (!grid?.trackId) return;
+      if (get().currentTrack?.trackId === grid.trackId) {
+        beatClockPublisher.setBeatGrid(grid);
+        audioEngine?.setCurrentBeatGrid(grid);
+        set({ currentBeatGrid: grid });
+      }
+    });
+
+    window.meloharbor.onEvent('hifi:status', (p) => {
+      set({ hifiStatus: p as HiFiRuntimeStatus });
+    });
+
+    window.meloharbor.onEvent('hifi:clock', (p) => {
+      const ev = p as { positionSec: number; durationSec: number; playing: boolean };
+      if (!get().settings.audio.hifi?.enabled) return;
+      playbackClock.update(ev.positionSec, ev.durationSec, ev.playing);
+      set({
+        positionSec: ev.positionSec,
+        durationSec: ev.durationSec,
+        playing: ev.playing,
+      });
+    });
+
+    window.meloharbor.onEvent('hifi:ended', () => {
+      if (get().settings.audio.hifi?.enabled) {
+        void get().stepTrack(1);
+      }
     });
 
     // Hold 100% opaque obsidian-gold splash cleanly for a full 3.0s default before revealing HomePage
@@ -841,6 +1048,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   updateVisualSettings: async (patch) => {
     const cur = get().settings;
     const nextVisual = { ...cur.visual, ...patch };
+    if (patch.beatFxMode !== undefined) {
+      beatClockPublisher.setMode(patch.beatFxMode);
+      const st = get();
+      if (patch.beatFxMode === 'auto_analyze' && st.currentTrack && !st.currentBeatGrid) {
+        void window.meloharbor
+          .analysisRequestTrack(st.currentTrack.trackId, {
+            priority: 'on_screen',
+            playbackEpoch: st.playbackEpoch,
+          })
+          .catch(() => {});
+      }
+    }
     const updated = await window.meloharbor.updateSettings({ visual: nextVisual });
     set({ settings: updated });
   },
@@ -1051,19 +1270,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return { coverUrl: url, trackWithCover: targetTrack };
     };
 
-    const [resolved, lyrics, acoustic, coverRes, lyricPrefs, cachedTheme] = await Promise.all([
+    const [resolved, lyrics, acoustic, coverRes, lyricPrefs, cachedTheme, cachedBeatGrid] = await Promise.all([
       resolvePlayableUrl(track, myEpoch),
       window.meloharbor.lyricsLoadForTrack(track.trackId),
       window.meloharbor.libraryGetAcousticProfile(track.trackId),
       ensureCoverPromise(),
       window.meloharbor.lyricsGetTrackPrefs(track.trackId).catch(() => null),
       window.meloharbor.themeGetForTrack(track.trackId).catch(() => null),
+      window.meloharbor.analysisGetBeatGrid(track.trackId).catch(() => null),
     ]);
     const coverUrl = coverRes.coverUrl;
     const effectiveTrack = coverRes.trackWithCover;
 
     // Anti-race playbackEpoch check: drop stale async resolution immediately!
     if (get().playbackEpoch !== myEpoch) return;
+
+    beatClockPublisher.setBeatGrid(cachedBeatGrid ?? null);
+    audioEngine.setCurrentBeatGrid(cachedBeatGrid ?? null);
 
     const trackOffsetMs = lyricPrefs?.offsetMs ?? 0;
     const initialDiscrete = computeDiscreteLyricState(
@@ -1080,8 +1303,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       isChorusActive: initialDiscrete.isChorusActive,
       currentMoodTheme: cachedTheme ?? null,
       currentAcoustic: acoustic,
+      currentBeatGrid: cachedBeatGrid ?? null,
       currentCoverUrl: coverUrl,
     });
+
+    // T2.1/T2.2: Request on-screen beat & key grid asynchronously when BeatFX auto_analyze or AutoMix 2.0 is active
+    const curSettingsNow = get().settings;
+    if (
+      !cachedBeatGrid &&
+      (curSettingsNow.visual.beatFxMode === 'auto_analyze' || curSettingsNow.audio.autoMixEnabled)
+    ) {
+      void window.meloharbor
+        .analysisRequestTrack(track.trackId, {
+          priority: 'on_screen',
+          playbackEpoch: myEpoch,
+        })
+        .catch(() => {});
+    }
 
     // E3: Random stage mode per song when enabled (skip on initial boot resume)
     const visualNow = get().settings.visual;
@@ -1118,6 +1356,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     await window.meloharbor.queueSetCurrent(queueItemId);
     if (get().playbackEpoch !== myEpoch) return;
 
+    // Optional Hi-Fi WASAPI Exclusive Direct Path via external MPV
+    const hifiCfg = get().settings.audio.hifi;
+    if (hifiCfg?.enabled && get().hifiStatus?.available && autoPlay) {
+      audioEngine.pause();
+      const hSt = await window.meloharbor.hifiLoadAndPlay(track.trackId, startSec);
+      set({ hifiStatus: hSt, playing: hSt.active });
+      currentPlayedTrackId = track.trackId;
+      currentPlayStartedAt = Date.now();
+      return;
+    }
+
     const engineEpoch = await audioEngine.loadAndPlay({
       track,
       url: resolved.url,
@@ -1132,17 +1381,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     currentPlayedTrackId = track.trackId;
     currentPlayStartedAt = autoPlay ? Date.now() : 0;
 
-    // Pre-arm standby Deck B for true 0ms live-album Gapless transition
+    // Pre-arm standby Deck B for true 0ms live-album Gapless or four-state AutoMix 2.0 transition
     const idx = get().queueItems.findIndex((i) => i.queueItemId === queueItemId);
     const nextItem = idx >= 0 ? get().queueItems[idx + 1] : null;
     if (nextItem?.track?.source === 'local' && nextItem.track.filePath) {
-      const nextUrl = await window.meloharbor.toLocalMediaUrl(nextItem.track.filePath);
-      const nextProf = await window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId);
+      const [nextUrl, nextProf, nextGrid] = await Promise.all([
+        window.meloharbor.toLocalMediaUrl(nextItem.track.filePath),
+        window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId),
+        window.meloharbor.analysisGetBeatGrid(nextItem.track.trackId).catch(() => null),
+      ]);
       if (get().playbackEpoch === engineEpoch) {
-        audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextProf);
+        audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextProf, nextGrid);
       }
     } else {
-      audioEngine.preloadNextTrack(null, null);
+      audioEngine.preloadNextTrack(null, null, null, null);
     }
   },
 
@@ -1159,6 +1411,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           'manual',
           false
         );
+      }
+      return;
+    }
+
+    if (st.settings.audio.hifi?.enabled && st.hifiStatus?.available) {
+      if (st.playing) {
+        const nextSt = await window.meloharbor.hifiCommand('pause');
+        set({ hifiStatus: nextSt, playing: false });
+      } else {
+        if (!st.hifiStatus.active) {
+          const nextSt = await window.meloharbor.hifiLoadAndPlay(st.currentTrack.trackId, st.positionSec);
+          set({ hifiStatus: nextSt, playing: nextSt.active });
+        } else {
+          const nextSt = await window.meloharbor.hifiCommand('play');
+          set({ hifiStatus: nextSt, playing: true });
+        }
       }
       return;
     }
@@ -1187,8 +1455,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   seekTo: (sec) => {
-    audioEngine?.seek(sec);
     const st = get();
+    if (st.settings.audio.hifi?.enabled && st.hifiStatus?.active) {
+      void window.meloharbor.hifiCommand('seek', sec);
+      playbackClock.update(sec, st.durationSec, st.playing);
+    } else {
+      audioEngine?.seek(sec);
+    }
     const disc = computeDiscreteLyricState(
       st.lyrics,
       sec,
@@ -1425,33 +1698,117 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const st = get();
     if (!st.aiProposal) return;
     audioEngine?.stopPreview(true);
-    const res = await window.meloharbor.aiApplyProposal(
-      st.aiProposal.proposalId,
-      trackIds,
-      st.queueEpoch
-    );
-    if (!res.applied) {
-      get().pushToast(res.reason || '旧提案因队列变动已自动作废', 'warn');
-      return;
+    const envAction = st.aiProposal.environmentAction;
+
+    // 1. Apply queue tracks if any selected (strictly guarded by queueEpoch!)
+    let nextQueueEpoch = st.queueEpoch;
+    let nextQueueItems = st.queueItems;
+    if (trackIds.length > 0) {
+      const res = await window.meloharbor.aiApplyProposal(
+        st.aiProposal.proposalId,
+        trackIds,
+        st.queueEpoch
+      );
+      if (!res.applied) {
+        get().pushToast(res.reason || '旧提案因队列变动已自动作废', 'warn');
+        return;
+      }
+      nextQueueEpoch = res.queue.queueEpoch;
+      nextQueueItems = res.queue.items;
     }
+
+    // 2. Apply AI Copilot 3.0 multi-domain environment choreography atomically & save undo snapshot!
+    let envSnapshot = st.aiEnvUndoSnapshot;
+    if (envAction) {
+      const curVisual = get().settings.visual;
+      const curSc = get().settings.audio.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
+      envSnapshot = {
+        visual: {
+          scene: curVisual.scene,
+          startidePreset: curVisual.startidePreset,
+        },
+        soundscape: structuredClone(curSc),
+      };
+
+      if (envAction.stageMode) {
+        await get().updateVisualSettings({
+          scene: 'startide',
+          startidePreset: envAction.stageMode,
+        });
+      }
+
+      if (envAction.reverbRoom || envAction.ambientMix || envAction.recipe) {
+        const recipeDef = envAction.recipe
+          ? SOUNDSCAPE_RECIPES.find((r) => r.id === envAction.recipe)
+          : undefined;
+        const nextAmbient = {
+          ...(recipeDef ? recipeDef.ambientMix : curSc.ambientMix),
+          ...(envAction.ambientMix ?? {}),
+        };
+        await get().updateAudioSettings({
+          soundscape: {
+            ...curSc,
+            reverbRoom: envAction.reverbRoom ?? recipeDef?.reverbRoom ?? curSc.reverbRoom,
+            reverbWet: envAction.reverbWet ?? recipeDef?.reverbWet ?? curSc.reverbWet,
+            ambientMix: nextAmbient,
+            activeRecipe: envAction.recipe ?? null,
+            keepAmbientOnPause: true,
+          },
+        });
+      }
+
+      if (envAction.sleepTimerMinutes && envAction.sleepTimerMinutes > 0) {
+        await get().setSleepTimer('minutes', envAction.sleepTimerMinutes);
+      }
+    }
+
     set({
-      queueEpoch: res.queue.queueEpoch,
-      queueItems: res.queue.items,
+      queueEpoch: nextQueueEpoch,
+      queueItems: nextQueueItems,
+      aiEnvUndoSnapshot: envSnapshot,
       aiProposal: { ...st.aiProposal, applied: true },
     });
-    get().pushToast(`已安排 ${trackIds.length} 首曲目在本曲后播放，随时可一键撤销`, 'success');
+
+    const msgParts: string[] = [];
+    if (envAction?.summaryLabel) msgParts.push(envAction.summaryLabel);
+    if (trackIds.length > 0) msgParts.push(`已安排 ${trackIds.length} 首曲目`);
+    get().pushToast(
+      `${msgParts.join(' · ') || '已执行 AI 编排'}，随时可一键撤销`,
+      'success'
+    );
   },
 
   undoAiProposal: async () => {
     const st = get();
     if (!st.aiProposal) return;
-    const res = await window.meloharbor.aiUndoProposal(st.aiProposal.proposalId);
+
+    let nextQueueEpoch = st.queueEpoch;
+    let nextQueueItems = st.queueItems;
+    if (st.aiProposal.candidates.length > 0) {
+      const res = await window.meloharbor.aiUndoProposal(st.aiProposal.proposalId);
+      nextQueueEpoch = res.queue.queueEpoch;
+      nextQueueItems = res.queue.items;
+    }
+
+    // Transactional rollback of multi-domain visual & soundscape changes!
+    if (st.aiEnvUndoSnapshot) {
+      const snap = st.aiEnvUndoSnapshot;
+      await get().updateVisualSettings({
+        scene: snap.visual.scene,
+        startidePreset: snap.visual.startidePreset,
+      });
+      await get().updateAudioSettings({
+        soundscape: snap.soundscape,
+      });
+    }
+
     set({
-      queueEpoch: res.queue.queueEpoch,
-      queueItems: res.queue.items,
+      queueEpoch: nextQueueEpoch,
+      queueItems: nextQueueItems,
+      aiEnvUndoSnapshot: null,
       aiProposal: { ...st.aiProposal, applied: false, undone: true },
     });
-    get().pushToast('已撤销 AI 编排，队列已恢复原状', 'info');
+    get().pushToast('已一键撤销 AI 编排（队列、舞台与声景均已恢复原状）', 'info');
   },
 
   // ---- Overlays & Sleep Timer (M5) ----

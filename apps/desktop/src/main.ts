@@ -43,6 +43,7 @@ import { DpapiCredentialVault, type StoredProviderCredential } from './vault.js'
 import { clearProviderSessionPartition, openIsolatedProviderLogin } from './provider-login.js';
 import { fetchLocalWeather } from './weather.js';
 import { WindowsNativeController } from './windows-native.js';
+import { HiFiMpvController } from './hifi-engine.js';
 
 // Register privileged custom protocol BEFORE app.whenReady()
 protocol.registerSchemesAsPrivileged([
@@ -106,6 +107,7 @@ const protocolPolicy = createLocalProtocolPolicy([builtinAssetsDir]);
 
 let vault: DpapiCredentialVault;
 let nativeCtrl: WindowsNativeController;
+let hifiCtrl: HiFiMpvController;
 let coreProc: UtilityProcess | null = null;
 let coreReadyPromise: Promise<void> | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -1021,6 +1023,106 @@ function registerIpcHandlers(): void {
   // Sleep Timer
   ipcMain.handle('sleepTimer:set', (_ev, config) => configureSleepTimer(config));
   ipcMain.handle('sleepTimer:get', () => sleepTimerState);
+
+  // Sprint 2 (T2.1 / T2.3 / T2.4): Beat/Key Analysis, Pitch Shift & Hi-Fi WASAPI
+  proxy('analysis:getBeatGrid', 'analysis:getBeatGrid', (trackId) => ({ trackId }));
+  proxy('analysis:requestTrack', 'analysis:requestTrack', (trackId, options) => ({
+    trackId,
+    ...((options as Record<string, unknown>) ?? {}),
+  }));
+  proxy('analysis:getStatus', 'analysis:getStatus');
+  proxy('analysis:setFfmpegPath', 'analysis:setFfmpegPath', (ffmpegPath) => ({ ffmpegPath }));
+  proxy('analysis:removeModel', 'analysis:removeModel', (modelId) => ({ modelId }));
+
+  ipcMain.handle(
+    'analysis:verifyOrInstallModel',
+    async (_ev, modelId: 'beat_key_onnx' | 'demucs_stem_onnx', localModelPath?: string) => {
+      let chosenPath = localModelPath;
+      if (!chosenPath && mainWindow) {
+        const res = await dialog.showOpenDialog(mainWindow, {
+          title: '选择本地可选 ONNX 模型文件（SHA-256 校验安装）',
+          properties: ['openFile'],
+          filters: [{ name: 'ONNX 模型', extensions: ['onnx'] }],
+        });
+        if (!res.canceled && res.filePaths[0]) {
+          chosenPath = res.filePaths[0];
+        }
+      }
+      return callCore('analysis:verifyOrInstallModel', {
+        modelId,
+        localModelPath: chosenPath ?? '',
+      });
+    }
+  );
+
+  ipcMain.handle('analysis:renderPitchShift', async (_ev, trackId: string, semitones: number) => {
+    const res = await callCore<{
+      ok: boolean;
+      outputPath?: string;
+      method: 'ffmpeg_rubberband' | 'webaudio_fallback';
+      message?: string;
+    }>('analysis:renderPitchShift', { trackId, semitones });
+    if (res.ok && res.outputPath) {
+      allowLocalFile(protocolPolicy, res.outputPath);
+      return {
+        ok: true,
+        shiftedUrl: buildLocalMediaUrl(res.outputPath, protocolPolicy.capabilityToken),
+        method: res.method,
+        message: res.message,
+      };
+    }
+    return {
+      ok: res.ok,
+      method: res.method,
+      message: res.message,
+    };
+  });
+
+  ipcMain.handle('hifi:getStatus', () => hifiCtrl.getStatus());
+  ipcMain.handle('hifi:probeMpv', async (_ev, customPath?: string) => {
+    const settings = await callCore<AppSettings>('settings:get');
+    const pathToUse = customPath !== undefined ? customPath : settings.audio.hifi?.mpvPath;
+    if (customPath !== undefined) {
+      await callCore('settings:update', {
+        patch: {
+          audio: {
+            ...settings.audio,
+            hifi: {
+              ...(settings.audio.hifi ?? { enabled: false, mpvPath: '', exclusiveMode: true, audioDevice: '' }),
+              mpvPath: customPath,
+            },
+          },
+        },
+      });
+    }
+    return hifiCtrl.probe(pathToUse);
+  });
+
+  ipcMain.handle('hifi:loadAndPlay', async (_ev, trackId: string, startSec?: number) => {
+    const settings = await callCore<AppSettings>('settings:get');
+    const resolved = await callCore<{ ok: boolean; sourcePathOrUrl?: string; error?: string }>(
+      'hifi:resolveTrackSource',
+      { trackId }
+    );
+    if (!resolved.ok || !resolved.sourcePathOrUrl) {
+      return {
+        ...hifiCtrl.getStatus(),
+        active: false,
+        lastError: resolved.error || '无法解析 Hi-Fi 音源路径',
+      };
+    }
+    return hifiCtrl.loadAndPlay({
+      sourcePathOrUrl: resolved.sourcePathOrUrl,
+      startSec,
+      customMpvPath: settings.audio.hifi?.mpvPath || null,
+      exclusiveMode: settings.audio.hifi?.exclusiveMode ?? true,
+      audioDevice: settings.audio.hifi?.audioDevice || null,
+    });
+  });
+
+  ipcMain.handle('hifi:command', (_ev, command: 'play' | 'pause' | 'seek' | 'stop', value?: number) =>
+    hifiCtrl.command(command, value)
+  );
 }
 
 app.on('child-process-gone', (_ev, details) => {
@@ -1128,6 +1230,12 @@ app.whenReady().then(async () => {
     },
   });
 
+  hifiCtrl = new HiFiMpvController({
+    onClock: (ev) => broadcastToMain('hifi:clock', ev),
+    onStatus: (st) => broadcastToMain('hifi:status', st),
+    onTrackEnded: () => broadcastToMain('hifi:ended', {}),
+  });
+
   registerIpcHandlers();
   await detectGpuCapabilities();
   await spawnCoreService();
@@ -1140,11 +1248,13 @@ app.whenReady().then(async () => {
   const settings = await callCore<AppSettings>('settings:get');
   nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
   desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
+  hifiCtrl.probe(settings.audio.hifi?.mpvPath || null);
 });
 
 app.on('before-quit', async () => {
   isQuitting = true;
   if (sleepTimerHandle) clearTimeout(sleepTimerHandle);
+  hifiCtrl?.stop();
   nativeCtrl?.dispose();
   if (coreProc) {
     try {
