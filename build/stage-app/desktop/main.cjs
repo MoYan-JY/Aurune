@@ -818,6 +818,328 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
   });
 }
 
+// src/weather.ts
+var PROVINCE_CAPITALS = {
+  \u5317\u4EAC: "\u5317\u4EAC\u5E02",
+  \u5929\u6D25: "\u5929\u6D25\u5E02",
+  \u4E0A\u6D77: "\u4E0A\u6D77\u5E02",
+  \u91CD\u5E86: "\u91CD\u5E86\u5E02",
+  \u6CB3\u5317: "\u77F3\u5BB6\u5E84\u5E02",
+  \u5C71\u897F: "\u592A\u539F\u5E02",
+  \u8FBD\u5B81: "\u6C88\u9633\u5E02",
+  \u5409\u6797: "\u957F\u6625\u5E02",
+  \u9ED1\u9F99\u6C5F: "\u54C8\u5C14\u6EE8\u5E02",
+  \u6C5F\u82CF: "\u5357\u4EAC\u5E02",
+  \u6D59\u6C5F: "\u676D\u5DDE\u5E02",
+  \u5B89\u5FBD: "\u5408\u80A5\u5E02",
+  \u798F\u5EFA: "\u798F\u5DDE\u5E02",
+  \u6C5F\u897F: "\u5357\u660C\u5E02",
+  \u5C71\u4E1C: "\u6D4E\u5357\u5E02",
+  \u6CB3\u5357: "\u90D1\u5DDE\u5E02",
+  \u6E56\u5317: "\u6B66\u6C49\u5E02",
+  \u6E56\u5357: "\u957F\u6C99\u5E02",
+  \u5E7F\u4E1C: "\u5E7F\u5DDE\u5E02",
+  \u6D77\u5357: "\u6D77\u53E3\u5E02",
+  \u56DB\u5DDD: "\u6210\u90FD\u5E02",
+  \u8D35\u5DDE: "\u8D35\u9633\u5E02",
+  \u4E91\u5357: "\u6606\u660E\u5E02",
+  \u9655\u897F: "\u897F\u5B89\u5E02",
+  \u7518\u8083: "\u5170\u5DDE\u5E02",
+  \u9752\u6D77: "\u897F\u5B81\u5E02",
+  \u53F0\u6E7E: "\u53F0\u5317\u5E02",
+  \u5185\u8499\u53E4: "\u547C\u548C\u6D69\u7279\u5E02",
+  \u5E7F\u897F: "\u5357\u5B81\u5E02",
+  \u897F\u85CF: "\u62C9\u8428\u5E02",
+  \u5B81\u590F: "\u94F6\u5DDD\u5E02",
+  \u65B0\u7586: "\u4E4C\u9C81\u6728\u9F50\u5E02",
+  \u9999\u6E2F: "\u9999\u6E2F",
+  \u6FB3\u95E8: "\u6FB3\u95E8"
+};
+var WEATHER_CACHE_TTL_MS = 10 * 60 * 1e3;
+var weatherCache = /* @__PURE__ */ new Map();
+function mapWmoWeatherCode(code, isDay) {
+  if (code === 0) return { conditionText: "\u6674", icon: isDay ? "sun" : "moon" };
+  if (code === 1) return { conditionText: "\u6674\u95F4\u591A\u4E91", icon: isDay ? "partly_cloudy" : "moon" };
+  if (code === 2) return { conditionText: "\u591A\u4E91", icon: "partly_cloudy" };
+  if (code === 3) return { conditionText: "\u9634", icon: "cloudy" };
+  if (code === 45 || code === 48) return { conditionText: "\u96FE", icon: "fog" };
+  if (code >= 51 && code <= 57) return { conditionText: "\u6BDB\u6BDB\u96E8", icon: "drizzle" };
+  if (code === 61 || code === 80) return { conditionText: "\u5C0F\u96E8", icon: "rain" };
+  if (code === 63 || code === 81) return { conditionText: "\u4E2D\u96E8", icon: "rain" };
+  if (code === 65 || code === 66 || code === 67 || code === 82) return { conditionText: "\u5927\u96E8", icon: "rain" };
+  if (code === 71 || code === 77 || code === 85) return { conditionText: "\u5C0F\u96EA", icon: "snow" };
+  if (code === 73) return { conditionText: "\u4E2D\u96EA", icon: "snow" };
+  if (code === 75 || code === 86) return { conditionText: "\u5927\u96EA", icon: "snow" };
+  if (code >= 95 && code <= 99) return { conditionText: "\u96F7\u9635\u96E8", icon: "storm" };
+  return { conditionText: "\u591A\u4E91", icon: "partly_cloudy" };
+}
+function stripAdminSuffix(text) {
+  return text.trim().replace(/(省|市|自治区|特别行政区|壮族自治区|回族自治区|维吾尔自治区)$/u, "");
+}
+function buildCitySearchVariants(rawCity) {
+  const clean = rawCity.trim();
+  if (!clean) return [];
+  const hasCjk = /[\u4e00-\u9fff]/u.test(clean);
+  if (!hasCjk) return [clean];
+  const variants = [];
+  const pushUnique = (v) => {
+    if (v && !variants.includes(v)) variants.push(v);
+  };
+  pushUnique(clean);
+  if (clean.endsWith("\u5E02")) {
+    pushUnique(clean.slice(0, -1));
+  } else if (!/(区|县|州|省|盟|旗)$/u.test(clean)) {
+    pushUnique(`${clean}\u5E02`);
+  }
+  return variants;
+}
+function pickBestGeocodeCandidate(candidates, rawQuery, hintProvince) {
+  if (!candidates.length) return null;
+  const cleanQuery = stripAdminSuffix(rawQuery).toLowerCase();
+  const cleanProvince = hintProvince ? stripAdminSuffix(hintProvince).toLowerCase() : "";
+  const featureWeight = (code) => {
+    switch (code) {
+      case "PPLC":
+        return 65;
+      case "PPLA":
+        return 58;
+      case "PPLA2":
+        return 52;
+      case "PPLA3":
+        return 36;
+      case "PPLA4":
+        return 24;
+      case "PPL":
+        return 12;
+      case "ISL":
+      case "MT":
+      case "HLL":
+        return -25;
+      default:
+        return 0;
+    }
+  };
+  let best = null;
+  let bestScore = -Infinity;
+  for (const c of candidates) {
+    let score = featureWeight(c.feature_code);
+    if (typeof c.population === "number" && c.population > 0) {
+      score += Math.log10(c.population) * 14;
+    }
+    const cName = stripAdminSuffix(c.name || "").toLowerCase();
+    if (cName === cleanQuery) {
+      score += 18;
+    } else if (cName.includes(cleanQuery)) {
+      score += 6;
+    }
+    if (cleanProvince) {
+      const admin1 = stripAdminSuffix(c.admin1 || "").toLowerCase();
+      const admin2 = stripAdminSuffix(c.admin2 || "").toLowerCase();
+      if (admin1 && (admin1.includes(cleanProvince) || cleanProvince.includes(admin1))) {
+        score += 32;
+      } else if (admin2 && admin2.includes(cleanProvince)) {
+        score += 16;
+      }
+    }
+    if (c.country_code === "CN" && /[\u4e00-\u9fff]/u.test(rawQuery)) {
+      score += 12;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  return best;
+}
+async function fetchWithTimeout(fetchImpl, url, timeoutMs = 6e3) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, {
+      signal: controller.signal,
+      headers: {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        Accept: "application/json, text/plain, */*"
+      }
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+async function geocodeCity(fetchImpl, rawCity, hintProvince) {
+  const variants = buildCitySearchVariants(rawCity);
+  if (!variants.length) return null;
+  const seen = /* @__PURE__ */ new Map();
+  await Promise.all(
+    variants.map(async (q) => {
+      try {
+        const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=10&language=zh&format=json`;
+        const resp = await fetchWithTimeout(fetchImpl, url, 5500);
+        if (!resp.ok) return;
+        const json = await resp.json();
+        for (const item of json.results ?? []) {
+          const key = item.id ? String(item.id) : `${item.latitude.toFixed(3)},${item.longitude.toFixed(3)}`;
+          if (!seen.has(key)) seen.set(key, item);
+        }
+      } catch {
+      }
+    })
+  );
+  const best = pickBestGeocodeCandidate([...seen.values()], rawCity, hintProvince);
+  if (!best) return null;
+  const displayCity = stripAdminSuffix(best.name || rawCity) || rawCity.trim();
+  const displayRegion = best.admin1 || best.country || hintProvince || "";
+  return {
+    lat: best.latitude,
+    lon: best.longitude,
+    displayCity,
+    displayRegion
+  };
+}
+async function detectLocalGeo(fetchImpl) {
+  try {
+    const resp = await fetchWithTimeout(fetchImpl, "https://r.inews.qq.com/api/ip2city", 4500);
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && data.ret === 0 && (data.city || data.province)) {
+        const city = (data.city || "").trim();
+        const region = (data.province || data.country || "").trim();
+        if (city) {
+          return { city, region, source: "qq-ip2city" };
+        }
+        const provKey = stripAdminSuffix(region);
+        const capital = PROVINCE_CAPITALS[provKey];
+        if (capital) {
+          return { city: capital, region, source: "qq-ip2city-prov" };
+        }
+      }
+    }
+  } catch {
+  }
+  try {
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      "https://whois.pconline.com.cn/ipJson.jsp?json=true",
+      4500
+    );
+    if (resp.ok) {
+      const buf = await resp.arrayBuffer();
+      const text = new TextDecoder("gbk").decode(buf).trim();
+      const data = JSON.parse(text);
+      const city = (data.city || "").trim();
+      const region = (data.pro || "").trim();
+      if (city) {
+        return { city, region, source: "pconline" };
+      }
+      const provKey = stripAdminSuffix(region);
+      const capital = PROVINCE_CAPITALS[provKey];
+      if (capital) {
+        return { city: capital, region, source: "pconline-prov" };
+      }
+    }
+  } catch {
+  }
+  try {
+    const resp = await fetchWithTimeout(fetchImpl, "https://ipwho.is/", 5e3);
+    if (resp.ok) {
+      const data = await resp.json();
+      if (data && data.success !== false && typeof data.latitude === "number" && typeof data.longitude === "number") {
+        return {
+          city: data.city || data.region || "\u672C\u5730",
+          region: data.region || data.country || "",
+          lat: data.latitude,
+          lon: data.longitude,
+          source: "ipwho"
+        };
+      }
+    }
+  } catch {
+  }
+  return null;
+}
+async function fetchLocalWeather(customCity, forceRefresh = false, customFetch) {
+  const trimmedCustom = (customCity ?? "").trim();
+  const cacheKey = trimmedCustom ? `custom:${trimmedCustom.toLowerCase()}` : "__auto__";
+  if (!forceRefresh) {
+    const cached = weatherCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+  }
+  const fetchImpl = customFetch ?? ((url, init) => fetch(url, init));
+  let lat;
+  let lon;
+  let city = "";
+  let region = "";
+  let source = "open-meteo";
+  if (trimmedCustom) {
+    const geo = await geocodeCity(fetchImpl, trimmedCustom);
+    if (!geo) return null;
+    lat = geo.lat;
+    lon = geo.lon;
+    city = geo.displayCity;
+    region = geo.displayRegion;
+    source = "custom-city";
+  } else {
+    const detected = await detectLocalGeo(fetchImpl);
+    if (!detected) return null;
+    source = detected.source;
+    region = detected.region;
+    if (typeof detected.lat === "number" && typeof detected.lon === "number") {
+      lat = detected.lat;
+      lon = detected.lon;
+      city = stripAdminSuffix(detected.city) || detected.city;
+    } else {
+      const geo = await geocodeCity(fetchImpl, detected.city, detected.region);
+      if (!geo) return null;
+      lat = geo.lat;
+      lon = geo.lon;
+      city = geo.displayCity;
+      if (!region) region = geo.displayRegion;
+    }
+  }
+  if (lat === void 0 || lon === void 0) return null;
+  try {
+    const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
+    const resp = await fetchWithTimeout(fetchImpl, forecastUrl, 6e3);
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    const cur = data.current;
+    if (!cur || typeof cur.temperature_2m !== "number") return null;
+    const isDay = cur.is_day !== 0;
+    const weatherCode = typeof cur.weather_code === "number" ? cur.weather_code : 2;
+    const { conditionText, icon } = mapWmoWeatherCode(weatherCode, isDay);
+    const tempNow = Math.round(cur.temperature_2m);
+    const apparent = Math.round(cur.apparent_temperature ?? cur.temperature_2m);
+    const maxVal = data.daily?.temperature_2m_max?.[0];
+    const minVal = data.daily?.temperature_2m_min?.[0];
+    const info = {
+      city,
+      region,
+      temperatureC: tempNow,
+      apparentTempC: apparent,
+      tempMinC: typeof minVal === "number" ? Math.round(minVal) : tempNow - 3,
+      tempMaxC: typeof maxVal === "number" ? Math.round(maxVal) : tempNow + 3,
+      humidity: Math.round(cur.relative_humidity_2m ?? 50),
+      windKmh: Math.round(cur.wind_speed_10m ?? 0),
+      weatherCode,
+      conditionText,
+      icon,
+      isDay,
+      updatedAt: Date.now(),
+      isCustomCity: Boolean(trimmedCustom),
+      source
+    };
+    weatherCache.set(cacheKey, {
+      data: info,
+      expiresAt: Date.now() + WEATHER_CACHE_TTL_MS
+    });
+    return info;
+  } catch {
+    return null;
+  }
+}
+
 // src/windows-native.ts
 var import_electron2 = require("electron");
 function createMountainBeaconIcon(size = 32) {
@@ -1652,6 +1974,16 @@ function registerIpcHandlers() {
     await import_electron3.session.defaultSession.clearCache();
     return { trimmed: true };
   });
+  import_electron3.ipcMain.handle(
+    "system:getLocalWeather",
+    async (_ev, customCity, forceRefresh) => {
+      return fetchLocalWeather(
+        customCity,
+        Boolean(forceRefresh),
+        (url, init) => import_electron3.net.fetch(url, init)
+      );
+    }
+  );
   import_electron3.ipcMain.handle("media:toLocalUrl", (_ev, filePath) => {
     if (!filePath) return "";
     if (filePath.startsWith("http://")) {

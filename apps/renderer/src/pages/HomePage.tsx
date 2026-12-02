@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
   Atom,
   Clock,
@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import type { StartidePreset } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { LocalTimeWeatherWidget } from '../components/LocalTimeWeatherWidget';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function formatHoursMinutes(ms: number): string {
@@ -39,15 +40,6 @@ export const HomePage: React.FC = () => {
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const setCommandBarOpen = usePlayerStore((s) => s.setCommandBarOpen);
   const askAiCopilot = usePlayerStore((s) => s.askAiCopilot);
-
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
-
-  const clockStr = now.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  const dateStr = now.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'long' });
 
   const enterListening = async () => {
     if (!currentTrack && tracks.length === 0) {
@@ -208,23 +200,20 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
-        <div style={{ textAlign: 'right', paddingRight: 6, pointerEvents: 'auto' }}>
-          <div
-            style={{
-              fontSize: 42,
-              fontWeight: 200,
-              letterSpacing: 2,
-              color: 'var(--mh-accent-soft)',
-              textShadow: '0 4px 22px rgba(var(--mh-accent-rgb), 0.22)',
-            }}
-          >
-            {clockStr}
-          </div>
-          <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 2 }}>{dateStr}</div>
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-end',
+            paddingRight: 4,
+            pointerEvents: 'auto',
+          }}
+        >
+          <LocalTimeWeatherWidget />
           {listeningSummary && (
             <div
               style={{
-                marginTop: 12,
+                marginTop: 10,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 8,
