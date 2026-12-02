@@ -21,38 +21,38 @@ export const SPATIAL_REVERB_ROOMS: readonly SpatialReverbSpec[] = [
   {
     id: 'vinyl_studio',
     label: '深夜唱片室',
-    desc: '温暖木质近场反射 · 0.68s',
-    decaySec: 0.68,
-    preDelaySec: 0.009,
-    dampingHz: 3600,
-    earlyGain: 0.52,
+    desc: '温暖木质近场板式混响 · 1.15s',
+    decaySec: 1.15,
+    preDelaySec: 0.012,
+    dampingHz: 2600,
+    earlyGain: 0.22,
   },
   {
     id: 'harbor_hall',
     label: '海湾礼堂',
-    desc: '开阔海岸空灵混响 · 1.85s',
-    decaySec: 1.85,
-    preDelaySec: 0.022,
-    dampingHz: 5200,
-    earlyGain: 0.38,
+    desc: '开阔明亮海岸圣堂回声 · 2.65s',
+    decaySec: 2.65,
+    preDelaySec: 0.03,
+    dampingHz: 6200,
+    earlyGain: 0.16,
   },
   {
     id: 'vinyl_lounge',
     label: '黑胶酒馆',
-    desc: '丝绒爵士暗暖包覆 · 1.05s',
-    decaySec: 1.05,
-    preDelaySec: 0.014,
-    dampingHz: 3000,
-    earlyGain: 0.44,
+    desc: '丝绒暗暖爵士酒馆包覆 · 1.75s',
+    decaySec: 1.75,
+    preDelaySec: 0.018,
+    dampingHz: 1850,
+    earlyGain: 0.18,
   },
   {
     id: 'concert_hall',
     label: '金色音乐厅',
-    desc: '宏阔交响大厅尾韵 · 2.55s',
-    decaySec: 2.55,
-    preDelaySec: 0.028,
-    dampingHz: 4600,
-    earlyGain: 0.34,
+    desc: '宏阔交响大厅 3.85s 金色尾韵',
+    decaySec: 3.85,
+    preDelaySec: 0.045,
+    dampingHz: 4400,
+    earlyGain: 0.14,
   },
 ];
 
@@ -87,7 +87,7 @@ export const SOUNDSCAPE_RECIPES: readonly SoundscapeRecipeDef[] = [
     desc: '雨窗手笺 + 深夜唱片室混响 + 细雨与黑胶底噪',
     stageMode: 'rain_pane',
     reverbRoom: 'vinyl_studio',
-    reverbWet: 0.3,
+    reverbWet: 0.45,
     ambientMix: { rain: 0.44, waves: 0, fireplace: 0.14, night_wind: 0.1, vinyl_crackle: 0.18 },
   },
   {
@@ -96,7 +96,7 @@ export const SOUNDSCAPE_RECIPES: readonly SoundscapeRecipeDef[] = [
     desc: '静谧极简 + 黑胶酒馆微混响 + 轻雨夜风专注 25 分钟',
     stageMode: 'minimal_still',
     reverbRoom: 'vinyl_lounge',
-    reverbWet: 0.22,
+    reverbWet: 0.38,
     ambientMix: { rain: 0.2, waves: 0, fireplace: 0, night_wind: 0.22, vinyl_crackle: 0.12 },
     pomodoroMinutes: 25,
   },
@@ -106,7 +106,7 @@ export const SOUNDSCAPE_RECIPES: readonly SoundscapeRecipeDef[] = [
     desc: '流光叠影 + 海湾礼堂混响 + 潮汐海浪 + 30 分钟渐弱入眠',
     stageMode: 'echo_scroll',
     reverbRoom: 'harbor_hall',
-    reverbWet: 0.34,
+    reverbWet: 0.5,
     ambientMix: { rain: 0, waves: 0.46, fireplace: 0, night_wind: 0.24, vinyl_crackle: 0 },
     sleepMinutes: 30,
   },
@@ -144,29 +144,46 @@ export function buildProceduralImpulseResponse(
   };
 
   const preSamples = Math.round(spec.preDelaySec * sr);
-  const lpAlpha = Math.min(0.95, (2 * Math.PI * spec.dampingHz) / (sr + 2 * Math.PI * spec.dampingHz));
+  const attackSamples = Math.max(64, Math.round(0.008 * sr));
+  const baseLpAlpha = Math.min(0.95, (2 * Math.PI * spec.dampingHz) / (sr + 2 * Math.PI * spec.dampingHz));
 
   for (let ch = 0; ch < 2; ch++) {
     const data = buf.getChannelData(ch);
     let lpState = 0;
+    let hpPrevIn = 0;
+    let hpState = 0;
 
-    // Early reflection taps (4 discrete realistic room bounce spikes)
-    const taps = [0.008, 0.017, 0.029, 0.046];
+    // 1. Lush stereo-decorrelated diffuse exponential reverb tail (no giant spikes starving ConvolverNode normalization!)
+    const tailLen = Math.max(1, length - preSamples);
+    for (let i = preSamples; i < length; i++) {
+      const rel = i - preSamples;
+      const t = rel / tailLen;
+      const rise = rel < attackSamples ? rel / attackSamples : 1.0;
+      // Smooth RT60-like decay curve (~ -60 dB at end) with progressive high-frequency air absorption
+      const env = rise * Math.exp(-t * 4.6) * Math.pow(1 - t, 0.85);
+      const raw = rand() * env;
+      const dynAlpha = Math.max(0.03, baseLpAlpha * (1 - t * 0.65));
+      lpState += (raw - lpState) * dynAlpha;
+      // Gentle 110Hz high-pass keeps reverb tail airy & prevents sub-bass mud
+      hpState = 0.985 * (hpState + lpState - hpPrevIn);
+      hpPrevIn = lpState;
+      data[i] += hpState * 0.92;
+    }
+
+    // 2. Soft clustered architectural early reflections (balanced with tail so room size is immediately palpable)
+    const taps = [0.009, 0.016, 0.024, 0.035, 0.048, 0.064];
     taps.forEach((tapSec, idx) => {
-      const pos = preSamples + Math.round((tapSec + ch * 0.0023) * sr);
-      if (pos < length) {
-        data[pos] += spec.earlyGain * Math.pow(0.74, idx) * (idx % 2 === 0 ? 1 : -1);
+      const center = preSamples + Math.round((tapSec + ch * 0.0031) * sr);
+      const amp = spec.earlyGain * Math.pow(0.78, idx) * (idx % 2 === 0 ? 1 : -1);
+      // Soft 5-sample bell spread avoids metallic comb ringing
+      for (let k = -2; k <= 2; k++) {
+        const pos = center + k;
+        if (pos >= 0 && pos < length) {
+          const w = 1 - Math.abs(k) * 0.28;
+          data[pos] += amp * w * 0.42;
+        }
       }
     });
-
-    // Smooth diffuse exponential decay tail with progressive HF damping
-    for (let i = preSamples; i < length; i++) {
-      const t = (i - preSamples) / Math.max(1, length - preSamples);
-      const env = Math.pow(1 - t, 2.35) * Math.exp(-t * 4.2);
-      const raw = rand() * env;
-      lpState += (raw - lpState) * lpAlpha;
-      data[i] += lpState * 0.58;
-    }
   }
 
   return buf;
@@ -346,7 +363,7 @@ export class SoundscapeMixer {
     this.settings = structuredClone(next);
     const now = this.ctx.currentTime;
 
-    // 1. Spatial IR Convolver room & dry/wet mix
+    // 1. Spatial IR Convolver room & lush equal-power dry/wet mix
     if (next.reverbRoom !== this.currentRoom) {
       this.currentRoom = next.reverbRoom;
       if (next.reverbRoom !== 'off') {
@@ -358,14 +375,29 @@ export class SoundscapeMixer {
             this.irCache.set(next.reverbRoom, ir);
           }
         }
-        if (ir) this.convolver.buffer = ir;
+        if (ir) {
+          // Swap in a fresh ConvolverNode so Chromium immediately engages the new room IR cleanly
+          try {
+            this.musicInput.disconnect(this.convolver);
+            this.convolver.disconnect();
+          } catch {
+            // ignore
+          }
+          const nextConv = this.ctx.createConvolver();
+          nextConv.normalize = true;
+          nextConv.buffer = ir;
+          this.musicInput.connect(nextConv);
+          nextConv.connect(this.wetGain);
+          this.convolver = nextConv;
+        }
       }
     }
 
     const wet = next.reverbRoom === 'off' ? 0 : Math.max(0, Math.min(0.85, next.reverbWet));
-    const dry = next.reverbRoom === 'off' ? 1 : Math.max(0.45, 1 - wet * 0.42);
-    this.dryGain.gain.setTargetAtTime(dry, now, 0.05);
-    this.wetGain.gain.setTargetAtTime(wet, now, 0.05);
+    const dry = next.reverbRoom === 'off' ? 1 : Math.max(0.32, Math.cos(wet * Math.PI * 0.44));
+    const wetSend = next.reverbRoom === 'off' ? 0 : wet * 1.75;
+    this.dryGain.gain.setTargetAtTime(dry, now, 0.045);
+    this.wetGain.gain.setTargetAtTime(wetSend, now, 0.045);
 
     // 2. Ambient layers (lazy-instantiate only when gain > 0.01 to keep idle CPU ~0%!)
     (Object.keys(next.ambientMix) as AmbientSoundId[]).forEach((kind) => {

@@ -20,15 +20,18 @@ export const LyricPosterModal: React.FC = () => {
   const activeVideoRef = usePlayerStore((s) => s.activeVideoElementRef);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [customPosterBgUrl, setCustomPosterBgUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>('');
+  const renderSeqRef = useRef(0);
 
   const lines = lyrics?.lines ?? [];
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPreviewUrl('');
+      return;
+    }
     if (lines.length > 0) {
       setSelectedIndices(lines.slice(0, Math.min(8, lines.length)).map((_, i) => i));
     } else {
@@ -38,9 +41,12 @@ export const LyricPosterModal: React.FC = () => {
 
   useEffect(() => {
     if (!open) return;
+    let cancelled = false;
+    const seq = ++renderSeqRef.current;
+
     const renderCard = async () => {
-      const canvas = canvasRef.current;
-      if (!canvas) return;
+      // Dedicated offscreen canvas per invocation guarantees async image loads can NEVER overlap!
+      const canvas = document.createElement('canvas');
 
       const chosen =
         selectedIndices.length > 0
@@ -50,10 +56,10 @@ export const LyricPosterModal: React.FC = () => {
       const W = 900;
       const cardX = 64;
       const cardW = W - 128;
-      const mainFontSize = chosen.length > 12 ? 31 : chosen.length > 7 ? 35 : 40;
+      const mainFontSize = chosen.length > 12 ? 30 : chosen.length > 7 ? 34 : 38;
       const lineStep = Math.round(mainFontSize * 1.48);
 
-      // Measure required wrapped height dynamically so 1..20 lines NEVER get truncated!
+      // Measure required wrapped height dynamically so 1..20 lines NEVER collide with footer!
       const measureCanvas = document.createElement('canvas');
       const mCtx = measureCanvas.getContext('2d')!;
       mCtx.font = `500 ${mainFontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
@@ -78,10 +84,10 @@ export const LyricPosterModal: React.FC = () => {
       }
 
       const headerZoneH = 440;
-      const cardPaddingTop = 96;
-      const footerZoneH = 156;
+      const cardPaddingTop = 94;
+      const footerZoneH = 176;
       const cardH = Math.max(460, cardPaddingTop + totalLyricH + footerZoneH);
-      const H = Math.min(4200, Math.max(1240, headerZoneH + cardH + 74));
+      const H = Math.min(4400, Math.max(1260, headerZoneH + cardH + 74));
 
       canvas.width = W;
       canvas.height = H;
@@ -199,6 +205,17 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillStyle = accentGrad;
       ctx.fillRect(cardX + 48, cardY + 46, 56, 3.5);
 
+      if (cancelled || seq !== renderSeqRef.current) return;
+
+      // Footer Track Meta & MeloHarbor Monochrome Seal
+      const footerY = cardY + cardH - 80;
+
+      // Clip lyric block cleanly above footer separator so text can NEVER overlap the footer or escape card!
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(cardX + 24, cardY + 64, cardW - 48, Math.max(80, footerY - cardY - 110));
+      ctx.clip();
+
       let y = cardY + cardPaddingTop + 14;
       for (const item of wrappedItems) {
         ctx.fillStyle = '#ffffff';
@@ -215,9 +232,12 @@ export const LyricPosterModal: React.FC = () => {
         }
         y += 14;
       }
+      ctx.restore();
 
-      // Footer Track Meta & MeloHarbor Monochrome Seal
-      const footerY = cardY + cardH - 72;
+      // Subtle champagne divider line between lyrics and track meta footer
+      ctx.fillStyle = 'rgba(230, 195, 122, 0.22)';
+      ctx.fillRect(cardX + 48, footerY - 40, cardW - 96, 1.5);
+
       ctx.fillStyle = '#ffffff';
       ctx.font = '600 25px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
       ctx.fillText(`《${currentTrack?.title || '音栈'}》`, cardX + 48, footerY);
@@ -248,10 +268,14 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillText('MELOHARBOR', 48, 21);
       ctx.restore();
 
+      if (cancelled || seq !== renderSeqRef.current) return;
       setPreviewUrl(canvas.toDataURL('image/png'));
     };
 
     void renderCard();
+    return () => {
+      cancelled = true;
+    };
   }, [open, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl]);
 
   if (!open) return null;
@@ -370,7 +394,6 @@ export const LyricPosterModal: React.FC = () => {
           </div>
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center' }}>
-            <canvas ref={canvasRef} style={{ display: 'none' }} />
             <div
               style={{
                 width: 296,

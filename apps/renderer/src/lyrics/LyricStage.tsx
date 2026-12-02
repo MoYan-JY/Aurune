@@ -28,7 +28,7 @@ const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
   particles_only: '锁定歌词',
 };
 const INTERACTION_HINT: Record<SpatialInteractionMode, string> = {
-  split: '分离交互 · 按住拖空白转粒子 · 拖歌词区调歌词 · 单击波纹/跳词 · 双击回正',
+  split: '分离交互 · 按住拖空白转粒子 · 拖歌词区调歌词 · 单击光波 · 双击回正',
   linked: '空间联动 · 按住拖动同轴旋转粒子与歌词 · 滚轮缩放 · 双击回正',
   particles_only: '歌词已锁定 · 按住拖动自由旋转粒子 · 单击触发光波 · 双击回正',
 };
@@ -45,7 +45,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const loopA = usePlayerStore((s) => s.loopA);
   const loopB = usePlayerStore((s) => s.loopB);
 
-  const seekTo = usePlayerStore((s) => s.seekTo);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const adjustTrackLyricOffset = usePlayerStore((s) => s.adjustTrackLyricOffset);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
@@ -61,9 +60,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const [searchingLrc, setSearchingLrc] = useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
-  const activeDomLineRef = useRef<HTMLButtonElement | null>(null);
-
-  const offsetTotalMs = (lyrics?.offsetMs ?? 0) + visual.lyricOffsetMs + trackLyricOffsetMs;
+  const activeDomLineRef = useRef<HTMLDivElement | null>(null);
 
   // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
   const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);
@@ -232,16 +229,13 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 {lyrics.lines.map((line, i) => {
                   const isActive = i === activeIdx;
                   return (
-                    <button
+                    <div
                       key={`${line.startMs}_${i}`}
                       ref={isActive ? activeDomLineRef : null}
                       data-testid={isActive ? 'stage-active-lyric' : undefined}
-                      onClick={() => seekTo(Math.max(0, (line.startMs + offsetTotalMs) / 1000))}
                       style={{
                         textAlign: 'left',
-                        background: 'transparent',
-                        border: 'none',
-                        cursor: 'pointer',
+                        cursor: 'default',
                         padding: '4px 0',
                         opacity: isActive ? 1 : 0.48,
                         transform: isActive ? 'scale(1.03)' : 'scale(1)',
@@ -267,7 +261,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                           {line.translation}
                         </div>
                       )}
-                    </button>
+                    </div>
                   );
                 })}
               </div>
@@ -454,14 +448,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             </div>
           )}
           {visual.showNextLine && (
-            <button
+            <div
               data-testid="stage-next-lyric"
               className="mh-lyric-sub"
-              onClick={() => nextLine && seekTo(Math.max(0, (nextLine.startMs + offsetTotalMs) / 1000))}
               style={{
-                background: 'transparent',
-                border: 'none',
-                cursor: nextLine ? 'pointer' : 'default',
+                cursor: 'default',
                 fontSize: Math.max(15, Math.min(21, visual.lyricSize * 0.32)),
                 opacity: 0.7,
                 marginTop: 6,
@@ -473,7 +464,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 : !lyrics?.lines.length && currentTrack
                   ? `${currentTrack.artist}  ·  ${currentTrack.album}`
                   : ''}
-            </button>
+            </div>
           )}
         </div>
       )}

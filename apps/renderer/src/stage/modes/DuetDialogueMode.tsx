@@ -23,8 +23,6 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
   const storeActiveIdx = usePlayerStore((s) => s.activeLyricIndex);
   const storeTrack = usePlayerStore((s) => s.currentTrack);
   const visual = usePlayerStore((s) => s.settings.visual);
-  const trackOffsetMs = usePlayerStore((s) => s.trackLyricOffsetMs);
-  const seekTo = usePlayerStore((s) => s.seekTo);
 
   // Workbench simulation step timer (discrete 1.8s ticks, never 60Hz!)
   const [simIdx, setSimIdx] = useState(0);
@@ -42,7 +40,6 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
   const activeIdx = overrideLyrics ? simIdx : storeActiveIdx;
   const title = overrideTrack?.title || storeTrack?.title || '双声对白';
   const artist = overrideTrack?.artist || storeTrack?.artist || 'MeloHarbor';
-  const offsetTotal = (lyrics?.offsetMs ?? 0) + (overrideLyrics ? 0 : visual.lyricOffsetMs + trackOffsetMs);
 
   const hasExplicitSpeakers = lines.some((l) => l.role === 'duet_a' || l.role === 'duet_b' || Boolean(l.speaker));
 
@@ -116,12 +113,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                     transition: 'all 320ms cubic-bezier(0.22, 1, 0.36, 1)',
                   }}
                 >
-                  <button
-                    onClick={() => {
-                      if (!overrideLyrics && surface === 'main') {
-                        seekTo(Math.max(0, (line.startMs + offsetTotal) / 1000));
-                      }
-                    }}
+                  <div
                     style={{
                       maxWidth: '78%',
                       textAlign: isCenter ? 'center' : isRight ? 'right' : 'left',
@@ -146,7 +138,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                             isRight ? 'rgba(126, 196, 232, 0.22)' : hexToRgba(themeAccent, isChorusLine ? 0.34 : 0.18)
                           }`
                         : 'none',
-                      cursor: surface === 'main' ? 'pointer' : 'default',
+                      cursor: 'default',
                       color: '#faf7f2',
                     }}
                   >
@@ -212,7 +204,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                         ♪ ({line.bgText})
                       </div>
                     )}
-                  </button>
+                  </div>
                 </div>
               );
             })

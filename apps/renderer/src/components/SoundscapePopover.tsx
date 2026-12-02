@@ -219,7 +219,13 @@ export const SoundscapePopover: React.FC = () => {
                 data-testid={`reverb-room-${room.id}`}
                 className={`mh-btn ${sc.reverbRoom === room.id ? 'mh-btn-active' : ''}`}
                 style={{ fontSize: 10.5, padding: '5px 3px' }}
-                onClick={() => patchSoundscape({ reverbRoom: room.id as ReverbRoomId, activeRecipe: null })}
+                onClick={() =>
+                  patchSoundscape({
+                    reverbRoom: room.id as ReverbRoomId,
+                    reverbWet: sc.reverbRoom === 'off' && sc.reverbWet < 0.35 ? 0.44 : sc.reverbWet,
+                    activeRecipe: null,
+                  })
+                }
                 title={room.desc}
               >
                 {ROOM_SHORT_LABEL[room.id] ?? room.label}
