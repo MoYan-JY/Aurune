@@ -4,6 +4,7 @@ import type {
   AiSettings,
   AppSettings,
   ListeningLogSummary,
+  LocalWeatherInfo,
   MeloScenePack,
   ParsedLyrics,
   PerformanceTelemetry,
@@ -105,6 +106,7 @@ export interface MeloHarborBridge {
   updateSmtc: (payload: SmtcTrackPayload) => void;
   getTelemetry: () => Promise<PerformanceTelemetry>;
   triggerMemoryTrim: () => Promise<{ trimmed: boolean }>;
+  getLocalWeather: (customCity?: string, forceRefresh?: boolean) => Promise<LocalWeatherInfo | null>;
 
   // Media URL builder & secure file dialogs
   toLocalMediaUrl: (filePath: string) => Promise<string>;

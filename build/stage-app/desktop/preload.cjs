@@ -27,6 +27,7 @@ var api = {
   updateSmtc: (payload) => import_electron.ipcRenderer.send("native:updateSmtc", payload),
   getTelemetry: () => import_electron.ipcRenderer.invoke("system:getTelemetry"),
   triggerMemoryTrim: () => import_electron.ipcRenderer.invoke("system:trimMemory"),
+  getLocalWeather: (customCity, forceRefresh) => import_electron.ipcRenderer.invoke("system:getLocalWeather", customCity, forceRefresh),
   toLocalMediaUrl: (filePath) => import_electron.ipcRenderer.invoke("media:toLocalUrl", filePath),
   pickFiles: (kind) => import_electron.ipcRenderer.invoke("dialog:pickFiles", kind),
   saveDataUrlPng: (dataUrl, defaultName) => import_electron.ipcRenderer.invoke("media:saveDataUrlPng", dataUrl, defaultName),

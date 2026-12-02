@@ -190,6 +190,7 @@ export interface DesktopSettings {
   preferredLocalLossless: boolean;
   watchedFolders: string[];
   wallpaperEnginePath: string;
+  weatherCity: string;
 }
 
 export interface AiSettings {
@@ -382,6 +383,35 @@ export interface SleepTimerState {
   endsAtMs: number | null;
   fadeOutSec: number;
   fading: boolean;
+}
+
+export type WeatherIconKind =
+  | 'sun'
+  | 'moon'
+  | 'partly_cloudy'
+  | 'cloudy'
+  | 'fog'
+  | 'drizzle'
+  | 'rain'
+  | 'storm'
+  | 'snow';
+
+export interface LocalWeatherInfo {
+  city: string;
+  region: string;
+  temperatureC: number;
+  apparentTempC: number;
+  tempMinC: number;
+  tempMaxC: number;
+  humidity: number;
+  windKmh: number;
+  weatherCode: number;
+  conditionText: string;
+  icon: WeatherIconKind;
+  isDay: boolean;
+  updatedAt: number;
+  isCustomCity: boolean;
+  source: string;
 }
 
 export interface EpochSnapshot {

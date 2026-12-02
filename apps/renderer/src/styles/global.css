@@ -572,3 +572,16 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
   opacity: 0 !important;
   pointer-events: none !important;
 }
+
+@keyframes mh-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.mh-spin {
+  animation: mh-spin 900ms linear infinite;
+}
