@@ -72,8 +72,8 @@ export const App: React.FC = () => {
     root.setProperty('--mh-accent', accent);
     root.setProperty('--mh-accent-rgb', `${r}, ${g}, ${b}`);
     root.setProperty('--mh-accent-soft', `rgb(${sr}, ${sg}, ${sb})`);
-    root.setProperty('--mh-smoke-alpha', String(typeof glassOpacity === 'number' ? glassOpacity : 0.06));
-    root.setProperty('--mh-glass-blur', `${typeof glassBlur === 'number' ? glassBlur : 8}px`);
+    root.setProperty('--mh-smoke-alpha', String(typeof glassOpacity === 'number' ? glassOpacity : 0.02));
+    root.setProperty('--mh-glass-blur', `${typeof glassBlur === 'number' ? glassBlur : 4}px`);
   }, [themeAccent, glassOpacity, glassBlur]);
 
   useEffect(() => {

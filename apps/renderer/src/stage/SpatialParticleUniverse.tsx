@@ -15,7 +15,7 @@ export const SPATIAL_PRESET_CATALOG: Array<{
 }> = [
   { id: 'nebula_vortex', name: '星云漩涡', sub: '三臂鎏金星海' },
   { id: 'blackhole_accretion', name: '黑洞吸积盘', sub: '视界光环与引力透镜' },
-  { id: 'cover_particles', name: '封面浮雕', sub: '专辑封面 3D 真彩微粒' },
+  { id: 'cover_particles', name: '封面浮雕', sub: '专辑封面 3D 微粒韵律声浪' },
   { id: 'quantum_sphere', name: '量子球体', sub: '谐振球壳与能级环' },
   { id: 'dna_helix', name: '双螺旋星链', sub: '3D 量子生命螺旋' },
   { id: 'aurora_ribbon', name: '极光丝带', sub: '流动光幕丝绸' },
@@ -194,7 +194,7 @@ void main() {
 }
 `;
 
-// Ultra-HD 36,864-particle GPU 3D Album Cover Micro-Particle Relief (192x192 true portrait fidelity!)
+// Ultra-HD 36,864-particle GPU 3D Album Cover Flat Silk Acoustic Wave (smooth rhythmic music waves, zero eerie face distortion!)
 const COVER_RELIEF_VERT = `
 attribute vec3 aColor;
 attribute float aLuma;
@@ -202,64 +202,84 @@ attribute float aSeed;
 uniform float uTime;
 uniform float uMotion;
 uniform float uBass;
+uniform float uMid;
 uniform float uPixelRatio;
 uniform float uViewportHeight;
 uniform float uCellWorld;
+uniform float uHalfSize;
 uniform vec3 uShockOrigin;
 uniform float uShockRadius;
 uniform float uShockStrength;
 varying vec3 vColor;
 varying float vSparkle;
+varying vec2 vPlaneUv;
 
 void main() {
-  // Base 3D relief extrusion from pixel luminance + subtle living bass pulse
-  float reliefZ = (aLuma - 0.36) * (1.75 + uBass * 0.65);
-  vec3 localPos = vec3(position.x, position.y, reliefZ);
+  vec2 uvPlane = position.xy / max(0.001, uHalfSize); // -1..1 across square cover
+  vPlaneUv = uvPlane;
 
-  // Subtle living 3D sway so relief depth is palpable even at rest
-  float swayAng = sin(uTime * 0.32 * uMotion) * 0.13;
+  // Smooth continuous flat-plane acoustic silk wave dancing to the music rhythm (NO luminance face warping!)
+  float distC = length(uvPlane);
+  float beatAmp = 0.08 + uBass * 0.44 + uMid * 0.16;
+  float waveA = sin(uvPlane.x * 3.1 - uTime * 1.55 * uMotion + uvPlane.y * 0.9) * beatAmp;
+  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.58);
+  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.035 + uBass * 0.22);
+  float waveZ = waveA + waveB + radialRipple;
+
+  vec3 localPos = vec3(position.x, position.y, waveZ);
+
+  // Subtle floating breath sway (keeps portrait proud, readable, and graceful!)
+  float swayAng = sin(uTime * 0.26 * uMotion) * 0.055;
   float ca = cos(swayAng);
   float sa = sin(swayAng);
   vec3 pos = vec3(
     localPos.x * ca - localPos.z * sa,
-    localPos.y + sin(uTime * 0.55 * uMotion + position.x * 0.45) * 0.03,
-    localPos.x * sa + localPos.z * ca - 1.4
+    localPos.y + sin(uTime * 0.48 * uMotion) * 0.035,
+    localPos.x * sa + localPos.z * ca - 1.35
   );
 
-  // Interactive single-click 3D shockwave ripple radiating across cover particles
+  // Interactive single-click 3D liquid shockwave radiating across the silk particle sheet
   float sDist = distance(pos, uShockOrigin);
-  float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.15, 2.0)) * uShockStrength;
+  float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.2, 2.0)) * uShockStrength;
   if (sWave > 0.001 && sDist > 0.001) {
     vec3 dir = normalize(pos - uShockOrigin);
-    pos += dir * sWave * 0.58 + vec3(0.0, 0.0, sWave * 0.65);
+    pos += dir * sWave * 0.36 + vec3(0.0, 0.0, sWave * 0.52);
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.4, -mvPosition.z);
-  // Exact perspective projection of cell size so 192x192 micro-particles tile cleanly with zero gaps or blocky overlap!
-  // 2 * tan(54deg / 2) = 1.01905
+  // Exact perspective projection of cell size so 192x192 micro-particles render crystal-clear with rhythmic sparkle!
   float cellPx = (uCellWorld / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  float sizeScale = 1.16 + aLuma * 0.18 + sWave * 0.55;
-  gl_PointSize = clamp(cellPx * sizeScale, 1.8, 28.0);
+  float crestBoost = 1.0 + clamp(waveZ * 0.22, -0.06, 0.16);
+  float sizeScale = 1.14 * crestBoost + sWave * 0.48;
+  gl_PointSize = clamp(cellPx * sizeScale, 1.8, 26.0);
   gl_Position = projectionMatrix * mvPosition;
 
-  vColor = mix(aColor, vec3(1.0, 0.97, 0.9), clamp(sWave * 0.65, 0.0, 0.78));
-  vSparkle = clamp(sWave + 0.06 * sin(uTime * 1.2 + aSeed * 6.283), 0.0, 1.0);
+  // Subtle crest sheen light catches the rhythmic waves naturally like silk
+  float waveSheen = clamp(waveZ * 0.24, 0.0, 0.18);
+  vColor = mix(aColor * (1.0 + waveSheen), vec3(1.0, 0.97, 0.9), clamp(sWave * 0.62, 0.0, 0.75));
+  vSparkle = clamp(sWave + waveSheen + 0.04 * sin(uTime * 1.1 + aSeed * 6.283), 0.0, 1.0);
 }
 `;
 
 const COVER_RELIEF_FRAG = `
 varying vec3 vColor;
 varying float vSparkle;
+varying vec2 vPlaneUv;
 
 void main() {
+  // Smooth rounded-rectangle framing so the floating cover tapestry has refined Apple-style corners
+  vec2 q = abs(vPlaneUv) - vec2(0.84, 0.84);
+  float boxDist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.14;
+  float frameAlpha = 1.0 - smoothstep(-0.02, 0.025, boxDist);
+  if (frameAlpha <= 0.01) discard;
+
   vec2 uv = gl_PointCoord - vec2(0.5);
   float d = length(uv);
   if (d > 0.5) discard;
-  // Crisp micro-grain bead: sharp readable image core + delicate soft outer edge
-  float edge = smoothstep(0.5, 0.2, d);
-  vec3 col = vColor * (1.03 + vSparkle * 0.24);
-  gl_FragColor = vec4(col, edge * 0.98);
+  float edge = smoothstep(0.5, 0.22, d);
+  vec3 col = vColor * (1.02 + vSparkle * 0.18);
+  gl_FragColor = vec4(col, edge * frameAlpha * 0.96);
 }
 `;
 
@@ -1000,9 +1020,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       uTime: sharedUniforms.uTime,
       uMotion: { value: propsRef.current.motion },
       uBass: sharedUniforms.uBass,
+      uMid: { value: 0 },
       uPixelRatio: sharedUniforms.uPixelRatio,
       uViewportHeight: { value: container.clientHeight || window.innerHeight },
       uCellWorld: { value: coverWorldSize / Math.max(1, coverSide - 1) },
+      uHalfSize: { value: coverWorldSize * 0.5 },
       uShockOrigin: sharedUniforms.uShockOrigin,
       uShockRadius: sharedUniforms.uShockRadius,
       uShockStrength: sharedUniforms.uShockStrength,
@@ -1633,6 +1655,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       sharedUniforms.uTime.value = t;
       sharedUniforms.uBass.value = audio.bass;
+      coverReliefUniforms.uMid.value = audio.mid;
 
       if (isBlackhole) {
         const corePulse = 1 + audio.bass * 0.04;

@@ -22,6 +22,7 @@ interface KugouParsedAuth {
   userId: string;
   mid: string;
   dfid: string;
+  appId: string;
   nickname: string | null;
   avatarUrl: string | null;
 }
@@ -60,6 +61,7 @@ export function parseKugouAuth(cred: ProviderCredential | null): KugouParsedAuth
     '';
   let nickname: string | null = null;
   let avatarUrl: string | null = null;
+  let appId = extractCookieValue(cred.cookieHeader, 'kg_appid') || '';
 
   const compound = extractCookieValue(cred.cookieHeader, 'KuGoo');
   if (compound) {
@@ -69,6 +71,7 @@ export function parseKugouAuth(cred: ProviderCredential | null): KugouParsedAuth
     };
     if (!token) token = getSub('t') || '';
     if (!userId) userId = getSub('KugooID') || getSub('userid') || '';
+    if (!appId) appId = getSub('a_id') || '';
     const nick = getSub('NickName');
     if (nick && nick.trim()) nickname = nick.trim();
     const pic = getSub('Pic');
@@ -82,7 +85,7 @@ export function parseKugouAuth(cred: ProviderCredential | null): KugouParsedAuth
     crypto.createHash('md5').update(`mh-kg-${userId}`).digest('hex');
   const dfid = extractCookieValue(cred.cookieHeader, 'kg_dfid') || '-';
 
-  return { token, userId, mid, dfid, nickname, avatarUrl };
+  return { token, userId, mid, dfid, appId: appId || '1005', nickname, avatarUrl };
 }
 
 export function signKugouGateway(
@@ -144,7 +147,7 @@ interface KugouGatewayResp<T> {
 async function callKugouGateway<T>(
   endpointPath: string,
   auth: KugouParsedAuth,
-  cred: ProviderCredential,
+  _cred: ProviderCredential,
   options?: {
     method?: 'GET' | 'POST';
     router?: string;
@@ -156,7 +159,10 @@ async function callKugouGateway<T>(
   const method = options?.method ?? (options?.jsonBody ? 'POST' : 'GET');
   const bodyStr = options?.jsonBody ? JSON.stringify(options.jsonBody) : '';
 
-  for (const prof of KUGOU_SIGN_PROFILES) {
+  const orderedProfiles =
+    auth.appId === '3116' ? [...KUGOU_SIGN_PROFILES].reverse() : [...KUGOU_SIGN_PROFILES];
+
+  for (const prof of orderedProfiles) {
     const params: Record<string, string> = {
       appid: prof.appid,
       clientver: prof.clientver,
@@ -169,16 +175,22 @@ async function callKugouGateway<T>(
     };
     params.signature = signKugouGateway(params, prof.salt, bodyStr);
 
-    const headers: Record<string, string> = {};
+    const headers: Record<string, string> = {
+      'User-Agent': USER_AGENT,
+    };
     if (options?.router) headers['x-router'] = options.router;
     if (bodyStr) headers['Content-Type'] = 'application/json';
 
     try {
       const url = `https://gateway.kugou.com/${endpointPath.replace(/^\/+/, '')}?${new URLSearchParams(params).toString()}`;
-      const res = await fetchKugouJson<KugouGatewayResp<T>>(url, cred, {
+      // Gateway authenticates via signed userid + token + mid + appid directly (avoid oversized web Cookie rejection)
+      const res = await providerFetchJson<KugouGatewayResp<T>>({
+        url,
         method,
         body: bodyStr || undefined,
         headers,
+        timeoutMs: 15_000,
+        provider: 'kugou',
       });
       lastResp = res;
       if (res.status === 1 || res.error_code === 0 || res.errcode === 0) {
@@ -418,9 +430,10 @@ export class KugouMusicProvider implements MusicProvider {
     }
 
     if (rawLists.length === 0) {
+      const isLegacyWebToken = auth.appId === '1014';
       const hint =
-        lastErrorCode === 20010 || lastErrorCode === 20001
-          ? '登录令牌已过期或与酷狗云歌单不匹配，请点击「登出焚毁」后重新扫码授权'
+        lastErrorCode === 20010 || lastErrorCode === 20001 || isLegacyWebToken
+          ? '当前为旧版网页登录凭据，请先点击酷狗「登出焚毁」，再点击「隔离窗扫码登录」用手机酷狗 App 扫新版二维码即可拉取全部歌单'
           : lastErrorMsg || `接口返回错误码 ${lastErrorCode ?? '未知'}`;
       throw new Error(`酷狗歌单同步受阻：${hint}`);
     }
@@ -683,6 +696,68 @@ export class KugouMusicProvider implements MusicProvider {
     const auth = parseKugouAuth(cred);
     const mid = auth?.mid || crypto.createHash('md5').update('meloharbor-kg').digest('hex');
     const dfid = auth?.dfid || '-';
+
+    // 1. Primary official KuGou App tracker stream API (works natively with appid=1005/3116 App QR token!)
+    if (auth && cred && hash && hash.length >= 16) {
+      try {
+        const keyStr = crypto
+          .createHash('md5')
+          .update(`${hash.toLowerCase()}57ae12eb6890223e355ccfcb74edf70d1005${auth.mid}${auth.userId}`)
+          .digest('hex');
+        const v5Res = await callKugouGateway<{
+          url?: string[];
+          backupUrl?: string[];
+          bitRate?: number;
+          extName?: string;
+          status?: number;
+          privilege?: number;
+          trans_param?: { display_rate?: number };
+        }>('v5/url', auth, cred, {
+          method: 'GET',
+          router: 'tracker.kugou.com',
+          extraParams: {
+            album_id: albumId || '0',
+            area_code: '1',
+            behavior: 'play',
+            cmd: '26',
+            hash: hash.toLowerCase(),
+            key: keyStr,
+            pid: '2',
+            version: '12569',
+            vipType: '6',
+          },
+        });
+        const v5Root = v5Res as unknown as {
+          url?: string[];
+          backupUrl?: string[];
+          bitRate?: number;
+          extName?: string;
+          data?: { url?: string[]; bitRate?: number; extName?: string };
+        };
+        const streamUrl =
+          v5Root.url?.[0] || v5Root.backupUrl?.[0] || v5Root.data?.url?.[0] || null;
+        if (streamUrl) {
+          const br = Number(v5Root.bitRate ?? v5Root.data?.bitRate ?? 128);
+          const ext = String(v5Root.extName ?? v5Root.data?.extName ?? (br >= 700 ? 'FLAC' : 'MP3')).toUpperCase();
+          return {
+            trackId: `kugou:${nativeId}`,
+            provider: 'kugou',
+            url: streamUrl.replace(/^http:\/\//i, 'https://'),
+            playability: 'playable',
+            externalUrl,
+            isTrial: false,
+            audioSpec: {
+              codec: ext,
+              bitrate: br > 10_000 ? br : br * 1000,
+              lossless: ext === 'FLAC' || br >= 700,
+            },
+            expiresAt: Date.now() + 15 * 60 * 1000,
+          };
+        }
+      } catch {
+        // Fall through cleanly to wwwapi fallback
+      }
+    }
 
     const qs = new URLSearchParams({
       r: 'play/getdata',

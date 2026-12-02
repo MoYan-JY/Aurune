@@ -41,12 +41,12 @@
 
 ## 4. 打包后实机二进制冒烟与双轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程 5s 稳定运行、SQLite WAL 数据库自动初始化、全不透明 3 秒启动页（含版权署名、零主页内容透出）、36,864 微粒超清 GPU 3D 封面浮雕、Electron 主进程 `net.fetch` 代理通道直通酷狗网关（修复 `fetch failed` 与 `%u` 昵称解码）、QQ 音乐隔离窗实机成功加载登录页、三平台并行一键同步与同名歌曲去重合并 + 行内平台 LOGO 标注，以及版权归属（青岛萬视工坊传媒工作室 · 作者 MoYan），**0 异常报错**。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程 5s 稳定运行、SQLite WAL 数据库自动初始化、封面平面随节奏丝绸波浪（36,864 微粒平顺韵律波浪 + 圆角取景、零人像畸变）、液态水晶玻璃 3.0（2% 超高通透 + 4px 轻柔折射 + 光标追踪镜面扫光与双环水波纹）、以及酷狗官方 App 二维码直连授权窗（签发 `appid=1005` 令牌彻底打通 `v7/get_all_list` / `v4/get_list_all_file` / `v5/url`），**0 异常报错**。
 - **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
-  - `release/MeloHarbor-Setup-1.0.0.exe`（92.03 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `D6FC730EB20AF767049499FA7F053B3F6686093217529AC811340373E848E909`
-  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.49 MB，绿色便携免安装包）  
-    `SHA-256`: `2B02D9913C05FC332AD6B85ABB07071C6A4B79F7E3C93D0BCF7E19F5940324C0`
+  - `release/MeloHarbor-Setup-1.0.0.exe`（92.04 MB，NSIS 自定义安装/卸载包）  
+    `SHA-256`: `E04A55B3C5C2CF6F201F3B1EA9679477F24F1D1B777DD6E497BEBBDBCA00FE36`
+  - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.50 MB，绿色便携免安装包）  
+    `SHA-256`: `F6878EC9530D758CE297423605929AA9B935EB3A444E905FAE4EEADE3065FFE4`
 
 ---
 
