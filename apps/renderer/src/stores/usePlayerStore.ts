@@ -972,9 +972,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     if (resolved.localRedirectTrack) {
-      get().pushToast(`已优先匹配本地无损版本 (${resolved.localRedirectTrack.audioSpec.codec})`, 'success');
+      get().pushToast(
+        resolved.reason || `已优先匹配本地无损版本 (${resolved.localRedirectTrack.audioSpec.codec})`,
+        'success'
+      );
     } else if (resolved.isTrial) {
       get().pushToast(resolved.reason || '当前仅平台试听片段', 'warn');
+    } else if (resolved.reason) {
+      get().pushToast(resolved.reason, 'success');
     }
 
     await window.meloharbor.queueSetCurrent(queueItemId);

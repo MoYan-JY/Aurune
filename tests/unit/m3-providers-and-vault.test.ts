@@ -540,4 +540,138 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ -> Qishui), DPAPI V
       })
     ).rejects.toThrow(/扫码/);
   });
+
+  it('auto-switches from Qishui trial_only to user authorized KuGou VIP full track for same song', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-m3-xfallback-'));
+    let db: LibraryDatabase | null = null;
+    try {
+      db = new LibraryDatabase(path.join(tmpDir, 'xf.db'));
+      const credStore = new Map<string, ProviderCredential>([
+        ['qishui', { provider: 'qishui', cookieHeader: 'mock_qishui=1', token: '{"userId":"q1"}', updatedAt: new Date().toISOString() }],
+        ['kugou', { provider: 'kugou', cookieHeader: 'KugooID=99; t=kg_vip_tok', updatedAt: new Date().toISOString() }],
+      ]);
+      const vaultPort: CredentialVaultPort = {
+        getCredential: async (p) => credStore.get(p) ?? null,
+        saveCredential: async (c) => void credStore.set(c.provider, c),
+        deleteCredential: async (p) => void credStore.delete(p),
+        clearSessionPartition: async () => {},
+      };
+
+      const qishuiMock = new MockMusicProvider({
+        id: 'qishui',
+        displayName: '汽水音乐',
+        isVip: false,
+        nickname: '汽水用户',
+        userId: 'q1',
+        playlists: [
+          {
+            playlist: {
+              playlistId: 'pl_qs_1',
+              kind: 'provider_synced',
+              provider: 'qishui',
+              providerPlaylistId: 'qs1',
+              name: '汽水红心',
+              isPrivate: false,
+              coverOverride: null,
+            },
+            tracks: [
+              {
+                trackId: 'qishui:6804654043412039682',
+                source: 'qishui',
+                nativeId: '6804654043412039682',
+                filePath: null,
+                contentFingerprint: null,
+                title: '多远都要在一起',
+                artist: 'G.E.M.邓紫棋',
+                album: '新的心跳',
+                discNumber: 1,
+                trackNumber: 1,
+                durationMs: 216_000,
+                audioSpec: { codec: 'AAC', lossless: false },
+                coverCacheKey: null,
+                lyricRef: null,
+                playability: 'playable',
+                isFavorite: false,
+              },
+            ],
+          },
+        ],
+        streamResolver: () => ({
+          trackId: 'qishui:6804654043412039682',
+          provider: 'qishui',
+          url: 'https://v5-se-ex-mc-default.365yg.com/preview.m4a',
+          playability: 'trial_only',
+          reason: '该曲目当前仅返回汽水试听片段',
+          isTrial: true,
+        }),
+      });
+
+      const kugouMock = new MockMusicProvider({
+        id: 'kugou',
+        displayName: '酷狗音乐',
+        isVip: true,
+        nickname: '酷狗超V',
+        userId: '99',
+        playlists: [
+          {
+            playlist: {
+              playlistId: 'pl_kg_1',
+              kind: 'provider_synced',
+              provider: 'kugou',
+              providerPlaylistId: 'kg1',
+              name: '酷狗收藏',
+              isPrivate: false,
+              coverOverride: null,
+            },
+            tracks: [
+              {
+                trackId: 'kugou:555001',
+                source: 'kugou',
+                nativeId: '555001',
+                filePath: null,
+                contentFingerprint: null,
+                title: '多远都要在一起',
+                artist: 'G.E.M.邓紫棋',
+                album: '新的心跳',
+                discNumber: 1,
+                trackNumber: 1,
+                durationMs: 216_000,
+                audioSpec: { codec: 'FLAC', lossless: true },
+                coverCacheKey: null,
+                lyricRef: null,
+                playability: 'playable',
+                isFavorite: false,
+              },
+            ],
+          },
+        ],
+        streamResolver: () => ({
+          trackId: 'kugou:555001',
+          provider: 'kugou',
+          url: 'https://fsandroid.kugou.com/full-lossless.flac',
+          playability: 'playable',
+          isTrial: false,
+          audioSpec: { codec: 'FLAC', lossless: true },
+        }),
+      });
+
+      const gw = new ProviderGateway(vaultPort, db, {
+        qishui: qishuiMock,
+        kugou: kugouMock,
+      });
+
+      await gw.syncPlaylists('qishui');
+      await gw.syncPlaylists('kugou');
+      expect(await gw.getAuthorizedProviders()).toEqual(['kugou', 'qishui']);
+
+      const resolved = await gw.resolveStream('qishui:6804654043412039682');
+      expect(resolved.playability).toBe('playable');
+      expect(resolved.isTrial).toBe(false);
+      expect(resolved.url).toBe('https://fsandroid.kugou.com/full-lossless.flac');
+      expect(resolved.reason).toContain('酷狗音乐');
+    } finally {
+      db?.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
