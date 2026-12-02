@@ -364,18 +364,18 @@ void main() {
   vKeep = 1.0;
 
   vec3 pos = position;
-  // Alive singing choreography: gentle acoustic ribbon wave + beat-reactive buoyant scale across the lyric
-  float vocalAmp = 0.036 + uBass * 0.075 + uMid * 0.055;
-  float singWaveY = sin(position.x * 0.92 - uTime * 2.55) * vocalAmp;
-  float singWaveZ = cos(position.x * 0.68 - uTime * 1.95 + aGlyphUv.y * 2.0) * (0.045 + uBass * 0.14);
-  float beatBreath = 1.0 + uBass * 0.028 + sin(uTime * 1.85) * 0.008;
+  // Refined dignified singing motion: keep character baseline crisp & level with whisper-gentle buoyancy & micro-breath
+  float globalFloatY = sin(uTime * 1.15) * 0.018;
+  float subtleWaveY = sin(position.x * 0.42 - uTime * 1.45) * (0.005 + uBass * 0.007);
+  float subtleWaveZ = cos(position.x * 0.36 - uTime * 1.15) * (0.010 + uBass * 0.018);
+  float beatBreath = 1.0 + uBass * 0.011 + sin(uTime * 1.35) * 0.003;
   pos.x = pos.x * beatBreath + uXShift;
-  pos.y = pos.y * beatBreath + singWaveY;
-  pos.z += singWaveZ;
+  pos.y = pos.y * beatBreath + globalFloatY + subtleWaveY;
+  pos.z += subtleWaveZ;
 
-  // Traveling luminous calligraphy sheen gliding gracefully left-to-right across the lyrics
-  float sweepPos = fract(uTime * 0.23) * 1.44 - 0.22;
-  float glint = exp(-pow((aGlyphUv.x - sweepPos) * 4.2, 2.0)) * (0.48 + uMid * 0.52);
+  // Delicate luminous calligraphy sheen gliding smoothly left-to-right across the lyrics
+  float sweepPos = fract(uTime * 0.19) * 1.48 - 0.24;
+  float glint = exp(-pow((aGlyphUv.x - sweepPos) * 4.4, 2.0)) * (0.36 + uMid * 0.34);
 
   float alpha = 0.96;
   float heat = 0.0;
@@ -473,22 +473,22 @@ void main() {
     heat = clamp(p * 1.32, 0.0, 1.0);
     sizeMul = mix(1.0, 0.42, p) + sin(p * 3.14159) * 0.34;
   } else {
-    // Steady singing hold: alive micro-shimmer + rhythmic glint + delicate floating stardust motes
-    float breath = sin(uTime * 2.4 + randNoise * 18.84);
-    float isEdgeEmber = step(0.915, fract(aSeed * 23.17));
-    float emberPhase = fract(uTime * 0.48 + randNoise * 7.13);
-    pos.x += breath * 0.005 + isEdgeEmber * emberPhase * aScatter.x * 0.62;
-    pos.y += cos(uTime * 2.1 + randNoise * 14.0) * 0.005 + isEdgeEmber * emberPhase * (0.55 + uBass * 0.35);
-    pos.z += isEdgeEmber * emberPhase * 0.32;
-    alpha = mix(0.97, (1.0 - emberPhase) * 0.78, isEdgeEmber);
-    heat = isEdgeEmber * emberPhase * 0.88 + glint * 0.35;
-    sizeMul = 1.0 + glint * 0.22;
+    // Steady singing hold: razor-crisp legible characters with whisper-subtle stardust wisp (~3%) & traveling sheen
+    float breath = sin(uTime * 1.6 + randNoise * 18.84);
+    float isEdgeEmber = step(0.968, fract(aSeed * 23.17));
+    float emberPhase = fract(uTime * 0.38 + randNoise * 7.13);
+    pos.x += breath * 0.002 + isEdgeEmber * emberPhase * aScatter.x * 0.42;
+    pos.y += cos(uTime * 1.4 + randNoise * 14.0) * 0.002 + isEdgeEmber * emberPhase * (0.38 + uBass * 0.18);
+    pos.z += isEdgeEmber * emberPhase * 0.20;
+    alpha = mix(0.97, (1.0 - emberPhase) * 0.68, isEdgeEmber);
+    heat = isEdgeEmber * emberPhase * 0.78 + glint * 0.28;
+    sizeMul = 1.0 + glint * 0.14;
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.6, -mvPosition.z);
-  float basePx = (0.032 / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  gl_PointSize = clamp(basePx * sizeMul * (1.0 + uBass * 0.14), 1.3, 8.8);
+  float basePx = (0.027 / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
+  gl_PointSize = clamp(basePx * sizeMul * (1.0 + uBass * 0.06), 1.25, 6.8);
   gl_Position = projectionMatrix * mvPosition;
 
   vec3 emberCol = vec3(1.0, 0.84, 0.48);

@@ -1028,6 +1028,46 @@ app.whenReady().then(async () => {
     handleLocalProtocolRequest(request, protocolPolicy)
   );
 
+  // Ensure trusted music & cover CDN responses include CORS headers so WebAudio <audio crossOrigin="anonymous">
+  // and 3D FFT visualizers never get CORS-blocked across NetEase, KuGou, QQ, and Qishui CDNs.
+  session.defaultSession.webRequest.onHeadersReceived(
+    {
+      urls: [
+        'https://*.365yg.com/*',
+        'https://*.zjcdn.com/*',
+        'https://*.douyinvod.com/*',
+        'https://*.douyinscdn.com/*',
+        'https://*.douyinpic.com/*',
+        'https://*.bytefcdn.com/*',
+        'https://*.bytecdn.cn/*',
+        'https://*.byteicdn.com/*',
+        'https://*.volccdn.com/*',
+        'https://*.volces.com/*',
+        'https://*.snssdk.com/*',
+        'https://*.ibytedtos.com/*',
+        'https://*.bytetos.com/*',
+        'https://*.pstatp.com/*',
+        'https://*.music.126.net/*',
+        'https://*.kugou.com/*',
+        'https://*.qq.com/*',
+        'https://*.qpic.cn/*',
+      ],
+    },
+    (details, callback) => {
+      const responseHeaders = { ...(details.responseHeaders ?? {}) };
+      const hasAcao = Object.keys(responseHeaders).some(
+        (k) => k.toLowerCase() === 'access-control-allow-origin'
+      );
+      if (!hasAcao) {
+        responseHeaders['Access-Control-Allow-Origin'] = ['*'];
+        responseHeaders['Access-Control-Expose-Headers'] = [
+          'Content-Length, Content-Range, Accept-Ranges',
+        ];
+      }
+      callback({ responseHeaders });
+    }
+  );
+
   nativeCtrl = new WindowsNativeController({
     onShowMain: () => {
       if (mainWindow && !mainWindow.isDestroyed()) {

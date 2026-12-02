@@ -36,6 +36,12 @@
         ]
       },
       {
+        "target": "portable",
+        "arch": [
+          "x64"
+        ]
+      },
+      {
         "target": "zip",
         "arch": [
           "x64"
@@ -43,6 +49,9 @@
       }
     ],
     "artifactName": "MeloHarbor-${version}-Windows-Portable.${ext}"
+  },
+  "portable": {
+    "artifactName": "MeloHarbor-${version}-Portable.${ext}"
   },
   "nsis": {
     "oneClick": false,
