@@ -1030,9 +1030,18 @@ export const LibraryPage: React.FC = () => {
                         </div>
 
                         <div style={{ fontSize: 12, color: 'var(--mh-text-muted)', minHeight: 34 }}>
-                          {acc?.loggedIn
-                            ? `当前账号：${acc.nickname || acc.userId}`
-                            : acc?.lastError || '未登录 · 点击打开独立安全隔离登录窗'}
+                          {acc?.loggedIn ? (
+                            <>
+                              <div>{`当前账号：${acc.nickname || acc.userId}`}</div>
+                              {acc.lastError && (
+                                <div style={{ fontSize: 11, color: '#f5be95', marginTop: 3 }}>
+                                  {acc.lastError}
+                                </div>
+                              )}
+                            </>
+                          ) : (
+                            acc?.lastError || '未登录 · 点击打开独立安全隔离登录窗'
+                          )}
                         </div>
 
                         <div style={{ display: 'flex', gap: 6, marginTop: 'auto' }}>
@@ -1055,11 +1064,19 @@ export const LibraryPage: React.FC = () => {
                               </button>
                               <button
                                 className="mh-btn"
+                                style={{ fontSize: 12, color: 'var(--mh-accent-soft)' }}
+                                onClick={() => void loginProvider(pid)}
+                                title="重新扫码刷新当前平台授权令牌"
+                              >
+                                <LogIn size={12} /> 重扫
+                              </button>
+                              <button
+                                className="mh-btn"
                                 style={{ fontSize: 12, color: '#f3a48e' }}
                                 onClick={() => void logoutProvider(pid)}
                                 title="退出并彻底清除 DPAPI 凭据、Partition Cookie 与私密歌单"
                               >
-                                <LogOut size={12} /> 登出焚毁
+                                <LogOut size={12} /> 登出
                               </button>
                             </>
                           )}
