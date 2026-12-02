@@ -492,12 +492,18 @@ const PROVIDER_LOGIN_CONFIG: Record<ProviderId, ProviderLoginConfig> = {
     userIdCookies: ['uin', 'wxuin', 'p_uin'],
   },
   qishui: {
-    title: '登录汽水音乐（抖音账号）· 音栈隔离授权窗',
-    loginUrl: 'https://music.douyin.com/qishui',
-    fallbackLoginUrl: 'https://music.douyin.com/',
-    width: 1020,
+    title: '登录汽水音乐（抖音账号扫码 / 验证码）· 音栈隔离授权窗',
+    // creator.douyin.com renders the official Douyin App QR & SMS login immediately (unlike music.douyin.com/qishui which is an app download landing page)
+    loginUrl: 'https://creator.douyin.com/',
+    fallbackLoginUrl: 'https://www.douyin.com/user/self',
+    width: 1060,
     height: 760,
-    cookieUrlFilter: ['https://music.douyin.com', 'https://api.qishui.com', 'https://www.douyin.com'],
+    cookieUrlFilter: [
+      'https://creator.douyin.com',
+      'https://www.douyin.com',
+      'https://music.douyin.com',
+      'https://api.qishui.com',
+    ],
     requiredAnyCookie: ['sessionid', 'sessionid_ss', 'sid_tt'],
     userIdCookies: ['uid_tt', 'uid_tt_ss'],
   },
@@ -647,21 +653,36 @@ export function openIsolatedProviderLogin(
         }
         if (provider === 'qishui' && !loginWin.isDestroyed()) {
           try {
-            const pageMeta = (await loginWin.webContents.executeJavaScript(`(() => {
+            const pageMeta = (await loginWin.webContents.executeJavaScript(`(async () => {
+              try {
+                const r = await fetch('/web/api/media/user/info/', { credentials: 'include' });
+                if (r.ok) {
+                  const j = await r.json();
+                  const u = j?.user || j?.data?.user || j?.data || {};
+                  if (u.nickname || u.nick_name) {
+                    return {
+                      nick: String(u.nickname || u.nick_name || ''),
+                      uid: String(u.uid || u.id || u.sec_uid || ''),
+                      avatar: String(u.avatar_larger?.url_list?.[0] || u.avatar_thumb?.url_list?.[0] || u.avatar_url || ''),
+                    };
+                  }
+                }
+              } catch {}
               try {
                 for (let i = 0; i < localStorage.length; i++) {
                   const raw = localStorage.getItem(localStorage.key(i) || '') || '';
                   if (raw.includes('nickname')) {
                     const m = /"nickname"\\s*:\\s*"([^"]{1,40})"/.exec(raw);
                     const idm = /"(?:uid|user_id|id)"\\s*:\\s*"?(\\d{5,24})"?/.exec(raw);
-                    if (m && m[1]) return { nick: m[1], uid: idm ? idm[1] : '' };
+                    if (m && m[1]) return { nick: m[1], uid: idm ? idm[1] : '', avatar: '' };
                   }
                 }
               } catch {}
-              return { nick: '', uid: '' };
-            })()`)) as { nick?: string; uid?: string } | null;
+              return { nick: '', uid: '', avatar: '' };
+            })()`)) as { nick?: string; uid?: string; avatar?: string } | null;
             if (pageMeta?.nick) deduped.set('qishui_nick', encodeURIComponent(pageMeta.nick));
             if (pageMeta?.uid) deduped.set('qishui_uid', pageMeta.uid);
+            if (pageMeta?.avatar) deduped.set('qishui_avatar', encodeURIComponent(pageMeta.avatar));
           } catch {
             // Optional metadata extraction — ignore if page is mid-redirect
           }

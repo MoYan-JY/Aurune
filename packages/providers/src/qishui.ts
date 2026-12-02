@@ -213,8 +213,10 @@ function mapQishuiTrack(raw: Record<string, unknown>): Omit<Track, 'addedAt' | '
 export class QishuiMusicProvider implements MusicProvider {
   public readonly id = 'qishui' as const;
   public readonly displayName = '汽水音乐';
-  public readonly loginUrl = 'https://music.douyin.com/qishui';
+  public readonly loginUrl = 'https://creator.douyin.com/';
   public readonly cookieDomains = [
+    'creator.douyin.com',
+    'www.douyin.com',
     'music.douyin.com',
     '.douyin.com',
     'api.qishui.com',
@@ -270,12 +272,41 @@ export class QishuiMusicProvider implements MusicProvider {
         cred
       );
 
-      // Explicit unauthenticated code from Qishui API
-      if (res.status_code === 1000016 && !auth.nickname) {
-        return {
-          ...base,
-          lastError: '汽水音乐登录态已过期或未完成抖音授权，请点击重新登录',
-        };
+      // If api.qishui.com returns 1000016, verify Douyin SSO session via creator.douyin.com user info
+      if (res.status_code === 1000016) {
+        try {
+          const dyInfo = await fetchQishuiJson<{
+            user?: {
+              uid?: string;
+              nickname?: string;
+              avatar_larger?: { url_list?: string[] };
+              avatar_thumb?: { url_list?: string[] };
+            };
+          }>('https://creator.douyin.com/web/api/media/user/info/', cred);
+          if (dyInfo?.user?.nickname || dyInfo?.user?.uid) {
+            return {
+              ...base,
+              loggedIn: true,
+              userId: String(dyInfo.user.uid || auth.userId),
+              nickname: dyInfo.user.nickname || auth.nickname || `抖音用户 ${auth.userId.slice(-6)}`,
+              avatarUrl:
+                dyInfo.user.avatar_larger?.url_list?.[0] ||
+                dyInfo.user.avatar_thumb?.url_list?.[0] ||
+                auth.avatarUrl ||
+                null,
+              vipLabel: '抖音已授权',
+              lastError: '抖音账号已授权登录；汽水音乐云歌单接口受字节客户端签名限制时将提示外链',
+            };
+          }
+        } catch {
+          // Fall through
+        }
+        if (!auth.nickname) {
+          return {
+            ...base,
+            lastError: '汽水音乐登录态已过期或未完成抖音授权，请点击重新登录',
+          };
+        }
       }
 
       const owner = res.user_info ?? res.playlists?.[0]?.owner;

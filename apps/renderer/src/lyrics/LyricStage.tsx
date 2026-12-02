@@ -3,6 +3,7 @@ import {
   AlignCenter,
   ChevronDown,
   Disc3,
+  EyeOff,
   Hand,
   Image as ImageIcon,
   ImagePlus,
@@ -282,18 +283,18 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           {/* Right: LARGE Luminous Album Cover Sleeve + Peeking Spinning Vinyl Disc! */}
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 18 }}>
             <div style={{ position: 'relative', width: 390, height: 320, display: 'flex', alignItems: 'center' }}>
-              {/* Spinning Vinyl Disc peeking out behind the right edge of the sleeve */}
+              {/* Spinning Vinyl Disc peeking sleekly out behind the right edge of the sleeve */}
               <div
                 className={`mh-vinyl-disc ${playing ? '' : 'paused'}`}
                 style={{
                   position: 'absolute',
-                  right: 0,
-                  width: 288,
-                  height: 288,
+                  right: 18,
+                  width: 252,
+                  height: 252,
                   borderRadius: '50%',
                   background:
-                    'radial-gradient(circle, #1c1c1e 0%, #09090b 32%, #141416 48%, #070709 66%, #18181b 84%, #0a0a0c 100%)',
-                  border: '1.5px solid rgba(var(--mh-accent-rgb), 0.36)',
+                    'radial-gradient(circle, #1c1c1e 0%, #09090b 36%, #161618 52%, #08080a 68%, #18181b 84%, #0a0a0c 100%)',
+                  border: '1.5px solid rgba(var(--mh-accent-rgb), 0.42)',
                   boxShadow: '0 22px 58px rgba(0,0,0,0.72)',
                   display: 'flex',
                   alignItems: 'center',
@@ -302,11 +303,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               >
                 <div
                   style={{
-                    width: 106,
-                    height: 106,
+                    width: 118,
+                    height: 118,
                     borderRadius: '50%',
                     overflow: 'hidden',
-                    border: '1.5px solid rgba(var(--mh-accent-rgb), 0.42)',
+                    border: '1.5px solid rgba(var(--mh-accent-rgb), 0.46)',
                     background: 'linear-gradient(135deg, #252018, #0e0c09)',
                     display: 'flex',
                     alignItems: 'center',
@@ -410,8 +411,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             </div>
           )}
           <div
+            key={`active-lrc-${activeIdx}-${activeLine?.text ?? ''}`}
             data-testid="stage-active-lyric"
-            className="mh-lyric-core"
+            className="mh-lyric-core mh-lyric-enter"
             style={{ fontSize: visual.lyricSize, lineHeight: 1.32, fontWeight: 600, letterSpacing: 1.2 }}
           >
             {activeLine
@@ -469,60 +471,84 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           boxShadow: '0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
         }}
       >
-        {/* 1. 10-Mode 3D Particle Formation Popover Picker */}
+        {/* 1. 11-Mode 3D Particle Formation Popover Picker + One-Click Particles Toggle */}
         {lyricsRenderedInWebGL3D && (
-          <div style={{ position: 'relative' }}>
-            <button
-              data-testid="stage-preset-picker-btn"
-              className={`mh-btn mh-btn-ghost ${presetMenuOpen ? 'mh-btn-active' : ''}`}
-              style={{ padding: '4px 10px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
-              onClick={() => {
-                setPresetMenuOpen(!presetMenuOpen);
-                setImportMenuOpen(false);
-              }}
-            >
-              <Orbit size={13} color="var(--mh-accent)" /> {currentPresetMeta.name} <ChevronDown size={12} />
-            </button>
-
-            {presetMenuOpen && (
-              <div
-                data-testid="stage-preset-popover"
-                style={{
-                  position: 'absolute',
-                  bottom: 46,
-                  left: 0,
-                  width: 396,
-                  padding: 12,
-                  borderRadius: 20,
-                  background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.62))',
-                  backdropFilter: 'blur(16px) saturate(140%)',
-                  WebkitBackdropFilter: 'blur(16px) saturate(140%)',
-                  border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
-                  boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
-                  display: 'grid',
-                  gridTemplateColumns: '1fr 1fr',
-                  gap: 6,
-                  zIndex: 80,
+          <>
+            <div style={{ position: 'relative' }}>
+              <button
+                data-testid="stage-preset-picker-btn"
+                className={`mh-btn mh-btn-ghost ${presetMenuOpen ? 'mh-btn-active' : ''}`}
+                style={{ padding: '4px 10px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
+                onClick={() => {
+                  setPresetMenuOpen(!presetMenuOpen);
+                  setImportMenuOpen(false);
                 }}
               >
-                {SPATIAL_PRESET_CATALOG.map((p) => (
-                  <button
-                    key={p.id}
-                    data-testid={`stage-preset-${p.id}`}
-                    className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                    style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 10px', gap: 2 }}
-                    onClick={() => {
-                      void updateVisualSettings({ startidePreset: p.id });
-                      setPresetMenuOpen(false);
-                    }}
-                  >
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>{p.name}</span>
-                    <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{p.sub}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
+                <Orbit size={13} color="var(--mh-accent)" /> {currentPresetMeta.name} <ChevronDown size={12} />
+              </button>
+
+              {presetMenuOpen && (
+                <div
+                  data-testid="stage-preset-popover"
+                  style={{
+                    position: 'absolute',
+                    bottom: 46,
+                    left: 0,
+                    width: 408,
+                    padding: 12,
+                    borderRadius: 20,
+                    background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.68))',
+                    backdropFilter: 'blur(16px) saturate(140%)',
+                    WebkitBackdropFilter: 'blur(16px) saturate(140%)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+                    boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+                    display: 'grid',
+                    gridTemplateColumns: '1fr 1fr',
+                    gap: 6,
+                    zIndex: 80,
+                  }}
+                >
+                  {SPATIAL_PRESET_CATALOG.map((p) => (
+                    <button
+                      key={p.id}
+                      data-testid={`stage-preset-${p.id}`}
+                      className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                      style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 10px', gap: 2 }}
+                      onClick={() => {
+                        void updateVisualSettings({ startidePreset: p.id, particlesEnabled: true });
+                        setPresetMenuOpen(false);
+                      }}
+                    >
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>{p.name}</span>
+                      <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{p.sub}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <button
+              data-testid="stage-particles-toggle"
+              className={`mh-btn ${visual.particlesEnabled === false ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ padding: '4px 9px', fontSize: 12 }}
+              onClick={() => {
+                const next = visual.particlesEnabled === false;
+                void updateVisualSettings({ particlesEnabled: next });
+                pushToast(next ? '已开启背景 3D 粒子特效' : '已关闭背景 3D 粒子（保留歌词与画面）', 'info');
+              }}
+              title={visual.particlesEnabled === false ? '重新开启背景 3D 粒子' : '关闭背景 3D 粒子（保留歌词与画面）'}
+            >
+              {visual.particlesEnabled === false ? (
+                <>
+                  <Sparkles size={13} color="var(--mh-accent)" /> 开粒子
+                </>
+              ) : (
+                <>
+                  <EyeOff size={13} color="#e5e5ea" /> 关粒子
+                </>
+              )}
+            </button>
+          </>
         )}
 
         {/* 2. Separated Interaction Mode Toggle (Split / Linked / Lock Lyrics) */}
