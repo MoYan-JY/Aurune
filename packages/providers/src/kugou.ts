@@ -6,7 +6,12 @@ import type {
   ProviderStreamResolution,
   Track,
 } from '@meloharbor/shared';
-import type { MusicProvider, ProviderCredential, ProviderPlaylistPayload } from './types.js';
+import type {
+  LyricsFetchContext,
+  MusicProvider,
+  ProviderCredential,
+  ProviderPlaylistPayload,
+} from './types.js';
 import { providerFetchJson } from './http.js';
 
 const USER_AGENT =
@@ -1059,41 +1064,105 @@ export class KugouMusicProvider implements MusicProvider {
 
   public async fetchLyrics(
     nativeId: string,
-    cred: ProviderCredential | null
+    cred: ProviderCredential | null,
+    context?: LyricsFetchContext
   ): Promise<ParsedLyrics | null> {
-    // 1. Primary official KuGou Lyrics API (search by hash -> download base64 LRC)
-    if (nativeId && nativeId.length >= 16) {
+    const meta = (context?.meta ?? {}) as Record<string, unknown>;
+    const candidateHashes = Array.from(
+      new Set(
+        [
+          typeof meta.hash === 'string' ? meta.hash : '',
+          typeof meta.hqHash === 'string' ? meta.hqHash : '',
+          typeof meta.sqHash === 'string' ? meta.sqHash : '',
+          typeof meta.audioHash === 'string' ? meta.audioHash : '',
+          /^[a-f0-9]{16,}$/i.test(nativeId) ? nativeId : '',
+        ]
+          .map((h) => h.trim())
+          .filter((h) => h.length >= 16)
+      )
+    );
+
+    const cleanTitle = (context?.title ?? '').trim();
+    const cleanArtist =
+      context?.artist && context.artist.trim() && context.artist.trim() !== '未知歌手'
+        ? context.artist.trim()
+        : '';
+    const durationParam =
+      context?.durationMs && context.durationMs > 1000
+        ? `&duration=${Math.round(context.durationMs)}`
+        : '';
+
+    const downloadFromSearchUrl = async (searchUrl: string): Promise<ParsedLyrics | null> => {
       try {
         const searchRes = await fetchKugouJson<{
-          candidates?: Array<{ id?: string; accesskey?: string }>;
-        }>(
-          `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${encodeURIComponent(nativeId)}`,
-          cred
-        );
-        const first = searchRes.candidates?.[0];
-        if (first?.id && first?.accesskey) {
-          const dlRes = await fetchKugouJson<{ content?: string }>(
-            `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(first.id)}&accesskey=${encodeURIComponent(first.accesskey)}&fmt=lrc&charset=utf8`,
-            cred
-          );
-          if (dlRes.content) {
-            const decoded = Buffer.from(dlRes.content, 'base64').toString('utf8');
-            if (decoded.trim()) {
-              return {
-                format: 'lrc',
-                offsetMs: 0,
-                lines: [],
-                sourceLabel: '酷狗音乐歌词',
-                raw: JSON.stringify({ primary: decoded, hintFormat: 'lrc' }),
-              };
+          candidates?: Array<{ id?: string; accesskey?: string; score?: number }>;
+        }>(searchUrl, cred);
+        const candidates = searchRes.candidates ?? [];
+        if (candidates.length === 0) return null;
+
+        // Try top 3 candidates in descending order in case the first is empty
+        for (const cand of candidates.slice(0, 3)) {
+          if (!cand?.id || !cand?.accesskey) continue;
+          try {
+            const dlRes = await fetchKugouJson<{ content?: string }>(
+              `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(cand.id)}&accesskey=${encodeURIComponent(cand.accesskey)}&fmt=lrc&charset=utf8`,
+              cred
+            );
+            if (dlRes.content) {
+              const decoded = Buffer.from(dlRes.content, 'base64')
+                .toString('utf8')
+                .replace(/^\uFEFF/, '');
+              if (decoded.trim()) {
+                return {
+                  format: 'lrc',
+                  offsetMs: 0,
+                  lines: [],
+                  sourceLabel: '酷狗音乐歌词',
+                  raw: JSON.stringify({ primary: decoded, hintFormat: 'lrc' }),
+                };
+              }
             }
+          } catch {
+            // Try next candidate
           }
         }
       } catch {
-        // Fall through to wwwapi fallback
+        // Fall through to next search strategy
+      }
+      return null;
+    };
+
+    // 1. Primary official KuGou Lyrics API by audio hash (works for both playlist tracks with meta.hash and direct hash IDs)
+    const keywordHint = cleanTitle
+      ? `&keyword=${encodeURIComponent(cleanArtist ? `${cleanArtist} - ${cleanTitle}` : cleanTitle)}`
+      : '';
+    for (const hash of candidateHashes) {
+      const hit = await downloadFromSearchUrl(
+        `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${encodeURIComponent(hash)}${durationParam}${keywordHint}`
+      );
+      if (hit) return hit;
+    }
+
+    // 2. Fallback: search KuGou Lyrics API by "artist - title" (essential when nativeId is numeric mixsongid or hash isn't indexed)
+    if (cleanTitle) {
+      const queries = Array.from(
+        new Set(
+          [
+            cleanArtist ? `${cleanArtist} - ${cleanTitle}` : '',
+            cleanTitle,
+          ].filter(Boolean)
+        )
+      );
+      for (const q of queries) {
+        const hit = await downloadFromSearchUrl(
+          `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(q)}${durationParam}`
+        );
+        if (hit) return hit;
       }
     }
 
+    // 3. Final fallback: wwwapi play/getdata with real hash
+    const fallbackHash = candidateHashes[0] || nativeId;
     try {
       const auth = parseKugouAuth(cred);
       const mid = auth?.mid || crypto.createHash('md5').update('meloharbor-kg').digest('hex');
@@ -1101,7 +1170,7 @@ export class KugouMusicProvider implements MusicProvider {
         status?: number;
         data?: { lyrics?: string };
       }>(
-        `https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=${encodeURIComponent(nativeId)}&mid=${encodeURIComponent(mid)}`,
+        `https://wwwapi.kugou.com/yy/index.php?r=play/getdata&hash=${encodeURIComponent(fallbackHash)}&mid=${encodeURIComponent(mid)}`,
         cred
       );
       const raw = res.data?.lyrics;

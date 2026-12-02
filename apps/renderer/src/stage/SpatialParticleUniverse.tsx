@@ -195,7 +195,7 @@ void main() {
 }
 `;
 
-// Ultra-HD 36,864-particle GPU 3D Album Cover Flat Silk Acoustic Wave (smooth rhythmic music waves, zero eerie face distortion!)
+// Ultra-HD 320x320 GPU 3D Album Cover Flat Silk Acoustic Wave (airy micro-particles + smooth rhythmic music waves)
 const COVER_RELIEF_VERT = `
 attribute vec3 aColor;
 attribute float aLuma;
@@ -208,6 +208,7 @@ uniform float uPixelRatio;
 uniform float uViewportHeight;
 uniform float uCellWorld;
 uniform float uHalfSize;
+uniform float uVinylFade;
 uniform vec3 uShockOrigin;
 uniform float uShockRadius;
 uniform float uShockStrength;
@@ -221,22 +222,27 @@ void main() {
 
   // Smooth continuous flat-plane acoustic silk wave dancing to the music rhythm (NO luminance face warping!)
   float distC = length(uvPlane);
-  float beatAmp = 0.08 + uBass * 0.44 + uMid * 0.16;
+  float beatAmp = 0.08 + uBass * 0.42 + uMid * 0.15;
   float waveA = sin(uvPlane.x * 3.1 - uTime * 1.55 * uMotion + uvPlane.y * 0.9) * beatAmp;
-  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.58);
-  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.035 + uBass * 0.22);
+  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.56);
+  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.032 + uBass * 0.20);
   float waveZ = waveA + waveB + radialRipple;
 
-  vec3 localPos = vec3(position.x, position.y, waveZ);
+  // Delicate per-particle airy breathing drift so cover feels gently dispersed & particulate
+  float driftX = sin(uTime * 0.58 * uMotion + aSeed * 6.2831) * 0.009;
+  float driftY = cos(uTime * 0.50 * uMotion + aSeed * 6.2831) * 0.009;
+  float driftZ = sin(uTime * 0.72 * uMotion + aSeed * 12.566) * 0.025;
+  vec3 localPos = vec3(position.x + driftX, position.y + driftY, position.z + waveZ + driftZ);
 
-  // Subtle floating breath sway (keeps portrait proud, readable, and graceful!)
-  float swayAng = sin(uTime * 0.26 * uMotion) * 0.055;
+  // Subtle floating breath sway (and recede softly in Vinyl View so right-side sleeve never clashes!)
+  float swayAng = sin(uTime * 0.26 * uMotion) * 0.05;
   float ca = cos(swayAng);
   float sa = sin(swayAng);
+  float vinylScale = mix(1.0, 0.88, uVinylFade);
   vec3 pos = vec3(
-    localPos.x * ca - localPos.z * sa,
-    localPos.y + sin(uTime * 0.48 * uMotion) * 0.035,
-    localPos.x * sa + localPos.z * ca - 1.35
+    (localPos.x * ca - localPos.z * sa) * vinylScale,
+    (localPos.y + sin(uTime * 0.48 * uMotion) * 0.035) * vinylScale,
+    localPos.x * sa + localPos.z * ca - 1.35 - uVinylFade * 2.2
   );
 
   // Interactive single-click 3D liquid shockwave radiating across the silk particle sheet
@@ -249,21 +255,22 @@ void main() {
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.4, -mvPosition.z);
-  // Ultra-fine 320x320 organic silk-woven micro-grain: razor-sharp photographic detail with zero moiré grid lines!
+  // Crisp airy 320x320 micro-particles: slightly finer dot diameter with delicate spacing while keeping sharp legibility!
   float cellPx = (uCellWorld / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  float crestBoost = 1.0 + clamp(waveZ * 0.14, -0.04, 0.10);
-  float sizeScale = 1.48 * crestBoost + sWave * 0.36;
-  gl_PointSize = clamp(cellPx * sizeScale, 1.5, 18.0);
+  float crestBoost = 1.0 + clamp(waveZ * 0.12, -0.04, 0.08);
+  float sizeScale = 1.12 * crestBoost + sWave * 0.32;
+  gl_PointSize = clamp(cellPx * sizeScale, 1.1, 14.0);
   gl_Position = projectionMatrix * mvPosition;
 
   // Subtle crest sheen light catches the rhythmic waves naturally like silk
   float waveSheen = clamp(waveZ * 0.20, 0.0, 0.14);
   vColor = mix(aColor * (1.0 + waveSheen), vec3(1.0, 0.97, 0.9), clamp(sWave * 0.58, 0.0, 0.72));
-  vSparkle = clamp(sWave + waveSheen + 0.03 * sin(uTime * 1.1 + aSeed * 6.283), 0.0, 1.0);
+  vSparkle = clamp(sWave + waveSheen + 0.04 * sin(uTime * 1.1 + aSeed * 6.283), 0.0, 1.0);
 }
 `;
 
 const COVER_RELIEF_FRAG = `
+uniform float uVinylFade;
 varying vec3 vColor;
 varying float vSparkle;
 varying vec2 vPlaneUv;
@@ -275,15 +282,16 @@ void main() {
   float frameAlpha = 1.0 - smoothstep(-0.02, 0.025, boxDist);
   if (frameAlpha <= 0.01) discard;
 
-  // Soft squircle micro-grain eliminates harsh circular-packing dark grid voids while staying tactile & luminous
+  // Finer circular luminous particle grain for an airy starry-silk texture
   vec2 uv = gl_PointCoord - vec2(0.5);
   float dCircle = length(uv);
   float dSquare = max(abs(uv.x), abs(uv.y));
-  float grain = mix(dCircle, dSquare, 0.55);
-  if (grain > 0.52) discard;
-  float edge = smoothstep(0.52, 0.28, grain);
-  vec3 col = vColor * (1.02 + vSparkle * 0.15);
-  gl_FragColor = vec4(col, edge * frameAlpha * 0.97);
+  float grain = mix(dCircle, dSquare, 0.22);
+  if (grain > 0.49) discard;
+  float edge = smoothstep(0.49, 0.19, grain);
+  vec3 col = vColor * (1.04 + vSparkle * 0.16);
+  float baseOpacity = mix(0.92, 0.22, uVinylFade);
+  gl_FragColor = vec4(col, edge * frameAlpha * baseOpacity);
 }
 `;
 
@@ -324,13 +332,14 @@ function renderAlbumSleeveCanvas(
   ctx.clearRect(0, 0, S, S);
 
   ctx.save();
-  const rad = 42;
+  const inset = 8;
+  const rad = 46;
   ctx.beginPath();
-  ctx.roundRect(14, 14, S - 28, S - 28, rad);
+  ctx.roundRect(inset, inset, S - inset * 2, S - inset * 2, rad);
   ctx.clip();
 
   if (img && img.naturalWidth > 0) {
-    const scale = Math.max((S - 28) / img.naturalWidth, (S - 28) / img.naturalHeight);
+    const scale = Math.max((S - inset * 2) / img.naturalWidth, (S - inset * 2) / img.naturalHeight);
     const dw = img.naturalWidth * scale;
     const dh = img.naturalHeight * scale;
     ctx.drawImage(img, (S - dw) / 2, (S - dh) / 2, dw, dh);
@@ -384,10 +393,10 @@ function renderAlbumSleeveCanvas(
   ctx.restore();
 
   ctx.save();
-  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.45)`;
-  ctx.lineWidth = 3;
+  ctx.strokeStyle = `rgba(${ar}, ${ag}, ${ab}, 0.52)`;
+  ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.roundRect(14, 14, S - 28, S - 28, rad);
+  ctx.roundRect(inset, inset, S - inset * 2, S - inset * 2, rad);
   ctx.stroke();
   ctx.restore();
 }
@@ -449,48 +458,14 @@ function drawLyricSlotCanvas(
   ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
 
   if (params.isActive) {
-    // Multi-pass cinematic bloom: outer warm champagne aura + mid ivory halo + crisp glowing core!
+    // Unified luminous active lyric with multi-pass champagne-gold bloom (no word-by-word scan dimming by default)
     const drawActiveText = () => {
-      if (params.line?.words && params.line.words.length > 0) {
-        const totalWidth = ctx.measureText(mainText).width;
-        const startX = (W - totalWidth) / 2;
-        let cursorX = startX;
-        ctx.textAlign = 'left';
-        for (const word of params.line.words) {
-          const wWidth = ctx.measureText(word.text).width;
-          const dur = Math.max(1, word.endMs - word.startMs);
-          const pct =
-            params.effectiveMs <= word.startMs
-              ? 0
-              : params.effectiveMs >= word.endMs
-                ? 1
-                : (params.effectiveMs - word.startMs) / dur;
-          if (pct >= 1) {
-            ctx.fillStyle = '#fffdf8';
-            ctx.fillText(word.text, cursorX, centerY);
-          } else if (pct <= 0) {
-            ctx.fillStyle = 'rgba(235, 228, 214, 0.36)';
-            ctx.fillText(word.text, cursorX, centerY);
-          } else {
-            const grad = ctx.createLinearGradient(cursorX, 0, cursorX + wWidth, 0);
-            grad.addColorStop(0, '#fffdf8');
-            grad.addColorStop(Math.max(0.01, pct), `rgb(${ar}, ${ag}, ${ab})`);
-            grad.addColorStop(Math.min(0.99, pct + 0.04), 'rgba(235, 228, 214, 0.36)');
-            grad.addColorStop(1, 'rgba(235, 228, 214, 0.36)');
-            ctx.fillStyle = grad;
-            ctx.fillText(word.text, cursorX, centerY);
-          }
-          cursorX += wWidth;
-        }
-        ctx.textAlign = 'center';
-      } else {
-        const grad = ctx.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
-        grad.addColorStop(0, '#fffbf2');
-        grad.addColorStop(0.5, '#ffffff');
-        grad.addColorStop(1, `rgb(${Math.min(255, ar + 36)}, ${Math.min(255, ag + 36)}, ${Math.min(255, ab + 36)})`);
-        ctx.fillStyle = grad;
-        ctx.fillText(mainText, W / 2, centerY);
-      }
+      const grad = ctx.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
+      grad.addColorStop(0, '#fffbf2');
+      grad.addColorStop(0.5, '#ffffff');
+      grad.addColorStop(1, `rgb(${Math.min(255, ar + 36)}, ${Math.min(255, ag + 36)}, ${Math.min(255, ab + 36)})`);
+      ctx.fillStyle = grad;
+      ctx.fillText(mainText, W / 2, centerY);
     };
 
     // Pass 1: Wide ethereal golden bloom halo
@@ -1219,12 +1194,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     for (let i = 0; i < coverCount; i++) {
       const cx = i % coverSide;
       const cy = Math.floor(i / coverSide);
-      // Subtle organic sub-cell silk jitter breaks Cartesian screen-door moiré completely while preserving 320x320 sharpness!
-      const jx = (Math.random() - 0.5) * cellStep * 0.36;
-      const jy = (Math.random() - 0.5) * cellStep * 0.36;
+      // Airy sub-cell organic dispersion breaks grid lines and gives delicate tactile micro-particle breathing room
+      const jx = (Math.random() - 0.5) * cellStep * 0.56;
+      const jy = (Math.random() - 0.5) * cellStep * 0.56;
+      const jz = (Math.random() - 0.5) * 0.075;
       coverBasePos[i * 3] = (cx / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize + jx;
       coverBasePos[i * 3 + 1] = -(cy / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize + jy;
-      coverBasePos[i * 3 + 2] = 0;
+      coverBasePos[i * 3 + 2] = jz;
       coverColors[i * 3] = 0.9;
       coverColors[i * 3 + 1] = 0.76;
       coverColors[i * 3 + 2] = 0.48;
@@ -1241,6 +1217,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       uViewportHeight: { value: container.clientHeight || window.innerHeight },
       uCellWorld: { value: coverWorldSize / Math.max(1, coverSide - 1) },
       uHalfSize: { value: coverWorldSize * 0.5 },
+      uVinylFade: { value: 0 },
       uShockOrigin: sharedUniforms.uShockOrigin,
       uShockRadius: sharedUniforms.uShockRadius,
       uShockStrength: sharedUniforms.uShockStrength,
@@ -1387,18 +1364,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     renderAlbumSleeveCanvas(sleeveCanvas, 'MeloHarbor', '3D Spatial', propsRef.current.themeAccent);
     sleeveTexture.needsUpdate = true;
 
-    const sleeveGeo = new THREE.PlaneGeometry(3.95, 3.95);
-    const sleeveMat = new THREE.MeshBasicMaterial({
-      map: sleeveTexture,
-      transparent: true,
-      side: THREE.DoubleSide,
-    });
-    const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
-    sleeveMesh.position.set(-0.35, 0, 0.25);
-    vinylGroup.add(sleeveMesh);
-
+    // Explicit renderOrder + depthWrite:false + depthTest:false prevents BOTH diagonal particle slicing AND transparent corner cutout artifacts!
     const vinylDiscGroup = new THREE.Group();
-    vinylDiscGroup.position.set(1.25, 0, -0.05);
+    vinylDiscGroup.position.set(1.22, 0, -0.05);
     vinylGroup.add(vinylDiscGroup);
 
     const discBodyGeo = new THREE.RingGeometry(0.68, 1.82, 72);
@@ -1406,21 +1374,31 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       color: 0x0d0c0a,
       transparent: true,
       opacity: 0.96,
+      depthTest: false,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
-    vinylDiscGroup.add(new THREE.Mesh(discBodyGeo, discBodyMat));
+    const discBodyMesh = new THREE.Mesh(discBodyGeo, discBodyMat);
+    discBodyMesh.renderOrder = 11;
+    vinylDiscGroup.add(discBodyMesh);
 
     const grooveGeo = new THREE.RingGeometry(1.12, 1.15, 72);
     const grooveMat = new THREE.MeshBasicMaterial({
       color: 0x7c6f56,
       transparent: true,
       opacity: 0.34,
+      depthTest: false,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
-    vinylDiscGroup.add(new THREE.Mesh(grooveGeo, grooveMat));
+    const grooveMesh1 = new THREE.Mesh(grooveGeo, grooveMat);
+    grooveMesh1.renderOrder = 12;
+    vinylDiscGroup.add(grooveMesh1);
 
     const grooveGeo2 = new THREE.RingGeometry(1.48, 1.51, 72);
-    vinylDiscGroup.add(new THREE.Mesh(grooveGeo2, grooveMat));
+    const grooveMesh2 = new THREE.Mesh(grooveGeo2, grooveMat);
+    grooveMesh2.renderOrder = 12;
+    vinylDiscGroup.add(grooveMesh2);
 
     const discRimGeo = new THREE.TorusGeometry(1.83, 0.018, 12, 96);
     const discRimMat = new THREE.MeshBasicMaterial({
@@ -1428,18 +1406,38 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       transparent: true,
       opacity: 0.52,
       blending: THREE.AdditiveBlending,
+      depthTest: false,
+      depthWrite: false,
     });
     const discRim = new THREE.Mesh(discRimGeo, discRimMat);
+    discRim.renderOrder = 12;
     vinylDiscGroup.add(discRim);
 
     const centerLabelGeo = new THREE.CircleGeometry(0.7, 48);
     const centerLabelMat = new THREE.MeshBasicMaterial({
       map: sleeveTexture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
       side: THREE.DoubleSide,
     });
     const centerLabel = new THREE.Mesh(centerLabelGeo, centerLabelMat);
     centerLabel.position.z = 0.01;
+    centerLabel.renderOrder = 13;
     vinylDiscGroup.add(centerLabel);
+
+    const sleeveGeo = new THREE.PlaneGeometry(3.95, 3.95);
+    const sleeveMat = new THREE.MeshBasicMaterial({
+      map: sleeveTexture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const sleeveMesh = new THREE.Mesh(sleeveGeo, sleeveMat);
+    sleeveMesh.position.set(-0.35, 0, 0.25);
+    sleeveMesh.renderOrder = 14;
+    vinylGroup.add(sleeveMesh);
 
     disposables.push(
       sleeveTexture,
@@ -2004,6 +2002,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       lyricsGroup.visible = wantLyrics;
       const isVinylMode = wantLyrics && storeState.settings.visual.stageLayout === 'vinyl';
       vinylGroup.visible = isVinylMode;
+      // Gently recede Cover Relief into a soft atmospheric backdrop whenever Vinyl View is open (zero double-cover clash!)
+      coverReliefUniforms.uVinylFade.value +=
+        ((isVinylMode ? 1 : 0) - coverReliefUniforms.uVinylFade.value) * 0.14;
 
       if (isVinylMode) {
         vinylGroup.position.set(3.45, 0.12 + Math.sin(t * 0.55) * 0.04, 0.45 + state.lCurZ * 0.5);
@@ -2074,8 +2075,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           const isActive = delta === 0;
           const isHovered = state.hoveredSlotIdx === s;
-          const wordTick = isActive && lineObj?.words?.length ? Math.floor(effectiveMs / 40) : 0;
-          const key = `${lineIdx}|${isActive}|${isHovered}|${wordTick}|${settings.visual.lyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}`;
+          const key = `${lineIdx}|${isActive}|${isHovered}|${settings.visual.lyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}`;
 
           if (slot.renderedKey !== key) {
             slot.renderedKey = key;

@@ -1,5 +1,5 @@
-export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq';
-export type ProviderId = 'netease' | 'kugou' | 'qq';
+export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq' | 'qishui';
+export type ProviderId = 'netease' | 'kugou' | 'qq' | 'qishui';
 
 export type PlayabilityState =
   | 'playable'
@@ -306,6 +306,7 @@ export interface AiIntent {
   bpmMax?: number;
   curve?: 'calm_down' | 'energize' | 'steady' | 'instrumental_fade';
   durationMinutes?: number;
+  searchQuery?: string;
   keywords: string[];
   preferLossless?: boolean;
 }

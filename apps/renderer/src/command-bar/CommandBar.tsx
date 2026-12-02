@@ -1,15 +1,32 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Command, Flame, Moon, Music, Orbit, Search, Sparkles, Waves, Monitor, Activity } from 'lucide-react';
+import {
+  Activity,
+  Check,
+  Command,
+  Flame,
+  ListPlus,
+  Monitor,
+  Moon,
+  Orbit,
+  Search,
+  Sparkles,
+  Waves,
+} from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 import { MeloGlass } from '../glass/MeloGlass';
+import { PLATFORM_DISPLAY_NAME, PlatformLogoBadge } from '../components/PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 export const CommandBar: React.FC = () => {
   const open = usePlayerStore((s) => s.commandBarOpen);
   const setOpen = usePlayerStore((s) => s.setCommandBarOpen);
   const tracks = usePlayerStore((s) => s.tracks);
+  const queueItems = usePlayerStore((s) => s.queueItems);
+  const playNextQueueIds = usePlayerStore((s) => s.playNextQueueIds);
+  const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
 
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
+  const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const navigate = usePlayerStore((s) => s.navigate);
   const askAiCopilot = usePlayerStore((s) => s.askAiCopilot);
@@ -204,37 +221,101 @@ export const CommandBar: React.FC = () => {
             </button>
           )}
 
-          {/* Matching Tracks */}
+          {/* Matching Tracks with Platform Source Badges & Play Next Toggle */}
           {matchingTracks.length > 0 && (
             <div>
               <div style={{ fontSize: 11, color: 'var(--mh-mist)', padding: '4px 6px' }}>
                 <Search size={11} style={{ verticalAlign: -1, marginRight: 4 }} />
                 曲库直达
               </div>
-              {matchingTracks.map((t) => (
-                <button
-                  key={t.trackId}
-                  className="mh-btn mh-btn-ghost"
-                  style={{ width: '100%', justifyContent: 'space-between', padding: '8px 10px' }}
-                  onClick={() => {
-                    void playTrackFromList(
-                      tracks.map((x) => x.trackId),
-                      t.trackId,
-                      'manual',
-                      true
-                    );
-                    setOpen(false);
-                  }}
-                >
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <Music size={13} color="#e5e5ea" />
-                    <span>{t.title}</span>
-                  </span>
-                  <span style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
-                    {t.artist} · {t.audioSpec.codec}
-                  </span>
-                </button>
-              ))}
+              {matchingTracks.map((t, idx) => {
+                const playNextQid = playNextQueueIds[t.trackId];
+                const isPlayNext = Boolean(
+                  playNextQid &&
+                    playNextQid !== currentQueueItemId &&
+                    queueItems.some((q) => q.queueItemId === playNextQid)
+                );
+                return (
+                  <div
+                    key={t.trackId}
+                    data-testid={`command-bar-track-${idx}`}
+                    className="mh-track-row-glow"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '4px 8px',
+                      borderRadius: 10,
+                    }}
+                  >
+                    <button
+                      type="button"
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 10,
+                        border: 'none',
+                        background: 'transparent',
+                        color: '#fffdf8',
+                        cursor: 'pointer',
+                        padding: '4px 2px',
+                        textAlign: 'left',
+                      }}
+                      onClick={() => {
+                        void playTrackFromList(
+                          tracks.map((x) => x.trackId),
+                          t.trackId,
+                          'manual',
+                          true
+                        );
+                        setOpen(false);
+                      }}
+                    >
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                        <PlatformLogoBadge source={t.source} size={16} />
+                        <span
+                          style={{
+                            fontSize: 13,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {t.title}
+                        </span>
+                      </span>
+                      <span
+                        style={{
+                          fontSize: 11,
+                          color: 'var(--mh-text-muted)',
+                          flexShrink: 0,
+                        }}
+                      >
+                        {t.artist} · {PLATFORM_DISPLAY_NAME[t.source]} · {t.audioSpec.codec}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`mh-btn ${isPlayNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                      style={{ padding: 5, flexShrink: 0 }}
+                      title={isPlayNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void enqueuePlayNext(t.trackId, t.title);
+                      }}
+                    >
+                      {isPlayNext ? (
+                        <Check size={12} color="var(--mh-accent)" />
+                      ) : (
+                        <ListPlus size={12} color="var(--mh-accent-soft)" />
+                      )}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
 

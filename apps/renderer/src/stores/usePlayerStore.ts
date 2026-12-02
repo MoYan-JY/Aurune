@@ -47,6 +47,7 @@ interface PlayerStoreState {
   tracks: Track[];
   playlists: Playlist[];
   queueItems: QueueItem[];
+  playNextQueueIds: Record<string, string>; // trackId -> queueItemId for Play Next add/cancel toggle
   currentQueueItemId: string | null;
   currentTrack: Track | null;
   currentCoverUrl: string | null;
@@ -245,6 +246,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   tracks: [],
   playlists: [],
   queueItems: [],
+  playNextQueueIds: {},
   currentQueueItemId: null,
   currentTrack: null,
   currentCoverUrl: null,
@@ -814,6 +816,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({
       queueEpoch: snap.queueEpoch,
       queueItems: snap.items,
+      playNextQueueIds: {},
       currentQueueItemId: snap.currentQueueItemId,
       aiProposal: null, // queueEpoch advanced -> stale proposal cleared
     });
@@ -834,18 +837,53 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       st.tracks.find((t) => t.trackId === trackId)?.title ||
       st.queueItems.find((q) => q.trackId === trackId)?.track?.title ||
       '该曲目';
+
+    const existingQueueItemId = st.playNextQueueIds[trackId];
+    const isStillQueuedNext =
+      Boolean(existingQueueItemId) &&
+      existingQueueItemId !== st.currentQueueItemId &&
+      st.queueItems.some((q) => q.queueItemId === existingQueueItemId);
+
+    if (isStillQueuedNext && existingQueueItemId) {
+      // Cancel Play Next cleanly!
+      const snap = await window.meloharbor.queueRemoveItem(existingQueueItemId);
+      set((s) => {
+        const nextMap = { ...s.playNextQueueIds };
+        delete nextMap[trackId];
+        return {
+          queueEpoch: snap.queueEpoch,
+          queueItems: snap.items,
+          playNextQueueIds: nextMap,
+          currentQueueItemId: snap.currentQueueItemId,
+          aiProposal: null,
+        };
+      });
+      get().pushToast(`已取消《${resolvedTitle}》的下一首播放`, 'info');
+      return;
+    }
+
+    const prevIds = new Set(st.queueItems.map((q) => q.queueItemId));
     const snap = await window.meloharbor.queueEnqueue([trackId], 'next', 'manual');
-    set({
-      queueEpoch: snap.queueEpoch,
-      queueItems: snap.items,
-      currentQueueItemId: snap.currentQueueItemId,
-      aiProposal: null,
+    const insertedItem =
+      snap.items.find((q) => !prevIds.has(q.queueItemId) && q.trackId === trackId) ??
+      snap.items.find((q) => q.trackId === trackId && q.queueItemId !== snap.currentQueueItemId);
+
+    set((s) => {
+      const nextMap = { ...s.playNextQueueIds };
+      if (insertedItem) nextMap[trackId] = insertedItem.queueItemId;
+      return {
+        queueEpoch: snap.queueEpoch,
+        queueItems: snap.items,
+        playNextQueueIds: nextMap,
+        currentQueueItemId: snap.currentQueueItemId,
+        aiProposal: null,
+      };
     });
     // If nothing was playing yet, gently ready the first queued track without abruptly jumping pages
     if (!st.currentTrack && snap.items.length > 0) {
       await get().playQueueItem(snap.items[0].queueItemId, false, 0);
     }
-    get().pushToast(`已将《${resolvedTitle}》添加到下一首播放`, 'success');
+    get().pushToast(`已将《${resolvedTitle}》添加到下一首播放（再次点击可取消）`, 'success');
   },
 
   playQueueItem: async (queueItemId, autoPlay = true, startSec = 0) => {
@@ -868,14 +906,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     // Increment playbackEpoch immediately for strict anti-race protection
     const myEpoch = st.playbackEpoch + 1;
-    set({
-      playbackEpoch: myEpoch,
-      currentQueueItemId: queueItemId,
-      currentTrack: track,
-      loopA: null,
-      loopB: null,
-      positionSec: startSec,
-      durationSec: track.durationMs / 1000,
+    set((s) => {
+      const nextMap = { ...s.playNextQueueIds };
+      for (const [tid, qid] of Object.entries(nextMap)) {
+        if (qid === queueItemId) delete nextMap[tid];
+      }
+      return {
+        playbackEpoch: myEpoch,
+        currentQueueItemId: queueItemId,
+        currentTrack: track,
+        playNextQueueIds: nextMap,
+        loopA: null,
+        loopB: null,
+        positionSec: startSec,
+        durationSec: track.durationMs / 1000,
+      };
     });
 
     const ensureCoverPromise = async (): Promise<{ coverUrl: string | null; trackWithCover: Track }> => {
@@ -1052,6 +1097,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({
       queueEpoch: snap.queueEpoch,
       queueItems: snap.items,
+      playNextQueueIds: {},
       currentQueueItemId: null,
       aiProposal: null,
     });
@@ -1060,11 +1106,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   removeQueueItem: async (queueItemId) => {
     const snap = await window.meloharbor.queueRemoveItem(queueItemId);
-    set({
-      queueEpoch: snap.queueEpoch,
-      queueItems: snap.items,
-      currentQueueItemId: snap.currentQueueItemId,
-      aiProposal: null,
+    set((s) => {
+      const nextMap = { ...s.playNextQueueIds };
+      for (const [tid, qid] of Object.entries(nextMap)) {
+        if (qid === queueItemId) delete nextMap[tid];
+      }
+      return {
+        queueEpoch: snap.queueEpoch,
+        queueItems: snap.items,
+        playNextQueueIds: nextMap,
+        currentQueueItemId: snap.currentQueueItemId,
+        aiProposal: null,
+      };
     });
   },
 
@@ -1101,6 +1154,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       netease: '网易云音乐',
       kugou: '酷狗音乐',
       qq: 'QQ 音乐',
+      qishui: '汽水音乐',
     };
     const label = labelMap[provider] || provider;
     const cleanErr = (err: unknown) =>
@@ -1129,6 +1183,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       netease: '网易云',
       kugou: '酷狗',
       qq: 'QQ音乐',
+      qishui: '汽水音乐',
     };
     const cleanErr = (err: unknown) =>
       String(err instanceof Error ? err.message : err)

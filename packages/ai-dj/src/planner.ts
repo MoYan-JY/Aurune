@@ -5,6 +5,7 @@ import type {
   AiIntent,
   AiProposal,
   AiSettings,
+  ProviderId,
   QueueSnapshot,
   Track,
 } from '@meloharbor/shared';
@@ -25,16 +26,59 @@ export interface AiDjStorePort {
     options?: { skipEpochBump?: boolean }
   ): QueueSnapshot;
   removeQueueItemsByProposal(aiProposalId: string): QueueSnapshot;
+  getAuthorizedProviders?: () => Promise<ProviderId[]> | ProviderId[];
+  searchOnlineTracks?: (query: string) => Promise<Track[]>;
 }
 
 function sourceBadgeForTrack(track: Track): string {
   if (track.source === 'local') {
     return track.audioSpec.lossless ? `本地无损 ${track.audioSpec.codec}` : '本地曲库';
   }
-  if (track.source === 'netease') return '网易云歌单';
-  if (track.source === 'kugou') return '酷狗歌单';
+  if (track.source === 'netease') return '网易云音乐';
+  if (track.source === 'kugou') return '酷狗音乐';
   if (track.source === 'qq') return 'QQ 音乐';
+  if (track.source === 'qishui') return '汽水音乐';
   return '本地曲库';
+}
+
+function normalizeMatchText(text: string): string {
+  return (text || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[\s\-_.,!?;:'"`~·•/\\|()（）[\]【】《》<>]+/g, '')
+    .trim();
+}
+
+function computeSearchQueryMatchScore(track: Track, searchQuery?: string): number {
+  if (!searchQuery) return 0;
+  const qNorm = normalizeMatchText(searchQuery);
+  if (!qNorm) return 0;
+
+  const titleNorm = normalizeMatchText(track.title);
+  const artistNorm = normalizeMatchText(track.artist);
+  const albumNorm = normalizeMatchText(track.album);
+  const combinedNorm = `${titleNorm}${artistNorm}${albumNorm}`;
+
+  if (titleNorm === qNorm) return 5.0;
+  if (titleNorm.includes(qNorm)) return 3.6;
+  if (qNorm.length >= 2 && titleNorm.length >= 2 && qNorm.includes(titleNorm)) return 2.8;
+  if (artistNorm === qNorm || artistNorm.includes(qNorm)) return 2.4;
+  if (combinedNorm.includes(qNorm)) return 2.1;
+
+  // Token match (e.g. "周杰伦 晴天" or "周杰伦的晴天")
+  const tokens = searchQuery
+    .split(/[\s\-_/]+|的/)
+    .map((t) => normalizeMatchText(t))
+    .filter((t) => t.length >= 2);
+  if (tokens.length >= 2 && tokens.every((tok) => combinedNorm.includes(tok))) {
+    return 3.2;
+  }
+  let partial = 0;
+  for (const tok of tokens) {
+    if (titleNorm.includes(tok)) partial += 1.4;
+    else if (artistNorm.includes(tok)) partial += 0.9;
+  }
+  return partial;
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -48,6 +92,10 @@ function buildTrackReason(
   currentProfile: AcousticProfile | null
 ): string {
   const parts: string[] = [];
+  const queryScore = computeSearchQueryMatchScore(track, intent.searchQuery);
+  if (intent.searchQuery && queryScore >= 1.2) {
+    parts.push(`精准匹配「${intent.searchQuery}」`);
+  }
   if (profile) {
     if (profile.vocalness <= 0.22) {
       parts.push('纯器乐织体，几乎无人声干扰');
@@ -88,12 +136,14 @@ function scoreTrackForTarget(
     brightness?: number;
     bpmMin?: number;
     bpmMax?: number;
+    searchQuery?: string;
     keywords: string[];
     preferLossless?: boolean;
   },
   currentProfile: AcousticProfile | null
 ): number {
   let score = 0.5;
+  score += computeSearchQueryMatchScore(track, target.searchQuery);
   const p = profile ?? {
     trackId: track.trackId,
     integratedLufs: -14,
@@ -174,11 +224,46 @@ export class AiDjService {
     const exclude = new Set<string>();
     if (params.currentTrackId) exclude.add(params.currentTrackId);
 
+    const authorizedList = (await this.store.getAuthorizedProviders?.()) ?? [];
+    const authorizedProviders = authorizedList.length > 0 ? new Set<string>(authorizedList) : undefined;
+
     // Mandatory Playability Gate — ZERO hallucination possible!
-    const gate = runPlayabilityGate(allTracks, {
+    let gate = runPlayabilityGate(allTracks, {
       excludeTrackIds: exclude,
       verifyLocalDisk: params.verifyLocalDisk,
+      authorizedProviders,
     });
+
+    let usedOnlineSearch = false;
+    let matchedSearchCount = 0;
+
+    // If user asked for a specific song/artist, check local+synced hits and seamlessly extend with live cross-platform search!
+    if (intent.searchQuery) {
+      matchedSearchCount = gate.admitted.filter(
+        (t) => computeSearchQueryMatchScore(t, intent.searchQuery) >= 1.2
+      ).length;
+
+      if (matchedSearchCount < 3 && this.store.searchOnlineTracks) {
+        try {
+          const onlineHits = await this.store.searchOnlineTracks(intent.searchQuery);
+          if (onlineHits.length > 0) {
+            usedOnlineSearch = true;
+            // Admit online search hits cleanly through the exact same Playability Gate
+            const combinedPool = [...allTracks, ...onlineHits];
+            gate = runPlayabilityGate(combinedPool, {
+              excludeTrackIds: exclude,
+              verifyLocalDisk: params.verifyLocalDisk,
+              authorizedProviders,
+            });
+            matchedSearchCount = gate.admitted.filter(
+              (t) => computeSearchQueryMatchScore(t, intent.searchQuery) >= 1.2
+            ).length;
+          }
+        } catch {
+          // Online search failure degrades gracefully to local/synced library
+        }
+      }
+    }
 
     const profileMap = this.store.listAllAcousticProfiles();
     let candidates: AiCandidate[] = [];
@@ -203,6 +288,7 @@ export class AiDjService {
               brightness: intent.targetBrightness,
               bpmMin: intent.bpmMin,
               bpmMax: intent.bpmMax,
+              searchQuery: intent.searchQuery,
               keywords: intent.keywords,
               preferLossless: intent.preferLossless,
             },
@@ -218,7 +304,7 @@ export class AiDjService {
           };
         })
         .sort((a, b) => b.score - a.score)
-        .slice(0, Math.min(3, Math.max(1, intent.count)));
+        .slice(0, Math.min(intent.searchQuery ? 5 : 3, Math.max(1, intent.searchQuery ? 5 : intent.count)));
 
       candidates = scored;
     }
@@ -226,9 +312,13 @@ export class AiDjService {
     const summary =
       candidates.length === 0
         ? '曲库中没有符合可播性门控的候选曲目（试听与无版权曲目已自动过滤）'
-        : intent.kind === 'journey'
-          ? `已按「${intent.curve === 'instrumental_fade' ? '渐入纯器乐' : intent.curve === 'energize' ? '渐进提神' : '平稳沉静'}」曲线规划 ${candidates.length} 首真实可播曲目`
-          : `已从本人真实可播曲库甄选 ${candidates.length} 首候选项，可在不打断当前歌曲的前提下 15 秒试听`;
+        : intent.searchQuery
+          ? matchedSearchCount > 0
+            ? `已从本地与${usedOnlineSearch ? '在线聚合平台' : '同步曲库'}精准找到 ${Math.min(matchedSearchCount, candidates.length)} 首「${intent.searchQuery}」相关可播曲目`
+            : `未在本地及已连接在线平台检索到「${intent.searchQuery}」，以下为您推荐最贴近的真实可播曲目`
+          : intent.kind === 'journey'
+            ? `已按「${intent.curve === 'instrumental_fade' ? '渐入纯器乐' : intent.curve === 'energize' ? '渐进提神' : '平稳沉静'}」曲线规划 ${candidates.length} 首真实可播曲目`
+            : `已从本人真实可播曲库甄选 ${candidates.length} 首候选项，可在不打断当前歌曲的前提下 15 秒试听`;
 
     const proposal: AiProposal = {
       proposalId: `prop_${crypto.randomUUID().slice(0, 12)}`,

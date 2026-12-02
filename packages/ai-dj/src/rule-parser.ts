@@ -151,5 +151,75 @@ export function parseAiIntentOffline(
     }
   }
 
+  // Extract explicit song / artist lookup query (e.g. "给我放一首春娇与志明", "我想听周杰伦的晴天", "冬眠")
+  const hasAcousticIntent =
+    intent.targetVocalness !== undefined ||
+    intent.targetEnergy !== undefined ||
+    intent.targetBrightness !== undefined ||
+    intent.bpmMin !== undefined ||
+    intent.bpmMax !== undefined ||
+    Boolean(intent.preferLossless) ||
+    isJourney;
+
+  const stripMoodWords = (text: string) =>
+    text
+      .replace(
+        /(?:等这首播完|接一首|来一首|给我放一首|帮我放一首|放一首|播一首|播放一首|我想听|想听|播放|找一首|搜一首|搜索|点一首|换一首|一首|一些|一点|的|歌|歌曲|曲子|曲目|音乐|纯音乐|纯器乐|无人声|人声少|少人声|人声多|安静|舒缓|柔和|助眠|睡前|深夜|放松|静谧|治愈|提神|动感|高能|本地|无损|温暖|明亮|清澈|通透|空灵)/g,
+        ''
+      )
+      .replace(/[\s，,。！？!?《》「」"'“”]/g, '')
+      .trim();
+
+  const extractExplicitSongQuery = (text: string): string | undefined => {
+    const patterns = [
+      /(?:给我|帮我|请)?(?:放|播|播放|来|点|找|搜|换)(?:一首|首)\s*[《「"'“]?([^《》「」"'“”！？!?\n]{1,36})[》」"'”]?/,
+      /(?:给我|帮我|请)?(?:播放|放一下|搜一下|搜索|查找|我想听|想听)\s*[《「"'“]?([^《》「」"'“”！？!?\n]{1,36})[》」"'”]?/,
+      /[《「]([^《》「」]{1,36})[》」]/,
+    ];
+    for (const re of patterns) {
+      const m = re.exec(text);
+      if (m && m[1]) {
+        const candidate = m[1]
+          .replace(/^(?:一首|首|歌曲|歌)\s*/, '')
+          .replace(/(?:这首歌|这首|的歌|歌曲|吧|呀|啊|呢|呗)+$/g, '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        if (candidate && stripMoodWords(candidate).length >= 1) {
+          // Turn "周杰伦的晴天" -> "周杰伦 晴天" while preserving titles with "的" like "夜的第七章" if short
+          return candidate;
+        }
+      }
+    }
+    // Short direct song/artist query without acoustic modifiers (e.g., "春娇与志明", "冬眠", "By2 爱丫爱丫")
+    if (!hasAcousticIntent && text.length >= 1 && text.length <= 28) {
+      const cleaned = text.replace(/[《》「」"'“”！？!?]/g, '').trim();
+      if (cleaned && stripMoodWords(cleaned).length >= 1) {
+        return cleaned;
+      }
+    }
+    return undefined;
+  };
+
+  const detectedSongQuery = extractExplicitSongQuery(prompt);
+  if (detectedSongQuery && (!hasAcousticIntent || /[《「]|(?:放|播|播放|我想听|想听|找|搜)(?:一首|首)?/.test(prompt))) {
+    // Only attach searchQuery when it isn't purely an acoustic/mood prompt like "来一首深夜安静治愈的本地无损"
+    if (stripMoodWords(detectedSongQuery).length >= 1 && !isJourney) {
+      intent.searchQuery = detectedSongQuery;
+      if (!intent.keywords.includes(detectedSongQuery)) {
+        intent.keywords.push(detectedSongQuery);
+      }
+      // Split artist/title helper tokens (e.g., "周杰伦的晴天" -> ["周杰伦", "晴天"])
+      const splitTokens = detectedSongQuery
+        .split(/[\s\-_/]+|的/)
+        .map((t) => t.trim())
+        .filter((t) => t.length >= 2);
+      for (const tok of splitTokens) {
+        if (!intent.keywords.includes(tok)) {
+          intent.keywords.push(tok);
+        }
+      }
+    }
+  }
+
   return intent;
 }
