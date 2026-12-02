@@ -13,6 +13,7 @@ import {
   parseKugouAuth,
   sanitizeCookieHeader,
   signKugouGateway,
+  signKugouRegister,
   type CredentialVaultPort,
   type ProviderCredential,
 } from '@meloharbor/providers';
@@ -282,14 +283,22 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
 
       const sig = signKugouGateway({ appid: '1005', userid: '2218366288' }, 'OIlwieks28dk2k092lksi2UIkp');
       expect(sig).toMatch(/^[a-f0-9]{32}$/);
+      const regSig = signKugouRegister({ appid: '1014', mid: '12345', platid: '4', userid: '0', uuid: '', 'p.token': '' });
+      expect(regSig).toMatch(/^[a-f0-9]{32}$/);
 
-      // 2. Mock network endpoints for NetEase trackIds batching, KuGou v7/get_all_list + v4/get_list_all_file, and remote cover image download
+      // 2. Mock network endpoints for NetEase trackIds batching, KuGou v7/get_all_list (asserting page/pagesize/uuid!) + pubsongs/v2/get_other_list_file_nofilt, and remote cover image download
       const fakePng = Buffer.concat([
         Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
         Buffer.alloc(128, 0x42),
       ]);
+      const seenKugouUrls: string[] = [];
       globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes('kugou.com')) seenKugouUrls.push(url);
+        // KuGou device registration
+        if (url.includes('r_register_dev')) {
+          return new Response(JSON.stringify({ status: 1, error_code: 0, data: { dfid: 'registered_dfid_live' } }), { status: 200 });
+        }
         // NetEase account
         if (url.includes('/api/nuser/account/get')) {
           return new Response(
@@ -348,14 +357,14 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
             { status: 200 }
           );
         }
-        // KuGou playlist songs
-        if (url.includes('v4/get_list_all_file')) {
+        // KuGou playlist songs (primary live-verified pubsongs/v2/get_other_list_file_nofilt!)
+        if (url.includes('pubsongs/v2/get_other_list_file_nofilt')) {
           return new Response(
             JSON.stringify({
               status: 1,
               error_code: 0,
               data: {
-                info: [
+                songs: [
                   {
                     hash: 'HASH_KG_001',
                     mixsongid: 9001,
@@ -417,6 +426,13 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ), DPAPI Vault & Log
       const kgSync = await gw.syncPlaylists('kugou');
       expect(kgSync.playlists.length).toBe(1);
       expect(kgSync.trackCount).toBe(2); // Both KuGou songs imported!
+      // Verify live-critical KuGou gateway query params (preventing 20010 parameter rejection!)
+      const v7Url = seenKugouUrls.find((u) => u.includes('v7/get_all_list')) || '';
+      expect(v7Url).toContain('page=1');
+      expect(v7Url).toContain('pagesize=100');
+      expect(v7Url).toContain('uuid=');
+      const vipUrl = seenKugouUrls.find((u) => u.includes('v1/get_union_vip')) || '';
+      expect(vipUrl).toContain('busi_type=concept');
 
       // Confirm BOTH NetEase AND KuGou tracks coexist completely in unified library!
       const all = db.listTracks().tracks;
