@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   createQishuiApi,
   createQishuiDeviceId,
@@ -161,6 +162,65 @@ function extractPlaintextVariant(
   }
 
   return out.plainUrl || out.urlPlayerInfo ? out : undefined;
+}
+
+const QISHUI_CAR_PREFIX = '/api/luna/v1/platform';
+const QISHUI_CAR_UA = 'LunaOpenSDK/1.0.10';
+
+function buildQishuiCarQueryString(deviceId: string): string {
+  return new URLSearchParams({
+    aid: '765213',
+    app_id: '765213',
+    app_name: 'byte_autoservice_lite',
+    version_code: '100010',
+    version_name: '1.0.10',
+    channel: 'bydSong',
+    sdk_aid: '753999',
+    caller_name: 'luna_open_sdk',
+    sdk_version_code: '100000100',
+    sdk_version_name: '0.0.1',
+    sdk_channel: 'Test',
+    vehicle_type: 'BYD',
+    device_brand: 'BYD',
+    device_type: 'BYD',
+    device_platform: 'android',
+    resolution: '1920x1080',
+    os_version: '13',
+    ac: 'wifi',
+    device_id: deviceId,
+    did: deviceId,
+    iid: deviceId,
+    vehicle_id: `qishui-${deviceId}`,
+    _timestamp: String(Math.floor(Date.now() / 1000)),
+    _nonce: String(crypto.randomBytes(2).readUInt16BE()),
+  }).toString();
+}
+
+function buildQishuiTicketGuardHeaders(session: QishuiSession, apiPath: string): Record<string, string> | null {
+  try {
+    if (!session.ticket || !session.guardKey || !session.guardCert || !session.guardTsSign) return null;
+    const key = crypto.createPrivateKey(session.guardKey);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const content = `ticket=${session.ticket}&path=${QISHUI_CAR_PREFIX}${apiPath}&timestamp=${timestamp}`;
+    const sig = crypto.sign('sha256', Buffer.from(content), key).toString('base64');
+    return {
+      'user-agent': QISHUI_CAR_UA,
+      'content-type': 'application/json',
+      'access-token': session.ticket,
+      'bd-ticket-guard-version': '1',
+      'bd-ticket-guard-client-cert': session.guardCert,
+      'bd-ticket-guard-client-data': Buffer.from(
+        JSON.stringify({
+          ts_sign: session.guardTsSign,
+          req_content: 'ticket,path,timestamp',
+          req_sign: sig,
+          timestamp,
+        })
+      ).toString('base64'),
+    };
+  } catch {
+    return null;
+  }
 }
 
 function parseQishuiSession(cred: ProviderCredential | null): QishuiSession | null {
@@ -940,7 +1000,48 @@ export class QishuiMusicProvider implements MusicProvider {
       };
     }
 
-    const api = this.getAuthenticatedClient(cred)?.api ?? this.getGuestApi();
+    const authClient = this.getAuthenticatedClient(cred);
+    const api = authClient?.api ?? this.getGuestApi();
+    const activeSession = authClient?.sessions.get() ?? null;
+
+    // 0. If user is logged into Qishui via QR, query /media/mget/ WITH their own authenticated ticket-guard
+    // credentials first so Qishui VIP accounts receive full plaintext streams instead of guest previews!
+    if (activeSession) {
+      try {
+        const guardHeaders = buildQishuiTicketGuardHeaders(activeSession, '/media/mget/');
+        if (guardHeaders) {
+          const mgetUrl = `https://open.douyin.com${QISHUI_CAR_PREFIX}/media/mget/?${buildQishuiCarQueryString(activeSession.deviceId)}`;
+          const mgetJson = await providerFetchJson<{
+            err_no?: number;
+            data?: { media_list?: Array<Record<string, unknown>> };
+          }>({
+            url: mgetUrl,
+            method: 'POST',
+            headers: guardHeaders,
+            body: JSON.stringify({
+              media_list: [{ id: nativeId, type: 'track' }],
+              card_context: {},
+              common_params: { user_id: activeSession.userId },
+            }),
+            provider: 'qishui',
+            credentials: 'omit',
+            timeoutMs: 14_000,
+          });
+          if (!mgetJson.err_no && Array.isArray(mgetJson.data?.media_list)) {
+            for (const item of mgetJson.data.media_list) {
+              this.harvestTrackEntity(item);
+            }
+            const authDesc = this.plaintextPlayerCache.get(nativeId);
+            const authFull = await this.resolvePlaintextVariant(authDesc?.full, false);
+            if (authFull) {
+              return this.toStreamResolution(nativeId, authFull);
+            }
+          }
+        }
+      } catch {
+        // Fall through to standard resolution cleanly
+      }
+    }
 
     // 1. Primary official qishui-music-api audio resolution (/media/mget/)
     let primaryErrMsg = '';

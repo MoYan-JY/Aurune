@@ -3840,23 +3840,38 @@ import_electron3.app.whenReady().then(async () => {
     LOCAL_PROTOCOL_SCHEME,
     (request) => handleLocalProtocolRequest(request, protocolPolicy)
   );
+  const qishuiCdnUrls = [
+    "https://*.365yg.com/*",
+    "https://*.zjcdn.com/*",
+    "https://*.douyinvod.com/*",
+    "https://*.douyinscdn.com/*",
+    "https://*.douyinpic.com/*",
+    "https://*.bytefcdn.com/*",
+    "https://*.bytecdn.cn/*",
+    "https://*.byteicdn.com/*",
+    "https://*.volccdn.com/*",
+    "https://*.volces.com/*",
+    "https://*.snssdk.com/*",
+    "https://*.ibytedtos.com/*",
+    "https://*.bytetos.com/*",
+    "https://*.pstatp.com/*"
+  ];
+  import_electron3.session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: qishuiCdnUrls },
+    (details, callback) => {
+      const requestHeaders = { ...details.requestHeaders };
+      for (const k of Object.keys(requestHeaders)) {
+        if (k.toLowerCase() === "referer") {
+          delete requestHeaders[k];
+        }
+      }
+      callback({ requestHeaders });
+    }
+  );
   import_electron3.session.defaultSession.webRequest.onHeadersReceived(
     {
       urls: [
-        "https://*.365yg.com/*",
-        "https://*.zjcdn.com/*",
-        "https://*.douyinvod.com/*",
-        "https://*.douyinscdn.com/*",
-        "https://*.douyinpic.com/*",
-        "https://*.bytefcdn.com/*",
-        "https://*.bytecdn.cn/*",
-        "https://*.byteicdn.com/*",
-        "https://*.volccdn.com/*",
-        "https://*.volces.com/*",
-        "https://*.snssdk.com/*",
-        "https://*.ibytedtos.com/*",
-        "https://*.bytetos.com/*",
-        "https://*.pstatp.com/*",
+        ...qishuiCdnUrls,
         "https://*.music.126.net/*",
         "https://*.kugou.com/*",
         "https://*.qq.com/*",
