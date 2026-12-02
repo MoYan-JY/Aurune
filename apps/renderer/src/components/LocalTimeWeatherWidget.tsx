@@ -7,16 +7,13 @@ import {
   CloudRain,
   CloudSnow,
   CloudSun,
-  Droplets,
   MapPin,
   Moon,
   RefreshCw,
   Sun,
-  Wind,
   X,
 } from 'lucide-react';
 import type { LocalWeatherInfo, WeatherIconKind } from '@meloharbor/shared';
-import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function getDayPeriodLabel(hour: number): string {
@@ -32,25 +29,25 @@ function getDayPeriodLabel(hour: number): string {
 function renderWeatherIcon(kind: WeatherIconKind): React.ReactNode {
   switch (kind) {
     case 'sun':
-      return <Sun size={22} color="#ffd982" />;
+      return <Sun size={14} color="#ffd982" />;
     case 'moon':
-      return <Moon size={20} color="#dbe8ff" />;
+      return <Moon size={13} color="#dbe8ff" />;
     case 'partly_cloudy':
-      return <CloudSun size={22} color="#f6d88b" />;
+      return <CloudSun size={14} color="#f6d88b" />;
     case 'cloudy':
-      return <Cloud size={21} color="#e7ebf4" />;
+      return <Cloud size={14} color="#e9eef6" />;
     case 'fog':
-      return <CloudFog size={21} color="#d6dce8" />;
+      return <CloudFog size={14} color="#d8dfec" />;
     case 'drizzle':
-      return <CloudDrizzle size={21} color="#9fd4ff" />;
+      return <CloudDrizzle size={14} color="#9fd4ff" />;
     case 'rain':
-      return <CloudRain size={21} color="#8bc8ff" />;
+      return <CloudRain size={14} color="#8bc8ff" />;
     case 'storm':
-      return <CloudLightning size={21} color="#ffd166" />;
+      return <CloudLightning size={14} color="#ffd166" />;
     case 'snow':
-      return <CloudSnow size={21} color="#e4f4ff" />;
+      return <CloudSnow size={14} color="#e4f4ff" />;
     default:
-      return <CloudSun size={22} color="#f6d88b" />;
+      return <CloudSun size={14} color="#f6d88b" />;
   }
 }
 
@@ -72,33 +69,29 @@ export const LocalTimeWeatherWidget: React.FC = () => {
     return () => clearInterval(timer);
   }, []);
 
-  const loadWeather = useCallback(
-    async (cityOverride: string, forceRefresh = false) => {
-      const api = window.meloharbor;
-      if (!api?.getLocalWeather) {
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setFailed(false);
-      try {
-        const result = await api.getLocalWeather(cityOverride || undefined, forceRefresh);
-        if (result) {
-          setWeather(result);
-          setFailed(false);
-        } else {
-          setFailed(true);
-        }
-      } catch {
+  const loadWeather = useCallback(async (cityOverride: string, forceRefresh = false) => {
+    const api = window.meloharbor;
+    if (!api?.getLocalWeather) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setFailed(false);
+    try {
+      const result = await api.getLocalWeather(cityOverride || undefined, forceRefresh);
+      if (result) {
+        setWeather(result);
+        setFailed(false);
+      } else {
         setFailed(true);
-      } finally {
-        setLoading(false);
       }
-    },
-    []
-  );
+    } catch {
+      setFailed(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  // Fetch on mount, whenever pinned city changes, and auto-refresh every 20 minutes
   useEffect(() => {
     void loadWeather(savedCity, false);
     const interval = setInterval(() => {
@@ -151,347 +144,281 @@ export const LocalTimeWeatherWidget: React.FC = () => {
     weekday: 'long',
   });
 
+  const weatherTooltip = weather
+    ? `${weather.region ? `${weather.region} ` : ''}${weather.city} · ${weather.conditionText} ${weather.temperatureC}°C · 体感 ${weather.apparentTempC}°C · 湿度 ${weather.humidity}% · 风速 ${weather.windKmh} km/h`
+    : '本地实时天气';
+
   return (
-    <MeloGlass
+    <div
       data-testid="home-time-weather-widget"
       style={{
-        width: 308,
-        padding: '14px 18px',
-        borderRadius: 22,
-        textAlign: 'left',
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'flex-end',
+        textAlign: 'right',
       }}
     >
-      {/* Top Section: Real-time Local Clock & Date */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 10 }}>
-        <div
-          data-testid="home-local-clock"
-          style={{
-            display: 'inline-flex',
-            alignItems: 'baseline',
-            fontVariantNumeric: 'tabular-nums',
-            lineHeight: 1.05,
-            textShadow: '0 4px 20px rgba(0, 0, 0, 0.48)',
-          }}
-        >
-          <span
-            style={{
-              fontSize: 38,
-              fontWeight: 200,
-              letterSpacing: 1.6,
-              color: '#fffdf8',
-            }}
-          >
-            {hh}:{mm}
-          </span>
-          <span
-            style={{
-              fontSize: 16,
-              fontWeight: 300,
-              letterSpacing: 0.8,
-              color: 'var(--mh-accent)',
-              marginLeft: 4,
-              opacity: 0.92,
-            }}
-          >
-            :{ss}
-          </span>
-        </div>
-
+      {/* Weightless Floating Local Clock — matches top-left airy hero typography with zero boxy container */}
+      <div
+        data-testid="home-local-clock"
+        style={{
+          display: 'inline-flex',
+          alignItems: 'baseline',
+          fontVariantNumeric: 'tabular-nums',
+          lineHeight: 1.04,
+          textShadow: '0 4px 24px rgba(0, 0, 0, 0.55)',
+        }}
+      >
         <span
           style={{
-            fontSize: 11,
-            fontWeight: 500,
-            padding: '3px 9px',
-            borderRadius: 999,
-            background: 'rgba(var(--mh-accent-rgb), 0.14)',
-            border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
-            color: 'var(--mh-accent-soft)',
-            letterSpacing: 0.8,
-            flexShrink: 0,
+            fontSize: 44,
+            fontWeight: 200,
+            letterSpacing: 2,
+            color: '#fffdf8',
           }}
         >
-          {periodLabel}
+          {hh}:{mm}
+        </span>
+        <span
+          style={{
+            fontSize: 16,
+            fontWeight: 300,
+            letterSpacing: 1,
+            color: 'var(--mh-accent)',
+            marginLeft: 4,
+            opacity: 0.9,
+          }}
+        >
+          :{ss}
         </span>
       </div>
 
+      {/* Crisp Floating Date + Time Period Line */}
       <div
         data-testid="home-local-date"
         style={{
-          fontSize: 11.5,
+          fontSize: 12,
           color: 'var(--mh-mist)',
-          marginTop: 5,
-          letterSpacing: 0.3,
-          textShadow: '0 1px 8px rgba(0, 0, 0, 0.5)',
+          marginTop: 4,
+          letterSpacing: 0.4,
+          textShadow: '0 2px 12px rgba(0, 0, 0, 0.6)',
         }}
       >
-        {dateStr}
+        {dateStr} · {periodLabel}
       </div>
 
-      {/* Hairline Prismatic Divider */}
+      {/* Ultra-slim Translucent Weather Capsule — seamlessly matches the Listening Summary pill right below */}
       <div
+        data-testid="home-local-weather"
+        title={weatherTooltip}
         style={{
-          height: 1,
-          margin: '11px 0 10px',
-          background:
-            'linear-gradient(90deg, rgba(255, 255, 255, 0.22), rgba(var(--mh-accent-rgb), 0.24), transparent)',
+          marginTop: 11,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 7,
+          padding: '5px 12px',
+          borderRadius: 999,
+          background: 'rgba(12, 10, 8, 0.22)',
+          backdropFilter: 'blur(var(--mh-glass-blur))',
+          WebkitBackdropFilter: 'blur(var(--mh-glass-blur))',
+          border: '1px solid rgba(var(--mh-accent-rgb), 0.26)',
+          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 20px rgba(0, 0, 0, 0.18)',
+          fontSize: 12,
+          color: '#fffdf8',
+          fontVariantNumeric: 'tabular-nums',
         }}
-      />
-
-      {/* Bottom Section: Real-time Local Weather */}
-      <div data-testid="home-local-weather">
+      >
         {weather ? (
           <>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
-                <span
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    filter: 'drop-shadow(0 2px 8px rgba(0, 0, 0, 0.35))',
-                  }}
-                >
-                  {renderWeatherIcon(weather.icon)}
-                </span>
-                <span
-                  data-testid="home-weather-temp"
-                  style={{
-                    fontSize: 24,
-                    fontWeight: 500,
-                    fontVariantNumeric: 'tabular-nums',
-                    color: '#fffdf8',
-                    lineHeight: 1,
-                    textShadow: '0 2px 12px rgba(0, 0, 0, 0.48)',
-                  }}
-                >
-                  {weather.temperatureC}°
-                </span>
-                <span
-                  data-testid="home-weather-condition"
-                  style={{
-                    fontSize: 13,
-                    fontWeight: 500,
-                    color: 'var(--mh-accent-soft)',
-                    textShadow: '0 1px 10px rgba(0, 0, 0, 0.5)',
-                  }}
-                >
-                  {weather.conditionText}
-                </span>
-              </div>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                <button
-                  type="button"
-                  data-testid="home-weather-city-btn"
-                  title={
-                    weather.region
-                      ? `${weather.region} · 点击切换天气城市`
-                      : '点击切换天气城市'
-                  }
-                  onClick={() => {
-                    setCityDraft(savedCity || weather.city);
-                    setEditingCity((v) => !v);
-                  }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    padding: '3px 8px',
-                    borderRadius: 999,
-                    border: '1px solid rgba(255, 255, 255, 0.16)',
-                    background: 'rgba(255, 255, 255, 0.06)',
-                    color: '#fffdf8',
-                    fontSize: 11.5,
-                    cursor: 'pointer',
-                    maxWidth: 102,
-                    transition: 'border-color 180ms ease, background 180ms ease',
-                  }}
-                >
-                  <MapPin size={11} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {weather.city}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="home-weather-refresh-btn"
-                  title="刷新本地天气"
-                  aria-label="刷新本地天气"
-                  disabled={loading}
-                  onClick={() => void loadWeather(savedCity, true)}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    width: 24,
-                    height: 24,
-                    borderRadius: 999,
-                    border: '1px solid rgba(255, 255, 255, 0.12)',
-                    background: 'rgba(255, 255, 255, 0.04)',
-                    color: 'var(--mh-mist)',
-                    cursor: loading ? 'default' : 'pointer',
-                  }}
-                >
-                  <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
-                </button>
-              </div>
-            </div>
-
-            {/* Secondary Weather Metrics Row */}
-            <div
+            <span style={{ display: 'inline-flex', alignItems: 'center' }}>
+              {renderWeatherIcon(weather.icon)}
+            </span>
+            <span data-testid="home-weather-temp" style={{ fontWeight: 600, letterSpacing: 0.2 }}>
+              {weather.temperatureC}°
+            </span>
+            <span data-testid="home-weather-condition" style={{ color: 'var(--mh-accent-soft)', fontSize: 11.5 }}>
+              {weather.conditionText}
+            </span>
+            <span style={{ opacity: 0.32 }}>·</span>
+            <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+              {weather.tempMinC}°/{weather.tempMaxC}°
+            </span>
+            <span style={{ opacity: 0.32 }}>·</span>
+            <button
+              type="button"
+              data-testid="home-weather-city-btn"
+              title={weather.region ? `${weather.region} · 点击切换天气城市` : '点击切换天气城市'}
+              onClick={() => {
+                setCityDraft(savedCity || weather.city);
+                setEditingCity((v) => !v);
+              }}
               style={{
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
-                gap: 10,
-                marginTop: 7,
-                fontSize: 11,
-                color: 'var(--mh-mist)',
-                fontVariantNumeric: 'tabular-nums',
-                textShadow: '0 1px 8px rgba(0, 0, 0, 0.5)',
+                gap: 3,
+                padding: '0 2px',
+                border: 'none',
+                background: 'transparent',
+                color: '#fffdf8',
+                fontSize: 11.5,
+                cursor: 'pointer',
               }}
             >
-              <span>
-                {weather.tempMinC}° / {weather.tempMaxC}°
-              </span>
-              <span style={{ opacity: 0.4 }}>·</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                <Droplets size={11} color="#9fd4ff" />
-                {weather.humidity}%
-              </span>
-              <span style={{ opacity: 0.4 }}>·</span>
-              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}>
-                <Wind size={11} color="var(--mh-accent-soft)" />
-                {weather.windKmh} km/h
-              </span>
-            </div>
+              <MapPin size={11} color="var(--mh-accent)" />
+              <span>{weather.city}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="home-weather-refresh-btn"
+              title="刷新本地天气"
+              aria-label="刷新本地天气"
+              disabled={loading}
+              onClick={() => void loadWeather(savedCity, true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 2,
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--mh-mist)',
+                cursor: loading ? 'default' : 'pointer',
+                opacity: 0.78,
+              }}
+            >
+              <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
+            </button>
           </>
         ) : (
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              fontSize: 12,
-              color: 'var(--mh-mist)',
-              padding: '2px 0',
-            }}
-          >
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <CloudSun size={15} color="var(--mh-accent)" />
-              {loading ? '正在定位本地天气…' : failed ? '暂未获取天气' : '本地天气'}
+          <>
+            <CloudSun size={13} color="var(--mh-accent)" />
+            <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
+              {loading ? '定位本地天气…' : failed ? '暂未获取天气' : '本地天气'}
             </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button
-                type="button"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: '2px 8px', fontSize: 11 }}
-                onClick={() => {
-                  setCityDraft(savedCity);
-                  setEditingCity((v) => !v);
-                }}
-              >
-                <MapPin size={11} color="var(--mh-accent)" /> 设城市
-              </button>
-              <button
-                type="button"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: '2px 6px', fontSize: 11 }}
-                disabled={loading}
-                onClick={() => void loadWeather(savedCity, true)}
-              >
-                <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Inline City Picker Drawer inside the Glass Widget */}
-        {editingCity && (
-          <form
-            onSubmit={(e) => void handleSaveCity(e)}
-            style={{
-              marginTop: 10,
-              paddingTop: 9,
-              borderTop: '1px solid rgba(255, 255, 255, 0.12)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-            }}
-          >
-            <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-              <input
-                data-testid="home-weather-city-input"
-                type="text"
-                value={cityDraft}
-                autoFocus
-                onChange={(e) => setCityDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setEditingCity(false);
-                }}
-                placeholder="输入城市名，如 青岛 / 北京"
-                style={{
-                  flex: 1,
-                  minWidth: 0,
-                  padding: '5px 10px',
-                  borderRadius: 10,
-                  border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
-                  background: 'rgba(10, 9, 8, 0.42)',
-                  color: '#fffdf8',
-                  fontSize: 12,
-                  outline: 'none',
-                }}
-              />
-              <button
-                type="submit"
-                className="mh-btn mh-btn-gold"
-                style={{ padding: '5px 11px', fontSize: 11.5, borderRadius: 10 }}
-                disabled={loading}
-              >
-                确定
-              </button>
-              <button
-                type="button"
-                aria-label="取消"
-                onClick={() => setEditingCity(false)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  width: 24,
-                  height: 24,
-                  borderRadius: 8,
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--mh-mist)',
-                  cursor: 'pointer',
-                }}
-              >
-                <X size={13} />
-              </button>
-            </div>
-            {savedCity && (
-              <button
-                type="button"
-                onClick={() => void handleResetAutoCity()}
-                style={{
-                  alignSelf: 'flex-start',
-                  padding: 0,
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--mh-accent-soft)',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                  textDecoration: 'underline',
-                  textUnderlineOffset: 3,
-                }}
-              >
-                恢复自动定位当前城市
-              </button>
-            )}
-          </form>
+            <button
+              type="button"
+              data-testid="home-weather-city-btn"
+              onClick={() => {
+                setCityDraft(savedCity);
+                setEditingCity((v) => !v);
+              }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                padding: '0 4px',
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--mh-accent-soft)',
+                fontSize: 11,
+                cursor: 'pointer',
+              }}
+            >
+              <MapPin size={10} /> 设城市
+            </button>
+            <button
+              type="button"
+              data-testid="home-weather-refresh-btn"
+              aria-label="刷新本地天气"
+              disabled={loading}
+              onClick={() => void loadWeather(savedCity, true)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                padding: 2,
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--mh-mist)',
+                cursor: loading ? 'default' : 'pointer',
+              }}
+            >
+              <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
+            </button>
+          </>
         )}
       </div>
-    </MeloGlass>
+
+      {/* Sleek Floating City Picker Capsule (only expands when user clicks the city name) */}
+      {editingCity && (
+        <form
+          onSubmit={(e) => void handleSaveCity(e)}
+          style={{
+            marginTop: 7,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '5px 8px 5px 12px',
+            borderRadius: 999,
+            background: 'rgba(12, 10, 8, 0.56)',
+            backdropFilter: 'blur(10px)',
+            WebkitBackdropFilter: 'blur(10px)',
+            border: '1px solid rgba(var(--mh-accent-rgb), 0.42)',
+            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.36)',
+          }}
+        >
+          <input
+            data-testid="home-weather-city-input"
+            type="text"
+            value={cityDraft}
+            autoFocus
+            onChange={(e) => setCityDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setEditingCity(false);
+            }}
+            placeholder="城市名，如 青岛 / 北京"
+            style={{
+              width: 132,
+              border: 'none',
+              background: 'transparent',
+              color: '#fffdf8',
+              fontSize: 11.5,
+              outline: 'none',
+            }}
+          />
+          <button
+            type="submit"
+            className="mh-btn mh-btn-gold"
+            style={{ padding: '3px 10px', fontSize: 11, borderRadius: 999 }}
+            disabled={loading}
+          >
+            确定
+          </button>
+          {savedCity && (
+            <button
+              type="button"
+              onClick={() => void handleResetAutoCity()}
+              style={{
+                padding: '2px 6px',
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--mh-accent-soft)',
+                fontSize: 10.5,
+                cursor: 'pointer',
+              }}
+              title="恢复自动定位当前城市"
+            >
+              自动
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="取消"
+            onClick={() => setEditingCity(false)}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 2,
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--mh-mist)',
+              cursor: 'pointer',
+            }}
+          >
+            <X size={12} />
+          </button>
+        </form>
+      )}
+    </div>
   );
 };

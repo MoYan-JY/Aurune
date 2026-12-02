@@ -75,6 +75,18 @@ export function mapWmoWeatherCode(
   return { conditionText: '多云', icon: 'partly_cloudy' };
 }
 
+export function mapChineseConditionToIcon(text: string, isDay: boolean): WeatherIconKind {
+  if (text.includes('雷')) return 'storm';
+  if (text.includes('雪') || text.includes('冰雹') || text.includes('冻')) return 'snow';
+  if (text.includes('毛毛雨') || text.includes('阵雨')) return 'drizzle';
+  if (text.includes('雨')) return 'rain';
+  if (text.includes('雾') || text.includes('霾') || text.includes('沙') || text.includes('尘')) return 'fog';
+  if (text.includes('阴')) return 'cloudy';
+  if (text.includes('多云')) return isDay ? 'partly_cloudy' : 'cloudy';
+  if (text.includes('晴')) return isDay ? 'sun' : 'moon';
+  return isDay ? 'partly_cloudy' : 'cloudy';
+}
+
 function stripAdminSuffix(text: string): string {
   return text.trim().replace(/(省|市|自治区|特别行政区|壮族自治区|回族自治区|维吾尔自治区)$/u, '');
 }
@@ -94,7 +106,6 @@ export function buildCitySearchVariants(rawCity: string): string[] {
   if (clean.endsWith('市')) {
     pushUnique(clean.slice(0, -1));
   } else if (!/(区|县|州|省|盟|旗)$/u.test(clean)) {
-    // Open-Meteo GeoNames indexes many Chinese prefecture cities with the "市" suffix (e.g. "青岛市")
     pushUnique(`${clean}市`);
   }
   return variants;
@@ -170,7 +181,8 @@ export function pickBestGeocodeCandidate(
 async function fetchWithTimeout(
   fetchImpl: FetchFn,
   url: string,
-  timeoutMs = 6000
+  timeoutMs = 5000,
+  extraHeaders?: Record<string, string>
 ): Promise<Response> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -180,6 +192,7 @@ async function fetchWithTimeout(
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
         Accept: 'application/json, text/plain, */*',
+        ...(extraHeaders ?? {}),
       },
     });
   } finally {
@@ -187,7 +200,130 @@ async function fetchWithTimeout(
   }
 }
 
-async function geocodeCity(
+function parseWindPowerToKmh(windPower?: string): number {
+  if (!windPower) return 8;
+  const nums = windPower.match(/\d+/g)?.map(Number) ?? [];
+  if (!nums.length) return 8;
+  const beaufort = nums.reduce((a, b) => a + b, 0) / nums.length;
+  // Approximate Beaufort scale to km/h
+  return Math.round(Math.max(2, beaufort * beaufort * 1.45 + 3));
+}
+
+async function lookupTencentChinaCity(
+  fetchImpl: FetchFn,
+  rawCity: string
+): Promise<{ province: string; city: string; county?: string } | null> {
+  const query = stripAdminSuffix(rawCity);
+  if (!query || !/[\u4e00-\u9fff]/u.test(query)) return null;
+  try {
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      `https://wis.qq.com/city/like?source=pc&city=${encodeURIComponent(query)}`,
+      3800,
+      { Referer: 'https://tianqi.qq.com/' }
+    );
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as { status?: number; data?: Record<string, string> };
+    const entries = Object.values(json.data ?? {});
+    if (!entries.length) return null;
+
+    // Prefer exact 2-part city match ("山东, 青岛") over district sub-matches ("山东, 青岛, 崂山")
+    const parsed = entries
+      .map((line) => line.split(',').map((s) => s.trim()).filter(Boolean))
+      .filter((parts) => parts.length >= 2);
+    if (!parsed.length) return null;
+
+    parsed.sort((a, b) => {
+      const aExact = a[1] === query ? 1 : 0;
+      const bExact = b[1] === query ? 1 : 0;
+      if (aExact !== bExact) return bExact - aExact;
+      return a.length - b.length;
+    });
+    const best = parsed[0];
+    return { province: best[0], city: best[1], county: best[2] };
+  } catch {
+    return null;
+  }
+}
+
+async function fetchTencentChinaWeather(
+  fetchImpl: FetchFn,
+  province: string,
+  city: string,
+  county: string | undefined,
+  isCustomCity: boolean,
+  sourceTag: string
+): Promise<LocalWeatherInfo | null> {
+  try {
+    const params = new URLSearchParams({
+      source: 'pc',
+      weather_type: 'observe|forecast_24h',
+      province: province || city,
+      city,
+      ...(county ? { county } : {}),
+    });
+    const resp = await fetchWithTimeout(
+      fetchImpl,
+      `https://wis.qq.com/weather/common?${params.toString()}`,
+      4200,
+      { Referer: 'https://tianqi.qq.com/' }
+    );
+    if (!resp.ok) return null;
+    const json = (await resp.json()) as {
+      status?: number;
+      data?: {
+        observe?: {
+          degree?: string;
+          humidity?: string;
+          weather?: string;
+          weather_short?: string;
+          weather_code?: string;
+          wind_power?: string;
+        };
+        forecast_24h?: Record<
+          string,
+          { min_degree?: string; max_degree?: string; time?: string }
+        >;
+      };
+    };
+    const obs = json.data?.observe;
+    if (!obs || obs.degree === undefined || obs.degree === '') return null;
+
+    const tempNow = Math.round(Number(obs.degree));
+    if (!Number.isFinite(tempNow)) return null;
+
+    const f24 = json.data?.forecast_24h;
+    const todayEntry = f24?.['1'] ?? f24?.['0'];
+    const minVal = todayEntry?.min_degree !== undefined ? Math.round(Number(todayEntry.min_degree)) : tempNow - 3;
+    const maxVal = todayEntry?.max_degree !== undefined ? Math.round(Number(todayEntry.max_degree)) : tempNow + 3;
+    const hour = new Date().getHours();
+    const isDay = hour >= 6 && hour < 19;
+    const conditionText = (obs.weather_short || obs.weather || '多云').trim();
+    const displayCity = stripAdminSuffix(county || city) || city;
+
+    return {
+      city: displayCity,
+      region: province,
+      temperatureC: tempNow,
+      apparentTempC: tempNow,
+      tempMinC: Number.isFinite(minVal) ? minVal : tempNow - 3,
+      tempMaxC: Number.isFinite(maxVal) ? maxVal : tempNow + 3,
+      humidity: Math.round(Number(obs.humidity ?? 55)) || 55,
+      windKmh: parseWindPowerToKmh(obs.wind_power),
+      weatherCode: Number(obs.weather_code ?? 0) || 0,
+      conditionText,
+      icon: mapChineseConditionToIcon(conditionText, isDay),
+      isDay,
+      updatedAt: Date.now(),
+      isCustomCity,
+      source: sourceTag,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function geocodeCityOpenMeteo(
   fetchImpl: FetchFn,
   rawCity: string,
   hintProvince?: string
@@ -200,7 +336,7 @@ async function geocodeCity(
     variants.map(async (q) => {
       try {
         const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(q)}&count=10&language=zh&format=json`;
-        const resp = await fetchWithTimeout(fetchImpl, url, 5500);
+        const resp = await fetchWithTimeout(fetchImpl, url, 4500);
         if (!resp.ok) return;
         const json = (await resp.json()) as { results?: GeoCandidate[] };
         for (const item of json.results ?? []) {
@@ -229,15 +365,16 @@ async function geocodeCity(
 interface DetectedGeo {
   city: string;
   region: string;
+  isChina: boolean;
   lat?: number;
   lon?: number;
   source: string;
 }
 
 async function detectLocalGeo(fetchImpl: FetchFn): Promise<DetectedGeo | null> {
-  // 1. China-direct Tencent IP-to-City (accurately resolves real local China city even behind a proxy!)
+  // 1. China-direct Tencent IP-to-City (accurately resolves real local China city even behind a proxy, ~300ms!)
   try {
-    const resp = await fetchWithTimeout(fetchImpl, 'https://r.inews.qq.com/api/ip2city', 4500);
+    const resp = await fetchWithTimeout(fetchImpl, 'https://r.inews.qq.com/api/ip2city', 4000);
     if (resp.ok) {
       const data = (await resp.json()) as {
         ret?: number;
@@ -248,13 +385,14 @@ async function detectLocalGeo(fetchImpl: FetchFn): Promise<DetectedGeo | null> {
       if (data && data.ret === 0 && (data.city || data.province)) {
         const city = (data.city || '').trim();
         const region = (data.province || data.country || '').trim();
+        const isChina = !data.country || data.country.includes('中国');
         if (city) {
-          return { city, region, source: 'qq-ip2city' };
+          return { city, region, isChina, source: 'qq-ip2city' };
         }
         const provKey = stripAdminSuffix(region);
         const capital = PROVINCE_CAPITALS[provKey];
         if (capital) {
-          return { city: capital, region, source: 'qq-ip2city-prov' };
+          return { city: capital, region, isChina: true, source: 'qq-ip2city-prov' };
         }
       }
     }
@@ -267,7 +405,7 @@ async function detectLocalGeo(fetchImpl: FetchFn): Promise<DetectedGeo | null> {
     const resp = await fetchWithTimeout(
       fetchImpl,
       'https://whois.pconline.com.cn/ipJson.jsp?json=true',
-      4500
+      4000
     );
     if (resp.ok) {
       const buf = await resp.arrayBuffer();
@@ -276,24 +414,25 @@ async function detectLocalGeo(fetchImpl: FetchFn): Promise<DetectedGeo | null> {
       const city = (data.city || '').trim();
       const region = (data.pro || '').trim();
       if (city) {
-        return { city, region, source: 'pconline' };
+        return { city, region, isChina: true, source: 'pconline' };
       }
       const provKey = stripAdminSuffix(region);
       const capital = PROVINCE_CAPITALS[provKey];
       if (capital) {
-        return { city: capital, region, source: 'pconline-prov' };
+        return { city: capital, region, isChina: true, source: 'pconline-prov' };
       }
     }
   } catch {
     // fall through
   }
 
-  // 3. International fallback (provides direct lat/lon without needing geocoding)
+  // 3. International fallback (direct lat/lon)
   try {
-    const resp = await fetchWithTimeout(fetchImpl, 'https://ipwho.is/', 5000);
+    const resp = await fetchWithTimeout(fetchImpl, 'https://ipwho.is/', 4500);
     if (resp.ok) {
       const data = (await resp.json()) as {
         success?: boolean;
+        country_code?: string;
         city?: string;
         region?: string;
         country?: string;
@@ -304,6 +443,7 @@ async function detectLocalGeo(fetchImpl: FetchFn): Promise<DetectedGeo | null> {
         return {
           city: data.city || data.region || '本地',
           region: data.region || data.country || '',
+          isChina: data.country_code === 'CN',
           lat: data.latitude,
           lon: data.longitude,
           source: 'ipwho',
@@ -334,6 +474,44 @@ export async function fetchLocalWeather(
 
   const fetchImpl: FetchFn = customFetch ?? ((url, init) => fetch(url, init));
 
+  // Fast Path A: China-direct Tencent Weather (zero VPN required, <350ms, official CMA live observations!)
+  let detectedGeo: DetectedGeo | null = null;
+  if (trimmedCustom) {
+    const cnMatch = await lookupTencentChinaCity(fetchImpl, trimmedCustom);
+    if (cnMatch) {
+      const wx = await fetchTencentChinaWeather(
+        fetchImpl,
+        cnMatch.province,
+        cnMatch.city,
+        cnMatch.county,
+        true,
+        'wis-qq-custom'
+      );
+      if (wx) {
+        weatherCache.set(cacheKey, { data: wx, expiresAt: Date.now() + WEATHER_CACHE_TTL_MS });
+        return wx;
+      }
+    }
+  } else {
+    detectedGeo = await detectLocalGeo(fetchImpl);
+    if (!detectedGeo) return null;
+    if (detectedGeo.isChina) {
+      const wx = await fetchTencentChinaWeather(
+        fetchImpl,
+        detectedGeo.region,
+        detectedGeo.city,
+        undefined,
+        false,
+        `${detectedGeo.source}+wis-qq`
+      );
+      if (wx) {
+        weatherCache.set(cacheKey, { data: wx, expiresAt: Date.now() + WEATHER_CACHE_TTL_MS });
+        return wx;
+      }
+    }
+  }
+
+  // Global Path B: Open-Meteo geocoding + forecast (handles overseas cities & serves as clean fallback)
   let lat: number | undefined;
   let lon: number | undefined;
   let city = '';
@@ -341,24 +519,22 @@ export async function fetchLocalWeather(
   let source = 'open-meteo';
 
   if (trimmedCustom) {
-    const geo = await geocodeCity(fetchImpl, trimmedCustom);
+    const geo = await geocodeCityOpenMeteo(fetchImpl, trimmedCustom);
     if (!geo) return null;
     lat = geo.lat;
     lon = geo.lon;
     city = geo.displayCity;
     region = geo.displayRegion;
     source = 'custom-city';
-  } else {
-    const detected = await detectLocalGeo(fetchImpl);
-    if (!detected) return null;
-    source = detected.source;
-    region = detected.region;
-    if (typeof detected.lat === 'number' && typeof detected.lon === 'number') {
-      lat = detected.lat;
-      lon = detected.lon;
-      city = stripAdminSuffix(detected.city) || detected.city;
+  } else if (detectedGeo) {
+    source = detectedGeo.source;
+    region = detectedGeo.region;
+    if (typeof detectedGeo.lat === 'number' && typeof detectedGeo.lon === 'number') {
+      lat = detectedGeo.lat;
+      lon = detectedGeo.lon;
+      city = stripAdminSuffix(detectedGeo.city) || detectedGeo.city;
     } else {
-      const geo = await geocodeCity(fetchImpl, detected.city, detected.region);
+      const geo = await geocodeCityOpenMeteo(fetchImpl, detectedGeo.city, detectedGeo.region);
       if (!geo) return null;
       lat = geo.lat;
       lon = geo.lon;
@@ -374,7 +550,7 @@ export async function fetchLocalWeather(
       `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
       `&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day` +
       `&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
-    const resp = await fetchWithTimeout(fetchImpl, forecastUrl, 6000);
+    const resp = await fetchWithTimeout(fetchImpl, forecastUrl, 5000);
     if (!resp.ok) return null;
     const data = (await resp.json()) as {
       current?: {

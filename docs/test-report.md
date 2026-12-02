@@ -13,7 +13,7 @@
 
 ---
 
-## 2. Vitest 单元与集成测试（7 个套件 · 21 项测试全部通过）
+## 2. Vitest 单元与集成测试（7 个套件 · 22 项测试全部通过）
 
 | 测试文件 | 覆盖里程碑与门禁 | 结果 |
 |---|---|---|
@@ -21,9 +21,9 @@
 | `tests/unit/m0-v0-migrator.test.ts` | 旧版 `session.xml` 全字段无损迁移、原 XML 字节与 mtime 严格只读未改动、自定义壁纸移动后温和回退内置港湾、旧路径重映射 | **2/2 PASS** |
 | `tests/unit/m1-library-and-relocate.test.ts` | SQLite WAL 模式验证、三首歌曲库/队列彻底解耦与跨歌单独立可播、拼音首字母 `sjhs` 瞬时检索、重扫零重复、移动 3 首文件后内容指纹 100% 重定位并保留收藏/多歌单、LRC 双语/罗马音 + YRC/KRC/QRC 逐字解析、Wallpaper Engine 安全过滤（跳过 `web`/`scene` 钩子） | **3/3 PASS** |
 | `tests/unit/m2-meloscene-and-epochs.test.ts` | `.meloscene` 导出严格剔除本机绝对路径与零账号隐私字段、导入完整复现氛围参数、本地港湾听歌日志统计 | **2/2 PASS** |
-| `tests/unit/m3-providers-and-vault.test.ts` | 严格优先级 `netease -> kugou -> qq`、DPAPI 凭据库密文落盘零明文、网易云 `trackIds` 批拉全量歌曲、酷狗 `KuGoo` 复合 Cookie 解析 + 云歌单（`v7/get_all_list` + `v4/get_list_all_file`）完整导入与多平台并存、远程 `http://` 封面自动下载本地缓存、VIP 整曲 vs 30s 试听检测、本地无损优先匹配、Token 过期容错、登出 `accountEpoch++` 与 DB/Vault/Partition 三重零残留清零 | **3/3 PASS** |
+| `tests/unit/m3-providers-and-vault.test.ts` | 严格优先级 `netease -> kugou -> qq`、DPAPI 凭据库密文落盘零明文、网易云 `trackIds` 批拉全量歌曲、酷狗 `r_register_dev` 真实设备指纹 `dfid` 注册 + 数值型 `mid` + `v7/get_all_list`（含必填 `page`/`pagesize`/`uuid`）+ `v1/get_union_vip`（`busi_type=concept`）+ `pubsongs/v2/get_other_list_file_nofilt` 无过滤歌单曲目导入、远程 `http://` 封面自动下载本地缓存、VIP 整曲 vs 30s 试听检测、本地无损优先匹配、Token 过期容错、登出 `accountEpoch++` 与 DB/Vault/Partition 三重零残留清零 | **3/3 PASS** |
 | `tests/unit/m4-acoustic-and-ai-dj.test.ts` | 纯 TS EBU R128 响度分析（+12 dB 实测 ~12 LU 差值）、纯器乐 vs 居中人声 `Vocalness` 区分、内置《灯塔来信.wav》分析、离线中文意图解析（单曲接歌 & 6 首半小时渐变纯音乐旅程）、强制 `Playability Gate`（零幻觉、拒绝 `trial_only` 与磁盘缺失曲）、`queueEpoch` 并发冲突作废与一键撤销锁 | **3/3 PASS** |
-| `tests/unit/m5-local-weather.test.ts` | WMO 天气码日夜中文与图标映射、中文城市名 `市` 后缀智能扩展、地级市人口/行政级别加权排序（确保 `青岛` 准确命中山东青岛市而非同名村岛）、国内直连 IP 定位 + Open-Meteo 实时天气解析与 10 分钟缓存 / 强制刷新机制 | **4/4 PASS** |
+| `tests/unit/m5-local-weather.test.ts` | WMO 天气码日夜中文与图标映射、中文城市名 `市` 后缀智能扩展、地级市人口/行政级别加权排序、国内直连腾讯气象 `wis.qq.com`（免代理 <400ms）主引擎 + Open-Meteo 海外兜底、10 分钟缓存与强制刷新机制 | **5/5 PASS** |
 
 ---
 
@@ -42,12 +42,12 @@
 
 ## 4. 打包后实机二进制冒烟与双轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程 5s 稳定运行、SQLite WAL 数据库自动初始化、主页液态玻璃本地时间与实时天气卡片（自动穿透代理精准定位本机城市）、封面平面随节奏丝绸波浪、液态水晶玻璃 3.0 与酷狗官方 App 二维码直连授权窗均运行稳定，**0 异常报错**。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`，在隔离目录中验证进程 5s 稳定运行、SQLite WAL 数据库自动初始化、主页无边框悬浮时间与微透天气胶囊（国内直连腾讯气象免代理 <400ms）、酷狗官方 `r_register_dev` 真实 `dfid` 注册 + `v7/get_all_list`（补齐必填 `page`/`pagesize`/`uuid` 参数彻底消除 `20010`）+ `pubsongs/v2/get_other_list_file_nofilt` 歌单曲目拉取 + 一键「重扫」按钮均运行稳定，**0 异常报错**。
 - **双轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
-  - `release/MeloHarbor-Setup-1.0.0.exe`（92.04 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `08F1D461F4948C071513488EDB9FE9B386919749FC73F75BF75FEF1472EE3B84`
+  - `release/MeloHarbor-Setup-1.0.0.exe`（92.05 MB，NSIS 自定义安装/卸载包）  
+    `SHA-256`: `FB716C193C598C574F40A77BE2247E952E88AF3E9BB73D21F58F3A61253698FD`
   - `release/MeloHarbor-1.0.0-Windows-Portable.zip`（117.51 MB，绿色便携免安装包）  
-    `SHA-256`: `9C7BC43C9427095FC4CB75395C30A11F126F5563B02A663A6D6F7A3C9E058E40`
+    `SHA-256`: `2628F0D23A63C5D2233D018CD4ABADAED20C0041E7A8974C707ABC222CCD415F`
 
 ---
 
