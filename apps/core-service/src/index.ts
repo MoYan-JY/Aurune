@@ -219,6 +219,8 @@ async function initCore(params: {
     enqueueTracks: (ids, mode, origin, propId, opts) =>
       db.enqueueTracks(ids, mode, origin, propId, opts),
     removeQueueItemsByProposal: (propId) => db.removeQueueItemsByProposal(propId),
+    getAuthorizedProviders: () => gateway.getAuthorizedProviders(),
+    searchOnlineTracks: (query) => gateway.search(query),
   });
 
   let settings = db.getSettings();
@@ -706,11 +708,31 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
               romajiRaw: bundle.romaji,
               hintFormat: bundle.hintFormat,
             });
-            parsed.sourceLabel = provLrc.sourceLabel;
-            return parsed;
+            if (parsed.lines.length > 0) {
+              parsed.sourceLabel = provLrc.sourceLabel;
+              return parsed;
+            }
           } catch {
-            return autoParseLyrics(provLrc.raw);
+            const parsed = autoParseLyrics(provLrc.raw);
+            if (parsed.lines.length > 0) return parsed;
           }
+        }
+        // Fallback: auto-match synced lyrics via LRCLIB / public NetEase lyrics when provider returns empty
+        try {
+          const fallback = await searchOnlineLyrics(
+            track.title,
+            track.artist,
+            track.durationMs > 0 ? track.durationMs / 1000 : undefined
+          );
+          if (fallback?.rawLrc) {
+            const parsedFallback = autoParseLyrics(fallback.rawLrc);
+            if (parsedFallback.lines.length > 0) {
+              parsedFallback.sourceLabel = fallback.sourceLabel;
+              return parsedFallback;
+            }
+          }
+        } catch {
+          // Graceful degradation if offline
         }
       }
       return null;

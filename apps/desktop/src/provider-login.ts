@@ -442,6 +442,24 @@ function hasQqCompleteAuth(allCookies: Electron.Cookie[]): { ok: boolean; userId
   };
 }
 
+function hasQishuiCompleteAuth(allCookies: Electron.Cookie[]): { ok: boolean; userId?: string } {
+  const byName = new Map<string, string>();
+  for (const c of allCookies) {
+    if (c.value) byName.set(c.name, c.value);
+  }
+  const sid =
+    byName.get('sessionid') ||
+    byName.get('sessionid_ss') ||
+    byName.get('sid_tt') ||
+    byName.get('sid_guard') ||
+    '';
+  const uid = byName.get('uid_tt') || byName.get('uid_tt_ss') || '';
+  return {
+    ok: sid.length > 8,
+    userId: uid || (sid.length > 8 ? sid.slice(0, 12) : undefined),
+  };
+}
+
 const PROVIDER_LOGIN_CONFIG: Record<ProviderId, ProviderLoginConfig> = {
   netease: {
     title: '登录网易云音乐 · 音栈隔离授权窗',
@@ -472,6 +490,16 @@ const PROVIDER_LOGIN_CONFIG: Record<ProviderId, ProviderLoginConfig> = {
     cookieUrlFilter: ['https://y.qq.com', 'https://qq.com'],
     requiredAnyCookie: ['qm_keyst', 'qqmusic_key'],
     userIdCookies: ['uin', 'wxuin', 'p_uin'],
+  },
+  qishui: {
+    title: '登录汽水音乐（抖音账号）· 音栈隔离授权窗',
+    loginUrl: 'https://music.douyin.com/qishui',
+    fallbackLoginUrl: 'https://music.douyin.com/',
+    width: 1020,
+    height: 760,
+    cookieUrlFilter: ['https://music.douyin.com', 'https://api.qishui.com', 'https://www.douyin.com'],
+    requiredAnyCookie: ['sessionid', 'sessionid_ss', 'sid_tt'],
+    userIdCookies: ['uid_tt', 'uid_tt_ss'],
   },
 };
 
@@ -591,6 +619,10 @@ export function openIsolatedProviderLogin(
           const qq = hasQqCompleteAuth(allCookies);
           hasAuth = qq.ok;
           detectedUserId = qq.userId;
+        } else if (provider === 'qishui') {
+          const qs = hasQishuiCompleteAuth(allCookies);
+          hasAuth = qs.ok;
+          detectedUserId = qs.userId;
         } else {
           hasAuth = cfg.requiredAnyCookie.some((name) =>
             allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
@@ -600,18 +632,49 @@ export function openIsolatedProviderLogin(
 
         if (!hasAuth) return;
 
-        // Allow 600ms for companion cookies (uin, wxuin, __csrf) to finish flushing before closing login window
+        // Allow 600ms for companion cookies (uin, wxuin, __csrf, uid_tt) to finish flushing before closing login window
         if (!immediate) {
           settlingCookies = true;
-          await new Promise((r) => setTimeout(r, 600));
+          await new Promise((r) => setTimeout(r, 700));
           settlingCookies = false;
           if (settled) return;
         }
 
         const freshCookies = await ses.cookies.get({});
-        const cookieHeader = freshCookies.map((c) => `${c.name}=${c.value}`).join('; ');
+        const deduped = new Map<string, string>();
+        for (const c of freshCookies) {
+          if (c.name && c.value) deduped.set(c.name, c.value);
+        }
+        if (provider === 'qishui' && !loginWin.isDestroyed()) {
+          try {
+            const pageMeta = (await loginWin.webContents.executeJavaScript(`(() => {
+              try {
+                for (let i = 0; i < localStorage.length; i++) {
+                  const raw = localStorage.getItem(localStorage.key(i) || '') || '';
+                  if (raw.includes('nickname')) {
+                    const m = /"nickname"\\s*:\\s*"([^"]{1,40})"/.exec(raw);
+                    const idm = /"(?:uid|user_id|id)"\\s*:\\s*"?(\\d{5,24})"?/.exec(raw);
+                    if (m && m[1]) return { nick: m[1], uid: idm ? idm[1] : '' };
+                  }
+                }
+              } catch {}
+              return { nick: '', uid: '' };
+            })()`)) as { nick?: string; uid?: string } | null;
+            if (pageMeta?.nick) deduped.set('qishui_nick', encodeURIComponent(pageMeta.nick));
+            if (pageMeta?.uid) deduped.set('qishui_uid', pageMeta.uid);
+          } catch {
+            // Optional metadata extraction — ignore if page is mid-redirect
+          }
+        }
+
+        const cookieHeader = Array.from(deduped.entries())
+          .map(([k, v]) => `${k}=${v}`)
+          .join('; ');
         if (provider === 'qq') {
           detectedUserId = hasQqCompleteAuth(freshCookies).userId || detectedUserId;
+        } else if (provider === 'qishui') {
+          detectedUserId =
+            deduped.get('qishui_uid') || hasQishuiCompleteAuth(freshCookies).userId || detectedUserId;
         } else {
           detectedUserId =
             freshCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value || detectedUserId;

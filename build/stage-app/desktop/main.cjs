@@ -682,6 +682,18 @@ function hasQqCompleteAuth(allCookies) {
     userId: cleanUin || void 0
   };
 }
+function hasQishuiCompleteAuth(allCookies) {
+  const byName = /* @__PURE__ */ new Map();
+  for (const c of allCookies) {
+    if (c.value) byName.set(c.name, c.value);
+  }
+  const sid = byName.get("sessionid") || byName.get("sessionid_ss") || byName.get("sid_tt") || byName.get("sid_guard") || "";
+  const uid = byName.get("uid_tt") || byName.get("uid_tt_ss") || "";
+  return {
+    ok: sid.length > 8,
+    userId: uid || (sid.length > 8 ? sid.slice(0, 12) : void 0)
+  };
+}
 var PROVIDER_LOGIN_CONFIG = {
   netease: {
     title: "\u767B\u5F55\u7F51\u6613\u4E91\u97F3\u4E50 \xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
@@ -711,6 +723,16 @@ var PROVIDER_LOGIN_CONFIG = {
     cookieUrlFilter: ["https://y.qq.com", "https://qq.com"],
     requiredAnyCookie: ["qm_keyst", "qqmusic_key"],
     userIdCookies: ["uin", "wxuin", "p_uin"]
+  },
+  qishui: {
+    title: "\u767B\u5F55\u6C7D\u6C34\u97F3\u4E50\uFF08\u6296\u97F3\u8D26\u53F7\uFF09\xB7 \u97F3\u6808\u9694\u79BB\u6388\u6743\u7A97",
+    loginUrl: "https://music.douyin.com/qishui",
+    fallbackLoginUrl: "https://music.douyin.com/",
+    width: 1020,
+    height: 760,
+    cookieUrlFilter: ["https://music.douyin.com", "https://api.qishui.com", "https://www.douyin.com"],
+    requiredAnyCookie: ["sessionid", "sessionid_ss", "sid_tt"],
+    userIdCookies: ["uid_tt", "uid_tt_ss"]
   }
 };
 async function clearProviderSessionPartition(provider) {
@@ -809,6 +831,10 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
           const qq = hasQqCompleteAuth(allCookies);
           hasAuth = qq.ok;
           detectedUserId = qq.userId;
+        } else if (provider === "qishui") {
+          const qs = hasQishuiCompleteAuth(allCookies);
+          hasAuth = qs.ok;
+          detectedUserId = qs.userId;
         } else {
           hasAuth = cfg.requiredAnyCookie.some(
             (name) => allCookies.some((c) => c.name === name && c.value && c.value.length > 4)
@@ -818,14 +844,40 @@ function openIsolatedProviderLogin(provider, parentWindow, vault2) {
         if (!hasAuth) return;
         if (!immediate) {
           settlingCookies = true;
-          await new Promise((r) => setTimeout(r, 600));
+          await new Promise((r) => setTimeout(r, 700));
           settlingCookies = false;
           if (settled) return;
         }
         const freshCookies = await ses.cookies.get({});
-        const cookieHeader = freshCookies.map((c) => `${c.name}=${c.value}`).join("; ");
+        const deduped = /* @__PURE__ */ new Map();
+        for (const c of freshCookies) {
+          if (c.name && c.value) deduped.set(c.name, c.value);
+        }
+        if (provider === "qishui" && !loginWin.isDestroyed()) {
+          try {
+            const pageMeta = await loginWin.webContents.executeJavaScript(`(() => {
+              try {
+                for (let i = 0; i < localStorage.length; i++) {
+                  const raw = localStorage.getItem(localStorage.key(i) || '') || '';
+                  if (raw.includes('nickname')) {
+                    const m = /"nickname"\\s*:\\s*"([^"]{1,40})"/.exec(raw);
+                    const idm = /"(?:uid|user_id|id)"\\s*:\\s*"?(\\d{5,24})"?/.exec(raw);
+                    if (m && m[1]) return { nick: m[1], uid: idm ? idm[1] : '' };
+                  }
+                }
+              } catch {}
+              return { nick: '', uid: '' };
+            })()`);
+            if (pageMeta?.nick) deduped.set("qishui_nick", encodeURIComponent(pageMeta.nick));
+            if (pageMeta?.uid) deduped.set("qishui_uid", pageMeta.uid);
+          } catch {
+          }
+        }
+        const cookieHeader = Array.from(deduped.entries()).map(([k, v]) => `${k}=${v}`).join("; ");
         if (provider === "qq") {
           detectedUserId = hasQqCompleteAuth(freshCookies).userId || detectedUserId;
+        } else if (provider === "qishui") {
+          detectedUserId = deduped.get("qishui_uid") || hasQishuiCompleteAuth(freshCookies).userId || detectedUserId;
         } else {
           detectedUserId = freshCookies.find((c) => cfg.userIdCookies.includes(c.name))?.value || detectedUserId;
         }

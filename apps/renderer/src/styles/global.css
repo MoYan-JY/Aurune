@@ -586,3 +586,66 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
 .mh-spin {
   animation: mh-spin 900ms linear infinite;
 }
+
+/* Flowing Champagne-Gold Shimmer Border on Hovered Song Rows (zero idle cost) */
+.mh-track-row-glow {
+  position: relative;
+  border: 1px solid transparent;
+  transition:
+    background 150ms ease,
+    border-color 160ms ease,
+    box-shadow 180ms ease;
+}
+
+.mh-track-row-glow::before {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1.5px;
+  background: linear-gradient(
+    112deg,
+    rgba(var(--mh-accent-rgb), 0.16) 0%,
+    rgba(255, 250, 232, 0.96) 24%,
+    rgba(var(--mh-accent-rgb), 0.9) 44%,
+    rgba(186, 224, 255, 0.5) 66%,
+    rgba(var(--mh-accent-rgb), 0.18) 100%
+  );
+  background-size: 240% 240%;
+  -webkit-mask:
+    linear-gradient(#fff 0 0) content-box,
+    linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  opacity: 0;
+  transition: opacity 150ms ease;
+}
+
+.mh-track-row-glow:hover {
+  background: linear-gradient(
+    90deg,
+    rgba(var(--mh-accent-rgb), 0.16) 0%,
+    rgba(255, 255, 255, 0.06) 100%
+  ) !important;
+  box-shadow:
+    0 0 18px rgba(var(--mh-accent-rgb), 0.2),
+    inset 0 1px 0 rgba(255, 252, 240, 0.18);
+}
+
+.mh-track-row-glow:hover::before {
+  opacity: 1;
+  animation: mhTrackBorderStream 1.8s linear infinite;
+}
+
+@keyframes mhTrackBorderStream {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}

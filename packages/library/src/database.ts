@@ -98,6 +98,7 @@ export class LibraryDatabase {
     netease: 1,
     kugou: 1,
     qq: 1,
+    qishui: 1,
   };
 
   constructor(dbPath: string) {
@@ -229,6 +230,7 @@ export class LibraryDatabase {
         netease: ae.netease || 1,
         kugou: ae.kugou || 1,
         qq: ae.qq || 1,
+        qishui: ae.qishui || 1,
       };
     }
   }

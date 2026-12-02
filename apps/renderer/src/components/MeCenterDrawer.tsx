@@ -333,7 +333,7 @@ export const MeCenterDrawer: React.FC = () => {
               {/* Multi-Platform Accounts */}
               <div style={{ borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.16)', paddingTop: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>我的平台账号授权（支持三平台同时登录同步）</span>
+                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>我的平台账号授权（支持四平台同时登录同步）</span>
                   <button
                     className="mh-btn"
                     style={{ fontSize: 11, padding: '3px 8px' }}
@@ -343,12 +343,13 @@ export const MeCenterDrawer: React.FC = () => {
                   </button>
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                  {(['netease', 'kugou', 'qq'] as ProviderId[]).map((pid) => {
+                  {(['netease', 'kugou', 'qq', 'qishui'] as ProviderId[]).map((pid) => {
                     const acc = providerAccounts.find((a) => a.provider === pid);
                     const labels: Record<ProviderId, string> = {
                       netease: '网易云音乐',
                       kugou: '酷狗音乐',
                       qq: 'QQ 音乐',
+                      qishui: '汽水音乐',
                     };
                     return (
                       <div

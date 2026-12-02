@@ -27,6 +27,14 @@ export interface ProviderPlaylistPayload {
   tracks: Array<Omit<Track, 'addedAt' | 'dedupeKey'>>;
 }
 
+export interface LyricsFetchContext {
+  title?: string;
+  artist?: string;
+  album?: string;
+  durationMs?: number;
+  meta?: Record<string, unknown> | null;
+}
+
 export interface MusicProvider {
   readonly id: ProviderId;
   readonly displayName: string;
@@ -49,7 +57,8 @@ export interface MusicProvider {
 
   fetchLyrics(
     nativeId: string,
-    cred: ProviderCredential | null
+    cred: ProviderCredential | null,
+    context?: LyricsFetchContext
   ): Promise<ParsedLyrics | null>;
 
   getExternalTrackUrl(nativeId: string): string;

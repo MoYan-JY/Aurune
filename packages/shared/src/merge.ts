@@ -7,7 +7,7 @@ export interface MergedTrackEntry {
   variants: Track[];
 }
 
-const SOURCE_ORDER: TrackSource[] = ['local', 'netease', 'kugou', 'qq'];
+const SOURCE_ORDER: TrackSource[] = ['local', 'netease', 'kugou', 'qq', 'qishui'];
 
 function normalizeTextToken(s: string): string {
   return (s || '')
@@ -47,6 +47,7 @@ function scoreTrackPriority(t: Track): number {
   if (t.source === 'netease') score += 60;
   else if (t.source === 'kugou') score += 50;
   else if (t.source === 'qq') score += 40;
+  else if (t.source === 'qishui') score += 35;
 
   if (t.coverCacheKey) score += 25;
   if (t.lyricRef) score += 10;

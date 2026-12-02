@@ -1,7 +1,8 @@
 ﻿import React, { useState } from 'react';
-import { Check, Headphones, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
+import { Check, Headphones, Play, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { PlatformLogoBadge } from './PlatformBadge';
 
 const QUICK_PROMPTS = [
   '等这首播完，接一首人声少一点的',
@@ -24,6 +25,7 @@ export const AiCopilotDrawer: React.FC = () => {
   const stopAiPreview = usePlayerStore((s) => s.stopAiPreview);
   const applyAiProposal = usePlayerStore((s) => s.applyAiProposal);
   const undoAiProposal = usePlayerStore((s) => s.undoAiProposal);
+  const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
 
   const [prompt, setPrompt] = useState('');
 
@@ -83,6 +85,7 @@ export const AiCopilotDrawer: React.FC = () => {
   return (
     <MeloGlass
       dense
+      interactive={false}
       data-testid="ai-copilot-drawer"
       style={{
         position: 'fixed',
@@ -230,9 +233,12 @@ export const AiCopilotDrawer: React.FC = () => {
                       gap: 6,
                     }}
                   >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ fontWeight: 600, fontSize: 13, color: '#ffffff' }}>
-                        {cand.track.title}
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, fontSize: 13, color: '#ffffff', minWidth: 0 }}>
+                        <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {cand.track.title}
+                        </span>
+                        <PlatformLogoBadge source={cand.track.source} size={14} />
                       </div>
                       <span
                         style={{
@@ -241,6 +247,7 @@ export const AiCopilotDrawer: React.FC = () => {
                           borderRadius: 99,
                           background: 'rgba(255, 255, 255, 0.12)',
                           color: '#f5f5f7',
+                          flexShrink: 0,
                         }}
                       >
                         {cand.sourceBadge}
@@ -252,7 +259,21 @@ export const AiCopilotDrawer: React.FC = () => {
                     <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
                       <button
                         className="mh-btn"
-                        style={{ fontSize: 11, padding: '4px 10px' }}
+                        style={{ fontSize: 11, padding: '4px 9px' }}
+                        onClick={() =>
+                          void playTrackFromList(
+                            aiProposal.candidates.map((c) => c.track.trackId),
+                            cand.track.trackId,
+                            'manual',
+                            true
+                          )
+                        }
+                      >
+                        <Play size={11} /> 立即播放
+                      </button>
+                      <button
+                        className="mh-btn"
+                        style={{ fontSize: 11, padding: '4px 9px' }}
                         onClick={() =>
                           isThisPreview ? stopAiPreview() : void previewAiCandidate(cand.track)
                         }
@@ -263,7 +284,7 @@ export const AiCopilotDrawer: React.FC = () => {
                         <button
                           data-testid={`ai-apply-single-${cand.track.trackId}`}
                           className="mh-btn mh-btn-gold"
-                          style={{ fontSize: 11, padding: '4px 10px', flex: 1 }}
+                          style={{ fontSize: 11, padding: '4px 9px', flex: 1 }}
                           onClick={() => void applyAiProposal([cand.track.trackId])}
                         >
                           <Check size={12} /> 本曲后播放

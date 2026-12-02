@@ -6,6 +6,7 @@ export const PLATFORM_DISPLAY_NAME: Record<TrackSource, string> = {
   netease: '网易云音乐',
   kugou: '酷狗音乐',
   qq: 'QQ 音乐',
+  qishui: '汽水音乐',
 };
 
 interface PlatformLogoBadgeProps {
@@ -75,6 +76,26 @@ export const PlatformLogoBadge: React.FC<PlatformLogoBadgeProps> = ({
             fill="#FFFFFF"
             fillOpacity="0.92"
           />
+        </svg>
+      );
+    }
+
+    if (source === 'qishui') {
+      return (
+        <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="mh-qs-grad" x1="2" y1="2" x2="18" y2="18" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#00F0B5" />
+              <stop offset="100%" stopColor="#00B4D8" />
+            </linearGradient>
+          </defs>
+          <rect x="0.8" y="0.8" width="18.4" height="18.4" rx="5.6" fill="url(#mh-qs-grad)" />
+          <path
+            d="M11.8 5.2V12.1C11.8 13.5 10.7 14.6 9.2 14.6C7.8 14.6 6.8 13.7 6.8 12.5C6.8 11.3 7.8 10.4 9.2 10.4C9.8 10.4 10.3 10.6 10.7 10.9V6.1L14.2 5.2V7.2L11.8 7.8"
+            fill="#071B1E"
+          />
+          <circle cx="6.2" cy="6.4" r="1.25" fill="#FFFFFF" fillOpacity="0.92" />
+          <circle cx="14.4" cy="13.4" r="0.95" fill="#FFFFFF" fillOpacity="0.82" />
         </svg>
       );
     }
