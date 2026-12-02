@@ -205,7 +205,7 @@ export const HomePage: React.FC = () => {
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'flex-end',
-            paddingRight: 4,
+            paddingRight: 6,
             pointerEvents: 'auto',
           }}
         >
@@ -213,17 +213,17 @@ export const HomePage: React.FC = () => {
           {listeningSummary && (
             <div
               style={{
-                marginTop: 10,
+                marginTop: 8,
                 display: 'inline-flex',
                 alignItems: 'center',
                 gap: 8,
                 padding: '5px 12px',
                 borderRadius: 999,
-                background: 'rgba(12, 10, 8, 0.14)',
+                background: 'rgba(12, 10, 8, 0.22)',
                 backdropFilter: 'blur(var(--mh-glass-blur))',
                 WebkitBackdropFilter: 'blur(var(--mh-glass-blur))',
-                border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
-                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.2)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.26)',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 6px 20px rgba(0, 0, 0, 0.18)',
                 fontSize: 11,
                 color: 'var(--mh-accent-soft)',
               }}

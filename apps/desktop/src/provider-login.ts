@@ -26,6 +26,51 @@ function signKugouParams(params: Record<string, string>): string {
     .toLowerCase();
 }
 
+function signKugouRegister(params: Record<string, string>): string {
+  const vals = Object.values(params)
+    .map((v) => String(v ?? ''))
+    .sort()
+    .join('');
+  return crypto
+    .createHash('md5')
+    .update(`1014${vals}1014`)
+    .digest('hex')
+    .toLowerCase();
+}
+
+async function registerKugouDeviceDfid(mid: string): Promise<string> {
+  try {
+    const bodyB64 = Buffer.from(
+      JSON.stringify({ mid, uuid: '', appid: '1014', userid: '0' })
+    ).toString('base64');
+    const params: Record<string, string> = {
+      mid,
+      uuid: '',
+      appid: '1014',
+      userid: '0',
+      'p.token': '',
+      platid: '4',
+    };
+    params.signature = signKugouRegister(params);
+    const res = await net.fetch(
+      `https://userservice.kugou.com/risk/v1/r_register_dev?${new URLSearchParams(params).toString()}`,
+      {
+        method: 'POST',
+        body: bodyB64,
+        headers: { 'User-Agent': CHROME_USER_AGENT },
+        bypassCustomProtocolHandlers: true,
+      }
+    );
+    const json = (await res.json()) as { status?: number; data?: { dfid?: string } };
+    if (json.status === 1 && json.data?.dfid) {
+      return json.data.dfid;
+    }
+  } catch {
+    // Graceful fallback if device registration endpoint is momentarily unreachable
+  }
+  return '-';
+}
+
 function escapeHtmlText(s: string): string {
   return s
     .replace(/&/g, '&amp;')
@@ -141,13 +186,16 @@ function openKugouAppQrLogin(
   vault: DpapiCredentialVault
 ): Promise<StoredProviderCredential | null> {
   const partition = getProviderPartitionName('kugou');
-  const mid = crypto.createHash('md5').update(`mh-kg-${crypto.randomUUID()}`).digest('hex');
+  const uuid = crypto.createHash('md5').update(`mh-kg-${crypto.randomUUID()}`).digest('hex');
+  // Official KuGou Android/Gateway mid is the decimal BigInt representation of the 128-bit device UUID hash
+  const mid = BigInt(`0x${uuid}`).toString(10);
 
   return new Promise<StoredProviderCredential | null>((resolve) => {
     let settled = false;
     let pollTimer: ReturnType<typeof setInterval> | null = null;
     let currentQrKey = '';
     let currentQrImg = '';
+    let deviceDfid = '-';
 
     const finish = (cred: StoredProviderCredential | null) => {
       if (settled) return;
@@ -189,13 +237,16 @@ function openKugouAppQrLogin(
         subText: '请稍候片刻',
       });
       try {
+        if (deviceDfid === '-') {
+          deviceDfid = await registerKugouDeviceDfid(mid);
+        }
         const params: Record<string, string> = {
           appid: KUGOU_APP_ID,
           clientver: KUGOU_CLIENT_VER,
           clienttime: String(Math.floor(Date.now() / 1000)),
           mid,
-          uuid: mid,
-          dfid: '-',
+          uuid,
+          dfid: deviceDfid,
           plat: '4',
           qrcode_txt: `https://h5.kugou.com/apps/loginQRCode/html/index.html?appid=${KUGOU_APP_ID}&`,
           type: '1',
@@ -247,8 +298,8 @@ function openKugouAppQrLogin(
           clientver: KUGOU_CLIENT_VER,
           clienttime: String(Math.floor(Date.now() / 1000)),
           mid,
-          uuid: mid,
-          dfid: '-',
+          uuid,
+          dfid: deviceDfid,
           plat: '4',
           qrcode: currentQrKey,
         };
@@ -295,7 +346,8 @@ function openKugouAppQrLogin(
             `KugooID=${uid}`,
             `t=${tok}`,
             `kg_mid=${mid}`,
-            `kg_dfid=-`,
+            `kg_uuid=${uuid}`,
+            `kg_dfid=${deviceDfid}`,
             `kg_appid=${KUGOU_APP_ID}`,
             `KuGoo=KugooID=${uid}&NickName=${encodeURIComponent(nick)}&Pic=${encodeURIComponent(pic)}&t=${tok}&a_id=${KUGOU_APP_ID}`,
           ].join('; ');

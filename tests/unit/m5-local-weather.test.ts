@@ -143,4 +143,37 @@ describe('M5 Local Time & Weather Engine', () => {
     await fetchLocalWeather(undefined, true, mockFetch);
     expect(forecastCalls).toBe(2);
   });
+
+  it('uses China-direct Tencent Weather (wis.qq.com) without requiring overseas Open-Meteo', async () => {
+    const mockChinaDirectFetch = async (url: string): Promise<Response> => {
+      if (url.includes('r.inews.qq.com/api/ip2city')) {
+        return new Response(
+          JSON.stringify({ ret: 0, country: '中国', province: '山东省', city: '青岛市' }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('wis.qq.com/weather/common')) {
+        return new Response(
+          JSON.stringify({
+            status: 200,
+            data: {
+              observe: { degree: '14', humidity: '78', weather_short: '多云', wind_power: '3-4' },
+              forecast_24h: { '1': { min_degree: '9', max_degree: '15' } },
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      throw new Error('Overseas endpoint should not be needed when Tencent Weather responds');
+    };
+
+    const wx = await fetchLocalWeather(undefined, true, mockChinaDirectFetch);
+    expect(wx).not.toBeNull();
+    expect(wx?.city).toBe('青岛');
+    expect(wx?.temperatureC).toBe(14);
+    expect(wx?.tempMinC).toBe(9);
+    expect(wx?.tempMaxC).toBe(15);
+    expect(wx?.conditionText).toBe('多云');
+    expect(wx?.source).toContain('wis-qq');
+  });
 });
