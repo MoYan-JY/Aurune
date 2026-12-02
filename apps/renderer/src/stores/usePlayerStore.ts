@@ -51,6 +51,7 @@ interface PlayerStoreState {
   currentQueueItemId: string | null;
   currentTrack: Track | null;
   currentCoverUrl: string | null;
+  adaptiveCoverHex: string | null;
   currentAcoustic: AcousticProfile | null;
   lyrics: ParsedLyrics | null;
   recentTracks: Track[];
@@ -114,6 +115,7 @@ interface PlayerStoreState {
   setPerfHudOpen: (open: boolean) => void;
   setLyricPosterOpen: (open: boolean) => void;
   setBackdropLuminance: (lum: number) => void;
+  setAdaptiveCoverHex: (hex: string | null) => void;
   setActiveVideoElementRef: (el: HTMLVideoElement | null) => void;
   pushToast: (message: string, tone?: ToastNotice['tone']) => void;
   dismissToast: (id: string) => void;
@@ -250,6 +252,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   currentQueueItemId: null,
   currentTrack: null,
   currentCoverUrl: null,
+  adaptiveCoverHex: null,
   currentAcoustic: null,
   lyrics: null,
   recentTracks: [],
@@ -306,6 +309,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
   setBackdropLuminance: (lum) => set({ backdropLuminance: lum }),
+  setAdaptiveCoverHex: (hex) => set({ adaptiveCoverHex: hex }),
   setActiveVideoElementRef: (el) => set({ activeVideoElementRef: el }),
 
   navigate: (page) =>

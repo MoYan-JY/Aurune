@@ -94,7 +94,9 @@ export type StartidePreset =
   | 'tidal_ring'
   | 'sound_contour'
   | 'cover_particles'
-  | 'lyric_dissolve';
+  | 'lyric_dissolve'
+  | 'astrolabe_clock'
+  | 'kinetic_editorial';
 export type StageLayout = 'panoramic' | 'vinyl';
 export type SpatialInteractionMode = 'split' | 'linked' | 'particles_only';
 export type QualityTier = 'ultra' | 'balanced' | 'eco' | 'still';
@@ -155,6 +157,7 @@ export interface VisualSettings {
   spark: boolean;
   glassDispersion: boolean;
   adaptiveSmoke: boolean;
+  adaptiveCoverAccent?: boolean;
   themeAccent: string; // Default Black-Gold '#e6c37a', customizable by user
   glassOpacity: number; // 0..0.45 transparent glass tint opacity
   glassBlur: number; // 0..40 px glass optical blur

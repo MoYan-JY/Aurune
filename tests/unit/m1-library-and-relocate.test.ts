@@ -131,6 +131,18 @@ describe('M1: SQLite WAL Library Decoupling, Multi-Playlist, Fingerprint Relocat
     expect(lrc.lines[0].translation).toBe('Sea breeze over the harbor');
     expect(lrc.lines[0].romaji).toBe('Hai feng chui guo gang wan');
 
+    // Bare speaker cues (e.g. "Garyu：", "Val:") must NOT swallow the actual Chinese lyric into a tiny translation!
+    const duetLrc = autoParseLyrics(
+      `[02:37.00]这花开吗\n[02:39.00]Garyu：\n[02:39.00]破碎婚姻里出身逼出佢嘅硬净\n[02:43.00]Val:\n[02:44.00]志明嘅世界永远好动带着可爱\n[02:48.00]成长会进化吗\n[02:48.00]也信念自由`
+    );
+    expect(duetLrc.lines.map((l) => l.text)).toEqual([
+      '这花开吗',
+      '破碎婚姻里出身逼出佢嘅硬净',
+      '志明嘅世界永远好动带着可爱',
+      '成长会进化吗  也信念自由',
+    ]);
+    expect(duetLrc.lines.every((l) => !l.translation)).toBe(true);
+
     const yrc = autoParseLyrics('[1000,3000](1000,1000,0)港湾(2000,2000,0)灯塔');
     expect(yrc.format).toBe('yrc');
     expect(yrc.lines[0].words?.length).toBe(2);

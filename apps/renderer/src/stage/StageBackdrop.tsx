@@ -27,6 +27,7 @@ export const StageBackdrop: React.FC = () => {
   const visual = usePlayerStore((s) => s.settings.visual);
   const builtinAssets = usePlayerStore((s) => s.builtinAssets);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
+  const adaptiveCoverHex = usePlayerStore((s) => s.adaptiveCoverHex);
   const windowMinimized = usePlayerStore((s) => s.windowMinimized);
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
@@ -173,7 +174,11 @@ export const StageBackdrop: React.FC = () => {
           motion={visual.motion}
           qualityTier={visual.qualityTier}
           coverImageUrl={currentCoverUrl || ''}
-          themeAccent={visual.themeAccent || '#e6c37a'}
+          themeAccent={
+            visual.adaptiveCoverAccent && adaptiveCoverHex
+              ? adaptiveCoverHex
+              : visual.themeAccent || '#e6c37a'
+          }
         />
       )}
     </div>

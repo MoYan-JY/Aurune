@@ -7,12 +7,14 @@ export interface ProviderHttpRequest {
   body?: string;
   timeoutMs?: number;
   provider?: ProviderId;
+  credentials?: 'omit' | 'include';
 }
 
 export interface ProviderHttpResponse {
   ok: boolean;
   status: number;
   text: string;
+  headers?: Record<string, string>;
 }
 
 export type ProviderHttpTransport = (req: ProviderHttpRequest) => Promise<ProviderHttpResponse>;
@@ -68,7 +70,11 @@ export async function providerFetchText(req: ProviderHttpRequest): Promise<Provi
       signal: ctrl.signal,
     });
     const text = await res.text();
-    return { ok: res.ok, status: res.status, text };
+    const headers: Record<string, string> = {};
+    res.headers.forEach((v, k) => {
+      headers[k.toLowerCase()] = v;
+    });
+    return { ok: res.ok, status: res.status, text, headers };
   } catch (err) {
     const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
     const detail = cause?.code || cause?.message || '';
@@ -85,4 +91,52 @@ export async function providerFetchJson<T>(req: ProviderHttpRequest): Promise<T>
     throw new Error(`HTTP ${res.status}`);
   }
   return JSON.parse(res.text) as T;
+}
+
+/**
+ * Wraps providerFetchText into a WHATWG fetch()-compatible adapter so third-party
+ * MIT protocol SDKs (such as qishui-music-api) transparently inherit Electron Main's
+ * net.fetch Windows proxy, BoringSSL TLS, and response headers (e.g. bd-ticket-guard-server-data).
+ */
+export function createProviderCompatibleFetch(provider: ProviderId): typeof globalThis.fetch {
+  return (async (
+    input: string | URL | { url: string },
+    init?: RequestInit
+  ): Promise<Response> => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    const method = ((init?.method || 'GET').toUpperCase() === 'POST' ? 'POST' : 'GET') as 'GET' | 'POST';
+    const headersObj: Record<string, string> = {};
+    if (init?.headers) {
+      if (init.headers instanceof Headers) {
+        init.headers.forEach((v, k) => {
+          headersObj[k] = v;
+        });
+      } else if (Array.isArray(init.headers)) {
+        for (const [k, v] of init.headers) headersObj[k] = v;
+      } else {
+        for (const [k, v] of Object.entries(init.headers)) {
+          if (v !== undefined) headersObj[k] = String(v);
+        }
+      }
+    }
+    const body = typeof init?.body === 'string' ? init.body : undefined;
+    const res = await providerFetchText({
+      url,
+      method,
+      headers: headersObj,
+      body,
+      provider,
+      credentials: 'omit',
+      timeoutMs: 22_000,
+    });
+    const respHeaders = new Headers(res.headers ?? {});
+    return {
+      ok: res.ok,
+      status: res.status,
+      statusText: res.ok ? 'OK' : `HTTP ${res.status}`,
+      headers: respHeaders,
+      text: async () => res.text,
+      json: async () => JSON.parse(res.text),
+    } as unknown as Response;
+  }) as typeof globalThis.fetch;
 }

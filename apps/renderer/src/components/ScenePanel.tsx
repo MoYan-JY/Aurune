@@ -166,7 +166,7 @@ export const ScenePanel: React.FC = () => {
                 <>
                   <div>
                     <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
-                      3D 空间粒子形态（共 11 种，实时平滑形变）
+                      3D 空间粒子与文字 PV 形态（共 13 种，实时平滑形变）
                     </div>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5 }}>
                       {SPATIAL_PRESET_CATALOG.map((p) => (
@@ -270,6 +270,14 @@ export const ScenePanel: React.FC = () => {
                     onChange={(e) => void updateVisualSettings({ particlesEnabled: e.target.checked })}
                   />
                   开启背景 3D 空间粒子特效
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(visual.adaptiveCoverAccent)}
+                    onChange={(e) => void updateVisualSettings({ adaptiveCoverAccent: e.target.checked })}
+                  />
+                  封面智能取色（舞台光色自动随当前专辑封面流动）
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
