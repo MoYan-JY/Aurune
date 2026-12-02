@@ -269,6 +269,8 @@ interface KugouRawTrackItem {
   hash?: string;
   filehash?: string;
   FileHash?: string;
+  hqhash?: string;
+  HQFileHash?: string;
   sqhash?: string;
   SQFileHash?: string;
   name?: string;
@@ -285,6 +287,7 @@ interface KugouRawTrackItem {
   album_id?: number | string;
   AlbumID?: number | string;
   mixsongid?: number | string;
+  add_mixsongid?: number | string;
   album_audio_id?: number | string;
   audio_id?: number | string;
   encode_album_audio_id?: string;
@@ -385,9 +388,22 @@ export class KugouMusicProvider implements MusicProvider {
     try {
       const vipRes = await callKugouGateway<{
         is_vip?: number;
+        is_svip?: number;
         vip_type?: number;
+        svip_level?: number;
+        svip_score?: number;
+        m_type?: number;
+        roam_type?: number;
         vip_end_time?: string;
-        busi_vip?: Array<{ is_vip?: number; vip_end_time?: string; product_type?: string }>;
+        su_vip_end_time?: string;
+        su_vip_clearday?: string;
+        busi_vip?: Array<{
+          is_vip?: number;
+          vip_end_time?: string;
+          product_type?: string;
+          busi_type?: string;
+          vip_type?: number;
+        }>;
         nickname?: string;
         pic?: string;
       }>('v1/get_union_vip', auth, cred, {
@@ -401,11 +417,36 @@ export class KugouMusicProvider implements MusicProvider {
 
       if (vipRes.data && (vipRes.status === 1 || vipRes.error_code === 0)) {
         const d = vipRes.data;
-        const activeBusi = (d.busi_vip ?? []).find((b) => Number(b.is_vip ?? 0) === 1);
-        isVip = Number(d.is_vip ?? 0) === 1 || Number(d.vip_type ?? 0) > 0 || Boolean(activeBusi);
-        vipLevel = Number(d.vip_type ?? (isVip ? 1 : 0));
-        vipLabel = isVip ? '酷狗豪华 VIP' : '普通账号';
-        expiresAt = d.vip_end_time || activeBusi?.vip_end_time || null;
+        const busiList = d.busi_vip ?? [];
+        const activeBusi = busiList.find((b) => Number(b.is_vip ?? 0) === 1);
+        const activeSvipBusi = busiList.find(
+          (b) =>
+            Number(b.is_vip ?? 0) === 1 &&
+            (String(b.product_type ?? '').toLowerCase().includes('svip') ||
+              String(b.busi_type ?? '').toLowerCase().includes('svip'))
+        );
+        const hasValidEndTime = (t?: string) => {
+          if (!t || t.startsWith('0000-')) return false;
+          const ms = Date.parse(t.replace(' ', 'T'));
+          return Number.isFinite(ms) && ms > Date.now();
+        };
+        const isSvip =
+          Boolean(activeSvipBusi) ||
+          Number(d.is_svip ?? 0) === 1 ||
+          Number(d.svip_level ?? 0) > 0 ||
+          Number(d.m_type ?? 0) === 3 ||
+          Number(d.roam_type ?? 0) > 0 ||
+          hasValidEndTime(d.su_vip_end_time) ||
+          hasValidEndTime(d.su_vip_clearday);
+        isVip = isSvip || Number(d.is_vip ?? 0) === 1 || Number(d.vip_type ?? 0) > 0 || Boolean(activeBusi);
+        vipLevel = isSvip ? Math.max(Number(d.svip_level ?? 0), 9) : Number(d.vip_type ?? (isVip ? 1 : 0));
+        vipLabel = isSvip ? '酷狗超级 VIP' : isVip ? '酷狗豪华 VIP' : '普通账号';
+        expiresAt =
+          activeSvipBusi?.vip_end_time ||
+          d.su_vip_end_time ||
+          d.vip_end_time ||
+          activeBusi?.vip_end_time ||
+          null;
         if (d.nickname) nickname = d.nickname;
         if (d.pic) avatarUrl = normalizeKugouCover(d.pic);
         lastError = null;
@@ -699,6 +740,19 @@ export class KugouMusicProvider implements MusicProvider {
       item.FileHash ||
       item.relate_goods?.find((g) => Boolean(g.hash))?.hash ||
       '';
+    const sqHash =
+      item.sqhash ||
+      item.SQFileHash ||
+      item.relate_goods?.find((g) => Boolean(g.hash) && ((g.level ?? 0) >= 4 || (g.bitrate ?? 0) >= 700))?.hash ||
+      '';
+    const hqHash =
+      item.hqhash ||
+      item.HQFileHash ||
+      item.relate_goods?.find((g) => Boolean(g.hash) && ((g.level ?? 0) === 3 || (g.bitrate ?? 0) === 320))?.hash ||
+      '';
+    const albumAudioId = String(
+      item.mixsongid ?? item.add_mixsongid ?? item.album_audio_id ?? item.audio_id ?? ''
+    );
     const mixId = item.EMixSongID || (item.mixsongid ? String(item.mixsongid) : '') || item.encode_album_audio_id || '';
     const nativeId = mixId || hash;
     if (!nativeId) return null;
@@ -762,6 +816,9 @@ export class KugouMusicProvider implements MusicProvider {
       folderPath: null,
       providerMeta: {
         hash,
+        sqHash,
+        hqHash,
+        albumAudioId,
         albumId,
         mixId,
         encodeAlbumAudioId: item.encode_album_audio_id || '',
@@ -799,72 +856,124 @@ export class KugouMusicProvider implements MusicProvider {
     meta?: Record<string, unknown> | null
   ): Promise<ProviderStreamResolution> {
     const externalUrl = this.getExternalTrackUrl(nativeId);
-    const hash = String(meta?.hash ?? nativeId);
+    const hash = String(meta?.hash ?? nativeId).trim();
+    const sqHash = String(meta?.sqHash ?? '').trim();
+    const hqHash = String(meta?.hqHash ?? '').trim();
     const albumId = String(meta?.albumId ?? '');
+    const albumAudioId = String(meta?.albumAudioId ?? meta?.mixId ?? '0').replace(/[^\d]/g, '') || '0';
     const encodeAlbumAudioId = String(meta?.encodeAlbumAudioId ?? '');
     const auth = parseKugouAuth(cred);
     const mid = auth?.mid || crypto.createHash('md5').update('meloharbor-kg').digest('hex');
     const dfid = auth?.dfid || '-';
 
-    // 1. Primary official KuGou App tracker stream API (works natively with appid=1005/3116 App QR token!)
-    if (auth && cred && hash && hash.length >= 16) {
-      try {
-        const keyStr = crypto
-          .createHash('md5')
-          .update(`${hash.toLowerCase()}57ae12eb6890223e355ccfcb74edf70d1005${auth.mid}${auth.userId}`)
-          .digest('hex');
-        const v5Res = await callKugouGateway<{
-          url?: string[];
-          backupUrl?: string[];
-          bitRate?: number;
-          extName?: string;
-          status?: number;
-          privilege?: number;
-          trans_param?: { display_rate?: number };
-        }>('v5/url', auth, cred, {
-          method: 'GET',
-          router: 'tracker.kugou.com',
-          extraParams: {
-            album_id: albumId || '0',
-            area_code: '1',
-            behavior: 'play',
-            cmd: '26',
-            hash: hash.toLowerCase(),
-            key: keyStr,
-            pid: '2',
-            version: '12569',
-            vipType: '6',
-          },
-        });
-        const v5Root = v5Res as unknown as {
-          url?: string[];
-          backupUrl?: string[];
-          bitRate?: number;
-          extName?: string;
-          data?: { url?: string[]; bitRate?: number; extName?: string };
-        };
-        const streamUrl =
-          v5Root.url?.[0] || v5Root.backupUrl?.[0] || v5Root.data?.url?.[0] || null;
-        if (streamUrl) {
-          const br = Number(v5Root.bitRate ?? v5Root.data?.bitRate ?? 128);
-          const ext = String(v5Root.extName ?? v5Root.data?.extName ?? (br >= 700 ? 'FLAC' : 'MP3')).toUpperCase();
-          return {
-            trackId: `kugou:${nativeId}`,
-            provider: 'kugou',
-            url: streamUrl.replace(/^http:\/\//i, 'https://'),
-            playability: 'playable',
-            externalUrl,
-            isTrial: false,
-            audioSpec: {
-              codec: ext,
-              bitrate: br > 10_000 ? br : br * 1000,
-              lossless: ext === 'FLAC' || br >= 700,
-            },
-            expiresAt: Date.now() + 15 * 60 * 1000,
-          };
+    // 1. Primary official KuGou App tracker stream API (v5/url with required `quality`, `pidversion`, `free_part`, `album_audio_id`!)
+    //    Tries FLAC lossless -> 320k HQ -> 128k standard in descending quality order!
+    if (auth && cred && (sqHash.length >= 16 || hqHash.length >= 16 || hash.length >= 16)) {
+      const candidates: Array<{ targetHash: string; quality: string }> = [];
+      const pushCandidate = (h: string, q: string) => {
+        if (h.length >= 16 && !candidates.some((c) => c.targetHash.toLowerCase() === h.toLowerCase() && c.quality === q)) {
+          candidates.push({ targetHash: h.toLowerCase(), quality: q });
         }
-      } catch {
-        // Fall through cleanly to wwwapi fallback
+      };
+      if (sqHash) pushCandidate(sqHash, 'flac');
+      if (hqHash) pushCandidate(hqHash, '320');
+      if (hash) {
+        pushCandidate(hash, '128');
+        pushCandidate(hash, '320');
+        pushCandidate(hash, 'flac');
+      }
+
+      const targetAppId = auth.appId === '3116' ? '3116' : '1005';
+      const targetClientVer = targetAppId === '3116' ? '11040' : '12569';
+      let bestTrialResult: ProviderStreamResolution | null = null;
+
+      for (const cand of candidates) {
+        try {
+          const keyStr = crypto
+            .createHash('md5')
+            .update(`${cand.targetHash}57ae12eb6890223e355ccfcb74edf70d${targetAppId}${auth.mid}${auth.userId}`)
+            .digest('hex');
+          const v5Res = await callKugouGateway<{
+            url?: string[];
+            backupUrl?: string[];
+            bitRate?: number;
+            extName?: string;
+            status?: number;
+            privilege?: number;
+            timeLength?: number;
+            trans_param?: { display_rate?: number };
+          }>('v5/url', auth, cred, {
+            method: 'GET',
+            router: 'tracker.kugou.com',
+            extraParams: {
+              album_audio_id: albumAudioId,
+              album_id: albumId || '0',
+              area_code: '1',
+              behavior: 'play',
+              cmd: '26',
+              free_part: '1',
+              hash: cand.targetHash,
+              key: keyStr,
+              module: '',
+              pid: '2',
+              pidversion: '3001',
+              quality: cand.quality,
+              version: targetClientVer,
+              vipType: '6',
+            },
+          });
+          const v5Root = v5Res as unknown as {
+            url?: string[];
+            backupUrl?: string[];
+            bitRate?: number;
+            extName?: string;
+            timeLength?: number;
+            data?: { url?: string[]; bitRate?: number; extName?: string };
+          };
+          const streamUrl =
+            v5Root.url?.[0] || v5Root.backupUrl?.[0] || v5Root.data?.url?.[0] || null;
+          if (streamUrl) {
+            const safeUrl = streamUrl.replace(/^http:\/\//i, 'https://');
+            const isTrial = /\/yp\/try\//i.test(safeUrl) || /free_part/i.test(safeUrl);
+            const br = Number(
+              v5Root.bitRate ??
+                v5Root.data?.bitRate ??
+                (cand.quality === 'flac' ? 999 : cand.quality === '320' ? 320 : 128)
+            );
+            const ext = String(
+              v5Root.extName ??
+                v5Root.data?.extName ??
+                (cand.quality === 'flac' || br >= 700 ? 'FLAC' : 'MP3')
+            ).toUpperCase();
+            const resolution: ProviderStreamResolution = {
+              trackId: `kugou:${nativeId}`,
+              provider: 'kugou',
+              url: safeUrl,
+              playability: isTrial ? 'trial_only' : 'playable',
+              reason: isTrial ? '平台仅返回试听片段（需酷狗 VIP 或数字专辑权限）' : undefined,
+              externalUrl,
+              isTrial,
+              trialDurationMs: isTrial ? 60_000 : undefined,
+              audioSpec: {
+                codec: ext,
+                bitrate: br > 10_000 ? br : br * 1000,
+                lossless: ext === 'FLAC' || br >= 700,
+              },
+              expiresAt: Date.now() + 15 * 60 * 1000,
+            };
+            if (!isTrial) {
+              return resolution;
+            }
+            if (!bestTrialResult) {
+              bestTrialResult = resolution;
+            }
+          }
+        } catch {
+          // Try next quality tier cleanly
+        }
+      }
+      if (bestTrialResult) {
+        return bestTrialResult;
       }
     }
 
@@ -952,6 +1061,39 @@ export class KugouMusicProvider implements MusicProvider {
     nativeId: string,
     cred: ProviderCredential | null
   ): Promise<ParsedLyrics | null> {
+    // 1. Primary official KuGou Lyrics API (search by hash -> download base64 LRC)
+    if (nativeId && nativeId.length >= 16) {
+      try {
+        const searchRes = await fetchKugouJson<{
+          candidates?: Array<{ id?: string; accesskey?: string }>;
+        }>(
+          `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${encodeURIComponent(nativeId)}`,
+          cred
+        );
+        const first = searchRes.candidates?.[0];
+        if (first?.id && first?.accesskey) {
+          const dlRes = await fetchKugouJson<{ content?: string }>(
+            `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(first.id)}&accesskey=${encodeURIComponent(first.accesskey)}&fmt=lrc&charset=utf8`,
+            cred
+          );
+          if (dlRes.content) {
+            const decoded = Buffer.from(dlRes.content, 'base64').toString('utf8');
+            if (decoded.trim()) {
+              return {
+                format: 'lrc',
+                offsetMs: 0,
+                lines: [],
+                sourceLabel: '酷狗音乐歌词',
+                raw: JSON.stringify({ primary: decoded, hintFormat: 'lrc' }),
+              };
+            }
+          }
+        }
+      } catch {
+        // Fall through to wwwapi fallback
+      }
+    }
+
     try {
       const auth = parseKugouAuth(cred);
       const mid = auth?.mid || crypto.createHash('md5').update('meloharbor-kg').digest('hex');

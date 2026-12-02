@@ -1,5 +1,6 @@
 import React from 'react';
 import { LyricStage } from '../lyrics/LyricStage';
+import { StageSongDirectory } from '../components/StageSongDirectory';
 
 export const StagePage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
   return (
@@ -13,6 +14,7 @@ export const StagePage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
       }}
     >
       <LyricStage chromeVisible={chromeVisible} />
+      <StageSongDirectory chromeVisible={chromeVisible} />
     </div>
   );
 };

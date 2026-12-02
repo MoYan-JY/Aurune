@@ -245,6 +245,22 @@ async function run() {
   await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-blackhole.png') });
 
+  // Verify upgraded 4D Tesseract Hypercube + Collapsible Right-Side Song Directory + Play Next ("下一首播放")!
+  await win.click('[data-testid="stage-preset-picker-btn"]');
+  await win.click('[data-testid="stage-preset-cyber_cube"]');
+  await win.waitForTimeout(700);
+  await win.click('[data-testid="stage-directory-toggle"]');
+  await win.waitForSelector('[data-testid="stage-song-directory"]', { timeout: 5000 });
+  const queueLenBeforeNext = await win.evaluate(async () => (await window.meloharbor.queueGet()).items.length);
+  await win.click('[data-testid="stage-dir-next-0"]');
+  await win.waitForTimeout(300);
+  const queueLenAfterNext = await win.evaluate(async () => (await window.meloharbor.queueGet()).items.length);
+  assert.equal(queueLenAfterNext, queueLenBeforeNext + 1, 'Play Next button in Stage Song Directory must insert track into queue');
+  await win.screenshot({ path: path.join(screenshotDir, '04b-stage-3d-cyber-cube-directory.png') });
+  await win.click('[data-testid="stage-directory-collapse"]');
+  await win.waitForTimeout(250);
+  assert.equal(await win.locator('[data-testid="stage-song-directory"]').count(), 0, 'Stage Song Directory must collapse cleanly');
+
   // Attach a real local cover image to the active track & verify CORS-clean loading in BOTH 3D Vinyl AND Cover Relief!
   const sampleCoverPath = path.resolve('assets/art/harbor.jpg');
   const coverCorsCheck = await win.evaluate(async (covPath) => {
