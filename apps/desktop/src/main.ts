@@ -1265,10 +1265,34 @@ function registerIpcHandlers(): void {
       resolvedCoverUrl = buildLocalMediaUrl(trackMeta.coverPath, protocolPolicy.capabilityToken);
     }
 
+    let resolvedAudioPath: string | null = null;
+    if (request.includeAudio === true) {
+      resolvedAudioPath = trackMeta.filePath;
+      if (!resolvedAudioPath && request.trackId) {
+        try {
+          const stream = await callCore<{ url?: string | null }>('provider:resolveStream', {
+            trackId: request.trackId,
+            playbackEpoch: 0,
+          });
+          if (stream?.url?.startsWith('local-priority://')) {
+            const localId = stream.url.replace('local-priority://', '');
+            const localInfo = await callCore<{ filePath: string | null }>('track:getLocalFilePath', {
+              trackId: localId,
+            });
+            resolvedAudioPath = localInfo?.filePath ?? null;
+          } else if (stream?.url && /^https?:\/\//i.test(stream.url)) {
+            resolvedAudioPath = stream.url;
+          }
+        } catch {
+          resolvedAudioPath = null;
+        }
+      }
+    }
+
     return videoExportCtrl.runOffscreenChannelBExport({
       request,
       outputPath: targetPath,
-      audioFilePath: trackMeta.filePath,
+      audioFilePath: resolvedAudioPath,
       ffmpegPath: settings.audio.ffmpegPath || null,
       trackPayload: {
         title: trackMeta.title,

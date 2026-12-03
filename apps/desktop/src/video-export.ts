@@ -130,7 +130,8 @@ export function buildFfmpegVideoExportArgs(params: {
   forceCpuH264?: boolean;
 }): { args: string[]; encoderUsed: string; hasAlpha: boolean } {
   const { width, height, fps, format, outputPath, caps } = params;
-  const hasAudio = Boolean(params.audioFilePath && fs.existsSync(params.audioFilePath));
+  const isHttpAudio = Boolean(params.audioFilePath && /^https?:\/\//i.test(params.audioFilePath));
+  const hasAudio = Boolean(params.audioFilePath && (isHttpAudio || fs.existsSync(params.audioFilePath)));
 
   const args: string[] = [
     '-y',
@@ -237,6 +238,8 @@ export function buildFfmpegVideoExportArgs(params: {
       args.push('-c:a', 'aac', '-b:a', '192k');
     }
     args.push('-shortest');
+  } else {
+    args.push('-an');
   }
 
   args.push(outputPath);
@@ -429,7 +432,7 @@ export class VideoExportController {
       format: fmt,
       outputPath,
       caps,
-      audioFilePath: request.includeAudio ? audioFilePath : null,
+      audioFilePath: request.includeAudio === true ? audioFilePath : null,
       audioStartSec: request.startSec,
       durationSec,
     });
