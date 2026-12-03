@@ -116,8 +116,8 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
         prevIdx = timeline.activeIdx;
         turnProgress = 0;
       }
-      turnProgress = Math.min(1, turnProgress + dt * 2.4 * Math.max(0.4, p.tuning.speed ?? 1));
-      const ease = 1 - Math.pow(1 - turnProgress, 3);
+      turnProgress = Math.min(1, turnProgress + dt * 1.55 * Math.max(0.4, p.tuning.speed ?? 1));
+      const ease = turnProgress * turnProgress * turnProgress * (turnProgress * (turnProgress * 6 - 15) + 10);
 
       const W = canvas.width;
       const H = canvas.height;

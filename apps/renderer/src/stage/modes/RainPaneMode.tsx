@@ -296,8 +296,8 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
         prevActiveIdx = timeline.activeIdx;
         lineFade = 0;
       }
-      lineFade = Math.min(1, lineFade + dt * 2.2);
-      const ease = 1 - Math.pow(1 - lineFade, 3);
+      lineFade = Math.min(1, lineFade + dt * 1.45);
+      const ease = lineFade * lineFade * lineFade * (lineFade * (lineFade * 6 - 15) + 10);
 
       const activeLine = timeline.activeIdx >= 0 ? timeline.lines[timeline.activeIdx] : null;
       const nextLine =
