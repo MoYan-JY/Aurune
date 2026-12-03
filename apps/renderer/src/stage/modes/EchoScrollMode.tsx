@@ -111,13 +111,19 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       const wantChorus = p.chorusActive || timeline.isChorus;
       chorusEnergy += ((wantChorus ? 1 : 0) - chorusEnergy) * Math.min(1, dt * 3.2);
 
-      // Critically-damped spring scroll camera
+      // Exact analytical 2nd-order critically damped spring camera (zero initial jerk, liquid silk glide!)
       const targetCam = Math.max(0, timeline.activeIdx);
-      const springK = 36 * Math.max(0.4, p.tuning.speed ?? 1);
-      const damping = 11.5;
-      const force = (targetCam - cameraIdx) * springK - cameraVel * damping;
-      cameraVel += force * dt;
-      cameraIdx += cameraVel * dt;
+      if (Math.abs(targetCam - cameraIdx) > 5) {
+        cameraIdx = targetCam;
+        cameraVel = 0;
+      } else {
+        const omega = 4.6 * Math.max(0.55, Math.min(1.5, p.tuning.speed ?? 1));
+        const x = cameraIdx - targetCam;
+        const exp = Math.exp(-omega * dt);
+        const c2 = cameraVel + omega * x;
+        cameraIdx = targetCam + (x + c2 * dt) * exp;
+        cameraVel = (c2 - omega * (x + c2 * dt)) * exp;
+      }
 
       const W = canvas.width;
       const H = canvas.height;
