@@ -524,7 +524,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     // 3. Native 3D Spatial Lyrics Corridor (9 wide high-DPI luminous bloom planes inside lyricsGroup)
     const SLOT_COUNT = 9;
     const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const planeGeo = new THREE.PlaneGeometry(9.6, 1.44);
+    const planeGeo = new THREE.PlaneGeometry(10.6, 2.12);
     disposables.push(planeGeo);
 
     // Compact hit zone tightly hugging the 3D lyrics so outer 3D space cleanly drags particles in split mode!
@@ -539,7 +539,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     for (let i = 0; i < SLOT_COUNT; i++) {
       const canvas = document.createElement('canvas');
       canvas.width = 1920;
-      canvas.height = 288;
+      canvas.height = 384;
       const ctx = canvas.getContext('2d')!;
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
@@ -1274,6 +1274,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     let activeAccent = propsRef.current.themeAccent;
     let prevActiveLineIdx = -999;
     let prevTrackIdForLyrics = '';
+    let orbitActivePos = 0;
+    let orbitInitialized = false;
     let lineShiftProgress = 1;
     let lineShiftDir = 1;
     let chorusEnergy = 0;
@@ -1693,10 +1695,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
         // Expressive Line-Change Transition Animation Trigger (physical glide + pitch settle + luminous pop!)
         const curTrackId = currentTrack?.trackId ?? '';
-        const lineStepY = isVinylMode ? 1.15 : 1.32;
+        const lyricScaleBoost = Math.max(0.84, Math.min(1.42, effectiveLyricSize / 64));
+        const lineStepY = (isVinylMode ? 1.18 : 1.36) * Math.max(0.95, lyricScaleBoost * 1.02);
+        const targetOrbitIdx = lines.length > 0 ? Math.max(0, activeIdx) : 0;
         if (curTrackId !== prevTrackIdForLyrics) {
           prevTrackIdForLyrics = curTrackId;
           prevActiveLineIdx = activeIdx;
+          orbitActivePos = targetOrbitIdx;
+          orbitInitialized = true;
           lineShiftProgress = 0;
           lineShiftDir = 1;
         } else if (activeIdx !== prevActiveLineIdx) {
@@ -1704,9 +1710,23 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           lineShiftDir = dir;
           lineShiftProgress = 0;
           prevActiveLineIdx = activeIdx;
-          // Shift each slot's Y smoothly from the outgoing neighbor position so lines physically flow upward/downward!
-          for (let s = 0; s < SLOT_COUNT; s++) {
-            lyricSlots[s].currentY -= dir * lineStepY * 0.88;
+          if (!isOrbitRing) {
+            // Shift each slot's Y smoothly from the outgoing neighbor position so lines physically flow upward/downward!
+            for (let s = 0; s < SLOT_COUNT; s++) {
+              lyricSlots[s].currentY -= dir * lineStepY * 0.88;
+            }
+          }
+        }
+        // Continuous critically-damped orbital cursor for `orbit_ring` (星轨环词):
+        // Next line glides seamlessly from its exact previous orbital point along the 3D arc into center spotlight!
+        if (!orbitInitialized || Math.abs(targetOrbitIdx - orbitActivePos) > 4.5) {
+          orbitActivePos = targetOrbitIdx;
+          orbitInitialized = true;
+        } else {
+          const orbitGlideAlpha = 1 - Math.exp(-dt * 5.8);
+          orbitActivePos += (targetOrbitIdx - orbitActivePos) * orbitGlideAlpha;
+          if (Math.abs(targetOrbitIdx - orbitActivePos) < 0.0008) {
+            orbitActivePos = targetOrbitIdx;
           }
         }
         lineShiftProgress = Math.min(1, lineShiftProgress + dt * 2.15);
@@ -1862,6 +1882,104 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           }
         }
 
+        if (isOrbitRing) {
+          // orbit_ring (星轨环词): true continuous orbital wheel!
+          // Each lyric stays bound to a stable ring mesh (`lineIdx mod SLOT_COUNT`) and glides
+          // seamlessly along the exact 3D curved celestial trajectory (`contDelta = lineIdx - orbitActivePos`)
+          // from its previous orbital coordinate into the center spotlight with zero teleport or jump!
+          const usedSlots = new Array<boolean>(SLOT_COUNT).fill(false);
+          const centerIdx = lines.length > 0 ? Math.round(orbitActivePos) : 0;
+          const orbitWave = Math.sin(t * 0.24 * Math.max(0.2, mot)) * 0.032;
+          const radiusX = 5.15;
+          const radiusZ = 3.1;
+          const orbitStepY = 0.94 * Math.max(0.95, lyricScaleBoost * 0.96);
+
+          for (let offset = -midSlot; offset <= midSlot; offset++) {
+            const lineIdx = lines.length > 0 ? centerIdx + offset : offset === 0 ? 0 : -1;
+            if (lines.length > 0 && (lineIdx < 0 || lineIdx >= lines.length)) continue;
+            if (lines.length === 0 && offset !== 0) continue;
+            if (!settings.visual.showNextLine && lineIdx !== targetOrbitIdx) continue;
+
+            const slotIdx = ((lineIdx % SLOT_COUNT) + SLOT_COUNT) % SLOT_COUNT;
+            if (usedSlots[slotIdx]) continue;
+            usedSlots[slotIdx] = true;
+
+            const slot = lyricSlots[slotIdx];
+            slot.mesh.visible = true;
+            const lineObj = lines.length > 0 ? lines[lineIdx] : null;
+            slot.lineIndex = lines.length > 0 ? lineIdx : -1;
+            slot.startMs = lineObj?.startMs ?? 0;
+
+            const contDelta = lines.length > 0 ? lineIdx - orbitActivePos : 0;
+            const absD = Math.abs(contDelta);
+            const focusRaw = Math.max(0, 1 - absD);
+            const focusSmooth = focusRaw * focusRaw * (3 - 2 * focusRaw); // C1 smoothstep 0..1
+
+            const isActive = absD < 0.48 || (lines.length === 0 && offset === 0);
+            const isHovered = state.hoveredSlotIdx === slotIdx;
+            const key = `orbit|${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}`;
+
+            if (slot.renderedKey !== key) {
+              slot.renderedKey = key;
+              drawLyricSlotCanvas(slot.ctx, slot.canvas, {
+                line: lineObj,
+                fallbackTitle: currentTrack?.title || '音栈 MeloHarbor · 星轨环词',
+                fallbackSub: currentTrack
+                  ? `${currentTrack.artist}  ·  ${currentTrack.album}`
+                  : '按住拖空白转粒子 · 拖歌词区调歌词 · 单击光波',
+                isActive,
+                isHovered,
+                effectiveMs,
+                lyricSize: effectiveLyricSize,
+                showTranslation: settings.visual.showTranslation,
+                showRomaji: settings.visual.showRomaji,
+                accentHex: curAccent,
+              });
+              slot.texture.needsUpdate = true;
+            }
+
+            const orbitAng = contDelta * 0.48 + orbitWave;
+            const orbitX = Math.sin(orbitAng) * radiusX;
+            const orbitY =
+              -contDelta * orbitStepY +
+              Math.sin(orbitAng * 1.4) * 0.28 +
+              focusSmooth * Math.sin(t * 0.7) * 0.025;
+            const orbitZ =
+              Math.cos(orbitAng) * radiusZ -
+              2.15 +
+              focusSmooth * (0.52 + chorusEnergy * 0.22);
+
+            const inactiveScale = Math.max(0.52, 0.84 - absD * 0.1) * Math.min(1.22, lyricScaleBoost);
+            const activeScale = (1.06 + chorusEnergy * 0.08) * lyricScaleBoost;
+            const smoothScale = inactiveScale + (activeScale - inactiveScale) * focusSmooth;
+
+            // Silky fade at the two outer ends of the 9-slot star orbit so entering/leaving lines never pop
+            const edgeFade = Math.max(0, Math.min(1, (midSlot + 0.45 - absD) / 0.85));
+            const inactiveOpacity = Math.max(0.14, 0.66 - absD * 0.15);
+            const smoothOpacity = (inactiveOpacity + (1.0 - inactiveOpacity) * focusSmooth) * edgeFade;
+
+            slot.currentY = orbitY;
+            slot.currentZ = orbitZ;
+            slot.currentScale = smoothScale;
+            slot.currentOpacity = smoothOpacity;
+
+            slot.mesh.position.set(orbitX, orbitY, orbitZ);
+            slot.mesh.rotation.set(
+              contDelta * 0.08,
+              -orbitAng * 0.42,
+              -orbitAng * 0.06
+            );
+            slot.mesh.scale.setScalar(smoothScale);
+            slot.material.opacity = smoothOpacity;
+          }
+
+          for (let s = 0; s < SLOT_COUNT; s++) {
+            if (!usedSlots[s]) {
+              lyricSlots[s].mesh.visible = false;
+              lyricSlots[s].lineIndex = -1;
+            }
+          }
+        } else {
         for (let s = 0; s < SLOT_COUNT; s++) {
           const slot = lyricSlots[s];
           const delta = s - midSlot;
@@ -1924,34 +2042,6 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           }
 
           const absD = Math.abs(delta);
-          if (isOrbitRing) {
-            // orbit_ring (星轨环词): curved inclined 3D celestial orbit! Active line glides front-and-center spotlight.
-            const orbitAng = delta * 0.48 + Math.sin(t * 0.25 * Math.max(0.2, mot)) * 0.04;
-            const radiusX = 5.15;
-            const radiusZ = 3.1;
-            const orbitX = Math.sin(orbitAng) * radiusX;
-            const orbitY = -delta * 0.92 + Math.sin(orbitAng * 1.4) * 0.28 + (isActive ? Math.sin(t * 0.7) * 0.03 : 0);
-            const orbitZ = Math.cos(orbitAng) * radiusZ - 2.15 + (isActive ? 0.52 + chorusEnergy * 0.22 + transitionPop * 0.28 : 0);
-            const targetScale = isActive
-              ? (1.06 + chorusEnergy * 0.08 + transitionPop * 0.07) * (0.92 + 0.08 * easeOut)
-              : Math.max(0.54, 0.84 - absD * 0.1);
-            const targetOpacity = isActive ? 0.48 + 0.52 * easeOut : Math.max(0.14, 0.66 - absD * 0.16);
-
-            slot.currentY += (orbitY - slot.currentY) * 0.16;
-            slot.currentZ += (orbitZ - slot.currentZ) * 0.16;
-            slot.currentScale += (targetScale - slot.currentScale) * 0.18;
-            slot.currentOpacity += (targetOpacity - slot.currentOpacity) * 0.16;
-
-            slot.mesh.position.set(orbitX, slot.currentY, slot.currentZ);
-            slot.mesh.rotation.set(
-              delta * 0.08 + (isActive ? lineShiftDir * (1 - easeOut) * 0.18 : 0),
-              -orbitAng * 0.42,
-              -orbitAng * 0.06
-            );
-            slot.mesh.scale.setScalar(slot.currentScale);
-            slot.material.opacity = slot.currentOpacity;
-            continue;
-          }
 
           const targetY = showEditorialStage
             ? delta < 0
@@ -1962,12 +2052,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             ? 0.65 + audio.bass * 0.08 + chorusEnergy * 0.18 + transitionPop * 0.32
             : -0.8 - Math.pow(absD, 1.3) * 1.1;
           const baseScale = isActive
-            ? isVinylMode || showAstrolabeStage
-              ? 0.92
-              : 1.08
-            : showEditorialStage
-              ? 0.68
-              : Math.max(0.56, 0.82 - absD * 0.08);
+            ? (isVinylMode || showAstrolabeStage ? 0.94 : 1.08) * lyricScaleBoost
+            : (showEditorialStage ? 0.68 : Math.max(0.56, 0.82 - absD * 0.08)) * Math.min(1.2, lyricScaleBoost);
           const targetScale = isActive
             ? baseScale * (0.9 + 0.1 * easeOut + transitionPop * 0.075)
             : baseScale;
@@ -1996,6 +2082,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           );
           slot.mesh.scale.setScalar(slot.currentScale);
           slot.material.opacity = slot.currentOpacity;
+        }
         }
       } else {
         for (const ds of dissolveSlots) {

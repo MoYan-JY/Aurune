@@ -15,20 +15,20 @@ export function sampleLyricTextToParticles(
   seedArr.fill(-1);
   if (!clean) return;
 
-  const W = 1680;
-  const H = 240;
+  const W = 1920;
+  const H = 340;
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
 
-  // Consistent uniform typographic sizing across short and long lines!
-  let fontSize = Math.max(54, Math.min(82, Math.round(lyricSize * 1.38)));
+  // Responsive typographic sizing that scales genuinely up to cinema-large lyricSize (28..140px)
+  let fontSize = Math.max(46, Math.min(168, Math.round(lyricSize * 1.48)));
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-  while (ctx.measureText(clean).width > W - 110 && fontSize > 36) {
+  while (ctx.measureText(clean).width > W - 100 && fontSize > 38) {
     fontSize -= 2;
     ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
   }
@@ -64,7 +64,8 @@ export function sampleLyricTextToParticles(
 
   const take = Math.min(maxCount, totalPixels);
   const step = totalPixels / take;
-  const worldW = 9.2;
+  const sizeRatio = Math.max(0.84, Math.min(1.42, lyricSize / 58));
+  const worldW = 9.4 * sizeRatio;
   const worldH = (H / W) * worldW;
   const spanX = Math.max(1, maxX - minX);
   const spanY = Math.max(1, maxY - minY);
@@ -423,10 +424,10 @@ export function drawEditorialPvCanvas(
   const [partA, partB] = splitEditorialPoeticLine(params.text);
   const hasTwoLines = Boolean(partB);
   const fontFamily = '"STZhongsong", "Songti SC", "Georgia", "Segoe UI Variable Display", "Microsoft YaHei UI", serif';
-  let fontPx = Math.max(66, Math.min(96, Math.round(params.lyricSize * (hasTwoLines ? 1.42 : 1.56))));
+  let fontPx = Math.max(58, Math.min(176, Math.round(params.lyricSize * (hasTwoLines ? 1.48 : 1.66))));
   ctx.font = `700 ${fontPx}px ${fontFamily}`;
   const longest = partA.length >= partB.length ? partA : partB;
-  while (ctx.measureText(longest).width > W - 180 && fontPx > 44) {
+  while (ctx.measureText(longest).width > W - 140 && fontPx > 44) {
     fontPx -= 3;
     ctx.font = `700 ${fontPx}px ${fontFamily}`;
   }
@@ -662,21 +663,22 @@ export function drawLyricSlotCanvas(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Uniform balanced typographic scale so short (4-char) and long (22-char) lines never wildly jump in size!
-  const activePx = Math.max(46, Math.min(72, Math.round(params.lyricSize * 1.22)));
-  const inactivePx = Math.round(activePx * 0.76);
+  // Responsive typographic scale (uncapped up to 180px on 1920x384 texture so max slider feels cinema-bold!)
+  const activePx = Math.max(40, Math.min(180, Math.round(params.lyricSize * 1.46)));
+  const inactivePx = Math.round(activePx * 0.72);
   let fontSize = params.isActive ? activePx : inactivePx;
   ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
 
-  while (ctx.measureText(mainText).width > W - 120 && fontSize > 34) {
+  while (ctx.measureText(mainText).width > W - 100 && fontSize > 34) {
     fontSize -= 2;
     ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
   }
 
-  const centerY = subText && romaText ? H * 0.5 : subText ? H * 0.43 : romaText ? H * 0.56 : H * 0.5;
+  const centerY = subText && romaText ? H * 0.5 : subText ? H * 0.42 : romaText ? H * 0.56 : H * 0.5;
 
   if (romaText) {
-    ctx.font = `400 28px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    const romaPx = Math.max(24, Math.min(54, Math.round(fontSize * 0.34)));
+    ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
     ctx.fillStyle = params.isActive ? `rgba(${ar}, ${ag}, ${ab}, 0.85)` : 'rgba(218, 212, 200, 0.46)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = 12;
@@ -749,11 +751,14 @@ export function drawLyricSlotCanvas(
   }
 
   if (subText) {
-    ctx.font = `400 ${params.isActive ? 32 : 24}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    const subPx = params.isActive
+      ? Math.max(28, Math.min(62, Math.round(fontSize * 0.38)))
+      : Math.max(22, Math.min(44, Math.round(fontSize * 0.36)));
+    ctx.font = `400 ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
     ctx.fillStyle = params.isActive ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.86)` : 'rgba(205, 200, 190, 0.45)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = 12;
-    ctx.fillText(subText, W / 2, centerY + fontSize * 0.92);
+    ctx.fillText(subText, W / 2, Math.min(H - subPx * 0.75, centerY + fontSize * 0.86));
   }
 
   ctx.restore();

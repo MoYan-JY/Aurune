@@ -529,8 +529,8 @@ function toggleDesktopLyricsWindow(forceOpen?: boolean): boolean {
   }
 
   const display = screen.getPrimaryDisplay().workArea;
-  const width = Math.min(920, Math.round(display.width * 0.62));
-  const height = 118;
+  const width = Math.min(1260, Math.round(display.width * 0.78));
+  const height = 168;
   lyricsWindow = new BrowserWindow({
     width,
     height,
