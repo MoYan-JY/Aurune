@@ -333,7 +333,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       ctx2d.stroke();
 
       const baseFontPx = Math.round(
-        Math.max(24, Math.min(126, (st.settings.visual.lyricSize || 54) * 1.05 * (p.tuning.fontScale ?? 1)))
+        Math.max(24, Math.min(126, (st.settings.visual.lyricSize || 62) * 1.05 * (p.tuning.fontScale ?? 1)))
       );
       const mainFont = `600 ${baseFontPx}px "STKaiti", "Kaiti SC", "Songti SC", "PingFang SC", serif`;
       const maxTextW = Math.min(vw * 0.86, 1320);

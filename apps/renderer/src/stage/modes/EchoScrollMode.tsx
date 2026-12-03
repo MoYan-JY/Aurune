@@ -161,7 +161,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
 
       const lines = timeline.lines;
       const baseFontPx = Math.round(
-        Math.max(24, Math.min(122, (st.settings.visual.lyricSize || 54) * 1.04 * (p.tuning.fontScale ?? 1)))
+        Math.max(24, Math.min(122, (st.settings.visual.lyricSize || 62) * 1.04 * (p.tuning.fontScale ?? 1)))
       );
       const rowSpacing = Math.max(82, baseFontPx * 2.15);
 
