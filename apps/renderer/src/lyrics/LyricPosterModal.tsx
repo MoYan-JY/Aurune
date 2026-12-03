@@ -10,6 +10,8 @@ import {
   ShieldCheck,
   Sparkles,
   Square,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import {
@@ -103,7 +105,7 @@ export const LyricPosterModal: React.FC = () => {
   );
   const [startSec, setStartSec] = useState<number>(0);
   const [endSec, setEndSec] = useState<number>(12);
-  const [includeAudio, setIncludeAudio] = useState<boolean>(true);
+  const [includeAudio, setIncludeAudio] = useState<boolean>(false);
   const [showSafeGuides, setShowSafeGuides] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
   const [exportProgress, setExportProgress] = useState<VideoExportProgress | null>(null);
@@ -459,9 +461,31 @@ export const LyricPosterModal: React.FC = () => {
     });
   };
 
+  const resolveTrackAudioUrlForPv = async (): Promise<string | null> => {
+    if (!currentTrack) return null;
+    try {
+      if (currentTrack.source === 'local' && currentTrack.filePath) {
+        return await window.meloharbor.toLocalMediaUrl(currentTrack.filePath);
+      }
+      const res = await window.meloharbor.providerResolveStream(currentTrack.trackId, 0);
+      if (res?.url?.startsWith('local-priority://')) {
+        const localId = res.url.replace('local-priority://', '');
+        const all = await window.meloharbor.libraryListTracks({ source: 'local' });
+        const match = all.tracks.find((t) => t.trackId === localId);
+        if (match?.filePath) {
+          return await window.meloharbor.toLocalMediaUrl(match.filePath);
+        }
+      }
+      return res?.url ?? null;
+    } catch {
+      return null;
+    }
+  };
+
   /**
    * Channel A (Zero-FFmpeg Fast MP4):
    * Deterministic Canvas2D stream -> MediaRecorder (MP4/WebM) -> main process ISO BMFF `patchMp4Duration`.
+   * Respects `includeAudio` (default false = silent video only; when true, mixes corresponding track audio slice).
    */
   const runChannelAFastExport = async () => {
     const clipDur = Math.max(2, Math.min(90, endSec - startSec));
@@ -473,18 +497,65 @@ export const LyricPosterModal: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const mimeCandidates = [
-      'video/mp4;codecs=avc1.42E01E',
-      'video/mp4',
-      'video/webm;codecs=vp9',
-      'video/webm',
-    ];
+    const videoStream = canvas.captureStream(fps);
+    let audioCtx: AudioContext | null = null;
+    let audioSource: AudioBufferSourceNode | null = null;
+    let audioBufferDuration = 0;
+    let audioAttached = false;
+
+    if (includeAudio && currentTrack) {
+      try {
+        const audioUrl = await resolveTrackAudioUrlForPv();
+        if (audioUrl) {
+          const resp = await fetch(audioUrl);
+          if (resp.ok) {
+            const arrBuf = await resp.arrayBuffer();
+            audioCtx = new AudioContext();
+            const decoded = await audioCtx.decodeAudioData(arrBuf);
+            audioBufferDuration = decoded.duration;
+            const dest = audioCtx.createMediaStreamDestination();
+            audioSource = audioCtx.createBufferSource();
+            audioSource.buffer = decoded;
+            audioSource.connect(dest);
+            for (const track of dest.stream.getAudioTracks()) {
+              videoStream.addTrack(track);
+            }
+            audioAttached = true;
+          }
+        }
+      } catch {
+        audioAttached = false;
+      }
+      if (!audioAttached) {
+        if (audioCtx) {
+          void audioCtx.close().catch(() => {});
+          audioCtx = null;
+        }
+        audioSource = null;
+        pushToast('未获取到对应歌曲音频流，本次已自动导出纯画面无声 PV', 'info');
+      }
+    }
+
+    const mimeCandidates = audioAttached
+      ? [
+          'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+          'video/mp4',
+          'video/webm;codecs=vp9,opus',
+          'video/webm;codecs=vp8,opus',
+          'video/webm',
+        ]
+      : [
+          'video/mp4;codecs=avc1.42E01E',
+          'video/mp4',
+          'video/webm;codecs=vp9',
+          'video/webm',
+        ];
     const pickedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
     const isMp4 = pickedMime.startsWith('video/mp4');
-    const stream = canvas.captureStream(fps);
-    const recorder = new MediaRecorder(stream, {
+    const recorder = new MediaRecorder(videoStream, {
       mimeType: pickedMime,
       videoBitsPerSecond: 10_000_000,
+      ...(audioAttached ? { audioBitsPerSecond: 192_000 } : {}),
     });
     const chunks: Blob[] = [];
     recorder.ondataavailable = (ev) => {
@@ -502,94 +573,118 @@ export const LyricPosterModal: React.FC = () => {
       percent: 0,
       etaSec: Math.round(clipDur),
       encoderUsed: isMp4 ? 'mediarecorder_mp4_fast' : 'mediarecorder_webm_fast',
-      message: '通道 A 免 FFmpeg 极速录制中…',
+      message: audioAttached
+        ? '通道 A 免 FFmpeg 极速录制中（含对应歌曲音频）…'
+        : '通道 A 免 FFmpeg 极速录制中（纯画面无声）…',
     });
 
     const stopPromise = new Promise<Blob>((resolve) => {
       recorder.onstop = () => resolve(new Blob(chunks, { type: pickedMime }));
     });
-    recorder.start(250);
 
-    const frameIntervalMs = 1000 / fps;
-    const started = performance.now();
-    for (let f = 0; f < totalFrames; f++) {
-      if (channelACancelRef.current) break;
-      const clockMs = (startSec + f / fps) * 1000;
-      const tSec = clockMs / 1000;
-
-      const bg = ctx.createRadialGradient(
-        width * 0.5,
-        height * 0.44,
-        width * 0.05,
-        width * 0.5,
-        height * 0.5,
-        Math.max(width, height) * 0.78
-      );
-      bg.addColorStop(0, '#18140d');
-      bg.addColorStop(0.55, '#080705');
-      bg.addColorStop(1, '#020203');
-      ctx.fillStyle = bg;
-      ctx.fillRect(0, 0, width, height);
-
-      for (let i = 0; i < 140; i++) {
-        const ang = (i + 1) * 2.39996 + tSec * 0.16;
-        const rad = (0.12 + ((i * 59) % 100) / 115) * Math.min(width, height) * 0.6;
-        const px = width * 0.5 + Math.cos(ang) * rad * (aspectRatio === '16:9' ? 1.35 : 0.9);
-        const py = height * 0.5 + Math.sin(ang * 0.92) * rad;
-        ctx.fillStyle = i % 3 === 0 ? 'rgba(230,195,122,0.52)' : 'rgba(255,250,242,0.34)';
-        ctx.beginPath();
-        ctx.arc(px, py, 1.8, 0, Math.PI * 2);
-        ctx.fill();
+    try {
+      recorder.start(250);
+      if (audioSource && audioCtx) {
+        if (audioCtx.state === 'suspended') {
+          await audioCtx.resume();
+        }
+        const safeOffset = Math.max(0, Math.min(startSec, Math.max(0, audioBufferDuration - 0.1)));
+        audioSource.start(0, safeOffset, clipDur);
       }
 
-      let activeIdx = -1;
-      for (let i = 0; i < lines.length; i++) {
-        if (lines[i].startMs <= clockMs) activeIdx = i;
-        else break;
-      }
-      const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
-      const nextLine = activeIdx + 1 >= 0 && activeIdx + 1 < lines.length ? lines[activeIdx + 1] : null;
-      const scale = Math.min(width, height) / 1080;
+      const frameIntervalMs = 1000 / fps;
+      const started = performance.now();
+      for (let f = 0; f < totalFrames; f++) {
+        if (channelACancelRef.current) break;
+        const clockMs = (startSec + f / fps) * 1000;
+        const tSec = clockMs / 1000;
 
-      ctx.save();
-      ctx.textAlign = 'center';
-      ctx.fillStyle = 'rgba(230,195,122,0.78)';
-      ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-      ctx.fillText(
-        `${currentTrack?.title || '音栈'} · ${currentTrack?.artist || 'MeloHarbor'}`,
-        width * 0.5,
-        aspectRatio === '9:16' ? height * 0.14 : height * 0.12
-      );
-      ctx.fillStyle = '#fffdf8';
-      ctx.font = `600 ${Math.round(58 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-      ctx.fillText(activeLine?.text || currentTrack?.title || '音栈 MeloHarbor', width * 0.5, height * 0.5, width * 0.8);
-      if (nextLine) {
-        ctx.fillStyle = 'rgba(232,224,210,0.44)';
-        ctx.font = `400 ${Math.round(30 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-        ctx.fillText(nextLine.text, width * 0.5, height * 0.5 + Math.round(92 * scale), width * 0.78);
-      }
-      ctx.restore();
+        const bg = ctx.createRadialGradient(
+          width * 0.5,
+          height * 0.44,
+          width * 0.05,
+          width * 0.5,
+          height * 0.5,
+          Math.max(width, height) * 0.78
+        );
+        bg.addColorStop(0, '#18140d');
+        bg.addColorStop(0.55, '#080705');
+        bg.addColorStop(1, '#020203');
+        ctx.fillStyle = bg;
+        ctx.fillRect(0, 0, width, height);
 
-      if (f % 10 === 0 || f === totalFrames - 1) {
-        const pct = Math.min(96, Math.round(((f + 1) / totalFrames) * 100));
-        setExportProgress({
-          jobId: 'channel_a',
-          phase: 'rendering',
-          currentFrame: f + 1,
-          totalFrames,
-          percent: pct,
-          etaSec: Math.max(0, Math.round(((totalFrames - f) * frameIntervalMs) / 1000)),
-          encoderUsed: isMp4 ? 'mediarecorder_mp4_fast' : 'mediarecorder_webm_fast',
-          message: `通道 A 极速生成中：${f + 1} / ${totalFrames} 帧`,
-        });
+        for (let i = 0; i < 140; i++) {
+          const ang = (i + 1) * 2.39996 + tSec * 0.16;
+          const rad = (0.12 + ((i * 59) % 100) / 115) * Math.min(width, height) * 0.6;
+          const px = width * 0.5 + Math.cos(ang) * rad * (aspectRatio === '16:9' ? 1.35 : 0.9);
+          const py = height * 0.5 + Math.sin(ang * 0.92) * rad;
+          ctx.fillStyle = i % 3 === 0 ? 'rgba(230,195,122,0.52)' : 'rgba(255,250,242,0.34)';
+          ctx.beginPath();
+          ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        let activeIdx = -1;
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].startMs <= clockMs) activeIdx = i;
+          else break;
+        }
+        const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
+        const nextLine = activeIdx + 1 >= 0 && activeIdx + 1 < lines.length ? lines[activeIdx + 1] : null;
+        const scale = Math.min(width, height) / 1080;
+
+        ctx.save();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = 'rgba(230,195,122,0.78)';
+        ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+        ctx.fillText(
+          `${currentTrack?.title || '音栈'} · ${currentTrack?.artist || 'MeloHarbor'}`,
+          width * 0.5,
+          aspectRatio === '9:16' ? height * 0.14 : height * 0.12
+        );
+        ctx.fillStyle = '#fffdf8';
+        ctx.font = `600 ${Math.round(58 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+        ctx.fillText(activeLine?.text || currentTrack?.title || '音栈 MeloHarbor', width * 0.5, height * 0.5, width * 0.8);
+        if (nextLine) {
+          ctx.fillStyle = 'rgba(232,224,210,0.44)';
+          ctx.font = `400 ${Math.round(30 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+          ctx.fillText(nextLine.text, width * 0.5, height * 0.5 + Math.round(92 * scale), width * 0.78);
+        }
+        ctx.restore();
+
+        if (f % 10 === 0 || f === totalFrames - 1) {
+          const pct = Math.min(96, Math.round(((f + 1) / totalFrames) * 100));
+          setExportProgress({
+            jobId: 'channel_a',
+            phase: 'rendering',
+            currentFrame: f + 1,
+            totalFrames,
+            percent: pct,
+            etaSec: Math.max(0, Math.round(((totalFrames - f) * frameIntervalMs) / 1000)),
+            encoderUsed: isMp4 ? 'mediarecorder_mp4_fast' : 'mediarecorder_webm_fast',
+            message: `通道 A 极速生成中：${f + 1} / ${totalFrames} 帧`,
+          });
+        }
+
+        const targetPerf = started + (f + 1) * frameIntervalMs;
+        const waitMs = Math.max(4, Math.min(40, targetPerf - performance.now()));
+        await new Promise((r) => setTimeout(r, waitMs));
       }
 
-      const targetPerf = started + (f + 1) * frameIntervalMs;
-      const waitMs = Math.max(4, Math.min(40, targetPerf - performance.now()));
-      await new Promise((r) => setTimeout(r, waitMs));
+      recorder.stop();
+    } finally {
+      if (audioSource) {
+        try {
+          audioSource.stop();
+        } catch {
+          // already ended
+        }
+      }
+      if (audioCtx) {
+        void audioCtx.close().catch(() => {});
+      }
     }
 
-    recorder.stop();
     const blob = await stopPromise;
     if (channelACancelRef.current) {
       setExporting(false);
@@ -626,9 +721,14 @@ export const LyricPosterModal: React.FC = () => {
         percent: 100,
         etaSec: 0,
         encoderUsed: res.encoderUsed ?? 'mediarecorder_mp4_fast',
-        message: `极速导出完成并修复时长 Box：${res.outputPath}`,
+        message: `极速导出完成（${audioAttached ? '含对应音频' : '纯画面无声'}）：${res.outputPath}`,
       });
-      pushToast('动态歌词 PV 已保存（已自动修复 MP4 时长可拖动）', 'success');
+      pushToast(
+        audioAttached
+          ? '动态歌词 PV 已保存（含对应歌曲音频，已修复时长）'
+          : '动态歌词 PV 已保存（纯画面无声，已修复时长）',
+        'success'
+      );
     } else if (res.error && res.error !== '用户已取消保存') {
       setExportProgress(null);
       pushToast(`导出失败：${res.error}`, 'warn');
@@ -676,7 +776,10 @@ export const LyricPosterModal: React.FC = () => {
     });
     setExporting(false);
     if (res.ok && res.outputPath) {
-      pushToast(`专业级动态歌词 PV 已导出 (${res.encoderUsed})`, 'success');
+      pushToast(
+        `专业级动态歌词 PV 已导出 (${res.encoderUsed} · ${includeAudio ? '含对应音频' : '纯画面无声'})`,
+        'success'
+      );
     } else if (res.error && res.error !== '用户已取消保存') {
       pushToast(res.error, 'warn');
     }
@@ -1003,7 +1106,7 @@ export const LyricPosterModal: React.FC = () => {
                       {
                         id: 'mp4_nvenc' as VideoExportFormat,
                         title: caps?.hasH264Nvenc ? '通道 B · RTX NVENC MP4' : '通道 B · H.264 专业 MP4',
-                        sub: '离屏逐帧直喂 FFmpeg · 0 掉帧混音',
+                        sub: '离屏逐帧直喂 FFmpeg · 0 掉帧导出（可选混音）',
                         disabled: !(caps?.ffmpegAvailable && caps.hasRawvideo),
                       },
                       {
@@ -1156,16 +1259,57 @@ export const LyricPosterModal: React.FC = () => {
                   />
                 </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e5e5ea', cursor: 'pointer' }}>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12,
+                    color: includeAudio ? 'var(--mh-accent-soft)' : '#e5e5ea',
+                    cursor: 'pointer',
+                    padding: '6px 9px',
+                    borderRadius: 10,
+                    background: includeAudio
+                      ? 'rgba(var(--mh-accent-rgb), 0.14)'
+                      : 'rgba(255,255,255,0.03)',
+                    border: includeAudio
+                      ? '1px solid rgba(var(--mh-accent-rgb), 0.42)'
+                      : '1px solid rgba(255,255,255,0.1)',
+                  }}
+                >
                   <input
+                    data-testid="export-include-audio"
                     type="checkbox"
                     checked={includeAudio}
                     onChange={(e) => setIncludeAudio(e.target.checked)}
                   />
-                  混入原曲 A-B 选段音频
+                  {includeAudio ? (
+                    <Volume2 size={13} color="var(--mh-accent)" />
+                  ) : (
+                    <VolumeX size={13} color="rgba(229,229,234,0.65)" />
+                  )}
+                  <span style={{ display: 'flex', flexDirection: 'column', lineHeight: 1.25 }}>
+                    <span style={{ fontWeight: 500 }}>添加对应歌曲音频</span>
+                    <span style={{ fontSize: 10, opacity: 0.72 }}>
+                      {includeAudio ? `同步混入 ${startSec}s–${endSec}s 原曲片段` : '默认不加 · 导出纯画面无声 PV'}
+                    </span>
+                  </span>
                 </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e5e5ea', cursor: 'pointer' }}>
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
+                    fontSize: 12,
+                    color: '#e5e5ea',
+                    cursor: 'pointer',
+                    padding: '6px 9px',
+                    borderRadius: 10,
+                    background: 'rgba(255,255,255,0.03)',
+                    border: '1px solid rgba(255,255,255,0.1)',
+                  }}
+                >
                   <input
                     type="checkbox"
                     checked={showSafeGuides}
@@ -1288,9 +1432,16 @@ export const LyricPosterModal: React.FC = () => {
                     MELOHARBOR PV
                   </div>
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--mh-mist)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div
+                  data-testid="video-export-audio-badge"
+                  data-include-audio={includeAudio ? 'true' : 'false'}
+                  style={{ fontSize: 11, color: 'var(--mh-mist)', display: 'flex', alignItems: 'center', gap: 6 }}
+                >
                   <ShieldCheck size={12} color="#e6c37a" />
-                  {previewMeta.label} · {fps}fps · {Math.max(1, endSec - startSec)}s
+                  {previewMeta.label} · {fps}fps · {Math.max(1, endSec - startSec)}s ·{' '}
+                  <span style={{ color: includeAudio ? 'var(--mh-accent-soft)' : 'rgba(235,228,214,0.72)' }}>
+                    {includeAudio ? '含对应音频' : '纯画面无声'}
+                  </span>
                 </div>
               </div>
 
