@@ -1,7 +1,7 @@
 import type { BuiltinStageModeId, StageModeTuning } from './stage-modes.js';
 
-export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq' | 'qishui';
-export type ProviderId = 'netease' | 'kugou' | 'qq' | 'qishui';
+export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq' | 'qishui' | 'navidrome';
+export type ProviderId = 'netease' | 'kugou' | 'qq' | 'qishui' | 'navidrome';
 
 export type PlayabilityState =
   | 'playable'
@@ -295,6 +295,216 @@ export interface DesktopSettings {
   weatherCity: string;
   wallpaper?: WallpaperSettings;
   stageGateway?: StageGatewaySettings;
+  crossSourceFallbackEnabled?: boolean;
+  lattice?: LatticeSettings;
+  onboardingSeen?: Partial<Record<OnboardingGuideKey, boolean>>;
+  sync?: SyncSettings;
+  meloModSafeMode?: boolean;
+}
+
+// ---- Sprint 4 (v2.0.0): Provider Reliability, Navidrome, Lattice, Song Notes, Wrapped, Batch Enrich, Sync & MeloMod ----
+
+export interface ProviderCooldownStatus {
+  provider: ProviderId;
+  rateLimitedUntilMs: number | null;
+  backgroundPausedUntilMs: number | null;
+  lastStatusCode: number | null;
+  lastReason: string | null;
+  consecutiveErrors: number;
+}
+
+export interface ProviderDiagnosticEntry {
+  provider: ProviderId;
+  displayName: string;
+  registered: boolean;
+  loggedIn: boolean;
+  isVip: boolean;
+  vipLabel: string | null;
+  reachable: boolean;
+  latencyMs: number | null;
+  cooldownActive: boolean;
+  note: string;
+}
+
+export interface ProviderDiagnosticReport {
+  generatedAt: string;
+  appVersion: string;
+  redacted: true;
+  entries: ProviderDiagnosticEntry[];
+  summaryText: string;
+}
+
+export interface NavidromeServerConfig {
+  serverUrl: string;
+  username: string;
+  password?: string;
+  hasPassword?: boolean;
+  serverName?: string;
+}
+
+export interface NavidromeConnectionStatus {
+  configured: boolean;
+  connected: boolean;
+  serverUrl: string;
+  username: string;
+  serverName: string;
+  serverVersion: string | null;
+  openSubsonic: boolean;
+  extensions: string[];
+  lastError: string | null;
+}
+
+export interface TranscodeFallbackResult {
+  ok: boolean;
+  url?: string;
+  outputPath?: string;
+  codecFrom?: string;
+  codecTo?: string;
+  cached?: boolean;
+  error?: string;
+}
+
+export interface SongNote {
+  noteId: string;
+  trackId: string;
+  timestampSec: number;
+  lyricExcerpt: string;
+  content: string;
+  moodTag?: string | null;
+  createdAt: string;
+  updatedAt: string;
+  trackTitle?: string;
+  trackArtist?: string;
+}
+
+export interface LatticeSettings {
+  autoFocusOnTrackChange: boolean;
+  zoom: number;
+  source: 'queue' | 'playlist' | 'all';
+}
+
+export type OnboardingGuideKey = 'spatial_split' | 'stem_mixer' | 'wallpaper_mode' | 'video_export';
+
+export type WrappedPeriod = 'month' | 'quarter' | 'year' | 'all';
+
+export interface HarborWrappedSummary {
+  period: WrappedPeriod;
+  periodLabel: string;
+  generatedAt: string;
+  totalListenedMs: number;
+  totalPlays: number;
+  uniqueTracks: number;
+  lateNightPlays: number;
+  hourlyDistribution: number[];
+  topScene: SceneId;
+  sceneBreakdown: Array<{ scene: SceneId; count: number }>;
+  avgBpm: number;
+  bpmDistribution: Array<{ label: string; count: number }>;
+  topCamelotKeys: Array<{ key: string; count: number }>;
+  topTracks: Array<{
+    trackId: string;
+    title: string;
+    artist: string;
+    album: string;
+    playCount: number;
+    listenedMs: number;
+    coverCacheKey: string | null;
+  }>;
+  featuredNotes: Array<{
+    noteId: string;
+    trackTitle: string;
+    trackArtist: string;
+    timestampSec: number;
+    lyricExcerpt: string;
+    content: string;
+    createdAt: string;
+  }>;
+  personaTitle: string;
+  personaSubtitle: string;
+}
+
+export interface BatchEnrichOptions {
+  fillCovers: boolean;
+  fillLyrics: boolean;
+  fillAcousticAndBeat: boolean;
+  maxTracks?: number;
+}
+
+export interface BatchEnrichPreview {
+  totalLocalTracks: number;
+  missingCovers: number;
+  missingLyrics: number;
+  missingBeatGrid: number;
+}
+
+export interface BatchEnrichProgress {
+  jobId: string;
+  running: boolean;
+  cancelled: boolean;
+  done: boolean;
+  processed: number;
+  total: number;
+  coversFilled: number;
+  lyricsFilled: number;
+  beatsFilled: number;
+  currentTrackTitle?: string;
+  message?: string;
+}
+
+export interface SyncSettings {
+  enabled: boolean;
+  endpointUrl: string;
+  deviceId: string;
+  hasAuthToken: boolean;
+  autoSyncOnStartup: boolean;
+}
+
+export interface SyncStatus {
+  enabled: boolean;
+  endpointUrl: string;
+  deviceId: string;
+  hasAuthToken: boolean;
+  localBucketDigest: string;
+  localRecordCount: number;
+  lastSyncedAt: string | null;
+  lastResult: string | null;
+  syncing: boolean;
+}
+
+export interface SyncRunResult {
+  ok: boolean;
+  pushed: number;
+  pulled: number;
+  divergentBuckets: number;
+  localDigest: string;
+  remoteDigest?: string;
+  syncedAt: string;
+  error?: string;
+}
+
+export interface MeloModManifest {
+  schemaVersion: 1;
+  id: string;
+  name: string;
+  version: string;
+  author: string;
+  description?: string;
+  baseEngine?: 'three_spatial' | 'canvas2d' | 'dom_editorial';
+  baseStageMode?: BuiltinStageModeId;
+  accentColor?: string;
+  cssVariables?: Record<string, string>;
+  modeTuning?: Partial<StageModeTuning>;
+  badgeText?: string;
+}
+
+export interface MeloModItem {
+  id: string;
+  manifest: MeloModManifest;
+  enabled: boolean;
+  installedAt: string;
+  sourceFileName: string;
+  stageModeId: string;
+  validationError?: string | null;
 }
 
 // ---- Sprint 3 (v1.9.0): Dynamic Wallpaper Mode, Dual-Channel Video Export & Stage Gateway ----

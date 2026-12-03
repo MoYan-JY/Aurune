@@ -11,6 +11,7 @@ export default defineConfig({
   resolve: {
     alias: {
       '@meloharbor/shared': path.resolve(__dirname, 'packages/shared/src/index.ts'),
+      '@meloharbor/sync-protocol': path.resolve(__dirname, 'packages/sync-protocol/src/index.ts'),
       '@meloharbor/library': path.resolve(__dirname, 'packages/library/src/index.ts'),
       '@meloharbor/audio-analysis': path.resolve(__dirname, 'packages/audio-analysis/src/index.ts'),
       '@meloharbor/providers': path.resolve(__dirname, 'packages/providers/src/index.ts'),

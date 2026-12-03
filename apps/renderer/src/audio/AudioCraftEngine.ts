@@ -18,6 +18,7 @@ export interface AudioDeckCallbacks {
   onTrackEnded: (epoch: number) => void;
   onPlaybackStateChange: (playing: boolean) => void;
   onError: (message: string, epoch: number) => void;
+  onDecodeFallback?: (track: Track, mediaErrorCode: number, epoch: number) => Promise<string | null>;
   onGaplessAdvanced: (nextTrack: Track) => void;
   onPreviewStateChange?: (active: boolean, track: Track | null, remainingSec: number) => void;
 }
@@ -98,6 +99,7 @@ export class AudioCraftEngine {
   private loopB: number | null = null;
 
   private playbackEpoch = 0;
+  private transcodeRetriedEpochs = new Set<number>();
   private settings: AudioSettings;
   private callbacks: AudioDeckCallbacks;
   private rafClock: number | null = null;
@@ -210,6 +212,48 @@ export class AudioCraftEngine {
       audio.addEventListener('error', () => {
         if (deckIndex !== this.activeDeckIdx) return;
         if (deck.epoch !== this.playbackEpoch) return;
+        const code = audio.error?.code ?? 0;
+        const canFallback =
+          (code === 3 || code === 4) &&
+          Boolean(deck.track) &&
+          Boolean(this.callbacks.onDecodeFallback) &&
+          !this.transcodeRetriedEpochs.has(deck.epoch);
+
+        if (canFallback && deck.track) {
+          this.transcodeRetriedEpochs.add(deck.epoch);
+          const targetTrack = deck.track;
+          const targetEpoch = deck.epoch;
+          void this.callbacks
+            .onDecodeFallback!(targetTrack, code, targetEpoch)
+            .then(async (fallbackUrl) => {
+              if (!fallbackUrl || targetEpoch !== this.playbackEpoch) {
+                if (targetEpoch === this.playbackEpoch) {
+                  this.callbacks.onError('音频解码或流加载失败，请检查文件或网络状态', targetEpoch);
+                }
+                return;
+              }
+              deck.url = fallbackUrl;
+              deck.audio.src = fallbackUrl;
+              deck.audio.load();
+              try {
+                await deck.audio.play();
+                if (targetEpoch === this.playbackEpoch) {
+                  this.soundscapeMixer?.setMusicPlaying(true);
+                  this.callbacks.onPlaybackStateChange(true);
+                }
+              } catch {
+                if (targetEpoch === this.playbackEpoch) {
+                  this.callbacks.onError('转码后自动续播失败，请手动重试播放', targetEpoch);
+                }
+              }
+            })
+            .catch(() => {
+              if (targetEpoch === this.playbackEpoch) {
+                this.callbacks.onError('音频解码或流加载失败，请检查文件或网络状态', targetEpoch);
+              }
+            });
+          return;
+        }
         this.callbacks.onError('音频解码或流加载失败，请检查文件或网络状态', deck.epoch);
       });
 

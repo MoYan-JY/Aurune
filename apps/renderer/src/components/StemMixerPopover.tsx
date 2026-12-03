@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { StemGains, StemPresetId } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { STEM_PRESET_GAINS } from '../audio/StemMixerWorklet';
 
@@ -102,6 +103,7 @@ export const StemMixerPopover: React.FC = () => {
       }}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <MicroGuideCard guideKey="stem_mixer" compact />
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

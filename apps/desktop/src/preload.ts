@@ -146,6 +146,37 @@ const api: MeloHarborBridge = {
   stageGatewayPublishState: (state) => ipcRenderer.send('stageGateway:publishState', state),
   stageGatewayRotateCode: () => ipcRenderer.invoke('stageGateway:rotateCode'),
 
+  // Sprint 4 (v2.0.0)
+  providerRunDiagnostics: () => ipcRenderer.invoke('provider:runDiagnostics'),
+  providerGetCooldowns: () => ipcRenderer.invoke('provider:getCooldowns'),
+  navidromeGetStatus: () => ipcRenderer.invoke('navidrome:getStatus'),
+  navidromeConfigure: (config) => ipcRenderer.invoke('navidrome:configure', config),
+  navidromeSync: () => ipcRenderer.invoke('navidrome:sync'),
+  navidromeDisconnect: () => ipcRenderer.invoke('navidrome:disconnect'),
+  audioTranscodeFallback: (trackId) => ipcRenderer.invoke('audio:transcodeFallback', trackId),
+
+  notesList: (trackId) => ipcRenderer.invoke('notes:list', trackId),
+  notesAdd: (params) => ipcRenderer.invoke('notes:add', params),
+  notesUpdate: (noteId, patch) => ipcRenderer.invoke('notes:update', noteId, patch),
+  notesDelete: (noteId) => ipcRenderer.invoke('notes:delete', noteId),
+  notesExportMarkdown: (trackId) => ipcRenderer.invoke('notes:exportMarkdown', trackId),
+
+  wrappedGetSummary: (period) => ipcRenderer.invoke('wrapped:getSummary', period),
+
+  batchEnrichPreview: () => ipcRenderer.invoke('batchEnrich:preview'),
+  batchEnrichStart: (options) => ipcRenderer.invoke('batchEnrich:start', options),
+  batchEnrichCancel: () => ipcRenderer.invoke('batchEnrich:cancel'),
+
+  syncGetStatus: () => ipcRenderer.invoke('sync:getStatus'),
+  syncConfigure: (patch) => ipcRenderer.invoke('sync:configure', patch),
+  syncRunNow: () => ipcRenderer.invoke('sync:runNow'),
+
+  meloModList: () => ipcRenderer.invoke('melomod:list'),
+  meloModImport: (filePath) => ipcRenderer.invoke('melomod:import', filePath),
+  meloModSetEnabled: (modId, enabled) => ipcRenderer.invoke('melomod:setEnabled', modId, enabled),
+  meloModRemove: (modId) => ipcRenderer.invoke('melomod:remove', modId),
+  meloModSetSafeMode: (safeMode) => ipcRenderer.invoke('melomod:setSafeMode', safeMode),
+
   onEvent: (channel, listener) => {
     let set = eventListeners.get(channel);
     if (!set) {

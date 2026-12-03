@@ -47,6 +47,9 @@ importers:
       '@meloharbor/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@meloharbor/sync-protocol':
+        specifier: workspace:*
+        version: link:../../packages/sync-protocol
       qrcode:
         specifier: ^1.5.4
         version: 1.5.4
@@ -171,6 +174,8 @@ importers:
         version: 0.2.2
 
   packages/shared: {}
+
+  packages/sync-protocol: {}
 
 packages:
 

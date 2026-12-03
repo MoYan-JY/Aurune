@@ -7,7 +7,7 @@ import type {
 } from './types.js';
 
 export const APP_NAME = '音栈 MeloHarbor';
-export const APP_VERSION = '1.9.0';
+export const APP_VERSION = '2.0.0';
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
@@ -44,6 +44,7 @@ export const SUPPORTED_AUDIO_EXTENSIONS = new Set([
   '.ogg',
   '.opus',
   '.wma',
+  '.ape',
   '.alac',
   '.aiff',
   '.aif',
@@ -171,6 +172,21 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     allowLanRemote: false,
     autoEcoOnObsConnect: true,
   },
+  crossSourceFallbackEnabled: true,
+  lattice: {
+    autoFocusOnTrackChange: true,
+    zoom: 1.0,
+    source: 'queue',
+  },
+  onboardingSeen: {},
+  sync: {
+    enabled: false,
+    endpointUrl: '',
+    deviceId: '',
+    hasAuthToken: false,
+    autoSyncOnStartup: false,
+  },
+  meloModSafeMode: false,
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
