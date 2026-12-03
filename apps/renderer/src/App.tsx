@@ -15,6 +15,9 @@ import { LyricPosterModal } from './lyrics/LyricPosterModal';
 import { StageWorkbenchModal } from './components/StageWorkbenchModal';
 import { StemMixerPopover } from './components/StemMixerPopover';
 import { SoundscapePopover } from './components/SoundscapePopover';
+import { SongNotesModal } from './components/SongNotesModal';
+import { HarborWrappedModal } from './components/HarborWrappedModal';
+import { BatchEnrichModal } from './components/BatchEnrichModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -40,6 +43,9 @@ export const App: React.FC = () => {
   const stageWorkbenchOpen = usePlayerStore((s) => s.stageWorkbenchOpen);
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
+  const songNotesModalOpen = usePlayerStore((s) => s.songNotesModalOpen);
+  const wrappedModalOpen = usePlayerStore((s) => s.wrappedModalOpen);
+  const batchEnrichModalOpen = usePlayerStore((s) => s.batchEnrichModalOpen);
   const hifiStatus = usePlayerStore((s) => s.hifiStatus);
   const wallpaperActive = usePlayerStore((s) => Boolean(s.wallpaperStatus?.active));
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
@@ -67,6 +73,9 @@ export const App: React.FC = () => {
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const setStemPopoverOpen = usePlayerStore((s) => s.setStemPopoverOpen);
   const setSoundscapePopoverOpen = usePlayerStore((s) => s.setSoundscapePopoverOpen);
+  const closeSongNotesModal = usePlayerStore((s) => s.closeSongNotesModal);
+  const setWrappedModalOpen = usePlayerStore((s) => s.setWrappedModalOpen);
+  const setBatchEnrichModalOpen = usePlayerStore((s) => s.setBatchEnrichModalOpen);
   const setPerfHudOpen = usePlayerStore((s) => s.setPerfHudOpen);
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const replayCurrentLine = usePlayerStore((s) => s.replayCurrentLine);
@@ -138,7 +147,10 @@ export const App: React.FC = () => {
         lyricPosterOpen ||
         stageWorkbenchOpen ||
         stemPopoverOpen ||
-        soundscapePopoverOpen;
+        soundscapePopoverOpen ||
+        songNotesModalOpen ||
+        wrappedModalOpen ||
+        batchEnrichModalOpen;
       if (hold) {
         setChromeVisible(true);
       } else {
@@ -153,7 +165,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, autoHideSec]);
+  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, autoHideSec]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -177,6 +189,9 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (commandBarOpen) setCommandBarOpen(false);
+        else if (songNotesModalOpen) closeSongNotesModal();
+        else if (wrappedModalOpen) setWrappedModalOpen(false);
+        else if (batchEnrichModalOpen) setBatchEnrichModalOpen(false);
         else if (stemPopoverOpen) setStemPopoverOpen(false);
         else if (soundscapePopoverOpen) setSoundscapePopoverOpen(false);
         else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
@@ -199,6 +214,9 @@ export const App: React.FC = () => {
       } else if (e.key.toLowerCase() === 'r') {
         e.preventDefault();
         replayCurrentLine();
+      } else if (e.key.toLowerCase() === 'n' && page === 'stage') {
+        e.preventDefault();
+        usePlayerStore.getState().openSongNotesModal();
       } else if (e.key === 'F11') {
         e.preventDefault();
         void window.meloharbor.windowControl('fullscreen');
@@ -209,6 +227,9 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
     commandBarOpen,
+    songNotesModalOpen,
+    wrappedModalOpen,
+    batchEnrichModalOpen,
     stemPopoverOpen,
     soundscapePopoverOpen,
     stageWorkbenchOpen,
@@ -222,6 +243,9 @@ export const App: React.FC = () => {
     perfHudOpen,
     page,
     setCommandBarOpen,
+    closeSongNotesModal,
+    setWrappedModalOpen,
+    setBatchEnrichModalOpen,
     setStemPopoverOpen,
     setSoundscapePopoverOpen,
     setStageWorkbenchOpen,
@@ -482,6 +506,9 @@ export const App: React.FC = () => {
       <StageWorkbenchModal />
       <StemMixerPopover />
       <SoundscapePopover />
+      <SongNotesModal />
+      <HarborWrappedModal />
+      <BatchEnrichModal />
       <PerformanceHud />
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}

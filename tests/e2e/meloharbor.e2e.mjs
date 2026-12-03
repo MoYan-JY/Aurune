@@ -755,10 +755,81 @@ async function run() {
   await win.keyboard.press('Escape');
   await win.waitForTimeout(450);
   await win.screenshot({ path: path.join(screenshotDir, '14-max-lyric-size-140.png') });
-  // Restore default 62px before restart persistence check
+  // Restore default 62px before Sprint 4 checks
   await win.evaluate(() => window.meloharbor.updateSettings({ visual: { lyricSize: 62 } }));
   await win.waitForTimeout(200);
   console.log('[E2E] PASS 5c: Sprint 3 Creative Studio Video Tab (9:16/16:9), Wallpaper Multi-Display (koffi), Stage Gateway QR/OBS & 140px Max Lyric Size');
+
+  // 5d. Sprint 4 (v2.0.0) E2E Verification: Song Notes, Lattice Poster Wall, Batch Enrich, Navidrome + Diagnostics, Harbor Wrapped, Cloud Sync & MeloMod!
+  // (a) Stage Song Notes modal: add a timestamped lyric note
+  await win.click('[data-testid="stage-notes-btn"]');
+  await win.waitForSelector('[data-testid="song-notes-modal"]', { timeout: 5000 });
+  await win.fill('[data-testid="song-note-input"]', 'v2.0 终极星港实测：深夜黑金声场与弦乐尾音格外动人');
+  await win.click('[data-testid="song-note-submit-btn"]');
+  await win.waitForSelector('[data-testid="song-note-item"]', { timeout: 5000 });
+  await win.waitForTimeout(300);
+  await win.screenshot({ path: path.join(screenshotDir, '15-song-notes-v20.png') });
+  await win.keyboard.press('Escape');
+  await win.waitForSelector('[data-testid="song-notes-modal"]', { state: 'detached', timeout: 5000 });
+
+  // (b) Library -> Lattice Queue Poster Wall + Auto-Focus toggle + Locate button
+  await win.click('[data-testid="nav-library"]');
+  await win.waitForSelector('[data-testid="library-page"]', { timeout: 5000 });
+  await win.click('[data-testid="lib-tab-lattice"]');
+  await win.waitForSelector('[data-testid="lattice-poster-wall"]', { timeout: 5000 });
+  const latticeTileCount = await win.locator('[data-testid^="lattice-tile-"]').count();
+  assert.ok(latticeTileCount >= 1, `Lattice poster wall must render track tiles, got ${latticeTileCount}`);
+  await win.click('[data-testid="lattice-locate-btn"]');
+  await win.click('[data-testid="lattice-autofocus-toggle"]');
+  await win.waitForTimeout(200);
+  await win.click('[data-testid="lattice-autofocus-toggle"]'); // toggle back ON
+  await win.waitForTimeout(300);
+  await win.screenshot({ path: path.join(screenshotDir, '16-lattice-poster-wall.png') });
+
+  // (c) Batch Enrich modal preview
+  await win.click('[data-testid="library-batch-enrich-btn"]');
+  await win.waitForSelector('[data-testid="batch-enrich-modal"]', { timeout: 5000 });
+  await win.waitForTimeout(350);
+  await win.screenshot({ path: path.join(screenshotDir, '17-batch-enrich-v20.png') });
+  await win.keyboard.press('Escape');
+  await win.waitForSelector('[data-testid="batch-enrich-modal"]', { state: 'detached', timeout: 5000 });
+
+  // (d) Providers tab -> Navidrome NAS card + Desensitized Diagnostics self-check
+  await win.click('[data-testid="lib-tab-providers"]');
+  await win.waitForSelector('[data-testid="navidrome-card"]', { timeout: 5000 });
+  await win.click('[data-testid="provider-diagnostics-btn"]');
+  await win.waitForSelector('[data-testid="provider-diagnostics-report"]', { timeout: 15000 });
+  const diagText = (await win.locator('[data-testid="provider-diagnostics-report"]').textContent()) || '';
+  assert.ok(diagText.includes('已强制抹除'), `Diagnostics report must include redaction guarantee, got: ${diagText.slice(0, 120)}`);
+  await win.locator('[data-testid="navidrome-card"]').scrollIntoViewIfNeeded();
+  await win.waitForTimeout(300);
+  await win.screenshot({ path: path.join(screenshotDir, '18-navidrome-diagnostics-v20.png') });
+
+  // (e) Home -> Harbor Wrapped visual modal
+  await win.click('[data-testid="nav-home"]');
+  await win.waitForSelector('[data-testid="open-wrapped-btn"]', { timeout: 5000 });
+  await win.click('[data-testid="open-wrapped-btn"]');
+  await win.waitForSelector('[data-testid="harbor-wrapped-modal"]', { timeout: 5000 });
+  await win.click('[data-testid="wrapped-period-all"]');
+  await win.waitForTimeout(450);
+  const wrappedText = (await win.locator('[data-testid="harbor-wrapped-modal"]').textContent()) || '';
+  assert.ok(wrappedText.includes('深夜黑金声场'), 'Harbor Wrapped must showcase featured song note excerpt');
+  await win.screenshot({ path: path.join(screenshotDir, '19-harbor-wrapped-v20.png') });
+  await win.keyboard.press('Escape');
+  await win.waitForSelector('[data-testid="harbor-wrapped-modal"]', { state: 'detached', timeout: 5000 });
+
+  // (f) ScenePanel -> 桌面与 AI tab: 256-Bucket Cloud Sync + MeloMod Sandbox + Safe Mode toggle
+  await win.click('[data-testid="nav-scene-panel"]');
+  await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
+  await win.click('[data-testid="panel-tab-system"]');
+  await win.waitForSelector('[data-testid="sync-settings-card"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="melomod-card"]', { timeout: 5000 });
+  await win.locator('[data-testid="melomod-card"]').scrollIntoViewIfNeeded();
+  await win.waitForTimeout(300);
+  await win.screenshot({ path: path.join(screenshotDir, '20-sync-and-melomod-v20.png') });
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
+  console.log('[E2E] PASS 5d: Sprint 4 v2.0.0 Song Notes, Lattice Poster Wall, Batch Enrich, Navidrome/Diagnostics, Harbor Wrapped, Cloud Sync & MeloMod');
 
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();

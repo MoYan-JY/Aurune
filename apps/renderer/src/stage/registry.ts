@@ -20,6 +20,8 @@ export interface RegisteredStageMode {
    */
   component?: React.FC<StageModeRendererProps>;
   isDynamic?: boolean;
+  basePresetId?: BuiltinStageModeId;
+  accentOverride?: string;
 }
 
 const registryMap = new Map<string, RegisteredStageMode>();

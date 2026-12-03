@@ -46,6 +46,7 @@ export const HomePage: React.FC = () => {
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const setCommandBarOpen = usePlayerStore((s) => s.setCommandBarOpen);
+  const setWrappedModalOpen = usePlayerStore((s) => s.setWrappedModalOpen);
   const askAiCopilot = usePlayerStore((s) => s.askAiCopilot);
 
   const enterListening = async () => {
@@ -196,6 +197,15 @@ export const HomePage: React.FC = () => {
               onClick={() => setCommandBarOpen(true)}
             >
               <Command size={14} color="var(--mh-accent)" /> Ctrl+K 搜歌 / AI 排歌
+            </button>
+
+            <button
+              data-testid="open-wrapped-btn"
+              className="mh-btn"
+              style={{ padding: '10px 15px', fontSize: 13, borderRadius: 999 }}
+              onClick={() => setWrappedModalOpen(true)}
+            >
+              <Clock size={14} color="var(--mh-accent)" /> 港湾时光年鉴
             </button>
 
             <button

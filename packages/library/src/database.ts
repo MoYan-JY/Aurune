@@ -6,6 +6,7 @@ import type {
   AcousticProfile,
   AppSettings,
   AudioSpec,
+  HarborWrappedSummary,
   ListeningLogSummary,
   PlayHistoryEntry,
   PlayabilityState,
@@ -16,12 +17,14 @@ import type {
   QueueOrigin,
   QueueSnapshot,
   SceneId,
+  SongNote,
   Track,
   TrackBeatGrid,
   TrackLyricPrefs,
   TrackMoodTheme,
   TrackSource,
   TrackThemePalette,
+  WrappedPeriod,
 } from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 
@@ -103,6 +106,7 @@ export class LibraryDatabase {
     kugou: 1,
     qq: 1,
     qishui: 1,
+    navidrome: 1,
   };
 
   constructor(dbPath: string) {
@@ -260,6 +264,20 @@ export class LibraryDatabase {
         analyzed_at TEXT NOT NULL,
         FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
       );
+
+      CREATE TABLE IF NOT EXISTS song_notes (
+        note_id TEXT PRIMARY KEY,
+        track_id TEXT NOT NULL,
+        timestamp_sec REAL NOT NULL DEFAULT 0,
+        lyric_excerpt TEXT NOT NULL DEFAULT '',
+        content TEXT NOT NULL,
+        mood_tag TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (track_id) REFERENCES tracks(track_id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_song_notes_track_ts ON song_notes(track_id, timestamp_sec);
     `);
   }
 
@@ -273,6 +291,7 @@ export class LibraryDatabase {
         kugou: ae.kugou || 1,
         qq: ae.qq || 1,
         qishui: ae.qishui || 1,
+        navidrome: ae.navidrome || 1,
       };
     }
   }
@@ -346,6 +365,18 @@ export class LibraryDatabase {
           ...DEFAULT_APP_SETTINGS.desktop.stageGateway!,
           ...(stored.desktop?.stageGateway ?? {}),
         },
+        lattice: {
+          ...DEFAULT_APP_SETTINGS.desktop.lattice!,
+          ...(stored.desktop?.lattice ?? {}),
+        },
+        onboardingSeen: {
+          ...(DEFAULT_APP_SETTINGS.desktop.onboardingSeen ?? {}),
+          ...(stored.desktop?.onboardingSeen ?? {}),
+        },
+        sync: {
+          ...DEFAULT_APP_SETTINGS.desktop.sync!,
+          ...(stored.desktop?.sync ?? {}),
+        },
       },
       ai: { ...DEFAULT_APP_SETTINGS.ai, ...(stored.ai ?? {}) },
       playback: { ...DEFAULT_APP_SETTINGS.playback, ...(stored.playback ?? {}) },
@@ -393,6 +424,18 @@ export class LibraryDatabase {
         stageGateway: {
           ...current.desktop.stageGateway!,
           ...(desktopPatch.stageGateway ?? {}),
+        },
+        lattice: {
+          ...current.desktop.lattice!,
+          ...(desktopPatch.lattice ?? {}),
+        },
+        onboardingSeen: {
+          ...(current.desktop.onboardingSeen ?? {}),
+          ...(desktopPatch.onboardingSeen ?? {}),
+        },
+        sync: {
+          ...current.desktop.sync!,
+          ...(desktopPatch.sync ?? {}),
         },
       },
       ai: { ...current.ai, ...(patch.ai ?? {}) },
@@ -1480,5 +1523,458 @@ export class LibraryDatabase {
       });
     }
     return map;
+  }
+
+  // ---- Private Song Notes (Sprint 4 T4.3) ----
+
+  public listSongNotes(trackId?: string): SongNote[] {
+    const sql = trackId
+      ? `SELECT n.*, t.title AS track_title, t.artist AS track_artist
+         FROM song_notes n
+         LEFT JOIN tracks t ON t.track_id = n.track_id
+         WHERE n.track_id = ?
+         ORDER BY n.timestamp_sec ASC, n.created_at ASC`
+      : `SELECT n.*, t.title AS track_title, t.artist AS track_artist
+         FROM song_notes n
+         LEFT JOIN tracks t ON t.track_id = n.track_id
+         ORDER BY n.created_at DESC`;
+    const rows = (trackId
+      ? this.db.prepare(sql).all(trackId)
+      : this.db.prepare(sql).all()) as Array<{
+      note_id: string;
+      track_id: string;
+      timestamp_sec: number;
+      lyric_excerpt: string;
+      content: string;
+      mood_tag: string | null;
+      created_at: string;
+      updated_at: string;
+      track_title: string | null;
+      track_artist: string | null;
+    }>;
+
+    return rows.map((r) => ({
+      noteId: r.note_id,
+      trackId: r.track_id,
+      timestampSec: Number(r.timestamp_sec) || 0,
+      lyricExcerpt: r.lyric_excerpt || '',
+      content: r.content,
+      moodTag: r.mood_tag ?? null,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      trackTitle: r.track_title ?? undefined,
+      trackArtist: r.track_artist ?? undefined,
+    }));
+  }
+
+  public addSongNote(params: {
+    noteId?: string;
+    trackId: string;
+    timestampSec: number;
+    lyricExcerpt: string;
+    content: string;
+    moodTag?: string | null;
+    createdAt?: string;
+    updatedAt?: string;
+  }): SongNote {
+    const content = params.content.trim();
+    if (!content) {
+      throw new Error('笔记内容不能为空');
+    }
+    const noteId = params.noteId || `note_${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    const createdAt = params.createdAt || now;
+    const updatedAt = params.updatedAt || now;
+    const ts = Math.max(0, Number(params.timestampSec) || 0);
+    const excerpt = String(params.lyricExcerpt || '').trim().slice(0, 280);
+    const moodTag = params.moodTag ? String(params.moodTag).trim().slice(0, 32) : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO song_notes (
+          note_id, track_id, timestamp_sec, lyric_excerpt, content, mood_tag, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(note_id) DO UPDATE SET
+          timestamp_sec = excluded.timestamp_sec,
+          lyric_excerpt = excluded.lyric_excerpt,
+          content = excluded.content,
+          mood_tag = excluded.mood_tag,
+          updated_at = excluded.updated_at`
+      )
+      .run(noteId, params.trackId, ts, excerpt, content, moodTag, createdAt, updatedAt);
+
+    const track = this.getTrackById(params.trackId);
+    return {
+      noteId,
+      trackId: params.trackId,
+      timestampSec: ts,
+      lyricExcerpt: excerpt,
+      content,
+      moodTag,
+      createdAt,
+      updatedAt,
+      trackTitle: track?.title,
+      trackArtist: track?.artist,
+    };
+  }
+
+  public updateSongNote(
+    noteId: string,
+    patch: { content?: string; moodTag?: string | null }
+  ): SongNote | null {
+    const existing = this.db
+      .prepare('SELECT * FROM song_notes WHERE note_id = ?')
+      .get(noteId) as
+      | {
+          note_id: string;
+          track_id: string;
+          timestamp_sec: number;
+          lyric_excerpt: string;
+          content: string;
+          mood_tag: string | null;
+          created_at: string;
+          updated_at: string;
+        }
+      | undefined;
+    if (!existing) return null;
+
+    const nextContent =
+      patch.content !== undefined ? patch.content.trim() || existing.content : existing.content;
+    const nextMood =
+      patch.moodTag !== undefined
+        ? patch.moodTag
+          ? patch.moodTag.trim().slice(0, 32)
+          : null
+        : existing.mood_tag;
+    const now = new Date().toISOString();
+
+    this.db
+      .prepare('UPDATE song_notes SET content = ?, mood_tag = ?, updated_at = ? WHERE note_id = ?')
+      .run(nextContent, nextMood, now, noteId);
+
+    const track = this.getTrackById(existing.track_id);
+    return {
+      noteId: existing.note_id,
+      trackId: existing.track_id,
+      timestampSec: existing.timestamp_sec,
+      lyricExcerpt: existing.lyric_excerpt,
+      content: nextContent,
+      moodTag: nextMood,
+      createdAt: existing.created_at,
+      updatedAt: now,
+      trackTitle: track?.title,
+      trackArtist: track?.artist,
+    };
+  }
+
+  public deleteSongNote(noteId: string): void {
+    this.db.prepare('DELETE FROM song_notes WHERE note_id = ?').run(noteId);
+  }
+
+  public exportSongNotesMarkdown(trackId?: string): string {
+    const notes = this.listSongNotes(trackId);
+    const fmtTs = (sec: number): string => {
+      const s = Math.max(0, Math.floor(sec));
+      return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    };
+
+    const lines: string[] = [
+      '# 音栈 MeloHarbor · 私密听歌日记',
+      '',
+      `> 导出时间：${new Date().toISOString().slice(0, 19).replace('T', ' ')} · 共 ${notes.length} 条批注`,
+      '',
+    ];
+
+    if (notes.length === 0) {
+      lines.push('_当前暂无歌曲笔记。在 3D 舞台中按下批注按钮即可随时记录此刻心境。_');
+      return lines.join('\n');
+    }
+
+    const byTrack = new Map<string, SongNote[]>();
+    for (const n of notes) {
+      const group = byTrack.get(n.trackId) ?? [];
+      group.push(n);
+      byTrack.set(n.trackId, group);
+    }
+
+    for (const [, group] of byTrack.entries()) {
+      const first = group[0];
+      const heading = first.trackTitle
+        ? `## 《${first.trackTitle}》 — ${first.trackArtist || '未知歌手'}`
+        : `## 曲目 ${first.trackId}`;
+      lines.push(heading, '');
+      for (const n of group) {
+        const tag = n.moodTag ? ` \`#${n.moodTag}\`` : '';
+        lines.push(`### [${fmtTs(n.timestampSec)}]${tag}`);
+        if (n.lyricExcerpt) {
+          lines.push(`> ${n.lyricExcerpt}`);
+          lines.push('');
+        }
+        lines.push(n.content);
+        lines.push('', `_${n.createdAt.slice(0, 16).replace('T', ' ')}_`, '');
+      }
+    }
+
+    return lines.join('\n');
+  }
+
+  // ---- Harbor Wrapped Visual Annual/Quarterly/Monthly Summary (Sprint 4 E8.1, Zero PII) ----
+
+  public getHarborWrappedSummary(period: WrappedPeriod = 'month'): HarborWrappedSummary {
+    const now = Date.now();
+    const cutoffMs =
+      period === 'month'
+        ? now - 30 * 24 * 3600 * 1000
+        : period === 'quarter'
+          ? now - 90 * 24 * 3600 * 1000
+          : period === 'year'
+            ? now - 365 * 24 * 3600 * 1000
+            : 0;
+    const periodLabelMap: Record<WrappedPeriod, string> = {
+      month: '近 30 天 · 月度港湾手记',
+      quarter: '近 90 天 · 季度星港志',
+      year: '近 365 天 · 年度港湾年鉴',
+      all: '全部时光 · 星港编年史',
+    };
+
+    const allEntries = this.db
+      .prepare('SELECT id, track_id, scene_used, played_at, listened_ms FROM play_history ORDER BY played_at DESC')
+      .all() as Array<{
+      id: number;
+      track_id: string;
+      scene_used: SceneId;
+      played_at: string;
+      listened_ms: number;
+    }>;
+
+    const entries =
+      cutoffMs > 0
+        ? allEntries.filter((e) => {
+            const t = Date.parse(e.played_at);
+            return Number.isFinite(t) && t >= cutoffMs;
+          })
+        : allEntries;
+
+    let totalListenedMs = 0;
+    let lateNightPlays = 0;
+    const hourlyDistribution = new Array<number>(24).fill(0);
+    const sceneCount: Record<SceneId, number> = {
+      startide: 0,
+      silk: 0,
+      darkroom: 0,
+      harbor: 0,
+    };
+    const trackStats = new Map<string, { playCount: number; listenedMs: number }>();
+
+    for (const e of entries) {
+      totalListenedMs += Number(e.listened_ms) || 0;
+      const dt = new Date(e.played_at);
+      const hr = dt.getHours();
+      if (hr >= 0 && hr < 24) hourlyDistribution[hr] += 1;
+      if (hr >= 22 || hr < 5) lateNightPlays += 1;
+      if (e.scene_used in sceneCount) sceneCount[e.scene_used] += 1;
+      const cur = trackStats.get(e.track_id) ?? { playCount: 0, listenedMs: 0 };
+      cur.playCount += 1;
+      cur.listenedMs += Number(e.listened_ms) || 0;
+      trackStats.set(e.track_id, cur);
+    }
+
+    const sceneBreakdown = (Object.keys(sceneCount) as SceneId[])
+      .map((scene) => ({ scene, count: sceneCount[scene] }))
+      .sort((a, b) => b.count - a.count);
+    const topScene: SceneId = sceneBreakdown[0]?.count > 0 ? sceneBreakdown[0].scene : 'startide';
+
+    const beatGrids = this.listAllTrackBeatGrids();
+    const acoustics = this.listAllAcousticProfiles();
+
+    const bpmBuckets = [
+      { label: '<85 舒缓', count: 0 },
+      { label: '85-105 漫步', count: 0 },
+      { label: '105-128 律动', count: 0 },
+      { label: '>128 炽热', count: 0 },
+    ];
+    const camelotCounts = new Map<string, number>();
+    let bpmSum = 0;
+    let bpmSamples = 0;
+
+    const sampledTrackIds =
+      trackStats.size > 0
+        ? Array.from(trackStats.keys())
+        : this.listTracks({ limit: 80 }).tracks.map((t) => t.trackId);
+
+    for (const tid of sampledTrackIds) {
+      const grid = beatGrids.get(tid);
+      const ac = acoustics.get(tid);
+      const bpm = grid?.bpm || ac?.bpm || 0;
+      if (bpm > 30 && bpm < 240) {
+        bpmSum += bpm;
+        bpmSamples += 1;
+        if (bpm < 85) bpmBuckets[0].count += 1;
+        else if (bpm < 105) bpmBuckets[1].count += 1;
+        else if (bpm < 128) bpmBuckets[2].count += 1;
+        else bpmBuckets[3].count += 1;
+      }
+      if (grid?.camelotKey) {
+        camelotCounts.set(grid.camelotKey, (camelotCounts.get(grid.camelotKey) ?? 0) + 1);
+      }
+    }
+
+    const avgBpm = bpmSamples > 0 ? Math.round(bpmSum / bpmSamples) : 96;
+    const topCamelotKeys = Array.from(camelotCounts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 5)
+      .map(([key, count]) => ({ key, count }));
+
+    const topTracks: HarborWrappedSummary['topTracks'] = [];
+    const sortedTrackStats = Array.from(trackStats.entries())
+      .sort((a, b) => b[1].listenedMs - a[1].listenedMs)
+      .slice(0, 5);
+    for (const [tid, st] of sortedTrackStats) {
+      const tr = this.getTrackById(tid);
+      if (tr) {
+        topTracks.push({
+          trackId: tr.trackId,
+          title: tr.title,
+          artist: tr.artist,
+          album: tr.album,
+          playCount: st.playCount,
+          listenedMs: st.listenedMs,
+          coverCacheKey: tr.coverCacheKey,
+        });
+      }
+    }
+
+    const allNotes = this.listSongNotes();
+    const filteredNotes =
+      cutoffMs > 0
+        ? allNotes.filter((n) => {
+            const t = Date.parse(n.createdAt);
+            return Number.isFinite(t) && t >= cutoffMs;
+          })
+        : allNotes;
+    const featuredNotes = (filteredNotes.length > 0 ? filteredNotes : allNotes)
+      .slice(0, 4)
+      .map((n) => ({
+        noteId: n.noteId,
+        trackTitle: n.trackTitle || '未知曲目',
+        trackArtist: n.trackArtist || '未知歌手',
+        timestampSec: n.timestampSec,
+        lyricExcerpt: n.lyricExcerpt,
+        content: n.content,
+        createdAt: n.createdAt,
+      }));
+
+    const lateRatio = entries.length > 0 ? lateNightPlays / entries.length : 0;
+    let personaTitle = '星港漫游者';
+    let personaSubtitle = '在光尘与旋律之间缓缓航行';
+    if (lateRatio >= 0.45) {
+      personaTitle = '深夜灯塔守望者';
+      personaSubtitle = '偏爱在零点后的静谧声场里收藏心事';
+    } else if (avgBpm >= 115) {
+      personaTitle = '引力节拍领航员';
+      personaSubtitle = '高能脉动与强劲律动是你的精神燃料';
+    } else if (topScene === 'darkroom') {
+      personaTitle = '极简暗室聆听家';
+      personaSubtitle = '卸下繁杂视效，把全部感官交还给无损细节';
+    } else if (featuredNotes.length >= 2) {
+      personaTitle = '词境拾光记录者';
+      personaSubtitle = '习惯把每句击中灵魂的歌词写成私密注脚';
+    }
+
+    return {
+      period,
+      periodLabel: periodLabelMap[period],
+      generatedAt: new Date().toISOString(),
+      totalListenedMs,
+      totalPlays: entries.length,
+      uniqueTracks: trackStats.size,
+      lateNightPlays,
+      hourlyDistribution,
+      topScene,
+      sceneBreakdown,
+      avgBpm,
+      bpmDistribution: bpmBuckets,
+      topCamelotKeys,
+      topTracks,
+      featuredNotes,
+      personaTitle,
+      personaSubtitle,
+    };
+  }
+
+  // ---- Cloud Sync Helpers (E8.3, Strictly Non-Credential Scope) ----
+
+  public listAllTrackThemes(): TrackMoodTheme[] {
+    const rows = this.db
+      .prepare(
+        `SELECT track_id, mood_label, poet_line, dark_palette, light_palette, source, model_used, generated_at
+         FROM track_themes`
+      )
+      .all() as Array<{
+      track_id: string;
+      mood_label: string;
+      poet_line: string | null;
+      dark_palette: string;
+      light_palette: string;
+      source: TrackMoodTheme['source'];
+      model_used: string | null;
+      generated_at: string;
+    }>;
+    const out: TrackMoodTheme[] = [];
+    for (const row of rows) {
+      const dark = safeJsonParse<TrackThemePalette | null>(row.dark_palette, null);
+      const light = safeJsonParse<TrackThemePalette | null>(row.light_palette, null);
+      if (!dark || !light) continue;
+      out.push({
+        trackId: row.track_id,
+        moodLabel: row.mood_label,
+        poetLine: row.poet_line ?? undefined,
+        dark,
+        light,
+        source: row.source,
+        modelUsed: row.model_used ?? undefined,
+        generatedAt: row.generated_at,
+      });
+    }
+    return out;
+  }
+
+  public listAllTrackLyricPrefs(): TrackLyricPrefs[] {
+    const rows = this.db
+      .prepare('SELECT track_id, offset_ms, preferred_source, updated_at FROM track_lyric_prefs')
+      .all() as Array<{
+      track_id: string;
+      offset_ms: number;
+      preferred_source: string | null;
+      updated_at: string;
+    }>;
+    return rows.map((r) => ({
+      trackId: r.track_id,
+      offsetMs: Number(r.offset_ms) || 0,
+      preferredSource: r.preferred_source ?? null,
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  public listCustomPlaylistsWithTrackIds(): Array<{
+    playlistId: string;
+    name: string;
+    description: string | null;
+    updatedAt: string;
+    trackIds: string[];
+  }> {
+    const pls = this.listPlaylists().filter((p) => p.kind === 'custom');
+    return pls.map((p) => {
+      const items = this.db
+        .prepare('SELECT track_id FROM playlist_items WHERE playlist_id = ? ORDER BY position ASC')
+        .all(p.playlistId) as Array<{ track_id: string }>;
+      return {
+        playlistId: p.playlistId,
+        name: p.name,
+        description: p.description ?? null,
+        updatedAt: p.updatedAt,
+        trackIds: items.map((i) => i.track_id),
+      };
+    });
   }
 }

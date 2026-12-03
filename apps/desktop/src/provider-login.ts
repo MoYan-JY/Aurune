@@ -775,7 +775,7 @@ function hasQishuiCompleteAuth(allCookies: Electron.Cookie[]): { ok: boolean; us
   };
 }
 
-const PROVIDER_LOGIN_CONFIG: Record<ProviderId, ProviderLoginConfig> = {
+const PROVIDER_LOGIN_CONFIG: Partial<Record<ProviderId, ProviderLoginConfig>> = {
   netease: {
     title: '登录网易云音乐 · 音栈隔离授权窗',
     loginUrl: 'https://music.163.com/#/login',
@@ -858,7 +858,13 @@ export function openIsolatedProviderLogin(
   if (provider === 'qishui') {
     return openQishuiAppQrLogin(parentWindow, vault);
   }
+  if (provider === 'navidrome') {
+    return Promise.resolve(null);
+  }
   const cfg = PROVIDER_LOGIN_CONFIG[provider];
+  if (!cfg) {
+    return Promise.resolve(null);
+  }
   const partition = getProviderPartitionName(provider);
   const ses = session.fromPartition(partition);
   ses.setUserAgent(CHROME_USER_AGENT);
