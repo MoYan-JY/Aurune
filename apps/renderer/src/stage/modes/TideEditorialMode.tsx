@@ -217,7 +217,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
 
       // Main balanced poetic typography with horizontal page-turn wipe
       const fontPx = Math.round(
-        Math.max(24, Math.min(128, (st.settings.visual.lyricSize || 54) * 1.08 * (p.tuning.fontScale ?? 1)))
+        Math.max(24, Math.min(128, (st.settings.visual.lyricSize || 62) * 1.08 * (p.tuning.fontScale ?? 1)))
       );
       const mainFont = `700 ${fontPx}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
       const maxTextW = Math.max(220, vw - padX * 2 - 96);

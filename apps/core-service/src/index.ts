@@ -289,6 +289,19 @@ async function initCore(params: {
     db.setKv('liquidCrystalGlassV4Applied', true);
   }
 
+  // One-time upgrade: raise default lyric font size from 54px -> 62px (preserves user-customized sizes)
+  if (!db.getKv<boolean>('defaultLyricSize62Applied')) {
+    if (settings.visual.lyricSize === 54) {
+      settings = db.updateSettings({
+        visual: {
+          ...settings.visual,
+          lyricSize: 62,
+        },
+      });
+    }
+    db.setKv('defaultLyricSize62Applied', true);
+  }
+
   // T0.4 Lossless READ-ONLY migration from legacy %LOCALAPPDATA%\NightListeningDesk\session.xml
   if (!settings.migratedFromV0 && !params.skipV0Migration) {
     const v0Path = params.v0SessionPathOverride || getDefaultV0SessionPath();
