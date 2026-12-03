@@ -4,6 +4,7 @@ import type {
   AiProposal,
   AppSettings,
   AudioAnalysisRuntimeStatus,
+  DisplayTopologyInfo,
   HiFiRuntimeStatus,
   ListeningLogSummary,
   LocalWeatherInfo,
@@ -18,11 +19,16 @@ import type {
   SleepTimerState,
   SoundscapeRecipeId,
   SoundscapeSettings,
+  StageGatewaySettings,
+  StageGatewayStatus,
+  StageLiveStatePayload,
+  StageRemoteCommand,
   Track,
   TrackBeatGrid,
   TrackMoodTheme,
   VisualSettings,
   WallpaperEngineItem,
+  WallpaperRuntimeStatus,
 } from '@meloharbor/shared';
 import { BUILTIN_STAGE_MODE_IDS, DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
@@ -68,6 +74,10 @@ interface PlayerStoreState {
   currentBeatGrid: TrackBeatGrid | null;
   analysisStatus: AudioAnalysisRuntimeStatus | null;
   hifiStatus: HiFiRuntimeStatus | null;
+  wallpaperStatus: WallpaperRuntimeStatus | null;
+  wallpaperDisplays: DisplayTopologyInfo[];
+  wallpaperOccluded: boolean;
+  stageGatewayStatus: StageGatewayStatus | null;
   lyrics: ParsedLyrics | null;
   trackLyricOffsetMs: number;
   activeLyricIndex: number;
@@ -205,6 +215,13 @@ interface PlayerStoreState {
   setSleepTimer: (mode: SleepTimerState['mode'], minutes?: number) => Promise<void>;
   scanWallpaperEngine: (customRoot?: string) => Promise<void>;
   sampleAudioMetrics: () => RealtimeAudioMetrics;
+
+  // Sprint 3 (T3.1 / T3.3): Dynamic Wallpaper Mode & Stage Gateway
+  refreshWallpaperState: () => Promise<void>;
+  toggleWallpaperMode: (displayId?: number | null) => Promise<void>;
+  refreshStageGateway: () => Promise<void>;
+  configureStageGateway: (patch: Partial<StageGatewaySettings>) => Promise<void>;
+  rotateStageGatewayCode: () => Promise<void>;
 }
 
 let audioEngine: AudioCraftEngine | null = null;
@@ -311,6 +328,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   currentBeatGrid: null,
   analysisStatus: null,
   hifiStatus: null,
+  wallpaperStatus: null,
+  wallpaperDisplays: [],
+  wallpaperOccluded: false,
+  stageGatewayStatus: null,
   lyrics: null,
   trackLyricOffsetMs: 0,
   activeLyricIndex: -1,
@@ -836,11 +857,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     beatClockPublisher.setMode(settings.visual.beatFxMode ?? 'analyzed_only');
 
-    const [winState, sleep, analysisSt, hifiSt] = await Promise.all([
+    const [winState, sleep, analysisSt, hifiSt, wpSt, wpDisplays, gwSt] = await Promise.all([
       window.meloharbor.getWindowState(),
       window.meloharbor.sleepTimerGet(),
       window.meloharbor.analysisGetStatus().catch(() => null),
       window.meloharbor.hifiGetStatus().catch(() => null),
+      window.meloharbor.wallpaperGetStatus().catch(() => null),
+      window.meloharbor.wallpaperGetDisplays().catch(() => []),
+      window.meloharbor.stageGatewayGetStatus().catch(() => null),
     ]);
 
     set({
@@ -855,6 +879,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       sleepTimer: sleep,
       analysisStatus: analysisSt,
       hifiStatus: hifiSt,
+      wallpaperStatus: wpSt,
+      wallpaperDisplays: wpDisplays,
+      wallpaperOccluded: Boolean(wpSt?.occluded),
+      stageGatewayStatus: gwSt,
     });
 
     await Promise.all([get().refreshLibrary(), get().refreshQueue(), get().refreshAccounts()]);
@@ -886,6 +914,155 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       else if (cmd === 'prev') void get().stepTrack(-1);
       else if (cmd === 'next') void get().stepTrack(1);
     });
+
+    // Sprint 3 (T3.1): Wallpaper Mode status, fullscreen occlusion & bare-desktop mouse ripple bridge
+    window.meloharbor.onEvent('wallpaper:status', (raw) => {
+      const st = raw as WallpaperRuntimeStatus;
+      set({
+        wallpaperStatus: st,
+        wallpaperOccluded: Boolean(st?.occluded),
+        ...(st?.active ? { page: 'stage', scenePanelOpen: false, mePanelOpen: false, queueOpen: false } : {}),
+      });
+    });
+
+    window.meloharbor.onEvent('wallpaper:occluded', (raw) => {
+      const occ = Boolean((raw as { occluded?: boolean })?.occluded);
+      set({ wallpaperOccluded: occ });
+    });
+
+    window.meloharbor.onEvent('wallpaper:mouse', (raw) => {
+      const ev = raw as { type?: 'move' | 'click'; normX?: number; normY?: number };
+      if (typeof ev?.normX === 'number' && typeof ev?.normY === 'number') {
+        window.dispatchEvent(new CustomEvent('meloharbor:wallpaperMouse', { detail: ev }));
+      }
+    });
+
+    // Sprint 3 (T3.3): Open Stage Gateway status & remote command loopback (incl. AI Copilot 3.0!)
+    window.meloharbor.onEvent('stageGateway:status', (raw) => {
+      set({ stageGatewayStatus: raw as StageGatewayStatus });
+    });
+
+    window.meloharbor.onEvent('stageGateway:command', (raw) => {
+      const cmd = raw as StageRemoteCommand;
+      const st = get();
+      if (!cmd?.type) return;
+      switch (cmd.type) {
+        case 'playback:toggle':
+          void st.togglePlay();
+          break;
+        case 'playback:next':
+          void st.stepTrack(1);
+          break;
+        case 'playback:prev':
+          void st.stepTrack(-1);
+          break;
+        case 'playback:seek':
+          st.seekTo(cmd.positionSec);
+          break;
+        case 'audio:volume':
+          void st.updateAudioSettings({ volume: Math.max(0, Math.min(1, cmd.volume)), muted: false });
+          break;
+        case 'stage:setMode':
+          void st.updateVisualSettings({ scene: 'startide', startidePreset: cmd.stageMode });
+          break;
+        case 'stem:toggleKtv': {
+          const curStem = st.settings.audio.stemMixer ?? {
+            enabled: false,
+            preset: 'original' as const,
+            gains: { vocals: 1, drums: 1, bass: 1, other: 1 },
+            pitchSemitones: 0,
+            useOnnxDemucs: false,
+          };
+          const turningOn = !(curStem.enabled && curStem.preset === 'ktv');
+          void st.updateAudioSettings({
+            stemMixer: turningOn
+              ? {
+                  ...curStem,
+                  enabled: true,
+                  preset: 'ktv',
+                  gains: { vocals: 0.04, drums: 1.08, bass: 1.08, other: 1.08 },
+                }
+              : {
+                  ...curStem,
+                  enabled: false,
+                  preset: 'original',
+                  gains: { vocals: 1, drums: 1, bass: 1, other: 1 },
+                },
+          });
+          break;
+        }
+        case 'soundscape:setRoom': {
+          const curSc: SoundscapeSettings = st.settings.audio.soundscape ?? {
+            reverbRoom: 'off',
+            reverbWet: 0.42,
+            ambientMix: {
+              rain: 0,
+              waves: 0,
+              fireplace: 0,
+              night_wind: 0,
+              vinyl_crackle: 0,
+            },
+            keepAmbientOnPause: false,
+            activeRecipe: null,
+          };
+          void st.updateAudioSettings({
+            soundscape: { ...curSc, reverbRoom: cmd.room },
+          });
+          break;
+        }
+        case 'soundscape:applyRecipe':
+          void st.applySoundscapeRecipe(cmd.recipe);
+          break;
+        case 'wallpaper:toggle':
+          void st.toggleWallpaperMode();
+          break;
+        case 'ai:prompt':
+          void (async () => {
+            st.pushToast(`手机遥控 AI 副驾：「${cmd.prompt.slice(0, 24)}」`, 'info');
+            await st.askAiCopilot(cmd.prompt);
+            const prop = get().aiProposal;
+            if (prop && !prop.applied) {
+              await get().applyAiProposal(prop.candidates.map((c) => c.track.trackId));
+            }
+          })();
+          break;
+      }
+    });
+
+    // Throttled live Stage state publisher (zero work when Stage Gateway is stopped)
+    setInterval(() => {
+      const st = get();
+      const gw = st.stageGatewayStatus;
+      if (!gw?.running || (gw.obsClientCount === 0 && gw.remoteClientCount === 0)) return;
+      const tSec = playbackClock.getTimeSec();
+      const totalOffset = (st.settings.visual.lyricOffsetMs || 0) + (st.trackLyricOffsetMs || 0);
+      const lineSnap = getLyricLineAt(st.lyrics, tSec, totalOffset);
+      const curStem = st.settings.audio.stemMixer;
+      const curSc = st.settings.audio.soundscape;
+      const payload: StageLiveStatePayload = {
+        trackId: st.currentTrack?.trackId ?? null,
+        title: st.currentTrack?.title ?? '音栈 MeloHarbor',
+        artist: st.currentTrack?.artist ?? 'MeloHarbor',
+        album: st.currentTrack?.album ?? '',
+        coverUrl: st.currentCoverUrl ?? null,
+        playing: st.playing,
+        positionSec: tSec,
+        durationSec: st.durationSec,
+        volume: st.settings.audio.muted ? 0 : st.settings.audio.volume,
+        stageMode: st.settings.visual.startidePreset,
+        scene: st.settings.visual.scene,
+        themeAccent: st.adaptiveCoverHex || st.settings.visual.themeAccent || '#e6c37a',
+        lyricText: lineSnap.current,
+        nextLyricText: lineSnap.next,
+        translationText: lineSnap.translation,
+        isChorusActive: st.isChorusActive,
+        ktvActive: Boolean(curStem?.enabled && curStem.preset === 'ktv'),
+        reverbRoom: curSc?.reverbRoom ?? 'off',
+        wallpaperActive: Boolean(st.wallpaperStatus?.active),
+        activeRecipe: curSc?.activeRecipe ?? null,
+      };
+      window.meloharbor.stageGatewayPublishState(payload);
+    }, 350);
 
     window.meloharbor.onEvent('library:changed', () => {
       void get().refreshLibrary();
@@ -1857,5 +2034,69 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return { bass: 0, mid: 0, treble: 0, energy: 0, bins: new Uint8Array(1024) };
     }
     return audioEngine.sampleRealtimeMetrics();
+  },
+
+  // ---- Sprint 3 (T3.1 / T3.3): Dynamic Wallpaper Mode & Stage Gateway ----
+  refreshWallpaperState: async () => {
+    const [st, displays] = await Promise.all([
+      window.meloharbor.wallpaperGetStatus().catch(() => null),
+      window.meloharbor.wallpaperGetDisplays().catch(() => []),
+    ]);
+    set({
+      wallpaperStatus: st,
+      wallpaperDisplays: displays,
+      wallpaperOccluded: Boolean(st?.occluded),
+    });
+  },
+
+  toggleWallpaperMode: async (displayId) => {
+    const cur = get().wallpaperStatus;
+    if (cur?.active) {
+      const next = await window.meloharbor.wallpaperDisable();
+      set({ wallpaperStatus: next, wallpaperOccluded: false });
+      get().pushToast('已退出动态歌词壁纸模式，恢复普通窗口', 'info');
+      return;
+    }
+    const targetId = displayId !== undefined ? displayId : get().settings.desktop.wallpaper?.displayId ?? null;
+    const next = await window.meloharbor.wallpaperEnable({ displayId: targetId });
+    set({
+      wallpaperStatus: next,
+      wallpaperOccluded: Boolean(next.occluded),
+      ...(next.active ? { page: 'stage', scenePanelOpen: false, mePanelOpen: false, queueOpen: false } : {}),
+    });
+    if (next.active) {
+      get().pushToast('已挂载至 Windows 动态歌词壁纸层（Ctrl+Alt+W 或托盘右键随时退出）', 'success');
+    } else if (next.lastError) {
+      get().pushToast(next.lastError, 'warn');
+    }
+  },
+
+  refreshStageGateway: async () => {
+    const gw = await window.meloharbor.stageGatewayGetStatus().catch(() => null);
+    if (gw) set({ stageGatewayStatus: gw });
+  },
+
+  configureStageGateway: async (patch) => {
+    const gw = await window.meloharbor.stageGatewayConfigure(patch);
+    const updatedSettings = await window.meloharbor.getSettings().catch(() => get().settings);
+    set({ stageGatewayStatus: gw, settings: updatedSettings });
+    if (gw.lastError) {
+      get().pushToast(`Stage 网关异常：${gw.lastError}`, 'warn');
+    } else if (gw.running) {
+      get().pushToast(
+        gw.allowLanRemote
+          ? `Stage 开放网关已开启 LAN 手机遥控 (端口 ${gw.port})`
+          : `Stage 开放网关已开启本机 OBS 模式 (127.0.0.1:${gw.port})`,
+        'success'
+      );
+    } else {
+      get().pushToast('Stage 开放网关已安全关闭', 'info');
+    }
+  },
+
+  rotateStageGatewayCode: async () => {
+    const gw = await window.meloharbor.stageGatewayRotateCode();
+    set({ stageGatewayStatus: gw });
+    get().pushToast(`已刷新 6 位动态配对码：${gw.pairingCode}`, 'info');
   },
 }));

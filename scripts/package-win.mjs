@@ -8,16 +8,77 @@ import { generateWindowsIcon } from './generate-icon.mjs';
 const require = createRequire(import.meta.url);
 const rootDir = process.cwd();
 const stageDir = path.join(rootDir, 'build', 'stage-app');
+const koffiStageDir = path.join(rootDir, 'build', 'koffi-res');
 const releaseDir = path.join(rootDir, 'release');
 const iconIco = path.join(rootDir, 'build', 'icon.ico');
 const iconPng = path.join(rootDir, 'assets', 'brand', 'meloharbor-icon-256.png');
 
 // Read exact installed Electron version & root package version so electron-builder matches 100%
 const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const appVersion = rootPkg.version || '1.7.0';
+const appVersion = rootPkg.version || '1.9.0';
 const electronPkg = require('electron/package.json');
 const electronVersion = electronPkg.version;
 console.log(`[pack] Staging MeloHarbor v${appVersion} for Electron ${electronVersion}`);
+
+// 0. Stage precompiled Win64 MIT `koffi.node` (zero-node_modules safe extraResources!)
+function findKoffiWin64Native() {
+  const pnpmDir = path.join(rootDir, 'node_modules', '.pnpm');
+  const candidates = [];
+  try {
+    const desktopReq = createRequire(path.join(rootDir, 'apps', 'desktop', 'package.json'));
+    const pkgPath = desktopReq.resolve('koffi/package.json');
+    const pkgDir = path.dirname(pkgPath);
+    candidates.push(path.join(pkgDir, 'build', 'koffi', 'win32_x64', 'koffi.node'));
+    try {
+      const koffiReq = createRequire(pkgPath);
+      const binPkg = koffiReq.resolve('@koromix/koffi-win32-x64/package.json');
+      candidates.push(path.join(path.dirname(binPkg), 'win32_x64', 'koffi.node'));
+    } catch {
+      // fallback to pnpm store scan below
+    }
+  } catch {
+    // fallback below
+  }
+  if (fs.existsSync(pnpmDir)) {
+    for (const entry of fs.readdirSync(pnpmDir)) {
+      if (entry.startsWith('@koromix+koffi-win32-x64@')) {
+        candidates.push(
+          path.join(pnpmDir, entry, 'node_modules', '@koromix', 'koffi-win32-x64', 'win32_x64', 'koffi.node')
+        );
+      }
+    }
+  }
+  const foundNode = candidates.find((p) => fs.existsSync(p));
+  if (!foundNode) {
+    throw new Error(`Could not locate Win64 precompiled koffi.node in: ${candidates.join(', ')}`);
+  }
+  let licensePath = null;
+  try {
+    const desktopReq = createRequire(path.join(rootDir, 'apps', 'desktop', 'package.json'));
+    const koffiDir = path.dirname(desktopReq.resolve('koffi/package.json'));
+    for (const lic of ['LICENSE.txt', 'LICENSE', 'LICENSE.md']) {
+      const full = path.join(koffiDir, lic);
+      if (fs.existsSync(full)) {
+        licensePath = full;
+        break;
+      }
+    }
+  } catch {
+    // non-fatal
+  }
+  return { foundNode, licensePath };
+}
+
+fs.rmSync(koffiStageDir, { recursive: true, force: true });
+fs.mkdirSync(path.join(koffiStageDir, 'win32_x64'), { recursive: true });
+const { foundNode: koffiNodeSrc, licensePath: koffiLicenseSrc } = findKoffiWin64Native();
+fs.copyFileSync(koffiNodeSrc, path.join(koffiStageDir, 'win32_x64', 'koffi.node'));
+if (koffiLicenseSrc) {
+  fs.copyFileSync(koffiLicenseSrc, path.join(koffiStageDir, 'LICENSE.txt'));
+}
+console.log(
+  `[pack] Staged Win64 MIT koffi.node (${(fs.statSync(koffiNodeSrc).size / 1024).toFixed(1)} KB) -> resources/koffi/win32_x64/koffi.node`
+);
 
 // 1. Generate original MeloHarbor golden mountain-beacon icon (.ico + .png)
 generateWindowsIcon(iconIco, iconPng);
@@ -62,6 +123,7 @@ const ebConfig = {
     { from: path.join(rootDir, 'apps/core-service/dist'), to: 'core-service' },
     { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer' },
     { from: path.join(rootDir, 'assets'), to: 'assets' },
+    { from: koffiStageDir, to: 'koffi' },
   ],
   win: {
     icon: iconIco,
@@ -111,6 +173,34 @@ if (res.status !== 0) {
   console.error(`[pack] electron-builder failed with exit code ${res.status}`);
   process.exit(res.status ?? 1);
 }
+
+// 4b. Verify strict packaging invariants: koffi.node present & ZERO bundled ffmpeg/ffprobe/mpv CLI binaries!
+// Note: Electron ships Chromium's own LGPL media runtime `ffmpeg.dll` at the top level; we strictly prohibit
+// any `ffmpeg.exe` / `ffprobe.exe` / `mpv.exe` anywhere and any ffmpeg/mpv/rubberband files under `resources/`.
+const unpackedDir = path.join(releaseDir, 'win-unpacked');
+const packedKoffi = path.join(unpackedDir, 'resources', 'koffi', 'win32_x64', 'koffi.node');
+if (!fs.existsSync(packedKoffi)) {
+  throw new Error(`Missing packaged Win64 koffi binary: ${packedKoffi}`);
+}
+const forbiddenBinaries = [];
+const walkCheck = (dir, insideResources = false) => {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    const inRes = insideResources || entry.name.toLowerCase() === 'resources';
+    if (entry.isDirectory()) {
+      walkCheck(full, inRes);
+    } else if (/^(ffmpeg|ffprobe|mpv)\.exe$/i.test(entry.name)) {
+      forbiddenBinaries.push(full);
+    } else if (inRes && /(ffmpeg|ffprobe|mpv|rubberband)/i.test(entry.name)) {
+      forbiddenBinaries.push(full);
+    }
+  }
+};
+if (fs.existsSync(unpackedDir)) walkCheck(unpackedDir, false);
+if (forbiddenBinaries.length > 0) {
+  throw new Error(`License isolation violation! Forbidden binaries found: ${forbiddenBinaries.join(', ')}`);
+}
+console.log('[pack] Verified koffi.node bundled & external ffmpeg/ffprobe/mpv binary count = 0');
 
 // 5. Compute SHA-256 verification report for all three deliverables
 const artifacts = [

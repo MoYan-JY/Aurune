@@ -13,7 +13,7 @@ await Promise.all([
     target: 'node22',
     format: 'cjs',
     sourcemap: true,
-    external: ['electron', 'node:*'],
+    external: ['electron', 'node:*', 'koffi'],
   }),
   esbuild.build({
     entryPoints: [path.join(__dirname, 'src/preload.ts')],

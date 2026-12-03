@@ -125,6 +125,7 @@ export interface NativeIntegrationCallbacks {
   onToggleMiniCapsule: () => void;
   onToggleDesktopLyrics: () => void;
   onToggleDesktopLyricsLock: () => void;
+  onToggleWallpaper: () => void;
   onQuit: () => void;
   onSystemResume: () => void;
   onSystemSuspend: () => void;
@@ -135,6 +136,7 @@ export class WindowsNativeController {
   private readonly callbacks: NativeIntegrationCallbacks;
   private isPlaying = false;
   private desktopLyricsLocked = true;
+  private wallpaperActive = false;
   private readonly appIcon: Electron.NativeImage;
   private readonly iconPrev: Electron.NativeImage;
   private readonly iconPlay: Electron.NativeImage;
@@ -184,6 +186,10 @@ export class WindowsNativeController {
         label: this.desktopLyricsLocked ? '解锁桌面歌词（允许拖动）' : '锁定桌面歌词（鼠标穿透）',
         click: () => this.callbacks.onToggleDesktopLyricsLock(),
       },
+      {
+        label: this.wallpaperActive ? '退出动态歌词壁纸模式 (Ctrl+Alt+W)' : '开启动态歌词壁纸模式 (Ctrl+Alt+W)',
+        click: () => this.callbacks.onToggleWallpaper(),
+      },
       { type: 'separator' },
       { label: '退出音栈 MeloHarbor', click: () => this.callbacks.onQuit() },
     ]);
@@ -222,6 +228,11 @@ export class WindowsNativeController {
     this.refreshTrayMenu();
   }
 
+  public setWallpaperActiveState(active: boolean): void {
+    this.wallpaperActive = active;
+    this.refreshTrayMenu();
+  }
+
   public registerGlobalHotkeys(enabled: boolean): void {
     globalShortcut.unregisterAll();
     if (!enabled) return;
@@ -236,6 +247,7 @@ export class WindowsNativeController {
     safeReg('MediaNextTrack', () => this.callbacks.onPlaybackCommand('next'));
     safeReg('MediaPreviousTrack', () => this.callbacks.onPlaybackCommand('prev'));
     safeReg('CommandOrControl+Alt+L', () => this.callbacks.onToggleDesktopLyricsLock());
+    safeReg('CommandOrControl+Alt+W', () => this.callbacks.onToggleWallpaper());
   }
 
   public attachPowerMonitor(): void {

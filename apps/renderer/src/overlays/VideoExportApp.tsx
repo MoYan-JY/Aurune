@@ -1,0 +1,198 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { ParsedLyrics, StartidePreset, VideoAspectRatio } from '@meloharbor/shared';
+import { PlaybackClock } from '../audio/playbackClock';
+import { StageHostCanvas } from '../stage/StageHostCanvas';
+
+export interface VideoExportInitConfig {
+  width: number;
+  height: number;
+  stageMode: StartidePreset;
+  aspectRatio: VideoAspectRatio;
+  transparentBg: boolean;
+  showSafeGuides: boolean;
+  themeAccent: string;
+  track: {
+    title: string;
+    artist: string;
+    album: string;
+    coverUrl: string | null;
+    lines: Array<{
+      startMs: number;
+      endMs?: number;
+      text: string;
+      translation?: string;
+      isChorus?: boolean;
+    }>;
+  };
+}
+
+declare global {
+  interface Window {
+    __mhInitVideoExport?: (cfg: VideoExportInitConfig) => Promise<boolean> | void;
+    __mhRenderExportFrame?: (clockMs: number) => Promise<boolean> | void;
+  }
+}
+
+/**
+ * Deterministic Frame-Driven PV Renderer (T3.2 Offscreen Window `#video-export`):
+ * - Reuses Sprint 1's `StageHostCanvas` (all 19 stage modes) fed by a dedicated deterministic
+ *   `PlaybackClock` (`playing = false`, driven purely by `exportClockMs`), detached from wall-clock RAF.
+ * - Supports 16:9 / 9:16 (with Douyin & Xiaohongshu safe-area overlay) / 1:1 compositions.
+ * - Supports true straight-alpha transparent background for ProRes 4444 MOV / VP9 Alpha WebM.
+ */
+export const VideoExportApp: React.FC = () => {
+  const [cfg, setCfg] = useState<VideoExportInitConfig | null>(null);
+  const [exportClockMs, setExportClockMs] = useState(0);
+  const exportClockRef = useRef<PlaybackClock>(new PlaybackClock());
+
+  useEffect(() => {
+    document.documentElement.style.background = 'transparent';
+    document.body.style.background = 'transparent';
+    document.body.classList.remove('mh-booting');
+    const splash = document.getElementById('mh-boot-splash');
+    if (splash) splash.remove();
+
+    window.__mhInitVideoExport = async (nextCfg) => {
+      exportClockRef.current.update(0, 600, false);
+      setCfg(nextCfg);
+      setExportClockMs(0);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return true;
+    };
+
+    window.__mhRenderExportFrame = async (clockMs) => {
+      const safeMs = Number.isFinite(clockMs) && clockMs >= 0 ? clockMs : 0;
+      exportClockRef.current.update(safeMs / 1000, 600, false);
+      setExportClockMs(safeMs);
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      return true;
+    };
+
+    return () => {
+      delete window.__mhInitVideoExport;
+      delete window.__mhRenderExportFrame;
+    };
+  }, []);
+
+  const parsedLyrics: ParsedLyrics | null = useMemo(() => {
+    if (!cfg) return null;
+    return {
+      format: 'lrc',
+      offsetMs: 0,
+      lines: cfg.track.lines.map((line) => ({
+        startMs: line.startMs,
+        endMs: line.endMs ?? line.startMs + 4000,
+        text: line.text,
+        translation: line.translation,
+        isChorus: line.isChorus,
+      })),
+    };
+  }, [cfg]);
+
+  const activeLine = useMemo(() => {
+    if (!cfg) return null;
+    let found: VideoExportInitConfig['track']['lines'][number] | null = null;
+    for (const line of cfg.track.lines) {
+      if (line.startMs <= exportClockMs) found = line;
+      else break;
+    }
+    return found;
+  }, [cfg, exportClockMs]);
+
+  if (!cfg) {
+    return (
+      <div
+        data-testid="video-export-surface"
+        style={{ width: '100vw', height: '100vh', background: 'transparent' }}
+      />
+    );
+  }
+
+  return (
+    <div
+      data-testid="video-export-surface"
+      data-clock-ms={exportClockMs}
+      style={{
+        position: 'relative',
+        width: '100vw',
+        height: '100vh',
+        overflow: 'hidden',
+        background: cfg.transparentBg
+          ? 'transparent'
+          : 'radial-gradient(circle at 50% 42%, #18140d 0%, #080705 58%, #020203 100%)',
+      }}
+    >
+      <StageHostCanvas
+        surface="video_export"
+        modeId={cfg.stageMode}
+        active={true}
+        showLyrics={true}
+        particlesEnabled={!cfg.transparentBg}
+        transparentBg={cfg.transparentBg}
+        motion={0.85}
+        qualityTier="ultra"
+        coverImageUrl={cfg.track.coverUrl ?? ''}
+        themeAccent={cfg.themeAccent || '#e6c37a'}
+        clock={exportClockRef.current}
+        chorusActive={Boolean(activeLine?.isChorus)}
+        overrideLyrics={parsedLyrics}
+        overrideTrack={{
+          title: cfg.track.title,
+          artist: cfg.track.artist,
+          album: cfg.track.album,
+        }}
+      />
+
+      {/* Subtle Track Header & Brand Watermark respecting 9:16 Safe Area */}
+      <div
+        style={{
+          position: 'absolute',
+          top: cfg.aspectRatio === '9:16' ? '11%' : '6%',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          fontSize: cfg.aspectRatio === '9:16' ? 22 : 18,
+          fontWeight: 500,
+          letterSpacing: '0.06em',
+          color: cfg.themeAccent || '#e6c37a',
+          opacity: 0.78,
+          textShadow: '0 2px 14px rgba(0,0,0,0.65)',
+          whiteSpace: 'nowrap',
+          pointerEvents: 'none',
+        }}
+      >
+        {cfg.track.title} · {cfg.track.artist}
+      </div>
+
+      <div
+        style={{
+          position: 'absolute',
+          bottom: cfg.aspectRatio === '9:16' ? '16%' : '5%',
+          left: '50%',
+          transform: 'translateX(-50%)',
+          fontSize: 15,
+          letterSpacing: '0.2em',
+          color: 'rgba(245, 240, 230, 0.56)',
+          pointerEvents: 'none',
+        }}
+      >
+        MELOHARBOR · 音栈空间声场
+      </div>
+
+      {/* E7 9:16 Douyin / Xiaohongshu Safe-Area Overlay Guides */}
+      {cfg.showSafeGuides && cfg.aspectRatio === '9:16' && (
+        <div
+          style={{
+            position: 'absolute',
+            left: '6%',
+            top: '11%',
+            width: '76%',
+            height: '67%',
+            border: '2px dashed rgba(230, 195, 122, 0.36)',
+            borderRadius: 14,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+    </div>
+  );
+};

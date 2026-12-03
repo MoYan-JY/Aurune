@@ -25,7 +25,15 @@ import type {
   TrackBeatGrid,
   TrackLyricPrefs,
   TrackMoodTheme,
+  DisplayTopologyInfo,
+  StageGatewaySettings,
+  StageGatewayStatus,
+  StageLiveStatePayload,
+  VideoExportCapabilities,
+  VideoExportRequest,
+  VideoExportResult,
   WallpaperEngineItem,
+  WallpaperRuntimeStatus,
 } from './types.js';
 
 export interface CoreRpcRequest {
@@ -224,6 +232,27 @@ export interface MeloHarborBridge {
     command: 'play' | 'pause' | 'seek' | 'stop',
     value?: number
   ) => Promise<HiFiRuntimeStatus>;
+
+  // Sprint 3 (T3.1 / T3.2 / T3.3): Dynamic Wallpaper Mode, Dual-Channel Video Export & Stage Gateway
+  wallpaperGetDisplays: () => Promise<DisplayTopologyInfo[]>;
+  wallpaperGetStatus: () => Promise<WallpaperRuntimeStatus>;
+  wallpaperEnable: (options?: { displayId?: number | null; skipConfirm?: boolean }) => Promise<WallpaperRuntimeStatus>;
+  wallpaperDisable: () => Promise<WallpaperRuntimeStatus>;
+
+  videoExportGetCapabilities: () => Promise<VideoExportCapabilities>;
+  videoExportStart: (request: VideoExportRequest) => Promise<VideoExportResult>;
+  videoExportCancel: (jobId?: string) => Promise<{ cancelled: boolean }>;
+  videoExportSaveFastMp4: (params: {
+    bytes: Uint8Array;
+    durationSec: number;
+    defaultFileName: string;
+    explicitPath?: string;
+  }) => Promise<VideoExportResult>;
+
+  stageGatewayGetStatus: () => Promise<StageGatewayStatus>;
+  stageGatewayConfigure: (patch: Partial<StageGatewaySettings>) => Promise<StageGatewayStatus>;
+  stageGatewayPublishState: (state: StageLiveStatePayload) => void;
+  stageGatewayRotateCode: () => Promise<StageGatewayStatus>;
 
   // Event Subscriptions
   onEvent: (channel: string, listener: (payload: unknown) => void) => () => void;
