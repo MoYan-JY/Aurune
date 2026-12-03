@@ -755,8 +755,8 @@ async function run() {
   await win.keyboard.press('Escape');
   await win.waitForTimeout(450);
   await win.screenshot({ path: path.join(screenshotDir, '14-max-lyric-size-140.png') });
-  // Restore default 54px before restart persistence check
-  await win.evaluate(() => window.meloharbor.updateSettings({ visual: { lyricSize: 54 } }));
+  // Restore default 62px before restart persistence check
+  await win.evaluate(() => window.meloharbor.updateSettings({ visual: { lyricSize: 62 } }));
   await win.waitForTimeout(200);
   console.log('[E2E] PASS 5c: Sprint 3 Creative Studio Video Tab (9:16/16:9), Wallpaper Multi-Display (koffi), Stage Gateway QR/OBS & 140px Max Lyric Size');
 
