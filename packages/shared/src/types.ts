@@ -566,6 +566,8 @@ export interface VideoExportRequest {
   transparentBg: boolean;
   showSafeGuides: boolean;
   includeAudio: boolean;
+  selectedLineIndices?: number[];
+  lyricOffsetMs?: number;
   themeAccent?: string;
   outputPath?: string;
 }

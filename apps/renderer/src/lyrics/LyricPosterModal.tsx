@@ -79,6 +79,7 @@ export const LyricPosterModal: React.FC = () => {
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const activeVideoRef = usePlayerStore((s) => s.activeVideoElementRef);
   const settings = usePlayerStore((s) => s.settings);
+  const trackLyricOffsetMs = usePlayerStore((s) => s.trackLyricOffsetMs);
   const loopA = usePlayerStore((s) => s.loopA);
   const loopB = usePlayerStore((s) => s.loopB);
   const durationSec = usePlayerStore((s) => s.durationSec);
@@ -105,6 +106,8 @@ export const LyricPosterModal: React.FC = () => {
   );
   const [startSec, setStartSec] = useState<number>(0);
   const [endSec, setEndSec] = useState<number>(12);
+  const [selectedPvIndices, setSelectedPvIndices] = useState<number[]>([]);
+  const lastPvClickIdxRef = useRef<number | null>(null);
   const [includeAudio, setIncludeAudio] = useState<boolean>(false);
   const [showSafeGuides, setShowSafeGuides] = useState<boolean>(true);
   const [exporting, setExporting] = useState<boolean>(false);
@@ -112,6 +115,55 @@ export const LyricPosterModal: React.FC = () => {
   const channelACancelRef = useRef(false);
 
   const lines = lyrics?.lines ?? [];
+  const totalLyricOffsetMs =
+    (lyrics?.offsetMs ?? 0) + (settings.visual.lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0);
+  const safeTrackDurationSec = Math.max(
+    8,
+    Math.ceil(durationSec || (currentTrack?.durationMs ? currentTrack.durationMs / 1000 : 30))
+  );
+
+  const syncRangeFromPvSelection = (nextIndices: number[]) => {
+    if (nextIndices.length === 0 || lines.length === 0) return;
+    const sorted = [...nextIndices].sort((a, b) => a - b);
+    const first = lines[sorted[0]];
+    const lastIdx = sorted[sorted.length - 1];
+    const last = lines[lastIdx];
+    if (!first || !last) return;
+    const sSec = Math.max(0, Number(((first.startMs + totalLyricOffsetMs) / 1000).toFixed(2)));
+    const nextLine = lastIdx + 1 < lines.length ? lines[lastIdx + 1] : null;
+    const lastEndMs =
+      typeof last.endMs === 'number' && last.endMs > last.startMs + 120
+        ? last.endMs
+        : nextLine && nextLine.startMs > last.startMs
+          ? nextLine.startMs
+          : last.startMs + 4000;
+    const rawEndSec = Number(((lastEndMs + totalLyricOffsetMs) / 1000).toFixed(2));
+    const eSec = Math.min(safeTrackDurationSec, Math.max(sSec + 1, rawEndSec));
+    setStartSec(sSec);
+    setEndSec(Number(eSec.toFixed(2)));
+  };
+
+  const togglePvLyricIndex = (idx: number, shiftKey: boolean) => {
+    setSelectedPvIndices((prev) => {
+      let next: number[];
+      if (shiftKey && lastPvClickIdxRef.current !== null) {
+        const lo = Math.min(lastPvClickIdxRef.current, idx);
+        const hi = Math.max(lastPvClickIdxRef.current, idx);
+        const set = new Set(prev);
+        for (let k = lo; k <= hi; k++) set.add(k);
+        next = Array.from(set).sort((a, b) => a - b);
+      } else if (prev.includes(idx)) {
+        next = prev.filter((x) => x !== idx);
+      } else {
+        next = [...prev, idx].sort((a, b) => a - b);
+      }
+      lastPvClickIdxRef.current = idx;
+      if (next.length > 0) {
+        syncRangeFromPvSelection(next);
+      }
+      return next;
+    });
+  };
 
   useEffect(() => {
     if (!open) {
@@ -131,6 +183,8 @@ export const LyricPosterModal: React.FC = () => {
         : Math.min(safeDur, initStart + 15);
     setStartSec(initStart);
     setEndSec(Math.max(initStart + 3, initEnd));
+    setSelectedPvIndices([]);
+    lastPvClickIdxRef.current = null;
 
     if (lines.length > 0) {
       setSelectedIndices(lines.slice(0, Math.min(8, lines.length)).map((_, i) => i));
@@ -582,94 +636,124 @@ export const LyricPosterModal: React.FC = () => {
       recorder.onstop = () => resolve(new Blob(chunks, { type: pickedMime }));
     });
 
+    const pvEffectiveLines =
+      selectedPvIndices.length > 0
+        ? selectedPvIndices.map((idx) => lines[idx]).filter((l): l is (typeof lines)[number] => Boolean(l))
+        : lines;
+
     try {
       recorder.start(250);
+      let audioStartCtxTime = 0;
       if (audioSource && audioCtx) {
         if (audioCtx.state === 'suspended') {
           await audioCtx.resume();
         }
         const safeOffset = Math.max(0, Math.min(startSec, Math.max(0, audioBufferDuration - 0.1)));
-        audioSource.start(0, safeOffset, clipDur);
+        audioStartCtxTime = audioCtx.currentTime;
+        audioSource.start(audioStartCtxTime, safeOffset, clipDur);
       }
 
-      const frameIntervalMs = 1000 / fps;
       const started = performance.now();
-      for (let f = 0; f < totalFrames; f++) {
-        if (channelACancelRef.current) break;
-        const clockMs = (startSec + f / fps) * 1000;
-        const tSec = clockMs / 1000;
+      let renderedFrames = 0;
+      await new Promise<void>((resolve) => {
+        const drawStep = () => {
+          if (channelACancelRef.current) {
+            resolve();
+            return;
+          }
+          const elapsedSec =
+            audioAttached && audioCtx
+              ? Math.max(0, audioCtx.currentTime - audioStartCtxTime)
+              : (performance.now() - started) / 1000;
+          const clampedElapsed = Math.min(clipDur, elapsedSec);
+          const posMs = (startSec + clampedElapsed) * 1000;
+          const effectiveMs = posMs - totalLyricOffsetMs;
+          const tSec = posMs / 1000;
 
-        const bg = ctx.createRadialGradient(
-          width * 0.5,
-          height * 0.44,
-          width * 0.05,
-          width * 0.5,
-          height * 0.5,
-          Math.max(width, height) * 0.78
-        );
-        bg.addColorStop(0, '#18140d');
-        bg.addColorStop(0.55, '#080705');
-        bg.addColorStop(1, '#020203');
-        ctx.fillStyle = bg;
-        ctx.fillRect(0, 0, width, height);
+          const bg = ctx.createRadialGradient(
+            width * 0.5,
+            height * 0.44,
+            width * 0.05,
+            width * 0.5,
+            height * 0.5,
+            Math.max(width, height) * 0.78
+          );
+          bg.addColorStop(0, '#18140d');
+          bg.addColorStop(0.55, '#080705');
+          bg.addColorStop(1, '#020203');
+          ctx.fillStyle = bg;
+          ctx.fillRect(0, 0, width, height);
 
-        for (let i = 0; i < 140; i++) {
-          const ang = (i + 1) * 2.39996 + tSec * 0.16;
-          const rad = (0.12 + ((i * 59) % 100) / 115) * Math.min(width, height) * 0.6;
-          const px = width * 0.5 + Math.cos(ang) * rad * (aspectRatio === '16:9' ? 1.35 : 0.9);
-          const py = height * 0.5 + Math.sin(ang * 0.92) * rad;
-          ctx.fillStyle = i % 3 === 0 ? 'rgba(230,195,122,0.52)' : 'rgba(255,250,242,0.34)';
-          ctx.beginPath();
-          ctx.arc(px, py, 1.8, 0, Math.PI * 2);
-          ctx.fill();
-        }
+          for (let i = 0; i < 140; i++) {
+            const ang = (i + 1) * 2.39996 + tSec * 0.16;
+            const rad = (0.12 + ((i * 59) % 100) / 115) * Math.min(width, height) * 0.6;
+            const px = width * 0.5 + Math.cos(ang) * rad * (aspectRatio === '16:9' ? 1.35 : 0.9);
+            const py = height * 0.5 + Math.sin(ang * 0.92) * rad;
+            ctx.fillStyle = i % 3 === 0 ? 'rgba(230,195,122,0.52)' : 'rgba(255,250,242,0.34)';
+            ctx.beginPath();
+            ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
 
-        let activeIdx = -1;
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i].startMs <= clockMs) activeIdx = i;
-          else break;
-        }
-        const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
-        const nextLine = activeIdx + 1 >= 0 && activeIdx + 1 < lines.length ? lines[activeIdx + 1] : null;
-        const scale = Math.min(width, height) / 1080;
+          let activeIdx = -1;
+          for (let i = 0; i < pvEffectiveLines.length; i++) {
+            if (pvEffectiveLines[i].startMs <= effectiveMs) activeIdx = i;
+            else break;
+          }
+          const activeLine = activeIdx >= 0 ? pvEffectiveLines[activeIdx] : null;
+          const nextLine =
+            activeIdx + 1 >= 0 && activeIdx + 1 < pvEffectiveLines.length
+              ? pvEffectiveLines[activeIdx + 1]
+              : null;
+          const scale = Math.min(width, height) / 1080;
 
-        ctx.save();
-        ctx.textAlign = 'center';
-        ctx.fillStyle = 'rgba(230,195,122,0.78)';
-        ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-        ctx.fillText(
-          `${currentTrack?.title || '音栈'} · ${currentTrack?.artist || 'MeloHarbor'}`,
-          width * 0.5,
-          aspectRatio === '9:16' ? height * 0.14 : height * 0.12
-        );
-        ctx.fillStyle = '#fffdf8';
-        ctx.font = `600 ${Math.round(58 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-        ctx.fillText(activeLine?.text || currentTrack?.title || '音栈 MeloHarbor', width * 0.5, height * 0.5, width * 0.8);
-        if (nextLine) {
-          ctx.fillStyle = 'rgba(232,224,210,0.44)';
-          ctx.font = `400 ${Math.round(30 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-          ctx.fillText(nextLine.text, width * 0.5, height * 0.5 + Math.round(92 * scale), width * 0.78);
-        }
-        ctx.restore();
+          ctx.save();
+          ctx.textAlign = 'center';
+          ctx.fillStyle = 'rgba(230,195,122,0.78)';
+          ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+          ctx.fillText(
+            `${currentTrack?.title || '音栈'} · ${currentTrack?.artist || 'MeloHarbor'}`,
+            width * 0.5,
+            aspectRatio === '9:16' ? height * 0.14 : height * 0.12
+          );
+          ctx.fillStyle = '#fffdf8';
+          ctx.font = `600 ${Math.round(58 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+          ctx.fillText(
+            activeLine?.text || currentTrack?.title || '音栈 MeloHarbor',
+            width * 0.5,
+            height * 0.5,
+            width * 0.8
+          );
+          if (nextLine) {
+            ctx.fillStyle = 'rgba(232,224,210,0.44)';
+            ctx.font = `400 ${Math.round(30 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+            ctx.fillText(nextLine.text, width * 0.5, height * 0.5 + Math.round(92 * scale), width * 0.78);
+          }
+          ctx.restore();
 
-        if (f % 10 === 0 || f === totalFrames - 1) {
-          const pct = Math.min(96, Math.round(((f + 1) / totalFrames) * 100));
-          setExportProgress({
-            jobId: 'channel_a',
-            phase: 'rendering',
-            currentFrame: f + 1,
-            totalFrames,
-            percent: pct,
-            etaSec: Math.max(0, Math.round(((totalFrames - f) * frameIntervalMs) / 1000)),
-            encoderUsed: isMp4 ? 'mediarecorder_mp4_fast' : 'mediarecorder_webm_fast',
-            message: `通道 A 极速生成中：${f + 1} / ${totalFrames} 帧`,
-          });
-        }
+          renderedFrames += 1;
+          if (renderedFrames % 8 === 0 || elapsedSec >= clipDur) {
+            const pct = Math.min(96, Math.round((clampedElapsed / clipDur) * 100));
+            setExportProgress({
+              jobId: 'channel_a',
+              phase: 'rendering',
+              currentFrame: Math.min(totalFrames, Math.round(clampedElapsed * fps)),
+              totalFrames,
+              percent: pct,
+              etaSec: Math.max(0, Math.ceil(clipDur - clampedElapsed)),
+              encoderUsed: isMp4 ? 'mediarecorder_mp4_fast' : 'mediarecorder_webm_fast',
+              message: `通道 A 音画同步录制中：${clampedElapsed.toFixed(1)}s / ${clipDur.toFixed(1)}s`,
+            });
+          }
 
-        const targetPerf = started + (f + 1) * frameIntervalMs;
-        const waitMs = Math.max(4, Math.min(40, targetPerf - performance.now()));
-        await new Promise((r) => setTimeout(r, waitMs));
-      }
+          if (elapsedSec >= clipDur) {
+            resolve();
+          } else {
+            requestAnimationFrame(drawStep);
+          }
+        };
+        requestAnimationFrame(drawStep);
+      });
 
       recorder.stop();
     } finally {
@@ -770,6 +854,8 @@ export const LyricPosterModal: React.FC = () => {
       startSec,
       endSec,
       includeAudio,
+      selectedLineIndices: selectedPvIndices.length > 0 ? selectedPvIndices : undefined,
+      lyricOffsetMs: totalLyricOffsetMs,
       transparentBg: format === 'mov_alpha' || format === 'webm_alpha',
       showSafeGuides,
       themeAccent: '#e6c37a',
@@ -792,8 +878,14 @@ export const LyricPosterModal: React.FC = () => {
   };
 
   const previewMeta = resolvePreviewAspectSize(aspectRatio);
+  const pvFirstInRange = lines.find(
+    (l) => l.startMs + totalLyricOffsetMs >= startSec * 1000 - 200
+  );
   const previewLineText =
-    lines[0]?.text || currentTrack?.title || '音栈 MeloHarbor · 星港歌词 PV';
+    (selectedPvIndices.length > 0 ? lines[selectedPvIndices[0]]?.text : pvFirstInRange?.text) ||
+    lines[0]?.text ||
+    currentTrack?.title ||
+    '音栈 MeloHarbor · 星港歌词 PV';
 
   return (
     <div
@@ -1032,9 +1124,131 @@ export const LyricPosterModal: React.FC = () => {
             }}
           >
             {/* Left controls */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
               {/* E7 Aspect Ratio */}
               <MicroGuideCard guideKey="video_export" compact />
+
+              {/* Dynamic PV Lyric Selection (front-and-center, auto-aligns clip start/end & 1:1 A/V sync) */}
+              <div
+                data-testid="pv-lyric-selector"
+                style={{
+                  padding: 11,
+                  borderRadius: 14,
+                  background: 'rgba(255,255,255,0.04)',
+                  border: '1px solid rgba(255,255,255,0.09)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 7,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                    {selectedPvIndices.length > 0
+                      ? `歌词片段选择（已选 ${selectedPvIndices.length} 句 · 已自动对齐时间）`
+                      : '歌词片段选择（点选歌词自动对齐起止时间，支持 Shift 连选）'}
+                  </span>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    <button
+                      data-testid="pv-lyrics-select-chorus"
+                      className="mh-btn"
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      disabled={lines.length === 0}
+                      onClick={() => {
+                        const chorusIdx = lines
+                          .map((l, idx) => (l.isChorus ? idx : -1))
+                          .filter((idx) => idx >= 0);
+                        const pick =
+                          chorusIdx.length >= 2
+                            ? chorusIdx.slice(0, 8)
+                            : lines.slice(0, Math.min(6, lines.length)).map((_, i) => i);
+                        setSelectedPvIndices(pick);
+                        syncRangeFromPvSelection(pick);
+                      }}
+                    >
+                      高潮 / 前6句
+                    </button>
+                    <button
+                      data-testid="pv-lyrics-select-all"
+                      className="mh-btn"
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      disabled={lines.length === 0}
+                      onClick={() => {
+                        const all = lines.map((_, i) => i);
+                        setSelectedPvIndices(all);
+                        syncRangeFromPvSelection(all);
+                      }}
+                    >
+                      全选整首
+                    </button>
+                    <button
+                      data-testid="pv-lyrics-clear"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      disabled={selectedPvIndices.length === 0}
+                      onClick={() => {
+                        setSelectedPvIndices([]);
+                        lastPvClickIdxRef.current = null;
+                      }}
+                    >
+                      清空（按秒数）
+                    </button>
+                  </div>
+                </div>
+
+                <div style={{ maxHeight: 132, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {lines.length === 0 ? (
+                    <div style={{ fontSize: 11.5, color: 'var(--mh-text-muted)', padding: '6px 4px' }}>
+                      当前曲目暂未加载带时间戳歌词，将按起止秒数导出曲名空间 PV。
+                    </div>
+                  ) : (
+                    lines.map((l, i) => {
+                      const picked = selectedPvIndices.includes(i);
+                      const effectiveStartMs = Math.max(0, l.startMs + totalLyricOffsetMs);
+                      const inTimeWindow =
+                        selectedPvIndices.length === 0 &&
+                        effectiveStartMs >= startSec * 1000 - 150 &&
+                        effectiveStartMs <= endSec * 1000 + 150;
+                      return (
+                        <button
+                          key={`${l.startMs}_${i}`}
+                          data-testid={`pv-lyric-row-${i}`}
+                          data-selected={picked ? 'true' : 'false'}
+                          onClick={(e) => togglePvLyricIndex(i, e.shiftKey)}
+                          className={`mh-btn ${picked ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{
+                            justifyContent: 'flex-start',
+                            textAlign: 'left',
+                            padding: '5px 10px',
+                            fontSize: 12,
+                            gap: 8,
+                            border: picked
+                              ? undefined
+                              : inTimeWindow
+                                ? '1px solid rgba(var(--mh-accent-rgb), 0.22)'
+                                : '1px solid transparent',
+                          }}
+                        >
+                          <span style={{ opacity: 0.5, fontSize: 10.5, minWidth: 20 }}>{i + 1}</span>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontFamily: 'monospace',
+                              color: picked ? 'var(--mh-accent)' : 'rgba(235,228,214,0.58)',
+                              minWidth: 38,
+                            }}
+                          >
+                            {formatLyricMmSs(effectiveStartMs)}
+                          </span>
+                          <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {l.text}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+
               <div
                 style={{
                   padding: 12,
@@ -1224,7 +1438,9 @@ export const LyricPosterModal: React.FC = () => {
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--mh-mist)' }}>
                   片段起点 (秒)
                   <input
+                    data-testid="export-start-sec"
                     type="number"
+                    step="0.1"
                     min={0}
                     max={Math.max(10, Math.round(durationSec || 600))}
                     value={startSec}
@@ -1243,7 +1459,9 @@ export const LyricPosterModal: React.FC = () => {
                 <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--mh-mist)' }}>
                   片段终点 (秒)
                   <input
+                    data-testid="export-end-sec"
                     type="number"
+                    step="0.1"
                     min={1}
                     max={Math.max(10, Math.round(durationSec || 600))}
                     value={endSec}
@@ -1348,7 +1566,7 @@ export const LyricPosterModal: React.FC = () => {
             </div>
 
             {/* Right Live Composition Preview + CTA */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center', position: 'sticky', top: 0 }}>
               <div
                 style={{
                   width: '100%',
@@ -1435,10 +1653,12 @@ export const LyricPosterModal: React.FC = () => {
                 <div
                   data-testid="video-export-audio-badge"
                   data-include-audio={includeAudio ? 'true' : 'false'}
-                  style={{ fontSize: 11, color: 'var(--mh-mist)', display: 'flex', alignItems: 'center', gap: 6 }}
+                  data-selected-lyric-count={selectedPvIndices.length}
+                  style={{ fontSize: 11, color: 'var(--mh-mist)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', justifyContent: 'center' }}
                 >
                   <ShieldCheck size={12} color="#e6c37a" />
-                  {previewMeta.label} · {fps}fps · {Math.max(1, endSec - startSec)}s ·{' '}
+                  {previewMeta.label} · {fps}fps · {Number(Math.max(1, endSec - startSec).toFixed(1))}s
+                  {selectedPvIndices.length > 0 ? ` · 已选 ${selectedPvIndices.length} 句` : ''} ·{' '}
                   <span style={{ color: includeAudio ? 'var(--mh-accent-soft)' : 'rgba(235,228,214,0.72)' }}>
                     {includeAudio ? '含对应音频' : '纯画面无声'}
                   </span>

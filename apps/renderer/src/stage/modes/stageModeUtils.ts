@@ -57,6 +57,7 @@ export function resolveLyricTimeline(params: {
   globalOffsetMs: number;
   trackOffsetMs: number;
   simElapsedSec: number;
+  surface?: StageSurfaceKind;
 }): {
   lines: LyricLine[];
   activeIdx: number;
@@ -72,12 +73,15 @@ export function resolveLyricTimeline(params: {
 
   let posSec: number;
   let offsetTotalMs = activeLyrics?.offsetMs ?? 0;
-  if (params.overrideLyrics) {
+  const useWorkbenchSim = Boolean(params.overrideLyrics) && params.surface !== 'video_export';
+  if (useWorkbenchSim) {
     const loopSec = Math.max(5, ((lines[lines.length - 1]?.endMs ?? 12000) + 1200) / 1000);
     posSec = (params.simElapsedSec * 0.85) % loopSec;
   } else {
     posSec = params.clock.getTimeSec();
-    offsetTotalMs += params.globalOffsetMs + params.trackOffsetMs;
+    if (!params.overrideLyrics) {
+      offsetTotalMs += params.globalOffsetMs + params.trackOffsetMs;
+    }
   }
 
   const effectiveMs = posSec * 1000 - offsetTotalMs;
@@ -86,7 +90,7 @@ export function resolveLyricTimeline(params: {
     if (lines[i].startMs <= effectiveMs) activeIdx = i;
     else break;
   }
-  if (params.overrideLyrics && activeIdx < 0) activeIdx = 0;
+  if (useWorkbenchSim && activeIdx < 0) activeIdx = 0;
 
   let lineProgress = 0;
   if (activeIdx >= 0) {

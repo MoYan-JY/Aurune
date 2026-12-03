@@ -1403,14 +1403,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
     const startTs = performance.now();
 
-    const animate = (now: number) => {
-      rafId = requestAnimationFrame(animate);
-      if (qualityTier === 'still' && lastRender > 0) return;
-      if (now - lastRender < minFrameMs) return;
-      const dt = Math.min(0.05, Math.max(0.008, (now - (lastRender || now)) / 1000));
-      lastRender = now;
-
-      const t = (now - startTs) / 1000;
+    const renderFrame = (t: number, dt: number) => {
       const {
         preset: wantPreset,
         showLyricsIn3D: wantLyrics,
@@ -1795,9 +1788,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               album: customTrack.album ?? '视觉调参实验台',
             }
           : storeTrack;
-        const positionSec = customLyrics
-          ? (t * 0.65) % Math.max(4, ((customLyrics.lines[customLyrics.lines.length - 1]?.endMs ?? 12000) + 1500) / 1000)
-          : activeClock.getTimeSec();
+        const isVideoExport = propsRef.current.surface === 'video_export';
+        const positionSec =
+          customLyrics && !isVideoExport
+            ? (t * 0.65) % Math.max(4, ((customLyrics.lines[customLyrics.lines.length - 1]?.endMs ?? 12000) + 1500) / 1000)
+            : activeClock.getTimeSec();
         const offsetTotal =
           (lyrics?.offsetMs ?? 0) +
           (customLyrics ? 0 : settings.visual.lyricOffsetMs + trackLyricOffsetMs);
@@ -2345,10 +2340,34 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       renderer.render(scene, camera);
     };
 
-    rafId = requestAnimationFrame(animate);
+    const animate = (now: number) => {
+      rafId = requestAnimationFrame(animate);
+      if (propsRef.current.surface === 'video_export') return;
+      if (qualityTier === 'still' && lastRender > 0) return;
+      if (now - lastRender < minFrameMs) return;
+      const dt = Math.min(0.05, Math.max(0.008, (now - (lastRender || now)) / 1000));
+      lastRender = now;
+      renderFrame((now - startTs) / 1000, dt);
+    };
+
+    const onExportRenderFrame = (ev: Event) => {
+      if (propsRef.current.surface !== 'video_export') return;
+      const detail = (ev as CustomEvent<{ clockMs?: number; fps?: number }>).detail;
+      const clockSec = Math.max(0, Number(detail?.clockMs ?? 0) / 1000);
+      const exportFps = Math.max(15, Number(detail?.fps ?? 60));
+      renderFrame(clockSec, 1 / exportFps);
+    };
+    window.addEventListener('meloharbor:exportRenderFrame', onExportRenderFrame);
+
+    if (propsRef.current.surface === 'video_export') {
+      renderFrame(propsRef.current.clock.getTimeSec(), 1 / 60);
+    } else {
+      rafId = requestAnimationFrame(animate);
+    }
 
     return () => {
       cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportRenderFrame);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerdown', onPointerDown);
       window.removeEventListener('pointerup', onPointerUp);
