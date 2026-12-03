@@ -155,9 +155,9 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
 
       const lines = timeline.lines;
       const baseFontPx = Math.round(
-        Math.max(24, Math.min(54, (st.settings.visual.lyricSize || 44) * 0.88 * (p.tuning.fontScale ?? 1)))
+        Math.max(24, Math.min(122, (st.settings.visual.lyricSize || 54) * 1.04 * (p.tuning.fontScale ?? 1)))
       );
-      const rowSpacing = Math.max(76, baseFontPx * 2.05);
+      const rowSpacing = Math.max(82, baseFontPx * 2.15);
 
       if (lines.length === 0) {
         const title = p.overrideTrack?.title || st.currentTrack?.title || '流光叠影';
