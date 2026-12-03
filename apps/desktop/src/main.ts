@@ -49,6 +49,8 @@ import { WindowsNativeController } from './windows-native.js';
 import { HiFiMpvController } from './hifi-engine.js';
 import { WallpaperModeController } from './wallpaper-mode.js';
 import { VideoExportController, saveFastMp4WithDurationFix } from './video-export.js';
+import { AudioTranscodeCache } from './transcode.js';
+import { MeloModManager } from './melomod-loader.js';
 
 // Register privileged custom protocol BEFORE app.whenReady()
 protocol.registerSchemesAsPrivileged([
@@ -115,6 +117,8 @@ let nativeCtrl: WindowsNativeController;
 let hifiCtrl: HiFiMpvController;
 let wallpaperCtrl: WallpaperModeController;
 let videoExportCtrl: VideoExportController;
+let transcodeCache: AudioTranscodeCache;
+let meloModMgr: MeloModManager;
 let coreProc: UtilityProcess | null = null;
 let coreReadyPromise: Promise<void> | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -209,6 +213,13 @@ async function handleReverseCoreRpc(method: string, params: Record<string, unkno
       return true;
     case 'vault:getAiKey':
       return vault.getAiApiKey();
+    case 'vault:getSyncToken':
+      return vault.getSyncAuthToken();
+    case 'vault:setSyncToken':
+      vault.setSyncAuthToken(String(params.token ?? ''));
+      return true;
+    case 'vault:hasSyncToken':
+      return vault.hasSyncAuthToken();
     case 'net:fetch': {
       const url = String(params.url || '');
       const method = String(params.method || 'GET');
@@ -801,12 +812,13 @@ function registerIpcHandlers(): void {
 
     const filtersMap: Record<string, Electron.FileFilter[]> = {
       audio: [
-        { name: '音频文件', extensions: ['flac', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff'] },
+        { name: '音频文件', extensions: ['flac', 'wav', 'mp3', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'ape', 'alac', 'aiff'] },
       ],
       image: [{ name: '背景图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp'] }],
       cover: [{ name: '专辑封面图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
       video: [{ name: '循环视频背景', extensions: ['mp4', 'm4v', 'mov', 'webm'] }],
       meloscene: [{ name: '音栈场景包', extensions: ['meloscene', 'json'] }],
+      melomod: [{ name: 'MeloMod 视觉主题包', extensions: ['json', 'melomod'] }],
     };
 
     const r = await dialog.showOpenDialog(mainWindow, {
@@ -1300,6 +1312,106 @@ function registerIpcHandlers(): void {
       // ignore transient core restarts
     });
   });
+
+  // Sprint 4 (v2.0.0): Provider Reliability, Navidrome NAS, Transcode Fallback, Song Notes, Wrapped, Batch Enrich, Sync & MeloMod
+  proxy('provider:runDiagnostics', 'provider:runDiagnostics');
+  proxy('provider:getCooldowns', 'provider:getCooldowns');
+  proxy('navidrome:getStatus', 'navidrome:getStatus');
+  proxy('navidrome:configure', 'navidrome:configure', (config) => ({ config }));
+  proxy('navidrome:sync', 'navidrome:sync');
+  proxy('navidrome:disconnect', 'navidrome:disconnect');
+
+  ipcMain.handle('audio:transcodeFallback', async (_ev, trackId: string) => {
+    const [settings, info] = await Promise.all([
+      callCore<AppSettings>('settings:get'),
+      callCore<{ filePath: string | null }>('track:getLocalFilePath', { trackId }),
+    ]);
+    if (!info?.filePath) {
+      return { ok: false, error: '当前曲目非本地文件或路径已缺失，无法执行本地转码兜底' };
+    }
+    const res = await transcodeCache.transcodeForPlayback(
+      info.filePath,
+      settings.audio.ffmpegPath || null
+    );
+    if (res.ok && res.outputPath) {
+      allowLocalFile(protocolPolicy, res.outputPath);
+      return {
+        ...res,
+        url: buildLocalMediaUrl(res.outputPath, protocolPolicy.capabilityToken),
+      };
+    }
+    return res;
+  });
+
+  proxy('notes:list', 'notes:list', (trackId) => ({ trackId }));
+  proxy('notes:add', 'notes:add', (params) => (params as Record<string, unknown>) ?? {});
+  proxy('notes:update', 'notes:update', (noteId, patch) => ({
+    noteId,
+    ...((patch as Record<string, unknown>) ?? {}),
+  }));
+  proxy('notes:delete', 'notes:delete', (noteId) => ({ noteId }));
+
+  ipcMain.handle('notes:exportMarkdown', async (_ev, trackId?: string) => {
+    const res = await callCore<{ markdown: string }>('notes:exportMarkdown', { trackId });
+    const markdown = res?.markdown || '';
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { saved: false, markdown };
+    }
+    const pick = await dialog.showSaveDialog(mainWindow, {
+      title: '导出音栈听歌日记 (Markdown)',
+      defaultPath: `音栈听歌日记-${new Date().toISOString().slice(0, 10)}.md`,
+      filters: [{ name: 'Markdown 日记', extensions: ['md'] }],
+    });
+    if (pick.canceled || !pick.filePath) {
+      return { saved: false, markdown };
+    }
+    fs.writeFileSync(pick.filePath, markdown, 'utf8');
+    return { saved: true, filePath: pick.filePath, markdown };
+  });
+
+  proxy('wrapped:getSummary', 'wrapped:getSummary', (period) => ({ period }));
+
+  proxy('batchEnrich:preview', 'batchEnrich:preview');
+  proxy('batchEnrich:start', 'batchEnrich:start', (options) => ({ options }));
+  proxy('batchEnrich:cancel', 'batchEnrich:cancel');
+
+  proxy('sync:getStatus', 'sync:getStatus');
+  proxy('sync:configure', 'sync:configure', (patch) => ({ patch }));
+  proxy('sync:runNow', 'sync:runNow');
+
+  ipcMain.handle('melomod:list', () => meloModMgr.list());
+  ipcMain.handle('melomod:import', async (_ev, explicitPath?: string) => {
+    let targetPath = explicitPath;
+    if (!targetPath && mainWindow && !mainWindow.isDestroyed()) {
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '导入 MeloMod 视觉主题包 (melomod.json)',
+        properties: ['openFile'],
+        filters: [{ name: 'MeloMod 视觉主题清单', extensions: ['json', 'melomod'] }],
+      });
+      if (r.canceled || r.filePaths.length === 0) {
+        return { ok: false, error: '已取消导入' };
+      }
+      targetPath = r.filePaths[0];
+    }
+    if (!targetPath) return { ok: false, error: '未选择清单文件' };
+    return meloModMgr.importFromFile(targetPath);
+  });
+  ipcMain.handle('melomod:setEnabled', (_ev, modId: string, enabled: boolean) =>
+    meloModMgr.setEnabled(modId, enabled)
+  );
+  ipcMain.handle('melomod:remove', (_ev, modId: string) => meloModMgr.remove(modId));
+  ipcMain.handle('melomod:setSafeMode', async (_ev, safeMode: boolean) => {
+    const res = meloModMgr.setSafeMode(safeMode);
+    try {
+      const cur = await callCore<AppSettings>('settings:get');
+      await callCore('settings:update', {
+        patch: { desktop: { ...cur.desktop, meloModSafeMode: res.safeMode } },
+      });
+    } catch {
+      // non-fatal
+    }
+    return res;
+  });
 }
 
 app.on('child-process-gone', (_ev, details) => {
@@ -1312,6 +1424,11 @@ app.on('child-process-gone', (_ev, details) => {
 
 app.whenReady().then(async () => {
   vault = new DpapiCredentialVault(app.getPath('userData'), safeStorage);
+  transcodeCache = new AudioTranscodeCache({
+    cacheDir: path.join(app.getPath('userData'), 'transcode-cache'),
+    maxCacheBytes: 512 * 1024 * 1024,
+  });
+  meloModMgr = new MeloModManager(app.getPath('userData'));
 
   // Register capability-token secured meloharbor-local:// protocol with Range 206 support
   protocol.handle(LOCAL_PROTOCOL_SCHEME, (request) =>

@@ -7,7 +7,7 @@ export interface MergedTrackEntry {
   variants: Track[];
 }
 
-const SOURCE_ORDER: TrackSource[] = ['local', 'netease', 'kugou', 'qq', 'qishui'];
+const SOURCE_ORDER: TrackSource[] = ['local', 'navidrome', 'netease', 'kugou', 'qq', 'qishui'];
 
 function normalizeTextToken(s: string): string {
   return (s || '')
@@ -42,6 +42,7 @@ function scoreTrackPriority(t: Track): number {
   else if (t.playability === 'vip_required') score += 200;
 
   if (t.source === 'local') score += 500;
+  else if (t.source === 'navidrome') score += 320;
   if (t.audioSpec?.lossless) score += 250;
 
   if (t.source === 'netease') score += 60;

@@ -8,6 +8,10 @@ export interface StoredProviderCredential {
   cookieHeader: string;
   userId?: string;
   token?: string;
+  serverUrl?: string;
+  username?: string;
+  secret?: string;
+  serverName?: string;
   updatedAt: string;
 }
 
@@ -22,6 +26,7 @@ interface VaultDiskFormat {
   dpapi: boolean;
   providers: Partial<Record<ProviderId, string>>; // base64 encrypted blobs
   aiApiKey?: string; // base64 encrypted blob
+  syncAuthToken?: string; // base64 encrypted blob (E8.3)
 }
 
 /**
@@ -142,6 +147,30 @@ export class DpapiCredentialVault {
   public hasAiApiKey(): boolean {
     const data = this.readDisk();
     return Boolean(data.aiApiKey);
+  }
+
+  public setSyncAuthToken(token: string): void {
+    const data = this.readDisk();
+    const trimmed = token.trim();
+    if (!trimmed) {
+      delete data.syncAuthToken;
+    } else {
+      const { b64, usedDpapi } = this.encrypt(trimmed);
+      data.dpapi = usedDpapi;
+      data.syncAuthToken = b64;
+    }
+    this.writeDisk(data);
+  }
+
+  public getSyncAuthToken(): string | null {
+    const data = this.readDisk();
+    if (!data.syncAuthToken) return null;
+    return this.decrypt(data.syncAuthToken, data.dpapi);
+  }
+
+  public hasSyncAuthToken(): boolean {
+    const data = this.readDisk();
+    return Boolean(data.syncAuthToken);
   }
 
   public getVaultFilePath(): string {

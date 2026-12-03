@@ -1,20 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Cloud,
   Copy,
   Cpu,
   Download,
   Film,
   FolderOpen,
+  HelpCircle,
   Image as ImageIcon,
+  Layers,
   Monitor,
   Moon,
   Orbit,
   Radio,
   RefreshCw,
+  Shield,
   Sliders,
   Smartphone,
   Sparkles,
+  Trash2,
   Upload,
   Volume2,
   X,
@@ -28,6 +33,7 @@ import type {
 } from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 
@@ -49,6 +55,9 @@ export const ScenePanel: React.FC = () => {
   const wallpaperStatus = usePlayerStore((s) => s.wallpaperStatus);
   const wallpaperDisplays = usePlayerStore((s) => s.wallpaperDisplays);
   const stageGatewayStatus = usePlayerStore((s) => s.stageGatewayStatus);
+  const syncStatus = usePlayerStore((s) => s.syncStatus);
+  const meloMods = usePlayerStore((s) => s.meloMods);
+  const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
 
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
@@ -61,6 +70,9 @@ export const ScenePanel: React.FC = () => {
   const refreshStageGateway = usePlayerStore((s) => s.refreshStageGateway);
   const configureStageGateway = usePlayerStore((s) => s.configureStageGateway);
   const rotateStageGatewayCode = usePlayerStore((s) => s.rotateStageGatewayCode);
+  const refreshSyncStatus = usePlayerStore((s) => s.refreshSyncStatus);
+  const refreshMeloMods = usePlayerStore((s) => s.refreshMeloMods);
+  const resetOnboardingGuides = usePlayerStore((s) => s.resetOnboardingGuides);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const pickCurrentTrackCover = usePlayerStore((s) => s.pickCurrentTrackCover);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
@@ -78,13 +90,19 @@ export const ScenePanel: React.FC = () => {
   const [aiBaseUrl, setAiBaseUrl] = useState(settings.ai.baseUrl);
   const [aiModel, setAiModel] = useState(settings.ai.model);
   const [showWeList, setShowWeList] = useState(false);
+  const [syncEndpoint, setSyncEndpoint] = useState(settings.desktop.sync?.endpointUrl || '');
+  const [syncTokenInput, setSyncTokenInput] = useState('');
+  const [syncBusy, setSyncBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setAiBaseUrl(settings.ai.baseUrl);
     setAiModel(settings.ai.model);
+    setSyncEndpoint(settings.desktop.sync?.endpointUrl || '');
     void refreshWallpaperState();
     void refreshStageGateway();
+    void refreshSyncStatus();
+    void refreshMeloMods();
     if (navigator.mediaDevices?.enumerateDevices) {
       void navigator.mediaDevices.enumerateDevices().then((devs) => {
         setAudioDevices(devs.filter((d) => d.kind === 'audiooutput'));
@@ -985,6 +1003,17 @@ export const ScenePanel: React.FC = () => {
                   />
                   在线曲目自动优先匹配本地无损 FLAC/WAV
                 </label>
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    data-testid="toggle-cross-source-fallback"
+                    type="checkbox"
+                    checked={desktop.crossSourceFallbackEnabled !== false}
+                    onChange={(e) =>
+                      void updateDesktopSettings({ crossSourceFallbackEnabled: e.target.checked })
+                    }
+                  />
+                  试听/无版权时自动跨已授权平台匹配完整版（仅传公开歌名）
+                </label>
               </div>
 
               {/* T3.1 Windows Dynamic Lyrics Wallpaper Mode (Win10 Classic + Win11 24H2) */}
@@ -998,6 +1027,7 @@ export const ScenePanel: React.FC = () => {
                   gap: 9,
                 }}
               >
+                <MicroGuideCard guideKey="wallpaper_mode" compact />
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Monitor size={14} color="#e6c37a" />
@@ -1353,6 +1383,236 @@ export const ScenePanel: React.FC = () => {
                     </button>
                   </>
                 )}
+              </div>
+
+              {/* E8.3 256-Bucket XOR Merkle Optional Cloud Sync (Strictly Zero Credentials) */}
+              <div
+                data-testid="sync-settings-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Cloud size={14} color="var(--mh-accent)" /> 256 桶 Merkle 可选云同步
+                  </div>
+                  <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
+                    {syncStatus ? `${syncStatus.localRecordCount} 条 · #${syncStatus.localBucketDigest.slice(0, 8)}` : '就绪'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
+                  支持自托管 Node+SQLite 或 Cloudflare Workers+D1（<code>deploy/sync-server/</code>）。仅同步视觉调景、AI 词境主题、自建歌单、歌词偏移与歌曲笔记，强断言零平台凭据。
+                </div>
+                <input
+                  data-testid="sync-endpoint-input"
+                  value={syncEndpoint}
+                  onChange={(e) => setSyncEndpoint(e.target.value)}
+                  placeholder="同步端点 URL（如 http://127.0.0.1:8788）"
+                  style={{
+                    padding: 7,
+                    borderRadius: 10,
+                    background: 'rgba(24,24,26,0.58)',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: 12,
+                  }}
+                />
+                <input
+                  type="password"
+                  value={syncTokenInput}
+                  onChange={(e) => setSyncTokenInput(e.target.value)}
+                  placeholder={syncStatus?.hasAuthToken ? 'Bearer Token 已加密存储（留空不变）' : '可选 Bearer Token（DPAPI 加密）'}
+                  style={{
+                    padding: 7,
+                    borderRadius: 10,
+                    background: 'rgba(24,24,26,0.58)',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: 12,
+                  }}
+                />
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    className="mh-btn"
+                    style={{ flex: 1, fontSize: 11.5 }}
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      setSyncBusy(true);
+                      try {
+                        await window.meloharbor.syncConfigure({
+                          enabled: Boolean(syncEndpoint.trim()),
+                          endpointUrl: syncEndpoint.trim(),
+                          ...(syncTokenInput.trim() ? { authToken: syncTokenInput.trim() } : {}),
+                        });
+                        setSyncTokenInput('');
+                        await refreshSyncStatus();
+                        pushToast('云同步端点配置已安全保存', 'success');
+                      } finally {
+                        setSyncBusy(false);
+                      }
+                    }}
+                  >
+                    保存同步配置
+                  </button>
+                  <button
+                    data-testid="sync-run-now-btn"
+                    className="mh-btn mh-btn-gold"
+                    style={{ flex: 1, fontSize: 11.5 }}
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      setSyncBusy(true);
+                      try {
+                        const res = await window.meloharbor.syncRunNow();
+                        await refreshSyncStatus();
+                        pushToast(
+                          res.ok
+                            ? `256 桶同步完成：差异桶 ${res.divergentBuckets} · 推 ${res.pushed} / 拉 ${res.pulled}`
+                            : res.error || '同步失败',
+                          res.ok ? 'success' : 'warn'
+                        );
+                      } finally {
+                        setSyncBusy(false);
+                      }
+                    }}
+                  >
+                    <RefreshCw size={12} /> 立即同步
+                  </button>
+                </div>
+                {syncStatus?.lastResult && (
+                  <div style={{ fontSize: 10.5, color: 'var(--mh-accent-soft)' }}>{syncStatus.lastResult}</div>
+                )}
+              </div>
+
+              {/* E8.4 MeloMod Lightweight Visual Theme Sandbox */}
+              <div
+                data-testid="melomod-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Layers size={14} color="var(--mh-accent)" /> MeloMod 视觉主题沙箱
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 99,
+                      background: meloModSafeMode ? 'rgba(241, 165, 118, 0.2)' : 'rgba(142, 240, 184, 0.14)',
+                      color: meloModSafeMode ? '#f5be95' : '#8ef0b8',
+                    }}
+                  >
+                    {meloModSafeMode ? '安全模式已启用' : `已装 ${meloMods.length} 个`}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
+                  支持声明式 <code>melomod.json</code> 视觉预设包并动态注册至统一舞台，严格拦截脚本与原型注入。
+                </div>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <button
+                    data-testid="melomod-import-btn"
+                    className="mh-btn mh-btn-gold"
+                    style={{ flex: 1, fontSize: 11.5 }}
+                    onClick={async () => {
+                      const res = await window.meloharbor.meloModImport();
+                      if (res.ok && res.mod) {
+                        await refreshMeloMods();
+                        pushToast(`已安全导入 MeloMod 主题包「${res.mod.manifest.name}」`, 'success');
+                      } else if (res.error && res.error !== '已取消导入') {
+                        pushToast(res.error, 'warn');
+                      }
+                    }}
+                  >
+                    <Upload size={12} /> 导入 melomod.json
+                  </button>
+                  <button
+                    data-testid="melomod-safemode-toggle"
+                    className={`mh-btn ${meloModSafeMode ? 'mh-btn-active' : ''}`}
+                    style={{ fontSize: 11.5 }}
+                    onClick={async () => {
+                      await window.meloharbor.meloModSetSafeMode(!meloModSafeMode);
+                      await refreshMeloMods();
+                      pushToast(
+                        !meloModSafeMode
+                          ? '已开启 MeloMod 安全模式（暂停加载所有扩展主题）'
+                          : '已关闭安全模式，恢复加载已启用的 MeloMod',
+                        'info'
+                      );
+                    }}
+                  >
+                    <Shield size={12} /> 安全模式：{meloModSafeMode ? '开' : '关'}
+                  </button>
+                </div>
+                {meloMods.length > 0 && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    {meloMods.map((mod) => (
+                      <div
+                        key={mod.id}
+                        style={{
+                          padding: '7px 10px',
+                          borderRadius: 10,
+                          background: 'rgba(255,255,255,0.04)',
+                          border: '1px solid rgba(255,255,255,0.1)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 6,
+                        }}
+                      >
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {mod.manifest.name} <span style={{ fontSize: 10, opacity: 0.65 }}>v{mod.manifest.version}</span>
+                          </div>
+                          <div style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
+                            作者 {mod.manifest.author} · 基底 {mod.manifest.baseStageMode || 'nebula_vortex'}
+                          </div>
+                        </div>
+                        <button
+                          className={`mh-btn ${mod.enabled ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{ fontSize: 10.5, padding: '3px 7px' }}
+                          onClick={async () => {
+                            await window.meloharbor.meloModSetEnabled(mod.id, !mod.enabled);
+                            await refreshMeloMods();
+                          }}
+                        >
+                          {mod.enabled ? '已启用' : '已禁用'}
+                        </button>
+                        <button
+                          className="mh-btn mh-btn-ghost"
+                          style={{ padding: 4, color: '#f3a48e' }}
+                          onClick={async () => {
+                            await window.meloharbor.meloModRemove(mod.id);
+                            await refreshMeloMods();
+                          }}
+                          title="移除主题包"
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Contextual Micro-Guides Reset */}
+              <div style={{ borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 10 }}>
+                <button
+                  data-testid="reset-onboarding-btn"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ width: '100%', fontSize: 11.5 }}
+                  onClick={() => void resetOnboardingGuides()}
+                >
+                  <HelpCircle size={13} color="var(--mh-accent)" /> 重看全部场景化微引导提示
+                </button>
               </div>
             </>
           )}

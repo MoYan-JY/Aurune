@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   AlignCenter,
+  BookOpen,
   ChevronDown,
   Disc3,
   EyeOff,
@@ -20,6 +21,8 @@ import type { SpatialInteractionMode } from '@meloharbor/shared';
 import { STAGE_MODE_MANIFEST } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { isWebGL3DLyricsActive } from '../stage/StageBackdrop';
+import { listRegisteredStageModes } from '../stage/registry';
+import { MicroGuideCard } from '../components/MicroGuideCard';
 
 const INTERACTION_CYCLE: SpatialInteractionMode[] = ['split', 'linked', 'particles_only'];
 const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
@@ -52,6 +55,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const toggleAbLoopPoint = usePlayerStore((s) => s.toggleAbLoopPoint);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
+  const openSongNotesModal = usePlayerStore((s) => s.openSongNotesModal);
+  const meloMods = usePlayerStore((s) => s.meloMods);
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
   const setStageDirectoryOpen = usePlayerStore((s) => s.setStageDirectoryOpen);
@@ -139,6 +144,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
           {/* Crisp Top Hint Pill showing active interaction mode (only on interactive Three.js 3D stages!) */}
           {currentPresetMeta.engine === 'three_spatial' && (
+          <>
           <div
             data-stage-ui="true"
             className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
@@ -171,6 +177,14 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               <RotateCcw size={10} /> 回正
             </button>
           </div>
+          <div
+            data-stage-ui="true"
+            className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+            style={{ position: 'absolute', top: 50, left: 26, maxWidth: 340, zIndex: 40 }}
+          >
+            <MicroGuideCard guideKey="spatial_split" compact />
+          </div>
+          </>
           )}
 
           {/* In Right-Side 3D Vinyl mode, offer a subtle hoverable "更换封面" pill below the right 3D cover */}
@@ -549,6 +563,29 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                       <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{p.sub}</span>
                     </button>
                   ))}
+                  {listRegisteredStageModes()
+                    .filter((entry) => entry.isDynamic)
+                    .map((entry) => (
+                      <button
+                        key={`${entry.meta.id}-${meloMods.length}`}
+                        data-testid={`stage-preset-${entry.meta.id}`}
+                        className={`mh-btn ${visual.startidePreset === entry.meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 10px', gap: 2 }}
+                        onClick={() => {
+                          void updateVisualSettings({
+                            startidePreset: entry.meta.id,
+                            particlesEnabled: true,
+                          });
+                          setPresetMenuOpen(false);
+                        }}
+                      >
+                        <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          {entry.meta.name}
+                          <span style={{ fontSize: 9, color: '#8ef0b8', fontWeight: 700 }}>MOD</span>
+                        </span>
+                        <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{entry.meta.sub}</span>
+                      </button>
+                    ))}
                 </div>
               )}
             </div>
@@ -721,6 +758,15 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           title="打开视觉调参实验台（19 套引擎精细调参、语境模拟与 .meloscene 导出）"
         >
           <Sliders size={13} color="var(--mh-accent)" /> 实验台
+        </button>
+        <button
+          data-testid="stage-notes-btn"
+          className="mh-btn mh-btn-ghost"
+          style={{ padding: '4px 8px', fontSize: 12 }}
+          onClick={() => openSongNotesModal(currentTrack)}
+          title="记录带歌曲时间戳与歌词摘录的私密听歌笔记"
+        >
+          <BookOpen size={13} color="var(--mh-accent)" /> 笔记
         </button>
         <button
           data-testid="stage-poster-btn"

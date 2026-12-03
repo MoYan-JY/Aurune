@@ -1,14 +1,14 @@
 {
   "name": "meloharbor-next",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "音栈 MeloHarbor v1.9.0 — 星港跃迁沉浸式无损桌面音乐播放器",
+  "description": "音栈 MeloHarbor v2.0.0 — 星港跃迁沉浸式无损桌面音乐播放器（终极星港收官版）",
   "author": "MoYan · 青岛萬视工坊传媒工作室",
   "license": "Proprietary",
   "type": "module",
   "scripts": {
     "build:shared": "pnpm --filter @meloharbor/shared build",
-    "build:packages": "pnpm --filter @meloharbor/shared build && pnpm --filter @meloharbor/library build && pnpm --filter @meloharbor/audio-analysis build && pnpm --filter @meloharbor/providers build && pnpm --filter @meloharbor/ai-dj build",
+    "build:packages": "pnpm --filter @meloharbor/shared build && pnpm --filter @meloharbor/sync-protocol build && pnpm --filter @meloharbor/library build && pnpm --filter @meloharbor/audio-analysis build && pnpm --filter @meloharbor/providers build && pnpm --filter @meloharbor/ai-dj build",
     "build:core": "pnpm --filter @meloharbor/core-service build",
     "build:desktop": "pnpm --filter @meloharbor/desktop build",
     "build:renderer": "pnpm --filter @meloharbor/renderer build",

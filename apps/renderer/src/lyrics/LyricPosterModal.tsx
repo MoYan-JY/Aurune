@@ -21,6 +21,7 @@ import {
   type VideoExportResolution,
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { MicroGuideCard } from '../components/MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 const MAX_POSTER_LINES = 20;
@@ -827,6 +828,7 @@ export const LyricPosterModal: React.FC = () => {
             {/* Left controls */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
               {/* E7 Aspect Ratio */}
+              <MicroGuideCard guideKey="video_export" compact />
               <div
                 style={{
                   padding: 12,

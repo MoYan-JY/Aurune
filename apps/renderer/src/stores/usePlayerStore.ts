@@ -4,25 +4,32 @@ import type {
   AiProposal,
   AppSettings,
   AudioAnalysisRuntimeStatus,
+  BatchEnrichProgress,
   DisplayTopologyInfo,
   HiFiRuntimeStatus,
   ListeningLogSummary,
   LocalWeatherInfo,
+  MeloModItem,
+  NavidromeConnectionStatus,
+  OnboardingGuideKey,
   ParsedLyrics,
   PerformanceTelemetry,
   Playlist,
   ProviderAccountStatus,
+  ProviderDiagnosticReport,
   ProviderId,
   QueueItem,
   QueueOrigin,
   ScanProgressEvent,
   SleepTimerState,
+  SongNote,
   SoundscapeRecipeId,
   SoundscapeSettings,
   StageGatewaySettings,
   StageGatewayStatus,
   StageLiveStatePayload,
   StageRemoteCommand,
+  SyncStatus,
   Track,
   TrackBeatGrid,
   TrackMoodTheme,
@@ -34,6 +41,12 @@ import { BUILTIN_STAGE_MODE_IDS, DEFAULT_APP_SETTINGS } from '@meloharbor/shared
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
 import { SOUNDSCAPE_RECIPES } from '../audio/SoundscapeMixer';
+import {
+  getStageModeEntry,
+  listRegisteredStageModes,
+  registerDynamicStageMode,
+  unregisterDynamicStageMode,
+} from '../stage/registry';
 
 export type PageId = 'home' | 'library' | 'stage';
 
@@ -113,6 +126,17 @@ interface PlayerStoreState {
   stageWorkbenchOpen: boolean;
   stemPopoverOpen: boolean;
   soundscapePopoverOpen: boolean;
+  songNotesModalOpen: boolean;
+  songNotesTargetTrack: Track | null;
+  wrappedModalOpen: boolean;
+  batchEnrichModalOpen: boolean;
+  batchEnrichProgress: BatchEnrichProgress | null;
+  navidromeStatus: NavidromeConnectionStatus | null;
+  providerDiagnostics: ProviderDiagnosticReport | null;
+  syncStatus: SyncStatus | null;
+  meloMods: MeloModItem[];
+  meloModSafeMode: boolean;
+  currentTrackNotes: SongNote[];
   desktopLyricsOpen: boolean;
   desktopLyricsLocked: boolean;
   miniCapsuleOpen: boolean;
@@ -222,6 +246,19 @@ interface PlayerStoreState {
   refreshStageGateway: () => Promise<void>;
   configureStageGateway: (patch: Partial<StageGatewaySettings>) => Promise<void>;
   rotateStageGatewayCode: () => Promise<void>;
+
+  // Sprint 4 (v2.0.0): Diagnostics, Navidrome, Song Notes, Wrapped, Batch Enrich, Sync, MeloMod & Micro-Guides
+  openSongNotesModal: (track?: Track | null) => void;
+  closeSongNotesModal: () => void;
+  setWrappedModalOpen: (open: boolean) => void;
+  setBatchEnrichModalOpen: (open: boolean) => void;
+  refreshTrackNotes: (trackId?: string) => Promise<void>;
+  refreshNavidromeStatus: () => Promise<void>;
+  refreshSyncStatus: () => Promise<void>;
+  refreshMeloMods: () => Promise<void>;
+  runProviderDiagnostics: () => Promise<ProviderDiagnosticReport>;
+  markOnboardingSeen: (key: OnboardingGuideKey) => Promise<void>;
+  resetOnboardingGuides: () => Promise<void>;
 }
 
 let audioEngine: AudioCraftEngine | null = null;
@@ -364,6 +401,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   stageWorkbenchOpen: false,
   stemPopoverOpen: false,
   soundscapePopoverOpen: false,
+  songNotesModalOpen: false,
+  songNotesTargetTrack: null,
+  wrappedModalOpen: false,
+  batchEnrichModalOpen: false,
+  batchEnrichProgress: null,
+  navidromeStatus: null,
+  providerDiagnostics: null,
+  syncStatus: null,
+  meloMods: [],
+  meloModSafeMode: false,
+  currentTrackNotes: [],
   desktopLyricsOpen: false,
   desktopLyricsLocked: true,
   miniCapsuleOpen: false,
@@ -800,6 +848,30 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           void preloadStandbyTrack();
         }
       },
+      onDecodeFallback: async (track, mediaErrorCode, epoch) => {
+        if (epoch !== get().playbackEpoch) return null;
+        if (track.source !== 'local') return null;
+        get().pushToast(
+          `检测到音频封装解码受限 (ERR_${mediaErrorCode})，正在调用本机 FFmpeg 自动透明转码续播…`,
+          'info'
+        );
+        try {
+          const res = await window.meloharbor.audioTranscodeFallback(track.trackId);
+          if (res.ok && res.url && epoch === get().playbackEpoch) {
+            get().pushToast(
+              `已自动透明转码 (${res.codecFrom || 'RAW'} → ${res.codecTo || 'WAV'}${res.cached ? ' · 命中缓存' : ''}) 并无感续播`,
+              'success'
+            );
+            return res.url;
+          }
+          if (res.error) {
+            get().pushToast(res.error, 'warn');
+          }
+        } catch {
+          // fall through to regular error
+        }
+        return null;
+      },
       onError: (msg, epoch) => {
         if (epoch !== get().playbackEpoch) return;
         get().pushToast(msg, 'warn');
@@ -885,7 +957,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       stageGatewayStatus: gwSt,
     });
 
-    await Promise.all([get().refreshLibrary(), get().refreshQueue(), get().refreshAccounts()]);
+    await Promise.all([
+      get().refreshLibrary(),
+      get().refreshQueue(),
+      get().refreshAccounts(),
+      get().refreshNavidromeStatus(),
+      get().refreshSyncStatus(),
+      get().refreshMeloMods(),
+    ]);
 
     // Restore last playing track & resume position (paused, ready to continue)
     const snap = get();
@@ -928,6 +1007,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     window.meloharbor.onEvent('wallpaper:occluded', (raw) => {
       const occ = Boolean((raw as { occluded?: boolean })?.occluded);
       set({ wallpaperOccluded: occ });
+    });
+
+    // Sprint 4 (E8.2): Batch Enrich live progress
+    window.meloharbor.onEvent('library:enrichProgress', (raw) => {
+      const prog = raw as BatchEnrichProgress;
+      set({ batchEnrichProgress: prog });
     });
 
     window.meloharbor.onEvent('wallpaper:mouse', (raw) => {
@@ -1757,6 +1842,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       kugou: '酷狗音乐',
       qq: 'QQ 音乐',
       qishui: '汽水音乐',
+      navidrome: 'Navidrome NAS',
     };
     const label = labelMap[provider] || provider;
     const cleanErr = (err: unknown) =>
@@ -1786,6 +1872,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       kugou: '酷狗',
       qq: 'QQ音乐',
       qishui: '汽水音乐',
+      navidrome: 'Navidrome NAS',
     };
     const cleanErr = (err: unknown) =>
       String(err instanceof Error ? err.message : err)
@@ -1831,7 +1918,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   logoutProvider: async (provider) => {
     const res = await window.meloharbor.providerLogout(provider);
-    await Promise.all([get().refreshLibrary(), get().refreshQueue(), get().refreshAccounts()]);
+    await Promise.all([
+      get().refreshLibrary(),
+      get().refreshQueue(),
+      get().refreshAccounts(),
+      get().refreshNavidromeStatus(),
+      get().refreshSyncStatus(),
+      get().refreshMeloMods(),
+    ]);
     get().pushToast(
       `已退出账号并彻底清理 ${res.purgedPlaylists} 个私密/平台歌单与 ${res.purgedTracks} 条缓存曲目`,
       'info'
@@ -2098,5 +2192,95 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const gw = await window.meloharbor.stageGatewayRotateCode();
     set({ stageGatewayStatus: gw });
     get().pushToast(`已刷新 6 位动态配对码：${gw.pairingCode}`, 'info');
+  },
+
+  // ---- Sprint 4 (v2.0.0) Actions ----
+  openSongNotesModal: (track) => {
+    const target = track ?? get().currentTrack;
+    set({ songNotesModalOpen: true, songNotesTargetTrack: target });
+    if (target) {
+      void get().refreshTrackNotes(target.trackId);
+    }
+  },
+
+  closeSongNotesModal: () => set({ songNotesModalOpen: false }),
+
+  setWrappedModalOpen: (open) => set({ wrappedModalOpen: open }),
+
+  setBatchEnrichModalOpen: (open) => set({ batchEnrichModalOpen: open }),
+
+  refreshTrackNotes: async (trackId) => {
+    const tid = trackId ?? get().songNotesTargetTrack?.trackId ?? get().currentTrack?.trackId;
+    if (!tid) {
+      set({ currentTrackNotes: [] });
+      return;
+    }
+    const notes = await window.meloharbor.notesList(tid).catch(() => []);
+    set({ currentTrackNotes: notes });
+  },
+
+  refreshNavidromeStatus: async () => {
+    const st = await window.meloharbor.navidromeGetStatus().catch(() => null);
+    if (st) set({ navidromeStatus: st });
+  },
+
+  refreshSyncStatus: async () => {
+    const st = await window.meloharbor.syncGetStatus().catch(() => null);
+    if (st) set({ syncStatus: st });
+  },
+
+  refreshMeloMods: async () => {
+    const res = await window.meloharbor.meloModList().catch(() => ({ safeMode: false, mods: [] }));
+    // Sync dynamic stage modes into unified StageModeRegistry!
+    for (const entry of listRegisteredStageModes()) {
+      if (entry.isDynamic) {
+        unregisterDynamicStageMode(entry.meta.id);
+      }
+    }
+    if (!res.safeMode) {
+      for (const mod of res.mods) {
+        if (!mod.enabled) continue;
+        const base = getStageModeEntry(mod.manifest.baseStageMode || 'nebula_vortex');
+        registerDynamicStageMode({
+          meta: {
+            ...base.meta,
+            id: mod.stageModeId as typeof base.meta.id,
+            name: mod.manifest.name,
+            sub: mod.manifest.description || `MeloMod · ${mod.manifest.author}`,
+            category: base.meta.category,
+            isNewInV15: true,
+            defaultTuning: {
+              ...base.meta.defaultTuning,
+              ...(mod.manifest.modeTuning ?? {}),
+            },
+          },
+          component: base.component,
+          basePresetId: base.meta.id,
+          accentOverride: mod.manifest.accentColor,
+        });
+      }
+    }
+    set({ meloMods: res.mods, meloModSafeMode: res.safeMode });
+  },
+
+  runProviderDiagnostics: async () => {
+    const rep = await window.meloharbor.providerRunDiagnostics();
+    set({ providerDiagnostics: rep });
+    return rep;
+  },
+
+  markOnboardingSeen: async (key) => {
+    const cur = get().settings.desktop.onboardingSeen ?? {};
+    if (cur[key]) return;
+    await get().updateDesktopSettings({
+      onboardingSeen: { ...cur, [key]: true },
+    });
+  },
+
+  resetOnboardingGuides: async () => {
+    await get().updateDesktopSettings({
+      onboardingSeen: {},
+    });
+    get().pushToast('已重置全部新手微引导，下次打开对应功能将重新提示', 'info');
   },
 }));

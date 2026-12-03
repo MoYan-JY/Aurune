@@ -52,6 +52,7 @@ export const MeCenterDrawer: React.FC = () => {
   const open = usePlayerStore((s) => s.mePanelOpen);
   const setOpen = usePlayerStore((s) => s.setMePanelOpen);
   const setScenePanelOpen = usePlayerStore((s) => s.setScenePanelOpen);
+  const setWrappedModalOpen = usePlayerStore((s) => s.setWrappedModalOpen);
   const navigate = usePlayerStore((s) => s.navigate);
   const settings = usePlayerStore((s) => s.settings);
   const tracks = usePlayerStore((s) => s.tracks);
@@ -278,7 +279,16 @@ export const MeCenterDrawer: React.FC = () => {
                     <Clock size={14} color="var(--mh-accent)" />
                     累计聆听 {formatDurationHm(listeningSummary.totalListenedMs)}
                   </span>
-                  <span style={{ color: 'var(--mh-mist)' }}>深夜伴听 {listeningSummary.lateNightPlays} 首</span>
+                  <button
+                    className="mh-btn mh-btn-ghost"
+                    style={{ fontSize: 11, padding: '2px 8px', color: 'var(--mh-accent)' }}
+                    onClick={() => {
+                      setOpen(false);
+                      setWrappedModalOpen(true);
+                    }}
+                  >
+                    时光年鉴 →
+                  </button>
                 </div>
               )}
 
@@ -350,6 +360,7 @@ export const MeCenterDrawer: React.FC = () => {
                       kugou: '酷狗音乐',
                       qq: 'QQ 音乐',
                       qishui: '汽水音乐',
+                      navidrome: 'Navidrome NAS',
                     };
                     return (
                       <div

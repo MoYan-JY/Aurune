@@ -1,11 +1,17 @@
 import React from 'react';
 import { LyricStage } from '../lyrics/LyricStage';
 import { StageSongDirectory } from '../components/StageSongDirectory';
+import { usePlayerStore } from '../stores/usePlayerStore';
 
 export const StagePage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
+  const openSongNotesModal = usePlayerStore((s) => s.openSongNotesModal);
   return (
     <div
       data-testid="stage-page"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        openSongNotesModal();
+      }}
       style={{
         position: 'relative',
         width: '100%',
