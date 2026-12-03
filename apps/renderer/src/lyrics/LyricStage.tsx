@@ -31,7 +31,7 @@ const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
   particles_only: '锁定歌词',
 };
 const INTERACTION_HINT: Record<SpatialInteractionMode, string> = {
-  split: '分离交互 · 按住拖空白转粒子 · 拖歌词区调歌词 · 单击光波 · 双击回正',
+  split: '分离交互 · 按住歌词平移 · 拖空白转粒子 · 滚轮缩放 · 双击回正',
   linked: '空间联动 · 按住拖动同轴旋转粒子与歌词 · 滚轮缩放 · 双击回正',
   particles_only: '歌词已锁定 · 按住拖动自由旋转粒子 · 单击触发光波 · 双击回正',
 };
