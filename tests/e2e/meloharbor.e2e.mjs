@@ -241,18 +241,42 @@ async function run() {
 
   await win.screenshot({ path: path.join(screenshotDir, '03-stage-3d-nebula-lyrics.png') });
 
-  // Simulate real mouse drag-to-orbit on 3D Space & 3D Lyrics + click shockwave + wheel zoom!
-  await win.mouse.move(640, 340);
+  // Simulate real mouse drag-to-pan on 3D Lyrics (Split Mode!) + drag-to-orbit on blank space + wheel zoom!
+  await win.mouse.move(640, 380);
   await win.mouse.down();
   await win.mouse.move(480, 290, { steps: 10 });
   await win.mouse.up();
+  await win.waitForTimeout(300);
+  const panAfterDragX = Number(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-lyric-pan-x'));
+  const panAfterDragY = Number(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-lyric-pan-y'));
+  assert.ok(
+    panAfterDragX < -0.8 && panAfterDragY > 0.4,
+    `Holding & dragging 3D lyrics in split mode must pan lyrics in X/Y, got panX=${panAfterDragX}, panY=${panAfterDragY}`
+  );
+  // Dragging blank top-right space (clear of MicroGuideCard & panned lyrics) must orbit 3D particles without disturbing panned lyrics!
+  await win.mouse.move(1080, 150);
+  await win.mouse.down();
+  await win.mouse.move(940, 210, { steps: 8 });
+  await win.mouse.up();
   await win.mouse.wheel(0, -180);
   await win.waitForTimeout(450);
+  const particleYawAfter = Number(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-particle-yaw'));
+  assert.ok(Math.abs(particleYawAfter) > 0.25, `Dragging blank space must rotate particles, got yaw=${particleYawAfter}`);
   await win.screenshot({ path: path.join(screenshotDir, '04-stage-3d-orbited-lyrics.png') });
 
   // Reset 3D view via double-click before verifying presets so Typography PV & Astrolabe frames capture cleanly centered!
   await win.mouse.dblclick(640, 340);
   await win.waitForTimeout(350);
+  assert.equal(
+    await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-lyric-pan-x'),
+    '0.000',
+    'Double-click must reset lyric X pan to 0'
+  );
+  assert.equal(
+    await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-lyric-pan-y'),
+    '0.000',
+    'Double-click must reset lyric Y pan to 0'
+  );
 
   // Switch 3D formation via clean 19-preset popover -> Iconic Interstellar Blackhole Accretion!
   await win.click('[data-testid="stage-preset-picker-btn"]');
@@ -499,6 +523,26 @@ async function run() {
   await win.click('[data-testid="stage-preset-blackhole_accretion"]');
   await win.waitForTimeout(850);
   await win.screenshot({ path: path.join(screenshotDir, '05-stage-3d-right-vinyl.png') });
+
+  // Verify lyric drag-to-pan ALSO works cleanly on left-shifted lyrics in Vinyl view!
+  await win.mouse.move(360, 400);
+  await win.mouse.down();
+  await win.mouse.move(260, 310, { steps: 10 });
+  await win.mouse.up();
+  await win.waitForTimeout(250);
+  const vinylPanX = Number(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-lyric-pan-x'));
+  const vinylPanY = Number(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-lyric-pan-y'));
+  assert.ok(
+    vinylPanX < -0.4 && vinylPanY > 0.4,
+    `Holding & dragging left-side lyrics in Vinyl view must pan lyrics cleanly, got panX=${vinylPanX}, panY=${vinylPanY}`
+  );
+  await win.mouse.dblclick(360, 400);
+  await win.waitForTimeout(250);
+  assert.equal(
+    await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-lyric-pan-x'),
+    '0.000',
+    'Double-click in Vinyl view must reset lyric pan'
+  );
 
   // Verify separated interaction toggle works cleanly (split -> linked -> particles_only -> split)
   assert.equal(await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-interaction-mode'), 'split');

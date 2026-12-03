@@ -549,11 +549,18 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const planeGeo = new THREE.PlaneGeometry(10.6, 2.12);
     disposables.push(planeGeo);
 
-    // Compact hit zone tightly hugging the 3D lyrics so outer 3D space cleanly drags particles in split mode!
-    const lyricZoneGeo = new THREE.PlaneGeometry(6.8, 4.2);
-    const lyricZoneMat = new THREE.MeshBasicMaterial({ visible: false });
+    // Invisible hit zone hugging the 3D lyrics (moves with lyricsGroup so panned lyrics stay grabbable!)
+    const lyricZoneGeo = new THREE.PlaneGeometry(10.0, 5.4);
+    const lyricZoneMat = new THREE.MeshBasicMaterial({
+      transparent: true,
+      opacity: 0,
+      colorWrite: false,
+      depthWrite: false,
+      depthTest: false,
+      side: THREE.DoubleSide,
+    });
     const lyricHitZone = new THREE.Mesh(lyricZoneGeo, lyricZoneMat);
-    lyricHitZone.position.set(0, 0, -0.2);
+    lyricHitZone.position.set(0, 0, 0.35);
     lyricsGroup.add(lyricHitZone);
     disposables.push(lyricZoneGeo, lyricZoneMat);
 
@@ -998,6 +1005,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       pCurPitch: 0,
       pTargetZ: 0,
       pCurZ: 0,
+      lTargetX: 0,
+      lTargetY: 0,
+      lCurX: 0,
+      lCurY: 0,
       lTargetYaw: 0,
       lTargetPitch: 0,
       lCurYaw: 0,
@@ -1017,13 +1028,53 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       hoveringLyricZone: false,
     };
 
+    const syncTransformAttrs = () => {
+      container.dataset.lyricPanX = state.lTargetX.toFixed(3);
+      container.dataset.lyricPanY = state.lTargetY.toFixed(3);
+      container.dataset.particleYaw = state.pTargetYaw.toFixed(3);
+      container.dataset.particlePitch = state.pTargetPitch.toFixed(3);
+    };
+    syncTransformAttrs();
+
     const isInteractiveUiTarget = (el: EventTarget | null): boolean => {
       if (!(el instanceof Element)) return false;
+      if (propsRef.current.surface !== 'main' && !container.contains(el)) return true;
       return Boolean(
         el.closest(
-          'button, input, select, textarea, a, [data-testid="scene-panel"], [data-testid="me-panel"], [data-testid="queue-drawer"], [data-testid="ai-copilot-drawer"], [data-testid="command-bar"], [data-testid="player-bar"], [data-testid="library-page"], [data-stage-ui="true"], header'
+          'button, input, select, textarea, a, [data-testid="scene-panel"], [data-testid="me-panel"], [data-testid="queue-drawer"], [data-testid="ai-copilot-drawer"], [data-testid="command-bar"], [data-testid="player-bar"], [data-testid="library-page"], [data-testid="stage-song-directory"], [data-testid="song-notes-modal"], [data-testid="harbor-wrapped-modal"], [data-testid="batch-enrich-modal"], [data-testid="lyric-poster-modal"], [data-stage-ui="true"], header'
         )
       );
+    };
+
+    const hitTestLyrics = (): boolean => {
+      if (!propsRef.current.showLyricsIn3D || !lyricsGroup.visible) return false;
+      lyricsGroup.updateMatrixWorld(true);
+      raycaster.setFromCamera(pointerNdc, camera);
+      if (raycaster.intersectObject(lyricHitZone, false).length > 0) return true;
+      if (
+        editorialGroup.visible &&
+        editorialMainMesh.visible &&
+        raycaster.intersectObject(editorialMainMesh, false).length > 0
+      ) {
+        return true;
+      }
+      const visibleSlotMeshes: THREE.Object3D[] = [];
+      for (let i = 0; i < SLOT_COUNT; i++) {
+        const slot = lyricSlots[i];
+        if (slot.mesh.visible && slot.material.opacity > 0.1) {
+          visibleSlotMeshes.push(slot.mesh);
+        }
+      }
+      if (visibleSlotMeshes.length > 0 && raycaster.intersectObjects(visibleSlotMeshes, false).length > 0) {
+        if (vinylGroup.visible) {
+          vinylGroup.updateMatrixWorld(true);
+          if (raycaster.intersectObjects([sleeveMesh, discBodyMesh, centerLabel], false).length > 0) {
+            return false;
+          }
+        }
+        return true;
+      }
+      return false;
     };
 
     const triggerShockwave = (worldPoint: THREE.Vector3) => {
@@ -1055,15 +1106,19 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       state.pTargetYaw = 0;
       state.pTargetPitch = 0;
       state.pTargetZ = 0;
+      state.lTargetX = 0;
+      state.lTargetY = 0;
       state.lTargetYaw = 0;
       state.lTargetPitch = 0;
       state.lTargetZ = 0;
+      syncTransformAttrs();
     };
 
     const updateNdc = (clientX: number, clientY: number) => {
-      const w = Math.max(1, window.innerWidth);
-      const h = Math.max(1, window.innerHeight);
-      pointerNdc.set((clientX / w) * 2 - 1, -(clientY / h) * 2 + 1);
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(1, rect.width || window.innerWidth);
+      const h = Math.max(1, rect.height || window.innerHeight);
+      pointerNdc.set(((clientX - rect.left) / w) * 2 - 1, -((clientY - rect.top) / h) * 2 + 1);
     };
 
     const onPointerMove = (e: PointerEvent) => {
@@ -1072,8 +1127,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       // ZERO hover perturbation! Only responds while mouse button is explicitly pressed & dragged!
       if (state.pointerDownActive) {
-        if (Math.hypot(e.clientX - state.downX, e.clientY - state.downY) > 6) {
+        if (!state.dragMoved && Math.hypot(e.clientX - state.downX, e.clientY - state.downY) > 4) {
           state.dragMoved = true;
+          state.lastX = state.downX;
+          state.lastY = state.downY;
         }
         if (state.draggingTarget && state.dragMoved) {
           const dx = e.clientX - state.lastX;
@@ -1082,13 +1139,24 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             state.pTargetYaw = Math.max(-2.2, Math.min(2.2, state.pTargetYaw + dx * 0.0052));
             state.pTargetPitch = Math.max(-1.05, Math.min(1.05, state.pTargetPitch + dy * 0.0044));
           }
-          if (state.draggingTarget === 'lyrics' || state.draggingTarget === 'both') {
+          if (state.draggingTarget === 'lyrics') {
+            // Split Mode: exact 1:1 screen-to-world panning of the 3D lyrics plane!
+            const viewH = Math.max(1, container.clientHeight || window.innerHeight);
+            const dist = Math.max(2.0, camera.position.z - (state.lCurZ + 0.65));
+            const visibleH = 2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+            const unitsPerPx = visibleH / viewH;
+            const visibleW = visibleH * camera.aspect;
+            const maxPanX = Math.max(4.8, visibleW * 0.48);
+            const maxPanY = Math.max(3.4, visibleH * 0.44);
+            state.lTargetX = Math.max(-maxPanX, Math.min(maxPanX, state.lTargetX + dx * unitsPerPx));
+            state.lTargetY = Math.max(-maxPanY, Math.min(maxPanY, state.lTargetY - dy * unitsPerPx));
+          } else if (state.draggingTarget === 'both') {
             state.lTargetYaw = Math.max(-0.95, Math.min(0.95, state.lTargetYaw + dx * 0.0042));
             state.lTargetPitch = Math.max(-0.55, Math.min(0.55, state.lTargetPitch + dy * 0.0036));
           }
+          state.lastX = e.clientX;
+          state.lastY = e.clientY;
         }
-        state.lastX = e.clientX;
-        state.lastY = e.clientY;
       }
     };
 
@@ -1108,13 +1176,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       } else if (mode === 'particles_only') {
         state.draggingTarget = 'particles';
       } else {
-        // Split Mode: drag on 3D lyrics zone -> moves lyrics only; drag anywhere else -> rotates 3D particles only!
-        raycaster.setFromCamera(pointerNdc, camera);
-        const overLyrics =
-          propsRef.current.showLyricsIn3D &&
-          lyricsGroup.visible &&
-          raycaster.intersectObject(lyricHitZone, false).length > 0;
-        state.draggingTarget = overLyrics ? 'lyrics' : 'particles';
+        // Split Mode: drag on 3D lyrics -> smoothly pans lyrics in X/Y; drag blank space -> rotates 3D particles!
+        state.draggingTarget = hitTestLyrics() ? 'lyrics' : 'particles';
       }
     };
 
@@ -1123,6 +1186,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       const wasClick = !state.dragMoved;
       state.pointerDownActive = false;
       state.draggingTarget = null;
+      syncTransformAttrs();
 
       if (wasClick && !isInteractiveUiTarget(e.target)) {
         updateNdc(e.clientX, e.clientY);
@@ -1141,10 +1205,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     const onWheel = (e: WheelEvent) => {
       if (isInteractiveUiTarget(e.target) || !propsRef.current.showLyricsIn3D) return;
+      updateNdc(e.clientX, e.clientY);
       const mode = propsRef.current.interactionMode;
       const delta = -e.deltaY * 0.0042;
       if (mode === 'split') {
-        if (state.hoveringLyricZone) {
+        if (hitTestLyrics()) {
           state.lTargetZ = Math.max(-3.2, Math.min(3.0, state.lTargetZ + delta));
         } else {
           state.pTargetZ = Math.max(-4.2, Math.min(3.8, state.pTargetZ + delta));
@@ -1180,6 +1245,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       state.pointerInside = false;
       state.pointerDownActive = false;
       state.draggingTarget = null;
+      syncTransformAttrs();
     };
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
@@ -1488,13 +1554,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       bgPoints.rotation.y = state.pCurYaw * 0.25 + flowPhase * 0.0045;
       bgPoints.rotation.x = state.pCurPitch * 0.2 + Math.sin(t * 0.28) * (0.008 + smoothEnergy * 0.015);
 
+      const lyricPanEase = state.draggingTarget === 'lyrics' ? 0.28 : 0.14;
+      state.lCurX += (state.lTargetX - state.lCurX) * lyricPanEase;
+      state.lCurY += (state.lTargetY - state.lCurY) * lyricPanEase;
       state.lCurYaw += (state.lTargetYaw - state.lCurYaw) * 0.09;
       state.lCurPitch += (state.lTargetPitch - state.lCurPitch) * 0.09;
       state.lCurZ += (state.lTargetZ - state.lCurZ) * 0.09;
 
       lyricsGroup.rotation.y = state.lCurYaw;
       lyricsGroup.rotation.x = state.lCurPitch;
-      lyricsGroup.position.z = state.lCurZ;
+      lyricsGroup.position.set(state.lCurX, state.lCurY, state.lCurZ);
 
       if (sharedUniforms.uShockStrength.value > 0.004) {
         sharedUniforms.uShockRadius.value += dt * 7.6;
@@ -1799,16 +1868,28 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         const easeOut = 1 - Math.pow(1 - lineShiftProgress, 3);
         const transitionPop = Math.sin(lineShiftProgress * Math.PI);
 
+        const xShift = isVinylMode ? -2.62 : showAstrolabeStage ? 2.28 : 0;
+        lyricHitZone.position.set(
+          isVinylMode ? -2.95 : showAstrolabeStage ? 2.55 : 0,
+          0,
+          0.35
+        );
+        lyricHitZone.scale.set(isVinylMode || showAstrolabeStage ? 0.84 : 1.0, 1.0, 1.0);
+
         state.hoveredSlotIdx = -1;
         state.hoveringLyricZone = false;
         if (state.pointerInside && !state.draggingTarget) {
-          raycaster.setFromCamera(pointerNdc, camera);
-          state.hoveringLyricZone = raycaster.intersectObject(lyricHitZone, false).length > 0;
+          state.hoveringLyricZone = hitTestLyrics();
         }
-        container.style.cursor = state.draggingTarget ? 'grabbing' : 'grab';
-
-        const xShift = isVinylMode ? -2.62 : showAstrolabeStage ? 2.28 : 0;
-        lyricHitZone.position.x = xShift;
+        const nextCursor = state.draggingTarget
+          ? 'grabbing'
+          : propsRef.current.interactionMode === 'split' && state.hoveringLyricZone
+            ? 'move'
+            : 'grab';
+        if (container.style.cursor !== nextCursor) {
+          container.style.cursor = nextCursor;
+          renderer.domElement.style.cursor = nextCursor;
+        }
         const midSlot = Math.floor(SLOT_COUNT / 2);
 
         // Update Kinetic Editorial PV centerpiece when in `kinetic_editorial` mode!
@@ -2026,7 +2107,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 fallbackTitle: currentTrack?.title || '音栈 MeloHarbor · 3D 空间声场',
                 fallbackSub: currentTrack
                   ? `${currentTrack.artist}  ·  ${currentTrack.album}`
-                  : '按住拖空白转粒子 · 拖歌词区调歌词 · 单击光波',
+                  : '按住歌词平移 · 拖空白转粒子 · 单击光波',
                 isActive: true,
                 isHovered,
                 effectiveMs,
@@ -2254,7 +2335,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         for (const ds of dissolveSlots) {
           ds.points.visible = false;
         }
-        container.style.cursor = state.draggingTarget ? 'grabbing' : 'grab';
+        const nextCursor = state.draggingTarget ? 'grabbing' : 'grab';
+        if (container.style.cursor !== nextCursor) {
+          container.style.cursor = nextCursor;
+          renderer.domElement.style.cursor = nextCursor;
+        }
       }
 
       renderer.render(scene, camera);
@@ -2292,6 +2377,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       style={{
         position: 'absolute',
         inset: 0,
+        touchAction: 'none',
+        userSelect: 'none',
       }}
     />
   );
