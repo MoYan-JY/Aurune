@@ -293,7 +293,157 @@ export interface DesktopSettings {
   watchedFolders: string[];
   wallpaperEnginePath: string;
   weatherCity: string;
+  wallpaper?: WallpaperSettings;
+  stageGateway?: StageGatewaySettings;
 }
+
+// ---- Sprint 3 (v1.9.0): Dynamic Wallpaper Mode, Dual-Channel Video Export & Stage Gateway ----
+
+export interface DisplayTopologyInfo {
+  id: number;
+  label: string;
+  isPrimary: boolean;
+  scaleFactor: number;
+  bounds: { x: number; y: number; width: number; height: number };
+  physicalBounds: { x: number; y: number; width: number; height: number };
+}
+
+export interface WallpaperSettings {
+  displayId: number | null;
+  interactiveMouse: boolean;
+  pauseOnFullscreen: boolean;
+  confirmedFirstWarning: boolean;
+}
+
+export interface WallpaperRuntimeStatus {
+  supported: boolean;
+  koffiLoaded: boolean;
+  koffiVersion: string | null;
+  active: boolean;
+  occluded: boolean;
+  architecture: 'win11_24h2_raised' | 'win10_classic' | 'unavailable';
+  targetDisplayId: number | null;
+  workerWHwnd: string | null;
+  explorerReattachCount: number;
+  lastError: string | null;
+}
+
+export type VideoAspectRatio = '16:9' | '9:16' | '1:1';
+export type VideoExportFormat = 'mp4_fast' | 'mp4_nvenc' | 'mov_alpha' | 'webm_alpha';
+export type VideoExportResolution = '1080p' | '4k';
+
+export interface VideoExportCapabilities {
+  ffmpegAvailable: boolean;
+  ffmpegPath: string | null;
+  ffmpegVersion: string | null;
+  hasRawvideo: boolean;
+  hasH264Nvenc: boolean;
+  hasHevcNvenc: boolean;
+  hasLibx264: boolean;
+  hasProresAlpha: boolean;
+  hasVp9Alpha: boolean;
+}
+
+export interface VideoExportRequest {
+  trackId: string;
+  stageMode: StartidePreset;
+  format: VideoExportFormat;
+  aspectRatio: VideoAspectRatio;
+  resolution: VideoExportResolution;
+  fps: 30 | 60;
+  startSec: number;
+  endSec: number;
+  transparentBg: boolean;
+  showSafeGuides: boolean;
+  includeAudio: boolean;
+  themeAccent?: string;
+  outputPath?: string;
+}
+
+export interface VideoExportProgress {
+  jobId: string;
+  phase: 'preparing' | 'rendering' | 'muxing' | 'done' | 'error' | 'cancelled';
+  currentFrame: number;
+  totalFrames: number;
+  percent: number;
+  etaSec: number;
+  encoderUsed: string;
+  message: string;
+}
+
+export interface VideoExportResult {
+  ok: boolean;
+  jobId: string;
+  outputPath?: string;
+  encoderUsed?: string;
+  durationSec?: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+  hasAlpha?: boolean;
+  error?: string;
+}
+
+export interface StageGatewaySettings {
+  enabled: boolean;
+  port: number;
+  allowLanRemote: boolean;
+  autoEcoOnObsConnect: boolean;
+}
+
+export interface StageGatewayStatus {
+  running: boolean;
+  port: number;
+  bindHost: string;
+  allowLanRemote: boolean;
+  pairingCode: string;
+  authToken: string;
+  obsUrl: string;
+  obsTransparentUrl: string;
+  remoteLocalUrl: string;
+  remoteLanUrl: string | null;
+  lanIp: string | null;
+  qrDataUrl: string | null;
+  obsClientCount: number;
+  remoteClientCount: number;
+  lastError: string | null;
+}
+
+export interface StageLiveStatePayload {
+  trackId: string | null;
+  title: string;
+  artist: string;
+  album: string;
+  coverUrl: string | null;
+  playing: boolean;
+  positionSec: number;
+  durationSec: number;
+  volume: number;
+  stageMode: StartidePreset;
+  scene: SceneId;
+  themeAccent: string;
+  lyricText: string;
+  nextLyricText: string;
+  translationText: string;
+  isChorusActive: boolean;
+  ktvActive: boolean;
+  reverbRoom: ReverbRoomId;
+  wallpaperActive: boolean;
+  activeRecipe: SoundscapeRecipeId | null;
+}
+
+export type StageRemoteCommand =
+  | { type: 'playback:toggle' }
+  | { type: 'playback:next' }
+  | { type: 'playback:prev' }
+  | { type: 'playback:seek'; positionSec: number }
+  | { type: 'audio:volume'; volume: number }
+  | { type: 'stage:setMode'; stageMode: StartidePreset }
+  | { type: 'stem:toggleKtv' }
+  | { type: 'soundscape:setRoom'; room: ReverbRoomId }
+  | { type: 'soundscape:applyRecipe'; recipe: SoundscapeRecipeId }
+  | { type: 'wallpaper:toggle' }
+  | { type: 'ai:prompt'; prompt: string };
 
 export interface AiSettings {
   mode: 'offline_rules' | 'openai_compatible' | 'ollama';

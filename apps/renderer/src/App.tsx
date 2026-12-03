@@ -41,6 +41,7 @@ export const App: React.FC = () => {
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
   const hifiStatus = usePlayerStore((s) => s.hifiStatus);
+  const wallpaperActive = usePlayerStore((s) => Boolean(s.wallpaperStatus?.active));
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
   const autoHideSec = usePlayerStore((s) => s.settings.visual.autoHideControlsSec);
@@ -247,14 +248,17 @@ export const App: React.FC = () => {
     }
   };
 
+  const effectiveChromeVisible = wallpaperActive ? false : chromeVisible;
+
   return (
     <div
+      data-wallpaper-mode={wallpaperActive ? 'true' : 'false'}
       style={{
         position: 'relative',
         width: '100vw',
         height: '100vh',
         overflow: 'hidden',
-        cursor: page === 'stage' && !chromeVisible ? 'none' : 'default',
+        cursor: page === 'stage' && !effectiveChromeVisible ? 'none' : 'default',
       }}
       onDragOver={(e) => e.preventDefault()}
       onDrop={handleDrop}
@@ -270,14 +274,14 @@ export const App: React.FC = () => {
           width: '100%',
           height: '100%',
           display: 'grid',
-          gridTemplateRows: '52px 1fr 82px',
-          padding: '10px 26px 14px',
+          gridTemplateRows: wallpaperActive ? '0px 1fr 0px' : '52px 1fr 82px',
+          padding: wallpaperActive ? 0 : '10px 26px 14px',
           pointerEvents: 'none',
         }}
       >
-        {/* Frameless Cosmic Titlebar & Navigation */}
+        {/* Frameless Cosmic Titlebar & Navigation (auto-hidden in Windows Dynamic Wallpaper Mode) */}
         <header
-          className={`app-drag mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+          className={`app-drag mh-chrome-fade ${effectiveChromeVisible ? '' : 'mh-chrome-hidden'}`}
           onMouseEnter={() => {
             hoverHoldRef.current = true;
           }}
@@ -285,10 +289,10 @@ export const App: React.FC = () => {
             hoverHoldRef.current = false;
           }}
           style={{
-            display: 'flex',
+            display: wallpaperActive ? 'none' : 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            pointerEvents: 'auto',
+            pointerEvents: wallpaperActive ? 'none' : 'auto',
           }}
         >
           <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -447,10 +451,10 @@ export const App: React.FC = () => {
         >
           {page === 'home' && <HomePage />}
           {page === 'library' && <LibraryPage />}
-          {page === 'stage' && <StagePage chromeVisible={chromeVisible} />}
+          {page === 'stage' && <StagePage chromeVisible={effectiveChromeVisible} />}
         </main>
 
-        {/* Bottom Spatial Glass Playback Bar */}
+        {/* Bottom Spatial Glass Playback Bar (auto-hidden in Windows Dynamic Wallpaper Mode) */}
         <footer
           onMouseEnter={() => {
             hoverHoldRef.current = true;
@@ -458,9 +462,13 @@ export const App: React.FC = () => {
           onMouseLeave={() => {
             hoverHoldRef.current = false;
           }}
-          style={{ display: 'flex', alignItems: 'flex-end', pointerEvents: 'auto' }}
+          style={{
+            display: wallpaperActive ? 'none' : 'flex',
+            alignItems: 'flex-end',
+            pointerEvents: wallpaperActive ? 'none' : 'auto',
+          }}
         >
-          <PlayerBar chromeVisible={chromeVisible} />
+          <PlayerBar chromeVisible={effectiveChromeVisible} />
         </footer>
       </div>
 

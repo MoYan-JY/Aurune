@@ -1,15 +1,44 @@
 ﻿import React, { useEffect, useRef, useState } from 'react';
-import { Copy, Download, ImagePlus, X } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  Film,
+  Image as ImageIcon,
+  ImagePlus,
+  Loader2,
+  ShieldCheck,
+  Sparkles,
+  Square,
+  X,
+} from 'lucide-react';
+import {
+  STAGE_MODE_MANIFEST,
+  type StartidePreset,
+  type VideoAspectRatio,
+  type VideoExportCapabilities,
+  type VideoExportFormat,
+  type VideoExportProgress,
+  type VideoExportResolution,
+} from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 const MAX_POSTER_LINES = 20;
 
+type StudioTab = 'poster' | 'video';
+
+function resolvePreviewAspectSize(aspect: VideoAspectRatio): { w: number; h: number; label: string } {
+  if (aspect === '9:16') return { w: 186, h: 330, label: '1080×1920 竖屏短视频' };
+  if (aspect === '1:1') return { w: 256, h: 256, label: '1080×1080 方形封面' };
+  return { w: 304, h: 171, label: '1920×1080 横屏 PV' };
+}
+
 /**
- * Upgraded Lyric Poster Card Generator:
- * - Supports selecting up to 20 lyric lines (plus Select All / Clear / Pick 8)
- * - Dynamically scales vertical long-poster canvas height so ALL selected lines render crisp with zero clipping!
- * - Supports importing a custom poster background photo right inside the modal!
+ * 音栈创作工坊（T3.2 + E7）：
+ * - Tab 1：静态歌词海报卡（支持 1-20 句、长海报防重叠排版、自定义背景图、剪贴板/PNG 导出）
+ * - Tab 2：双通道动态歌词 PV 导出（通道 A 免 FFmpeg 极速 MP4 + ISO BMFF 时长回填；
+ *          通道 B 本机 FFmpeg RTX NVENC MP4 / ProRes 4444 透明 Alpha MOV / VP9 透明 WebM；
+ *          E7 16:9 / 9:16 抖音小红书安全区 / 1:1 一键构图切换）
  */
 export const LyricPosterModal: React.FC = () => {
   const open = usePlayerStore((s) => s.lyricPosterOpen);
@@ -18,12 +47,36 @@ export const LyricPosterModal: React.FC = () => {
   const lyrics = usePlayerStore((s) => s.lyrics);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const activeVideoRef = usePlayerStore((s) => s.activeVideoElementRef);
+  const settings = usePlayerStore((s) => s.settings);
+  const loopA = usePlayerStore((s) => s.loopA);
+  const loopB = usePlayerStore((s) => s.loopB);
+  const durationSec = usePlayerStore((s) => s.durationSec);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
+  const [activeTab, setActiveTab] = useState<StudioTab>('poster');
+
+  // --- Tab 1: Static Poster state ---
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [customPosterBgUrl, setCustomPosterBgUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const renderSeqRef = useRef(0);
+
+  // --- Tab 2: Dual-Channel Video Export (E7) state ---
+  const [caps, setCaps] = useState<VideoExportCapabilities | null>(null);
+  const [aspectRatio, setAspectRatio] = useState<VideoAspectRatio>('16:9');
+  const [format, setFormat] = useState<VideoExportFormat>('mp4_fast');
+  const [resolution, setResolution] = useState<VideoExportResolution>('1080p');
+  const [fps, setFps] = useState<30 | 60>(60);
+  const [stageMode, setStageMode] = useState<StartidePreset>(
+    settings.visual.startidePreset || 'nebula_vortex'
+  );
+  const [startSec, setStartSec] = useState<number>(0);
+  const [endSec, setEndSec] = useState<number>(12);
+  const [includeAudio, setIncludeAudio] = useState<boolean>(true);
+  const [showSafeGuides, setShowSafeGuides] = useState<boolean>(true);
+  const [exporting, setExporting] = useState<boolean>(false);
+  const [exportProgress, setExportProgress] = useState<VideoExportProgress | null>(null);
+  const channelACancelRef = useRef(false);
 
   const lines = lyrics?.lines ?? [];
 
@@ -32,20 +85,58 @@ export const LyricPosterModal: React.FC = () => {
       setPreviewUrl('');
       return;
     }
+    setStageMode(settings.visual.startidePreset || 'nebula_vortex');
+    const safeDur = Math.max(
+      8,
+      Math.round(durationSec || (currentTrack?.durationMs ? currentTrack.durationMs / 1000 : 30))
+    );
+    const initStart = loopA != null ? Math.floor(loopA) : 0;
+    const initEnd =
+      loopB != null && loopB > initStart + 1
+        ? Math.ceil(loopB)
+        : Math.min(safeDur, initStart + 15);
+    setStartSec(initStart);
+    setEndSec(Math.max(initStart + 3, initEnd));
+
     if (lines.length > 0) {
       setSelectedIndices(lines.slice(0, Math.min(8, lines.length)).map((_, i) => i));
     } else {
       setSelectedIndices([]);
     }
+
+    window.meloharbor
+      .videoExportGetCapabilities()
+      .then((c) => {
+        setCaps(c);
+        if (c.ffmpegAvailable && c.hasRawvideo && (c.hasH264Nvenc || c.hasLibx264)) {
+          setFormat((prev) => (prev === 'mp4_fast' ? 'mp4_nvenc' : prev));
+        }
+      })
+      .catch(() => {
+        setCaps(null);
+      });
   }, [open, currentTrack?.trackId]);
 
+  // Listen to Channel B main-process export progress
   useEffect(() => {
     if (!open) return;
+    const off = window.meloharbor.onEvent('videoExport:progress', (raw) => {
+      const p = raw as VideoExportProgress;
+      setExportProgress(p);
+      if (p.phase === 'done' || p.phase === 'error' || p.phase === 'cancelled') {
+        setExporting(false);
+      }
+    });
+    return () => off();
+  }, [open]);
+
+  // Tab 1 Static Poster offscreen renderer (fresh canvas per invocation, zero overlap!)
+  useEffect(() => {
+    if (!open || activeTab !== 'poster') return;
     let cancelled = false;
     const seq = ++renderSeqRef.current;
 
     const renderCard = async () => {
-      // Dedicated offscreen canvas per invocation guarantees async image loads can NEVER overlap!
       const canvas = document.createElement('canvas');
 
       const chosen =
@@ -59,7 +150,6 @@ export const LyricPosterModal: React.FC = () => {
       const mainFontSize = chosen.length > 12 ? 30 : chosen.length > 7 ? 34 : 38;
       const lineStep = Math.round(mainFontSize * 1.48);
 
-      // Measure required wrapped height dynamically so 1..20 lines NEVER collide with footer!
       const measureCanvas = document.createElement('canvas');
       const mCtx = measureCanvas.getContext('2d')!;
       mCtx.font = `500 ${mainFontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
@@ -94,15 +184,20 @@ export const LyricPosterModal: React.FC = () => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Pure Obsidian & Warm Champagne-Gold Poster Background
-      const bgGrad = ctx.createRadialGradient(W * 0.5, headerZoneH * 0.65, 40, W * 0.5, H * 0.45, H * 0.85);
+      const bgGrad = ctx.createRadialGradient(
+        W * 0.5,
+        headerZoneH * 0.65,
+        40,
+        W * 0.5,
+        H * 0.45,
+        H * 0.85
+      );
       bgGrad.addColorStop(0, '#1e1911');
       bgGrad.addColorStop(0.45, '#0b0907');
       bgGrad.addColorStop(1, '#000000');
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // Draw custom poster bg OR live video OR album cover art
       const drawSource = (src: CanvasImageSource, sw: number, sh: number, alpha = 0.78) => {
         if (sw <= 0 || sh <= 0) return;
         const scale = Math.max(W / sw, H / sh);
@@ -130,7 +225,6 @@ export const LyricPosterModal: React.FC = () => {
         drawSource(activeVideoRef, activeVideoRef.videoWidth, activeVideoRef.videoHeight, 0.75);
       }
 
-      // Delicate monochrome starlight dust
       for (let i = 0; i < 240; i++) {
         const px = (i * 419) % W;
         const py = (i * 733) % H;
@@ -153,7 +247,6 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillStyle = veil;
       ctx.fillRect(0, 0, W, H);
 
-      // Optional crisp rounded Album Cover inset at top of poster
       if (currentCoverUrl) {
         await new Promise<void>((resolve) => {
           const cov = new Image();
@@ -187,7 +280,6 @@ export const LyricPosterModal: React.FC = () => {
         });
       }
 
-      // Transparent Black-Gold Quote Card
       const cardY = headerZoneH;
       ctx.save();
       ctx.fillStyle = 'rgba(14, 12, 9, 0.52)';
@@ -207,10 +299,7 @@ export const LyricPosterModal: React.FC = () => {
 
       if (cancelled || seq !== renderSeqRef.current) return;
 
-      // Footer Track Meta & MeloHarbor Monochrome Seal
       const footerY = cardY + cardH - 80;
-
-      // Clip lyric block cleanly above footer separator so text can NEVER overlap the footer or escape card!
       ctx.save();
       ctx.beginPath();
       ctx.rect(cardX + 24, cardY + 64, cardW - 48, Math.max(80, footerY - cardY - 110));
@@ -234,7 +323,6 @@ export const LyricPosterModal: React.FC = () => {
       }
       ctx.restore();
 
-      // Subtle champagne divider line between lyrics and track meta footer
       ctx.fillStyle = 'rgba(230, 195, 122, 0.22)';
       ctx.fillRect(cardX + 48, footerY - 40, cardW - 96, 1.5);
 
@@ -276,7 +364,7 @@ export const LyricPosterModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [open, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl]);
+  }, [open, activeTab, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl]);
 
   if (!open) return null;
 
@@ -291,6 +379,239 @@ export const LyricPosterModal: React.FC = () => {
     });
   };
 
+  /**
+   * Channel A (Zero-FFmpeg Fast MP4):
+   * Deterministic Canvas2D stream -> MediaRecorder (MP4/WebM) -> main process ISO BMFF `patchMp4Duration`.
+   */
+  const runChannelAFastExport = async () => {
+    const clipDur = Math.max(2, Math.min(90, endSec - startSec));
+    const width = aspectRatio === '9:16' ? 1080 : aspectRatio === '1:1' ? 1080 : 1920;
+    const height = aspectRatio === '9:16' ? 1920 : aspectRatio === '1:1' ? 1080 : 1080;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const mimeCandidates = [
+      'video/mp4;codecs=avc1.42E01E',
+      'video/mp4',
+      'video/webm;codecs=vp9',
+      'video/webm',
+    ];
+    const pickedMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
+    const isMp4 = pickedMime.startsWith('video/mp4');
+    const stream = canvas.captureStream(fps);
+    const recorder = new MediaRecorder(stream, {
+      mimeType: pickedMime,
+      videoBitsPerSecond: 10_000_000,
+    });
+    const chunks: Blob[] = [];
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+    };
+
+    channelACancelRef.current = false;
+    setExporting(true);
+    const totalFrames = Math.max(1, Math.round(clipDur * fps));
+    setExportProgress({
+      jobId: 'channel_a',
+      phase: 'rendering',
+      currentFrame: 0,
+      totalFrames,
+      percent: 0,
+      etaSec: Math.round(clipDur),
+      encoderUsed: isMp4 ? 'mediarecorder_mp4_fast' : 'mediarecorder_webm_fast',
+      message: '通道 A 免 FFmpeg 极速录制中…',
+    });
+
+    const stopPromise = new Promise<Blob>((resolve) => {
+      recorder.onstop = () => resolve(new Blob(chunks, { type: pickedMime }));
+    });
+    recorder.start(250);
+
+    const frameIntervalMs = 1000 / fps;
+    const started = performance.now();
+    for (let f = 0; f < totalFrames; f++) {
+      if (channelACancelRef.current) break;
+      const clockMs = (startSec + f / fps) * 1000;
+      const tSec = clockMs / 1000;
+
+      const bg = ctx.createRadialGradient(
+        width * 0.5,
+        height * 0.44,
+        width * 0.05,
+        width * 0.5,
+        height * 0.5,
+        Math.max(width, height) * 0.78
+      );
+      bg.addColorStop(0, '#18140d');
+      bg.addColorStop(0.55, '#080705');
+      bg.addColorStop(1, '#020203');
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, width, height);
+
+      for (let i = 0; i < 140; i++) {
+        const ang = (i + 1) * 2.39996 + tSec * 0.16;
+        const rad = (0.12 + ((i * 59) % 100) / 115) * Math.min(width, height) * 0.6;
+        const px = width * 0.5 + Math.cos(ang) * rad * (aspectRatio === '16:9' ? 1.35 : 0.9);
+        const py = height * 0.5 + Math.sin(ang * 0.92) * rad;
+        ctx.fillStyle = i % 3 === 0 ? 'rgba(230,195,122,0.52)' : 'rgba(255,250,242,0.34)';
+        ctx.beginPath();
+        ctx.arc(px, py, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      let activeIdx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].startMs <= clockMs) activeIdx = i;
+        else break;
+      }
+      const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
+      const nextLine = activeIdx + 1 >= 0 && activeIdx + 1 < lines.length ? lines[activeIdx + 1] : null;
+      const scale = Math.min(width, height) / 1080;
+
+      ctx.save();
+      ctx.textAlign = 'center';
+      ctx.fillStyle = 'rgba(230,195,122,0.78)';
+      ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+      ctx.fillText(
+        `${currentTrack?.title || '音栈'} · ${currentTrack?.artist || 'MeloHarbor'}`,
+        width * 0.5,
+        aspectRatio === '9:16' ? height * 0.14 : height * 0.12
+      );
+      ctx.fillStyle = '#fffdf8';
+      ctx.font = `600 ${Math.round(58 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+      ctx.fillText(activeLine?.text || currentTrack?.title || '音栈 MeloHarbor', width * 0.5, height * 0.5, width * 0.8);
+      if (nextLine) {
+        ctx.fillStyle = 'rgba(232,224,210,0.44)';
+        ctx.font = `400 ${Math.round(30 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+        ctx.fillText(nextLine.text, width * 0.5, height * 0.5 + Math.round(92 * scale), width * 0.78);
+      }
+      ctx.restore();
+
+      if (f % 10 === 0 || f === totalFrames - 1) {
+        const pct = Math.min(96, Math.round(((f + 1) / totalFrames) * 100));
+        setExportProgress({
+          jobId: 'channel_a',
+          phase: 'rendering',
+          currentFrame: f + 1,
+          totalFrames,
+          percent: pct,
+          etaSec: Math.max(0, Math.round(((totalFrames - f) * frameIntervalMs) / 1000)),
+          encoderUsed: isMp4 ? 'mediarecorder_mp4_fast' : 'mediarecorder_webm_fast',
+          message: `通道 A 极速生成中：${f + 1} / ${totalFrames} 帧`,
+        });
+      }
+
+      const targetPerf = started + (f + 1) * frameIntervalMs;
+      const waitMs = Math.max(4, Math.min(40, targetPerf - performance.now()));
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+
+    recorder.stop();
+    const blob = await stopPromise;
+    if (channelACancelRef.current) {
+      setExporting(false);
+      setExportProgress(null);
+      pushToast('已取消通道 A 视频导出', 'info');
+      return;
+    }
+
+    setExportProgress({
+      jobId: 'channel_a',
+      phase: 'muxing',
+      currentFrame: totalFrames,
+      totalFrames,
+      percent: 98,
+      etaSec: 0,
+      encoderUsed: 'mediarecorder_mp4_fast',
+      message: '正在执行 ISO BMFF 时长 Box 回填（修复进度条拖动）…',
+    });
+
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const ext = isMp4 ? 'mp4' : 'webm';
+    const res = await window.meloharbor.videoExportSaveFastMp4({
+      bytes,
+      durationSec: clipDur,
+      defaultFileName: `${currentTrack?.title || '音栈PV'}-${aspectRatio.replace(':', 'x')}.${ext}`,
+    });
+    setExporting(false);
+    if (res.ok && res.outputPath) {
+      setExportProgress({
+        jobId: res.jobId,
+        phase: 'done',
+        currentFrame: totalFrames,
+        totalFrames,
+        percent: 100,
+        etaSec: 0,
+        encoderUsed: res.encoderUsed ?? 'mediarecorder_mp4_fast',
+        message: `极速导出完成并修复时长 Box：${res.outputPath}`,
+      });
+      pushToast('动态歌词 PV 已保存（已自动修复 MP4 时长可拖动）', 'success');
+    } else if (res.error && res.error !== '用户已取消保存') {
+      setExportProgress(null);
+      pushToast(`导出失败：${res.error}`, 'warn');
+    } else {
+      setExportProgress(null);
+    }
+  };
+
+  const handleStartVideoExport = async () => {
+    if (exporting) return;
+    if (endSec <= startSec + 0.5) {
+      pushToast('请确保结束时间大于开始时间至少 1 秒', 'warn');
+      return;
+    }
+
+    if (format === 'mp4_fast') {
+      await runChannelAFastExport();
+      return;
+    }
+
+    setExporting(true);
+    setExportProgress({
+      jobId: 'pending',
+      phase: 'preparing',
+      currentFrame: 0,
+      totalFrames: Math.round((endSec - startSec) * fps),
+      percent: 2,
+      etaSec: 10,
+      encoderUsed: format,
+      message: '请选择保存路径，即将启动离屏无丢帧渲染管线…',
+    });
+    const res = await window.meloharbor.videoExportStart({
+      trackId: currentTrack?.trackId ?? '',
+      format,
+      aspectRatio,
+      resolution,
+      fps,
+      stageMode,
+      startSec,
+      endSec,
+      includeAudio,
+      transparentBg: format === 'mov_alpha' || format === 'webm_alpha',
+      showSafeGuides,
+      themeAccent: '#e6c37a',
+    });
+    setExporting(false);
+    if (res.ok && res.outputPath) {
+      pushToast(`专业级动态歌词 PV 已导出 (${res.encoderUsed})`, 'success');
+    } else if (res.error && res.error !== '用户已取消保存') {
+      pushToast(res.error, 'warn');
+    }
+  };
+
+  const handleCancelExport = async () => {
+    channelACancelRef.current = true;
+    await window.meloharbor.videoExportCancel();
+    setExporting(false);
+  };
+
+  const previewMeta = resolvePreviewAspectSize(aspectRatio);
+  const previewLineText =
+    lines[0]?.text || currentTrack?.title || '音栈 MeloHarbor · 星港歌词 PV';
+
   return (
     <div
       data-testid="lyric-poster-modal"
@@ -298,150 +619,600 @@ export const LyricPosterModal: React.FC = () => {
         position: 'fixed',
         inset: 0,
         zIndex: 90,
-        background: 'rgba(0, 0, 0, 0.56)',
+        background: 'rgba(0, 0, 0, 0.58)',
         backdropFilter: 'blur(16px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 24,
+        padding: 20,
       }}
-      onClick={() => setOpen(false)}
+      onClick={() => !exporting && setOpen(false)}
     >
       <MeloGlass
         dense
-        style={{ width: 880, maxWidth: '94vw', maxHeight: '88vh', padding: 24 }}
+        style={{ width: 920, maxWidth: '95vw', maxHeight: '90vh', padding: 22 }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14 }}>
+        {/* Modal Header with Studio Tabs */}
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 14,
+            marginBottom: 16,
+            flexWrap: 'wrap',
+          }}
+        >
           <div>
-            <div style={{ fontSize: 19, fontWeight: 600, color: '#ffffff' }}>
-              空间歌词海报卡（已选 {selectedIndices.length} / 最多 {MAX_POSTER_LINES} 句）
+            <div style={{ fontSize: 18, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Sparkles size={16} color="#e6c37a" />
+              {activeTab === 'poster'
+                ? `音栈创作工坊 · 空间歌词海报卡（已选 ${selectedIndices.length} / 最多 ${MAX_POSTER_LINES} 句）`
+                : '音栈创作工坊 · 双通道动态歌词 PV 导出'}
             </div>
             <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 2 }}>
-              自适应长海报排版 · 支持自定义导入海报背景图
-            </div>
-          </div>
-          <button className="mh-btn mh-btn-ghost" onClick={() => setOpen(false)}>
-            <X size={18} />
-          </button>
-        </div>
-
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 22, alignItems: 'start' }}>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <button
-                className="mh-btn"
-                style={{ fontSize: 11, padding: '4px 10px' }}
-                onClick={() =>
-                  setSelectedIndices(lines.slice(0, Math.min(MAX_POSTER_LINES, lines.length)).map((_, i) => i))
-                }
-              >
-                全选（最多 {MAX_POSTER_LINES} 句）
-              </button>
-              <button
-                className="mh-btn"
-                style={{ fontSize: 11, padding: '4px 10px' }}
-                onClick={() => setSelectedIndices([])}
-              >
-                清空选择
-              </button>
-              <button
-                className="mh-btn"
-                style={{ fontSize: 11, padding: '4px 10px' }}
-                onClick={async () => {
-                  const picked = await window.meloharbor.pickFiles('image');
-                  if (picked[0]) {
-                    const url = await window.meloharbor.toLocalMediaUrl(picked[0]);
-                    setCustomPosterBgUrl(url);
-                  }
-                }}
-              >
-                <ImagePlus size={12} color="#ffffff" /> 换海报背景图…
-              </button>
-              {customPosterBgUrl && (
-                <button
-                  className="mh-btn mh-btn-ghost"
-                  style={{ fontSize: 11, padding: '4px 8px' }}
-                  onClick={() => setCustomPosterBgUrl(null)}
-                >
-                  恢复默认星空底
-                </button>
-              )}
-            </div>
-
-            <div style={{ maxHeight: 430, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
-              {lines.length === 0 ? (
-                <div style={{ fontSize: 13, color: 'var(--mh-text-muted)', padding: 12 }}>
-                  当前曲目暂未加载歌词，将生成曲名与空间星海纪念海报卡。
-                </div>
-              ) : (
-                lines.map((l, i) => {
-                  const picked = selectedIndices.includes(i);
-                  return (
-                    <button
-                      key={i}
-                      onClick={() => toggleIndex(i)}
-                      className={`mh-btn ${picked ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                      style={{ justifyContent: 'flex-start', textAlign: 'left', padding: '7px 12px' }}
-                    >
-                      <span style={{ opacity: 0.55, fontSize: 11, minWidth: 24 }}>{i + 1}</span>
-                      <span style={{ flex: 1 }}>{l.text}</span>
-                    </button>
-                  );
-                })
-              )}
+              {activeTab === 'poster'
+                ? '自适应长海报排版 · 支持自定义导入海报背景图'
+                : '确定性逐帧时钟 0 掉帧 · 支持 16:9 / 9:16 短视频安全区 / 1:1 · RTX NVENC & 透明 Alpha'}
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div
               style={{
-                width: 296,
-                height: 430,
-                overflowY: 'auto',
-                borderRadius: 16,
-                border: '1px solid rgba(255, 255, 255, 0.2)',
-                boxShadow: '0 14px 36px rgba(0,0,0,0.65)',
-                background: '#000000',
+                display: 'flex',
+                gap: 4,
+                padding: 3,
+                borderRadius: 999,
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.12)',
               }}
             >
-              {previewUrl && (
-                <img
-                  src={previewUrl}
-                  alt="海报预览"
-                  style={{ width: '100%', height: 'auto', display: 'block' }}
-                />
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: 10, width: '100%' }}>
               <button
-                className="mh-btn"
-                style={{ flex: 1 }}
-                onClick={async () => {
-                  if (!previewUrl) return;
-                  const ok = await window.meloharbor.copyDataUrlToClipboard(previewUrl);
-                  pushToast(ok ? '歌词海报卡已复制到剪贴板' : '复制失败', ok ? 'success' : 'warn');
-                }}
+                data-testid="studio-tab-poster"
+                className={`mh-btn ${activeTab === 'poster' ? 'mh-btn-gold' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 12, padding: '5px 12px', borderRadius: 999 }}
+                onClick={() => !exporting && setActiveTab('poster')}
               >
-                <Copy size={14} /> 复制剪贴板
+                <ImageIcon size={13} /> 静态歌词海报卡
               </button>
               <button
-                className="mh-btn mh-btn-gold"
-                style={{ flex: 1 }}
-                onClick={async () => {
-                  if (!previewUrl) return;
-                  const res = await window.meloharbor.saveDataUrlPng(
-                    previewUrl,
-                    `${currentTrack?.title || '音栈歌词'}-海报卡.png`
-                  );
-                  if (res.saved) pushToast('歌词海报卡 PNG 已保存', 'success');
-                }}
+                data-testid="studio-tab-video"
+                className={`mh-btn ${activeTab === 'video' ? 'mh-btn-gold' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 12, padding: '5px 12px', borderRadius: 999 }}
+                onClick={() => setActiveTab('video')}
               >
-                <Download size={14} /> 导出 PNG
+                <Film size={13} /> 动态歌词 PV 导出
               </button>
             </div>
+            <button className="mh-btn mh-btn-ghost" onClick={() => !exporting && setOpen(false)}>
+              <X size={18} />
+            </button>
           </div>
         </div>
+
+        {/* TAB 1: STATIC LYRIC POSTER CARD */}
+        {activeTab === 'poster' ? (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 22, alignItems: 'start' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <button
+                  className="mh-btn"
+                  style={{ fontSize: 11, padding: '4px 10px' }}
+                  onClick={() =>
+                    setSelectedIndices(lines.slice(0, Math.min(MAX_POSTER_LINES, lines.length)).map((_, i) => i))
+                  }
+                >
+                  全选（最多 {MAX_POSTER_LINES} 句）
+                </button>
+                <button
+                  className="mh-btn"
+                  style={{ fontSize: 11, padding: '4px 10px' }}
+                  onClick={() => setSelectedIndices([])}
+                >
+                  清空选择
+                </button>
+                <button
+                  className="mh-btn"
+                  style={{ fontSize: 11, padding: '4px 10px' }}
+                  onClick={async () => {
+                    const picked = await window.meloharbor.pickFiles('image');
+                    if (picked[0]) {
+                      const url = await window.meloharbor.toLocalMediaUrl(picked[0]);
+                      setCustomPosterBgUrl(url);
+                    }
+                  }}
+                >
+                  <ImagePlus size={12} color="#ffffff" /> 换海报背景图…
+                </button>
+                {customPosterBgUrl && (
+                  <button
+                    className="mh-btn mh-btn-ghost"
+                    style={{ fontSize: 11, padding: '4px 8px' }}
+                    onClick={() => setCustomPosterBgUrl(null)}
+                  >
+                    恢复默认星空底
+                  </button>
+                )}
+              </div>
+
+              <div style={{ maxHeight: 420, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {lines.length === 0 ? (
+                  <div style={{ fontSize: 13, color: 'var(--mh-text-muted)', padding: 12 }}>
+                    当前曲目暂未加载歌词，将生成曲名与空间星海纪念海报卡。
+                  </div>
+                ) : (
+                  lines.map((l, i) => {
+                    const picked = selectedIndices.includes(i);
+                    return (
+                      <button
+                        key={i}
+                        onClick={() => toggleIndex(i)}
+                        className={`mh-btn ${picked ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ justifyContent: 'flex-start', textAlign: 'left', padding: '7px 12px' }}
+                      >
+                        <span style={{ opacity: 0.55, fontSize: 11, minWidth: 24 }}>{i + 1}</span>
+                        <span style={{ flex: 1 }}>{l.text}</span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center' }}>
+              <div
+                style={{
+                  width: 296,
+                  height: 420,
+                  overflowY: 'auto',
+                  borderRadius: 16,
+                  border: '1px solid rgba(255, 255, 255, 0.2)',
+                  boxShadow: '0 14px 36px rgba(0,0,0,0.65)',
+                  background: '#000000',
+                }}
+              >
+                {previewUrl && (
+                  <img
+                    src={previewUrl}
+                    alt="海报预览"
+                    style={{ width: '100%', height: 'auto', display: 'block' }}
+                  />
+                )}
+              </div>
+              <div style={{ display: 'flex', gap: 10, width: '100%' }}>
+                <button
+                  className="mh-btn"
+                  style={{ flex: 1 }}
+                  onClick={async () => {
+                    if (!previewUrl) return;
+                    const ok = await window.meloharbor.copyDataUrlToClipboard(previewUrl);
+                    pushToast(ok ? '歌词海报卡已复制到剪贴板' : '复制失败', ok ? 'success' : 'warn');
+                  }}
+                >
+                  <Copy size={14} /> 复制剪贴板
+                </button>
+                <button
+                  className="mh-btn mh-btn-gold"
+                  style={{ flex: 1 }}
+                  onClick={async () => {
+                    if (!previewUrl) return;
+                    const res = await window.meloharbor.saveDataUrlPng(
+                      previewUrl,
+                      `${currentTrack?.title || '音栈歌词'}-海报卡.png`
+                    );
+                    if (res.saved) pushToast('歌词海报卡 PNG 已保存', 'success');
+                  }}
+                >
+                  <Download size={14} /> 导出 PNG
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          /* TAB 2: DUAL-CHANNEL PV VIDEO EXPORT (T3.2 + E7) */
+          <div
+            data-testid="video-export-panel"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 340px',
+              gap: 20,
+              alignItems: 'start',
+              maxHeight: '72vh',
+              overflowY: 'auto',
+              paddingRight: 4,
+            }}
+          >
+            {/* Left controls */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+              {/* E7 Aspect Ratio */}
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 14,
+                  background: 'rgba(255,255,255,0.04)',
+                  border: '1px solid rgba(255,255,255,0.09)',
+                }}
+              >
+                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 8 }}>
+                  构图比例（拓展 E7 短视频一键适配）
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  {(
+                    [
+                      { id: '16:9', title: '16:9 横屏', sub: 'B站 / YouTube PV' },
+                      { id: '9:16', title: '9:16 竖屏', sub: '抖音 / 小红书 / 视频号' },
+                      { id: '1:1', title: '1:1 方形', sub: '社媒动态封面' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      data-testid={`export-aspect-${item.id.replace(':', '-')}`}
+                      className={`mh-btn ${aspectRatio === item.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                      style={{
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        padding: '8px 10px',
+                        gap: 2,
+                        border:
+                          aspectRatio === item.id
+                            ? undefined
+                            : '1px solid rgba(255,255,255,0.09)',
+                      }}
+                      onClick={() => setAspectRatio(item.id)}
+                    >
+                      <span style={{ fontSize: 13, fontWeight: 600 }}>{item.title}</span>
+                      <span style={{ fontSize: 10, opacity: 0.72 }}>{item.sub}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Dual-Channel Output Format */}
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 14,
+                  background: 'rgba(255,255,255,0.04)',
+                  border: '1px solid rgba(255,255,255,0.09)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>输出通道与编码格式</span>
+                  <span style={{ fontSize: 11, color: caps?.ffmpegAvailable ? '#8ef0b8' : 'var(--mh-mist)' }}>
+                    {caps?.ffmpegAvailable
+                      ? `本机 FFmpeg ${caps.ffmpegVersion || ''} ${caps.hasH264Nvenc ? '· NVENC 就绪' : ''}`
+                      : '未检测到 FFmpeg（通道 A 仍可免依赖导出）'}
+                  </span>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  {(
+                    [
+                      {
+                        id: 'mp4_fast' as VideoExportFormat,
+                        title: '通道 A · 极速 MP4',
+                        sub: '免 FFmpeg · 自动 ISO BMFF 时长修复',
+                        disabled: false,
+                      },
+                      {
+                        id: 'mp4_nvenc' as VideoExportFormat,
+                        title: caps?.hasH264Nvenc ? '通道 B · RTX NVENC MP4' : '通道 B · H.264 专业 MP4',
+                        sub: '离屏逐帧直喂 FFmpeg · 0 掉帧混音',
+                        disabled: !(caps?.ffmpegAvailable && caps.hasRawvideo),
+                      },
+                      {
+                        id: 'mov_alpha' as VideoExportFormat,
+                        title: '通道 B · 透明 Alpha MOV',
+                        sub: 'ProRes 4444 (yuva444p10le) 剪映/PR',
+                        disabled: !(caps?.ffmpegAvailable && caps.hasProresAlpha),
+                      },
+                      {
+                        id: 'webm_alpha' as VideoExportFormat,
+                        title: '通道 B · 透明 Alpha WebM',
+                        sub: 'VP9 (yuva420p) 轻量透明叠加',
+                        disabled: !(caps?.ffmpegAvailable && caps.hasVp9Alpha),
+                      },
+                    ]
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      data-testid={`export-format-${item.id}`}
+                      disabled={item.disabled}
+                      className={`mh-btn ${format === item.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                      style={{
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        padding: '8px 10px',
+                        gap: 2,
+                        opacity: item.disabled ? 0.42 : 1,
+                        border:
+                          format === item.id
+                            ? undefined
+                            : '1px solid rgba(255,255,255,0.09)',
+                      }}
+                      onClick={() => !item.disabled && setFormat(item.id)}
+                    >
+                      <span style={{ fontSize: 12, fontWeight: 600 }}>{item.title}</span>
+                      <span style={{ fontSize: 10, opacity: 0.72 }}>{item.sub}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Resolution / FPS / Stage Mode / A-B Clip Range */}
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: '1fr 1fr',
+                  gap: 10,
+                  padding: 12,
+                  borderRadius: 14,
+                  background: 'rgba(255,255,255,0.04)',
+                  border: '1px solid rgba(255,255,255,0.09)',
+                }}
+              >
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--mh-mist)' }}>
+                  舞台视觉模式（19 套全支持）
+                  <select
+                    value={stageMode}
+                    onChange={(e) => setStageMode(e.target.value as StartidePreset)}
+                    style={{
+                      background: 'rgba(12,12,16,0.9)',
+                      color: '#fff',
+                      border: '1px solid rgba(255,255,255,0.16)',
+                      borderRadius: 8,
+                      padding: '6px 8px',
+                      fontSize: 12,
+                    }}
+                  >
+                    {STAGE_MODE_MANIFEST.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--mh-mist)' }}>
+                    清晰度
+                    <select
+                      value={resolution}
+                      onChange={(e) => setResolution(e.target.value as VideoExportResolution)}
+                      style={{
+                        background: 'rgba(12,12,16,0.9)',
+                        color: '#fff',
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        borderRadius: 8,
+                        padding: '6px 8px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <option value="1080p">1080p 全高清</option>
+                      <option value="4k">4K 超清</option>
+                    </select>
+                  </label>
+                  <label style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--mh-mist)' }}>
+                    帧率
+                    <select
+                      value={fps}
+                      onChange={(e) => setFps(Number(e.target.value) === 30 ? 30 : 60)}
+                      style={{
+                        background: 'rgba(12,12,16,0.9)',
+                        color: '#fff',
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        borderRadius: 8,
+                        padding: '6px 8px',
+                        fontSize: 12,
+                      }}
+                    >
+                      <option value={60}>60 fps</option>
+                      <option value={30}>30 fps</option>
+                    </select>
+                  </label>
+                </div>
+
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--mh-mist)' }}>
+                  片段起点 (秒)
+                  <input
+                    type="number"
+                    min={0}
+                    max={Math.max(10, Math.round(durationSec || 600))}
+                    value={startSec}
+                    onChange={(e) => setStartSec(Math.max(0, Number(e.target.value) || 0))}
+                    style={{
+                      background: 'rgba(12,12,16,0.9)',
+                      color: '#fff',
+                      border: '1px solid rgba(255,255,255,0.16)',
+                      borderRadius: 8,
+                      padding: '6px 8px',
+                      fontSize: 12,
+                    }}
+                  />
+                </label>
+
+                <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: 'var(--mh-mist)' }}>
+                  片段终点 (秒)
+                  <input
+                    type="number"
+                    min={1}
+                    max={Math.max(10, Math.round(durationSec || 600))}
+                    value={endSec}
+                    onChange={(e) => setEndSec(Math.max(startSec + 1, Number(e.target.value) || startSec + 10))}
+                    style={{
+                      background: 'rgba(12,12,16,0.9)',
+                      color: '#fff',
+                      border: '1px solid rgba(255,255,255,0.16)',
+                      borderRadius: 8,
+                      padding: '6px 8px',
+                      fontSize: 12,
+                    }}
+                  />
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e5e5ea', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={includeAudio}
+                    onChange={(e) => setIncludeAudio(e.target.checked)}
+                  />
+                  混入原曲 A-B 选段音频
+                </label>
+
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: '#e5e5ea', cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={showSafeGuides}
+                    onChange={(e) => setShowSafeGuides(e.target.checked)}
+                  />
+                  9:16 抖音/小红书安全区辅助线
+                </label>
+              </div>
+
+              {/* Export Progress Bar */}
+              {exportProgress && (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'rgba(230, 195, 122, 0.08)',
+                    border: '1px solid rgba(230, 195, 122, 0.28)',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: '#fff', marginBottom: 6 }}>
+                    <span>{exportProgress.message}</span>
+                    <span>{exportProgress.percent}%</span>
+                  </div>
+                  <div style={{ height: 5, borderRadius: 99, background: 'rgba(255,255,255,0.12)', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        width: `${exportProgress.percent}%`,
+                        height: '100%',
+                        background: 'linear-gradient(90deg, #e6c37a, #f8e3b0)',
+                        transition: 'width 180ms ease',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Right Live Composition Preview + CTA */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center' }}>
+              <div
+                style={{
+                  width: '100%',
+                  minHeight: 350,
+                  borderRadius: 16,
+                  background: 'rgba(0,0,0,0.45)',
+                  border: '1px solid rgba(255,255,255,0.12)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 14,
+                  gap: 10,
+                }}
+              >
+                <div
+                  data-testid="video-aspect-preview"
+                  data-aspect={aspectRatio}
+                  style={{
+                    position: 'relative',
+                    width: previewMeta.w,
+                    height: previewMeta.h,
+                    borderRadius: 12,
+                    overflow: 'hidden',
+                    border: '1px solid rgba(230, 195, 122, 0.42)',
+                    background:
+                      format === 'mov_alpha' || format === 'webm_alpha'
+                        ? 'repeating-conic-gradient(#1f2229 0% 25%, #14161b 0% 50%) 50% / 16px 16px'
+                        : 'radial-gradient(circle at 50% 42%, #1e1911 0%, #090806 60%, #020203 100%)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    padding: 14,
+                    textAlign: 'center',
+                  }}
+                >
+                  {aspectRatio === '9:16' && showSafeGuides && (
+                    <div
+                      data-testid="video-safe-guides"
+                      style={{
+                        position: 'absolute',
+                        left: '6%',
+                        top: '11%',
+                        width: '76%',
+                        height: '67%',
+                        border: '1.5px dashed rgba(230, 195, 122, 0.48)',
+                        borderRadius: 8,
+                        pointerEvents: 'none',
+                      }}
+                    >
+                      <span
+                        style={{
+                          position: 'absolute',
+                          top: 4,
+                          left: 6,
+                          fontSize: 9,
+                          color: 'rgba(230,195,122,0.82)',
+                        }}
+                      >
+                        安全区
+                      </span>
+                    </div>
+                  )}
+                  <div style={{ fontSize: 10, color: '#e6c37a', opacity: 0.85, marginBottom: 8 }}>
+                    {currentTrack?.title || '音栈曲目'}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: aspectRatio === '9:16' ? 14 : 16,
+                      fontWeight: 600,
+                      color: '#fffdf8',
+                      textShadow: '0 0 14px rgba(230,195,122,0.55)',
+                      lineHeight: 1.4,
+                      maxWidth: '90%',
+                    }}
+                  >
+                    {previewLineText}
+                  </div>
+                  <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.45)', marginTop: 12, letterSpacing: '0.16em' }}>
+                    MELOHARBOR PV
+                  </div>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--mh-mist)', display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <ShieldCheck size={12} color="#e6c37a" />
+                  {previewMeta.label} · {fps}fps · {Math.max(1, endSec - startSec)}s
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', gap: 10, width: '100%' }}>
+                {exporting ? (
+                  <button
+                    className="mh-btn"
+                    style={{ flex: 1, borderColor: 'rgba(255,120,120,0.45)', color: '#ffb4b4' }}
+                    onClick={handleCancelExport}
+                  >
+                    <Square size={13} /> 取消导出
+                  </button>
+                ) : (
+                  <button
+                    data-testid="video-export-start-btn"
+                    className="mh-btn mh-btn-gold"
+                    style={{ flex: 1 }}
+                    onClick={handleStartVideoExport}
+                  >
+                    {exporting ? <Loader2 size={14} className="mh-spin" /> : <Film size={14} />}
+                    开始导出动态歌词 PV
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
       </MeloGlass>
     </div>
   );

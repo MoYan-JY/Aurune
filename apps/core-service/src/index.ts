@@ -11,6 +11,8 @@ import type {
   ProviderId,
   QueueOrigin,
   SceneId,
+  StageGatewaySettings,
+  StageLiveStatePayload,
   TrackMetadataPatch,
 } from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
@@ -41,6 +43,7 @@ import {
   type ProviderHttpResponse,
 } from '@meloharbor/providers';
 import { AiDjService, generateTrackMoodTheme } from '@meloharbor/ai-dj';
+import { StageGatewayServer } from './stage-server.js';
 
 interface ParentPortLike {
   on(event: 'message', listener: (ev: { data: unknown }) => void): void;
@@ -55,6 +58,7 @@ let searchIndex: LibrarySearchIndex;
 let gateway: ProviderGateway;
 let aiDj: AiDjService;
 let analysisScheduler: AudioAnalysisScheduler;
+let stageServer: StageGatewayServer;
 let userDataDir = '';
 let builtinAssetsDir = '';
 let analysisRunning = false;
@@ -223,6 +227,18 @@ async function initCore(params: {
     modelsDir: path.join(userDataDir, 'models'),
   });
 
+  if (stageServer) {
+    await stageServer.stop();
+  }
+  stageServer = new StageGatewayServer({
+    onCommand: (cmd) => {
+      emitEvent('stageGateway:command', cmd);
+    },
+    onStatusChange: (status) => {
+      emitEvent('stageGateway:status', status);
+    },
+  });
+
   aiDj = new AiDjService({
     listAllTracks: () => db.listTracks().tracks,
     getTrackById: (id) => db.getTrackById(id),
@@ -240,6 +256,10 @@ async function initCore(params: {
 
   let settings = db.getSettings();
   let migratedV0 = false;
+
+  if (settings.desktop.stageGateway?.enabled) {
+    await stageServer.configure(settings.desktop.stageGateway);
+  }
 
   // One-time upgrade from legacy fjord harbor default to new 3D Spatial Particle Universe theme
   if (!db.getKv<boolean>('spatialThemeV2Applied')) {
@@ -1126,7 +1146,78 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       return { ok: false, error: resolved.reason || '该曲目无法获取 Hi-Fi 音频流' };
     }
 
+    // ---- Sprint 3 (T3.2 / T3.3): Video Export Track Payload & Open Stage Gateway ----
+    case 'videoExport:getTrackPayload': {
+      const trackId = String(params.trackId || '');
+      const track = trackId ? db.getTrackById(trackId) : null;
+      const loadedLyrics = track ? ((await handleRpc('lyrics:loadForTrack', { trackId: track.trackId })) as ParsedLyrics | null) : null;
+      return {
+        title: track?.title || '音栈 MeloHarbor',
+        artist: track?.artist || 'MeloHarbor',
+        album: track?.album || '3D Spatial',
+        filePath: track?.filePath && fs.existsSync(track.filePath) ? track.filePath : null,
+        coverPath:
+          track?.coverCacheKey && !track.coverCacheKey.startsWith('http') && fs.existsSync(track.coverCacheKey)
+            ? track.coverCacheKey
+            : null,
+        coverUrl:
+          track?.coverCacheKey && /^https?:\/\//i.test(track.coverCacheKey)
+            ? track.coverCacheKey
+            : null,
+        lines: (loadedLyrics?.lines ?? []).map((l) => ({
+          startMs: l.startMs,
+          endMs: l.endMs,
+          text: l.text,
+          translation: l.translation,
+          isChorus: l.isChorus,
+        })),
+      };
+    }
+
+    case 'stageGateway:getStatus': {
+      return stageServer.getStatus();
+    }
+
+    case 'stageGateway:configure': {
+      const cur = db.getSettings();
+      const base: StageGatewaySettings = cur.desktop.stageGateway ?? {
+        enabled: false,
+        port: 19735,
+        allowLanRemote: false,
+        autoEcoOnObsConnect: true,
+      };
+      const patch = (params.patch as Partial<StageGatewaySettings>) ?? {};
+      const nextCfg: StageGatewaySettings = {
+        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : base.enabled,
+        port: patch.port !== undefined ? Number(patch.port) : base.port,
+        allowLanRemote:
+          patch.allowLanRemote !== undefined ? Boolean(patch.allowLanRemote) : base.allowLanRemote,
+        autoEcoOnObsConnect:
+          patch.autoEcoOnObsConnect !== undefined
+            ? Boolean(patch.autoEcoOnObsConnect)
+            : base.autoEcoOnObsConnect,
+      };
+      db.updateSettings({
+        desktop: {
+          ...cur.desktop,
+          stageGateway: nextCfg,
+        },
+      });
+      return stageServer.configure(nextCfg);
+    }
+
+    case 'stageGateway:publishState': {
+      const state = params.state as StageLiveStatePayload | undefined;
+      if (state) stageServer.publishState(state);
+      return true;
+    }
+
+    case 'stageGateway:rotateCode': {
+      return stageServer.rotateCode();
+    }
+
     case 'shutdown': {
+      await stageServer?.stop();
       analysisScheduler?.dispose();
       await scanner?.closeAllWatchers();
       db?.close();
