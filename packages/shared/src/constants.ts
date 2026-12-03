@@ -78,7 +78,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   portraitBlurFill: true,
   motion: 1.0,
   dim: 0.14,
-  lyricSize: 54,
+  lyricSize: 62,
   showNextLine: true,
   showTranslation: true,
   showRomaji: false,
