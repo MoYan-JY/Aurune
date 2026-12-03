@@ -231,7 +231,7 @@ export function buildFfmpegVideoExportArgs(params: {
   }
 
   if (hasAudio) {
-    args.push('-map', '0:v:0', '-map', '1:a:0');
+    args.push('-map', '0:v:0', '-map', '1:a:0', '-af', 'asetpts=PTS-STARTPTS');
     if (format === 'webm_alpha') {
       args.push('-c:a', 'libopus', '-b:a', '160k');
     } else {
@@ -403,6 +403,7 @@ export class VideoExportController {
       artist: string;
       album: string;
       coverUrl: string | null;
+      offsetMs?: number;
       lines: Array<{ startMs: number; endMs?: number; text: string; translation?: string; isChorus?: boolean }>;
     };
   }): Promise<VideoExportResult> {
@@ -461,6 +462,8 @@ export class VideoExportController {
       const initPayload = JSON.stringify({
         width,
         height,
+        fps,
+        initialClockMs: Math.round(request.startSec * 1000),
         stageMode: request.stageMode,
         aspectRatio: request.aspectRatio,
         transparentBg: transparent,
@@ -481,7 +484,7 @@ export class VideoExportController {
         produceFrameRgba: async (frameIdx) => {
           const clockMs = Math.round((request.startSec + frameIdx / fps) * 1000);
           await offWin!.webContents.executeJavaScript(
-            `window.__mhRenderExportFrame ? window.__mhRenderExportFrame(${clockMs}) : true;`
+            `window.__mhRenderExportFrame ? window.__mhRenderExportFrame(${clockMs}, ${fps}) : true;`
           );
           const img = await offWin!.webContents.capturePage();
           let bitmap = img.toBitmap();

@@ -12,6 +12,7 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
   transparentBg = false,
   themeAccent,
   surface,
+  clock,
   chorusActive,
   tuning,
   overrideLyrics,
@@ -24,17 +25,25 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
 
   const [simIdx, setSimIdx] = useState(0);
   useEffect(() => {
-    if (!overrideLyrics || overrideLyrics.lines.length === 0) return;
+    if (surface === 'video_export' || !overrideLyrics || overrideLyrics.lines.length === 0) return;
     setSimIdx(0);
     const id = setInterval(() => {
       setSimIdx((prev) => (prev + 1) % overrideLyrics.lines.length);
     }, 2400);
     return () => clearInterval(id);
-  }, [overrideLyrics]);
+  }, [overrideLyrics, surface]);
 
   const lyrics = overrideLyrics ?? storeLyrics;
   const lines = lyrics?.lines ?? [];
-  const activeIdx = overrideLyrics ? simIdx : storeActiveIdx;
+  let activeIdx = overrideLyrics ? simIdx : storeActiveIdx;
+  if (surface === 'video_export') {
+    const effectiveMs = clock.getTimeSec() * 1000 - (lyrics?.offsetMs ?? 0);
+    activeIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].startMs <= effectiveMs) activeIdx = i;
+      else break;
+    }
+  }
   const activeLine = activeIdx >= 0 && lines[activeIdx] ? lines[activeIdx] : null;
   const nextLine = activeIdx + 1 >= 0 && activeIdx + 1 < lines.length ? lines[activeIdx + 1] : null;
 

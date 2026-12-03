@@ -1365,6 +1365,12 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const trackId = String(params.trackId || '');
       const track = trackId ? db.getTrackById(trackId) : null;
       const loadedLyrics = track ? ((await handleRpc('lyrics:loadForTrack', { trackId: track.trackId })) as ParsedLyrics | null) : null;
+      const curSettings = db.getSettings();
+      const trackPref = track ? db.getTrackLyricPrefs(track.trackId) : null;
+      const lyricOffsetMs =
+        (loadedLyrics?.offsetMs ?? 0) +
+        (curSettings.visual.lyricOffsetMs ?? 0) +
+        (trackPref?.offsetMs ?? 0);
       return {
         title: track?.title || '音栈 MeloHarbor',
         artist: track?.artist || 'MeloHarbor',
@@ -1378,6 +1384,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           track?.coverCacheKey && /^https?:\/\//i.test(track.coverCacheKey)
             ? track.coverCacheKey
             : null,
+        lyricOffsetMs,
         lines: (loadedLyrics?.lines ?? []).map((l) => ({
           startMs: l.startMs,
           endMs: l.endMs,
