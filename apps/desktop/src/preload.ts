@@ -130,6 +130,22 @@ const api: MeloHarborBridge = {
   hifiLoadAndPlay: (trackId, startSec) => ipcRenderer.invoke('hifi:loadAndPlay', trackId, startSec),
   hifiCommand: (command, value) => ipcRenderer.invoke('hifi:command', command, value),
 
+  // Sprint 3 (T3.1 / T3.2 / T3.3)
+  wallpaperGetDisplays: () => ipcRenderer.invoke('wallpaper:getDisplays'),
+  wallpaperGetStatus: () => ipcRenderer.invoke('wallpaper:getStatus'),
+  wallpaperEnable: (options) => ipcRenderer.invoke('wallpaper:enable', options),
+  wallpaperDisable: () => ipcRenderer.invoke('wallpaper:disable'),
+
+  videoExportGetCapabilities: () => ipcRenderer.invoke('videoExport:getCapabilities'),
+  videoExportStart: (request) => ipcRenderer.invoke('videoExport:start', request),
+  videoExportCancel: (jobId) => ipcRenderer.invoke('videoExport:cancel', jobId),
+  videoExportSaveFastMp4: (params) => ipcRenderer.invoke('videoExport:saveFastMp4', params),
+
+  stageGatewayGetStatus: () => ipcRenderer.invoke('stageGateway:getStatus'),
+  stageGatewayConfigure: (patch) => ipcRenderer.invoke('stageGateway:configure', patch),
+  stageGatewayPublishState: (state) => ipcRenderer.send('stageGateway:publishState', state),
+  stageGatewayRotateCode: () => ipcRenderer.invoke('stageGateway:rotateCode'),
+
   onEvent: (channel, listener) => {
     let set = eventListeners.get(channel);
     if (!set) {

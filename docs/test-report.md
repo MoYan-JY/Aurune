@@ -1,36 +1,38 @@
-# 音栈 MeloHarbor v1.7.0（Sprint 2 · 星港跃迁）自动化测试、合规与发版报告
+# 音栈 MeloHarbor v1.9.0（Sprint 3 · 星港跃迁）自动化测试、合规与发版报告
 
 > **验证日期**：2026-12-03  
-> **版本**：`v1.7.0`（建立在 Sprint 1 `v1.5` 之上，完整落地 T2.1 / T2.2 / T2.3 / T2.4 与拓展 E4 / E5 / E6）  
+> **版本**：`v1.9.0`（建立在 Sprint 1 `v1.5` 与 Sprint 2 `v1.7.0` 之上，完整落地 T3.1 / T3.2 / T3.3 与拓展 E7）  
 > **工程路径**：`d:\AI-My Player\MeloHarbor-Next\`  
-> **测试环境**：Windows 11 24H2 (10.0.26100.0) · Intel Core i9-14900HX · 31.8 GB RAM · NVIDIA GeForce RTX 4070 Laptop GPU · Node.js v22.23.5 · pnpm 10.34.9 · Electron 36.9.5 (Node v22.19.0 + built-in `node:sqlite`) · 外部探测 FFmpeg 9.0.2 (`D:\Tools\ffmpeg\bin\ffmpeg.exe`, `--enable-librubberband`)
+> **测试环境**：Windows 11 24H2 (10.0.26100.0) · Intel Core i9-14900HX · 31.8 GB RAM · NVIDIA GeForce RTX 4070 Laptop GPU · Node.js v22.23.5 · pnpm 10.34.9 · Electron 36.9.5 (Node v22.19.0 + built-in `node:sqlite`) · 外部探测 FFmpeg 9.0.2 (`D:\Tools\ffmpeg\bin\ffmpeg.exe`, 支持 `rawvideo` / `h264_nvenc` / `hevc_nvenc` / `prores_ks` / `libvpx-vp9` / `librubberband`)
 
 ---
 
-## 1. Sprint 2 (v1.7.0) 核心交付与全量编译门禁
+## 1. Sprint 3 (v1.9.0) 核心交付与全量编译门禁
 
-- **T2.1 跨格式统一解码 + 端侧 AI 音频分析抢占调度器**：
-  - 新建 `packages/audio-analysis/src/decoder.ts`：WAV 走纯 TS 快速通道，MP3 / FLAC / M4A / OGG / OPUS 通过运行时探测本机 FFmpeg PCM 管道（44.1kHz Stereo Float32 一次解码，绝不打包/静态链接）并支持 `librubberband` 保共振峰升降调缓存渲染；
-  - 新建 `packages/audio-analysis/src/beat-and-key.ts`：纯 TS 频谱通量 + 12 半音 Krumhansl-Schmuckler 色度提取，零模型开箱输出真实 `bpm`、`beats[]`、`downbeats[]`、`drumOnsets[]`、`outroSlopeDbPerSec`、`introSilenceSec`、`chromaProfile[12]`、`camelotKey`；内置 `OnnxModelManager` 支持设置页可选导入/SHA-256 校验/一键清理 `.onnx` 模型；
-  - 新建 `packages/audio-analysis/src/scheduler.ts` 并接入 `apps/core-service/src/index.ts`：按 `transition`（最小 deadline 余量优先）> `on_screen` > `background` 抢占调度，强绑定 `playbackEpoch` 在块边界立即丢弃/中止过期任务，空闲 30s 自动释放归还 OS 内存；
-  - `packages/library/src/database.ts` 新增 `track_beat_grids` WAL 表（随曲目删除自动级联清理）。
-- **T2.2 真实节拍视觉驱动（BeatFX）+ 四态真节拍 AutoMix 2.0**：
-  - 新建 `apps/renderer/src/audio/automixPlanner.ts` 并升级 `AudioCraftEngine.ts`：双 Deck 各挂独立高通/低通 `BiquadFilterNode` 实现真 DJ Bass Swap；落地四态策略机（`beatCut` 40ms 踩点硬切 / `bassSwap` 低频互换 / `tailRide` 尾奏斜率 `< -1.5 dB/s` 余韵托举 / `plainBlend` 兜底）+ Camelot 调性兼容度时长缩放（`1.0 / 0.85 / 0.70 / 0.40`）+ 显式锁定 `preservesPitch = true` 的 `±6%` 速度微弯；
-  - `apps/renderer/src/audio/playbackClock.ts` 新增 `BeatClockPublisher`，零 React 重渲染平滑注入全 19 套舞台（与既有 `chorusEnergy` 叠加无冲突），空间调景面板提供三档开关（`关闭` / `仅已分析` / `自动分析`）。
-- **T2.3 实时四轨人声分离 StemMixer +【拓展 E5】练唱/扒谱变调工坊**：
-  - 新建 `apps/renderer/src/audio/StemMixerWorklet.ts`：8 声道 `Int16Array ±2.0` 量化缓冲、零冗余精确推导 `other = orig - drums - bass - vocals`、`15ms` 指数抗拉链增益平滑、`0.95` 拐点 C1 连续 `tanh` 软限幅防削波、`gen`/`playGen` 双代数 `5ms` 无爆音切换；内置零下载 Mid/Side + 三段分频实时消人声 DSP 兜底；
-  - 新建 `apps/renderer/src/components/StemMixerPopover.tsx` 并接入 `PlayerBar.tsx`：4 轨推子 + 4 预设（原曲平衡 / KTV 消人声 / 纯人声提取 / 鼓贝斯律动）+ E5 独立升降调（`±6` 半音，优先本机 FFmpeg `librubberband` / 兜底前端变调）与保调变速（`0.5x–1.5x`）解耦控制，联动单句重听 (`R`) 与 A-B 复读。
-- **T2.4 【拓展 E4】AI 听歌副驾 3.0 +【拓展 E6】港湾声景配方/空间 IR 混响 + 可选 Hi-Fi WASAPI 独占**：
-  - 升级 `packages/ai-dj/`（`rule-parser.ts` / `planner.ts`）与 `AiCopilotDrawer.tsx`：新增 Camelot 谐波平滑排歌（Harmonic Flow）与一句话多域控场（同步编排舞台模式 + 空间混响 + 环境声层 + 队列，全程受 `queueEpoch` 保护并支持一键事务级全量回滚）；
-  - 新建 `apps/renderer/src/audio/SoundscapeMixer.ts` 与 `SoundscapePopover.tsx`：4 套程序化空间卷积 IR（深夜唱片室 / 海湾礼堂 / 黑胶酒馆 / 金色音乐厅）+ 5 路程序化零膨胀环境白噪音层（细雨叩窗 / 海浪潮汐 / 壁炉微火 / 深夜港风 / 黑胶底噪，支持暂停歌曲继续陪伴）+ 3 套沉浸配方（雨夜独白 / 25min 深空番茄钟 / 30min 海港入眠）+ 天气感知推荐；
-  - 新建 `apps/desktop/src/hifi-engine.ts`：可选本机 `mpv.exe` WASAPI Exclusive Named Pipe JSON IPC 控制器（`--no-config --no-video --af= --replaygain=no --audio-exclusive=yes --volume=100`），严格消毒设备名防注入，回传实时 `playbackClock` 驱动歌词与舞台，顶栏展示母带徽标并明确提示旁路 WebAudio DSP。
+- **T3.1 零编译 MIT `koffi` Windows 动态歌词壁纸模式（Win10 Classic + Win11 24H2 双架构）**：
+  - 新建 `apps/desktop/src/wallpaper-win32.ts` 与 `apps/desktop/src/wallpaper-mode.ts`：
+    - 净室实现 Win11 24H2 Raised Desktop（探测 `Progman` 下紧邻 `SHELLDLL_DefView` 的子 `WorkerW`）与 Win10 Classic（探测顶层兄弟 `WorkerW`）双探针；优先查找已有目标 `WorkerW`，仅缺失时发送一次 `SendMessageTimeoutW(progman, 0x052C, 0xD, 0x1)` 并执行 `10 × 100ms` 异步轮询，彻底杜绝 `0x052C` 死循环；
+    - 零重启原位挂载与毫秒级卸载恢复：规范化 `WS_CHILDWINDOW` / 去 `WS_EX_APPWINDOW` 并 `SetParent` 至目标 `WorkerW`，借助 `screen.dipToScreenRect` 精确对齐 Per-Monitor DPI 物理坐标（实机 150% DPI 精确映射 `2560×1600`），壁纸激活期间主窗口自动隐藏标题栏与底栏 chrome；
+    - 裸桌面鼠标星波涟漪桥接：仅当 `WindowFromPoint` 命中裸桌面类（`SysListView32` / `SHELLDLL_DefView` / `WorkerW` / `Progman`）且未被遮挡时向渲染层转发 `meloharbor:wallpaperMouse` 驱动 3D 星波涟漪，绝不拦截桌面图标点击与右键菜单；
+    - 双重守护：监测 `explorer.exe` 重启 `<= 3s` 自动重挂 + 前景全屏游戏/视频遮挡（覆盖目标屏 `>= 96%` 且排除壳窗口）自动下发 `wallpaper:occluded=true` 暂停 WebGL 与视频解码（GPU 占用归零）；
+    - 联动 `windows-native.ts` 系统托盘一键开关与全局快捷键 `Ctrl+Alt+W`，首次开启弹出安全确认窗，应用退出 (`before-quit`) 自动安全 Detach 恢复普通窗口；
+    - **零 `node_modules` 原生模块打包防坑**：`apps/desktop/build.mjs` 将 `koffi` 设为 `external`，`scripts/package-win.mjs` 通过 `extraResources` 精确携带 Win64 预编译 `koffi.node`（1269.5 KB）与 MIT `LICENSE.txt` 至 `resources/koffi/win32_x64/koffi.node`，运行时安全解析加载，受限环境优雅降级不崩溃。
+- **T3.2 【拓展 E7】双通道歌词视频导出与「音栈创作工坊」**：
+  - 新建 `packages/shared/src/mp4-duration-fix.ts`：100% 纯 TS ISO BMFF 二进制解析器，支持 32/64 位 Box 尺寸及 v0/v1 FullBox，精准回填 `moov/mvhd`、`trak/tkhd`、`trak/mdia/mdhd`、`mvex/mehd` 时长，解决 MediaRecorder 分片 MP4 进度条无法拖动问题；
+  - 新建 `apps/desktop/src/video-export.ts` 与 `apps/renderer/src/overlays/VideoExportApp.tsx`：复用 Sprint 1 `StageHostCanvas`（全 19 套舞台）并注入确定性逐帧时钟 `PlaybackClock(exportClockMs)`，脱离实时 RAF，确保慢机 1080p/4K 60fps 零掉帧；
+  - 通道 A（免 FFmpeg 极速 MP4）：`canvas.captureStream` + `MediaRecorder` + `patchMp4Duration` 回填时长；
+  - 通道 B（专业硬编与透明 Alpha）：外部探测本机 FFmpeg `-demuxers` (`rawvideo`) 与 `-encoders` (`h264_nvenc` / `hevc_nvenc` / `prores_ks` / `libvpx-vp9`)，通过隐藏离屏窗口原始 RGBA 像素流直喂 `pipe:0`（零临时帧落盘）并混入原曲 A-B 选段音频；
+  - 升级 `apps/renderer/src/lyrics/LyricPosterModal.tsx` 为「音栈创作工坊」（Tab 1 静态歌词海报卡 / Tab 2 动态歌词 PV 导出），完整支持 E7 `16:9` 横屏、`9:16` 竖屏（抖音/小红书安全区辅助线与自适应排版）、`1:1` 方形一键切换。
+- **T3.3 `core-service` Stage 开放网关（OBS 透明直播源 + 局域网手机扫码遥控联动 AI 副驾 3.0）**：
+  - 新建 `apps/core-service/src/stage-server.ts`（`node:http` + `ws` + `qrcode`）：默认关闭，启用后默认仅绑定 `127.0.0.1`；勾选“允许局域网手机扫码遥控”后绑定 `0.0.0.0`、自动探测局域网 IPv4、生成 6 位动态配对码 + 24 字节随机 Bearer Token + 连接二维码，强制执行 16 KB JSON 包体上限（超限 `413`）与每 IP 滑动窗口限流（超限 `429`）；
+  - 新建 `apps/renderer/src/overlays/ObsStageApp.tsx`（`#obs-stage`）与 `RemoteControlApp.tsx`（`#remote`），同步内置独立免依赖 `/obs` 透明直播源与 `/remote` 移动端液态玻璃遥控页，手机端可直接发送自然语言指令驱动 **AI 听歌副驾 3.0** 排歌与全环境控场；检测到 OBS 活跃连接时主窗支持自动省电降帧（`autoEcoOnObsConnect`）。
 - **编译与类型检查**：
   - `pnpm typecheck`（覆盖全部 8 个工作区子项目）：**通过（0 错误）**
   - `pnpm build`（5 个核心包 + `core-service` + `desktop` + `renderer` Vite 6）：**通过（0 错误）**
 
 ---
 
-## 2. Vitest 单元与集成测试（9 个套件 · 38 项测试全部通过）
+## 2. Vitest 单元与集成测试（10 个套件 · 42 项测试全部通过）
 
 | 测试文件 | 覆盖里程碑与门禁 | 结果 |
 |---|---|---|
@@ -42,7 +44,16 @@
 | `tests/unit/m4-acoustic-and-ai-dj.test.ts` | EBU R128 响度分析、Vocalness、AI 副驾离线规则与 Playability Gate、`queueEpoch` 撤销锁 | **3/3 PASS** |
 | `tests/unit/m5-local-weather.test.ts` | 国内直连腾讯气象主引擎 + Open-Meteo 兜底、WMO 天气码映射与缓存 | **5/5 PASS** |
 | `tests/unit/m6-sprint1-v15.test.ts` | Sprint 1 专项：19 套舞台 Manifest、AMLL TTML/WebVTT、三级副歌、制作人折叠、双指针 CJK 语义分词对齐、AI WCAG AA 双态主题、SQLite 偏移持久化 | **8/8 PASS** |
-| `tests/unit/m7-sprint2-v17.test.ts` | **Sprint 2 专项验收**：本机 FFmpeg 9.0.2 真实 WAV/MP3/FLAC 跨格式解码 + `librubberband` +2 半音渲染 + `<900MB` RSS；抢占调度器 deadline/epoch 丢弃与空闲退出；四态 AutoMix 2.0 与 Camelot 缩放（`1.0/0.85/0.70/0.40`）+ `±6%` 限幅；StemMixer 8 声道 Int16 量化、`other = orig - drums - bass - vocals` 零冗余推导与 `0.95` `tanh` 软限幅；AI 副驾 3.0 谐波排歌/多域控场/一键撤销与 `track_beat_grids` 级联清理；声景配方与 Hi-Fi 设备名注入消毒 | **6/6 PASS** |
+| `tests/unit/m7-sprint2-v17.test.ts` | Sprint 2 专项：FFmpeg 跨格式解码 + `librubberband` + `<900MB` RSS、抢占调度器、四态 AutoMix 2.0、StemMixer 8 声道 Int16 量化与软限幅、AI 副驾 3.0 谐波排歌与多域撤销、声景配方与 Hi-Fi 设备名消毒 | **6/6 PASS** |
+| `tests/unit/m8-sprint3-v19.test.ts` | **Sprint 3 专项验收**：ISO BMFF v0/v1 MP4 时长 Box (`mvhd`/`tkhd`/`mdhd`/`mehd`) 二进制修复；Win11 24H2 Raised & Win10 Classic `resolveWorkerWTarget`（验证 0 死循环）+ 全屏遮挡状态机 + 实机 `koffi` v3.4.0 `user32.dll` FFI 实调；本机 FFmpeg 9.0.2 真实 1080p NVENC MP4 + Alpha MOV/WebM 导出及 `ffprobe` 校验；`StageGatewayServer` 配对码/Bearer 鉴权、`401`/`413`/`429` 防护、QR 生成、OBS & Remote WS 广播与指令回环 | **4/4 PASS** |
+
+### 本机 FFmpeg 9.0.2 + `ffprobe.exe` 真实导出实测数据
+
+| 导出产物类型 | 实际编码器 | 分辨率 / 帧率 | `ffprobe` 校验像素格式 / 音轨 / 时长 | 体积 |
+|---|---|---|---|---|
+| 通道 B 1080p 硬件加速 MP4 | `h264_nvenc` (RTX 4070) | `1920×1080` · `30/1 fps` | 含双声道 AAC 音轨 · 时长 `0.500000s` | `16,363 B` |
+| 通道 B 透明 Alpha MOV | `prores_ks` (`-profile:v 4444`) | `320×180` · `30/1 fps` | `pix_fmt=yuva444p12le`（真透明 Alpha） | `53,905 B` |
+| 通道 B 透明 Alpha WebM | `libvpx-vp9` | `320×180` · `30/1 fps` | `pix_fmt=yuv420p` + `alpha_mode=1` | `2,011 B` |
 
 ---
 
@@ -52,34 +63,51 @@
 
 1. **PASS 1**：3 秒全黑不透明启动页与版权归属展示、黑金 3D 粒子宇宙、实时时钟与本地天气联动、主页矩阵不自动播歌、「我的」设置面板。
 2. **PASS 2**：M1 曲库/队列解耦、拼音检索、3D 唱片架/平面网格、四平台顺序与 `Ctrl+K` 平台徽标。
-3. **PASS 3**：3D 空间歌词交互与轨道缩放、19 套舞台预设菜单（含 Sprint 1 6 套新模式）与零重复 DOM 歌词、E3 视觉调参实验台、关/开粒子、歌曲目录、队列长按拖拽调序、1/3-2/3 转动黑胶、20 句海报卡与 8 次快速切歌零竞态。
+3. **PASS 3**：3D 空间歌词交互、19 套舞台预设菜单与零重复 DOM 歌词、E3 视觉调参实验台、关/开粒子、歌曲目录、队列长按拖拽调序、1/3-2/3 转动黑胶、20 句海报卡与 8 次快速切歌零竞态。
 4. **PASS 4**：多场景切换零歌词重复、双缓冲静音视频、自定义照片叠加粒子保护与景深模糊。
-5. **PASS 5（Sprint 2 扩展验收）**：
-   - `Ctrl+K` + **AI 听歌副驾 3.0**：常规单曲推荐应用/撤销 + 一句话多域控场（`外面在下雨，帮我切雨窗手笺、开细雨声和唱片室混响，再接 2 首舒缓`）实测原子切换舞台至 `rain_pane` 并在点击「撤销」后完整回滚至 `quantum_sphere`；
-   - **StemMixer & 练唱变调浮层**（`07-stem-mixer-popover.png`）：实测打开浮层、切换 `KTV 消人声`、展示本机 `FFmpeg librubberband 保共振峰` 状态与单行底栏按钮视觉复核；
-   - **港湾声景与空间 IR 混响浮层**（`08-soundscape-popover.png`）：实测切换 `唱片室` IR 与一键激活 `雨夜独白` 配方、天气感知推荐与 5 路程序化环境声层视觉复核；
-   - **BeatFX 三档开关 & 音频工坊 v1.7**（`09-audio-craft-v17.png`）：实测切换 `auto_analyze` 并校验 `data-beat-fx-mode="auto_analyze"`，实测展示本机 FFmpeg 9.0.2 (`librubberband`)、实时 `RSS 117 MB`（远低于 `< 900 MB` 红线）、可选 ONNX 模型管理与 Hi-Fi WASAPI 独占卡片。
+5. **PASS 5 + PASS 5c（Sprint 2 & Sprint 3 扩展验收）**：
+   - Sprint 2：AI 副驾 3.0 多域控场与原子撤销、StemMixer、港湾声景 IR、BeatFX 三档开关、音频工坊 v1.7；
+   - **Sprint 3 创作工坊动态视频 Tab**（`tests/e2e/screenshots/11-creative-studio-video.png`）：实测切换至「动态歌词 PV 导出」，检测本机 `FFmpeg 9.0.2 · NVENC 就绪`，验证 `9:16` 竖屏安全区辅助线与 `16:9` 横屏一键切换；
+   - **Sprint 3 Windows 动态歌词壁纸设置卡片**（`tests/e2e/screenshots/12-wallpaper-and-gateway.png`）：实测 `koffi v3.4.0 就绪`（`wallpaperGetStatus().koffiLoaded === true`）、多显示器拓扑精确显示 `主显示器 1 (主屏) · 2560×1600 · DPI 150%`；
+   - **Sprint 3 Stage 开放网关面板**（`tests/e2e/screenshots/13-stage-gateway-qr.png`）：实测开启本机 OBS + LAN 手机遥控模式，展示真实局域网连接二维码（`data:image/png;base64,...`）与 6 位动态配对码，直接请求运行中 Electron 实例的 `/obs?transparent=1&card=1` 校验 `HTTP 200`。
 6. **PASS 6**：完整重启 Electron 进程后配置与舞台状态持久恢复，全程 **0 例 `pageerror`**。
 
 ---
 
-## 4. 打包后实机二进制冒烟、内存水位与三轨发版校验（SHA-256）
+## 4. 打包后实机二进制冒烟、原生 `koffi` 验真与三轨发版校验（SHA-256）
 
-- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`（隔离 `--user-data-dir`），进程稳定存活（`SMOKE_ALIVE=True`），主进程工作集 `118.1 MB`（远低于 `900 MB` 上限），成功初始化 SQLite WAL（`meloharbor.db` / `meloharbor.db-wal` / `meloharbor.db-shm`）。
-- **外部二进制零捆绑审计**：`release\win-unpacked` 内 `ffmpeg.exe` / `ffprobe.exe` / `mpv.exe` / `*rubberband*` 计数为 **0**，严格满足运行时外部探测隔离红线。
+- **打包后实机冒烟测试**：直接启动 `release\win-unpacked\MeloHarbor.exe`（隔离 `--user-data-dir`，启用 `MELOHARBOR_WRITE_DIAGNOSTICS=1`）：
+  - `SMOKE_ALIVE=True`，主进程工作集 **`116.1 MB`**（远低于 `900 MB` 上限）；
+  - SQLite WAL（`meloharbor.db` / `meloharbor.db-wal` / `meloharbor.db-shm`）初始化正常；
+  - 零 `node_modules` 发行包中 `resources\koffi\win32_x64\koffi.node`（1269.5 KB）实机装载正常：`"koffiLoaded": true`, `"koffiVersion": "3.4.0"`, `"wallpaperSupported": true`, `"wallpaperError": null`，零 `Cannot find module` 报错。
+- **外部二进制零捆绑审计**：`release\win-unpacked` 内外部 `ffmpeg.exe` / `ffprobe.exe` / `mpv.exe` 计数为 **0**，`resources/` 下 `ffmpeg` / `ffprobe` / `mpv` / `rubberband` 计数为 **0**，严格满足运行时外部探测隔离红线。
 - **三轨发版产物与 SHA-256**（完整清单见 `release/SHA256SUMS.txt`）：
-  - `release/MeloHarbor-1.7.0-Portable.exe`（85.55 MB，单文件免安装直接运行版 EXE）  
-    `SHA-256`: `893E63CDF3B8F6528419EC3611B3B6BC6BB7F85D8157A1D4DB0088910DD23B96`
-  - `release/MeloHarbor-Setup-1.7.0.exe`（92.60 MB，NSIS 自定义安装/卸载包）  
-    `SHA-256`: `C15F686C2BA84F2B52199CDBEF800BF6B767A44CAAE386AD0200A03E518A3222`
-  - `release/MeloHarbor-1.7.0-Windows-Portable.zip`（118.16 MB，绿色解压便携包）  
-    `SHA-256`: `00B5B05B6496024DA44714D810278D1CB89EB2CE52A7EF11A5DD5611FB2747C2`
+  - `release/MeloHarbor-1.9.0-Portable.exe`（85.94 MB，单文件免安装直接运行版 EXE）  
+    `SHA-256`: `269A467763BF006B1C8C0677298F617A6AFC89AE45805B27367A4AB80AEC194C`
+  - `release/MeloHarbor-Setup-1.9.0.exe`（93.06 MB，NSIS 自定义安装/卸载包）  
+    `SHA-256`: `E3D2987C3869492C9F998E22721E70BBDB19CF68B0F516B1028BC2DD37AADB82`
+  - `release/MeloHarbor-1.9.0-Windows-Portable.zip`（118.76 MB，绿色解压便携包）  
+    `SHA-256`: `CF6CC7ADAA2E066587D8A6113643AC20C3D884E7BBB34D2AF68395210F264C82`
 
 ---
 
-## 5. 净室原创（Clean-Room）、依赖许可与旧版归档保护审计
+## 5. Win11 24H2 动态歌词壁纸模式实机验收步骤清单
 
-- **100% 净室原创**：Sprint 2 全部新增解码器、频谱通量节拍与色度调性提取器、抢占调度器、四态 AutoMix 2.0 规划器、StemMixer AudioWorklet、程序化空间 IR 与声景合成器、AI 副驾 3.0 多域编排器与 Hi-Fi MPV Named Pipe IPC 控制器均 100% 独立原创编写，零复制根目录 `folia-major-*.zip`（AGPL-3.0）或 `Mineradio-*.zip`（GPL-3.0）的任何源码、着色器或二进制。
-- **新增 npm 依赖**：Sprint 2 **零新增第三方 npm 依赖**，沿用全部 MIT / Apache-2.0 / BSD / ISC 洁净依赖。
+请在 Windows 11 24H2 桌面按以下 7 步完成实机手测验收：
+
+1. **启动与探针检查**：双击运行 `MeloHarbor-1.9.0-Portable.exe`（或 `release\win-unpacked\MeloHarbor.exe`），点右上角「空间调景 → 桌面与 AI」，确认「Windows 动态歌词壁纸模式」显示绿色 **`koffi v3.4.0 就绪`** 且多显示器拓扑正确列出本机所有屏幕及物理分辨率/DPI。
+2. **首次开启安全确认**：播放任意曲目（确保有同步歌词），点击「设为 Windows 动态歌词壁纸」，确认弹出安全退出提示框（明确说明托盘右键与 `Ctrl+Alt+W` 两种退出方式），点击「立即开启壁纸模式」。
+3. **Win11 24H2 Raised Desktop 层级验证**：最小化所有应用回到桌面，确认音栈 3D 歌词舞台全屏铺满所选显示器、自动隐藏标题栏与底栏 chrome、且位于所有桌面图标**下方**；在桌面空白处右键确认 Windows 桌面菜单正常弹出，双击桌面图标确认正常打开（无劫持）。
+4. **裸桌面星波涟漪互动验证**：在桌面空白处缓慢移动鼠标并单击左键，确认背景 3D 粒子产生轻微视差与柔和星波涟漪；将任意浏览器窗口盖在桌面上再点击该窗口内部，确认不触发壁纸误联动。
+5. **全屏游戏/视频遮挡零 GPU 守护验证**：打开任意全屏视频（如浏览器 F11 全屏）或无边框全屏游戏覆盖该屏幕，在任务管理器中观察音栈 GPU 3D 占用快速回落至接近 **0%**；退出全屏后动画自动平滑恢复。
+6. **Explorer 重启自愈验证（<= 3s）**：在任务管理器中右键重启「Windows 资源管理器（explorer.exe）」，等待 3 秒内确认音栈自动重新挂载至新 `WorkerW` 图层，不闪退、不悬浮在桌面图标上方。
+7. **一键毫秒级退出恢复**：按全局快捷键 **`Ctrl + Alt + W`**（或右键托盘「音栈 MeloHarbor」图标 →「退出动态歌词壁纸模式」），确认主窗口瞬间 Detach 恢复为正常可拖动窗口，桌面原壁纸刷新无残影；最后直接退出音栈确认无任何残留子窗口。
+
+---
+
+## 6. 净室原创（Clean-Room）、依赖许可与旧版归档保护审计
+
+- **100% 净室原创**：Sprint 3 全部 Win32 `WorkerW` 双架构探针与守护、纯 TS ISO BMFF 时长修复器、确定性逐帧离屏视频管道与 E7 构图、Stage HTTP/WS 开放网关与 OBS/手机遥控界面均 100% 独立原创编写，零复制根目录 `folia-major-*.zip`（AGPL-3.0）或 `Mineradio-*.zip`（GPL-3.0）的任何源码、着色器、Rust/C++ 代码或资产。
+- **新增 npm 依赖许可合规**：全部为 MIT 协议（`koffi@3.4.0` MIT、`ws@8.23.1` MIT、`qrcode@1.5.4` MIT）。
 - **旧版归档零触碰**：`d:\AI-My Player\MeloHarbor-Windows.zip`（`SHA-256: 803BD44E22DF084E94005BE9EC9A1719825EDE5A6915F0F539B541C44A6EAB5C`）及 `d:\AI-My Player\MeloHarbor\`（`2026-12-02 00:45:41`）完整保持原样未动。
 - **版权归属保留**：完整保留 `版权归属：青岛萬视工坊传媒工作室` 与 `作者：MoYan`。

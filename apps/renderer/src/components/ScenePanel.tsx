@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Activity,
+  Copy,
   Cpu,
   Download,
   Film,
@@ -9,7 +10,10 @@ import {
   Monitor,
   Moon,
   Orbit,
+  Radio,
+  RefreshCw,
   Sliders,
+  Smartphone,
   Sparkles,
   Upload,
   Volume2,
@@ -42,6 +46,9 @@ export const ScenePanel: React.FC = () => {
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const analysisStatus = usePlayerStore((s) => s.analysisStatus);
   const hifiStatus = usePlayerStore((s) => s.hifiStatus);
+  const wallpaperStatus = usePlayerStore((s) => s.wallpaperStatus);
+  const wallpaperDisplays = usePlayerStore((s) => s.wallpaperDisplays);
+  const stageGatewayStatus = usePlayerStore((s) => s.stageGatewayStatus);
 
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
@@ -49,6 +56,11 @@ export const ScenePanel: React.FC = () => {
   const refreshAnalysisStatus = usePlayerStore((s) => s.refreshAnalysisStatus);
   const probeHiFiMpv = usePlayerStore((s) => s.probeHiFiMpv);
   const toggleHiFiMode = usePlayerStore((s) => s.toggleHiFiMode);
+  const refreshWallpaperState = usePlayerStore((s) => s.refreshWallpaperState);
+  const toggleWallpaperMode = usePlayerStore((s) => s.toggleWallpaperMode);
+  const refreshStageGateway = usePlayerStore((s) => s.refreshStageGateway);
+  const configureStageGateway = usePlayerStore((s) => s.configureStageGateway);
+  const rotateStageGatewayCode = usePlayerStore((s) => s.rotateStageGatewayCode);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const pickCurrentTrackCover = usePlayerStore((s) => s.pickCurrentTrackCover);
   const setSleepTimer = usePlayerStore((s) => s.setSleepTimer);
@@ -71,6 +83,8 @@ export const ScenePanel: React.FC = () => {
     if (!open) return;
     setAiBaseUrl(settings.ai.baseUrl);
     setAiModel(settings.ai.model);
+    void refreshWallpaperState();
+    void refreshStageGateway();
     if (navigator.mediaDevices?.enumerateDevices) {
       void navigator.mediaDevices.enumerateDevices().then((devs) => {
         setAudioDevices(devs.filter((d) => d.kind === 'audiooutput'));
@@ -941,7 +955,7 @@ export const ScenePanel: React.FC = () => {
                     checked={desktop.globalHotkeysEnabled}
                     onChange={(e) => void updateDesktopSettings({ globalHotkeysEnabled: e.target.checked })}
                   />
-                  启用全局媒体键与桌面歌词快捷键 (Ctrl+Alt+L)
+                  启用全局媒体键与快捷键 (Ctrl+Alt+L / Ctrl+Alt+W)
                 </label>
                 <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
@@ -951,6 +965,301 @@ export const ScenePanel: React.FC = () => {
                   />
                   在线曲目自动优先匹配本地无损 FLAC/WAV
                 </label>
+              </div>
+
+              {/* T3.1 Windows Dynamic Lyrics Wallpaper Mode (Win10 Classic + Win11 24H2) */}
+              <div
+                data-testid="wallpaper-mode-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 9,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Monitor size={14} color="#e6c37a" />
+                    Windows 动态歌词壁纸模式
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: wallpaperStatus?.koffiLoaded
+                        ? 'rgba(142, 240, 184, 0.14)'
+                        : 'rgba(255, 255, 255, 0.08)',
+                      color: wallpaperStatus?.koffiLoaded ? '#8ef0b8' : 'var(--mh-mist)',
+                    }}
+                  >
+                    {wallpaperStatus?.koffiLoaded
+                      ? `koffi v${wallpaperStatus.koffiVersion || '3.4'} 就绪`
+                      : '安全降级'}
+                  </span>
+                </div>
+                <div style={{ fontSize: 11, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
+                  适配 Win10 Classic &amp; Win11 24H2 双架构 WorkerW 探针 · 零重启原位挂载 · 退出快捷键{' '}
+                  <code>Ctrl+Alt+W</code> 或托盘右键。
+                </div>
+
+                {/* Multi-Monitor Visual Topology Selector */}
+                {wallpaperDisplays.length > 0 && (
+                  <div
+                    data-testid="wallpaper-display-topology"
+                    style={{
+                      display: 'flex',
+                      gap: 7,
+                      flexWrap: 'wrap',
+                      padding: 8,
+                      borderRadius: 12,
+                      background: 'rgba(0,0,0,0.34)',
+                      border: '1px solid rgba(255,255,255,0.1)',
+                    }}
+                  >
+                    {wallpaperDisplays.map((disp) => {
+                      const selectedId =
+                        desktop.wallpaper?.displayId ??
+                        wallpaperDisplays.find((d) => d.isPrimary)?.id ??
+                        disp.id;
+                      const isSel = selectedId === disp.id;
+                      return (
+                        <button
+                          key={disp.id}
+                          data-testid={`wallpaper-display-${disp.id}`}
+                          className={`mh-btn ${isSel ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{
+                            flex: '1 1 120px',
+                            flexDirection: 'column',
+                            alignItems: 'flex-start',
+                            padding: '7px 10px',
+                            gap: 2,
+                          }}
+                          onClick={() =>
+                            void updateDesktopSettings({
+                              wallpaper: {
+                                displayId: disp.id,
+                                interactiveMouse: desktop.wallpaper?.interactiveMouse ?? true,
+                                pauseOnFullscreen: desktop.wallpaper?.pauseOnFullscreen ?? true,
+                                confirmedFirstWarning:
+                                  desktop.wallpaper?.confirmedFirstWarning ?? false,
+                              },
+                            })
+                          }
+                        >
+                          <span style={{ fontSize: 11, fontWeight: 600 }}>
+                            {disp.label} {disp.isPrimary ? '(主屏)' : ''}
+                          </span>
+                          <span style={{ fontSize: 10, opacity: 0.72 }}>
+                            {disp.physicalBounds.width}×{disp.physicalBounds.height} · DPI{' '}
+                            {Math.round(disp.scaleFactor * 100)}%
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={desktop.wallpaper?.interactiveMouse !== false}
+                    onChange={(e) =>
+                      void updateDesktopSettings({
+                        wallpaper: {
+                          displayId: desktop.wallpaper?.displayId ?? null,
+                          interactiveMouse: e.target.checked,
+                          pauseOnFullscreen: desktop.wallpaper?.pauseOnFullscreen ?? true,
+                          confirmedFirstWarning: desktop.wallpaper?.confirmedFirstWarning ?? false,
+                        },
+                      })
+                    }
+                  />
+                  裸桌面鼠标星波涟漪互动（不拦截图标与右键）
+                </label>
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={desktop.wallpaper?.pauseOnFullscreen !== false}
+                    onChange={(e) =>
+                      void updateDesktopSettings({
+                        wallpaper: {
+                          displayId: desktop.wallpaper?.displayId ?? null,
+                          interactiveMouse: desktop.wallpaper?.interactiveMouse ?? true,
+                          pauseOnFullscreen: e.target.checked,
+                          confirmedFirstWarning: desktop.wallpaper?.confirmedFirstWarning ?? false,
+                        },
+                      })
+                    }
+                  />
+                  全屏游戏 / 视频遮挡自动停帧（GPU 占用归零）
+                </label>
+
+                <button
+                  data-testid="wallpaper-toggle-btn"
+                  className={`mh-btn ${wallpaperStatus?.active ? 'mh-btn-active' : 'mh-btn-gold'}`}
+                  style={{ fontSize: 12 }}
+                  disabled={!wallpaperStatus?.supported}
+                  onClick={() => void toggleWallpaperMode()}
+                >
+                  <Monitor size={13} />
+                  {wallpaperStatus?.active
+                    ? '退出动态歌词壁纸模式（恢复普通窗口）'
+                    : '设为 Windows 动态歌词壁纸'}
+                </button>
+              </div>
+
+              {/* T3.3 Open Stage Gateway (OBS Transparent Source + LAN Mobile Remote + AI Copilot 3.0) */}
+              <div
+                data-testid="stage-gateway-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 9,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Radio size={14} color="#e6c37a" />
+                    Stage 开放网关（OBS &amp; 手机遥控）
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: stageGatewayStatus?.running
+                        ? 'rgba(142, 240, 184, 0.14)'
+                        : 'rgba(255, 255, 255, 0.08)',
+                      color: stageGatewayStatus?.running ? '#8ef0b8' : 'var(--mh-mist)',
+                    }}
+                  >
+                    {stageGatewayStatus?.running
+                      ? `运行中 :${stageGatewayStatus.port}`
+                      : '已关闭（默认安全）'}
+                  </span>
+                </div>
+
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    data-testid="toggle-stage-gateway"
+                    type="checkbox"
+                    checked={Boolean(stageGatewayStatus?.running)}
+                    onChange={(e) => void configureStageGateway({ enabled: e.target.checked })}
+                  />
+                  启用 Stage 开放网关（默认仅监听 127.0.0.1 本机 OBS）
+                </label>
+
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    data-testid="toggle-stage-lan"
+                    type="checkbox"
+                    checked={Boolean(desktop.stageGateway?.allowLanRemote)}
+                    onChange={(e) =>
+                      void configureStageGateway({
+                        enabled: true,
+                        allowLanRemote: e.target.checked,
+                      })
+                    }
+                  />
+                  <Smartphone size={12} color="#e6c37a" />
+                  允许局域网手机扫码遥控（联动 AI 副驾 3.0）
+                </label>
+
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={desktop.stageGateway?.autoEcoOnObsConnect !== false}
+                    onChange={(e) =>
+                      void configureStageGateway({ autoEcoOnObsConnect: e.target.checked })
+                    }
+                  />
+                  检测到 OBS 活跃连接时主窗自动省电降帧
+                </label>
+
+                {stageGatewayStatus?.running && (
+                  <div
+                    style={{
+                      padding: 10,
+                      borderRadius: 12,
+                      background: 'rgba(0,0,0,0.36)',
+                      border: '1px solid rgba(230,195,122,0.28)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <div style={{ fontSize: 11, color: 'var(--mh-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        OBS 透明源：<code>{stageGatewayStatus.obsTransparentUrl}</code>
+                      </div>
+                      <button
+                        data-testid="copy-obs-url-btn"
+                        className="mh-btn mh-btn-ghost"
+                        style={{ fontSize: 11, padding: '3px 8px', flexShrink: 0 }}
+                        onClick={() => {
+                          void navigator.clipboard.writeText(stageGatewayStatus.obsTransparentUrl);
+                          pushToast('已复制 OBS 透明歌词源 URL', 'success');
+                        }}
+                      >
+                        <Copy size={11} /> 复制
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 12, alignItems: 'center' }}>
+                      {stageGatewayStatus.qrDataUrl && (
+                        <img
+                          data-testid="stage-gateway-qr"
+                          src={stageGatewayStatus.qrDataUrl}
+                          alt="手机遥控连接二维码"
+                          style={{
+                            width: 96,
+                            height: 96,
+                            borderRadius: 10,
+                            border: '2px solid rgba(230,195,122,0.45)',
+                            background: '#fffdf8',
+                            flexShrink: 0,
+                          }}
+                        />
+                      )}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 5, minWidth: 0, flex: 1 }}>
+                        <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>6 位动态配对码（Bearer 鉴权）</div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                          <span
+                            data-testid="stage-gateway-code"
+                            style={{
+                              fontSize: 18,
+                              fontWeight: 700,
+                              letterSpacing: '0.18em',
+                              color: '#f8e3b0',
+                            }}
+                          >
+                            {stageGatewayStatus.pairingCode}
+                          </span>
+                          <button
+                            data-testid="rotate-stage-code-btn"
+                            className="mh-btn mh-btn-ghost"
+                            style={{ fontSize: 11, padding: '3px 7px' }}
+                            title="轮换配对码并踢出旧令牌"
+                            onClick={() => void rotateStageGatewayCode()}
+                          >
+                            <RefreshCw size={11} /> 刷新
+                          </button>
+                        </div>
+                        <div style={{ fontSize: 10, color: 'rgba(240,234,224,0.68)', wordBreak: 'break-all' }}>
+                          {stageGatewayStatus.remoteLanUrl || stageGatewayStatus.remoteLocalUrl}
+                        </div>
+                        <div style={{ fontSize: 10, color: '#8ef0b8' }}>
+                          在线客户端：OBS {stageGatewayStatus.obsClientCount} · 手机遥控{' '}
+                          {stageGatewayStatus.remoteClientCount}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div style={{ borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>

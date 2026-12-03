@@ -687,6 +687,70 @@ async function run() {
   await win.waitForTimeout(250);
   console.log('[E2E] PASS 5: AI Copilot 3.0 Multi-Domain & Undo, StemMixer, Soundscape, BeatFX & Audio Craft v1.7');
 
+  // 5c. Sprint 3 (v1.9.0) E2E Verification: Creative Studio Video Export Tab (E7 9:16/16:9), Wallpaper Mode Multi-Display & Stage Gateway QR!
+  await win.click('[data-testid="stage-poster-btn"]');
+  await win.waitForSelector('[data-testid="lyric-poster-modal"]', { timeout: 5000 });
+  await win.click('[data-testid="studio-tab-video"]');
+  await win.waitForSelector('[data-testid="video-export-panel"]', { timeout: 5000 });
+  await win.click('[data-testid="export-aspect-9-16"]');
+  await win.waitForTimeout(260);
+  assert.equal(
+    await win.locator('[data-testid="video-aspect-preview"]').getAttribute('data-aspect'),
+    '9:16',
+    'Switching to 9:16 vertical short-video framing must update preview ratio'
+  );
+  await win.waitForSelector('[data-testid="video-safe-guides"]', { timeout: 3000 });
+  await win.screenshot({ path: path.join(screenshotDir, '11-creative-studio-video.png') });
+  await win.click('[data-testid="export-aspect-16-9"]');
+  await win.waitForTimeout(180);
+  assert.equal(
+    await win.locator('[data-testid="video-aspect-preview"]').getAttribute('data-aspect'),
+    '16:9',
+    'Switching back to 16:9 horizontal framing must update preview ratio'
+  );
+  await win.keyboard.press('Escape');
+  await win.waitForSelector('[data-testid="lyric-poster-modal"]', { state: 'detached', timeout: 5000 });
+
+  // Open ScenePanel -> 桌面与 AI tab: verify Wallpaper Mode multi-display card & Stage Gateway QR/OBS!
+  await win.click('[data-testid="nav-scene-panel"]');
+  await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
+  await win.click('[data-testid="panel-tab-system"]');
+  await win.waitForSelector('[data-testid="wallpaper-mode-card"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="wallpaper-display-topology"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="stage-gateway-card"]', { timeout: 5000 });
+
+  const wpStatus = await win.evaluate(() => window.meloharbor.wallpaperGetStatus());
+  assert.equal(wpStatus.koffiLoaded, true, `koffi must be loaded cleanly on Windows, got ${JSON.stringify(wpStatus)}`);
+
+  await win.click('[data-testid="toggle-stage-gateway"]');
+  await win.waitForSelector('[data-testid="stage-gateway-qr"]', { timeout: 6000 });
+  await win.click('[data-testid="toggle-stage-lan"]');
+  await win.waitForTimeout(450);
+  const qrSrc = await win.locator('[data-testid="stage-gateway-qr"]').getAttribute('src');
+  assert.ok(qrSrc && qrSrc.startsWith('data:image/png;base64,'), 'Stage Gateway QR code must render a valid PNG DataURL');
+  const pairCode = (await win.locator('[data-testid="stage-gateway-code"]').textContent())?.trim() || '';
+  assert.match(pairCode, /^\d{6}$/, `Expected 6-digit pairing code, got "${pairCode}"`);
+
+  // Verify live OBS HTTP endpoint returns 200 directly from running Electron core-service!
+  const gwStatus = await win.evaluate(() => window.meloharbor.stageGatewayGetStatus());
+  const obsResp = await fetch(gwStatus.obsTransparentUrl);
+  assert.equal(obsResp.status, 200, `Live OBS route ${gwStatus.obsTransparentUrl} must return 200`);
+
+  // Scroll Wallpaper card & Stage Gateway QR card cleanly into view for visual inspection
+  await win.locator('[data-testid="wallpaper-mode-card"]').scrollIntoViewIfNeeded();
+  await win.waitForTimeout(250);
+  await win.screenshot({ path: path.join(screenshotDir, '12-wallpaper-and-gateway.png') });
+  await win.locator('[data-testid="stage-gateway-qr"]').scrollIntoViewIfNeeded();
+  await win.waitForTimeout(250);
+  await win.screenshot({ path: path.join(screenshotDir, '13-stage-gateway-qr.png') });
+
+  // Cleanly turn Stage Gateway off after verification
+  await win.click('[data-testid="toggle-stage-gateway"]');
+  await win.waitForTimeout(250);
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
+  console.log('[E2E] PASS 5c: Sprint 3 Creative Studio Video Tab (9:16/16:9), Wallpaper Multi-Display (koffi) & Stage Gateway QR/OBS');
+
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();
 

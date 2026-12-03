@@ -30,8 +30,11 @@ import type {
   QualityTier,
   SleepTimerState,
   SmtcTrackPayload,
+  StageGatewaySettings,
+  StageLiveStatePayload,
+  VideoExportRequest,
 } from '@meloharbor/shared';
-import { LOCAL_PROTOCOL_SCHEME } from '@meloharbor/shared';
+import { APP_VERSION, LOCAL_PROTOCOL_SCHEME } from '@meloharbor/shared';
 import {
   allowLocalFile,
   allowRootDirectory,
@@ -44,6 +47,8 @@ import { clearProviderSessionPartition, openIsolatedProviderLogin } from './prov
 import { fetchLocalWeather } from './weather.js';
 import { WindowsNativeController } from './windows-native.js';
 import { HiFiMpvController } from './hifi-engine.js';
+import { WallpaperModeController } from './wallpaper-mode.js';
+import { VideoExportController, saveFastMp4WithDurationFix } from './video-export.js';
 
 // Register privileged custom protocol BEFORE app.whenReady()
 protocol.registerSchemesAsPrivileged([
@@ -108,6 +113,8 @@ const protocolPolicy = createLocalProtocolPolicy([builtinAssetsDir]);
 let vault: DpapiCredentialVault;
 let nativeCtrl: WindowsNativeController;
 let hifiCtrl: HiFiMpvController;
+let wallpaperCtrl: WallpaperModeController;
+let videoExportCtrl: VideoExportController;
 let coreProc: UtilityProcess | null = null;
 let coreReadyPromise: Promise<void> | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -1123,6 +1130,176 @@ function registerIpcHandlers(): void {
   ipcMain.handle('hifi:command', (_ev, command: 'play' | 'pause' | 'seek' | 'stop', value?: number) =>
     hifiCtrl.command(command, value)
   );
+
+  // Sprint 3 (T3.1): Win10 Classic + Win11 24H2 Dynamic Lyrics Wallpaper Mode
+  ipcMain.handle('wallpaper:getDisplays', () => wallpaperCtrl.getDisplays());
+  ipcMain.handle('wallpaper:getStatus', () => wallpaperCtrl.getStatus());
+  ipcMain.handle(
+    'wallpaper:enable',
+    async (_ev, options?: { displayId?: number | null; skipConfirm?: boolean }) => {
+      const settings = await callCore<AppSettings>('settings:get');
+      const wpCfg = settings.desktop.wallpaper;
+      const st = await wallpaperCtrl.enable(mainWindow, {
+        displayId: options?.displayId ?? wpCfg?.displayId ?? null,
+        skipConfirm: options?.skipConfirm ?? Boolean(wpCfg?.confirmedFirstWarning),
+        interactiveMouse: wpCfg?.interactiveMouse ?? true,
+        pauseOnFullscreen: wpCfg?.pauseOnFullscreen ?? true,
+      });
+      if (st.active && !wpCfg?.confirmedFirstWarning) {
+        await callCore('settings:update', {
+          patch: {
+            desktop: {
+              ...settings.desktop,
+              wallpaper: {
+                displayId: st.targetDisplayId,
+                interactiveMouse: wpCfg?.interactiveMouse ?? true,
+                pauseOnFullscreen: wpCfg?.pauseOnFullscreen ?? true,
+                confirmedFirstWarning: true,
+              },
+            },
+          },
+        });
+      }
+      nativeCtrl?.setWallpaperActiveState(st.active);
+      return st;
+    }
+  );
+  ipcMain.handle('wallpaper:disable', () => {
+    const st = wallpaperCtrl.disable();
+    nativeCtrl?.setWallpaperActiveState(st.active);
+    return st;
+  });
+
+  // Sprint 3 (T3.2 + E7): Dual-Channel Lyric PV Video Export
+  ipcMain.handle('videoExport:getCapabilities', async () => {
+    const settings = await callCore<AppSettings>('settings:get');
+    return videoExportCtrl.getCapabilities(settings.audio.ffmpegPath || null, false);
+  });
+
+  ipcMain.handle('videoExport:cancel', (_ev, jobId?: string) => videoExportCtrl.cancel(jobId));
+
+  ipcMain.handle(
+    'videoExport:saveFastMp4',
+    async (
+      _ev,
+      params: { bytes: Uint8Array; durationSec: number; defaultFileName: string; explicitPath?: string }
+    ) => {
+      let targetPath = params.explicitPath;
+      if (!targetPath) {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          return { ok: false, jobId: 'fast_cancel', error: '主窗口不可用' };
+        }
+        const isWebm = params.defaultFileName.toLowerCase().endsWith('.webm');
+        const res = await dialog.showSaveDialog(mainWindow, {
+          title: '保存动态歌词 PV（通道 A 免 FFmpeg 极速导出）',
+          defaultPath: params.defaultFileName || 'meloharbor-pv.mp4',
+          filters: isWebm
+            ? [{ name: 'WebM 视频', extensions: ['webm'] }]
+            : [{ name: 'MP4 视频', extensions: ['mp4'] }],
+        });
+        if (res.canceled || !res.filePath) {
+          return { ok: false, jobId: 'fast_cancel', error: '用户已取消保存' };
+        }
+        targetPath = res.filePath;
+      }
+      return saveFastMp4WithDurationFix({
+        bytes: params.bytes instanceof Uint8Array ? params.bytes : new Uint8Array(params.bytes),
+        durationSec: params.durationSec,
+        outputPath: targetPath,
+      });
+    }
+  );
+
+  ipcMain.handle('videoExport:start', async (_ev, request: VideoExportRequest) => {
+    const settings = await callCore<AppSettings>('settings:get');
+    const trackMeta = await callCore<{
+      title: string;
+      artist: string;
+      album: string;
+      filePath: string | null;
+      coverPath: string | null;
+      coverUrl: string | null;
+      lines: Array<{ startMs: number; endMs?: number; text: string; translation?: string; isChorus?: boolean }>;
+    }>('videoExport:getTrackPayload', { trackId: request.trackId });
+
+    let targetPath = request.outputPath;
+    if (!targetPath) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, jobId: 'exp_cancel', error: '主窗口不可用' };
+      }
+      const ext =
+        request.format === 'mov_alpha' ? 'mov' : request.format === 'webm_alpha' ? 'webm' : 'mp4';
+      const safeTitle = (trackMeta.title || '音栈PV').replace(/[\\/:*?"<>|]/g, '_');
+      const r = await dialog.showSaveDialog(mainWindow, {
+        title: '保存专业级动态歌词 PV（通道 B FFmpeg 管道导出）',
+        defaultPath: `${safeTitle}-${request.aspectRatio.replace(':', 'x')}.${ext}`,
+        filters: [
+          ext === 'mov'
+            ? { name: 'ProRes 4444 透明 MOV', extensions: ['mov'] }
+            : ext === 'webm'
+              ? { name: 'VP9 透明 WebM', extensions: ['webm'] }
+              : { name: 'MP4 视频', extensions: ['mp4'] },
+        ],
+      });
+      if (r.canceled || !r.filePath) {
+        return { ok: false, jobId: 'exp_cancel', error: '用户已取消保存' };
+      }
+      targetPath = r.filePath;
+    }
+
+    let resolvedCoverUrl = trackMeta.coverUrl;
+    if (!resolvedCoverUrl && trackMeta.coverPath) {
+      allowLocalFile(protocolPolicy, trackMeta.coverPath);
+      resolvedCoverUrl = buildLocalMediaUrl(trackMeta.coverPath, protocolPolicy.capabilityToken);
+    }
+
+    return videoExportCtrl.runOffscreenChannelBExport({
+      request,
+      outputPath: targetPath,
+      audioFilePath: trackMeta.filePath,
+      ffmpegPath: settings.audio.ffmpegPath || null,
+      trackPayload: {
+        title: trackMeta.title,
+        artist: trackMeta.artist,
+        album: trackMeta.album,
+        coverUrl: resolvedCoverUrl,
+        lines: trackMeta.lines,
+      },
+      loadExportWindow: async (width, height, transparent) => {
+        const offWin = new BrowserWindow({
+          width,
+          height,
+          show: false,
+          frame: false,
+          transparent,
+          backgroundColor: transparent ? '#00000000' : '#020203',
+          webPreferences: {
+            offscreen: true,
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            preload: path.join(__dirname, 'preload.cjs'),
+          },
+        });
+        offWin.setContentSize(width, height);
+        await offWin.loadURL(getOverlayUrl('video-export'));
+        return offWin;
+      },
+    });
+  });
+
+  // Sprint 3 (T3.3): Core-Service Open Stage Gateway (OBS + LAN Mobile Remote)
+  proxy('stageGateway:getStatus', 'stageGateway:getStatus');
+  proxy('stageGateway:configure', 'stageGateway:configure', (patch) => ({
+    patch: (patch as Partial<StageGatewaySettings>) ?? {},
+  }));
+  proxy('stageGateway:rotateCode', 'stageGateway:rotateCode');
+  ipcMain.on('stageGateway:publishState', (_ev, state: StageLiveStatePayload) => {
+    if (!coreProc) return;
+    void callCore('stageGateway:publishState', { state }).catch(() => {
+      // ignore transient core restarts
+    });
+  });
 }
 
 app.on('child-process-gone', (_ev, details) => {
@@ -1224,6 +1401,25 @@ app.whenReady().then(async () => {
     onToggleDesktopLyricsLock: () => {
       applyDesktopLyricsLock(!desktopLyricsLocked);
     },
+    onToggleWallpaper: () => {
+      if (!wallpaperCtrl) return;
+      if (wallpaperCtrl.getStatus().active) {
+        const st = wallpaperCtrl.disable();
+        nativeCtrl?.setWallpaperActiveState(st.active);
+      } else {
+        void (async () => {
+          const cur = await callCore<AppSettings>('settings:get');
+          const wp = cur.desktop.wallpaper;
+          const st = await wallpaperCtrl.enable(mainWindow, {
+            displayId: wp?.displayId ?? null,
+            skipConfirm: Boolean(wp?.confirmedFirstWarning),
+            interactiveMouse: wp?.interactiveMouse ?? true,
+            pauseOnFullscreen: wp?.pauseOnFullscreen ?? true,
+          });
+          nativeCtrl?.setWallpaperActiveState(st.active);
+        })();
+      }
+    },
     onQuit: () => {
       isQuitting = true;
       app.quit();
@@ -1241,6 +1437,52 @@ app.whenReady().then(async () => {
     onStatus: (st) => broadcastToMain('hifi:status', st),
     onTrackEnded: () => broadcastToMain('hifi:ended', {}),
   });
+
+  wallpaperCtrl = new WallpaperModeController({
+    onStatusChange: (st) => {
+      nativeCtrl?.setWallpaperActiveState(st.active);
+      broadcastToMain('wallpaper:status', st);
+    },
+    onOccludedChange: (occluded) => {
+      broadcastToMain('wallpaper:occluded', { occluded });
+    },
+    onDesktopMouse: (ev) => {
+      broadcastToMain('wallpaper:mouse', ev);
+    },
+  });
+
+  videoExportCtrl = new VideoExportController({
+    onProgress: (p) => broadcastToMain('videoExport:progress', p),
+  });
+
+  if (process.env.MELOHARBOR_WRITE_DIAGNOSTICS === '1') {
+    try {
+      const wpSt = wallpaperCtrl.getStatus();
+      const diagPath = path.join(app.getPath('userData'), 'runtime-diagnostics.json');
+      fs.mkdirSync(path.dirname(diagPath), { recursive: true });
+      fs.writeFileSync(
+        diagPath,
+        JSON.stringify(
+          {
+            appVersion: APP_VERSION,
+            platform: process.platform,
+            arch: process.arch,
+            resourcesPath: process.resourcesPath,
+            koffiLoaded: wpSt.koffiLoaded,
+            koffiVersion: wpSt.koffiVersion,
+            wallpaperSupported: wpSt.supported,
+            wallpaperError: wpSt.lastError,
+            timestamp: new Date().toISOString(),
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    } catch {
+      // non-fatal
+    }
+  }
 
   registerIpcHandlers();
   await detectGpuCapabilities();
@@ -1260,6 +1502,8 @@ app.whenReady().then(async () => {
 app.on('before-quit', async () => {
   isQuitting = true;
   if (sleepTimerHandle) clearTimeout(sleepTimerHandle);
+  videoExportCtrl?.cancel();
+  wallpaperCtrl?.dispose();
   hifiCtrl?.stop();
   nativeCtrl?.dispose();
   if (coreProc) {
