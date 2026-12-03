@@ -384,6 +384,37 @@ describe('M8 Sprint 3 (v1.9.0) — T3.1 Wallpaper, T3.2 Dual-Channel Video Expor
       `[T3.2 VERIFIED] 1080p MP4 encoder=${usedEncoder} size=${fs.statSync(mp4Path).size}B dur=${probeMp4.format.duration}s fps=${vStream?.r_frame_rate} audio=yes`
     );
 
+    // 1b) Default silent MP4 (includeAudio=false -> -an, zero audio streams!)
+    const silentMp4Path = path.join(tmp, 'test-silent.mp4');
+    const silentSpec = buildFfmpegVideoExportArgs({
+      width: 320,
+      height: 180,
+      fps: 30,
+      format: 'mp4_nvenc',
+      outputPath: silentMp4Path,
+      caps,
+      audioFilePath: null,
+      durationSec: 0.33,
+      forceCpuH264: true,
+    });
+    expect(silentSpec.args).toContain('-an');
+    const silentFrame = Buffer.alloc(320 * 180 * 4, 40);
+    const silentRun = await runRawPipeFfmpegExport({
+      ffmpegPath: caps.ffmpegPath!,
+      args: silentSpec.args,
+      totalFrames: 10,
+      produceFrameRgba: async () => silentFrame,
+    });
+    expect(silentRun.ok, `Silent MP4 export failed: ${silentRun.stderr}`).toBe(true);
+    const probeSilent = JSON.parse(
+      spawnSync(ffprobePath, ['-v', 'quiet', '-print_format', 'json', '-show_streams', silentMp4Path], {
+        encoding: 'utf8',
+        windowsHide: true,
+      }).stdout
+    ) as { streams: Array<{ codec_type: string }> };
+    expect(probeSilent.streams.some((s) => s.codec_type === 'video')).toBe(true);
+    expect(probeSilent.streams.some((s) => s.codec_type === 'audio')).toBe(false);
+
     // 2) Real Transparent Alpha MOV (ProRes 4444 yuva444p10le)
     const movPath = path.join(tmp, 'test-alpha.mov');
     const alphaFrame = Buffer.alloc(320 * 180 * 4, 0);

@@ -736,6 +736,29 @@ async function run() {
   await win.waitForSelector('[data-testid="lyric-poster-modal"]', { timeout: 5000 });
   await win.click('[data-testid="studio-tab-video"]');
   await win.waitForSelector('[data-testid="video-export-panel"]', { timeout: 5000 });
+  // Dynamic PV audio toggle MUST default to OFF (不添加对应音频) and toggle cleanly when checked!
+  assert.equal(
+    await win.locator('[data-testid="export-include-audio"]').isChecked(),
+    false,
+    'Dynamic PV includeAudio checkbox must default to unchecked (不添加对应音频)'
+  );
+  assert.equal(
+    await win.locator('[data-testid="video-export-audio-badge"]').getAttribute('data-include-audio'),
+    'false',
+    'Dynamic PV badge must indicate silent video by default'
+  );
+  await win.click('[data-testid="export-include-audio"]');
+  assert.equal(
+    await win.locator('[data-testid="export-include-audio"]').isChecked(),
+    true,
+    'Clicking includeAudio checkbox must enable corresponding track audio'
+  );
+  assert.equal(
+    await win.locator('[data-testid="video-export-audio-badge"]').getAttribute('data-include-audio'),
+    'true',
+    'Dynamic PV badge must update when corresponding track audio is enabled'
+  );
+  await win.click('[data-testid="export-include-audio"]'); // restore default unchecked for screenshot verification
   await win.click('[data-testid="export-aspect-9-16"]');
   await win.waitForTimeout(260);
   assert.equal(
