@@ -1,5 +1,6 @@
 ﻿import React, { useEffect, useRef, useState } from 'react';
 import {
+  Clock,
   Copy,
   Download,
   Film,
@@ -27,6 +28,33 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 const MAX_POSTER_LINES = 20;
 
 type StudioTab = 'poster' | 'video';
+type PosterTimeMode = 'datetime' | 'date' | 'off';
+
+function formatPosterTimestamp(date: Date, mode: Exclude<PosterTimeMode, 'off'>): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  if (mode === 'date') return `${y}.${m}.${d}`;
+  const hh = String(date.getHours()).padStart(2, '0');
+  const mm = String(date.getMinutes()).padStart(2, '0');
+  return `${y}.${m}.${d}  ${hh}:${mm}`;
+}
+
+function formatLyricMmSs(ms: number): string {
+  const totalSec = Math.max(0, Math.floor((ms || 0) / 1000));
+  const min = Math.floor(totalSec / 60);
+  const sec = totalSec % 60;
+  return `${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
+}
+
+function truncateCanvasText(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string {
+  if (ctx.measureText(text).width <= maxWidth) return text;
+  let out = text;
+  while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
+    out = out.slice(0, -1);
+  }
+  return `${out}…`;
+}
 
 function resolvePreviewAspectSize(aspect: VideoAspectRatio): { w: number; h: number; label: string } {
   if (aspect === '9:16') return { w: 186, h: 330, label: '1080×1920 竖屏短视频' };
@@ -59,6 +87,8 @@ export const LyricPosterModal: React.FC = () => {
   // --- Tab 1: Static Poster state ---
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
   const [customPosterBgUrl, setCustomPosterBgUrl] = useState<string | null>(null);
+  const [timeStampMode, setTimeStampMode] = useState<PosterTimeMode>('datetime');
+  const [posterCreatedAt, setPosterCreatedAt] = useState<Date>(() => new Date());
   const [previewUrl, setPreviewUrl] = useState<string>('');
   const renderSeqRef = useRef(0);
 
@@ -86,6 +116,7 @@ export const LyricPosterModal: React.FC = () => {
       setPreviewUrl('');
       return;
     }
+    setPosterCreatedAt(new Date());
     setStageMode(settings.visual.startidePreset || 'nebula_vortex');
     const safeDur = Math.max(
       8,
@@ -298,12 +329,26 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillStyle = accentGrad;
       ctx.fillRect(cardX + 48, cardY + 46, 56, 3.5);
 
+      // Top-right magazine-style creation date/time stamp (aligned cleanly opposite the left gold bar)
+      if (timeStampMode !== 'off') {
+        ctx.save();
+        ctx.fillStyle = 'rgba(230, 195, 122, 0.84)';
+        ctx.font = '500 20px "Segoe UI Variable Display", "Consolas", monospace';
+        ctx.textAlign = 'right';
+        ctx.fillText(
+          formatPosterTimestamp(posterCreatedAt, timeStampMode),
+          cardX + cardW - 48,
+          cardY + 54
+        );
+        ctx.restore();
+      }
+
       if (cancelled || seq !== renderSeqRef.current) return;
 
       const footerY = cardY + cardH - 80;
       ctx.save();
       ctx.beginPath();
-      ctx.rect(cardX + 24, cardY + 64, cardW - 48, Math.max(80, footerY - cardY - 110));
+      ctx.rect(cardX + 24, cardY + 68, cardW - 48, Math.max(80, footerY - cardY - 114));
       ctx.clip();
 
       let y = cardY + cardPaddingTop + 14;
@@ -327,14 +372,23 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillStyle = 'rgba(230, 195, 122, 0.22)';
       ctx.fillRect(cardX + 48, footerY - 40, cardW - 96, 1.5);
 
+      const maxFooterLeftW = cardW - 96 - 236;
       ctx.fillStyle = '#ffffff';
       ctx.font = '600 25px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-      ctx.fillText(`《${currentTrack?.title || '音栈'}》`, cardX + 48, footerY);
+      ctx.fillText(
+        truncateCanvasText(ctx, `《${currentTrack?.title || '音栈'}》`, maxFooterLeftW),
+        cardX + 48,
+        footerY
+      );
 
       ctx.fillStyle = 'rgba(235, 235, 245, 0.68)';
       ctx.font = '400 18px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
       ctx.fillText(
-        `${currentTrack?.artist || 'MeloHarbor'} · ${currentTrack?.album || '3D Spatial'}`,
+        truncateCanvasText(
+          ctx,
+          `${currentTrack?.artist || 'MeloHarbor'} · ${currentTrack?.album || '3D Spatial'}`,
+          maxFooterLeftW
+        ),
         cardX + 48,
         footerY + 32
       );
@@ -357,6 +411,31 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillText('MELOHARBOR', 48, 21);
       ctx.restore();
 
+      // Bottom-right subtle selected lyric timecode range (aligned symmetrically with artist·album)
+      if (timeStampMode !== 'off' && selectedIndices.length > 0) {
+        const timedChosen = selectedIndices
+          .map((i) => lines[i])
+          .filter((l): l is NonNullable<typeof l> => Boolean(l && typeof l.startMs === 'number' && Number.isFinite(l.startMs)));
+        if (timedChosen.length > 0) {
+          const firstMs = timedChosen[0].startMs;
+          const lastItem = timedChosen[timedChosen.length - 1];
+          const lastMs =
+            typeof lastItem.endMs === 'number' && lastItem.endMs > firstMs
+              ? lastItem.endMs
+              : lastItem.startMs;
+          const spanLabel =
+            timedChosen.length > 1 || lastMs > firstMs + 1000
+              ? `${formatLyricMmSs(firstMs)} – ${formatLyricMmSs(lastMs)}`
+              : formatLyricMmSs(firstMs);
+          ctx.save();
+          ctx.fillStyle = 'rgba(230, 195, 122, 0.62)';
+          ctx.font = '400 17px "Segoe UI Variable Display", "Consolas", monospace';
+          ctx.textAlign = 'right';
+          ctx.fillText(spanLabel, cardX + cardW - 48, footerY + 32);
+          ctx.restore();
+        }
+      }
+
       if (cancelled || seq !== renderSeqRef.current) return;
       setPreviewUrl(canvas.toDataURL('image/png'));
     };
@@ -365,7 +444,7 @@ export const LyricPosterModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [open, activeTab, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl]);
+  }, [open, activeTab, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl, timeStampMode, posterCreatedAt]);
 
   if (!open) return null;
 
@@ -727,6 +806,25 @@ export const LyricPosterModal: React.FC = () => {
                 >
                   <ImagePlus size={12} color="#ffffff" /> 换海报背景图…
                 </button>
+                <button
+                  data-testid="poster-time-mode-btn"
+                  className={`mh-btn ${timeStampMode !== 'off' ? 'mh-btn-active' : ''}`}
+                  style={{ fontSize: 11, padding: '4px 10px' }}
+                  onClick={() => {
+                    setTimeStampMode((prev) =>
+                      prev === 'datetime' ? 'date' : prev === 'date' ? 'off' : 'datetime'
+                    );
+                    setPosterCreatedAt(new Date());
+                  }}
+                  title="切换海报时间戳显示：日期+时刻 / 仅日期 / 隐藏"
+                >
+                  <Clock size={12} color={timeStampMode !== 'off' ? 'var(--mh-accent)' : '#ffffff'} />{' '}
+                  {timeStampMode === 'datetime'
+                    ? '时间：日期+时刻'
+                    : timeStampMode === 'date'
+                      ? '时间：仅日期'
+                      : '时间：已隐藏'}
+                </button>
                 {customPosterBgUrl && (
                   <button
                     className="mh-btn mh-btn-ghost"
@@ -755,6 +853,11 @@ export const LyricPosterModal: React.FC = () => {
                       >
                         <span style={{ opacity: 0.55, fontSize: 11, minWidth: 24 }}>{i + 1}</span>
                         <span style={{ flex: 1 }}>{l.text}</span>
+                        {typeof l.startMs === 'number' && Number.isFinite(l.startMs) && (
+                          <span style={{ opacity: 0.45, fontSize: 10.5, fontFamily: 'monospace' }}>
+                            {formatLyricMmSs(l.startMs)}
+                          </span>
+                        )}
                       </button>
                     );
                   })
