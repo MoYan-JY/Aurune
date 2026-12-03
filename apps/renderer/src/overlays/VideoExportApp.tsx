@@ -6,6 +6,8 @@ import { StageHostCanvas } from '../stage/StageHostCanvas';
 export interface VideoExportInitConfig {
   width: number;
   height: number;
+  fps?: number;
+  initialClockMs?: number;
   stageMode: StartidePreset;
   aspectRatio: VideoAspectRatio;
   transparentBg: boolean;
@@ -16,6 +18,7 @@ export interface VideoExportInitConfig {
     artist: string;
     album: string;
     coverUrl: string | null;
+    offsetMs?: number;
     lines: Array<{
       startMs: number;
       endMs?: number;
@@ -29,7 +32,7 @@ export interface VideoExportInitConfig {
 declare global {
   interface Window {
     __mhInitVideoExport?: (cfg: VideoExportInitConfig) => Promise<boolean> | void;
-    __mhRenderExportFrame?: (clockMs: number) => Promise<boolean> | void;
+    __mhRenderExportFrame?: (clockMs: number, fps?: number) => Promise<boolean> | void;
   }
 }
 
@@ -53,17 +56,31 @@ export const VideoExportApp: React.FC = () => {
     if (splash) splash.remove();
 
     window.__mhInitVideoExport = async (nextCfg) => {
-      exportClockRef.current.update(0, 600, false);
+      const initMs = Number.isFinite(nextCfg.initialClockMs) && (nextCfg.initialClockMs ?? 0) >= 0
+        ? Number(nextCfg.initialClockMs)
+        : 0;
+      exportClockRef.current.update(initMs / 1000, 600, false);
       setCfg(nextCfg);
-      setExportClockMs(0);
+      setExportClockMs(initMs);
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      window.dispatchEvent(
+        new CustomEvent('meloharbor:exportRenderFrame', {
+          detail: { clockMs: initMs, fps: nextCfg.fps || 60 },
+        })
+      );
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       return true;
     };
 
-    window.__mhRenderExportFrame = async (clockMs) => {
+    window.__mhRenderExportFrame = async (clockMs, exportFps = 60) => {
       const safeMs = Number.isFinite(clockMs) && clockMs >= 0 ? clockMs : 0;
       exportClockRef.current.update(safeMs / 1000, 600, false);
       setExportClockMs(safeMs);
+      window.dispatchEvent(
+        new CustomEvent('meloharbor:exportRenderFrame', {
+          detail: { clockMs: safeMs, fps: exportFps },
+        })
+      );
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       return true;
     };
@@ -78,7 +95,7 @@ export const VideoExportApp: React.FC = () => {
     if (!cfg) return null;
     return {
       format: 'lrc',
-      offsetMs: 0,
+      offsetMs: cfg.track.offsetMs ?? 0,
       lines: cfg.track.lines.map((line) => ({
         startMs: line.startMs,
         endMs: line.endMs ?? line.startMs + 4000,
@@ -91,9 +108,10 @@ export const VideoExportApp: React.FC = () => {
 
   const activeLine = useMemo(() => {
     if (!cfg) return null;
+    const effectiveMs = exportClockMs - (cfg.track.offsetMs ?? 0);
     let found: VideoExportInitConfig['track']['lines'][number] | null = null;
     for (const line of cfg.track.lines) {
-      if (line.startMs <= exportClockMs) found = line;
+      if (line.startMs <= effectiveMs) found = line;
       else break;
     }
     return found;

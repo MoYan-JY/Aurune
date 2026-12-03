@@ -1231,6 +1231,7 @@ function registerIpcHandlers(): void {
       filePath: string | null;
       coverPath: string | null;
       coverUrl: string | null;
+      lyricOffsetMs?: number;
       lines: Array<{ startMs: number; endMs?: number; text: string; translation?: string; isChorus?: boolean }>;
     }>('videoExport:getTrackPayload', { trackId: request.trackId });
 
@@ -1289,6 +1290,18 @@ function registerIpcHandlers(): void {
       }
     }
 
+    const selectedSet =
+      Array.isArray(request.selectedLineIndices) && request.selectedLineIndices.length > 0
+        ? new Set(request.selectedLineIndices)
+        : null;
+    const filteredLines = selectedSet
+      ? trackMeta.lines.filter((_line, idx) => selectedSet.has(idx))
+      : trackMeta.lines;
+    const resolvedOffsetMs =
+      typeof request.lyricOffsetMs === 'number' && Number.isFinite(request.lyricOffsetMs)
+        ? request.lyricOffsetMs
+        : trackMeta.lyricOffsetMs ?? 0;
+
     return videoExportCtrl.runOffscreenChannelBExport({
       request,
       outputPath: targetPath,
@@ -1299,7 +1312,8 @@ function registerIpcHandlers(): void {
         artist: trackMeta.artist,
         album: trackMeta.album,
         coverUrl: resolvedCoverUrl,
-        lines: trackMeta.lines,
+        offsetMs: resolvedOffsetMs,
+        lines: filteredLines,
       },
       loadExportWindow: async (width, height, transparent) => {
         const offWin = new BrowserWindow({

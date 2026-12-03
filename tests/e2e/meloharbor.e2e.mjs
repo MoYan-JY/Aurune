@@ -759,6 +759,26 @@ async function run() {
     'Dynamic PV badge must update when corresponding track audio is enabled'
   );
   await win.click('[data-testid="export-include-audio"]'); // restore default unchecked for screenshot verification
+  // Verify Dynamic PV Lyric Selection auto-syncs startSec/endSec and updates selected count!
+  await win.waitForSelector('[data-testid="pv-lyric-selector"]', { timeout: 3000 });
+  const pvRowCount = await win.locator('[data-testid^="pv-lyric-row-"]').count();
+  if (pvRowCount >= 2) {
+    await win.click('[data-testid="pv-lyric-row-0"]');
+    await win.click('[data-testid="pv-lyric-row-1"]');
+    assert.equal(
+      await win.locator('[data-testid="video-export-audio-badge"]').getAttribute('data-selected-lyric-count'),
+      '2',
+      'Selecting 2 lyrics in Dynamic PV export must update selected lyric count badge to 2'
+    );
+    const syncedEndSec = Number(await win.locator('[data-testid="export-end-sec"]').inputValue());
+    assert.ok(syncedEndSec > 0, `Selecting lyrics must sync endSec > 0, got ${syncedEndSec}`);
+    await win.click('[data-testid="pv-lyrics-clear"]');
+    assert.equal(
+      await win.locator('[data-testid="video-export-audio-badge"]').getAttribute('data-selected-lyric-count'),
+      '0',
+      'Clearing PV lyric selection must reset selected count to 0'
+    );
+  }
   await win.click('[data-testid="export-aspect-9-16"]');
   await win.waitForTimeout(260);
   assert.equal(

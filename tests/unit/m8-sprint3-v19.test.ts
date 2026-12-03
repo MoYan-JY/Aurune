@@ -25,6 +25,8 @@ import {
   resolveExportDimensions,
   runRawPipeFfmpegExport,
 } from '../../apps/desktop/src/video-export';
+import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock';
+import { resolveLyricTimeline } from '../../apps/renderer/src/stage/modes/stageModeUtils';
 import { StageGatewayServer } from '../../apps/core-service/src/stage-server';
 
 function makeBox(type: string, payload: Uint8Array): Uint8Array {
@@ -332,6 +334,40 @@ describe('M8 Sprint 3 (v1.9.0) — T3.1 Wallpaper, T3.2 Dual-Channel Video Expor
       durationSec: 0.5,
     });
     expect(nvencSpec.encoderUsed).toBe('h264_nvenc');
+    expect(nvencSpec.args).toContain('asetpts=PTS-STARTPTS');
+
+    // Deterministic A/V sync regression check: video_export MUST follow PlaybackClock + offsetMs, NEVER wall-clock simElapsedSec!
+    const deterministicClock = new PlaybackClock();
+    const overrideLyrics = {
+      format: 'lrc' as const,
+      offsetMs: 500,
+      lines: [
+        { startMs: 10000, endMs: 14000, text: '第一句' },
+        { startMs: 14000, endMs: 18000, text: '第二句' },
+      ],
+    };
+    deterministicClock.update(10.6, 60, false); // effectiveMs = 10600 - 500 = 10100 -> line 0
+    const tl0 = resolveLyricTimeline({
+      lyrics: null,
+      overrideLyrics,
+      clock: deterministicClock,
+      globalOffsetMs: 0,
+      trackOffsetMs: 0,
+      simElapsedSec: 0.1, // intentionally huge mismatch vs clock!
+      surface: 'video_export',
+    });
+    expect(tl0.activeIdx).toBe(0);
+    deterministicClock.update(14.7, 60, false); // effectiveMs = 14700 - 500 = 14200 -> line 1
+    const tl1 = resolveLyricTimeline({
+      lyrics: null,
+      overrideLyrics,
+      clock: deterministicClock,
+      globalOffsetMs: 0,
+      trackOffsetMs: 0,
+      simElapsedSec: 0.1,
+      surface: 'video_export',
+    });
+    expect(tl1.activeIdx).toBe(1);
 
     let mp4Run = await runRawPipeFfmpegExport({
       ffmpegPath: caps.ffmpegPath!,

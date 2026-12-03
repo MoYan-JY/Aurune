@@ -82,14 +82,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
     const startTs = performance.now();
     const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
 
-    const render = (now: number) => {
-      rafId = requestAnimationFrame(render);
-      if (qualityTier === 'still' && lastTs > 0) return;
-      if (now - lastTs < minFrameMs) return;
-      const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
-      lastTs = now;
-
-      const elapsed = (now - startTs) / 1000;
+    const renderStep = (elapsed: number, dt: number) => {
       const p = propsRef.current;
       const st = usePlayerStore.getState();
       const rawAudio = sampleAudioMetrics();
@@ -106,6 +99,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
         globalOffsetMs: st.settings.visual.lyricOffsetMs,
         trackOffsetMs: st.trackLyricOffsetMs,
         simElapsedSec: elapsed,
+        surface,
       });
 
       const wantChorus = p.chorusActive || timeline.isChorus;
@@ -249,12 +243,34 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       ctx.restore();
     };
 
-    rafId = requestAnimationFrame(render);
+    const render = (now: number) => {
+      rafId = requestAnimationFrame(render);
+      if (surface === 'video_export') return;
+      if (qualityTier === 'still' && lastTs > 0) return;
+      if (now - lastTs < minFrameMs) return;
+      const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
+      lastTs = now;
+      renderStep((now - startTs) / 1000, dt);
+    };
+
+    const onExportFrame = (ev: Event) => {
+      if (surface !== 'video_export') return;
+      const detail = (ev as CustomEvent<{ clockMs?: number; fps?: number }>).detail;
+      renderStep(Math.max(0, Number(detail?.clockMs ?? 0) / 1000), 1 / Math.max(15, Number(detail?.fps ?? 60)));
+    };
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
+
+    if (surface === 'video_export') {
+      renderStep(propsRef.current.clock.getTimeSec(), 1 / 60);
+    } else {
+      rafId = requestAnimationFrame(render);
+    }
     return () => {
       cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
       window.removeEventListener('resize', resize);
     };
-  }, [active, qualityTier, sampleAudioMetrics]);
+  }, [active, qualityTier, sampleAudioMetrics, surface]);
 
   return (
     <div
