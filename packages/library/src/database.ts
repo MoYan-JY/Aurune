@@ -335,7 +335,18 @@ export class LibraryDatabase {
           ...(audioStored.hifi ?? {}),
         },
       },
-      desktop: { ...DEFAULT_APP_SETTINGS.desktop, ...(stored.desktop ?? {}) },
+      desktop: {
+        ...DEFAULT_APP_SETTINGS.desktop,
+        ...(stored.desktop ?? {}),
+        wallpaper: {
+          ...DEFAULT_APP_SETTINGS.desktop.wallpaper!,
+          ...(stored.desktop?.wallpaper ?? {}),
+        },
+        stageGateway: {
+          ...DEFAULT_APP_SETTINGS.desktop.stageGateway!,
+          ...(stored.desktop?.stageGateway ?? {}),
+        },
+      },
       ai: { ...DEFAULT_APP_SETTINGS.ai, ...(stored.ai ?? {}) },
       playback: { ...DEFAULT_APP_SETTINGS.playback, ...(stored.playback ?? {}) },
       migratedFromV0: Boolean(stored.migratedFromV0),
@@ -345,6 +356,7 @@ export class LibraryDatabase {
   public updateSettings(patch: Partial<AppSettings>): AppSettings {
     const current = this.getSettings();
     const audioPatch: Partial<AppSettings['audio']> = patch.audio ?? {};
+    const desktopPatch: Partial<AppSettings['desktop']> = patch.desktop ?? {};
     const merged: AppSettings = {
       visual: { ...current.visual, ...(patch.visual ?? {}) },
       audio: {
@@ -371,7 +383,18 @@ export class LibraryDatabase {
           ...(audioPatch.hifi ?? {}),
         },
       },
-      desktop: { ...current.desktop, ...(patch.desktop ?? {}) },
+      desktop: {
+        ...current.desktop,
+        ...desktopPatch,
+        wallpaper: {
+          ...current.desktop.wallpaper!,
+          ...(desktopPatch.wallpaper ?? {}),
+        },
+        stageGateway: {
+          ...current.desktop.stageGateway!,
+          ...(desktopPatch.stageGateway ?? {}),
+        },
+      },
       ai: { ...current.ai, ...(patch.ai ?? {}) },
       playback: { ...current.playback, ...(patch.playback ?? {}) },
       migratedFromV0:

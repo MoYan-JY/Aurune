@@ -32,6 +32,16 @@ export const StageBackdrop: React.FC = () => {
   const localWeather = usePlayerStore((s) => s.localWeather);
   const isChorusActive = usePlayerStore((s) => s.isChorusActive);
   const windowMinimized = usePlayerStore((s) => s.windowMinimized);
+  const wallpaperOccluded = usePlayerStore((s) => s.wallpaperOccluded);
+  const stageGatewayStatus = usePlayerStore((s) => s.stageGatewayStatus);
+  const autoEcoOnObs = usePlayerStore(
+    (s) => s.settings.desktop.stageGateway?.autoEcoOnObsConnect !== false
+  );
+  const obsEcoActive = Boolean(
+    autoEcoOnObs && stageGatewayStatus?.running && (stageGatewayStatus.obsClientCount ?? 0) > 0
+  );
+  const renderPaused = windowMinimized || wallpaperOccluded;
+  const effectiveQualityTier = obsEcoActive ? 'eco' : visual.qualityTier;
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
@@ -112,6 +122,8 @@ export const StageBackdrop: React.FC = () => {
       data-testid="stage-backdrop"
       data-scene={visual.scene}
       data-beat-fx-mode={visual.beatFxMode ?? 'analyzed_only'}
+      data-wallpaper-occluded={wallpaperOccluded ? 'true' : 'false'}
+      data-obs-eco={obsEcoActive ? 'true' : 'false'}
       data-dof={dofActive ? 'true' : 'false'}
     >
       {/* Layer 1: Custom User Photo / Muted Video / Wallpaper Engine (when chosen) */}
@@ -120,7 +132,7 @@ export const StageBackdrop: React.FC = () => {
           {isVideoBackdrop ? (
             <DualVideoWallpaper
               videoUrl={resolvedMediaUrl}
-              active={!windowMinimized}
+              active={!renderPaused && !obsEcoActive}
               focusX={visual.backdropFocusX}
               focusY={visual.backdropFocusY}
               portraitBlurFill={visual.portraitBlurFill}
@@ -153,10 +165,10 @@ export const StageBackdrop: React.FC = () => {
       {/* Layer 2: Cosmic Silk GPU Fluid Shader */}
       {isSilkScene && (
         <AmbientSilkShader
-          active={!windowMinimized}
+          active={!renderPaused && !obsEcoActive}
           coverUrl={currentCoverUrl || ''}
           motion={visual.motion}
-          qualityTier={visual.qualityTier}
+          qualityTier={effectiveQualityTier}
         />
       )}
 
@@ -187,13 +199,13 @@ export const StageBackdrop: React.FC = () => {
         <StageHostCanvas
           surface="main"
           modeId={visual.startidePreset}
-          active={!windowMinimized && !stageWorkbenchOpen}
+          active={!renderPaused && !stageWorkbenchOpen}
           showLyrics={page === 'stage'}
-          particlesEnabled={visual.particlesEnabled !== false}
+          particlesEnabled={visual.particlesEnabled !== false && !obsEcoActive}
           interactionMode={visual.interactionMode || 'split'}
           transparentBg={transparentParticleOverlay}
-          motion={visual.motion}
-          qualityTier={visual.qualityTier}
+          motion={obsEcoActive ? visual.motion * 0.25 : visual.motion}
+          qualityTier={effectiveQualityTier}
           coverImageUrl={currentCoverUrl || ''}
           themeAccent={effectiveAccent}
           chorusActive={chorusSignal}

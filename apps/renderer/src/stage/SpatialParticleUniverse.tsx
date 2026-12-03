@@ -1111,6 +1111,24 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     };
 
     const onResetEvent = () => reset3dView();
+    const onWallpaperMouse = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ type?: 'move' | 'click'; normX?: number; normY?: number }>).detail;
+      if (!detail || typeof detail.normX !== 'number' || typeof detail.normY !== 'number') return;
+      const nx = Math.max(0, Math.min(1, detail.normX));
+      const ny = Math.max(0, Math.min(1, detail.normY));
+      pointerNdc.set(nx * 2 - 1, -(ny * 2 - 1));
+      state.pointerInside = true;
+      if (detail.type === 'move') {
+        // Gentle parallax gaze toward cursor on bare desktop (never aggressive)
+        state.pTargetYaw = (nx - 0.5) * 0.24;
+        state.pTargetPitch = (ny - 0.5) * 0.14;
+      } else if (detail.type === 'click') {
+        raycaster.setFromCamera(pointerNdc, camera);
+        if (raycaster.ray.intersectPlane(pointerPlane, pointerWorld)) {
+          triggerShockwave(pointerWorld);
+        }
+      }
+    };
     const onPointerLeave = () => {
       state.pointerInside = false;
       state.pointerDownActive = false;
@@ -1124,6 +1142,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     window.addEventListener('wheel', onWheel, { passive: true });
     window.addEventListener('blur', onPointerLeave);
     window.addEventListener('meloharbor:reset3dView', onResetEvent);
+    window.addEventListener('meloharbor:wallpaperMouse', onWallpaperMouse);
 
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
@@ -1999,6 +2018,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       window.removeEventListener('wheel', onWheel);
       window.removeEventListener('blur', onPointerLeave);
       window.removeEventListener('meloharbor:reset3dView', onResetEvent);
+      window.removeEventListener('meloharbor:wallpaperMouse', onWallpaperMouse);
       window.removeEventListener('resize', onResize);
       for (const d of disposables) d.dispose();
       renderer.dispose();
