@@ -115,6 +115,30 @@ export interface LyricPlaneSlot {
   currentZ: number;
   currentScale: number;
   currentOpacity: number;
+  springPos: number;
+  springVel: number;
+  springReady: boolean;
+}
+
+export function renderSpotlightBeamCanvas(canvas: HTMLCanvasElement, accentHex: string): void {
+  const W = canvas.width;
+  const H = canvas.height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const [ar, ag, ab] = parseHexToRgb(accentHex);
+  ctx.clearRect(0, 0, W, H);
+  const grad = ctx.createLinearGradient(0, 0, W, 0);
+  grad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
+  grad.addColorStop(0.28, `rgba(${ar}, ${ag}, ${ab}, 0.72)`);
+  grad.addColorStop(0.5, 'rgba(255, 252, 244, 0.96)');
+  grad.addColorStop(0.72, `rgba(${ar}, ${ag}, ${ab}, 0.72)`);
+  grad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
+  ctx.save();
+  ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
+  ctx.shadowBlur = 16;
+  ctx.fillStyle = grad;
+  ctx.fillRect(W * 0.08, H * 0.5 - 2, W * 0.84, 4);
+  ctx.restore();
 }
 
 export function parseHexToRgb(hex: string): [number, number, number] {
@@ -642,6 +666,7 @@ export function drawLyricSlotCanvas(
     showTranslation: boolean;
     showRomaji: boolean;
     accentHex: string;
+    continuousMode?: boolean;
   }
 ): void {
   const W = canvas.width;
@@ -663,15 +688,17 @@ export function drawLyricSlotCanvas(
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
-  // Responsive typographic scale (uncapped up to 180px on 1920x384 texture so max slider feels cinema-bold!)
+  // In continuousMode, ALL visible lines render once at full crisp resolution so GPU scale/opacity/color
+  // transitions glide at 60-144Hz with ZERO mid-flight font-size jump or texture redraw hitch!
+  const useFullStyle = Boolean(params.continuousMode) || params.isActive;
   const activePx = Math.max(40, Math.min(180, Math.round(params.lyricSize * 1.46)));
   const inactivePx = Math.round(activePx * 0.72);
-  let fontSize = params.isActive ? activePx : inactivePx;
-  ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  let fontSize = useFullStyle ? activePx : inactivePx;
+  ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
 
   while (ctx.measureText(mainText).width > W - 100 && fontSize > 34) {
     fontSize -= 2;
-    ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
   }
 
   const centerY = subText && romaText ? H * 0.5 : subText ? H * 0.42 : romaText ? H * 0.56 : H * 0.5;
@@ -679,16 +706,15 @@ export function drawLyricSlotCanvas(
   if (romaText) {
     const romaPx = Math.max(24, Math.min(54, Math.round(fontSize * 0.34)));
     ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    ctx.fillStyle = params.isActive ? `rgba(${ar}, ${ag}, ${ab}, 0.85)` : 'rgba(218, 212, 200, 0.46)';
+    ctx.fillStyle = useFullStyle ? `rgba(${ar}, ${ag}, ${ab}, 0.85)` : 'rgba(218, 212, 200, 0.46)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = 12;
     ctx.fillText(romaText, W / 2, centerY - fontSize * 0.72);
   }
 
-  ctx.font = `${params.isActive ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
 
-  if (params.isActive) {
-    // Unified luminous active lyric with multi-pass champagne-gold bloom (no word-by-word scan dimming by default)
+  if (useFullStyle) {
     const drawActiveText = () => {
       const grad = ctx.createLinearGradient(W * 0.2, 0, W * 0.8, 0);
       grad.addColorStop(0, '#fffbf2');
@@ -703,40 +729,42 @@ export function drawLyricSlotCanvas(
     ctx.shadowColor = params.isHovered
       ? `rgba(${ar}, ${ag}, ${ab}, 0.95)`
       : `rgba(${ar}, ${ag}, ${ab}, 0.72)`;
-    ctx.shadowBlur = 46;
-    ctx.globalAlpha = 0.72;
+    ctx.shadowBlur = 42;
+    ctx.globalAlpha = 0.68;
     ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.85)`;
     ctx.fillText(mainText, W / 2, centerY);
     ctx.restore();
 
     // Pass 2: Tight bright ivory-white core luminescence
     ctx.save();
-    ctx.shadowColor = 'rgba(255, 250, 236, 0.78)';
-    ctx.shadowBlur = 18;
+    ctx.shadowColor = 'rgba(255, 250, 236, 0.76)';
+    ctx.shadowBlur = 16;
     drawActiveText();
     ctx.restore();
 
-    // Pass 3: Razor-crisp foreground stroke readability over any bright background
+    // Pass 3: Razor-crisp foreground readability over any background
     ctx.save();
     ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
     ctx.shadowBlur = 8;
     drawActiveText();
     ctx.restore();
 
-    // Glowing luminous underline light-beam
-    const lineW = Math.min(W * 0.42, Math.max(170, ctx.measureText(mainText).width * 0.42));
-    const barGrad = ctx.createLinearGradient(W / 2 - lineW / 2, 0, W / 2 + lineW / 2, 0);
-    barGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-    barGrad.addColorStop(0.35, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
-    barGrad.addColorStop(0.5, 'rgba(255, 252, 244, 0.96)');
-    barGrad.addColorStop(0.65, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
-    barGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-    ctx.save();
-    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
-    ctx.shadowBlur = 18;
-    ctx.fillStyle = barGrad;
-    ctx.fillRect(W / 2 - lineW / 2, centerY + fontSize * 0.64, lineW, 2.8);
-    ctx.restore();
+    // Only bake underline in non-continuous legacy slots (continuousMode uses dedicated GPU beam mesh!)
+    if (!params.continuousMode && params.isActive) {
+      const lineW = Math.min(W * 0.42, Math.max(170, ctx.measureText(mainText).width * 0.42));
+      const barGrad = ctx.createLinearGradient(W / 2 - lineW / 2, 0, W / 2 + lineW / 2, 0);
+      barGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
+      barGrad.addColorStop(0.35, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
+      barGrad.addColorStop(0.5, 'rgba(255, 252, 244, 0.96)');
+      barGrad.addColorStop(0.65, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
+      barGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
+      ctx.save();
+      ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
+      ctx.shadowBlur = 18;
+      ctx.fillStyle = barGrad;
+      ctx.fillRect(W / 2 - lineW / 2, centerY + fontSize * 0.64, lineW, 2.8);
+      ctx.restore();
+    }
   } else {
     ctx.save();
     ctx.shadowColor = params.isHovered
@@ -751,11 +779,11 @@ export function drawLyricSlotCanvas(
   }
 
   if (subText) {
-    const subPx = params.isActive
+    const subPx = useFullStyle
       ? Math.max(28, Math.min(62, Math.round(fontSize * 0.38)))
       : Math.max(22, Math.min(44, Math.round(fontSize * 0.36)));
     ctx.font = `400 ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    ctx.fillStyle = params.isActive ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.86)` : 'rgba(205, 200, 190, 0.45)';
+    ctx.fillStyle = useFullStyle ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.86)` : 'rgba(205, 200, 190, 0.45)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = 12;
     ctx.fillText(subText, W / 2, Math.min(H - subPx * 0.75, centerY + fontSize * 0.86));
