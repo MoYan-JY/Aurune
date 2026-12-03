@@ -14,6 +14,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
   transparentBg = false,
   themeAccent,
   surface,
+  clock,
   chorusActive,
   tuning,
   overrideLyrics,
@@ -24,20 +25,28 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
   const storeTrack = usePlayerStore((s) => s.currentTrack);
   const visual = usePlayerStore((s) => s.settings.visual);
 
-  // Workbench simulation step timer (discrete 1.8s ticks, never 60Hz!)
+  // Workbench simulation step timer (discrete 2.2s ticks; disabled during deterministic video_export!)
   const [simIdx, setSimIdx] = useState(0);
   useEffect(() => {
-    if (!overrideLyrics || overrideLyrics.lines.length === 0) return;
+    if (surface === 'video_export' || !overrideLyrics || overrideLyrics.lines.length === 0) return;
     setSimIdx(0);
     const id = setInterval(() => {
       setSimIdx((prev) => (prev + 1) % overrideLyrics.lines.length);
     }, 2200);
     return () => clearInterval(id);
-  }, [overrideLyrics]);
+  }, [overrideLyrics, surface]);
 
   const lyrics = overrideLyrics ?? storeLyrics;
   const lines = lyrics?.lines ?? [];
-  const activeIdx = overrideLyrics ? simIdx : storeActiveIdx;
+  let activeIdx = overrideLyrics ? simIdx : storeActiveIdx;
+  if (surface === 'video_export') {
+    const effectiveMs = clock.getTimeSec() * 1000 - (lyrics?.offsetMs ?? 0);
+    activeIdx = -1;
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].startMs <= effectiveMs) activeIdx = i;
+      else break;
+    }
+  }
   const title = overrideTrack?.title || storeTrack?.title || '双声对白';
   const artist = overrideTrack?.artist || storeTrack?.artist || 'MeloHarbor';
 
