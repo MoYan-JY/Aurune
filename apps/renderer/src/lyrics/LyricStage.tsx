@@ -251,7 +251,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                       <div
                         className="mh-lyric-core"
                         style={{
-                          fontSize: isActive ? Math.min(36, visual.lyricSize * 0.66) : 20,
+                          fontSize: isActive ? Math.min(72, Math.round(visual.lyricSize * 0.78)) : Math.max(18, Math.min(34, Math.round(visual.lyricSize * 0.4))),
                         }}
                       >
                         {line.text}

@@ -159,7 +159,7 @@ const SLIDER_SPECS: Array<{
   { key: 'glow', label: '辉光晕染', min: 0.2, max: 2.0, step: 0.05 },
   { key: 'speed', label: '动效流速', min: 0.2, max: 2.0, step: 0.05 },
   { key: 'blur', label: '景深柔焦', min: 0.0, max: 2.0, step: 0.05 },
-  { key: 'fontScale', label: '歌词字号倍率', min: 0.7, max: 1.5, step: 0.05 },
+  { key: 'fontScale', label: '歌词字号倍率', min: 0.6, max: 2.0, step: 0.05 },
 ];
 
 export const StageWorkbenchModal: React.FC = () => {

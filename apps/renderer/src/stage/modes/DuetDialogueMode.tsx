@@ -56,7 +56,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
 
   const windowStart = Math.max(0, (activeIdx >= 0 ? activeIdx : 0) - 2);
   const visibleSlice = lines.slice(windowStart, windowStart + 5);
-  const baseFontPx = Math.round(Math.max(18, Math.min(34, (visual.lyricSize || 42) * 0.56 * (tuning.fontScale ?? 1))));
+  const baseFontPx = Math.round(Math.max(18, Math.min(78, (visual.lyricSize || 54) * 0.72 * (tuning.fontScale ?? 1))));
 
   return (
     <div

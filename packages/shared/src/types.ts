@@ -236,7 +236,7 @@ export interface VisualSettings {
   portraitBlurFill: boolean;
   motion: number; // 0..1.5
   dim: number; // 0.05..0.85
-  lyricSize: number; // 28..86
+  lyricSize: number; // 28..140
   showNextLine: boolean;
   showTranslation: boolean;
   showRomaji: boolean;
