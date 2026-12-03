@@ -43,7 +43,7 @@ export interface StageModeTuning {
   glow: number; // 0..2 (bloom/luminous aura)
   speed: number; // 0..2 (choreography speed multiplier)
   blur: number; // 0..2 (backdrop/depth-of-field softness)
-  fontScale: number; // 0.6..1.6 (lyric typography multiplier)
+  fontScale: number; // 0.6..2.0 (lyric typography multiplier)
 }
 
 export const DEFAULT_STAGE_MODE_TUNING: StageModeTuning = {
@@ -325,6 +325,6 @@ export function normalizeStageModeTuning(
     glow: clamp(override?.glow, 0, 2, base.glow),
     speed: clamp(override?.speed, 0, 2, base.speed),
     blur: clamp(override?.blur, 0, 2, base.blur),
-    fontScale: clamp(override?.fontScale, 0.6, 1.6, base.fontScale),
+    fontScale: clamp(override?.fontScale, 0.6, 2.0, base.fontScale),
   };
 }

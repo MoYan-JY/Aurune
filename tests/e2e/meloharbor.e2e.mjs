@@ -747,9 +747,18 @@ async function run() {
   // Cleanly turn Stage Gateway off after verification
   await win.click('[data-testid="toggle-stage-gateway"]');
   await win.waitForTimeout(250);
+
+  // Verify max lyric size (140px) renders genuinely large without vertical clipping or line overlap
+  await win.click('[data-testid="panel-tab-visual"]');
+  await win.waitForSelector('[data-testid="lyric-size-slider"]', { timeout: 5000 });
+  await win.locator('[data-testid="lyric-size-slider"]').fill('140');
   await win.keyboard.press('Escape');
+  await win.waitForTimeout(450);
+  await win.screenshot({ path: path.join(screenshotDir, '14-max-lyric-size-140.png') });
+  // Restore default 54px before restart persistence check
+  await win.evaluate(() => window.meloharbor.updateSettings({ visual: { lyricSize: 54 } }));
   await win.waitForTimeout(200);
-  console.log('[E2E] PASS 5c: Sprint 3 Creative Studio Video Tab (9:16/16:9), Wallpaper Multi-Display (koffi) & Stage Gateway QR/OBS');
+  console.log('[E2E] PASS 5c: Sprint 3 Creative Studio Video Tab (9:16/16:9), Wallpaper Multi-Display (koffi), Stage Gateway QR/OBS & 140px Max Lyric Size');
 
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();

@@ -93,7 +93,7 @@ export const DesktopLyricsApp: React.FC = () => {
         <div
           className="mh-lyric-sub"
           style={{
-            fontSize: 14,
+            fontSize: Math.max(14, Math.round((data.fontSize || 30) * 0.46)),
             marginTop: 4,
             opacity: 0.88,
             textShadow: '0 1px 8px rgba(0,0,0,0.95), 0 0 2px rgba(0,0,0,0.95)',

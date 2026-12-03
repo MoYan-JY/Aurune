@@ -293,11 +293,12 @@ export const ScenePanel: React.FC = () => {
                     <span>{visual.lyricSize}px</span>
                   </span>
                   <input
+                    data-testid="lyric-size-slider"
                     className="mh-slider"
                     type="range"
                     min={28}
-                    max={86}
-                    step={1}
+                    max={140}
+                    step={2}
                     value={visual.lyricSize}
                     onChange={(e) => void updateVisualSettings({ lyricSize: Number(e.target.value) })}
                   />
@@ -941,6 +942,25 @@ export const ScenePanel: React.FC = () => {
                   </button>
                 </div>
 
+                <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
+                  <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>桌面悬浮歌词字号</span>
+                    <span>{desktop.desktopLyricsFontSize}px</span>
+                  </span>
+                  <input
+                    data-testid="desktop-lyric-size-slider"
+                    className="mh-slider"
+                    type="range"
+                    min={22}
+                    max={76}
+                    step={2}
+                    value={desktop.desktopLyricsFontSize}
+                    onChange={(e) =>
+                      void updateDesktopSettings({ desktopLyricsFontSize: Number(e.target.value) })
+                    }
+                  />
+                </label>
+
                 <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 4 }}>
                   <input
                     type="checkbox"
@@ -1000,7 +1020,7 @@ export const ScenePanel: React.FC = () => {
                   </span>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
-                  适配 Win10 Classic &amp; Win11 24H2 双架构 WorkerW 探针 · 零重启原位挂载 · 退出快捷键{' '}
+                  兼容 Win10 全版本 &amp; Win11 21H2–24H2+ 双架构 WorkerW 探针 · 零重启原位挂载 · 退出快捷键{' '}
                   <code>Ctrl+Alt+W</code> 或托盘右键。
                 </div>
 
