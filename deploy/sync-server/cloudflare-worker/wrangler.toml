@@ -1,0 +1,8 @@
+name = "meloharbor-sync"
+main = "worker.ts"
+compatibility_date = "2026-01-01"
+
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "meloharbor-sync"
+database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"

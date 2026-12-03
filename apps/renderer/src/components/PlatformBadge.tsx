@@ -3,6 +3,7 @@ import type { TrackSource } from '@meloharbor/shared';
 
 export const PLATFORM_DISPLAY_NAME: Record<TrackSource, string> = {
   local: '本地曲库',
+  navidrome: 'Navidrome NAS',
   netease: '网易云音乐',
   kugou: '酷狗音乐',
   qq: 'QQ 音乐',
@@ -96,6 +97,16 @@ export const PlatformLogoBadge: React.FC<PlatformLogoBadgeProps> = ({
           />
           <circle cx="6.2" cy="6.4" r="1.25" fill="#FFFFFF" fillOpacity="0.92" />
           <circle cx="14.4" cy="13.4" r="0.95" fill="#FFFFFF" fillOpacity="0.82" />
+        </svg>
+      );
+    }
+
+    if (source === 'navidrome') {
+      return (
+        <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <rect x="0.8" y="0.8" width="18.4" height="18.4" rx="5.2" fill="#0B5ED7" />
+          <circle cx="10" cy="10" r="6" stroke="#FFFFFF" strokeWidth="1.4" strokeOpacity="0.9" />
+          <circle cx="10" cy="10" r="2.2" fill="#E6C37A" />
         </svg>
       );
     }

@@ -3,18 +3,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AppSettings,
+  BatchEnrichOptions,
+  BatchEnrichProgress,
   CoreEventMessage,
   CoreRpcRequest,
   CoreRpcResponse,
   MeloScenePack,
+  NavidromeServerConfig,
   ParsedLyrics,
   ProviderId,
   QueueOrigin,
   SceneId,
   StageGatewaySettings,
   StageLiveStatePayload,
+  SyncRunResult,
+  SyncSettings,
+  SyncStatus,
   TrackMetadataPatch,
+  TrackMoodTheme,
+  WrappedPeriod,
 } from '@meloharbor/shared';
+import {
+  computeRootDigest,
+  computeSyncBuckets,
+  sanitizeSyncRecord,
+  SyncProtocolClient,
+  type SyncRecord,
+} from '@meloharbor/sync-protocol';
 import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 import {
   LibraryDatabase,
@@ -63,6 +78,11 @@ let userDataDir = '';
 let builtinAssetsDir = '';
 let analysisRunning = false;
 const analysisQueue: string[] = [];
+let batchEnrichActive = false;
+let batchEnrichCancelled = false;
+let syncInFlight = false;
+let lastSyncAt: string | null = null;
+let lastSyncResultText: string | null = null;
 
 // Reverse RPC to Main process (for DPAPI vault & protocol allowlist updates)
 const pendingMainRequests = new Map<
@@ -95,6 +115,174 @@ function callMain<T>(method: string, params?: unknown): Promise<T> {
 function emitEvent(event: string, payload: unknown): void {
   const msg: CoreEventMessage = { event, payload };
   parentPort?.postMessage({ __event: true, ...msg });
+}
+
+function buildLocalSyncRecords(): SyncRecord[] {
+  const records: SyncRecord[] = [];
+  const settings = db.getSettings();
+  const { backdropPath: _omitLocalPath, ...safeVisual } = settings.visual;
+  const visualUpdatedAt = db.getKv<string>('syncVisualUpdatedAt') || new Date(0).toISOString();
+  records.push(
+    sanitizeSyncRecord({
+      key: 'visual:default',
+      namespace: 'visual_settings',
+      updatedAt: visualUpdatedAt,
+      payload: {
+        ...safeVisual,
+        backdropType:
+          safeVisual.backdropType === 'builtin_video' ? 'builtin_video' : 'builtin_harbor',
+      },
+    })
+  );
+
+  for (const theme of db.listAllTrackThemes()) {
+    records.push(
+      sanitizeSyncRecord({
+        key: `theme:${theme.trackId}`,
+        namespace: 'ai_theme',
+        updatedAt: theme.generatedAt,
+        payload: {
+          trackId: theme.trackId,
+          moodLabel: theme.moodLabel,
+          poetLine: theme.poetLine ?? null,
+          dark: theme.dark,
+          light: theme.light,
+          source: theme.source,
+          modelUsed: theme.modelUsed ?? null,
+          generatedAt: theme.generatedAt,
+        },
+      })
+    );
+  }
+
+  for (const pl of db.listCustomPlaylistsWithTrackIds()) {
+    records.push(
+      sanitizeSyncRecord({
+        key: `playlist:${pl.playlistId}`,
+        namespace: 'custom_playlist',
+        updatedAt: pl.updatedAt,
+        payload: {
+          playlistId: pl.playlistId,
+          name: pl.name,
+          description: pl.description,
+          trackIds: pl.trackIds,
+        },
+      })
+    );
+  }
+
+  for (const pref of db.listAllTrackLyricPrefs()) {
+    records.push(
+      sanitizeSyncRecord({
+        key: `lyric_offset:${pref.trackId}`,
+        namespace: 'lyric_offset',
+        updatedAt: pref.updatedAt,
+        payload: {
+          trackId: pref.trackId,
+          offsetMs: pref.offsetMs,
+          preferredSource: pref.preferredSource ?? null,
+        },
+      })
+    );
+  }
+
+  for (const note of db.listSongNotes()) {
+    records.push(
+      sanitizeSyncRecord({
+        key: `note:${note.noteId}`,
+        namespace: 'song_note',
+        updatedAt: note.updatedAt,
+        payload: {
+          noteId: note.noteId,
+          trackId: note.trackId,
+          timestampSec: note.timestampSec,
+          lyricExcerpt: note.lyricExcerpt,
+          content: note.content,
+          moodTag: note.moodTag ?? null,
+          createdAt: note.createdAt,
+        },
+      })
+    );
+  }
+
+  return records;
+}
+
+function applyPulledSyncRecords(pulled: SyncRecord[]): void {
+  for (const rec of pulled) {
+    if (rec.deleted) continue;
+    try {
+      if (rec.namespace === 'visual_settings') {
+        const cur = db.getSettings();
+        const p = rec.payload as Partial<AppSettings['visual']>;
+        db.updateSettings({
+          visual: {
+            ...cur.visual,
+            ...p,
+            backdropPath: cur.visual.backdropPath, // Never overwrite local machine paths
+          },
+        });
+        db.setKv('syncVisualUpdatedAt', rec.updatedAt);
+      } else if (rec.namespace === 'ai_theme') {
+        const p = rec.payload as unknown as TrackMoodTheme;
+        if (p.trackId && p.dark && p.light && db.getTrackById(p.trackId)) {
+          db.saveTrackTheme(p);
+        }
+      } else if (rec.namespace === 'custom_playlist') {
+        const p = rec.payload as {
+          playlistId?: string;
+          name?: string;
+          description?: string | null;
+          trackIds?: string[];
+        };
+        if (p.playlistId && p.name) {
+          db.createPlaylist({
+            playlistId: p.playlistId,
+            name: p.name,
+            kind: 'custom',
+            provider: 'local',
+            description: p.description ?? null,
+          });
+          if (Array.isArray(p.trackIds)) {
+            const validIds = p.trackIds.filter((id) => Boolean(db.getTrackById(id)));
+            db.replacePlaylistTracks(p.playlistId, validIds);
+          }
+        }
+      } else if (rec.namespace === 'lyric_offset') {
+        const p = rec.payload as { trackId?: string; offsetMs?: number; preferredSource?: string | null };
+        if (p.trackId && db.getTrackById(p.trackId)) {
+          db.saveTrackLyricPrefs(p.trackId, {
+            offsetMs: Number(p.offsetMs ?? 0),
+            preferredSource: p.preferredSource ?? null,
+          });
+        }
+      } else if (rec.namespace === 'song_note') {
+        const p = rec.payload as {
+          noteId?: string;
+          trackId?: string;
+          timestampSec?: number;
+          lyricExcerpt?: string;
+          content?: string;
+          moodTag?: string | null;
+          createdAt?: string;
+        };
+        if (p.noteId && p.trackId && p.content && db.getTrackById(p.trackId)) {
+          db.addSongNote({
+            noteId: p.noteId,
+            trackId: p.trackId,
+            timestampSec: Number(p.timestampSec || 0),
+            lyricExcerpt: String(p.lyricExcerpt || ''),
+            content: String(p.content),
+            moodTag: p.moodTag ?? null,
+            createdAt: p.createdAt || rec.updatedAt,
+            updatedAt: rec.updatedAt,
+          });
+        }
+      }
+    } catch {
+      // Isolate single record merge error
+    }
+  }
 }
 
 async function allowPathsInProtocol(pathsToAllow: Array<string | null | undefined>, isDir = false): Promise<void> {
@@ -216,6 +404,15 @@ async function initCore(params: {
     getAccountEpoch: (p) => db.getAccountEpoch(p),
     bumpAccountEpoch: (p) => db.bumpAccountEpoch(p),
     getTrackById: (id) => db.getTrackById(id),
+    listTracks: (f) => {
+      const all = db.listTracks();
+      if (!f?.search) return all;
+      const q = f.search.trim().toLowerCase();
+      const matched = all.tracks.filter(
+        (t) => t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q)
+      );
+      return { tracks: matched, total: matched.length };
+    },
     upsertTrack: (t) => db.upsertTrack(t),
     createPlaylist: (args) => db.createPlaylist(args),
     replacePlaylistTracks: (pid, tids) => db.replacePlaylistTracks(pid, tids),
@@ -414,6 +611,9 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'settings:update': {
       const patch = params.patch as Partial<AppSettings>;
       const updated = db.updateSettings(patch);
+      if (patch.visual) {
+        db.setKv('syncVisualUpdatedAt', new Date().toISOString());
+      }
       if (updated.visual.backdropPath) {
         await allowPathsInProtocol([updated.visual.backdropPath]);
       }
@@ -920,6 +1120,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const settings = db.getSettings();
       return gateway.resolveStream(String(params.trackId), {
         preferLocalLossless: settings.desktop.preferredLocalLossless,
+        crossSourceFallback: settings.desktop.crossSourceFallbackEnabled !== false,
       });
     }
 
@@ -1227,6 +1428,444 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
     case 'stageGateway:rotateCode': {
       return stageServer.rotateCode();
+    }
+
+    // ---- Sprint 4 (v2.0.0): Diagnostics, Navidrome NAS, Song Notes, Wrapped, Batch Enrich & Cloud Sync ----
+
+    case 'track:getLocalFilePath': {
+      const track = db.getTrackById(String(params.trackId || ''));
+      return {
+        filePath: track?.filePath && fs.existsSync(track.filePath) ? track.filePath : null,
+      };
+    }
+
+    case 'provider:runDiagnostics': {
+      return gateway.runDiagnostics();
+    }
+
+    case 'provider:getCooldowns': {
+      return gateway.getCooldownStatuses();
+    }
+
+    case 'navidrome:getStatus': {
+      return gateway.inspectNavidromeConnection();
+    }
+
+    case 'navidrome:configure': {
+      const cfg = (params.config as NavidromeServerConfig) ?? { serverUrl: '', username: '' };
+      const existing = await callMain<ProviderCredential | null>('vault:getProvider', {
+        provider: 'navidrome',
+      });
+      const secret = cfg.password && cfg.password.length > 0 ? cfg.password : existing?.secret || '';
+      if (!cfg.serverUrl?.trim() || !cfg.username?.trim() || !secret) {
+        return {
+          configured: false,
+          connected: false,
+          serverUrl: cfg.serverUrl || '',
+          username: cfg.username || '',
+          serverName: cfg.serverName || 'Navidrome NAS',
+          serverVersion: null,
+          openSubsonic: false,
+          extensions: [],
+          lastError: '请完整填写服务器地址、用户名与密码',
+        };
+      }
+      const cred: ProviderCredential = {
+        provider: 'navidrome',
+        cookieHeader: '',
+        userId: cfg.username.trim(),
+        serverUrl: cfg.serverUrl.trim(),
+        username: cfg.username.trim(),
+        secret,
+        serverName: cfg.serverName?.trim() || 'Navidrome NAS',
+        updatedAt: new Date().toISOString(),
+      };
+      await callMain<void>('vault:saveProvider', { cred });
+      return gateway.inspectNavidromeConnection();
+    }
+
+    case 'navidrome:sync': {
+      const result = await gateway.syncPlaylists('navidrome');
+      const allTracks = db.listTracks().tracks;
+      searchIndex.indexTracks(allTracks);
+      enqueueAcousticAnalysis();
+      emitEvent('library:changed', { provider: 'navidrome' });
+      void scanner.cacheRemoteTrackCovers(80).then(async (rep) => {
+        if (rep.cached > 0) {
+          await allowPathsInProtocol(rep.coverPaths);
+          emitEvent('library:changed', { coversCached: rep.cached });
+        }
+      });
+      const status = await gateway.inspectNavidromeConnection();
+      return {
+        playlists: result.playlists,
+        trackCount: result.trackCount,
+        status,
+      };
+    }
+
+    case 'navidrome:disconnect': {
+      const purged = await gateway.logout('navidrome');
+      emitEvent('library:changed', { provider: 'navidrome', loggedOut: true });
+      emitEvent('queue:changed', db.getQueueSnapshot());
+      return {
+        purgedPlaylists: purged.purgedPlaylists,
+        purgedTracks: purged.purgedTracks,
+      };
+    }
+
+    case 'notes:list': {
+      const trackId = typeof params.trackId === 'string' && params.trackId ? params.trackId : undefined;
+      return db.listSongNotes(trackId);
+    }
+
+    case 'notes:add': {
+      return db.addSongNote({
+        trackId: String(params.trackId || ''),
+        timestampSec: Number(params.timestampSec || 0),
+        lyricExcerpt: String(params.lyricExcerpt || ''),
+        content: String(params.content || ''),
+        moodTag: params.moodTag ? String(params.moodTag) : null,
+      });
+    }
+
+    case 'notes:update': {
+      return db.updateSongNote(String(params.noteId || ''), {
+        content: params.content !== undefined ? String(params.content) : undefined,
+        moodTag: params.moodTag !== undefined ? (params.moodTag ? String(params.moodTag) : null) : undefined,
+      });
+    }
+
+    case 'notes:delete': {
+      db.deleteSongNote(String(params.noteId || ''));
+      return true;
+    }
+
+    case 'notes:exportMarkdown': {
+      const trackId = typeof params.trackId === 'string' && params.trackId ? params.trackId : undefined;
+      return { markdown: db.exportSongNotesMarkdown(trackId) };
+    }
+
+    case 'wrapped:getSummary': {
+      const period = (params.period as WrappedPeriod) || 'month';
+      return db.getHarborWrappedSummary(period);
+    }
+
+    case 'batchEnrich:preview': {
+      const localTracks = db.listTracks().tracks.filter((t) => t.source === 'local' && t.playability === 'playable');
+      const beatGrids = db.listAllTrackBeatGrids();
+      let missingCovers = 0;
+      let missingLyrics = 0;
+      let missingBeatGrid = 0;
+      for (const t of localTracks) {
+        if (!t.coverCacheKey || (!t.coverCacheKey.startsWith('http') && !fs.existsSync(t.coverCacheKey))) {
+          missingCovers += 1;
+        }
+        if (!t.lyricRef || !fs.existsSync(t.lyricRef)) {
+          missingLyrics += 1;
+        }
+        if (!beatGrids.has(t.trackId)) {
+          missingBeatGrid += 1;
+        }
+      }
+      return {
+        totalLocalTracks: localTracks.length,
+        missingCovers,
+        missingLyrics,
+        missingBeatGrid,
+      };
+    }
+
+    case 'batchEnrich:cancel': {
+      batchEnrichCancelled = true;
+      return { cancelled: true };
+    }
+
+    case 'batchEnrich:start': {
+      const opts = (params.options as BatchEnrichOptions) ?? {
+        fillCovers: true,
+        fillLyrics: true,
+        fillAcousticAndBeat: true,
+      };
+      if (batchEnrichActive) {
+        return {
+          jobId: 'enrich_busy',
+          running: true,
+          cancelled: false,
+          done: false,
+          processed: 0,
+          total: 0,
+          coversFilled: 0,
+          lyricsFilled: 0,
+          beatsFilled: 0,
+          message: '批量洗库任务正在运行中',
+        } satisfies BatchEnrichProgress;
+      }
+
+      const localTracks = db
+        .listTracks()
+        .tracks.filter((t) => t.source === 'local' && t.playability === 'playable');
+      const beatGrids = db.listAllTrackBeatGrids();
+      const candidates = localTracks
+        .filter((t) => {
+          const needCover =
+            opts.fillCovers &&
+            (!t.coverCacheKey || (!t.coverCacheKey.startsWith('http') && !fs.existsSync(t.coverCacheKey)));
+          const needLyrics = opts.fillLyrics && (!t.lyricRef || !fs.existsSync(t.lyricRef));
+          const needBeat = opts.fillAcousticAndBeat && !beatGrids.has(t.trackId);
+          return needCover || needLyrics || needBeat;
+        })
+        .slice(0, Math.max(1, Math.min(200, opts.maxTracks ?? 80)));
+
+      const jobId = `enrich_${Date.now()}`;
+      batchEnrichActive = true;
+      batchEnrichCancelled = false;
+
+      const initial: BatchEnrichProgress = {
+        jobId,
+        running: candidates.length > 0,
+        cancelled: false,
+        done: candidates.length === 0,
+        processed: 0,
+        total: candidates.length,
+        coversFilled: 0,
+        lyricsFilled: 0,
+        beatsFilled: 0,
+        message: candidates.length === 0 ? '曲库资料已全部齐备，无需补全' : `准备整备 ${candidates.length} 首本地曲目…`,
+      };
+
+      if (candidates.length === 0) {
+        batchEnrichActive = false;
+        emitEvent('library:enrichProgress', initial);
+        return initial;
+      }
+
+      void (async () => {
+        const progress: BatchEnrichProgress = { ...initial };
+        const settings = db.getSettings();
+        try {
+          for (const t of candidates) {
+            if (batchEnrichCancelled) {
+              progress.cancelled = true;
+              progress.running = false;
+              progress.done = true;
+              progress.message = `已安全中止（已完成 ${progress.processed}/${progress.total} 首）`;
+              emitEvent('library:enrichProgress', { ...progress });
+              break;
+            }
+
+            progress.currentTrackTitle = t.title;
+            emitEvent('library:enrichProgress', { ...progress });
+
+            // 1. Missing cover extraction
+            if (
+              opts.fillCovers &&
+              (!t.coverCacheKey || (!t.coverCacheKey.startsWith('http') && !fs.existsSync(t.coverCacheKey)))
+            ) {
+              try {
+                const updated = await scanner.ensureTrackCover(t.trackId);
+                if (updated?.coverCacheKey) {
+                  await allowPathsInProtocol([updated.coverCacheKey]);
+                  progress.coversFilled += 1;
+                }
+              } catch {
+                // non-fatal
+              }
+            }
+
+            // 2. Missing synced lyrics online fetch
+            if (opts.fillLyrics && (!t.lyricRef || !fs.existsSync(t.lyricRef))) {
+              try {
+                const found = await searchOnlineLyrics(
+                  t.title,
+                  t.artist,
+                  t.durationMs > 0 ? t.durationMs / 1000 : undefined
+                );
+                if (found?.rawLrc) {
+                  const savedPath =
+                    t.filePath && fs.existsSync(path.dirname(t.filePath))
+                      ? t.filePath.replace(/\.[^.]+$/, '.lrc')
+                      : path.join(userDataDir, 'lyrics', `${t.trackId.replace(/[^a-zA-Z0-9_-]/g, '_')}.lrc`);
+                  fs.mkdirSync(path.dirname(savedPath), { recursive: true });
+                  fs.writeFileSync(savedPath, found.rawLrc, 'utf8');
+                  db.updateTrackMetadata(t.trackId, { lyricRef: savedPath });
+                  progress.lyricsFilled += 1;
+                }
+              } catch {
+                // Offline-safe
+              }
+            }
+
+            // 3. Acoustic profile + beat/key grid analysis
+            if (opts.fillAcousticAndBeat && !db.getTrackBeatGrid(t.trackId)) {
+              try {
+                if (!db.getAcousticProfile(t.trackId)) {
+                  const prof = analyzeTrackFile(t, {
+                    title: t.title,
+                    artist: t.artist,
+                    album: t.album,
+                    hasSyncedLyrics: Boolean(t.lyricRef),
+                    lyricLineCount: 12,
+                  });
+                  db.upsertAcousticProfile(prof);
+                }
+                if (t.filePath && fs.existsSync(t.filePath)) {
+                  const grid = await analysisScheduler.schedule({
+                    trackId: t.trackId,
+                    filePath: t.filePath,
+                    kind: 'beats_and_key',
+                    priority: 'background',
+                    playbackEpoch: 0,
+                    ffmpegPath: settings.audio.ffmpegPath || null,
+                  });
+                  if (grid) {
+                    db.upsertTrackBeatGrid(grid);
+                    progress.beatsFilled += 1;
+                  }
+                }
+              } catch {
+                // non-fatal
+              }
+            }
+
+            progress.processed += 1;
+            emitEvent('library:enrichProgress', { ...progress });
+            await new Promise((r) => setTimeout(r, 25));
+          }
+
+          if (!batchEnrichCancelled) {
+            progress.running = false;
+            progress.done = true;
+            progress.currentTrackTitle = undefined;
+            progress.message = `整备完成：补齐封面 ${progress.coversFilled}、歌词 ${progress.lyricsFilled}、节拍调性 ${progress.beatsFilled}`;
+            emitEvent('library:enrichProgress', { ...progress });
+          }
+          emitEvent('library:changed', { batchEnriched: true });
+        } finally {
+          batchEnrichActive = false;
+        }
+      })();
+
+      return initial;
+    }
+
+    case 'sync:getStatus': {
+      const settings = db.getSettings();
+      const syncCfg = settings.desktop.sync ?? DEFAULT_APP_SETTINGS.desktop.sync!;
+      const records = buildLocalSyncRecords();
+      const digest = computeRootDigest(computeSyncBuckets(records));
+      const hasAuthToken = await callMain<boolean>('vault:hasSyncToken').catch(() => false);
+      const status: SyncStatus = {
+        enabled: Boolean(syncCfg.enabled),
+        endpointUrl: syncCfg.endpointUrl || '',
+        deviceId: syncCfg.deviceId || 'meloharbor-desktop',
+        hasAuthToken,
+        localBucketDigest: digest,
+        localRecordCount: records.length,
+        lastSyncedAt: lastSyncAt,
+        lastResult: lastSyncResultText,
+        syncing: syncInFlight,
+      };
+      return status;
+    }
+
+    case 'sync:configure': {
+      const patch = (params.patch as Partial<SyncSettings> & { authToken?: string }) ?? {};
+      const cur = db.getSettings();
+      const prevSync = cur.desktop.sync ?? DEFAULT_APP_SETTINGS.desktop.sync!;
+      if (patch.authToken !== undefined) {
+        await callMain<boolean>('vault:setSyncToken', { token: patch.authToken });
+      }
+      const hasAuthToken = await callMain<boolean>('vault:hasSyncToken').catch(() => false);
+      const deviceId =
+        patch.deviceId?.trim() ||
+        prevSync.deviceId ||
+        `mh-${crypto.randomBytes(4).toString('hex')}`;
+      const nextSync: SyncSettings = {
+        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prevSync.enabled,
+        endpointUrl:
+          patch.endpointUrl !== undefined ? patch.endpointUrl.trim() : prevSync.endpointUrl,
+        deviceId,
+        hasAuthToken,
+        autoSyncOnStartup:
+          patch.autoSyncOnStartup !== undefined
+            ? Boolean(patch.autoSyncOnStartup)
+            : prevSync.autoSyncOnStartup,
+      };
+      db.updateSettings({
+        desktop: {
+          ...cur.desktop,
+          sync: nextSync,
+        },
+      });
+      return handleRpc('sync:getStatus');
+    }
+
+    case 'sync:runNow': {
+      const settings = db.getSettings();
+      const syncCfg = settings.desktop.sync ?? DEFAULT_APP_SETTINGS.desktop.sync!;
+      const localRecords = buildLocalSyncRecords();
+      const localDigest = computeRootDigest(computeSyncBuckets(localRecords));
+      if (!syncCfg.endpointUrl) {
+        return {
+          ok: false,
+          pushed: 0,
+          pulled: 0,
+          divergentBuckets: 0,
+          localDigest,
+          syncedAt: new Date().toISOString(),
+          error: '尚未配置云同步服务端地址（支持 Node+SQLite 或 Cloudflare Workers 自托管）',
+        } satisfies SyncRunResult;
+      }
+      if (syncInFlight) {
+        return {
+          ok: false,
+          pushed: 0,
+          pulled: 0,
+          divergentBuckets: 0,
+          localDigest,
+          syncedAt: new Date().toISOString(),
+          error: '云同步任务正在进行中',
+        } satisfies SyncRunResult;
+      }
+
+      syncInFlight = true;
+      try {
+        const authToken = await callMain<string | null>('vault:getSyncToken').catch(() => null);
+        const client = new SyncProtocolClient({
+          endpointUrl: syncCfg.endpointUrl,
+          authToken,
+          deviceId: syncCfg.deviceId || 'meloharbor-desktop',
+        });
+        const outcome = await client.runSync(localRecords);
+        applyPulledSyncRecords(outcome.pulled);
+        lastSyncAt = outcome.syncedAt;
+        lastSyncResultText = `已同步：差异桶 ${outcome.divergentBuckets} · 推送 ${outcome.pushed.length} · 拉取 ${outcome.pulled.length}`;
+        emitEvent('library:changed', { cloudSynced: true });
+        return {
+          ok: true,
+          pushed: outcome.pushed.length,
+          pulled: outcome.pulled.length,
+          divergentBuckets: outcome.divergentBuckets,
+          localDigest: outcome.localDigest,
+          remoteDigest: outcome.remoteDigest,
+          syncedAt: outcome.syncedAt,
+        } satisfies SyncRunResult;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        lastSyncResultText = `同步失败：${msg}`;
+        return {
+          ok: false,
+          pushed: 0,
+          pulled: 0,
+          divergentBuckets: 0,
+          localDigest,
+          syncedAt: new Date().toISOString(),
+          error: msg,
+        } satisfies SyncRunResult;
+      } finally {
+        syncInFlight = false;
+      }
     }
 
     case 'shutdown': {

@@ -1,13 +1,17 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
+  Activity,
+  BookOpen,
   Check,
+  Copy,
   Disc,
   Edit3,
   ExternalLink,
   FolderOpen,
   FolderSearch,
   Heart,
+  LayoutGrid,
   ListMusic,
   ListPlus,
   Music,
@@ -15,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Server,
   ShieldCheck,
   Trash2,
   User,
@@ -23,6 +28,7 @@ import {
   Clock,
   Layers,
   Grid,
+  Wand2,
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 import {
@@ -33,9 +39,10 @@ import {
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { PlatformLogoBadge, PLATFORM_DISPLAY_NAME } from '../components/PlatformBadge';
+import { LatticePosterWall } from '../components/LatticePosterWall';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
-type LibraryTab = 'all' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'providers';
+type LibraryTab = 'all' | 'lattice' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'providers';
 
 function formatDur(ms: number): string {
   const s = Math.max(0, Math.floor((ms || 0) / 1000));
@@ -65,9 +72,21 @@ export const LibraryPage: React.FC = () => {
   const syncProviderPlaylists = usePlayerStore((s) => s.syncProviderPlaylists);
   const syncAllProviders = usePlayerStore((s) => s.syncAllProviders);
   const logoutProvider = usePlayerStore((s) => s.logoutProvider);
+  const openSongNotesModal = usePlayerStore((s) => s.openSongNotesModal);
+  const setBatchEnrichModalOpen = usePlayerStore((s) => s.setBatchEnrichModalOpen);
+  const navidromeStatus = usePlayerStore((s) => s.navidromeStatus);
+  const refreshNavidromeStatus = usePlayerStore((s) => s.refreshNavidromeStatus);
+  const providerDiagnostics = usePlayerStore((s) => s.providerDiagnostics);
+  const runProviderDiagnostics = usePlayerStore((s) => s.runProviderDiagnostics);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<LibraryTab>('all');
+  const [diagBusy, setDiagBusy] = useState(false);
+  const [navUrl, setNavUrl] = useState(navidromeStatus?.serverUrl || '');
+  const [navUser, setNavUser] = useState(navidromeStatus?.username || '');
+  const [navPass, setNavPass] = useState('');
+  const [navName, setNavName] = useState(navidromeStatus?.serverName || '家庭 Navidrome NAS');
+  const [navBusy, setNavBusy] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
   const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
@@ -311,13 +330,14 @@ export const LibraryPage: React.FC = () => {
 
   const navItems: Array<{ id: LibraryTab; label: string; icon: React.ReactNode }> = [
     { id: 'all', label: `全部歌曲 (${mergedAllEntries.length})`, icon: <Music size={14} /> },
+    { id: 'lattice', label: '队列海报墙', icon: <LayoutGrid size={14} /> },
     { id: 'albums', label: '专辑墙 / 唱片架', icon: <Disc size={14} /> },
     { id: 'artists', label: '歌手', icon: <User size={14} /> },
     { id: 'folders', label: '文件夹', icon: <FolderOpen size={14} /> },
     { id: 'favorites', label: '我喜欢的', icon: <Heart size={14} /> },
     { id: 'playlists', label: `自建歌单 (${playlists.length})`, icon: <ListMusic size={14} /> },
     { id: 'recent', label: '最近播放', icon: <Clock size={14} /> },
-    { id: 'providers', label: '多平台账号', icon: <ShieldCheck size={14} /> },
+    { id: 'providers', label: '多平台与 NAS', icon: <ShieldCheck size={14} /> },
   ];
 
   const renderTrackTable = (entries: MergedTrackEntry[], origin: 'manual' | 'playlist' = 'manual') => {
@@ -513,6 +533,14 @@ export const LibraryPage: React.FC = () => {
                     <button
                       className="mh-btn mh-btn-ghost"
                       style={{ padding: 4 }}
+                      onClick={() => openSongNotesModal(t)}
+                      title="私密歌曲笔记"
+                    >
+                      <BookOpen size={13} color="var(--mh-accent-soft)" />
+                    </button>
+                    <button
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 4 }}
                       onClick={() => setAddMenuTrackId(addMenuTrackId === t.trackId ? null : t.trackId)}
                       title="加入歌单"
                     >
@@ -589,6 +617,13 @@ export const LibraryPage: React.FC = () => {
             ))}
 
             <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button
+                data-testid="library-batch-enrich-btn"
+                className="mh-btn mh-btn-gold"
+                onClick={() => setBatchEnrichModalOpen(true)}
+              >
+                <Wand2 size={14} /> 智能批量洗库
+              </button>
               <button className="mh-btn" onClick={() => void importAudioFiles()}>
                 <Plus size={14} /> 导入本地歌曲
               </button>
@@ -623,7 +658,7 @@ export const LibraryPage: React.FC = () => {
           {/* Right Workspace */}
           <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
             {/* Top Search & Action Bar */}
-            {tab !== 'providers' && (
+            {tab !== 'providers' && tab !== 'lattice' && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
                 <div style={{ position: 'relative', flex: 1 }}>
                   <Search size={14} style={{ position: 'absolute', left: 12, top: 11, opacity: 0.6 }} />
@@ -696,6 +731,9 @@ export const LibraryPage: React.FC = () => {
 
             {/* Tab Views */}
             {(tab === 'all' || tab === 'favorites' || tab === 'recent') && renderTrackTable(displayedEntries)}
+            {tab === 'lattice' && (
+              <LatticePosterWall visible={tab === 'lattice'} allTracks={tracks} playlists={playlists} />
+            )}
 
             {tab === 'albums' && !selectedAlbum && (
               show3dShelf ? (
@@ -1006,22 +1044,89 @@ export const LibraryPage: React.FC = () => {
               </div>
             )}
 
-            {/* M3 Multi-Platform Accounts & Aggregated Search */}
+            {/* M3 Multi-Platform Accounts, T4.1 Diagnostics & T4.2 Navidrome NAS */}
             {tab === 'providers' && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                  <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6 }}>
-                    合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐四平台同时授权登录与并行同步歌单，同名曲目在「全部歌曲」中自动合并并标注平台徽标；Cookie 经 Windows DPAPI 加密与独立会话隔离，绝不绕过 DRM。
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6, flex: 1, minWidth: 260 }}>
+                    合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐及私有 Navidrome NAS 同步授权；所有凭据走 Windows DPAPI 加密与会话隔离，绝不绕过 DRM。
                   </div>
-                  <button
-                    data-testid="sync-all-providers-btn"
-                    className="mh-btn mh-btn-gold"
-                    style={{ fontSize: 12, flexShrink: 0, padding: '7px 14px' }}
-                    onClick={() => void syncAllProviders()}
-                  >
-                    <RefreshCw size={13} /> 一键同步全部已登录平台
-                  </button>
+                  <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
+                    <button
+                      data-testid="provider-diagnostics-btn"
+                      className="mh-btn"
+                      style={{ fontSize: 12, padding: '7px 12px' }}
+                      disabled={diagBusy}
+                      onClick={async () => {
+                        setDiagBusy(true);
+                        try {
+                          await runProviderDiagnostics();
+                          pushToast('已完成全平台连通性与权益自检（已自动脱敏）', 'success');
+                        } finally {
+                          setDiagBusy(false);
+                        }
+                      }}
+                    >
+                      <Activity size={13} color="var(--mh-accent)" /> {diagBusy ? '自检中…' : '一键连通性自检'}
+                    </button>
+                    <button
+                      data-testid="sync-all-providers-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 12, padding: '7px 14px' }}
+                      onClick={() => void syncAllProviders()}
+                    >
+                      <RefreshCw size={13} /> 一键同步全部已登录平台
+                    </button>
+                  </div>
                 </div>
+
+                {/* T4.1 Desensitized Provider Diagnostics Summary */}
+                {providerDiagnostics && (
+                  <div
+                    data-testid="provider-diagnostics-report"
+                    style={{
+                      padding: 12,
+                      borderRadius: 14,
+                      background: 'rgba(var(--mh-accent-rgb), 0.06)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.3)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
+                        脱敏自检报告（已强制抹除 Cookie / Token / 手机号 / IP）
+                      </span>
+                      <button
+                        className="mh-btn mh-btn-ghost"
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => {
+                          void navigator.clipboard.writeText(providerDiagnostics.summaryText);
+                          pushToast('已复制脱敏诊断摘要到剪贴板', 'success');
+                        }}
+                      >
+                        <Copy size={11} /> 复制摘要
+                      </button>
+                    </div>
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: 10,
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.34)',
+                        color: '#eae4d8',
+                        fontSize: 11,
+                        lineHeight: 1.55,
+                        whiteSpace: 'pre-wrap',
+                        maxHeight: 150,
+                        overflowY: 'auto',
+                      }}
+                    >
+                      {providerDiagnostics.summaryText}
+                    </pre>
+                  </div>
+                )}
 
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(240px, 1fr))', gap: 12 }}>
                   {(['netease', 'kugou', 'qq', 'qishui'] as ProviderId[]).map((pid) => {
@@ -1031,6 +1136,7 @@ export const LibraryPage: React.FC = () => {
                       kugou: '酷狗音乐',
                       qq: 'QQ 音乐',
                       qishui: '汽水音乐',
+                      navidrome: 'Navidrome NAS',
                     };
                     return (
                       <div
@@ -1123,6 +1229,211 @@ export const LibraryPage: React.FC = () => {
                       </div>
                     );
                   })}
+                </div>
+
+                {/* T4.2 Navidrome / OpenSubsonic Private NAS Library Card */}
+                <div
+                  data-testid="navidrome-card"
+                  style={{
+                    padding: 15,
+                    borderRadius: 16,
+                    border: navidromeStatus?.connected
+                      ? '1px solid rgba(var(--mh-accent-rgb), 0.5)'
+                      : '1px solid rgba(255,255,255,0.15)',
+                    background: 'linear-gradient(145deg, rgba(11, 94, 215, 0.08), rgba(255, 255, 255, 0.03))',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontWeight: 600, fontSize: 14 }}>
+                      <PlatformLogoBadge source="navidrome" size={18} />
+                      <Server size={14} color="var(--mh-accent)" />
+                      Navidrome / OpenSubsonic 私有 NAS 曲库直连
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        padding: '2px 9px',
+                        borderRadius: 99,
+                        background: navidromeStatus?.connected
+                          ? 'rgba(98, 206, 168, 0.2)'
+                          : 'rgba(255,255,255,0.08)',
+                        color: navidromeStatus?.connected ? '#9be8cf' : '#bbb',
+                      }}
+                    >
+                      {navidromeStatus?.connected
+                        ? `已直连 · ${navidromeStatus.openSubsonic ? 'OpenSubsonic' : 'Subsonic'} ${navidromeStatus.serverVersion || ''}`
+                        : navidromeStatus?.configured
+                          ? '配置待连接'
+                          : '未配置'}
+                    </span>
+                  </div>
+
+                  <div style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
+                    标准 Subsonic v1.16.1 (MD5 加盐 Token) + OpenSubsonic 扩展探测 · 密码经 Windows DPAPI 硬件加密，支持无损直连串流、专辑/歌单同步与结构化逐字歌词。
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', gap: 8 }}>
+                    <input
+                      data-testid="navidrome-url-input"
+                      value={navUrl}
+                      onChange={(e) => setNavUrl(e.target.value)}
+                      placeholder="NAS 地址，如 http://192.168.1.10:4533"
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.3)',
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        color: '#fff',
+                        fontSize: 12,
+                      }}
+                    />
+                    <input
+                      data-testid="navidrome-user-input"
+                      value={navUser}
+                      onChange={(e) => setNavUser(e.target.value)}
+                      placeholder="用户名"
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.3)',
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        color: '#fff',
+                        fontSize: 12,
+                      }}
+                    />
+                    <input
+                      data-testid="navidrome-pass-input"
+                      type="password"
+                      value={navPass}
+                      onChange={(e) => setNavPass(e.target.value)}
+                      placeholder={navidromeStatus?.configured ? '已 DPAPI 加密（留空不变）' : '密码（DPAPI 加密）'}
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.3)',
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        color: '#fff',
+                        fontSize: 12,
+                      }}
+                    />
+                    <input
+                      value={navName}
+                      onChange={(e) => setNavName(e.target.value)}
+                      placeholder="自定义别名"
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(0,0,0,0.3)',
+                        border: '1px solid rgba(255,255,255,0.16)',
+                        color: '#fff',
+                        fontSize: 12,
+                      }}
+                    />
+                  </div>
+
+                  {navidromeStatus?.lastError && (
+                    <div style={{ fontSize: 11.5, color: '#f5be95' }}>连接反馈：{navidromeStatus.lastError}</div>
+                  )}
+                  {navidromeStatus?.extensions && navidromeStatus.extensions.length > 0 && (
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      {navidromeStatus.extensions.slice(0, 6).map((ext) => (
+                        <span
+                          key={ext}
+                          style={{
+                            fontSize: 10,
+                            padding: '1px 7px',
+                            borderRadius: 99,
+                            background: 'rgba(11, 94, 215, 0.24)',
+                            color: '#b4d4ff',
+                          }}
+                        >
+                          {ext}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      data-testid="navidrome-connect-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 12 }}
+                      disabled={navBusy}
+                      onClick={async () => {
+                        setNavBusy(true);
+                        try {
+                          const st = await window.meloharbor.navidromeConfigure({
+                            serverUrl: navUrl.trim(),
+                            username: navUser.trim(),
+                            password: navPass || undefined,
+                            serverName: navName.trim() || 'Navidrome NAS',
+                          });
+                          setNavPass('');
+                          await refreshNavidromeStatus();
+                          pushToast(
+                            st.connected
+                              ? `Navidrome NAS 连接成功 (${st.serverVersion || 'OpenSubsonic'})`
+                              : st.lastError || 'Navidrome 连接失败',
+                            st.connected ? 'success' : 'warn'
+                          );
+                        } finally {
+                          setNavBusy(false);
+                        }
+                      }}
+                    >
+                      <Server size={12} /> 保存并测试直连
+                    </button>
+                    {navidromeStatus?.connected && (
+                      <button
+                        data-testid="navidrome-sync-btn"
+                        className="mh-btn"
+                        style={{ fontSize: 12 }}
+                        disabled={navBusy}
+                        onClick={async () => {
+                          setNavBusy(true);
+                          try {
+                            const res = await window.meloharbor.navidromeSync();
+                            await refreshLibrary();
+                            await refreshNavidromeStatus();
+                            pushToast(`已从 NAS 同步 ${res.playlists.length} 个歌单/合集，共 ${res.trackCount} 首曲目`, 'success');
+                          } catch (err) {
+                            pushToast(`NAS 同步失败：${(err as Error).message}`, 'warn');
+                          } finally {
+                            setNavBusy(false);
+                          }
+                        }}
+                      >
+                        <RefreshCw size={12} /> 同步 NAS 歌单与专辑
+                      </button>
+                    )}
+                    {navidromeStatus?.configured && (
+                      <button
+                        data-testid="navidrome-disconnect-btn"
+                        className="mh-btn"
+                        style={{ fontSize: 12, color: '#f3a48e' }}
+                        disabled={navBusy}
+                        onClick={async () => {
+                          setNavBusy(true);
+                          try {
+                            await window.meloharbor.navidromeDisconnect();
+                            setNavUrl('');
+                            setNavUser('');
+                            setNavPass('');
+                            await refreshLibrary();
+                            await refreshNavidromeStatus();
+                            pushToast('已断开 Navidrome NAS 并彻底清除凭据与曲库缓存', 'info');
+                          } finally {
+                            setNavBusy(false);
+                          }
+                        }}
+                      >
+                        <LogOut size={12} /> 断开并清零
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {/* Cross-platform Aggregated Search */}

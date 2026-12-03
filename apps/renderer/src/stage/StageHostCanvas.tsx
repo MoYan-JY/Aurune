@@ -79,13 +79,18 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   overrideTrack = null,
 }) => {
   const entry = getStageModeEntry(modeId);
-  const resolvedTuning = normalizeStageModeTuning(tuning);
+  const resolvedTuning = normalizeStageModeTuning({
+    ...(entry.meta.defaultTuning ?? {}),
+    ...(tuning ?? {}),
+  });
+  const effectiveAccent = entry.accentOverride || themeAccent;
+  const effectivePresetId = entry.basePresetId || entry.meta.id;
 
   if (entry.component) {
     const DedicatedMode = entry.component;
     return (
       <DedicatedMode
-        modeId={entry.meta.id}
+        modeId={effectivePresetId}
         active={active}
         showLyrics={showLyrics}
         particlesEnabled={particlesEnabled}
@@ -93,7 +98,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
         motion={motion}
         qualityTier={qualityTier}
         coverImageUrl={coverImageUrl}
-        themeAccent={themeAccent}
+        themeAccent={effectiveAccent}
         surface={surface}
         clock={clock}
         chorusActive={chorusActive}
@@ -107,7 +112,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
 
   return (
     <SpatialParticleUniverse
-      preset={entry.meta.id}
+      preset={effectivePresetId}
       active={active}
       showLyricsIn3D={showLyrics}
       particlesEnabled={particlesEnabled}
@@ -116,7 +121,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
       motion={motion}
       qualityTier={qualityTier}
       coverImageUrl={coverImageUrl}
-      themeAccent={themeAccent}
+      themeAccent={effectiveAccent}
       surface={surface}
       clock={clock}
       chorusActive={chorusActive}

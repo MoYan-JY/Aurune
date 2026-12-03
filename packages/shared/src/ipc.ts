@@ -4,15 +4,24 @@ import type {
   AiSettings,
   AppSettings,
   AudioAnalysisRuntimeStatus,
+  BatchEnrichOptions,
+  BatchEnrichPreview,
+  BatchEnrichProgress,
+  HarborWrappedSummary,
   HiFiRuntimeStatus,
   ListeningLogSummary,
   LocalWeatherInfo,
+  MeloModItem,
   MeloScenePack,
+  NavidromeConnectionStatus,
+  NavidromeServerConfig,
   OnnxModelStatus,
   ParsedLyrics,
   PerformanceTelemetry,
   Playlist,
   ProviderAccountStatus,
+  ProviderCooldownStatus,
+  ProviderDiagnosticReport,
   ProviderId,
   ProviderStreamResolution,
   QueueItem,
@@ -21,10 +30,15 @@ import type {
   RelocateReport,
   SceneId,
   SleepTimerState,
+  SongNote,
+  SyncRunResult,
+  SyncSettings,
+  SyncStatus,
   Track,
   TrackBeatGrid,
   TrackLyricPrefs,
   TrackMoodTheme,
+  TranscodeFallbackResult,
   DisplayTopologyInfo,
   StageGatewaySettings,
   StageGatewayStatus,
@@ -34,6 +48,7 @@ import type {
   VideoExportResult,
   WallpaperEngineItem,
   WallpaperRuntimeStatus,
+  WrappedPeriod,
 } from './types.js';
 
 export interface CoreRpcRequest {
@@ -124,7 +139,7 @@ export interface MeloHarborBridge {
 
   // Media URL builder & secure file dialogs
   toLocalMediaUrl: (filePath: string) => Promise<string>;
-  pickFiles: (kind: 'audio' | 'folder' | 'image' | 'video' | 'meloscene' | 'save_meloscene' | 'save_png' | 'cover') => Promise<string[]>;
+  pickFiles: (kind: 'audio' | 'folder' | 'image' | 'video' | 'meloscene' | 'save_meloscene' | 'save_png' | 'cover' | 'melomod') => Promise<string[]>;
   saveDataUrlPng: (dataUrl: string, defaultName: string) => Promise<{ saved: boolean; filePath?: string }>;
   copyDataUrlToClipboard: (dataUrl: string) => Promise<boolean>;
   openExternalUrl: (url: string) => Promise<void>;
@@ -253,6 +268,37 @@ export interface MeloHarborBridge {
   stageGatewayConfigure: (patch: Partial<StageGatewaySettings>) => Promise<StageGatewayStatus>;
   stageGatewayPublishState: (state: StageLiveStatePayload) => void;
   stageGatewayRotateCode: () => Promise<StageGatewayStatus>;
+
+  // Sprint 4 (v2.0.0): Provider Reliability, Navidrome NAS, Transcode Fallback, Song Notes, Wrapped, Batch Enrich, Sync & MeloMod
+  providerRunDiagnostics: () => Promise<ProviderDiagnosticReport>;
+  providerGetCooldowns: () => Promise<ProviderCooldownStatus[]>;
+  navidromeGetStatus: () => Promise<NavidromeConnectionStatus>;
+  navidromeConfigure: (config: NavidromeServerConfig) => Promise<NavidromeConnectionStatus>;
+  navidromeSync: () => Promise<{ playlists: Playlist[]; trackCount: number; status: NavidromeConnectionStatus }>;
+  navidromeDisconnect: () => Promise<{ purgedPlaylists: number; purgedTracks: number }>;
+  audioTranscodeFallback: (trackId: string) => Promise<TranscodeFallbackResult>;
+
+  notesList: (trackId?: string) => Promise<SongNote[]>;
+  notesAdd: (params: { trackId: string; timestampSec: number; lyricExcerpt: string; content: string; moodTag?: string | null }) => Promise<SongNote>;
+  notesUpdate: (noteId: string, patch: { content?: string; moodTag?: string | null }) => Promise<SongNote | null>;
+  notesDelete: (noteId: string) => Promise<void>;
+  notesExportMarkdown: (trackId?: string) => Promise<{ saved: boolean; filePath?: string; markdown: string }>;
+
+  wrappedGetSummary: (period: WrappedPeriod) => Promise<HarborWrappedSummary>;
+
+  batchEnrichPreview: () => Promise<BatchEnrichPreview>;
+  batchEnrichStart: (options: BatchEnrichOptions) => Promise<BatchEnrichProgress>;
+  batchEnrichCancel: () => Promise<{ cancelled: boolean }>;
+
+  syncGetStatus: () => Promise<SyncStatus>;
+  syncConfigure: (patch: Partial<SyncSettings> & { authToken?: string }) => Promise<SyncStatus>;
+  syncRunNow: () => Promise<SyncRunResult>;
+
+  meloModList: () => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
+  meloModImport: (filePath?: string) => Promise<{ ok: boolean; mod?: MeloModItem; error?: string }>;
+  meloModSetEnabled: (modId: string, enabled: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
+  meloModRemove: (modId: string) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
+  meloModSetSafeMode: (safeMode: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
 
   // Event Subscriptions
   onEvent: (channel: string, listener: (payload: unknown) => void) => () => void;

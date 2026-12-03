@@ -1,6 +1,6 @@
 {
   "name": "@meloharbor/core-service",
-  "version": "1.9.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.mjs",
@@ -10,6 +10,7 @@
     "@meloharbor/library": "workspace:*",
     "@meloharbor/providers": "workspace:*",
     "@meloharbor/shared": "workspace:*",
+    "@meloharbor/sync-protocol": "workspace:*",
     "qrcode": "^1.5.4",
     "ws": "^8.23.1"
   },

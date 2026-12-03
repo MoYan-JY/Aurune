@@ -1,8 +1,10 @@
 import {
-  buildCrossPlatformMergeKey,
+  type NavidromeConnectionStatus,
   type ParsedLyrics,
   type Playlist,
   type ProviderAccountStatus,
+  type ProviderCooldownStatus,
+  type ProviderDiagnosticReport,
   type ProviderId,
   type ProviderStreamResolution,
   type Track,
@@ -12,6 +14,10 @@ import { NeteaseMusicProvider } from './netease.js';
 import { KugouMusicProvider } from './kugou.js';
 import { QQMusicProvider } from './qq.js';
 import { QishuiMusicProvider } from './qishui.js';
+import { NavidromeMusicProvider } from './navidrome.js';
+import { isTransientProviderError, ProviderCooldownManager, type ProviderRequestKind } from './cooldown.js';
+import { findCrossSourceCounterpart } from './counterparts.js';
+import { runProviderDiagnostics } from './diagnostics.js';
 
 export const PROVIDER_PRIORITY_ORDER: ProviderId[] = ['netease', 'kugou', 'qq', 'qishui'];
 
@@ -41,9 +47,11 @@ export interface ProviderLibraryStore {
 
 export class ProviderGateway {
   private readonly providers = new Map<ProviderId, MusicProvider>();
+  private priorityOrder: ProviderId[] = [];
   private readonly vault: CredentialVaultPort;
   private readonly store: ProviderLibraryStore;
   private accountCache = new Map<ProviderId, ProviderAccountStatus>();
+  public readonly cooldowns = new ProviderCooldownManager();
 
   constructor(
     vault: CredentialVaultPort,
@@ -52,20 +60,72 @@ export class ProviderGateway {
   ) {
     this.vault = vault;
     this.store = store;
-    this.providers.set('netease', customProviders?.netease ?? new NeteaseMusicProvider());
-    this.providers.set('kugou', customProviders?.kugou ?? new KugouMusicProvider());
-    this.providers.set('qq', customProviders?.qq ?? new QQMusicProvider());
-    this.providers.set('qishui', customProviders?.qishui ?? new QishuiMusicProvider());
+    this.registerProvider(customProviders?.netease ?? new NeteaseMusicProvider());
+    this.registerProvider(customProviders?.kugou ?? new KugouMusicProvider());
+    this.registerProvider(customProviders?.qq ?? new QQMusicProvider());
+    this.registerProvider(customProviders?.qishui ?? new QishuiMusicProvider());
+    this.registerProvider(customProviders?.navidrome ?? new NavidromeMusicProvider());
+  }
+
+  /**
+   * T4.1 Dynamic Provider Registration: allows hot-registering or replacing any MusicProvider
+   * while strictly maintaining canonical priority order (netease -> kugou -> qq -> qishui -> others).
+   */
+  public registerProvider(provider: MusicProvider, options?: { priorityIndex?: number }): void {
+    this.providers.set(provider.id, provider);
+    const existingIdx = this.priorityOrder.indexOf(provider.id);
+    if (existingIdx >= 0) {
+      if (typeof options?.priorityIndex === 'number') {
+        this.priorityOrder.splice(existingIdx, 1);
+        const clamped = Math.max(0, Math.min(this.priorityOrder.length, options.priorityIndex));
+        this.priorityOrder.splice(clamped, 0, provider.id);
+      }
+      return;
+    }
+    if (typeof options?.priorityIndex === 'number') {
+      const clamped = Math.max(0, Math.min(this.priorityOrder.length, options.priorityIndex));
+      this.priorityOrder.splice(clamped, 0, provider.id);
+    } else {
+      this.priorityOrder.push(provider.id);
+    }
+  }
+
+  public unregisterProvider(id: ProviderId): boolean {
+    const existed = this.providers.delete(id);
+    this.priorityOrder = this.priorityOrder.filter((p) => p !== id);
+    this.accountCache.delete(id);
+    this.cooldowns.clear(id);
+    return existed;
+  }
+
+  public listRegisteredProviders(): ProviderId[] {
+    return [...this.priorityOrder];
+  }
+
+  public hasProvider(id: ProviderId): boolean {
+    return this.providers.has(id);
+  }
+
+  public getProvider(id: ProviderId): MusicProvider {
+    const p = this.providers.get(id);
+    if (!p) throw new Error(`Unknown provider: ${id}`);
+    return p;
+  }
+
+  public getCooldownStatuses(): ProviderCooldownStatus[] {
+    return this.cooldowns.getAllStatuses(this.priorityOrder);
   }
 
   public async getAuthorizedProviders(): Promise<ProviderId[]> {
     const authorized: ProviderId[] = [];
-    for (const id of PROVIDER_PRIORITY_ORDER) {
+    for (const id of this.priorityOrder) {
+      if (!this.providers.has(id)) continue;
       try {
         const cred = await this.vault.getCredential(id);
         const hasCookie = Boolean(cred?.cookieHeader && cred.cookieHeader.trim().length > 4);
         const hasToken = Boolean(cred?.token && cred.token.trim().length > 4);
-        if (hasCookie || hasToken) {
+        const hasServerSecret = Boolean(cred?.serverUrl && cred?.username && cred?.secret);
+        if (hasCookie || hasToken || hasServerSecret) {
           authorized.push(id);
         }
       } catch {
@@ -75,15 +135,10 @@ export class ProviderGateway {
     return authorized;
   }
 
-  public getProvider(id: ProviderId): MusicProvider {
-    const p = this.providers.get(id);
-    if (!p) throw new Error(`Unknown provider: ${id}`);
-    return p;
-  }
-
   public async getAllAccountStatuses(): Promise<ProviderAccountStatus[]> {
     const results: ProviderAccountStatus[] = [];
-    for (const id of PROVIDER_PRIORITY_ORDER) {
+    for (const id of this.priorityOrder) {
+      if (!this.providers.has(id)) continue;
       results.push(await this.checkSession(id));
     }
     return results;
@@ -93,12 +148,34 @@ export class ProviderGateway {
     const provider = this.getProvider(providerId);
     const epochBefore = this.store.getAccountEpoch(providerId);
     const cred = await this.vault.getCredential(providerId);
-    const status = await provider.checkAccount(cred, epochBefore);
+    try {
+      const status = await provider.checkAccount(cred, epochBefore);
 
-    // Anti-race accountEpoch guard: if user logged out while check was in flight, drop result!
-    if (this.store.getAccountEpoch(providerId) !== epochBefore) {
+      // Anti-race accountEpoch guard: if user logged out while check was in flight, drop result!
+      if (this.store.getAccountEpoch(providerId) !== epochBefore) {
+        return {
+          ...status,
+          loggedIn: false,
+          accountEpoch: this.store.getAccountEpoch(providerId),
+          userId: null,
+          nickname: null,
+          avatarUrl: null,
+          isVip: false,
+          vipLevel: 0,
+          vipLabel: null,
+          lastError: null,
+        };
+      }
+
+      if (status.loggedIn) {
+        this.cooldowns.recordSuccess(providerId);
+      }
+      this.accountCache.set(providerId, status);
+      return status;
+    } catch (err) {
+      this.cooldowns.recordError(providerId, err);
       return {
-        ...status,
+        provider: providerId,
         loggedIn: false,
         accountEpoch: this.store.getAccountEpoch(providerId),
         userId: null,
@@ -107,18 +184,52 @@ export class ProviderGateway {
         isVip: false,
         vipLevel: 0,
         vipLabel: null,
-        lastError: null,
+        expiresAt: null,
+        lastCheckedAt: new Date().toISOString(),
+        lastError: err instanceof Error ? err.message : String(err),
+        desktopCapabilityNote: provider.desktopCapabilityNote,
       };
     }
+  }
 
-    this.accountCache.set(providerId, status);
-    return status;
+  public async inspectNavidromeConnection(): Promise<NavidromeConnectionStatus> {
+    const prov = this.providers.get('navidrome');
+    if (!prov || !(prov instanceof NavidromeMusicProvider)) {
+      return {
+        configured: false,
+        connected: false,
+        serverUrl: '',
+        username: '',
+        serverName: 'Navidrome NAS',
+        serverVersion: null,
+        openSubsonic: false,
+        extensions: [],
+        lastError: 'Navidrome 适配器未注册',
+      };
+    }
+    const cred = await this.vault.getCredential('navidrome');
+    return prov.inspectConnection(cred);
+  }
+
+  public async runDiagnostics(): Promise<ProviderDiagnosticReport> {
+    return runProviderDiagnostics({
+      providerIds: this.priorityOrder,
+      getProvider: (id) => this.providers.get(id),
+      vault: this.vault,
+      getAccountEpoch: (id) => this.store.getAccountEpoch(id),
+      cooldowns: this.cooldowns,
+    });
   }
 
   public async syncPlaylists(
     providerId: ProviderId
   ): Promise<{ playlists: Playlist[]; trackCount: number; account: ProviderAccountStatus }> {
     const provider = this.getProvider(providerId);
+    const cd = this.cooldowns.canRunRequest(providerId, 'explicit');
+    if (!cd.allowed) {
+      throw new Error(cd.reason || `${provider.displayName} 正在冷却保护中，请稍后重试`);
+    }
+
     const epochStart = this.store.getAccountEpoch(providerId);
     const cred = await this.vault.getCredential(providerId);
     if (!cred) {
@@ -133,7 +244,14 @@ export class ProviderGateway {
       throw new Error(account.lastError || `${provider.displayName} 登录态已失效，请重新登录`);
     }
 
-    const payloads = await provider.fetchUserPlaylists(cred);
+    let payloads;
+    try {
+      payloads = await provider.fetchUserPlaylists(cred);
+      this.cooldowns.recordSuccess(providerId);
+    } catch (err) {
+      this.cooldowns.recordError(providerId, err);
+      throw err;
+    }
 
     // Crucial accountEpoch check AFTER network fetch, BEFORE persisting private playlists!
     if (this.store.getAccountEpoch(providerId) !== epochStart) {
@@ -173,20 +291,33 @@ export class ProviderGateway {
     return { playlists: savedPlaylists, trackCount: totalTracks, account };
   }
 
-  public async search(query: string, targetProviders?: ProviderId[]): Promise<Track[]> {
-    const list = targetProviders && targetProviders.length > 0 ? targetProviders : PROVIDER_PRIORITY_ORDER;
+  public async search(
+    query: string,
+    targetProviders?: ProviderId[],
+    requestKind: ProviderRequestKind = 'explicit'
+  ): Promise<Track[]> {
+    const list =
+      targetProviders && targetProviders.length > 0
+        ? targetProviders.filter((id) => this.providers.has(id))
+        : this.priorityOrder;
     const all: Track[] = [];
     await Promise.all(
       list.map(async (pid) => {
+        if (!this.cooldowns.canRunRequest(pid, requestKind).allowed) {
+          return;
+        }
         try {
           const provider = this.getProvider(pid);
           const cred = await this.vault.getCredential(pid);
+          if (pid === 'navidrome' && !cred) return;
           const items = await provider.searchTracks(query, cred, 15);
+          this.cooldowns.recordSuccess(pid);
           for (const raw of items) {
             const saved = this.store.upsertTrack(raw);
             all.push(saved);
           }
-        } catch {
+        } catch (err) {
+          this.cooldowns.recordError(pid, err);
           // Single source outage never breaks aggregated search
         }
       })
@@ -196,7 +327,13 @@ export class ProviderGateway {
 
   public async resolveStream(
     trackId: string,
-    options?: { preferLocalLossless?: boolean }
+    options?: {
+      preferLocalLossless?: boolean;
+      crossSourceFallback?: boolean;
+      requestKind?: ProviderRequestKind;
+      perBatchTimeoutMs?: number;
+      totalTimeoutMs?: number;
+    }
   ): Promise<ProviderStreamResolution> {
     const track = this.store.getTrackById(trackId);
     if (!track) {
@@ -242,15 +379,60 @@ export class ProviderGateway {
     }
 
     const providerId = track.source as ProviderId;
+    const reqKind: ProviderRequestKind = options?.requestKind ?? 'explicit';
+
+    if (!this.providers.has(providerId)) {
+      return {
+        trackId,
+        provider: providerId,
+        url: null,
+        playability: 'unavailable',
+        reason: `音源适配器 ${providerId} 未启用`,
+        isTrial: false,
+      };
+    }
+
+    const cooldownCheck = this.cooldowns.canRunRequest(providerId, reqKind);
+    if (!cooldownCheck.allowed) {
+      // NEVER taint persisted track.playability on cooldown / rate limit!
+      return {
+        trackId,
+        provider: providerId,
+        url: null,
+        playability: 'unavailable',
+        reason: cooldownCheck.reason || '平台冷却保护中，请稍后重试',
+        isTrial: false,
+      };
+    }
+
     const provider = this.getProvider(providerId);
     const epochBefore = this.store.getAccountEpoch(providerId);
     const cred = await this.vault.getCredential(providerId);
-    const res = await provider.resolveStream(track.nativeId, cred, {
-      ...(track.providerMeta ?? {}),
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-    });
+
+    let res: ProviderStreamResolution;
+    try {
+      res = await provider.resolveStream(track.nativeId, cred, {
+        ...(track.providerMeta ?? {}),
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+      });
+      if (res.url && res.playability === 'playable') {
+        this.cooldowns.recordSuccess(providerId);
+      }
+    } catch (err) {
+      this.cooldowns.recordError(providerId, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      // T4.1 Hard Gate: Transient network/HTTP errors MUST NEVER pollute local SQLite playability cache!
+      return {
+        trackId,
+        provider: providerId,
+        url: null,
+        playability: 'unavailable',
+        reason: `网络临时波动（不覆盖本地可播缓存）：${msg}`,
+        isTrial: false,
+      };
+    }
 
     if (this.store.getAccountEpoch(providerId) !== epochBefore) {
       return {
@@ -263,8 +445,12 @@ export class ProviderGateway {
       };
     }
 
-    // Reflect up-to-date playability back into SQLite for AI Playability Gate
-    if (res.playability !== track.playability || res.reason !== track.playabilityReason) {
+    // Only persist playability changes when NOT caused by a transient network/upstream fault!
+    const transientReason = isTransientProviderError(res.reason ?? '');
+    if (
+      !transientReason &&
+      (res.playability !== track.playability || res.reason !== track.playabilityReason)
+    ) {
       this.store.upsertTrack({
         ...track,
         playability: res.playability,
@@ -273,11 +459,26 @@ export class ProviderGateway {
       });
     }
 
-    // Cross-Platform Authorized Full-Track Auto-Fallback:
-    // If the requested platform only offers a preview/VIP-gated clip or failed, seamlessly check the user's
-    // OTHER authorized accounts (e.g., KuGou Super VIP / NetEase / QQ) or local files for the exact same song!
+    // T4.1 Cross-Source Counterpart Fallback:
+    // Local lossless first, then strictly public-metadata-only query across user's OTHER authorized providers.
     if (!res.url || res.isTrial || res.playability !== 'playable') {
-      const alt = await this.tryAuthorizedCrossPlatformFullTrack(track, providerId, res);
+      const authorized = await this.getAuthorizedProviders();
+      const alt = await findCrossSourceCounterpart({
+        track,
+        failedProviderId: providerId,
+        failedResolution: res,
+        authorizedProviders: authorized,
+        getProvider: (id) => this.providers.get(id),
+        vault: this.vault,
+        cooldowns: this.cooldowns,
+        listLibraryTracks: this.store.listTracks ? (f) => this.store.listTracks!(f) : undefined,
+        getTrackById: (id) => this.store.getTrackById(id),
+        isVipProvider: (id) => Boolean(this.accountCache.get(id)?.isVip),
+        priorityOrder: this.priorityOrder,
+        perBatchTimeoutMs: options?.perBatchTimeoutMs,
+        totalTimeoutMs: options?.totalTimeoutMs,
+        allowOnlineCrossSource: options?.crossSourceFallback !== false,
+      });
       if (alt) {
         return alt;
       }
@@ -286,143 +487,28 @@ export class ProviderGateway {
     return res;
   }
 
-  private async tryAuthorizedCrossPlatformFullTrack(
-    track: Track,
-    failedProviderId: ProviderId,
-    failedRes: ProviderStreamResolution
-  ): Promise<ProviderStreamResolution | null> {
-    const mergeKey = buildCrossPlatformMergeKey(track);
-    if (!mergeKey || mergeKey.startsWith('id:')) return null;
-
-    const authorized = await this.getAuthorizedProviders();
-    const otherAuthorized = authorized
-      .filter((p) => p !== failedProviderId)
-      .sort((a, b) => {
-        const aVip = this.accountCache.get(a)?.isVip ? 1 : 0;
-        const bVip = this.accountCache.get(b)?.isVip ? 1 : 0;
-        if (aVip !== bVip) return bVip - aVip;
-        return PROVIDER_PRIORITY_ORDER.indexOf(a) - PROVIDER_PRIORITY_ORDER.indexOf(b);
-      });
-
-    const failedProviderName = this.getProvider(failedProviderId).displayName;
-    const failedReasonShort = failedRes.isTrial
-      ? '仅提供试听片段'
-      : failedRes.playability === 'vip_required'
-        ? '需该平台会员'
-        : '暂不可播';
-
-    const triedProviders = new Set<ProviderId>();
-
-    // Step 1: Check same-song variants already stored in the user's library (instant local or authorized platform match!)
-    if (this.store.listTracks) {
-      const candidates = this.store
-        .listTracks({ search: track.title })
-        .tracks.filter(
-          (cand) =>
-            cand.trackId !== track.trackId &&
-            buildCrossPlatformMergeKey(cand) === mergeKey
-        );
-
-      const localHit = candidates.find(
-        (c) => c.source === 'local' && c.playability === 'playable' && Boolean(c.filePath)
-      );
-      if (localHit) {
-        return {
-          trackId: localHit.trackId,
-          provider: failedProviderId,
-          url: `local-priority://${localHit.trackId}`,
-          playability: 'playable',
-          reason: `${failedProviderName}${failedReasonShort}，已自动切换至本地无损版本 (${localHit.audioSpec.codec})`,
-          isTrial: false,
-          audioSpec: localHit.audioSpec,
-        };
-      }
-
-      const authRank = (src: Track['source']): number => {
-        const idx = otherAuthorized.indexOf(src as ProviderId);
-        return idx >= 0 ? idx : 999;
-      };
-      const onlineMatches = candidates
-        .filter((c) => c.source !== 'local' && otherAuthorized.includes(c.source as ProviderId))
-        .sort((a, b) => authRank(a.source) - authRank(b.source));
-
-      for (const cand of onlineMatches) {
-        const altPid = cand.source as ProviderId;
-        triedProviders.add(altPid);
-        try {
-          const altProv = this.getProvider(altPid);
-          const altCred = await this.vault.getCredential(altPid);
-          const altRes = await altProv.resolveStream(cand.nativeId, altCred, {
-            ...(cand.providerMeta ?? {}),
-            title: cand.title,
-            artist: cand.artist,
-            album: cand.album,
-          });
-          if (altRes.url && altRes.playability === 'playable' && !altRes.isTrial) {
-            const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec.codec})` : '';
-            return {
-              ...altRes,
-              trackId: track.trackId,
-              reason: `${failedProviderName}${failedReasonShort}，已自动切换至您已授权的 ${altProv.displayName} 完整版${codecSuffix}`,
-            };
-          }
-        } catch {
-          // Try next authorized variant
-        }
-      }
-    }
-
-    // Step 2: Search user's remaining logged-in VIP/authorized platforms for an exact title+artist match
-    const searchQuery = `${track.title} ${track.artist && track.artist !== '未知歌手' ? track.artist : ''}`.trim();
-    if (!searchQuery) return null;
-
-    for (const altPid of otherAuthorized) {
-      if (triedProviders.has(altPid)) continue;
-      try {
-        const altProv = this.getProvider(altPid);
-        const altCred = await this.vault.getCredential(altPid);
-        if (!altCred) continue;
-        const hits = await altProv.searchTracks(searchQuery, altCred, 8);
-        const exactMatches = hits.filter(
-          (h) => buildCrossPlatformMergeKey(h as Track) === mergeKey
-        );
-        for (const match of exactMatches.slice(0, 2)) {
-          const altRes = await altProv.resolveStream(match.nativeId, altCred, {
-            ...(match.providerMeta ?? {}),
-            title: match.title,
-            artist: match.artist,
-            album: match.album,
-          });
-          if (altRes.url && altRes.playability === 'playable' && !altRes.isTrial) {
-            const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec.codec})` : '';
-            return {
-              ...altRes,
-              trackId: track.trackId,
-              reason: `${failedProviderName}${failedReasonShort}，已自动切换至您已授权的 ${altProv.displayName} 完整版${codecSuffix}`,
-            };
-          }
-        }
-      } catch {
-        // Continue to next authorized platform
-      }
-    }
-
-    return null;
-  }
-
   public async fetchLyrics(trackId: string): Promise<ParsedLyrics | null> {
     const track = this.store.getTrackById(trackId);
     if (!track || track.source === 'local') return null;
     const providerId = track.source as ProviderId;
+    if (!this.providers.has(providerId)) return null;
+    if (!this.cooldowns.canRunRequest(providerId, 'background').allowed) return null;
     const provider = this.getProvider(providerId);
     const cred = await this.vault.getCredential(providerId);
-    return provider.fetchLyrics(track.nativeId, cred, {
-      title: track.title,
-      artist: track.artist,
-      album: track.album,
-      durationMs: track.durationMs,
-      meta: track.providerMeta,
-    });
+    try {
+      const lyrics = await provider.fetchLyrics(track.nativeId, cred, {
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
+        meta: track.providerMeta,
+      });
+      this.cooldowns.recordSuccess(providerId);
+      return lyrics;
+    } catch (err) {
+      this.cooldowns.recordError(providerId, err);
+      return null;
+    }
   }
 
   /**
@@ -441,6 +527,7 @@ export class ProviderGateway {
     await this.vault.deleteCredential(providerId);
     await this.vault.clearSessionPartition(providerId);
     this.accountCache.delete(providerId);
+    this.cooldowns.clear(providerId);
     return purged;
   }
 }

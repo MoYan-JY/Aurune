@@ -12,6 +12,10 @@ export interface ProviderCredential {
   cookieHeader: string;
   userId?: string;
   token?: string;
+  serverUrl?: string;
+  username?: string;
+  secret?: string;
+  serverName?: string;
   updatedAt: string;
 }
 
