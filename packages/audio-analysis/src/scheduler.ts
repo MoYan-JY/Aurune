@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 import type { TrackBeatGrid } from '@meloharbor/shared';
 import { decodeAudioUnified, probeFfmpeg } from './decoder.js';
 import { extractBeatAndKeyGrid, OnnxModelManager } from './beat-and-key.js';

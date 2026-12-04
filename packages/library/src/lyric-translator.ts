@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 import crypto from 'node:crypto';
 import type { LyricLine, ParsedLyrics } from '@meloharbor/shared';
 import { isStaffCreditLine, parseLrc, scoreLyricCandidate } from './lyrics.js';

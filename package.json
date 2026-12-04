@@ -20,6 +20,7 @@
     "test:e2e": "node scripts/run-e2e.mjs",
     "typecheck": "pnpm -r typecheck",
     "pack:win": "node scripts/package-win.mjs",
+    "license:generate": "node scripts/generate-third-party-licenses.mjs",
     "release:keys": "node scripts/generate-update-keys.mjs",
     "release:manifest": "node scripts/build-update-manifest.mjs"
   },
