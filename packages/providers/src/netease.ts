@@ -128,7 +128,7 @@ export class NeteaseMusicProvider implements MusicProvider {
     }> = [];
     const seenIds = new Set<number>();
     const PAGE_SIZE = 50;
-    const MAX_PAGES = 4; // up to 200 playlists so reconciliation never falsely drops playlists beyond #50
+    const MAX_PAGES = 20; // up to 1000 playlists so deletion reconciliation covers heavy collectors completely
 
     for (let page = 0; page < MAX_PAGES; page++) {
       const offset = page * PAGE_SIZE;
