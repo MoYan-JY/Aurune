@@ -15,6 +15,8 @@ import {
   X,
 } from 'lucide-react';
 import {
+  computeVocalProminenceEnvelope,
+  detectAudioLyricOffsetFromEnvelope,
   STAGE_MODE_MANIFEST,
   type StartidePreset,
   type VideoAspectRatio,
@@ -551,11 +553,19 @@ export const LyricPosterModal: React.FC = () => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const pvEffectiveLines =
+      selectedPvIndices.length > 0
+        ? selectedPvIndices.map((idx) => lines[idx]).filter((l): l is (typeof lines)[number] => Boolean(l))
+        : lines;
+
     const videoStream = canvas.captureStream(fps);
     let audioCtx: AudioContext | null = null;
     let audioSource: AudioBufferSourceNode | null = null;
     let audioBufferDuration = 0;
     let audioAttached = false;
+    let channelAAlignedStartSec = startSec;
+    let channelAEffectiveOffsetMs = totalLyricOffsetMs;
+    let channelAAppliedCorrMs = 0;
 
     if (includeAudio && currentTrack) {
       try {
@@ -567,6 +577,43 @@ export const LyricPosterModal: React.FC = () => {
             audioCtx = new AudioContext();
             const decoded = await audioCtx.decodeAudioData(arrBuf);
             audioBufferDuration = decoded.duration;
+            // Automated vocal-onset alignment check on decoded PCM (matches Channel B auto-audit!)
+            const relStarts = pvEffectiveLines
+              .map((l) => (l.startMs + totalLyricOffsetMs) / 1000 - startSec)
+              .filter((r) => Number.isFinite(r) && r >= -0.2 && r <= clipDur - 0.3);
+            if (relStarts.length >= 2) {
+              const marginSec = 3;
+              const winStart = Math.max(0, startSec - marginSec);
+              const winEnd = Math.min(decoded.duration, startSec + clipDur + marginSec);
+              const sIdx = Math.floor(winStart * decoded.sampleRate);
+              const eIdx = Math.min(decoded.length, Math.ceil(winEnd * decoded.sampleRate));
+              if (eIdx - sIdx > decoded.sampleRate) {
+                const leftSlice = decoded.getChannelData(0).subarray(sIdx, eIdx);
+                const rightSlice =
+                  decoded.numberOfChannels > 1 ? decoded.getChannelData(1).subarray(sIdx, eIdx) : null;
+                const env = computeVocalProminenceEnvelope({
+                  left: leftSlice,
+                  right: rightSlice,
+                  sampleRate: decoded.sampleRate,
+                });
+                const est = detectAudioLyricOffsetFromEnvelope({
+                  envelope100Hz: env,
+                  clipStartInEnvSec: startSec - winStart,
+                  relativeLineStartsSec: relStarts,
+                  maxSearchMs: 2500,
+                });
+                if (est.shouldApply && est.appliedDeltaMs !== 0) {
+                  channelAAppliedCorrMs = est.appliedDeltaMs;
+                  const candStart = startSec + est.appliedDeltaMs / 1000;
+                  if (candStart >= 0) {
+                    channelAAlignedStartSec = candStart;
+                  } else {
+                    channelAAlignedStartSec = 0;
+                    channelAEffectiveOffsetMs = totalLyricOffsetMs + Math.round(candStart * 1000);
+                  }
+                }
+              }
+            }
             const dest = audioCtx.createMediaStreamDestination();
             audioSource = audioCtx.createBufferSource();
             audioSource.buffer = decoded;
@@ -636,11 +683,6 @@ export const LyricPosterModal: React.FC = () => {
       recorder.onstop = () => resolve(new Blob(chunks, { type: pickedMime }));
     });
 
-    const pvEffectiveLines =
-      selectedPvIndices.length > 0
-        ? selectedPvIndices.map((idx) => lines[idx]).filter((l): l is (typeof lines)[number] => Boolean(l))
-        : lines;
-
     try {
       recorder.start(250);
       let audioStartCtxTime = 0;
@@ -648,7 +690,7 @@ export const LyricPosterModal: React.FC = () => {
         if (audioCtx.state === 'suspended') {
           await audioCtx.resume();
         }
-        const safeOffset = Math.max(0, Math.min(startSec, Math.max(0, audioBufferDuration - 0.1)));
+        const safeOffset = Math.max(0, Math.min(channelAAlignedStartSec, Math.max(0, audioBufferDuration - 0.1)));
         audioStartCtxTime = audioCtx.currentTime;
         audioSource.start(audioStartCtxTime, safeOffset, clipDur);
       }
@@ -667,7 +709,7 @@ export const LyricPosterModal: React.FC = () => {
               : (performance.now() - started) / 1000;
           const clampedElapsed = Math.min(clipDur, elapsedSec);
           const posMs = (startSec + clampedElapsed) * 1000;
-          const effectiveMs = posMs - totalLyricOffsetMs;
+          const effectiveMs = posMs - channelAEffectiveOffsetMs;
           const tSec = posMs / 1000;
 
           const bg = ctx.createRadialGradient(
@@ -809,7 +851,7 @@ export const LyricPosterModal: React.FC = () => {
       });
       pushToast(
         audioAttached
-          ? '动态歌词 PV 已保存（含对应歌曲音频，已修复时长）'
+          ? `动态歌词 PV 已保存（含对应音频${channelAAppliedCorrMs !== 0 ? ` · 自动校准 ${channelAAppliedCorrMs > 0 ? '+' : ''}${channelAAppliedCorrMs}ms` : ''}）`
           : '动态歌词 PV 已保存（纯画面无声，已修复时长）',
         'success'
       );
@@ -863,7 +905,9 @@ export const LyricPosterModal: React.FC = () => {
     setExporting(false);
     if (res.ok && res.outputPath) {
       pushToast(
-        `专业级动态歌词 PV 已导出 (${res.encoderUsed} · ${includeAudio ? '含对应音频' : '纯画面无声'})`,
+        res.syncAudit?.summary
+          ? `动态歌词 PV 已导出 (${res.encoderUsed}) · ${res.syncAudit.summary}`
+          : `专业级动态歌词 PV 已导出 (${res.encoderUsed} · ${includeAudio ? '含对应音频' : '纯画面无声'})`,
         'success'
       );
     } else if (res.error && res.error !== '用户已取消保存') {
