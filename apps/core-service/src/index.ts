@@ -376,11 +376,13 @@ async function initCore(params: {
 
   const dbPath = path.join(userDataDir, 'meloharbor.db');
   const coverCacheDir = path.join(userDataDir, 'covers');
+  const profileDir = path.join(userDataDir, 'profile');
+  fs.mkdirSync(profileDir, { recursive: true });
   db = new LibraryDatabase(dbPath);
   scanner = new LibraryScanner(db, coverCacheDir);
   searchIndex = new LibrarySearchIndex();
 
-  await allowPathsInProtocol([coverCacheDir, builtinAssetsDir], true);
+  await allowPathsInProtocol([coverCacheDir, profileDir, builtinAssetsDir], true);
 
   // Route provider HTTP calls through Electron Main net.fetch (honors Windows system proxy, HTTP/2, BoringSSL!)
   if (parentPort) {

@@ -28,6 +28,17 @@ function formatHoursMinutes(ms: number): string {
   return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
 }
 
+function getTimeOfDayGreeting(): string {
+  const hr = new Date().getHours();
+  if (hr < 5) return '夜深了';
+  if (hr < 9) return '清晨好';
+  if (hr < 12) return '上午好';
+  if (hr < 14) return '午安';
+  if (hr < 18) return '下午好';
+  if (hr < 22) return '晚上好';
+  return '夜深了';
+}
+
 export const HomePage: React.FC = () => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const tracks = usePlayerStore((s) => s.tracks);
@@ -37,6 +48,8 @@ export const HomePage: React.FC = () => {
   const recentTracks = usePlayerStore((s) => s.recentTracks);
   const listeningSummary = usePlayerStore((s) => s.listeningSummary);
   const visual = usePlayerStore((s) => s.settings.visual);
+  const profile = usePlayerStore((s) => s.settings.profile);
+  const userAvatarUrl = usePlayerStore((s) => s.userAvatarUrl);
   const playing = usePlayerStore((s) => s.playing);
 
   const navigate = usePlayerStore((s) => s.navigate);
@@ -134,7 +147,7 @@ export const HomePage: React.FC = () => {
       {/* Top Hero + Real-Time Spatial Clock */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', paddingTop: 22 }}>
         <div style={{ maxWidth: 680, pointerEvents: 'auto' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
             <span
               style={{
                 width: 28,
@@ -145,6 +158,32 @@ export const HomePage: React.FC = () => {
             />
             <span style={{ color: 'var(--mh-accent)', fontSize: 12, letterSpacing: 2.4 }}>
               3D SPATIAL SOUNDSTAGE · 黑金声场
+            </span>
+            <span
+              data-testid="home-profile-greeting"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 6,
+                padding: '3px 10px 3px 6px',
+                borderRadius: 999,
+                background: 'rgba(255, 255, 255, 0.055)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                fontSize: 11.5,
+                color: 'rgba(248, 243, 232, 0.88)',
+              }}
+            >
+              {userAvatarUrl && (
+                <img
+                  src={userAvatarUrl}
+                  alt={profile?.nickname || '头像'}
+                  style={{ width: 16, height: 16, borderRadius: '50%', objectFit: 'cover', display: 'block' }}
+                />
+              )}
+              <span>
+                {getTimeOfDayGreeting()}，{profile?.nickname || '星港旅人'}
+                {profile?.signature ? ` · ${profile.signature}` : ''}
+              </span>
             </span>
           </div>
 

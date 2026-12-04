@@ -377,9 +377,17 @@ export class LibraryDatabase {
           ...DEFAULT_APP_SETTINGS.desktop.sync!,
           ...(stored.desktop?.sync ?? {}),
         },
+        updater: {
+          ...DEFAULT_APP_SETTINGS.desktop.updater!,
+          ...(stored.desktop?.updater ?? {}),
+        },
       },
       ai: { ...DEFAULT_APP_SETTINGS.ai, ...(stored.ai ?? {}) },
       playback: { ...DEFAULT_APP_SETTINGS.playback, ...(stored.playback ?? {}) },
+      profile: {
+        ...DEFAULT_APP_SETTINGS.profile,
+        ...(stored.profile ?? {}),
+      },
       migratedFromV0: Boolean(stored.migratedFromV0),
     };
   }
@@ -437,9 +445,17 @@ export class LibraryDatabase {
           ...current.desktop.sync!,
           ...(desktopPatch.sync ?? {}),
         },
+        updater: {
+          ...current.desktop.updater!,
+          ...(desktopPatch.updater ?? {}),
+        },
       },
       ai: { ...current.ai, ...(patch.ai ?? {}) },
       playback: { ...current.playback, ...(patch.playback ?? {}) },
+      profile: {
+        ...current.profile,
+        ...(patch.profile ?? {}),
+      },
       migratedFromV0:
         patch.migratedFromV0 !== undefined ? patch.migratedFromV0 : current.migratedFromV0,
     };

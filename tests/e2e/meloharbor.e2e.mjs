@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -16,6 +18,12 @@ fs.mkdirSync(screenshotDir, { recursive: true });
 const mainEntry = path.resolve('apps/desktop/dist/main.cjs');
 const isolatedUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'meloharbor-e2e-'));
 
+// Ephemeral Ed25519 key pair for PASS 5f live MeloUpdater verification (never committed)
+const e2eUpdateKeys = crypto.generateKeyPairSync('ed25519', {
+  publicKeyEncoding: { type: 'spki', format: 'pem' },
+  privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+});
+
 console.log(`[E2E] Launching Electron with isolated --user-data-dir=${isolatedUserData}`);
 
 async function launchApp(userDataDir) {
@@ -26,6 +34,8 @@ async function launchApp(userDataDir) {
     env: {
       ...process.env,
       MELOHARBOR_SKIP_V0_MIGRATION: '1',
+      MELOHARBOR_SKIP_AUTO_UPDATE_CHECK: '1',
+      MELOHARBOR_UPDATE_PUBLIC_KEY_OVERRIDE: e2eUpdateKeys.publicKey,
     },
   });
   const win = await app.firstWindow();
@@ -1074,18 +1084,151 @@ async function run() {
   await win.waitForTimeout(200);
   console.log('[E2E] PASS 5e: v2.1.0 Dual-Layer 8x11 Stage, 5 Visual Originals, 4 Immersive Audio Engines, Bento Hero Lyrics, Cinema Dock (F), Minimal Pill & Up Next');
 
+  // 5f. v2.2.0 Custom User Profile (Nickname + Signature + 1:1 Circular Avatar Cropper) & MeloUpdater Live Signed Check
+  await win.click('[data-testid="nav-me-center"]');
+  await win.waitForSelector('[data-testid="me-panel"]', { timeout: 6000 });
+  await win.click('[data-testid="me-tab-profile"]');
+  await win.waitForSelector('[data-testid="me-profile-card"]', { timeout: 6000 });
+  await win.fill('[data-testid="me-profile-nickname-input"]', 'MoYan星港');
+  await win.fill('[data-testid="me-profile-signature-input"]', '夜航听海，声动星辰');
+  await win.click('[data-testid="me-profile-save-btn"]');
+  await win.waitForTimeout(350);
+
+  // Create a valid PNG temp file & feed it to AvatarCropModal via real file input -> confirm 256x256 crop
+  const tempAvatarPng = path.join(isolatedUserData, 'source-avatar.png');
+  fs.writeFileSync(
+    tempAvatarPng,
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64'
+    )
+  );
+  await win.setInputFiles('[data-testid="me-profile-avatar-file-input"]', tempAvatarPng);
+  await win.waitForSelector('[data-testid="avatar-crop-modal"]', { timeout: 5000 });
+  await win.click('[data-testid="avatar-crop-confirm-btn"]');
+  await win.waitForSelector('[data-testid="avatar-crop-modal"]', { state: 'detached', timeout: 5000 });
+  await win.waitForSelector('[data-testid="me-profile-avatar-img"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="nav-me-avatar"]', { timeout: 5000 });
+
+  // Delete source file to prove managed copy in userDataDir/profile/ never breaks!
+  fs.unlinkSync(tempAvatarPng);
+
+  const navNickText = (await win.locator('[data-testid="nav-me-nickname"]').textContent())?.trim() || '';
+  assert.equal(navNickText, 'MoYan星港', `Top-right Me button must reflect custom nickname, got "${navNickText}"`);
+
+  // Verify HomePage greeting linkage
+  await win.click('[data-testid="nav-home"]');
+  await win.waitForSelector('[data-testid="home-profile-greeting"]', { timeout: 5000 });
+  const greetingText = (await win.locator('[data-testid="home-profile-greeting"]').textContent()) || '';
+  assert.ok(greetingText.includes('MoYan星港'), `Home greeting must contain custom nickname, got "${greetingText}"`);
+  await win.waitForTimeout(300);
+  await win.screenshot({ path: path.join(screenshotDir, '36-profile-home-and-header-v22.png') });
+
+  // Verify MeCenter -> System tab 「版本与在线更新」 card + signed local HTTP mock update check -> UpdateModal
+  const mockArtifactBytes = Buffer.from('MELOHARBOR-MOCK-INSTALLER-PAYLOAD-V230');
+  const mockArtifactSha = crypto.createHash('sha256').update(mockArtifactBytes).digest('hex').toUpperCase();
+  let mockManifestBytes = Buffer.alloc(0);
+  let mockManifestSig = '';
+  const mockUpdateServer = http.createServer((req, res) => {
+    if (req.url === '/update-manifest.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(mockManifestBytes);
+      return;
+    }
+    if (req.url === '/update-manifest.sig') {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end(mockManifestSig);
+      return;
+    }
+    if (req.url === '/MeloHarbor-Beta-v2.3.0-Portable.exe') {
+      res.writeHead(200, { 'Content-Length': String(mockArtifactBytes.length), 'Accept-Ranges': 'bytes' });
+      res.end(mockArtifactBytes);
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => mockUpdateServer.listen(0, '127.0.0.1', resolve));
+  const mockPort = mockUpdateServer.address().port;
+  const mockBaseUrl = `http://127.0.0.1:${mockPort}`;
+  const mockManifestObj = {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    channels: {
+      beta: {
+        version: '2.3.0-beta.1',
+        displayVersion: 'Beta v2.3.0-beta.1',
+        pubDate: new Date().toISOString(),
+        highlights: [
+          'MeloUpdater Ed25519 数字签名 + SHA-256 校验验证成功',
+          '「我的」自定义昵称与本地托管头像全链路联动',
+        ],
+        changelogMarkdown: '## Beta v2.3.0-beta.1\n- E2E 自动更新演练版本',
+        artifacts: {
+          portable_exe: {
+            fileName: 'MeloHarbor-Beta-v2.3.0-Portable.exe',
+            size: mockArtifactBytes.length,
+            sha256: mockArtifactSha,
+            urls: [`${mockBaseUrl}/MeloHarbor-Beta-v2.3.0-Portable.exe`],
+          },
+        },
+      },
+    },
+  };
+  mockManifestBytes = Buffer.from(JSON.stringify(mockManifestObj, null, 2), 'utf8');
+  mockManifestSig = crypto.sign(null, mockManifestBytes, e2eUpdateKeys.privateKey).toString('base64');
+
+  try {
+    await win.click('[data-testid="nav-me-center"]');
+    await win.waitForSelector('[data-testid="me-panel"]', { timeout: 5000 });
+    await win.click('[data-testid="me-tab-system"]');
+    await win.waitForSelector('[data-testid="me-updater-card"]', { timeout: 5000 });
+    await win.locator('[data-testid="me-updater-card"]').scrollIntoViewIfNeeded();
+    // Configure custom feed URL to local signed mock server & click 检查更新!
+    await win.evaluate(async (feedUrl) => {
+      await window.meloharbor.updaterUpdateSettings({ channel: 'beta', customFeedUrls: [feedUrl] });
+    }, mockBaseUrl);
+    await win.click('[data-testid="updater-check-btn"]');
+    await win.waitForSelector('[data-testid="update-modal"]', { timeout: 8000 });
+    const modalText = (await win.locator('[data-testid="update-modal"]').textContent()) || '';
+    assert.ok(modalText.includes('Beta v2.3.0-beta.1'), `UpdateModal must show discovered version, got "${modalText}"`);
+    await win.waitForSelector('[data-testid="update-modal-download-btn"]', { timeout: 5000 });
+    await win.waitForTimeout(300);
+    await win.screenshot({ path: path.join(screenshotDir, '37-updater-card-and-modal-v22.png') });
+    await win.click('[data-testid="update-modal-close-btn"]');
+    await win.waitForSelector('[data-testid="update-modal"]', { state: 'detached', timeout: 5000 });
+    await win.waitForSelector('[data-testid="updater-toast-banner"]', { timeout: 5000 });
+    await win.waitForSelector('[data-testid="updater-nav-dot"]', { timeout: 5000 });
+  } finally {
+    await new Promise((resolve) => mockUpdateServer.close(resolve));
+  }
+
+  // Return to stage & close Me drawer before PASS 6 restart persistence check
+  await win.click('[data-testid="nav-stage"]');
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
+  console.log('[E2E] PASS 5f: v2.2.0 Custom Nickname/Avatar (Cropper + Header + Home) & MeloUpdater Signed Check + UpdateModal');
+
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();
 
-  // 6. Restart Persistence Check (persists quantum_sphere formation cleanly)
+  // 6. Restart Persistence Check (persists quantum_sphere formation + custom profile nickname & managed avatar cleanly!)
   const session2 = await launchApp(isolatedUserData);
   app = session2.app;
   win = session2.win;
   await win.waitForSelector('[data-testid="startide-3d-stage"]', { timeout: 15000 });
-  await win.waitForTimeout(500);
+  await win.waitForTimeout(600);
   const persistedPreset = await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-preset');
   assert.equal(persistedPreset, 'quantum_sphere', `Expected persisted 3D preset quantum_sphere, got ${persistedPreset}`);
-  console.log('[E2E] PASS 6: Spatial 3D formation persisted cleanly across full Electron restart');
+  const persistedNick = (await win.locator('[data-testid="nav-me-nickname"]').textContent())?.trim() || '';
+  assert.equal(persistedNick, 'MoYan星港', `Custom nickname must persist across cold restart, got "${persistedNick}"`);
+  await win.waitForSelector('[data-testid="nav-me-avatar"]', { timeout: 5000 });
+  const avatarLoaded = await win.evaluate(() => {
+    const img = document.querySelector('[data-testid="nav-me-avatar"]');
+    return Boolean(img && img.complete && img.naturalWidth > 0);
+  });
+  assert.equal(avatarLoaded, true, 'Managed local avatar must render with zero broken image after cold restart');
+  console.log('[E2E] PASS 6: Spatial 3D formation + custom nickname & managed avatar persisted cleanly across full Electron restart');
 
   await app.close();
   fs.rmSync(isolatedUserData, { recursive: true, force: true });

@@ -343,6 +343,89 @@ export interface DesktopSettings {
   onboardingSeen?: Partial<Record<OnboardingGuideKey, boolean>>;
   sync?: SyncSettings;
   meloModSafeMode?: boolean;
+  updater?: UpdateSettings;
+}
+
+// ---- MeloUpdater (v2.2.0): Self-Hosted Multi-Mirror Online Auto-Updater & User Profile ----
+
+export type UpdateChannel = 'stable' | 'beta';
+
+export type InstallFlavor = 'nsis' | 'portable_exe' | 'portable_zip' | 'dev';
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up_to_date'
+  | 'available'
+  | 'downloading'
+  | 'verifying'
+  | 'ready_to_install'
+  | 'installing'
+  | 'error';
+
+export interface UpdateArtifact {
+  fileName: string;
+  size: number;
+  sha256: string;
+  urls: string[];
+}
+
+export interface UpdateChannelRelease {
+  version: string;
+  displayVersion: string;
+  pubDate: string;
+  minRequiredVersion?: string;
+  forceUpdate?: boolean;
+  releaseNotesUrl?: string;
+  highlights: string[];
+  changelogMarkdown: string;
+  artifacts: Partial<Record<'nsis' | 'portable_exe' | 'portable_zip', UpdateArtifact>>;
+}
+
+export interface UpdateManifest {
+  schemaVersion: 1;
+  generatedAt: string;
+  channels: Partial<Record<UpdateChannel, UpdateChannelRelease>>;
+}
+
+export interface UpdateSettings {
+  autoCheckOnStartup: boolean;
+  channel: UpdateChannel;
+  silentInstall: boolean;
+  skippedVersion: string | null;
+  customFeedUrls: string[];
+  lastCheckedAt: string | null;
+}
+
+export interface UpdateDownloadProgress {
+  percent: number;
+  receivedBytes: number;
+  totalBytes: number;
+  bytesPerSec: number;
+  etaSeconds: number | null;
+  activeMirrorHost: string | null;
+}
+
+export interface UpdateStateSnapshot {
+  status: UpdateStatus;
+  currentVersion: string;
+  currentDisplayVersion: string;
+  flavor: InstallFlavor;
+  channel: UpdateChannel;
+  lastCheckedAt: string | null;
+  availableRelease: UpdateChannelRelease | null;
+  selectedArtifact: UpdateArtifact | null;
+  downloadedFilePath: string | null;
+  progress: UpdateDownloadProgress | null;
+  error: string | null;
+  updatedFromVersion: string | null;
+}
+
+export interface UserProfileSettings {
+  nickname: string;
+  signature: string;
+  avatarPath: string | null;
+  updatedAt: string | null;
 }
 
 // ---- Sprint 4 (v2.0.0): Provider Reliability, Navidrome, Lattice, Song Notes, Wrapped, Batch Enrich, Sync & MeloMod ----
@@ -742,6 +825,7 @@ export interface AppSettings {
   desktop: DesktopSettings;
   ai: AiSettings;
   playback: PlaybackResumeState;
+  profile: UserProfileSettings;
   migratedFromV0: boolean;
 }
 

@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Activity,
+  Camera,
+  Check,
   Clock,
   Cpu,
   Download,
@@ -15,6 +17,9 @@ import {
   Music,
   Palette,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
+  ShieldCheck,
   Sliders,
   SlidersHorizontal,
   Sparkles,
@@ -23,12 +28,20 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { EqPresetId, ProviderId, QualityTier } from '@meloharbor/shared';
-import { EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
+import type { EqPresetId, InstallFlavor, ProviderId, QualityTier } from '@meloharbor/shared';
+import { APP_VERSION, DEFAULT_UPDATE_SETTINGS, EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { AvatarCropModal } from './AvatarCropModal';
 import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { PlatformLogoBadge } from './PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
+
+const FLAVOR_BADGE: Record<InstallFlavor, string> = {
+  nsis: 'NSIS 安装版',
+  portable_exe: '单文件便携版',
+  portable_zip: '绿色解压版',
+  dev: '开发运行态',
+};
 
 type MeTab = 'profile' | 'theme' | 'audio' | 'system';
 
@@ -83,6 +96,18 @@ export const MeCenterDrawer: React.FC = () => {
   const toggleDesktopLyricsLock = usePlayerStore((s) => s.toggleDesktopLyricsLock);
   const toggleMiniCapsule = usePlayerStore((s) => s.toggleMiniCapsule);
   const setPerfHudOpen = usePlayerStore((s) => s.setPerfHudOpen);
+  const userAvatarUrl = usePlayerStore((s) => s.userAvatarUrl);
+  const updaterState = usePlayerStore((s) => s.updaterState);
+  const setUpdateModalOpen = usePlayerStore((s) => s.setUpdateModalOpen);
+  const checkForUpdates = usePlayerStore((s) => s.checkForUpdates);
+  const downloadUpdate = usePlayerStore((s) => s.downloadUpdate);
+  const installUpdateAndRestart = usePlayerStore((s) => s.installUpdateAndRestart);
+  const skipAvailableUpdate = usePlayerStore((s) => s.skipAvailableUpdate);
+  const updateUpdaterSettings = usePlayerStore((s) => s.updateUpdaterSettings);
+  const updateUserProfile = usePlayerStore((s) => s.updateUserProfile);
+  const saveUserAvatarDataUrl = usePlayerStore((s) => s.saveUserAvatarDataUrl);
+  const clearUserAvatar = usePlayerStore((s) => s.clearUserAvatar);
+  const importProfileFromProvider = usePlayerStore((s) => s.importProfileFromProvider);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<MeTab>('profile');
@@ -92,16 +117,31 @@ export const MeCenterDrawer: React.FC = () => {
   const [aiModel, setAiModel] = useState(settings.ai.model);
   const [rescanningCovers, setRescanningCovers] = useState(false);
 
+  // User Profile inline edit & Avatar cropper state
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [nicknameInput, setNicknameInput] = useState(settings.profile?.nickname ?? '');
+  const [signatureInput, setSignatureInput] = useState(settings.profile?.signature ?? '在星港聆听此刻');
+  const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
+  const [importingProviderProfile, setImportingProviderProfile] = useState(false);
+
+  // Updater custom feed input
+  const updaterCfg = { ...DEFAULT_UPDATE_SETTINGS, ...(settings.desktop.updater ?? {}) };
+  const [customFeedInput, setCustomFeedInput] = useState((updaterCfg.customFeedUrls ?? []).join('\n'));
+  const [showCustomFeed, setShowCustomFeed] = useState(false);
+
   useEffect(() => {
     if (!open) return;
     setAiBaseUrl(settings.ai.baseUrl);
     setAiModel(settings.ai.model);
+    setNicknameInput(settings.profile?.nickname ?? '');
+    setSignatureInput(settings.profile?.signature ?? '在星港聆听此刻');
+    setCustomFeedInput((settings.desktop.updater?.customFeedUrls ?? []).join('\n'));
     if (navigator.mediaDevices?.enumerateDevices) {
       void navigator.mediaDevices.enumerateDevices().then((devs) => {
         setAudioDevices(devs.filter((d) => d.kind === 'audiooutput'));
       });
     }
-  }, [open, settings.ai.baseUrl, settings.ai.model]);
+  }, [open, settings.ai.baseUrl, settings.ai.model, settings.profile?.nickname, settings.profile?.signature, settings.desktop.updater]);
 
   if (!open) return null;
 
@@ -145,24 +185,47 @@ export const MeCenterDrawer: React.FC = () => {
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
             <div
               style={{
-                width: 30,
-                height: 30,
+                width: 34,
+                height: 34,
                 borderRadius: '50%',
                 background: 'rgba(var(--mh-accent-rgb), 0.16)',
-                border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
+                border: '1.5px solid rgba(var(--mh-accent-rgb), 0.52)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
+                overflow: 'hidden',
+                flexShrink: 0,
               }}
             >
-              <User size={15} color="var(--mh-accent)" />
+              {userAvatarUrl ? (
+                <img
+                  src={userAvatarUrl}
+                  alt={settings.profile?.nickname || '头像'}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              ) : (
+                <User size={16} color="var(--mh-accent)" />
+              )}
             </div>
-            <div>
-              <div style={{ fontSize: 16, fontWeight: 600, color: '#fffdf8' }}>我的 · 个人中心与全部设置</div>
-              <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>曲库档案 · 黑金主题调试 · 音频与系统</div>
+            <div style={{ minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: 15.5,
+                  fontWeight: 600,
+                  color: '#fffdf8',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {settings.profile?.nickname ? `${settings.profile.nickname} · 个人中心` : '我的 · 个人中心与全部设置'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                {settings.profile?.signature || '曲库档案 · 黑金主题调试 · 音频与系统'}
+              </div>
             </div>
           </div>
           <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
@@ -211,6 +274,198 @@ export const MeCenterDrawer: React.FC = () => {
           {/* TAB 1: PROFILE, STATS, LIBRARY & MULTI-PLATFORM ACCOUNTS */}
           {tab === 'profile' && (
             <>
+              {/* Personal Profile Card: Managed Circular Avatar + Inline Nickname/Signature */}
+              <div
+                data-testid="me-profile-card"
+                style={{
+                  padding: 13,
+                  borderRadius: 16,
+                  background: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.11), rgba(255,255,255,0.03))',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <input
+                  ref={avatarFileInputRef}
+                  data-testid="me-profile-avatar-file-input"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/bmp"
+                  style={{ display: 'none' }}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                      if (typeof reader.result === 'string') {
+                        setCropImageSrc(reader.result);
+                      }
+                    };
+                    reader.readAsDataURL(file);
+                  }}
+                />
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                  <button
+                    type="button"
+                    data-testid="me-profile-avatar-btn"
+                    onClick={() => avatarFileInputRef.current?.click()}
+                    title="点击更换并裁剪个人头像"
+                    style={{
+                      position: 'relative',
+                      width: 58,
+                      height: 58,
+                      borderRadius: '50%',
+                      padding: 0,
+                      border: '2px solid rgba(var(--mh-accent-rgb), 0.65)',
+                      background: 'rgba(12, 10, 8, 0.72)',
+                      boxShadow: '0 0 20px rgba(var(--mh-accent-rgb), 0.24)',
+                      overflow: 'hidden',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                    }}
+                  >
+                    {userAvatarUrl ? (
+                      <img
+                        data-testid="me-profile-avatar-img"
+                        src={userAvatarUrl}
+                        alt={settings.profile?.nickname || '用户头像'}
+                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                      />
+                    ) : (
+                      <User size={24} color="var(--mh-accent)" />
+                    )}
+                    <span
+                      style={{
+                        position: 'absolute',
+                        bottom: 0,
+                        left: 0,
+                        right: 0,
+                        height: 18,
+                        background: 'rgba(0, 0, 0, 0.62)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                      }}
+                    >
+                      <Camera size={11} color="#fffdf8" />
+                    </span>
+                  </button>
+
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        data-testid="me-profile-nickname-input"
+                        type="text"
+                        maxLength={24}
+                        value={nicknameInput}
+                        onChange={(e) => setNicknameInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            void updateUserProfile({ nickname: nicknameInput, signature: signatureInput });
+                          }
+                        }}
+                        placeholder="设置你的星港昵称（1–24 字）"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          padding: '5px 9px',
+                          borderRadius: 9,
+                          background: 'rgba(0,0,0,0.34)',
+                          border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                          color: '#fffdf8',
+                          fontSize: 12.5,
+                          fontWeight: 500,
+                        }}
+                      />
+                      <span style={{ fontSize: 10, color: 'var(--mh-mist)', flexShrink: 0 }}>
+                        {Array.from(nicknameInput).length}/24
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <input
+                        data-testid="me-profile-signature-input"
+                        type="text"
+                        maxLength={48}
+                        value={signatureInput}
+                        onChange={(e) => setSignatureInput(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            void updateUserProfile({ nickname: nicknameInput, signature: signatureInput });
+                          }
+                        }}
+                        placeholder="写一句个性听歌签名…"
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          padding: '4px 9px',
+                          borderRadius: 9,
+                          background: 'rgba(0,0,0,0.28)',
+                          border: '1px solid rgba(255,255,255,0.14)',
+                          color: 'rgba(240,234,224,0.9)',
+                          fontSize: 11.5,
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11, padding: '4px 8px' }}
+                      onClick={() => avatarFileInputRef.current?.click()}
+                    >
+                      <Camera size={11} /> 换头像
+                    </button>
+                    {userAvatarUrl && (
+                      <button
+                        type="button"
+                        data-testid="me-profile-clear-avatar-btn"
+                        className="mh-btn mh-btn-ghost"
+                        style={{ fontSize: 11, padding: '4px 8px', color: 'var(--mh-mist)' }}
+                        onClick={() => void clearUserAvatar()}
+                      >
+                        <RotateCcw size={11} /> 恢复默认
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="me-profile-import-provider-btn"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11, padding: '4px 8px' }}
+                      disabled={importingProviderProfile}
+                      onClick={async () => {
+                        setImportingProviderProfile(true);
+                        try {
+                          await importProfileFromProvider();
+                        } finally {
+                          setImportingProviderProfile(false);
+                        }
+                      }}
+                      title="从当前已登录的网易云/酷狗/QQ/汽水音乐账号一键同步昵称与头像"
+                    >
+                      <Download size={11} /> {importingProviderProfile ? '导入中…' : '导入平台资料'}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="me-profile-save-btn"
+                    className="mh-btn mh-btn-gold"
+                    style={{ fontSize: 11.5, padding: '4px 12px' }}
+                    onClick={() => void updateUserProfile({ nickname: nicknameInput, signature: signatureInput })}
+                  >
+                    <Check size={12} /> 保存名片
+                  </button>
+                </div>
+              </div>
+
               <div
                 style={{
                   display: 'grid',
@@ -1014,12 +1269,245 @@ export const MeCenterDrawer: React.FC = () => {
                 )}
               </div>
 
+              {/* Version & Online Auto-Update Card (MeloUpdater v2.2.0) */}
+              <div
+                data-testid="me-updater-card"
+                style={{
+                  borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.18)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 9,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldCheck size={14} color="var(--mh-accent)" />
+                    版本与在线更新
+                  </div>
+                  <span
+                    data-testid="me-updater-flavor-badge"
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                      color: 'var(--mh-accent-soft)',
+                    }}
+                  >
+                    {FLAVOR_BADGE[updaterState?.flavor ?? 'dev']}
+                  </span>
+                </div>
+
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 12,
+                    background: 'rgba(255,255,255,0.035)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 }}>
+                    <span style={{ color: '#fffdf8', fontWeight: 500 }}>
+                      当前版本：{updaterState?.currentDisplayVersion || APP_VERSION}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                      {updaterState?.lastCheckedAt
+                        ? `上次检查：${new Date(updaterState.lastCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                        : '尚未检查'}
+                    </span>
+                  </div>
+
+                  {/* Stable / Beta Channel Switcher */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>更新通道</span>
+                    <div style={{ display: 'flex', gap: 5 }}>
+                      <button
+                        type="button"
+                        data-testid="updater-channel-stable"
+                        className={`mh-btn ${updaterCfg.channel === 'stable' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => void updateUpdaterSettings({ channel: 'stable' })}
+                      >
+                        正式版 (Stable)
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="updater-channel-beta"
+                        className={`mh-btn ${updaterCfg.channel === 'beta' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => void updateUpdaterSettings({ channel: 'beta' })}
+                      >
+                        公测版 (Beta)
+                      </button>
+                    </div>
+                  </div>
+
+                  <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={updaterCfg.autoCheckOnStartup !== false}
+                      onChange={(e) => void updateUpdaterSettings({ autoCheckOnStartup: e.target.checked })}
+                    />
+                    启动 8 秒后静默检查更新（不打扰听歌）
+                  </label>
+                  <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={updaterCfg.silentInstall !== false}
+                      onChange={(e) => void updateUpdaterSettings({ silentInstall: e.target.checked })}
+                    />
+                    NSIS 安装版升级时使用静默覆盖安装
+                  </label>
+
+                  {/* Advanced: Custom Mirror Feed URL */}
+                  <div>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11, padding: '2px 4px', color: 'var(--mh-mist)' }}
+                      onClick={() => setShowCustomFeed((v) => !v)}
+                    >
+                      {showCustomFeed ? '▾ 收起自定义更新源' : '▸ 高级：自定义更新源 URL（内网/自建镜像）'}
+                    </button>
+                    {showCustomFeed && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                        <textarea
+                          data-testid="updater-custom-feed-input"
+                          rows={2}
+                          value={customFeedInput}
+                          onChange={(e) => setCustomFeedInput(e.target.value)}
+                          placeholder="每行一个 HTTPS 更新源 URL（如 https://releases.example.com/latest/update-manifest.json）"
+                          style={{
+                            width: '100%',
+                            padding: 7,
+                            borderRadius: 9,
+                            background: 'rgba(0,0,0,0.34)',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                            color: '#fffdf8',
+                            fontSize: 11,
+                            resize: 'vertical',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="updater-save-feeds-btn"
+                          className="mh-btn"
+                          style={{ fontSize: 11, alignSelf: 'flex-end', padding: '4px 10px' }}
+                          onClick={async () => {
+                            const urls = customFeedInput
+                              .split(/\r?\n/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            await updateUpdaterSettings({ customFeedUrls: urls });
+                            pushToast('已保存自定义更新源配置', 'success');
+                          }}
+                        >
+                          保存更新源
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Status summary & Primary CTA */}
+                  {updaterState?.status === 'downloading' && updaterState.progress && (
+                    <div style={{ fontSize: 11.5, color: 'var(--mh-accent)' }}>
+                      正在下载新版本：{updaterState.progress.percent}%（点击下方查看详情）
+                    </div>
+                  )}
+                  {updaterState?.status === 'error' && updaterState.error && (
+                    <div style={{ fontSize: 11, color: '#ffb4b4' }}>{updaterState.error}</div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                    {updaterState?.status === 'ready_to_install' ? (
+                      <button
+                        type="button"
+                        data-testid="updater-install-btn"
+                        className="mh-btn mh-btn-gold"
+                        style={{ flex: 1, fontSize: 12 }}
+                        onClick={() => void installUpdateAndRestart()}
+                      >
+                        <RotateCw size={13} /> 立即重启完成更新 ({updaterState.availableRelease?.displayVersion})
+                      </button>
+                    ) : updaterState?.status === 'available' && updaterState.availableRelease ? (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="updater-open-modal-btn"
+                          className="mh-btn mh-btn-gold"
+                          style={{ flex: 1, fontSize: 12 }}
+                          onClick={() => setUpdateModalOpen(true)}
+                        >
+                          <Download size={13} /> 一键下载更新 ({updaterState.availableRelease.displayVersion})
+                        </button>
+                        {!updaterState.availableRelease.forceUpdate && (
+                          <button
+                            type="button"
+                            className="mh-btn mh-btn-ghost"
+                            style={{ fontSize: 11 }}
+                            onClick={() => void skipAvailableUpdate()}
+                          >
+                            跳过
+                          </button>
+                        )}
+                      </>
+                    ) : updaterState?.status === 'downloading' || updaterState?.status === 'verifying' ? (
+                      <button
+                        type="button"
+                        className="mh-btn mh-btn-gold"
+                        style={{ flex: 1, fontSize: 12 }}
+                        onClick={() => setUpdateModalOpen(true)}
+                      >
+                        查看下载进度 ({updaterState.progress?.percent ?? 0}%)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="updater-check-btn"
+                        className="mh-btn mh-btn-gold"
+                        style={{ flex: 1, fontSize: 12 }}
+                        disabled={updaterState?.status === 'checking'}
+                        onClick={() => void checkForUpdates({ manual: true })}
+                      >
+                        <RefreshCw size={13} />{' '}
+                        {updaterState?.status === 'checking' ? '正在检查更新…' : '检查更新'}
+                      </button>
+                    )}
+                    {updaterState?.status === 'available' && (
+                      <button
+                        type="button"
+                        className="mh-btn"
+                        style={{ fontSize: 11.5 }}
+                        onClick={() => void downloadUpdate()}
+                      >
+                        后台下载
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               {/* Open-Source Licenses & Attribution (Bottom of Settings) */}
               <OpenSourceNoticesCard />
             </>
           )}
         </div>
       </div>
+
+      {/* 1:1 Circular Avatar Cropper Modal */}
+      <AvatarCropModal
+        imageSrc={cropImageSrc}
+        onCancel={() => setCropImageSrc(null)}
+        onConfirm={async (croppedDataUrl) => {
+          const ok = await saveUserAvatarDataUrl(croppedDataUrl);
+          if (ok) setCropImageSrc(null);
+        }}
+      />
     </MeloGlass>
   );
 };
