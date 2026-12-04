@@ -2,8 +2,13 @@ node_modules/
 dist/
 release/
 build/koffi-res/
+build/stage-app/
+build/electron-builder.json
+build/installer-safe.nsh
 .qa-userdata/
 *.tsbuildinfo
 *.log
+*.pem
+*.key
 .DS_Store
 Thumbs.db
