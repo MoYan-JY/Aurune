@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { collectAppPatchEntries } from './app-patch-builder.mjs';
 
+const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
@@ -111,6 +114,7 @@ async function main() {
   const nsis = pickArtifact(/^MeloHarbor-Setup-.*\.exe$/i, /^MeloHarbor-Setup-.*\.exe$/i);
   const portableExe = pickArtifact(/^MeloHarbor-.*-Portable\.exe$/i, /^MeloHarbor-.*-Portable\.exe$/i);
   const portableZip = pickArtifact(/^MeloHarbor-.*-Windows-Portable\.zip$/i, /^MeloHarbor-.*-Windows-Portable\.zip$/i);
+  const appPatchZip = pickArtifact(/^MeloHarbor-AppPatch-.*\.zip$/i, /^MeloHarbor-AppPatch-.*\.zip$/i);
 
   const artifacts = {};
   for (const [kind, item] of [
@@ -127,6 +131,35 @@ async function main() {
       urls: opts.baseUrls.map((base) => `${base}/${encodeURIComponent(item.name)}`),
     };
     console.log(`[manifest] ${kind}: ${item.name} (${(item.size / 1024 / 1024).toFixed(2)} MB) SHA256=${sha256.slice(0, 16)}...`);
+  }
+
+  // Attach compact file-level delta patch metadata if AppPatch ZIP & win-unpacked exist
+  const unpackedDir = path.join(opts.releaseDir, 'win-unpacked');
+  if (appPatchZip && fs.existsSync(unpackedDir)) {
+    const patchSha256 = await sha256File(appPatchZip.full);
+    const patchMeta = collectAppPatchEntries(unpackedDir);
+    let electronVersion = '';
+    try {
+      electronVersion = require(require.resolve('electron/package.json')).version;
+    } catch {
+      const verFile = path.join(unpackedDir, 'version');
+      if (fs.existsSync(verFile)) electronVersion = fs.readFileSync(verFile, 'utf8').trim();
+    }
+    if (electronVersion && patchMeta.files.length > 0) {
+      artifacts.app_patch = {
+        fileName: appPatchZip.name,
+        size: appPatchZip.size,
+        sha256: patchSha256,
+        urls: opts.baseUrls.map((base) => `${base}/${encodeURIComponent(appPatchZip.name)}`),
+        electronVersion,
+        koffiSha256: patchMeta.koffiSha256,
+        files: patchMeta.files,
+        managedDirs: patchMeta.managedDirs,
+      };
+      console.log(
+        `[manifest] app_patch: ${appPatchZip.name} (${(appPatchZip.size / 1024 / 1024).toFixed(2)} MB, ${patchMeta.files.length} files, Electron ${electronVersion}) SHA256=${patchSha256.slice(0, 16)}...`
+      );
+    }
   }
 
   if (Object.keys(artifacts).length === 0) {

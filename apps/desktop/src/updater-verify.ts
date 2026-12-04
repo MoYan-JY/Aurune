@@ -4,10 +4,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type {
+  UpdateAppPatchArtifact,
   UpdateArtifact,
   UpdateChannel,
   UpdateChannelRelease,
   UpdateManifest,
+  UpdatePatchFileEntry,
 } from '@meloharbor/shared';
 
 /**
@@ -184,6 +186,101 @@ function validateArtifact(art: unknown, allowLoopbackHttp: boolean, label: strin
   return { fileName, size, sha256, urls };
 }
 
+const ALLOWED_PATCH_EXACT_PATHS = new Set([
+  'LICENSE',
+  'THIRD-PARTY-LICENSES.txt',
+  'NOTICE',
+  'DISCLAIMER.md',
+  'resources/app.asar',
+  'resources/LICENSE',
+]);
+
+const ALLOWED_PATCH_PREFIXES = ['resources/core-service/', 'resources/renderer/'] as const;
+const ALLOWED_MANAGED_DIRS = new Set(['resources/renderer', 'resources/core-service']);
+
+/**
+ * Strictly validates a POSIX relative path inside an `app_patch` delta archive.
+ * ONLY permits app-layer code and legal/compliance files — NEVER native binaries, EXEs, DLLs, or path traversal.
+ */
+export function isSafePatchRelativePath(relPath: string): boolean {
+  const s = String(relPath || '');
+  if (!s || s.startsWith('/') || s.endsWith('/') || s.includes('\\') || s.includes(':')) return false;
+  const segments = s.split('/');
+  if (segments.length === 0 || segments.length > 8) return false;
+  for (const seg of segments) {
+    if (!isSafeSingleSegmentFileName(seg)) return false;
+  }
+  if (ALLOWED_PATCH_EXACT_PATHS.has(s)) return true;
+  return ALLOWED_PATCH_PREFIXES.some((prefix) => s.startsWith(prefix));
+}
+
+export function isSafeManagedPatchDir(dirRel: string): boolean {
+  return ALLOWED_MANAGED_DIRS.has(String(dirRel || ''));
+}
+
+function validateAppPatchArtifact(
+  art: unknown,
+  allowLoopbackHttp: boolean,
+  label: string
+): UpdateAppPatchArtifact {
+  const base = validateArtifact(art, allowLoopbackHttp, label);
+  const a = art as Record<string, unknown>;
+  const electronVersion = String(a.electronVersion ?? '').trim();
+  if (!parseSemVer(electronVersion)) {
+    throw new Error(`Invalid app_patch electronVersion (${label}): ${electronVersion}`);
+  }
+  let koffiSha256: string | undefined;
+  if (a.koffiSha256 !== undefined && a.koffiSha256 !== null && String(a.koffiSha256).trim() !== '') {
+    koffiSha256 = String(a.koffiSha256).trim().toUpperCase();
+    if (!/^[A-F0-9]{64}$/.test(koffiSha256)) {
+      throw new Error(`Invalid app_patch koffiSha256 (${label})`);
+    }
+  }
+  if (!Array.isArray(a.files) || a.files.length === 0 || a.files.length > 2000) {
+    throw new Error(`Invalid app_patch files list (${label})`);
+  }
+  const seenPaths = new Set<string>();
+  const files: UpdatePatchFileEntry[] = [];
+  for (const rawEntry of a.files) {
+    if (!rawEntry || typeof rawEntry !== 'object') {
+      throw new Error(`Invalid app_patch file entry (${label})`);
+    }
+    const e = rawEntry as Record<string, unknown>;
+    const relPath = String(e.path ?? '');
+    if (!isSafePatchRelativePath(relPath) || seenPaths.has(relPath)) {
+      throw new Error(`Disallowed or duplicate app_patch file path (${label}): ${relPath}`);
+    }
+    seenPaths.add(relPath);
+    const size = Number(e.size);
+    if (!Number.isFinite(size) || size < 0 || !Number.isInteger(size)) {
+      throw new Error(`Invalid app_patch file size (${label}): ${relPath}`);
+    }
+    const sha256 = String(e.sha256 ?? '').trim().toUpperCase();
+    if (!/^[A-F0-9]{64}$/.test(sha256)) {
+      throw new Error(`Invalid app_patch file sha256 (${label}): ${relPath}`);
+    }
+    files.push({ path: relPath, size, sha256 });
+  }
+  let managedDirs: string[] | undefined;
+  if (Array.isArray(a.managedDirs)) {
+    managedDirs = [];
+    for (const d of a.managedDirs) {
+      const ds = String(d ?? '').trim();
+      if (!isSafeManagedPatchDir(ds)) {
+        throw new Error(`Disallowed app_patch managedDir (${label}): ${ds}`);
+      }
+      if (!managedDirs.includes(ds)) managedDirs.push(ds);
+    }
+  }
+  return {
+    ...base,
+    electronVersion,
+    koffiSha256,
+    files,
+    managedDirs,
+  };
+}
+
 function validateChannelRelease(
   rel: unknown,
   allowLoopbackHttp: boolean,
@@ -218,6 +315,13 @@ function validateChannelRelease(
     if (rawArtifacts[kind]) {
       artifacts[kind] = validateArtifact(rawArtifacts[kind], allowLoopbackHttp, `${channelName}.${kind}`);
     }
+  }
+  if (rawArtifacts.app_patch) {
+    artifacts.app_patch = validateAppPatchArtifact(
+      rawArtifacts.app_patch,
+      allowLoopbackHttp,
+      `${channelName}.app_patch`
+    );
   }
   if (Object.keys(artifacts).length === 0) {
     throw new Error(`Channel ${channelName} has no valid artifacts`);

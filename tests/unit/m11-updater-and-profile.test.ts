@@ -15,6 +15,7 @@ import {
   compareSemVer,
   computeFileSha256,
   isAllowedUpdateUrl,
+  isSafePatchRelativePath,
   isSafeSingleSegmentFileName,
   parseAndValidateManifest,
   selectChannelRelease,
@@ -22,9 +23,11 @@ import {
   verifyManifestSignature,
 } from '../../apps/desktop/src/updater-verify.js';
 import {
+  buildAppPatchSwapScript,
   buildNsisUpgradeWatchdogScript,
   buildPortableExeSwapScript,
   buildPortableZipSwapScript,
+  computeAppPatchPlan,
   detectInstallFlavor,
   parseUpdatedFromArgs,
 } from '../../apps/desktop/src/updater-install.js';
@@ -478,5 +481,220 @@ describe('M11 MeloUpdater Security, Failover, Resume & User Profile', () => {
     expect(serialized).not.toContain('avatarPath');
     expect(serialized).not.toContain('"profile"');
     db.close();
+  });
+
+  it('supports file-level delta app_patch diffing, security path whitelist, swap script rollback, and automatic full-package fallback', async () => {
+    // 1. Patch relative path whitelist: ONLY app-layer code & legal docs allowed
+    expect(isSafePatchRelativePath('resources/app.asar')).toBe(true);
+    expect(isSafePatchRelativePath('resources/core-service/index.mjs')).toBe(true);
+    expect(isSafePatchRelativePath('resources/renderer/assets/index-new.js')).toBe(true);
+    expect(isSafePatchRelativePath('LICENSE')).toBe(true);
+    expect(isSafePatchRelativePath('MeloHarbor.exe')).toBe(false);
+    expect(isSafePatchRelativePath('ffmpeg.dll')).toBe(false);
+    expect(isSafePatchRelativePath('resources/koffi/win32_x64/koffi.node')).toBe(false);
+    expect(isSafePatchRelativePath('../evil.js')).toBe(false);
+    expect(isSafePatchRelativePath('resources/renderer/../../evil.js')).toBe(false);
+
+    // 2. Simulate an installed app directory on disk
+    const installDir = makeTempDir('mh-delta-install-');
+    fs.mkdirSync(path.join(installDir, 'resources', 'core-service'), { recursive: true });
+    fs.mkdirSync(path.join(installDir, 'resources', 'renderer', 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(installDir, 'resources', 'koffi', 'win32_x64'), { recursive: true });
+    fs.mkdirSync(path.join(installDir, 'MySongs'), { recursive: true });
+
+    const unchangedCore = Buffer.from('console.log("unchanged-core");', 'utf8');
+    const unchangedLicense = Buffer.from('GPL-3.0', 'utf8');
+    const oldAsar = Buffer.from('OLD_ASAR_V220', 'utf8');
+    const newAsar = Buffer.from('NEW_ASAR_V221', 'utf8');
+    const newRendererJs = Buffer.from('console.log("new-renderer-v221");', 'utf8');
+    const koffiBytes = Buffer.from('FAKE_KOFFI_BINARY_V340', 'utf8');
+
+    fs.writeFileSync(path.join(installDir, 'MeloHarbor.exe'), 'ELECTRON_HOST');
+    fs.writeFileSync(path.join(installDir, 'LICENSE'), unchangedLicense);
+    fs.writeFileSync(path.join(installDir, 'resources', 'app.asar'), oldAsar);
+    fs.writeFileSync(path.join(installDir, 'resources', 'core-service', 'index.mjs'), unchangedCore);
+    fs.writeFileSync(path.join(installDir, 'resources', 'renderer', 'assets', 'index-OLDHASH.js'), 'OLD_BUNDLE');
+    fs.writeFileSync(path.join(installDir, 'resources', 'koffi', 'win32_x64', 'koffi.node'), koffiBytes);
+    fs.writeFileSync(path.join(installDir, 'MySongs', 'user-track.flac'), 'USER_MUSIC');
+
+    const sha = (b: Buffer) => crypto.createHash('sha256').update(b).digest('hex').toUpperCase();
+    const patchBytes = Buffer.from('COMPACT_PATCH_ZIP_BYTES', 'utf8');
+    const fullBytes = Buffer.from('FULL_INSTALLER_BYTES_93MB_SIM', 'utf8');
+
+    const patchArtifact = {
+      fileName: 'MeloHarbor-AppPatch-v2.2.1.zip',
+      size: patchBytes.length,
+      sha256: sha(patchBytes),
+      urls: ['http://127.0.0.1:1/MeloHarbor-AppPatch-v2.2.1.zip'],
+      electronVersion: '36.9.5',
+      koffiSha256: sha(koffiBytes),
+      managedDirs: ['resources/renderer', 'resources/core-service'],
+      files: [
+        { path: 'LICENSE', size: unchangedLicense.length, sha256: sha(unchangedLicense) },
+        { path: 'resources/app.asar', size: newAsar.length, sha256: sha(newAsar) },
+        { path: 'resources/core-service/index.mjs', size: unchangedCore.length, sha256: sha(unchangedCore) },
+        { path: 'resources/renderer/assets/index-NEWHASH.js', size: newRendererJs.length, sha256: sha(newRendererJs) },
+      ],
+    };
+
+    // 3. Per-file SHA-256 diff plan: ONLY changed/new files updated; unchanged files skipped; old hashed chunk pruned; user files untouched!
+    const plan = await computeAppPatchPlan(installDir, patchArtifact);
+    expect(plan.totalFiles).toBe(4);
+    expect(plan.unchangedFiles.sort()).toEqual(['LICENSE', 'resources/core-service/index.mjs']);
+    expect(plan.changedFiles.sort()).toEqual([
+      'resources/app.asar',
+      'resources/renderer/assets/index-NEWHASH.js',
+    ]);
+    expect(plan.obsoleteFiles).toEqual(['resources/renderer/assets/index-OLDHASH.js']);
+
+    // 4. Delta swap script ONLY touches changedFiles & obsoleteFiles and includes backup/rollback logic
+    const swapPs1 = buildAppPatchSwapScript({
+      oldPid: 4242,
+      targetDir: installDir,
+      stagedRootDir: 'C:\\Temp\\stage',
+      backupDir: 'C:\\Temp\\backup',
+      exePath: path.join(installDir, 'MeloHarbor.exe'),
+      changedFiles: plan.changedFiles,
+      obsoleteFiles: plan.obsoleteFiles,
+      oldVersion: '2.2.0-beta.0',
+      cleanupTempDir: 'C:\\Temp\\patch-root',
+    });
+    expect(swapPs1).toContain('resources\\app.asar');
+    expect(swapPs1).toContain('resources\\renderer\\assets\\index-NEWHASH.js');
+    expect(swapPs1).toContain('resources\\renderer\\assets\\index-OLDHASH.js');
+    expect(swapPs1).not.toContain('core-service\\index.mjs');
+    expect(swapPs1).not.toContain('user-track.flac');
+    expect(swapPs1).toContain('$backupDir');
+    expect(swapPs1).toContain('$backedUp');
+
+    // 5. End-to-end MeloUpdaterController delta selection vs automatic full-package fallback
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519', {
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+
+    let manifestBytes = Buffer.alloc(0);
+    let manifestSig = '';
+    const { baseUrl } = await startHttpServer((req, res) => {
+      if (req.url === '/update-manifest.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(manifestBytes);
+        return;
+      }
+      if (req.url === '/update-manifest.sig') {
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
+        res.end(manifestSig);
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    const manifestObj: UpdateManifest = {
+      schemaVersion: 1,
+      generatedAt: new Date().toISOString(),
+      channels: {
+        stable: {
+          version: '2.2.1',
+          displayVersion: 'v2.2.1',
+          pubDate: new Date().toISOString(),
+          highlights: ['Delta patch update'],
+          changelogMarkdown: '## v2.2.1',
+          artifacts: {
+            nsis: {
+              fileName: 'MeloHarbor-Setup-v2.2.1.exe',
+              size: fullBytes.length,
+              sha256: sha(fullBytes),
+              urls: [`${baseUrl}/MeloHarbor-Setup-v2.2.1.exe`],
+            },
+            portable_exe: {
+              fileName: 'MeloHarbor-v2.2.1-Portable.exe',
+              size: fullBytes.length,
+              sha256: sha(fullBytes),
+              urls: [`${baseUrl}/MeloHarbor-v2.2.1-Portable.exe`],
+            },
+            app_patch: {
+              ...patchArtifact,
+              urls: [`${baseUrl}/MeloHarbor-AppPatch-v2.2.1.zip`],
+            },
+          },
+        },
+      },
+    };
+    manifestBytes = Buffer.from(JSON.stringify(manifestObj, null, 2), 'utf8');
+    manifestSig = crypto.sign(null, manifestBytes, privateKey).toString('base64');
+
+    const updatesDir = makeTempDir('mh-delta-cache-');
+    let cfg: UpdateSettings = { ...DEFAULT_UPDATE_SETTINGS, channel: 'stable' };
+
+    // Case A: NSIS install + matching Electron 36.9.5 + matching koffi.node -> selects delta_patch!
+    const deltaUpdater = new MeloUpdaterController({
+      currentVersion: '2.2.0-beta.0',
+      currentDisplayVersion: 'Beta v2.2.0',
+      currentElectronVersion: '36.9.5',
+      flavor: 'nsis',
+      execPath: path.join(installDir, 'MeloHarbor.exe'),
+      updatesDir,
+      publicKeyPem: publicKey,
+      defaultFeedUrls: [`${baseUrl}/update-manifest.json`],
+      getSettings: async () => ({ ...cfg }),
+      saveSettings: async (patch) => {
+        cfg = { ...cfg, ...patch };
+        return { ...cfg };
+      },
+    });
+    const deltaCheck = await deltaUpdater.checkForUpdates({ manual: true });
+    expect(deltaCheck.status).toBe('available');
+    expect(deltaCheck.updateMode).toBe('delta_patch');
+    expect(deltaCheck.selectedArtifact?.fileName).toBe('MeloHarbor-AppPatch-v2.2.1.zip');
+    expect(deltaCheck.deltaSummary).toEqual({
+      totalFiles: 4,
+      changedFiles: 2,
+      unchangedFiles: 2,
+      obsoleteFiles: 1,
+    });
+
+    // Case B: Electron major upgrade (36.9.5 -> 37.0.0) -> automatically falls back to full NSIS package!
+    const fallbackElectronUpdater = new MeloUpdaterController({
+      currentVersion: '2.2.0-beta.0',
+      currentDisplayVersion: 'Beta v2.2.0',
+      currentElectronVersion: '37.0.0',
+      flavor: 'nsis',
+      execPath: path.join(installDir, 'MeloHarbor.exe'),
+      updatesDir,
+      publicKeyPem: publicKey,
+      defaultFeedUrls: [`${baseUrl}/update-manifest.json`],
+      getSettings: async () => ({ ...cfg }),
+      saveSettings: async (patch) => {
+        cfg = { ...cfg, ...patch };
+        return { ...cfg };
+      },
+    });
+    const fbCheck = await fallbackElectronUpdater.checkForUpdates({ manual: true });
+    expect(fbCheck.status).toBe('available');
+    expect(fbCheck.updateMode).toBe('full_package');
+    expect(fbCheck.selectedArtifact?.fileName).toBe('MeloHarbor-Setup-v2.2.1.exe');
+
+    // Case C: Single-file Portable EXE -> automatically falls back to full portable_exe!
+    const fallbackPortableUpdater = new MeloUpdaterController({
+      currentVersion: '2.2.0-beta.0',
+      currentDisplayVersion: 'Beta v2.2.0',
+      currentElectronVersion: '36.9.5',
+      flavor: 'portable_exe',
+      execPath: path.join(installDir, 'MeloHarbor.exe'),
+      portableExecutableFile: path.join(installDir, 'MeloHarbor-Portable.exe'),
+      updatesDir,
+      publicKeyPem: publicKey,
+      defaultFeedUrls: [`${baseUrl}/update-manifest.json`],
+      getSettings: async () => ({ ...cfg }),
+      saveSettings: async (patch) => {
+        cfg = { ...cfg, ...patch };
+        return { ...cfg };
+      },
+    });
+    const fbPortable = await fallbackPortableUpdater.checkForUpdates({ manual: true });
+    expect(fbPortable.status).toBe('available');
+    expect(fbPortable.updateMode).toBe('full_package');
+    expect(fbPortable.selectedArtifact?.fileName).toBe('MeloHarbor-v2.2.1-Portable.exe');
   });
 });
