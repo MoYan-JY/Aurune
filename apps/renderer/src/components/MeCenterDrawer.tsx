@@ -750,7 +750,9 @@ export const MeCenterDrawer: React.FC = () => {
                     fontSize: 12,
                   }}
                 >
-                  <div style={{ fontWeight: 600, color: 'var(--mh-accent-soft)' }}>音栈 MeloHarbor v1.0 旗舰版</div>
+                  <div style={{ fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
+                    音栈 MeloHarbor {updaterState?.currentDisplayVersion || APP_VERSION}
+                  </div>
                   <div style={{ color: 'var(--mh-mist)' }}>版权归属：青岛萬视工坊传媒工作室</div>
                   <div style={{ color: 'var(--mh-text-muted)' }}>作者：MoYan</div>
                 </div>
