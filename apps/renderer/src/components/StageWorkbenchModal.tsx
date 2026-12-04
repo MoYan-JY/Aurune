@@ -11,9 +11,14 @@ import {
   X,
 } from 'lucide-react';
 import {
+  BUILTIN_BACKGROUND_LAYERS,
+  BUILTIN_LYRIC_LAYERS,
   DEFAULT_STAGE_MODE_TUNING,
   normalizeStageModeTuning,
+  type BackgroundLayerId,
+  type LyricLayerId,
   type ParsedLyrics,
+  type StageArchitecture,
   type StageModeTuning,
   type StageWeatherSignal,
   type StartidePreset,
@@ -183,10 +188,14 @@ export const StageWorkbenchModal: React.FC = () => {
   const [generatingTheme, setGeneratingTheme] = useState(false);
 
   const modes = useMemo(() => listRegisteredStageModes(), []);
+  const activeArch: StageArchitecture = visual.stageArchitecture || 'preset';
   const activeModeId: StartidePreset = visual.startidePreset;
+  const activeBgLayerId: BackgroundLayerId = visual.backgroundLayerId || 'bg_porcelain_fold';
+  const activeLyricLayerId: LyricLayerId = visual.lyricLayerId || 'lyric_diorama_ribbon';
+  const activeTuningKey = activeArch === 'layered_mix' ? `layered:${activeLyricLayerId}` : activeModeId;
   const savedTuning = useMemo(
-    () => normalizeStageModeTuning(visual.modeTunings?.[activeModeId]),
-    [visual.modeTunings, activeModeId]
+    () => normalizeStageModeTuning(visual.modeTunings?.[activeTuningKey]),
+    [visual.modeTunings, activeTuningKey]
   );
 
   const previewTuning = comparingA && snapshotA ? snapshotA : savedTuning;
@@ -236,7 +245,7 @@ export const StageWorkbenchModal: React.FC = () => {
     void updateVisualSettings({
       modeTunings: {
         ...(visual.modeTunings ?? {}),
-        [activeModeId]: nextTuning,
+        [activeTuningKey]: nextTuning,
       },
     });
   };
@@ -246,14 +255,17 @@ export const StageWorkbenchModal: React.FC = () => {
     void updateVisualSettings({
       modeTunings: {
         ...(visual.modeTunings ?? {}),
-        [activeModeId]: { ...DEFAULT_STAGE_MODE_TUNING },
+        [activeTuningKey]: { ...DEFAULT_STAGE_MODE_TUNING },
       },
     });
     pushToast('已重置当前舞台模式参数为默认平衡值', 'info');
   };
 
   const handleExportMeloScene = async () => {
-    const modeName = modes.find((m) => m.meta.id === activeModeId)?.meta.name ?? activeModeId;
+    const modeName =
+      activeArch === 'layered_mix'
+        ? `${BUILTIN_LYRIC_LAYERS.find((l) => l.id === activeLyricLayerId)?.shortName ?? activeLyricLayerId}×${BUILTIN_BACKGROUND_LAYERS.find((b) => b.id === activeBgLayerId)?.shortName ?? activeBgLayerId}`
+        : modes.find((m) => m.meta.id === activeModeId)?.meta.name ?? activeModeId;
     const res = await window.meloharbor.exportScenePack(
       `音栈·${modeName}调参方案`,
       `由视觉调参实验台导出（含 ${modeName} 精调参数与气象/副歌策略）`
@@ -376,6 +388,9 @@ export const StageWorkbenchModal: React.FC = () => {
             <StageHostCanvas
               surface="workbench"
               modeId={activeModeId}
+              stageArchitecture={activeArch}
+              backgroundLayerId={activeBgLayerId}
+              lyricLayerId={activeLyricLayerId}
               active={open}
               showLyrics={true}
               particlesEnabled={visual.particlesEnabled !== false}
@@ -387,6 +402,7 @@ export const StageWorkbenchModal: React.FC = () => {
               themeAccent={effectiveAccent}
               chorusActive={previewChorus}
               weatherSignal={previewWeather}
+              lyricSizePx={visual.lyricSize || 62}
               tuning={previewTuning}
               overrideLyrics={overrideLyrics}
               overrideTrack={overrideTrack}
@@ -439,12 +455,35 @@ export const StageWorkbenchModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Right: 19 Modes Picker + Fine Sliders + E1/E2/E3/T1.4 Toggles */}
+        {/* Right: Dual-Layer 8x11 & Classic 19-Mode Picker + Fine Sliders + E1/E2/E3/T1.4 Toggles */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontSize: 13, color: 'var(--mh-accent-soft)', fontWeight: 600 }}>
-              舞台引擎选择（共 {modes.length} 套）
-            </span>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                data-testid="workbench-arch-layered"
+                className={`mh-btn ${activeArch === 'layered_mix' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 11.5, padding: '5px 10px' }}
+                onClick={() => {
+                  setComparingA(false);
+                  void updateVisualSettings({ stageArchitecture: 'layered_mix' });
+                }}
+              >
+                ✦ 双层混搭 (8×11=88)
+              </button>
+              <button
+                type="button"
+                data-testid="workbench-arch-preset"
+                className={`mh-btn ${activeArch !== 'layered_mix' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 11.5, padding: '5px 10px' }}
+                onClick={() => {
+                  setComparingA(false);
+                  void updateVisualSettings({ stageArchitecture: 'preset' });
+                }}
+              >
+                经典预设 ({modes.length} 套)
+              </button>
+            </div>
             <button
               data-testid="workbench-close-btn"
               className="mh-btn mh-btn-ghost"
@@ -465,28 +504,100 @@ export const StageWorkbenchModal: React.FC = () => {
               gap: 14,
             }}
           >
-            {/* 19 Stage Mode Buttons */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-              {modes.map(({ meta }) => (
-                <button
-                  key={meta.id}
-                  data-testid={`workbench-mode-${meta.id}`}
-                  className={`mh-btn ${activeModeId === meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                  style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
-                  onClick={() => {
-                    setComparingA(false);
-                    void updateVisualSettings({ startidePreset: meta.id, particlesEnabled: true });
-                  }}
-                >
-                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {meta.name}
-                  </span>
-                  {meta.isNewInV15 && (
-                    <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
-                  )}
-                </button>
-              ))}
-            </div>
+            {activeArch === 'layered_mix' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div>
+                  <div style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600, marginBottom: 6 }}>
+                    歌词编舞层（11 套 · 含 4 套音栈独创）
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                    {BUILTIN_LYRIC_LAYERS.map((layer) => (
+                      <button
+                        key={layer.id}
+                        type="button"
+                        data-testid={`workbench-lyric-${layer.id}`}
+                        className={`mh-btn ${activeLyricLayerId === layer.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
+                        onClick={() => {
+                          setComparingA(false);
+                          void updateVisualSettings({
+                            stageArchitecture: 'layered_mix',
+                            lyricLayerId: layer.id,
+                          });
+                        }}
+                        title={layer.sub}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {layer.shortName}
+                        </span>
+                        {layer.isOriginal && (
+                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>独创</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div>
+                  <div style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600, marginBottom: 6 }}>
+                    背景材质层（8 套 · 含雨夜车窗独创）
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                    {BUILTIN_BACKGROUND_LAYERS.map((bg) => (
+                      <button
+                        key={bg.id}
+                        type="button"
+                        data-testid={`workbench-bg-${bg.id}`}
+                        className={`mh-btn ${activeBgLayerId === bg.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
+                        onClick={() => {
+                          setComparingA(false);
+                          void updateVisualSettings({
+                            stageArchitecture: 'layered_mix',
+                            backgroundLayerId: bg.id,
+                          });
+                        }}
+                        title={bg.sub}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {bg.shortName}
+                        </span>
+                        {bg.isOriginal && (
+                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>独创</span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            ) : (
+              /* 19 Classic Stage Mode Buttons */
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                {modes.map(({ meta }) => (
+                  <button
+                    key={meta.id}
+                    data-testid={`workbench-mode-${meta.id}`}
+                    className={`mh-btn ${activeModeId === meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                    style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
+                    onClick={() => {
+                      setComparingA(false);
+                      void updateVisualSettings({
+                        stageArchitecture: 'preset',
+                        startidePreset: meta.id,
+                        particlesEnabled: true,
+                      });
+                    }}
+                  >
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {meta.name}
+                    </span>
+                    {meta.isNewInV15 && (
+                      <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Per-Mode 6 Fine-Grained Sliders */}
             <div

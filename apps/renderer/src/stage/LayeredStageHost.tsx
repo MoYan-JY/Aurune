@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  DEFAULT_STAGE_MODE_TUNING,
   getBackgroundLayerMeta,
   type BackgroundLayerId,
   type LyricLayerId,
   type ParsedLyrics,
   type QualityTier,
+  type StageModeTuning,
   type StageSurfaceKind,
   type StageWeatherSignal,
   type StemEnergySnapshot,
@@ -37,6 +39,8 @@ export interface LayeredStageHostProps {
   weatherSignal: StageWeatherSignal | null;
   bpm?: number;
   camelotKey?: string | null;
+  lyricSizePx?: number;
+  tuning?: StageModeTuning;
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
 }
@@ -65,6 +69,8 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
   weatherSignal,
   bpm = 112,
   camelotKey = null,
+  lyricSizePx = 62,
+  tuning = DEFAULT_STAGE_MODE_TUNING,
   overrideLyrics = null,
   overrideTrack = null,
 }) => {
@@ -97,7 +103,11 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
 
   const bgMeta = getBackgroundLayerMeta(backgroundLayerId);
   const lightSurface = !transparentBg && Boolean(bgMeta.lightSurface);
-  const chorusEnergy = chorusActive ? 0.85 : 0.22;
+  const chorusEnergy = Math.min(1, (chorusActive ? 0.85 : 0.22) * Math.max(0.35, tuning.intensity));
+  const effectiveFontScale = Math.max(
+    0.65,
+    Math.min(2.4, (Math.max(28, lyricSizePx || 62) / 62) * (tuning.fontScale || 1))
+  );
 
   const remainingSec = Math.max(0, (clock.getDurationSec() || 0) - (clock.getTimeSec() || 0));
 
@@ -201,6 +211,10 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
         chorusEnergy={chorusEnergy}
         bpm={bpm}
         camelotKey={camelotKey}
+        fontScale={effectiveFontScale}
+        glowScale={tuning.glow}
+        blurScale={tuning.blur}
+        densityScale={tuning.density}
         surface={surface}
         overrideLyrics={overrideLyrics}
         overrideTrack={overrideTrack}

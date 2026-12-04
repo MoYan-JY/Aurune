@@ -152,20 +152,25 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.restore();
       }
 
+      const fsScale = p.fontScale ?? 1;
+      const glowScale = p.glowScale ?? 1;
+      const blurScale = p.blurScale ?? 1;
+
       // Curved arc ribbon for active heavy geometric sans characters
       const cx = width * 0.5;
-      const cy = height * 0.53;
+      const cy = height * 0.52;
       const baseSize = Math.round(
-        Math.min(54, Math.max(26, (width * 0.68) / Math.max(6, chars.length * 0.92))) *
+        Math.min(76, Math.max(36, (width * 0.76) / Math.max(6, chars.length * 0.88))) *
+          fsScale *
           (1 + beat * 0.035 + p.chorusEnergy * 0.06)
       );
       const exitRatio = prog > 0.86 ? (prog - 0.86) / 0.14 : 0;
-      const totalSpan = Math.min(width * 0.78, chars.length * baseSize * 1.06);
+      const totalSpan = Math.min(width * 0.84, chars.length * baseSize * 1.04);
       const stepX = totalSpan / Math.max(1, chars.length);
 
       ctx.save();
-      if (exitRatio > 0.05) {
-        ctx.filter = `blur(${(exitRatio * 7).toFixed(1)}px)`;
+      if (exitRatio > 0.05 && blurScale > 0.05) {
+        ctx.filter = `blur(${(exitRatio * 7 * blurScale).toFixed(1)}px)`;
         ctx.globalAlpha = Math.max(0.18, 1 - exitRatio * 0.82);
       }
 
@@ -190,12 +195,12 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.textBaseline = 'middle';
 
         if (activeHead || (lit && p.chorusEnergy > 0.45)) {
-          ctx.shadowColor = hexToRgba(coralGlow, 0.86);
-          ctx.shadowBlur = 24;
+          ctx.shadowColor = hexToRgba(coralGlow, Math.min(1, 0.86 * glowScale));
+          ctx.shadowBlur = 26 * glowScale;
           ctx.fillStyle = activeHead ? '#fff7f2' : ink.primary;
         } else if (lit) {
-          ctx.shadowColor = hexToRgba(coralGlow, 0.34);
-          ctx.shadowBlur = 10;
+          ctx.shadowColor = hexToRgba(coralGlow, Math.min(1, 0.34 * glowScale));
+          ctx.shadowBlur = 12 * glowScale;
           ctx.fillStyle = ink.primary;
         } else {
           ctx.shadowBlur = 0;
@@ -209,11 +214,11 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       // Translation / next line whisper underneath the curved ribbon
       const subText = sampled.translation || sampled.nextText;
       if (subText) {
-        ctx.font = `500 ${Math.round(Math.max(14, baseSize * 0.36))}px "Noto Sans SC", sans-serif`;
+        ctx.font = `500 ${Math.round(Math.max(18, baseSize * 0.36))}px "Noto Sans SC", sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = ink.secondary;
-        ctx.fillText(subText, cx, cy + 78, width * 0.72);
+        ctx.fillText(subText, cx, cy + Math.max(82, baseSize * 1.25), width * 0.78);
       }
 
       ctx.restore();

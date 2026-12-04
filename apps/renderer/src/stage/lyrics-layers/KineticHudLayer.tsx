@@ -102,7 +102,8 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
       const leadPart = text.slice(0, splitIdx);
       const climaxPart = text.slice(splitIdx);
 
-      const smallPx = Math.round(Math.min(26, Math.max(17, width * 0.019)));
+      const fsScale = p.fontScale ?? 1;
+      const smallPx = Math.round(Math.min(36, Math.max(22, width * 0.026)) * fsScale);
       const giantPx = Math.round(smallPx * (2.35 + p.chorusEnergy * 0.85 + beat * 0.25));
       const rgbShift = 2.2 + beat * 4.5 + p.chorusEnergy * 3.8;
 

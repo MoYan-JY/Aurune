@@ -24,6 +24,10 @@ export interface LyricLayerProps {
   chorusEnergy: number;
   bpm?: number;
   camelotKey?: string | null;
+  fontScale?: number;
+  glowScale?: number;
+  blurScale?: number;
+  densityScale?: number;
   surface: StageSurfaceKind;
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
