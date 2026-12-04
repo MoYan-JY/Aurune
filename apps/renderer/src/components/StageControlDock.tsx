@@ -276,11 +276,18 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               overflowY: 'auto',
               padding: 14,
               borderRadius: 22,
-              background: 'linear-gradient(165deg, rgba(18, 17, 22, 0.90) 0%, rgba(10, 10, 14, 0.94) 100%)',
-              backdropFilter: 'blur(24px) saturate(145%)',
-              WebkitBackdropFilter: 'blur(24px) saturate(145%)',
-              border: '1px solid rgba(var(--mh-accent-rgb), 0.44)',
-              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+              background: bgMeta.lightSurface
+                ? 'linear-gradient(155deg, rgba(52, 47, 58, 0.46) 0%, rgba(32, 29, 38, 0.38) 54%, rgba(24, 22, 30, 0.44) 100%)'
+                : 'linear-gradient(155deg, rgba(255, 255, 255, 0.11) 0%, rgba(22, 20, 28, 0.48) 54%, rgba(14, 13, 19, 0.56) 100%)',
+              backdropFilter: 'blur(30px) saturate(180%)',
+              WebkitBackdropFilter: 'blur(30px) saturate(180%)',
+              border: bgMeta.lightSurface
+                ? '1px solid rgba(255, 255, 255, 0.34)'
+                : '1px solid rgba(var(--mh-accent-rgb), 0.40)',
+              boxShadow: bgMeta.lightSurface
+                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 0 -1px 0 rgba(255, 255, 255, 0.12), 0 20px 52px rgba(0, 0, 0, 0.22)'
+                : 'inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 22px 58px rgba(0, 0, 0, 0.48)',
+              textShadow: bgMeta.lightSurface ? '0 1px 6px rgba(0, 0, 0, 0.34)' : 'none',
               transformOrigin: 'calc(100% - 14px) calc(100% + 36px)',
               transform: dockCollapsed
                 ? 'translateY(calc(50vh - 58px)) scale(0.36, 0.09) translate3d(16px, 0, 0)'
@@ -805,11 +812,17 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               gap: 8,
               padding: '8px 15px',
               borderRadius: 999,
-              background: 'rgba(14, 13, 17, 0.88)',
-              backdropFilter: 'blur(18px)',
-              WebkitBackdropFilter: 'blur(18px)',
-              border: '1px solid rgba(var(--mh-accent-rgb), 0.52)',
-              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.48)',
+              background: bgMeta.lightSurface
+                ? 'linear-gradient(155deg, rgba(46, 42, 52, 0.46), rgba(26, 24, 32, 0.40))'
+                : 'linear-gradient(155deg, rgba(255, 255, 255, 0.10), rgba(18, 17, 23, 0.52))',
+              backdropFilter: 'blur(24px) saturate(175%)',
+              WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+              border: bgMeta.lightSurface
+                ? '1px solid rgba(255, 255, 255, 0.34)'
+                : '1px solid rgba(var(--mh-accent-rgb), 0.46)',
+              boxShadow: bgMeta.lightSurface
+                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 12px 32px rgba(0, 0, 0, 0.18)'
+                : 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 14px 36px rgba(0, 0, 0, 0.40)',
               color: '#fffdf8',
               fontSize: 12,
               fontWeight: 600,
