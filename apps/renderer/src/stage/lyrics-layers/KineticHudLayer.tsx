@@ -24,6 +24,7 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
   useEffect(() => {
     let rafId = 0;
     let simSec = 0;
+    let hudAlpha = 1;
     let lastTs = performance.now();
 
     const renderFrame = (forcedSec?: number) => {
@@ -84,14 +85,24 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
       }
       ctx.restore();
 
-      // 2. Top-right poetic HUD tagline & telemetry readout
-      const tagline = POETIC_TAGLINES[Math.floor(t / 8) % POETIC_TAGLINES.length];
-      ctx.font = `500 12px "Noto Sans SC", monospace`;
-      ctx.textAlign = 'right';
-      ctx.fillStyle = hexToRgba(ink.primary, 0.72);
-      ctx.fillText(`// ${tagline}`, width - 44, 52);
-      ctx.fillStyle = hexToRgba(ink.accent, 0.82);
-      ctx.fillText(`BPM ${Math.round(p.bpm || 112)} · ENERGY ${Math.round((0.35 + p.chorusEnergy * 0.65) * 100)}%`, width - 44, 72);
+      // 2. Top-left poetic HUD tagline & telemetry readout (clears Cinema Dock & smoothly fades in 5s immersive mode)
+      const targetHudAlpha = p.chromeVisible === false ? 0 : 1;
+      hudAlpha =
+        forcedSec !== undefined
+          ? targetHudAlpha
+          : hudAlpha + (targetHudAlpha - hudAlpha) * (1 - Math.exp(-dt * 7.5));
+      if (hudAlpha > 0.01) {
+        const tagline = POETIC_TAGLINES[Math.floor(t / 8) % POETIC_TAGLINES.length];
+        ctx.save();
+        ctx.globalAlpha = hudAlpha;
+        ctx.font = `500 12px "Noto Sans SC", monospace`;
+        ctx.textAlign = 'left';
+        ctx.fillStyle = hexToRgba(ink.primary, 0.74);
+        ctx.fillText(`// ${tagline}`, 34, 80);
+        ctx.fillStyle = hexToRgba(ink.accent, 0.84);
+        ctx.fillText(`BPM ${Math.round(p.bpm || 112)} · ENERGY ${Math.round((0.35 + p.chorusEnergy * 0.65) * 100)}%`, 34, 98);
+        ctx.restore();
+      }
 
       if (!p.showLyrics) {
         ctx.restore();

@@ -26,7 +26,7 @@ export function isWebGL3DLyricsActive(visual: VisualSettings): boolean {
   return false;
 }
 
-export const StageBackdrop: React.FC = () => {
+export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVisible = true }) => {
   const page = usePlayerStore((s) => s.page);
   const visual = usePlayerStore((s) => s.settings.visual);
   const builtinAssets = usePlayerStore((s) => s.builtinAssets);
@@ -257,6 +257,7 @@ export const StageBackdrop: React.FC = () => {
           camelotKey={currentBeatGrid?.camelotKey || null}
           lyricSizePx={visual.lyricSize || 62}
           tuning={activeTuning}
+          chromeVisible={chromeVisible}
         />
       )}
     </div>

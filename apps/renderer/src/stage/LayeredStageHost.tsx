@@ -46,6 +46,7 @@ export interface LayeredStageHostProps {
   tuning?: StageModeTuning;
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
+  chromeVisible?: boolean;
 }
 
 /**
@@ -76,6 +77,7 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
   tuning = DEFAULT_STAGE_MODE_TUNING,
   overrideLyrics = null,
   overrideTrack = null,
+  chromeVisible = true,
 }) => {
   const [palette, setPalette] = useState<EditorialPaletteBundle>(DEFAULT_EDITORIAL_PALETTE);
   const [nextPalette, setNextPalette] = useState<EditorialPaletteBundle | null>(null);
@@ -221,6 +223,7 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
         surface={surface}
         overrideLyrics={overrideLyrics}
         overrideTrack={overrideTrack}
+        chromeVisible={chromeVisible}
         sampleStemEnergies={sampleStemEnergies}
         onPinWordNote={handlePinWordNote}
         onExportPoster={handleExportPoster}

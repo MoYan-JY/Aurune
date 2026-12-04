@@ -57,11 +57,15 @@ describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version 
     expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);
   });
 
-  it('uses calmed audio reactivity bounds for serene background particles', () => {
-    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeLessThanOrEqual(0.55);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeLessThanOrEqual(0.04);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeLessThanOrEqual(0.3);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeLessThanOrEqual(0.1);
+  it('uses balanced moderate audio reactivity bounds for musical yet non-chaotic background particles', () => {
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeGreaterThanOrEqual(0.6);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeLessThanOrEqual(0.85);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeGreaterThanOrEqual(0.05);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeLessThanOrEqual(0.085);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeGreaterThanOrEqual(0.35);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeLessThanOrEqual(0.55);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeGreaterThanOrEqual(0.09);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeLessThanOrEqual(0.16);
   });
 
   it('produces smooth mechanical escapement overshoot-and-recoil curve for clockwork gears', () => {
@@ -234,11 +238,29 @@ describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version 
           title: '红色高跟鞋',
           artist: '蔡健雅',
         }),
+        // 35-second clip edition -> MUST be filtered out!
+        makeTrack({
+          trackId: 'kugou:kg_35s_clip',
+          source: 'kugou',
+          nativeId: 'kg_35s_clip',
+          title: '红色高跟鞋 (35秒片段)',
+          artist: '蔡健雅',
+          durationMs: 35_000,
+        }),
         // Free Live full version -> MUST be included!
         makeTrack({
           trackId: 'kugou:kg_live_free',
           source: 'kugou',
           nativeId: 'kg_live_free',
+          title: '红色高跟鞋 (Live)',
+          artist: '蔡健雅',
+          durationMs: 224_000,
+        }),
+        // Duplicate same-provider Live edition -> MUST be deduplicated!
+        makeTrack({
+          trackId: 'kugou:kg_live_free_dup',
+          source: 'kugou',
+          nativeId: 'kg_live_free_dup',
           title: '红色高跟鞋 (Live)',
           artist: '蔡健雅',
           durationMs: 224_000,

@@ -847,7 +847,7 @@ function registerIpcHandlers(): void {
     }
   });
 
-  ipcMain.on('overlay:command', (_ev, cmd: string) => {
+  ipcMain.on('overlay:command', (_ev, cmd: string, value?: number) => {
     if (cmd === 'showMain') {
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.show();
@@ -868,7 +868,7 @@ function registerIpcHandlers(): void {
       applyDesktopLyricsLock(!desktopLyricsLocked);
       return;
     }
-    broadcastToMain('playback:command', { command: cmd });
+    broadcastToMain('playback:command', { command: cmd, value });
   });
 
   ipcMain.on('native:updateSmtc', (_ev, payload: SmtcTrackPayload) => {

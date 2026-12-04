@@ -34,6 +34,7 @@ export interface LyricLayerProps {
   surface: StageSurfaceKind;
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
+  chromeVisible?: boolean;
   sampleStemEnergies: () => StemEnergySnapshot;
   onPinWordNote?: (excerpt: string, timestampSec: number) => void;
   onExportPoster?: (dataUrl: string) => void;

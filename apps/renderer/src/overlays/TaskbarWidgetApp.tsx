@@ -1,9 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Disc, Pause, Play } from 'lucide-react';
 import type { MiniCapsuleState } from '@meloharbor/shared';
+
+function formatMiniTime(sec: number): string {
+  const s = Math.max(0, Math.floor(sec || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
 
 /**
  * Bottom Windows Taskbar Floating Lyrics Widget (#taskbar-widget):
@@ -22,6 +27,11 @@ export const TaskbarWidgetApp: React.FC = () => {
     currentLyric: '音栈 · 空间声场',
   });
   const [hovered, setHovered] = useState(false);
+  const [seekHovered, setSeekHovered] = useState(false);
+  const [dragRatio, setDragRatio] = useState<number | null>(null);
+  const seekBarRef = useRef<HTMLDivElement | null>(null);
+  const draggingRef = useRef(false);
+  const pointerInsideSeekRef = useRef(false);
   const [isLightTheme, setIsLightTheme] = useState<boolean>(() =>
     typeof window !== 'undefined' && window.matchMedia
       ? window.matchMedia('(prefers-color-scheme: light)').matches
@@ -48,7 +58,22 @@ export const TaskbarWidgetApp: React.FC = () => {
     };
   }, []);
 
-  const pct = state.durationSec > 0 ? Math.min(100, (state.positionSec / state.durationSec) * 100) : 0;
+  const liveRatio = state.durationSec > 0 ? Math.max(0, Math.min(1, state.positionSec / state.durationSec)) : 0;
+  const activeRatio = dragRatio !== null ? dragRatio : liveRatio;
+  const pct = activeRatio * 100;
+
+  const ratioFromClientX = (clientX: number): number => {
+    const el = seekBarRef.current;
+    if (!el) return liveRatio;
+    const rect = el.getBoundingClientRect();
+    return Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+  };
+
+  const commitSeekRatio = (ratio: number) => {
+    if (state.durationSec <= 0) return;
+    const targetSec = Math.max(0, Math.min(state.durationSec, ratio * state.durationSec));
+    window.meloharbor.sendPlaybackCommandFromOverlay('seek', targetSec);
+  };
 
   // Dual-mode adaptive contrast: crisp on both light/silver AND dark/colored Windows taskbars
   const primaryColor = isLightTheme ? '#141418' : '#ffffff';
@@ -106,29 +131,109 @@ export const TaskbarWidgetApp: React.FC = () => {
           overflow: 'hidden',
         }}
       >
-        {/* Ultra-thin hairline gold progress indicator along bottom edge */}
+        {/* Interactive Draggable Bottom Seek Progress Bar (expands smoothly on hover/drag!) */}
         <div
+          ref={seekBarRef}
+          data-testid="taskbar-widget-seek"
+          className="app-no-drag"
+          title={
+            state.durationSec > 0
+              ? `拖动或点击调节进度 (${formatMiniTime(activeRatio * state.durationSec)} / ${formatMiniTime(state.durationSec)})`
+              : '播放歌曲后可拖动进度'
+          }
+          onMouseEnter={() => {
+            pointerInsideSeekRef.current = true;
+            setSeekHovered(true);
+          }}
+          onMouseLeave={() => {
+            pointerInsideSeekRef.current = false;
+            if (!draggingRef.current) setSeekHovered(false);
+          }}
+          onPointerDown={(e) => {
+            if (state.durationSec <= 0) return;
+            e.stopPropagation();
+            draggingRef.current = true;
+            e.currentTarget.setPointerCapture(e.pointerId);
+            const r = ratioFromClientX(e.clientX);
+            setDragRatio(r);
+          }}
+          onPointerMove={(e) => {
+            if (!draggingRef.current) return;
+            e.stopPropagation();
+            const r = ratioFromClientX(e.clientX);
+            setDragRatio(r);
+          }}
+          onPointerUp={(e) => {
+            if (!draggingRef.current) return;
+            e.stopPropagation();
+            draggingRef.current = false;
+            try {
+              e.currentTarget.releasePointerCapture(e.pointerId);
+            } catch {
+              // ignore release errors
+            }
+            const r = ratioFromClientX(e.clientX);
+            setDragRatio(null);
+            setSeekHovered(pointerInsideSeekRef.current);
+            commitSeekRatio(r);
+          }}
+          onPointerCancel={() => {
+            draggingRef.current = false;
+            setDragRatio(null);
+            setSeekHovered(pointerInsideSeekRef.current);
+          }}
+          onDoubleClick={(e) => e.stopPropagation()}
           style={{
             position: 'absolute',
             left: 8,
             right: 8,
             bottom: 0,
-            height: 1.5,
-            background: isLightTheme ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.12)',
-            borderRadius: 99,
-            overflow: 'hidden',
+            height: 9,
+            display: 'flex',
+            alignItems: 'flex-end',
+            paddingBottom: 1,
+            cursor: state.durationSec > 0 ? 'pointer' : 'default',
+            zIndex: 5,
           }}
         >
           <div
             style={{
-              width: `${pct}%`,
-              height: '100%',
-              background: isLightTheme
-                ? 'linear-gradient(90deg, #b8892d, #d4a64a)'
-                : 'linear-gradient(90deg, #e6c37a, #fff4d2)',
-              transition: 'width 240ms linear',
+              position: 'relative',
+              width: '100%',
+              height: seekHovered || dragRatio !== null ? 3.5 : 1.8,
+              background: isLightTheme ? 'rgba(0, 0, 0, 0.14)' : 'rgba(255, 255, 255, 0.16)',
+              borderRadius: 99,
+              transition: 'height 140ms ease',
             }}
-          />
+          >
+            <div
+              style={{
+                width: `${pct}%`,
+                height: '100%',
+                borderRadius: 99,
+                background: isLightTheme
+                  ? 'linear-gradient(90deg, #b8892d, #d4a64a)'
+                  : 'linear-gradient(90deg, #e6c37a, #fff4d2)',
+                transition: dragRatio !== null ? 'none' : 'width 200ms linear',
+              }}
+            />
+            {(seekHovered || dragRatio !== null) && state.durationSec > 0 && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  left: `${pct}%`,
+                  transform: 'translate(-50%, -50%)',
+                  width: 8,
+                  height: 8,
+                  borderRadius: '50%',
+                  background: isLightTheme ? '#b8892d' : '#fff4d2',
+                  boxShadow: '0 0 6px rgba(230, 195, 122, 0.9)',
+                  pointerEvents: 'none',
+                }}
+              />
+            )}
+          </div>
         </div>
 
         {/* Cover Thumbnail */}

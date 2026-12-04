@@ -46,6 +46,7 @@ export interface StageHostCanvasProps {
   tuning?: Partial<StageModeTuning> | null;
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
+  chromeVisible?: boolean;
 }
 
 export function mapLocalWeatherToStageSignal(
@@ -98,6 +99,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   tuning = null,
   overrideLyrics = null,
   overrideTrack = null,
+  chromeVisible = true,
 }) => {
   if (stageArchitecture === 'layered_mix') {
     const layeredTuning = normalizeStageModeTuning(tuning ?? {});
@@ -123,6 +125,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
         tuning={layeredTuning}
         overrideLyrics={overrideLyrics}
         overrideTrack={overrideTrack}
+        chromeVisible={chromeVisible}
       />
     );
   }
