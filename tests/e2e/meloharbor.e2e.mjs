@@ -1155,15 +1155,15 @@ async function run() {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     channels: {
-      beta: {
-        version: '2.3.0-beta.1',
-        displayVersion: 'Beta v2.3.0-beta.1',
+      stable: {
+        version: '2.3.0',
+        displayVersion: 'v2.3.0',
         pubDate: new Date().toISOString(),
         highlights: [
           'MeloUpdater Ed25519 数字签名 + SHA-256 校验验证成功',
           '「我的」自定义昵称与本地托管头像全链路联动',
         ],
-        changelogMarkdown: '## Beta v2.3.0-beta.1\n- E2E 自动更新演练版本',
+        changelogMarkdown: '## v2.3.0\n- E2E 自动更新演练版本',
         artifacts: {
           portable_exe: {
             fileName: 'MeloHarbor-Beta-v2.3.0-Portable.exe',
@@ -1186,12 +1186,12 @@ async function run() {
     await win.locator('[data-testid="me-updater-card"]').scrollIntoViewIfNeeded();
     // Configure custom feed URL to local signed mock server & click 检查更新!
     await win.evaluate(async (feedUrl) => {
-      await window.meloharbor.updaterUpdateSettings({ channel: 'beta', customFeedUrls: [feedUrl] });
+      await window.meloharbor.updaterUpdateSettings({ channel: 'stable', customFeedUrls: [feedUrl] });
     }, mockBaseUrl);
     await win.click('[data-testid="updater-check-btn"]');
     await win.waitForSelector('[data-testid="update-modal"]', { timeout: 8000 });
     const modalText = (await win.locator('[data-testid="update-modal"]').textContent()) || '';
-    assert.ok(modalText.includes('Beta v2.3.0-beta.1'), `UpdateModal must show discovered version, got "${modalText}"`);
+    assert.ok(modalText.includes('v2.3.0'), `UpdateModal must show discovered version, got "${modalText}"`);
     await win.waitForSelector('[data-testid="update-modal-download-btn"]', { timeout: 5000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: path.join(screenshotDir, '37-updater-card-and-modal-v22.png') });
