@@ -23,6 +23,7 @@ import { SongNotesModal } from './components/SongNotesModal';
 import { HarborWrappedModal } from './components/HarborWrappedModal';
 import { BatchEnrichModal } from './components/BatchEnrichModal';
 import { UpdateModal } from './components/UpdateModal';
+import { VipTrialAlternativeModal } from './components/VipTrialAlternativeModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -72,6 +73,8 @@ export const App: React.FC = () => {
   const wrappedModalOpen = usePlayerStore((s) => s.wrappedModalOpen);
   const batchEnrichModalOpen = usePlayerStore((s) => s.batchEnrichModalOpen);
   const updateModalOpen = usePlayerStore((s) => s.updateModalOpen);
+  const vipTrialPromptOpen = usePlayerStore((s) => Boolean(s.vipTrialPrompt?.open));
+  const closeVipTrialPrompt = usePlayerStore((s) => s.closeVipTrialPrompt);
   const updateBannerDismissed = usePlayerStore((s) => s.updateBannerDismissed);
   const updaterState = usePlayerStore((s) => s.updaterState);
   const userProfile = usePlayerStore((s) => s.settings.profile);
@@ -185,7 +188,8 @@ export const App: React.FC = () => {
         immersivePopoverOpen ||
         songNotesModalOpen ||
         wrappedModalOpen ||
-        batchEnrichModalOpen;
+        batchEnrichModalOpen ||
+        vipTrialPromptOpen;
       if (hold) {
         setChromeVisible(true);
       } else {
@@ -200,7 +204,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, autoHideSec]);
+  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, vipTrialPromptOpen, autoHideSec]);
 
   useEffect(() => {
     const isSpaceKey = (e: KeyboardEvent) =>
@@ -236,6 +240,7 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (commandBarOpen) setCommandBarOpen(false);
+        else if (vipTrialPromptOpen) closeVipTrialPrompt();
         else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
         else if (songNotesModalOpen) closeSongNotesModal();
         else if (wrappedModalOpen) setWrappedModalOpen(false);
@@ -289,6 +294,8 @@ export const App: React.FC = () => {
     songNotesModalOpen,
     wrappedModalOpen,
     batchEnrichModalOpen,
+    vipTrialPromptOpen,
+    closeVipTrialPrompt,
     stemPopoverOpen,
     soundscapePopoverOpen,
     stageWorkbenchOpen,
@@ -619,6 +626,7 @@ export const App: React.FC = () => {
       <HarborWrappedModal />
       <BatchEnrichModal />
       <UpdateModal />
+      <VipTrialAlternativeModal />
       <PerformanceHud />
 
       {/* Unobtrusive Non-Modal Update Pill Banner (Never interrupts listening) */}

@@ -3,6 +3,9 @@
 
 import {
   buildCrossPlatformMergeKey,
+  type AlternativeMatchKind,
+  type PlayableAlternativeCandidate,
+  type PlayableAlternativesResult,
   type ProviderId,
   type ProviderStreamResolution,
   type Track,
@@ -277,4 +280,335 @@ export async function findCrossSourceCounterpart(
   }
 
   return null;
+}
+
+function normalizeTitleBase(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[\(\[（【][^)\]）】]*(live|现场|伴奏|纯音乐|remix|dj|cover|翻唱|acoustic|不插电|demo|版|ver\.?)[^)\]）】]*[\)\]）】]/gi, '')
+    .replace(/[\(\[（【][^)\]）】]{1,24}[\)\]）】]/g, '')
+    .replace(/[-–—·•_.,!?'":;~`\s]+/g, '')
+    .trim();
+}
+
+function normalizeArtistTokens(raw: string): string[] {
+  return String(raw || '')
+    .toLowerCase()
+    .split(/[/,&、，·\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0 && s !== '未知歌手' && s !== 'unknown');
+}
+
+function diceSimilarity(a: string, b: string): number {
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return a.includes(b) || b.includes(a) ? 0.7 : 0;
+  const bigrams = new Map<string, number>();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    bigrams.set(bg, (bigrams.get(bg) ?? 0) + 1);
+  }
+  let hits = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const n = bigrams.get(bg) ?? 0;
+    if (n > 0) {
+      hits += 1;
+      bigrams.set(bg, n - 1);
+    }
+  }
+  return (2 * hits) / (a.length - 1 + (b.length - 1));
+}
+
+export function scoreAlternativeMatch(
+  source: Track,
+  candidate: Pick<Track, 'title' | 'artist' | 'album' | 'durationMs' | 'source' | 'nativeId'>
+): { score: number; exactSong: boolean; sameTitleBase: boolean; artistOverlap: boolean } {
+  const srcKey = buildCrossPlatformMergeKey(source);
+  const candKey = buildCrossPlatformMergeKey(candidate as Track);
+  const exactSong = Boolean(srcKey && !srcKey.startsWith('id:') && srcKey === candKey && durationCompatible(source.durationMs, candidate.durationMs));
+  if (exactSong) {
+    return { score: 100, exactSong: true, sameTitleBase: true, artistOverlap: true };
+  }
+
+  const srcBase = normalizeTitleBase(source.title);
+  const candBase = normalizeTitleBase(candidate.title);
+  const sameTitleBase = Boolean(srcBase && candBase && (srcBase === candBase || srcBase.includes(candBase) || candBase.includes(srcBase)));
+  const titleSim = diceSimilarity(srcBase, candBase);
+
+  const srcArtists = normalizeArtistTokens(source.artist);
+  const candArtists = normalizeArtistTokens(candidate.artist);
+  const artistOverlap =
+    srcArtists.length > 0 &&
+    candArtists.some((ca) => srcArtists.some((sa) => sa === ca || sa.includes(ca) || ca.includes(sa)));
+
+  if (sameTitleBase && artistOverlap) {
+    return { score: 92, exactSong: false, sameTitleBase: true, artistOverlap: true };
+  }
+  if (sameTitleBase) {
+    return { score: 84, exactSong: false, sameTitleBase: true, artistOverlap: false };
+  }
+  if (titleSim >= 0.45 && artistOverlap) {
+    return { score: Math.round(74 + titleSim * 14), exactSong: false, sameTitleBase: false, artistOverlap: true };
+  }
+  if (artistOverlap) {
+    return { score: Math.round(62 + titleSim * 16), exactSong: false, sameTitleBase: false, artistOverlap: true };
+  }
+  if (titleSim >= 0.5) {
+    return { score: Math.round(58 + titleSim * 22), exactSong: false, sameTitleBase: false, artistOverlap: false };
+  }
+  return { score: Math.round(titleSim * 50), exactSong: false, sameTitleBase: false, artistOverlap: false };
+}
+
+export interface PlayableAlternativesSearchContext {
+  track: Track;
+  sourceProviderId: ProviderId;
+  authorizedProviders: ProviderId[];
+  getProvider: (id: ProviderId) => MusicProvider | undefined;
+  vault: CredentialVaultPort;
+  cooldowns?: ProviderCooldownManager;
+  listLibraryTracks?: (filter?: { search?: string }) => { tracks: Track[]; total: number };
+  upsertTrack: (track: Omit<Track, 'addedAt' | 'dedupeKey'>) => Track;
+  isVipProvider?: (id: ProviderId) => boolean;
+  priorityOrder: ProviderId[];
+  maxResults?: number;
+  perProviderTimeoutMs?: number;
+  totalTimeoutMs?: number;
+}
+
+/**
+ * v2.3.0 Non-VIP Trial & Copyright Alternative Finder:
+ * Searches local library, Navidrome NAS, user's VIP/authorized platforms, and non-VIP playable editions
+ * using strictly public metadata ({ title, artist }). EVERY returned online candidate is verified via
+ * live `resolveStream()` to confirm full-length playback (`url && playability === 'playable' && !isTrial`).
+ */
+export async function findPlayableAlternatives(
+  ctx: PlayableAlternativesSearchContext
+): Promise<PlayableAlternativesResult> {
+  const publicMeta = extractPublicTrackMetadata(ctx.track);
+  const sourceProviderName = ctx.getProvider(ctx.sourceProviderId)?.displayName || ctx.sourceProviderId;
+  const maxResults = Math.max(1, Math.min(12, ctx.maxResults ?? 8));
+  const perProviderTimeout = Math.max(800, Math.min(8000, ctx.perProviderTimeoutMs ?? 4500));
+  const deadlineMs = Date.now() + Math.max(perProviderTimeout, Math.min(18_000, ctx.totalTimeoutMs ?? 12_000));
+
+  const searchedSources: string[] = [];
+  const results: PlayableAlternativeCandidate[] = [];
+  const seenKeys = new Set<string>();
+
+  const pushUnique = (cand: PlayableAlternativeCandidate) => {
+    const key = `${cand.providerId}:${cand.track.nativeId || cand.track.trackId}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    results.push(cand);
+  };
+
+  // 1. Local Library (Instant, lossless / full licensed local files)
+  if (ctx.listLibraryTracks) {
+    searchedSources.push('本地曲库');
+    const localPool: Track[] = [];
+    const seenLocal = new Set<string>();
+    const addLocalQuery = (q: string) => {
+      if (!q.trim()) return;
+      for (const t of ctx.listLibraryTracks!({ search: q }).tracks) {
+        if (t.source !== 'local' || t.trackId === ctx.track.trackId) continue;
+        if (t.playability !== 'playable' || !t.filePath || seenLocal.has(t.trackId)) continue;
+        seenLocal.add(t.trackId);
+        localPool.push(t);
+      }
+    };
+    addLocalQuery(publicMeta.title);
+    if (publicMeta.artist && publicMeta.artist !== '未知歌手') addLocalQuery(publicMeta.artist);
+
+    for (const localTrack of localPool) {
+      const m = scoreAlternativeMatch(ctx.track, localTrack);
+      if (m.score < 58) continue;
+      const isLossless = Boolean(localTrack.audioSpec?.lossless);
+      const matchKind: AlternativeMatchKind = m.exactSong
+        ? 'exact_local'
+        : m.sameTitleBase
+          ? 'similar_version'
+          : 'similar_track';
+      pushUnique({
+        track: localTrack,
+        providerId: 'local',
+        providerName: '本地曲库',
+        matchKind,
+        matchScore: m.score,
+        badgeText: isLossless ? '本地无损完整版' : '本地完整版',
+        reason: m.exactSong
+          ? `本机已存在同曲完整音频 (${localTrack.audioSpec?.codec || 'LOCAL'})`
+          : `本机曲库相近可播曲目 (${localTrack.audioSpec?.codec || 'LOCAL'})`,
+        streamUrl: `local-priority://${localTrack.trackId}`,
+        isVipSource: false,
+        audioSpec: localTrack.audioSpec,
+      });
+    }
+  }
+
+  // 2. Order online providers: Navidrome -> VIP authorized platforms -> other authorized platforms -> same platform (free/live/cover versions)
+  const orderedProviders = Array.from(
+    new Set<ProviderId>([...ctx.authorizedProviders, ctx.sourceProviderId])
+  )
+    .filter((pid) => Boolean(ctx.getProvider(pid)))
+    .sort((a, b) => {
+      if (a === 'navidrome' && b !== 'navidrome') return -1;
+      if (b === 'navidrome' && a !== 'navidrome') return 1;
+      const aVip = ctx.isVipProvider?.(a) ? 1 : 0;
+      const bVip = ctx.isVipProvider?.(b) ? 1 : 0;
+      if (aVip !== bVip) return bVip - aVip;
+      const aIsFailed = a === ctx.sourceProviderId ? 1 : 0;
+      const bIsFailed = b === ctx.sourceProviderId ? 1 : 0;
+      if (aIsFailed !== bIsFailed) return aIsFailed - bIsFailed;
+      const ia = ctx.priorityOrder.indexOf(a);
+      const ib = ctx.priorityOrder.indexOf(b);
+      return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib);
+    });
+
+  const cleanArtist = publicMeta.artist && publicMeta.artist !== '未知歌手' ? publicMeta.artist : '';
+  const primaryQuery = `${publicMeta.title} ${cleanArtist}`.trim();
+  const baseTitle = normalizeTitleBase(publicMeta.title) || publicMeta.title;
+
+  for (const pid of orderedProviders) {
+    const rem = deadlineMs - Date.now();
+    if (rem <= 250 || results.length >= maxResults) break;
+    if (ctx.cooldowns && !ctx.cooldowns.canRunRequest(pid, 'explicit').allowed) continue;
+
+    const provider = ctx.getProvider(pid);
+    if (!provider) continue;
+    const cred = await ctx.vault.getCredential(pid);
+    if (!cred && pid !== ctx.sourceProviderId) continue;
+
+    const isVip = pid === 'navidrome' || Boolean(ctx.isVipProvider?.(pid));
+    searchedSources.push(isVip && pid !== 'navidrome' ? `${provider.displayName} (会员)` : provider.displayName);
+
+    try {
+      const queries = Array.from(
+        new Set([primaryQuery, publicMeta.title, cleanArtist ? `${baseTitle} ${cleanArtist}` : ''].filter(Boolean))
+      ).slice(0, 2);
+
+      const rawHits: Array<Omit<Track, 'addedAt' | 'dedupeKey'>> = [];
+      const hitIds = new Set<string>();
+      for (const q of queries) {
+        const qRem = deadlineMs - Date.now();
+        if (qRem <= 200) break;
+        const hits = await withTimeout(
+          provider.searchTracks(q, cred, 10),
+          Math.min(perProviderTimeout, qRem),
+          `alt-search:${pid}`
+        );
+        for (const h of hits) {
+          if (h.trackId === ctx.track.trackId) continue;
+          if (pid === ctx.sourceProviderId && h.nativeId === ctx.track.nativeId) continue;
+          if (hitIds.has(h.nativeId)) continue;
+          hitIds.add(h.nativeId);
+          rawHits.push(h);
+        }
+        if (rawHits.length >= 6) break;
+      }
+
+      const scoredHits = rawHits
+        .map((h) => ({ raw: h, match: scoreAlternativeMatch(ctx.track, h) }))
+        .filter((x) => x.match.score >= 55)
+        .sort((a, b) => b.match.score - a.match.score)
+        .slice(0, 4);
+
+      for (const { raw, match } of scoredHits) {
+        const sRem = deadlineMs - Date.now();
+        if (sRem <= 200 || results.length >= maxResults) break;
+        try {
+          const resolved = await withTimeout(
+            provider.resolveStream(raw.nativeId, cred, {
+              ...(raw.providerMeta ?? {}),
+              title: raw.title,
+              artist: raw.artist,
+              album: raw.album,
+              durationMs: raw.durationMs,
+            }),
+            Math.min(perProviderTimeout, sRem),
+            `alt-stream:${pid}`
+          );
+          if (!resolved.url || resolved.playability !== 'playable' || resolved.isTrial) {
+            continue;
+          }
+
+          const persisted = ctx.upsertTrack({
+            ...raw,
+            playability: 'playable',
+            playabilityReason: null,
+            audioSpec: {
+              ...raw.audioSpec,
+              ...(resolved.audioSpec ?? {}),
+            },
+          });
+
+          const matchKind: AlternativeMatchKind = match.exactSong
+            ? isVip
+              ? 'exact_vip'
+              : 'exact_free'
+            : match.sameTitleBase
+              ? 'similar_version'
+              : 'similar_track';
+
+          const badgeText =
+            pid === 'navidrome'
+              ? 'NAS 私有曲库完整版'
+              : isVip
+                ? match.exactSong
+                  ? '会员同曲完整版'
+                  : '会员完整可播'
+                : match.exactSong
+                  ? '同曲免费完整版'
+                  : '完整版权可播';
+
+          const codecInfo = resolved.audioSpec?.codec ? ` · ${resolved.audioSpec.codec}` : '';
+          const reason =
+            pid === 'navidrome'
+              ? `私有 Navidrome 曲库完整音源${codecInfo}`
+              : isVip
+                ? `您已登录的 ${provider.displayName} 会员账号支持完整播放${codecInfo}`
+                : match.sameTitleBase
+                  ? `${provider.displayName} 完整版权可播版本${codecInfo}`
+                  : `${provider.displayName} 同歌手相近完整可播曲目${codecInfo}`;
+
+          pushUnique({
+            track: persisted,
+            providerId: pid,
+            providerName: provider.displayName,
+            matchKind,
+            matchScore: match.score,
+            badgeText,
+            reason,
+            streamUrl: resolved.url,
+            isVipSource: isVip,
+            audioSpec: resolved.audioSpec,
+          });
+        } catch {
+          // Single candidate resolution failure never aborts remaining candidates
+        }
+      }
+    } catch (err) {
+      ctx.cooldowns?.recordError(pid, err);
+    }
+  }
+
+  const kindWeight: Record<AlternativeMatchKind, number> = {
+    exact_local: 60,
+    exact_vip: 45,
+    exact_free: 40,
+    similar_version: 22,
+    similar_track: 10,
+  };
+
+  results.sort((a, b) => {
+    const scoreA = a.matchScore + kindWeight[a.matchKind] + (a.isVipSource ? 8 : 0);
+    const scoreB = b.matchScore + kindWeight[b.matchKind] + (b.isVipSource ? 8 : 0);
+    return scoreB - scoreA;
+  });
+
+  return {
+    sourceTrack: ctx.track,
+    sourceProviderName,
+    searchedSources,
+    candidates: results.slice(0, maxResults),
+  };
 }

@@ -976,6 +976,33 @@ export interface ProviderStreamResolution {
   expiresAt?: number;
 }
 
+export type AlternativeMatchKind =
+  | 'exact_local'
+  | 'exact_vip'
+  | 'exact_free'
+  | 'similar_version'
+  | 'similar_track';
+
+export interface PlayableAlternativeCandidate {
+  track: Track;
+  providerId: ProviderId | 'local';
+  providerName: string;
+  matchKind: AlternativeMatchKind;
+  matchScore: number; // 0..100
+  badgeText: string;
+  reason: string;
+  streamUrl: string;
+  isVipSource: boolean;
+  audioSpec?: Partial<AudioSpec>;
+}
+
+export interface PlayableAlternativesResult {
+  sourceTrack: Track;
+  sourceProviderName: string;
+  searchedSources: string[];
+  candidates: PlayableAlternativeCandidate[];
+}
+
 export interface AiIntent {
   kind: 'single_next' | 'journey';
   rawPrompt: string;

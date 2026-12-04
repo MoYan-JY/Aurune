@@ -17,6 +17,7 @@ import type {
   OnboardingGuideKey,
   ParsedLyrics,
   PerformanceTelemetry,
+  PlayableAlternativeCandidate,
   Playlist,
   ProviderAccountStatus,
   ProviderDiagnosticReport,
@@ -171,11 +172,22 @@ interface PlayerStoreState {
   toasts: ToastNotice[];
   activeVideoElementRef: HTMLVideoElement | null;
 
-  // MeloUpdater & User Profile (v2.2.0)
+  // MeloUpdater & User Profile (v2.2.0) + VIP Trial Alternative Prompt (v2.3.0)
   updaterState: UpdateStateSnapshot | null;
   updateModalOpen: boolean;
   updateBannerDismissed: boolean;
   userAvatarUrl: string | null;
+  vipTrialPrompt: {
+    open: boolean;
+    track: Track;
+    queueItemId: string;
+    sourceProviderName: string;
+    reason: string;
+    trialUrl: string | null;
+    loading: boolean;
+    searchedSources: string[];
+    candidates: PlayableAlternativeCandidate[];
+  } | null;
 
   // Actions
   bootstrap: () => Promise<void>;
@@ -223,7 +235,12 @@ interface PlayerStoreState {
   importDroppedPaths: (paths: string[]) => Promise<void>;
   playTrackFromList: (trackIds: string[], startTrackId: string, origin?: QueueOrigin, goToStage?: boolean) => Promise<void>;
   enqueuePlayNext: (trackId: string, title?: string) => Promise<void>;
-  playQueueItem: (queueItemId: string, autoPlay?: boolean, startSec?: number) => Promise<void>;
+  playQueueItem: (
+    queueItemId: string,
+    autoPlay?: boolean,
+    startSec?: number,
+    options?: { allowTrialPreview?: boolean }
+  ) => Promise<void>;
   togglePlay: () => Promise<void>;
   stepTrack: (delta: -1 | 1) => Promise<void>;
   seekTo: (sec: number) => void;
@@ -298,6 +315,17 @@ interface PlayerStoreState {
   saveUserAvatarDataUrl: (dataUrl: string) => Promise<boolean>;
   clearUserAvatar: () => Promise<void>;
   importProfileFromProvider: (provider?: ProviderId) => Promise<void>;
+
+  // VIP Trial Interception & One-Click Playable Alternatives (v2.3.0)
+  closeVipTrialPrompt: () => void;
+  continuePlayingTrialPreview: () => Promise<void>;
+  playAlternativeTrack: (candidate: PlayableAlternativeCandidate) => Promise<void>;
+  triggerVipTrialAlternativePrompt: (
+    track: Track,
+    queueItemId: string,
+    reason?: string,
+    trialUrl?: string | null
+  ) => Promise<void>;
 }
 
 let audioEngine: AudioCraftEngine | null = null;
@@ -345,32 +373,49 @@ function getLyricLineAt(lyrics: ParsedLyrics | null, timeSec: number, offsetMs: 
   };
 }
 
+const PROVIDER_DISPLAY_LABEL: Record<string, string> = {
+  netease: '网易云音乐',
+  kugou: '酷狗音乐',
+  qq: 'QQ 音乐',
+  qishui: '汽水音乐',
+  navidrome: 'Navidrome NAS',
+  local: '本地曲库',
+};
+
 async function resolvePlayableUrl(
   track: Track,
-  playbackEpoch: number
-): Promise<{ url: string | null; reason?: string; isTrial?: boolean; localRedirectTrack?: Track }> {
+  playbackEpoch: number,
+  options?: { skipSilentFallback?: boolean }
+): Promise<{
+  url: string | null;
+  reason?: string;
+  isTrial?: boolean;
+  playability?: Track['playability'];
+  localRedirectTrack?: Track;
+}> {
   if (track.source === 'local') {
     if (!track.filePath || track.playability === 'missing_file') {
       return { url: null, reason: '本地音频文件已移动或缺失，请在曲库使用“定位缺失文件”一键找回' };
     }
     const url = await window.meloharbor.toLocalMediaUrl(track.filePath);
-    return { url };
+    return { url, playability: 'playable' };
   }
 
-  const res = await window.meloharbor.providerResolveStream(track.trackId, playbackEpoch);
+  const res = await window.meloharbor.providerResolveStream(track.trackId, playbackEpoch, options);
   if (res.url?.startsWith('local-priority://')) {
     const localId = res.url.replace('local-priority://', '');
     const all = await window.meloharbor.libraryListTracks({ source: 'local' });
     const match = all.tracks.find((t) => t.trackId === localId);
     if (match?.filePath) {
       const localUrl = await window.meloharbor.toLocalMediaUrl(match.filePath);
-      return { url: localUrl, reason: res.reason, localRedirectTrack: match };
+      return { url: localUrl, reason: res.reason, playability: 'playable', localRedirectTrack: match };
     }
   }
   return {
     url: res.url,
     reason: res.reason,
     isTrial: res.isTrial,
+    playability: res.playability,
   };
 }
 
@@ -478,6 +523,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   updateModalOpen: false,
   updateBannerDismissed: false,
   userAvatarUrl: null,
+  vipTrialPrompt: null,
 
   pushToast: (message, tone = 'info') => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -1570,7 +1616,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     get().pushToast(`已将《${resolvedTitle}》添加到下一首播放（再次点击可取消）`, 'success');
   },
 
-  playQueueItem: async (queueItemId, autoPlay = true, startSec = 0) => {
+  playQueueItem: async (queueItemId, autoPlay = true, startSec = 0, options) => {
     const st = get();
     const item = st.queueItems.find((i) => i.queueItemId === queueItemId);
     const track = item?.track;
@@ -1626,8 +1672,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return { coverUrl: url, trackWithCover: targetTrack };
     };
 
+    const interactiveVipCheck = autoPlay && track.source !== 'local' && !options?.allowTrialPreview;
     const [resolved, lyrics, acoustic, coverRes, lyricPrefs, cachedTheme, cachedBeatGrid] = await Promise.all([
-      resolvePlayableUrl(track, myEpoch),
+      resolvePlayableUrl(track, myEpoch, interactiveVipCheck ? { skipSilentFallback: true } : undefined),
       window.meloharbor.lyricsLoadForTrack(track.trackId),
       window.meloharbor.libraryGetAcousticProfile(track.trackId),
       ensureCoverPromise(),
@@ -1695,6 +1742,31 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // Bilingual lyric translation auto-enrichment (non-blocking, SQLite cached; handles pure foreign & mixed CN+foreign tracks)
     if (visualNow.showTranslation && lyrics && lyrics.lines.length > 0) {
       void get().translateCurrentTrackLyrics({ silent: true });
+    }
+
+    // v2.3.0 Non-VIP Trial / Copyright Interception:
+    // If logged-in account lacks VIP and platform only returns a trial preview or VIP block,
+    // immediately open the interactive modal and search for licensed playable full-length alternatives!
+    const hitVipOrTrialLimit =
+      interactiveVipCheck &&
+      !resolved.localRedirectTrack &&
+      Boolean(
+        resolved.isTrial ||
+          resolved.playability === 'trial_only' ||
+          resolved.playability === 'vip_required' ||
+          (!resolved.url && /会员|VIP|试听|版权/i.test(resolved.reason || ''))
+      );
+
+    if (hitVipOrTrialLimit) {
+      audioEngine.pause();
+      set({ playing: false });
+      void get().triggerVipTrialAlternativePrompt(
+        effectiveTrack,
+        queueItemId,
+        resolved.reason,
+        resolved.url
+      );
+      return;
     }
 
     if (!resolved.url) {
@@ -2573,5 +2645,68 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       userAvatarUrl: res.avatarUrl,
     }));
     get().pushToast(res.message, 'success');
+  },
+
+  closeVipTrialPrompt: () => set({ vipTrialPrompt: null }),
+
+  triggerVipTrialAlternativePrompt: async (track, queueItemId, reason, trialUrl = null) => {
+    const providerLabel = PROVIDER_DISPLAY_LABEL[track.source] || track.source;
+    set({
+      vipTrialPrompt: {
+        open: true,
+        track,
+        queueItemId,
+        sourceProviderName: providerLabel,
+        reason:
+          reason ||
+          `当前登录的 ${providerLabel} 账号非会员，本曲《${track.title}》仅支持试听片段。`,
+        trialUrl: trialUrl ?? null,
+        loading: true,
+        searchedSources: [],
+        candidates: [],
+      },
+    });
+    try {
+      const res = await window.meloharbor.providerFindPlayableAlternatives(track.trackId);
+      set((s) => {
+        if (!s.vipTrialPrompt || s.vipTrialPrompt.track.trackId !== track.trackId) return s;
+        return {
+          vipTrialPrompt: {
+            ...s.vipTrialPrompt,
+            sourceProviderName: res.sourceProviderName || s.vipTrialPrompt.sourceProviderName,
+            loading: false,
+            searchedSources: res.searchedSources,
+            candidates: res.candidates,
+          },
+        };
+      });
+    } catch {
+      set((s) => {
+        if (!s.vipTrialPrompt || s.vipTrialPrompt.track.trackId !== track.trackId) return s;
+        return {
+          vipTrialPrompt: {
+            ...s.vipTrialPrompt,
+            loading: false,
+          },
+        };
+      });
+    }
+  },
+
+  continuePlayingTrialPreview: async () => {
+    const prompt = get().vipTrialPrompt;
+    if (!prompt) return;
+    set({ vipTrialPrompt: null });
+    await get().playQueueItem(prompt.queueItemId, true, 0, { allowTrialPreview: true });
+  },
+
+  playAlternativeTrack: async (candidate) => {
+    set({ vipTrialPrompt: null });
+    await get().refreshLibrary();
+    await get().playTrackFromList([candidate.track.trackId], candidate.track.trackId, 'manual', false);
+    get().pushToast(
+      `已一键切换播放：${candidate.track.title}（${candidate.providerName} · ${candidate.badgeText}）`,
+      'success'
+    );
   },
 }));

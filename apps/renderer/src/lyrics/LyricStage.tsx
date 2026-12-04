@@ -154,6 +154,52 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             {nextLine?.text || ''}
           </div>
 
+          {/* Top-Left Floating Background Particle Toggle (v2.3.0 — visible on all classic 3D/WebGL stages) */}
+          {visual.stageArchitecture !== 'layered_mix' && (
+            <button
+              type="button"
+              data-testid="stage-particles-toggle"
+              data-stage-ui="true"
+              className={`mh-btn mh-chrome-fade ${visual.particlesEnabled === false ? 'mh-btn-active' : 'mh-btn-ghost'} ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                const next = visual.particlesEnabled === false;
+                void updateVisualSettings({ particlesEnabled: next });
+                pushToast(next ? '已开启背景粒子效果' : '已关闭背景粒子效果（保留歌词与画面）', 'info');
+              }}
+              title={visual.particlesEnabled === false ? '开启背景 3D 粒子效果' : '关闭背景 3D 粒子效果（保留歌词与画面）'}
+              style={{
+                position: 'absolute',
+                top: 8,
+                left: 26,
+                zIndex: 42,
+                pointerEvents: 'auto',
+                padding: '5px 12px',
+                borderRadius: 999,
+                fontSize: 11.5,
+                background:
+                  visual.particlesEnabled === false
+                    ? 'rgba(var(--mh-accent-rgb), 0.22)'
+                    : 'linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.22))',
+                backdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
+                WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.3)',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 10px 26px rgba(0, 0, 0, 0.36)',
+                color: visual.particlesEnabled === false ? 'var(--mh-accent-soft)' : '#f2ede4',
+              }}
+            >
+              {visual.particlesEnabled === false ? (
+                <>
+                  <Sparkles size={13} color="var(--mh-accent)" /> 开启背景粒子效果
+                </>
+              ) : (
+                <>
+                  <EyeOff size={13} color="#e5e5ea" /> 关闭背景粒子效果
+                </>
+              )}
+            </button>
+          )}
+
           {/* Crisp Top Hint Pill showing active interaction mode (only on interactive Three.js 3D stages, hidden in layered_mix!) */}
           {visual.stageArchitecture !== 'layered_mix' && currentPresetMeta.engine === 'three_spatial' && (
           <>
@@ -646,28 +692,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 </div>
               )}
             </div>
-
-            <button
-              data-testid="stage-particles-toggle"
-              className={`mh-btn ${visual.particlesEnabled === false ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ padding: '4px 9px', fontSize: 12 }}
-              onClick={() => {
-                const next = visual.particlesEnabled === false;
-                void updateVisualSettings({ particlesEnabled: next });
-                pushToast(next ? '已开启背景 3D 粒子特效' : '已关闭背景 3D 粒子（保留歌词与画面）', 'info');
-              }}
-              title={visual.particlesEnabled === false ? '重新开启背景 3D 粒子' : '关闭背景 3D 粒子（保留歌词与画面）'}
-            >
-              {visual.particlesEnabled === false ? (
-                <>
-                  <Sparkles size={13} color="var(--mh-accent)" /> 开粒子
-                </>
-              ) : (
-                <>
-                  <EyeOff size={13} color="#e5e5ea" /> 关粒子
-                </>
-              )}
-            </button>
           </>
         )}
 
@@ -711,7 +735,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               setPresetMenuOpen(false);
             }}
           >
-            <ImagePlus size={13} color="#e5e5ea" /> 导入图片
+            <ImagePlus size={13} color="#e5e5ea" /> 自定义背景
           </button>
 
           {importMenuOpen && (
@@ -742,7 +766,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   void pickBackgroundImage();
                 }}
               >
-                <ImageIcon size={13} color="#ffffff" /> 导入为舞台背景图…
+                <ImageIcon size={13} color="#ffffff" /> 选择自定义背景图…
               </button>
               <button
                 className="mh-btn mh-btn-ghost"

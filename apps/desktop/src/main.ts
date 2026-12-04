@@ -556,6 +556,7 @@ function toggleMiniCapsuleWindow(forceOpen?: boolean): boolean {
     y: display.y + display.height - 100,
     frame: false,
     transparent: true,
+    backgroundColor: '#00000000',
     alwaysOnTop: true,
     resizable: false,
     skipTaskbar: true,
@@ -609,6 +610,7 @@ function toggleTaskbarWidgetWindow(forceOpen?: boolean): boolean {
     y: posY,
     frame: false,
     transparent: true,
+    backgroundColor: '#00000000',
     alwaysOnTop: true,
     resizable: false,
     skipTaskbar: true,
@@ -672,6 +674,7 @@ function toggleDesktopLyricsWindow(forceOpen?: boolean): boolean {
     y: Math.round(display.y + display.height - height - 38),
     frame: false,
     transparent: true,
+    backgroundColor: '#00000000',
     alwaysOnTop: true,
     resizable: true,
     skipTaskbar: true,
@@ -1135,10 +1138,12 @@ function registerIpcHandlers(): void {
   proxy('provider:checkSession', 'provider:checkSession', (provider) => ({ provider }));
   proxy('provider:syncPlaylists', 'provider:syncPlaylists', (provider) => ({ provider }));
   proxy('provider:search', 'provider:search', (query, providers) => ({ query, providers }));
-  proxy('provider:resolveStream', 'provider:resolveStream', (trackId, playbackEpoch) => ({
+  proxy('provider:resolveStream', 'provider:resolveStream', (trackId, playbackEpoch, options) => ({
     trackId,
     playbackEpoch,
+    options,
   }));
+  proxy('provider:findPlayableAlternatives', 'provider:findPlayableAlternatives', (trackId) => ({ trackId }));
   proxy('provider:logout', 'provider:logout', (provider) => ({ provider }));
 
   ipcMain.handle('provider:openLogin', async (_ev, provider: ProviderId) => {

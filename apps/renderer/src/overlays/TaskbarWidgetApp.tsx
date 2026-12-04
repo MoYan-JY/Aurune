@@ -6,10 +6,10 @@ import { ChevronLeft, ChevronRight, Disc, Pause, Play } from 'lucide-react';
 import type { MiniCapsuleState } from '@meloharbor/shared';
 
 /**
- * Bottom Windows Taskbar Floating Widget (#taskbar-widget):
- * Anchored flush over the bottom Windows 10/11 taskbar (enabled by default, toggleable in Settings).
- * Displays live album thumbnail, current lyric / track title, compact prev/play-pause/next controls,
- * and micro progress glow; draggable along the taskbar and double-click to raise MeloHarbor main window.
+ * Bottom Windows Taskbar Floating Lyrics Widget (#taskbar-widget):
+ * Fully transparent background so it blends seamlessly into ANY Windows 10/11 taskbar color
+ * (Light, Dark, Blue, Mica, Acrylic, or custom wallpaper themes).
+ * Automatically adapts foreground ink & subtle halo to `prefers-color-scheme` for crisp legibility.
  */
 export const TaskbarWidgetApp: React.FC = () => {
   const [state, setState] = useState<MiniCapsuleState>({
@@ -21,6 +21,12 @@ export const TaskbarWidgetApp: React.FC = () => {
     durationSec: 0,
     currentLyric: '音栈 · 空间声场',
   });
+  const [hovered, setHovered] = useState(false);
+  const [isLightTheme, setIsLightTheme] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: light)').matches
+      : false
+  );
 
   useEffect(() => {
     document.documentElement.style.background = 'transparent';
@@ -29,22 +35,45 @@ export const TaskbarWidgetApp: React.FC = () => {
     const splash = document.getElementById('mh-boot-splash');
     if (splash) splash.remove();
 
-    return window.meloharbor.onEvent('overlay:taskbarData', (p) => {
+    const mq = window.matchMedia ? window.matchMedia('(prefers-color-scheme: light)') : null;
+    const onThemeChange = (e: MediaQueryListEvent) => setIsLightTheme(e.matches);
+    mq?.addEventListener?.('change', onThemeChange);
+
+    const offData = window.meloharbor.onEvent('overlay:taskbarData', (p) => {
       setState(p as MiniCapsuleState);
     });
+    return () => {
+      mq?.removeEventListener?.('change', onThemeChange);
+      offData();
+    };
   }, []);
 
   const pct = state.durationSec > 0 ? Math.min(100, (state.positionSec / state.durationSec) * 100) : 0;
 
+  // Dual-mode adaptive contrast: crisp on both light/silver AND dark/colored Windows taskbars
+  const primaryColor = isLightTheme ? '#141418' : '#ffffff';
+  const secondaryColor = isLightTheme ? 'rgba(24, 24, 28, 0.78)' : 'rgba(244, 239, 230, 0.82)';
+  const primaryShadow = isLightTheme
+    ? '0 0 6px rgba(255, 255, 255, 0.92), 0 1px 2px rgba(255, 255, 255, 0.85)'
+    : '0 1px 3px rgba(0, 0, 0, 0.92), 0 0 8px rgba(0, 0, 0, 0.58)';
+  const secondaryShadow = isLightTheme
+    ? '0 0 5px rgba(255, 255, 255, 0.88)'
+    : '0 1px 2px rgba(0, 0, 0, 0.88)';
+  const iconColor = isLightTheme ? '#18181b' : '#f5ebd6';
+
   return (
     <div
       data-testid="taskbar-widget-root"
+      data-transparent="true"
       className="app-drag"
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
       onDoubleClick={() => window.meloharbor.sendPlaybackCommandFromOverlay('showMain')}
       style={{
         width: '100vw',
         height: '100vh',
         padding: '2px 4px',
+        background: 'transparent',
         display: 'flex',
         alignItems: 'center',
         userSelect: 'none',
@@ -52,16 +81,24 @@ export const TaskbarWidgetApp: React.FC = () => {
       }}
     >
       <div
+        data-testid="taskbar-widget-surface"
         style={{
           position: 'relative',
           width: '100%',
           height: '100%',
-          borderRadius: 12,
-          background: 'linear-gradient(145deg, rgba(24, 22, 20, 0.88), rgba(10, 10, 12, 0.92))',
-          backdropFilter: 'blur(18px) saturate(145%)',
-          WebkitBackdropFilter: 'blur(18px) saturate(145%)',
-          border: '1px solid rgba(230, 195, 122, 0.36)',
-          boxShadow: '0 4px 16px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+          borderRadius: 10,
+          // Pure transparent by default so any Windows taskbar color/theme shows straight through!
+          background: hovered
+            ? isLightTheme
+              ? 'rgba(0, 0, 0, 0.07)'
+              : 'rgba(255, 255, 255, 0.09)'
+            : 'transparent',
+          border: hovered
+            ? isLightTheme
+              ? '1px solid rgba(0, 0, 0, 0.12)'
+              : '1px solid rgba(255, 255, 255, 0.16)'
+            : '1px solid transparent',
+          transition: 'background 180ms ease, border-color 180ms ease',
           display: 'flex',
           alignItems: 'center',
           gap: 8,
@@ -69,15 +106,15 @@ export const TaskbarWidgetApp: React.FC = () => {
           overflow: 'hidden',
         }}
       >
-        {/* Micro gold progress line along bottom edge */}
+        {/* Ultra-thin hairline gold progress indicator along bottom edge */}
         <div
           style={{
             position: 'absolute',
             left: 8,
             right: 8,
             bottom: 0,
-            height: 2,
-            background: 'rgba(255, 255, 255, 0.08)',
+            height: 1.5,
+            background: isLightTheme ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.12)',
             borderRadius: 99,
             overflow: 'hidden',
           }}
@@ -86,7 +123,9 @@ export const TaskbarWidgetApp: React.FC = () => {
             style={{
               width: `${pct}%`,
               height: '100%',
-              background: 'linear-gradient(90deg, #e6c37a, #fff4d2)',
+              background: isLightTheme
+                ? 'linear-gradient(90deg, #b8892d, #d4a64a)'
+                : 'linear-gradient(90deg, #e6c37a, #fff4d2)',
               transition: 'width 240ms linear',
             }}
           />
@@ -95,11 +134,14 @@ export const TaskbarWidgetApp: React.FC = () => {
         {/* Cover Thumbnail */}
         <div
           style={{
-            width: 28,
-            height: 28,
-            borderRadius: 7,
-            background: 'radial-gradient(circle, rgba(230,195,122,0.22), rgba(14,13,12,0.94))',
-            border: '1px solid rgba(230, 195, 122, 0.35)',
+            width: 26,
+            height: 26,
+            borderRadius: 6,
+            background: isLightTheme ? 'rgba(0, 0, 0, 0.08)' : 'rgba(255, 255, 255, 0.1)',
+            border: isLightTheme
+              ? '1px solid rgba(0, 0, 0, 0.14)'
+              : '1px solid rgba(230, 195, 122, 0.36)',
+            boxShadow: '0 1px 4px rgba(0, 0, 0, 0.22)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -110,17 +152,18 @@ export const TaskbarWidgetApp: React.FC = () => {
           {state.coverUrl ? (
             <img src={state.coverUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
           ) : (
-            <Disc size={15} color="#e6c37a" />
+            <Disc size={14} color={isLightTheme ? '#9a6e1c' : '#e6c37a'} />
           )}
         </div>
 
-        {/* Live Lyric & Track Title */}
-        <div style={{ flex: 1, minWidth: 0, lineHeight: 1.2 }}>
+        {/* Transparent Floating Live Lyric & Track Meta */}
+        <div style={{ flex: 1, minWidth: 0, lineHeight: 1.22 }}>
           <div
             style={{
-              fontSize: 11.5,
+              fontSize: 12,
               fontWeight: 600,
-              color: '#fffdf8',
+              color: primaryColor,
+              textShadow: primaryShadow,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -131,7 +174,9 @@ export const TaskbarWidgetApp: React.FC = () => {
           <div
             style={{
               fontSize: 10,
-              color: 'rgba(235, 228, 214, 0.68)',
+              fontWeight: 500,
+              color: secondaryColor,
+              textShadow: secondaryShadow,
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -141,34 +186,49 @@ export const TaskbarWidgetApp: React.FC = () => {
           </div>
         </div>
 
-        {/* Compact Media Controls */}
+        {/* Compact Transparent Media Controls */}
         <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
           <button
             type="button"
             className="mh-btn mh-btn-ghost"
-            style={{ padding: 3, minWidth: 0 }}
+            style={{ padding: 3, minWidth: 0, background: 'transparent', border: 'none', boxShadow: 'none' }}
             onClick={() => window.meloharbor.sendPlaybackCommandFromOverlay('prev')}
             title="上一首"
           >
-            <ChevronLeft size={13} color="#f5ebd6" />
-          </button>
-          <button
-            type="button"
-            className="mh-btn mh-btn-gold"
-            style={{ padding: 5, borderRadius: '50%', minWidth: 0 }}
-            onClick={() => window.meloharbor.sendPlaybackCommandFromOverlay('toggle')}
-            title={state.playing ? '暂停' : '播放'}
-          >
-            {state.playing ? <Pause size={11} fill="#000" /> : <Play size={11} fill="#000" />}
+            <ChevronLeft size={13} color={iconColor} style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.45))' }} />
           </button>
           <button
             type="button"
             className="mh-btn mh-btn-ghost"
-            style={{ padding: 3, minWidth: 0 }}
+            style={{
+              padding: 4,
+              borderRadius: '50%',
+              minWidth: 0,
+              background: hovered
+                ? isLightTheme
+                  ? 'rgba(0, 0, 0, 0.12)'
+                  : 'rgba(255, 255, 255, 0.18)'
+                : 'transparent',
+              border: 'none',
+              boxShadow: 'none',
+            }}
+            onClick={() => window.meloharbor.sendPlaybackCommandFromOverlay('toggle')}
+            title={state.playing ? '暂停' : '播放'}
+          >
+            {state.playing ? (
+              <Pause size={12} color={iconColor} fill={iconColor} style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.45))' }} />
+            ) : (
+              <Play size={12} color={iconColor} fill={iconColor} style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.45))' }} />
+            )}
+          </button>
+          <button
+            type="button"
+            className="mh-btn mh-btn-ghost"
+            style={{ padding: 3, minWidth: 0, background: 'transparent', border: 'none', boxShadow: 'none' }}
             onClick={() => window.meloharbor.sendPlaybackCommandFromOverlay('next')}
             title="下一首"
           >
-            <ChevronRight size={13} color="#f5ebd6" />
+            <ChevronRight size={13} color={iconColor} style={{ filter: 'drop-shadow(0 1px 2px rgba(0,0,0,0.45))' }} />
           </button>
         </div>
       </div>
