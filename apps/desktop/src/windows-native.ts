@@ -157,10 +157,11 @@ export class WindowsNativeController {
   }
 
   public setupTray(): void {
-    if (this.tray) return;
+    if (this.tray && !this.tray.isDestroyed()) return;
     try {
       this.tray = new Tray(this.appIcon);
       this.tray.setToolTip('音栈 MeloHarbor · 沉浸式音乐播放器');
+      this.tray.on('click', () => this.callbacks.onShowMain());
       this.tray.on('double-click', () => this.callbacks.onShowMain());
       this.refreshTrayMenu();
     } catch {
