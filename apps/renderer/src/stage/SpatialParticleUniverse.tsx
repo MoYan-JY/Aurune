@@ -17,17 +17,17 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { beatClockPublisher, playbackClock, type PlaybackClock } from '../audio/playbackClock';
 
 export const PARTICLE_AUDIO_CALM_PROFILE = {
-  bassGain: 0.48,
-  midGain: 0.45,
-  energyGain: 0.42,
-  chorusGain: 0.11,
-  beatGain: 0.07,
-  bassAttack: 0.075,
-  bassRelease: 0.036,
-  energySmooth: 0.028,
-  maxBass: 0.58,
-  maxPulseBass: 0.032,
-  flowBassBoost: 0.22,
+  bassGain: 0.72,
+  midGain: 0.65,
+  energyGain: 0.62,
+  chorusGain: 0.19,
+  beatGain: 0.14,
+  bassAttack: 0.12,
+  bassRelease: 0.052,
+  energySmooth: 0.045,
+  maxBass: 0.76,
+  maxPulseBass: 0.068,
+  flowBassBoost: 0.46,
 } as const;
 
 export const SPATIAL_PRESET_CATALOG: Array<{

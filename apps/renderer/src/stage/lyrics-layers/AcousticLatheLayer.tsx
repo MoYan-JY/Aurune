@@ -344,12 +344,13 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
         <button
           type="button"
           data-testid="btn-save-lathe-poster"
+          className={`mh-chrome-fade ${props.chromeVisible === false ? 'mh-chrome-hidden' : ''}`}
           onClick={handleSavePoster}
           style={{
             position: 'absolute',
             top: 72,
             left: 26,
-            pointerEvents: 'auto',
+            pointerEvents: props.chromeVisible === false ? 'none' : 'auto',
             padding: '6px 13px',
             borderRadius: 999,
             border: '1px solid rgba(230, 195, 122, 0.45)',

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Command, Maximize2, Minimize2, Minus, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
+import { Command, Loader2, Maximize2, Minimize2, Minus, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
 import { getBackgroundLayerMeta } from '@meloharbor/shared';
 import { StageBackdrop } from './stage/StageBackdrop';
 import { HomePage } from './pages/HomePage';
@@ -75,6 +75,7 @@ export const App: React.FC = () => {
   const batchEnrichModalOpen = usePlayerStore((s) => s.batchEnrichModalOpen);
   const updateModalOpen = usePlayerStore((s) => s.updateModalOpen);
   const vipTrialPromptOpen = usePlayerStore((s) => Boolean(s.vipTrialPrompt?.open));
+  const resolvingTrack = usePlayerStore((s) => s.resolvingTrack);
   const closeVipTrialPrompt = usePlayerStore((s) => s.closeVipTrialPrompt);
   const updateBannerDismissed = usePlayerStore((s) => s.updateBannerDismissed);
   const updaterState = usePlayerStore((s) => s.updaterState);
@@ -180,13 +181,15 @@ export const App: React.FC = () => {
     window.addEventListener('keydown', wake);
 
     const timer = setInterval(() => {
+      const isLayeredMixStage = page === 'stage' && stageArchitecture === 'layered_mix';
       const hold =
         page !== 'stage' ||
-        !playing ||
-        hoverHoldRef.current ||
+        (!isLayeredMixStage && !playing) ||
+        (!isLayeredMixStage && hoverHoldRef.current) ||
         scenePanelOpen ||
         mePanelOpen ||
         queueOpen ||
+        stageDirectoryOpen ||
         commandBarOpen ||
         aiDrawerOpen ||
         lyricPosterOpen ||
@@ -202,9 +205,10 @@ export const App: React.FC = () => {
         setChromeVisible(true);
       } else {
         const idleMs = Date.now() - lastActivityRef.current;
-        setChromeVisible(idleMs < Math.max(1.5, autoHideSec || 3) * 1000);
+        const hideThresholdMs = isLayeredMixStage ? 5000 : Math.max(1.5, autoHideSec || 3) * 1000;
+        setChromeVisible(idleMs < hideThresholdMs);
       }
-    }, 300);
+    }, 250);
 
     return () => {
       clearInterval(timer);
@@ -212,7 +216,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, vipTrialPromptOpen, autoHideSec]);
+  }, [page, stageArchitecture, playing, scenePanelOpen, mePanelOpen, queueOpen, stageDirectoryOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, vipTrialPromptOpen, autoHideSec]);
 
   useEffect(() => {
     const isSpaceKey = (e: KeyboardEvent) =>
@@ -362,7 +366,7 @@ export const App: React.FC = () => {
       onDrop={handleDrop}
     >
       {/* Persistent Shared 3D Spatial Particle Universe (NEVER unmounts!) */}
-      <StageBackdrop />
+      <StageBackdrop chromeVisible={effectiveChromeVisible} />
 
       {/* Main Foreground Chrome Shell (pointerEvents: none on shell so empty space reaches 3D canvas!) */}
       <div
@@ -704,6 +708,37 @@ export const App: React.FC = () => {
             )}
           </div>
         )}
+
+      {/* Instant Non-Blocking Online Track Resolving Indicator (zero "frozen app" perception!) */}
+      {!wallpaperActive && resolvingTrack && !vipTrialPromptOpen && (
+        <div
+          data-testid="resolving-track-pill"
+          style={{
+            position: 'fixed',
+            top: 66,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 118,
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '7px 16px',
+            borderRadius: 999,
+            background: 'rgba(14, 13, 18, 0.88)',
+            backdropFilter: 'blur(18px) saturate(140%)',
+            WebkitBackdropFilter: 'blur(18px) saturate(140%)',
+            border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
+            boxShadow: '0 12px 32px rgba(0, 0, 0, 0.46)',
+            color: '#fffdf8',
+            fontSize: 12,
+            fontWeight: 500,
+            pointerEvents: 'none',
+          }}
+        >
+          <Loader2 size={14} color="var(--mh-accent)" className="mh-spin" />
+          <span>正在加载音源《{resolvingTrack.title}》…</span>
+        </div>
+      )}
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}
       <div

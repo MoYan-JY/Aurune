@@ -102,6 +102,9 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
     let phaseSec = 0;
     let lastClockSec: number | null = null;
     let smoothBeat = 0;
+    let smoothLineIdx = 0;
+    let lineIdxInitialized = false;
+    let lastTrackKey = '';
     let lastTs = performance.now();
 
     const renderFrame = (forcedSec?: number) => {
@@ -252,45 +255,74 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.fillStyle = ink.secondary;
         ctx.fillText(sampled.trackArtist, textOriginX, wheelCy + Math.round(48 * fsScale), maxTextW);
       } else {
-        const centerIdx = activeIdx >= 0 ? activeIdx : 0;
-        for (let offset = -3; offset <= 3; offset++) {
-          const idx = centerIdx + offset;
-          if (idx < 0 || idx >= lines.length) continue;
+        const targetIdx = activeIdx >= 0 ? activeIdx : 0;
+        const trackKey = `${sampled.trackTitle}|${sampled.trackArtist}|${lines.length}`;
+        if (
+          forcedSec !== undefined ||
+          !lineIdxInitialized ||
+          trackKey !== lastTrackKey ||
+          Math.abs(targetIdx - smoothLineIdx) > 4
+        ) {
+          smoothLineIdx = targetIdx;
+          lineIdxInitialized = true;
+          lastTrackKey = trackKey;
+        } else {
+          // Critically-smooth exponential glide between lyric lines (zero 1-frame 14.5° teleport!)
+          const glideAlpha = 1 - Math.exp(-dt * 8.2);
+          smoothLineIdx += (targetIdx - smoothLineIdx) * glideAlpha;
+          if (Math.abs(targetIdx - smoothLineIdx) < 0.0008) {
+            smoothLineIdx = targetIdx;
+          }
+        }
+
+        const baseHeroPx = Math.round(Math.min(56, Math.max(32, width * 0.042)) * fsScale);
+        const minIdx = Math.max(0, Math.floor(smoothLineIdx) - 4);
+        const maxIdx = Math.min(lines.length - 1, Math.ceil(smoothLineIdx) + 4);
+
+        for (let idx = minIdx; idx <= maxIdx; idx++) {
           const line = lines[idx];
-          const smoothOffset = offset - (offset === 0 ? 0 : sampled.lineProgress * 0.14);
-          const angleDeg = smoothOffset * 14.5;
-          const dist = Math.abs(offset);
-          const isCurrent = offset === 0;
-          const fontSize = isCurrent
-            ? Math.round(Math.min(58, Math.max(32, width * 0.042)) * fsScale * (1 + smoothBeat * 0.022 + p.chorusEnergy * 0.05))
-            : Math.round(Math.min(34, Math.max(20, width * 0.025)) * fsScale);
-          const alpha = isCurrent ? 0.98 : Math.max(0.18, 0.64 - dist * 0.16);
+          const rel = idx - smoothLineIdx;
+          const absRel = Math.abs(rel);
+          if (absRel > 3.65) continue;
+
+          // Continuous radial clockwork glide + smooth Gaussian focus falloff
+          const angleDeg = rel * 13.8;
+          const focus = Math.exp(-absRel * absRel * 2.4);
+          const edgeFade = Math.max(0, Math.min(1, (3.65 - absRel) / 0.85));
+          const alpha = (0.16 + focus * 0.82) * edgeFade;
+          if (alpha < 0.015) continue;
+
+          // Sub-pixel silky GPU ctx.scale() instead of integer font-size stepping (eliminates text jitter!)
+          const scale = (0.58 + focus * 0.42) * (1 + focus * (smoothBeat * 0.014 + p.chorusEnergy * 0.032));
+          const scaledMaxW = maxTextW / Math.max(0.4, scale);
+          const blurPx = absRel > 0.24 && blurScale > 0.05 ? Math.min(4.2, (absRel - 0.24) * 1.45 * blurScale) : 0;
 
           ctx.save();
           ctx.translate(wheelCx, wheelCy);
           ctx.rotate((angleDeg * Math.PI) / 180);
           ctx.translate(textOriginX - wheelCx, 0);
+          ctx.scale(scale, scale);
 
-          if (!isCurrent && dist >= 1 && blurScale > 0.05) {
-            ctx.filter = `blur(${(dist * 1.35 * blurScale).toFixed(1)}px)`;
+          if (blurPx >= 0.18) {
+            ctx.filter = `blur(${blurPx.toFixed(2)}px)`;
           }
-          ctx.font = `${isCurrent ? 600 : 400} ${fontSize}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+          ctx.font = `${focus > 0.55 ? 600 : 400} ${baseHeroPx}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
           ctx.globalAlpha = alpha;
-          ctx.fillStyle = isCurrent ? ink.primary : ink.secondary;
-          if (isCurrent) {
-            ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
-            ctx.shadowBlur = 18 * glowScale;
+          ctx.fillStyle = focus > 0.45 ? ink.primary : ink.secondary;
+          if (focus > 0.15 && glowScale > 0.05) {
+            ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.34 * glowScale * focus));
+            ctx.shadowBlur = 16 * glowScale * focus;
           }
           const hasTrans = Boolean(line.translation);
-          ctx.fillText(line.text, 0, hasTrans ? -fontSize * 0.22 : 0, maxTextW);
+          ctx.fillText(line.text, 0, hasTrans ? -baseHeroPx * 0.22 : 0, scaledMaxW);
 
           if (hasTrans && line.translation) {
-            ctx.shadowBlur = isCurrent ? 10 * glowScale : 0;
-            ctx.font = `${isCurrent ? 500 : 400} ${Math.round(fontSize * 0.46)}px "Noto Sans SC", sans-serif`;
-            ctx.fillStyle = isCurrent ? hexToRgba(ink.primary, 0.88) : ink.secondary;
-            ctx.fillText(line.translation, 0, fontSize * 0.44, maxTextW);
+            ctx.shadowBlur = focus > 0.15 ? 8 * glowScale * focus : 0;
+            ctx.font = `${focus > 0.55 ? 500 : 400} ${Math.round(baseHeroPx * 0.46)}px "Noto Sans SC", sans-serif`;
+            ctx.fillStyle = focus > 0.45 ? hexToRgba(ink.primary, 0.88) : ink.secondary;
+            ctx.fillText(line.translation, 0, baseHeroPx * 0.44, scaledMaxW);
           }
           ctx.restore();
         }

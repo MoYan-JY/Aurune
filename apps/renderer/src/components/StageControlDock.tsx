@@ -177,11 +177,12 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
 
   return (
     <>
-      {/* Universal「接下来播放（Up Next）」Bottom-Left Toast Card (remaining <= 12s) */}
+      {/* Universal「接下来播放（Up Next）」Bottom-Left Toast Card (remaining <= 12s; hides in 5s immersive mode) */}
       {showUpNext && nextTrack && (
         <button
           type="button"
           data-testid="up-next-toast"
+          className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
           onClick={() => {
             setForceUpNextPreview(false);
             void stepTrack(1);
@@ -201,7 +202,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
             border: '1px solid rgba(var(--mh-accent-rgb), 0.42)',
             boxShadow: '0 16px 40px rgba(0, 0, 0, 0.54)',
             color: '#fffdf8',
-            pointerEvents: 'auto',
+            pointerEvents: chromeVisible ? 'auto' : 'none',
             cursor: 'pointer',
             zIndex: 74,
             maxWidth: 292,
@@ -916,10 +917,11 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
             </div>
           </div>
 
-          {/* Single Bottom-Right Round Button */}
+          {/* Single Bottom-Right Round Button (fades cleanly in 5s immersive mode) */}
           <button
             type="button"
             data-testid="minimal-pill-restore-btn"
+            className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
             onClick={() => void updateVisualSettings({ stageChromeStyle: 'cinema_dock', dockCollapsed: false })}
             style={{
               position: 'fixed',
@@ -935,7 +937,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               backdropFilter: 'blur(16px)',
               border: '1px solid rgba(var(--mh-accent-rgb), 0.44)',
               color: 'var(--mh-accent)',
-              pointerEvents: 'auto',
+              pointerEvents: chromeVisible ? 'auto' : 'none',
               cursor: 'pointer',
               zIndex: 76,
             }}
