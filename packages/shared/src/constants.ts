@@ -3,11 +3,14 @@ import type {
   AudioSettings,
   DesktopSettings,
   EqPresetId,
+  UpdateSettings,
+  UserProfileSettings,
   VisualSettings,
 } from './types.js';
 
 export const APP_NAME = '音栈 MeloHarbor';
 export const APP_VERSION = 'Beta v2.2.0';
+export const APP_SEMVER = '2.2.0-beta.0';
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
@@ -182,6 +185,22 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   },
 };
 
+export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
+  autoCheckOnStartup: true,
+  channel: 'beta',
+  silentInstall: true,
+  skippedVersion: null,
+  customFeedUrls: [],
+  lastCheckedAt: null,
+};
+
+export const DEFAULT_PROFILE_SETTINGS: UserProfileSettings = {
+  nickname: '',
+  signature: '在星港聆听此刻',
+  avatarPath: null,
+  updatedAt: null,
+};
+
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   closeToTray: false,
   globalHotkeysEnabled: true,
@@ -224,6 +243,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     autoSyncOnStartup: false,
   },
   meloModSafeMode: false,
+  updater: DEFAULT_UPDATE_SETTINGS,
 };
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -242,5 +262,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     currentQueueItemId: null,
     positionSec: 0,
   },
+  profile: DEFAULT_PROFILE_SETTINGS,
   migratedFromV0: false,
 };

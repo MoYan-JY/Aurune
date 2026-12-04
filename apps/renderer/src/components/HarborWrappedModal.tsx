@@ -18,13 +18,29 @@ function fmtHours(ms: number): string {
   return `${h} 小时`;
 }
 
-function renderWrappedLongCardDataUrl(summary: HarborWrappedSummary, accentHex: string): string {
+async function loadImageOptional(src: string | null): Promise<HTMLImageElement | null> {
+  if (!src) return null;
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function renderWrappedLongCardDataUrl(
+  summary: HarborWrappedSummary,
+  accentHex: string,
+  profile?: { nickname?: string; signature?: string; avatarUrl?: string | null }
+): Promise<string> {
   const w = 900;
   const h = 1360;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  const avatarImg = await loadImageOptional(profile?.avatarUrl ?? null);
 
   // Background luxury obsidian-gold gradient
   const bg = ctx.createLinearGradient(0, 0, w, h);
@@ -46,10 +62,31 @@ function renderWrappedLongCardDataUrl(summary: HarborWrappedSummary, accentHex: 
   ctx.lineWidth = 2;
   ctx.strokeRect(32, 32, w - 64, h - 64);
 
-  // Header
+  // Header + User Profile Signature (Avatar + Nickname)
+  const displayNick = profile?.nickname?.trim() || '星港旅人';
+  let headerTextX = 68;
+  if (avatarImg) {
+    const cx = 96;
+    const cy = 92;
+    const r = 28;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.drawImage(avatarImg, cx - r, cy - r, r * 2, r * 2);
+    ctx.restore();
+    ctx.strokeStyle = accentHex || '#e6c37a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.stroke();
+    headerTextX = 140;
+  }
+
   ctx.fillStyle = accentHex || '#e6c37a';
   ctx.font = '600 20px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText('MELOHARBOR Beta v2.2.0 · 港湾时光年鉴', 68, 96);
+  ctx.fillText(`MELOHARBOR Beta v2.2.0 · ${displayNick} 的港湾时光年鉴`, headerTextX, 96);
 
   ctx.fillStyle = '#fffdf8';
   ctx.font = '700 48px "Segoe UI", "Microsoft YaHei UI", sans-serif';
@@ -174,6 +211,8 @@ export const HarborWrappedModal: React.FC = () => {
   const open = usePlayerStore((s) => s.wrappedModalOpen);
   const setOpen = usePlayerStore((s) => s.setWrappedModalOpen);
   const themeAccent = usePlayerStore((s) => s.settings.visual.themeAccent || '#e6c37a');
+  const userProfile = usePlayerStore((s) => s.settings.profile);
+  const userAvatarUrl = usePlayerStore((s) => s.userAvatarUrl);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [period, setPeriod] = useState<WrappedPeriod>('month');
@@ -196,7 +235,11 @@ export const HarborWrappedModal: React.FC = () => {
 
   const handleSavePng = async () => {
     if (!summary) return;
-    const dataUrl = renderWrappedLongCardDataUrl(summary, themeAccent);
+    const dataUrl = await renderWrappedLongCardDataUrl(summary, themeAccent, {
+      nickname: userProfile?.nickname,
+      signature: userProfile?.signature,
+      avatarUrl: userAvatarUrl,
+    });
     const res = await window.meloharbor.saveDataUrlPng(
       dataUrl,
       `音栈港湾时光年鉴-${period}-${new Date().toISOString().slice(0, 10)}.png`
@@ -206,7 +249,11 @@ export const HarborWrappedModal: React.FC = () => {
 
   const handleCopyPng = async () => {
     if (!summary) return;
-    const dataUrl = renderWrappedLongCardDataUrl(summary, themeAccent);
+    const dataUrl = await renderWrappedLongCardDataUrl(summary, themeAccent, {
+      nickname: userProfile?.nickname,
+      signature: userProfile?.signature,
+      avatarUrl: userAvatarUrl,
+    });
     const ok = await window.meloharbor.copyDataUrlToClipboard(dataUrl);
     pushToast(ok ? '已复制高清港湾年鉴长图到剪贴板' : '复制失败', ok ? 'success' : 'warn');
   };
@@ -236,9 +283,25 @@ export const HarborWrappedModal: React.FC = () => {
           {/* Header & Period Switcher */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Award size={20} color="var(--mh-accent)" />
+              {userAvatarUrl ? (
+                <img
+                  src={userAvatarUrl}
+                  alt={userProfile?.nickname || '头像'}
+                  style={{
+                    width: 36,
+                    height: 36,
+                    borderRadius: '50%',
+                    objectFit: 'cover',
+                    border: '1.5px solid rgba(var(--mh-accent-rgb), 0.65)',
+                  }}
+                />
+              ) : (
+                <Award size={20} color="var(--mh-accent)" />
+              )}
               <div>
-                <div style={{ fontSize: 18, fontWeight: 600, color: '#fffdf8' }}>港湾时光年鉴 · Harbor Wrapped</div>
+                <div style={{ fontSize: 18, fontWeight: 600, color: '#fffdf8' }}>
+                  {userProfile?.nickname ? `${userProfile.nickname} 的港湾时光年鉴` : '港湾时光年鉴 · Harbor Wrapped'}
+                </div>
                 <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
                   纯本地聆听档案实时凝练 · 零账号 Cookie / IP 隐私泄露
                 </div>

@@ -1,0 +1,752 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type {
+  InstallFlavor,
+  UpdateArtifact,
+  UpdateChannel,
+  UpdateChannelRelease,
+  UpdateDownloadProgress,
+  UpdateSettings,
+  UpdateStateSnapshot,
+} from '@meloharbor/shared';
+import { DEFAULT_UPDATE_SETTINGS } from '@meloharbor/shared';
+import {
+  compareSemVer,
+  isAllowedUpdateUrl,
+  parseAndValidateManifest,
+  selectChannelRelease,
+  verifyFileSha256,
+  verifyManifestSignature,
+} from './updater-verify.js';
+import {
+  buildNsisUpgradeWatchdogScript,
+  buildPortableExeSwapScript,
+  buildPortableZipSwapScript,
+  extractAndVerifyPortableZip,
+  launchDetachedPowerShellScript,
+} from './updater-install.js';
+
+export const DEFAULT_UPDATE_FEED_URLS: string[] = [
+  // Primary: custom CDN / R2 / OSS mirror (configure via scripts/build-update-manifest.mjs or customFeedUrls)
+  'https://releases.meloharbor.cn/latest/update-manifest.json',
+  // Fallback: GitHub Releases latest static manifest
+  'https://github.com/MoYan-Studio/MeloHarbor-Next/releases/latest/download/update-manifest.json',
+];
+
+export interface MeloUpdaterOptions {
+  currentVersion: string;
+  currentDisplayVersion: string;
+  flavor: InstallFlavor;
+  execPath: string;
+  portableExecutableFile?: string;
+  updatesDir: string;
+  publicKeyPem?: string;
+  defaultFeedUrls?: string[];
+  updatedFromVersion?: string | null;
+  requestTimeoutMs?: number;
+  allowLoopbackHttp?: boolean;
+  fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  getSettings: () => Promise<UpdateSettings>;
+  saveSettings: (patch: Partial<UpdateSettings>) => Promise<UpdateSettings>;
+  onStateChange?: (snapshot: UpdateStateSnapshot) => void;
+  onBeforeInstall?: () => Promise<void>;
+  onQuitForInstall?: () => void;
+}
+
+function resolveManifestPairUrls(feedUrl: string): { manifestUrl: string; sigUrl: string; host: string } {
+  const trimmed = feedUrl.trim();
+  let manifestUrl = trimmed;
+  if (!trimmed.toLowerCase().endsWith('.json')) {
+    manifestUrl = `${trimmed.replace(/\/+$/, '')}/update-manifest.json`;
+  }
+  const sigUrl = manifestUrl.replace(/\.json$/i, '.sig');
+  const host = new URL(manifestUrl).host;
+  return { manifestUrl, sigUrl, host };
+}
+
+function pickArtifactForFlavor(
+  release: UpdateChannelRelease,
+  flavor: InstallFlavor
+): UpdateArtifact | null {
+  if (flavor === 'nsis') {
+    return release.artifacts.nsis ?? release.artifacts.portable_exe ?? release.artifacts.portable_zip ?? null;
+  }
+  if (flavor === 'portable_exe') {
+    return release.artifacts.portable_exe ?? release.artifacts.nsis ?? release.artifacts.portable_zip ?? null;
+  }
+  if (flavor === 'portable_zip') {
+    return release.artifacts.portable_zip ?? release.artifacts.portable_exe ?? release.artifacts.nsis ?? null;
+  }
+  // dev mode: preview nsis or portable_exe
+  return release.artifacts.portable_exe ?? release.artifacts.nsis ?? release.artifacts.portable_zip ?? null;
+}
+
+export class MeloUpdaterController {
+  private readonly opts: MeloUpdaterOptions;
+  private state: UpdateStateSnapshot;
+  private checkInFlight: Promise<UpdateStateSnapshot> | null = null;
+  private downloadInFlight: Promise<UpdateStateSnapshot> | null = null;
+  private downloadAbort: AbortController | null = null;
+
+  constructor(opts: MeloUpdaterOptions) {
+    this.opts = opts;
+    this.state = {
+      status: 'idle',
+      currentVersion: opts.currentVersion,
+      currentDisplayVersion: opts.currentDisplayVersion,
+      flavor: opts.flavor,
+      channel: DEFAULT_UPDATE_SETTINGS.channel,
+      lastCheckedAt: null,
+      availableRelease: null,
+      selectedArtifact: null,
+      downloadedFilePath: null,
+      progress: null,
+      error: null,
+      updatedFromVersion: opts.updatedFromVersion ?? null,
+    };
+  }
+
+  public getState(): UpdateStateSnapshot {
+    return { ...this.state };
+  }
+
+  private setState(patch: Partial<UpdateStateSnapshot>): UpdateStateSnapshot {
+    this.state = { ...this.state, ...patch };
+    this.opts.onStateChange?.(this.getState());
+    return this.getState();
+  }
+
+  private async fetchWithTimeout(
+    url: string,
+    init: RequestInit = {},
+    timeoutMs?: number
+  ): Promise<Response> {
+    const fetcher = this.opts.fetchImpl ?? ((u: string, i?: RequestInit) => fetch(u, i));
+    const effectiveTimeout = timeoutMs ?? this.opts.requestTimeoutMs ?? 8000;
+    const ctrl = new AbortController();
+    const outerSignal = init.signal;
+    const onOuterAbort = () => ctrl.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) ctrl.abort();
+      else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    const timer = setTimeout(() => ctrl.abort(), effectiveTimeout);
+    try {
+      return await fetcher(url, { ...init, signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+      if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+
+  public async syncInitialSettings(): Promise<void> {
+    try {
+      const cfg = await this.opts.getSettings();
+      this.setState({
+        channel: cfg.channel,
+        lastCheckedAt: cfg.lastCheckedAt,
+      });
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  public async updateSettings(patch: Partial<UpdateSettings>): Promise<UpdateSettings> {
+    const updated = await this.opts.saveSettings(patch);
+    this.setState({
+      channel: updated.channel,
+      lastCheckedAt: updated.lastCheckedAt,
+    });
+    return updated;
+  }
+
+  public async skipVersion(version: string | null): Promise<UpdateStateSnapshot> {
+    await this.opts.saveSettings({ skippedVersion: version });
+    if (version && this.state.availableRelease?.version === version && !this.state.availableRelease.forceUpdate) {
+      return this.setState({
+        status: 'up_to_date',
+        availableRelease: null,
+        selectedArtifact: null,
+        downloadedFilePath: null,
+        progress: null,
+        error: null,
+      });
+    }
+    return this.getState();
+  }
+
+  /**
+   * Checks for updates across ordered mirrors (customFeedUrls -> defaultFeedUrls) with Ed25519 signature verification.
+   */
+  public async checkForUpdates(options?: {
+    manual?: boolean;
+    channel?: UpdateChannel;
+    feedUrls?: string[];
+  }): Promise<UpdateStateSnapshot> {
+    if (this.checkInFlight) return this.checkInFlight;
+    if (this.state.status === 'downloading' || this.state.status === 'verifying' || this.state.status === 'installing') {
+      return this.getState();
+    }
+
+    const run = async (): Promise<UpdateStateSnapshot> => {
+      const cfg = await this.opts.getSettings();
+      const channel: UpdateChannel = options?.channel ?? cfg.channel ?? DEFAULT_UPDATE_SETTINGS.channel;
+      const allowLoopback = this.opts.allowLoopbackHttp !== false;
+
+      const rawFeedList = [
+        ...(options?.feedUrls ?? []),
+        ...(cfg.customFeedUrls ?? []),
+        ...(this.opts.defaultFeedUrls ?? DEFAULT_UPDATE_FEED_URLS),
+      ]
+        .map((u) => u.trim())
+        .filter((u) => Boolean(u) && isAllowedUpdateUrl(u, allowLoopback));
+
+      const dedupedFeeds = Array.from(new Set(rawFeedList));
+      if (dedupedFeeds.length === 0) {
+        return this.setState({
+          status: 'error',
+          channel,
+          error: '未配置有效的 HTTPS 更新源地址',
+        });
+      }
+
+      this.setState({
+        status: 'checking',
+        channel,
+        error: null,
+      });
+
+      let verifiedManifestBytes: Buffer | null = null;
+      let lastError = '所有更新镜像源均不可达，请稍后重试';
+      let signatureRejected = false;
+
+      for (const feedUrl of dedupedFeeds) {
+        const { manifestUrl, sigUrl, host } = resolveManifestPairUrls(feedUrl);
+        try {
+          const [mRes, sRes] = await Promise.all([
+            this.fetchWithTimeout(manifestUrl, { headers: { 'Cache-Control': 'no-cache' } }),
+            this.fetchWithTimeout(sigUrl, { headers: { 'Cache-Control': 'no-cache' } }),
+          ]);
+          if (!mRes.ok) {
+            lastError = `镜像 ${host} 返回 HTTP ${mRes.status}`;
+            continue;
+          }
+          if (!sRes.ok) {
+            lastError = `镜像 ${host} 缺少数字签名文件 (HTTP ${sRes.status})`;
+            continue;
+          }
+          const rawBytes = Buffer.from(await mRes.arrayBuffer());
+          const sigText = (await sRes.text()).trim();
+          const sigOk = verifyManifestSignature(rawBytes, sigText, this.opts.publicKeyPem);
+          if (!sigOk) {
+            signatureRejected = true;
+            lastError = `安全校验失败：镜像 ${host} 的更新清单 Ed25519 签名无效，已拒绝加载`;
+            // Do NOT trust tampered mirror; try next mirror only if another healthy mirror exists
+            continue;
+          }
+          verifiedManifestBytes = rawBytes;
+          break;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          lastError = `镜像 ${host} 连接失败：${msg.includes('abort') ? '请求超时' : msg}`;
+        }
+      }
+
+      const checkedAt = new Date().toISOString();
+      await this.opts.saveSettings({ lastCheckedAt: checkedAt });
+
+      if (!verifiedManifestBytes) {
+        if (!options?.manual && !signatureRejected) {
+          // Silent background check failures stay unobtrusive in idle
+          return this.setState({
+            status: 'idle',
+            channel,
+            lastCheckedAt: checkedAt,
+            error: null,
+          });
+        }
+        return this.setState({
+          status: 'error',
+          channel,
+          lastCheckedAt: checkedAt,
+          error: lastError,
+        });
+      }
+
+      try {
+        const manifest = parseAndValidateManifest(verifiedManifestBytes, allowLoopback);
+        const release = selectChannelRelease(manifest, channel);
+        if (!release) {
+          return this.setState({
+            status: 'up_to_date',
+            channel,
+            lastCheckedAt: checkedAt,
+            availableRelease: null,
+            selectedArtifact: null,
+            error: null,
+          });
+        }
+
+        const cmp = compareSemVer(release.version, this.opts.currentVersion);
+        if (cmp <= 0) {
+          return this.setState({
+            status: 'up_to_date',
+            channel,
+            lastCheckedAt: checkedAt,
+            availableRelease: null,
+            selectedArtifact: null,
+            downloadedFilePath: null,
+            progress: null,
+            error: null,
+          });
+        }
+
+        if (!options?.manual && !release.forceUpdate && cfg.skippedVersion === release.version) {
+          return this.setState({
+            status: 'up_to_date',
+            channel,
+            lastCheckedAt: checkedAt,
+            availableRelease: null,
+            selectedArtifact: null,
+            error: null,
+          });
+        }
+
+        const artifact = pickArtifactForFlavor(release, this.opts.flavor);
+        if (!artifact) {
+          return this.setState({
+            status: 'error',
+            channel,
+            lastCheckedAt: checkedAt,
+            error: `新版本 ${release.displayVersion} 暂未提供适配当前运行形态的安装包`,
+          });
+        }
+
+        // Check if this exact verified artifact was already downloaded previously
+        const finalPath = path.join(this.opts.updatesDir, release.version, artifact.fileName);
+        if (fs.existsSync(finalPath)) {
+          const checkHash = await verifyFileSha256(finalPath, artifact.sha256);
+          if (checkHash.ok) {
+            return this.setState({
+              status: 'ready_to_install',
+              channel,
+              lastCheckedAt: checkedAt,
+              availableRelease: release,
+              selectedArtifact: artifact,
+              downloadedFilePath: finalPath,
+              progress: {
+                percent: 100,
+                receivedBytes: artifact.size,
+                totalBytes: artifact.size,
+                bytesPerSec: 0,
+                etaSeconds: 0,
+                activeMirrorHost: null,
+              },
+              error: null,
+            });
+          }
+          try {
+            fs.unlinkSync(finalPath);
+          } catch {
+            // ignore
+          }
+        }
+
+        return this.setState({
+          status: 'available',
+          channel,
+          lastCheckedAt: checkedAt,
+          availableRelease: release,
+          selectedArtifact: artifact,
+          downloadedFilePath: null,
+          progress: null,
+          error: null,
+        });
+      } catch (err) {
+        return this.setState({
+          status: 'error',
+          channel,
+          lastCheckedAt: checkedAt,
+          error: `更新清单校验异常：${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+    };
+
+    this.checkInFlight = run().finally(() => {
+      this.checkInFlight = null;
+    });
+    return this.checkInFlight;
+  }
+
+  /**
+   * Downloads the selected update artifact with HTTP 206 Range resume, multi-mirror failover,
+   * throttled speed/ETA progress broadcast, and mandatory full-file SHA-256 verification.
+   */
+  public async downloadUpdate(): Promise<UpdateStateSnapshot> {
+    if (this.downloadInFlight) return this.downloadInFlight;
+    const release = this.state.availableRelease;
+    const artifact = this.state.selectedArtifact;
+    if (!release || !artifact) {
+      return this.setState({
+        status: 'error',
+        error: '当前没有可下载的更新版本，请先检查更新',
+      });
+    }
+
+    const run = async (): Promise<UpdateStateSnapshot> => {
+      const verDir = path.join(this.opts.updatesDir, release.version);
+      fs.mkdirSync(verDir, { recursive: true });
+      const partPath = path.join(verDir, `${artifact.fileName}.part`);
+      const finalPath = path.join(verDir, artifact.fileName);
+
+      // If final verified file already exists, re-verify and return immediately
+      if (fs.existsSync(finalPath)) {
+        const verified = await verifyFileSha256(finalPath, artifact.sha256);
+        if (verified.ok) {
+          return this.setState({
+            status: 'ready_to_install',
+            downloadedFilePath: finalPath,
+            progress: {
+              percent: 100,
+              receivedBytes: artifact.size,
+              totalBytes: artifact.size,
+              bytesPerSec: 0,
+              etaSeconds: 0,
+              activeMirrorHost: null,
+            },
+            error: null,
+          });
+        }
+        fs.rmSync(finalPath, { force: true });
+      }
+
+      const abortCtrl = new AbortController();
+      this.downloadAbort = abortCtrl;
+      let downloadCompleted = false;
+      let lastError = '所有下载镜像均失败，请稍后重试';
+
+      for (const mirrorUrl of artifact.urls) {
+        if (abortCtrl.signal.aborted) break;
+        const mirrorHost = new URL(mirrorUrl).host;
+
+        let existingBytes = 0;
+        if (fs.existsSync(partPath)) {
+          const stat = fs.statSync(partPath);
+          if (stat.size > 0 && stat.size < artifact.size) {
+            existingBytes = stat.size;
+          } else if (stat.size >= artifact.size) {
+            // Possibly already completed on disk, jump straight to verify
+            downloadCompleted = true;
+            break;
+          }
+        }
+
+        this.setState({
+          status: 'downloading',
+          error: null,
+          progress: {
+            percent: artifact.size > 0 ? Math.min(99, Math.round((existingBytes / artifact.size) * 100)) : 0,
+            receivedBytes: existingBytes,
+            totalBytes: artifact.size,
+            bytesPerSec: 0,
+            etaSeconds: null,
+            activeMirrorHost: mirrorHost,
+          },
+        });
+
+        try {
+          const headers: Record<string, string> = {};
+          if (existingBytes > 0) {
+            headers.Range = `bytes=${existingBytes}-`;
+          }
+          const res = await this.fetchWithTimeout(
+            mirrorUrl,
+            { headers, signal: abortCtrl.signal },
+            Math.max(15_000, this.opts.requestTimeoutMs ?? 15_000)
+          );
+
+          if (res.status === 416) {
+            fs.rmSync(partPath, { force: true });
+            existingBytes = 0;
+            lastError = `镜像 ${mirrorHost} 返回 Range 416，正在重新尝试`;
+            continue;
+          }
+          if (!res.ok && res.status !== 206) {
+            lastError = `镜像 ${mirrorHost} 下载失败 (HTTP ${res.status})`;
+            continue;
+          }
+
+          const isPartial = res.status === 206 && existingBytes > 0;
+          const startOffset = isPartial ? existingBytes : 0;
+          const contentLengthHeader = Number(res.headers.get('content-length') || 0);
+          const totalBytes =
+            artifact.size > 0
+              ? artifact.size
+              : isPartial && contentLengthHeader > 0
+                ? startOffset + contentLengthHeader
+                : contentLengthHeader;
+
+          const writeStream = fs.createWriteStream(partPath, {
+            flags: isPartial ? 'a' : 'w',
+          });
+
+          let receivedBytes = startOffset;
+          let ewmaSpeed = 0;
+          let lastEmitTs = Date.now();
+          let lastEmitBytes = receivedBytes;
+
+          const reader = res.body?.getReader();
+          if (!reader) {
+            writeStream.close();
+            lastError = `镜像 ${mirrorHost} 返回空响应体`;
+            continue;
+          }
+
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (abortCtrl.signal.aborted) {
+                throw new Error('DOWNLOAD_CANCELLED');
+              }
+              const chunk = Buffer.from(value);
+              await new Promise<void>((resolve, reject) => {
+                if (!writeStream.write(chunk)) {
+                  writeStream.once('drain', resolve);
+                  writeStream.once('error', reject);
+                } else {
+                  resolve();
+                }
+              });
+              receivedBytes += chunk.length;
+
+              const now = Date.now();
+              const dtMs = now - lastEmitTs;
+              if (dtMs >= 160) {
+                const instSpeed = ((receivedBytes - lastEmitBytes) * 1000) / Math.max(1, dtMs);
+                ewmaSpeed = ewmaSpeed > 0 ? ewmaSpeed * 0.65 + instSpeed * 0.35 : instSpeed;
+                const remaining = Math.max(0, totalBytes - receivedBytes);
+                const etaSeconds = ewmaSpeed > 1 ? Math.ceil(remaining / ewmaSpeed) : null;
+                const percent = totalBytes > 0 ? Math.min(99, Math.round((receivedBytes / totalBytes) * 100)) : 0;
+                const progress: UpdateDownloadProgress = {
+                  percent,
+                  receivedBytes,
+                  totalBytes,
+                  bytesPerSec: Math.round(ewmaSpeed),
+                  etaSeconds,
+                  activeMirrorHost: mirrorHost,
+                };
+                this.setState({ status: 'downloading', progress });
+                lastEmitTs = now;
+                lastEmitBytes = receivedBytes;
+              }
+            }
+          } finally {
+            await new Promise<void>((resolve) => writeStream.end(resolve));
+          }
+
+          downloadCompleted = true;
+          break;
+        } catch (err) {
+          if (abortCtrl.signal.aborted || (err instanceof Error && err.message === 'DOWNLOAD_CANCELLED')) {
+            return this.setState({
+              status: 'available',
+              error: null,
+              progress: null,
+            });
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          lastError = `镜像 ${mirrorHost} 下载中断：${msg}`;
+        }
+      }
+
+      if (abortCtrl.signal.aborted) {
+        return this.setState({
+          status: 'available',
+          error: null,
+          progress: null,
+        });
+      }
+
+      if (!downloadCompleted) {
+        return this.setState({
+          status: 'error',
+          error: lastError,
+        });
+      }
+
+      // Gate 2: Full-file streaming SHA-256 verification against signed manifest
+      this.setState({
+        status: 'verifying',
+        progress: {
+          percent: 100,
+          receivedBytes: artifact.size,
+          totalBytes: artifact.size,
+          bytesPerSec: 0,
+          etaSeconds: 0,
+          activeMirrorHost: this.state.progress?.activeMirrorHost ?? null,
+        },
+      });
+
+      const verified = await verifyFileSha256(partPath, artifact.sha256);
+      if (!verified.ok) {
+        // Immediately destroy corrupt/tampered .part file!
+        fs.rmSync(partPath, { force: true });
+        return this.setState({
+          status: 'error',
+          downloadedFilePath: null,
+          progress: null,
+          error: `安装包 SHA-256 校验未通过（已自动删除损坏文件），请重试或切换更新源`,
+        });
+      }
+
+      fs.renameSync(partPath, finalPath);
+      return this.setState({
+        status: 'ready_to_install',
+        downloadedFilePath: finalPath,
+        progress: {
+          percent: 100,
+          receivedBytes: artifact.size,
+          totalBytes: artifact.size,
+          bytesPerSec: 0,
+          etaSeconds: 0,
+          activeMirrorHost: this.state.progress?.activeMirrorHost ?? null,
+        },
+        error: null,
+      });
+    };
+
+    this.downloadInFlight = run().finally(() => {
+      this.downloadInFlight = null;
+      this.downloadAbort = null;
+    });
+    return this.downloadInFlight;
+  }
+
+  public cancelDownload(): UpdateStateSnapshot {
+    if (this.downloadAbort) {
+      this.downloadAbort.abort();
+      this.downloadAbort = null;
+    }
+    if (this.state.status === 'downloading') {
+      return this.setState({
+        status: 'available',
+        progress: null,
+        error: null,
+      });
+    }
+    return this.getState();
+  }
+
+  /**
+   * Executes safe pre-exit teardown (Win11 wallpaper detach + core-service SQLite WAL flush)
+   * and triggers the flavor-specific atomic installer/swapper.
+   */
+  public async installAndRestart(): Promise<{ started: boolean; mode: InstallFlavor; message: string }> {
+    const flavor = this.opts.flavor;
+    if (flavor === 'dev') {
+      return {
+        started: false,
+        mode: 'dev',
+        message: '当前处于开发运行模式，已阻止覆盖开发目录；可点击查看发布页或使用打包版测试完整重启安装。',
+      };
+    }
+
+    const filePath = this.state.downloadedFilePath;
+    const artifact = this.state.selectedArtifact;
+    if (!filePath || !artifact || !fs.existsSync(filePath)) {
+      return {
+        started: false,
+        mode: flavor,
+        message: '尚未找到已校验的安装包，请重新下载',
+      };
+    }
+
+    // Re-verify SHA-256 immediately prior to launching installer
+    const verified = await verifyFileSha256(filePath, artifact.sha256);
+    if (!verified.ok) {
+      fs.rmSync(filePath, { force: true });
+      this.setState({
+        status: 'error',
+        downloadedFilePath: null,
+        error: '安装前二次校验失败，已删除异常文件，请重新下载',
+      });
+      return {
+        started: false,
+        mode: flavor,
+        message: '安装包完整性校验失败，请重新下载',
+      };
+    }
+
+    const cfg = await this.opts.getSettings();
+    const oldVer = this.opts.currentVersion;
+    this.setState({ status: 'installing', error: null });
+
+    try {
+      if (flavor === 'nsis') {
+        const installDir = path.dirname(this.opts.execPath);
+        const script = buildNsisUpgradeWatchdogScript({
+          oldPid: process.pid,
+          setupExePath: filePath,
+          installDir,
+          launchExePath: this.opts.execPath,
+          oldVersion: oldVer,
+          silent: cfg.silentInstall !== false,
+        });
+        await this.opts.onBeforeInstall?.();
+        launchDetachedPowerShellScript(script, 'meloharbor-nsis-upgrade');
+        this.opts.onQuitForInstall?.();
+        return { started: true, mode: 'nsis', message: '正在启动安装程序并重启音栈…' };
+      }
+
+      if (flavor === 'portable_exe') {
+        const targetExe = this.opts.portableExecutableFile || this.opts.execPath;
+        const targetDir = path.dirname(targetExe);
+        const stagedNewExe = path.join(targetDir, `.meloharbor-new-${Date.now()}.exe`);
+        const bakPath = `${targetExe}.bak`;
+        // Copy verified EXE alongside target first so rename is atomic on the same volume
+        fs.copyFileSync(filePath, stagedNewExe);
+        const script = buildPortableExeSwapScript({
+          oldPid: process.pid,
+          targetExePath: targetExe,
+          stagedNewExePath: stagedNewExe,
+          bakPath,
+          oldVersion: oldVer,
+        });
+        await this.opts.onBeforeInstall?.();
+        launchDetachedPowerShellScript(script, 'meloharbor-portable-swap');
+        this.opts.onQuitForInstall?.();
+        return { started: true, mode: 'portable_exe', message: '正在原地原子替换便携版并重启…' };
+      }
+
+      // flavor === 'portable_zip'
+      const targetDir = path.dirname(this.opts.execPath);
+      const extractTempDir = path.join(os.tmpdir(), `meloharbor-zip-stage-${Date.now()}`);
+      const extracted = await extractAndVerifyPortableZip(filePath, extractTempDir);
+      if (!extracted.ok || !extracted.rootDir) {
+        fs.rmSync(extractTempDir, { recursive: true, force: true });
+        this.setState({ status: 'error', error: extracted.error || '预解压校验失败' });
+        return { started: false, mode: 'portable_zip', message: extracted.error || '预解压校验失败' };
+      }
+
+      const script = buildPortableZipSwapScript({
+        oldPid: process.pid,
+        targetDir,
+        extractedRootDir: extracted.rootDir,
+        exeName: path.basename(this.opts.execPath) || 'MeloHarbor.exe',
+        bakExePath: `${this.opts.execPath}.bak`,
+        oldVersion: oldVer,
+        cleanupTempDir: extractTempDir,
+      });
+      await this.opts.onBeforeInstall?.();
+      launchDetachedPowerShellScript(script, 'meloharbor-zip-swap');
+      this.opts.onQuitForInstall?.();
+      return { started: true, mode: 'portable_zip', message: '正在覆盖更新程序文件并重启（保留全部个人文件）…' };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.setState({ status: 'error', error: `启动更新失败：${msg}` });
+      return { started: false, mode: flavor, message: `启动更新失败：${msg}` };
+    }
+  }
+}

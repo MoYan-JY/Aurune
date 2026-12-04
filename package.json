@@ -19,7 +19,9 @@
     "test:watch": "vitest",
     "test:e2e": "node scripts/run-e2e.mjs",
     "typecheck": "pnpm -r typecheck",
-    "pack:win": "node scripts/package-win.mjs"
+    "pack:win": "node scripts/package-win.mjs",
+    "release:keys": "node scripts/generate-update-keys.mjs",
+    "release:manifest": "node scripts/build-update-manifest.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
