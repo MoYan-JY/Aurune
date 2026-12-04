@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 import React, { useEffect, useState } from 'react';
 import { Award, Clock, Copy, Download, Moon, Music, Sparkles, X } from 'lucide-react';
 import type { HarborWrappedSummary, SceneId, WrappedPeriod } from '@meloharbor/shared';

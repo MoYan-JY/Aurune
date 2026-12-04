@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 ﻿import React, { useState } from 'react';
 import { Check, Headphones, Play, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
