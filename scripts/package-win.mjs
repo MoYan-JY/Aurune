@@ -15,10 +15,12 @@ const iconPng = path.join(rootDir, 'assets', 'brand', 'meloharbor-icon-256.png')
 
 // Read exact installed Electron version & root package version so electron-builder matches 100%
 const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const appVersion = rootPkg.version || '2.1.0';
+const appVersion = rootPkg.version || '2.1.0-beta.0';
+const displayVersion = 'Beta v2.1.0';
+const artifactVersionTag = 'Beta-v2.1.0';
 const electronPkg = require('electron/package.json');
 const electronVersion = electronPkg.version;
-console.log(`[pack] Staging MeloHarbor v${appVersion} for Electron ${electronVersion}`);
+console.log(`[pack] Staging MeloHarbor ${displayVersion} (${appVersion}) for Electron ${electronVersion}`);
 
 // 0. Stage precompiled Win64 MIT `koffi.node` (zero-node_modules safe extraResources!)
 function findKoffiWin64Native() {
@@ -98,7 +100,7 @@ fs.writeFileSync(
       name: 'meloharbor',
       productName: '音栈 MeloHarbor',
       version: appVersion,
-      description: `音栈 MeloHarbor v${appVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
+      description: `音栈 MeloHarbor ${displayVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
       author: 'MoYan · 青岛萬视工坊传媒工作室',
       license: 'GPL-3.0-only',
       main: 'desktop/main.cjs',
@@ -134,10 +136,10 @@ const ebConfig = {
       { target: 'portable', arch: ['x64'] },
       { target: 'zip', arch: ['x64'] },
     ],
-    artifactName: 'MeloHarbor-${version}-Windows-Portable.${ext}',
+    artifactName: `MeloHarbor-${artifactVersionTag}-Windows-Portable.\${ext}`,
   },
   portable: {
-    artifactName: 'MeloHarbor-${version}-Portable.${ext}',
+    artifactName: `MeloHarbor-${artifactVersionTag}-Portable.\${ext}`,
   },
   nsis: {
     oneClick: false,
@@ -146,9 +148,9 @@ const ebConfig = {
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
     shortcutName: '音栈 MeloHarbor',
-    uninstallDisplayName: `音栈 MeloHarbor ${appVersion}`,
+    uninstallDisplayName: `音栈 MeloHarbor ${displayVersion}`,
     deleteAppDataOnUninstall: false,
-    artifactName: 'MeloHarbor-Setup-${version}.${ext}',
+    artifactName: `MeloHarbor-Setup-${artifactVersionTag}.\${ext}`,
     installerIcon: iconIco,
     uninstallerIcon: iconIco,
   },
@@ -206,9 +208,9 @@ console.log('[pack] Verified koffi.node bundled & external ffmpeg/ffprobe/mpv bi
 
 // 5. Compute SHA-256 verification report for all three deliverables
 const artifacts = [
-  `MeloHarbor-Setup-${appVersion}.exe`,
-  `MeloHarbor-${appVersion}-Portable.exe`,
-  `MeloHarbor-${appVersion}-Windows-Portable.zip`,
+  `MeloHarbor-Setup-${artifactVersionTag}.exe`,
+  `MeloHarbor-${artifactVersionTag}-Portable.exe`,
+  `MeloHarbor-${artifactVersionTag}-Windows-Portable.zip`,
 ];
 
 const hashLines = [];
@@ -226,7 +228,7 @@ for (const name of artifacts) {
 const sumsPath = path.join(releaseDir, 'SHA256SUMS.txt');
 fs.writeFileSync(
   sumsPath,
-  `# 音栈 MeloHarbor v${appVersion} Windows 三轨发版 SHA-256 校验清单\n# 生成时间: ${new Date().toISOString()}\n\n${hashLines.join('\n')}\n`,
+  `# 音栈 MeloHarbor ${displayVersion} Windows 三轨发版 SHA-256 校验清单\n# 生成时间: ${new Date().toISOString()}\n\n${hashLines.join('\n')}\n`,
   'utf8'
 );
 console.log(`[pack] SHA-256 report written to ${sumsPath}`);
