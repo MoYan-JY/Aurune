@@ -232,16 +232,16 @@ export const HomePage: React.FC = () => {
       style={{
         width: '100%',
         height: '100%',
-        maxWidth: 'min(1480px, 94vw)',
+        maxWidth: 'min(1880px, 92vw)',
         margin: '0 auto',
-        padding: '4px clamp(12px, 2vw, 32px) 14px',
+        padding: '4px clamp(12px, 2vw, 32px) clamp(12px, 1.4vh, 22px)',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
         pointerEvents: 'none',
       }}
     >
-      {/* Upper ~56%: Uncluttered Centered Cinematic Hero Over Live 3D Particle Universe */}
+      {/* Upper Zone: Elevated Centered Hero so the 3D Blackhole / Nebula shines unobstructed in the center! */}
       <div
         style={{
           flex: 1,
@@ -249,8 +249,9 @@ export const HomePage: React.FC = () => {
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          justifyContent: 'center',
+          justifyContent: 'flex-start',
           textAlign: 'center',
+          paddingTop: 'clamp(12px, 3.6vh, 52px)',
           paddingBottom: 10,
           pointerEvents: 'none',
         }}
@@ -260,7 +261,7 @@ export const HomePage: React.FC = () => {
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            maxWidth: 740,
+            maxWidth: 'min(960px, 90vw)',
             pointerEvents: 'auto',
           }}
         >
@@ -271,14 +272,14 @@ export const HomePage: React.FC = () => {
               alignItems: 'center',
               justifyContent: 'center',
               flexWrap: 'wrap',
-              gap: 8,
-              padding: '4px 14px',
+              gap: 'clamp(7px, 0.6vw, 11px)',
+              padding: 'clamp(4px, 0.35vw, 7px) clamp(14px, 1.1vw, 20px)',
               borderRadius: 999,
-              background: 'rgba(10, 9, 12, 0.28)',
-              backdropFilter: 'blur(8px)',
-              WebkitBackdropFilter: 'blur(8px)',
-              fontSize: 13,
-              color: 'rgba(248, 242, 230, 0.88)',
+              background: 'rgba(10, 9, 12, 0.30)',
+              backdropFilter: 'blur(10px)',
+              WebkitBackdropFilter: 'blur(10px)',
+              fontSize: 'clamp(13px, 0.92vw, 17px)',
+              color: 'rgba(248, 242, 230, 0.9)',
               textShadow: '0 2px 14px rgba(0, 0, 0, 0.72)',
             }}
           >
@@ -295,7 +296,13 @@ export const HomePage: React.FC = () => {
                 <img
                   src={userAvatarUrl}
                   alt={profile?.nickname || '头像'}
-                  style={{ width: 17, height: 17, borderRadius: '50%', objectFit: 'cover', display: 'block' }}
+                  style={{
+                    width: 'clamp(17px, 1.25vw, 23px)',
+                    height: 'clamp(17px, 1.25vw, 23px)',
+                    borderRadius: '50%',
+                    objectFit: 'cover',
+                    display: 'block',
+                  }}
                 />
               )}
               <span>
@@ -307,14 +314,14 @@ export const HomePage: React.FC = () => {
             <LocalTimeWeatherWidget variant="inline" />
           </div>
 
-          {/* Iconic Centered Brand Hero Headline */}
+          {/* Iconic Centered Brand Hero Headline (scales proportionally from 1280p to 2K/4K!) */}
           <h1
             data-testid="home-hero-title"
             style={{
-              margin: '14px 0 8px',
-              fontSize: 'clamp(44px, 4.6vw, 62px)',
+              margin: 'clamp(12px, 1.2vh, 20px) 0 clamp(6px, 0.7vh, 12px)',
+              fontSize: 'clamp(48px, 4.4vw, 90px)',
               fontWeight: 600,
-              lineHeight: 1.12,
+              lineHeight: 1.1,
               letterSpacing: '0.08em',
               color: '#fffdf8',
               textShadow: '0 8px 36px rgba(0, 0, 0, 0.78), 0 0 28px rgba(var(--mh-accent-rgb), 0.18)',
@@ -327,12 +334,12 @@ export const HomePage: React.FC = () => {
           {/* Clean Active Track / Soundstage Subtitle */}
           <div
             style={{
-              fontSize: 14,
-              color: 'rgba(232, 224, 210, 0.84)',
+              fontSize: 'clamp(14px, 1.02vw, 19px)',
+              color: 'rgba(232, 224, 210, 0.86)',
               letterSpacing: 0.4,
               textShadow: '0 2px 14px rgba(0, 0, 0, 0.78)',
-              marginBottom: 22,
-              maxWidth: 'min(560px, 84vw)',
+              marginBottom: 'clamp(18px, 1.8vh, 28px)',
+              maxWidth: 'min(720px, 84vw)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -342,14 +349,14 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* Symmetrical 3-Action Pill Row: 背景图 · [进入 3D 空间舞台] · 年鉴 */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 12 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 'clamp(10px, 1vw, 18px)' }}>
             <button
               type="button"
               data-testid="home-import-bg-btn"
               className="mh-btn"
               style={{
-                padding: '9px 16px',
-                fontSize: 12.5,
+                padding: 'clamp(9px, 0.72vw, 13px) clamp(16px, 1.3vw, 24px)',
+                fontSize: 'clamp(12.5px, 0.9vw, 16px)',
                 borderRadius: 999,
                 background: 'rgba(18, 16, 20, 0.56)',
                 border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
@@ -358,7 +365,7 @@ export const HomePage: React.FC = () => {
               onClick={() => void pickBackgroundImage()}
               title="导入自己的图片或视频作为空间背景"
             >
-              <ImagePlus size={14} color="var(--mh-accent)" /> 背景图
+              <ImagePlus size={15} color="var(--mh-accent)" /> 背景图
             </button>
 
             <button
@@ -366,15 +373,15 @@ export const HomePage: React.FC = () => {
               data-testid="home-enter-stage-btn"
               className="mh-btn mh-btn-gold"
               style={{
-                padding: '10px 28px',
-                fontSize: 14,
+                padding: 'clamp(10px, 0.78vw, 14px) clamp(26px, 2.0vw, 38px)',
+                fontSize: 'clamp(14px, 1.0vw, 18px)',
                 fontWeight: 600,
                 borderRadius: 999,
                 boxShadow: '0 8px 28px rgba(var(--mh-accent-rgb), 0.28)',
               }}
               onClick={() => void enterListening()}
             >
-              <Play size={15} fill="#0b0906" /> 进入 3D 空间舞台
+              <Play size={16} fill="#0b0906" /> 进入 3D 空间舞台
             </button>
 
             <button
@@ -382,8 +389,8 @@ export const HomePage: React.FC = () => {
               data-testid="open-wrapped-btn"
               className="mh-btn"
               style={{
-                padding: '9px 16px',
-                fontSize: 12.5,
+                padding: 'clamp(9px, 0.72vw, 13px) clamp(16px, 1.3vw, 24px)',
+                fontSize: 'clamp(12.5px, 0.9vw, 16px)',
                 borderRadius: 999,
                 background: 'rgba(18, 16, 20, 0.56)',
                 border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
@@ -392,16 +399,16 @@ export const HomePage: React.FC = () => {
               onClick={() => setWrappedModalOpen(true)}
               title="打开港湾时光年鉴"
             >
-              <Clock size={14} color="var(--mh-accent)" /> 年鉴
+              <Clock size={15} color="var(--mh-accent)" /> 年鉴
             </button>
           </div>
         </div>
       </div>
 
-      {/* Lower ~38%: Unified Sleek Tabbed Spatial Cover Gallery Ribbon */}
+      {/* Lower Zone: Unified Sleek Tabbed Spatial Cover Gallery Ribbon */}
       <MeloGlass
         style={{
-          padding: '14px 22px 16px',
+          padding: 'clamp(14px, 1.1vw, 20px) clamp(20px, 1.6vw, 28px) clamp(16px, 1.25vw, 22px)',
           borderRadius: 22,
           pointerEvents: 'auto',
           background: 'linear-gradient(180deg, rgba(16, 15, 19, 0.62) 0%, rgba(10, 9, 13, 0.74) 100%)',
@@ -415,10 +422,10 @@ export const HomePage: React.FC = () => {
             justifyContent: 'space-between',
             borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
             paddingBottom: 10,
-            marginBottom: 14,
+            marginBottom: 'clamp(14px, 1.1vw, 18px)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 24 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 'clamp(22px, 2vw, 34px)' }}>
             {galleryTabs.map((tab) => {
               const active = activeTab === tab.id;
               return (
@@ -432,7 +439,7 @@ export const HomePage: React.FC = () => {
                     border: 'none',
                     background: 'transparent',
                     padding: '2px 0 4px',
-                    fontSize: 13.5,
+                    fontSize: 'clamp(13.5px, 0.96vw, 17px)',
                     fontWeight: active ? 600 : 400,
                     color: active ? '#fffdf8' : 'rgba(218, 210, 198, 0.64)',
                     cursor: 'pointer',
@@ -441,7 +448,7 @@ export const HomePage: React.FC = () => {
                 >
                   {tab.label}
                   {tab.id === 'favorites' && favoriteTracks.length > 0 && (
-                    <span style={{ marginLeft: 5, fontSize: 11, color: 'var(--mh-accent)', opacity: 0.85 }}>
+                    <span style={{ marginLeft: 5, fontSize: 'clamp(11px, 0.8vw, 14px)', color: 'var(--mh-accent)', opacity: 0.85 }}>
                       {favoriteTracks.length}
                     </span>
                   )}
@@ -467,7 +474,7 @@ export const HomePage: React.FC = () => {
           <button
             type="button"
             className="mh-btn mh-btn-ghost"
-            style={{ padding: '3px 8px', fontSize: 12, color: 'rgba(226, 218, 206, 0.74)' }}
+            style={{ padding: '3px 8px', fontSize: 'clamp(12px, 0.86vw, 15px)', color: 'rgba(226, 218, 206, 0.74)' }}
             onClick={() => {
               if (activeTab === 'wrapped') {
                 setWrappedModalOpen(true);
@@ -669,20 +676,20 @@ export const HomePage: React.FC = () => {
                         display: 'flex',
                         alignItems: 'center',
                         gap: 5,
-                        fontSize: 13,
+                        fontSize: 'clamp(13px, 0.94vw, 16.5px)',
                         fontWeight: 600,
                         color: isCurrent ? 'var(--mh-accent-soft)' : '#fffdf8',
-                        lineHeight: 1.3,
+                        lineHeight: 1.32,
                       }}
                     >
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                         {t.title}
                       </span>
-                      <PlatformLogoBadge source={t.source} size={12} />
+                      <PlatformLogoBadge source={t.source} size={13} />
                     </div>
                     <div
                       style={{
-                        fontSize: 11,
+                        fontSize: 'clamp(11px, 0.8vw, 14px)',
                         color: 'rgba(210, 202, 190, 0.66)',
                         marginTop: 2,
                         overflow: 'hidden',

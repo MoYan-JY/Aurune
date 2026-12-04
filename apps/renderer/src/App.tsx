@@ -376,7 +376,7 @@ export const App: React.FC = () => {
           width: '100%',
           height: '100%',
           display: 'grid',
-          gridTemplateRows: wallpaperActive ? '0px 1fr 0px' : '52px 1fr 82px',
+          gridTemplateRows: wallpaperActive ? '0px 1fr 0px' : 'clamp(52px, 3.6vw, 64px) 1fr clamp(82px, 5.4vw, 96px)',
           padding: wallpaperActive ? 0 : '10px 26px 14px',
           pointerEvents: 'none',
         }}
@@ -431,7 +431,7 @@ export const App: React.FC = () => {
               <span
                 style={{
                   fontWeight: 500,
-                  fontSize: 18,
+                  fontSize: 'clamp(17px, 1.18vw, 22px)',
                   letterSpacing: 2.2,
                   color: 'var(--mh-accent-soft)',
                 }}
@@ -443,6 +443,7 @@ export const App: React.FC = () => {
             <button
               data-testid="nav-home"
               className={`mh-btn ${page === 'home' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
               onClick={() => navigate('home')}
             >
               主页
@@ -450,6 +451,7 @@ export const App: React.FC = () => {
             <button
               data-testid="nav-library"
               className={`mh-btn ${page === 'library' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
               onClick={() => navigate('library')}
             >
               曲库
@@ -457,6 +459,7 @@ export const App: React.FC = () => {
             <button
               data-testid="nav-stage"
               className={`mh-btn ${page === 'stage' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
               onClick={() => navigate('stage')}
             >
               3D 舞台
@@ -487,39 +490,39 @@ export const App: React.FC = () => {
             <button
               data-testid="nav-command-bar"
               className="mh-btn mh-btn-ghost"
-              style={{ fontSize: 12 }}
+              style={{ fontSize: 'clamp(12px, 0.84vw, 15px)' }}
               onClick={() => setCommandBarOpen(true)}
               title="全局命令条 (Ctrl+K)"
             >
-              <Command size={13} color="var(--mh-accent)" /> Ctrl+K
+              <Command size={14} color="var(--mh-accent)" /> Ctrl+K
             </button>
             <button
               data-testid="nav-ai-copilot"
               className={`mh-btn ${aiDrawerOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 12, color: 'var(--mh-accent-soft)' }}
+              style={{ fontSize: 'clamp(12px, 0.84vw, 15px)', color: 'var(--mh-accent-soft)' }}
               onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
             >
-              <Sparkles size={13} color="var(--mh-accent)" /> AI 副驾
+              <Sparkles size={14} color="var(--mh-accent)" /> AI 副驾
             </button>
             <button
               data-testid="nav-scene-panel"
               className={`mh-btn ${scenePanelOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 12 }}
+              style={{ fontSize: 'clamp(12px, 0.84vw, 15px)' }}
               onClick={() => setScenePanelOpen(!scenePanelOpen)}
             >
-              <SlidersHorizontal size={13} /> 空间调景
+              <SlidersHorizontal size={14} /> 空间调景
             </button>
             <button
               data-testid="nav-me-center"
               className={`mh-btn ${mePanelOpen ? 'mh-btn-active' : ''}`}
               style={{
                 position: 'relative',
-                fontSize: 12,
+                fontSize: 'clamp(12px, 0.84vw, 15px)',
                 padding: userAvatarUrl ? '4px 12px 4px 6px' : '6px 12px',
                 borderRadius: 999,
                 color: 'var(--mh-accent-soft)',
                 borderColor: 'rgba(var(--mh-accent-rgb), 0.38)',
-                maxWidth: 156,
+                maxWidth: 186,
               }}
               onClick={() => setMePanelOpen(!mePanelOpen)}
               title="我的 · 个人中心、主题调色与全部设置"
