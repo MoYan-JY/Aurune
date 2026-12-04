@@ -29,6 +29,7 @@ import {
   buildPortableZipSwapScript,
   computeAppPatchPlan,
   detectInstallFlavor,
+  launchDetachedPowerShellScript,
   parseUpdatedFromArgs,
 } from '../../apps/desktop/src/updater-install.js';
 import { MeloUpdaterController } from '../../apps/desktop/src/updater.js';
@@ -396,7 +397,7 @@ describe('M11 MeloUpdater Security, Failover, Resume & User Profile', () => {
       oldVersion: '2.2.0-beta.0',
       silent: true,
     });
-    expect(nsisScript).toContain("'/S'");
+    expect(nsisScript).toContain('/S /D=$installDir');
 
     const parsedArgs = parseUpdatedFromArgs([
       'MeloHarbor.exe',
@@ -405,6 +406,36 @@ describe('M11 MeloUpdater Security, Failover, Resume & User Profile', () => {
     ]);
     expect(parsedArgs.updatedFrom).toBe('2.2.0-beta.0');
     expect(parsedArgs.cleanupBak).toBe('D:\\MeloHarbor.exe.bak');
+  });
+
+  it('launches detached hidden PowerShell scripts reliably on Windows via wscript host and cleans up .ps1/.vbs', async () => {
+    const tmpDir = makeTempDir('mh-detached-win-');
+    const markerPath = path.join(tmpDir, '音栈测试-marker.txt');
+    const script = [
+      "$ErrorActionPreference = 'Stop'",
+      `Set-Content -LiteralPath '${markerPath.replace(/'/g, "''")}' -Value 'DETACHED_OK' -Encoding UTF8`,
+      'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
+      'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+    ].join('\r\n');
+
+    const ps1Path = launchDetachedPowerShellScript(script, 'mh-unit-detached');
+    const vbsPath = `${ps1Path}.vbs`;
+
+    // Poll up to 6 seconds for detached PowerShell execution to complete
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline && !fs.existsSync(markerPath)) {
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    expect(fs.existsSync(markerPath)).toBe(true);
+    expect(fs.readFileSync(markerPath, 'utf8').trim()).toBe('DETACHED_OK');
+
+    // Wait briefly for self-cleanup of .ps1 and .vbs
+    const cleanDeadline = Date.now() + 2000;
+    while (Date.now() < cleanDeadline && (fs.existsSync(ps1Path) || fs.existsSync(vbsPath))) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(fs.existsSync(ps1Path)).toBe(false);
+    expect(fs.existsSync(vbsPath)).toBe(false);
   });
 
   it('sanitizes profile nickname/signature, manages local avatar lifecycle, blocks invalid MIME/oversized files, and leaks ZERO profile in .meloscene', () => {
