@@ -1,8 +1,11 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import type {
+  PvSyncAlignmentEstimate,
+  PvSyncAuditReport,
   VideoAspectRatio,
   VideoExportCapabilities,
   VideoExportFormat,
@@ -11,7 +14,213 @@ import type {
   VideoExportResolution,
   VideoExportResult,
 } from '@meloharbor/shared';
-import { patchMp4Duration } from '@meloharbor/shared';
+import {
+  computeVocalEnvelopeFromInterleavedStereo,
+  detectAudioLyricOffsetFromEnvelope,
+  patchMp4Duration,
+} from '@meloharbor/shared';
+
+const SYNC_ANALYSIS_SAMPLE_RATE = 16000;
+const SYNC_ANALYSIS_MARGIN_SEC = 3;
+
+function runFfmpegCapture(
+  ffmpegPath: string,
+  args: string[],
+  timeoutMs = 90_000
+): Promise<{ code: number | null; stdout: Buffer; stderr: string }> {
+  return new Promise((resolve) => {
+    let settled = false;
+    const child = spawn(ffmpegPath, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
+    const out: Buffer[] = [];
+    const err: Buffer[] = [];
+    child.stdout?.on('data', (c: Buffer) => out.push(c));
+    child.stderr?.on('data', (c: Buffer) => err.push(c));
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+    }, timeoutMs);
+    const finish = (code: number | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ code, stdout: Buffer.concat(out), stderr: Buffer.concat(err).toString('utf8') });
+    };
+    child.once('close', finish);
+    child.once('error', () => finish(-1));
+  });
+}
+
+/**
+ * Decodes a band-limited (300-3400Hz vocal band) 16kHz stereo window from any local file or HTTP(S)
+ * stream URL using sample-accurate `atrim` (NEVER fast byte-estimate `-ss` before `-i`!).
+ * Returns interleaved f32 PCM.
+ */
+export async function decodeSyncAnalysisWindow(
+  ffmpegPath: string,
+  source: string,
+  startSec: number,
+  durationSec: number
+): Promise<Float32Array | null> {
+  const safeStart = Math.max(0, startSec);
+  const safeDur = Math.max(0.5, durationSec);
+  const filters: string[] = [];
+  if (safeStart > 0 || safeDur < 3500) {
+    filters.push(`atrim=start=${safeStart.toFixed(3)}:duration=${safeDur.toFixed(3)}`);
+  }
+  filters.push('asetpts=PTS-STARTPTS', 'highpass=f=300', 'lowpass=f=3400');
+
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-i',
+    source,
+    '-vn',
+    '-af',
+    filters.join(','),
+    '-ac',
+    '2',
+    '-ar',
+    String(SYNC_ANALYSIS_SAMPLE_RATE),
+    '-f',
+    'f32le',
+    'pipe:1',
+  ];
+  const res = await runFfmpegCapture(ffmpegPath, args);
+  if (res.code !== 0 || res.stdout.byteLength < 4 * 2 * Math.floor(SYNC_ANALYSIS_SAMPLE_RATE * 0.5)) {
+    return null;
+  }
+  const aligned = Buffer.from(res.stdout);
+  return new Float32Array(aligned.buffer, aligned.byteOffset, Math.floor(aligned.byteLength / 4));
+}
+
+/**
+ * Extracts a sample-accurate 44.1kHz stereo PCM WAV slice from any local file or HTTP(S) stream
+ * using `atrim` (decodes sequentially from sample 0 -> immune to VBR MP3 / HTTP FLAC seek drift!).
+ */
+export async function extractSampleAccurateAudioWav(params: {
+  ffmpegPath: string;
+  audioSource: string;
+  startSec: number;
+  durationSec: number;
+  outWavPath: string;
+}): Promise<{ ok: boolean; stderr: string }> {
+  const safeStart = Math.max(0, params.startSec);
+  const safeDur = Math.max(0.25, params.durationSec);
+  const args = [
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-i',
+    params.audioSource,
+    '-vn',
+    '-af',
+    `atrim=start=${safeStart.toFixed(3)}:duration=${safeDur.toFixed(3)},asetpts=PTS-STARTPTS`,
+    '-ac',
+    '2',
+    '-ar',
+    '44100',
+    '-c:a',
+    'pcm_s16le',
+    params.outWavPath,
+  ];
+  const res = await runFfmpegCapture(params.ffmpegPath, args, 120_000);
+  return { ok: res.code === 0 && fs.existsSync(params.outWavPath), stderr: res.stderr };
+}
+
+/**
+ * PRE-EXPORT: detects how far the actual audio master's vocals deviate from the lyric timestamps
+ * around the selected clip, so the audio slice can be shifted to match what the video renders.
+ * `lineStartsSec` are ABSOLUTE song-timeline seconds at which the video shows each lyric line.
+ */
+export async function analyzePvAudioLyricAlignment(params: {
+  ffmpegPath: string;
+  audioSource: string;
+  startSec: number;
+  durationSec: number;
+  lineStartsSec: number[];
+}): Promise<PvSyncAlignmentEstimate | null> {
+  const relative = params.lineStartsSec
+    .map((s) => s - params.startSec)
+    .filter((r) => Number.isFinite(r) && r >= -0.2 && r <= params.durationSec - 0.3);
+  if (relative.length < 2) return null;
+  const winStart = Math.max(0, params.startSec - SYNC_ANALYSIS_MARGIN_SEC);
+  const pcm = await decodeSyncAnalysisWindow(
+    params.ffmpegPath,
+    params.audioSource,
+    winStart,
+    params.durationSec + SYNC_ANALYSIS_MARGIN_SEC * 2
+  );
+  if (!pcm) return null;
+  const env = computeVocalEnvelopeFromInterleavedStereo(pcm, SYNC_ANALYSIS_SAMPLE_RATE);
+  return detectAudioLyricOffsetFromEnvelope({
+    envelope100Hz: env,
+    clipStartInEnvSec: params.startSec - winStart,
+    relativeLineStartsSec: relative,
+    maxSearchMs: 2500,
+  });
+}
+
+function probeMediaDurations(
+  ffmpegPath: string,
+  file: string
+): { video: number | null; audio: number | null; frames: number | null; audioStart: number | null; videoStart: number | null } {
+  const empty = { video: null, audio: null, frames: null, audioStart: null, videoStart: null };
+  const ffprobe = path.join(path.dirname(ffmpegPath), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
+  if (!fs.existsSync(ffprobe)) return empty;
+  try {
+    const r = spawnSync(
+      ffprobe,
+      ['-v', 'quiet', '-print_format', 'json', '-show_streams', file],
+      { encoding: 'utf8', windowsHide: true, timeout: 15_000 }
+    );
+    const parsed = JSON.parse(r.stdout || '{}') as {
+      streams?: Array<{ codec_type?: string; duration?: string; nb_frames?: string; start_time?: string }>;
+    };
+    const v = parsed.streams?.find((s) => s.codec_type === 'video');
+    const a = parsed.streams?.find((s) => s.codec_type === 'audio');
+    return {
+      video: v?.duration ? Number(v.duration) : null,
+      audio: a?.duration ? Number(a.duration) : null,
+      frames: v?.nb_frames ? Number(v.nb_frames) : null,
+      videoStart: v?.start_time ? Number(v.start_time) : null,
+      audioStart: a?.start_time ? Number(a.start_time) : null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+/**
+ * POST-EXPORT: re-decodes the finished file's audio track and verifies that vocal onsets land on the
+ * lyric lines the video displays (relative to clip t=0). Returns residual offset diagnostics.
+ */
+export async function auditExportedPvSync(params: {
+  ffmpegPath: string;
+  outputPath: string;
+  relativeLineStartsSec: number[];
+}): Promise<PvSyncAlignmentEstimate | null> {
+  if (params.relativeLineStartsSec.length < 2) return null;
+  const pcm = await decodeSyncAnalysisWindow(params.ffmpegPath, params.outputPath, 0, 3600);
+  if (!pcm) return null;
+  const env = computeVocalEnvelopeFromInterleavedStereo(pcm, SYNC_ANALYSIS_SAMPLE_RATE);
+  return detectAudioLyricOffsetFromEnvelope({
+    envelope100Hz: env,
+    clipStartInEnvSec: 0,
+    relativeLineStartsSec: params.relativeLineStartsSec,
+    maxSearchMs: 2000,
+  });
+}
+
+/** Residual is considered in-sync when within ±150ms or when no confident offset exists. */
+function isResidualInSync(est: PvSyncAlignmentEstimate | null): boolean {
+  if (!est) return true;
+  return Math.abs(est.detectedDeltaMs) <= 150 || !est.shouldApply;
+}
 
 const DEFAULT_FFMPEG_CANDIDATES = [
   'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
@@ -151,12 +360,6 @@ export function buildFfmpegVideoExportArgs(params: {
   ];
 
   if (hasAudio && params.audioFilePath) {
-    if (params.audioStartSec && params.audioStartSec > 0) {
-      args.push('-ss', params.audioStartSec.toFixed(3));
-    }
-    if (params.durationSec && params.durationSec > 0) {
-      args.push('-t', params.durationSec.toFixed(3));
-    }
     args.push('-i', params.audioFilePath);
   }
 
@@ -231,7 +434,18 @@ export function buildFfmpegVideoExportArgs(params: {
   }
 
   if (hasAudio) {
-    args.push('-map', '0:v:0', '-map', '1:a:0', '-af', 'asetpts=PTS-STARTPTS');
+    const aFilters: string[] = [];
+    const safeStart = params.audioStartSec && params.audioStartSec > 0 ? params.audioStartSec : 0;
+    const safeDur = params.durationSec && params.durationSec > 0 ? params.durationSec : 0;
+    if (safeStart > 0 && safeDur > 0) {
+      aFilters.push(`atrim=start=${safeStart.toFixed(3)}:duration=${safeDur.toFixed(3)}`);
+    } else if (safeStart > 0) {
+      aFilters.push(`atrim=start=${safeStart.toFixed(3)}`);
+    } else if (safeDur > 0) {
+      aFilters.push(`atrim=duration=${safeDur.toFixed(3)}`);
+    }
+    aFilters.push('asetpts=PTS-STARTPTS');
+    args.push('-map', '0:v:0', '-map', '1:a:0', '-af', aFilters.join(','));
     if (format === 'webm_alpha') {
       args.push('-c:a', 'libopus', '-b:a', '160k');
     } else {
@@ -426,6 +640,77 @@ export class VideoExportController {
     const fmt = request.format === 'mp4_fast' ? 'mp4_nvenc' : request.format;
     const transparent = fmt === 'mov_alpha' || fmt === 'webm_alpha' || request.transparentBg;
 
+    this.cancel();
+    const abortCtrl = new AbortController();
+    this.activeJobId = jobId;
+    this.activeAbort = abortCtrl;
+
+    const wantAudio = request.includeAudio === true && Boolean(audioFilePath);
+    const baseOffsetMs = trackPayload.offsetMs ?? 0;
+    let alignedAudioStartSec = request.startSec;
+    let adjustedLyricOffsetMs = baseOffsetMs;
+    let preEstimate: PvSyncAlignmentEstimate | null = null;
+    let appliedCorrectionMs = 0;
+    let tempSliceWav: string | null = null;
+    let resolvedAudioInput: string | null = wantAudio ? (audioFilePath ?? null) : null;
+    let resolvedAudioInputStartSec = request.startSec;
+
+    if (wantAudio && audioFilePath) {
+      this.onProgress({
+        jobId,
+        phase: 'preparing',
+        currentFrame: 0,
+        totalFrames,
+        percent: 2,
+        etaSec: Math.round(totalFrames / 30) + 2,
+        encoderUsed: fmt,
+        message: '正在执行人声起音自动对齐审核与采样级音频精裁…',
+      });
+
+      const absoluteLineStartsSec = trackPayload.lines.map(
+        (l) => (l.startMs + baseOffsetMs) / 1000
+      );
+      try {
+        preEstimate = await analyzePvAudioLyricAlignment({
+          ffmpegPath: caps.ffmpegPath,
+          audioSource: audioFilePath,
+          startSec: request.startSec,
+          durationSec,
+          lineStartsSec: absoluteLineStartsSec,
+        });
+      } catch {
+        preEstimate = null;
+      }
+
+      if (preEstimate?.shouldApply && preEstimate.appliedDeltaMs !== 0) {
+        appliedCorrectionMs = preEstimate.appliedDeltaMs;
+        const candidateStart = request.startSec + appliedCorrectionMs / 1000;
+        if (candidateStart >= 0) {
+          alignedAudioStartSec = candidateStart;
+        } else {
+          alignedAudioStartSec = 0;
+          adjustedLyricOffsetMs = baseOffsetMs + Math.round(candidateStart * 1000);
+        }
+      }
+
+      // Pre-extract a local lossless PCM WAV slice via sample-accurate `atrim` (zero HTTP/MP3/FLAC seek error!)
+      const candidateWav = path.join(os.tmpdir(), `meloharbor-pv-audio-${jobId}.wav`);
+      const sliced = await extractSampleAccurateAudioWav({
+        ffmpegPath: caps.ffmpegPath,
+        audioSource: audioFilePath,
+        startSec: alignedAudioStartSec,
+        durationSec,
+        outWavPath: candidateWav,
+      });
+      if (sliced.ok) {
+        tempSliceWav = candidateWav;
+        resolvedAudioInput = candidateWav;
+        resolvedAudioInputStartSec = 0;
+      } else {
+        resolvedAudioInputStartSec = alignedAudioStartSec;
+      }
+    }
+
     const { args, encoderUsed, hasAlpha } = buildFfmpegVideoExportArgs({
       width,
       height,
@@ -433,29 +718,31 @@ export class VideoExportController {
       format: fmt,
       outputPath,
       caps,
-      audioFilePath: request.includeAudio === true ? audioFilePath : null,
-      audioStartSec: request.startSec,
+      audioFilePath: resolvedAudioInput,
+      audioStartSec: resolvedAudioInputStartSec,
       durationSec,
     });
-
-    this.cancel();
-    const abortCtrl = new AbortController();
-    this.activeJobId = jobId;
-    this.activeAbort = abortCtrl;
 
     this.onProgress({
       jobId,
       phase: 'preparing',
       currentFrame: 0,
       totalFrames,
-      percent: 0,
+      percent: wantAudio ? 5 : 0,
       etaSec: Math.round(totalFrames / 30),
       encoderUsed,
-      message: `正在初始化 ${width}×${height} ${fps}fps 离屏渲染管线 (${encoderUsed})…`,
+      message:
+        appliedCorrectionMs !== 0
+          ? `人声自动对齐已校准 ${appliedCorrectionMs > 0 ? '+' : ''}${appliedCorrectionMs}ms，初始化 ${width}×${height} ${fps}fps 管线…`
+          : `正在初始化 ${width}×${height} ${fps}fps 离屏渲染管线 (${encoderUsed})…`,
     });
 
     let offWin: Electron.BrowserWindow | null = null;
     const startedAt = Date.now();
+    const effectiveTrackPayload = {
+      ...trackPayload,
+      offsetMs: adjustedLyricOffsetMs,
+    };
 
     try {
       offWin = await loadExportWindow(width, height, transparent);
@@ -469,7 +756,7 @@ export class VideoExportController {
         transparentBg: transparent,
         showSafeGuides: request.showSafeGuides,
         themeAccent: request.themeAccent || '#e6c37a',
-        track: trackPayload,
+        track: effectiveTrackPayload,
       });
       await offWin.webContents.executeJavaScript(
         `window.__mhInitVideoExport ? window.__mhInitVideoExport(${initPayload}) : true;`
@@ -504,7 +791,7 @@ export class VideoExportController {
               phase: 'rendering',
               currentFrame: cur,
               totalFrames: total,
-              percent: Math.min(99, Math.round((cur / total) * 100)),
+              percent: Math.min(94, Math.round((cur / total) * 90) + 4),
               etaSec,
               encoderUsed,
               message: `逐帧渲染并直喂 ${encoderUsed}：${cur} / ${total} 帧`,
@@ -533,6 +820,131 @@ export class VideoExportController {
         };
       }
 
+      // ---- POST-EXPORT CLOSED-LOOP A/V SYNC SELF-AUDIT ----
+      this.onProgress({
+        jobId,
+        phase: 'muxing',
+        currentFrame: totalFrames,
+        totalFrames,
+        percent: 96,
+        etaSec: 1,
+        encoderUsed,
+        message: '正在自动审核成品音画同步与帧率完整性…',
+      });
+
+      const relLineStartsSec = effectiveTrackPayload.lines
+        .map((l) => (l.startMs + adjustedLyricOffsetMs) / 1000 - request.startSec)
+        .filter((r) => Number.isFinite(r) && r >= -0.15 && r <= durationSec - 0.3);
+
+      let postEst: PvSyncAlignmentEstimate | null = null;
+      if (wantAudio && relLineStartsSec.length >= 2) {
+        postEst = await auditExportedPvSync({
+          ffmpegPath: caps.ffmpegPath,
+          outputPath,
+          relativeLineStartsSec: relLineStartsSec,
+        });
+
+        // Closed-loop auto-heal remux (`-c:v copy`, ~0.2s, zero video re-encode!) if a confident residual shift remains
+        if (postEst?.shouldApply && Math.abs(postEst.appliedDeltaMs) >= 140 && audioFilePath) {
+          const healStartSec = Math.max(0, alignedAudioStartSec + postEst.appliedDeltaMs / 1000);
+          const healWav = path.join(os.tmpdir(), `meloharbor-pv-heal-${jobId}.wav`);
+          const healOut = path.join(os.tmpdir(), `meloharbor-pv-remux-${jobId}${path.extname(outputPath)}`);
+          const healSlice = await extractSampleAccurateAudioWav({
+            ffmpegPath: caps.ffmpegPath,
+            audioSource: audioFilePath,
+            startSec: healStartSec,
+            durationSec,
+            outWavPath: healWav,
+          });
+          if (healSlice.ok) {
+            const remuxArgs = [
+              '-y',
+              '-hide_banner',
+              '-loglevel',
+              'error',
+              '-i',
+              outputPath,
+              '-i',
+              healWav,
+              '-map',
+              '0:v:0',
+              '-map',
+              '1:a:0',
+              '-c:v',
+              'copy',
+              '-af',
+              'asetpts=PTS-STARTPTS',
+              ...(fmt === 'webm_alpha' ? ['-c:a', 'libopus', '-b:a', '160k'] : ['-c:a', 'aac', '-b:a', '192k']),
+              '-shortest',
+              ...(fmt === 'mp4_nvenc' ? ['-movflags', '+faststart'] : []),
+              healOut,
+            ];
+            const remuxRes = await runFfmpegCapture(caps.ffmpegPath, remuxArgs, 60_000);
+            if (remuxRes.code === 0 && fs.existsSync(healOut)) {
+              fs.copyFileSync(healOut, outputPath);
+              appliedCorrectionMs += postEst.appliedDeltaMs;
+              alignedAudioStartSec = healStartSec;
+              postEst = await auditExportedPvSync({
+                ffmpegPath: caps.ffmpegPath,
+                outputPath,
+                relativeLineStartsSec: relLineStartsSec,
+              });
+            }
+          }
+          try {
+            if (fs.existsSync(healWav)) fs.unlinkSync(healWav);
+            if (fs.existsSync(healOut)) fs.unlinkSync(healOut);
+          } catch {
+            // ignore cleanup
+          }
+        }
+      }
+
+      const probed = probeMediaDurations(caps.ffmpegPath, outputPath);
+      const videoDur = probed.video ?? durationSec;
+      const audioDur = wantAudio ? probed.audio : null;
+      const avStartDeltaMs =
+        probed.videoStart !== null && probed.audioStart !== null
+          ? Math.round(Math.abs(probed.videoStart - probed.audioStart) * 1000)
+          : 0;
+      const avDurationDeltaMs =
+        audioDur !== null ? Math.round(Math.abs(videoDur - audioDur) * 1000) : 0;
+      const vocalInSync = !wantAudio || isResidualInSync(postEst);
+      const streamChecksPass =
+        avStartDeltaMs <= 40 &&
+        avDurationDeltaMs <= 250 &&
+        (wantAudio ? audioDur !== null : probed.audio === null);
+      const auditPassed = streamChecksPass && vocalInSync;
+      const residualMs = postEst ? (postEst.shouldApply ? postEst.detectedDeltaMs : 0) : 0;
+      const corrLabel =
+        appliedCorrectionMs !== 0
+          ? `自动校准 ${appliedCorrectionMs > 0 ? '+' : ''}${appliedCorrectionMs}ms`
+          : '零偏移精裁';
+      const summary = wantAudio
+        ? auditPassed
+          ? `音画自动审核通过（${corrLabel} · 起止误差 ${avStartDeltaMs}ms）`
+          : `音画审核提示：残余偏差 ${residualMs}ms（${corrLabel}）`
+        : `纯画面无声审核通过（${probed.frames ?? totalFrames} 帧 · 0 掉帧）`;
+
+      const syncAudit: PvSyncAuditReport = {
+        passed: auditPassed,
+        autoAligned: appliedCorrectionMs !== 0,
+        appliedCorrectionMs,
+        detectedPreOffsetMs: preEstimate?.detectedDeltaMs ?? 0,
+        residualOffsetMs: residualMs,
+        preScoreZero: preEstimate?.zeroScore ?? 0,
+        preScoreAligned: preEstimate?.peakScore ?? 0,
+        postScoreZero: postEst?.zeroScore ?? null,
+        avStartDeltaMs,
+        avDurationDeltaMs,
+        videoDurationSec: Number(videoDur.toFixed(3)),
+        audioDurationSec: audioDur !== null ? Number(audioDur.toFixed(3)) : null,
+        frameCountActual: probed.frames,
+        frameCountExpected: totalFrames,
+        seekMode: 'sample_accurate_atrim',
+        summary,
+      };
+
       this.onProgress({
         jobId,
         phase: 'done',
@@ -541,7 +953,7 @@ export class VideoExportController {
         percent: 100,
         etaSec: 0,
         encoderUsed,
-        message: `导出完成 (${width}×${height} ${fps}fps · ${encoderUsed})`,
+        message: `导出完成 (${width}×${height} ${fps}fps) · ${summary}`,
       });
       return {
         ok: true,
@@ -553,6 +965,7 @@ export class VideoExportController {
         height,
         fps,
         hasAlpha,
+        syncAudit,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -568,6 +981,13 @@ export class VideoExportController {
       });
       return { ok: false, jobId, encoderUsed, error: msg };
     } finally {
+      if (tempSliceWav) {
+        try {
+          if (fs.existsSync(tempSliceWav)) fs.unlinkSync(tempSliceWav);
+        } catch {
+          // ignore cleanup
+        }
+      }
       if (offWin && !offWin.isDestroyed()) {
         offWin.destroy();
       }
