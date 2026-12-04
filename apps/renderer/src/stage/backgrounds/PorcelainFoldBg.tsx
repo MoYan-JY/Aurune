@@ -27,48 +27,51 @@ uniform vec3 u_nextAccent;
 uniform float u_nextBlend;
 
 float foldHeight(vec2 p, float t) {
-  // Sculptural porcelain silk folding wave field
-  float w1 = sin(p.x * 2.6 + cos(p.y * 1.9 + t * 0.42) * 1.4 + t * 0.25);
-  float w2 = cos(p.y * 3.1 - sin(p.x * 2.2 - t * 0.35) * 1.25 - t * 0.18);
-  float w3 = sin((p.x + p.y) * 2.1 + t * 0.31) * 0.65;
-  float crease = abs(w1 * 0.52 + w2 * 0.38 + w3 * 0.25);
-  return smoothstep(0.0, 1.25, crease);
+  // Sculptural velvet-matte porcelain silk folding wave field (smooth crests, zero harsh specular cusps)
+  float w1 = sin(p.x * 2.4 + cos(p.y * 1.8 + t * 0.34) * 1.25 + t * 0.20);
+  float w2 = cos(p.y * 2.8 - sin(p.x * 2.0 - t * 0.28) * 1.15 - t * 0.15);
+  float w3 = sin((p.x + p.y) * 1.9 + t * 0.24) * 0.55;
+  float raw = w1 * 0.52 + w2 * 0.38 + w3 * 0.25;
+  // Soft hyperbolic fold instead of sharp abs() cusp so highlights stay silky and non-glaring
+  float crease = sqrt(raw * raw + 0.08);
+  return smoothstep(0.22, 1.35, crease);
 }
 
 void main() {
   vec2 p = (gl_FragCoord.xy - 0.5 * u_res) / min(u_res.x, u_res.y);
-  float t = u_time * 0.65;
-  float eps = 0.012;
+  float t = u_time * 0.38;
+  float eps = 0.014;
 
   float h0 = foldHeight(p, t);
   float hx = foldHeight(p + vec2(eps, 0.0), t);
   float hy = foldHeight(p + vec2(0.0, eps), t);
-  vec3 normal = normalize(vec3((h0 - hx) * 14.0, (h0 - hy) * 14.0, 1.0));
+  vec3 normal = normalize(vec3((h0 - hx) * 6.8, (h0 - hy) * 6.8, 1.0));
 
-  vec3 lightDir = normalize(vec3(-0.55 + 0.18 * sin(t * 0.5), 0.62, 0.78));
+  vec3 lightDir = normalize(vec3(-0.48 + 0.12 * sin(t * 0.42), 0.56, 0.84));
   vec3 viewDir = vec3(0.0, 0.0, 1.0);
   vec3 halfVec = normalize(lightDir + viewDir);
 
   float diff = max(dot(normal, lightDir), 0.0);
-  float spec = pow(max(dot(normal, halfVec), 0.0), 42.0);
-  float rim = pow(1.0 - max(dot(normal, viewDir), 0.0), 2.4);
+  float spec = pow(max(dot(normal, halfVec), 0.0), 14.0);
+  float rim = pow(1.0 - max(dot(normal, viewDir), 0.0), 2.6);
 
   // Smooth pre-fade into next track palette when remainingSec <= 10s
   vec3 activeAccent = mix(u_accent, u_nextAccent, clamp(u_nextBlend, 0.0, 1.0));
 
-  // Charcoal AO valleys -> pearl porcelain ridges -> warm coral/amber subsurface scattering
-  vec3 valley = vec3(0.07, 0.068, 0.078);
-  vec3 pearl = vec3(0.92, 0.90, 0.87);
-  vec3 sss = mix(activeAccent, vec3(0.98, 0.56, 0.44), 0.36);
+  // Velvet dark obsidian valleys -> soft satin ceramic ridges -> subtle warm undertone (anti-glare)
+  vec3 valley = vec3(0.052, 0.052, 0.060);
+  vec3 pearl = vec3(0.46, 0.45, 0.44);
+  vec3 sss = mix(activeAccent, vec3(0.86, 0.58, 0.46), 0.32);
 
-  vec3 col = mix(valley, pearl * 0.54, diff * (0.68 + h0 * 0.45));
-  col += sss * rim * (0.58 + u_chorus * 0.35 + u_beat * 0.16);
-  col += vec3(1.0, 0.97, 0.92) * spec * (0.42 + u_beat * 0.25);
+  vec3 col = mix(valley, pearl * 0.52, diff * (0.48 + h0 * 0.26));
+  col += sss * rim * (0.16 + u_chorus * 0.08 + u_beat * 0.03);
+  col += vec3(0.84, 0.82, 0.78) * spec * (0.075 + u_beat * 0.025);
 
-  // Soft studio vignette so foreground 3D ribbon/lyrics remain crystal clear
-  float vig = smoothstep(1.38, 0.28, length(p));
-  col *= (0.46 + 0.54 * vig);
-  outColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+  // Soft studio vignette + Reinhard luminance rolloff so bright glare never flashes in corners
+  float vig = smoothstep(1.28, 0.16, length(p));
+  col *= (0.36 + 0.64 * vig);
+  col = col / (1.0 + col * 0.65);
+  outColor = vec4(clamp(col, 0.0, 0.44), 1.0);
 }`;
 
 function compileShader(gl: WebGL2RenderingContext, type: number, src: string): WebGLShader | null {
@@ -178,6 +181,8 @@ export const PorcelainFoldBg: React.FC<BackgroundLayerProps> = ({
 
     let rafId = 0;
     let simSec = 0;
+    let smoothBeat = 0;
+    let smoothChorus = 0;
     let lastTs = performance.now();
 
     const renderFrame = (forcedSec?: number) => {
@@ -188,7 +193,15 @@ export const PorcelainFoldBg: React.FC<BackgroundLayerProps> = ({
       lastTs = now;
       simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
       const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
-      const beat = computeBeatPulse(t, p.bpm);
+      const rawBeat = computeBeatPulse(t, p.bpm);
+      if (forcedSec !== undefined) {
+        smoothBeat = rawBeat;
+        smoothChorus = p.chorusEnergy;
+      } else {
+        const damp = 1 - Math.exp(-dt * 3.0);
+        smoothBeat += (rawBeat - smoothBeat) * damp;
+        smoothChorus += (p.chorusEnergy - smoothChorus) * damp;
+      }
 
       if (p.transparentBg) {
         if (gl) {
@@ -215,8 +228,8 @@ export const PorcelainFoldBg: React.FC<BackgroundLayerProps> = ({
         gl.bindVertexArray(vao);
         gl.uniform2f(gl.getUniformLocation(program, 'u_res'), canvas.width, canvas.height);
         gl.uniform1f(gl.getUniformLocation(program, 'u_time'), t);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_beat'), beat);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_chorus'), p.chorusEnergy);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_beat'), smoothBeat);
+        gl.uniform1f(gl.getUniformLocation(program, 'u_chorus'), smoothChorus);
         gl.uniform3f(gl.getUniformLocation(program, 'u_accent'), ar / 255, ag / 255, ab / 255);
         gl.uniform3f(gl.getUniformLocation(program, 'u_nextAccent'), nr / 255, ng / 255, nb / 255);
         gl.uniform1f(gl.getUniformLocation(program, 'u_nextBlend'), nextBlend);

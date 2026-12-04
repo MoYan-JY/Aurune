@@ -22,18 +22,46 @@ export type PlaybackClockListener = (snapshot: PlaybackClockSnapshot) => void;
 
 export class PlaybackClock {
   private positionSec = 0;
+  private rawPositionSec = 0;
   private durationSec = 0;
   private playing = false;
   private updatedAtPerfMs = 0;
   private listeners = new Set<PlaybackClockListener>();
 
-  public update(positionSec: number, durationSec: number, playing: boolean): void {
+  public update(positionSec: number, durationSec: number, playing: boolean, forceSnap = false): void {
     const safePos = Number.isFinite(positionSec) && positionSec >= 0 ? positionSec : 0;
     const safeDur = Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0;
-    this.positionSec = safePos;
-    this.durationSec = safeDur;
-    this.playing = playing;
-    this.updatedAtPerfMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    if (!playing || forceSnap || !this.playing || this.updatedAtPerfMs <= 0 || Math.abs(safeDur - this.durationSec) > 0.25) {
+      // Exact snap on pause, seek, play start, track switch, or deterministic export
+      this.positionSec = safePos;
+      this.rawPositionSec = safePos;
+      this.durationSec = safeDur;
+      this.playing = playing;
+      this.updatedAtPerfMs = now;
+    } else if (Math.abs(safePos - this.rawPositionSec) < 0.0005) {
+      // Quantized HTMLMediaElement.currentTime repeated on a 144Hz/240Hz rAF tick:
+      // Preserve updatedAtPerfMs so getTimeSec() extrapolates smoothly without frame stalling!
+      this.durationSec = safeDur;
+      if (now - this.updatedAtPerfMs > 340) {
+        // Genuine audio buffer stall >340ms: re-anchor cleanly
+        this.positionSec = safePos;
+        this.updatedAtPerfMs = now;
+      }
+    } else {
+      // Audio clock advanced to a fresh sample: softly phase-lock small drift, hard-snap on seek/loop
+      const projected = this.getTimeSec();
+      const drift = safePos - projected;
+      if (Math.abs(drift) > 0.18) {
+        this.positionSec = safePos;
+      } else {
+        this.positionSec = Math.max(0, projected + drift * 0.35);
+      }
+      this.rawPositionSec = safePos;
+      this.durationSec = safeDur;
+      this.updatedAtPerfMs = now;
+    }
 
     if (this.listeners.size > 0) {
       const snap = this.getSnapshot();
@@ -52,7 +80,7 @@ export class PlaybackClock {
       return this.positionSec;
     }
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const deltaSec = Math.max(0, Math.min(0.06, (now - this.updatedAtPerfMs) / 1000));
+    const deltaSec = Math.max(0, Math.min(0.28, (now - this.updatedAtPerfMs) / 1000));
     const projected = this.positionSec + deltaSec;
     return this.durationSec > 0 ? Math.min(this.durationSec, projected) : projected;
   }

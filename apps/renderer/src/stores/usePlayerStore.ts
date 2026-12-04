@@ -56,6 +56,13 @@ import {
 } from '../stage/registry';
 
 export type PageId = 'home' | 'library' | 'stage';
+export type MeCenterTabId = 'profile' | 'theme' | 'audio' | 'system';
+
+export interface MeCenterTarget {
+  tab: MeCenterTabId;
+  focusAiApiKey?: boolean;
+  nonce: number;
+}
 
 export interface ToastNotice {
   id: string;
@@ -125,6 +132,7 @@ interface PlayerStoreState {
   // UI Overlays & Panels
   scenePanelOpen: boolean;
   mePanelOpen: boolean;
+  meCenterTarget: MeCenterTarget | null;
   queueOpen: boolean;
   stageDirectoryOpen: boolean;
   commandBarOpen: boolean;
@@ -194,6 +202,8 @@ interface PlayerStoreState {
   navigate: (page: PageId) => void;
   setScenePanelOpen: (open: boolean) => void;
   setMePanelOpen: (open: boolean) => void;
+  openMeCenter: (tab: MeCenterTabId, options?: { focusAiApiKey?: boolean }) => void;
+  clearMeCenterTarget: () => void;
   setQueueOpen: (open: boolean) => void;
   setStageDirectoryOpen: (open: boolean) => void;
   setCommandBarOpen: (open: boolean) => void;
@@ -477,6 +487,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   scenePanelOpen: false,
   mePanelOpen: false,
+  meCenterTarget: null,
   queueOpen: false,
   stageDirectoryOpen: false,
   commandBarOpen: false,
@@ -736,10 +747,26 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setMePanelOpen: (open) =>
     set((s) => ({
       mePanelOpen: open,
+      meCenterTarget: open ? s.meCenterTarget : null,
       scenePanelOpen: open ? false : s.scenePanelOpen,
       queueOpen: open ? false : s.queueOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
     })),
+
+  openMeCenter: (tab, options) =>
+    set({
+      mePanelOpen: true,
+      scenePanelOpen: false,
+      queueOpen: false,
+      aiDrawerOpen: false,
+      meCenterTarget: {
+        tab,
+        focusAiApiKey: Boolean(options?.focusAiApiKey),
+        nonce: Date.now(),
+      },
+    }),
+
+  clearMeCenterTarget: () => set({ meCenterTarget: null }),
 
   setQueueOpen: (open) =>
     set((s) => ({
@@ -1891,7 +1918,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const st = get();
     if (st.settings.audio.hifi?.enabled && st.hifiStatus?.active) {
       void window.meloharbor.hifiCommand('seek', sec);
-      playbackClock.update(sec, st.durationSec, st.playing);
+      playbackClock.update(sec, st.durationSec, st.playing, true);
     } else {
       audioEngine?.seek(sec);
     }

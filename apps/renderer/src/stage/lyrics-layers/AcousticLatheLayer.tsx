@@ -38,7 +38,30 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
   useEffect(() => {
     let rafId = 0;
     let simSec = 0;
+    let rotAngle = 0;
+    let smoothEnergy = 0.25;
+    let smoothBeat = 0;
+    let smoothProgress = 0.18;
+    let progressInitialized = false;
     let lastTs = performance.now();
+
+    const drawSmoothCurve = (ctx: CanvasRenderingContext2D, pts: Array<{ x: number; y: number }>) => {
+      if (pts.length < 2) return;
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      if (pts.length === 2) {
+        ctx.lineTo(pts[1].x, pts[1].y);
+      } else {
+        for (let i = 1; i < pts.length - 1; i++) {
+          const midX = (pts[i].x + pts[i + 1].x) * 0.5;
+          const midY = (pts[i].y + pts[i + 1].y) * 0.5;
+          ctx.quadraticCurveTo(pts[i].x, pts[i].y, midX, midY);
+        }
+        const last = pts[pts.length - 1];
+        ctx.lineTo(last.x, last.y);
+      }
+      ctx.stroke();
+    };
 
     const renderFrame = (forcedSec?: number) => {
       const canvas = canvasRef.current;
@@ -55,12 +78,37 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
+      const playing = p.clock.isPlaying();
       simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      const t = forcedSec !== undefined ? forcedSec : playing ? p.clock.getTimeSec() : simSec;
       const durationSec = Math.max(60, p.clock.getDurationSec() || 210);
-      const progress = Math.max(0.18, Math.min(1, (t % durationSec) / durationSec));
-      const beat = computeBeatPulse(t, p.bpm);
+      const targetProgress = Math.max(0.18, Math.min(1, (t % durationSec) / durationSec));
+      const rawBeat = computeBeatPulse(t, p.bpm);
       const stems = p.sampleStemEnergies();
+      const rawEnergy = Math.min(1, stems.vocals * 0.45 + stems.drums * 0.35 + stems.bass * 0.2);
+
+      // Frame-rate independent low-pass smoothing (silky 60–240Hz without stutter or hopping)
+      if (forcedSec !== undefined) {
+        rotAngle = forcedSec * 0.12 * p.motion;
+        smoothEnergy = rawEnergy;
+        smoothBeat = rawBeat;
+        smoothProgress = targetProgress;
+        progressInitialized = true;
+      } else {
+        const spinRate = (playing ? 0.12 : 0.05) * Math.max(0.3, p.motion);
+        rotAngle += dt * spinRate;
+        const energyAlpha = 1 - Math.exp(-dt * 4.5);
+        smoothEnergy += (rawEnergy - smoothEnergy) * energyAlpha;
+        smoothBeat += (rawBeat - smoothBeat) * (1 - Math.exp(-dt * 5.0));
+        if (!progressInitialized || Math.abs(targetProgress - smoothProgress) > 0.08) {
+          smoothProgress = targetProgress;
+          progressInitialized = true;
+        } else {
+          smoothProgress += (targetProgress - smoothProgress) * (1 - Math.exp(-dt * 10.0));
+        }
+      }
+
+      const progress = smoothProgress;
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
 
       const cx = width * 0.5;
@@ -68,42 +116,60 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
       const innerR = Math.min(width, height) * 0.085;
       const outerR = Math.min(width, height) * 0.39;
 
-      // 1. Subtle vinyl/wood reference rings & center spindle label
-      ctx.strokeStyle = hexToRgba(ink.primary, 0.10);
-      ctx.lineWidth = 0.8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      // 1. Subtle vinyl reference rings
+      ctx.strokeStyle = hexToRgba(ink.primary, 0.075);
+      ctx.lineWidth = 0.75;
       for (let r = 1; r <= 5; r++) {
         ctx.beginPath();
         ctx.arc(cx, cy, innerR + ((outerR - innerR) * r) / 5, 0, Math.PI * 2);
         ctx.stroke();
       }
 
-      // 2. Archimedean spiral acoustic lathe engraving up to current playback progress
-      const totalSteps = p.qualityTier === 'eco' ? 280 : 520;
-      const engravedSteps = Math.max(36, Math.round(totalSteps * progress));
+      // 2. Smooth high-resolution Archimedean spiral engraving (exact fractional tip, zero step hopping)
       const turns = 7.5;
-      const rotOffset = t * 0.14 * p.motion;
+      const totalSteps = p.qualityTier === 'eco' ? 540 : 960;
+      const rotOffset = rotAngle;
 
-      let prevX = cx;
-      let prevY = cy;
-      let headX = cx;
-      let headY = cy;
-      let headAngle = 0;
+      // Subtle unengraved full-disc lacquer guide groove
+      const guidePts: Array<{ x: number; y: number }> = [];
+      const guideSteps = p.qualityTier === 'eco' ? 240 : 420;
+      for (let i = 0; i <= guideSteps; i++) {
+        const frac = i / guideSteps;
+        const ang = frac * turns * Math.PI * 2 + rotOffset;
+        const rad = innerR + (outerR - innerR) * frac;
+        guidePts.push({ x: cx + Math.cos(ang) * rad, y: cy + Math.sin(ang) * rad });
+      }
+      ctx.strokeStyle = hexToRgba(ink.primary, 0.075);
+      ctx.lineWidth = 0.85;
+      drawSmoothCurve(ctx, guidePts);
 
-      for (let i = 0; i <= engravedSteps; i++) {
-        const frac = i / totalSteps;
-        // Deterministic musical loudness signature modulated by live audio energy near stylus head
-        const nearHead = i > engravedSteps - 24 ? (i - (engravedSteps - 24)) / 24 : 0;
+      // Compute continuous engraved spiral points including exact fractional endpoint at `progress`
+      const exactSteps = progress * totalSteps;
+      const wholeSteps = Math.max(24, Math.floor(exactSteps));
+      const basePts: Array<{ x: number; y: number }> = [];
+      const chorusRuns: Array<Array<{ x: number; y: number }>> = [];
+      let activeChorusRun: Array<{ x: number; y: number }> | null = null;
+
+      const samplePoint = (frac: number) => {
+        const distToHead = Math.max(0, progress - frac);
+        const nearHead = distToHead < 0.045 ? Math.pow(1 - distToHead / 0.045, 2) : 0;
         const loudness = Math.min(
-          1,
+          0.95,
           Math.max(
-            0.08,
-            0.36 +
-              0.28 * Math.sin(frac * 46) * Math.cos(frac * 19) +
-              0.22 * Math.sin(frac * 118) +
-              nearHead * (stems.vocals * 0.35 + stems.drums * 0.35 + beat * 0.25)
+            0.18,
+            0.42 +
+              0.14 * Math.sin(frac * 18) * Math.cos(frac * 7) +
+              0.08 * Math.sin(frac * 29) +
+              nearHead * (smoothEnergy * 0.22 + smoothBeat * 0.07)
           )
         );
-        const isChorusSeg = (frac > 0.28 && frac < 0.44) || (frac > 0.62 && frac < 0.82) || (nearHead > 0.4 && p.chorusEnergy > 0.45);
+        const isChorusSeg =
+          (frac > 0.28 && frac < 0.44) ||
+          (frac > 0.62 && frac < 0.82) ||
+          (nearHead > 0.55 && p.chorusEnergy > 0.5);
         const pt = computeArchimedeanGroovePoint({
           progress01: frac,
           loudness01: loudness,
@@ -112,41 +178,80 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
           maxRadius: outerR,
           turns,
         });
-
         const ang = pt.angleRad + rotOffset;
-        const gx = cx + Math.cos(ang) * pt.radius;
-        const gy = cy + Math.sin(ang) * pt.radius;
+        return {
+          x: cx + Math.cos(ang) * pt.radius,
+          y: cy + Math.sin(ang) * pt.radius,
+          ang,
+          isChorusGold: pt.isChorusGold,
+        };
+      };
 
-        if (i > 0) {
-          ctx.beginPath();
-          ctx.moveTo(prevX, prevY);
-          ctx.lineTo(gx, gy);
-          ctx.lineWidth = pt.strokeWidth;
-          ctx.strokeStyle = pt.isChorusGold
-            ? hexToRgba('#f2cd78', 0.88)
-            : hexToRgba(ink.accent, 0.34 + loudness * 0.42);
-          ctx.stroke();
+      let headX = cx;
+      let headY = cy;
+      let headAngle = 0;
+
+      for (let i = 0; i <= wholeSteps; i++) {
+        const frac = i / totalSteps;
+        if (frac >= progress) break;
+        const sp = samplePoint(frac);
+        const xy = { x: sp.x, y: sp.y };
+        basePts.push(xy);
+        if (sp.isChorusGold) {
+          if (!activeChorusRun) {
+            activeChorusRun = [];
+            chorusRuns.push(activeChorusRun);
+          }
+          activeChorusRun.push(xy);
+        } else {
+          activeChorusRun = null;
         }
-        prevX = gx;
-        prevY = gy;
-        headX = gx;
-        headY = gy;
-        headAngle = ang;
       }
 
-      // 3. Tonearm engraving needle head glow
-      const glow = ctx.createRadialGradient(headX, headY, 0, headX, headY, 22);
-      glow.addColorStop(0, '#fff4d4');
-      glow.addColorStop(0.4, hexToRgba(ink.accent, 0.72));
-      glow.addColorStop(1, hexToRgba(ink.accent, 0));
+      // Append exact fractional stylus tip so the engraving glides smoothly every single frame
+      const tip = samplePoint(progress);
+      const tipXy = { x: tip.x, y: tip.y };
+      basePts.push(tipXy);
+      if (tip.isChorusGold && activeChorusRun) {
+        activeChorusRun.push(tipXy);
+      }
+      headX = tip.x;
+      headY = tip.y;
+      headAngle = tip.ang;
+
+      // Single continuous uniform groove pass (zero thickness notches or polygonal kinks)
+      ctx.strokeStyle = hexToRgba(ink.accent, 0.58);
+      ctx.lineWidth = 1.45;
+      drawSmoothCurve(ctx, basePts);
+
+      // Refined warm gold-leaf chorus embossing pass (uniform smooth highlight)
+      ctx.strokeStyle = hexToRgba('#eed088', 0.86);
+      ctx.lineWidth = 1.95;
+      for (const run of chorusRuns) {
+        if (run.length >= 2) {
+          drawSmoothCurve(ctx, run);
+        }
+      }
+
+      // 3. Soft, glare-free tonearm engraving needle jewel
+      const glowRadius = 13;
+      const glow = ctx.createRadialGradient(headX, headY, 0, headX, headY, glowRadius);
+      glow.addColorStop(0, 'rgba(255, 246, 224, 0.62)');
+      glow.addColorStop(0.42, hexToRgba('#e6c37a', 0.28));
+      glow.addColorStop(1, hexToRgba('#e6c37a', 0));
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(headX, headY, 22, 0, Math.PI * 2);
+      ctx.arc(headX, headY, glowRadius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = 'rgba(255, 248, 232, 0.88)';
+      ctx.beginPath();
+      ctx.arc(headX, headY, 2.2, 0, Math.PI * 2);
       ctx.fill();
 
       // Tonearm needle shaft
-      ctx.strokeStyle = hexToRgba(ink.primary, 0.48);
-      ctx.lineWidth = 1.25;
+      ctx.strokeStyle = hexToRgba(ink.primary, 0.36);
+      ctx.lineWidth = 1.1;
       ctx.beginPath();
       ctx.moveTo(width * 0.86, height * 0.16);
       ctx.lineTo(headX, headY);
