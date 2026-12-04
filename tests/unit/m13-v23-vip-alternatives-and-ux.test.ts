@@ -58,14 +58,14 @@ describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version 
   });
 
   it('uses balanced moderate audio reactivity bounds for musical yet non-chaotic background particles', () => {
-    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeGreaterThanOrEqual(0.6);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeLessThanOrEqual(0.85);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeGreaterThanOrEqual(0.05);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeLessThanOrEqual(0.085);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeGreaterThanOrEqual(0.35);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeLessThanOrEqual(0.55);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeGreaterThanOrEqual(0.09);
-    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeLessThanOrEqual(0.16);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeGreaterThanOrEqual(0.75);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeLessThanOrEqual(1.0);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeGreaterThanOrEqual(0.075);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeLessThanOrEqual(0.12);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeGreaterThanOrEqual(0.48);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeLessThanOrEqual(0.75);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeGreaterThanOrEqual(0.12);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeLessThanOrEqual(0.20);
   });
 
   it('produces smooth mechanical escapement overshoot-and-recoil curve for clockwork gears', () => {

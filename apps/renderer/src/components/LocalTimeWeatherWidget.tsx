@@ -173,13 +173,13 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
             display: 'inline-flex',
             alignItems: 'baseline',
             color: 'rgba(255, 252, 244, 0.92)',
-            fontSize: 13.5,
+            fontSize: 'clamp(13px, 0.94vw, 17px)',
             fontWeight: 500,
             letterSpacing: 0.6,
           }}
         >
           <span>{hh}:{mm}</span>
-          <span style={{ fontSize: 11, color: 'rgba(var(--mh-accent-rgb), 0.72)', marginLeft: 1 }}>:{ss}</span>
+          <span style={{ fontSize: 'clamp(11px, 0.78vw, 14px)', color: 'rgba(var(--mh-accent-rgb), 0.72)', marginLeft: 1 }}>:{ss}</span>
         </span>
         <span className="mh-sr-only" data-testid="home-local-date">
           {dateStr} · {periodLabel}
@@ -194,7 +194,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
             display: 'inline-flex',
             alignItems: 'center',
             gap: 5,
-            fontSize: 13,
+            fontSize: 'clamp(13px, 0.92vw, 17px)',
             color: 'rgba(248, 242, 230, 0.88)',
           }}
         >
@@ -219,7 +219,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
                   border: 'none',
                   background: 'transparent',
                   color: 'rgba(255, 252, 244, 0.92)',
-                  fontSize: 13,
+                  fontSize: 'clamp(13px, 0.92vw, 17px)',
                   cursor: 'pointer',
                 }}
               >
@@ -228,7 +228,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
               <span data-testid="home-weather-temp" style={{ fontWeight: 500 }}>
                 {weather.temperatureC}°
               </span>
-              <span data-testid="home-weather-condition" style={{ color: 'rgba(236, 224, 200, 0.84)', fontSize: 12.5 }}>
+              <span data-testid="home-weather-condition" style={{ color: 'rgba(236, 224, 200, 0.84)', fontSize: 'clamp(12.5px, 0.88vw, 16px)' }}>
                 {weather.conditionText}
               </span>
               <button
