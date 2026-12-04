@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
 import {
@@ -5,13 +8,18 @@ import {
   OPEN_SOURCE_COMPLIANCE_SUMMARY,
   OPEN_SOURCE_NOTICES,
   PROJECT_COPYRIGHT_NOTICE,
+  PROJECT_CORRESPONDING_SOURCE_NOTICE,
+  PROJECT_DISTRIBUTED_LICENSE_FILES,
   PROJECT_LICENSE_NAME,
+  PROJECT_THIRD_PARTY_DISCLAIMER,
+  PROJECT_WARRANTY_DISCLAIMER,
 } from '@meloharbor/shared';
 
 /**
  * OpenSourceNoticesCard:
  * Displayed at the very bottom of Settings drawers (`ScenePanel` & `MeCenterDrawer`),
- * listing every open-source runtime & tooling library and its license used in MeloHarbor.
+ * listing every open-source runtime & tooling library, GPL-3.0 §6/§15-16 clauses,
+ * and third-party disclaimers used in MeloHarbor.
  */
 export const OpenSourceNoticesCard: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
@@ -220,8 +228,30 @@ export const OpenSourceNoticesCard: React.FC = () => {
             ))}
           </div>
 
-          <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.58)', lineHeight: 1.5, paddingTop: 2 }}>
-            可选外部工具：FFmpeg (LGPL/GPL) 与 mpv (LGPL/GPL) 未随本软件打包或分发，仅在您本机已自行安装时通过外部进程按需探测调用。
+          <div
+            data-testid="gpl-compliance-disclosures"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 5,
+              padding: '8px 9px',
+              borderRadius: 9,
+              background: 'rgba(255, 255, 255, 0.025)',
+              border: '1px solid rgba(255, 255, 255, 0.07)',
+              fontSize: 10,
+              color: 'rgba(235, 228, 214, 0.68)',
+              lineHeight: 1.55,
+            }}
+          >
+            <div>{PROJECT_CORRESPONDING_SOURCE_NOTICE}</div>
+            <div>{PROJECT_WARRANTY_DISCLAIMER}</div>
+            <div>{PROJECT_THIRD_PARTY_DISCLAIMER}</div>
+            <div>
+              可选外部工具：FFmpeg (LGPL/GPL) 与 mpv (LGPL/GPL) 未随本软件打包或分发，仅在您本机已自行安装时通过外部进程按需探测调用。
+            </div>
+            <div style={{ color: 'rgba(235, 228, 214, 0.56)' }}>
+              随安装目录分发的完整法律与许可原文：{PROJECT_DISTRIBUTED_LICENSE_FILES.join(' · ')}
+            </div>
           </div>
         </div>
       )}

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 /**
  * Sprint 3 (T3.2) Pure-TypeScript ISO BMFF / MP4 Duration Back-Filler (100% Clean-Room):
  *
