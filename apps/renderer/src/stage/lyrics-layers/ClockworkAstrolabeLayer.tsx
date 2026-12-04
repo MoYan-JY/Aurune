@@ -2,6 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef } from 'react';
+import { computeEscapementStepCurve } from '@meloharbor/shared';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
 import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
@@ -22,6 +23,8 @@ function drawWireframeGear(
   ctx.rotate(angle);
   ctx.strokeStyle = strokeStyle;
   ctx.lineWidth = lineWidth;
+  ctx.lineJoin = 'round';
+  ctx.lineCap = 'round';
 
   // Gear perimeter with crisp trapezoidal teeth
   ctx.beginPath();
@@ -96,6 +99,9 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
   useEffect(() => {
     let rafId = 0;
     let simSec = 0;
+    let phaseSec = 0;
+    let lastClockSec: number | null = null;
+    let smoothBeat = 0;
     let lastTs = performance.now();
 
     const renderFrame = (forcedSec?: number) => {
@@ -114,21 +120,50 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
-      const beat = computeBeatPulse(t, p.bpm);
+
+      const playing = p.clock.isPlaying();
+      const t = forcedSec !== undefined ? forcedSec : playing ? p.clock.getTimeSec() : simSec;
+      if (forcedSec !== undefined) {
+        phaseSec = forcedSec;
+      } else if (playing) {
+        if (lastClockSec !== null) {
+          const dc = t - lastClockSec;
+          phaseSec += dc >= -0.02 && dc <= 0.15 ? Math.max(0, dc) : dt;
+        } else {
+          phaseSec += dt;
+        }
+        lastClockSec = t;
+      } else {
+        lastClockSec = null;
+        phaseSec += dt * 0.72;
+      }
+
+      const rawBeat = computeBeatPulse(t, p.bpm);
+      smoothBeat =
+        forcedSec !== undefined ? rawBeat : smoothBeat + (rawBeat - smoothBeat) * (1 - Math.exp(-dt * 8.5));
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
 
       // Left-edge mechanical horology center
       const wheelCx = width * 0.06;
       const wheelCy = height * 0.5;
       const mainR = Math.min(width * 0.34, height * 0.46);
-      // Escapement micro-tick combined with smooth gear drive
-      const tickAngle = t * 0.16 * p.motion + beat * 0.032;
+
+      // Swiss mechanical escapement: crisp advance, gentle overshoot past target tooth, elastic recoil settle
+      const rawBpm = p.bpm || 96;
+      const tickBpm = rawBpm > 118 ? rawBpm * 0.5 : Math.max(54, rawBpm);
+      const tickPos = phaseSec * (tickBpm / 60);
+      const stepIdx = Math.floor(tickPos);
+      const stepFrac = tickPos - stepIdx;
+      const easedStep = computeEscapementStepCurve(stepFrac);
+      const starEasedStep = computeEscapementStepCurve(Math.min(1, stepFrac * 1.08));
+      const toothStepRad = ((Math.PI * 2) / 36) * Math.max(0.55, Math.min(1.4, p.motion));
+      const tickAngle = (stepIdx + easedStep) * toothStepRad;
+      const starAngle = (stepIdx + starEasedStep) * toothStepRad * 1.4;
 
       const wirePrimary = p.lightSurface ? 'rgba(28, 26, 23, 0.34)' : 'rgba(244, 240, 232, 0.30)';
       const wireSoft = p.lightSurface ? 'rgba(28, 26, 23, 0.16)' : 'rgba(244, 240, 232, 0.14)';
 
-      // 1. Interlocking main astrolabe wheel + planetary sub-gears + 5-point star wheel
+      // 1. Interlocking main astrolabe wheel + planetary sub-gears (exact tooth ratios) + 5-point star wheel
       drawWireframeGear(ctx, wheelCx, wheelCy, mainR, mainR * 0.91, 36, tickAngle, wirePrimary, 1.15);
       drawWireframeGear(
         ctx,
@@ -137,7 +172,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         mainR * 0.34,
         mainR * 0.29,
         18,
-        -tickAngle * 2.0,
+        -tickAngle * (36 / 18),
         wireSoft,
         1.0
       );
@@ -148,7 +183,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         mainR * 0.28,
         mainR * 0.23,
         14,
-        -tickAngle * 2.57,
+        -tickAngle * (36 / 14),
         wireSoft,
         1.0
       );
@@ -157,7 +192,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         wheelCx + mainR * 0.26,
         wheelCy,
         mainR * 0.24,
-        tickAngle * 1.4,
+        starAngle,
         hexToRgba(ink.accent, 0.52)
       );
 
@@ -227,7 +262,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
           const dist = Math.abs(offset);
           const isCurrent = offset === 0;
           const fontSize = isCurrent
-            ? Math.round(Math.min(58, Math.max(32, width * 0.042)) * fsScale * (1 + beat * 0.03 + p.chorusEnergy * 0.06))
+            ? Math.round(Math.min(58, Math.max(32, width * 0.042)) * fsScale * (1 + smoothBeat * 0.022 + p.chorusEnergy * 0.05))
             : Math.round(Math.min(34, Math.max(20, width * 0.025)) * fsScale);
           const alpha = isCurrent ? 0.98 : Math.max(0.18, 0.64 - dist * 0.16);
 

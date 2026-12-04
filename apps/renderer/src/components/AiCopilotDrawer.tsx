@@ -2,7 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 ﻿import React, { useState } from 'react';
-import { Check, Headphones, Play, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
+import { Check, Headphones, KeyRound, Play, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { PlatformLogoBadge } from './PlatformBadge';
@@ -16,6 +16,8 @@ const QUICK_PROMPTS = [
 export const AiCopilotDrawer: React.FC = () => {
   const open = usePlayerStore((s) => s.aiDrawerOpen);
   const setOpen = usePlayerStore((s) => s.setAiDrawerOpen);
+  const openMeCenter = usePlayerStore((s) => s.openMeCenter);
+  const hasApiKey = usePlayerStore((s) => Boolean(s.settings.ai?.hasApiKey));
   const aiLoading = usePlayerStore((s) => s.aiLoading);
   const aiProposal = usePlayerStore((s) => s.aiProposal);
   const aiPreviewActive = usePlayerStore((s) => s.aiPreviewActive);
@@ -101,14 +103,49 @@ export const AiCopilotDrawer: React.FC = () => {
       }}
     >
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 12 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <Sparkles size={17} color="#ffffff" />
-            <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff' }}>AI 听歌副驾 3.0</span>
+            <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff', whiteSpace: 'nowrap' }}>AI 听歌副驾 3.0</span>
           </div>
-          <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
-            <X size={16} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+            <button
+              type="button"
+              data-testid="ai-add-apikey-btn"
+              className="mh-btn"
+              title={hasApiKey ? '已配置 API Key，点击前往修改或切换大模型' : '前往「我的 → 系统」配置大模型 API Key'}
+              onClick={() => openMeCenter('system', { focusAiApiKey: true })}
+              style={{
+                fontSize: 11.5,
+                padding: '4px 10px',
+                borderRadius: 999,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 5,
+                whiteSpace: 'nowrap',
+                borderColor: hasApiKey ? 'rgba(94, 214, 154, 0.38)' : 'rgba(var(--mh-accent-rgb), 0.46)',
+                background: hasApiKey ? 'rgba(94, 214, 154, 0.10)' : 'rgba(var(--mh-accent-rgb), 0.14)',
+                color: hasApiKey ? '#a8f0c8' : 'var(--mh-accent)',
+              }}
+            >
+              <KeyRound size={12} />
+              <span>添加 API Key</span>
+              {hasApiKey && (
+                <span
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: '#5ed69a',
+                    display: 'inline-block',
+                  }}
+                />
+              )}
+            </button>
+            <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         {/* Prompt Input */}

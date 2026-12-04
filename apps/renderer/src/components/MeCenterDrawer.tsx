@@ -37,7 +37,7 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { AvatarCropModal } from './AvatarCropModal';
 import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { PlatformLogoBadge } from './PlatformBadge';
-import { usePlayerStore } from '../stores/usePlayerStore';
+import { usePlayerStore, type MeCenterTabId } from '../stores/usePlayerStore';
 
 const FLAVOR_BADGE: Record<InstallFlavor, string> = {
   nsis: 'NSIS 安装版',
@@ -46,7 +46,7 @@ const FLAVOR_BADGE: Record<InstallFlavor, string> = {
   dev: '开发运行态',
 };
 
-type MeTab = 'profile' | 'theme' | 'audio' | 'system';
+type MeTab = MeCenterTabId;
 
 const THEME_PRESETS = [
   { id: 'black_gold', name: '黑金典藏（默认）', hex: '#e6c37a' },
@@ -68,6 +68,8 @@ function formatDurationHm(ms: number): string {
 export const MeCenterDrawer: React.FC = () => {
   const open = usePlayerStore((s) => s.mePanelOpen);
   const setOpen = usePlayerStore((s) => s.setMePanelOpen);
+  const meCenterTarget = usePlayerStore((s) => s.meCenterTarget);
+  const clearMeCenterTarget = usePlayerStore((s) => s.clearMeCenterTarget);
   const setScenePanelOpen = usePlayerStore((s) => s.setScenePanelOpen);
   const setWrappedModalOpen = usePlayerStore((s) => s.setWrappedModalOpen);
   const navigate = usePlayerStore((s) => s.navigate);
@@ -122,6 +124,11 @@ export const MeCenterDrawer: React.FC = () => {
 
   // User Profile inline edit & Avatar cropper state
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const aiConfigSectionRef = useRef<HTMLDivElement | null>(null);
+  const aiApiKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const aiFocusTimerRef = useRef<number | null>(null);
+  const aiGlowTimerRef = useRef<number | null>(null);
+  const [highlightAiConfig, setHighlightAiConfig] = useState(false);
   const [nicknameInput, setNicknameInput] = useState(settings.profile?.nickname ?? '');
   const [signatureInput, setSignatureInput] = useState(settings.profile?.signature ?? '在星港聆听此刻');
   const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
@@ -145,6 +152,50 @@ export const MeCenterDrawer: React.FC = () => {
       });
     }
   }, [open, settings.ai.baseUrl, settings.ai.model, settings.profile?.nickname, settings.profile?.signature, settings.desktop.updater]);
+
+  useEffect(() => {
+    return () => {
+      if (aiFocusTimerRef.current !== null) window.clearTimeout(aiFocusTimerRef.current);
+      if (aiGlowTimerRef.current !== null) window.clearTimeout(aiGlowTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!open || !meCenterTarget) return;
+    setTab(meCenterTarget.tab);
+    const shouldFocusApiKey = Boolean(meCenterTarget.focusAiApiKey);
+    clearMeCenterTarget();
+
+    if (shouldFocusApiKey) {
+      setHighlightAiConfig(true);
+      const scrollAndFocus = () => {
+        if (aiFocusTimerRef.current !== null) window.clearTimeout(aiFocusTimerRef.current);
+        aiFocusTimerRef.current = window.setTimeout(() => {
+          aiConfigSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          aiApiKeyInputRef.current?.focus();
+        }, 120);
+      };
+
+      if (settings.ai.mode !== 'openai_compatible') {
+        void window.meloharbor
+          .aiUpdateConfig({ mode: 'openai_compatible' })
+          .then((nextAi) => {
+            usePlayerStore.setState((s) => ({ settings: { ...s.settings, ai: nextAi } }));
+            scrollAndFocus();
+          })
+          .catch(() => {
+            scrollAndFocus();
+          });
+      } else {
+        scrollAndFocus();
+      }
+
+      if (aiGlowTimerRef.current !== null) window.clearTimeout(aiGlowTimerRef.current);
+      aiGlowTimerRef.current = window.setTimeout(() => {
+        setHighlightAiConfig(false);
+      }, 2400);
+    }
+  }, [open, meCenterTarget, clearMeCenterTarget, settings.ai.mode]);
 
   if (!open) return null;
 
@@ -1171,9 +1222,16 @@ export const MeCenterDrawer: React.FC = () => {
               </div>
 
               <div
+                ref={aiConfigSectionRef}
+                data-testid="me-ai-config-section"
                 style={{
                   borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.16)',
                   paddingTop: 12,
+                  padding: highlightAiConfig ? '12px 10px' : '12px 0 0',
+                  borderRadius: highlightAiConfig ? 12 : 0,
+                  background: highlightAiConfig ? 'rgba(var(--mh-accent-rgb), 0.10)' : 'transparent',
+                  boxShadow: highlightAiConfig ? '0 0 0 1px rgba(var(--mh-accent-rgb), 0.45)' : 'none',
+                  transition: 'all 0.28s ease',
                   display: 'flex',
                   flexDirection: 'column',
                   gap: 8,
@@ -1181,7 +1239,7 @@ export const MeCenterDrawer: React.FC = () => {
               >
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
                   <Cpu size={13} style={{ verticalAlign: -2, marginRight: 5, color: 'var(--mh-accent)' }} />
-                  AI 听歌副驾 2.0 引擎配置
+                  AI 听歌副驾 3.0 引擎与 API Key 配置
                 </div>
                 <select
                   value={ai.mode}
@@ -1236,6 +1294,8 @@ export const MeCenterDrawer: React.FC = () => {
                     />
                     {ai.mode === 'openai_compatible' && (
                       <input
+                        ref={aiApiKeyInputRef}
+                        data-testid="me-ai-apikey-input"
                         type="password"
                         value={aiApiKeyInput}
                         onChange={(e) => setAiApiKeyInput(e.target.value)}
