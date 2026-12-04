@@ -116,6 +116,11 @@ export const LibraryPage: React.FC = () => {
   const listParentRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (selectedPlaylistId && !playlists.some((p) => p.playlistId === selectedPlaylistId)) {
+      setSelectedPlaylistId(null);
+      setPlaylistTracks([]);
+      return;
+    }
     if (tab === 'playlists' && selectedPlaylistId) {
       void window.meloharbor.playlistGetTracks(selectedPlaylistId).then(setPlaylistTracks);
     }

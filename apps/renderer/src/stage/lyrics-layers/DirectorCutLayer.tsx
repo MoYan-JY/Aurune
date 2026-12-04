@@ -91,9 +91,9 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
           }
 
           const beat = computeBeatPulse(t, p.bpm);
-          ctx.font = `500 11px "Noto Sans SC", monospace`;
+          ctx.font = `600 11px "Noto Sans SC", monospace`;
           ctx.textAlign = 'left';
-          ctx.fillStyle = p.lightSurface ? 'rgba(24,22,20,0.48)' : 'rgba(245,240,230,0.48)';
+          ctx.textBaseline = 'middle';
           const actLabel =
             activeSceneRef.current === 'lyric_kinetic_hud'
               ? 'ACT · 高燃 HUD'
@@ -106,7 +106,15 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
                     : activeSceneRef.current === 'lyric_poetic_drift'
                       ? 'ACT · 诗意浮影'
                       : 'ACT · 阶梯宋体';
-          ctx.fillText(`DIRECTOR CUT · ${actLabel}`, 34, 48 + beat * 0.5);
+          const badgeText = `DIRECTOR CUT · ${actLabel}`;
+          const badgeY = 82 + beat * 0.4;
+          const textW = ctx.measureText(badgeText).width;
+          ctx.fillStyle = p.lightSurface ? 'rgba(20, 19, 24, 0.72)' : 'rgba(12, 12, 16, 0.56)';
+          ctx.beginPath();
+          ctx.roundRect(26, badgeY - 12, textW + 20, 24, 999);
+          ctx.fill();
+          ctx.fillStyle = p.lightSurface ? 'rgba(255, 250, 240, 0.92)' : 'rgba(245, 240, 230, 0.82)';
+          ctx.fillText(badgeText, 36, badgeY);
 
           ctx.restore();
         }
