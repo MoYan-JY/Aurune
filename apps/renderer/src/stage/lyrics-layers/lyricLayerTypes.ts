@@ -1,0 +1,110 @@
+import type {
+  LyricLayerId,
+  ParsedLyrics,
+  QualityTier,
+  StageSurfaceKind,
+  StemEnergySnapshot,
+} from '@meloharbor/shared';
+import type { PlaybackClock } from '../../audio/playbackClock';
+import type { EditorialPaletteBundle } from '../../utils/coverPalette';
+import { resolveLyricTimeline } from '../modes/stageModeUtils';
+import { usePlayerStore } from '../../stores/usePlayerStore';
+
+export interface LyricLayerProps {
+  layerId: LyricLayerId;
+  active: boolean;
+  showLyrics: boolean;
+  transparentBg: boolean;
+  lightSurface: boolean;
+  motion: number;
+  qualityTier: QualityTier;
+  themeAccent: string;
+  palette: EditorialPaletteBundle;
+  clock: PlaybackClock;
+  chorusEnergy: number;
+  bpm?: number;
+  camelotKey?: string | null;
+  surface: StageSurfaceKind;
+  overrideLyrics?: ParsedLyrics | null;
+  overrideTrack?: { title: string; artist: string; album?: string } | null;
+  sampleStemEnergies: () => StemEnergySnapshot;
+  onPinWordNote?: (excerpt: string, timestampSec: number) => void;
+  onExportPoster?: (dataUrl: string) => void;
+  onFoley?: (kind: 'fog_wipe' | 'pin_star' | 'cut_whoosh') => void;
+}
+
+export interface SampledLyricState {
+  lines: Array<{ startMs: number; endMs: number; text: string; translation?: string; isChorus?: boolean }>;
+  activeIdx: number;
+  effectiveMs: number;
+  lineProgress: number;
+  isChorus: boolean;
+  activeText: string;
+  prevText: string;
+  nextText: string;
+  translation: string;
+  trackTitle: string;
+  trackArtist: string;
+}
+
+export function sampleLayerLyrics(
+  clock: PlaybackClock,
+  simElapsedSec: number,
+  surface: StageSurfaceKind,
+  overrideLyrics?: ParsedLyrics | null,
+  overrideTrack?: { title: string; artist: string; album?: string } | null
+): SampledLyricState {
+  const state = usePlayerStore.getState();
+  const track = overrideTrack ?? state.currentTrack;
+  const trackOffsetMs = state.trackLyricOffsetMs ?? 0;
+  const resolved = resolveLyricTimeline({
+    lyrics: state.lyrics,
+    overrideLyrics,
+    clock,
+    globalOffsetMs: state.settings.visual.lyricOffsetMs ?? 0,
+    trackOffsetMs,
+    simElapsedSec,
+    surface,
+  });
+
+  const activeLine = resolved.activeIdx >= 0 ? resolved.lines[resolved.activeIdx] : null;
+  const prevLine = resolved.activeIdx > 0 ? resolved.lines[resolved.activeIdx - 1] : null;
+  const nextLine =
+    resolved.activeIdx >= 0 && resolved.activeIdx + 1 < resolved.lines.length
+      ? resolved.lines[resolved.activeIdx + 1]
+      : resolved.lines[0] ?? null;
+
+  const fallbackTitle = track?.title || '音栈 · MeloHarbor';
+  const fallbackArtist = track?.artist || 'Spatial Soundstage';
+
+  return {
+    lines: resolved.lines,
+    activeIdx: resolved.activeIdx,
+    effectiveMs: resolved.effectiveMs,
+    lineProgress: resolved.lineProgress,
+    isChorus: resolved.isChorus,
+    activeText: activeLine?.text || fallbackTitle,
+    prevText: prevLine?.text || '',
+    nextText: nextLine?.text || (activeLine ? '' : fallbackArtist),
+    translation: activeLine?.translation || '',
+    trackTitle: fallbackTitle,
+    trackArtist: fallbackArtist,
+  };
+}
+
+export function getInkColors(lightSurface: boolean, palette: EditorialPaletteBundle, themeAccent: string) {
+  if (lightSurface) {
+    return {
+      primary: palette.morandiPaper.primaryText,
+      secondary: palette.morandiPaper.secondaryText,
+      accent: palette.morandiPaper.accent,
+      shadow: 'rgba(255, 255, 255, 0.42)',
+    };
+  }
+  return {
+    primary: '#f7f4ee',
+    secondary: 'rgba(232, 227, 218, 0.64)',
+    accent: themeAccent || palette.porcelainGlow.accent,
+    shadow: 'rgba(0, 0, 0, 0.56)',
+  };
+}

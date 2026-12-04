@@ -918,6 +918,121 @@ async function run() {
   await win.waitForTimeout(200);
   console.log('[E2E] PASS 5d: Sprint 4 v2.0.0 Song Notes, Lattice Poster Wall, Batch Enrich, Navidrome/Diagnostics, Harbor Wrapped, Cloud Sync & MeloMod');
 
+  // 5e. v2.1.0 Dual-Layer Orthogonal Stage (8x11=88), 5 Visual Originals, 4 Immersive Audio Engines,
+  //     Bento Numbered Inline-Lyric Poster Wall, Right Cinema Dock (F Collapse), Minimal Pill & Up Next!
+  // (1) Bento Numbered Inline-Lyric Poster Wall
+  await win.click('[data-testid="nav-library"]');
+  await win.waitForSelector('[data-testid="library-page"]', { timeout: 5000 });
+  await win.click('[data-testid="lib-tab-lattice"]');
+  await win.waitForSelector('[data-testid="lattice-poster-wall"]', { timeout: 5000 });
+  await win.click('[data-testid="lattice-layout-bento"]');
+  await win.waitForTimeout(350);
+  const bentoLayout = await win.locator('[data-testid="lattice-poster-wall"]').getAttribute('data-layout-mode');
+  assert.equal(bentoLayout, 'bento', 'Lattice poster wall must enter Bento numbered collage mode');
+  const seqBadgeCount = await win.locator('[data-testid="lattice-seq-badge"]').count();
+  assert.ok(seqBadgeCount >= 1, `Bento wall must display top-left sequence badges, got ${seqBadgeCount}`);
+  await win.waitForSelector('[data-testid="lattice-hero-inline-lyric"]', { timeout: 5000 });
+  await win.screenshot({ path: path.join(screenshotDir, '21-bento-inline-lyrics-v21.png') });
+
+  // (2) 4 Pure WebAudio Immersive Audio Popover (3D Radar Pad, 5 Physical Chambers, Chorus Expander, Ritual)
+  await win.click('[data-testid="nav-stage"]');
+  await win.waitForSelector('[data-testid="lyric-stage"]', { timeout: 5000 });
+  await win.click('[data-testid="btn-toggle-immersive-audio"]');
+  await win.waitForSelector('[data-testid="immersive-audio-popover"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="binaural-radar-pad"]', { timeout: 5000 });
+  await win.click('[data-testid="binaural-preset-orbit_360"]');
+  await win.click('[data-testid="chamber-underwater"]');
+  await win.waitForSelector('[data-testid="btn-underwater-surface"]', { timeout: 3000 });
+  await win.click('[data-testid="chamber-warm_tape"]');
+  await win.click('[data-testid="ritual-vinyl_needle"]');
+  await win.waitForTimeout(350);
+  await win.screenshot({ path: path.join(screenshotDir, '22-immersive-audio-v21.png') });
+  // Turn chamber back off and close popover
+  await win.click('[data-testid="chamber-off"]');
+  await win.click('[data-testid="btn-toggle-binaural"]');
+  await win.click('[data-testid="btn-toggle-immersive-audio"]');
+  await win.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'detached', timeout: 5000 });
+
+  // (3) Enter v2.1 Dual-Layer Orthogonal Stage + Right-Side 232px Cinema Dock
+  await win.click('[data-testid="stage-toggle-layered-dock"]');
+  await win.waitForSelector('[data-testid="stage-cinema-dock"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="layered-stage-host"]', { timeout: 5000 });
+
+  // Verify dual-row independent switching via Cinema Dock arrows
+  const lyricLabelBefore = (await win.locator('[data-testid="dock-lyric-name"]').textContent())?.trim();
+  await win.click('[data-testid="dock-lyric-next"]');
+  await win.waitForTimeout(200);
+  const lyricLabelAfter = (await win.locator('[data-testid="dock-lyric-name"]').textContent())?.trim();
+  assert.notEqual(lyricLabelAfter, lyricLabelBefore, 'Row 1 Lyric < > switcher must cycle lyric choreography layer');
+
+  const bgLabelBefore = (await win.locator('[data-testid="dock-bg-name"]').textContent())?.trim();
+  await win.click('[data-testid="dock-bg-next"]');
+  await win.waitForTimeout(200);
+  const bgLabelAfter = (await win.locator('[data-testid="dock-bg-name"]').textContent())?.trim();
+  assert.notEqual(bgLabelAfter, bgLabelBefore, 'Row 2 Background < > switcher must cycle background layer independently');
+
+  // Open the Cinema Dock expandable mix picker drawer so we can click any of the 8×11=88 combos directly
+  await win.click('[data-testid="dock-lyric-name"]');
+  await win.waitForSelector('[data-testid="pick-lyric-lyric_clockwork_astrolabe"]', { timeout: 4000 });
+
+  // Helper to select exact orthogonal combination via live StageControlDock UI chips
+  const selectLayeredCombo = async (lyricId, bgId, testIdToWait, shotName) => {
+    await win.click(`[data-testid="pick-lyric-${lyricId}"]`);
+    await win.click(`[data-testid="pick-bg-${bgId}"]`);
+    await win.waitForSelector(`[data-testid="${testIdToWait}"]`, { timeout: 6000 });
+    await win.waitForTimeout(500);
+    await win.screenshot({ path: path.join(screenshotDir, shotName) });
+  };
+
+  // Key Video-Inspired Combinations
+  await selectLayeredCombo('lyric_clockwork_astrolabe', 'bg_halftone_paper', 'lyric-layer-clockwork-astrolabe', '23-mix-clockwork-halftone-v21.png');
+  await selectLayeredCombo('lyric_diorama_ribbon', 'bg_porcelain_fold', 'lyric-layer-diorama-ribbon', '24-mix-diorama-porcelain-v21.png');
+  await selectLayeredCombo('lyric_prism_editorial', 'bg_prism_planes', 'lyric-layer-prism-editorial', '25-mix-prism-editorial-v21.png');
+  await selectLayeredCombo('lyric_kinetic_hud', 'bg_starfield_void', 'lyric-layer-kinetic-hud', '26-mix-kinetic-hud-starfield-v21.png');
+  await selectLayeredCombo('lyric_shadow_condense', 'bg_monet_canvas', 'lyric-layer-shadow-condense', '27-mix-shadow-monet-v21.png');
+
+  // All 5 Visual Originals
+  await selectLayeredCombo('lyric_stem_terrarium', 'bg_ink_smoke', 'lyric-layer-stem-terrarium', '28-orig1-stem-terrarium-v21.png');
+  await selectLayeredCombo('lyric_poetic_drift', 'bg_midnight_train', 'bg-layer-midnight-train', '29-orig2-midnight-train-v21.png');
+  // Perform pointer fog-wipe sweep on Midnight Train window
+  await win.mouse.move(420, 320);
+  await win.mouse.down();
+  await win.mouse.move(740, 360, { steps: 10 });
+  await win.mouse.up();
+  await win.waitForTimeout(200);
+  await selectLayeredCombo('lyric_acoustic_lathe', 'bg_starfield_void', 'btn-save-lathe-poster', '30-orig3-acoustic-lathe-v21.png');
+  await selectLayeredCombo('lyric_physics_sandbox', 'bg_monet_canvas', 'lyric-layer-physics-sandbox', '31-orig4-physics-sandbox-v21.png');
+  await selectLayeredCombo('lyric_movable_sundial', 'bg_halftone_paper', 'lyric-layer-movable-sundial', '32-orig5-movable-sundial-v21.png');
+
+  // Close mix drawer before testing F collapse
+  await win.click('[data-testid="dock-lyric-name"]');
+
+  // (4) Press F to collapse Cinema Dock -> micro-pill -> restore -> switch to Minimal Pill + Up Next Toast
+  await win.keyboard.press('f');
+  await win.waitForSelector('[data-testid="dock-collapsed-pill"]', { timeout: 5000 });
+  await win.keyboard.press('f');
+  await win.waitForSelector('[data-testid="stage-cinema-dock"]', { timeout: 5000 });
+
+  await win.click('[data-testid="dock-switch-minimal-btn"]');
+  await win.waitForSelector('[data-testid="stage-minimal-pill"]', { timeout: 5000 });
+  await win.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('meloharbor:previewUpNext', { detail: { show: true } }));
+  });
+  await win.waitForSelector('[data-testid="up-next-toast"]', { timeout: 5000 });
+  await win.waitForTimeout(350);
+  await win.screenshot({ path: path.join(screenshotDir, '33-minimal-pill-upnext-v21.png') });
+
+  // Cleanly restore Classic 3D Stage with quantum_sphere via real UI clicks before PASS 6 restart persistence check
+  await win.evaluate(() => {
+    window.dispatchEvent(new CustomEvent('meloharbor:previewUpNext', { detail: { show: false } }));
+  });
+  await win.click('[data-testid="minimal-pill-restore-btn"]');
+  await win.waitForSelector('[data-testid="stage-cinema-dock"]', { timeout: 5000 });
+  await win.click('[data-testid="dock-switch-classic-btn"]');
+  await win.waitForSelector('[data-testid="startide-3d-stage"]', { timeout: 6000 });
+  await win.waitForTimeout(350);
+  console.log('[E2E] PASS 5e: v2.1.0 Dual-Layer 8x11 Stage, 5 Visual Originals, 4 Immersive Audio Engines, Bento Hero Lyrics, Cinema Dock (F), Minimal Pill & Up Next');
+
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();
 

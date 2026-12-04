@@ -1,0 +1,214 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  getBackgroundLayerMeta,
+  type BackgroundLayerId,
+  type LyricLayerId,
+  type ParsedLyrics,
+  type QualityTier,
+  type StageSurfaceKind,
+  type StageWeatherSignal,
+  type StemEnergySnapshot,
+} from '@meloharbor/shared';
+import type { PlaybackClock } from '../audio/playbackClock';
+import {
+  DEFAULT_EDITORIAL_PALETTE,
+  extractEditorialPalette,
+  type EditorialPaletteBundle,
+} from '../utils/coverPalette';
+import { StageBackgroundLayerHost } from './backgrounds';
+import { StageLyricLayerHost } from './lyrics-layers';
+import { usePlayerStore } from '../stores/usePlayerStore';
+import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
+
+export interface LayeredStageHostProps {
+  surface: StageSurfaceKind;
+  backgroundLayerId: BackgroundLayerId;
+  lyricLayerId: LyricLayerId;
+  active: boolean;
+  showLyrics: boolean;
+  transparentBg: boolean;
+  motion: number;
+  qualityTier: QualityTier;
+  coverImageUrl: string;
+  nextCoverImageUrl?: string;
+  themeAccent: string;
+  clock: PlaybackClock;
+  chorusActive: boolean;
+  weatherSignal: StageWeatherSignal | null;
+  bpm?: number;
+  camelotKey?: string | null;
+  overrideLyrics?: ParsedLyrics | null;
+  overrideTrack?: { title: string; artist: string; album?: string } | null;
+}
+
+/**
+ * LayeredStageHost (v2.1.0 Dual-Layer Orthogonal Stage Engine)
+ * Combines any of the 8 independent Background Material Layers with any of the 11 independent
+ * Lyric Choreography Layers (8 × 11 = 88 combinations), unified across Main Stage / Workbench /
+ * Win11 Dynamic Wallpaper / Offscreen NVENC & Transparent Alpha MOV Export / OBS Browser Source.
+ * Zero 60Hz React setState — reads PlaybackClock, StemEnergy & Beat pulses directly in RAF/Canvas.
+ */
+export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
+  surface,
+  backgroundLayerId,
+  lyricLayerId,
+  active,
+  showLyrics,
+  transparentBg,
+  motion,
+  qualityTier,
+  coverImageUrl,
+  nextCoverImageUrl = '',
+  themeAccent,
+  clock,
+  chorusActive,
+  weatherSignal,
+  bpm = 112,
+  camelotKey = null,
+  overrideLyrics = null,
+  overrideTrack = null,
+}) => {
+  const [palette, setPalette] = useState<EditorialPaletteBundle>(DEFAULT_EDITORIAL_PALETTE);
+  const [nextPalette, setNextPalette] = useState<EditorialPaletteBundle | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void extractEditorialPalette(coverImageUrl, themeAccent).then((bundle) => {
+      if (!cancelled) setPalette(bundle);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [coverImageUrl, themeAccent]);
+
+  useEffect(() => {
+    if (!nextCoverImageUrl) {
+      setNextPalette(null);
+      return;
+    }
+    let cancelled = false;
+    void extractEditorialPalette(nextCoverImageUrl, themeAccent).then((bundle) => {
+      if (!cancelled) setNextPalette(bundle);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [nextCoverImageUrl, themeAccent]);
+
+  const bgMeta = getBackgroundLayerMeta(backgroundLayerId);
+  const lightSurface = !transparentBg && Boolean(bgMeta.lightSurface);
+  const chorusEnergy = chorusActive ? 0.85 : 0.22;
+
+  const remainingSec = Math.max(0, (clock.getDurationSec() || 0) - (clock.getTimeSec() || 0));
+
+  const sampleStemEnergies = useCallback((): StemEnergySnapshot => {
+    try {
+      const engine = getAudioCraftEngine() as { sampleStemEnergies?: () => StemEnergySnapshot };
+      if (typeof engine?.sampleStemEnergies === 'function') {
+        return engine.sampleStemEnergies();
+      }
+    } catch {
+      // fallback below
+    }
+    return { vocals: 0.42, drums: 0.36, bass: 0.34, other: 0.38 };
+  }, []);
+
+  const handleFoley = useCallback((kind: 'fog_wipe' | 'pin_star' | 'cut_whoosh') => {
+    try {
+      const engine = getAudioCraftEngine() as { playHarmonicFoley?: (k: 'fog_wipe' | 'pin_star' | 'cut_whoosh') => void };
+      engine?.playHarmonicFoley?.(kind);
+    } catch {
+      // ignore if audio context not unlocked yet
+    }
+  }, []);
+
+  const handlePinWordNote = useCallback((excerpt: string, timestampSec: number) => {
+    const store = usePlayerStore.getState();
+    const track = store.currentTrack;
+    if (!track) return;
+    void window.meloharbor
+      .notesAdd({
+        trackId: track.trackId,
+        timestampSec,
+        lyricExcerpt: excerpt,
+        content: `物理沙盒钉星词句：「${excerpt}」`,
+        moodTag: '星标词句',
+      })
+      .then(() => {
+        store.pushToast(`已将「${excerpt}」钉星并写入歌曲笔记`, 'info');
+      })
+      .catch(() => {
+        store.pushToast(`已钉星「${excerpt}」`, 'info');
+      });
+  }, []);
+
+  const handleExportPoster = useCallback((dataUrl: string) => {
+    const store = usePlayerStore.getState();
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    const title = (store.currentTrack?.title || 'MeloHarbor').replace(/[\\/:*?"<>|]/g, '_');
+    a.download = `${title}-声纹年轮海报.png`;
+    a.click();
+    store.pushToast('声纹年轮海报 PNG 已保存', 'info');
+  }, []);
+
+  return (
+    <div
+      data-testid="layered-stage-host"
+      data-bg-layer={backgroundLayerId}
+      data-lyric-layer={lyricLayerId}
+      data-light-surface={lightSurface ? 'true' : 'false'}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        overflow: 'hidden',
+        pointerEvents: 'none',
+      }}
+    >
+      <StageBackgroundLayerHost
+        layerId={backgroundLayerId}
+        active={active}
+        transparentBg={transparentBg}
+        motion={motion}
+        qualityTier={qualityTier}
+        coverImageUrl={coverImageUrl}
+        nextCoverImageUrl={nextCoverImageUrl}
+        remainingSec={remainingSec}
+        themeAccent={themeAccent}
+        palette={palette}
+        nextPalette={nextPalette}
+        clock={clock}
+        chorusEnergy={chorusEnergy}
+        weatherSignal={weatherSignal}
+        bpm={bpm}
+        surface={surface}
+        onFoley={handleFoley}
+      />
+
+      <StageLyricLayerHost
+        layerId={lyricLayerId}
+        active={active}
+        showLyrics={showLyrics}
+        transparentBg={transparentBg}
+        lightSurface={lightSurface}
+        motion={motion}
+        qualityTier={qualityTier}
+        themeAccent={themeAccent}
+        palette={palette}
+        clock={clock}
+        chorusEnergy={chorusEnergy}
+        bpm={bpm}
+        camelotKey={camelotKey}
+        surface={surface}
+        overrideLyrics={overrideLyrics}
+        overrideTrack={overrideTrack}
+        sampleStemEnergies={sampleStemEnergies}
+        onPinWordNote={handlePinWordNote}
+        onExportPoster={handleExportPoster}
+        onFoley={handleFoley}
+      />
+    </div>
+  );
+};
