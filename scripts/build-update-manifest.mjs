@@ -13,18 +13,18 @@ const rootDir = path.resolve(__dirname, '..');
  *
  * Usage:
  *   node scripts/build-update-manifest.mjs \
- *     --base-urls "https://releases.meloharbor.cn/v2.2.0,https://github.com/MoYan-Studio/MeloHarbor-Next/releases/download/v2.2.0" \
- *     --private-key-file C:\SecureKeys\meloharbor-update-private.pem \
- *     --channel beta
+ *     --base-urls "https://github.com/MoYan-JY/MeloHarbor/releases/download/v2.2.0-beta.0" \
+ *     --private-key-file D:\MeloHarbor-Keys\meloharbor-update-private.pem \
+ *     --channel stable
  */
 function parseArgs(argv) {
   const opts = {
     releaseDir: path.join(rootDir, 'release'),
     outDir: path.join(rootDir, 'release'),
     baseUrls: [
-      'https://releases.meloharbor.cn/latest',
-      'https://github.com/MoYan-Studio/MeloHarbor-Next/releases/latest/download',
+      'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download',
     ],
+    releaseNotesUrl: 'https://github.com/MoYan-JY/MeloHarbor/releases/latest',
     highlights: [],
     forceUpdate: false,
   };
