@@ -5,6 +5,8 @@ import { spawnSync } from 'node:child_process';
 import { afterAll, describe, expect, it } from 'vitest';
 import WebSocket from '../../apps/core-service/node_modules/ws/index.js';
 import {
+  computeVocalProminenceEnvelope,
+  detectAudioLyricOffsetFromEnvelope,
   inspectMp4Duration,
   patchMp4Duration,
   type StageLiveStatePayload,
@@ -19,8 +21,11 @@ import {
   type DesktopShellWin32Port,
 } from '../../apps/desktop/src/wallpaper-win32';
 import {
+  analyzePvAudioLyricAlignment,
+  auditExportedPvSync,
   buildFfmpegVideoExportArgs,
   convertBgraToRgbaInPlace,
+  extractSampleAccurateAudioWav,
   probeVideoExportCapabilities,
   resolveExportDimensions,
   runRawPipeFfmpegExport,
@@ -334,7 +339,104 @@ describe('M8 Sprint 3 (v1.9.0) — T3.1 Wallpaper, T3.2 Dual-Channel Video Expor
       durationSec: 0.5,
     });
     expect(nvencSpec.encoderUsed).toBe('h264_nvenc');
-    expect(nvencSpec.args).toContain('asetpts=PTS-STARTPTS');
+    expect(nvencSpec.args.some((a) => a.includes('asetpts=PTS-STARTPTS'))).toBe(true);
+
+    // Automated Audio-to-Lyric Alignment & Closed-Loop Self-Audit verification (pure-TS + real FFmpeg atrim!)
+    const synthSr = 16000;
+    const synthDur = 24;
+    const buildShiftedVocalStereo = (shiftSec: number) => {
+      const left = new Float32Array(synthSr * synthDur);
+      const right = new Float32Array(synthSr * synthDur);
+      const lyricSec = [4.0, 8.2, 12.0, 15.6, 19.4];
+      for (const ls of lyricSec) {
+        const onset = ls + shiftSec;
+        const s0 = Math.max(0, Math.round(onset * synthSr));
+        const s1 = Math.min(left.length, Math.round((onset + 1.8) * synthSr));
+        for (let i = s0; i < s1; i++) {
+          const v = Math.sin((2 * Math.PI * 680 * i) / synthSr) * 0.65;
+          left[i] += v;
+          right[i] += v; // center-panned vocal
+        }
+      }
+      // Add wide stereo accompaniment bed (L = -R)
+      for (let i = 0; i < left.length; i++) {
+        const bed = Math.sin((2 * Math.PI * 190 * i) / synthSr) * 0.15;
+        left[i] += bed;
+        right[i] -= bed;
+      }
+      return { left, right, lyricSec };
+    };
+
+    // Case A: Audio leads lyrics by -900ms -> must detect ~ -900ms and recommend correction
+    const leadCase = buildShiftedVocalStereo(-0.9);
+    const leadEst = detectAudioLyricOffsetFromEnvelope({
+      envelope100Hz: computeVocalProminenceEnvelope({ left: leadCase.left, right: leadCase.right, sampleRate: synthSr }),
+      clipStartInEnvSec: 0,
+      relativeLineStartsSec: leadCase.lyricSec,
+    });
+    expect(leadEst.shouldApply).toBe(true);
+    expect(Math.abs(leadEst.appliedDeltaMs - -900)).toBeLessThanOrEqual(40);
+
+    // Case B: Audio already aligned at 0ms -> must NOT alter timing
+    const alignedCase = buildShiftedVocalStereo(0);
+    const alignedEst = detectAudioLyricOffsetFromEnvelope({
+      envelope100Hz: computeVocalProminenceEnvelope({ left: alignedCase.left, right: alignedCase.right, sampleRate: synthSr }),
+      clipStartInEnvSec: 0,
+      relativeLineStartsSec: alignedCase.lyricSec,
+    });
+    expect(alignedEst.shouldApply).toBe(false);
+    expect(alignedEst.appliedDeltaMs).toBe(0);
+
+    // Case C: Real FFmpeg sample-accurate atrim + pre-export analyze + post-export audit
+    const vocalWav = path.join(tmp, 'shifted-vocal.wav');
+    {
+      const numSamples = leadCase.left.length;
+      const buf = Buffer.alloc(44 + numSamples * 4);
+      buf.write('RIFF', 0);
+      buf.writeUInt32LE(36 + numSamples * 4, 4);
+      buf.write('WAVE', 8);
+      buf.write('fmt ', 12);
+      buf.writeUInt32LE(16, 16);
+      buf.writeUInt16LE(1, 20);
+      buf.writeUInt16LE(2, 22);
+      buf.writeUInt32LE(synthSr, 24);
+      buf.writeUInt32LE(synthSr * 4, 28);
+      buf.writeUInt16LE(4, 32);
+      buf.writeUInt16LE(16, 34);
+      buf.write('data', 36);
+      buf.writeUInt32LE(numSamples * 4, 40);
+      for (let i = 0; i < numSamples; i++) {
+        buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(leadCase.left[i] * 30000))), 44 + i * 4);
+        buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(leadCase.right[i] * 30000))), 44 + i * 4 + 2);
+      }
+      fs.writeFileSync(vocalWav, buf);
+    }
+    const preAudit = await analyzePvAudioLyricAlignment({
+      ffmpegPath: caps.ffmpegPath!,
+      audioSource: vocalWav,
+      startSec: 3.5,
+      durationSec: 18,
+      lineStartsSec: leadCase.lyricSec,
+    });
+    expect(preAudit?.shouldApply).toBe(true);
+    expect(Math.abs((preAudit?.appliedDeltaMs ?? 0) - -900)).toBeLessThanOrEqual(40);
+
+    const correctedWav = path.join(tmp, 'corrected-slice.wav');
+    const sliceRes = await extractSampleAccurateAudioWav({
+      ffmpegPath: caps.ffmpegPath!,
+      audioSource: vocalWav,
+      startSec: 3.5 + (preAudit?.appliedDeltaMs ?? 0) / 1000,
+      durationSec: 18,
+      outWavPath: correctedWav,
+    });
+    expect(sliceRes.ok).toBe(true);
+    const postAudit = await auditExportedPvSync({
+      ffmpegPath: caps.ffmpegPath!,
+      outputPath: correctedWav,
+      relativeLineStartsSec: leadCase.lyricSec.map((s) => s - 3.5),
+    });
+    expect(postAudit?.shouldApply).toBe(false);
+    expect(Math.abs(postAudit?.detectedDeltaMs ?? 999)).toBeLessThanOrEqual(60);
 
     // Deterministic A/V sync regression check: video_export MUST follow PlaybackClock + offsetMs, NEVER wall-clock simElapsedSec!
     const deterministicClock = new PlaybackClock();

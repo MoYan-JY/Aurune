@@ -583,6 +583,25 @@ export interface VideoExportProgress {
   message: string;
 }
 
+export interface PvSyncAuditReport {
+  passed: boolean;
+  autoAligned: boolean;
+  appliedCorrectionMs: number;
+  detectedPreOffsetMs: number;
+  residualOffsetMs: number;
+  preScoreZero: number;
+  preScoreAligned: number;
+  postScoreZero: number | null;
+  avStartDeltaMs: number;
+  avDurationDeltaMs: number;
+  videoDurationSec: number;
+  audioDurationSec: number | null;
+  frameCountActual: number | null;
+  frameCountExpected: number;
+  seekMode: 'sample_accurate_atrim';
+  summary: string;
+}
+
 export interface VideoExportResult {
   ok: boolean;
   jobId: string;
@@ -593,6 +612,7 @@ export interface VideoExportResult {
   height?: number;
   fps?: number;
   hasAlpha?: boolean;
+  syncAudit?: PvSyncAuditReport;
   error?: string;
 }
 
