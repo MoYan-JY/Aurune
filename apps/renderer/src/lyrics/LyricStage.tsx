@@ -60,6 +60,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
   const setStageDirectoryOpen = usePlayerStore((s) => s.setStageDirectoryOpen);
+  const translatingLyrics = usePlayerStore((s) => s.translatingLyrics);
+  const toggleLyricTranslation = usePlayerStore((s) => s.toggleLyricTranslation);
+  const translateCurrentTrackLyrics = usePlayerStore((s) => s.translateCurrentTrackLyrics);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [searchingLrc, setSearchingLrc] = useState(false);
@@ -85,6 +88,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
       if (res.saved && res.lyrics) {
         usePlayerStore.setState({ lyrics: res.lyrics });
         pushToast(res.message, 'success');
+        if (
+          usePlayerStore.getState().settings.visual.showTranslation &&
+          !res.lyrics.lines.some((l) => Boolean(l.translation?.trim()))
+        ) {
+          void translateCurrentTrackLyrics({ silent: true });
+        }
       } else {
         pushToast(res.message, 'warn');
       }
@@ -137,6 +146,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         <>
           <div className="mh-sr-only" data-testid="stage-active-lyric">
             {activeLine?.text || currentTrack?.title || '音栈 MeloHarbor · 3D 空间声场'}
+          </div>
+          <div className="mh-sr-only" data-testid="stage-active-translation">
+            {visual.showTranslation ? activeLine?.translation || '' : ''}
           </div>
           <div className="mh-sr-only" data-testid="stage-next-lyric">
             {nextLine?.text || ''}
@@ -263,19 +275,29 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                           {line.romaji}
                         </div>
                       )}
-                      <div
-                        className="mh-lyric-core"
-                        style={{
-                          fontSize: isActive ? Math.min(72, Math.round(visual.lyricSize * 0.78)) : Math.max(18, Math.min(34, Math.round(visual.lyricSize * 0.4))),
-                        }}
-                      >
-                        {line.text}
-                      </div>
-                      {visual.showTranslation && line.translation && (
-                        <div className="mh-lyric-sub" style={{ fontSize: 14, marginTop: 4 }}>
-                          {line.translation}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                        <div
+                          className="mh-lyric-core"
+                          style={{
+                            fontSize: isActive ? Math.min(72, Math.round(visual.lyricSize * 0.78)) : Math.max(18, Math.min(34, Math.round(visual.lyricSize * 0.4))),
+                          }}
+                        >
+                          {line.text}
                         </div>
-                      )}
+                        {visual.showTranslation && line.translation && (
+                          <div
+                            data-testid={isActive ? 'stage-active-translation' : undefined}
+                            className="mh-lyric-sub"
+                            style={{
+                              fontSize: isActive ? Math.max(15, Math.round(visual.lyricSize * 0.34)) : 13,
+                              color: isActive ? 'rgba(252, 244, 226, 0.90)' : 'rgba(220, 214, 202, 0.62)',
+                              lineHeight: 1.32,
+                            }}
+                          >
+                            {line.translation}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -449,19 +471,33 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           )}
           <div
             key={`active-lrc-${activeIdx}-${activeLine?.text ?? ''}`}
-            data-testid="stage-active-lyric"
-            className="mh-lyric-core mh-lyric-enter"
-            style={{ fontSize: visual.lyricSize, lineHeight: 1.32, fontWeight: 600, letterSpacing: 1.2 }}
+            className="mh-lyric-enter"
+            style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 5 }}
           >
-            {activeLine
-              ? activeLine.text
-              : currentTrack?.title || '选择一首歌，进入空间舞台'}
-          </div>
-          {activeLine && visual.showTranslation && activeLine.translation && (
-            <div className="mh-lyric-sub" style={{ fontSize: Math.max(15, visual.lyricSize * 0.34) }}>
-              {activeLine.translation}
+            <div
+              data-testid="stage-active-lyric"
+              className="mh-lyric-core"
+              style={{ fontSize: visual.lyricSize, lineHeight: 1.28, fontWeight: 600, letterSpacing: 1.2 }}
+            >
+              {activeLine
+                ? activeLine.text
+                : currentTrack?.title || '选择一首歌，进入空间舞台'}
             </div>
-          )}
+            {activeLine && visual.showTranslation && activeLine.translation && (
+              <div
+                data-testid="stage-active-translation"
+                className="mh-lyric-sub"
+                style={{
+                  fontSize: Math.max(16, Math.round(visual.lyricSize * 0.38)),
+                  color: 'rgba(252, 244, 226, 0.92)',
+                  textShadow: '0 2px 14px rgba(0, 0, 0, 0.65)',
+                  lineHeight: 1.35,
+                }}
+              >
+                {activeLine.translation}
+              </div>
+            )}
+          </div>
           {visual.showNextLine && (
             <div
               data-testid="stage-next-lyric"
@@ -724,7 +760,27 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
         <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
-        {/* 5. Adaptive Cover Palette + Sync / A-B / Poster / AI */}
+        {/* 5. Bilingual Translation Toggle + Adaptive Cover Palette + Sync / A-B / Poster / AI */}
+        <button
+          data-testid="stage-translation-toggle"
+          className={`mh-btn ${visual.showTranslation ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{
+            padding: '4px 8px',
+            fontSize: 12,
+            color: visual.showTranslation ? 'var(--mh-accent)' : '#e5e5ea',
+            fontWeight: visual.showTranslation ? 600 : 500,
+          }}
+          onClick={() => void toggleLyricTranslation()}
+          title={
+            translatingLyrics
+              ? '正在匹配中文歌词翻译…'
+              : visual.showTranslation
+                ? '歌词翻译：已开启（点击隐藏双语译文）'
+                : '歌词翻译：已关闭（点击自动匹配并显示译文）'
+          }
+        >
+          {translatingLyrics ? '译…' : '译'}
+        </button>
         <button
           data-testid="stage-adaptive-accent-btn"
           className={`mh-btn ${visual.adaptiveCoverAccent ? 'mh-btn-active' : 'mh-btn-ghost'}`}

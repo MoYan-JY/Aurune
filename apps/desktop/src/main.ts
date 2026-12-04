@@ -1063,6 +1063,10 @@ function registerIpcHandlers(): void {
     trackId,
     query,
   }));
+  proxy('lyrics:translateTrack', 'lyrics:translateTrack', (trackId, options) => ({
+    trackId,
+    ...((options as Record<string, unknown>) ?? {}),
+  }));
   proxy('lyrics:getTrackPrefs', 'lyrics:getTrackPrefs', (trackId) => ({ trackId }));
   proxy('lyrics:saveTrackPrefs', 'lyrics:saveTrackPrefs', (trackId, patch) => ({
     trackId,

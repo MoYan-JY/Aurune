@@ -245,13 +245,14 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
             ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
             ctx.shadowBlur = 18 * glowScale;
           }
-          ctx.fillText(line.text, 0, 0, maxTextW);
+          const hasTrans = Boolean(line.translation);
+          ctx.fillText(line.text, 0, hasTrans ? -fontSize * 0.22 : 0, maxTextW);
 
-          if (isCurrent && line.translation) {
-            ctx.shadowBlur = 0;
-            ctx.font = `400 ${Math.round(fontSize * 0.48)}px "Noto Sans SC", sans-serif`;
-            ctx.fillStyle = ink.secondary;
-            ctx.fillText(line.translation, 0, fontSize * 0.88, maxTextW);
+          if (hasTrans && line.translation) {
+            ctx.shadowBlur = isCurrent ? 10 * glowScale : 0;
+            ctx.font = `${isCurrent ? 500 : 400} ${Math.round(fontSize * 0.46)}px "Noto Sans SC", sans-serif`;
+            ctx.fillStyle = isCurrent ? hexToRgba(ink.primary, 0.88) : ink.secondary;
+            ctx.fillText(line.translation, 0, fontSize * 0.44, maxTextW);
           }
           ctx.restore();
         }

@@ -250,6 +250,15 @@ export const PhysicsSandboxLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.restore();
       }
 
+      // Unified bilingual translation line right below the floating word constellation
+      if (sampled.translation) {
+        ctx.font = `500 ${Math.round(Math.max(18, 22 * fsScale))}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = hexToRgba(ink.primary, 0.86);
+        ctx.fillText(sampled.translation, width * 0.5, height * 0.68, width * 0.78);
+      }
+
       // Interactive hint caption
       ctx.font = `400 12px "Noto Sans SC", sans-serif`;
       ctx.textAlign = 'center';
