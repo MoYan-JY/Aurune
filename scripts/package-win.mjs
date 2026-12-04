@@ -142,8 +142,8 @@ const ebConfig = {
     { from: path.join(rootDir, 'DISCLAIMER.md'), to: 'DISCLAIMER.md' },
   ],
   extraResources: [
-    { from: path.join(rootDir, 'apps/core-service/dist'), to: 'core-service' },
-    { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer' },
+    { from: path.join(rootDir, 'apps/core-service/dist'), to: 'core-service', filter: ['**/*', '!**/*.map'] },
+    { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer', filter: ['**/*', '!**/*.map'] },
     { from: path.join(rootDir, 'assets'), to: 'assets' },
     { from: koffiStageDir, to: 'koffi' },
     { from: path.join(rootDir, 'LICENSE'), to: 'LICENSE' },
