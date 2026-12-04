@@ -5,7 +5,8 @@ import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { InstallFlavor } from '@meloharbor/shared';
+import type { InstallFlavor, UpdateAppPatchArtifact } from '@meloharbor/shared';
+import { computeFileSha256, isSafeManagedPatchDir, isSafePatchRelativePath, verifyFileSha256 } from './updater-verify.js';
 
 export interface DetectFlavorEnv {
   isPackaged: boolean;
@@ -287,6 +288,224 @@ export async function extractAndVerifyPortableZip(
     }
   }
   return { ok: true, rootDir };
+}
+
+export interface AppPatchPlan {
+  totalFiles: number;
+  changedFiles: string[];
+  unchangedFiles: string[];
+  obsoleteFiles: string[];
+}
+
+function collectRelativeFilesInDir(baseDir: string, dirRel: string, out: string[]): void {
+  const fullDir = path.join(baseDir, ...dirRel.split('/'));
+  if (!fs.existsSync(fullDir)) return;
+  const walk = (curDir: string, curRel: string) => {
+    for (const entry of fs.readdirSync(curDir, { withFileTypes: true })) {
+      const nextRel = `${curRel}/${entry.name}`;
+      const full = path.join(curDir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, nextRel);
+      } else if (entry.isFile()) {
+        out.push(nextRel);
+      }
+    }
+  };
+  walk(fullDir, dirRel);
+}
+
+/**
+ * Computes the exact file-level delta between the installed directory and a signed `app_patch` manifest:
+ * - Unchanged files (identical SHA-256) are NEVER overwritten or touched!
+ * - Changed / new files are scheduled for atomic replacement.
+ * - Obsolete hashed assets (e.g. old Vite index-*.js chunks) inside `managedDirs` are scheduled for safe pruning.
+ */
+export async function computeAppPatchPlan(
+  installDir: string,
+  patch: UpdateAppPatchArtifact
+): Promise<AppPatchPlan> {
+  const changedFiles: string[] = [];
+  const unchangedFiles: string[] = [];
+  const manifestPathSet = new Set<string>();
+
+  for (const entry of patch.files) {
+    if (!isSafePatchRelativePath(entry.path)) {
+      throw new Error(`Unsafe patch relative path: ${entry.path}`);
+    }
+    manifestPathSet.add(entry.path);
+    const diskPath = path.join(installDir, ...entry.path.split('/'));
+    if (fs.existsSync(diskPath)) {
+      try {
+        const diskHash = await computeFileSha256(diskPath);
+        if (diskHash === entry.sha256.toUpperCase()) {
+          unchangedFiles.push(entry.path);
+          continue;
+        }
+      } catch {
+        // Treat unreadable file as needing replacement
+      }
+    }
+    changedFiles.push(entry.path);
+  }
+
+  const obsoleteFiles: string[] = [];
+  for (const dirRel of patch.managedDirs ?? []) {
+    if (!isSafeManagedPatchDir(dirRel)) continue;
+    const existing: string[] = [];
+    collectRelativeFilesInDir(installDir, dirRel, existing);
+    for (const rel of existing) {
+      if (!manifestPathSet.has(rel) && isSafePatchRelativePath(rel)) {
+        obsoleteFiles.push(rel);
+      }
+    }
+  }
+
+  return {
+    totalFiles: patch.files.length,
+    changedFiles,
+    unchangedFiles,
+    obsoleteFiles,
+  };
+}
+
+/**
+ * Pre-extracts a verified AppPatch ZIP into a staging directory and verifies EVERY single declared file's
+ * SHA-256 against the Ed25519-signed manifest BEFORE touching the live installation directory.
+ */
+export async function extractAndVerifyAppPatchZip(
+  zipPath: string,
+  extractDir: string,
+  patch: UpdateAppPatchArtifact
+): Promise<{ ok: boolean; rootDir?: string; error?: string }> {
+  fs.rmSync(extractDir, { recursive: true, force: true });
+  fs.mkdirSync(extractDir, { recursive: true });
+
+  try {
+    await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], 60_000);
+  } catch {
+    try {
+      const psCmd = `Expand-Archive -LiteralPath ${escapePsSingleQuoted(zipPath)} -DestinationPath ${escapePsSingleQuoted(extractDir)} -Force`;
+      await execFileAsync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], 90_000);
+    } catch (err) {
+      return { ok: false, error: `预解压差异补丁包失败：${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
+  for (const entry of patch.files) {
+    if (!isSafePatchRelativePath(entry.path)) {
+      return { ok: false, error: `差异补丁包含非法路径：${entry.path}` };
+    }
+    const stagedFile = path.join(extractDir, ...entry.path.split('/'));
+    if (!fs.existsSync(stagedFile)) {
+      return { ok: false, error: `差异补丁缺少声明文件：${entry.path}` };
+    }
+    const check = await verifyFileSha256(stagedFile, entry.sha256);
+    if (!check.ok) {
+      return { ok: false, error: `差异补丁文件校验失败：${entry.path}` };
+    }
+  }
+
+  return { ok: true, rootDir: extractDir };
+}
+
+export interface AppPatchSwapOptions {
+  oldPid: number;
+  targetDir: string;
+  stagedRootDir: string;
+  backupDir: string;
+  exePath: string;
+  changedFiles: string[];
+  obsoleteFiles: string[];
+  oldVersion: string;
+  cleanupTempDir: string;
+}
+
+/**
+ * Builds a hidden-window PowerShell file-level delta swap script:
+ * - Waits up to 15s for oldPid to exit cleanly.
+ * - ONLY replaces `changedFiles` and prunes `obsoleteFiles` (all untouched Electron/user files remain completely untouched!).
+ * - Backs up every overwritten or pruned file into `backupDir`; if ANY copy/delete fails, atomically rolls back ALL changes.
+ * - Relaunches MeloHarbor.exe with --updated-from=<oldVersion> --cleanup-temp=<cleanupTempDir>.
+ */
+export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
+  if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
+    throw new Error('Invalid oldPid');
+  }
+  const toWinRel = (rel: string) => {
+    if (!isSafePatchRelativePath(rel)) throw new Error(`Unsafe patch path in swap script: ${rel}`);
+    return escapePsSingleQuoted(rel.replace(/\//g, '\\'));
+  };
+
+  const changedLiteral = opts.changedFiles.length > 0 ? `@(${opts.changedFiles.map(toWinRel).join(', ')})` : '@()';
+  const obsoleteLiteral = opts.obsoleteFiles.length > 0 ? `@(${opts.obsoleteFiles.map(toWinRel).join(', ')})` : '@()';
+
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$oldPid = ${opts.oldPid}`,
+    `$targetDir = ${escapePsSingleQuoted(opts.targetDir)}`,
+    `$srcDir = ${escapePsSingleQuoted(opts.stagedRootDir)}`,
+    `$backupDir = ${escapePsSingleQuoted(opts.backupDir)}`,
+    `$exePath = ${escapePsSingleQuoted(opts.exePath)}`,
+    `$oldVer = ${escapePsSingleQuoted(opts.oldVersion)}`,
+    `$tempDir = ${escapePsSingleQuoted(opts.cleanupTempDir)}`,
+    `$changedFiles = ${changedLiteral}`,
+    `$obsoleteFiles = ${obsoleteLiteral}`,
+    '',
+    'for ($i = 0; $i -lt 75; $i++) {',
+    '  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }',
+    '  Start-Sleep -Milliseconds 200',
+    '}',
+    '',
+    '$backedUp = New-Object System.Collections.Generic.List[string]',
+    '$createdNew = New-Object System.Collections.Generic.List[string]',
+    '',
+    'try {',
+    '  if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }',
+    '  foreach ($rel in $changedFiles) {',
+    '    $src = Join-Path $srcDir $rel',
+    '    $dest = Join-Path $targetDir $rel',
+    '    $bak = Join-Path $backupDir $rel',
+    '    $destParent = Split-Path -Path $dest -Parent',
+    '    if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }',
+    '    if (Test-Path -LiteralPath $dest) {',
+    '      $bakParent = Split-Path -Path $bak -Parent',
+    '      if (-not (Test-Path -LiteralPath $bakParent)) { New-Item -ItemType Directory -Path $bakParent -Force | Out-Null }',
+    '      Copy-Item -LiteralPath $dest -Destination $bak -Force',
+    '      $backedUp.Add($rel)',
+    '    } else {',
+    '      $createdNew.Add($rel)',
+    '    }',
+    '    Copy-Item -LiteralPath $src -Destination $dest -Force',
+    '  }',
+    '  foreach ($rel in $obsoleteFiles) {',
+    '    $dest = Join-Path $targetDir $rel',
+    '    $bak = Join-Path $backupDir $rel',
+    '    if (Test-Path -LiteralPath $dest) {',
+    '      $bakParent = Split-Path -Path $bak -Parent',
+    '      if (-not (Test-Path -LiteralPath $bakParent)) { New-Item -ItemType Directory -Path $bakParent -Force | Out-Null }',
+    '      Copy-Item -LiteralPath $dest -Destination $bak -Force',
+    '      $backedUp.Add($rel)',
+    '      Remove-Item -LiteralPath $dest -Force',
+    '    }',
+    '  }',
+    '} catch {',
+    '  foreach ($rel in $createdNew) {',
+    '    $dest = Join-Path $targetDir $rel',
+    '    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue }',
+    '  }',
+    '  foreach ($rel in $backedUp) {',
+    '    $dest = Join-Path $targetDir $rel',
+    '    $bak = Join-Path $backupDir $rel',
+    '    if (Test-Path -LiteralPath $bak) { Copy-Item -LiteralPath $bak -Destination $dest -Force -ErrorAction SilentlyContinue }',
+    '  }',
+    '  exit 1',
+    '}',
+    '',
+    '$argList = @("--updated-from=$oldVer", "--cleanup-temp=$tempDir")',
+    'Start-Process -FilePath $exePath -ArgumentList $argList',
+    'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+    '',
+  ].join('\r\n');
 }
 
 export function launchDetachedPowerShellScript(scriptContent: string, scriptPrefix: string): string {
