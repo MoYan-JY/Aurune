@@ -72,6 +72,12 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.meloharbor.player');
 }
 
+// Enforce strictly one live instance per userData profile — eliminates duplicate tray icons & competing SQLite/port locks!
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.exit(0);
+}
+
 const isDev = Boolean(process.env.MELOHARBOR_DEV_URL);
 const devRendererUrl = process.env.MELOHARBOR_DEV_URL || '';
 
@@ -127,6 +133,8 @@ let taskbarWindow: BrowserWindow | null = null;
 let taskbarTopTimer: ReturnType<typeof setInterval> | null = null;
 let lyricsWindow: BrowserWindow | null = null;
 let isQuitting = false;
+let quitShutdownDone = false;
+let closeToTrayEnabled = false;
 let desktopLyricsLocked = true;
 let crashRecoveryCount = 0;
 let windowMinimized = false;
@@ -442,18 +450,32 @@ function createMainWindow(): BrowserWindow {
     broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: false, minimized: false });
   });
 
-  win.on('close', async (e) => {
+  // SYNCHRONOUS close handler: calling e.preventDefault() after await is ignored by Electron!
+  win.on('close', (e) => {
     if (isQuitting) return;
-    try {
-      const settings = await callCore<AppSettings>('settings:get');
-      if (settings.desktop.closeToTray) {
-        e.preventDefault();
-        win.hide();
-        windowMinimized = true;
-        broadcastToMain('window:state', { maximized: false, fullscreen: false, minimized: true });
-      }
-    } catch {
-      // Allow close cleanly
+    if (closeToTrayEnabled) {
+      e.preventDefault();
+      win.hide();
+      windowMinimized = true;
+      broadcastToMain('window:state', { maximized: false, fullscreen: false, minimized: true });
+      return;
+    }
+    // User explicitly closed mainWindow with closeToTray=false -> tear down all auxiliary overlays & tray so ZERO orphan processes linger!
+    isQuitting = true;
+    closeAllAuxiliaryWindows();
+    nativeCtrl?.dispose();
+    app.quit();
+  });
+
+  win.on('closed', () => {
+    if (mainWindow === win) {
+      mainWindow = null;
+    }
+    if (!isQuitting && !closeToTrayEnabled) {
+      isQuitting = true;
+      closeAllAuxiliaryWindows();
+      nativeCtrl?.dispose();
+      app.quit();
     }
   });
 
@@ -727,6 +749,10 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('window:control', (_ev, action: string) => {
+    if (action === 'showMain') {
+      showAndFocusMainWindow();
+      return;
+    }
     if (!mainWindow || mainWindow.isDestroyed()) return;
     switch (action) {
       case 'minimize':
@@ -745,11 +771,6 @@ function registerIpcHandlers(): void {
         break;
       case 'fullscreen':
         mainWindow.setFullScreen(!mainWindow.isFullScreen());
-        break;
-      case 'showMain':
-        mainWindow.show();
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.focus();
         break;
       case 'close':
         mainWindow.close();
@@ -960,6 +981,9 @@ function registerIpcHandlers(): void {
     const updated = await callCore<AppSettings>('settings:update', { patch });
     if (patch.desktop?.globalHotkeysEnabled !== undefined) {
       nativeCtrl?.registerGlobalHotkeys(updated.desktop.globalHotkeysEnabled);
+    }
+    if (patch.desktop?.closeToTray !== undefined) {
+      closeToTrayEnabled = Boolean(updated.desktop.closeToTray);
     }
     return updated;
   });
@@ -1546,6 +1570,47 @@ function registerIpcHandlers(): void {
   });
 }
 
+function showAndFocusMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    if (!isQuitting && app.isReady()) {
+      mainWindow = createMainWindow();
+    }
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+  windowMinimized = false;
+  broadcastToMain('window:state', {
+    maximized: mainWindow.isMaximized(),
+    fullscreen: mainWindow.isFullScreen(),
+    minimized: false,
+  });
+}
+
+function closeAllAuxiliaryWindows(): void {
+  if (taskbarTopTimer) {
+    clearInterval(taskbarTopTimer);
+    taskbarTopTimer = null;
+  }
+  for (const w of [taskbarWindow, miniWindow, lyricsWindow]) {
+    if (w && !w.isDestroyed()) {
+      try {
+        w.destroy();
+      } catch {
+        // ignore
+      }
+    }
+  }
+  taskbarWindow = null;
+  miniWindow = null;
+  lyricsWindow = null;
+}
+
+app.on('second-instance', () => {
+  showAndFocusMainWindow();
+});
+
 app.on('child-process-gone', (_ev, details) => {
   if (isQuitting) return;
   if (details.type === 'GPU') {
@@ -1554,6 +1619,7 @@ app.on('child-process-gone', (_ev, details) => {
   }
 });
 
+if (gotSingleInstanceLock) {
 app.whenReady().then(async () => {
   vault = new DpapiCredentialVault(app.getPath('userData'), safeStorage);
   transcodeCache = new AudioTranscodeCache({
@@ -1634,11 +1700,7 @@ app.whenReady().then(async () => {
 
   nativeCtrl = new WindowsNativeController({
     onShowMain: () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.show();
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.focus();
-      }
+      showAndFocusMainWindow();
     },
     onPlaybackCommand: (cmd) => broadcastToMain('playback:command', { command: cmd }),
     onToggleMiniCapsule: () => {
@@ -1743,6 +1805,7 @@ app.whenReady().then(async () => {
   nativeCtrl.attachPowerMonitor();
 
   const settings = await callCore<AppSettings>('settings:get');
+  closeToTrayEnabled = Boolean(settings.desktop.closeToTray);
   nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
   desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
   hifiCtrl.probe(settings.audio.hifi?.mpvPath || null);
@@ -1757,34 +1820,48 @@ app.whenReady().then(async () => {
     });
   }
 });
+}
 
-app.on('before-quit', async () => {
+app.on('before-quit', (e) => {
   isQuitting = true;
-  if (taskbarTopTimer) {
-    clearInterval(taskbarTopTimer);
-    taskbarTopTimer = null;
+  closeAllAuxiliaryWindows();
+  if (sleepTimerHandle) {
+    clearTimeout(sleepTimerHandle);
+    sleepTimerHandle = null;
   }
-  if (taskbarWindow && !taskbarWindow.isDestroyed()) {
-    taskbarWindow.close();
-    taskbarWindow = null;
-  }
-  if (sleepTimerHandle) clearTimeout(sleepTimerHandle);
   videoExportCtrl?.cancel();
   wallpaperCtrl?.dispose();
   hifiCtrl?.stop();
+  // Destroy Windows Tray icon SYNCHRONOUSLY before any async teardown so ZERO ghost icons ever remain!
   nativeCtrl?.dispose();
-  if (coreProc) {
-    try {
-      await callCore('shutdown');
-    } catch {
-      // ignore
-    }
-    coreProc.kill();
+
+  if (coreProc && !quitShutdownDone) {
+    e.preventDefault();
+    quitShutdownDone = true;
+    const procToStop = coreProc;
+    void Promise.race([
+      callCore('shutdown').catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 1200)),
+    ]).finally(() => {
+      try {
+        procToStop.kill();
+      } catch {
+        // ignore
+      }
+      coreProc = null;
+      app.quit();
+    });
   }
 });
 
+app.on('will-quit', () => {
+  nativeCtrl?.dispose();
+});
+
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
+  if (process.platform !== 'darwin' && !closeToTrayEnabled) {
+    isQuitting = true;
+    nativeCtrl?.dispose();
     app.quit();
   }
 });
