@@ -86,7 +86,7 @@ async function run() {
   assert.equal(await spatialCanvas.count(), 1, '3D Spatial WebGL canvas must be mounted on HomePage');
 
   const heroTitle = await win.locator('[data-testid="home-hero-title"]').textContent();
-  assert.equal(heroTitle?.trim(), '灯塔来信', `Expected hero title 灯塔来信, got ${heroTitle}`);
+  assert.equal(heroTitle?.trim(), '音栈来信', `Expected hero title 音栈来信, got ${heroTitle}`);
 
   // Verify Local Time & Real-Time Weather Liquid Glass Widget on HomePage
   await win.waitForSelector('[data-testid="home-time-weather-widget"]', { timeout: 8000 });
@@ -107,6 +107,8 @@ async function run() {
   assert.ok(!homeText?.includes('保留自选背景'), 'Home 3D matrix header must not contain verbose parenthetical explanation');
 
   // Regression: Clicking 3D matrix button on Home MUST NOT start playback AND MUST stay on Home!
+  await win.click('[data-testid="home-gallery-tab-formations"]');
+  await win.waitForSelector('[data-testid="home-formation-blackhole_accretion"]', { timeout: 5000 });
   await win.click('[data-testid="home-formation-blackhole_accretion"]');
   await win.waitForTimeout(350);
   assert.equal(await win.locator('[data-testid="home-page"]').count(), 1, 'Clicking Home 3D matrix must keep user on Home page');
@@ -117,6 +119,8 @@ async function run() {
     'blackhole_accretion'
   );
   await win.click('[data-testid="home-formation-nebula_vortex"]');
+  await win.waitForTimeout(350);
+  await win.click('[data-testid="home-gallery-tab-recent"]');
   await win.waitForTimeout(350);
   await win.screenshot({ path: path.join(screenshotDir, '01-spatial-home.png') });
 
@@ -634,6 +638,8 @@ async function run() {
       },
     });
   }, sampleCoverPath0);
+  await win.click('[data-testid="home-gallery-tab-formations"]');
+  await win.waitForSelector('[data-testid="home-formation-blackhole_accretion"]', { timeout: 5000 });
   await win.click('[data-testid="home-formation-blackhole_accretion"]');
   await win.waitForTimeout(650);
   await win.screenshot({ path: path.join(screenshotDir, '01b-blackhole-over-photo.png') });
