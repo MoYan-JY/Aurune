@@ -1325,29 +1325,23 @@ export const MeCenterDrawer: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* Stable / Beta Channel Switcher */}
+                  {/* Official Public Release Channel */}
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                     <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>更新通道</span>
-                    <div style={{ display: 'flex', gap: 5 }}>
-                      <button
-                        type="button"
-                        data-testid="updater-channel-stable"
-                        className={`mh-btn ${updaterCfg.channel === 'stable' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ fontSize: 11, padding: '3px 9px' }}
-                        onClick={() => void updateUpdaterSettings({ channel: 'stable' })}
-                      >
-                        正式版 (Stable)
-                      </button>
-                      <button
-                        type="button"
-                        data-testid="updater-channel-beta"
-                        className={`mh-btn ${updaterCfg.channel === 'beta' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ fontSize: 11, padding: '3px 9px' }}
-                        onClick={() => void updateUpdaterSettings({ channel: 'beta' })}
-                      >
-                        公测版 (Beta)
-                      </button>
-                    </div>
+                    <span
+                      data-testid="updater-channel-stable"
+                      style={{
+                        fontSize: 11,
+                        padding: '3px 10px',
+                        borderRadius: 999,
+                        background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                        border: '1px solid rgba(var(--mh-accent-rgb), 0.4)',
+                        color: 'var(--mh-accent-soft)',
+                        fontWeight: 500,
+                      }}
+                    >
+                      正式版（公开发布最新）
+                    </span>
                   </div>
 
                   <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
