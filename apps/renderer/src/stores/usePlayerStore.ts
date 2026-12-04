@@ -180,11 +180,16 @@ interface PlayerStoreState {
   toasts: ToastNotice[];
   activeVideoElementRef: HTMLVideoElement | null;
 
-  // MeloUpdater & User Profile (v2.2.0) + VIP Trial Alternative Prompt (v2.3.0)
+  // MeloUpdater & User Profile (v2.2.0) + VIP Trial Alternative Prompt & Online Resolving State (v2.3.0)
   updaterState: UpdateStateSnapshot | null;
   updateModalOpen: boolean;
   updateBannerDismissed: boolean;
   userAvatarUrl: string | null;
+  resolvingTrack: {
+    trackId: string;
+    title: string;
+    source: Track['source'];
+  } | null;
   vipTrialPrompt: {
     open: boolean;
     track: Track;
@@ -534,6 +539,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   updateModalOpen: false,
   updateBannerDismissed: false,
   userAvatarUrl: null,
+  resolvingTrack: null,
   vipTrialPrompt: null,
 
   pushToast: (message, tone = 'info') => {
@@ -1149,10 +1155,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     });
 
     window.meloharbor.onEvent('playback:command', (p) => {
-      const cmd = (p as { command?: string })?.command;
+      const payload = p as { command?: string; value?: number };
+      const cmd = payload?.command;
       if (cmd === 'toggle') void get().togglePlay();
       else if (cmd === 'prev') void get().stepTrack(-1);
       else if (cmd === 'next') void get().stepTrack(1);
+      else if (cmd === 'seek' && typeof payload?.value === 'number' && Number.isFinite(payload.value)) {
+        get().seekTo(payload.value);
+      }
     });
 
     // Sprint 3 (T3.1): Wallpaper Mode status, fullscreen occlusion & bare-desktop mouse ripple bridge
@@ -1661,6 +1671,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     }
 
+    const interactiveVipCheck = autoPlay && track.source !== 'local' && !options?.allowTrialPreview;
+    const sourceAccount =
+      track.source !== 'local'
+        ? st.providerAccounts.find((a) => a.provider === track.source) ?? null
+        : null;
+    const likelyVipRestricted =
+      interactiveVipCheck &&
+      !track.localLosslessMatchId &&
+      (track.playability === 'vip_required' || track.playability === 'trial_only') &&
+      !sourceAccount?.isVip;
+
     // Increment playbackEpoch immediately for strict anti-race protection
     const myEpoch = st.playbackEpoch + 1;
     set((s) => {
@@ -1674,12 +1695,28 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         currentTrack: track,
         playNextQueueIds: nextMap,
         vipTrialPrompt: null,
+        resolvingTrack:
+          autoPlay && track.source !== 'local' && !likelyVipRestricted
+            ? { trackId: track.trackId, title: track.title, source: track.source }
+            : null,
         loopA: null,
         loopB: null,
         positionSec: startSec,
         durationSec: track.durationMs / 1000,
       };
     });
+
+    // Instant (<20ms) modal pre-open for known non-VIP restricted tracks so UI NEVER feels frozen!
+    if (likelyVipRestricted) {
+      audioEngine.pause();
+      set({ playing: false });
+      void get().triggerVipTrialAlternativePrompt(
+        track,
+        queueItemId,
+        track.playabilityReason || '当前账号非会员，本曲仅支持试听或需会员权益',
+        null
+      );
+    }
 
     const ensureCoverPromise = async (): Promise<{ coverUrl: string | null; trackWithCover: Track }> => {
       let targetTrack = track;
@@ -1700,16 +1737,40 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return { coverUrl: url, trackWithCover: targetTrack };
     };
 
-    const interactiveVipCheck = autoPlay && track.source !== 'local' && !options?.allowTrialPreview;
-    const [resolved, lyrics, acoustic, coverRes, lyricPrefs, cachedTheme, cachedBeatGrid] = await Promise.all([
-      resolvePlayableUrl(track, myEpoch, interactiveVipCheck ? { skipSilentFallback: true } : undefined),
-      window.meloharbor.lyricsLoadForTrack(track.trackId),
-      window.meloharbor.libraryGetAcousticProfile(track.trackId),
-      ensureCoverPromise(),
-      window.meloharbor.lyricsGetTrackPrefs(track.trackId).catch(() => null),
-      window.meloharbor.themeGetForTrack(track.trackId).catch(() => null),
-      window.meloharbor.analysisGetBeatGrid(track.trackId).catch(() => null),
-    ]);
+    // For online tracks with remote/missing cover, fetch cover in background so it NEVER delays playback or VIP modal!
+    const fastOnlineCoverDeferred =
+      track.source !== 'local' && (!track.coverCacheKey || /^https?:\/\//i.test(track.coverCacheKey));
+
+    if (fastOnlineCoverDeferred) {
+      void ensureCoverPromise().then((res) => {
+        if (get().playbackEpoch === myEpoch && res.coverUrl) {
+          set({ currentCoverUrl: res.coverUrl, currentTrack: res.trackWithCover });
+        }
+      });
+    }
+
+    let resolved: Awaited<ReturnType<typeof resolvePlayableUrl>>;
+    let lyrics: ParsedLyrics | null = null;
+    let acoustic: AcousticProfile | null = null;
+    let coverRes: { coverUrl: string | null; trackWithCover: Track } = { coverUrl: null, trackWithCover: track };
+    let lyricPrefs: { offsetMs: number; preferredSource?: string | null } | null = null;
+    let cachedTheme: TrackMoodTheme | null = null;
+    let cachedBeatGrid: TrackBeatGrid | null = null;
+    try {
+      [resolved, lyrics, acoustic, coverRes, lyricPrefs, cachedTheme, cachedBeatGrid] = await Promise.all([
+        resolvePlayableUrl(track, myEpoch, interactiveVipCheck ? { skipSilentFallback: true } : undefined),
+        window.meloharbor.lyricsLoadForTrack(track.trackId),
+        window.meloharbor.libraryGetAcousticProfile(track.trackId),
+        fastOnlineCoverDeferred
+          ? Promise.resolve({ coverUrl: null as string | null, trackWithCover: track })
+          : ensureCoverPromise(),
+        window.meloharbor.lyricsGetTrackPrefs(track.trackId).catch(() => null),
+        window.meloharbor.themeGetForTrack(track.trackId).catch(() => null),
+        window.meloharbor.analysisGetBeatGrid(track.trackId).catch(() => null),
+      ]);
+    } finally {
+      set((s) => (s.resolvingTrack?.trackId === track.trackId ? { resolvingTrack: null } : s));
+    }
     const coverUrl = coverRes.coverUrl;
     const effectiveTrack = coverRes.trackWithCover;
 
@@ -1787,14 +1848,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     if (hitVipOrTrialLimit) {
       audioEngine.pause();
-      set({ playing: false });
-      void get().triggerVipTrialAlternativePrompt(
-        effectiveTrack,
-        queueItemId,
-        resolved.reason,
-        resolved.url
-      );
+      set({ playing: false, resolvingTrack: null });
+      const existingPrompt = get().vipTrialPrompt;
+      if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === effectiveTrack.trackId) {
+        // Already pre-opened instantaneously: just hydrate live reason & trialUrl without restarting search!
+        set((s) =>
+          s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === effectiveTrack.trackId
+            ? {
+                vipTrialPrompt: {
+                  ...s.vipTrialPrompt,
+                  reason: resolved.reason || s.vipTrialPrompt.reason,
+                  trialUrl: resolved.url ?? s.vipTrialPrompt.trialUrl,
+                },
+              }
+            : s
+        );
+      } else if (!likelyVipRestricted) {
+        // Only open if we didn't already pre-open (if user explicitly closed pre-opened modal, respect their dismissal!)
+        void get().triggerVipTrialAlternativePrompt(
+          effectiveTrack,
+          queueItemId,
+          resolved.reason,
+          resolved.url
+        );
+      }
       return;
+    }
+
+    // If modal was optimistically pre-opened for a previously VIP-tagged track that is NOW full-length playable, close it!
+    if (likelyVipRestricted) {
+      set({ vipTrialPrompt: null });
     }
 
     if (!resolved.url) {

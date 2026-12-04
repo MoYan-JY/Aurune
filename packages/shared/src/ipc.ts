@@ -142,7 +142,10 @@ export interface MeloHarborBridge {
   broadcastDesktopLyrics: (payload: DesktopLyricBroadcast) => void;
   broadcastMiniCapsule: (payload: MiniCapsuleState) => void;
   broadcastTaskbarWidget: (payload: MiniCapsuleState) => void;
-  sendPlaybackCommandFromOverlay: (cmd: 'toggle' | 'prev' | 'next' | 'showMain' | 'toggleLyricsLock' | 'closeMini' | 'closeTaskbarWidget') => void;
+  sendPlaybackCommandFromOverlay: (
+    cmd: 'toggle' | 'prev' | 'next' | 'seek' | 'showMain' | 'toggleLyricsLock' | 'closeMini' | 'closeTaskbarWidget',
+    value?: number
+  ) => void;
   updateSmtc: (payload: SmtcTrackPayload) => void;
   getTelemetry: () => Promise<PerformanceTelemetry>;
   triggerMemoryTrim: () => Promise<{ trimmed: boolean }>;
