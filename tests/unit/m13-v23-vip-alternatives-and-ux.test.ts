@@ -1,0 +1,239 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
+import { describe, expect, it } from 'vitest';
+import { APP_SEMVER, APP_VERSION, type ProviderId, type Track } from '@meloharbor/shared';
+import {
+  findPlayableAlternatives,
+  scoreAlternativeMatch,
+  type CredentialVaultPort,
+  type MusicProvider,
+  type ProviderCredential,
+} from '@meloharbor/providers';
+import { compareSemVer } from '../../apps/desktop/src/updater-verify.js';
+import { PARTICLE_AUDIO_CALM_PROFILE } from '../../apps/renderer/src/stage/SpatialParticleUniverse.js';
+
+function makeTrack(overrides: Partial<Track>): Track {
+  return {
+    trackId: overrides.trackId || 'trk_default',
+    source: overrides.source || 'netease',
+    nativeId: overrides.nativeId || 'native_default',
+    filePath: overrides.filePath ?? null,
+    contentFingerprint: null,
+    dedupeKey: overrides.dedupeKey || 'k_default',
+    title: overrides.title || '红色高跟鞋',
+    artist: overrides.artist || '蔡健雅',
+    album: overrides.album || '若你碰到他',
+    discNumber: 1,
+    trackNumber: 1,
+    durationMs: overrides.durationMs ?? 206_000,
+    audioSpec: overrides.audioSpec || {
+      codec: 'MP3',
+      bitrate: 320_000,
+      sampleRate: 44100,
+      bitDepth: 16,
+      lossless: false,
+    },
+    coverCacheKey: null,
+    lyricRef: null,
+    playability: overrides.playability || 'playable',
+    playabilityReason: overrides.playabilityReason ?? null,
+    isFavorite: false,
+    addedAt: new Date().toISOString(),
+  };
+}
+
+describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version Bump', () => {
+  it('exposes Beta v2.3.0 / 2.3.0-beta.0 and sorts strictly newer than Beta v2.2.0', () => {
+    expect(APP_VERSION).toBe('Beta v2.3.0');
+    expect(APP_SEMVER).toBe('2.3.0-beta.0');
+    expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);
+  });
+
+  it('uses calmed audio reactivity bounds for serene background particles', () => {
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassGain).toBeLessThanOrEqual(0.55);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeLessThanOrEqual(0.04);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeLessThanOrEqual(0.3);
+    expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeLessThanOrEqual(0.1);
+  });
+
+  it('scores exact matches, live/acoustic versions, and same-artist tracks accurately', () => {
+    const src = makeTrack({ title: '红色高跟鞋', artist: '蔡健雅', durationMs: 206_000 });
+    const exact = makeTrack({ title: '红色高跟鞋', artist: '蔡健雅', source: 'qq', durationMs: 206_500 });
+    const live = makeTrack({ title: '红色高跟鞋 (Live)', artist: '蔡健雅', source: 'netease', durationMs: 228_000 });
+    const sameArtist = makeTrack({ title: '达尔文', artist: '蔡健雅', source: 'qq', durationMs: 240_000 });
+    const unrelated = makeTrack({ title: '晴天', artist: '周杰伦', source: 'qq', durationMs: 269_000 });
+
+    expect(scoreAlternativeMatch(src, exact).score).toBe(100);
+    expect(scoreAlternativeMatch(src, live).score).toBeGreaterThanOrEqual(85);
+    expect(scoreAlternativeMatch(src, sameArtist).score).toBeGreaterThanOrEqual(60);
+    expect(scoreAlternativeMatch(src, unrelated).score).toBeLessThan(55);
+  });
+
+  it('finds verified full-length playable alternatives across local, VIP platforms, and free editions while filtering out trial/VIP-locked hits', async () => {
+    const failedTrack = makeTrack({
+      trackId: 'netease:vip_song_1',
+      source: 'netease',
+      nativeId: 'vip_song_1',
+      title: '红色高跟鞋',
+      artist: '蔡健雅',
+      playability: 'trial_only',
+    });
+
+    const localLossless = makeTrack({
+      trackId: 'local:flac_1',
+      source: 'local',
+      nativeId: 'flac_1',
+      title: '红色高跟鞋',
+      artist: '蔡健雅',
+      filePath: 'C:\\Music\\红色高跟鞋.flac',
+      audioSpec: { codec: 'FLAC', bitrate: 1_020_000, sampleRate: 44100, bitDepth: 16, lossless: true },
+    });
+
+    const persisted = new Map<string, Track>();
+    const creds: Partial<Record<ProviderId, ProviderCredential>> = {
+      netease: { provider: 'netease', cookieHeader: 'MUSIC_U=nonvip', updatedAt: new Date().toISOString() },
+      qq: { provider: 'qq', cookieHeader: 'qqmusic_key=vip_user', updatedAt: new Date().toISOString() },
+      kugou: { provider: 'kugou', cookieHeader: 'token=free_user', updatedAt: new Date().toISOString() },
+    };
+
+    const vault: CredentialVaultPort = {
+      getCredential: async (id) => creds[id] ?? null,
+      saveCredential: async () => {},
+      deleteCredential: async () => {},
+      clearSessionPartition: async () => {},
+    };
+
+    const makeMockProvider = (
+      id: ProviderId,
+      displayName: string,
+      hits: Track[],
+      resolver: (nativeId: string) => { url: string | null; playability: Track['playability']; isTrial: boolean }
+    ): MusicProvider => ({
+      id,
+      displayName,
+      loginUrl: 'https://example.com',
+      cookieDomains: [],
+      authCookieNames: [],
+      desktopCapabilityNote: '',
+      checkAccount: async () => ({
+        provider: id,
+        loggedIn: true,
+        accountEpoch: 1,
+        userId: 'u1',
+        nickname: 'tester',
+        avatarUrl: null,
+        isVip: id === 'qq',
+        vipLevel: id === 'qq' ? 3 : 0,
+        vipLabel: id === 'qq' ? '绿钻会员' : null,
+        expiresAt: null,
+        lastCheckedAt: new Date().toISOString(),
+        lastError: null,
+        desktopCapabilityNote: '',
+      }),
+      fetchUserPlaylists: async () => [],
+      searchTracks: async () => hits,
+      resolveStream: async (nativeId) => {
+        const r = resolver(nativeId);
+        return {
+          trackId: `${id}:${nativeId}`,
+          provider: id,
+          url: r.url,
+          playability: r.playability,
+          isTrial: r.isTrial,
+          audioSpec: { codec: 'FLAC', lossless: id === 'qq' },
+        };
+      },
+      fetchLyrics: async () => null,
+      getExternalTrackUrl: (nid) => `https://example.com/${nid}`,
+    });
+
+    const qqProv = makeMockProvider(
+      'qq',
+      'QQ 音乐',
+      [
+        makeTrack({
+          trackId: 'qq:qq_vip_full',
+          source: 'qq',
+          nativeId: 'qq_vip_full',
+          title: '红色高跟鞋',
+          artist: '蔡健雅',
+          durationMs: 206_200,
+        }),
+      ],
+      () => ({ url: 'https://stream.qq.test/full.flac', playability: 'playable', isTrial: false })
+    );
+
+    const kugouProv = makeMockProvider(
+      'kugou',
+      '酷狗音乐',
+      [
+        // This one is also VIP-trial only -> MUST be filtered out!
+        makeTrack({
+          trackId: 'kugou:kg_trial_only',
+          source: 'kugou',
+          nativeId: 'kg_trial_only',
+          title: '红色高跟鞋',
+          artist: '蔡健雅',
+        }),
+        // Free Live full version -> MUST be included!
+        makeTrack({
+          trackId: 'kugou:kg_live_free',
+          source: 'kugou',
+          nativeId: 'kg_live_free',
+          title: '红色高跟鞋 (Live)',
+          artist: '蔡健雅',
+          durationMs: 224_000,
+        }),
+      ],
+      (nid) =>
+        nid === 'kg_trial_only'
+          ? { url: 'https://stream.kg.test/30s.mp3', playability: 'trial_only', isTrial: true }
+          : { url: 'https://stream.kg.test/live-full.mp3', playability: 'playable', isTrial: false }
+    );
+
+    const neteaseProv = makeMockProvider(
+      'netease',
+      '网易云音乐',
+      [failedTrack],
+      () => ({ url: 'https://stream.163.test/trial.mp3', playability: 'trial_only', isTrial: true })
+    );
+
+    const providers = new Map<ProviderId, MusicProvider>([
+      ['netease', neteaseProv],
+      ['qq', qqProv],
+      ['kugou', kugouProv],
+    ]);
+
+    const res = await findPlayableAlternatives({
+      track: failedTrack,
+      sourceProviderId: 'netease',
+      authorizedProviders: ['netease', 'qq', 'kugou'],
+      getProvider: (id) => providers.get(id),
+      vault,
+      listLibraryTracks: () => ({ tracks: [localLossless], total: 1 }),
+      upsertTrack: (raw) => {
+        const saved = { ...raw, addedAt: new Date().toISOString(), dedupeKey: raw.trackId };
+        persisted.set(saved.trackId, saved);
+        return saved;
+      },
+      isVipProvider: (id) => id === 'qq',
+      priorityOrder: ['netease', 'kugou', 'qq', 'qishui'],
+    });
+
+    expect(res.candidates.length).toBe(3);
+    // Ranked: 1) Local lossless exact -> 2) VIP QQ exact -> 3) Free KuGou Live full version
+    expect(res.candidates[0].providerId).toBe('local');
+    expect(res.candidates[0].badgeText).toBe('本地无损完整版');
+    expect(res.candidates[1].providerId).toBe('qq');
+    expect(res.candidates[1].badgeText).toBe('会员同曲完整版');
+    expect(res.candidates[1].isVipSource).toBe(true);
+    expect(res.candidates[2].providerId).toBe('kugou');
+    expect(res.candidates[2].track.nativeId).toBe('kg_live_free');
+    // Trial-only track MUST NEVER appear in recommendations!
+    expect(res.candidates.some((c) => c.track.nativeId === 'kg_trial_only')).toBe(false);
+    // Verified online tracks were persisted so one-click play works immediately
+    expect(persisted.has('qq:qq_vip_full')).toBe(true);
+    expect(persisted.has('kugou:kg_live_free')).toBe(true);
+  });
+});

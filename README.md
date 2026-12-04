@@ -1,4 +1,4 @@
-# 音栈 MeloHarbor (`Beta v2.2.0`)
+# 音栈 MeloHarbor (`Beta v2.3.0`)
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](./LICENSE)
 

@@ -1156,14 +1156,14 @@ async function run() {
     generatedAt: new Date().toISOString(),
     channels: {
       stable: {
-        version: '2.3.0',
-        displayVersion: 'v2.3.0',
+        version: '2.4.0',
+        displayVersion: 'v2.4.0',
         pubDate: new Date().toISOString(),
         highlights: [
           'MeloUpdater Ed25519 数字签名 + SHA-256 校验验证成功',
           '「我的」自定义昵称与本地托管头像全链路联动',
         ],
-        changelogMarkdown: '## v2.3.0\n- E2E 自动更新演练版本',
+        changelogMarkdown: '## v2.4.0\n- E2E 自动更新演练版本',
         artifacts: {
           portable_exe: {
             fileName: 'MeloHarbor-Beta-v2.3.0-Portable.exe',
@@ -1191,7 +1191,7 @@ async function run() {
     await win.click('[data-testid="updater-check-btn"]');
     await win.waitForSelector('[data-testid="update-modal"]', { timeout: 8000 });
     const modalText = (await win.locator('[data-testid="update-modal"]').textContent()) || '';
-    assert.ok(modalText.includes('v2.3.0'), `UpdateModal must show discovered version, got "${modalText}"`);
+    assert.ok(modalText.includes('v2.4.0'), `UpdateModal must show discovered version, got "${modalText}"`);
     await win.waitForSelector('[data-testid="update-modal-download-btn"]', { timeout: 5000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: path.join(screenshotDir, '37-updater-card-and-modal-v22.png') });
@@ -1203,11 +1203,33 @@ async function run() {
     await new Promise((resolve) => mockUpdateServer.close(resolve));
   }
 
-  // Return to stage & close Me drawer before PASS 6 restart persistence check
-  await win.click('[data-testid="nav-stage"]');
+  // Close Me drawer FIRST, then navigate to 3D Stage for PASS 5g & PASS 6 restart persistence check
   await win.keyboard.press('Escape');
   await win.waitForTimeout(200);
+  await win.click('[data-testid="nav-stage"]');
+  await win.waitForTimeout(350);
   console.log('[E2E] PASS 5f: v2.2.0 Custom Nickname/Avatar (Cropper + Header + Home) & MeloUpdater Signed Check + UpdateModal');
+
+  // 5g. v2.3.0 Stage UX Check: Top-left "关闭背景粒子效果" button + Bottom "自定义背景" rename
+  await win.mouse.move(700, 420);
+  await win.waitForSelector('[data-testid="stage-particles-toggle"]', { timeout: 5000 });
+  const particleToggleText = ((await win.locator('[data-testid="stage-particles-toggle"]').textContent()) || '').trim();
+  const particleToggleBox = await win.locator('[data-testid="stage-particles-toggle"]').boundingBox();
+  assert.ok(
+    particleToggleText.includes('关闭背景粒子效果'),
+    `Top-left toggle must read "关闭背景粒子效果", got "${particleToggleText}"`
+  );
+  assert.ok(
+    particleToggleBox && particleToggleBox.x < 120 && particleToggleBox.y < 140,
+    `Particle toggle must be positioned at top-left, got ${JSON.stringify(particleToggleBox)}`
+  );
+  const customBgBtnText = ((await win.locator('[data-testid="stage-import-image-btn"]').textContent()) || '').trim();
+  assert.ok(
+    customBgBtnText.includes('自定义背景'),
+    `Custom background button must read "自定义背景", got "${customBgBtnText}"`
+  );
+  await win.screenshot({ path: path.join(screenshotDir, '38-v23-stage-ux-and-top-left-particles.png') });
+  console.log('[E2E] PASS 5g: v2.3.0 Top-left "关闭背景粒子效果" + "自定义背景" verified');
 
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();

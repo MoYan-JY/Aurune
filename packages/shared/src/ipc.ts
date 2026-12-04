@@ -21,6 +21,7 @@ import type {
   OnnxModelStatus,
   ParsedLyrics,
   PerformanceTelemetry,
+  PlayableAlternativesResult,
   Playlist,
   ProviderAccountStatus,
   ProviderCooldownStatus,
@@ -225,7 +226,12 @@ export interface MeloHarborBridge {
   providerCheckSession: (provider: ProviderId) => Promise<ProviderAccountStatus>;
   providerSyncPlaylists: (provider: ProviderId) => Promise<{ playlists: Playlist[]; trackCount: number; account: ProviderAccountStatus }>;
   providerSearch: (query: string, providers?: ProviderId[]) => Promise<Track[]>;
-  providerResolveStream: (trackId: string, playbackEpoch: number) => Promise<ProviderStreamResolution>;
+  providerResolveStream: (
+    trackId: string,
+    playbackEpoch: number,
+    options?: { skipSilentFallback?: boolean }
+  ) => Promise<ProviderStreamResolution>;
+  providerFindPlayableAlternatives: (trackId: string) => Promise<PlayableAlternativesResult>;
   providerLogout: (provider: ProviderId) => Promise<{ accountEpoch: number; purgedPlaylists: number; purgedTracks: number }>;
 
   // AI Copilot 2.0 (M4)

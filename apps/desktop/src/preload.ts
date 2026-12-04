@@ -103,8 +103,10 @@ const api: MeloHarborBridge = {
   providerCheckSession: (provider) => ipcRenderer.invoke('provider:checkSession', provider),
   providerSyncPlaylists: (provider) => ipcRenderer.invoke('provider:syncPlaylists', provider),
   providerSearch: (query, providers) => ipcRenderer.invoke('provider:search', query, providers),
-  providerResolveStream: (trackId, playbackEpoch) =>
-    ipcRenderer.invoke('provider:resolveStream', trackId, playbackEpoch),
+  providerResolveStream: (trackId, playbackEpoch, options) =>
+    ipcRenderer.invoke('provider:resolveStream', trackId, playbackEpoch, options),
+  providerFindPlayableAlternatives: (trackId) =>
+    ipcRenderer.invoke('provider:findPlayableAlternatives', trackId),
   providerLogout: (provider) => ipcRenderer.invoke('provider:logout', provider),
 
   aiSetApiKey: (apiKey) => ipcRenderer.invoke('ai:setApiKey', apiKey),
