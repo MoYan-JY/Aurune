@@ -29,6 +29,7 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
   useEffect(() => {
     let rafId = 0;
     let simSec = 0;
+    let badgeAlpha = 1;
     let lastTs = performance.now();
 
     const tick = (forcedSec?: number) => {
@@ -90,31 +91,42 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
             ctx.restore();
           }
 
-          const beat = computeBeatPulse(t, p.bpm);
-          ctx.font = `600 11px "Noto Sans SC", monospace`;
-          ctx.textAlign = 'left';
-          ctx.textBaseline = 'middle';
-          const actLabel =
-            activeSceneRef.current === 'lyric_kinetic_hud'
-              ? 'ACT · 高燃 HUD'
-              : activeSceneRef.current === 'lyric_diorama_ribbon'
-                ? 'ACT · 3D 镜台'
-                : activeSceneRef.current === 'lyric_clockwork_astrolabe'
-                  ? 'ACT · 时计星盘'
-                  : activeSceneRef.current === 'lyric_shadow_condense'
-                    ? 'ACT · 凝影回声'
-                    : activeSceneRef.current === 'lyric_poetic_drift'
-                      ? 'ACT · 诗意浮影'
-                      : 'ACT · 阶梯宋体';
-          const badgeText = `DIRECTOR CUT · ${actLabel}`;
-          const badgeY = 82 + beat * 0.4;
-          const textW = ctx.measureText(badgeText).width;
-          ctx.fillStyle = p.lightSurface ? 'rgba(20, 19, 24, 0.72)' : 'rgba(12, 12, 16, 0.56)';
-          ctx.beginPath();
-          ctx.roundRect(26, badgeY - 12, textW + 20, 24, 999);
-          ctx.fill();
-          ctx.fillStyle = p.lightSurface ? 'rgba(255, 250, 240, 0.92)' : 'rgba(245, 240, 230, 0.82)';
-          ctx.fillText(badgeText, 36, badgeY);
+          const targetBadgeAlpha = p.chromeVisible === false ? 0 : 1;
+          badgeAlpha =
+            forcedSec !== undefined
+              ? targetBadgeAlpha
+              : badgeAlpha + (targetBadgeAlpha - badgeAlpha) * (1 - Math.exp(-dt * 7.5));
+
+          if (badgeAlpha > 0.01) {
+            const beat = computeBeatPulse(t, p.bpm);
+            ctx.save();
+            ctx.globalAlpha = badgeAlpha;
+            ctx.font = `600 11px "Noto Sans SC", monospace`;
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'middle';
+            const actLabel =
+              activeSceneRef.current === 'lyric_kinetic_hud'
+                ? 'ACT · 高燃 HUD'
+                : activeSceneRef.current === 'lyric_diorama_ribbon'
+                  ? 'ACT · 3D 镜台'
+                  : activeSceneRef.current === 'lyric_clockwork_astrolabe'
+                    ? 'ACT · 时计星盘'
+                    : activeSceneRef.current === 'lyric_shadow_condense'
+                      ? 'ACT · 凝影回声'
+                      : activeSceneRef.current === 'lyric_poetic_drift'
+                        ? 'ACT · 诗意浮影'
+                        : 'ACT · 阶梯宋体';
+            const badgeText = `DIRECTOR CUT · ${actLabel}`;
+            const badgeY = 82 + beat * 0.4;
+            const textW = ctx.measureText(badgeText).width;
+            ctx.fillStyle = p.lightSurface ? 'rgba(20, 19, 24, 0.72)' : 'rgba(12, 12, 16, 0.56)';
+            ctx.beginPath();
+            ctx.roundRect(26, badgeY - 12, textW + 20, 24, 999);
+            ctx.fill();
+            ctx.fillStyle = p.lightSurface ? 'rgba(255, 250, 240, 0.92)' : 'rgba(245, 240, 230, 0.82)';
+            ctx.fillText(badgeText, 36, badgeY);
+            ctx.restore();
+          }
 
           ctx.restore();
         }

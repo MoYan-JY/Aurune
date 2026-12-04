@@ -17,18 +17,19 @@ varying vec3 vColor;
 varying float vAlpha;
 varying float vGlow;
 varying float vCoverMode;
+varying float vPointSize;
 
 void main() {
   vec3 pos = position;
 
-  // Gentle, serene breathing ripple (v2.3.0 calmed audio reactivity; disabled in Cover Relief mode)
+  // Balanced, musical breathing ripple (moderate rhythm responsiveness; disabled in Cover Relief mode)
   float radialLen = length(pos);
   if (uCoverMode < 0.5 && radialLen > 0.05) {
-    float ripple = sin(radialLen * 0.62 - uTime * (0.72 + uEnergy * 0.32) + aPhase * 0.5);
-    float sway = cos(uTime * (0.48 + uEnergy * 0.24) + aPhase);
+    float ripple = sin(radialLen * 0.64 - uTime * (0.85 + uEnergy * 0.42) + aPhase * 0.5);
+    float sway = cos(uTime * (0.56 + uEnergy * 0.30) + aPhase);
     vec3 dir = pos / radialLen;
-    pos += dir * ripple * (uBass * 0.045 + uEnergy * 0.022);
-    pos.y += sway * (0.015 + uEnergy * 0.03 + uBass * 0.02);
+    pos += dir * ripple * (uBass * 0.105 + uEnergy * 0.045);
+    pos.y += sway * (0.022 + uEnergy * 0.05 + uBass * 0.042);
   }
 
   float sDist = distance(pos, uShockOrigin);
@@ -39,20 +40,30 @@ void main() {
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float depthScale = 290.0 / max(1.6, -mvPosition.z);
-  float twinkleSpeed = 0.55 + uEnergy * 0.28;
-  float twinkle = mix(0.84 + (0.16 + uBass * 0.05) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
-  float baseMul = mix(1.0 + uBass * 0.11 + uEnergy * 0.06, 1.55 + uBass * 0.03, uCoverMode);
+  // Gentle slow shimmer only; small particles stay rock-steady (never rapid strobing)
+  float twinkleSpeed = 0.42 + uEnergy * 0.22;
+  float twinkle = mix(0.88 + (0.12 + uBass * 0.06) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
+  float baseMul = mix(1.0 + uBass * 0.22 + uEnergy * 0.11, 1.55 + uBass * 0.05, uCoverMode);
   float size = aSize * (baseMul + sWave * 0.82) * twinkle;
 
-  gl_PointSize = clamp(size * depthScale * uPixelRatio, 1.35, 38.0);
+  // Energy-preserving sub-pixel anti-aliasing: clamp minimum point diameter >= 2.8px
+  // and compensate perceived smallness via smooth area-weighted alpha fade (eliminates small-particle flicker!)
+  float rawPointPx = size * depthScale * uPixelRatio;
+  float minPointPx = max(2.8, 2.5 * uPixelRatio);
+  float finalPointPx = clamp(rawPointPx, minPointPx, 38.0);
+  float subpixelCoverage = clamp(rawPointPx / minPointPx, 0.42, 1.0);
+  float areaFade = mix(subpixelCoverage * subpixelCoverage, 1.0, uCoverMode);
+
+  gl_PointSize = finalPointPx;
   gl_Position = projectionMatrix * mvPosition;
 
-  float rhythmTint = clamp(sWave * 0.78 + uBass * 0.08 + uEnergy * 0.05, 0.0, 0.9);
+  float rhythmTint = clamp(sWave * 0.78 + uBass * 0.18 + uEnergy * 0.10, 0.0, 0.9);
   vColor = mix(aColor, vec3(1.0, 0.96, 0.86), mix(rhythmTint, clamp(sWave * 0.78, 0.0, 0.9), uCoverMode));
   float depthFade = smoothstep(56.0, 4.5, -mvPosition.z);
-  vAlpha = mix(clamp((0.48 + 0.52 * twinkle + uBass * 0.04) * depthFade, 0.14, 0.98), 0.96, uCoverMode);
-  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.12 + uEnergy * 0.08), 0.0, 1.0);
+  vAlpha = mix(clamp((0.52 + 0.48 * twinkle + uBass * 0.08) * depthFade * areaFade, 0.10, 0.98), 0.96, uCoverMode);
+  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.22 + uEnergy * 0.13), 0.0, 1.0);
   vCoverMode = uCoverMode;
+  vPointSize = finalPointPx;
 }
 `;
 
@@ -61,19 +72,26 @@ varying vec3 vColor;
 varying float vAlpha;
 varying float vGlow;
 varying float vCoverMode;
+varying float vPointSize;
 
 void main() {
   vec2 uv = gl_PointCoord - vec2(0.5);
   float d = length(uv);
   if (d > 0.5) discard;
 
-  // Jewel-like pinpoint star core + delicate luminous halo (refined, crisp, never muddy!)
-  float halo = pow(smoothstep(0.5, 0.02, d), mix(2.1, 1.05, vCoverMode));
-  float hotCore = pow(smoothstep(0.24, 0.0, d), 2.8);
-  vec3 starCol = vColor * (0.94 + vGlow * 0.65) + vec3(1.0, 0.98, 0.92) * hotCore * 0.88;
+  // Size-adaptive anti-aliased Gaussian starlight:
+  // Small particles (< 6px) use a smooth continuous Gaussian disk without sub-pixel pinpoint hotCore
+  // so they NEVER pop/flicker on pixel boundaries; larger particles retain a crisp luminous core!
+  float largeFactor = smoothstep(3.4, 8.2, vPointSize);
+  float softDisk = exp(-d * d * mix(11.5, 9.0, largeFactor)) * smoothstep(0.5, 0.34, d);
+  float halo = pow(smoothstep(0.5, 0.02, d), mix(1.45, 2.05, largeFactor));
+  float body = mix(softDisk, halo, mix(largeFactor, 1.0, vCoverMode));
+  float hotCore = pow(smoothstep(0.26, 0.0, d), 2.5) * largeFactor;
+
+  vec3 starCol = vColor * (0.94 + vGlow * 0.65) + vec3(1.0, 0.98, 0.92) * hotCore * 0.82;
   vec3 coverCol = vColor * (1.02 + vGlow * 0.45);
   vec3 col = mix(starCol, coverCol, vCoverMode);
-  float alpha = clamp(halo * 0.86 + hotCore * 0.55, 0.0, 1.0) * vAlpha;
+  float alpha = clamp(body * 0.88 + hotCore * 0.48, 0.0, 1.0) * vAlpha;
   gl_FragColor = vec4(col, alpha);
 }
 `;
