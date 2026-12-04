@@ -2051,13 +2051,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     try {
       const res = await window.meloharbor.providerSyncPlaylists(provider);
       await Promise.all([get().refreshLibrary(), get().refreshAccounts()]);
-      if (res.trackCount === 0) {
+      const removedNote =
+        res.removedPlaylists && res.removedPlaylists > 0
+          ? `，已清理 ${res.removedPlaylists} 个云端已删歌单`
+          : '';
+      if (res.trackCount === 0 && !res.removedPlaylists) {
         get().pushToast(
           `${label}已同步 ${res.playlists.length} 个歌单，但未拉取到曲目（如账号有歌单请登出后重新扫码授权）`,
           'warn'
         );
       } else {
-        get().pushToast(`${label}同步完成：${res.playlists.length} 个歌单，共 ${res.trackCount} 首曲目`, 'success');
+        get().pushToast(
+          `${label}同步完成：${res.playlists.length} 个歌单，共 ${res.trackCount} 首曲目${removedNote}`,
+          'success'
+        );
       }
     } catch (err) {
       get().pushToast(`${label}同步失败：${cleanErr(err)}`, 'warn');

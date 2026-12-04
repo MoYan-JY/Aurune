@@ -42,6 +42,10 @@ export interface ProviderLibraryStore {
     isPrivate?: boolean;
   }): Playlist;
   replacePlaylistTracks(playlistId: string, trackIds: string[]): void;
+  pruneRemovedProviderPlaylists?(
+    provider: ProviderId,
+    activePlaylistIds: readonly string[]
+  ): { removedPlaylists: number; removedOrphanTracks: number };
   purgeProviderData(provider: ProviderId): {
     accountEpoch: number;
     purgedPlaylists: number;
@@ -227,7 +231,7 @@ export class ProviderGateway {
 
   public async syncPlaylists(
     providerId: ProviderId
-  ): Promise<{ playlists: Playlist[]; trackCount: number; account: ProviderAccountStatus }> {
+  ): Promise<{ playlists: Playlist[]; trackCount: number; removedPlaylists: number; account: ProviderAccountStatus }> {
     const provider = this.getProvider(providerId);
     const cd = this.cooldowns.canRunRequest(providerId, 'explicit');
     if (!cd.allowed) {
@@ -259,7 +263,7 @@ export class ProviderGateway {
 
     // Crucial accountEpoch check AFTER network fetch, BEFORE persisting private playlists!
     if (this.store.getAccountEpoch(providerId) !== epochStart) {
-      return { playlists: [], trackCount: 0, account };
+      return { playlists: [], trackCount: 0, removedPlaylists: 0, account };
     }
 
     const savedPlaylists: Playlist[] = [];
@@ -267,7 +271,7 @@ export class ProviderGateway {
 
     for (const payload of payloads) {
       if (this.store.getAccountEpoch(providerId) !== epochStart) {
-        return { playlists: [], trackCount: 0, account };
+        return { playlists: [], trackCount: 0, removedPlaylists: 0, account };
       }
 
       const pl = this.store.createPlaylist({
@@ -291,8 +295,18 @@ export class ProviderGateway {
       savedPlaylists.push({ ...pl, trackCount: trackIds.length });
     }
 
+    // Reconcile deletions: remove stale provider_synced playlists deleted on the remote platform
+    let removedPlaylists = 0;
+    if (this.store.getAccountEpoch(providerId) === epochStart && this.store.pruneRemovedProviderPlaylists) {
+      const pruned = this.store.pruneRemovedProviderPlaylists(
+        providerId,
+        savedPlaylists.map((p) => p.playlistId)
+      );
+      removedPlaylists = pruned.removedPlaylists;
+    }
+
     this.accountCache.set(providerId, account);
-    return { playlists: savedPlaylists, trackCount: totalTracks, account };
+    return { playlists: savedPlaylists, trackCount: totalTracks, removedPlaylists, account };
   }
 
   public async search(
