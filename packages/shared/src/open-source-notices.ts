@@ -41,12 +41,13 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
 export const PROJECT_LICENSE_ID = 'GPL-3.0-only';
 export const PROJECT_LICENSE_NAME = 'GNU General Public License v3.0 (GPL-3.0)';
 export const PROJECT_COPYRIGHT_NOTICE = 'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan';
+export const PROJECT_REPOSITORY_URL = 'https://github.com/MoYan-JY/MeloHarbor';
 
 export const OPEN_SOURCE_COMPLIANCE_SUMMARY =
   '音栈 MeloHarbor 本体采用 GNU GPL v3.0 开源协议发布：任何二次修改与再分发均须保留原作者版权并继续以 GPL-3.0 开源。全部 23 项内置依赖均采用与 GPL-3.0 完全兼容的宽松协议（MIT / Apache-2.0 / ISC）；可选 FFmpeg / mpv 仅在用户本机存在时通过外部子进程按需调用。';
 
 export const PROJECT_CORRESPONDING_SOURCE_NOTICE =
-  '对应源码获取（GPL-3.0 第 6 条）：本软件随官方发版同步提供对应版本的完整源代码与构建脚本；依据 GPL-3.0 第 6(b) 条，用户亦可自发布之日起三年内联系分发方或作者获取完整对应源代码。';
+  '对应源码获取（GPL-3.0 第 6 条）：完整源代码与构建脚本托管于官方开源仓库 https://github.com/MoYan-JY/MeloHarbor ；依据 GPL-3.0 第 6(b) 条，用户亦可自发布之日起三年内联系分发方或作者获取完整对应源代码。';
 
 export const PROJECT_WARRANTY_DISCLAIMER =
   '无担保声明（GPL-3.0 第 15–16 条）：本软件按“原样”（AS IS）提供，不附带任何明示或默示的适销性或特定用途适用性担保；使用本软件的全部风险由使用者自行承担。';
