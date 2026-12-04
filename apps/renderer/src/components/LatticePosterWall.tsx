@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, Disc, Lock, Play, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
+import { Crosshair, Disc, Grid2X2, LayoutGrid, Lock, Play, Sparkles, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
 import type { Playlist, Track } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
@@ -10,10 +10,10 @@ interface LatticePosterWallProps {
 }
 
 /**
- * T4.3 Lattice Infinite-Zoom Collage Poster Wall:
- * Displays Current Queue, Selected Playlist, or Full Library as a zoomable luminous cover wall.
- * Features floating glass toolbar with "Locate Current Song" and persisted "Auto-Focus on Track Change"
- * gated strictly by wall visibility so off-screen layout never shifts unexpectedly.
+ * T4.3 + v2.1.0 Lattice Bento Numbered Collage & In-Place Inline-Lyric Poster Wall:
+ * - Grid Mode & Bento Numbered Asymmetric Mode (top-left 01/02 badges, dimmed non-active covers,
+ *   2px pure-white luminous border + in-place 2×2 Hero expansion with real-time word-highlighted lyrics!)
+ * - Supports Queue / Full Library / Selected Playlist + Ctrl+Wheel Zoom + Auto-Focus on Track Change.
  */
 export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
   visible,
@@ -22,6 +22,11 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
 }) => {
   const queueItems = usePlayerStore((s) => s.queueItems);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const playing = usePlayerStore((s) => s.playing);
+  const lyrics = usePlayerStore((s) => s.lyrics);
+  const activeLyricIndex = usePlayerStore((s) => s.activeLyricIndex);
+  const positionSec = usePlayerStore((s) => s.positionSec);
+  const durationSec = usePlayerStore((s) => s.durationSec);
   const latticeCfg = usePlayerStore((s) => s.settings.desktop.lattice);
   const updateDesktopSettings = usePlayerStore((s) => s.updateDesktopSettings);
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
@@ -31,6 +36,8 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
   const [selectedPlaylistId, setSelectedPlaylistId] = useState<string>(playlists[0]?.playlistId || '');
   const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
   const [zoom, setZoom] = useState<number>(latticeCfg?.zoom ?? 1.0);
+  const [layoutMode, setLayoutMode] = useState<'grid' | 'bento'>(latticeCfg?.layoutMode ?? 'bento');
+  const [inlineHeroLyrics, setInlineHeroLyrics] = useState<boolean>(latticeCfg?.inlineHeroLyrics ?? true);
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
   const [pulseTrackId, setPulseTrackId] = useState<string | null>(null);
 
@@ -102,22 +109,50 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
     return () => clearTimeout(timer);
   }, [visible, autoFocus, currentTrack?.trackId]);
 
-  const persistLattice = (patch: Partial<{ autoFocusOnTrackChange: boolean; zoom: number; source: 'queue' | 'playlist' | 'all' }>) => {
+  const persistLattice = (
+    patch: Partial<{
+      autoFocusOnTrackChange: boolean;
+      zoom: number;
+      source: 'queue' | 'playlist' | 'all';
+      layoutMode: 'grid' | 'bento';
+      inlineHeroLyrics: boolean;
+    }>
+  ) => {
     void updateDesktopSettings({
       lattice: {
         autoFocusOnTrackChange: patch.autoFocusOnTrackChange ?? autoFocus,
         zoom: patch.zoom ?? zoom,
         source: patch.source ?? source,
+        layoutMode: patch.layoutMode ?? layoutMode,
+        inlineHeroLyrics: patch.inlineHeroLyrics ?? inlineHeroLyrics,
       },
     });
   };
 
+  const activeLine =
+    lyrics && activeLyricIndex >= 0 && activeLyricIndex < lyrics.lines.length
+      ? lyrics.lines[activeLyricIndex]
+      : lyrics?.lines[0] ?? null;
+  const nextLine =
+    lyrics && activeLyricIndex >= 0 && activeLyricIndex + 1 < lyrics.lines.length
+      ? lyrics.lines[activeLyricIndex + 1]
+      : null;
+
+  const lineWordProgress = useMemo(() => {
+    if (!activeLine) return 0.5;
+    const posMs = positionSec * 1000;
+    const span = Math.max(400, activeLine.endMs - activeLine.startMs);
+    return Math.max(0.08, Math.min(1, (posMs - activeLine.startMs) / span));
+  }, [activeLine, positionSec]);
+
   const tileSize = Math.round(148 * Math.max(0.6, Math.min(2.0, zoom)));
   const orderedIds = wallTracks.map((t) => t.trackId);
+  const isBento = layoutMode === 'bento';
 
   return (
     <div
       data-testid="lattice-poster-wall"
+      data-layout-mode={layoutMode}
       style={{
         position: 'relative',
         flex: 1,
@@ -127,9 +162,18 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
         overflow: 'hidden',
       }}
     >
-      {/* Top source selector bar */}
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, marginBottom: 10, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+      {/* Top source & Bento mode selector bar */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 10,
+          marginBottom: 10,
+          flexWrap: 'wrap',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           {(
             [
               ['queue', `当前队列 (${queueItems.length})`],
@@ -171,12 +215,49 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
             </select>
           )}
         </div>
-        <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-          Lattice 无限缩放拼贴墙 · Ctrl + 滚轮缩放 · 单击海报即播
-        </span>
+
+        {/* v2.1.0 Bento / Grid Mode Switch & Inline Hero Lyrics Toggle */}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            data-testid="lattice-layout-bento"
+            className={`mh-btn ${isBento ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+            style={{ fontSize: 11.5, padding: '5px 10px' }}
+            onClick={() => {
+              setLayoutMode('bento');
+              persistLattice({ layoutMode: 'bento' });
+            }}
+          >
+            <LayoutGrid size={12} /> Bento 唱词拼贴
+          </button>
+          <button
+            data-testid="lattice-layout-grid"
+            className={`mh-btn ${!isBento ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+            style={{ fontSize: 11.5, padding: '5px 10px' }}
+            onClick={() => {
+              setLayoutMode('grid');
+              persistLattice({ layoutMode: 'grid' });
+            }}
+          >
+            <Grid2X2 size={12} /> 经典网格
+          </button>
+          {isBento && (
+            <button
+              data-testid="lattice-inline-lyrics-toggle"
+              className={`mh-btn ${inlineHeroLyrics ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ fontSize: 11.5, padding: '5px 10px' }}
+              onClick={() => {
+                const next = !inlineHeroLyrics;
+                setInlineHeroLyrics(next);
+                persistLattice({ inlineHeroLyrics: next });
+              }}
+            >
+              <Sparkles size={12} /> 原位唱词：{inlineHeroLyrics ? '开' : '关'}
+            </button>
+          )}
+        </div>
       </div>
 
-      {/* Scrollable Collage Poster Grid */}
+      {/* Scrollable Collage Poster Grid / Bento Dense Hero Wall */}
       <div
         ref={scrollContainerRef}
         onWheel={(e) => {
@@ -193,7 +274,8 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
           padding: '8px 6px 68px',
           display: 'grid',
           gridTemplateColumns: `repeat(auto-fill, minmax(${tileSize}px, 1fr))`,
-          gap: Math.max(8, Math.round(12 * zoom)),
+          gridAutoFlow: isBento ? 'dense' : 'row',
+          gap: Math.max(8, Math.round(11 * zoom)),
           alignContent: 'start',
         }}
       >
@@ -201,6 +283,11 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
           const isCurrent = currentTrack?.trackId === tr.trackId;
           const isPulsing = pulseTrackId === tr.trackId;
           const imgUrl = coverUrls[tr.trackId];
+          const isHero = isBento && isCurrent;
+          const seqLabel = String(idx + 1).padStart(2, '0');
+          const heroChars = Array.from(activeLine?.text || tr.title);
+          const litCount = Math.max(1, Math.ceil(heroChars.length * lineWordProgress));
+
           return (
             <button
               key={`${tr.trackId}_${idx}`}
@@ -210,23 +297,30 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
               }}
               data-testid={`lattice-tile-${tr.trackId}`}
               data-current={isCurrent ? 'true' : 'false'}
+              data-bento-hero={isHero ? 'true' : 'false'}
               onClick={() => void playTrackFromList(orderedIds, tr.trackId, 'manual', false)}
               style={{
                 position: 'relative',
+                gridColumn: isHero ? 'span 2' : undefined,
+                gridRow: isHero ? 'span 2' : undefined,
                 aspectRatio: '1',
-                borderRadius: Math.max(10, Math.round(14 * zoom)),
+                borderRadius: Math.max(10, Math.round((isHero ? 18 : 13) * zoom)),
                 overflow: 'hidden',
                 border: isCurrent
-                  ? '2px solid var(--mh-accent)'
+                  ? isBento
+                    ? '2px solid #ffffff'
+                    : '2px solid var(--mh-accent)'
                   : '1px solid rgba(255, 255, 255, 0.14)',
-                background: 'radial-gradient(circle at 30% 25%, rgba(var(--mh-accent-rgb), 0.22), rgba(10, 8, 6, 0.94))',
+                background:
+                  'radial-gradient(circle at 30% 25%, rgba(var(--mh-accent-rgb), 0.22), rgba(10, 8, 6, 0.94))',
                 padding: 0,
                 cursor: 'pointer',
-                transform: isPulsing ? 'scale(1.04)' : 'scale(1)',
+                transform: isPulsing ? 'scale(1.03)' : 'scale(1)',
+                filter: isBento && !isCurrent ? 'brightness(0.68) saturate(0.84)' : 'none',
                 boxShadow: isCurrent
-                  ? '0 0 24px rgba(var(--mh-accent-rgb), 0.52), 0 12px 30px rgba(0,0,0,0.6)'
+                  ? '0 0 28px rgba(255, 255, 255, 0.32), 0 0 32px rgba(var(--mh-accent-rgb), 0.48), 0 14px 36px rgba(0,0,0,0.68)'
                   : '0 8px 22px rgba(0,0,0,0.42)',
-                transition: 'transform 220ms ease, box-shadow 220ms ease, border-color 220ms ease',
+                transition: 'transform 220ms ease, box-shadow 220ms ease, border-color 220ms ease, filter 220ms ease',
                 textAlign: 'left',
               }}
               title={`${tr.title} — ${tr.artist}`}
@@ -236,7 +330,15 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
                   src={imgUrl}
                   alt={tr.title}
                   referrerPolicy="no-referrer"
-                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    display: 'block',
+                    filter: isHero && inlineHeroLyrics ? 'brightness(0.76) blur(1px)' : 'none',
+                    transform: isHero && playing ? 'scale(1.03)' : 'scale(1)',
+                    transition: 'transform 450ms ease, filter 260ms ease',
+                  }}
                 />
               ) : (
                 <div
@@ -248,7 +350,100 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
                     justifyContent: 'center',
                   }}
                 >
-                  <Disc size={Math.round(42 * zoom)} color="rgba(var(--mh-accent-rgb), 0.62)" />
+                  <Disc size={Math.round((isHero ? 74 : 42) * zoom)} color="rgba(var(--mh-accent-rgb), 0.62)" />
+                </div>
+              )}
+
+              {/* Top-left Bento Sequence Number Badge (01, 02, 03...) */}
+              {isBento && (
+                <span
+                  data-testid="lattice-seq-badge"
+                  style={{
+                    position: 'absolute',
+                    top: 8,
+                    left: 8,
+                    padding: '2px 7px',
+                    borderRadius: 6,
+                    background: isCurrent ? '#ffffff' : 'rgba(8, 8, 10, 0.68)',
+                    color: isCurrent ? '#121212' : 'rgba(255, 255, 255, 0.86)',
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                    letterSpacing: '0.06em',
+                  }}
+                >
+                  {seqLabel}
+                </span>
+              )}
+
+              {/* In-Place Bento 2×2 Hero Card Live Word-Highlighted Lyrics Overlay */}
+              {isHero && inlineHeroLyrics && (
+                <div
+                  data-testid="lattice-hero-inline-lyric"
+                  style={{
+                    position: 'absolute',
+                    left: 14,
+                    right: 14,
+                    top: '44%',
+                    transform: 'translateY(-50%)',
+                    padding: '12px 14px',
+                    borderRadius: 14,
+                    background: 'linear-gradient(160deg, rgba(10, 9, 8, 0.68), rgba(10, 9, 8, 0.44))',
+                    backdropFilter: 'blur(12px)',
+                    WebkitBackdropFilter: 'blur(12px)',
+                    border: '1px solid rgba(255, 255, 255, 0.22)',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: Math.max(15, Math.round(18 * Math.min(1.25, zoom))),
+                      fontWeight: 700,
+                      lineHeight: 1.4,
+                      letterSpacing: '0.02em',
+                      color: '#fffdf8',
+                      textShadow: '0 2px 12px rgba(0,0,0,0.6)',
+                    }}
+                  >
+                    <span style={{ color: 'var(--mh-accent-soft)' }}>
+                      {heroChars.slice(0, litCount).join('')}
+                    </span>
+                    <span style={{ color: 'rgba(255,255,255,0.48)' }}>
+                      {heroChars.slice(litCount).join('')}
+                    </span>
+                  </div>
+                  {(activeLine?.translation || nextLine?.text) && (
+                    <div
+                      style={{
+                        marginTop: 5,
+                        fontSize: 11.5,
+                        color: 'rgba(240, 234, 224, 0.72)',
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {activeLine?.translation || nextLine?.text}
+                    </div>
+                  )}
+                  <div
+                    style={{
+                      marginTop: 8,
+                      height: 2.5,
+                      borderRadius: 99,
+                      background: 'rgba(255, 255, 255, 0.16)',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.min(100, Math.round((positionSec / Math.max(1, durationSec || 1)) * 100))}%`,
+                        background: 'linear-gradient(90deg, #ffffff, var(--mh-accent))',
+                        transition: 'width 240ms linear',
+                      }}
+                    />
+                  </div>
                 </div>
               )}
 
@@ -259,15 +454,17 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
                   left: 0,
                   right: 0,
                   bottom: 0,
-                  padding: '22px 10px 8px',
-                  background: 'linear-gradient(180deg, transparent, rgba(5, 4, 3, 0.88) 72%)',
+                  padding: isHero ? '26px 14px 12px' : '22px 10px 8px',
+                  background: 'linear-gradient(180deg, transparent, rgba(5, 4, 3, 0.9) 72%)',
                 }}
               >
                 <div
                   style={{
-                    fontSize: Math.max(11, Math.round(12.5 * Math.min(1.2, zoom))),
+                    fontSize: isHero
+                      ? Math.max(14, Math.round(16 * Math.min(1.2, zoom)))
+                      : Math.max(11, Math.round(12.5 * Math.min(1.2, zoom))),
                     fontWeight: 600,
-                    color: isCurrent ? 'var(--mh-accent-soft)' : '#fffdf8',
+                    color: isCurrent ? '#ffffff' : '#fffdf8',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -277,8 +474,8 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
                 </div>
                 <div
                   style={{
-                    fontSize: 10.5,
-                    color: 'rgba(235, 228, 214, 0.72)',
+                    fontSize: isHero ? 12 : 10.5,
+                    color: 'rgba(235, 228, 214, 0.76)',
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -299,9 +496,9 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
                     gap: 4,
                     padding: '2px 8px',
                     borderRadius: 999,
-                    background: 'rgba(10, 8, 6, 0.76)',
-                    border: '1px solid var(--mh-accent)',
-                    color: 'var(--mh-accent)',
+                    background: 'rgba(10, 8, 6, 0.78)',
+                    border: '1px solid #ffffff',
+                    color: '#ffffff',
                     fontSize: 10,
                     fontWeight: 600,
                   }}
