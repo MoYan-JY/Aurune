@@ -37,7 +37,7 @@ export const OpenSourceNoticesCard: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <ShieldCheck size={14} color="var(--mh-accent)" />
           <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
-            开源组件与许可协议声明 (v{APP_VERSION})
+            开源组件与许可协议声明 ({APP_VERSION})
           </span>
         </div>
         <button

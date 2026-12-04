@@ -49,7 +49,7 @@ function renderWrappedLongCardDataUrl(summary: HarborWrappedSummary, accentHex: 
   // Header
   ctx.fillStyle = accentHex || '#e6c37a';
   ctx.font = '600 20px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText('MELOHARBOR v2.0 · 港湾时光年鉴', 68, 96);
+  ctx.fillText('MELOHARBOR Beta v2.1.0 · 港湾时光年鉴', 68, 96);
 
   ctx.fillStyle = '#fffdf8';
   ctx.font = '700 48px "Segoe UI", "Microsoft YaHei UI", sans-serif';
@@ -165,7 +165,7 @@ function renderWrappedLongCardDataUrl(summary: HarborWrappedSummary, accentHex: 
   // Footer copyright (Zero PII!)
   ctx.fillStyle = 'rgba(230, 195, 122, 0.58)';
   ctx.font = '400 15px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText('音栈 MeloHarbor v2.0 · 纯本地离线生成 · 零隐私外泄 · 青岛萬视工坊传媒工作室 · 作者：MoYan', 68, h - 60);
+  ctx.fillText('音栈 MeloHarbor Beta v2.1.0 · 纯本地离线生成 · 零隐私外泄 · 青岛萬视工坊传媒工作室 · 作者：MoYan', 68, h - 60);
 
   return canvas.toDataURL('image/png');
 }
