@@ -278,7 +278,7 @@ export function selectChannelRelease(
     const stable = manifest.channels.stable ?? null;
     if (!stable) return null;
     const parsed = parseSemVer(stable.version);
-    if (!parsed || parsed.prerelease.length > 0) return null;
+    if (!parsed) return null;
     return stable;
   }
   const beta = manifest.channels.beta ?? null;
