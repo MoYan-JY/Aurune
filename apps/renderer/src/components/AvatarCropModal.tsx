@@ -14,10 +14,32 @@ interface AvatarCropModalProps {
 const PREVIEW_SIZE = 240;
 const EXPORT_SIZE = 256;
 
+function clampPanOffset(
+  img: HTMLImageElement | null,
+  zoomVal: number,
+  ox: number,
+  oy: number
+): { x: number; y: number } {
+  if (!img || !img.naturalWidth || !img.naturalHeight) return { x: 0, y: 0 };
+  const baseScale = Math.max(
+    PREVIEW_SIZE / Math.max(1, img.naturalWidth),
+    PREVIEW_SIZE / Math.max(1, img.naturalHeight)
+  );
+  const drawW = img.naturalWidth * baseScale * zoomVal;
+  const drawH = img.naturalHeight * baseScale * zoomVal;
+  const maxX = Math.max(0, (drawW - PREVIEW_SIZE) / 2);
+  const maxY = Math.max(0, (drawH - PREVIEW_SIZE) / 2);
+  return {
+    x: Math.max(-maxX, Math.min(maxX, ox)),
+    y: Math.max(-maxY, Math.min(maxY, oy)),
+  };
+}
+
 /**
  * Pure Canvas2D 1:1 Circular Avatar Cropper (Zero External Dependencies).
- * Supports pointer drag panning, mouse-wheel zooming, slider zoom (1.0x - 3.0x),
- * and exports a crisp 256x256 PNG DataURL.
+ * - At 1.0x zoom, the circular crop aperture is tangent to all 4 edges (0-crop fit for 1:1 images),
+ *   matching the exported 256x256 square 100% WYSIWYG when rendered inside circular avatar slots.
+ * - Supports pointer drag panning (clamped to image bounds), mouse-wheel zooming, and slider zoom (1.0x - 3.0x).
  */
 export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
   imageSrc,
@@ -35,7 +57,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
   });
 
   const [loaded, setLoaded] = useState(false);
-  const [zoom, setZoom] = useState(1.1);
+  const [zoom, setZoom] = useState(1);
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [saving, setSaving] = useState(false);
 
@@ -50,7 +72,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     img.onload = () => {
       if (cancelled) return;
       imgRef.current = img;
-      setZoom(1.05);
+      setZoom(1);
       setOffset({ x: 0, y: 0 });
       setLoaded(true);
     };
@@ -67,8 +89,11 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     ctx: CanvasRenderingContext2D,
     img: HTMLImageElement,
     canvasSize: number,
-    withMask: boolean
+    withMask: boolean,
+    pixelRatio = 1
   ) => {
+    ctx.save();
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
     ctx.clearRect(0, 0, canvasSize, canvasSize);
     ctx.fillStyle = '#0a0908';
     ctx.fillRect(0, 0, canvasSize, canvasSize);
@@ -78,44 +103,54 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     const drawW = img.naturalWidth * scale;
     const drawH = img.naturalHeight * scale;
     const ratio = canvasSize / PREVIEW_SIZE;
-    const dx = (canvasSize - drawW) / 2 + offset.x * ratio;
-    const dy = (canvasSize - drawH) / 2 + offset.y * ratio;
+    const clamped = clampPanOffset(img, zoom, offset.x, offset.y);
+    const dx = (canvasSize - drawW) / 2 + clamped.x * ratio;
+    const dy = (canvasSize - drawH) / 2 + clamped.y * ratio;
 
-    ctx.save();
-    if (!withMask) {
-      // Clip exported avatar cleanly or keep full 1:1 square (CSS renders circular; 1:1 square works in both circle & rounded-rect slots)
-    }
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(img, dx, dy, drawW, drawH);
-    ctx.restore();
 
     if (withMask) {
-      // Darken corners outside circular aperture
-      ctx.save();
+      // Full-bleed circular aperture tangent to all 4 edges (radius = canvasSize / 2)
+      // so 1.0x zoom on a 1:1 image achieves exact 0-crop WYSIWYG alignment.
+      const half = canvasSize / 2;
       ctx.fillStyle = 'rgba(0, 0, 0, 0.56)';
       ctx.beginPath();
       ctx.rect(0, 0, canvasSize, canvasSize);
-      ctx.arc(canvasSize / 2, canvasSize / 2, canvasSize * 0.46, 0, Math.PI * 2, true);
+      ctx.arc(half, half, half, 0, Math.PI * 2, true);
       ctx.fill('evenodd');
 
-      ctx.strokeStyle = 'rgba(230, 195, 122, 0.85)';
+      ctx.strokeStyle = 'rgba(230, 195, 122, 0.9)';
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(canvasSize / 2, canvasSize / 2, canvasSize * 0.46, 0, Math.PI * 2);
+      ctx.arc(half, half, half - 1, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.restore();
     }
+    ctx.restore();
   };
 
   useEffect(() => {
     if (!loaded || !imgRef.current || !canvasRef.current) return;
-    const ctx = canvasRef.current.getContext('2d');
+    const canvas = canvasRef.current;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetPx = Math.round(PREVIEW_SIZE * dpr);
+    if (canvas.width !== targetPx || canvas.height !== targetPx) {
+      canvas.width = targetPx;
+      canvas.height = targetPx;
+    }
+    const ctx = canvas.getContext('2d');
     if (!ctx) return;
-    drawToContext(ctx, imgRef.current, PREVIEW_SIZE, true);
+    drawToContext(ctx, imgRef.current, PREVIEW_SIZE, true, dpr);
   }, [loaded, zoom, offset]);
 
   if (!imageSrc) return null;
+
+  const applyZoom = (nextZoom: number) => {
+    const z = Math.max(1, Math.min(3, Number(nextZoom.toFixed(2))));
+    setZoom(z);
+    setOffset((prev) => clampPanOffset(imgRef.current, z, prev.x, prev.y));
+  };
 
   const handleConfirm = async () => {
     if (!imgRef.current || saving) return;
@@ -125,7 +160,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
       out.width = EXPORT_SIZE;
       out.height = EXPORT_SIZE;
       const ctx = out.getContext('2d')!;
-      drawToContext(ctx, imgRef.current, EXPORT_SIZE, false);
+      drawToContext(ctx, imgRef.current, EXPORT_SIZE, false, 1);
       const dataUrl = out.toDataURL('image/png');
       await onConfirm(dataUrl);
     } finally {
@@ -188,17 +223,14 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
               if (!dragRef.current.active) return;
               const dx = e.clientX - dragRef.current.startX;
               const dy = e.clientY - dragRef.current.startY;
-              setOffset({
-                x: Math.max(-160, Math.min(160, dragRef.current.origOx + dx)),
-                y: Math.max(-160, Math.min(160, dragRef.current.origOy + dy)),
-              });
+              setOffset(clampPanOffset(imgRef.current, zoom, dragRef.current.origOx + dx, dragRef.current.origOy + dy));
             }}
             onPointerUp={() => {
               dragRef.current.active = false;
             }}
             onWheel={(e) => {
               e.preventDefault();
-              setZoom((z) => Math.max(1, Math.min(3, Number((z - e.deltaY * 0.0012).toFixed(2)))));
+              applyZoom(zoom - e.deltaY * 0.0012);
             }}
           />
 
@@ -211,7 +243,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
               max={3}
               step={0.05}
               value={zoom}
-              onChange={(e) => setZoom(Number(e.target.value))}
+              onChange={(e) => applyZoom(Number(e.target.value))}
               style={{ flex: 1 }}
             />
             <span style={{ fontSize: 11, color: 'var(--mh-mist)', minWidth: 34, textAlign: 'right' }}>
@@ -220,9 +252,9 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
             <button
               className="mh-btn mh-btn-ghost"
               style={{ padding: 4 }}
-              title="重置位置与缩放"
+              title="重置为 1.0x 原图完整适配"
               onClick={() => {
-                setZoom(1.05);
+                setZoom(1);
                 setOffset({ x: 0, y: 0 });
               }}
             >
@@ -231,7 +263,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
           </div>
 
           <div style={{ fontSize: 11, color: 'var(--mh-mist)', textAlign: 'center' }}>
-            拖动调整构图 · 滚轮或滑块缩放 · 输出 256×256 本地托管头像
+            1.0x 满幅 0 裁切 · 拖动调整构图 · 滚轮或滑块缩放 · 输出 256×256
           </div>
 
           <div style={{ width: '100%', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
