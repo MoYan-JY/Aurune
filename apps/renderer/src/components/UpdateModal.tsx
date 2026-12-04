@@ -163,7 +163,26 @@ export const UpdateModal: React.FC = () => {
                 <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
                   {currentDisplayVersion} → {availableRelease.displayVersion}
                 </div>
-                <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', display: 'flex', gap: 10 }}>
+                <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  {updaterState.updateMode === 'delta_patch' && (
+                    <span
+                      data-testid="update-delta-badge"
+                      style={{
+                        fontSize: 10.5,
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(134, 239, 172, 0.16)',
+                        border: '1px solid rgba(134, 239, 172, 0.42)',
+                        color: '#aef5ca',
+                        fontWeight: 600,
+                      }}
+                    >
+                      差异更新
+                      {updaterState.deltaSummary
+                        ? ` · 仅更新 ${updaterState.deltaSummary.changedFiles} 个变动文件`
+                        : ''}
+                    </span>
+                  )}
                   {selectedArtifact && <span>体积：{formatBytes(selectedArtifact.size)}</span>}
                   <span>发布：{availableRelease.pubDate.slice(0, 10)}</span>
                 </div>

@@ -9,6 +9,7 @@ import type {
   UpdateArtifact,
   UpdateChannel,
   UpdateChannelRelease,
+  UpdateDeliveryMode,
   UpdateDownloadProgress,
   UpdateSettings,
   UpdateStateSnapshot,
@@ -23,9 +24,12 @@ import {
   verifyManifestSignature,
 } from './updater-verify.js';
 import {
+  buildAppPatchSwapScript,
   buildNsisUpgradeWatchdogScript,
   buildPortableExeSwapScript,
   buildPortableZipSwapScript,
+  computeAppPatchPlan,
+  extractAndVerifyAppPatchZip,
   extractAndVerifyPortableZip,
   launchDetachedPowerShellScript,
 } from './updater-install.js';
@@ -38,6 +42,7 @@ export const DEFAULT_UPDATE_FEED_URLS: string[] = [
 export interface MeloUpdaterOptions {
   currentVersion: string;
   currentDisplayVersion: string;
+  currentElectronVersion?: string;
   flavor: InstallFlavor;
   execPath: string;
   portableExecutableFile?: string;
@@ -66,7 +71,7 @@ function resolveManifestPairUrls(feedUrl: string): { manifestUrl: string; sigUrl
   return { manifestUrl, sigUrl, host };
 }
 
-function pickArtifactForFlavor(
+function pickFullArtifactForFlavor(
   release: UpdateChannelRelease,
   flavor: InstallFlavor
 ): UpdateArtifact | null {
@@ -81,6 +86,71 @@ function pickArtifactForFlavor(
   }
   // dev mode: preview nsis or portable_exe
   return release.artifacts.portable_exe ?? release.artifacts.nsis ?? release.artifacts.portable_zip ?? null;
+}
+
+function isDirWritable(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) return false;
+    const probe = path.join(dirPath, `.meloharbor-write-probe-${process.pid}-${Date.now()}`);
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function selectBestDeliveryForFlavor(
+  release: UpdateChannelRelease,
+  opts: {
+    flavor: InstallFlavor;
+    execPath: string;
+    currentElectronVersion: string;
+  }
+): Promise<{
+  artifact: UpdateArtifact | null;
+  updateMode: UpdateDeliveryMode;
+  deltaSummary: UpdateStateSnapshot['deltaSummary'];
+}> {
+  const patch = release.artifacts.app_patch;
+  if (patch && (opts.flavor === 'nsis' || opts.flavor === 'portable_zip')) {
+    const installDir = path.dirname(opts.execPath);
+    const electronMatches =
+      Boolean(opts.currentElectronVersion) && patch.electronVersion === opts.currentElectronVersion;
+    const resourcesDir = path.join(installDir, 'resources');
+    const writable = isDirWritable(resourcesDir) && isDirWritable(installDir);
+
+    let koffiMatches = true;
+    if (patch.koffiSha256) {
+      const localKoffi = path.join(installDir, 'resources', 'koffi', 'win32_x64', 'koffi.node');
+      if (!fs.existsSync(localKoffi)) {
+        koffiMatches = false;
+      } else {
+        const res = await verifyFileSha256(localKoffi, patch.koffiSha256);
+        koffiMatches = res.ok;
+      }
+    }
+
+    if (electronMatches && koffiMatches && writable) {
+      const plan = await computeAppPatchPlan(installDir, patch);
+      return {
+        artifact: patch,
+        updateMode: 'delta_patch',
+        deltaSummary: {
+          totalFiles: plan.totalFiles,
+          changedFiles: plan.changedFiles.length,
+          unchangedFiles: plan.unchangedFiles.length,
+          obsoleteFiles: plan.obsoleteFiles.length,
+        },
+      };
+    }
+  }
+
+  return {
+    artifact: pickFullArtifactForFlavor(release, opts.flavor),
+    updateMode: 'full_package',
+    deltaSummary: null,
+  };
 }
 
 export class MeloUpdaterController {
@@ -101,6 +171,8 @@ export class MeloUpdaterController {
       lastCheckedAt: null,
       availableRelease: null,
       selectedArtifact: null,
+      updateMode: 'full_package',
+      deltaSummary: null,
       downloadedFilePath: null,
       progress: null,
       error: null,
@@ -314,7 +386,12 @@ export class MeloUpdaterController {
           });
         }
 
-        const artifact = pickArtifactForFlavor(release, this.opts.flavor);
+        const selection = await selectBestDeliveryForFlavor(release, {
+          flavor: this.opts.flavor,
+          execPath: this.opts.execPath,
+          currentElectronVersion: this.opts.currentElectronVersion ?? process.versions.electron ?? '',
+        });
+        const artifact = selection.artifact;
         if (!artifact) {
           return this.setState({
             status: 'error',
@@ -335,6 +412,8 @@ export class MeloUpdaterController {
               lastCheckedAt: checkedAt,
               availableRelease: release,
               selectedArtifact: artifact,
+              updateMode: selection.updateMode,
+              deltaSummary: selection.deltaSummary,
               downloadedFilePath: finalPath,
               progress: {
                 percent: 100,
@@ -360,6 +439,8 @@ export class MeloUpdaterController {
           lastCheckedAt: checkedAt,
           availableRelease: release,
           selectedArtifact: artifact,
+          updateMode: selection.updateMode,
+          deltaSummary: selection.deltaSummary,
           downloadedFilePath: null,
           progress: null,
           error: null,
@@ -685,6 +766,44 @@ export class MeloUpdaterController {
     this.setState({ status: 'installing', error: null });
 
     try {
+      // Fast-path: File-level delta patch (ONLY replaces changed files & prunes obsolete hashed assets;
+      // untouched Electron runtime & user files remain completely untouched!)
+      const appPatch = this.state.availableRelease?.artifacts.app_patch;
+      if (this.state.updateMode === 'delta_patch' && appPatch && (flavor === 'nsis' || flavor === 'portable_zip')) {
+        const targetDir = path.dirname(this.opts.execPath);
+        const tempRoot = path.join(os.tmpdir(), `meloharbor-patch-stage-${Date.now()}`);
+        const extractDir = path.join(tempRoot, 'extracted');
+        const backupDir = path.join(tempRoot, 'backup');
+
+        const extracted = await extractAndVerifyAppPatchZip(filePath, extractDir, appPatch);
+        if (!extracted.ok || !extracted.rootDir) {
+          fs.rmSync(tempRoot, { recursive: true, force: true });
+          this.setState({ status: 'error', error: extracted.error || '差异补丁预解压校验失败' });
+          return { started: false, mode: flavor, message: extracted.error || '差异补丁预解压校验失败' };
+        }
+
+        const plan = await computeAppPatchPlan(targetDir, appPatch);
+        const script = buildAppPatchSwapScript({
+          oldPid: process.pid,
+          targetDir,
+          stagedRootDir: extracted.rootDir,
+          backupDir,
+          exePath: this.opts.execPath,
+          changedFiles: plan.changedFiles,
+          obsoleteFiles: plan.obsoleteFiles,
+          oldVersion: oldVer,
+          cleanupTempDir: tempRoot,
+        });
+        await this.opts.onBeforeInstall?.();
+        launchDetachedPowerShellScript(script, 'meloharbor-delta-patch');
+        this.opts.onQuitForInstall?.();
+        return {
+          started: true,
+          mode: flavor,
+          message: `正在执行文件级差异更新（仅替换 ${plan.changedFiles.length} 个变动文件，跳过 ${plan.unchangedFiles.length} 个未变文件）并重启…`,
+        };
+      }
+
       if (flavor === 'nsis') {
         const installDir = path.dirname(this.opts.execPath);
         const script = buildNsisUpgradeWatchdogScript({

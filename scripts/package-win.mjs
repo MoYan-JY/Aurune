@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { generateWindowsIcon } from './generate-icon.mjs';
 import { generateSafeNsisInclude } from './nsis-safe-generator.mjs';
 import { generateThirdPartyLicenses } from './generate-third-party-licenses.mjs';
+import { buildAppPatchZip } from './app-patch-builder.mjs';
 
 const require = createRequire(import.meta.url);
 const rootDir = process.cwd();
@@ -263,11 +264,20 @@ if (res.status !== 0) {
   process.exit(res.status ?? 1);
 }
 
-// 5. Compute SHA-256 verification report for all three deliverables
+// 4e. Build compact AppPatch delta ZIP (~1 MB, app-layer files ONLY for fast file-level incremental updates)
+const appPatchFileName = `MeloHarbor-AppPatch-${artifactVersionTag}.zip`;
+const appPatchPath = path.join(releaseDir, appPatchFileName);
+const patchMeta = buildAppPatchZip(unpackedDir, appPatchPath);
+console.log(
+  `[pack] Built file-level AppPatch delta ZIP: ${appPatchFileName} (${(patchMeta.size / (1024 * 1024)).toFixed(2)} MB, ${patchMeta.files.length} app files)`
+);
+
+// 5. Compute SHA-256 verification report for all deliverables (3 full tracks + compact delta patch)
 const artifacts = [
   `MeloHarbor-Setup-${artifactVersionTag}.exe`,
   `MeloHarbor-${artifactVersionTag}-Portable.exe`,
   `MeloHarbor-${artifactVersionTag}-Windows-Portable.zip`,
+  appPatchFileName,
 ];
 
 const hashLines = [];

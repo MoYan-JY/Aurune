@@ -373,6 +373,26 @@ export interface UpdateArtifact {
   urls: string[];
 }
 
+export interface UpdatePatchFileEntry {
+  /** POSIX relative path under install root, e.g. 'resources/app.asar', 'resources/renderer/index.html' */
+  path: string;
+  size: number;
+  sha256: string;
+}
+
+export interface UpdateAppPatchArtifact extends UpdateArtifact {
+  /** Exact Electron runtime version required for binary-compatible delta patching */
+  electronVersion: string;
+  /** Optional SHA-256 of resources/koffi/win32_x64/koffi.node; mismatch forces full upgrade */
+  koffiSha256?: string;
+  /** Complete list of app-layer files included in this patch archive */
+  files: UpdatePatchFileEntry[];
+  /** Relative directories managed by the patch where obsolete hashed assets should be pruned */
+  managedDirs?: string[];
+}
+
+export type UpdateDeliveryMode = 'delta_patch' | 'full_package';
+
 export interface UpdateChannelRelease {
   version: string;
   displayVersion: string;
@@ -382,7 +402,9 @@ export interface UpdateChannelRelease {
   releaseNotesUrl?: string;
   highlights: string[];
   changelogMarkdown: string;
-  artifacts: Partial<Record<'nsis' | 'portable_exe' | 'portable_zip', UpdateArtifact>>;
+  artifacts: Partial<Record<'nsis' | 'portable_exe' | 'portable_zip', UpdateArtifact>> & {
+    app_patch?: UpdateAppPatchArtifact;
+  };
 }
 
 export interface UpdateManifest {
@@ -418,6 +440,13 @@ export interface UpdateStateSnapshot {
   lastCheckedAt: string | null;
   availableRelease: UpdateChannelRelease | null;
   selectedArtifact: UpdateArtifact | null;
+  updateMode?: UpdateDeliveryMode;
+  deltaSummary?: {
+    totalFiles: number;
+    changedFiles: number;
+    unchangedFiles: number;
+    obsoleteFiles: number;
+  } | null;
   downloadedFilePath: string | null;
   progress: UpdateDownloadProgress | null;
   error: string | null;
