@@ -84,7 +84,7 @@ function findLatestMatching(dir, predicate) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = (opts.version || rootPkg.version || '2.2.0-beta.0').trim();
+  const version = (opts.version || rootPkg.version || '2.3.0-beta.0').trim();
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${version.split('-')[0]}` : `v${version}`);
   const channelArg = (opts.channel || 'stable').toLowerCase();

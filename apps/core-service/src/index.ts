@@ -1224,11 +1224,15 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
     case 'provider:resolveStream': {
       const settings = db.getSettings();
+      const skipSilentFallback = Boolean((params.options as { skipSilentFallback?: boolean } | undefined)?.skipSilentFallback);
       return gateway.resolveStream(String(params.trackId), {
         preferLocalLossless: settings.desktop.preferredLocalLossless,
-        crossSourceFallback: settings.desktop.crossSourceFallbackEnabled !== false,
+        crossSourceFallback: skipSilentFallback ? false : settings.desktop.crossSourceFallbackEnabled !== false,
       });
     }
+
+    case 'provider:findPlayableAlternatives':
+      return gateway.findPlayableAlternatives(String(params.trackId));
 
     case 'provider:logout': {
       const res = await gateway.logout(params.provider as ProviderId);
