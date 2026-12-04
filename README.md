@@ -33,14 +33,14 @@
 
 ## 🔥 核心王牌亮点一览
 
-> **所有展示截图均为音栈 MeloHarbor 真实运行画面（共 28 张实机图）**，拒绝概念渲染图。
+> **所有展示截图均为音栈 MeloHarbor 真实运行画面（共 30 张实机图）**，拒绝概念渲染图。
 
 - 🎨 **107 种视觉舞台随心切**：独创 **8 × 11 = 88 种双层正交混搭舞台**（含 5 大音栈原创视觉交互），100% 兼容 **19 套经典 3D 粒子/黑胶舞台**，5 秒无操作自动淡出全 UI 进入纯画面沉浸态；内置**视觉调参实验台**与 **MeloMod 视觉沙箱**。
+- 🌐 **四大主流音乐平台聚合 + 本地无损 + 私有 NAS 直连**：原生支持 **网易云音乐 / QQ 音乐 / 酷狗音乐 / 汽水音乐** 四大平台独立安全隔离窗扫码登录、跨平台聚合搜歌与全平台连通性脱敏自检，同步打通本地无损曲库与 **Navidrome / OpenSubsonic 私有 NAS 直连**；独创**两阶段零污染防试听预检**，遇到受限试听曲目时秒级并行检索可播替代版本，绝不串改正在播放的歌。
+- 🖼️ **一键设为 Windows 动态歌词桌面壁纸**：无需第三方壁纸引擎，基于 `koffi` 零编译 Win32 FFI 直接将 3D 粒子与 8×11 视觉舞台设为 **Win10 / Win11 24H2 原生动态歌词壁纸**；支持多显示器独立指定、裸桌面鼠标星波涟漪互动（绝不拦截桌面图标与右键）、**全屏游戏/视频遮挡自动停帧（GPU 占用归零）**，随时 `Ctrl + Alt + W` 秒退。
 - 🎧 **端侧全链路 WebAudio 听音实验室**：**4 大纯 WebAudio 沉浸引擎**（HRTF 3D 四轨雷达排座 / 5 套物理声学沉浸舱 / 副歌呼吸 M/S 动态声场 / 黑胶落针与 4-7-8 助眠海浪）+ **四轨分轨 KTV 消人声与 ±6 半音保调变速练唱扒谱** + **4 套空间卷积混响 & 5 层程序化白噪** + 可选 **mpv WASAPI Hi-Fi 独占直通**。
-- 🤖 **AI 听歌副驾 3.0 & 全源音乐大脑**：一句话同时切换舞台、混响、环境声并谐波排单；统一聚合**本地无损曲库 + Navidrome / OpenSubsonic 私有 NAS + 多平台独立隔离登录**；独创**两阶段零污染防试听预检**，秒级检索可播替代版本绝不串改正在播放的歌。
-- 🎬 **一站式动态歌词 PV 与记忆创作工坊**：支持 **16:9 / 9:16 竖屏安全区 / 1:1** 双通道动态歌词 PV 导出（含 **RTX NVENC 0 掉帧 MP4** 与 **透明 Alpha MOV/WebM**）、静态歌词海报卡、私密时间戳听歌日记、纯本地**港湾时光年鉴**。
-- 🖥️ **Windows 桌面级深度融合 & 直播/遥控生态**：原生 Win10 / Win11 24H2 **动态歌词桌面壁纸**（全屏游戏自动停帧归零 GPU）、**屏幕下方透明任务栏进度挂件**、桌面悬浮歌词、**OBS 透明浏览器源**、**局域网手机扫码遥控**与 **256 桶 Merkle 可选云同步**。
-- 🛡️ **自研 MeloUpdater 安全在线更新**：**Ed25519 离线非对称验签 + 全文件流式 SHA-256 校验 + HTTP 206 断点续传**；优先文件级差异补丁更新（异常自动回滚），不满足条件时无缝兜底全量静默升级与自动重启。
+- 🤖 **AI 听歌副驾 3.0 & 立体音乐大脑**：一句话同时切换舞台、混响、环境声并按 Camelot 调性谐波排单；3D 立体唱片架、Bento 原位唱词海报墙、`Ctrl+K` 拼音首字母瞬搜与智能批量洗库一应俱全。
+- 🎬 **一站式动态歌词 PV 创作工坊 & 开放生态**：支持 **16:9 / 9:16 竖屏安全区 / 1:1** 动态歌词 PV 导出（含 **RTX NVENC 0 掉帧 MP4** 与 **透明 Alpha MOV/WebM**）、静态海报卡、私密听歌日记、纯本地**港湾时光年鉴**、**屏幕下方任务栏进度挂件**、**OBS 透明源**、**局域网手机扫码遥控**、**256 桶 Merkle 云同步**与 **Ed25519 安全差异在线更新**。
 
 <div align="center">
   <img src="docs/assets/readme/01-home-gallery.png" alt="音栈 MeloHarbor 全新星港画廊主页" width="96%" />
@@ -202,44 +202,52 @@
 - **离线 + 云端双引擎**：内置**纯离线中文声学规则引擎**（零网络、毫秒级响应），同时支持填写自定义 API Key 接入云端大模型深度理解。
 - **不打断 15 秒预听**：在候选推荐列表中可直接点击「15s 试听」而不打断当前播放队列，支持「立即播放」「本曲后播放」与自动过滤不可播/试听曲目。
 
-### 3.2 音乐大脑统一曲库、多平台聚合与双语歌词
+### 3.2 四大主流音乐平台聚合 + 本地无损 + 私有 NAS 直连
+- **四大平台独立安全隔离窗登录**：原生聚合 **网易云音乐、QQ 音乐、酷狗音乐、汽水音乐** 四大平台，支持四平台同时独立安全隔离窗扫码授权、一键同步歌单与跨平台聚合搜歌（支持本地无损优先匹配）；内置**全平台连通性与权益自检**（自动抹除 Cookie / Token / 手机号 / 公网 IP 脱敏展示）。
+- **两阶段零污染防试听预检**：遇到平台受限的 30 秒试听/VIP 曲目时，先在后台静默预检并并行检索可完整播放的替代版本；即使关闭弹窗，也**绝不中断或串改**当前正在播放的歌曲、封面、进度与歌词。
+- **本地无损 + 私有 NAS 直连**：畅播本地无损音频（FLAC / WAV / APE / ALAC / MP3 等），原生支持 **Navidrome / OpenSubsonic 私有 NAS 直连**（标准 Subsonic v1.16.1 MD5 加盐 Token + Windows DPAPI 硬件加密密码 + 无损直连串流、专辑/歌单同步与结构化逐字歌词）。
+
+### 3.3 音乐大脑立体曲库、批量洗库与双语歌词
 - **多视图立体曲库**：支持 **3D 立体唱片架**、**平面网格**、**Bento 序号原位唱词海报墙**（当前歌曲放大聚焦并在封面上实时跳动歌词，支持滑杆缩放与切歌自动聚焦）、歌手 / 文件夹 / 我喜欢 / 自建歌单 / 最近播放多维度管理。
 - **全局命令搜索栏（`Ctrl + K`）**：任意页面一键呼出，支持歌名、歌手、专辑与**拼音首字母**（如 `sjhs`）毫秒级瞬搜，并可一键将搜索词直接交给 AI 听歌副驾。
-- **本地无损 + 私有 NAS + 四平台聚合**：畅播本地无损音频（FLAC / WAV / APE / ALAC / MP3 等）；支持 **Navidrome / OpenSubsonic 私有 NAS 直连**（标准 Subsonic v1.16.1 MD5 加盐 Token + Windows DPAPI 硬件加密密码 + 无损串流与结构化逐字歌词）；支持**网易云 / QQ 音乐 / 酷狗 / 汽水音乐**独立安全隔离窗扫码登录、跨平台聚合搜歌与全平台连通性脱敏自检。
-- **两阶段零污染防试听预检**：遇到平台受限的 30 秒试听曲目时，先在后台静默预检并并行检索可完整播放的替代版本；即使关闭弹窗，也**绝不中断或串改**当前正在播放的歌曲、封面、进度与歌词。
 - **曲库智能批量洗库（Batch Enrich）**：后台低占用一键统计并补全缺失封面（内嵌/同目录）、联网匹配高分逐字歌词（防 Live / Remix 串词）、提取真实 **BPM 节拍网格、Camelot 调性与尾奏响度斜率**。
 - **双语歌词与精听校轴**：内置中/英/日/韩混合分句歌词翻译引擎与 SQLite 本地缓存，原词与译文全舞台统一排版；支持 `R` 键单句复读、`-0.2s / +0.2s` 时间轴微调、A-B 区间循环、一键补词与自定义换封面。
 
 <table>
   <tr>
     <td align="center" width="50%">
+      <img src="docs/assets/readme/29-four-platforms-nas.png" alt="四大音乐平台聚合登录与 Navidrome 私有 NAS 直连" width="100%" />
+      <br />
+      <sub><b>四大平台聚合（网易云 / 酷狗 / QQ / 汽水）+ Navidrome NAS</b> · 独立安全隔离窗扫码与 DPAPI 加密直连</sub>
+    </td>
+    <td align="center" width="50%">
       <img src="docs/assets/readme/11-ai-copilot.png" alt="AI 听歌副驾 3.0" width="100%" />
       <br />
       <sub><b>AI 听歌副驾 3.0</b> · 自然语言点歌、15s 不打断试听与跨模态一键调景</sub>
     </td>
+  </tr>
+  <tr>
     <td align="center" width="50%">
       <img src="docs/assets/readme/10-library-3d-shelf.png" alt="音乐大脑 3D 立体唱片架" width="100%" />
       <br />
       <sub><b>音乐大脑 · 3D 立体唱片架</b> · 实体唱片陈列质感与多维分类导航</sub>
     </td>
-  </tr>
-  <tr>
     <td align="center" width="50%">
       <img src="docs/assets/readme/25-bento-poster-wall.png" alt="Bento 序号原位唱词海报墙" width="100%" />
       <br />
       <sub><b>Bento 序号原位唱词海报墙</b> · 播放态封面居中放大 + 封面原位滚动唱词</sub>
     </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/readme/23-command-bar-nas.png" alt="全局命令搜索栏与多平台 NAS 直连" width="100%" />
-      <br />
-      <sub><b>全局命令栏（<code>Ctrl+K</code>）+ 多平台与 Navidrome NAS</b> · 瞬搜直达与 DPAPI 加密直连</sub>
-    </td>
   </tr>
   <tr>
-    <td align="center" colspan="2">
-      <img src="docs/assets/readme/28-batch-enrich.png" alt="曲库智能批量洗库 Batch Enrich" width="68%" />
+    <td align="center" width="50%">
+      <img src="docs/assets/readme/23-command-bar-nas.png" alt="全局命令搜索栏与跨平台聚合搜歌" width="100%" />
       <br />
-      <sub><b>曲库智能批量洗库 · Batch Enrich</b> · 一键补全内嵌封面、防串词逐字歌词与真实 BPM / Camelot 调性档案</sub>
+      <sub><b>全局命令栏（<code>Ctrl+K</code>）+ 跨平台聚合搜歌</b> · 拼音首字母瞬搜直达</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/assets/readme/28-batch-enrich.png" alt="曲库智能批量洗库 Batch Enrich" width="100%" />
+      <br />
+      <sub><b>曲库智能批量洗库 · Batch Enrich</b> · 一键补全封面、逐字歌词与真实 BPM / Camelot 调性</sub>
     </td>
   </tr>
 </table>
@@ -293,15 +301,20 @@
 
 <table>
   <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/readme/22-wallpaper-gateway-qr.png" alt="Windows 动态歌词壁纸与 Stage 开放网关扫码遥控" width="100%" />
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/30-desktop-wallpaper-panel.png" alt="一键设为 Windows 动态歌词壁纸控制台" width="100%" />
       <br />
-      <sub><b>动态歌词壁纸 + Stage 开放网关</b> · 多屏壁纸 / 全屏游戏归零 GPU / OBS 透明源 / 6 位配对码手机扫码</sub>
+      <sub><b>一键设为 Windows 动态歌词壁纸</b><br />多屏指定 / 裸桌面星波涟漪 / 全屏游戏归零 GPU</sub>
     </td>
-    <td align="center" width="50%">
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/22-wallpaper-gateway-qr.png" alt="Stage 开放网关 OBS 透明源与手机扫码遥控" width="100%" />
+      <br />
+      <sub><b>Stage 开放网关（OBS & 手机遥控）</b><br />OBS 透明源 + 6 位动态配对码扫码（隐私位已脱敏）</sub>
+    </td>
+    <td align="center" width="33.3%">
       <img src="docs/assets/readme/24-me-center-theme.png" alt="个人中心与液态水晶玻璃主题定制" width="100%" />
       <br />
-      <sub><b>个人中心与液态水晶玻璃外观</b> · 6 大主题色 + 玻璃浓度/模糊精调 + 4 档画质能耗 + 场景包</sub>
+      <sub><b>个人中心与液态水晶玻璃外观</b><br />6 大主题色 + 玻璃精调 + 4 档画质能耗</sub>
     </td>
   </tr>
 </table>
