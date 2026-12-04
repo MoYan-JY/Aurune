@@ -935,10 +935,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
       const hydrateCached = (parsed: ParsedLyrics | null): ParsedLyrics | null => {
         if (!parsed || !parsed.lines.length) return parsed;
-        const alreadyHas = parsed.lines.some((l) => Boolean(l.translation?.trim()));
-        if (alreadyHas) return parsed;
         const fp = computeLyricsFingerprint(parsed.lines);
-        const cached = db.getKv<{ map?: Record<string, string> }>(`lyric_trans_v1:${track.trackId}:${fp}`);
+        const cached = db.getKv<{ map?: Record<string, string> }>(`lyric_trans_v2:${track.trackId}:${fp}`);
         if (cached?.map && Object.keys(cached.map).length > 0) {
           return applyTranslationMap(parsed, cached.map);
         }
@@ -1016,38 +1014,31 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       }
 
       const fp = computeLyricsFingerprint(loaded.lines);
-      const cacheKey = `lyric_trans_v1:${track.trackId}:${fp}`;
+      const cacheKey = `lyric_trans_v2:${track.trackId}:${fp}`;
       if (!force) {
-        const existingCount = loaded.lines.filter((l) => Boolean(l.translation?.trim())).length;
-        if (existingCount / loaded.lines.length >= 0.35) {
-          return {
-            translated: true,
-            lyrics: loaded,
-            source: 'existing',
-            count: existingCount,
-            cached: true,
-            message: '已加载双语歌词翻译',
-          };
-        }
         const cached = db.getKv<{ map?: Record<string, string>; source?: string }>(cacheKey);
         if (cached?.map && Object.keys(cached.map).length > 0) {
           const applied = applyTranslationMap(loaded, cached.map);
-          return {
-            translated: true,
-            lyrics: applied,
-            source: cached.source || 'cache',
-            count: Object.keys(cached.map).length,
-            cached: true,
-            message: '已从本地缓存恢复中文翻译',
-          };
+          if (!needsChineseTranslation(applied.lines)) {
+            return {
+              translated: true,
+              lyrics: applied,
+              source: cached.source || 'cache',
+              count: Object.keys(cached.map).length,
+              cached: true,
+              message: '已从本地缓存恢复中文翻译',
+            };
+          }
         }
         if (!needsChineseTranslation(loaded.lines)) {
+          const existingCount = loaded.lines.filter((l) => Boolean(l.translation?.trim())).length;
           return {
-            translated: false,
+            translated: existingCount > 0,
             lyrics: loaded,
-            source: 'chinese_native',
-            count: 0,
-            message: '当前歌词已为中文，无需翻译',
+            source: existingCount > 0 ? 'existing' : 'chinese_native',
+            count: existingCount,
+            cached: existingCount > 0,
+            message: existingCount > 0 ? '已加载双语歌词翻译' : '当前歌词已为中文，无需翻译',
           };
         }
       }

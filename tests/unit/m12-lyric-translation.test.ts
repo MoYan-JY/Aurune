@@ -4,6 +4,7 @@ import {
   applyTranslationMap,
   autoParseLyrics,
   computeLyricsFingerprint,
+  detectGtxSourceLang,
   isForeignLyricLine,
   needsChineseTranslation,
   translateLyricsToChinese,
@@ -168,5 +169,86 @@ describe('M12 Bilingual Lyric Translation Engine', () => {
     expect(r2.translatedCount).toBe(3);
     expect(r2.lyrics.lines[0].translation).toBe('如果你想找人就说出来');
     expect(r2.lyrics.lines[2].translation).toBe('你不想最后感到抱歉');
+  });
+
+  it('detects and translates mixed Chinese+English, Chinese+Japanese, and Chinese+Korean tracks while keeping pure Chinese lines clean', async () => {
+    const mixedTrack = autoParseLyrics(
+      [
+        '[00:05.00]夜风吹过窗台',
+        '[00:09.00]我把心事写成歌',
+        '[00:13.00]Baby 你就是我的唯一',
+        '[00:17.00]I just wanna say 我爱你',
+        '[00:21.00]Never gonna let you go',
+        '[00:25.00]사랑해 我会一直陪着你',
+        '[00:29.00]今夜星光灿烂 愛してるよ',
+        '[00:33.00]Oh yeah la la la',
+        '[00:37.00]直到世界的尽头',
+      ].join('\n')
+    );
+
+    expect(needsChineseTranslation(mixedTrack.lines)).toBe(true);
+    expect(isForeignLyricLine('夜风吹过窗台')).toBe(false);
+    expect(isForeignLyricLine('Oh yeah la la la')).toBe(false);
+    expect(isForeignLyricLine('Baby 你就是我的唯一')).toBe(true);
+    expect(isForeignLyricLine('I just wanna say 我爱你')).toBe(true);
+    expect(isForeignLyricLine('Never gonna let you go')).toBe(true);
+    expect(isForeignLyricLine('사랑해 我会一直陪着你')).toBe(true);
+    expect(isForeignLyricLine('今夜星光灿烂 愛してるよ')).toBe(true);
+
+    // Language bucketing must NEVER send mixed CN+EN into sl=auto (GTX poisons sl=auto batches as zh-CN!)
+    expect(detectGtxSourceLang('Baby 你就是我的唯一')).toBe('en');
+    expect(detectGtxSourceLang('Never gonna let you go')).toBe('auto');
+    expect(detectGtxSourceLang('사랑해 我会一直陪着你')).toBe('ko');
+    expect(detectGtxSourceLang('今夜星光灿烂 愛してるよ')).toBe('ja');
+
+    const capturedUrls: string[] = [];
+    const mixedFetch: typeof fetch = (async (url: string | URL | Request) => {
+      const s = String(url);
+      capturedUrls.push(s);
+      if (s.includes('translate.googleapis.com')) {
+        const u = new URL(s);
+        const sl = u.searchParams.get('sl');
+        const q = u.searchParams.get('q') || '';
+        if (sl === 'en') {
+          return new Response(
+            JSON.stringify([[['宝贝你是我的唯一\n我只想说我爱你', q]]]),
+            { status: 200 }
+          );
+        }
+        if (sl === 'auto') {
+          return new Response(JSON.stringify([[['永远不会让你走', q]]]), { status: 200 });
+        }
+        if (sl === 'ko') {
+          return new Response(JSON.stringify([[['我爱你', q]]]), { status: 200 });
+        }
+        if (sl === 'ja') {
+          return new Response(JSON.stringify([[['我爱你', q]]]), { status: 200 });
+        }
+      }
+      return new Response(JSON.stringify({ code: 200, result: { songs: [] } }), { status: 200 });
+    }) as typeof fetch;
+
+    const res = await translateLyricsToChinese(
+      mixedTrack,
+      { title: 'Mixed Pop', artist: 'Test Artist', durationSec: 210 },
+      { fetchImpl: mixedFetch }
+    );
+
+    expect(res.source).toBe('auto_mt');
+    expect(res.translatedCount).toBe(5);
+    // Pure Chinese & vocal filler lines stay clean without redundant subtitles
+    expect(res.lyrics.lines[0].translation).toBeUndefined();
+    expect(res.lyrics.lines[1].translation).toBeUndefined();
+    expect(res.lyrics.lines[7].translation).toBeUndefined();
+    expect(res.lyrics.lines[8].translation).toBeUndefined();
+    // Mixed CN+EN, pure EN, mixed CN+KR, and mixed CN+JP lines ALL translated cleanly!
+    expect(res.lyrics.lines[2].translation).toBe('宝贝你是我的唯一');
+    expect(res.lyrics.lines[3].translation).toBe('我只想说我爱你');
+    expect(res.lyrics.lines[4].translation).toBe('永远不会让你走');
+    expect(res.lyrics.lines[5].translation).toBe('我爱你 我会一直陪着你');
+    expect(res.lyrics.lines[6].translation).toBe('今夜星光灿烂 我爱你');
+    // Confirm sl=en and sl=auto were called in separate language-isolated batches
+    expect(capturedUrls.some((u) => u.includes('sl=en'))).toBe(true);
+    expect(capturedUrls.some((u) => u.includes('sl=auto'))).toBe(true);
   });
 });
