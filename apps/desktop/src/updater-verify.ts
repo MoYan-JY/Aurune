@@ -1,0 +1,316 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import type {
+  UpdateArtifact,
+  UpdateChannel,
+  UpdateChannelRelease,
+  UpdateManifest,
+} from '@meloharbor/shared';
+
+/**
+ * Built-in Ed25519 SPKI Public Key (offline private key is NEVER committed to Git).
+ * Rotate by running `node scripts/generate-update-keys.mjs` and replacing this constant.
+ */
+export const MELOHARBOR_UPDATE_PUBLIC_KEY_PEM = [
+  '-----BEGIN PUBLIC KEY-----',
+  'MCowBQYDK2VwAyEAZN5p5dd6YiUq2snUm4H+qKWSs7iEyJuraqjoKTd/23s=',
+  '-----END PUBLIC KEY-----',
+].join('\n');
+
+export function getEffectiveUpdatePublicKeyPem(overridePem?: string): string {
+  const fromOverride = overridePem?.trim();
+  if (fromOverride) return fromOverride;
+  const fromEnv = process.env.MELOHARBOR_UPDATE_PUBLIC_KEY_OVERRIDE?.trim();
+  if (fromEnv) return fromEnv.replace(/\\n/g, '\n');
+  return MELOHARBOR_UPDATE_PUBLIC_KEY_PEM;
+}
+
+export interface ParsedSemVer {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: Array<number | string>;
+  raw: string;
+}
+
+const SEMVER_RE =
+  /^(?:(?:beta|alpha|rc)\s+)?v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+([0-9A-Za-z.-]+))?$/i;
+
+export function parseSemVer(input: string): ParsedSemVer | null {
+  const trimmed = String(input || '').trim();
+  const m = SEMVER_RE.exec(trimmed);
+  if (!m) return null;
+  const major = Number(m[1]);
+  const minor = Number(m[2]);
+  const patch = Number(m[3]);
+  if (!Number.isSafeInteger(major) || !Number.isSafeInteger(minor) || !Number.isSafeInteger(patch)) {
+    return null;
+  }
+  const prerelease: Array<number | string> = m[4]
+    ? m[4].split('.').map((part) => (/^\d+$/.test(part) ? Number(part) : part.toLowerCase()))
+    : [];
+  return { major, minor, patch, prerelease, raw: trimmed };
+}
+
+/**
+ * Strict SemVer 2.0.0 comparator with prerelease precedence:
+ * e.g. 2.2.0-beta.0 < 2.2.0-beta.1 < 2.2.0-beta.10 < 2.2.0-rc.1 < 2.2.0 < 2.2.1
+ */
+export function compareSemVer(a: string, b: string): -1 | 0 | 1 {
+  const pa = parseSemVer(a);
+  const pb = parseSemVer(b);
+  if (!pa || !pb) {
+    throw new Error(`Invalid SemVer comparison: "${a}" vs "${b}"`);
+  }
+
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  // Release version ALWAYS has higher precedence than any prerelease
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+
+  const maxLen = Math.max(aPre.length, bPre.length);
+  for (let i = 0; i < maxLen; i++) {
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === undefined) return -1;
+    if (bi === undefined) return 1;
+    if (ai === bi) continue;
+
+    const aNum = typeof ai === 'number';
+    const bNum = typeof bi === 'number';
+    if (aNum && bNum) return ai < bi ? -1 : 1;
+    // SemVer 2.0.0: numeric identifiers always have lower precedence than non-numeric identifiers
+    if (aNum && !bNum) return -1;
+    if (!aNum && bNum) return 1;
+    return String(ai) < String(bi) ? -1 : 1;
+  }
+  return 0;
+}
+
+const SINGLE_SEGMENT_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const WINDOWS_RESERVED_BASENAME_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
+
+/**
+ * Prevents path traversal, alternate data streams, command injection, and Windows reserved filenames.
+ */
+export function isSafeSingleSegmentFileName(fileName: string): boolean {
+  const s = String(fileName || '');
+  if (!SINGLE_SEGMENT_FILENAME_RE.test(s)) return false;
+  if (s.includes('..') || s.includes('/') || s.includes('\\') || s.includes(':')) return false;
+  if (WINDOWS_RESERVED_BASENAME_RE.test(s)) return false;
+  return true;
+}
+
+/**
+ * Only allows HTTPS URLs (and optional http://127.0.0.1 or http://localhost for local test/intranet harnesses).
+ * Rejects file:, javascript:, ftp:, embedded credentials, and non-loopback HTTP.
+ */
+export function isAllowedUpdateUrl(urlStr: string, allowLoopbackHttp = true): boolean {
+  try {
+    const u = new URL(String(urlStr || '').trim());
+    if (u.username || u.password) return false;
+    if (u.protocol === 'https:') return Boolean(u.hostname);
+    if (
+      allowLoopbackHttp &&
+      u.protocol === 'http:' &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Cryptographically verifies an Ed25519 signature (Base64 encoded 64-byte raw signature)
+ * over the exact raw bytes of `update-manifest.json`.
+ */
+export function verifyManifestSignature(
+  rawManifestBytes: Buffer,
+  signatureBase64: string,
+  publicKeyPem?: string
+): boolean {
+  try {
+    const cleanB64 = String(signatureBase64 || '').replace(/\s+/g, '');
+    if (!cleanB64) return false;
+    const sigBuf = Buffer.from(cleanB64, 'base64');
+    if (sigBuf.length !== 64) return false;
+    const pem = getEffectiveUpdatePublicKeyPem(publicKeyPem);
+    return crypto.verify(null, rawManifestBytes, pem, sigBuf);
+  } catch {
+    return false;
+  }
+}
+
+function validateArtifact(art: unknown, allowLoopbackHttp: boolean, label: string): UpdateArtifact {
+  if (!art || typeof art !== 'object') {
+    throw new Error(`Invalid update artifact (${label})`);
+  }
+  const a = art as Record<string, unknown>;
+  const fileName = String(a.fileName ?? '');
+  if (!isSafeSingleSegmentFileName(fileName)) {
+    throw new Error(`Unsafe update fileName (${label}): ${fileName}`);
+  }
+  const size = Number(a.size);
+  if (!Number.isFinite(size) || size <= 0 || !Number.isInteger(size)) {
+    throw new Error(`Invalid update artifact size (${label})`);
+  }
+  const sha256 = String(a.sha256 ?? '').trim().toUpperCase();
+  if (!/^[A-F0-9]{64}$/.test(sha256)) {
+    throw new Error(`Invalid update artifact sha256 (${label})`);
+  }
+  if (!Array.isArray(a.urls) || a.urls.length === 0) {
+    throw new Error(`Missing download URLs (${label})`);
+  }
+  const urls: string[] = [];
+  for (const rawUrl of a.urls) {
+    const u = String(rawUrl ?? '').trim();
+    if (!isAllowedUpdateUrl(u, allowLoopbackHttp)) {
+      throw new Error(`Disallowed update download URL (${label}): ${u}`);
+    }
+    urls.push(u);
+  }
+  return { fileName, size, sha256, urls };
+}
+
+function validateChannelRelease(
+  rel: unknown,
+  allowLoopbackHttp: boolean,
+  channelName: string
+): UpdateChannelRelease {
+  if (!rel || typeof rel !== 'object') {
+    throw new Error(`Invalid channel release (${channelName})`);
+  }
+  const r = rel as Record<string, unknown>;
+  const version = String(r.version ?? '').trim();
+  if (!parseSemVer(version)) {
+    throw new Error(`Invalid SemVer in channel ${channelName}: ${version}`);
+  }
+  const displayVersion = String(r.displayVersion ?? version).trim() || version;
+  const pubDate = String(r.pubDate ?? '').trim() || new Date().toISOString();
+  const minRequiredVersion = r.minRequiredVersion ? String(r.minRequiredVersion).trim() : undefined;
+  if (minRequiredVersion && !parseSemVer(minRequiredVersion)) {
+    throw new Error(`Invalid minRequiredVersion in channel ${channelName}`);
+  }
+  const releaseNotesUrl = r.releaseNotesUrl ? String(r.releaseNotesUrl).trim() : undefined;
+  if (releaseNotesUrl && !isAllowedUpdateUrl(releaseNotesUrl, allowLoopbackHttp)) {
+    throw new Error(`Disallowed releaseNotesUrl in channel ${channelName}`);
+  }
+  const highlights = Array.isArray(r.highlights)
+    ? r.highlights.map((h) => String(h).trim()).filter(Boolean).slice(0, 20)
+    : [];
+  const changelogMarkdown = String(r.changelogMarkdown ?? '').slice(0, 32_000);
+
+  const rawArtifacts = (r.artifacts ?? {}) as Record<string, unknown>;
+  const artifacts: UpdateChannelRelease['artifacts'] = {};
+  for (const kind of ['nsis', 'portable_exe', 'portable_zip'] as const) {
+    if (rawArtifacts[kind]) {
+      artifacts[kind] = validateArtifact(rawArtifacts[kind], allowLoopbackHttp, `${channelName}.${kind}`);
+    }
+  }
+  if (Object.keys(artifacts).length === 0) {
+    throw new Error(`Channel ${channelName} has no valid artifacts`);
+  }
+
+  return {
+    version,
+    displayVersion,
+    pubDate,
+    minRequiredVersion,
+    forceUpdate: Boolean(r.forceUpdate),
+    releaseNotesUrl,
+    highlights,
+    changelogMarkdown,
+    artifacts,
+  };
+}
+
+/**
+ * Parses and strictly validates an already signature-verified `update-manifest.json` buffer.
+ */
+export function parseAndValidateManifest(
+  rawManifestBytes: Buffer,
+  allowLoopbackHttp = true
+): UpdateManifest {
+  const parsed = JSON.parse(rawManifestBytes.toString('utf8')) as Record<string, unknown>;
+  if (!parsed || parsed.schemaVersion !== 1 || !parsed.channels || typeof parsed.channels !== 'object') {
+    throw new Error('Unsupported update manifest schemaVersion');
+  }
+  const rawChannels = parsed.channels as Record<string, unknown>;
+  const channels: UpdateManifest['channels'] = {};
+  if (rawChannels.stable) {
+    channels.stable = validateChannelRelease(rawChannels.stable, allowLoopbackHttp, 'stable');
+  }
+  if (rawChannels.beta) {
+    channels.beta = validateChannelRelease(rawChannels.beta, allowLoopbackHttp, 'beta');
+  }
+  if (!channels.stable && !channels.beta) {
+    throw new Error('Update manifest contains neither stable nor beta channel');
+  }
+  return {
+    schemaVersion: 1,
+    generatedAt: String(parsed.generatedAt ?? new Date().toISOString()),
+    channels,
+  };
+}
+
+/**
+ * Selects the best target release for a user's channel:
+ * - `stable`: ONLY considers `channels.stable` (never pushes beta prereleases to stable users).
+ * - `beta`: considers BOTH `channels.beta` and `channels.stable` and picks whichever has higher SemVer.
+ */
+export function selectChannelRelease(
+  manifest: UpdateManifest,
+  channel: UpdateChannel
+): UpdateChannelRelease | null {
+  if (channel === 'stable') {
+    const stable = manifest.channels.stable ?? null;
+    if (!stable) return null;
+    const parsed = parseSemVer(stable.version);
+    if (!parsed || parsed.prerelease.length > 0) return null;
+    return stable;
+  }
+  const beta = manifest.channels.beta ?? null;
+  const stable = manifest.channels.stable ?? null;
+  if (beta && stable) {
+    return compareSemVer(stable.version, beta.version) > 0 ? stable : beta;
+  }
+  return beta ?? stable;
+}
+
+/**
+ * Streaming SHA-256 hash computation (constant memory regardless of installer size).
+ */
+export function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', (err) => reject(err));
+    stream.on('end', () => resolve(hash.digest('hex').toUpperCase()));
+  });
+}
+
+/**
+ * Timing-safe verification of a downloaded file's SHA-256 digest against the signed manifest.
+ */
+export async function verifyFileSha256(
+  filePath: string,
+  expectedSha256: string
+): Promise<{ ok: boolean; actual: string }> {
+  const actual = await computeFileSha256(filePath);
+  const expected = String(expectedSha256 || '').trim().toUpperCase();
+  if (actual.length !== 64 || expected.length !== 64) {
+    return { ok: false, actual };
+  }
+  const ok = crypto.timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expected, 'utf8'));
+  return { ok, actual };
+}

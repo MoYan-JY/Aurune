@@ -32,9 +32,12 @@ import type {
   SmtcTrackPayload,
   StageGatewaySettings,
   StageLiveStatePayload,
+  UpdateChannel,
+  UpdateSettings,
+  UserProfileSettings,
   VideoExportRequest,
 } from '@meloharbor/shared';
-import { APP_VERSION, LOCAL_PROTOCOL_SCHEME } from '@meloharbor/shared';
+import { APP_SEMVER, APP_VERSION, DEFAULT_UPDATE_SETTINGS, LOCAL_PROTOCOL_SCHEME } from '@meloharbor/shared';
 import {
   allowLocalFile,
   allowRootDirectory,
@@ -51,6 +54,22 @@ import { WallpaperModeController } from './wallpaper-mode.js';
 import { VideoExportController, saveFastMp4WithDurationFix } from './video-export.js';
 import { AudioTranscodeCache } from './transcode.js';
 import { MeloModManager } from './melomod-loader.js';
+import { MeloUpdaterController } from './updater.js';
+import {
+  cleanupPostUpdateArtifacts,
+  detectInstallFlavor,
+  parseUpdatedFromArgs,
+} from './updater-install.js';
+import {
+  MAX_AVATAR_BYTES,
+  clearManagedAvatars,
+  detectImageBufferFormat,
+  getManagedProfileDir,
+  sanitizeNickname,
+  sanitizeSignature,
+  saveManagedAvatarBuffer,
+  saveManagedAvatarDataUrl,
+} from './profile-storage.js';
 
 // Register privileged custom protocol BEFORE app.whenReady()
 protocol.registerSchemesAsPrivileged([
@@ -125,6 +144,8 @@ let wallpaperCtrl: WallpaperModeController;
 let videoExportCtrl: VideoExportController;
 let transcodeCache: AudioTranscodeCache;
 let meloModMgr: MeloModManager;
+let updaterCtrl: MeloUpdaterController;
+const updateLaunchArgs = parseUpdatedFromArgs(process.argv);
 let coreProc: UtilityProcess | null = null;
 let coreReadyPromise: Promise<void> | null = null;
 let mainWindow: BrowserWindow | null = null;
@@ -343,6 +364,7 @@ function spawnCoreService(): Promise<void> {
 async function initCoreService(): Promise<void> {
   const userDataDir = app.getPath('userData');
   allowRootDirectory(protocolPolicy, path.join(userDataDir, 'covers'));
+  allowRootDirectory(protocolPolicy, getManagedProfileDir(userDataDir));
   await callCore('init', {
     userDataDir,
     builtinAssetsDir,
@@ -1568,6 +1590,146 @@ function registerIpcHandlers(): void {
     }
     return res;
   });
+
+  // MeloUpdater (v2.2.0): Unified Online Check & One-Click Update
+  ipcMain.handle('updater:getState', () => updaterCtrl.getState());
+  ipcMain.handle(
+    'updater:check',
+    (_ev, options?: { manual?: boolean; channel?: UpdateChannel; feedUrls?: string[] }) =>
+      updaterCtrl.checkForUpdates(options)
+  );
+  ipcMain.handle('updater:download', () => updaterCtrl.downloadUpdate());
+  ipcMain.handle('updater:cancelDownload', () => updaterCtrl.cancelDownload());
+  ipcMain.handle('updater:installAndRestart', () => updaterCtrl.installAndRestart());
+  ipcMain.handle('updater:skipVersion', (_ev, version: string | null) =>
+    updaterCtrl.skipVersion(version)
+  );
+  ipcMain.handle('updater:updateSettings', (_ev, patch: Partial<UpdateSettings>) =>
+    updaterCtrl.updateSettings(patch)
+  );
+
+  // User Profile (v2.2.0): Custom Nickname, Signature & Managed Local Avatar
+  ipcMain.handle(
+    'profile:update',
+    async (_ev, patch: { nickname?: string; signature?: string }): Promise<UserProfileSettings> => {
+      const cur = await callCore<AppSettings>('settings:get');
+      const nextProfile: UserProfileSettings = {
+        ...cur.profile,
+        nickname:
+          patch.nickname !== undefined ? sanitizeNickname(patch.nickname) : cur.profile.nickname,
+        signature:
+          patch.signature !== undefined ? sanitizeSignature(patch.signature) : cur.profile.signature,
+        updatedAt: new Date().toISOString(),
+      };
+      const updated = await callCore<AppSettings>('settings:update', {
+        patch: { profile: nextProfile },
+      });
+      return updated.profile;
+    }
+  );
+
+  ipcMain.handle('profile:saveAvatarDataUrl', async (_ev, dataUrl: string) => {
+    const userDataDir = app.getPath('userData');
+    const saved = saveManagedAvatarDataUrl(userDataDir, dataUrl);
+    if (!saved.ok) {
+      const cur = await callCore<AppSettings>('settings:get');
+      return { ok: false, profile: cur.profile, avatarUrl: null, error: saved.error };
+    }
+    allowRootDirectory(protocolPolicy, getManagedProfileDir(userDataDir));
+    allowLocalFile(protocolPolicy, saved.filePath);
+    const cur = await callCore<AppSettings>('settings:get');
+    const nextProfile: UserProfileSettings = {
+      ...cur.profile,
+      avatarPath: saved.filePath,
+      updatedAt: new Date().toISOString(),
+    };
+    const updated = await callCore<AppSettings>('settings:update', {
+      patch: { profile: nextProfile },
+    });
+    const avatarUrl = buildLocalMediaUrl(saved.filePath, protocolPolicy.capabilityToken);
+    return { ok: true, profile: updated.profile, avatarUrl };
+  });
+
+  ipcMain.handle('profile:clearAvatar', async () => {
+    const userDataDir = app.getPath('userData');
+    clearManagedAvatars(userDataDir);
+    const cur = await callCore<AppSettings>('settings:get');
+    const nextProfile: UserProfileSettings = {
+      ...cur.profile,
+      avatarPath: null,
+      updatedAt: new Date().toISOString(),
+    };
+    const updated = await callCore<AppSettings>('settings:update', {
+      patch: { profile: nextProfile },
+    });
+    return { ok: true, profile: updated.profile };
+  });
+
+  ipcMain.handle('profile:importFromProvider', async (_ev, requestedProvider?: ProviderId) => {
+    const accounts = await callCore<ProviderAccountStatus[]>('provider:getAccounts');
+    const loggedIn = accounts.filter((a) => a.loggedIn);
+    const chosen = requestedProvider
+      ? loggedIn.find((a) => a.provider === requestedProvider) ?? loggedIn[0]
+      : loggedIn[0];
+
+    const cur = await callCore<AppSettings>('settings:get');
+    if (!chosen) {
+      return {
+        ok: false,
+        profile: cur.profile,
+        avatarUrl: cur.profile.avatarPath
+          ? buildLocalMediaUrl(cur.profile.avatarPath, protocolPolicy.capabilityToken)
+          : null,
+        message: '尚未登录任何音乐平台账号，请先在下方授权登录网易云/酷狗/QQ/汽水音乐',
+      };
+    }
+
+    let nextAvatarPath = cur.profile.avatarPath;
+    let importedAvatar = false;
+    if (chosen.avatarUrl && /^https?:\/\//i.test(chosen.avatarUrl)) {
+      try {
+        const res = await net.fetch(chosen.avatarUrl, { method: 'GET' });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          const fmt = buf.length > 0 && buf.length <= MAX_AVATAR_BYTES ? detectImageBufferFormat(buf) : null;
+          if (fmt) {
+            const userDataDir = app.getPath('userData');
+            const savedPath = saveManagedAvatarBuffer(userDataDir, buf, fmt.ext);
+            allowRootDirectory(protocolPolicy, getManagedProfileDir(userDataDir));
+            allowLocalFile(protocolPolicy, savedPath);
+            nextAvatarPath = savedPath;
+            importedAvatar = true;
+          }
+        }
+      } catch {
+        // Non-fatal: still import nickname even if avatar CDN fails
+      }
+    }
+
+    const importedNick = chosen.nickname ? sanitizeNickname(chosen.nickname) : cur.profile.nickname;
+    const nextProfile: UserProfileSettings = {
+      ...cur.profile,
+      nickname: importedNick || cur.profile.nickname,
+      avatarPath: nextAvatarPath,
+      updatedAt: new Date().toISOString(),
+    };
+    const updated = await callCore<AppSettings>('settings:update', {
+      patch: { profile: nextProfile },
+    });
+    const avatarUrl = updated.profile.avatarPath
+      ? buildLocalMediaUrl(updated.profile.avatarPath, protocolPolicy.capabilityToken)
+      : null;
+
+    return {
+      ok: true,
+      profile: updated.profile,
+      avatarUrl,
+      sourceProvider: chosen.provider,
+      message: importedAvatar
+        ? `已导入平台昵称与高清头像并安全托管至本地`
+        : `已导入平台昵称「${updated.profile.nickname || '默认'}」`,
+    };
+  });
 }
 
 function showAndFocusMainWindow(): void {
@@ -1800,6 +1962,80 @@ app.whenReady().then(async () => {
   await spawnCoreService();
   await initCoreService();
 
+  const currentSemVer =
+    app.isPackaged && /^\d+\.\d+\.\d+/.test(app.getVersion())
+      ? app.getVersion()
+      : APP_SEMVER;
+  const currentFlavor = detectInstallFlavor({
+    isPackaged: app.isPackaged,
+    execPath: process.execPath,
+    portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
+  });
+  const updatesCacheDir = path.join(app.getPath('userData'), 'updates');
+
+  updaterCtrl = new MeloUpdaterController({
+    currentVersion: currentSemVer,
+    currentDisplayVersion: APP_VERSION,
+    flavor: currentFlavor,
+    execPath: process.execPath,
+    portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
+    updatesDir: updatesCacheDir,
+    updatedFromVersion: updateLaunchArgs.updatedFrom,
+    fetchImpl: (input, init) => net.fetch(input, init),
+    getSettings: async () => {
+      const s = await callCore<AppSettings>('settings:get');
+      return { ...DEFAULT_UPDATE_SETTINGS, ...(s.desktop.updater ?? {}) };
+    },
+    saveSettings: async (patch) => {
+      const s = await callCore<AppSettings>('settings:get');
+      const nextUpdater: UpdateSettings = {
+        ...DEFAULT_UPDATE_SETTINGS,
+        ...(s.desktop.updater ?? {}),
+        ...patch,
+      };
+      await callCore('settings:update', {
+        patch: { desktop: { ...s.desktop, updater: nextUpdater } },
+      });
+      return nextUpdater;
+    },
+    onStateChange: (snapshot) => {
+      broadcastToMain('updater:state', snapshot);
+    },
+    onBeforeInstall: async () => {
+      // Mandatory safe teardown: Detach Win11 Wallpaper + close overlays + flush SQLite WAL + destroy Tray!
+      isQuitting = true;
+      closeAllAuxiliaryWindows();
+      if (sleepTimerHandle) {
+        clearTimeout(sleepTimerHandle);
+        sleepTimerHandle = null;
+      }
+      videoExportCtrl?.cancel();
+      wallpaperCtrl?.dispose();
+      hifiCtrl?.stop();
+      nativeCtrl?.dispose();
+      if (coreProc) {
+        quitShutdownDone = true;
+        const procToStop = coreProc;
+        await Promise.race([
+          callCore('shutdown').catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+        try {
+          procToStop.kill();
+        } catch {
+          // ignore
+        }
+        coreProc = null;
+      }
+    },
+    onQuitForInstall: () => {
+      isQuitting = true;
+      quitShutdownDone = true;
+      app.exit(0);
+    },
+  });
+  await updaterCtrl.syncInitialSettings();
+
   mainWindow = createMainWindow();
   nativeCtrl.setupTray();
   nativeCtrl.attachPowerMonitor();
@@ -1818,6 +2054,29 @@ app.whenReady().then(async () => {
         toggleTaskbarWidgetWindow(true);
       }
     });
+  }
+
+  // Post-update welcome cleanup (.bak + stale updates cache) after 3 seconds of healthy startup
+  if (updateLaunchArgs.updatedFrom || updateLaunchArgs.cleanupBak || updateLaunchArgs.cleanupTempDir) {
+    setTimeout(() => {
+      cleanupPostUpdateArtifacts({
+        updatesCacheDir: updateLaunchArgs.updatedFrom ? updatesCacheDir : null,
+        cleanupBak: updateLaunchArgs.cleanupBak,
+        cleanupTempDir: updateLaunchArgs.cleanupTempDir,
+      });
+    }, 3000);
+  }
+
+  // Unobtrusive silent background update check 8 seconds after cold startup
+  if (
+    settings.desktop.updater?.autoCheckOnStartup !== false &&
+    process.env.MELOHARBOR_SKIP_AUTO_UPDATE_CHECK !== '1'
+  ) {
+    setTimeout(() => {
+      if (!isQuitting) {
+        void updaterCtrl?.checkForUpdates({ manual: false });
+      }
+    }, 8000);
   }
 });
 }

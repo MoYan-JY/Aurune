@@ -180,6 +180,21 @@ const api: MeloHarborBridge = {
   meloModRemove: (modId) => ipcRenderer.invoke('melomod:remove', modId),
   meloModSetSafeMode: (safeMode) => ipcRenderer.invoke('melomod:setSafeMode', safeMode),
 
+  // MeloUpdater (v2.2.0)
+  updaterGetState: () => ipcRenderer.invoke('updater:getState'),
+  updaterCheck: (options) => ipcRenderer.invoke('updater:check', options),
+  updaterDownload: () => ipcRenderer.invoke('updater:download'),
+  updaterCancelDownload: () => ipcRenderer.invoke('updater:cancelDownload'),
+  updaterInstallAndRestart: () => ipcRenderer.invoke('updater:installAndRestart'),
+  updaterSkipVersion: (version) => ipcRenderer.invoke('updater:skipVersion', version),
+  updaterUpdateSettings: (patch) => ipcRenderer.invoke('updater:updateSettings', patch),
+
+  // User Profile (v2.2.0)
+  profileUpdate: (patch) => ipcRenderer.invoke('profile:update', patch),
+  profileSaveAvatarDataUrl: (dataUrl) => ipcRenderer.invoke('profile:saveAvatarDataUrl', dataUrl),
+  profileClearAvatar: () => ipcRenderer.invoke('profile:clearAvatar'),
+  profileImportFromProvider: (provider) => ipcRenderer.invoke('profile:importFromProvider', provider),
+
   onEvent: (channel, listener) => {
     let set = eventListeners.get(channel);
     if (!set) {
