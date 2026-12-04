@@ -400,12 +400,15 @@ export const App: React.FC = () => {
             borderRadius: isLightStageSurface ? 16 : 0,
             padding: isLightStageSurface ? '0 14px' : 0,
             background: isLightStageSurface
-              ? 'linear-gradient(180deg, rgba(16, 15, 20, 0.86) 0%, rgba(12, 12, 16, 0.80) 100%)'
+              ? 'linear-gradient(180deg, rgba(46, 42, 52, 0.42) 0%, rgba(28, 25, 34, 0.34) 100%)'
               : 'transparent',
-            backdropFilter: isLightStageSurface ? 'blur(18px) saturate(140%)' : 'none',
-            WebkitBackdropFilter: isLightStageSurface ? 'blur(18px) saturate(140%)' : 'none',
-            border: isLightStageSurface ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid transparent',
-            boxShadow: isLightStageSurface ? '0 10px 30px rgba(0, 0, 0, 0.24)' : 'none',
+            backdropFilter: isLightStageSurface ? 'blur(28px) saturate(180%)' : 'none',
+            WebkitBackdropFilter: isLightStageSurface ? 'blur(28px) saturate(180%)' : 'none',
+            border: isLightStageSurface ? '1px solid rgba(255, 255, 255, 0.32)' : '1px solid transparent',
+            boxShadow: isLightStageSurface
+              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 10px 28px rgba(0, 0, 0, 0.14)'
+              : 'none',
+            textShadow: isLightStageSurface ? '0 1px 6px rgba(0, 0, 0, 0.38)' : 'none',
             transition:
               'opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), background 240ms ease, border-color 240ms ease, box-shadow 240ms ease, padding 240ms ease',
           }}

@@ -119,11 +119,14 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
             const badgeText = `DIRECTOR CUT · ${actLabel}`;
             const badgeY = 82 + beat * 0.4;
             const textW = ctx.measureText(badgeText).width;
-            ctx.fillStyle = p.lightSurface ? 'rgba(20, 19, 24, 0.72)' : 'rgba(12, 12, 16, 0.56)';
+            ctx.fillStyle = p.lightSurface ? 'rgba(42, 38, 48, 0.44)' : 'rgba(18, 18, 24, 0.46)';
             ctx.beginPath();
             ctx.roundRect(26, badgeY - 12, textW + 20, 24, 999);
             ctx.fill();
-            ctx.fillStyle = p.lightSurface ? 'rgba(255, 250, 240, 0.92)' : 'rgba(245, 240, 230, 0.82)';
+            ctx.strokeStyle = p.lightSurface ? 'rgba(255, 255, 255, 0.34)' : 'rgba(255, 255, 255, 0.16)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = p.lightSurface ? 'rgba(255, 252, 246, 0.95)' : 'rgba(245, 240, 230, 0.88)';
             ctx.fillText(badgeText, 36, badgeY);
             ctx.restore();
           }
