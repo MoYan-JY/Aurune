@@ -52,7 +52,6 @@ export const UpdateModal: React.FC = () => {
     status,
     currentDisplayVersion,
     flavor,
-    channel,
     availableRelease,
     selectedArtifact,
     progress,
@@ -131,7 +130,7 @@ export const UpdateModal: React.FC = () => {
                   <span>·</span>
                   <span>{FLAVOR_LABEL[flavor]}</span>
                   <span>·</span>
-                  <span>{channel === 'beta' ? '公测通道 (Beta)' : '正式通道 (Stable)'}</span>
+                  <span>正式版（公开发布最新）</span>
                 </div>
               </div>
             </div>

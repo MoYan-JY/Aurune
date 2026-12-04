@@ -84,7 +84,7 @@ async function main() {
   const version = (opts.version || rootPkg.version || '2.2.0-beta.0').trim();
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${version.split('-')[0]}` : `v${version}`);
-  const channelArg = (opts.channel || (isPrerelease ? 'beta' : 'stable')).toLowerCase();
+  const channelArg = (opts.channel || 'stable').toLowerCase();
 
   if (!fs.existsSync(opts.releaseDir)) {
     throw new Error(`Release directory not found: ${opts.releaseDir}`);
@@ -163,15 +163,12 @@ async function main() {
 
   const channels = {};
   if (channelArg === 'both') {
-    channels.beta = channelRelease;
-    if (!isPrerelease) channels.stable = channelRelease;
-  } else if (channelArg === 'stable') {
-    if (isPrerelease) {
-      throw new Error(`Cannot publish prerelease version "${version}" to stable channel!`);
-    }
     channels.stable = channelRelease;
-  } else {
     channels.beta = channelRelease;
+  } else if (channelArg === 'beta') {
+    channels.beta = channelRelease;
+  } else {
+    channels.stable = channelRelease;
   }
 
   const manifest = {
