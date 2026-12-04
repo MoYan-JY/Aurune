@@ -55,7 +55,7 @@ export function collectAppPatchEntries(unpackedDir) {
         const full = path.join(curDir, item.name);
         if (item.isDirectory()) {
           walk(full, nextRel);
-        } else if (item.isFile()) {
+        } else if (item.isFile() && !item.name.endsWith('.map')) {
           addFile(nextRel);
         }
       }
