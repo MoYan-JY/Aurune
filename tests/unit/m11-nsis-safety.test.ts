@@ -54,7 +54,31 @@ class VirtualWindowsFS {
   }
 
   deleteFile(raw: string) {
-    this.files.delete(norm(raw).toLowerCase());
+    const n = norm(raw);
+    const low = n.toLowerCase();
+    // Exact NSIS non-recursive single-directory wildcard Delete semantics (e.g. index-*.js)
+    const lastSlash = low.lastIndexOf('\\');
+    const baseName = lastSlash >= 0 ? low.slice(lastSlash + 1) : low;
+    if (baseName.includes('*') || baseName.includes('?')) {
+      const dirPrefix = lastSlash >= 0 ? low.slice(0, lastSlash + 1) : '';
+      const regexStr =
+        '^' +
+        baseName
+          .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+          .replace(/\*/g, '[^\\\\]*')
+          .replace(/\?/g, '[^\\\\]') +
+        '$';
+      const re = new RegExp(regexStr, 'i');
+      for (const k of Array.from(this.files.keys())) {
+        if (!k.startsWith(dirPrefix)) continue;
+        const rel = k.slice(dirPrefix.length);
+        if (!rel.includes('\\') && re.test(rel)) {
+          this.files.delete(k);
+        }
+      }
+      return;
+    }
+    this.files.delete(low);
   }
 
   // Exact NSIS non-recursive RMDir semantics: deletes directory ONLY if completely empty!
@@ -207,6 +231,8 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
         expect(nsh).toContain(`RMDir "$INSTDIR\\${relDir}"`);
       }
       expect(nsh).toContain('Delete "$INSTDIR\\uninstallerIcon.ico"');
+      expect(nsh).toContain('Delete "$INSTDIR\\resources\\renderer\\assets\\index-*.js"');
+      expect(nsh).toContain('Delete "$INSTDIR\\resources\\renderer\\assets\\index-*.css"');
       expect(nsh).toContain('Delete "$INSTDIR\\${UNINSTALL_FILENAME}"');
       expect(nsh).toContain('RMDir "$INSTDIR"');
     }
@@ -223,6 +249,7 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
       silent?: boolean;
       cliD?: string;
       postInstallUserFiles?: string[];
+      simulateAppPatchHashSwap?: boolean;
       tamperedRegistryInstallDir?: string;
       expectAborted?: boolean;
     }) => {
@@ -269,6 +296,17 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
 
       const regKey = `${opts.installMode === 'all' ? 'HKLM' : 'HKCU'}\\Software\\APP_GUID\\InstallLocation`;
       env.reg.set(regKey, opts.tamperedRegistryInstallDir ?? instDir);
+
+      // Optional simulation of a future AppPatch delta update replacing hashed Vite renderer assets
+      if (opts.simulateAppPatchHashSwap) {
+        for (const rel of realAppFiles) {
+          if (/^resources\\renderer\\assets\\index-.*\.(js|css)$/i.test(rel)) {
+            env.deleteFile(`${instDir}\\${rel}`);
+          }
+        }
+        env.writeFile(`${instDir}\\resources\\renderer\\assets\\index-FUTURE99.js`);
+        env.writeFile(`${instDir}\\resources\\renderer\\assets\\index-FUTURE88.css`);
+      }
 
       // Optional user files placed inside $INSTDIR after installation
       if (opts.postInstallUserFiles) {
@@ -372,6 +410,21 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
       name: '12. Tampered Registry -> D:\\Software',
       tamperedRegistryInstallDir: 'D:\\Software',
       expectAborted: true,
+    });
+
+    // 13. Post-AppPatch delta update -> new hashed renderer JS/CSS cleanly removed & $INSTDIR fully emptied!
+    runScenario({
+      name: '13. Post-AppPatch hashed renderer bundle clean uninstall',
+      userPickedDir: 'D:\\Software',
+      simulateAppPatchHashSwap: true,
+    });
+
+    // 14. Post-AppPatch + user file inside resources\renderer\assets -> new hashed JS/CSS removed, user FLAC 100% preserved!
+    runScenario({
+      name: '14. Post-AppPatch + user file inside renderer assets preserved',
+      userPickedDir: 'D:\\Software',
+      simulateAppPatchHashSwap: true,
+      postInstallUserFiles: ['D:\\Software\\MeloHarbor\\resources\\renderer\\assets\\用户珍藏.flac'],
     });
   });
 });
