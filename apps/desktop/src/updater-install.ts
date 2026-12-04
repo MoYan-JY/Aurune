@@ -211,9 +211,11 @@ export function buildNsisUpgradeWatchdogScript(opts: NsisWatchdogOptions): strin
   const launchLit = escapePsSingleQuoted(opts.launchExePath);
   const oldVerLit = escapePsSingleQuoted(opts.oldVersion);
 
+  // NSIS requires `/D=<path>` to be the LAST argument and UNQUOTED (even if path contains spaces).
+  // Passing a single raw argument string to Start-Process prevents PowerShell from quoting `/D=...`.
   const argExpr = opts.silent
-    ? `@('/S', "/D=$installDir")`
-    : `@("/D=$installDir")`;
+    ? `"/S /D=$installDir"`
+    : `"/D=$installDir"`;
 
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -228,12 +230,15 @@ export function buildNsisUpgradeWatchdogScript(opts: NsisWatchdogOptions): strin
     '  Start-Sleep -Milliseconds 200',
     '}',
     '',
+    'Start-Sleep -Milliseconds 400',
+    '',
     `$setupArgs = ${argExpr}`,
     '$proc = Start-Process -FilePath $setupExe -ArgumentList $setupArgs -PassThru',
     '$proc.WaitForExit()',
     'if (Test-Path -LiteralPath $launchExe) {',
     '  Start-Process -FilePath $launchExe -ArgumentList @("--updated-from=$oldVer")',
     '}',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '',
   ].join('\r\n');
@@ -545,19 +550,60 @@ export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
 }
 
 export function launchDetachedPowerShellScript(scriptContent: string, scriptPrefix: string): string {
+  const rawFs = getRawFs();
   const scriptPath = path.join(os.tmpdir(), `${scriptPrefix}-${Date.now()}-${process.pid}.ps1`);
+  const vbsPath = `${scriptPath}.vbs`;
+  // Ensure the sibling .vbs launcher is also self-cleaned when the script completes.
+  const scriptWithVbsCleanup = scriptContent.includes('.vbs')
+    ? scriptContent
+    : `${scriptContent}\r\nRemove-Item -LiteralPath ${escapePsSingleQuoted(vbsPath)} -Force -ErrorAction SilentlyContinue\r\n`;
   // UTF-8 BOM ensures Windows PowerShell 5.1 parses Chinese paths cleanly!
-  fs.writeFileSync(scriptPath, `\uFEFF${scriptContent}`, 'utf8');
-  const child = spawn(
-    'powershell.exe',
-    ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-    {
+  rawFs.writeFileSync(scriptPath, `\uFEFF${scriptWithVbsCleanup}`, 'utf8');
+
+  // CRITICAL WINDOWS 10/11 FIX:
+  // Directly calling Node `spawn('powershell.exe', ..., { detached: true, stdio: 'ignore' })` creates a
+  // console-less DETACHED_PROCESS where Windows PowerShell 5.1 silently exits before executing line 1.
+  // Launching via Windows' native GUI host `wscript.exe` (`WScript.Shell.Run ..., 0, False`) allocates a
+  // proper hidden console host with ZERO visible black window flash, survives immediate `app.exit(0)`,
+  // and handles Chinese paths cleanly via UTF-16LE BOM encoding!
+  const psCommand = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${scriptPath.replace(/"/g, '""')}"`;
+  const vbsBody = `CreateObject("WScript.Shell").Run "${psCommand.replace(/"/g, '""')}", 0, False\r\n`;
+  rawFs.writeFileSync(vbsPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbsBody, 'utf16le')]));
+
+  try {
+    const child = spawn('wscript.exe', ['//B', '//Nologo', vbsPath], {
       detached: true,
       stdio: 'ignore',
       windowsHide: true,
-    }
-  );
-  child.unref();
+    });
+    child.unref();
+  } catch {
+    // Fallback if wscript.exe is disabled by enterprise policy
+    const fallback = spawn(
+      'cmd.exe',
+      [
+        '/c',
+        'start',
+        '""',
+        '/min',
+        'powershell.exe',
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }
+    );
+    fallback.unref();
+  }
   return scriptPath;
 }
 
