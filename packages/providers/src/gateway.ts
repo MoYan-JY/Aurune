@@ -4,6 +4,7 @@
 import {
   type NavidromeConnectionStatus,
   type ParsedLyrics,
+  type PlayableAlternativesResult,
   type Playlist,
   type ProviderAccountStatus,
   type ProviderCooldownStatus,
@@ -19,7 +20,7 @@ import { QQMusicProvider } from './qq.js';
 import { QishuiMusicProvider } from './qishui.js';
 import { NavidromeMusicProvider } from './navidrome.js';
 import { isTransientProviderError, ProviderCooldownManager, type ProviderRequestKind } from './cooldown.js';
-import { findCrossSourceCounterpart } from './counterparts.js';
+import { findCrossSourceCounterpart, findPlayableAlternatives } from './counterparts.js';
 import { runProviderDiagnostics } from './diagnostics.js';
 
 export const PROVIDER_PRIORITY_ORDER: ProviderId[] = ['netease', 'kugou', 'qq', 'qishui'];
@@ -488,6 +489,64 @@ export class ProviderGateway {
     }
 
     return res;
+  }
+
+  public async findPlayableAlternatives(trackId: string): Promise<PlayableAlternativesResult> {
+    const track = this.store.getTrackById(trackId);
+    if (!track) {
+      return {
+        sourceTrack: {
+          trackId,
+          source: 'netease',
+          nativeId: trackId,
+          filePath: null,
+          contentFingerprint: null,
+          dedupeKey: trackId,
+          title: '未知曲目',
+          artist: '未知歌手',
+          album: '',
+          discNumber: 1,
+          trackNumber: 1,
+          durationMs: 0,
+          audioSpec: { codec: 'UNKNOWN', bitrate: 0, sampleRate: 0, bitDepth: 16, lossless: false },
+          coverCacheKey: null,
+          lyricRef: null,
+          playability: 'unavailable',
+          playabilityReason: '曲目不存在',
+          isFavorite: false,
+          addedAt: new Date().toISOString(),
+        },
+        sourceProviderName: '未知平台',
+        searchedSources: [],
+        candidates: [],
+      };
+    }
+
+    const sourceProviderId: ProviderId =
+      track.source !== 'local' && this.providers.has(track.source as ProviderId)
+        ? (track.source as ProviderId)
+        : this.priorityOrder[0] || 'netease';
+
+    const authorized = await this.getAuthorizedProviders();
+    // Ensure VIP status cache is hydrated for authorized providers when not yet checked
+    await Promise.all(
+      authorized
+        .filter((pid) => !this.accountCache.has(pid))
+        .map((pid) => this.checkSession(pid).catch(() => null))
+    );
+
+    return findPlayableAlternatives({
+      track,
+      sourceProviderId,
+      authorizedProviders: authorized,
+      getProvider: (id) => this.providers.get(id),
+      vault: this.vault,
+      cooldowns: this.cooldowns,
+      listLibraryTracks: this.store.listTracks ? (f) => this.store.listTracks!(f) : undefined,
+      upsertTrack: (raw) => this.store.upsertTrack(raw),
+      isVipProvider: (id) => Boolean(this.accountCache.get(id)?.isVip),
+      priorityOrder: this.priorityOrder,
+    });
   }
 
   public async fetchLyrics(trackId: string): Promise<ParsedLyrics | null> {
