@@ -3,6 +3,7 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import type {
   UpdateAppPatchArtifact,
   UpdateArtifact,
@@ -393,13 +394,44 @@ export function selectChannelRelease(
   return beta ?? stable;
 }
 
+let rawFsInstance: typeof fs | null = null;
+
 /**
- * Streaming SHA-256 hash computation (constant memory regardless of installer size).
+ * Returns raw OS filesystem bindings that bypass Electron's `.asar` virtual-directory monkey-patch.
+ * Inside packaged Electron, standard `node:fs` treats any path ending in `.asar` as a virtual archive
+ * directory (causing `fs.createReadStream('.../app.asar')` and `fs.rmSync(tempDir)` to throw ENOENT).
+ * Using Electron's built-in `original-fs` (falling back to `node:fs` in plain Node/Vitest) guarantees
+ * reliable raw binary hashing, extraction verification, and temp cleanup for `.asar` files.
+ */
+export function getRawFs(): typeof fs {
+  if (rawFsInstance) return rawFsInstance;
+  try {
+    if (process.versions?.electron) {
+      const req =
+        typeof require === 'function'
+          ? require
+          : createRequire(import.meta.url);
+      const origFs = req('original-fs') as typeof fs | undefined;
+      if (origFs && typeof origFs.createReadStream === 'function') {
+        rawFsInstance = origFs;
+        return rawFsInstance;
+      }
+    }
+  } catch {
+    // Fallback to standard node:fs outside Electron
+  }
+  rawFsInstance = fs;
+  return rawFsInstance;
+}
+
+/**
+ * Streaming SHA-256 hash computation (constant memory regardless of installer size;
+ * uses `original-fs` in Electron so `.asar` files are hashed as raw binary files).
  */
 export function computeFileSha256(filePath: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const hash = crypto.createHash('sha256');
-    const stream = fs.createReadStream(filePath);
+    const stream = getRawFs().createReadStream(filePath);
     stream.on('data', (chunk) => hash.update(chunk));
     stream.on('error', (err) => reject(err));
     stream.on('end', () => resolve(hash.digest('hex').toUpperCase()));
