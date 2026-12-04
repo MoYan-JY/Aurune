@@ -22,14 +22,14 @@ varying float vPointSize;
 void main() {
   vec3 pos = position;
 
-  // Balanced, musical breathing ripple (moderate rhythm responsiveness; disabled in Cover Relief mode)
+  // Balanced, musical breathing ripple (moderate-lively rhythm responsiveness; disabled in Cover Relief mode)
   float radialLen = length(pos);
   if (uCoverMode < 0.5 && radialLen > 0.05) {
-    float ripple = sin(radialLen * 0.64 - uTime * (0.85 + uEnergy * 0.42) + aPhase * 0.5);
-    float sway = cos(uTime * (0.56 + uEnergy * 0.30) + aPhase);
+    float ripple = sin(radialLen * 0.66 - uTime * (0.94 + uEnergy * 0.50) + aPhase * 0.5);
+    float sway = cos(uTime * (0.62 + uEnergy * 0.36) + aPhase);
     vec3 dir = pos / radialLen;
-    pos += dir * ripple * (uBass * 0.105 + uEnergy * 0.045);
-    pos.y += sway * (0.022 + uEnergy * 0.05 + uBass * 0.042);
+    pos += dir * ripple * (uBass * 0.15 + uEnergy * 0.065);
+    pos.y += sway * (0.028 + uEnergy * 0.068 + uBass * 0.058);
   }
 
   float sDist = distance(pos, uShockOrigin);
@@ -41,10 +41,10 @@ void main() {
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float depthScale = 290.0 / max(1.6, -mvPosition.z);
   // Gentle slow shimmer only; small particles stay rock-steady (never rapid strobing)
-  float twinkleSpeed = 0.42 + uEnergy * 0.22;
-  float twinkle = mix(0.88 + (0.12 + uBass * 0.06) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
-  float baseMul = mix(1.0 + uBass * 0.22 + uEnergy * 0.11, 1.55 + uBass * 0.05, uCoverMode);
-  float size = aSize * (baseMul + sWave * 0.82) * twinkle;
+  float twinkleSpeed = 0.44 + uEnergy * 0.24;
+  float twinkle = mix(0.88 + (0.12 + uBass * 0.07) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
+  float baseMul = mix(1.0 + uBass * 0.30 + uEnergy * 0.14, 1.55 + uBass * 0.06, uCoverMode);
+  float size = aSize * (baseMul + sWave * 0.85) * twinkle;
 
   // Energy-preserving sub-pixel anti-aliasing: clamp minimum point diameter >= 2.8px
   // and compensate perceived smallness via smooth area-weighted alpha fade (eliminates small-particle flicker!)
@@ -57,11 +57,11 @@ void main() {
   gl_PointSize = finalPointPx;
   gl_Position = projectionMatrix * mvPosition;
 
-  float rhythmTint = clamp(sWave * 0.78 + uBass * 0.18 + uEnergy * 0.10, 0.0, 0.9);
+  float rhythmTint = clamp(sWave * 0.78 + uBass * 0.24 + uEnergy * 0.13, 0.0, 0.92);
   vColor = mix(aColor, vec3(1.0, 0.96, 0.86), mix(rhythmTint, clamp(sWave * 0.78, 0.0, 0.9), uCoverMode));
   float depthFade = smoothstep(56.0, 4.5, -mvPosition.z);
-  vAlpha = mix(clamp((0.52 + 0.48 * twinkle + uBass * 0.08) * depthFade * areaFade, 0.10, 0.98), 0.96, uCoverMode);
-  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.22 + uEnergy * 0.13), 0.0, 1.0);
+  vAlpha = mix(clamp((0.52 + 0.48 * twinkle + uBass * 0.11) * depthFade * areaFade, 0.10, 0.98), 0.96, uCoverMode);
+  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.28 + uEnergy * 0.16), 0.0, 1.0);
   vCoverMode = uCoverMode;
   vPointSize = finalPointPx;
 }
