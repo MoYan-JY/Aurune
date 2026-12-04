@@ -88,10 +88,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
       if (res.saved && res.lyrics) {
         usePlayerStore.setState({ lyrics: res.lyrics });
         pushToast(res.message, 'success');
-        if (
-          usePlayerStore.getState().settings.visual.showTranslation &&
-          !res.lyrics.lines.some((l) => Boolean(l.translation?.trim()))
-        ) {
+        if (usePlayerStore.getState().settings.visual.showTranslation) {
           void translateCurrentTrackLyrics({ silent: true });
         }
       } else {
