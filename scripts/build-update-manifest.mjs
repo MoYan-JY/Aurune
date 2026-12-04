@@ -1,0 +1,208 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+
+/**
+ * Scans `release/` for the 3 Windows artifacts (NSIS Setup, Portable EXE, Portable ZIP),
+ * computes exact byte sizes + SHA-256 digests, builds `update-manifest.json`,
+ * and signs the raw bytes with an Ed25519 private key -> `update-manifest.sig`.
+ *
+ * Usage:
+ *   node scripts/build-update-manifest.mjs \
+ *     --base-urls "https://releases.meloharbor.cn/v2.2.0,https://github.com/MoYan-Studio/MeloHarbor-Next/releases/download/v2.2.0" \
+ *     --private-key-file C:\SecureKeys\meloharbor-update-private.pem \
+ *     --channel beta
+ */
+function parseArgs(argv) {
+  const opts = {
+    releaseDir: path.join(rootDir, 'release'),
+    outDir: path.join(rootDir, 'release'),
+    baseUrls: [
+      'https://releases.meloharbor.cn/latest',
+      'https://github.com/MoYan-Studio/MeloHarbor-Next/releases/latest/download',
+    ],
+    highlights: [],
+    forceUpdate: false,
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const next = () => argv[++i];
+    if (a === '--release-dir') opts.releaseDir = path.resolve(next());
+    else if (a === '--out-dir') opts.outDir = path.resolve(next());
+    else if (a === '--version') opts.version = next();
+    else if (a === '--display-version') opts.displayVersion = next();
+    else if (a === '--channel') opts.channel = next();
+    else if (a === '--base-urls') {
+      opts.baseUrls = next()
+        .split(',')
+        .map((s) => s.trim().replace(/\/+$/, ''))
+        .filter(Boolean);
+    } else if (a === '--notes') opts.notesPath = path.resolve(next());
+    else if (a === '--highlights') {
+      opts.highlights = next()
+        .split(';')
+        .map((s) => s.trim())
+        .filter(Boolean);
+    } else if (a === '--release-notes-url') opts.releaseNotesUrl = next();
+    else if (a === '--private-key-file') opts.privateKeyFile = path.resolve(next());
+    else if (a === '--force-update') opts.forceUpdate = true;
+  }
+  return opts;
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(hash.digest('hex').toUpperCase()));
+  });
+}
+
+function findLatestMatching(dir, predicate) {
+  const entries = fs
+    .readdirSync(dir)
+    .filter((name) => predicate(name))
+    .map((name) => {
+      const full = path.join(dir, name);
+      const st = fs.statSync(full);
+      return { name, full, size: st.size, mtimeMs: st.mtimeMs };
+    })
+    .filter((x) => x.size > 0)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return entries[0] ?? null;
+}
+
+async function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+  const version = (opts.version || rootPkg.version || '2.2.0-beta.0').trim();
+  const isPrerelease = version.includes('-');
+  const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${version.split('-')[0]}` : `v${version}`);
+  const channelArg = (opts.channel || (isPrerelease ? 'beta' : 'stable')).toLowerCase();
+
+  if (!fs.existsSync(opts.releaseDir)) {
+    throw new Error(`Release directory not found: ${opts.releaseDir}`);
+  }
+
+  let privateKeyPem = '';
+  if (opts.privateKeyFile) {
+    privateKeyPem = fs.readFileSync(opts.privateKeyFile, 'utf8').trim();
+  } else if (process.env.MELOHARBOR_UPDATE_PRIVATE_KEY) {
+    privateKeyPem = process.env.MELOHARBOR_UPDATE_PRIVATE_KEY.trim().replace(/\\n/g, '\n');
+  }
+  if (!privateKeyPem) {
+    throw new Error(
+      'Missing Ed25519 private key! Provide --private-key-file <path> or set MELOHARBOR_UPDATE_PRIVATE_KEY.'
+    );
+  }
+
+  // Prefer artifacts matching current version tag if present, else newest matching in releaseDir
+  const verCore = version.split('-')[0];
+  const pickArtifact = (rePrimary, reFallback) =>
+    findLatestMatching(opts.releaseDir, (n) => rePrimary.test(n) && n.includes(verCore)) ||
+    findLatestMatching(opts.releaseDir, (n) => reFallback.test(n));
+
+  const nsis = pickArtifact(/^MeloHarbor-Setup-.*\.exe$/i, /^MeloHarbor-Setup-.*\.exe$/i);
+  const portableExe = pickArtifact(/^MeloHarbor-.*-Portable\.exe$/i, /^MeloHarbor-.*-Portable\.exe$/i);
+  const portableZip = pickArtifact(/^MeloHarbor-.*-Windows-Portable\.zip$/i, /^MeloHarbor-.*-Windows-Portable\.zip$/i);
+
+  const artifacts = {};
+  for (const [kind, item] of [
+    ['nsis', nsis],
+    ['portable_exe', portableExe],
+    ['portable_zip', portableZip],
+  ]) {
+    if (!item) continue;
+    const sha256 = await sha256File(item.full);
+    artifacts[kind] = {
+      fileName: item.name,
+      size: item.size,
+      sha256,
+      urls: opts.baseUrls.map((base) => `${base}/${encodeURIComponent(item.name)}`),
+    };
+    console.log(`[manifest] ${kind}: ${item.name} (${(item.size / 1024 / 1024).toFixed(2)} MB) SHA256=${sha256.slice(0, 16)}...`);
+  }
+
+  if (Object.keys(artifacts).length === 0) {
+    throw new Error(`No MeloHarbor release artifacts found in ${opts.releaseDir}. Run pnpm pack:win first.`);
+  }
+
+  let changelogMarkdown = '';
+  if (opts.notesPath && fs.existsSync(opts.notesPath)) {
+    changelogMarkdown = fs.readFileSync(opts.notesPath, 'utf8').trim();
+  }
+  const highlights =
+    opts.highlights.length > 0
+      ? opts.highlights
+      : [
+          '内置 MeloUpdater 自研在线更新引擎（Ed25519 数字签名 + SHA-256 校验 + HTTP 206 断点续传）',
+          '「我的」支持自定义昵称、签名与 1:1 圆形裁剪本地托管头像',
+          '支持纯外语与中英/中日/中韩混合歌词原译一体双语显示',
+        ];
+  if (!changelogMarkdown) {
+    changelogMarkdown = `## ${displayVersion} 更新内容\n` + highlights.map((h) => `- ${h}`).join('\n');
+  }
+
+  const channelRelease = {
+    version,
+    displayVersion,
+    pubDate: new Date().toISOString(),
+    minRequiredVersion: '1.0.0',
+    forceUpdate: Boolean(opts.forceUpdate),
+    releaseNotesUrl: opts.releaseNotesUrl || undefined,
+    highlights,
+    changelogMarkdown,
+    artifacts,
+  };
+
+  const channels = {};
+  if (channelArg === 'both') {
+    channels.beta = channelRelease;
+    if (!isPrerelease) channels.stable = channelRelease;
+  } else if (channelArg === 'stable') {
+    if (isPrerelease) {
+      throw new Error(`Cannot publish prerelease version "${version}" to stable channel!`);
+    }
+    channels.stable = channelRelease;
+  } else {
+    channels.beta = channelRelease;
+  }
+
+  const manifest = {
+    schemaVersion: 1,
+    generatedAt: new Date().toISOString(),
+    channels,
+  };
+
+  const rawManifestBytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
+  const signatureBuf = crypto.sign(null, rawManifestBytes, privateKeyPem);
+  const signatureB64 = signatureBuf.toString('base64');
+
+  // Immediate self-verification against derived public key
+  const derivedPub = crypto.createPublicKey(privateKeyPem);
+  const verified = crypto.verify(null, rawManifestBytes, derivedPub, signatureBuf);
+  if (!verified) {
+    throw new Error('Ed25519 self-verification failed!');
+  }
+
+  fs.mkdirSync(opts.outDir, { recursive: true });
+  const manifestPath = path.join(opts.outDir, 'update-manifest.json');
+  const sigPath = path.join(opts.outDir, 'update-manifest.sig');
+  fs.writeFileSync(manifestPath, rawManifestBytes);
+  fs.writeFileSync(sigPath, `${signatureB64}\n`, 'utf8');
+
+  console.log(`[manifest] Written & Ed25519 self-verified:`);
+  console.log(`  - ${manifestPath}`);
+  console.log(`  - ${sigPath}`);
+}
+
+main().catch((err) => {
+  console.error('[manifest] ERROR:', err instanceof Error ? err.message : err);
+  process.exit(1);
+});

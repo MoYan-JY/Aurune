@@ -19,6 +19,7 @@ import { ImmersiveAudioPopover } from './components/ImmersiveAudioPopover';
 import { SongNotesModal } from './components/SongNotesModal';
 import { HarborWrappedModal } from './components/HarborWrappedModal';
 import { BatchEnrichModal } from './components/BatchEnrichModal';
+import { UpdateModal } from './components/UpdateModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -67,6 +68,13 @@ export const App: React.FC = () => {
   const songNotesModalOpen = usePlayerStore((s) => s.songNotesModalOpen);
   const wrappedModalOpen = usePlayerStore((s) => s.wrappedModalOpen);
   const batchEnrichModalOpen = usePlayerStore((s) => s.batchEnrichModalOpen);
+  const updateModalOpen = usePlayerStore((s) => s.updateModalOpen);
+  const updateBannerDismissed = usePlayerStore((s) => s.updateBannerDismissed);
+  const updaterState = usePlayerStore((s) => s.updaterState);
+  const userProfile = usePlayerStore((s) => s.settings.profile);
+  const userAvatarUrl = usePlayerStore((s) => s.userAvatarUrl);
+  const setUpdateModalOpen = usePlayerStore((s) => s.setUpdateModalOpen);
+  const dismissUpdateBanner = usePlayerStore((s) => s.dismissUpdateBanner);
   const hifiStatus = usePlayerStore((s) => s.hifiStatus);
   const wallpaperActive = usePlayerStore((s) => Boolean(s.wallpaperStatus?.active));
   const stageChromeStyle = usePlayerStore((s) => s.settings.visual.stageChromeStyle || 'classic_bar');
@@ -225,6 +233,7 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (commandBarOpen) setCommandBarOpen(false);
+        else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
         else if (songNotesModalOpen) closeSongNotesModal();
         else if (wrappedModalOpen) setWrappedModalOpen(false);
         else if (batchEnrichModalOpen) setBatchEnrichModalOpen(false);
@@ -466,16 +475,65 @@ export const App: React.FC = () => {
               data-testid="nav-me-center"
               className={`mh-btn ${mePanelOpen ? 'mh-btn-active' : ''}`}
               style={{
+                position: 'relative',
                 fontSize: 12,
-                padding: '6px 12px',
+                padding: userAvatarUrl ? '4px 12px 4px 6px' : '6px 12px',
                 borderRadius: 999,
                 color: 'var(--mh-accent-soft)',
                 borderColor: 'rgba(var(--mh-accent-rgb), 0.38)',
+                maxWidth: 156,
               }}
               onClick={() => setMePanelOpen(!mePanelOpen)}
               title="我的 · 个人中心、主题调色与全部设置"
             >
-              <User size={13} color="var(--mh-accent)" /> 我的
+              {userAvatarUrl ? (
+                <img
+                  data-testid="nav-me-avatar"
+                  src={userAvatarUrl}
+                  alt={userProfile?.nickname || '头像'}
+                  style={{
+                    width: 20,
+                    height: 20,
+                    borderRadius: '50%',
+                    objectFit: 'cover',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.6)',
+                    flexShrink: 0,
+                  }}
+                />
+              ) : (
+                <User size={13} color="var(--mh-accent)" />
+              )}
+              <span
+                data-testid="nav-me-nickname"
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  maxWidth: 96,
+                }}
+              >
+                {userProfile?.nickname
+                  ? Array.from(userProfile.nickname).length > 8
+                    ? `${Array.from(userProfile.nickname).slice(0, 8).join('')}…`
+                    : userProfile.nickname
+                  : '我的'}
+              </span>
+              {(updaterState?.status === 'available' || updaterState?.status === 'ready_to_install') && (
+                <span
+                  data-testid="updater-nav-dot"
+                  title={`发现新版本 ${updaterState.availableRelease?.displayVersion ?? ''}`}
+                  style={{
+                    position: 'absolute',
+                    top: 2,
+                    right: 3,
+                    width: 7,
+                    height: 7,
+                    borderRadius: '50%',
+                    background: 'var(--mh-accent)',
+                    boxShadow: '0 0 8px var(--mh-accent)',
+                  }}
+                />
+              )}
             </button>
             <button
               className="mh-btn mh-btn-ghost"
@@ -557,7 +615,63 @@ export const App: React.FC = () => {
       <SongNotesModal />
       <HarborWrappedModal />
       <BatchEnrichModal />
+      <UpdateModal />
       <PerformanceHud />
+
+      {/* Unobtrusive Non-Modal Update Pill Banner (Never interrupts listening) */}
+      {!wallpaperActive &&
+        !updateBannerDismissed &&
+        !updateModalOpen &&
+        updaterState?.availableRelease &&
+        (updaterState.status === 'available' || updaterState.status === 'ready_to_install') && (
+          <div
+            data-testid="updater-toast-banner"
+            style={{
+              position: 'fixed',
+              bottom: 102,
+              right: 26,
+              zIndex: 72,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 10,
+              padding: '8px 12px 8px 14px',
+              borderRadius: 999,
+              background: 'linear-gradient(155deg, rgba(255,255,255,0.10), rgba(10,8,6,0.78))',
+              backdropFilter: 'blur(18px) saturate(145%)',
+              WebkitBackdropFilter: 'blur(18px) saturate(145%)',
+              border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
+              boxShadow: '0 16px 40px rgba(0, 0, 0, 0.55)',
+              color: '#fffdf8',
+              fontSize: 12,
+              pointerEvents: 'auto',
+            }}
+          >
+            <Sparkles size={14} color="var(--mh-accent)" />
+            <span>
+              {updaterState.status === 'ready_to_install'
+                ? `新版本 ${updaterState.availableRelease.displayVersion} 已就绪`
+                : `发现新版本 ${updaterState.availableRelease.displayVersion}`}
+            </span>
+            <button
+              data-testid="updater-banner-open-btn"
+              className="mh-btn mh-btn-gold"
+              style={{ fontSize: 11, padding: '3px 10px', borderRadius: 999 }}
+              onClick={() => setUpdateModalOpen(true)}
+            >
+              查看详情
+            </button>
+            {!updaterState.availableRelease.forceUpdate && (
+              <button
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 2 }}
+                onClick={dismissUpdateBanner}
+                title="稍后提醒"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        )}
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}
       <div

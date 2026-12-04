@@ -33,6 +33,9 @@ import type {
   Track,
   TrackBeatGrid,
   TrackMoodTheme,
+  UpdateChannel,
+  UpdateSettings,
+  UpdateStateSnapshot,
   VisualSettings,
   WallpaperEngineItem,
   WallpaperRuntimeStatus,
@@ -165,6 +168,12 @@ interface PlayerStoreState {
   toasts: ToastNotice[];
   activeVideoElementRef: HTMLVideoElement | null;
 
+  // MeloUpdater & User Profile (v2.2.0)
+  updaterState: UpdateStateSnapshot | null;
+  updateModalOpen: boolean;
+  updateBannerDismissed: boolean;
+  userAvatarUrl: string | null;
+
   // Actions
   bootstrap: () => Promise<void>;
   navigate: (page: PageId) => void;
@@ -266,6 +275,26 @@ interface PlayerStoreState {
   runProviderDiagnostics: () => Promise<ProviderDiagnosticReport>;
   markOnboardingSeen: (key: OnboardingGuideKey) => Promise<void>;
   resetOnboardingGuides: () => Promise<void>;
+
+  // MeloUpdater & User Profile (v2.2.0)
+  setUpdateModalOpen: (open: boolean) => void;
+  dismissUpdateBanner: () => void;
+  refreshUpdaterState: () => Promise<void>;
+  checkForUpdates: (options?: {
+    manual?: boolean;
+    channel?: UpdateChannel;
+    feedUrls?: string[];
+  }) => Promise<UpdateStateSnapshot>;
+  downloadUpdate: () => Promise<void>;
+  cancelUpdateDownload: () => Promise<void>;
+  installUpdateAndRestart: () => Promise<void>;
+  skipAvailableUpdate: () => Promise<void>;
+  updateUpdaterSettings: (patch: Partial<UpdateSettings>) => Promise<void>;
+
+  updateUserProfile: (patch: { nickname?: string; signature?: string }) => Promise<void>;
+  saveUserAvatarDataUrl: (dataUrl: string) => Promise<boolean>;
+  clearUserAvatar: () => Promise<void>;
+  importProfileFromProvider: (provider?: ProviderId) => Promise<void>;
 }
 
 let audioEngine: AudioCraftEngine | null = null;
@@ -441,6 +470,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   telemetry: null,
   toasts: [],
   activeVideoElementRef: null,
+
+  updaterState: null,
+  updateModalOpen: false,
+  updateBannerDismissed: false,
+  userAvatarUrl: null,
 
   pushToast: (message, tone = 'info') => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -957,7 +991,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     beatClockPublisher.setMode(settings.visual.beatFxMode ?? 'analyzed_only');
 
-    const [winState, sleep, analysisSt, hifiSt, wpSt, wpDisplays, gwSt] = await Promise.all([
+    const [winState, sleep, analysisSt, hifiSt, wpSt, wpDisplays, gwSt, updaterSt, avatarUrl] = await Promise.all([
       window.meloharbor.getWindowState(),
       window.meloharbor.sleepTimerGet(),
       window.meloharbor.analysisGetStatus().catch(() => null),
@@ -965,6 +999,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       window.meloharbor.wallpaperGetStatus().catch(() => null),
       window.meloharbor.wallpaperGetDisplays().catch(() => []),
       window.meloharbor.stageGatewayGetStatus().catch(() => null),
+      window.meloharbor.updaterGetState().catch(() => null),
+      settings.profile?.avatarPath
+        ? window.meloharbor.toLocalMediaUrl(settings.profile.avatarPath).catch(() => null)
+        : Promise.resolve(null),
     ]);
 
     set({
@@ -984,7 +1022,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       wallpaperDisplays: wpDisplays,
       wallpaperOccluded: Boolean(wpSt?.occluded),
       stageGatewayStatus: gwSt,
+      updaterState: updaterSt,
+      userAvatarUrl: avatarUrl || null,
     });
+
+    if (updaterSt?.updatedFromVersion) {
+      get().pushToast(`音栈已成功升级至 ${updaterSt.currentDisplayVersion}！`, 'success');
+    }
 
     await Promise.all([
       get().refreshLibrary(),
@@ -1007,6 +1051,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     // Wire IPC event bus
+    window.meloharbor.onEvent('updater:state', (p) => {
+      const nextSnap = p as UpdateStateSnapshot;
+      set((s) => ({
+        updaterState: nextSnap,
+        updateBannerDismissed:
+          nextSnap.status === 'available' &&
+          s.updaterState?.availableRelease?.version !== nextSnap.availableRelease?.version
+            ? false
+            : s.updateBannerDismissed,
+      }));
+    });
+
     window.meloharbor.onEvent('window:state', (p) => {
       const ws = p as { maximized: boolean; fullscreen: boolean; minimized: boolean };
       set({
@@ -2389,5 +2445,130 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       onboardingSeen: {},
     });
     get().pushToast('已重置全部新手微引导，下次打开对应功能将重新提示', 'info');
+  },
+
+  // ---- MeloUpdater & User Profile (v2.2.0) ----
+  setUpdateModalOpen: (open) => set({ updateModalOpen: open }),
+  dismissUpdateBanner: () => set({ updateBannerDismissed: true }),
+
+  refreshUpdaterState: async () => {
+    const snap = await window.meloharbor.updaterGetState();
+    set({ updaterState: snap });
+  },
+
+  checkForUpdates: async (options) => {
+    const snap = await window.meloharbor.updaterCheck(options);
+    set({
+      updaterState: snap,
+      updateBannerDismissed: snap.status === 'available' ? false : get().updateBannerDismissed,
+    });
+    if (options?.manual) {
+      if (snap.status === 'available' || snap.status === 'ready_to_install') {
+        set({ updateModalOpen: true });
+      } else if (snap.status === 'up_to_date') {
+        get().pushToast(`当前已是最新版本（${snap.currentDisplayVersion}）`, 'success');
+      } else if (snap.status === 'error' && snap.error) {
+        get().pushToast(snap.error, 'warn');
+      }
+    }
+    return snap;
+  },
+
+  downloadUpdate: async () => {
+    const snap = await window.meloharbor.updaterDownload();
+    set({ updaterState: snap });
+    if (snap.status === 'ready_to_install') {
+      get().pushToast('更新包校验通过，点击「立即重启完成更新」即可升级', 'success');
+    } else if (snap.status === 'error' && snap.error) {
+      get().pushToast(snap.error, 'warn');
+    }
+  },
+
+  cancelUpdateDownload: async () => {
+    const snap = await window.meloharbor.updaterCancelDownload();
+    set({ updaterState: snap });
+    get().pushToast('已取消下载（已保留本地断点，下次可续传）', 'info');
+  },
+
+  installUpdateAndRestart: async () => {
+    const res = await window.meloharbor.updaterInstallAndRestart();
+    get().pushToast(res.message, res.started ? 'success' : 'info');
+  },
+
+  skipAvailableUpdate: async () => {
+    const ver = get().updaterState?.availableRelease?.version ?? null;
+    const snap = await window.meloharbor.updaterSkipVersion(ver);
+    set({ updaterState: snap, updateBannerDismissed: true });
+    if (ver) get().pushToast(`已跳过版本 ${ver}`, 'info');
+  },
+
+  updateUpdaterSettings: async (patch) => {
+    const updated = await window.meloharbor.updaterUpdateSettings(patch);
+    set((s) => ({
+      settings: {
+        ...s.settings,
+        desktop: {
+          ...s.settings.desktop,
+          updater: updated,
+        },
+      },
+    }));
+    await get().refreshUpdaterState();
+  },
+
+  updateUserProfile: async (patch) => {
+    const profile = await window.meloharbor.profileUpdate(patch);
+    set((s) => ({
+      settings: {
+        ...s.settings,
+        profile,
+      },
+    }));
+    get().pushToast('个人名片已保存', 'success');
+  },
+
+  saveUserAvatarDataUrl: async (dataUrl) => {
+    const res = await window.meloharbor.profileSaveAvatarDataUrl(dataUrl);
+    if (!res.ok) {
+      get().pushToast(res.error || '头像保存失败', 'warn');
+      return false;
+    }
+    set((s) => ({
+      settings: {
+        ...s.settings,
+        profile: res.profile,
+      },
+      userAvatarUrl: res.avatarUrl,
+    }));
+    get().pushToast('头像已更新并安全托管至本地', 'success');
+    return true;
+  },
+
+  clearUserAvatar: async () => {
+    const res = await window.meloharbor.profileClearAvatar();
+    set((s) => ({
+      settings: {
+        ...s.settings,
+        profile: res.profile,
+      },
+      userAvatarUrl: null,
+    }));
+    get().pushToast('已恢复默认头像', 'info');
+  },
+
+  importProfileFromProvider: async (provider) => {
+    const res = await window.meloharbor.profileImportFromProvider(provider);
+    if (!res.ok) {
+      get().pushToast(res.message, 'warn');
+      return;
+    }
+    set((s) => ({
+      settings: {
+        ...s.settings,
+        profile: res.profile,
+      },
+      userAvatarUrl: res.avatarUrl,
+    }));
+    get().pushToast(res.message, 'success');
   },
 }));

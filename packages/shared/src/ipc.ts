@@ -40,9 +40,14 @@ import type {
   TrackMoodTheme,
   TranscodeFallbackResult,
   DisplayTopologyInfo,
+  InstallFlavor,
   StageGatewaySettings,
   StageGatewayStatus,
   StageLiveStatePayload,
+  UpdateChannel,
+  UpdateSettings,
+  UpdateStateSnapshot,
+  UserProfileSettings,
   VideoExportCapabilities,
   VideoExportRequest,
   VideoExportResult,
@@ -312,6 +317,36 @@ export interface MeloHarborBridge {
   meloModSetEnabled: (modId: string, enabled: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
   meloModRemove: (modId: string) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
   meloModSetSafeMode: (safeMode: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
+
+  // MeloUpdater (v2.2.0): Unified Online Check & One-Click Update
+  updaterGetState: () => Promise<UpdateStateSnapshot>;
+  updaterCheck: (options?: {
+    manual?: boolean;
+    channel?: UpdateChannel;
+    feedUrls?: string[];
+  }) => Promise<UpdateStateSnapshot>;
+  updaterDownload: () => Promise<UpdateStateSnapshot>;
+  updaterCancelDownload: () => Promise<UpdateStateSnapshot>;
+  updaterInstallAndRestart: () => Promise<{ started: boolean; mode: InstallFlavor; message: string }>;
+  updaterSkipVersion: (version: string | null) => Promise<UpdateStateSnapshot>;
+  updaterUpdateSettings: (patch: Partial<UpdateSettings>) => Promise<UpdateSettings>;
+
+  // User Profile (v2.2.0): Custom Nickname, Signature & Managed Local Avatar
+  profileUpdate: (patch: { nickname?: string; signature?: string }) => Promise<UserProfileSettings>;
+  profileSaveAvatarDataUrl: (dataUrl: string) => Promise<{
+    ok: boolean;
+    profile: UserProfileSettings;
+    avatarUrl: string | null;
+    error?: string;
+  }>;
+  profileClearAvatar: () => Promise<{ ok: boolean; profile: UserProfileSettings }>;
+  profileImportFromProvider: (provider?: ProviderId) => Promise<{
+    ok: boolean;
+    profile: UserProfileSettings;
+    avatarUrl: string | null;
+    sourceProvider?: ProviderId;
+    message: string;
+  }>;
 
   // Event Subscriptions
   onEvent: (channel: string, listener: (payload: unknown) => void) => () => void;
