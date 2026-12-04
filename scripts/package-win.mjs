@@ -98,8 +98,9 @@ fs.writeFileSync(
       name: 'meloharbor',
       productName: '音栈 MeloHarbor',
       version: appVersion,
-      description: `音栈 MeloHarbor v${appVersion} — 星港跃迁沉浸式无损桌面音乐播放器`,
+      description: `音栈 MeloHarbor v${appVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
       author: 'MoYan · 青岛萬视工坊传媒工作室',
+      license: 'GPL-3.0-only',
       main: 'desktop/main.cjs',
     },
     null,
@@ -124,6 +125,7 @@ const ebConfig = {
     { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer' },
     { from: path.join(rootDir, 'assets'), to: 'assets' },
     { from: koffiStageDir, to: 'koffi' },
+    { from: path.join(rootDir, 'LICENSE'), to: 'LICENSE' },
   ],
   win: {
     icon: iconIco,
