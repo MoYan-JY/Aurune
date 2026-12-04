@@ -190,7 +190,7 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
 
 export const DEFAULT_UPDATE_SETTINGS: UpdateSettings = {
   autoCheckOnStartup: true,
-  channel: 'beta',
+  channel: 'stable',
   silentInstall: true,
   skippedVersion: null,
   customFeedUrls: [],
