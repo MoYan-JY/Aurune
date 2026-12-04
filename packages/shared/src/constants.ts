@@ -190,6 +190,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   desktopLyricsFontSize: 30,
   desktopLyricsY: 0.85,
   miniCapsuleEnabled: false,
+  taskbarWidgetEnabled: true,
   preferredLocalLossless: true,
   watchedFolders: [],
   wallpaperEnginePath: '',

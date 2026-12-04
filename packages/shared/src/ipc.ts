@@ -127,11 +127,13 @@ export interface MeloHarborBridge {
   windowControl: (action: 'minimize' | 'maximize' | 'unmaximize' | 'toggleMaximize' | 'fullscreen' | 'close' | 'showMain') => Promise<void>;
   getWindowState: () => Promise<{ maximized: boolean; fullscreen: boolean; minimized: boolean }>;
   toggleMiniCapsule: (open?: boolean) => Promise<boolean>;
+  toggleTaskbarWidget: (open?: boolean) => Promise<boolean>;
   toggleDesktopLyrics: (open?: boolean) => Promise<boolean>;
   setDesktopLyricsLocked: (locked: boolean) => Promise<boolean>;
   broadcastDesktopLyrics: (payload: DesktopLyricBroadcast) => void;
   broadcastMiniCapsule: (payload: MiniCapsuleState) => void;
-  sendPlaybackCommandFromOverlay: (cmd: 'toggle' | 'prev' | 'next' | 'showMain' | 'toggleLyricsLock' | 'closeMini') => void;
+  broadcastTaskbarWidget: (payload: MiniCapsuleState) => void;
+  sendPlaybackCommandFromOverlay: (cmd: 'toggle' | 'prev' | 'next' | 'showMain' | 'toggleLyricsLock' | 'closeMini' | 'closeTaskbarWidget') => void;
   updateSmtc: (payload: SmtcTrackPayload) => void;
   getTelemetry: () => Promise<PerformanceTelemetry>;
   triggerMemoryTrim: () => Promise<{ trimmed: boolean }>;

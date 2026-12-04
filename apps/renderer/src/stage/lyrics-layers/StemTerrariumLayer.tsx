@@ -144,9 +144,11 @@ export const StemTerrariumLayer: React.FC<LyricLayerProps> = (props) => {
       // 4. VOCALS STEM -> Ink / Luminous Lyric Brush with vocal-gain driven presence
       if (p.showLyrics) {
         const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
-        const vocalAlpha = Math.max(0.18, Math.min(1, visuals.inkDensity));
+        const fsScale = p.fontScale ?? 1;
+        const glowScale = p.glowScale ?? 1;
+        const vocalAlpha = Math.max(0.24, Math.min(1, visuals.inkDensity));
         const mainSize = Math.round(
-          Math.min(48, Math.max(24, width * 0.035)) * visuals.lyricBreathScale
+          Math.min(68, Math.max(36, width * 0.048)) * fsScale * visuals.lyricBreathScale
         );
 
         ctx.save();
@@ -154,16 +156,16 @@ export const StemTerrariumLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.font = `600 ${mainSize}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.shadowColor = hexToRgba(ink.accent, 0.42 + visuals.inkDensity * 0.4);
-        ctx.shadowBlur = 12 + visuals.inkDensity * 22;
+        ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, (0.42 + visuals.inkDensity * 0.4) * glowScale));
+        ctx.shadowBlur = (14 + visuals.inkDensity * 22) * glowScale;
         ctx.fillStyle = ink.primary;
-        ctx.fillText(sampled.activeText, width * 0.5, height * 0.48, width * 0.82);
+        ctx.fillText(sampled.activeText, width * 0.5, height * 0.48, width * 0.84);
 
         if (sampled.translation || sampled.nextText) {
           ctx.shadowBlur = 0;
-          ctx.font = `400 15px "Noto Sans SC", sans-serif`;
+          ctx.font = `400 ${Math.round(19 * fsScale)}px "Noto Sans SC", sans-serif`;
           ctx.fillStyle = ink.secondary;
-          ctx.fillText(sampled.translation || sampled.nextText, width * 0.5, height * 0.48 + mainSize * 1.05, width * 0.72);
+          ctx.fillText(sampled.translation || sampled.nextText, width * 0.5, height * 0.48 + mainSize * 1.05, width * 0.78);
         }
         ctx.restore();
       }

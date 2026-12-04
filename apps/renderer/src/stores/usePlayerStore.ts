@@ -141,6 +141,7 @@ interface PlayerStoreState {
   desktopLyricsOpen: boolean;
   desktopLyricsLocked: boolean;
   miniCapsuleOpen: boolean;
+  taskbarWidgetOpen: boolean;
   windowMaximized: boolean;
   windowFullscreen: boolean;
   windowMinimized: boolean;
@@ -238,6 +239,7 @@ interface PlayerStoreState {
   toggleDesktopLyrics: () => Promise<void>;
   toggleDesktopLyricsLock: () => Promise<void>;
   toggleMiniCapsule: () => Promise<void>;
+  toggleTaskbarWidget: (forceOpen?: boolean) => Promise<void>;
   setSleepTimer: (mode: SleepTimerState['mode'], minutes?: number) => Promise<void>;
   scanWallpaperEngine: (customRoot?: string) => Promise<void>;
   sampleAudioMetrics: () => RealtimeAudioMetrics;
@@ -418,6 +420,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   desktopLyricsOpen: false,
   desktopLyricsLocked: true,
   miniCapsuleOpen: false,
+  taskbarWidgetOpen: true,
   windowMaximized: false,
   windowFullscreen: false,
   windowMinimized: false,
@@ -730,16 +733,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             fontSize: state.settings.desktop.desktopLyricsFontSize,
           });
         }
-        if (state.miniCapsuleOpen && state.currentTrack) {
-          window.meloharbor.broadcastMiniCapsule({
-            title: state.currentTrack.title,
-            artist: state.currentTrack.artist,
-            coverUrl: state.currentCoverUrl,
-            playing: state.playing,
-            positionSec: pos,
-            durationSec: dur,
-            currentLyric: lrcLine.current || state.currentTrack.artist,
-          });
+        const miniPayload = state.currentTrack
+          ? {
+              title: state.currentTrack.title,
+              artist: state.currentTrack.artist,
+              coverUrl: state.currentCoverUrl,
+              playing: state.playing,
+              positionSec: pos,
+              durationSec: dur,
+              currentLyric: lrcLine.current || state.currentTrack.artist,
+            }
+          : null;
+        if (state.miniCapsuleOpen && miniPayload) {
+          window.meloharbor.broadcastMiniCapsule(miniPayload);
+        }
+        if (state.taskbarWidgetOpen && miniPayload) {
+          window.meloharbor.broadcastTaskbarWidget(miniPayload);
         }
 
         // Persist resume position gently every 5 seconds
@@ -960,6 +969,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       windowFullscreen: winState.fullscreen,
       windowMinimized: winState.minimized,
       desktopLyricsLocked: settings.desktop.desktopLyricsLocked,
+      taskbarWidgetOpen: settings.desktop.taskbarWidgetEnabled !== false,
       sleepTimer: sleep,
       analysisStatus: analysisSt,
       hifiStatus: hifiSt,
@@ -1350,7 +1360,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const cur = get().settings;
     const nextDesktop = { ...cur.desktop, ...patch };
     const updated = await window.meloharbor.updateSettings({ desktop: nextDesktop });
-    set({ settings: updated });
+    set({
+      settings: updated,
+      taskbarWidgetOpen: updated.desktop.taskbarWidgetEnabled !== false,
+    });
+    if (patch.taskbarWidgetEnabled !== undefined) {
+      await window.meloharbor.toggleTaskbarWidget(Boolean(patch.taskbarWidgetEnabled));
+    }
   },
 
   pickBackgroundImage: async () => {
@@ -2113,6 +2129,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const open = await window.meloharbor.toggleMiniCapsule();
     set({ miniCapsuleOpen: open });
     await get().updateDesktopSettings({ miniCapsuleEnabled: open });
+  },
+
+  toggleTaskbarWidget: async (forceOpen) => {
+    const next = forceOpen !== undefined ? forceOpen : !get().taskbarWidgetOpen;
+    const open = await window.meloharbor.toggleTaskbarWidget(next);
+    set({ taskbarWidgetOpen: open });
+    await get().updateDesktopSettings({ taskbarWidgetEnabled: open });
+    get().pushToast(open ? '已开启屏幕下方任务栏小部件' : '已关闭屏幕下方任务栏小部件', 'info');
   },
 
   setSleepTimer: async (mode, minutes) => {

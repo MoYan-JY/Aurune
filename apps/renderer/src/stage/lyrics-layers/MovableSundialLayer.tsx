@@ -91,8 +91,11 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
       }
 
       // 3. Movable-type blocks for active verse with dynamic long shadows & ink development
+      const fsScale = p.fontScale ?? 1;
       const chars = Array.from(sampled.activeText.replace(/\s+/g, ' '));
-      const blockSize = Math.min(54, Math.max(30, (width * 0.72) / Math.max(6, chars.length + 1)));
+      const rawBlock = Math.min(72, Math.max(40, (width * 0.78) / Math.max(6, chars.length + 0.8))) * Math.min(1.42, fsScale);
+      const maxFitBlock = (width * 0.86) / Math.max(1, chars.length) - 8;
+      const blockSize = Math.max(26, Math.min(rawBlock, maxFitBlock));
       const gap = 8;
       const rowW = chars.length * (blockSize + gap) - gap;
       const startX = (width - rowW) * 0.5;

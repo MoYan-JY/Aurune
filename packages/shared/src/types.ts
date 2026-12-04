@@ -331,6 +331,7 @@ export interface DesktopSettings {
   desktopLyricsFontSize: number;
   desktopLyricsY: number;
   miniCapsuleEnabled: boolean;
+  taskbarWidgetEnabled?: boolean;
   preferredLocalLossless: boolean;
   watchedFolders: string[];
   wallpaperEnginePath: string;

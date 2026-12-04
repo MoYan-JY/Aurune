@@ -211,11 +211,13 @@ export const PhysicsSandboxLayer: React.FC<LyricLayerProps> = (props) => {
       }
 
       // Render each semantic word block capsule
+      const fsScale = p.fontScale ?? 1;
+      const wordFontPx = Math.round(31 * fsScale);
       for (const b of bodiesRef.current) {
         ctx.save();
         ctx.translate(b.x, b.y);
-        const pillW = Math.max(66, b.text.length * 26 + 26);
-        const pillH = 44;
+        const pillW = Math.max(Math.round(86 * fsScale), Math.round(b.text.length * wordFontPx * 1.18 + 34));
+        const pillH = Math.round(58 * fsScale);
 
         ctx.fillStyle = b.pinned
           ? hexToRgba(ink.accent, 0.28)
@@ -226,7 +228,7 @@ export const PhysicsSandboxLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.lineWidth = b.pinned ? 1.8 : 1.0;
 
         ctx.beginPath();
-        ctx.roundRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH, 22);
+        ctx.roundRect(-pillW * 0.5, -pillH * 0.5, pillW, pillH, Math.round(pillH * 0.5));
         ctx.fill();
         ctx.stroke();
 
@@ -240,7 +242,7 @@ export const PhysicsSandboxLayer: React.FC<LyricLayerProps> = (props) => {
           ctx.stroke();
         }
 
-        ctx.font = `600 22px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+        ctx.font = `600 ${wordFontPx}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = b.pinned ? '#fff7dc' : ink.primary;
