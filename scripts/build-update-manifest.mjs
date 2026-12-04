@@ -30,6 +30,7 @@ function parseArgs(argv) {
     releaseNotesUrl: 'https://github.com/MoYan-JY/MeloHarbor/releases/latest',
     highlights: [],
     forceUpdate: false,
+    omitAppPatch: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -47,12 +48,13 @@ function parseArgs(argv) {
     } else if (a === '--notes') opts.notesPath = path.resolve(next());
     else if (a === '--highlights') {
       opts.highlights = next()
-        .split(';')
+        .split(/[;|]/)
         .map((s) => s.trim())
         .filter(Boolean);
     } else if (a === '--release-notes-url') opts.releaseNotesUrl = next();
     else if (a === '--private-key-file') opts.privateKeyFile = path.resolve(next());
     else if (a === '--force-update') opts.forceUpdate = true;
+    else if (a === '--omit-app-patch') opts.omitAppPatch = true;
   }
   return opts;
 }
@@ -84,7 +86,7 @@ function findLatestMatching(dir, predicate) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = (opts.version || rootPkg.version || '2.3.0-beta.0').trim();
+  const version = (opts.version || rootPkg.version || '2.3.1-beta.0').trim();
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${version.split('-')[0]}` : `v${version}`);
   const channelArg = (opts.channel || 'stable').toLowerCase();
@@ -133,9 +135,11 @@ async function main() {
     console.log(`[manifest] ${kind}: ${item.name} (${(item.size / 1024 / 1024).toFixed(2)} MB) SHA256=${sha256.slice(0, 16)}...`);
   }
 
-  // Attach compact file-level delta patch metadata if AppPatch ZIP & win-unpacked exist
+  // Attach compact file-level delta patch metadata if AppPatch ZIP & win-unpacked exist (unless --omit-app-patch bridge release)
   const unpackedDir = path.join(opts.releaseDir, 'win-unpacked');
-  if (appPatchZip && fs.existsSync(unpackedDir)) {
+  if (opts.omitAppPatch) {
+    console.log('[manifest] --omit-app-patch enabled: omitting app_patch so legacy v2.2.0/v2.3.0 clients seamlessly fall back to full package upgrade');
+  } else if (appPatchZip && fs.existsSync(unpackedDir)) {
     const patchSha256 = await sha256File(appPatchZip.full);
     const patchMeta = collectAppPatchEntries(unpackedDir);
     let electronVersion = '';

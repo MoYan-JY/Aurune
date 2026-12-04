@@ -17,6 +17,7 @@ import type {
 import { DEFAULT_UPDATE_SETTINGS } from '@meloharbor/shared';
 import {
   compareSemVer,
+  getRawFs,
   isAllowedUpdateUrl,
   parseAndValidateManifest,
   selectChannelRelease,
@@ -777,7 +778,7 @@ export class MeloUpdaterController {
 
         const extracted = await extractAndVerifyAppPatchZip(filePath, extractDir, appPatch);
         if (!extracted.ok || !extracted.rootDir) {
-          fs.rmSync(tempRoot, { recursive: true, force: true });
+          getRawFs().rmSync(tempRoot, { recursive: true, force: true });
           this.setState({ status: 'error', error: extracted.error || '差异补丁预解压校验失败' });
           return { started: false, mode: flavor, message: extracted.error || '差异补丁预解压校验失败' };
         }
@@ -845,7 +846,7 @@ export class MeloUpdaterController {
       const extractTempDir = path.join(os.tmpdir(), `meloharbor-zip-stage-${Date.now()}`);
       const extracted = await extractAndVerifyPortableZip(filePath, extractTempDir);
       if (!extracted.ok || !extracted.rootDir) {
-        fs.rmSync(extractTempDir, { recursive: true, force: true });
+        getRawFs().rmSync(extractTempDir, { recursive: true, force: true });
         this.setState({ status: 'error', error: extracted.error || '预解压校验失败' });
         return { started: false, mode: 'portable_zip', message: extracted.error || '预解压校验失败' };
       }
