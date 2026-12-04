@@ -33,6 +33,7 @@ import type {
 } from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
@@ -981,6 +982,15 @@ export const ScenePanel: React.FC = () => {
 
                 <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 4 }}>
                   <input
+                    data-testid="toggle-taskbar-widget"
+                    type="checkbox"
+                    checked={desktop.taskbarWidgetEnabled !== false}
+                    onChange={(e) => void updateDesktopSettings({ taskbarWidgetEnabled: e.target.checked })}
+                  />
+                  屏幕下方任务栏小部件（默认开，可随时关闭）
+                </label>
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
                     type="checkbox"
                     checked={desktop.closeToTray}
                     onChange={(e) => void updateDesktopSettings({ closeToTray: e.target.checked })}
@@ -1614,6 +1624,9 @@ export const ScenePanel: React.FC = () => {
                   <HelpCircle size={13} color="var(--mh-accent)" /> 重看全部场景化微引导提示
                 </button>
               </div>
+
+              {/* Open-Source Licenses & Attribution (Bottom of Settings) */}
+              <OpenSourceNoticesCard />
             </>
           )}
         </div>

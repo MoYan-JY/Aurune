@@ -200,15 +200,19 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
       const textOriginX = needleEnd + 24;
       const maxTextW = Math.max(240, width - textOriginX - 56);
 
+      const fsScale = p.fontScale ?? 1;
+      const glowScale = p.glowScale ?? 1;
+      const blurScale = p.blurScale ?? 1;
+
       if (lines.length === 0) {
-        ctx.font = `600 ${Math.round(Math.min(40, width * 0.032))}px "Songti SC", "Noto Serif SC", Georgia, serif`;
+        ctx.font = `600 ${Math.round(Math.min(58, width * 0.044) * fsScale)}px "Songti SC", "Noto Serif SC", Georgia, serif`;
         ctx.fillStyle = ink.primary;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
-        ctx.fillText(sampled.trackTitle, textOriginX, wheelCy);
-        ctx.font = `400 16px "Noto Sans SC", sans-serif`;
+        ctx.fillText(sampled.trackTitle, textOriginX, wheelCy, maxTextW);
+        ctx.font = `400 ${Math.round(20 * fsScale)}px "Noto Sans SC", sans-serif`;
         ctx.fillStyle = ink.secondary;
-        ctx.fillText(sampled.trackArtist, textOriginX, wheelCy + 40);
+        ctx.fillText(sampled.trackArtist, textOriginX, wheelCy + Math.round(48 * fsScale), maxTextW);
       } else {
         const centerIdx = activeIdx >= 0 ? activeIdx : 0;
         for (let offset = -3; offset <= 3; offset++) {
@@ -216,21 +220,21 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
           if (idx < 0 || idx >= lines.length) continue;
           const line = lines[idx];
           const smoothOffset = offset - (offset === 0 ? 0 : sampled.lineProgress * 0.14);
-          const angleDeg = smoothOffset * 13.5;
+          const angleDeg = smoothOffset * 14.5;
           const dist = Math.abs(offset);
           const isCurrent = offset === 0;
           const fontSize = isCurrent
-            ? Math.round(Math.min(38, Math.max(22, width * 0.028)) * (1 + beat * 0.03 + p.chorusEnergy * 0.06))
-            : Math.round(Math.min(24, Math.max(15, width * 0.0175)));
-          const alpha = isCurrent ? 0.98 : Math.max(0.16, 0.62 - dist * 0.16);
+            ? Math.round(Math.min(58, Math.max(32, width * 0.042)) * fsScale * (1 + beat * 0.03 + p.chorusEnergy * 0.06))
+            : Math.round(Math.min(34, Math.max(20, width * 0.025)) * fsScale);
+          const alpha = isCurrent ? 0.98 : Math.max(0.18, 0.64 - dist * 0.16);
 
           ctx.save();
           ctx.translate(wheelCx, wheelCy);
           ctx.rotate((angleDeg * Math.PI) / 180);
           ctx.translate(textOriginX - wheelCx, 0);
 
-          if (!isCurrent && dist >= 1) {
-            ctx.filter = `blur(${(dist * 1.4).toFixed(1)}px)`;
+          if (!isCurrent && dist >= 1 && blurScale > 0.05) {
+            ctx.filter = `blur(${(dist * 1.35 * blurScale).toFixed(1)}px)`;
           }
           ctx.font = `${isCurrent ? 600 : 400} ${fontSize}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
           ctx.textAlign = 'left';
@@ -238,14 +242,14 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
           ctx.globalAlpha = alpha;
           ctx.fillStyle = isCurrent ? ink.primary : ink.secondary;
           if (isCurrent) {
-            ctx.shadowColor = hexToRgba(ink.accent, 0.34);
-            ctx.shadowBlur = 16;
+            ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
+            ctx.shadowBlur = 18 * glowScale;
           }
           ctx.fillText(line.text, 0, 0, maxTextW);
 
           if (isCurrent && line.translation) {
             ctx.shadowBlur = 0;
-            ctx.font = `400 ${Math.round(fontSize * 0.52)}px "Noto Sans SC", sans-serif`;
+            ctx.font = `400 ${Math.round(fontSize * 0.48)}px "Noto Sans SC", sans-serif`;
             ctx.fillStyle = ink.secondary;
             ctx.fillText(line.translation, 0, fontSize * 0.88, maxTextW);
           }

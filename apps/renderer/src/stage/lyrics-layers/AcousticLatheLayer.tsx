@@ -169,21 +169,23 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
 
       // 4. Active lyric gliding along tangential groove + crisp bottom subtitle
       if (p.showLyrics) {
-        const fs = Math.round(Math.min(34, Math.max(20, width * 0.025)));
+        const fsScale = p.fontScale ?? 1;
+        const glowScale = p.glowScale ?? 1;
+        const fs = Math.round(Math.min(54, Math.max(30, width * 0.039)) * fsScale);
         ctx.save();
         ctx.font = `600 ${fs}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.shadowColor = hexToRgba(ink.accent, 0.36);
-        ctx.shadowBlur = 16;
+        ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
+        ctx.shadowBlur = 18 * glowScale;
         ctx.fillStyle = ink.primary;
-        ctx.fillText(sampled.activeText, cx, height * 0.86, width * 0.82);
+        ctx.fillText(sampled.activeText, cx, height * 0.84, width * 0.84);
 
         if (sampled.translation || sampled.nextText) {
           ctx.shadowBlur = 0;
-          ctx.font = `400 14px "Noto Sans SC", sans-serif`;
+          ctx.font = `400 ${Math.round(18 * fsScale)}px "Noto Sans SC", sans-serif`;
           ctx.fillStyle = ink.secondary;
-          ctx.fillText(sampled.translation || sampled.nextText, cx, height * 0.91, width * 0.74);
+          ctx.fillText(sampled.translation || sampled.nextText, cx, height * 0.91, width * 0.78);
         }
 
         // Subtle tangential echo near stylus tip

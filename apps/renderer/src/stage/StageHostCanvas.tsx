@@ -39,6 +39,7 @@ export interface StageHostCanvasProps {
   weatherSignal?: StageWeatherSignal | null;
   bpm?: number;
   camelotKey?: string | null;
+  lyricSizePx?: number;
   tuning?: Partial<StageModeTuning> | null;
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
@@ -90,11 +91,13 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   weatherSignal = null,
   bpm = 112,
   camelotKey = null,
+  lyricSizePx = 62,
   tuning = null,
   overrideLyrics = null,
   overrideTrack = null,
 }) => {
   if (stageArchitecture === 'layered_mix') {
+    const layeredTuning = normalizeStageModeTuning(tuning ?? {});
     return (
       <LayeredStageHost
         surface={surface}
@@ -103,7 +106,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
         active={active}
         showLyrics={showLyrics}
         transparentBg={transparentBg}
-        motion={motion}
+        motion={motion * layeredTuning.speed}
         qualityTier={qualityTier}
         coverImageUrl={coverImageUrl}
         nextCoverImageUrl={nextCoverImageUrl}
@@ -113,6 +116,8 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
         weatherSignal={weatherSignal}
         bpm={bpm}
         camelotKey={camelotKey}
+        lyricSizePx={lyricSizePx}
+        tuning={layeredTuning}
         overrideLyrics={overrideLyrics}
         overrideTrack={overrideTrack}
       />

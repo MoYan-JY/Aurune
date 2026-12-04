@@ -123,6 +123,8 @@ let coreProc: UtilityProcess | null = null;
 let coreReadyPromise: Promise<void> | null = null;
 let mainWindow: BrowserWindow | null = null;
 let miniWindow: BrowserWindow | null = null;
+let taskbarWindow: BrowserWindow | null = null;
+let taskbarTopTimer: ReturnType<typeof setInterval> | null = null;
 let lyricsWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let desktopLyricsLocked = true;
@@ -526,6 +528,80 @@ function toggleMiniCapsuleWindow(forceOpen?: boolean): boolean {
   return true;
 }
 
+function toggleTaskbarWidgetWindow(forceOpen?: boolean): boolean {
+  const shouldOpen = forceOpen !== undefined ? forceOpen : !(taskbarWindow && !taskbarWindow.isDestroyed());
+  if (!shouldOpen) {
+    if (taskbarTopTimer) {
+      clearInterval(taskbarTopTimer);
+      taskbarTopTimer = null;
+    }
+    if (taskbarWindow && !taskbarWindow.isDestroyed()) taskbarWindow.close();
+    taskbarWindow = null;
+    return false;
+  }
+
+  if (taskbarWindow && !taskbarWindow.isDestroyed()) {
+    taskbarWindow.showInactive();
+    taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+    return true;
+  }
+
+  const primary = screen.getPrimaryDisplay();
+  const bounds = primary.bounds;
+  const work = primary.workArea;
+  const barH = Math.max(40, bounds.height - work.height);
+  const widgetW = 356;
+  const widgetH = Math.min(44, Math.max(36, barH - 4));
+  const posX = bounds.x + 14;
+  const posY = bounds.y + bounds.height - widgetH - Math.max(2, Math.floor((barH - widgetH) / 2));
+
+  taskbarWindow = new BrowserWindow({
+    width: widgetW,
+    height: widgetH,
+    x: posX,
+    y: posY,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    resizable: false,
+    skipTaskbar: true,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+  taskbarWindow.once('ready-to-show', () => {
+    if (taskbarWindow && !taskbarWindow.isDestroyed()) {
+      taskbarWindow.showInactive();
+      taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+    }
+  });
+  taskbarWindow.on('closed', () => {
+    if (taskbarTopTimer) {
+      clearInterval(taskbarTopTimer);
+      taskbarTopTimer = null;
+    }
+    taskbarWindow = null;
+  });
+
+  // Gently keep floating above Windows taskbar even after user clicks the taskbar
+  if (taskbarTopTimer) clearInterval(taskbarTopTimer);
+  taskbarTopTimer = setInterval(() => {
+    if (taskbarWindow && !taskbarWindow.isDestroyed() && taskbarWindow.isVisible()) {
+      taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+    }
+  }, 3000);
+
+  void taskbarWindow.loadURL(getOverlayUrl('taskbar-widget'));
+  return true;
+}
+
 function toggleDesktopLyricsWindow(forceOpen?: boolean): boolean {
   const shouldOpen = forceOpen !== undefined ? forceOpen : !(lyricsWindow && !lyricsWindow.isDestroyed());
   if (!shouldOpen) {
@@ -688,6 +764,7 @@ function registerIpcHandlers(): void {
   }));
 
   ipcMain.handle('overlay:toggleMini', (_ev, open?: boolean) => toggleMiniCapsuleWindow(open));
+  ipcMain.handle('overlay:toggleTaskbarWidget', (_ev, open?: boolean) => toggleTaskbarWidgetWindow(open));
   ipcMain.handle('overlay:toggleLyrics', (_ev, open?: boolean) => toggleDesktopLyricsWindow(open));
   ipcMain.handle('overlay:setLyricsLocked', (_ev, locked: boolean) => {
     applyDesktopLyricsLock(Boolean(locked));
@@ -712,6 +789,15 @@ function registerIpcHandlers(): void {
     }
   });
 
+  ipcMain.on('overlay:broadcastTaskbar', (_ev, payload: MiniCapsuleState) => {
+    if (taskbarWindow && !taskbarWindow.isDestroyed()) {
+      taskbarWindow.webContents.send('meloharbor:event', {
+        channel: 'overlay:taskbarData',
+        payload,
+      });
+    }
+  });
+
   ipcMain.on('overlay:command', (_ev, cmd: string) => {
     if (cmd === 'showMain') {
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -723,6 +809,10 @@ function registerIpcHandlers(): void {
     }
     if (cmd === 'closeMini') {
       toggleMiniCapsuleWindow(false);
+      return;
+    }
+    if (cmd === 'closeTaskbarWidget') {
+      toggleTaskbarWidgetWindow(false);
       return;
     }
     if (cmd === 'toggleLyricsLock') {
@@ -1652,10 +1742,28 @@ app.whenReady().then(async () => {
   nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
   desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
   hifiCtrl.probe(settings.audio.hifi?.mpvPath || null);
+
+  // Auto-open bottom Windows Taskbar Widget by default after mainWindow finishes loading
+  // (never before mainWindow so Playwright firstWindow() and cold-boot splash stay 100% deterministic!)
+  if (settings.desktop.taskbarWidgetEnabled !== false && mainWindow) {
+    mainWindow.webContents.once('did-finish-load', () => {
+      if (!isQuitting) {
+        toggleTaskbarWidgetWindow(true);
+      }
+    });
+  }
 });
 
 app.on('before-quit', async () => {
   isQuitting = true;
+  if (taskbarTopTimer) {
+    clearInterval(taskbarTopTimer);
+    taskbarTopTimer = null;
+  }
+  if (taskbarWindow && !taskbarWindow.isDestroyed()) {
+    taskbarWindow.close();
+    taskbarWindow = null;
+  }
   if (sleepTimerHandle) clearTimeout(sleepTimerHandle);
   videoExportCtrl?.cancel();
   wallpaperCtrl?.dispose();

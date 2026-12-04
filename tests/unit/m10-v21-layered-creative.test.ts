@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_BACKGROUND_LAYERS,
   BUILTIN_LYRIC_LAYERS,
+  DEFAULT_DESKTOP_SETTINGS,
+  OPEN_SOURCE_NOTICES,
   STAGE_LAYER_COMBINATION_COUNT,
   computeArchimedeanGroovePoint,
   computeBinauralStemPositions,
@@ -298,6 +300,14 @@ describe('M10 v2.1.0 — Dual-Layer Stage Matrix, 5 Visual Originals & 4 Immersi
     // Ascending consonant pentatonic order
     for (let i = 1; i < am.length; i++) {
       expect(am[i]).toBeGreaterThan(am[i - 1]);
+    }
+  });
+
+  it('defaults taskbarWidgetEnabled to true and ships complete permissive Open-Source Notices (0 GPL/AGPL)', () => {
+    expect(DEFAULT_DESKTOP_SETTINGS.taskbarWidgetEnabled).toBe(true);
+    expect(OPEN_SOURCE_NOTICES.length).toBeGreaterThanOrEqual(20);
+    for (const item of OPEN_SOURCE_NOTICES) {
+      expect(['MIT', 'Apache-2.0', 'ISC', 'Public Domain']).toContain(item.license);
     }
   });
 });
