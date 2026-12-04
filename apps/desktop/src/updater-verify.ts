@@ -18,7 +18,7 @@ import type {
  */
 export const MELOHARBOR_UPDATE_PUBLIC_KEY_PEM = [
   '-----BEGIN PUBLIC KEY-----',
-  'MCowBQYDK2VwAyEAZN5p5dd6YiUq2snUm4H+qKWSs7iEyJuraqjoKTd/23s=',
+  'MCowBQYDK2VwAyEADquCerA3o3DQDwtTLmFQUJ+DEiwVic6xSGYk8Cjn/gs=',
   '-----END PUBLIC KEY-----',
 ].join('\n');
 
