@@ -694,6 +694,17 @@ async function run() {
     'quantum_sphere',
     `AI Copilot 3.0 Undo must restore stage to quantum_sphere, got ${presetAfterUndo}`
   );
+
+  // v2.3.0 refinement: AI Copilot header "添加 API Key" shortcut jumps straight to Me -> System -> API Key input!
+  await win.waitForSelector('[data-testid="ai-add-apikey-btn"]', { timeout: 5000 });
+  await win.click('[data-testid="ai-add-apikey-btn"]');
+  await win.waitForSelector('[data-testid="me-panel"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="me-ai-apikey-input"]', { timeout: 5000 });
+  await win.waitForTimeout(250);
+  await win.screenshot({ path: path.join(screenshotDir, '06b-ai-apikey-jump.png') });
+  // Restore default offline_rules mode cleanly
+  await win.locator('[data-testid="me-ai-config-section"] select').selectOption('offline_rules');
+  await win.waitForTimeout(150);
   await win.keyboard.press('Escape');
   await win.waitForTimeout(200);
 

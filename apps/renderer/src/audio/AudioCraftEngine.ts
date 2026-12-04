@@ -785,7 +785,7 @@ export class AudioCraftEngine {
     deck.audio.currentTime = clamped;
     this.bumpStemGeneration();
     const safeDur = Number.isFinite(dur) ? dur : 0;
-    playbackClock.update(clamped, safeDur, !deck.audio.paused && !deck.audio.ended);
+    playbackClock.update(clamped, safeDur, !deck.audio.paused && !deck.audio.ended, true);
     this.callbacks.onTimeUpdate(clamped, safeDur);
   }
 

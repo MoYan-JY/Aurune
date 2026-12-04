@@ -2,7 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { describe, expect, it } from 'vitest';
-import { APP_SEMVER, APP_VERSION, type ProviderId, type Track } from '@meloharbor/shared';
+import { APP_SEMVER, APP_VERSION, computeEscapementStepCurve, type ProviderId, type Track } from '@meloharbor/shared';
 import {
   findPlayableAlternatives,
   scoreAlternativeMatch,
@@ -12,6 +12,7 @@ import {
 } from '@meloharbor/providers';
 import { compareSemVer } from '../../apps/desktop/src/updater-verify.js';
 import { PARTICLE_AUDIO_CALM_PROFILE } from '../../apps/renderer/src/stage/SpatialParticleUniverse.js';
+import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock.js';
 
 function makeTrack(overrides: Partial<Track>): Track {
   return {
@@ -55,6 +56,57 @@ describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version 
     expect(PARTICLE_AUDIO_CALM_PROFILE.maxPulseBass).toBeLessThanOrEqual(0.04);
     expect(PARTICLE_AUDIO_CALM_PROFILE.flowBassBoost).toBeLessThanOrEqual(0.3);
     expect(PARTICLE_AUDIO_CALM_PROFILE.bassAttack).toBeLessThanOrEqual(0.1);
+  });
+
+  it('produces smooth mechanical escapement overshoot-and-recoil curve for clockwork gears', () => {
+    expect(computeEscapementStepCurve(0)).toBe(0);
+    expect(computeEscapementStepCurve(1)).toBe(1);
+    // Smooth C1 launch near 0 (no abrupt vertical jump)
+    expect(computeEscapementStepCurve(0.02)).toBeGreaterThan(0);
+    expect(computeEscapementStepCurve(0.02)).toBeLessThan(0.08);
+    // Overshoots slightly past 1.0 (~1.16) around u ≈ 0.27
+    let peak = 0;
+    let peakU = 0;
+    let troughAfterPeak = 2;
+    for (let i = 1; i < 100; i++) {
+      const u = i / 100;
+      const v = computeEscapementStepCurve(u);
+      if (v > peak) {
+        peak = v;
+        peakU = u;
+      }
+      if (u > 0.4 && u < 0.7 && v < troughAfterPeak) {
+        troughAfterPeak = v;
+      }
+    }
+    expect(peak).toBeGreaterThan(1.08);
+    expect(peak).toBeLessThan(1.24);
+    expect(peakU).toBeGreaterThan(0.18);
+    expect(peakU).toBeLessThan(0.38);
+    // Elastic recoil back slightly below 1.0 before settling smoothly
+    expect(troughAfterPeak).toBeLessThan(1.0);
+    expect(troughAfterPeak).toBeGreaterThan(0.92);
+    expect(Math.abs(computeEscapementStepCurve(0.95) - 1)).toBeLessThan(0.01);
+  });
+
+  it('keeps PlaybackClock strictly smooth across quantized audio frames while honoring pause & seek snaps', async () => {
+    const clock = new PlaybackClock();
+    clock.update(12.0, 200, true);
+    await new Promise((r) => setTimeout(r, 22));
+    // Repeated identical quantized audio.currentTime tick MUST NOT stall extrapolation
+    clock.update(12.0, 200, true);
+    const tAfterRepeat = clock.getTimeSec();
+    expect(tAfterRepeat).toBeGreaterThan(12.012);
+
+    // Explicit seek snap overrides immediately
+    clock.update(45.5, 200, true, true);
+    expect(clock.getTimeSec()).toBeGreaterThanOrEqual(45.5);
+    expect(clock.getTimeSec()).toBeLessThan(45.6);
+
+    // Pause snaps deterministically with zero drift
+    clock.update(45.5, 200, false);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(clock.getTimeSec()).toBe(45.5);
   });
 
   it('scores exact matches, live/acoustic versions, and same-artist tracks accurately', () => {

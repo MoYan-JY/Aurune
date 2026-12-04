@@ -404,6 +404,29 @@ export interface LatheSpiralPoint {
 }
 
 /**
+ * Mechanical Swiss escapement step curve with smooth C1 start, subtle rotational overshoot
+ * (~1.163 past target tooth near u ≈ 0.27), elastic recoil (~0.973 near u ≈ 0.54),
+ * and calm horological settle at 1.000 — eliminating choppy linear+spike ticks at 60–240 FPS.
+ */
+export function computeEscapementStepCurve(u: number): number {
+  const x = Math.max(0, Math.min(1, u));
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  const zeta = 0.5;
+  const wn = 13.5;
+  const dampFactor = Math.sqrt(1 - zeta * zeta);
+  const wd = wn * dampFactor;
+  const env = Math.exp(-zeta * wn * x);
+  const raw = 1 - env * (Math.cos(wd * x) + (zeta / dampFactor) * Math.sin(wd * x));
+  if (x > 0.88) {
+    const tail = (x - 0.88) / 0.12;
+    const s = tail * tail * (3 - 2 * tail);
+    return raw + (1 - raw) * s;
+  }
+  return raw;
+}
+
+/**
  * Computes exact Archimedean spiral engraving coordinates for `lyric_acoustic_lathe`.
  */
 export function computeArchimedeanGroovePoint(params: {
@@ -417,14 +440,15 @@ export function computeArchimedeanGroovePoint(params: {
   const p = Math.max(0, Math.min(1, params.progress01));
   const angleRad = p * params.turns * Math.PI * 2;
   const baseRadius = params.minRadius + (params.maxRadius - params.minRadius) * p;
-  const grooveJitter = Math.sin(angleRad * 11) * params.loudness01 * 2.2;
-  const radius = baseRadius + grooveJitter;
+  // Smooth low-harmonic micro-undulation (prevents polygonal aliasing / jagged edges)
+  const grooveWave = Math.sin(angleRad * 3) * params.loudness01 * 0.55;
+  const radius = baseRadius + grooveWave;
   return {
     x: Math.cos(angleRad) * radius,
     y: Math.sin(angleRad) * radius,
     radius,
     angleRad,
-    strokeWidth: Number((1.1 + params.loudness01 * 2.4 + (params.chorusActive ? 1.4 : 0)).toFixed(2)),
+    strokeWidth: Number((1.25 + params.loudness01 * 0.65 + (params.chorusActive ? 0.45 : 0)).toFixed(2)),
     isChorusGold: params.chorusActive,
   };
 }
