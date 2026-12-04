@@ -67,6 +67,9 @@ export function generateSafeNsisInclude(unpackedDir, outFilePath) {
   deleteSet.add('resources\\elevate.exe');
   deleteSet.add('uninstallerIcon.ico');
   const deleteLines = Array.from(deleteSet).map((f) => `  Delete "$INSTDIR\\${f}"`);
+  // Scoped cleanup for future AppPatch delta-updated Vite renderer entry hashes (strictly inside app-private renderer\assets, ZERO RMDir /r)
+  deleteLines.push('  Delete "$INSTDIR\\resources\\renderer\\assets\\index-*.js"');
+  deleteLines.push('  Delete "$INSTDIR\\resources\\renderer\\assets\\index-*.css"');
   deleteLines.push('  Delete "$INSTDIR\\${UNINSTALL_FILENAME}"');
 
   // Non-recursive RMDir (NO /r flag!) removes a folder ONLY when 100% empty
