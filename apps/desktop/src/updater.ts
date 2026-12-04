@@ -31,10 +31,8 @@ import {
 } from './updater-install.js';
 
 export const DEFAULT_UPDATE_FEED_URLS: string[] = [
-  // Primary: custom CDN / R2 / OSS mirror (configure via scripts/build-update-manifest.mjs or customFeedUrls)
-  'https://releases.meloharbor.cn/latest/update-manifest.json',
-  // Fallback: GitHub Releases latest static manifest
-  'https://github.com/MoYan-Studio/MeloHarbor-Next/releases/latest/download/update-manifest.json',
+  // Official GitHub Releases latest static manifest
+  'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/update-manifest.json',
 ];
 
 export interface MeloUpdaterOptions {
