@@ -1673,6 +1673,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         currentQueueItemId: queueItemId,
         currentTrack: track,
         playNextQueueIds: nextMap,
+        vipTrialPrompt: null,
         loopA: null,
         loopB: null,
         positionSec: startSec,
@@ -2737,7 +2738,28 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   playAlternativeTrack: async (candidate) => {
     set({ vipTrialPrompt: null });
     await get().refreshLibrary();
-    await get().playTrackFromList([candidate.track.trackId], candidate.track.trackId, 'manual', false);
+    const st = get();
+    if (st.queueItems.length > 0) {
+      // Preserve the user's existing playlist queue: insert the verified alternative right after current item & play it!
+      const prevIds = new Set(st.queueItems.map((q) => q.queueItemId));
+      const snap = await window.meloharbor.queueEnqueue([candidate.track.trackId], 'next', 'manual');
+      const inserted =
+        snap.items.find((q) => !prevIds.has(q.queueItemId) && q.trackId === candidate.track.trackId) ??
+        snap.items.find((q) => q.trackId === candidate.track.trackId);
+      set({
+        queueEpoch: snap.queueEpoch,
+        queueItems: snap.items,
+        currentQueueItemId: snap.currentQueueItemId,
+        aiProposal: null,
+      });
+      if (inserted) {
+        await get().playQueueItem(inserted.queueItemId, true, 0);
+      } else {
+        await get().playTrackFromList([candidate.track.trackId], candidate.track.trackId, 'manual', false);
+      }
+    } else {
+      await get().playTrackFromList([candidate.track.trackId], candidate.track.trackId, 'manual', false);
+    }
     get().pushToast(
       `已一键切换播放：${candidate.track.title}（${candidate.providerName} · ${candidate.badgeText}）`,
       'success'
