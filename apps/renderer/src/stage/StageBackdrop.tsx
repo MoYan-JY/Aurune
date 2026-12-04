@@ -69,7 +69,11 @@ export const StageBackdrop: React.FC = () => {
         ? adaptiveCoverHex
         : visual.themeAccent || '#e6c37a';
 
-  const activeTuning = visual.modeTunings?.[visual.startidePreset] ?? null;
+  const activeTuningKey =
+    visual.stageArchitecture === 'layered_mix'
+      ? `layered:${visual.lyricLayerId || 'lyric_diorama_ribbon'}`
+      : visual.startidePreset;
+  const activeTuning = visual.modeTunings?.[activeTuningKey] ?? null;
   const chorusSignal = visual.chorusIgnitionEnabled !== false && isChorusActive;
 
   const [resolvedMediaUrl, setResolvedMediaUrl] = useState<string>('');
@@ -248,6 +252,7 @@ export const StageBackdrop: React.FC = () => {
           weatherSignal={weatherSignal}
           bpm={currentBeatGrid?.bpm || 112}
           camelotKey={currentBeatGrid?.camelotKey || null}
+          lyricSizePx={visual.lyricSize || 62}
           tuning={activeTuning}
         />
       )}

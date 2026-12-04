@@ -74,7 +74,8 @@ export const PoeticDriftLayer: React.FC<LyricLayerProps> = (props) => {
       const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
       const chunks = chunkIntoPoeticPairs(sampled.activeText);
       const phi = 1.61803398875;
-      const baseSize = Math.round(Math.min(48, Math.max(26, width * 0.035)));
+      const fsScale = p.fontScale ?? 1;
+      const baseSize = Math.round(Math.min(68, Math.max(38, width * 0.05)) * fsScale);
 
       chunks.forEach((chunk, idx) => {
         const ratio = chunks.length <= 1 ? 0.5 : idx / (chunks.length - 1);

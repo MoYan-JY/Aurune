@@ -84,24 +84,26 @@ export const ShadowCondenseLayer: React.FC<LyricLayerProps> = (props) => {
       }
 
       // 3. Crisp centered foreground active phrase condensing into focus
+      const fsScale = p.fontScale ?? 1;
+      const glowScale = p.glowScale ?? 1;
       const condense = Math.min(1, sampled.lineProgress * 2.4 + 0.25);
-      const mainSize = Math.round(Math.min(46, Math.max(24, width * 0.034)));
+      const mainSize = Math.round(Math.min(66, Math.max(36, width * 0.048)) * fsScale);
       ctx.save();
       ctx.font = `600 ${mainSize}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.letterSpacing = `${((1 - condense) * 14).toFixed(1)}px`;
-      ctx.shadowColor = hexToRgba(ink.accent, 0.36);
-      ctx.shadowBlur = 18;
+      ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
+      ctx.shadowBlur = 20 * glowScale;
       ctx.fillStyle = ink.primary;
-      ctx.fillText(text, width * 0.5, height * 0.5, width * 0.8);
+      ctx.fillText(text, width * 0.5, height * 0.5, width * 0.84);
       ctx.restore();
 
       if (sampled.translation) {
-        ctx.font = `400 15px "Noto Sans SC", sans-serif`;
+        ctx.font = `400 ${Math.round(19 * fsScale)}px "Noto Sans SC", sans-serif`;
         ctx.textAlign = 'center';
         ctx.fillStyle = ink.secondary;
-        ctx.fillText(sampled.translation, width * 0.5, height * 0.5 + mainSize * 1.1, width * 0.72);
+        ctx.fillText(sampled.translation, width * 0.5, height * 0.5 + mainSize * 1.05, width * 0.78);
       }
 
       ctx.restore();

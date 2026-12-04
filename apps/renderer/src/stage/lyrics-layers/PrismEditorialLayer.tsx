@@ -43,7 +43,8 @@ export const PrismEditorialLayer: React.FC<LyricLayerProps> = (props) => {
 
       const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
-      const basePx = Math.max(20, Math.min(34, width * 0.025));
+      const fsScale = p.fontScale ?? 1;
+      const basePx = Math.max(28, Math.min(48, width * 0.036)) * fsScale;
       const tokens = computeSteppedEditorialTokens(sampled.activeText, basePx);
 
       // Compute total stepped row width for centered editorial balance
@@ -90,14 +91,14 @@ export const PrismEditorialLayer: React.FC<LyricLayerProps> = (props) => {
       }
 
       // Editorial issue tag & translation line
-      ctx.font = `400 13px "Noto Sans SC", sans-serif`;
+      ctx.font = `400 ${Math.round(17 * fsScale)}px "Noto Sans SC", sans-serif`;
       ctx.textAlign = 'center';
       ctx.fillStyle = ink.secondary;
       ctx.fillText(
         sampled.translation || sampled.nextText || `${sampled.trackTitle} — ${sampled.trackArtist}`,
         width * 0.5,
-        baselineY + 54,
-        width * 0.76
+        baselineY + 58,
+        width * 0.8
       );
 
       ctx.restore();

@@ -932,6 +932,18 @@ async function run() {
   const seqBadgeCount = await win.locator('[data-testid="lattice-seq-badge"]').count();
   assert.ok(seqBadgeCount >= 1, `Bento wall must display top-left sequence badges, got ${seqBadgeCount}`);
   await win.waitForSelector('[data-testid="lattice-hero-inline-lyric"]', { timeout: 5000 });
+  // Regression check: verify Bento grid tiles are genuine non-overlapping square cards (no collapsed rows!)
+  const tileBoxCheck = await win.evaluate(() => {
+    const tiles = Array.from(document.querySelectorAll('[data-testid^="lattice-tile-"]'));
+    return tiles.map((el) => {
+      const r = el.getBoundingClientRect();
+      return { w: Math.round(r.width), h: Math.round(r.height), top: Math.round(r.top) };
+    });
+  });
+  assert.ok(tileBoxCheck.length >= 1, 'Expected at least 1 lattice tile');
+  for (const box of tileBoxCheck) {
+    assert.ok(box.h >= 86 && Math.abs(box.w - box.h) <= 6, `Lattice tile must be square and non-collapsed, got ${JSON.stringify(box)}`);
+  }
   await win.screenshot({ path: path.join(screenshotDir, '21-bento-inline-lyrics-v21.png') });
 
   // (2) 4 Pure WebAudio Immersive Audio Popover (3D Radar Pad, 5 Physical Chambers, Chorus Expander, Ritual)
@@ -1030,7 +1042,36 @@ async function run() {
   await win.waitForSelector('[data-testid="stage-cinema-dock"]', { timeout: 5000 });
   await win.click('[data-testid="dock-switch-classic-btn"]');
   await win.waitForSelector('[data-testid="startide-3d-stage"]', { timeout: 6000 });
+  await win.waitForTimeout(250);
+
+  // (5) Verify Stage Workbench supports Dual-Layer 8x11 tuning tab & Settings bottom shows Taskbar Widget (default ON) + Open-Source Licenses!
+  await win.click('[data-testid="stage-workbench-btn"]');
+  await win.waitForSelector('[data-testid="stage-workbench-modal"]', { timeout: 5000 });
+  await win.click('[data-testid="workbench-arch-layered"]');
+  await win.waitForSelector('[data-testid="workbench-lyric-lyric_movable_sundial"]', { timeout: 5000 });
+  await win.click('[data-testid="workbench-lyric-lyric_movable_sundial"]');
+  await win.click('[data-testid="workbench-bg-bg_halftone_paper"]');
   await win.waitForTimeout(350);
+  await win.screenshot({ path: path.join(screenshotDir, '34-workbench-dual-layer-v21.png') });
+  // Switch back to classic preset in workbench before closing so PASS 6 persistence check stays on quantum_sphere
+  await win.click('[data-testid="workbench-arch-preset"]');
+  await win.click('[data-testid="workbench-mode-quantum_sphere"]');
+  await win.keyboard.press('Escape');
+  await win.waitForSelector('[data-testid="stage-workbench-modal"]', { state: 'detached', timeout: 5000 });
+
+  // Open ScenePanel -> Desktop tab: verify Taskbar Widget defaults ON + Open-Source License Notices at bottom!
+  await win.click('[data-testid="nav-scene-panel"]');
+  await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
+  await win.click('[data-testid="panel-tab-system"]');
+  const tbChecked = await win.locator('[data-testid="toggle-taskbar-widget"]').isChecked();
+  assert.equal(tbChecked, true, 'Bottom Taskbar Widget must default to ON');
+  await win.locator('[data-testid="open-source-notices-card"]').scrollIntoViewIfNeeded();
+  await win.click('[data-testid="toggle-oss-notices-btn"]');
+  await win.waitForSelector('[data-testid="open-source-notices-list"]', { timeout: 4000 });
+  await win.waitForTimeout(250);
+  await win.screenshot({ path: path.join(screenshotDir, '35-settings-taskbar-and-oss-v21.png') });
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
   console.log('[E2E] PASS 5e: v2.1.0 Dual-Layer 8x11 Stage, 5 Visual Originals, 4 Immersive Audio Engines, Bento Hero Lyrics, Cinema Dock (F), Minimal Pill & Up Next');
 
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);

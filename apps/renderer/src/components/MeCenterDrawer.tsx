@@ -26,6 +26,7 @@ import {
 import type { EqPresetId, ProviderId, QualityTier } from '@meloharbor/shared';
 import { EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { PlatformLogoBadge } from './PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
@@ -878,6 +879,15 @@ export const MeCenterDrawer: React.FC = () => {
 
                 <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 4 }}>
                   <input
+                    data-testid="me-toggle-taskbar-widget"
+                    type="checkbox"
+                    checked={desktop.taskbarWidgetEnabled !== false}
+                    onChange={(e) => void updateDesktopSettings({ taskbarWidgetEnabled: e.target.checked })}
+                  />
+                  屏幕下方任务栏小部件（默认开，可随时关闭）
+                </label>
+                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                  <input
                     type="checkbox"
                     checked={desktop.closeToTray}
                     onChange={(e) => void updateDesktopSettings({ closeToTray: e.target.checked })}
@@ -1003,6 +1013,9 @@ export const MeCenterDrawer: React.FC = () => {
                   </>
                 )}
               </div>
+
+              {/* Open-Source Licenses & Attribution (Bottom of Settings) */}
+              <OpenSourceNoticesCard />
             </>
           )}
         </div>
