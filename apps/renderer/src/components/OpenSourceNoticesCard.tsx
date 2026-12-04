@@ -4,6 +4,8 @@ import {
   APP_VERSION,
   OPEN_SOURCE_COMPLIANCE_SUMMARY,
   OPEN_SOURCE_NOTICES,
+  PROJECT_COPYRIGHT_NOTICE,
+  PROJECT_LICENSE_NAME,
 } from '@meloharbor/shared';
 
 /**
@@ -57,11 +59,44 @@ export const OpenSourceNoticesCard: React.FC = () => {
         </button>
       </div>
 
+      <div
+        data-testid="project-license-banner"
+        style={{
+          padding: '7px 10px',
+          borderRadius: 10,
+          background: 'rgba(var(--mh-accent-rgb), 0.12)',
+          border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 2,
+        }}
+      >
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--mh-accent-soft)' }}>
+          本项目开源协议：{PROJECT_LICENSE_NAME}
+        </div>
+        <div style={{ fontSize: 10.5, color: 'rgba(245, 240, 230, 0.78)' }}>
+          {PROJECT_COPYRIGHT_NOTICE}
+        </div>
+      </div>
+
       <div style={{ fontSize: 11, color: 'rgba(235, 228, 214, 0.74)', lineHeight: 1.5 }}>
         {OPEN_SOURCE_COMPLIANCE_SUMMARY}
       </div>
 
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+        <span
+          style={{
+            fontSize: 10,
+            padding: '2px 7px',
+            borderRadius: 999,
+            background: 'rgba(230, 195, 122, 0.22)',
+            color: '#fff4d2',
+            border: '1px solid rgba(230, 195, 122, 0.5)',
+            fontWeight: 600,
+          }}
+        >
+          主协议 GPL-3.0
+        </span>
         <span
           style={{
             fontSize: 10,
@@ -97,17 +132,6 @@ export const OpenSourceNoticesCard: React.FC = () => {
           }}
         >
           ISC × {OPEN_SOURCE_NOTICES.filter((i) => i.license === 'ISC').length}
-        </span>
-        <span
-          style={{
-            fontSize: 10,
-            padding: '2px 7px',
-            borderRadius: 999,
-            background: 'rgba(255, 255, 255, 0.06)',
-            color: 'rgba(235, 228, 214, 0.72)',
-          }}
-        >
-          0 GPL / 0 AGPL 捆绑
         </span>
       </div>
 
