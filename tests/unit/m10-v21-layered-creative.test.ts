@@ -4,6 +4,10 @@ import {
   BUILTIN_LYRIC_LAYERS,
   DEFAULT_DESKTOP_SETTINGS,
   OPEN_SOURCE_NOTICES,
+  PROJECT_CORRESPONDING_SOURCE_NOTICE,
+  PROJECT_DISTRIBUTED_LICENSE_FILES,
+  PROJECT_THIRD_PARTY_DISCLAIMER,
+  PROJECT_WARRANTY_DISCLAIMER,
   STAGE_LAYER_COMBINATION_COUNT,
   computeArchimedeanGroovePoint,
   computeBinauralStemPositions,
@@ -303,11 +307,30 @@ describe('M10 v2.1.0 — Dual-Layer Stage Matrix, 5 Visual Originals & 4 Immersi
     }
   });
 
-  it('defaults taskbarWidgetEnabled to true and ships complete permissive Open-Source Notices (0 GPL/AGPL)', () => {
+  it('defaults taskbarWidgetEnabled to true and ships complete permissive Open-Source Notices + GPL-3.0 compliance files', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
     expect(DEFAULT_DESKTOP_SETTINGS.taskbarWidgetEnabled).toBe(true);
     expect(OPEN_SOURCE_NOTICES.length).toBeGreaterThanOrEqual(20);
     for (const item of OPEN_SOURCE_NOTICES) {
       expect(['MIT', 'Apache-2.0', 'ISC', 'Public Domain']).toContain(item.license);
     }
+    expect(PROJECT_CORRESPONDING_SOURCE_NOTICE).toContain('GPL-3.0');
+    expect(PROJECT_WARRANTY_DISCLAIMER).toContain('AS IS');
+    expect(PROJECT_THIRD_PARTY_DISCLAIMER).toContain('著作权');
+    expect(PROJECT_DISTRIBUTED_LICENSE_FILES).toContain('THIRD-PARTY-LICENSES.txt');
+
+    const root = process.cwd();
+    const licenseText = fs.readFileSync(path.join(root, 'LICENSE'), 'utf8');
+    const thirdPartyText = fs.readFileSync(path.join(root, 'THIRD-PARTY-LICENSES.txt'), 'utf8');
+    const noticeText = fs.readFileSync(path.join(root, 'NOTICE'), 'utf8');
+    const disclaimerText = fs.readFileSync(path.join(root, 'DISCLAIMER.md'), 'utf8');
+
+    expect(licenseText).toContain('GNU GENERAL PUBLIC LICENSE');
+    expect(thirdPartyText).toContain('Apache License');
+    expect(thirdPartyText).toContain('BudouX');
+    expect(thirdPartyText).toContain('Koffi');
+    expect(noticeText).toContain('GPL-3.0');
+    expect(disclaimerText).toContain('THERE IS NO WARRANTY');
   });
 });

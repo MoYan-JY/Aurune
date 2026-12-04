@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 export interface OpenSourceNoticeItem {
   name: string;
   version: string;
@@ -27,12 +30,12 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
   { name: 'qishui-music-api', version: '0.2.2', license: 'MIT', category: 'runtime', purpose: '汽水音乐车机授权协议接口适配' },
 
   // ---- Build & Verification Tooling (Dev-Only, Not Bundled in Runtime) ----
-  { name: 'TypeScript', version: '5.8.3', license: 'Apache-2.0', category: 'tooling', purpose: '全仓静态类型系统与编译检查' },
+  { name: 'TypeScript', version: '5.9.3', license: 'Apache-2.0', category: 'tooling', purpose: '全仓静态类型系统与编译检查' },
   { name: 'Vite & @vitejs/plugin-react', version: '6.4.6', license: 'MIT', category: 'tooling', purpose: '渲染进程模块化打包与热更新构建' },
-  { name: 'esbuild', version: '0.25.4', license: 'MIT', category: 'tooling', purpose: 'Electron 主进程与后台核心服务极速打包' },
+  { name: 'esbuild', version: '0.25.12', license: 'MIT', category: 'tooling', purpose: 'Electron 主进程与后台核心服务极速打包' },
   { name: 'electron-builder', version: '26.18.0', license: 'MIT', category: 'tooling', purpose: 'Windows NSIS 安装包、单文件便携版与 ZIP 发行打包' },
   { name: 'Vitest', version: '3.2.7', license: 'MIT', category: 'tooling', purpose: '单元与集成自动化回归测试框架' },
-  { name: 'Playwright', version: '1.52.0', license: 'Apache-2.0', category: 'tooling', purpose: '真实 Electron 桌面端到端自动化与视觉截图验收' },
+  { name: 'Playwright', version: '1.65.1', license: 'Apache-2.0', category: 'tooling', purpose: '真实 Electron 桌面端到端自动化与视觉截图验收' },
 ] as const;
 
 export const PROJECT_LICENSE_ID = 'GPL-3.0-only';
@@ -41,3 +44,21 @@ export const PROJECT_COPYRIGHT_NOTICE = 'Copyright © 2026 青岛萬视工坊传
 
 export const OPEN_SOURCE_COMPLIANCE_SUMMARY =
   '音栈 MeloHarbor 本体采用 GNU GPL v3.0 开源协议发布：任何二次修改与再分发均须保留原作者版权并继续以 GPL-3.0 开源。全部 23 项内置依赖均采用与 GPL-3.0 完全兼容的宽松协议（MIT / Apache-2.0 / ISC）；可选 FFmpeg / mpv 仅在用户本机存在时通过外部子进程按需调用。';
+
+export const PROJECT_CORRESPONDING_SOURCE_NOTICE =
+  '对应源码获取（GPL-3.0 第 6 条）：本软件随官方发版同步提供对应版本的完整源代码与构建脚本；依据 GPL-3.0 第 6(b) 条，用户亦可自发布之日起三年内联系分发方或作者获取完整对应源代码。';
+
+export const PROJECT_WARRANTY_DISCLAIMER =
+  '无担保声明（GPL-3.0 第 15–16 条）：本软件按“原样”（AS IS）提供，不附带任何明示或默示的适销性或特定用途适用性担保；使用本软件的全部风险由使用者自行承担。';
+
+export const PROJECT_THIRD_PARTY_DISCLAIMER =
+  '第三方平台与素材声明：网易云音乐、酷狗音乐、QQ 音乐、汽水音乐等平台名称、商标与音频/歌词著作权均归其各自权利人所有，本项目与上述平台无官方隶属关系，不托管亦不分发受版权保护音频；在线歌词翻译由公开接口实时获取仅供个人欣赏；软件内置离线演示素材为项目原创或程序合成生成。';
+
+export const PROJECT_DISTRIBUTED_LICENSE_FILES = [
+  'LICENSE',
+  'THIRD-PARTY-LICENSES.txt',
+  'NOTICE',
+  'DISCLAIMER.md',
+  'LICENSE.electron.txt',
+  'LICENSES.chromium.html',
+] as const;

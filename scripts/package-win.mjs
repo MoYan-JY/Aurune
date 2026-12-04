@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { generateWindowsIcon } from './generate-icon.mjs';
 import { generateSafeNsisInclude } from './nsis-safe-generator.mjs';
+import { generateThirdPartyLicenses } from './generate-third-party-licenses.mjs';
 
 const require = createRequire(import.meta.url);
 const rootDir = process.cwd();
@@ -87,7 +88,12 @@ console.log(
 );
 
 // 1. Generate original MeloHarbor golden mountain-beacon icon (.ico + .png)
+//    and refresh verbatim THIRD-PARTY-LICENSES.txt for all runtime dependencies
 generateWindowsIcon(iconIco, iconPng);
+const licMeta = generateThirdPartyLicenses();
+console.log(
+  `[pack] Refreshed THIRD-PARTY-LICENSES.txt (${licMeta.count} runtime components, ${(licMeta.bytes / 1024).toFixed(1)} KB)`
+);
 
 // 2. Prepare clean zero-symlink app stage directory
 fs.rmSync(stageDir, { recursive: true, force: true });
@@ -128,6 +134,12 @@ const ebConfig = {
   },
   asar: true,
   files: ['desktop/**/*', 'package.json'],
+  extraFiles: [
+    { from: path.join(rootDir, 'LICENSE'), to: 'LICENSE' },
+    { from: path.join(rootDir, 'THIRD-PARTY-LICENSES.txt'), to: 'THIRD-PARTY-LICENSES.txt' },
+    { from: path.join(rootDir, 'NOTICE'), to: 'NOTICE' },
+    { from: path.join(rootDir, 'DISCLAIMER.md'), to: 'DISCLAIMER.md' },
+  ],
   extraResources: [
     { from: path.join(rootDir, 'apps/core-service/dist'), to: 'core-service' },
     { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer' },
@@ -190,11 +202,25 @@ if (unpackRes.status !== 0) {
 const unpackedDir = path.join(releaseDir, 'win-unpacked');
 const packedKoffi = path.join(unpackedDir, 'resources', 'koffi', 'win32_x64', 'koffi.node');
 const packedLicense = path.join(unpackedDir, 'resources', 'LICENSE');
+const requiredRootComplianceFiles = [
+  'LICENSE',
+  'THIRD-PARTY-LICENSES.txt',
+  'NOTICE',
+  'DISCLAIMER.md',
+  'LICENSE.electron.txt',
+  'LICENSES.chromium.html',
+];
 if (!fs.existsSync(packedKoffi)) {
   throw new Error(`Missing packaged Win64 koffi binary: ${packedKoffi}`);
 }
 if (!fs.existsSync(packedLicense)) {
   throw new Error(`Missing packaged GPL-3.0 LICENSE file: ${packedLicense}`);
+}
+for (const fileName of requiredRootComplianceFiles) {
+  const full = path.join(unpackedDir, fileName);
+  if (!fs.existsSync(full)) {
+    throw new Error(`Missing required root compliance file: ${full}`);
+  }
 }
 const forbiddenBinaries = [];
 const walkCheck = (dir, insideResources = false) => {
@@ -214,7 +240,9 @@ if (fs.existsSync(unpackedDir)) walkCheck(unpackedDir, false);
 if (forbiddenBinaries.length > 0) {
   throw new Error(`License isolation violation! Forbidden binaries found: ${forbiddenBinaries.join(', ')}`);
 }
-console.log('[pack] Verified koffi.node + GPL-3.0 LICENSE bundled & external ffmpeg/ffprobe/mpv binary count = 0');
+console.log(
+  '[pack] Verified koffi.node + root LICENSE/THIRD-PARTY-LICENSES.txt/NOTICE/DISCLAIMER.md bundled & external ffmpeg/ffprobe/mpv binary count = 0'
+);
 
 // 4c. Generate Zero-Collateral-Damage NSIS safety include (exact manifest whitelist, ZERO RMDir /r)
 const safeMeta = generateSafeNsisInclude(unpackedDir, safeNshPath);

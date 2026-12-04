@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 import React from 'react';
 import { CloudRain, Flame, Sparkles, Volume2, Waves, Wind, Disc3, X } from 'lucide-react';
 import type { AmbientSoundId, ReverbRoomId } from '@meloharbor/shared';

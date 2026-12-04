@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 import React, { useEffect, useRef, useState } from 'react';
 import { Command, Maximize2, Minimize2, Minus, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
 import { StageBackdrop } from './stage/StageBackdrop';

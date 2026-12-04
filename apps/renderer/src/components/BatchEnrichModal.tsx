@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Disc3, FileText, Sparkles, Square, Wand2, X } from 'lucide-react';
 import type { BatchEnrichPreview } from '@meloharbor/shared';
