@@ -10,6 +10,7 @@ import { AmbientSilkShader } from './AmbientSilkShader';
  * Guarantees WebGL 3D lyrics and DOM lyrics NEVER render simultaneously (eliminates duplicate lyrics bug).
  */
 export function isWebGL3DLyricsActive(visual: VisualSettings): boolean {
+  if (visual.stageArchitecture === 'layered_mix') return true;
   if (visual.scene === 'startide') return true;
   if (visual.scene === 'harbor') {
     const hasCustomMedia =
@@ -27,6 +28,10 @@ export const StageBackdrop: React.FC = () => {
   const visual = usePlayerStore((s) => s.settings.visual);
   const builtinAssets = usePlayerStore((s) => s.builtinAssets);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const currentBeatGrid = usePlayerStore((s) => s.currentBeatGrid);
+  const queueItems = usePlayerStore((s) => s.queueItems);
+  const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const adaptiveCoverHex = usePlayerStore((s) => s.adaptiveCoverHex);
   const currentMoodTheme = usePlayerStore((s) => s.currentMoodTheme);
   const localWeather = usePlayerStore((s) => s.localWeather);
@@ -68,6 +73,33 @@ export const StageBackdrop: React.FC = () => {
   const chorusSignal = visual.chorusIgnitionEnabled !== false && isChorusActive;
 
   const [resolvedMediaUrl, setResolvedMediaUrl] = useState<string>('');
+  const [nextCoverUrl, setNextCoverUrl] = useState<string>('');
+
+  const nextTrack = useMemo(() => {
+    if (!queueItems.length) return null;
+    const curIdx = currentQueueItemId
+      ? queueItems.findIndex((q) => q.queueItemId === currentQueueItemId)
+      : currentTrack
+        ? queueItems.findIndex((q) => q.track?.trackId === currentTrack.trackId)
+        : -1;
+    const nextIdx = curIdx >= 0 ? (curIdx + 1) % queueItems.length : -1;
+    if (nextIdx < 0 || nextIdx === curIdx) return null;
+    return queueItems[nextIdx]?.track ?? null;
+  }, [queueItems, currentQueueItemId, currentTrack]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!nextTrack?.coverCacheKey) {
+      setNextCoverUrl('');
+      return;
+    }
+    void window.meloharbor.toLocalMediaUrl(nextTrack.coverCacheKey).then((u) => {
+      if (!cancelled) setNextCoverUrl(u || '');
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [nextTrack]);
 
   const isCustomMediaScene = visual.scene === 'harbor';
   const isSilkScene = visual.scene === 'silk';
@@ -194,11 +226,14 @@ export const StageBackdrop: React.FC = () => {
         />
       )}
 
-      {/* Layer 4: Unified 19-Mode StageHostCanvas (14 Three.js Spatial + 5 Original Clean-Room Engines) */}
+      {/* Layer 4: Unified 19-Mode + v2.1.0 Dual-Layer 8x11 StageHostCanvas */}
       {webglActive && (
         <StageHostCanvas
           surface="main"
           modeId={visual.startidePreset}
+          stageArchitecture={visual.stageArchitecture || 'preset'}
+          backgroundLayerId={visual.backgroundLayerId || 'bg_porcelain_fold'}
+          lyricLayerId={visual.lyricLayerId || 'lyric_diorama_ribbon'}
           active={!renderPaused && !stageWorkbenchOpen}
           showLyrics={page === 'stage'}
           particlesEnabled={visual.particlesEnabled !== false && !obsEcoActive}
@@ -207,9 +242,12 @@ export const StageBackdrop: React.FC = () => {
           motion={obsEcoActive ? visual.motion * 0.25 : visual.motion}
           qualityTier={effectiveQualityTier}
           coverImageUrl={currentCoverUrl || ''}
+          nextCoverImageUrl={nextCoverUrl}
           themeAccent={effectiveAccent}
           chorusActive={chorusSignal}
           weatherSignal={weatherSignal}
+          bpm={currentBeatGrid?.bpm || 112}
+          camelotKey={currentBeatGrid?.camelotKey || null}
           tuning={activeTuning}
         />
       )}

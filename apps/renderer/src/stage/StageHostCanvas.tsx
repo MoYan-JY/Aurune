@@ -1,10 +1,13 @@
 import React from 'react';
 import {
   normalizeStageModeTuning,
+  type BackgroundLayerId,
   type LocalWeatherInfo,
+  type LyricLayerId,
   type ParsedLyrics,
   type QualityTier,
   type SpatialInteractionMode,
+  type StageArchitecture,
   type StageModeTuning,
   type StageSurfaceKind,
   type StageWeatherSignal,
@@ -12,11 +15,15 @@ import {
 } from '@meloharbor/shared';
 import { playbackClock, type PlaybackClock } from '../audio/playbackClock';
 import { SpatialParticleUniverse } from './SpatialParticleUniverse';
+import { LayeredStageHost } from './LayeredStageHost';
 import { getStageModeEntry } from './registry';
 
 export interface StageHostCanvasProps {
   surface?: StageSurfaceKind;
   modeId: StartidePreset;
+  stageArchitecture?: StageArchitecture;
+  backgroundLayerId?: BackgroundLayerId;
+  lyricLayerId?: LyricLayerId;
   active: boolean;
   showLyrics: boolean;
   particlesEnabled?: boolean;
@@ -25,10 +32,13 @@ export interface StageHostCanvasProps {
   motion?: number;
   qualityTier?: QualityTier;
   coverImageUrl?: string;
+  nextCoverImageUrl?: string;
   themeAccent?: string;
   clock?: PlaybackClock;
   chorusActive?: boolean;
   weatherSignal?: StageWeatherSignal | null;
+  bpm?: number;
+  camelotKey?: string | null;
   tuning?: Partial<StageModeTuning> | null;
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
@@ -62,6 +72,9 @@ export function mapLocalWeatherToStageSignal(
 export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   surface = 'main',
   modeId,
+  stageArchitecture = 'preset',
+  backgroundLayerId = 'bg_porcelain_fold',
+  lyricLayerId = 'lyric_diorama_ribbon',
   active,
   showLyrics,
   particlesEnabled = true,
@@ -70,14 +83,42 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   motion = 1,
   qualityTier = 'ultra',
   coverImageUrl = '',
+  nextCoverImageUrl = '',
   themeAccent = '#e6c37a',
   clock = playbackClock,
   chorusActive = false,
   weatherSignal = null,
+  bpm = 112,
+  camelotKey = null,
   tuning = null,
   overrideLyrics = null,
   overrideTrack = null,
 }) => {
+  if (stageArchitecture === 'layered_mix') {
+    return (
+      <LayeredStageHost
+        surface={surface}
+        backgroundLayerId={backgroundLayerId}
+        lyricLayerId={lyricLayerId}
+        active={active}
+        showLyrics={showLyrics}
+        transparentBg={transparentBg}
+        motion={motion}
+        qualityTier={qualityTier}
+        coverImageUrl={coverImageUrl}
+        nextCoverImageUrl={nextCoverImageUrl}
+        themeAccent={themeAccent}
+        clock={clock}
+        chorusActive={chorusActive}
+        weatherSignal={weatherSignal}
+        bpm={bpm}
+        camelotKey={camelotKey}
+        overrideLyrics={overrideLyrics}
+        overrideTrack={overrideTrack}
+      />
+    );
+  }
+
   const entry = getStageModeEntry(modeId);
   const resolvedTuning = normalizeStageModeTuning({
     ...(entry.meta.defaultTuning ?? {}),

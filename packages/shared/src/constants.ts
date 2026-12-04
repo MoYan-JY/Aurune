@@ -7,7 +7,7 @@ import type {
 } from './types.js';
 
 export const APP_NAME = '音栈 MeloHarbor';
-export const APP_VERSION = '2.0.0';
+export const APP_VERSION = '2.1.0';
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
@@ -68,6 +68,14 @@ export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
 export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   scene: 'startide',
   startidePreset: 'nebula_vortex',
+  stageArchitecture: 'preset',
+  backgroundLayerId: 'bg_halftone_paper',
+  lyricLayerId: 'lyric_clockwork_astrolabe',
+  stageChromeStyle: 'classic_bar',
+  dockCollapsed: false,
+  showUpNextToast: true,
+  showBottomMiniLyric: true,
+  showStageHudTag: true,
   stageLayout: 'panoramic',
   interactionMode: 'split',
   particlesEnabled: true,
@@ -140,6 +148,32 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
     activeRecipe: null,
     pomodoroEndsAtMs: null,
   },
+  immersive: {
+    binaural: {
+      enabled: false,
+      preset: 'livehouse_front',
+      stageCoupled: false,
+      customPositions: {
+        vocals: { x: 0, z: -1.35 },
+        drums: { x: 0, z: -3.0 },
+        bass: { x: -1.1, z: -2.1 },
+        other: { x: 1.75, z: -1.8 },
+      },
+    },
+    chamber: {
+      mode: 'off',
+      distance: 0.45,
+    },
+    chorusExpander: {
+      enabled: false,
+      intensity: 0.85,
+    },
+    ritual: {
+      startMode: 'off',
+      breathingSleepEnabled: false,
+      harmonicFoleyEnabled: true,
+    },
+  },
   hifi: {
     enabled: false,
     mpvPath: '',
@@ -177,6 +211,8 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     autoFocusOnTrackChange: true,
     zoom: 1.0,
     source: 'queue',
+    layoutMode: 'bento',
+    inlineHeroLyrics: true,
   },
   onboardingSeen: {},
   sync: {

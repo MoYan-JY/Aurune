@@ -1,0 +1,290 @@
+import React, { useEffect, useRef } from 'react';
+import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
+import { hexToRgba } from '../modes/stageModeUtils';
+import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+
+function drawWireframeGear(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  outerR: number,
+  innerR: number,
+  teeth: number,
+  angle: number,
+  strokeStyle: string,
+  lineWidth = 1.1
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = lineWidth;
+
+  // Gear perimeter with crisp trapezoidal teeth
+  ctx.beginPath();
+  const step = (Math.PI * 2) / teeth;
+  for (let i = 0; i < teeth; i++) {
+    const a0 = i * step;
+    const a1 = a0 + step * 0.22;
+    const a2 = a0 + step * 0.48;
+    const a3 = a0 + step * 0.72;
+    const p0x = Math.cos(a0) * innerR;
+    const p0y = Math.sin(a0) * innerR;
+    if (i === 0) ctx.moveTo(p0x, p0y);
+    else ctx.lineTo(p0x, p0y);
+    ctx.lineTo(Math.cos(a1) * outerR, Math.sin(a1) * outerR);
+    ctx.lineTo(Math.cos(a2) * outerR, Math.sin(a2) * outerR);
+    ctx.lineTo(Math.cos(a3) * innerR, Math.sin(a3) * innerR);
+  }
+  ctx.closePath();
+  ctx.stroke();
+
+  // Concentric calibration rings & radial spokes
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR * 0.76, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(0, 0, innerR * 0.24, 0, Math.PI * 2);
+  ctx.stroke();
+
+  for (let s = 0; s < 6; s++) {
+    const ang = (s / 6) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(ang) * innerR * 0.24, Math.sin(ang) * innerR * 0.24);
+    ctx.lineTo(Math.cos(ang) * innerR * 0.76, Math.sin(ang) * innerR * 0.76);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawFivePointStarWheel(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  radius: number,
+  angle: number,
+  strokeStyle: string
+) {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  ctx.strokeStyle = strokeStyle;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 === 0 ? radius : radius * 0.42;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * lyric_clockwork_astrolabe — 「时计」机械星盘齿合 + 3 点钟指针 + 径向扇形柔焦歌词编舞层
+ */
+export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const latestRef = useRef(props);
+  latestRef.current = props;
+
+  useEffect(() => {
+    let rafId = 0;
+    let simSec = 0;
+    let lastTs = performance.now();
+
+    const renderFrame = (forcedSec?: number) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const p = latestRef.current;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.clearRect(0, 0, width, height);
+
+      const now = performance.now();
+      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      lastTs = now;
+      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
+      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      const beat = computeBeatPulse(t, p.bpm);
+      const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
+
+      // Left-edge mechanical horology center
+      const wheelCx = width * 0.06;
+      const wheelCy = height * 0.5;
+      const mainR = Math.min(width * 0.34, height * 0.46);
+      // Escapement micro-tick combined with smooth gear drive
+      const tickAngle = t * 0.16 * p.motion + beat * 0.032;
+
+      const wirePrimary = p.lightSurface ? 'rgba(28, 26, 23, 0.34)' : 'rgba(244, 240, 232, 0.30)';
+      const wireSoft = p.lightSurface ? 'rgba(28, 26, 23, 0.16)' : 'rgba(244, 240, 232, 0.14)';
+
+      // 1. Interlocking main astrolabe wheel + planetary sub-gears + 5-point star wheel
+      drawWireframeGear(ctx, wheelCx, wheelCy, mainR, mainR * 0.91, 36, tickAngle, wirePrimary, 1.15);
+      drawWireframeGear(
+        ctx,
+        wheelCx + mainR * 0.52,
+        wheelCy - mainR * 0.46,
+        mainR * 0.34,
+        mainR * 0.29,
+        18,
+        -tickAngle * 2.0,
+        wireSoft,
+        1.0
+      );
+      drawWireframeGear(
+        ctx,
+        wheelCx + mainR * 0.48,
+        wheelCy + mainR * 0.52,
+        mainR * 0.28,
+        mainR * 0.23,
+        14,
+        -tickAngle * 2.57,
+        wireSoft,
+        1.0
+      );
+      drawFivePointStarWheel(
+        ctx,
+        wheelCx + mainR * 0.26,
+        wheelCy,
+        mainR * 0.24,
+        tickAngle * 1.4,
+        hexToRgba(ink.accent, 0.52)
+      );
+
+      // Astrolabe degree tick arc around outer rim
+      ctx.strokeStyle = wireSoft;
+      ctx.lineWidth = 0.8;
+      for (let d = -65; d <= 65; d += 5) {
+        const rad = (d * Math.PI) / 180;
+        const r0 = mainR * 1.05;
+        const r1 = mainR * (d % 15 === 0 ? 1.11 : 1.075);
+        ctx.beginPath();
+        ctx.moveTo(wheelCx + Math.cos(rad) * r0, wheelCy + Math.sin(rad) * r0);
+        ctx.lineTo(wheelCx + Math.cos(rad) * r1, wheelCy + Math.sin(rad) * r1);
+        ctx.stroke();
+      }
+
+      // 2. Crisp 3-o'clock indicator needle `────>` locked to active horizontal lyric line
+      const needleStart = wheelCx + mainR * 0.96;
+      const needleEnd = Math.min(width * 0.33, wheelCx + mainR * 1.24);
+      ctx.strokeStyle = ink.accent;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.moveTo(needleStart, wheelCy);
+      ctx.lineTo(needleEnd, wheelCy);
+      ctx.stroke();
+      ctx.fillStyle = ink.accent;
+      ctx.beginPath();
+      ctx.moveTo(needleEnd + 7, wheelCy);
+      ctx.lineTo(needleEnd - 2, wheelCy - 4.5);
+      ctx.lineTo(needleEnd - 2, wheelCy + 4.5);
+      ctx.closePath();
+      ctx.fill();
+
+      if (!p.showLyrics) {
+        ctx.restore();
+        return;
+      }
+
+      // 3. Radial fanned progressive-blur lyrics rotating smoothly around left wheel axis
+      const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
+      const lines = sampled.lines;
+      const activeIdx = sampled.activeIdx;
+      const textOriginX = needleEnd + 24;
+      const maxTextW = Math.max(240, width - textOriginX - 56);
+
+      if (lines.length === 0) {
+        ctx.font = `600 ${Math.round(Math.min(40, width * 0.032))}px "Songti SC", "Noto Serif SC", Georgia, serif`;
+        ctx.fillStyle = ink.primary;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(sampled.trackTitle, textOriginX, wheelCy);
+        ctx.font = `400 16px "Noto Sans SC", sans-serif`;
+        ctx.fillStyle = ink.secondary;
+        ctx.fillText(sampled.trackArtist, textOriginX, wheelCy + 40);
+      } else {
+        const centerIdx = activeIdx >= 0 ? activeIdx : 0;
+        for (let offset = -3; offset <= 3; offset++) {
+          const idx = centerIdx + offset;
+          if (idx < 0 || idx >= lines.length) continue;
+          const line = lines[idx];
+          const smoothOffset = offset - (offset === 0 ? 0 : sampled.lineProgress * 0.14);
+          const angleDeg = smoothOffset * 13.5;
+          const dist = Math.abs(offset);
+          const isCurrent = offset === 0;
+          const fontSize = isCurrent
+            ? Math.round(Math.min(38, Math.max(22, width * 0.028)) * (1 + beat * 0.03 + p.chorusEnergy * 0.06))
+            : Math.round(Math.min(24, Math.max(15, width * 0.0175)));
+          const alpha = isCurrent ? 0.98 : Math.max(0.16, 0.62 - dist * 0.16);
+
+          ctx.save();
+          ctx.translate(wheelCx, wheelCy);
+          ctx.rotate((angleDeg * Math.PI) / 180);
+          ctx.translate(textOriginX - wheelCx, 0);
+
+          if (!isCurrent && dist >= 1) {
+            ctx.filter = `blur(${(dist * 1.4).toFixed(1)}px)`;
+          }
+          ctx.font = `${isCurrent ? 600 : 400} ${fontSize}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+          ctx.textAlign = 'left';
+          ctx.textBaseline = 'middle';
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = isCurrent ? ink.primary : ink.secondary;
+          if (isCurrent) {
+            ctx.shadowColor = hexToRgba(ink.accent, 0.34);
+            ctx.shadowBlur = 16;
+          }
+          ctx.fillText(line.text, 0, 0, maxTextW);
+
+          if (isCurrent && line.translation) {
+            ctx.shadowBlur = 0;
+            ctx.font = `400 ${Math.round(fontSize * 0.52)}px "Noto Sans SC", sans-serif`;
+            ctx.fillStyle = ink.secondary;
+            ctx.fillText(line.translation, 0, fontSize * 0.88, maxTextW);
+          }
+          ctx.restore();
+        }
+      }
+
+      ctx.restore();
+    };
+
+    const loop = () => {
+      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
+        renderFrame();
+        rafId = requestAnimationFrame(loop);
+      }
+    };
+
+    const onExportFrame = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ clockMs?: number }>).detail;
+      renderFrame((detail?.clockMs ?? 0) / 1000);
+    };
+
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    renderFrame();
+    if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
+      rafId = requestAnimationFrame(loop);
+    }
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
+  }, [props.active, props.surface]);
+
+  return (
+    <canvas
+      ref={canvasRef}
+      data-testid="lyric-layer-clockwork-astrolabe"
+      style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }}
+    />
+  );
+};

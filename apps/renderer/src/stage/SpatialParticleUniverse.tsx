@@ -1138,6 +1138,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           if (state.draggingTarget === 'particles' || state.draggingTarget === 'both') {
             state.pTargetYaw = Math.max(-2.2, Math.min(2.2, state.pTargetYaw + dx * 0.0052));
             state.pTargetPitch = Math.max(-1.05, Math.min(1.05, state.pTargetPitch + dy * 0.0044));
+            window.dispatchEvent(
+              new CustomEvent('meloharbor:stageViewAngle', {
+                detail: { yawRad: state.pTargetYaw, pitchRad: state.pTargetPitch },
+              })
+            );
           }
           if (state.draggingTarget === 'lyrics') {
             // Split Mode: exact 1:1 screen-to-world panning of the 3D lyrics plane!

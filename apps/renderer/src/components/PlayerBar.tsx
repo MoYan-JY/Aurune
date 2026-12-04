@@ -2,6 +2,7 @@
 import {
   ChevronLeft,
   ChevronRight,
+  Headphones,
   ListMusic,
   Pause,
   Play,
@@ -42,6 +43,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
+  const immersivePopoverOpen = usePlayerStore((s) => s.immersivePopoverOpen);
   const desktopLyricsOpen = usePlayerStore((s) => s.desktopLyricsOpen);
   const miniCapsuleOpen = usePlayerStore((s) => s.miniCapsuleOpen);
   const loopA = usePlayerStore((s) => s.loopA);
@@ -54,6 +56,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
   const setStemPopoverOpen = usePlayerStore((s) => s.setStemPopoverOpen);
   const setSoundscapePopoverOpen = usePlayerStore((s) => s.setSoundscapePopoverOpen);
+  const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const toggleDesktopLyrics = usePlayerStore((s) => s.toggleDesktopLyrics);
   const toggleMiniCapsule = usePlayerStore((s) => s.toggleMiniCapsule);
@@ -210,6 +213,25 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               title="港湾声景配方与空间混响"
             >
               <Waves size={13} /> 声景
+            </button>
+            <button
+              data-testid="btn-toggle-immersive-audio"
+              className={`mh-btn mh-btn-ghost ${
+                immersivePopoverOpen ||
+                Boolean(
+                  audio.immersive &&
+                    (audio.immersive.binaural?.enabled ||
+                      audio.immersive.chamber?.mode !== 'off' ||
+                      audio.immersive.ritual?.breathingSleepEnabled)
+                )
+                  ? 'mh-btn-active'
+                  : ''
+              }`}
+              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setImmersivePopoverOpen(!immersivePopoverOpen)}
+              title="沉浸听音：3D 双耳声场 / 物理听音舱 / 副歌呼吸 / 起播仪式"
+            >
+              <Headphones size={13} /> 沉浸
             </button>
             <button
               className="mh-btn mh-btn-ghost"
