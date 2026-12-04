@@ -92,6 +92,7 @@ interface PlayerStoreState {
   wallpaperOccluded: boolean;
   stageGatewayStatus: StageGatewayStatus | null;
   lyrics: ParsedLyrics | null;
+  translatingLyrics: boolean;
   trackLyricOffsetMs: number;
   activeLyricIndex: number;
   isChorusActive: boolean;
@@ -240,6 +241,8 @@ interface PlayerStoreState {
   toggleDesktopLyricsLock: () => Promise<void>;
   toggleMiniCapsule: () => Promise<void>;
   toggleTaskbarWidget: (forceOpen?: boolean) => Promise<void>;
+  translateCurrentTrackLyrics: (options?: { force?: boolean; silent?: boolean }) => Promise<void>;
+  toggleLyricTranslation: () => Promise<void>;
   setSleepTimer: (mode: SleepTimerState['mode'], minutes?: number) => Promise<void>;
   scanWallpaperEngine: (customRoot?: string) => Promise<void>;
   sampleAudioMetrics: () => RealtimeAudioMetrics;
@@ -374,6 +377,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   wallpaperOccluded: false,
   stageGatewayStatus: null,
   lyrics: null,
+  translatingLyrics: false,
   trackLyricOffsetMs: 0,
   activeLyricIndex: -1,
   isChorusActive: false,
@@ -725,7 +729,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           window.meloharbor.broadcastDesktopLyrics({
             text: lrcLine.current || state.currentTrack.title,
             nextText: lrcLine.next,
-            translation: lrcLine.translation,
+            translation: state.settings.visual.showTranslation ? lrcLine.translation : '',
             title: state.currentTrack.title,
             artist: state.currentTrack.artist,
             playing: state.playing,
@@ -866,6 +870,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           });
           currentPlayedTrackId = nextTrack.trackId;
           currentPlayStartedAt = Date.now();
+          if (
+            get().settings.visual.showTranslation &&
+            lrc &&
+            lrc.lines.length > 0 &&
+            !lrc.lines.some((l) => Boolean(l.translation?.trim()))
+          ) {
+            void get().translateCurrentTrackLyrics({ silent: true });
+          }
           void preloadStandbyTrack();
         }
       },
@@ -1161,7 +1173,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         themeAccent: st.adaptiveCoverHex || st.settings.visual.themeAccent || '#e6c37a',
         lyricText: lineSnap.current,
         nextLyricText: lineSnap.next,
-        translationText: lineSnap.translation,
+        translationText: st.settings.visual.showTranslation ? lineSnap.translation : '',
         isChorusActive: st.isChorusActive,
         ktvActive: Boolean(curStem?.enabled && curStem.preset === 'ktv'),
         reverbRoom: curSc?.reverbRoom ?? 'off',
@@ -1624,6 +1636,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // T1.4: Generate/hydrate AI dual-state mood theme asynchronously (never blocks playback!)
     if (visualNow.aiThemeEnabled && !cachedTheme) {
       void get().refreshTrackMoodTheme(false);
+    }
+
+    // Bilingual lyric translation auto-enrichment (non-blocking, SQLite cached)
+    if (
+      visualNow.showTranslation &&
+      lyrics &&
+      lyrics.lines.length > 0 &&
+      !lyrics.lines.some((l) => Boolean(l.translation?.trim()))
+    ) {
+      void get().translateCurrentTrackLyrics({ silent: true });
     }
 
     if (!resolved.url) {
@@ -2137,6 +2159,63 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({ taskbarWidgetOpen: open });
     await get().updateDesktopSettings({ taskbarWidgetEnabled: open });
     get().pushToast(open ? '已开启屏幕下方任务栏小部件' : '已关闭屏幕下方任务栏小部件', 'info');
+  },
+
+  translateCurrentTrackLyrics: async (options) => {
+    const st = get();
+    const track = st.currentTrack;
+    if (!track || !st.lyrics || st.lyrics.lines.length === 0) {
+      if (!options?.silent) {
+        st.pushToast('当前曲目暂无可翻译的歌词', 'info');
+      }
+      return;
+    }
+    const targetTrackId = track.trackId;
+    set({ translatingLyrics: true });
+    try {
+      const res = await window.meloharbor.lyricsTranslateTrack(targetTrackId, {
+        force: options?.force,
+      });
+      if (get().currentTrack?.trackId !== targetTrackId) return;
+      if (res.translated && res.lyrics) {
+        set({ lyrics: res.lyrics });
+        if (!options?.silent) {
+          get().pushToast(res.message || '已加载中文歌词翻译', 'success');
+        }
+      } else if (!options?.silent && res.message) {
+        get().pushToast(res.message, 'info');
+      }
+    } catch {
+      if (!options?.silent) {
+        get().pushToast('在线翻译请求失败，请检查网络连接', 'warn');
+      }
+    } finally {
+      if (get().currentTrack?.trackId === targetTrackId) {
+        set({ translatingLyrics: false });
+      }
+    }
+  },
+
+  toggleLyricTranslation: async () => {
+    const st = get();
+    const next = !st.settings.visual.showTranslation;
+    await st.updateVisualSettings({ showTranslation: next });
+    if (!next) {
+      get().pushToast('已隐藏歌词翻译', 'info');
+      return;
+    }
+    const curLyrics = get().lyrics;
+    if (curLyrics && curLyrics.lines.length > 0) {
+      const hasAny = curLyrics.lines.some((l) => Boolean(l.translation?.trim()));
+      if (hasAny) {
+        get().pushToast('已开启双语歌词翻译', 'success');
+      } else {
+        get().pushToast('已开启歌词翻译，正在匹配中文译文…', 'info');
+        await get().translateCurrentTrackLyrics({ silent: false });
+      }
+    } else {
+      get().pushToast('已开启歌词翻译', 'info');
+    }
   },
 
   setSleepTimer: async (mode, minutes) => {

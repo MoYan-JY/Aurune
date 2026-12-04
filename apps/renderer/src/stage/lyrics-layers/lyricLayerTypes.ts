@@ -71,18 +71,23 @@ export function sampleLayerLyrics(
     surface,
   });
 
-  const activeLine = resolved.activeIdx >= 0 ? resolved.lines[resolved.activeIdx] : null;
-  const prevLine = resolved.activeIdx > 0 ? resolved.lines[resolved.activeIdx - 1] : null;
+  const showTrans = state.settings.visual.showTranslation !== false;
+  const normalizedLines = showTrans
+    ? resolved.lines
+    : resolved.lines.map((l) => (l.translation ? { ...l, translation: undefined } : l));
+
+  const activeLine = resolved.activeIdx >= 0 ? normalizedLines[resolved.activeIdx] : null;
+  const prevLine = resolved.activeIdx > 0 ? normalizedLines[resolved.activeIdx - 1] : null;
   const nextLine =
-    resolved.activeIdx >= 0 && resolved.activeIdx + 1 < resolved.lines.length
-      ? resolved.lines[resolved.activeIdx + 1]
-      : resolved.lines[0] ?? null;
+    resolved.activeIdx >= 0 && resolved.activeIdx + 1 < normalizedLines.length
+      ? normalizedLines[resolved.activeIdx + 1]
+      : normalizedLines[0] ?? null;
 
   const fallbackTitle = track?.title || '音栈 · MeloHarbor';
   const fallbackArtist = track?.artist || 'Spatial Soundstage';
 
   return {
-    lines: resolved.lines,
+    lines: normalizedLines,
     activeIdx: resolved.activeIdx,
     effectiveMs: resolved.effectiveMs,
     lineProgress: resolved.lineProgress,
@@ -90,7 +95,7 @@ export function sampleLayerLyrics(
     activeText: activeLine?.text || fallbackTitle,
     prevText: prevLine?.text || '',
     nextText: nextLine?.text || (activeLine ? '' : fallbackArtist),
-    translation: activeLine?.translation || '',
+    translation: showTrans ? activeLine?.translation || '' : '',
     trackTitle: fallbackTitle,
     trackArtist: fallbackArtist,
   };

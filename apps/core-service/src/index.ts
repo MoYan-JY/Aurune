@@ -35,14 +35,18 @@ import {
   LibraryDatabase,
   LibraryScanner,
   LibrarySearchIndex,
+  applyTranslationMap,
   autoParseLyrics,
+  computeLyricsFingerprint,
   findSidecarLyricFile,
   getDefaultV0SessionPath,
   loadLyricsFromFile,
+  needsChineseTranslation,
   parseV0SessionXml,
   relocateMissingTracks,
   scanWallpaperEngineProjects,
   searchOnlineLyrics,
+  translateLyricsToChinese,
 } from '@meloharbor/library';
 import {
   AudioAnalysisScheduler,
@@ -929,14 +933,26 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const track = db.getTrackById(String(params.trackId));
       if (!track) return null;
 
+      const hydrateCached = (parsed: ParsedLyrics | null): ParsedLyrics | null => {
+        if (!parsed || !parsed.lines.length) return parsed;
+        const alreadyHas = parsed.lines.some((l) => Boolean(l.translation?.trim()));
+        if (alreadyHas) return parsed;
+        const fp = computeLyricsFingerprint(parsed.lines);
+        const cached = db.getKv<{ map?: Record<string, string> }>(`lyric_trans_v1:${track.trackId}:${fp}`);
+        if (cached?.map && Object.keys(cached.map).length > 0) {
+          return applyTranslationMap(parsed, cached.map);
+        }
+        return parsed;
+      };
+
       if (track.lyricRef && !track.lyricRef.startsWith('provider:') && fs.existsSync(track.lyricRef)) {
-        return loadLyricsFromFile(track.lyricRef);
+        return hydrateCached(loadLyricsFromFile(track.lyricRef));
       }
 
       if (track.filePath) {
         const sibling = findSidecarLyricFile(track.filePath);
         if (sibling) {
-          return loadLyricsFromFile(sibling);
+          return hydrateCached(loadLyricsFromFile(sibling));
         }
       }
 
@@ -958,11 +974,11 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
             });
             if (parsed.lines.length > 0) {
               parsed.sourceLabel = provLrc.sourceLabel;
-              return parsed;
+              return hydrateCached(parsed);
             }
           } catch {
             const parsed = autoParseLyrics(provLrc.raw);
-            if (parsed.lines.length > 0) return parsed;
+            if (parsed.lines.length > 0) return hydrateCached(parsed);
           }
         }
         // Fallback: auto-match synced lyrics via LRCLIB / public NetEase lyrics when provider returns empty
@@ -976,7 +992,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
             const parsedFallback = autoParseLyrics(fallback.rawLrc);
             if (parsedFallback.lines.length > 0) {
               parsedFallback.sourceLabel = fallback.sourceLabel;
-              return parsedFallback;
+              return hydrateCached(parsedFallback);
             }
           }
         } catch {
@@ -984,6 +1000,100 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         }
       }
       return null;
+    }
+
+    case 'lyrics:translateTrack': {
+      const trackId = String(params.trackId ?? '');
+      const force = Boolean(params.force);
+      const track = db.getTrackById(trackId);
+      if (!track) {
+        return { translated: false, lyrics: null, source: 'none', count: 0, message: '曲目不存在' };
+      }
+
+      const loaded = (await handleRpc('lyrics:loadForTrack', { trackId })) as ParsedLyrics | null;
+      if (!loaded || !loaded.lines.length) {
+        return { translated: false, lyrics: loaded, source: 'none', count: 0, message: '当前曲目暂无可翻译的歌词' };
+      }
+
+      const fp = computeLyricsFingerprint(loaded.lines);
+      const cacheKey = `lyric_trans_v1:${track.trackId}:${fp}`;
+      if (!force) {
+        const existingCount = loaded.lines.filter((l) => Boolean(l.translation?.trim())).length;
+        if (existingCount / loaded.lines.length >= 0.35) {
+          return {
+            translated: true,
+            lyrics: loaded,
+            source: 'existing',
+            count: existingCount,
+            cached: true,
+            message: '已加载双语歌词翻译',
+          };
+        }
+        const cached = db.getKv<{ map?: Record<string, string>; source?: string }>(cacheKey);
+        if (cached?.map && Object.keys(cached.map).length > 0) {
+          const applied = applyTranslationMap(loaded, cached.map);
+          return {
+            translated: true,
+            lyrics: applied,
+            source: cached.source || 'cache',
+            count: Object.keys(cached.map).length,
+            cached: true,
+            message: '已从本地缓存恢复中文翻译',
+          };
+        }
+        if (!needsChineseTranslation(loaded.lines)) {
+          return {
+            translated: false,
+            lyrics: loaded,
+            source: 'chinese_native',
+            count: 0,
+            message: '当前歌词已为中文，无需翻译',
+          };
+        }
+      }
+
+      const res = await translateLyricsToChinese(
+        loaded,
+        {
+          title: track.title,
+          artist: track.artist,
+          durationSec: track.durationMs > 0 ? track.durationMs / 1000 : undefined,
+        },
+        { force }
+      );
+
+      if (res.translatedCount > 0 && Object.keys(res.translationMap).length > 0) {
+        db.setKv(cacheKey, {
+          map: res.translationMap,
+          source: res.source,
+          updatedAt: Date.now(),
+        });
+      }
+
+      const sourceLabel =
+        res.source === 'netease_tlyric'
+          ? '官方双语译文'
+          : res.source === 'hybrid'
+            ? '官方译文 + 智能补译'
+            : res.source === 'auto_mt'
+              ? '智能中文翻译'
+              : res.source === 'existing'
+                ? '内置译文'
+                : '';
+
+      return {
+        translated: res.translatedCount > 0,
+        lyrics: res.lyrics,
+        source: res.source,
+        count: res.translatedCount,
+        cached: false,
+        message:
+          res.translatedCount > 0
+            ? `已加载歌词翻译（${sourceLabel} · ${res.translatedCount} 句）`
+            : res.source === 'chinese_native'
+              ? '当前歌词已为中文'
+              : '暂未获取到在线翻译，请稍后重试',
+      };
     }
 
     case 'lyrics:searchOnlineAndSave': {

@@ -160,12 +160,25 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.restore();
       });
 
+      // Unified translation directly underneath the carved movable-type row
+      if (sampled.translation) {
+        ctx.font = `500 ${Math.round(Math.max(18, blockSize * 0.36))}px "Songti SC", "Noto Serif SC", "Microsoft YaHei", serif`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = p.lightSurface ? 'rgba(32, 26, 22, 0.82)' : 'rgba(248, 240, 224, 0.88)';
+        ctx.fillText(sampled.translation, width * 0.5, rowY + blockSize * 0.92, width * 0.78);
+      }
+
       // Next line preview as quiet blind-debossed letterpress row underneath
       if (sampled.nextText) {
         ctx.font = `500 17px "Songti SC", "Noto Serif SC", serif`;
         ctx.textAlign = 'center';
         ctx.fillStyle = p.lightSurface ? 'rgba(32, 26, 22, 0.36)' : 'rgba(236, 228, 214, 0.36)';
-        ctx.fillText(sampled.nextText, width * 0.5, rowY + blockSize * 1.18, width * 0.76);
+        ctx.fillText(
+          sampled.nextText,
+          width * 0.5,
+          rowY + blockSize * (sampled.translation ? 1.56 : 1.18),
+          width * 0.76
+        );
       }
 
       // Cinnabar stamp seal (音栈活字印)

@@ -65,6 +65,8 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
   const stepTrack = usePlayerStore((s) => s.stepTrack);
   const seekTo = usePlayerStore((s) => s.seekTo);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
+  const toggleLyricTranslation = usePlayerStore((s) => s.toggleLyricTranslation);
+  const translatingLyrics = usePlayerStore((s) => s.translatingLyrics);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const setQueueOpen = usePlayerStore((s) => s.setQueueOpen);
@@ -143,14 +145,18 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
     Boolean(nextTrack) &&
     (forceUpNextPreview || (durationSec > 15 && remainingSec <= 12 && remainingSec > 0.2));
 
-  const activeLineText =
+  const activeLineObj =
     lyrics && activeLyricIndex >= 0 && activeLyricIndex < lyrics.lines.length
-      ? lyrics.lines[activeLyricIndex].text
-      : currentTrack?.title || '音栈 MeloHarbor';
+      ? lyrics.lines[activeLyricIndex]
+      : null;
+  const activeLineText = activeLineObj?.text || currentTrack?.title || '音栈 MeloHarbor';
+  const activeTranslationText =
+    visual.showTranslation && activeLineObj?.translation ? activeLineObj.translation : '';
   const nextLineText =
-    lyrics && activeLyricIndex >= 0 && activeLyricIndex + 1 < lyrics.lines.length
+    activeTranslationText ||
+    (lyrics && activeLyricIndex >= 0 && activeLyricIndex + 1 < lyrics.lines.length
       ? lyrics.lines[activeLyricIndex + 1].text
-      : currentTrack?.artist || '';
+      : currentTrack?.artist || '');
 
   const themeSegment: 'default' | 'ai' | 'custom' = visual.aiThemeEnabled
     ? 'ai'
@@ -278,11 +284,26 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
           }}
         >
           {/* Top bar: mode badge & collapse button (F) */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--mh-accent)', letterSpacing: '0.08em' }}>
-              双层混搭 · 88 种组合
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+            <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--mh-accent)', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
+              双层混搭 · 88种
             </span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <button
+                type="button"
+                data-testid="dock-translation-btn"
+                className={`mh-btn ${visual.showTranslation ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{
+                  padding: '2px 6px',
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  color: visual.showTranslation ? 'var(--mh-accent)' : 'rgba(235,228,214,0.72)',
+                }}
+                onClick={() => void toggleLyricTranslation()}
+                title={translatingLyrics ? '正在匹配中文歌词翻译…' : '开关双语歌词翻译'}
+              >
+                {translatingLyrics ? '译…' : '译'}
+              </button>
               <button
                 type="button"
                 data-testid="dock-switch-classic-btn"

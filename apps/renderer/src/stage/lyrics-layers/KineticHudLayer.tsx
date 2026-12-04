@@ -122,20 +122,31 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.fillText(str, x, y, maxW);
       };
 
+      const hasTrans = Boolean(sampled.translation);
+      const heroShiftY = hasTrans ? -smallPx * 0.42 : 0;
       if (climaxPart) {
         ctx.font = `500 ${smallPx}px "Noto Sans SC", sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = ink.secondary;
-        ctx.fillText(leadPart, cx, cy - giantPx * 0.62, width * 0.78);
-        drawChromatic(climaxPart, cx, cy + 8, `900 ${giantPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`, width * 0.82);
+        ctx.fillText(leadPart, cx, cy + heroShiftY - giantPx * 0.62, width * 0.78);
+        drawChromatic(climaxPart, cx, cy + heroShiftY + 8, `900 ${giantPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`, width * 0.82);
       } else {
-        drawChromatic(leadPart, cx, cy, `900 ${giantPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`, width * 0.82);
+        drawChromatic(leadPart, cx, cy + heroShiftY, `900 ${giantPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`, width * 0.82);
       }
 
-      // 4. Spring-animated viewfinder corner brackets ⌜ ⌝ ⌞ ⌟ around active lyric block
+      const transPx = Math.max(16, Math.round(smallPx * 0.82));
+      if (hasTrans) {
+        ctx.font = `500 ${transPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillStyle = hexToRgba(ink.primary, 0.86);
+        ctx.fillText(sampled.translation, cx, cy + heroShiftY + giantPx * 0.64 + 10, width * 0.76);
+      }
+
+      // 4. Spring-animated viewfinder corner brackets ⌜ ⌝ ⌞ ⌟ around unified active lyric + translation block
       const boxW = Math.min(width * 0.78, Math.max(260, (climaxPart || leadPart).length * giantPx * 0.92 + 90));
-      const boxH = giantPx * 1.65 + (climaxPart ? smallPx * 1.6 : 24);
+      const boxH = giantPx * 1.65 + (climaxPart ? smallPx * 1.6 : 24) + (hasTrans ? transPx * 1.6 : 0);
       const spring = 1 + beat * 0.045;
       const bw = boxW * spring;
       const bh = boxH * spring;

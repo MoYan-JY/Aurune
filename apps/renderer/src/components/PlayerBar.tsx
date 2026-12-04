@@ -40,6 +40,8 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const positionSec = usePlayerStore((s) => s.positionSec);
   const durationSec = usePlayerStore((s) => s.durationSec);
   const audio = usePlayerStore((s) => s.settings.audio);
+  const showTranslation = usePlayerStore((s) => s.settings.visual.showTranslation);
+  const translatingLyrics = usePlayerStore((s) => s.translatingLyrics);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
@@ -60,6 +62,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const toggleDesktopLyrics = usePlayerStore((s) => s.toggleDesktopLyrics);
   const toggleMiniCapsule = usePlayerStore((s) => s.toggleMiniCapsule);
+  const toggleLyricTranslation = usePlayerStore((s) => s.toggleLyricTranslation);
   const navigate = usePlayerStore((s) => s.navigate);
 
   const cycleMode = () => {
@@ -71,7 +74,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   return (
     <div
       className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
-      style={{ width: '100%', maxWidth: 'min(1380px, 88vw)', margin: '0 auto' }}
+      style={{ width: '100%', maxWidth: 'min(1440px, 92vw)', margin: '0 auto' }}
     >
       <MeloGlass data-testid="player-bar" style={{ padding: '8px 18px 10px' }}>
         {/* Progress Slider with optional A-B Loop indicator */}
@@ -115,9 +118,17 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
           )}
         </div>
 
-        {/* Bottom Controls Row */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(160px, 0.9fr) auto minmax(360px, 1.4fr)', alignItems: 'center', gap: 10 }}>
-          {/* Left: Track Title & Clock */}
+        {/* Bottom Controls Row: Strictly Symmetric 3-Column Grid (1fr | auto | 1fr) */}
+        <div
+          data-testid="player-bar-row"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'minmax(0, 1fr) auto minmax(0, 1fr)',
+            alignItems: 'center',
+            gap: 10,
+          }}
+        >
+          {/* Left (1fr): Track Title & Clock */}
           <div
             style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, cursor: 'pointer' }}
             onClick={() => navigate('stage')}
@@ -131,7 +142,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                maxWidth: 180,
+                maxWidth: 220,
               }}
             >
               {currentTrack?.title || '未选择曲目'}
@@ -141,21 +152,45 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             </span>
           </div>
 
-          {/* Center: Transport Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          {/* Center (auto, mathematically dead-center!): [Mode 30px] [< 30px] [Play/Pause] [> 30px] [译 30px] */}
+          <div
+            data-testid="player-bar-transport"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              justifySelf: 'center',
+              gap: 6,
+            }}
+          >
+            <button
+              data-testid="btn-play-mode"
+              className={`mh-btn mh-btn-ghost ${audio.playMode !== 'sequence' ? 'mh-btn-active' : ''}`}
+              style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
+              onClick={cycleMode}
+              title={`播放模式：${MODE_LABEL[audio.playMode]}（点击切换）`}
+            >
+              {audio.playMode === 'repeat_one' ? (
+                <Repeat1 size={14} color="var(--mh-accent)" />
+              ) : audio.playMode === 'shuffle' ? (
+                <Shuffle size={14} color="var(--mh-accent)" />
+              ) : (
+                <Repeat size={14} color={audio.playMode === 'repeat_all' ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)'} />
+              )}
+            </button>
             <button
               data-testid="btn-prev"
               className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 8px' }}
+              style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
               onClick={() => void stepTrack(-1)}
               title="上一首"
             >
-              <ChevronLeft size={19} />
+              <ChevronLeft size={18} />
             </button>
             <button
               data-testid="btn-play-toggle"
               className="mh-btn mh-btn-gold"
-              style={{ minWidth: 74, padding: '7px 16px' }}
+              style={{ minWidth: 78, height: 32, padding: '0 16px', justifyContent: 'center', flexShrink: 0 }}
               onClick={() => void togglePlay()}
             >
               {playing ? <Pause size={15} fill="#000000" /> : <Play size={15} fill="#000000" />}
@@ -164,35 +199,44 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             <button
               data-testid="btn-next"
               className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 8px' }}
+              style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
               onClick={() => void stepTrack(1)}
               title="下一首"
             >
-              <ChevronRight size={19} />
+              <ChevronRight size={18} />
             </button>
             <button
-              className="mh-btn mh-btn-ghost"
-              style={{ fontSize: 12, padding: '5px 9px' }}
-              onClick={cycleMode}
-              title={`切换循环模式（当前：${MODE_LABEL[audio.playMode]}）`}
+              data-testid="btn-toggle-translation"
+              className={`mh-btn mh-btn-ghost ${showTranslation ? 'mh-btn-active' : ''}`}
+              style={{
+                width: 30,
+                height: 30,
+                padding: 0,
+                justifyContent: 'center',
+                flexShrink: 0,
+                fontSize: 12.5,
+                fontWeight: 600,
+                color: showTranslation ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)',
+              }}
+              onClick={() => void toggleLyricTranslation()}
+              title={
+                translatingLyrics
+                  ? '正在匹配中文歌词翻译…'
+                  : showTranslation
+                    ? '歌词翻译：已开启（点击隐藏）'
+                    : '歌词翻译：已关闭（点击开启）'
+              }
             >
-              {audio.playMode === 'repeat_one' ? (
-                <Repeat1 size={14} color="var(--mh-accent)" />
-              ) : audio.playMode === 'shuffle' ? (
-                <Shuffle size={14} color="var(--mh-accent)" />
-              ) : (
-                <Repeat size={14} color={audio.playMode === 'repeat_all' ? 'var(--mh-accent)' : 'rgba(235,228,214,0.62)'} />
-              )}
-              <span style={{ fontSize: 11 }}>{MODE_LABEL[audio.playMode]}</span>
+              {translatingLyrics ? '…' : '译'}
             </button>
           </div>
 
-          {/* Right: StemMixer, Soundscape, Replay, Overlays, Queue, Volume */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexWrap: 'nowrap' }}>
+          {/* Right (1fr): StemMixer, Soundscape, Replay, Overlays, Queue, Volume */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 2, flexWrap: 'nowrap', minWidth: 0 }}>
             <button
               data-testid="btn-toggle-stem-mixer"
               className={`mh-btn mh-btn-ghost ${stemPopoverOpen || audio.stemMixer?.enabled ? 'mh-btn-active' : ''}`}
-              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              style={{ fontSize: 11.5, padding: '4px 6px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={() => setStemPopoverOpen(!stemPopoverOpen)}
               title="四轨人声分离与练唱升降调工坊"
             >
@@ -208,7 +252,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                   ? 'mh-btn-active'
                   : ''
               }`}
-              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              style={{ fontSize: 11.5, padding: '4px 6px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={() => setSoundscapePopoverOpen(!soundscapePopoverOpen)}
               title="港湾声景配方与空间混响"
             >
@@ -227,7 +271,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                   ? 'mh-btn-active'
                   : ''
               }`}
-              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              style={{ fontSize: 11.5, padding: '4px 6px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={() => setImmersivePopoverOpen(!immersivePopoverOpen)}
               title="沉浸听音：3D 双耳声场 / 物理听音舱 / 副歌呼吸 / 起播仪式"
             >
@@ -235,7 +279,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             </button>
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              style={{ fontSize: 11.5, padding: '4px 6px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={replayCurrentLine}
               title="单句重听 (快捷键 R)"
             >
@@ -243,7 +287,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             </button>
             <button
               className={`mh-btn mh-btn-ghost ${desktopLyricsOpen ? 'mh-btn-active' : ''}`}
-              style={{ padding: 6, flexShrink: 0 }}
+              style={{ padding: 5, flexShrink: 0 }}
               onClick={() => void toggleDesktopLyrics()}
               title="桌面悬浮歌词"
             >
@@ -251,7 +295,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             </button>
             <button
               className={`mh-btn mh-btn-ghost ${miniCapsuleOpen ? 'mh-btn-active' : ''}`}
-              style={{ padding: 6, flexShrink: 0 }}
+              style={{ padding: 5, flexShrink: 0 }}
               onClick={() => void toggleMiniCapsule()}
               title="迷你悬浮胶囊窗"
             >
@@ -260,14 +304,14 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             <button
               data-testid="btn-toggle-queue"
               className={`mh-btn mh-btn-ghost ${queueOpen ? 'mh-btn-active' : ''}`}
-              style={{ fontSize: 11.5, padding: '5px 7px', whiteSpace: 'nowrap', flexShrink: 0 }}
+              style={{ fontSize: 11.5, padding: '4px 6px', whiteSpace: 'nowrap', flexShrink: 0 }}
               onClick={() => setQueueOpen(!queueOpen)}
             >
               <ListMusic size={14} /> 队列
             </button>
             <button
               className="mh-btn mh-btn-ghost"
-              style={{ padding: 5, flexShrink: 0 }}
+              style={{ padding: 4, flexShrink: 0 }}
               onClick={() => void updateAudioSettings({ muted: !audio.muted })}
             >
               {audio.muted || audio.volume === 0 ? <VolumeX size={14} /> : <Volume2 size={14} />}
@@ -280,7 +324,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               step={0.01}
               value={audio.muted ? 0 : audio.volume}
               onChange={(e) => void updateAudioSettings({ muted: false, volume: Number(e.target.value) })}
-              style={{ width: 62, flexShrink: 0 }}
+              style={{ width: 54, flexShrink: 0 }}
               title={`音量 ${Math.round(audio.volume * 100)}%`}
             />
           </div>
