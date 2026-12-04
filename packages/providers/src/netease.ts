@@ -117,29 +117,56 @@ export class NeteaseMusicProvider implements MusicProvider {
       throw new Error(status.lastError || '网易云账号未登录或凭据已过期');
     }
 
-    const listRes = await fetchNeteaseJson<{
-      code?: number;
-      playlist?: Array<{
-        id: number;
-        name: string;
-        description?: string | null;
-        coverImgUrl?: string | null;
-        privacy?: number;
-        specialType?: number;
-        userId?: number;
-      }>;
-    }>(
-      `https://music.163.com/api/user/playlist?uid=${encodeURIComponent(status.userId)}&limit=50&offset=0`,
-      cred
-    );
+    const allRemotePlaylists: Array<{
+      id: number;
+      name: string;
+      description?: string | null;
+      coverImgUrl?: string | null;
+      privacy?: number;
+      specialType?: number;
+      userId?: number;
+    }> = [];
+    const seenIds = new Set<number>();
+    const PAGE_SIZE = 50;
+    const MAX_PAGES = 4; // up to 200 playlists so reconciliation never falsely drops playlists beyond #50
 
-    if (listRes.code !== 200 || !Array.isArray(listRes.playlist)) {
-      throw new Error('无法拉取网易云歌单列表');
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const offset = page * PAGE_SIZE;
+      const listRes = await fetchNeteaseJson<{
+        code?: number;
+        more?: boolean;
+        playlist?: Array<{
+          id: number;
+          name: string;
+          description?: string | null;
+          coverImgUrl?: string | null;
+          privacy?: number;
+          specialType?: number;
+          userId?: number;
+        }>;
+      }>(
+        `https://music.163.com/api/user/playlist?uid=${encodeURIComponent(status.userId)}&limit=${PAGE_SIZE}&offset=${offset}&_ts=${Date.now()}`,
+        cred
+      );
+
+      if (listRes.code !== 200 || !Array.isArray(listRes.playlist)) {
+        throw new Error('无法拉取网易云歌单列表');
+      }
+
+      for (const pl of listRes.playlist) {
+        if (!seenIds.has(pl.id)) {
+          seenIds.add(pl.id);
+          allRemotePlaylists.push(pl);
+        }
+      }
+
+      if (!listRes.more || listRes.playlist.length < PAGE_SIZE) {
+        break;
+      }
     }
 
     const payloads: ProviderPlaylistPayload[] = [];
-    // Fetch up to 50 user playlists so full user library syncs completely
-    for (const pl of listRes.playlist.slice(0, 50)) {
+    for (const pl of allRemotePlaylists) {
       const isPrivate = Number(pl.privacy ?? 0) === 10 || Number(pl.specialType ?? 0) === 5;
       const tracks = await this.fetchPlaylistTracks(String(pl.id), cred);
       payloads.push({

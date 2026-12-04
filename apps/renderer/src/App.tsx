@@ -3,6 +3,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Command, Maximize2, Minimize2, Minus, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
+import { getBackgroundLayerMeta } from '@meloharbor/shared';
 import { StageBackdrop } from './stage/StageBackdrop';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
@@ -84,6 +85,13 @@ export const App: React.FC = () => {
   const hifiStatus = usePlayerStore((s) => s.hifiStatus);
   const wallpaperActive = usePlayerStore((s) => Boolean(s.wallpaperStatus?.active));
   const stageChromeStyle = usePlayerStore((s) => s.settings.visual.stageChromeStyle || 'classic_bar');
+  const stageArchitecture = usePlayerStore((s) => s.settings.visual.stageArchitecture || 'preset');
+  const backgroundLayerId = usePlayerStore((s) => s.settings.visual.backgroundLayerId || 'bg_porcelain_fold');
+  const backdropLuminance = usePlayerStore((s) => s.backdropLuminance);
+  const isLightStageSurface =
+    page === 'stage' &&
+    ((stageArchitecture === 'layered_mix' && Boolean(getBackgroundLayerMeta(backgroundLayerId).lightSurface)) ||
+      backdropLuminance > 0.52);
   const hideBottomPlayerBar = wallpaperActive || (page === 'stage' && stageChromeStyle !== 'classic_bar');
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
@@ -371,6 +379,8 @@ export const App: React.FC = () => {
       >
         {/* Frameless Cosmic Titlebar & Navigation (auto-hidden in Windows Dynamic Wallpaper Mode) */}
         <header
+          data-testid="app-header-bar"
+          data-light-backdrop={isLightStageSurface ? 'true' : 'false'}
           className={`app-drag mh-chrome-fade ${effectiveChromeVisible ? '' : 'mh-chrome-hidden'}`}
           onMouseEnter={() => {
             hoverHoldRef.current = true;
@@ -383,6 +393,17 @@ export const App: React.FC = () => {
             alignItems: 'center',
             justifyContent: 'space-between',
             pointerEvents: wallpaperActive ? 'none' : 'auto',
+            borderRadius: isLightStageSurface ? 16 : 0,
+            padding: isLightStageSurface ? '0 14px' : 0,
+            background: isLightStageSurface
+              ? 'linear-gradient(180deg, rgba(16, 15, 20, 0.86) 0%, rgba(12, 12, 16, 0.80) 100%)'
+              : 'transparent',
+            backdropFilter: isLightStageSurface ? 'blur(18px) saturate(140%)' : 'none',
+            WebkitBackdropFilter: isLightStageSurface ? 'blur(18px) saturate(140%)' : 'none',
+            border: isLightStageSurface ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid transparent',
+            boxShadow: isLightStageSurface ? '0 10px 30px rgba(0, 0, 0, 0.24)' : 'none',
+            transition:
+              'opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), background 240ms ease, border-color 240ms ease, box-shadow 240ms ease, padding 240ms ease',
           }}
         >
           <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>

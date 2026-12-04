@@ -425,6 +425,7 @@ async function initCore(params: {
     upsertTrack: (t) => db.upsertTrack(t),
     createPlaylist: (args) => db.createPlaylist(args),
     replacePlaylistTracks: (pid, tids) => db.replacePlaylistTracks(pid, tids),
+    pruneRemovedProviderPlaylists: (p, activeIds) => db.pruneRemovedProviderPlaylists(p, activeIds),
     purgeProviderData: (p) => db.purgeProviderData(p),
   });
 

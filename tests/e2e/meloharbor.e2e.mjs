@@ -986,10 +986,21 @@ async function run() {
   await win.click('[data-testid="btn-toggle-immersive-audio"]');
   await win.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'detached', timeout: 5000 });
 
-  // (3) Enter v2.1 Dual-Layer Orthogonal Stage + Right-Side 232px Cinema Dock
+  // (3) Enter v2.1 Dual-Layer Orthogonal Stage + Right-Side Cinema Dock
   await win.click('[data-testid="stage-toggle-layered-dock"]');
   await win.waitForSelector('[data-testid="stage-cinema-dock"]', { timeout: 5000 });
   await win.waitForSelector('[data-testid="layered-stage-host"]', { timeout: 5000 });
+  // v2.3.0 UX checks: Cinema Dock has draggable seek bar + enlarged「返回经典模式」&「收起」buttons
+  await win.waitForSelector('[data-testid="cinema-dock-seek"]', { timeout: 4000 });
+  assert.equal(
+    (await win.locator('[data-testid="dock-switch-classic-btn"]').textContent())?.trim(),
+    '返回经典模式',
+    'Cinema Dock classic button must read 返回经典模式'
+  );
+  assert.ok(
+    (await win.locator('[data-testid="dock-collapse-btn"]').textContent())?.includes('收起'),
+    'Cinema Dock collapse button must include 收起 text'
+  );
 
   // Verify dual-row independent switching via Cinema Dock arrows
   const lyricLabelBefore = (await win.locator('[data-testid="dock-lyric-name"]').textContent())?.trim();
@@ -1019,7 +1030,17 @@ async function run() {
 
   // Key Video-Inspired Combinations
   await selectLayeredCombo('lyric_clockwork_astrolabe', 'bg_halftone_paper', 'lyric-layer-clockwork-astrolabe', '23-mix-clockwork-halftone-v21.png');
+  assert.equal(
+    await win.locator('[data-testid="app-header-bar"]').getAttribute('data-light-backdrop'),
+    'true',
+    'Top header bar must activate dark frosted scrim on light halftone background'
+  );
   await selectLayeredCombo('lyric_diorama_ribbon', 'bg_porcelain_fold', 'lyric-layer-diorama-ribbon', '24-mix-diorama-porcelain-v21.png');
+  assert.equal(
+    await win.locator('[data-testid="app-header-bar"]').getAttribute('data-light-backdrop'),
+    'false',
+    'Top header bar returns to transparent on dark porcelain fold background'
+  );
   await selectLayeredCombo('lyric_prism_editorial', 'bg_prism_planes', 'lyric-layer-prism-editorial', '25-mix-prism-editorial-v21.png');
   await selectLayeredCombo('lyric_kinetic_hud', 'bg_starfield_void', 'lyric-layer-kinetic-hud', '26-mix-kinetic-hud-starfield-v21.png');
   await selectLayeredCombo('lyric_shadow_condense', 'bg_monet_canvas', 'lyric-layer-shadow-condense', '27-mix-shadow-monet-v21.png');
@@ -1040,11 +1061,13 @@ async function run() {
   // Close mix drawer before testing F collapse
   await win.click('[data-testid="dock-lyric-name"]');
 
-  // (4) Press F to collapse Cinema Dock -> micro-pill -> restore -> switch to Minimal Pill + Up Next Toast
+  // (4) Press F to collapse Cinema Dock -> animated morph to micro-pill -> restore -> switch to Minimal Pill + Up Next Toast
   await win.keyboard.press('f');
   await win.waitForSelector('[data-testid="dock-collapsed-pill"]', { timeout: 5000 });
+  await win.waitForTimeout(420);
   await win.keyboard.press('f');
   await win.waitForSelector('[data-testid="stage-cinema-dock"]', { timeout: 5000 });
+  await win.waitForTimeout(420);
 
   await win.click('[data-testid="dock-switch-minimal-btn"]');
   await win.waitForSelector('[data-testid="stage-minimal-pill"]', { timeout: 5000 });

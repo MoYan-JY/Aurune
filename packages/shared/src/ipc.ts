@@ -224,7 +224,12 @@ export interface MeloHarborBridge {
   providerGetAccounts: () => Promise<ProviderAccountStatus[]>;
   providerOpenLogin: (provider: ProviderId) => Promise<ProviderAccountStatus>;
   providerCheckSession: (provider: ProviderId) => Promise<ProviderAccountStatus>;
-  providerSyncPlaylists: (provider: ProviderId) => Promise<{ playlists: Playlist[]; trackCount: number; account: ProviderAccountStatus }>;
+  providerSyncPlaylists: (provider: ProviderId) => Promise<{
+    playlists: Playlist[];
+    trackCount: number;
+    removedPlaylists?: number;
+    account: ProviderAccountStatus;
+  }>;
   providerSearch: (query: string, providers?: ProviderId[]) => Promise<Track[]>;
   providerResolveStream: (
     trackId: string,
