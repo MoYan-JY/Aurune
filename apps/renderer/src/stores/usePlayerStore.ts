@@ -870,12 +870,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           });
           currentPlayedTrackId = nextTrack.trackId;
           currentPlayStartedAt = Date.now();
-          if (
-            get().settings.visual.showTranslation &&
-            lrc &&
-            lrc.lines.length > 0 &&
-            !lrc.lines.some((l) => Boolean(l.translation?.trim()))
-          ) {
+          if (get().settings.visual.showTranslation && lrc && lrc.lines.length > 0) {
             void get().translateCurrentTrackLyrics({ silent: true });
           }
           void preloadStandbyTrack();
@@ -1638,13 +1633,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       void get().refreshTrackMoodTheme(false);
     }
 
-    // Bilingual lyric translation auto-enrichment (non-blocking, SQLite cached)
-    if (
-      visualNow.showTranslation &&
-      lyrics &&
-      lyrics.lines.length > 0 &&
-      !lyrics.lines.some((l) => Boolean(l.translation?.trim()))
-    ) {
+    // Bilingual lyric translation auto-enrichment (non-blocking, SQLite cached; handles pure foreign & mixed CN+foreign tracks)
+    if (visualNow.showTranslation && lyrics && lyrics.lines.length > 0) {
       void get().translateCurrentTrackLyrics({ silent: true });
     }
 
@@ -2209,6 +2199,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const hasAny = curLyrics.lines.some((l) => Boolean(l.translation?.trim()));
       if (hasAny) {
         get().pushToast('已开启双语歌词翻译', 'success');
+        // Silently backfill any remaining untranslated foreign / mixed lines
+        void get().translateCurrentTrackLyrics({ silent: true });
       } else {
         get().pushToast('已开启歌词翻译，正在匹配中文译文…', 'info');
         await get().translateCurrentTrackLyrics({ silent: false });

@@ -7,7 +7,7 @@ import type {
 } from './types.js';
 
 export const APP_NAME = '音栈 MeloHarbor';
-export const APP_VERSION = 'Beta v2.1.0';
+export const APP_VERSION = 'Beta v2.2.0';
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
