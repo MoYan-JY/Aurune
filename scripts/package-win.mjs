@@ -4,6 +4,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { generateWindowsIcon } from './generate-icon.mjs';
+import { generateSafeNsisInclude } from './nsis-safe-generator.mjs';
 
 const require = createRequire(import.meta.url);
 const rootDir = process.cwd();
@@ -18,8 +19,11 @@ const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), '
 const appVersion = rootPkg.version || '2.1.0-beta.0';
 const displayVersion = 'Beta v2.1.0';
 const artifactVersionTag = 'Beta-v2.1.0';
-const electronPkg = require('electron/package.json');
+const electronPkgPath = require.resolve('electron/package.json');
+const electronPkg = require(electronPkgPath);
 const electronVersion = electronPkg.version;
+const localElectronDist = path.join(path.dirname(electronPkgPath), 'dist');
+const hasLocalElectronDist = fs.existsSync(path.join(localElectronDist, 'electron.exe'));
 console.log(`[pack] Staging MeloHarbor ${displayVersion} (${appVersion}) for Electron ${electronVersion}`);
 
 // 0. Stage precompiled Win64 MIT `koffi.node` (zero-node_modules safe extraResources!)
@@ -110,12 +114,14 @@ fs.writeFileSync(
   )
 );
 
-// 3. Write electron-builder config (outputs BOTH NSIS Setup EXE + Green Portable ZIP!)
+// 3. Write electron-builder config (Phase 1: --dir unpack; Phase 2: hardened NSIS + Portable + ZIP)
+const safeNshPath = path.join(rootDir, 'build', 'installer-safe.nsh');
 const ebConfig = {
   appId: 'com.meloharbor.player',
   productName: 'MeloHarbor',
   copyright: 'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan',
   electronVersion,
+  ...(hasLocalElectronDist ? { electronDist: localElectronDist } : {}),
   directories: {
     app: stageDir,
     output: releaseDir,
@@ -150,6 +156,7 @@ const ebConfig = {
     shortcutName: '音栈 MeloHarbor',
     uninstallDisplayName: `音栈 MeloHarbor ${displayVersion}`,
     deleteAppDataOnUninstall: false,
+    include: safeNshPath,
     artifactName: `MeloHarbor-Setup-${artifactVersionTag}.\${ext}`,
     installerIcon: iconIco,
     uninstallerIcon: iconIco,
@@ -159,32 +166,35 @@ const ebConfig = {
 const ebConfigPath = path.join(rootDir, 'build', 'electron-builder.json');
 fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2));
 
-// 4. Invoke electron-builder via Node directly (100% immune to spaces in workspace path)
 const builderCli = require.resolve('electron-builder/cli.js');
-const res = spawnSync(
-  process.execPath,
-  [builderCli, '--win', '--x64', '--config', ebConfigPath, '--publish', 'never'],
-  {
-    stdio: 'inherit',
-    env: {
-      ...process.env,
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false',
-    },
-  }
-);
+const builderEnv = {
+  ...process.env,
+  CSC_IDENTITY_AUTO_DISCOVERY: 'false',
+};
 
-if (res.status !== 0) {
-  console.error(`[pack] electron-builder failed with exit code ${res.status}`);
-  process.exit(res.status ?? 1);
+// 4a. Phase 1: Build unpacked release/win-unpacked first so we can capture the exact file manifest
+console.log('[pack] Phase 1/2: Building unpacked release/win-unpacked...');
+const unpackRes = spawnSync(
+  process.execPath,
+  [builderCli, '--win', '--x64', '--dir', '--config', ebConfigPath, '--publish', 'never'],
+  { stdio: 'inherit', env: builderEnv }
+);
+if (unpackRes.status !== 0) {
+  console.error(`[pack] electron-builder (--dir) failed with exit code ${unpackRes.status}`);
+  process.exit(unpackRes.status ?? 1);
 }
 
-// 4b. Verify strict packaging invariants: koffi.node present & ZERO bundled ffmpeg/ffprobe/mpv CLI binaries!
+// 4b. Verify strict packaging invariants: koffi.node + LICENSE present & ZERO bundled ffmpeg/ffprobe/mpv CLI binaries!
 // Note: Electron ships Chromium's own LGPL media runtime `ffmpeg.dll` at the top level; we strictly prohibit
 // any `ffmpeg.exe` / `ffprobe.exe` / `mpv.exe` anywhere and any ffmpeg/mpv/rubberband files under `resources/`.
 const unpackedDir = path.join(releaseDir, 'win-unpacked');
 const packedKoffi = path.join(unpackedDir, 'resources', 'koffi', 'win32_x64', 'koffi.node');
+const packedLicense = path.join(unpackedDir, 'resources', 'LICENSE');
 if (!fs.existsSync(packedKoffi)) {
   throw new Error(`Missing packaged Win64 koffi binary: ${packedKoffi}`);
+}
+if (!fs.existsSync(packedLicense)) {
+  throw new Error(`Missing packaged GPL-3.0 LICENSE file: ${packedLicense}`);
 }
 const forbiddenBinaries = [];
 const walkCheck = (dir, insideResources = false) => {
@@ -204,7 +214,26 @@ if (fs.existsSync(unpackedDir)) walkCheck(unpackedDir, false);
 if (forbiddenBinaries.length > 0) {
   throw new Error(`License isolation violation! Forbidden binaries found: ${forbiddenBinaries.join(', ')}`);
 }
-console.log('[pack] Verified koffi.node bundled & external ffmpeg/ffprobe/mpv binary count = 0');
+console.log('[pack] Verified koffi.node + GPL-3.0 LICENSE bundled & external ffmpeg/ffprobe/mpv binary count = 0');
+
+// 4c. Generate Zero-Collateral-Damage NSIS safety include (exact manifest whitelist, ZERO RMDir /r)
+const safeMeta = generateSafeNsisInclude(unpackedDir, safeNshPath);
+console.log(
+  `[pack] Generated safe NSIS include (${safeMeta.fileCount} whitelisted files, ${safeMeta.dirCount} non-recursive dirs) -> ${safeMeta.outFilePath}`
+);
+
+// 4d. Phase 2: Package hardened NSIS Setup EXE + Portable EXE + Portable ZIP from verified win-unpacked
+console.log('[pack] Phase 2/2: Packaging hardened NSIS Setup + Portable EXE + Portable ZIP...');
+const res = spawnSync(
+  process.execPath,
+  [builderCli, '--win', '--x64', '--prepackaged', unpackedDir, '--config', ebConfigPath, '--publish', 'never'],
+  { stdio: 'inherit', env: builderEnv }
+);
+
+if (res.status !== 0) {
+  console.error(`[pack] electron-builder (--prepackaged) failed with exit code ${res.status}`);
+  process.exit(res.status ?? 1);
+}
 
 // 5. Compute SHA-256 verification report for all three deliverables
 const artifacts = [
