@@ -85,6 +85,7 @@ const api: MeloHarborBridge = {
 
   lyricsLoadForTrack: (trackId) => ipcRenderer.invoke('lyrics:loadForTrack', trackId),
   lyricsSearchOnlineAndSave: (trackId, query) => ipcRenderer.invoke('lyrics:searchOnlineAndSave', trackId, query),
+  lyricsTranslateTrack: (trackId, options) => ipcRenderer.invoke('lyrics:translateTrack', trackId, options),
   lyricsGetTrackPrefs: (trackId) => ipcRenderer.invoke('lyrics:getTrackPrefs', trackId),
   lyricsSaveTrackPrefs: (trackId, patch) => ipcRenderer.invoke('lyrics:saveTrackPrefs', trackId, patch),
 

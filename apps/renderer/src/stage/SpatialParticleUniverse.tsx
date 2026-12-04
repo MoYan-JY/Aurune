@@ -1813,8 +1813,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
         // Expressive Line-Change Transition Animation Trigger (physical glide + pitch settle + luminous pop!)
         const curTrackId = currentTrack?.trackId ?? '';
+        const hasActiveTranslations =
+          settings.visual.showTranslation && lines.some((l) => Boolean(l.translation?.trim()));
         const lyricScaleBoost = Math.max(0.84, Math.min(1.42, effectiveLyricSize / 64));
-        const lineStepY = (isVinylMode ? 1.18 : 1.36) * Math.max(0.95, lyricScaleBoost * 1.02);
+        const lineStepY =
+          (isVinylMode ? 1.18 : 1.36) *
+          (hasActiveTranslations ? 1.22 : 1.0) *
+          Math.max(0.95, lyricScaleBoost * 1.02);
         const targetOrbitIdx = lines.length > 0 ? Math.max(0, activeIdx) : 0;
         let hardResetSprings = false;
         if (curTrackId !== prevTrackIdForLyrics) {
@@ -2042,7 +2047,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           const orbitWave = Math.sin(t * 0.24 * Math.max(0.2, mot)) * 0.028;
           const radiusX = 5.15;
           const radiusZ = 3.1;
-          const orbitStepY = 0.96 * Math.max(0.95, lyricScaleBoost * 0.96);
+          const orbitStepY =
+            0.96 * (hasActiveTranslations ? 1.16 : 1.0) * Math.max(0.95, lyricScaleBoost * 0.96);
 
           let spotlightFocusPeak = 0;
           let spotlightX = xShift;
@@ -2098,7 +2104,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             const focusSmooth = u * u * u * (u * (u * 6 - 15) + 10);
 
             const isHovered = state.hoveredSlotIdx === slotIdx;
-            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}`;
+            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
 
             if (slot.renderedKey !== key) {
               slot.renderedKey = key;
@@ -2161,9 +2167,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               slot.material.opacity = smoothOpacity;
 
               if (focusSmooth > spotlightFocusPeak) {
+                const slotHasSub = Boolean(
+                  lineObj ? settings.visual.showTranslation && lineObj.translation?.trim() : currentTrack
+                );
                 spotlightFocusPeak = focusSmooth;
                 spotlightX = orbitX;
-                spotlightY = orbitY - 0.56 * smoothScale;
+                spotlightY = orbitY - (slotHasSub ? 0.68 : 0.56) * smoothScale;
                 spotlightZ = orbitZ + 0.02;
                 spotlightScale = smoothScale;
               }
@@ -2200,9 +2209,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               slot.material.opacity = smoothOpacity;
 
               if (focusSmooth > spotlightFocusPeak) {
+                const slotHasSub = Boolean(
+                  lineObj ? settings.visual.showTranslation && lineObj.translation?.trim() : currentTrack
+                );
                 spotlightFocusPeak = focusSmooth;
                 spotlightX = posX;
-                spotlightY = posY - 0.56 * smoothScale;
+                spotlightY = posY - (slotHasSub ? 0.68 : 0.56) * smoothScale;
                 spotlightZ = posZ + 0.02;
                 spotlightScale = smoothScale;
               }
@@ -2266,7 +2278,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           const isActive = delta === 0;
           const isHovered = state.hoveredSlotIdx === s;
-          const key = `${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}`;
+          const key = `${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
 
           if (slot.renderedKey !== key) {
             slot.renderedKey = key;

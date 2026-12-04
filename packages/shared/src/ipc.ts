@@ -190,6 +190,17 @@ export interface MeloHarborBridge {
   // Lyrics & Per-Track Prefs
   lyricsLoadForTrack: (trackId: string) => Promise<ParsedLyrics | null>;
   lyricsSearchOnlineAndSave: (trackId: string, query?: string) => Promise<{ saved: boolean; lyrics: ParsedLyrics | null; savedPath?: string; message: string }>;
+  lyricsTranslateTrack: (
+    trackId: string,
+    options?: { force?: boolean }
+  ) => Promise<{
+    translated: boolean;
+    lyrics: ParsedLyrics | null;
+    source: string;
+    count: number;
+    cached?: boolean;
+    message: string;
+  }>;
   lyricsGetTrackPrefs: (trackId: string) => Promise<TrackLyricPrefs | null>;
   lyricsSaveTrackPrefs: (trackId: string, patch: { offsetMs?: number; preferredSource?: string | null }) => Promise<TrackLyricPrefs>;
 

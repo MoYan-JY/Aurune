@@ -485,15 +485,33 @@ export function drawEditorialPvCanvas(
     ctx.restore();
   };
 
+  const hasTrans = Boolean(params.translation && params.translation.trim());
   if (hasTwoLines) {
-    drawCalligraphy(partA, H * 0.40, false);
-    drawCalligraphy(partB, H * 0.60, true);
+    drawCalligraphy(partA, hasTrans ? H * 0.34 : H * 0.40, false);
+    drawCalligraphy(partB, hasTrans ? H * 0.52 : H * 0.60, true);
   } else {
-    drawCalligraphy(partA, H * 0.48, false);
+    drawCalligraphy(partA, hasTrans ? H * 0.40 : H * 0.48, false);
   }
 
-  // Refined luminous golden signature divider + center diamond
-  const ruleY = hasTwoLines ? H * 0.74 : H * 0.66;
+  // Translation sits directly beneath the original lyric as ONE unified bilingual unit, ABOVE the golden divider
+  if (hasTrans && params.translation) {
+    let transPx = 36;
+    ctx.font = `500 ${transPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    while (ctx.measureText(params.translation).width > W - 180 && transPx > 24) {
+      transPx -= 2;
+      ctx.font = `500 ${transPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    }
+    const transY = hasTwoLines ? H * 0.64 : H * 0.56;
+    ctx.save();
+    ctx.fillStyle = `rgba(${Math.min(255, ar + 64)}, ${Math.min(255, ag + 62)}, ${Math.min(255, ab + 54)}, 0.92)`;
+    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.42)`;
+    ctx.shadowBlur = 16;
+    ctx.fillText(params.translation, W / 2, transY);
+    ctx.restore();
+  }
+
+  // Refined luminous golden signature divider + center diamond (cleanly beneath the unified bilingual pair)
+  const ruleY = hasTrans ? (hasTwoLines ? H * 0.77 : H * 0.70) : hasTwoLines ? H * 0.74 : H * 0.66;
   const ruleW = Math.min(620, Math.max(240, ctx.measureText(longest).width * 0.52));
   const rGrad = ctx.createLinearGradient(W / 2 - ruleW / 2, 0, W / 2 + ruleW / 2, 0);
   rGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
@@ -512,14 +530,6 @@ export function drawEditorialPvCanvas(
   ctx.lineTo(W / 2 - 6, ruleY + 1);
   ctx.closePath();
   ctx.fill();
-
-  if (params.translation) {
-    ctx.font = '400 32px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
-    ctx.fillStyle = `rgba(${Math.min(255, ar + 55)}, ${Math.min(255, ag + 55)}, ${Math.min(255, ab + 48)}, 0.88)`;
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = 12;
-    ctx.fillText(params.translation, W / 2, ruleY + 46);
-  }
 
   ctx.restore();
 }
@@ -691,7 +701,10 @@ export function drawLyricSlotCanvas(
   // In continuousMode, ALL visible lines render once at full crisp resolution so GPU scale/opacity/color
   // transitions glide at 60-144Hz with ZERO mid-flight font-size jump or texture redraw hitch!
   const useFullStyle = Boolean(params.continuousMode) || params.isActive;
-  const activePx = Math.max(40, Math.min(180, Math.round(params.lyricSize * 1.46)));
+  // Slightly cap max font size when translation is present so original + translation fit as ONE tight unified block
+  const activePx = subText
+    ? Math.max(40, Math.min(132, Math.round(params.lyricSize * 1.38)))
+    : Math.max(40, Math.min(180, Math.round(params.lyricSize * 1.46)));
   const inactivePx = Math.round(activePx * 0.72);
   let fontSize = useFullStyle ? activePx : inactivePx;
   ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
@@ -701,7 +714,7 @@ export function drawLyricSlotCanvas(
     ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
   }
 
-  const centerY = subText && romaText ? H * 0.5 : subText ? H * 0.42 : romaText ? H * 0.56 : H * 0.5;
+  const centerY = subText && romaText ? H * 0.43 : subText ? H * 0.35 : romaText ? H * 0.56 : H * 0.5;
 
   if (romaText) {
     const romaPx = Math.max(24, Math.min(54, Math.round(fontSize * 0.34)));
@@ -748,23 +761,6 @@ export function drawLyricSlotCanvas(
     ctx.shadowBlur = 8;
     drawActiveText();
     ctx.restore();
-
-    // Only bake underline in non-continuous legacy slots (continuousMode uses dedicated GPU beam mesh!)
-    if (!params.continuousMode && params.isActive) {
-      const lineW = Math.min(W * 0.42, Math.max(170, ctx.measureText(mainText).width * 0.42));
-      const barGrad = ctx.createLinearGradient(W / 2 - lineW / 2, 0, W / 2 + lineW / 2, 0);
-      barGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-      barGrad.addColorStop(0.35, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
-      barGrad.addColorStop(0.5, 'rgba(255, 252, 244, 0.96)');
-      barGrad.addColorStop(0.65, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
-      barGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
-      ctx.save();
-      ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
-      ctx.shadowBlur = 18;
-      ctx.fillStyle = barGrad;
-      ctx.fillRect(W / 2 - lineW / 2, centerY + fontSize * 0.64, lineW, 2.8);
-      ctx.restore();
-    }
   } else {
     ctx.save();
     ctx.shadowColor = params.isHovered
@@ -778,15 +774,60 @@ export function drawLyricSlotCanvas(
     ctx.restore();
   }
 
+  let subBottomY = centerY + fontSize * 0.54;
   if (subText) {
-    const subPx = useFullStyle
-      ? Math.max(28, Math.min(62, Math.round(fontSize * 0.38)))
-      : Math.max(22, Math.min(44, Math.round(fontSize * 0.36)));
-    ctx.font = `400 ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    ctx.fillStyle = useFullStyle ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.86)` : 'rgba(205, 200, 190, 0.45)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
-    ctx.shadowBlur = 12;
-    ctx.fillText(subText, W / 2, Math.min(H - subPx * 0.75, centerY + fontSize * 0.86));
+    let subPx = useFullStyle
+      ? Math.max(28, Math.min(54, Math.round(fontSize * 0.44)))
+      : Math.max(22, Math.min(40, Math.round(fontSize * 0.40)));
+    ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    while (ctx.measureText(subText).width > W - 120 && subPx > 22) {
+      subPx -= 2;
+      ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    }
+    const subY = Math.min(H - subPx * 0.85, centerY + fontSize * 0.58 + subPx * 0.46);
+    subBottomY = subY + subPx * 0.52;
+
+    if (useFullStyle) {
+      // Unified golden-ivory bloom so original + translation form ONE cohesive visual unit
+      ctx.save();
+      ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.52)`;
+      ctx.shadowBlur = 22;
+      ctx.fillStyle = `rgba(${Math.min(255, ar + 64)}, ${Math.min(255, ag + 60)}, ${Math.min(255, ab + 50)}, 0.92)`;
+      ctx.fillText(subText, W / 2, subY);
+      ctx.restore();
+
+      ctx.save();
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+      ctx.shadowBlur = 8;
+      ctx.fillStyle = `rgba(${Math.min(255, ar + 74)}, ${Math.min(255, ag + 70)}, ${Math.min(255, ab + 60)}, 0.94)`;
+      ctx.fillText(subText, W / 2, subY);
+      ctx.restore();
+    } else {
+      ctx.save();
+      ctx.fillStyle = 'rgba(224, 218, 206, 0.56)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
+      ctx.shadowBlur = 10;
+      ctx.fillText(subText, W / 2, subY);
+      ctx.restore();
+    }
+  }
+
+  // Only bake underline in non-continuous legacy slots (continuousMode uses dedicated GPU beam mesh!)
+  if (useFullStyle && !params.continuousMode && params.isActive) {
+    const lineW = Math.min(W * 0.42, Math.max(170, ctx.measureText(mainText).width * 0.42));
+    const barY = Math.min(H - 12, subBottomY + 14);
+    const barGrad = ctx.createLinearGradient(W / 2 - lineW / 2, 0, W / 2 + lineW / 2, 0);
+    barGrad.addColorStop(0, `rgba(${ar}, ${ag}, ${ab}, 0)`);
+    barGrad.addColorStop(0.35, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
+    barGrad.addColorStop(0.5, 'rgba(255, 252, 244, 0.96)');
+    barGrad.addColorStop(0.65, `rgba(${ar}, ${ag}, ${ab}, 0.75)`);
+    barGrad.addColorStop(1, `rgba(${ar}, ${ag}, ${ab}, 0)`);
+    ctx.save();
+    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.9)`;
+    ctx.shadowBlur = 18;
+    ctx.fillStyle = barGrad;
+    ctx.fillRect(W / 2 - lineW / 2, barY, lineW, 2.8);
+    ctx.restore();
   }
 
   ctx.restore();
