@@ -1,5 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type { ParsedLyrics, StartidePreset, VideoAspectRatio } from '@meloharbor/shared';
+import type {
+  BackgroundLayerId,
+  LyricLayerId,
+  ParsedLyrics,
+  StageArchitecture,
+  StartidePreset,
+  VideoAspectRatio,
+} from '@meloharbor/shared';
 import { PlaybackClock } from '../audio/playbackClock';
 import { StageHostCanvas } from '../stage/StageHostCanvas';
 
@@ -9,6 +16,9 @@ export interface VideoExportInitConfig {
   fps?: number;
   initialClockMs?: number;
   stageMode: StartidePreset;
+  stageArchitecture?: StageArchitecture;
+  backgroundLayerId?: BackgroundLayerId;
+  lyricLayerId?: LyricLayerId;
   aspectRatio: VideoAspectRatio;
   transparentBg: boolean;
   showSafeGuides: boolean;
@@ -143,6 +153,9 @@ export const VideoExportApp: React.FC = () => {
       <StageHostCanvas
         surface="video_export"
         modeId={cfg.stageMode}
+        stageArchitecture={cfg.stageArchitecture || 'preset'}
+        backgroundLayerId={cfg.backgroundLayerId || 'bg_porcelain_fold'}
+        lyricLayerId={cfg.lyricLayerId || 'lyric_diorama_ribbon'}
         active={true}
         showLyrics={true}
         particlesEnabled={!cfg.transparentBg}

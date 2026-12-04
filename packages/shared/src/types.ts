@@ -1,4 +1,12 @@
 import type { BuiltinStageModeId, StageModeTuning } from './stage-modes.js';
+import type {
+  AcousticChamberId,
+  BackgroundLayerId,
+  BinauralPresetId,
+  LyricLayerId,
+  RitualStartMode,
+  SpatialStemKey,
+} from './stage-layers.js';
 
 export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq' | 'qishui' | 'navidrome';
 export type ProviderId = 'netease' | 'kugou' | 'qq' | 'qishui' | 'navidrome';
@@ -222,9 +230,42 @@ export interface ListeningLogSummary {
   topTracks: Array<{ track: Track; playCount: number; listenedMs: number }>;
 }
 
+export type StageArchitecture = 'preset' | 'layered_mix';
+export type StageChromeStyle = 'classic_bar' | 'cinema_dock' | 'minimal_pill';
+
+export interface ImmersiveAudioSettings {
+  binaural: {
+    enabled: boolean;
+    preset: BinauralPresetId;
+    stageCoupled: boolean;
+    customPositions?: Partial<Record<SpatialStemKey, { x: number; z: number }>>;
+  };
+  chamber: {
+    mode: AcousticChamberId;
+    distance: number; // 0..1
+  };
+  chorusExpander: {
+    enabled: boolean;
+    intensity: number; // 0..1
+  };
+  ritual: {
+    startMode: RitualStartMode;
+    breathingSleepEnabled: boolean;
+    harmonicFoleyEnabled: boolean;
+  };
+}
+
 export interface VisualSettings {
   scene: SceneId;
   startidePreset: StartidePreset;
+  stageArchitecture?: StageArchitecture;
+  backgroundLayerId?: BackgroundLayerId;
+  lyricLayerId?: LyricLayerId;
+  stageChromeStyle?: StageChromeStyle;
+  dockCollapsed?: boolean;
+  showUpNextToast?: boolean;
+  showBottomMiniLyric?: boolean;
+  showStageHudTag?: boolean;
   stageLayout: StageLayout;
   interactionMode: SpatialInteractionMode;
   particlesEnabled?: boolean;
@@ -278,6 +319,7 @@ export interface AudioSettings {
   ffmpegPath?: string;
   stemMixer?: StemMixerSettings;
   soundscape?: SoundscapeSettings;
+  immersive?: ImmersiveAudioSettings;
   hifi?: HiFiSettings;
 }
 
@@ -381,6 +423,8 @@ export interface LatticeSettings {
   autoFocusOnTrackChange: boolean;
   zoom: number;
   source: 'queue' | 'playlist' | 'all';
+  layoutMode?: 'grid' | 'bento';
+  inlineHeroLyrics?: boolean;
 }
 
 export type OnboardingGuideKey = 'spatial_split' | 'stem_mixer' | 'wallpaper_mode' | 'video_export';

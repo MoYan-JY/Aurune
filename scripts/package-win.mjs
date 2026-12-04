@@ -15,7 +15,7 @@ const iconPng = path.join(rootDir, 'assets', 'brand', 'meloharbor-icon-256.png')
 
 // Read exact installed Electron version & root package version so electron-builder matches 100%
 const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const appVersion = rootPkg.version || '2.0.0';
+const appVersion = rootPkg.version || '2.1.0';
 const electronPkg = require('electron/package.json');
 const electronVersion = electronPkg.version;
 console.log(`[pack] Staging MeloHarbor v${appVersion} for Electron ${electronVersion}`);

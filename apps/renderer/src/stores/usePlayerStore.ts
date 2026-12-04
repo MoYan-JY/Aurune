@@ -126,6 +126,7 @@ interface PlayerStoreState {
   stageWorkbenchOpen: boolean;
   stemPopoverOpen: boolean;
   soundscapePopoverOpen: boolean;
+  immersivePopoverOpen: boolean;
   songNotesModalOpen: boolean;
   songNotesTargetTrack: Track | null;
   wrappedModalOpen: boolean;
@@ -176,6 +177,7 @@ interface PlayerStoreState {
   setStageWorkbenchOpen: (open: boolean) => void;
   setStemPopoverOpen: (open: boolean) => void;
   setSoundscapePopoverOpen: (open: boolean) => void;
+  setImmersivePopoverOpen: (open: boolean) => void;
   refreshAnalysisStatus: () => Promise<void>;
   applyPitchSemitones: (semitones: number) => Promise<void>;
   applySoundscapeRecipe: (recipeId: SoundscapeRecipeId) => Promise<void>;
@@ -401,6 +403,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   stageWorkbenchOpen: false,
   stemPopoverOpen: false,
   soundscapePopoverOpen: false,
+  immersivePopoverOpen: false,
   songNotesModalOpen: false,
   songNotesTargetTrack: null,
   wrappedModalOpen: false,
@@ -449,11 +452,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set((s) => ({
       stemPopoverOpen: open,
       soundscapePopoverOpen: open ? false : s.soundscapePopoverOpen,
+      immersivePopoverOpen: open ? false : s.immersivePopoverOpen,
     })),
   setSoundscapePopoverOpen: (open) =>
     set((s) => ({
       soundscapePopoverOpen: open,
       stemPopoverOpen: open ? false : s.stemPopoverOpen,
+      immersivePopoverOpen: open ? false : s.immersivePopoverOpen,
+    })),
+  setImmersivePopoverOpen: (open) =>
+    set((s) => ({
+      immersivePopoverOpen: open,
+      stemPopoverOpen: open ? false : s.stemPopoverOpen,
+      soundscapePopoverOpen: open ? false : s.soundscapePopoverOpen,
     })),
   refreshAnalysisStatus: async () => {
     try {
@@ -695,6 +706,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           activeLyricIndex: next.activeLyricIndex,
           isChorusActive: next.isChorusActive,
         });
+        audioEngine?.setChorusEnergy(next.isChorusActive ? 0.9 : 0.14);
       }
     });
 

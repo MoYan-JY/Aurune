@@ -142,8 +142,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             {nextLine?.text || ''}
           </div>
 
-          {/* Crisp Top Hint Pill showing active interaction mode (only on interactive Three.js 3D stages!) */}
-          {currentPresetMeta.engine === 'three_spatial' && (
+          {/* Crisp Top Hint Pill showing active interaction mode (only on interactive Three.js 3D stages, hidden in layered_mix!) */}
+          {visual.stageArchitecture !== 'layered_mix' && currentPresetMeta.engine === 'three_spatial' && (
           <>
           <div
             data-stage-ui="true"
@@ -188,7 +188,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           )}
 
           {/* In Right-Side 3D Vinyl mode, offer a subtle hoverable "更换封面" pill below the right 3D cover */}
-          {visual.stageLayout === 'vinyl' &&
+          {visual.stageArchitecture !== 'layered_mix' &&
+            visual.stageLayout === 'vinyl' &&
             currentPresetMeta.engine === 'three_spatial' &&
             visual.startidePreset !== 'astrolabe_clock' &&
             visual.startidePreset !== 'kinetic_editorial' &&
@@ -483,7 +484,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         </div>
       )}
 
-      {/* Clean, Grouped Stage Floating Micro-Toolbar (Apple iPhone Liquid Frosted Pill) */}
+      {/* Clean, Grouped Stage Floating Micro-Toolbar (Apple iPhone Liquid Frosted Pill — hidden in cinema_dock / minimal_pill) */}
+      {(visual.stageChromeStyle || 'classic_bar') === 'classic_bar' && (
       <div
         data-stage-ui="true"
         className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
@@ -494,8 +496,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           pointerEvents: 'auto',
           display: 'flex',
           alignItems: 'center',
-          gap: 6,
-          padding: '6px 12px',
+          flexWrap: 'nowrap',
+          whiteSpace: 'nowrap',
+          maxWidth: '96vw',
+          gap: 3,
+          padding: '5px 10px',
           borderRadius: 999,
           background: 'linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.16))',
           backdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
@@ -504,6 +509,22 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           boxShadow: '0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
         }}
       >
+        <button
+          data-testid="stage-toggle-layered-dock"
+          className={`mh-btn ${visual.stageArchitecture === 'layered_mix' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ padding: '4px 8px', fontSize: 11.5, color: 'var(--mh-accent-soft)', whiteSpace: 'nowrap', flexShrink: 0 }}
+          onClick={() => {
+            void updateVisualSettings({
+              stageArchitecture: 'layered_mix',
+              stageChromeStyle: 'cinema_dock',
+              dockCollapsed: false,
+            });
+            pushToast('已切入 v2.1 双层混搭舞台 · 右侧影院坞（按 F 折叠）', 'info');
+          }}
+          title="切换至 8×11 双层混搭舞台与右侧影院悬浮坞"
+        >
+          ✦ 混搭
+        </button>
         {/* 1. 11-Mode 3D Particle Formation Popover Picker + One-Click Particles Toggle */}
         {lyricsRenderedInWebGL3D && (
           <>
@@ -793,6 +814,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           <Sparkles size={13} /> AI
         </button>
       </div>
+      )}
     </div>
   );
 };

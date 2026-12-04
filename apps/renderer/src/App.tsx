@@ -15,6 +15,7 @@ import { LyricPosterModal } from './lyrics/LyricPosterModal';
 import { StageWorkbenchModal } from './components/StageWorkbenchModal';
 import { StemMixerPopover } from './components/StemMixerPopover';
 import { SoundscapePopover } from './components/SoundscapePopover';
+import { ImmersiveAudioPopover } from './components/ImmersiveAudioPopover';
 import { SongNotesModal } from './components/SongNotesModal';
 import { HarborWrappedModal } from './components/HarborWrappedModal';
 import { BatchEnrichModal } from './components/BatchEnrichModal';
@@ -43,11 +44,14 @@ export const App: React.FC = () => {
   const stageWorkbenchOpen = usePlayerStore((s) => s.stageWorkbenchOpen);
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
+  const immersivePopoverOpen = usePlayerStore((s) => s.immersivePopoverOpen);
   const songNotesModalOpen = usePlayerStore((s) => s.songNotesModalOpen);
   const wrappedModalOpen = usePlayerStore((s) => s.wrappedModalOpen);
   const batchEnrichModalOpen = usePlayerStore((s) => s.batchEnrichModalOpen);
   const hifiStatus = usePlayerStore((s) => s.hifiStatus);
   const wallpaperActive = usePlayerStore((s) => Boolean(s.wallpaperStatus?.active));
+  const stageChromeStyle = usePlayerStore((s) => s.settings.visual.stageChromeStyle || 'classic_bar');
+  const hideBottomPlayerBar = wallpaperActive || (page === 'stage' && stageChromeStyle !== 'classic_bar');
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
   const autoHideSec = usePlayerStore((s) => s.settings.visual.autoHideControlsSec);
@@ -148,6 +152,7 @@ export const App: React.FC = () => {
         stageWorkbenchOpen ||
         stemPopoverOpen ||
         soundscapePopoverOpen ||
+        immersivePopoverOpen ||
         songNotesModalOpen ||
         wrappedModalOpen ||
         batchEnrichModalOpen;
@@ -165,7 +170,7 @@ export const App: React.FC = () => {
       window.removeEventListener('pointerdown', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, autoHideSec]);
+  }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, autoHideSec]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -478,7 +483,7 @@ export const App: React.FC = () => {
           {page === 'stage' && <StagePage chromeVisible={effectiveChromeVisible} />}
         </main>
 
-        {/* Bottom Spatial Glass Playback Bar (auto-hidden in Windows Dynamic Wallpaper Mode) */}
+        {/* Bottom Spatial Glass Playback Bar (auto-hidden in Windows Dynamic Wallpaper or Cinema Dock / Minimal Pill Stage) */}
         <footer
           onMouseEnter={() => {
             hoverHoldRef.current = true;
@@ -487,9 +492,9 @@ export const App: React.FC = () => {
             hoverHoldRef.current = false;
           }}
           style={{
-            display: wallpaperActive ? 'none' : 'flex',
+            display: hideBottomPlayerBar ? 'none' : 'flex',
             alignItems: 'flex-end',
-            pointerEvents: wallpaperActive ? 'none' : 'auto',
+            pointerEvents: hideBottomPlayerBar ? 'none' : 'auto',
           }}
         >
           <PlayerBar chromeVisible={effectiveChromeVisible} />
@@ -506,6 +511,7 @@ export const App: React.FC = () => {
       <StageWorkbenchModal />
       <StemMixerPopover />
       <SoundscapePopover />
+      <ImmersiveAudioPopover />
       <SongNotesModal />
       <HarborWrappedModal />
       <BatchEnrichModal />

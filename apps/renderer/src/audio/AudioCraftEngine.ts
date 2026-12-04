@@ -1,9 +1,25 @@
-import type { AcousticProfile, AudioSettings, Track, TrackBeatGrid } from '@meloharbor/shared';
+import type {
+  AcousticProfile,
+  AudioSettings,
+  StemEnergySnapshot,
+  Track,
+  TrackBeatGrid,
+} from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES } from '@meloharbor/shared';
 import { playbackClock } from './playbackClock';
 import { planAutomixTransition, type AutomixTransitionPlan } from './automixPlanner';
 import { NativeStemMixerBus } from './StemMixerWorklet';
 import { SoundscapeMixer } from './SoundscapeMixer';
+import { BinauralSpatialEngine } from './BinauralSpatialEngine';
+import { AcousticChamberDsp } from './AcousticChamberDsp';
+import { ChorusAcousticExpander } from './ChorusAcousticExpander';
+import { AudioRitualSynth } from './AudioRitualSynth';
+
+let activeEngineSingleton: AudioCraftEngine | null = null;
+
+export function getAudioCraftEngine(): AudioCraftEngine | null {
+  return activeEngineSingleton;
+}
 
 export interface RealtimeAudioMetrics {
   bass: number; // 0..1
@@ -70,11 +86,17 @@ export class AudioCraftEngine {
   private replayGainNode: GainNode | null = null;
   private nativeStemBus: NativeStemMixerBus | null = null;
   private soundscapeMixer: SoundscapeMixer | null = null;
+  private chorusExpander: ChorusAcousticExpander | null = null;
+  private chamberDsp: AcousticChamberDsp | null = null;
+  private binauralEngine: BinauralSpatialEngine | null = null;
+  private ritualSynth: AudioRitualSynth | null = null;
   private eqFilters: BiquadFilterNode[] = [];
   private masterGainNode: GainNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private analyserNode: AnalyserNode | null = null;
   private freqBins: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(1024));
+  private chorusEnergy = 0.2;
+  private stageAngleHandler: ((ev: Event) => void) | null = null;
 
   // Sample-accurate WebAudio buffer bridge & AutoMix 2.0 Beat Grids
   private currentBeatGrid: TrackBeatGrid | null = null;
@@ -109,12 +131,23 @@ export class AudioCraftEngine {
   constructor(initialSettings: AudioSettings, callbacks: AudioDeckCallbacks) {
     this.settings = { ...initialSettings };
     this.callbacks = callbacks;
+    activeEngineSingleton = this;
 
     // Hot-plug headphone / output device disconnect auto-recovery
     if (typeof navigator !== 'undefined' && navigator.mediaDevices?.addEventListener) {
       navigator.mediaDevices.addEventListener('devicechange', () => {
         void this.recoverAudioDevice();
       });
+    }
+
+    if (typeof window !== 'undefined') {
+      this.stageAngleHandler = (ev: Event) => {
+        const d = (ev as CustomEvent<{ yawRad?: number; pitchRad?: number }>).detail;
+        if (d && typeof d.yawRad === 'number') {
+          this.setStageViewAngle(d.yawRad, d.pitchRad ?? 0);
+        }
+      };
+      window.addEventListener('meloharbor:stageViewAngle', this.stageAngleHandler);
     }
   }
 
@@ -158,11 +191,20 @@ export class AudioCraftEngine {
     this.analyserNode = analyser;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-    // Chain: ReplayGain -> NativeStemMixerBus -> EQ[0..9] -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
+    // Chain: ReplayGain -> NativeStemMixerBus -> EQ[0..9] -> ChorusExpander -> AcousticChamber -> BinauralHRTF -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
     const nativeStemBus = new NativeStemMixerBus(ctx);
     this.nativeStemBus = nativeStemBus;
     const stemInitial = this.settings.stemMixer ?? DEFAULT_APP_SETTINGS.audio.stemMixer!;
     nativeStemBus.applyConfig(Boolean(stemInitial.enabled), stemInitial.gains);
+
+    const chorusExpander = new ChorusAcousticExpander(ctx);
+    this.chorusExpander = chorusExpander;
+    const chamberDsp = new AcousticChamberDsp(ctx);
+    this.chamberDsp = chamberDsp;
+    const binauralEngine = new BinauralSpatialEngine(ctx);
+    this.binauralEngine = binauralEngine;
+    const ritualSynth = new AudioRitualSynth(ctx);
+    this.ritualSynth = ritualSynth;
 
     const soundscapeInitial = this.settings.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
     const soundscape = new SoundscapeMixer(ctx, limiter, soundscapeInitial);
@@ -174,11 +216,17 @@ export class AudioCraftEngine {
       prev.connect(f);
       prev = f;
     }
-    prev.connect(soundscape.musicInput);
+    prev.connect(chorusExpander.input);
+    chorusExpander.output.connect(chamberDsp.input);
+    chamberDsp.output.connect(binauralEngine.input);
+    binauralEngine.output.connect(soundscape.musicInput);
     soundscape.musicOutput.connect(masterGain);
     masterGain.connect(limiter);
+    ritualSynth.output.connect(limiter);
     limiter.connect(analyser);
     analyser.connect(ctx.destination);
+
+    this.syncImmersiveEngines();
 
     const makeDeck = (deckIndex: 0 | 1): DeckNodes => {
       const audio = new Audio();
@@ -368,6 +416,19 @@ export class AudioCraftEngine {
     }
     // Check if superseded while resuming AudioContext
     if (epoch !== this.playbackEpoch) return epoch;
+
+    // Trigger A4 procedural start ritual & update track Camelot key for harmonic foley
+    const immersive = this.settings.immersive ?? DEFAULT_APP_SETTINGS.audio.immersive!;
+    const hifiBypass = Boolean(this.settings.hifi?.enabled);
+    this.ritualSynth?.setContextState({
+      camelotKey: this.currentBeatGrid?.camelotKey ?? '8A',
+      harmonicFoleyEnabled: immersive.ritual.harmonicFoleyEnabled,
+      sleepBreath478Enabled: immersive.ritual.breathingSleepEnabled,
+      hifiBypass,
+    });
+    if (params.autoPlay !== false && !hifiBypass && immersive.ritual.startMode !== 'off') {
+      this.ritualSynth?.playStartRitual(immersive.ritual.startMode);
+    }
 
     const oldDeck = this.getActiveDeck()!;
     const shouldCrossfade =
@@ -785,6 +846,7 @@ export class AudioCraftEngine {
       void this.ctx.resume().catch(() => {});
     }
     this.soundscapeMixer?.applySettings(sc);
+    this.syncImmersiveEngines();
 
     this.applyReplayGain(this.currentProfile);
 
@@ -944,6 +1006,88 @@ export class AudioCraftEngine {
     }
   }
 
+  private syncImmersiveEngines(): void {
+    const imm = this.settings.immersive ?? DEFAULT_APP_SETTINGS.audio.immersive!;
+    const hifiBypass = Boolean(this.settings.hifi?.enabled);
+    const needsCtx =
+      !hifiBypass &&
+      (imm.binaural.enabled ||
+        imm.chamber.mode !== 'off' ||
+        imm.ritual.breathingSleepEnabled);
+    if (needsCtx && !this.ctx) {
+      this.ensureContext();
+    }
+    if (this.ctx && imm.ritual.breathingSleepEnabled && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    this.binauralEngine?.updateConfig(
+      {
+        enabled: imm.binaural.enabled,
+        preset: imm.binaural.preset,
+        stageCoupled: imm.binaural.stageCoupled,
+        customPositions: imm.binaural.customPositions,
+      },
+      hifiBypass
+    );
+    this.chamberDsp?.update({
+      chamberId: imm.chamber.mode,
+      distance: imm.chamber.distance,
+      volume: this.settings.volume,
+      hifiBypass,
+    });
+    this.chorusExpander?.updateConfig(
+      imm.chorusExpander.enabled,
+      imm.chorusExpander.intensity,
+      hifiBypass
+    );
+    this.ritualSynth?.setContextState({
+      camelotKey: this.currentBeatGrid?.camelotKey ?? '8A',
+      harmonicFoleyEnabled: imm.ritual.harmonicFoleyEnabled,
+      sleepBreath478Enabled: imm.ritual.breathingSleepEnabled,
+      hifiBypass,
+    });
+  }
+
+  public setChorusEnergy(energy: number): void {
+    this.chorusEnergy = Math.max(0, Math.min(1, energy));
+    this.chorusExpander?.applyEnergy(this.chorusEnergy);
+    this.binauralEngine?.setChorusEnergy(this.chorusEnergy);
+  }
+
+  public getCurrentChorusWidth(): number {
+    return this.chorusExpander?.getCurrentWidth() ?? 1.0;
+  }
+
+  public setStageViewAngle(yawRad: number, pitchRad = 0): void {
+    this.binauralEngine?.setStageViewAngle(yawRad, pitchRad);
+  }
+
+  public setUnderwaterSurfaced(surfaced: boolean): void {
+    this.chamberDsp?.setSurfaced(surfaced);
+  }
+
+  public playHarmonicFoley(kind: 'fog_wipe' | 'pin_star' | 'cut_whoosh'): void {
+    const imm = this.settings.immersive ?? DEFAULT_APP_SETTINGS.audio.immersive!;
+    if (!imm.ritual.harmonicFoleyEnabled || this.settings.hifi?.enabled) return;
+    if (!this.ctx) this.ensureContext();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+    this.ritualSynth?.playHarmonicFoley(kind);
+  }
+
+  public sampleStemEnergies(): StemEnergySnapshot {
+    const m = this.sampleRealtimeMetrics();
+    const stem = this.settings.stemMixer;
+    const g = stem?.enabled ? stem.gains : { vocals: 1, drums: 1, bass: 1, other: 1 };
+    return {
+      vocals: Math.min(1, m.mid * 1.15 * g.vocals),
+      drums: Math.min(1, (m.bass * 0.55 + m.treble * 0.45) * 1.2 * g.drums),
+      bass: Math.min(1, m.bass * 1.25 * g.bass),
+      other: Math.min(1, (m.mid * 0.45 + m.treble * 0.65) * 1.1 * g.other),
+    };
+  }
+
   public sampleRealtimeMetrics(): RealtimeAudioMetrics {
     if (!this.analyserNode) {
       return { bass: 0, mid: 0, treble: 0, energy: 0, bins: this.freqBins };
@@ -1006,9 +1150,14 @@ export class AudioCraftEngine {
   private startClockLoop(): void {
     if (this.rafClock !== null) return;
     let lastEmit = 0;
+    let lastFrameMs = performance.now();
 
     const tick = (now: number) => {
       this.rafClock = requestAnimationFrame(tick);
+      const dtSec = Math.min(0.05, Math.max(0.001, (now - lastFrameMs) / 1000));
+      lastFrameMs = now;
+      this.binauralEngine?.tick(dtSec);
+      this.ritualSynth?.tick(dtSec);
       const deck = this.getActiveDeck();
       if (!deck) return;
 
@@ -1074,10 +1223,25 @@ export class AudioCraftEngine {
 
   public dispose(): void {
     if (this.rafClock !== null) cancelAnimationFrame(this.rafClock);
+    if (this.stageAngleHandler && typeof window !== 'undefined') {
+      window.removeEventListener('meloharbor:stageViewAngle', this.stageAngleHandler);
+      this.stageAngleHandler = null;
+    }
     this.stopPreview(false);
     this.soundscapeMixer?.dispose();
     this.soundscapeMixer = null;
+    this.binauralEngine?.dispose();
+    this.binauralEngine = null;
+    this.chamberDsp?.dispose();
+    this.chamberDsp = null;
+    this.chorusExpander?.dispose();
+    this.chorusExpander = null;
+    this.ritualSynth?.dispose();
+    this.ritualSynth = null;
     this.nativeStemBus = null;
+    if (activeEngineSingleton === this) {
+      activeEngineSingleton = null;
+    }
     if (this.decks) {
       for (const d of this.decks) {
         d.audio.pause();

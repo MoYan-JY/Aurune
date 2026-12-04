@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  isBackgroundLayerId,
   isBuiltinStageModeId,
+  isLyricLayerId,
+  type BackgroundLayerId,
+  type LyricLayerId,
   type ParsedLyrics,
   type StageLiveStatePayload,
   type StartidePreset,
@@ -20,6 +24,11 @@ export const ObsStageApp: React.FC = () => {
   const forcedMode: StartidePreset | null = isBuiltinStageModeId(forcedModeRaw)
     ? forcedModeRaw
     : null;
+  const forcedBgRaw = params.get('bg') || '';
+  const forcedLyricRaw = params.get('lyric') || '';
+  const forcedBg: BackgroundLayerId | null = isBackgroundLayerId(forcedBgRaw) ? forcedBgRaw : null;
+  const forcedLyric: LyricLayerId | null = isLyricLayerId(forcedLyricRaw) ? forcedLyricRaw : null;
+  const useLayered = Boolean(forcedBg || forcedLyric);
   const transparent = params.get('transparent') !== '0';
   const showCard = params.get('card') !== '0';
   const port = Number(params.get('port')) || 19735;
@@ -112,6 +121,9 @@ export const ObsStageApp: React.FC = () => {
       <StageHostCanvas
         surface="obs"
         modeId={activeMode}
+        stageArchitecture={useLayered ? 'layered_mix' : 'preset'}
+        backgroundLayerId={forcedBg || 'bg_starfield_void'}
+        lyricLayerId={forcedLyric || 'lyric_diorama_ribbon'}
         active={true}
         showLyrics={true}
         particlesEnabled={!transparent}
