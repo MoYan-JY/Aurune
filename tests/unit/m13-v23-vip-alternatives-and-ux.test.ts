@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { APP_SEMVER, APP_VERSION, computeEscapementStepCurve, type ProviderId, type Track } from '@meloharbor/shared';
+import { LibraryDatabase } from '@meloharbor/library';
 import {
+  ProviderGateway,
   findPlayableAlternatives,
   scoreAlternativeMatch,
   type CredentialVaultPort,
   type MusicProvider,
   type ProviderCredential,
+  type ProviderPlaylistPayload,
 } from '@meloharbor/providers';
 import { compareSemVer } from '../../apps/desktop/src/updater-verify.js';
 import { PARTICLE_AUDIO_CALM_PROFILE } from '../../apps/renderer/src/stage/SpatialParticleUniverse.js';
@@ -287,5 +293,174 @@ describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version 
     // Verified online tracks were persisted so one-click play works immediately
     expect(persisted.has('qq:qq_vip_full')).toBe(true);
     expect(persisted.has('kugou:kg_live_free')).toBe(true);
+  });
+
+  it('prunes remotely deleted NetEase playlists on sync while preserving local custom playlists, other providers & error safety', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-sync-prune-'));
+    const db = new LibraryDatabase(path.join(tmpDir, 'library.sqlite'));
+    try {
+      let remotePlaylists: ProviderPlaylistPayload[] = [
+        {
+          playlist: {
+            playlistId: 'netease_pl_keep',
+            kind: 'provider_synced',
+            provider: 'netease',
+            providerPlaylistId: 'keep',
+            name: '保留歌单',
+            isPrivate: false,
+            coverOverride: null,
+          },
+          tracks: [
+            {
+              trackId: 'netease:song_keep',
+              source: 'netease',
+              nativeId: 'song_keep',
+              filePath: null,
+              contentFingerprint: null,
+              title: '保留曲目',
+              artist: '测试歌手',
+              album: '专辑A',
+              discNumber: 1,
+              trackNumber: 1,
+              durationMs: 200_000,
+              audioSpec: { codec: 'MP3', bitrate: 320_000, sampleRate: 44100, bitDepth: 16, lossless: false },
+              coverCacheKey: null,
+              lyricRef: null,
+              playability: 'playable',
+              playabilityReason: null,
+              isFavorite: false,
+            },
+          ],
+        },
+        {
+          playlist: {
+            playlistId: 'netease_pl_deleted',
+            kind: 'provider_synced',
+            provider: 'netease',
+            providerPlaylistId: 'deleted',
+            name: '即将被删除的网易云歌单',
+            isPrivate: false,
+            coverOverride: null,
+          },
+          tracks: [
+            {
+              trackId: 'netease:song_orphan',
+              source: 'netease',
+              nativeId: 'song_orphan',
+              filePath: null,
+              contentFingerprint: null,
+              title: '已删歌单里的独占曲目',
+              artist: '测试歌手',
+              album: '专辑B',
+              discNumber: 1,
+              trackNumber: 1,
+              durationMs: 180_000,
+              audioSpec: { codec: 'MP3', bitrate: 320_000, sampleRate: 44100, bitDepth: 16, lossless: false },
+              coverCacheKey: null,
+              lyricRef: null,
+              playability: 'playable',
+              playabilityReason: null,
+              isFavorite: false,
+            },
+          ],
+        },
+      ];
+      let simulateNetworkFailure = false;
+
+      const vault: CredentialVaultPort = {
+        getCredential: async (id) =>
+          id === 'netease'
+            ? { provider: 'netease', cookieHeader: 'MUSIC_U=ok', updatedAt: new Date().toISOString() }
+            : null,
+        saveCredential: async () => {},
+        deleteCredential: async () => {},
+        clearSessionPartition: async () => {},
+      };
+
+      const neteaseStub: MusicProvider = {
+        id: 'netease',
+        displayName: '网易云音乐',
+        loginUrl: 'https://music.163.com',
+        cookieDomains: [],
+        authCookieNames: [],
+        desktopCapabilityNote: '',
+        checkAccount: async () => ({
+          provider: 'netease',
+          loggedIn: true,
+          accountEpoch: 0,
+          userId: 'u_999',
+          nickname: '同步测试',
+          avatarUrl: null,
+          isVip: true,
+          vipLevel: 1,
+          vipLabel: '黑胶VIP',
+          expiresAt: null,
+          lastCheckedAt: new Date().toISOString(),
+          lastError: null,
+          desktopCapabilityNote: '',
+        }),
+        fetchUserPlaylists: async () => {
+          if (simulateNetworkFailure) throw new Error('Simulated timeout');
+          return remotePlaylists;
+        },
+        searchTracks: async () => [],
+        resolveStream: async (nid) => ({
+          trackId: `netease:${nid}`,
+          provider: 'netease',
+          url: null,
+          playability: 'playable',
+          isTrial: false,
+        }),
+        fetchLyrics: async () => null,
+        getExternalTrackUrl: (nid) => `https://music.163.com/#/song?id=${nid}`,
+      };
+
+      // Seed 1 local custom playlist + 1 QQ synced playlist that MUST never be touched
+      db.createPlaylist({ playlistId: 'pl_local_custom', name: '本地自建歌单', kind: 'custom', provider: 'local' });
+      db.createPlaylist({ playlistId: 'qq_pl_other', name: 'QQ音乐歌单', kind: 'provider_synced', provider: 'qq' });
+
+      const gateway = new ProviderGateway(
+        vault,
+        {
+          getAccountEpoch: (p) => db.getAccountEpoch(p),
+          bumpAccountEpoch: (p) => db.bumpAccountEpoch(p),
+          getTrackById: (id) => db.getTrackById(id),
+          upsertTrack: (t) => db.upsertTrack(t),
+          createPlaylist: (args) => db.createPlaylist(args),
+          replacePlaylistTracks: (pid, tids) => db.replacePlaylistTracks(pid, tids),
+          pruneRemovedProviderPlaylists: (p, ids) => db.pruneRemovedProviderPlaylists(p, ids),
+          purgeProviderData: (p) => db.purgeProviderData(p),
+        },
+        { netease: neteaseStub }
+      );
+
+      // Sync #1: both NetEase playlists imported
+      const sync1 = await gateway.syncPlaylists('netease');
+      expect(sync1.playlists).toHaveLength(2);
+      expect(sync1.removedPlaylists).toBe(0);
+      expect(db.listPlaylists().some((p) => p.playlistId === 'netease_pl_deleted')).toBe(true);
+      expect(db.getTrackById('netease:song_orphan')).not.toBeNull();
+
+      // User deletes `netease_pl_deleted` in NetEase app -> Sync #2 MUST prune it!
+      remotePlaylists = [remotePlaylists[0]];
+      const sync2 = await gateway.syncPlaylists('netease');
+      expect(sync2.playlists).toHaveLength(1);
+      expect(sync2.removedPlaylists).toBe(1);
+      const idsAfterSync2 = db.listPlaylists().map((p) => p.playlistId);
+      expect(idsAfterSync2).toContain('netease_pl_keep');
+      expect(idsAfterSync2).not.toContain('netease_pl_deleted');
+      expect(idsAfterSync2).toContain('pl_local_custom');
+      expect(idsAfterSync2).toContain('qq_pl_other');
+      expect(db.getTrackById('netease:song_orphan')).toBeNull();
+      expect(db.getTrackById('netease:song_keep')).not.toBeNull();
+
+      // Sync #3 network error MUST NOT wipe existing synced playlists!
+      simulateNetworkFailure = true;
+      await expect(gateway.syncPlaylists('netease')).rejects.toThrow('Simulated timeout');
+      expect(db.listPlaylists().some((p) => p.playlistId === 'netease_pl_keep')).toBe(true);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

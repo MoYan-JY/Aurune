@@ -258,49 +258,90 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
         </button>
       )}
 
-      {/* Mode 1: Right-Side 232px Liquid Frosted Floating Cinema Dock */}
-      {chromeStyle === 'cinema_dock' && !dockCollapsed && (
-        <aside
-          data-testid="stage-cinema-dock"
-          data-stage-ui="true"
-          className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
-          style={{
-            position: 'fixed',
-            right: 20,
-            top: '50%',
-            transform: 'translateY(-50%)',
-            width: 232,
-            maxHeight: 'calc(100vh - 116px)',
-            overflowY: 'auto',
-            padding: 13,
-            borderRadius: 22,
-            background: 'linear-gradient(160deg, rgba(255,255,255,0.09), rgba(10,10,12,0.78))',
-            backdropFilter: 'blur(22px) saturate(145%)',
-            WebkitBackdropFilter: 'blur(22px) saturate(145%)',
-            border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
-            boxShadow: '0 24px 60px rgba(0, 0, 0, 0.58), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
-            pointerEvents: 'auto',
-            zIndex: 75,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 10,
-          }}
-        >
-          {/* Top bar: mode badge & collapse button (F) */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-            <span style={{ fontSize: 10.5, fontWeight: 600, color: 'var(--mh-accent)', letterSpacing: '0.04em', whiteSpace: 'nowrap' }}>
-              双层混搭 · 88种
-            </span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      {/* Mode 1: Right-Side Frosted Floating Cinema Dock + Coordinated Morph Animation with Bottom-Right Pill */}
+      {chromeStyle === 'cinema_dock' && (
+        <>
+          <aside
+            data-testid="stage-cinema-dock"
+            data-stage-ui="true"
+            data-collapsed={dockCollapsed ? 'true' : 'false'}
+            aria-hidden={dockCollapsed}
+            style={{
+              position: 'fixed',
+              right: 20,
+              top: 'calc(50% + 22px)',
+              width: 288,
+              maxHeight: 'calc(100vh - 96px)',
+              overflowY: 'auto',
+              padding: 14,
+              borderRadius: 22,
+              background: 'linear-gradient(165deg, rgba(18, 17, 22, 0.90) 0%, rgba(10, 10, 14, 0.94) 100%)',
+              backdropFilter: 'blur(24px) saturate(145%)',
+              WebkitBackdropFilter: 'blur(24px) saturate(145%)',
+              border: '1px solid rgba(var(--mh-accent-rgb), 0.44)',
+              boxShadow: '0 24px 64px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+              transformOrigin: 'calc(100% - 14px) calc(100% + 36px)',
+              transform: dockCollapsed
+                ? 'translateY(calc(50vh - 58px)) scale(0.36, 0.09) translate3d(16px, 0, 0)'
+                : 'translateY(-50%) scale(1, 1) translate3d(0, 0, 0)',
+              opacity: !dockCollapsed && chromeVisible ? 1 : 0,
+              visibility: dockCollapsed ? 'hidden' : 'visible',
+              pointerEvents: !dockCollapsed && chromeVisible ? 'auto' : 'none',
+              transition: dockCollapsed
+                ? 'transform 340ms cubic-bezier(0.4, 0, 0.2, 1), opacity 230ms ease-out, visibility 0ms linear 340ms'
+                : 'transform 390ms cubic-bezier(0.22, 1, 0.36, 1), opacity 290ms cubic-bezier(0.22, 1, 0.36, 1), visibility 0ms linear 0ms',
+              willChange: 'transform, opacity',
+              zIndex: 75,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 9,
+            }}
+          >
+            {/* Header Row 1: High-contrast mode label + current layer pair */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span
+                style={{
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  color: 'var(--mh-accent-soft)',
+                  letterSpacing: '0.05em',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                双层混搭 · 88种
+              </span>
+              <span
+                style={{
+                  fontSize: 10.5,
+                  color: 'rgba(240, 234, 224, 0.72)',
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {lyricMeta.shortName} × {bgMeta.shortName}
+              </span>
+            </div>
+
+            {/* Header Row 2: Enlarged high-contrast primary actions (译 / 返回经典模式 / 箭头+收起) */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type="button"
                 data-testid="dock-translation-btn"
-                className={`mh-btn ${visual.showTranslation ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                className={`mh-btn ${visual.showTranslation ? 'mh-btn-active' : ''}`}
                 style={{
-                  padding: '2px 6px',
-                  fontSize: 10.5,
-                  fontWeight: 600,
-                  color: visual.showTranslation ? 'var(--mh-accent)' : 'rgba(235,228,214,0.72)',
+                  padding: '6px 11px',
+                  borderRadius: 10,
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  background: visual.showTranslation
+                    ? 'rgba(var(--mh-accent-rgb), 0.24)'
+                    : 'rgba(255, 255, 255, 0.10)',
+                  borderColor: visual.showTranslation
+                    ? 'rgba(var(--mh-accent-rgb), 0.72)'
+                    : 'rgba(255, 255, 255, 0.22)',
+                  color: visual.showTranslation ? 'var(--mh-accent-soft)' : '#fffdf8',
                 }}
                 onClick={() => void toggleLyricTranslation()}
                 title={translatingLyrics ? '正在匹配中文歌词翻译…' : '开关双语歌词翻译'}
@@ -310,418 +351,488 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               <button
                 type="button"
                 data-testid="dock-switch-classic-btn"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: '2px 6px', fontSize: 10 }}
+                className="mh-btn"
+                style={{
+                  flex: 1,
+                  padding: '6px 10px',
+                  borderRadius: 10,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  justifyContent: 'center',
+                  whiteSpace: 'nowrap',
+                  background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                  borderColor: 'rgba(var(--mh-accent-rgb), 0.48)',
+                  color: '#fff4d6',
+                }}
                 onClick={() => void updateVisualSettings({ stageChromeStyle: 'classic_bar', stageArchitecture: 'preset' })}
-                title="切回经典 3D 舞台与底栏"
+                title="返回经典 3D 舞台与底部播放栏"
               >
-                经典
+                返回经典模式
               </button>
               <button
                 type="button"
                 data-testid="dock-collapse-btn"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: 4 }}
+                className="mh-btn"
+                style={{
+                  padding: '6px 10px',
+                  borderRadius: 10,
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  gap: 4,
+                  whiteSpace: 'nowrap',
+                  background: 'rgba(255, 255, 255, 0.10)',
+                  borderColor: 'rgba(255, 255, 255, 0.24)',
+                  color: '#fffdf8',
+                }}
                 onClick={() => void updateVisualSettings({ dockCollapsed: true })}
-                title="折叠控制坞 (快捷键 F)"
+                title="收起至右下角胶囊 (快捷键 F)"
               >
-                <Minimize2 size={12} />
+                <Minimize2 size={13} />
+                <span>收起</span>
               </button>
             </div>
-          </div>
 
-          {/* 1:1 Album Cover Art */}
-          <div
+            {/* Album Cover Art (compact 1:1 so full dock + seek bar fits comfortably without scroll) */}
+            <div
+              style={{
+                width: 192,
+                height: 192,
+                alignSelf: 'center',
+                borderRadius: 14,
+                overflow: 'hidden',
+                background: 'radial-gradient(circle at 30% 25%, rgba(var(--mh-accent-rgb), 0.25), rgba(8,8,10,0.92))',
+                border: '1px solid rgba(255,255,255,0.16)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {currentCoverUrl ? (
+                <img
+                  src={currentCoverUrl}
+                  alt={currentTrack?.title || ''}
+                  style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                />
+              ) : (
+                <Disc size={54} color="rgba(var(--mh-accent-rgb), 0.65)" />
+              )}
+            </div>
+
+            {/* Track Meta */}
+            <div>
+              <div
+                style={{
+                  fontSize: 13.5,
+                  fontWeight: 600,
+                  color: '#fffdf8',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {currentTrack?.title || '音栈 MeloHarbor'}
+              </div>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'rgba(235, 228, 214, 0.74)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {currentTrack?.artist || '选择曲目开始播放'}
+              </div>
+            </div>
+
+            {/* Draggable Song Playback Progress Bar (seekable in Dual-Layer Mix mode!) */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <input
+                data-testid="cinema-dock-seek"
+                aria-label="播放进度"
+                className="mh-slider"
+                type="range"
+                min={0}
+                max={Math.max(1, durationSec)}
+                step={0.1}
+                value={Math.min(Math.max(1, durationSec), Math.max(0, positionSec))}
+                disabled={durationSec <= 0}
+                onChange={(e) => {
+                  const next = Number(e.target.value);
+                  if (durationSec > 0) seekTo(next);
+                }}
+                style={{
+                  width: '100%',
+                  background: `linear-gradient(90deg, var(--mh-accent) ${pct.toFixed(2)}%, rgba(255,255,255,0.22) ${pct.toFixed(2)}%)`,
+                }}
+              />
+              <div
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: 10.5,
+                  color: 'rgba(235, 228, 214, 0.72)',
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                <span>{formatTime(positionSec)}</span>
+                <span>{formatTime(durationSec)}</span>
+              </div>
+            </div>
+
+            {/* 5 Icon Quick Action Tabs */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4 }}>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: '6px 0', justifyContent: 'center' }}
+                onClick={() => setQueueOpen(true)}
+                title="播放队列"
+              >
+                <ListMusic size={14} />
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: '6px 0', justifyContent: 'center' }}
+                onClick={() => openSongNotesModal()}
+                title="歌曲笔记"
+              >
+                <BookOpen size={14} />
+              </button>
+              <button
+                type="button"
+                data-testid="dock-immersive-audio-btn"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: '6px 0', justifyContent: 'center' }}
+                onClick={() => setImmersivePopoverOpen(true)}
+                title="沉浸听音引擎"
+              >
+                <Headphones size={14} />
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: '6px 0', justifyContent: 'center' }}
+                onClick={() => setStageWorkbenchOpen(true)}
+                title="视觉实验台"
+              >
+                <SlidersHorizontal size={14} />
+              </button>
+              <button
+                type="button"
+                data-testid="dock-switch-minimal-btn"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: '6px 0', justifyContent: 'center' }}
+                onClick={() => void updateVisualSettings({ stageChromeStyle: 'minimal_pill' })}
+                title="切换极简零侧栏胶囊模式"
+              >
+                <Layers size={14} />
+              </button>
+            </div>
+
+            {/* Transport + Loop / Cinnabar #B83232 Favorite Heart */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 5 }}
+                onClick={cycleMode}
+                title="循环模式"
+              >
+                {audio.playMode === 'repeat_one' ? (
+                  <Repeat1 size={13} color="var(--mh-accent)" />
+                ) : audio.playMode === 'shuffle' ? (
+                  <Shuffle size={13} color="var(--mh-accent)" />
+                ) : (
+                  <Repeat size={13} />
+                )}
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 5 }}
+                onClick={() => void stepTrack(-1)}
+                title="上一首"
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-gold"
+                style={{ padding: '6px 14px', borderRadius: 999 }}
+                onClick={() => void togglePlay()}
+                title={playing ? '暂停' : '播放'}
+              >
+                {playing ? <Pause size={13} fill="#000" /> : <Play size={13} fill="#000" />}
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 5 }}
+                onClick={() => void stepTrack(1)}
+                title="下一首"
+              >
+                <ChevronRight size={15} />
+              </button>
+              <button
+                type="button"
+                data-testid="dock-heart-btn"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 5 }}
+                onClick={() => {
+                  if (currentTrack) void toggleFavorite(currentTrack.trackId);
+                }}
+                title="收藏红心"
+              >
+                <Heart
+                  size={14}
+                  color={currentTrack?.isFavorite ? '#B83232' : 'rgba(235,228,214,0.72)'}
+                  fill={currentTrack?.isFavorite ? '#B83232' : 'none'}
+                />
+              </button>
+            </div>
+
+            {/* Volume Bar */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 3 }}
+                onClick={() => void updateAudioSettings({ muted: !audio.muted })}
+              >
+                {audio.muted || audio.volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
+              </button>
+              <input
+                className="mh-slider"
+                type="range"
+                min={0}
+                max={1}
+                step={0.01}
+                value={audio.muted ? 0 : audio.volume}
+                onChange={(e) => void updateAudioSettings({ muted: false, volume: Number(e.target.value) })}
+                style={{ flex: 1 }}
+              />
+            </div>
+
+            {/* Dual-Row Orthogonal Mix Switcher (Row 1: Lyric Engine < > ; Row 2: Background Material < >) */}
+            <div
+              style={{
+                padding: 8,
+                borderRadius: 12,
+                background: 'rgba(255, 255, 255, 0.055)',
+                border: '1px solid rgba(255, 255, 255, 0.10)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              {/* Row 1: Lyric Choreography Engine */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid="dock-lyric-prev"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 3 }}
+                  onClick={() =>
+                    void updateVisualSettings({
+                      stageArchitecture: 'layered_mix',
+                      lyricLayerId: cycleLyricLayer(lyricLayerId, -1),
+                    })
+                  }
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  data-testid="dock-lyric-name"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ flex: 1, padding: '3px 4px', fontSize: 11.5, justifyContent: 'center' }}
+                  onClick={() => setMixDrawerOpen(!mixDrawerOpen)}
+                  title={lyricMeta.sub}
+                >
+                  词 · {lyricMeta.shortName}
+                </button>
+                <button
+                  type="button"
+                  data-testid="dock-lyric-next"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 3 }}
+                  onClick={() =>
+                    void updateVisualSettings({
+                      stageArchitecture: 'layered_mix',
+                      lyricLayerId: cycleLyricLayer(lyricLayerId, 1),
+                    })
+                  }
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </div>
+
+              {/* Row 2: Background Material Layer */}
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                <button
+                  type="button"
+                  data-testid="dock-bg-prev"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 3 }}
+                  onClick={() =>
+                    void updateVisualSettings({
+                      stageArchitecture: 'layered_mix',
+                      backgroundLayerId: cycleBackgroundLayer(bgLayerId, -1),
+                    })
+                  }
+                >
+                  <ChevronLeft size={13} />
+                </button>
+                <button
+                  type="button"
+                  data-testid="dock-bg-name"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ flex: 1, padding: '3px 4px', fontSize: 11.5, justifyContent: 'center' }}
+                  onClick={() => setMixDrawerOpen(!mixDrawerOpen)}
+                  title={bgMeta.sub}
+                >
+                  景 · {bgMeta.shortName}
+                </button>
+                <button
+                  type="button"
+                  data-testid="dock-bg-next"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 3 }}
+                  onClick={() =>
+                    void updateVisualSettings({
+                      stageArchitecture: 'layered_mix',
+                      backgroundLayerId: cycleBackgroundLayer(bgLayerId, 1),
+                    })
+                  }
+                >
+                  <ChevronRight size={13} />
+                </button>
+              </div>
+
+              {/* Expandable quick selector chips for all 11 lyric layers & 8 background layers */}
+              {mixDrawerOpen && (
+                <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.68)' }}>11 套歌词编舞层</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {BUILTIN_LYRIC_LAYERS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`pick-lyric-${item.id}`}
+                        className={`mh-btn mh-btn-ghost ${lyricLayerId === item.id ? 'mh-btn-active' : ''}`}
+                        style={{ fontSize: 10.5, padding: '3px 7px' }}
+                        onClick={() =>
+                          void updateVisualSettings({ stageArchitecture: 'layered_mix', lyricLayerId: item.id })
+                        }
+                      >
+                        {item.shortName}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.68)' }}>8 套背景材质层</div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                    {BUILTIN_BACKGROUND_LAYERS.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        data-testid={`pick-bg-${item.id}`}
+                        className={`mh-btn mh-btn-ghost ${bgLayerId === item.id ? 'mh-btn-active' : ''}`}
+                        style={{ fontSize: 10.5, padding: '3px 7px' }}
+                        onClick={() =>
+                          void updateVisualSettings({ stageArchitecture: 'layered_mix', backgroundLayerId: item.id })
+                        }
+                      >
+                        {item.shortName}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Segmented Theme Control: 默认 | AI主题 | 自定义 */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
+              <button
+                type="button"
+                className={`mh-btn mh-btn-ghost ${themeSegment === 'default' ? 'mh-btn-active' : ''}`}
+                style={{ fontSize: 11, padding: '5px 0', justifyContent: 'center' }}
+                onClick={() => void updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: false })}
+              >
+                默认
+              </button>
+              <button
+                type="button"
+                className={`mh-btn mh-btn-ghost ${themeSegment === 'ai' ? 'mh-btn-active' : ''}`}
+                style={{ fontSize: 11, padding: '5px 0', justifyContent: 'center' }}
+                onClick={() => {
+                  void updateVisualSettings({ aiThemeEnabled: true });
+                  pushToast('已启用 AI 意境主题联动', 'info');
+                }}
+              >
+                <Sparkles size={10} /> AI主题
+              </button>
+              <button
+                type="button"
+                className={`mh-btn mh-btn-ghost ${themeSegment === 'custom' ? 'mh-btn-active' : ''}`}
+                style={{ fontSize: 11, padding: '5px 0', justifyContent: 'center' }}
+                onClick={() => {
+                  void updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: true });
+                  setScenePanelOpen(true);
+                }}
+              >
+                自定义
+              </button>
+            </div>
+          </aside>
+
+          {/* Collapsed Bottom-Right Micro-Pill (coordinated spring morph with Cinema Dock) */}
+          <button
+            type="button"
+            data-testid="dock-collapsed-pill"
+            data-expanded={dockCollapsed ? 'false' : 'true'}
+            aria-hidden={!dockCollapsed}
+            onClick={() => void updateVisualSettings({ dockCollapsed: false })}
             style={{
-              width: '100%',
-              aspectRatio: '1',
-              borderRadius: 14,
-              overflow: 'hidden',
-              background: 'radial-gradient(circle at 30% 25%, rgba(var(--mh-accent-rgb), 0.25), rgba(8,8,10,0.92))',
-              border: '1px solid rgba(255,255,255,0.14)',
+              position: 'fixed',
+              right: 22,
+              bottom: 24,
               display: 'flex',
               alignItems: 'center',
-              justifyContent: 'center',
+              gap: 8,
+              padding: '8px 15px',
+              borderRadius: 999,
+              background: 'rgba(14, 13, 17, 0.88)',
+              backdropFilter: 'blur(18px)',
+              WebkitBackdropFilter: 'blur(18px)',
+              border: '1px solid rgba(var(--mh-accent-rgb), 0.52)',
+              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.48)',
+              color: '#fffdf8',
+              fontSize: 12,
+              fontWeight: 600,
+              transformOrigin: '100% 50%',
+              transform: dockCollapsed
+                ? 'translate3d(0, 0, 0) scale(1)'
+                : 'translate3d(0, -24px, 0) scale(0.76)',
+              opacity: dockCollapsed && chromeVisible ? 1 : 0,
+              visibility: dockCollapsed ? 'visible' : 'hidden',
+              pointerEvents: dockCollapsed && chromeVisible ? 'auto' : 'none',
+              transition: dockCollapsed
+                ? 'transform 360ms cubic-bezier(0.22, 1, 0.36, 1) 80ms, opacity 280ms ease-out 80ms, visibility 0ms linear 0ms'
+                : 'transform 240ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms ease-in, visibility 0ms linear 240ms',
+              willChange: 'transform, opacity',
+              cursor: 'pointer',
+              zIndex: 75,
             }}
           >
-            {currentCoverUrl ? (
-              <img
-                src={currentCoverUrl}
-                alt={currentTrack?.title || ''}
-                style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-              />
-            ) : (
-              <Disc size={54} color="rgba(var(--mh-accent-rgb), 0.65)" />
-            )}
-          </div>
-
-          {/* Track Meta */}
-          <div>
-            <div
-              style={{
-                fontSize: 13.5,
-                fontWeight: 600,
-                color: '#fffdf8',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {currentTrack?.title || '音栈 MeloHarbor'}
-            </div>
-            <div
-              style={{
-                fontSize: 11,
-                color: 'rgba(235, 228, 214, 0.7)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {currentTrack?.artist || '选择曲目开始播放'}
-            </div>
-          </div>
-
-          {/* 5 Icon Quick Action Tabs */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(5, 1fr)', gap: 4 }}>
-            <button
-              type="button"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 0', justifyContent: 'center' }}
-              onClick={() => setQueueOpen(true)}
-              title="播放队列"
-            >
-              <ListMusic size={14} />
-            </button>
-            <button
-              type="button"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 0', justifyContent: 'center' }}
-              onClick={() => openSongNotesModal()}
-              title="歌曲笔记"
-            >
-              <BookOpen size={14} />
-            </button>
-            <button
-              type="button"
-              data-testid="dock-immersive-audio-btn"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 0', justifyContent: 'center' }}
-              onClick={() => setImmersivePopoverOpen(true)}
-              title="沉浸听音引擎"
-            >
-              <Headphones size={14} />
-            </button>
-            <button
-              type="button"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 0', justifyContent: 'center' }}
-              onClick={() => setStageWorkbenchOpen(true)}
-              title="视觉实验台"
-            >
-              <SlidersHorizontal size={14} />
-            </button>
-            <button
-              type="button"
-              data-testid="dock-switch-minimal-btn"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 0', justifyContent: 'center' }}
-              onClick={() => void updateVisualSettings({ stageChromeStyle: 'minimal_pill' })}
-              title="切换极简零侧栏胶囊模式"
-            >
-              <Layers size={14} />
-            </button>
-          </div>
-
-          {/* Transport + Loop / Cinnabar #B83232 Favorite Heart / FX */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-            <button
-              type="button"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 5 }}
-              onClick={cycleMode}
-              title="循环模式"
-            >
-              {audio.playMode === 'repeat_one' ? (
-                <Repeat1 size={13} color="var(--mh-accent)" />
-              ) : audio.playMode === 'shuffle' ? (
-                <Shuffle size={13} color="var(--mh-accent)" />
-              ) : (
-                <Repeat size={13} />
-              )}
-            </button>
-            <button
-              type="button"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 5 }}
-              onClick={() => void stepTrack(-1)}
-              title="上一首"
-            >
-              <ChevronLeft size={15} />
-            </button>
-            <button
-              type="button"
-              className="mh-btn mh-btn-gold"
-              style={{ padding: '6px 12px', borderRadius: 999 }}
-              onClick={() => void togglePlay()}
-              title={playing ? '暂停' : '播放'}
-            >
-              {playing ? <Pause size={13} fill="#000" /> : <Play size={13} fill="#000" />}
-            </button>
-            <button
-              type="button"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 5 }}
-              onClick={() => void stepTrack(1)}
-              title="下一首"
-            >
-              <ChevronRight size={15} />
-            </button>
-            <button
-              type="button"
-              data-testid="dock-heart-btn"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 5 }}
-              onClick={() => {
-                if (currentTrack) void toggleFavorite(currentTrack.trackId);
-              }}
-              title="收藏红心"
-            >
-              <Heart
-                size={14}
-                color={currentTrack?.isFavorite ? '#B83232' : 'rgba(235,228,214,0.72)'}
-                fill={currentTrack?.isFavorite ? '#B83232' : 'none'}
-              />
-            </button>
-          </div>
-
-          {/* Volume Bar */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              type="button"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 3 }}
-              onClick={() => void updateAudioSettings({ muted: !audio.muted })}
-            >
-              {audio.muted || audio.volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
-            </button>
-            <input
-              className="mh-slider"
-              type="range"
-              min={0}
-              max={1}
-              step={0.01}
-              value={audio.muted ? 0 : audio.volume}
-              onChange={(e) => void updateAudioSettings({ muted: false, volume: Number(e.target.value) })}
-              style={{ flex: 1 }}
-            />
-          </div>
-
-          {/* Dual-Row Orthogonal Mix Switcher (Row 1: Lyric Engine < > ; Row 2: Background Material < >) */}
-          <div
-            style={{
-              padding: 8,
-              borderRadius: 12,
-              background: 'rgba(255, 255, 255, 0.045)',
-              border: '1px solid rgba(255, 255, 255, 0.08)',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 6,
-            }}
-          >
-            {/* Row 1: Lyric Choreography Engine */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-              <button
-                type="button"
-                data-testid="dock-lyric-prev"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: 3 }}
-                onClick={() =>
-                  void updateVisualSettings({
-                    stageArchitecture: 'layered_mix',
-                    lyricLayerId: cycleLyricLayer(lyricLayerId, -1),
-                  })
-                }
-              >
-                <ChevronLeft size={13} />
-              </button>
-              <button
-                type="button"
-                data-testid="dock-lyric-name"
-                className="mh-btn mh-btn-ghost"
-                style={{ flex: 1, padding: '3px 4px', fontSize: 11, justifyContent: 'center' }}
-                onClick={() => setMixDrawerOpen(!mixDrawerOpen)}
-                title={lyricMeta.sub}
-              >
-                词 · {lyricMeta.shortName}
-              </button>
-              <button
-                type="button"
-                data-testid="dock-lyric-next"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: 3 }}
-                onClick={() =>
-                  void updateVisualSettings({
-                    stageArchitecture: 'layered_mix',
-                    lyricLayerId: cycleLyricLayer(lyricLayerId, 1),
-                  })
-                }
-              >
-                <ChevronRight size={13} />
-              </button>
-            </div>
-
-            {/* Row 2: Background Material Layer */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
-              <button
-                type="button"
-                data-testid="dock-bg-prev"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: 3 }}
-                onClick={() =>
-                  void updateVisualSettings({
-                    stageArchitecture: 'layered_mix',
-                    backgroundLayerId: cycleBackgroundLayer(bgLayerId, -1),
-                  })
-                }
-              >
-                <ChevronLeft size={13} />
-              </button>
-              <button
-                type="button"
-                data-testid="dock-bg-name"
-                className="mh-btn mh-btn-ghost"
-                style={{ flex: 1, padding: '3px 4px', fontSize: 11, justifyContent: 'center' }}
-                onClick={() => setMixDrawerOpen(!mixDrawerOpen)}
-                title={bgMeta.sub}
-              >
-                景 · {bgMeta.shortName}
-              </button>
-              <button
-                type="button"
-                data-testid="dock-bg-next"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: 3 }}
-                onClick={() =>
-                  void updateVisualSettings({
-                    stageArchitecture: 'layered_mix',
-                    backgroundLayerId: cycleBackgroundLayer(bgLayerId, 1),
-                  })
-                }
-              >
-                <ChevronRight size={13} />
-              </button>
-            </div>
-
-            {/* Expandable quick selector chips for all 11 lyric layers & 8 background layers */}
-            {mixDrawerOpen && (
-              <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.65)' }}>11 套歌词编舞层</div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {BUILTIN_LYRIC_LAYERS.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`pick-lyric-${item.id}`}
-                      className={`mh-btn mh-btn-ghost ${lyricLayerId === item.id ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10, padding: '2px 6px' }}
-                      onClick={() =>
-                        void updateVisualSettings({ stageArchitecture: 'layered_mix', lyricLayerId: item.id })
-                      }
-                    >
-                      {item.shortName}
-                    </button>
-                  ))}
-                </div>
-                <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.65)' }}>8 套背景材质层</div>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {BUILTIN_BACKGROUND_LAYERS.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      data-testid={`pick-bg-${item.id}`}
-                      className={`mh-btn mh-btn-ghost ${bgLayerId === item.id ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10, padding: '2px 6px' }}
-                      onClick={() =>
-                        void updateVisualSettings({ stageArchitecture: 'layered_mix', backgroundLayerId: item.id })
-                      }
-                    >
-                      {item.shortName}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Segmented Theme Control: 默认 | AI主题 | 自定义 */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4 }}>
-            <button
-              type="button"
-              className={`mh-btn mh-btn-ghost ${themeSegment === 'default' ? 'mh-btn-active' : ''}`}
-              style={{ fontSize: 10.5, padding: '4px 0', justifyContent: 'center' }}
-              onClick={() => void updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: false })}
-            >
-              默认
-            </button>
-            <button
-              type="button"
-              className={`mh-btn mh-btn-ghost ${themeSegment === 'ai' ? 'mh-btn-active' : ''}`}
-              style={{ fontSize: 10.5, padding: '4px 0', justifyContent: 'center' }}
-              onClick={() => {
-                void updateVisualSettings({ aiThemeEnabled: true });
-                pushToast('已启用 AI 意境主题联动', 'info');
-              }}
-            >
-              <Sparkles size={10} /> AI主题
-            </button>
-            <button
-              type="button"
-              className={`mh-btn mh-btn-ghost ${themeSegment === 'custom' ? 'mh-btn-active' : ''}`}
-              style={{ fontSize: 10.5, padding: '4px 0', justifyContent: 'center' }}
-              onClick={() => {
-                void updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: true });
-                setScenePanelOpen(true);
-              }}
-            >
-              自定义
-            </button>
-          </div>
-        </aside>
-      )}
-
-      {/* Collapsed Bottom-Right Micro-Pill (after pressing F or clicking Collapse) */}
-      {chromeStyle === 'cinema_dock' && dockCollapsed && (
-        <button
-          type="button"
-          data-testid="dock-collapsed-pill"
-          className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
-          onClick={() => void updateVisualSettings({ dockCollapsed: false })}
-          style={{
-            position: 'fixed',
-            right: 22,
-            bottom: 24,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '7px 13px',
-            borderRadius: 999,
-            background: 'rgba(12, 11, 10, 0.72)',
-            backdropFilter: 'blur(16px)',
-            border: '1px solid rgba(var(--mh-accent-rgb), 0.42)',
-            color: '#fffdf8',
-            fontSize: 11.5,
-            fontWeight: 500,
-            pointerEvents: 'auto',
-            cursor: 'pointer',
-            zIndex: 75,
-          }}
-        >
-          <Maximize2 size={12} color="var(--mh-accent)" />
-          <span>
-            {lyricMeta.shortName} × {bgMeta.shortName} (F 展开)
-          </span>
-        </button>
+            <Maximize2 size={13} color="var(--mh-accent)" />
+            <span>
+              {lyricMeta.shortName} × {bgMeta.shortName} (F 展开)
+            </span>
+          </button>
+        </>
       )}
 
       {/* Mode 2: Minimal Pill — Zero Sidebar + Bottom-Center Feathered Mist 2-Line Mini Lyric + Capsule Bar + Single Round Button */}

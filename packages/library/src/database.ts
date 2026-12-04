@@ -827,6 +827,57 @@ export class LibraryDatabase {
     this.db.prepare('DELETE FROM playlists WHERE playlist_id = ?').run(playlistId);
   }
 
+  /**
+   * Reconciles synced playlists for one online provider after a successful remote fetch:
+   * removes stale `provider_synced` playlists that were deleted remotely (cascading playlist_items),
+   * and cleans up orphaned non-favorite, non-queued tracks from that provider.
+   * Local custom playlists and other providers are strictly untouched.
+   */
+  public pruneRemovedProviderPlaylists(
+    provider: ProviderId,
+    activePlaylistIds: readonly string[]
+  ): { removedPlaylists: number; removedOrphanTracks: number } {
+    const keepSet = new Set(activePlaylistIds);
+    const existing = this.db
+      .prepare("SELECT playlist_id FROM playlists WHERE provider = ? AND kind = 'provider_synced'")
+      .all(provider) as Array<{ playlist_id: string }>;
+    const staleIds = existing.map((r) => r.playlist_id).filter((id) => !keepSet.has(id));
+    if (staleIds.length === 0) {
+      return { removedPlaylists: 0, removedOrphanTracks: 0 };
+    }
+
+    let removedPlaylists = 0;
+    let removedOrphanTracks = 0;
+    this.db.exec('BEGIN');
+    try {
+      const delPl = this.db.prepare(
+        "DELETE FROM playlists WHERE playlist_id = ? AND provider = ? AND kind = 'provider_synced'"
+      );
+      for (const pid of staleIds) {
+        const res = delPl.run(pid, provider);
+        removedPlaylists += Number(res.changes ?? 0);
+      }
+
+      const delOrphans = this.db
+        .prepare(
+          `DELETE FROM tracks
+           WHERE source = ?
+             AND is_favorite = 0
+             AND track_id NOT IN (SELECT track_id FROM playlist_items)
+             AND track_id NOT IN (SELECT track_id FROM queue_items)`
+        )
+        .run(provider);
+      removedOrphanTracks = Number(delOrphans.changes ?? 0);
+
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return { removedPlaylists, removedOrphanTracks };
+  }
+
   public getPlaylistTracks(playlistId: string): Track[] {
     const rows = this.db
       .prepare(
