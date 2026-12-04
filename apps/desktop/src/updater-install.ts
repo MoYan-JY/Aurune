@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { InstallFlavor, UpdateAppPatchArtifact } from '@meloharbor/shared';
-import { computeFileSha256, isSafeManagedPatchDir, isSafePatchRelativePath, verifyFileSha256 } from './updater-verify.js';
+import { computeFileSha256, getRawFs, isSafeManagedPatchDir, isSafePatchRelativePath, verifyFileSha256 } from './updater-verify.js';
 
 export interface DetectFlavorEnv {
   isPackaged: boolean;
@@ -271,8 +271,9 @@ export async function extractAndVerifyPortableZip(
   zipPath: string,
   extractDir: string
 ): Promise<{ ok: boolean; rootDir?: string; error?: string }> {
-  fs.rmSync(extractDir, { recursive: true, force: true });
-  fs.mkdirSync(extractDir, { recursive: true });
+  const rawFs = getRawFs();
+  rawFs.rmSync(extractDir, { recursive: true, force: true });
+  rawFs.mkdirSync(extractDir, { recursive: true });
 
   try {
     await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], 90_000);
@@ -296,7 +297,7 @@ export async function extractAndVerifyPortableZip(
     path.join('resources', 'koffi', 'win32_x64', 'koffi.node'),
   ];
   for (const rel of requiredRelPaths) {
-    if (!fs.existsSync(path.join(rootDir, rel))) {
+    if (!rawFs.existsSync(path.join(rootDir, rel))) {
       return { ok: false, error: `压缩包完整性校验失败：缺少关键文件 ${rel}` };
     }
   }
@@ -311,10 +312,11 @@ export interface AppPatchPlan {
 }
 
 function collectRelativeFilesInDir(baseDir: string, dirRel: string, out: string[]): void {
+  const rawFs = getRawFs();
   const fullDir = path.join(baseDir, ...dirRel.split('/'));
-  if (!fs.existsSync(fullDir)) return;
+  if (!rawFs.existsSync(fullDir)) return;
   const walk = (curDir: string, curRel: string) => {
-    for (const entry of fs.readdirSync(curDir, { withFileTypes: true })) {
+    for (const entry of rawFs.readdirSync(curDir, { withFileTypes: true })) {
       const nextRel = `${curRel}/${entry.name}`;
       const full = path.join(curDir, entry.name);
       if (entry.isDirectory()) {
@@ -337,6 +339,7 @@ export async function computeAppPatchPlan(
   installDir: string,
   patch: UpdateAppPatchArtifact
 ): Promise<AppPatchPlan> {
+  const rawFs = getRawFs();
   const changedFiles: string[] = [];
   const unchangedFiles: string[] = [];
   const manifestPathSet = new Set<string>();
@@ -347,7 +350,7 @@ export async function computeAppPatchPlan(
     }
     manifestPathSet.add(entry.path);
     const diskPath = path.join(installDir, ...entry.path.split('/'));
-    if (fs.existsSync(diskPath)) {
+    if (rawFs.existsSync(diskPath)) {
       try {
         const diskHash = await computeFileSha256(diskPath);
         if (diskHash === entry.sha256.toUpperCase()) {
@@ -390,8 +393,9 @@ export async function extractAndVerifyAppPatchZip(
   extractDir: string,
   patch: UpdateAppPatchArtifact
 ): Promise<{ ok: boolean; rootDir?: string; error?: string }> {
-  fs.rmSync(extractDir, { recursive: true, force: true });
-  fs.mkdirSync(extractDir, { recursive: true });
+  const rawFs = getRawFs();
+  rawFs.rmSync(extractDir, { recursive: true, force: true });
+  rawFs.mkdirSync(extractDir, { recursive: true });
 
   try {
     await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], 60_000);
@@ -409,7 +413,7 @@ export async function extractAndVerifyAppPatchZip(
       return { ok: false, error: `差异补丁包含非法路径：${entry.path}` };
     }
     const stagedFile = path.join(extractDir, ...entry.path.split('/'));
-    if (!fs.existsSync(stagedFile)) {
+    if (!rawFs.existsSync(stagedFile)) {
       return { ok: false, error: `差异补丁缺少声明文件：${entry.path}` };
     }
     const check = await verifyFileSha256(stagedFile, entry.sha256);
@@ -591,9 +595,10 @@ export function cleanupPostUpdateArtifacts(opts: {
   cleanupBak?: string | null;
   cleanupTempDir?: string | null;
 }): void {
+  const rawFs = getRawFs();
   if (opts.cleanupBak && opts.cleanupBak.toLowerCase().endsWith('.bak')) {
     try {
-      if (fs.existsSync(opts.cleanupBak)) fs.unlinkSync(opts.cleanupBak);
+      if (rawFs.existsSync(opts.cleanupBak)) rawFs.unlinkSync(opts.cleanupBak);
     } catch {
       // Ignore if still locked; will clean next run
     }
@@ -604,17 +609,17 @@ export function cleanupPostUpdateArtifacts(opts: {
     // Safety guard: ONLY delete temp dirs inside OS temp directory!
     if (resolvedTemp.toLowerCase().startsWith(osTmp.toLowerCase() + path.sep)) {
       try {
-        fs.rmSync(resolvedTemp, { recursive: true, force: true });
+        rawFs.rmSync(resolvedTemp, { recursive: true, force: true });
       } catch {
         // ignore
       }
     }
   }
-  if (opts.updatesCacheDir && fs.existsSync(opts.updatesCacheDir)) {
+  if (opts.updatesCacheDir && rawFs.existsSync(opts.updatesCacheDir)) {
     try {
-      for (const entry of fs.readdirSync(opts.updatesCacheDir)) {
+      for (const entry of rawFs.readdirSync(opts.updatesCacheDir)) {
         const full = path.join(opts.updatesCacheDir, entry);
-        fs.rmSync(full, { recursive: true, force: true });
+        rawFs.rmSync(full, { recursive: true, force: true });
       }
     } catch {
       // ignore
