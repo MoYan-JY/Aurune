@@ -3,6 +3,7 @@
   "productName": "MeloHarbor",
   "copyright": "Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan",
   "electronVersion": "36.9.5",
+  "electronDist": "D:\\AI-My Player\\MeloHarbor-Next\\node_modules\\.pnpm\\electron@36.9.5\\node_modules\\electron\\dist",
   "directories": {
     "app": "D:\\AI-My Player\\MeloHarbor-Next\\build\\stage-app",
     "output": "D:\\AI-My Player\\MeloHarbor-Next\\release"
@@ -24,6 +25,14 @@
     {
       "from": "D:\\AI-My Player\\MeloHarbor-Next\\assets",
       "to": "assets"
+    },
+    {
+      "from": "D:\\AI-My Player\\MeloHarbor-Next\\build\\koffi-res",
+      "to": "koffi"
+    },
+    {
+      "from": "D:\\AI-My Player\\MeloHarbor-Next\\LICENSE",
+      "to": "LICENSE"
     }
   ],
   "win": {
@@ -48,10 +57,10 @@
         ]
       }
     ],
-    "artifactName": "MeloHarbor-${version}-Windows-Portable.${ext}"
+    "artifactName": "MeloHarbor-Beta-v2.1.0-Windows-Portable.${ext}"
   },
   "portable": {
-    "artifactName": "MeloHarbor-${version}-Portable.${ext}"
+    "artifactName": "MeloHarbor-Beta-v2.1.0-Portable.${ext}"
   },
   "nsis": {
     "oneClick": false,
@@ -60,9 +69,10 @@
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
     "shortcutName": "音栈 MeloHarbor",
-    "uninstallDisplayName": "音栈 MeloHarbor 1.7.0",
+    "uninstallDisplayName": "音栈 MeloHarbor Beta v2.1.0",
     "deleteAppDataOnUninstall": false,
-    "artifactName": "MeloHarbor-Setup-${version}.${ext}",
+    "include": "D:\\AI-My Player\\MeloHarbor-Next\\build\\installer-safe.nsh",
+    "artifactName": "MeloHarbor-Setup-Beta-v2.1.0.${ext}",
     "installerIcon": "D:\\AI-My Player\\MeloHarbor-Next\\build\\icon.ico",
     "uninstallerIcon": "D:\\AI-My Player\\MeloHarbor-Next\\build\\icon.ico"
   }
