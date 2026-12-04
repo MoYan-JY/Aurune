@@ -35,5 +35,9 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
   { name: 'Playwright', version: '1.52.0', license: 'Apache-2.0', category: 'tooling', purpose: '真实 Electron 桌面端到端自动化与视觉截图验收' },
 ] as const;
 
+export const PROJECT_LICENSE_ID = 'GPL-3.0-only';
+export const PROJECT_LICENSE_NAME = 'GNU General Public License v3.0 (GPL-3.0)';
+export const PROJECT_COPYRIGHT_NOTICE = 'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan';
+
 export const OPEN_SOURCE_COMPLIANCE_SUMMARY =
-  '音栈 MeloHarbor 全部内置运行时依赖均采用宽松商用许可（MIT / Apache-2.0 / ISC），零捆绑 GPL/AGPL 代码或二进制；可选 FFmpeg / mpv 仅在用户本机存在时通过外部子进程按需调用。';
+  '音栈 MeloHarbor 本体采用 GNU GPL v3.0 开源协议发布：任何二次修改与再分发均须保留原作者版权并继续以 GPL-3.0 开源。全部 23 项内置依赖均采用与 GPL-3.0 完全兼容的宽松协议（MIT / Apache-2.0 / ISC）；可选 FFmpeg / mpv 仅在用户本机存在时通过外部子进程按需调用。';
