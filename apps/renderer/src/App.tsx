@@ -22,6 +22,25 @@ import { BatchEnrichModal } from './components/BatchEnrichModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
+function isTextEditableElement(el: EventTarget | null): boolean {
+  if (!(el instanceof HTMLElement)) return false;
+  if (el.isContentEditable) return true;
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) {
+    const t = (el.type || 'text').toLowerCase();
+    return (
+      t === 'text' ||
+      t === 'search' ||
+      t === 'password' ||
+      t === 'email' ||
+      t === 'url' ||
+      t === 'tel' ||
+      t === 'number'
+    );
+  }
+  return false;
+}
+
 function hexToRgbTuple(hex: string): [number, number, number] {
   const clean = (hex || '#e6c37a').replace('#', '').trim();
   const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
@@ -173,12 +192,24 @@ export const App: React.FC = () => {
   }, [page, playing, scenePanelOpen, mePanelOpen, queueOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, autoHideSec]);
 
   useEffect(() => {
+    const isSpaceKey = (e: KeyboardEvent) =>
+      (e.code === 'Space' || e.key === ' ') && !e.ctrlKey && !e.metaKey && !e.altKey;
+
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
-      const inInput =
-        target instanceof HTMLInputElement ||
-        target instanceof HTMLTextAreaElement ||
-        target instanceof HTMLSelectElement;
+      const inTextEditable = isTextEditableElement(target) || isTextEditableElement(document.activeElement);
+      const inFormControl = inTextEditable || target instanceof HTMLSelectElement;
+
+      // Global Spacebar ALWAYS toggles Play/Pause unless actively typing in a text input/textarea.
+      // Captured in capture phase so focused <button>, <input type="range">, checkboxes, etc. NEVER hijack Space as a click!
+      if (isSpaceKey(e) && !inTextEditable) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) {
+          void togglePlay();
+        }
+        return;
+      }
 
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -211,12 +242,9 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (inInput) return;
+      if (inFormControl) return;
 
-      if (e.key === ' ' && !(target instanceof HTMLButtonElement)) {
-        e.preventDefault();
-        void togglePlay();
-      } else if (e.key.toLowerCase() === 'r') {
+      if (e.key.toLowerCase() === 'r') {
         e.preventDefault();
         replayCurrentLine();
       } else if (e.key.toLowerCase() === 'n' && page === 'stage') {
@@ -228,8 +256,22 @@ export const App: React.FC = () => {
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onKeyUp = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inTextEditable = isTextEditableElement(target) || isTextEditableElement(document.activeElement);
+      if (isSpaceKey(e) && !inTextEditable) {
+        // Prevent Chromium's native Space-keyup click activation on focused <button> / checkbox elements!
+        e.preventDefault();
+        e.stopPropagation();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
   }, [
     commandBarOpen,
     songNotesModalOpen,
