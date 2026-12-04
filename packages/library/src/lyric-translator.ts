@@ -23,7 +23,23 @@ export interface LyricTranslationResult {
 const HAN_RE = /[\u4e00-\u9fff]/g;
 const KANA_RE = /[\u3040-\u30ff\u31f0-\u31ff]/g;
 const HANGUL_RE = /[\uac00-\ud7af\u1100-\u11ff]/g;
+const CYRILLIC_RE = /[\u0400-\u04ff]/g;
+const THAI_RE = /[\u0e00-\u0e7f]/g;
 const FOREIGN_ALPHA_RE = /[A-Za-z\u00c0-\u024f\u0400-\u04ff\u0370-\u03ff\u0e00-\u0e7f]/g;
+const FOREIGN_WORD_RE = /[A-Za-z\u00c0-\u024f\u0400-\u04ff\u0370-\u03ff\u0e00-\u0e7f]{2,}/g;
+
+const FILLER_OR_ABBR_WORDS = new Set([
+  'oh', 'ooh', 'oooh', 'ah', 'aah', 'eh', 'uh', 'um', 'hm', 'hmm', 'mm', 'mmm',
+  'la', 'na', 'da', 'ha', 'hah', 'woah', 'whoa', 'woo', 'wooo', 'yeah', 'yea',
+  'yay', 'hey', 'yo', 'shh', 'du', 'ba', 'pa', 'ta', 'ya', 'ay', 'ayy', 'ow',
+  'dj', 'mc', 'mv', 'ok', 'vip', 'ktv', 'cd', 'tv', 'qq', 'app', 'ai', 'bpm',
+  'rap', 'op', 'sp', 'feat', 'ft', 'ver', 'remix', 'live',
+]);
+
+function extractMeaningfulForeignWords(text: string): string[] {
+  const raw = text.match(FOREIGN_WORD_RE) ?? [];
+  return raw.filter((w) => !FILLER_OR_ABBR_WORDS.has(w.toLowerCase()));
+}
 
 function normalizeLineForMatch(text: string): string {
   return text
@@ -34,8 +50,9 @@ function normalizeLineForMatch(text: string): string {
 }
 
 /**
- * Returns true if a single lyric line is non-Chinese (English, Japanese, Korean, French, etc.)
- * and is meaningful lyric content (not punctuation, credits, or pure Chinese).
+ * Returns true if a single lyric line contains meaningful non-Chinese content
+ * (pure foreign OR mixed Chinese + English/Japanese/Korean/etc.) that benefits from Chinese translation.
+ * Pure Chinese lines and meaningless vocal fillers ("Oh yeah", "La la la", "OK") return false.
  */
 export function isForeignLyricLine(text: string): boolean {
   const s = text.trim();
@@ -47,55 +64,52 @@ export function isForeignLyricLine(text: string): boolean {
   const hangul = (s.match(HANGUL_RE) ?? []).length;
   const foreignAlpha = (s.match(FOREIGN_ALPHA_RE) ?? []).length;
 
-  // Japanese (Kana present, even with Kanji) or Korean (Hangul present)
+  // Japanese (Kana present, pure or mixed with Chinese) or Korean (Hangul present, pure or mixed)
   if (kana >= 1 || hangul >= 1) return true;
-  // Pure or predominantly Latin / Cyrillic / Greek / Thai
-  if (foreignAlpha >= 3 && han <= Math.floor(foreignAlpha * 0.25)) return true;
+
+  const meaningfulWords = extractMeaningfulForeignWords(s);
+  if (meaningfulWords.length === 0) return false;
+
+  // Case A: Pure non-Chinese line (English / French / Spanish / Russian / Thai / etc.)
+  if (han === 0) {
+    return foreignAlpha >= 3;
+  }
+
+  // Case B: Mixed Chinese + foreign line (e.g., "Baby 你就是我的唯一", "I just wanna say 我爱你", "Never let you go 别放手")
+  // Trigger when there are >= 2 meaningful foreign words OR a meaningful foreign word of >= 4 letters (e.g. "Baby", "Forever", "Sorry")
+  const meaningfulCharLen = meaningfulWords.reduce((sum, w) => sum + w.length, 0);
+  if (meaningfulWords.length >= 2 || meaningfulCharLen >= 4) {
+    return true;
+  }
   return false;
 }
 
 /**
- * Determines whether a parsed lyric track should be auto-translated to Simplified Chinese.
- * - Already bilingual (>= 35% of lyric lines have translations): false
- * - Already predominantly Simplified/Traditional Chinese (no Kana/Hangul): false
- * - English / Japanese / Korean / European songs without translations: true
+ * Determines whether a parsed lyric track has untranslated foreign or mixed Chinese-foreign lines
+ * that should be translated to Simplified Chinese.
+ * - Supports pure foreign tracks (EN / JP / KR / EU)
+ * - Supports mixed Chinese+English / Chinese+Japanese / Chinese+Korean tracks (even if only a chorus/rap/hook is foreign!)
+ * - Supports partial backfill when an LRC already translated some lines but missed others
+ * - Skips pure Chinese tracks cleanly (0 wasted network calls)
  */
 export function needsChineseTranslation(lines: LyricLine[]): boolean {
   const lyricLines = lines.filter((l) => l.kind !== 'credit' && l.text.trim().length > 0);
   if (lyricLines.length === 0) return false;
 
-  const alreadyTranslated = lyricLines.filter((l) => Boolean(l.translation && l.translation.trim())).length;
-  if (alreadyTranslated / lyricLines.length >= 0.35) {
-    return false;
-  }
+  const untranslatedForeign = lyricLines.filter(
+    (l) => !l.translation?.trim() && isForeignLyricLine(l.text)
+  );
+  if (untranslatedForeign.length === 0) return false;
 
-  let hanCount = 0;
-  let kanaCount = 0;
-  let hangulCount = 0;
-  let foreignAlphaCount = 0;
-  let foreignLineCount = 0;
+  // Any track with >= 2 untranslated foreign / mixed-foreign lines definitely needs translation
+  if (untranslatedForeign.length >= 2) return true;
 
-  for (const line of lyricLines) {
-    const s = line.text;
-    hanCount += (s.match(HAN_RE) ?? []).length;
-    kanaCount += (s.match(KANA_RE) ?? []).length;
-    hangulCount += (s.match(HANGUL_RE) ?? []).length;
-    foreignAlphaCount += (s.match(FOREIGN_ALPHA_RE) ?? []).length;
-    if (isForeignLyricLine(s)) foreignLineCount += 1;
-  }
-
-  if (foreignLineCount === 0) return false;
-  // Japanese or Korean songs
-  if (kanaCount >= 4 || hangulCount >= 4) return true;
-  // English / European / Russian / Thai songs
-  if (foreignAlphaCount >= 16 && hanCount / Math.max(1, hanCount + foreignAlphaCount) < 0.22) {
-    return true;
-  }
-  // Mixed tracks where at least 35% of lines are foreign
-  if (foreignLineCount >= 3 && foreignLineCount / lyricLines.length >= 0.35 && hanCount < foreignAlphaCount * 0.5) {
-    return true;
-  }
-  return false;
+  // Single untranslated foreign / mixed line: translate if it contains substantial foreign content
+  const only = untranslatedForeign[0].text;
+  const kana = (only.match(KANA_RE) ?? []).length;
+  const hangul = (only.match(HANGUL_RE) ?? []).length;
+  const words = extractMeaningfulForeignWords(only);
+  return kana >= 2 || hangul >= 2 || words.length >= 2;
 }
 
 /**
@@ -290,9 +304,11 @@ async function fetchJsonWithTimeout<T>(
 /**
  * Tier 1: Fetch curated official human-translated Chinese `tlyric` via NetEase public API
  * (fast & direct in Mainland China, ~300ms).
+ * Evaluates coverage relative to `foreignLineCount` so mixed CN+EN tracks with a short English chorus still match!
  */
 async function fetchNeteaseOfficialTranslation(
   targetLines: LyricLine[],
+  foreignLineCount: number,
   meta: { title?: string; artist?: string; durationSec?: number },
   fetchImpl: typeof fetch,
   timeoutMs: number
@@ -341,6 +357,7 @@ async function fetchNeteaseOfficialTranslation(
     .sort((a, b) => b.eval.score - a.eval.score)
     .slice(0, 2);
 
+  const minMatches = Math.max(1, Math.floor(Math.max(1, foreignLineCount) * 0.25));
   for (const cand of ranked) {
     const lrcUrl = `https://music.163.com/api/song/lyric?id=${encodeURIComponent(String(cand.song.id))}&lv=1&tv=-1`;
     const lrcRes = await fetchJsonWithTimeout<{
@@ -354,7 +371,7 @@ async function fetchNeteaseOfficialTranslation(
     const origParsed = lrcRes?.lrc?.lyric ? parseLrc(lrcRes.lrc.lyric).lines : [];
     const transParsed = parseLrc(transRaw).lines;
     const aligned = alignBilingualTranslations(targetLines, origParsed, transParsed);
-    if (aligned.size >= Math.max(2, Math.floor(targetLines.length * 0.25))) {
+    if (aligned.size >= minMatches) {
       return aligned;
     }
   }
@@ -362,9 +379,52 @@ async function fetchNeteaseOfficialTranslation(
   return new Map();
 }
 
+type GtxSourceLang = 'auto' | 'en' | 'ja' | 'ko' | 'ru' | 'th';
+
 /**
- * Translates a batch of unique lines via Google Translate GTX public endpoint.
- * Falls back gracefully to smaller sub-chunks if newline count mismatches.
+ * Picks the optimal Google GTX `sl` parameter per line:
+ * - IMPORTANT: Never pass mixed Chinese+English lines into `sl=auto`, because GTX detects
+ *   any batch containing Chinese characters as `zh-CN` and returns EVERY line unchanged!
+ * - Pure non-Chinese Latin lines use `auto` (handles EN/FR/ES/DE/IT accurately).
+ * - Mixed Chinese+Latin lines use `en` (GTX preserves Chinese verbatim and translates English cleanly).
+ * - Japanese uses `ja`, Korean uses `ko`, Cyrillic uses `ru`, Thai uses `th`.
+ */
+export function detectGtxSourceLang(text: string): GtxSourceLang {
+  const han = (text.match(HAN_RE) ?? []).length;
+  const kana = (text.match(KANA_RE) ?? []).length;
+  const hangul = (text.match(HANGUL_RE) ?? []).length;
+  const cyrillic = (text.match(CYRILLIC_RE) ?? []).length;
+  const thai = (text.match(THAI_RE) ?? []).length;
+
+  if (hangul >= 1) return 'ko';
+  if (kana >= 1) return 'ja';
+  if (cyrillic >= 2) return 'ru';
+  if (thai >= 2) return 'th';
+  if (han >= 1) return 'en';
+  return 'auto';
+}
+
+/**
+ * For mixed Chinese + Korean (e.g. "사랑해 我会一直陪着你") or space-separated Chinese + Japanese
+ * (e.g. "今夜星光灿烂 愛してるよ"), translating the entire line under `sl=ko`/`sl=ja` can distort
+ * the Chinese half. Instead, detect foreign clauses and splice only their translations back!
+ */
+function needsClauseSplicing(text: string, sl: GtxSourceLang): boolean {
+  const han = (text.match(HAN_RE) ?? []).length;
+  if (han < 2) return false;
+  if (sl === 'ko') return true;
+  if (sl === 'ja' && /\s/.test(text.trim())) {
+    const parts = text.trim().split(/\s+/);
+    const hasPureHanClause = parts.some((p) => HAN_RE.test(p) && !KANA_RE.test(p));
+    const hasKanaClause = parts.some((p) => KANA_RE.test(p));
+    return hasPureHanClause && hasKanaClause;
+  }
+  return false;
+}
+
+/**
+ * Translates unique lines via Google Translate GTX grouped by source language so mixed Chinese-foreign
+ * songs NEVER get poisoned by `sl=auto` detecting the batch as `zh-CN`.
  */
 async function translateBatchViaGtx(
   uniqueLines: string[],
@@ -374,9 +434,9 @@ async function translateBatchViaGtx(
   const out = new Map<string, string>();
   if (uniqueLines.length === 0) return out;
 
-  const translateChunk = async (chunk: string[]): Promise<string[] | null> => {
+  const translateChunk = async (chunk: string[], sl: GtxSourceLang): Promise<string[] | null> => {
     const joined = chunk.join('\n');
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=${encodeURIComponent(joined)}`;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${sl}&tl=zh-CN&dt=t&q=${encodeURIComponent(joined)}`;
     const data = await fetchJsonWithTimeout<unknown>(url, {
       headers: { 'User-Agent': USER_AGENT },
       timeoutMs,
@@ -393,60 +453,100 @@ async function translateBatchViaGtx(
     return null;
   };
 
-  // Group into batches of up to 18 lines / ~1100 chars so URL stays short and fast
-  const batches: string[][] = [];
-  let cur: string[] = [];
-  let curLen = 0;
-  for (const line of uniqueLines) {
-    if (cur.length >= 18 || (cur.length > 0 && curLen + line.length > 1100)) {
-      batches.push(cur);
-      cur = [];
-      curLen = 0;
-    }
-    cur.push(line);
-    curLen += line.length + 1;
-  }
-  if (cur.length > 0) batches.push(cur);
+  // Separate clause-spliced mixed CN+KR / CN+JP lines from standard language-bucketed lines
+  const buckets = new Map<GtxSourceLang, string[]>();
+  const splicedLines: Array<{ line: string; sl: GtxSourceLang }> = [];
 
-  // Execute batches with bounded concurrency (2 at a time)
-  for (let b = 0; b < batches.length; b += 2) {
-    const pair = batches.slice(b, b + 2);
-    await Promise.all(
-      pair.map(async (batch) => {
-        const res = await translateChunk(batch);
-        if (res) {
-          batch.forEach((src, i) => {
-            const tr = res[i]?.trim();
-            if (tr && normalizeLineForMatch(tr) !== normalizeLineForMatch(src)) {
-              out.set(src, tr);
-            }
-          });
-          return;
-        }
-        // Fallback: split into tiny chunks of 4 lines if a line break was merged/split
-        for (let i = 0; i < batch.length; i += 4) {
-          const sub = batch.slice(i, i + 4);
-          const subRes = await translateChunk(sub);
-          if (subRes) {
-            sub.forEach((src, j) => {
-              const tr = subRes[j]?.trim();
+  for (const line of uniqueLines) {
+    const sl = detectGtxSourceLang(line);
+    if (needsClauseSplicing(line, sl)) {
+      splicedLines.push({ line, sl });
+    } else {
+      const list = buckets.get(sl) ?? [];
+      list.push(line);
+      buckets.set(sl, list);
+    }
+  }
+
+  // 1. Process standard language-bucketed batches (strictly same `sl` per batch!)
+  for (const [sl, linesInBucket] of buckets.entries()) {
+    const batches: string[][] = [];
+    let cur: string[] = [];
+    let curLen = 0;
+    for (const line of linesInBucket) {
+      if (cur.length >= 18 || (cur.length > 0 && curLen + line.length > 1100)) {
+        batches.push(cur);
+        cur = [];
+        curLen = 0;
+      }
+      cur.push(line);
+      curLen += line.length + 1;
+    }
+    if (cur.length > 0) batches.push(cur);
+
+    for (let b = 0; b < batches.length; b += 2) {
+      const pair = batches.slice(b, b + 2);
+      await Promise.all(
+        pair.map(async (batch) => {
+          const res = await translateChunk(batch, sl);
+          if (res) {
+            batch.forEach((src, i) => {
+              const tr = res[i]?.trim();
               if (tr && normalizeLineForMatch(tr) !== normalizeLineForMatch(src)) {
                 out.set(src, tr);
               }
             });
-          } else {
-            // Final single-line fallback for any stubborn phrase
-            for (const single of sub) {
-              const sRes = await translateChunk([single]);
-              const tr = sRes?.[0]?.trim();
-              if (tr && normalizeLineForMatch(tr) !== normalizeLineForMatch(single)) {
-                out.set(single, tr);
+            return;
+          }
+          // Fallback: smaller sub-chunks of 4 lines if a line break was merged/split
+          for (let i = 0; i < batch.length; i += 4) {
+            const sub = batch.slice(i, i + 4);
+            const subRes = await translateChunk(sub, sl);
+            if (subRes) {
+              sub.forEach((src, j) => {
+                const tr = subRes[j]?.trim();
+                if (tr && normalizeLineForMatch(tr) !== normalizeLineForMatch(src)) {
+                  out.set(src, tr);
+                }
+              });
+            } else {
+              for (const single of sub) {
+                const sRes = await translateChunk([single], sl);
+                const tr = sRes?.[0]?.trim();
+                if (tr && normalizeLineForMatch(tr) !== normalizeLineForMatch(single)) {
+                  out.set(single, tr);
+                }
               }
             }
           }
-        }
-      })
-    );
+        })
+      );
+    }
+  }
+
+  // 2. Process mixed CN+KR / space-split CN+JP lines by translating only the foreign segments and preserving Chinese verbatim
+  for (const { line, sl } of splicedLines) {
+    const segRe =
+      sl === 'ko'
+        ? /[\uac00-\ud7af\u1100-\u11ff]+(?:\s+[\uac00-\ud7af\u1100-\u11ff]+)*/g
+        : /[^\s]*[\u3040-\u30ff\u31f0-\u31ff][^\s]*/g;
+    const matches = Array.from(line.matchAll(segRe));
+    if (matches.length === 0) continue;
+    const foreignParts = matches.map((m) => m[0]);
+    const translatedParts = await translateChunk(foreignParts, sl);
+    if (!translatedParts) continue;
+    let rebuilt = '';
+    let cursor = 0;
+    matches.forEach((m, idx) => {
+      const start = m.index ?? cursor;
+      rebuilt += line.slice(cursor, start) + (translatedParts[idx] || m[0]);
+      cursor = start + m[0].length;
+    });
+    rebuilt += line.slice(cursor);
+    const clean = rebuilt.replace(/\s{2,}/g, ' ').trim();
+    if (clean && normalizeLineForMatch(clean) !== normalizeLineForMatch(line)) {
+      out.set(line, clean);
+    }
   }
 
   return out;
@@ -454,9 +554,9 @@ async function translateBatchViaGtx(
 
 /**
  * Multi-tier automatic Chinese lyric translator:
- * - Tier 0: Skip if already bilingual or predominantly Chinese
+ * - Tier 0: Skip only when NO untranslated foreign / mixed Chinese-foreign lines remain
  * - Tier 1: NetEase official curated `tlyric` (fast, direct in China, poetic human translation)
- * - Tier 2: Google Translate GTX batched MT for any remaining untranslated foreign lines
+ * - Tier 2: Language-bucketed Google Translate GTX for any remaining untranslated foreign / mixed lines
  */
 export async function translateLyricsToChinese(
   lyrics: ParsedLyrics,
@@ -470,21 +570,21 @@ export async function translateLyricsToChinese(
     return { lyrics, translatedCount: 0, source: 'none', translationMap: {} };
   }
 
-  if (!options?.force) {
+  if (!options?.force && !needsChineseTranslation(lyrics.lines)) {
     const existingCount = lyrics.lines.filter((l) => Boolean(l.translation?.trim())).length;
-    if (existingCount / lyrics.lines.length >= 0.35) {
-      return { lyrics, translatedCount: existingCount, source: 'existing', translationMap: {} };
-    }
-    if (!needsChineseTranslation(lyrics.lines)) {
-      return { lyrics, translatedCount: 0, source: 'chinese_native', translationMap: {} };
-    }
+    return {
+      lyrics,
+      translatedCount: existingCount,
+      source: existingCount > 0 ? 'existing' : 'chinese_native',
+      translationMap: {},
+    };
   }
 
   const translationMap: Record<string, string> = {};
   let tier1Count = 0;
   let tier2Count = 0;
 
-  // Tier 1: Official NetEase bilingual tlyric
+  // Identify ALL foreign / mixed Chinese-foreign lines needing translation
   const foreignIndices: number[] = [];
   lyrics.lines.forEach((l, idx) => {
     if ((!l.translation?.trim() || options?.force) && isForeignLyricLine(l.text)) {
@@ -496,8 +596,13 @@ export async function translateLyricsToChinese(
     return { lyrics, translatedCount: 0, source: 'chinese_native', translationMap: {} };
   }
 
+  // Tier 1: Official NetEase bilingual tlyric
+  const targetForAlign = options?.force
+    ? lyrics.lines.map((l) => ({ ...l, translation: undefined }))
+    : lyrics.lines;
   const neteaseAligned = await fetchNeteaseOfficialTranslation(
-    lyrics.lines,
+    targetForAlign,
+    foreignIndices.length,
     meta,
     fetchImpl,
     timeoutMs
@@ -507,7 +612,7 @@ export async function translateLyricsToChinese(
     tier1Count += 1;
   }
 
-  // Tier 2: Fill remaining untranslated foreign lines via batched MT
+  // Tier 2: Fill remaining untranslated foreign / mixed lines via language-bucketed MT
   const remainingUnique: string[] = [];
   const seen = new Set<string>();
   for (const idx of foreignIndices) {
