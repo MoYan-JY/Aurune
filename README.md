@@ -12,6 +12,13 @@
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/MoYan-JY/MeloHarbor/total?label=Downloads&color=10b981&style=flat-square)](https://github.com/MoYan-JY/MeloHarbor/releases)
 
+<p align="center">
+  <img src="https://img.shields.io/badge/%E7%BD%91%E6%98%93%E4%BA%91%E9%9F%B3%E4%B9%90-c8102e?style=flat-square" alt="网易云音乐" />
+  <img src="https://img.shields.io/badge/QQ%20%E9%9F%B3%E4%B9%90-12a150?style=flat-square" alt="QQ 音乐" />
+  <img src="https://img.shields.io/badge/%E9%85%B7%E7%8B%97%E9%9F%B3%E4%B9%90-1e78e6?style=flat-square" alt="酷狗音乐" />
+  <img src="https://img.shields.io/badge/%E6%B1%BD%E6%B0%B4%E9%9F%B3%E4%B9%90-00a896?style=flat-square" alt="汽水音乐" />
+</p>
+
 <br />
 
 **音栈 MeloHarbor** 是一款面向桌面端的**沉浸式无损音乐播放器、声场实验室与动态歌词视觉创作空间**，<br />
@@ -203,6 +210,16 @@
 - **不打断 15 秒预听**：在候选推荐列表中可直接点击「15s 试听」而不打断当前播放队列，支持「立即播放」「本曲后播放」与自动过滤不可播/试听曲目。
 
 ### 3.2 四大主流音乐平台聚合 + 本地无损 + 私有 NAS 直连
+
+<p>
+  <img src="https://img.shields.io/badge/%E7%BD%91%E6%98%93%E4%BA%91%E9%9F%B3%E4%B9%90-c8102e?style=flat-square" alt="网易云音乐" />
+  <img src="https://img.shields.io/badge/QQ%20%E9%9F%B3%E4%B9%90-12a150?style=flat-square" alt="QQ 音乐" />
+  <img src="https://img.shields.io/badge/%E9%85%B7%E7%8B%97%E9%9F%B3%E4%B9%90-1e78e6?style=flat-square" alt="酷狗音乐" />
+  <img src="https://img.shields.io/badge/%E6%B1%BD%E6%B0%B4%E9%9F%B3%E4%B9%90-00a896?style=flat-square" alt="汽水音乐" />
+</p>
+
+> <sub>*以上平台名称仅用于如实说明个人账号兼容对接能力，音栈 MeloHarbor 与上述第三方平台无官方隶属或授权关系，相关名称与商标权归各自权利人所有。*</sub>
+
 - **四大平台独立安全隔离窗登录**：原生聚合 **网易云音乐、QQ 音乐、酷狗音乐、汽水音乐** 四大平台，支持四平台同时独立安全隔离窗扫码授权、一键同步歌单与跨平台聚合搜歌（支持本地无损优先匹配）；内置**全平台连通性与权益自检**（自动抹除 Cookie / Token / 手机号 / 公网 IP 脱敏展示）。
 - **两阶段零污染防试听预检**：遇到平台受限的 30 秒试听/VIP 曲目时，先在后台静默预检并并行检索可完整播放的替代版本；即使关闭弹窗，也**绝不中断或串改**当前正在播放的歌曲、封面、进度与歌词。
 - **本地无损 + 私有 NAS 直连**：畅播本地无损音频（FLAC / WAV / APE / ALAC / MP3 等），原生支持 **Navidrome / OpenSubsonic 私有 NAS 直连**（标准 Subsonic v1.16.1 MD5 加盐 Token + Windows DPAPI 硬件加密密码 + 无损直连串流、专辑/歌单同步与结构化逐字歌词）。
