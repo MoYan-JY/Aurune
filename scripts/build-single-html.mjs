@@ -33,14 +33,14 @@ html = html.replace(/<script\s+type="module"[^>]*src="[^"]*"[^>]*><\/script>/gi,
 html = html.replace(/<link\s+rel="stylesheet"[^>]*href="[^"]*"[^>]*>/gi, '');
 html = html.replace('<!-- WEB_PWA_LINKS_INJECTED_BY_VITE -->', '');
 
-// Inject inline CSS before </head>
+// Inject inline CSS before </head> using callback replacer (prevents $& / $' / $` corruption!)
 if (cssCode) {
-  html = html.replace('</head>', `<style id="aurune-inline-css">\n${cssCode}\n</style>\n</head>`);
+  html = html.replace('</head>', () => `<style id="aurune-inline-css">\n${cssCode}\n</style>\n</head>`);
 }
 
-// Safely escape </script> inside JS before inlining
+// Safely escape </script> inside JS and inject with callback replacer
 const safeJs = jsCode.replace(/<\/script>/gi, '<\\/script>');
-html = html.replace('</body>', `<script type="module" id="aurune-inline-js">\n${safeJs}\n</script>\n</body>`);
+html = html.replace('</body>', () => `<script type="module" id="aurune-inline-js">\n${safeJs}\n</script>\n</body>`);
 
 const outHtmlPath = path.join(outDir, 'aurune.html');
 fs.writeFileSync(outHtmlPath, html, 'utf8');
