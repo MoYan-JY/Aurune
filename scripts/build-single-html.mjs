@@ -59,7 +59,7 @@ const manifest = {
   fileName: 'aurune.html',
   size: htmlBuf.length,
   sha256,
-  url: 'https://github.com/MoYan-JY/Aurune/releases/latest/download/aurune.html',
+  url: 'https://aurune.pages.dev/lite/aurune.html',
 };
 fs.writeFileSync(path.join(outDir, 'aurune-lite-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
 
