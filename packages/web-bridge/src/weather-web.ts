@@ -38,8 +38,85 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T | n
   }
 }
 
+async function reverseGeocodeZh(lat: number, lon: number): Promise<{ city: string; region: string } | null> {
+  const data = await fetchJsonTimeout<{
+    city?: string;
+    locality?: string;
+    principalSubdivision?: string;
+  }>(
+    `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=zh`,
+    3500
+  );
+  if (!data) return null;
+  const rawCity = (data.city || data.locality || '').trim().replace(/市$/, '');
+  const rawRegion = (data.principalSubdivision || '').trim().replace(/(省|市|自治区)$/, '');
+  if (!rawCity && !rawRegion) return null;
+  return { city: rawCity || rawRegion, region: rawRegion };
+}
+
+async function detectLocationByIp(): Promise<{ lat: number; lon: number; city: string; region: string } | null> {
+  // 1. api.ip.sb (Cloudflare-backed, fast in China, CORS *)
+  const ipsb = await fetchJsonTimeout<{
+    latitude?: number;
+    longitude?: number;
+    city?: string;
+    region?: string;
+  }>('https://api.ip.sb/geoip', 3500);
+  if (ipsb && typeof ipsb.latitude === 'number' && typeof ipsb.longitude === 'number') {
+    const zh = await reverseGeocodeZh(ipsb.latitude, ipsb.longitude);
+    return {
+      lat: ipsb.latitude,
+      lon: ipsb.longitude,
+      city: zh?.city || ipsb.city || ipsb.region || '本地',
+      region: zh?.region || ipsb.region || '',
+    };
+  }
+
+  // 2. geojs.io (Global Anycast CDN, CORS *)
+  const geojs = await fetchJsonTimeout<{
+    latitude?: string | number;
+    longitude?: string | number;
+    city?: string;
+    region?: string;
+  }>('https://get.geojs.io/v1/ip/geo.json', 3500);
+  if (geojs && geojs.latitude != null && geojs.longitude != null) {
+    const lat = Number(geojs.latitude);
+    const lon = Number(geojs.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      const zh = await reverseGeocodeZh(lat, lon);
+      return {
+        lat,
+        lon,
+        city: zh?.city || geojs.city || geojs.region || '本地',
+        region: zh?.region || geojs.region || '',
+      };
+    }
+  }
+
+  // 3. ipwho.is fallback (CORS *)
+  const ipwho = await fetchJsonTimeout<{
+    success?: boolean;
+    latitude?: number;
+    longitude?: number;
+    city?: string;
+    region?: string;
+  }>('https://ipwho.is/', 3500);
+  if (ipwho?.success && typeof ipwho.latitude === 'number' && typeof ipwho.longitude === 'number') {
+    const zh = await reverseGeocodeZh(ipwho.latitude, ipwho.longitude);
+    return {
+      lat: ipwho.latitude,
+      lon: ipwho.longitude,
+      city: zh?.city || ipwho.city || ipwho.region || '本地',
+      region: zh?.region || ipwho.region || '',
+    };
+  }
+
+  return null;
+}
+
 /**
  * Browser-safe real-time weather via CORS-friendly Open-Meteo (zero API key required).
+ * Auto-detects visitor's real city via multi-source IP geo + Chinese reverse geocoding.
  * Falls back cleanly to optional companion gateway `/api/weather` if configured.
  */
 export async function fetchWebWeather(options?: {
@@ -69,10 +146,10 @@ export async function fetchWebWeather(options?: {
     }
   }
 
-  let lat = 36.0671; // Default Qingdao coastal coordinates
-  let lon = 120.3826;
-  let city = '青岛';
-  let region = '山东';
+  let lat: number | null = null;
+  let lon: number | null = null;
+  let city = '';
+  let region = '';
   let isCustomCity = false;
 
   if (cityQuery) {
@@ -90,28 +167,47 @@ export async function fetchWebWeather(options?: {
       region = hit.admin1 ?? '';
       isCustomCity = true;
     }
-  } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
-    // Non-intrusive: only query geolocation if already granted (never pop an unexpected prompt on first boot!)
-    try {
-      const perm = await navigator.permissions?.query?.({ name: 'geolocation' as PermissionName });
-      if (perm?.state === 'granted') {
-        const pos = await new Promise<GeolocationPosition | null>((resolve) => {
-          navigator.geolocation.getCurrentPosition(
-            (p) => resolve(p),
-            () => resolve(null),
-            { timeout: 2500, maximumAge: 600_000 }
-          );
-        });
-        if (pos) {
-          lat = pos.coords.latitude;
-          lon = pos.coords.longitude;
-          city = '当前位置';
-          region = '';
+  } else {
+    // 1. If user already granted browser geolocation, use exact GPS + Chinese city name
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      try {
+        const perm = await navigator.permissions?.query?.({ name: 'geolocation' as PermissionName });
+        if (perm?.state === 'granted') {
+          const pos = await new Promise<GeolocationPosition | null>((resolve) => {
+            navigator.geolocation.getCurrentPosition(
+              (p) => resolve(p),
+              () => resolve(null),
+              { timeout: 2500, maximumAge: 600_000 }
+            );
+          });
+          if (pos) {
+            lat = pos.coords.latitude;
+            lon = pos.coords.longitude;
+            const zh = await reverseGeocodeZh(lat, lon);
+            city = zh?.city || '当前位置';
+            region = zh?.region || '';
+          }
         }
+      } catch {
+        // continue to IP geo
       }
-    } catch {
-      // keep default coordinates
     }
+
+    // 2. Non-intrusive multi-source IP geolocation (auto-detects Sichuan / Beijing / Shanghai / etc.)
+    if (lat === null || lon === null) {
+      const ipLoc = await detectLocationByIp();
+      if (ipLoc) {
+        lat = ipLoc.lat;
+        lon = ipLoc.lon;
+        city = ipLoc.city;
+        region = ipLoc.region;
+      }
+    }
+  }
+
+  // If offline or all geo lookups failed, do NOT fake another user's city
+  if (lat === null || lon === null) {
+    return cachedWeather?.info ?? null;
   }
 
   const meteo = await fetchJsonTimeout<{
