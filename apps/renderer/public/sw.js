@@ -2,7 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 // Aurune PWA Service Worker — Offline App Shell Cache + Hot-Update Notification
 
-const CACHE_NAME = 'aurune-web-v2.4.0-beta.2';
+const CACHE_NAME = 'aurune-web-v2.4.0-beta.3';
 const APP_SHELL_URLS = [
   './',
   './index.html',

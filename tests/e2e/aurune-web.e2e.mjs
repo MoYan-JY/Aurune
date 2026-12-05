@@ -160,6 +160,17 @@ async function run() {
     );
     const barTitle = (await page.locator('[data-testid="player-bar-title"]').textContent())?.trim();
     assert.equal(barTitle, '灯塔来信', `Expected built-in demo track 灯塔来信, got ${barTitle}`);
+
+    // Verify all 4 Home gallery tabs have ZERO vertical position shift when switching!
+    const tabYBefore = await page.locator('[data-testid="home-gallery-tab-recent"]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+    for (const tabId of ['favorites', 'formations', 'wrapped', 'recent']) {
+      await page.click(`[data-testid="home-gallery-tab-${tabId}"]`);
+      await page.waitForTimeout(120);
+      const tabYNow = await page.locator('[data-testid="home-gallery-tab-recent"]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
+      assert.equal(tabYNow, tabYBefore, `Home gallery tab "${tabId}" shifted Y from ${tabYBefore} to ${tabYNow}!`);
+    }
+    console.log(`[WEB-E2E] Home 4-tab vertical stability verified (locked Y=${tabYBefore}px across all 4 tabs)`);
+
     await page.click('[data-testid="btn-play-toggle"]');
     await page.waitForTimeout(700);
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01-web-home-demo-playing.png') });

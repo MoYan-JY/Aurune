@@ -491,12 +491,23 @@ export const HomePage: React.FC = () => {
           </button>
         </div>
 
+        {/* Fixed-Height Shared Tab Body: keeps all 4 tab headers 100% stationary (0px vertical shift!) */}
+        <div
+          className="mh-home-gallery-body"
+          style={{
+            height: 'clamp(182px, 21vh, 232px)',
+            minHeight: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'center',
+          }}
+        >
         {/* Tab Panel 1 & 2: 5-Card Horizontal Album Cover Gallery */}
         {(activeTab === 'recent' || activeTab === 'favorites') && (
           visibleGalleryTracks.length === 0 ? (
             <div
               style={{
-                height: 176,
+                height: '100%',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -523,6 +534,8 @@ export const HomePage: React.FC = () => {
             <div
               data-testid="home-cover-gallery"
               style={{
+                height: '100%',
+                minHeight: 0,
                 display: 'grid',
                 gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
                 gap: 'clamp(12px, 1.5vw, 20px)',
@@ -555,6 +568,10 @@ export const HomePage: React.FC = () => {
                       position: 'relative',
                       padding: 9,
                       borderRadius: 16,
+                      height: '100%',
+                      minHeight: 0,
+                      display: 'flex',
+                      flexDirection: 'column',
                       background: isCurrent
                         ? 'linear-gradient(160deg, rgba(var(--mh-accent-rgb), 0.16), rgba(14, 13, 17, 0.72))'
                         : isHovered
@@ -573,12 +590,13 @@ export const HomePage: React.FC = () => {
                       cursor: 'pointer',
                     }}
                   >
-                    {/* 1:1 Album Artwork Container (clamped height so 1280x720 stays ultra-balanced!) */}
+                    {/* Album Artwork Container (flex:1 fits cleanly inside locked gallery height!) */}
                     <div
                       style={{
                         position: 'relative',
                         width: '100%',
-                        aspectRatio: '16 / 10',
+                        flex: 1,
+                        minHeight: 0,
                         borderRadius: 11,
                         overflow: 'hidden',
                         background: FALLBACK_ART_GRADIENTS[idx % FALLBACK_ART_GRADIENTS.length],
@@ -717,7 +735,8 @@ export const HomePage: React.FC = () => {
               display: 'grid',
               gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
               gap: 14,
-              minHeight: 156,
+              height: '100%',
+              minHeight: 0,
               alignItems: 'stretch',
             }}
           >
@@ -763,7 +782,8 @@ export const HomePage: React.FC = () => {
               display: 'grid',
               gridTemplateColumns: 'repeat(3, minmax(0, 1fr)) 1.1fr',
               gap: 14,
-              minHeight: 156,
+              height: '100%',
+              minHeight: 0,
               alignItems: 'stretch',
             }}
           >
@@ -850,6 +870,7 @@ export const HomePage: React.FC = () => {
             </button>
           </div>
         )}
+        </div>
       </MeloGlass>
     </div>
   );
