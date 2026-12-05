@@ -158,7 +158,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           <>
           <div
             data-stage-ui="true"
-            className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+            className={`mh-stage-desktop-hint mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
             style={{
               position: 'absolute',
               top: 8,
@@ -188,13 +188,13 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               <RotateCcw size={10} /> 回正
             </button>
           </div>
-          <div
-            data-stage-ui="true"
-            className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
-            style={{ position: 'absolute', top: 50, left: 26, maxWidth: 340, zIndex: 40 }}
-          >
-            <MicroGuideCard guideKey="spatial_split" compact />
-          </div>
+            <div
+              data-stage-ui="true"
+              className={`mh-stage-desktop-hint mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+              style={{ position: 'absolute', top: 50, left: 26, maxWidth: 340, zIndex: 40 }}
+            >
+              <MicroGuideCard guideKey="spatial_split" compact />
+            </div>
           </>
           )}
 
@@ -523,7 +523,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
       {(visual.stageChromeStyle || 'classic_bar') === 'classic_bar' && (
       <div
         data-stage-ui="true"
-        className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+        className={`mh-stage-toolbar mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
         onClick={(e) => e.stopPropagation()}
         style={{
           position: 'absolute',

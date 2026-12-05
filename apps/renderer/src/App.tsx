@@ -391,6 +391,7 @@ export const App: React.FC = () => {
 
       {/* Main Foreground Chrome Shell (pointerEvents: none on shell so empty space reaches 3D canvas!) */}
       <div
+        className="mh-app-shell"
         style={{
           position: 'relative',
           zIndex: 10,
@@ -434,8 +435,9 @@ export const App: React.FC = () => {
               'opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), background 240ms ease, border-color 240ms ease, box-shadow 240ms ease, padding 240ms ease',
           }}
         >
-          <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="app-no-drag mh-header-left" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <div
+              className="mh-brand-btn"
               style={{ display: 'flex', alignItems: 'center', gap: 10, marginRight: 16, cursor: 'pointer' }}
               onClick={() => navigate('home')}
             >
@@ -465,6 +467,7 @@ export const App: React.FC = () => {
                 <circle cx="23.4" cy="10.2" r="1.55" fill="var(--mh-accent-soft)" />
               </svg>
               <span
+                className="mh-brand-wordmark"
                 style={{
                   fontWeight: 500,
                   fontSize: 'clamp(17px, 1.18vw, 22px)',
@@ -502,7 +505,7 @@ export const App: React.FC = () => {
             </button>
           </div>
 
-          <div className="app-no-drag" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <div className="app-no-drag mh-header-right" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {hifiStatus?.active && (
               <span
                 data-testid="hifi-master-badge"
@@ -525,7 +528,7 @@ export const App: React.FC = () => {
             )}
             <button
               data-testid="nav-command-bar"
-              className="mh-btn mh-btn-ghost"
+              className="mh-btn mh-btn-ghost mh-mobile-hide"
               style={{ fontSize: 'clamp(12px, 0.84vw, 15px)' }}
               onClick={() => setCommandBarOpen(true)}
               title="全局命令条 (Ctrl+K)"
@@ -537,16 +540,18 @@ export const App: React.FC = () => {
               className={`mh-btn ${aiDrawerOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
               style={{ fontSize: 'clamp(12px, 0.84vw, 15px)', color: 'var(--mh-accent-soft)' }}
               onClick={() => setAiDrawerOpen(!aiDrawerOpen)}
+              title="AI 副驾"
             >
-              <Sparkles size={14} color="var(--mh-accent)" /> AI 副驾
+              <Sparkles size={14} color="var(--mh-accent)" /> <span className="mh-mobile-hide-label">AI 副驾</span>
             </button>
             <button
               data-testid="nav-scene-panel"
               className={`mh-btn ${scenePanelOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
               style={{ fontSize: 'clamp(12px, 0.84vw, 15px)' }}
               onClick={() => setScenePanelOpen(!scenePanelOpen)}
+              title="空间调景与设置"
             >
-              <SlidersHorizontal size={14} /> 空间调景&amp;设置
+              <SlidersHorizontal size={14} /> <span className="mh-mobile-hide-label">空间调景&amp;设置</span>
             </button>
             <button
               data-testid="nav-me-center"
@@ -637,7 +642,7 @@ export const App: React.FC = () => {
             {isWebRuntime && pwaInstallable && (
               <button
                 data-testid="web-pwa-install-btn"
-                className="mh-btn"
+                className="mh-btn mh-mobile-hide"
                 style={{ fontSize: 12, padding: '5px 10px', borderRadius: 999 }}
                 onClick={() => void triggerPwaInstall()}
                 title="将 Aurune 安装为独立桌面 / 手机 PWA 应用"
@@ -648,7 +653,7 @@ export const App: React.FC = () => {
             {isWebRuntime && (
               <button
                 data-testid="web-download-desktop-btn"
-                className="mh-btn mh-btn-ghost"
+                className="mh-btn mh-btn-ghost mh-mobile-hide"
                 style={{ fontSize: 12, padding: '5px 10px', color: 'var(--mh-accent-soft)' }}
                 onClick={() => void window.meloharbor.openExternalUrl('https://github.com/MoYan-JY/Aurune/releases/latest')}
                 title="下载 Aurune Windows 完整版（解锁 Win11 动态壁纸、任务栏歌词、四平台扫码与 RTX NVENC 导出）"
@@ -657,7 +662,7 @@ export const App: React.FC = () => {
               </button>
             )}
             <button
-              className="mh-btn mh-btn-ghost"
+              className="mh-btn mh-btn-ghost mh-mobile-hide"
               onClick={() => void window.meloharbor.windowControl('fullscreen')}
               title="全屏 (F11)"
             >

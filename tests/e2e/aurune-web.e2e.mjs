@@ -286,6 +286,40 @@ async function run() {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '06-web-settings-adapted.png') });
     console.log('[WEB-E2E] Settings adaptation & copyright/GPL compliance verified');
 
+    // 7. Mobile Portrait Viewport (390x844) Layout & Zero-Overflow Verification
+    const mobileContext = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+    const mobilePage = await mobileContext.newPage();
+    mobilePage.on('pageerror', (err) => pageErrors.push(`mobile pageerror: ${err.message}`));
+    await mobilePage.goto(url, { waitUntil: 'domcontentloaded' });
+    await mobilePage.click('#mh-boot-splash');
+    await mobilePage.waitForSelector('[data-testid="home-hero-title"]', { timeout: 15000 });
+    await mobilePage.waitForTimeout(600);
+
+    const mobileMetrics = await mobilePage.evaluate(() => {
+      const header = document.querySelector('header[data-testid="app-header-bar"]')?.getBoundingClientRect();
+      const status = document.querySelector('.mh-home-status-pill')?.getBoundingClientRect();
+      const bar = document.querySelector('[data-testid="player-bar"]')?.getBoundingClientRect();
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        headerBottom: header ? Math.round(header.bottom) : 0,
+        statusTop: status ? Math.round(status.top) : 999,
+        barRight: bar ? Math.round(bar.right) : 0,
+      };
+    });
+    console.log('[WEB-E2E] Mobile 390x844 layout metrics:', mobileMetrics);
+    assert.ok(mobileMetrics.scrollWidth <= mobileMetrics.innerWidth + 2, `Mobile horizontal overflow: ${mobileMetrics.scrollWidth} > ${mobileMetrics.innerWidth}`);
+    assert.ok(mobileMetrics.headerBottom <= mobileMetrics.statusTop + 2, `Mobile header overlaps status pill: headerBottom=${mobileMetrics.headerBottom}, statusTop=${mobileMetrics.statusTop}`);
+    assert.ok(mobileMetrics.barRight <= mobileMetrics.innerWidth + 2, `Mobile player bar clipped right: barRight=${mobileMetrics.barRight} > ${mobileMetrics.innerWidth}`);
+    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, '07-web-mobile-home.png') });
+
+    await mobilePage.click('[data-testid="home-enter-stage-btn"]');
+    await mobilePage.waitForSelector('[data-testid="stage-page"]', { timeout: 8000 });
+    await mobilePage.waitForTimeout(600);
+    await mobilePage.screenshot({ path: path.join(SCREENSHOT_DIR, '08-web-mobile-stage.png') });
+    await mobileContext.close();
+    console.log('[WEB-E2E] Mobile 390x844 Home & 3D Stage verified!');
+
     if (badResponses.length > 0) {
       console.log('[WEB-E2E] HTTP >=400 responses:', badResponses);
     }
