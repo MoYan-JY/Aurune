@@ -880,6 +880,20 @@ function registerIpcHandlers(): void {
       platform: process.platform,
       userDataDir: app.getPath('userData'),
       gpuInfo: lastGpuInfo,
+      capabilities: {
+        runtime: 'electron' as const,
+        isMobileViewport: false,
+        supportsWinWallpaper: process.platform === 'win32',
+        supportsTaskbarWidget: process.platform === 'win32',
+        supportsNativeLyricsWindow: true,
+        supportsDocumentPiP: false,
+        supportsFileSystemAccess: false,
+        supportsHiFiMpv: true,
+        supportsFfmpegExport: true,
+        supportsProviders: true,
+        supportsDesktopUpdater: true,
+        gatewayBaseUrl: null,
+      },
     };
   });
 

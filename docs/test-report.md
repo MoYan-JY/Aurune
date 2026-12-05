@@ -1,4 +1,60 @@
-# 音栈 MeloHarbor `Beta v2.2.0`（MeloUpdater 在线检查与一键更新 + 「我的」自定义昵称与头像 + 双语混合歌词 + 托盘单实例）自动化测试、合规审计与发版报告
+# Aurune `Beta v2.4.0`（HTML / PWA 公开网页端 + 可选伴生网关 + Electron 桌面端零回归）自动化测试与合规验收报告
+
+> **验证日期**：2026-12-05  
+> **版本标识**：`Beta v2.4.0`（SemVer `2.4.0-beta.0`，全 12 工作区同步）  
+> **工程路径**：`D:\AI-My Player\MeloHarbor-Next\`  
+> **版权归属**：`版权归属：青岛萬视工坊传媒工作室 · 作者：MoYan` · 协议 `GPL-3.0-only`  
+> **测试环境**：Windows 11 24H2 · Node.js v22.23.5 · pnpm 10.34.9 · Electron 36 · Playwright Chromium / Edge · Vite 6.4.6
+
+---
+
+## 1. HTML / PWA 网页端核心交付与零分叉架构验收
+
+1. **三个共享包纯净 `./browser` 子入口（零 `node:*` 污染）**：
+   - `@meloharbor/library/browser`（`dedupe.ts`、`lyrics-pure.ts`、`lyric-layout.ts`、`search.ts`）
+   - `@meloharbor/audio-analysis/browser`（`dsp-pure.ts`、`beat-and-key-pure.ts`）
+   - `@meloharbor/ai-dj/browser`（`playability-gate-pure.ts`、`planner-pure.ts`、`llm-client.ts`、`theme-generator.ts`）
+   - 桌面端原根入口保持 100% 向下兼容。
+2. **完整浏览器桥接实现 `packages/web-bridge/`（`@meloharbor/web-bridge`）**：
+   - `WebDatabase`：13 张 IndexedDB 表全量持久化（含 Node 自动化测试内存降级）；
+   - `WebMediaStore`：内置原创演示曲目（`灯塔来信` / `薄暮航线` / `山涧回声` + LRC + `港湾环游.mp4` + 封面）、File System Access API 整目录/多文件零复制读取与刷新授权恢复、无 FSA 浏览器 OPFS/Blob 降级、`music-metadata` `parseBlob` 标签与嵌入封面提取、严格 LRU `URL.revokeObjectURL` 防内存泄漏；
+   - `WebAudioAnalyzer`：`OfflineAudioContext.decodeAudioData` 跨格式真实 PCM 解码与 EBU R128 / BPM / Beat / Camelot 调性分析；
+   - `WebPlatformAdapters` + `weather-web.ts` + `md5.ts`：Document PiP 置顶迷你胶囊与悬浮歌词、Web Media Session、Fullscreen + Wake Lock、Open-Meteo CORS 实时天气、通道 A 浏览器原生极速 MP4（`patchMp4Duration`）与透明 WebM、静态海报 PNG、`.meloscene`/笔记导出、昵称与 1:1 头像裁剪、Navidrome CORS 直连、256-Bucket Merkle 云同步、MeloMod 安全沙箱。
+3. **单套 `apps/renderer` 零分叉适配与公开站部署产物**：
+   - `apps/renderer/src/bridge/initBridge.ts` 0ms 自动探测 Electron / Web 并注册 PWA Service Worker（`public/sw.js` + `public/manifest.webmanifest`）；
+   - `HostCapabilities` 驱动温和隐藏桌面独占硬件项（Win11 动态壁纸 / 任务栏歌词 / `koffi` / MPV / 本地 FFmpeg），并在顶栏与「设置 → 系统」呈现「下载 Windows 完整版」「恢复本地目录授权」「安装 PWA」及「可选自托管伴生网关 URL」；
+   - `apps/renderer/vite.web.config.ts` 输出静态公网产物至 `dist-web/`，且桌面 `vite.config.ts` 设置 `publicDir: false` 严格隔离 `public/demo/` 与 `sw.js`；
+   - 新建 `.github/workflows/deploy-web.yml`（GitHub Pages 自动部署）、`apps/web-server/`（含 `Dockerfile`、`docker-compose.web.yml`、CORS/SSRF 白名单、单 IP 滑动窗口限流、AES-256-GCM HttpOnly 会话 Cookie）及 `docs/web-deploy-guide.md`。
+
+---
+
+## 2. 编译、类型检查与测试门禁汇总（100% 绿灯）
+
+| 验收项目 | 执行命令 | 结果 |
+|---|---|---|
+| 全仓 TypeScript 类型检查 | `pnpm typecheck`（11/11 源码工作区） | **PASS（0 错误）** |
+| Electron 桌面端全量构建 | `pnpm build`（7 核心包 + `core-service` + `desktop` + `renderer`） | **PASS（0 错误）** |
+| HTML/PWA 网页端静态构建 | `pnpm build:web` → `dist-web/`（5.26s，vendor 分包） | **PASS（0 错误）** |
+| 可选伴生网关服务端构建 | `pnpm build:web-server`（`@meloharbor/web-server`） | **PASS（0 错误）** |
+| Vitest 全量单元测试 | `pnpm test`（**17 个套件 · 93 项测试**，含新增 `m13-web-bridge.test.ts` 8 项） | **93/93 PASS** |
+| Playwright 真实 Chromium 网页端 E2E | `node tests/e2e/aurune-web.e2e.mjs`（本地静态托管 `dist-web/`） | **PASS（0 console.error · 0 pageerror · 0 HTTP 404）** |
+| Playwright 真实 Electron 桌面端 E2E | `pnpm test:e2e`（PASS 1–6 + 5c–5g 全量零回归） | **6/6 PASS（0 回归）** |
+
+### 2.1 新增网页端真实 Chromium E2E 核验清单（`tests/e2e/screenshots-web/`）
+- `01-web-home-demo-playing.png`：首屏 Aurune 3D 粒子舞台、Open-Meteo 实时天气、内置原创曲目《灯塔来信》零门槛播放、顶栏「下载桌面版」可见且隐藏原生最小化/关闭按钮；
+- `02-web-stage-8x11.png`：进入舞台并成功切换 8×11 双层混搭舞台（`bg_halftone_paper` + `lyric_clockwork_astrolabe`）；
+- `03-web-immersive-audio.png` & `04-web-stem-mixer.png`：4 大纯 WebAudio 沉浸引擎浮层（HRTF 3D 雷达/声学舱/副歌扩展/仪式微声）与四轨分轨 KTV 消人声面板正常交互；
+- `05-web-profile-saved.png`：个人中心提示纯静态 CORS 限制、修改自定义昵称 `AuruneWebTester` 并经 1:1 头像裁剪保存，**`page.reload()` 刷新后 IndexedDB 昵称与头像 Blob 完整恢复**；
+- `06-web-settings-adapted.png`：桌面独占硬件项（`analysis-runtime-card` / `hifi-wasapi-card` / `toggle-taskbar-widget` / `wallpaper-mode-card` / `stage-gateway-card` / `me-updater-card`）全部隐藏，网页版专属控制卡、`下载 Windows 完整版`、完整版权归属（青岛萬视工坊传媒工作室 · 作者：MoYan）与 `GPL-3.0` 开源声明清晰可见。
+
+### 2.2 隐私安全、构建隔离与旧版归档审计
+- **`dist-web/` 安全审计**：全量扫描 JS/HTML/CSS/JSON/Webmanifest，**0 硬编码私钥 / 0 API Key / 0 平台 Cookie / 0 本机绝对路径**（唯一正则字面量为 `@meloharbor/sync-protocol` 内置的敏感凭据拦截规则）；
+- **桌面端构建隔离**：`apps/renderer/dist/demo` 与 `apps/renderer/dist/sw.js` 均不存在（`False`），不增加桌面安装包及差异补丁体积；
+- **旧版归档零触碰**：`D:\AI-My Player\MeloHarbor\` 与 `D:\AI-My Player\MeloHarbor-Windows.zip`（`4,612,848 bytes`，`2026-12-02 00:45:42`）保持原样未改动。
+
+---
+
+# 历史归档：音栈 MeloHarbor `Beta v2.2.0` 自动化测试、合规审计与发版报告
 
 > **验证日期**：2026-12-04  
 > **版本标识**：`Beta v2.2.0`（SemVer `2.2.0-beta.0`，全 10 工作区同步）  

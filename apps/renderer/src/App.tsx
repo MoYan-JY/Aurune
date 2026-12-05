@@ -2,8 +2,15 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Command, Loader2, Maximize2, Minimize2, Minus, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
+import { Command, Download, FolderCheck, Loader2, Maximize2, Minimize2, Minus, RefreshCw, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
 import { getBackgroundLayerMeta } from '@meloharbor/shared';
+import {
+  applyPwaUpdate,
+  canInstallPwa,
+  hasPwaUpdateReady,
+  subscribePwaState,
+  triggerPwaInstall,
+} from './bridge/initBridge';
 import { StageBackdrop } from './stage/StageBackdrop';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
@@ -81,6 +88,20 @@ export const App: React.FC = () => {
   const updaterState = usePlayerStore((s) => s.updaterState);
   const userProfile = usePlayerStore((s) => s.settings.profile);
   const userAvatarUrl = usePlayerStore((s) => s.userAvatarUrl);
+  const capabilities = usePlayerStore((s) => s.capabilities);
+  const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
+  const webRestoreFolderPermissions = usePlayerStore((s) => s.webRestoreFolderPermissions);
+  const isWebRuntime = capabilities.runtime !== 'electron';
+  const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
+  const [pwaUpdateReady, setPwaUpdateReady] = useState(() => hasPwaUpdateReady());
+
+  useEffect(() => {
+    if (!isWebRuntime) return;
+    return subscribePwaState(() => {
+      setPwaInstallable(canInstallPwa());
+      setPwaUpdateReady(hasPwaUpdateReady());
+    });
+  }, [isWebRuntime]);
   const setUpdateModalOpen = usePlayerStore((s) => s.setUpdateModalOpen);
   const dismissUpdateBanner = usePlayerStore((s) => s.dismissUpdateBanner);
   const hifiStatus = usePlayerStore((s) => s.hifiStatus);
@@ -591,6 +612,50 @@ export const App: React.FC = () => {
                 />
               )}
             </button>
+            {isWebRuntime && webPendingFolderCount > 0 && (
+              <button
+                data-testid="web-restore-folders-btn"
+                className="mh-btn"
+                style={{ fontSize: 12, padding: '5px 10px', borderColor: 'rgba(var(--mh-accent-rgb), 0.45)' }}
+                onClick={() => void webRestoreFolderPermissions()}
+                title="一键恢复已导入本地音乐目录的浏览器直读授权"
+              >
+                <FolderCheck size={13} color="var(--mh-accent)" /> 恢复目录 ({webPendingFolderCount})
+              </button>
+            )}
+            {isWebRuntime && pwaUpdateReady && (
+              <button
+                data-testid="web-pwa-update-btn"
+                className="mh-btn mh-btn-gold"
+                style={{ fontSize: 12, padding: '5px 10px', borderRadius: 999 }}
+                onClick={() => applyPwaUpdate()}
+                title="检测到网页端新版本，点击立即刷新生效"
+              >
+                <RefreshCw size={12} /> 刷新新版
+              </button>
+            )}
+            {isWebRuntime && pwaInstallable && (
+              <button
+                data-testid="web-pwa-install-btn"
+                className="mh-btn"
+                style={{ fontSize: 12, padding: '5px 10px', borderRadius: 999 }}
+                onClick={() => void triggerPwaInstall()}
+                title="将 Aurune 安装为独立桌面 / 手机 PWA 应用"
+              >
+                <Download size={12} color="var(--mh-accent)" /> 安装 PWA
+              </button>
+            )}
+            {isWebRuntime && (
+              <button
+                data-testid="web-download-desktop-btn"
+                className="mh-btn mh-btn-ghost"
+                style={{ fontSize: 12, padding: '5px 10px', color: 'var(--mh-accent-soft)' }}
+                onClick={() => void window.meloharbor.openExternalUrl('https://github.com/MoYan-JY/Aurune/releases/latest')}
+                title="下载 Aurune Windows 完整版（解锁 Win11 动态壁纸、任务栏歌词、四平台扫码与 RTX NVENC 导出）"
+              >
+                <Download size={13} color="var(--mh-accent)" /> 下载桌面版
+              </button>
+            )}
             <button
               className="mh-btn mh-btn-ghost"
               onClick={() => void window.meloharbor.windowControl('fullscreen')}
@@ -598,30 +663,34 @@ export const App: React.FC = () => {
             >
               {windowFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
-            <button
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 9px' }}
-              onClick={() => void window.meloharbor.windowControl('minimize')}
-              title="最小化"
-            >
-              <Minus size={14} />
-            </button>
-            <button
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 9px' }}
-              onClick={() => void window.meloharbor.windowControl('toggleMaximize')}
-              title="最大化/还原"
-            >
-              <Square size={12} />
-            </button>
-            <button
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: '6px 9px' }}
-              onClick={() => void window.meloharbor.windowControl('close')}
-              title="关闭"
-            >
-              <X size={15} />
-            </button>
+            {!isWebRuntime && (
+              <>
+                <button
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: '6px 9px' }}
+                  onClick={() => void window.meloharbor.windowControl('minimize')}
+                  title="最小化"
+                >
+                  <Minus size={14} />
+                </button>
+                <button
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: '6px 9px' }}
+                  onClick={() => void window.meloharbor.windowControl('toggleMaximize')}
+                  title="最大化/还原"
+                >
+                  <Square size={12} />
+                </button>
+                <button
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: '6px 9px' }}
+                  onClick={() => void window.meloharbor.windowControl('close')}
+                  title="关闭"
+                >
+                  <X size={15} />
+                </button>
+              </>
+            )}
           </div>
         </header>
 

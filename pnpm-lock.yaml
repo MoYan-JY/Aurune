@@ -87,6 +87,9 @@ importers:
       '@meloharbor/shared':
         specifier: workspace:*
         version: link:../../packages/shared
+      '@meloharbor/web-bridge':
+        specifier: workspace:*
+        version: link:../../packages/web-bridge
       '@tanstack/react-virtual':
         specifier: ^3.13.9
         version: 3.14.31(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
@@ -124,6 +127,22 @@ importers:
       vite:
         specifier: ^6.3.5
         version: 6.4.6(@types/node@22.20.7)(jiti@2.7.0)
+
+  apps/web-server:
+    dependencies:
+      '@meloharbor/providers':
+        specifier: workspace:*
+        version: link:../../packages/providers
+      '@meloharbor/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+    devDependencies:
+      '@types/node':
+        specifier: ^22.15.0
+        version: 22.20.7
+      typescript:
+        specifier: ^5.8.3
+        version: 5.9.3
 
   packages/ai-dj:
     dependencies:
@@ -176,6 +195,27 @@ importers:
   packages/shared: {}
 
   packages/sync-protocol: {}
+
+  packages/web-bridge:
+    dependencies:
+      '@meloharbor/ai-dj':
+        specifier: workspace:*
+        version: link:../ai-dj
+      '@meloharbor/audio-analysis':
+        specifier: workspace:*
+        version: link:../audio-analysis
+      '@meloharbor/library':
+        specifier: workspace:*
+        version: link:../library
+      '@meloharbor/shared':
+        specifier: workspace:*
+        version: link:../shared
+      '@meloharbor/sync-protocol':
+        specifier: workspace:*
+        version: link:../sync-protocol
+      music-metadata:
+        specifier: ^11.2.1
+        version: 11.16.1
 
 packages:
 

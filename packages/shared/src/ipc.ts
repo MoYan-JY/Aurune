@@ -12,6 +12,7 @@ import type {
   BatchEnrichProgress,
   HarborWrappedSummary,
   HiFiRuntimeStatus,
+  HostCapabilities,
   ListeningLogSummary,
   LocalWeatherInfo,
   MeloModItem,
@@ -132,7 +133,14 @@ export interface MeloHarborBridge {
     platform: string;
     userDataDir: string;
     gpuInfo: { adapter: string; isDiscrete: boolean; recommendedTier: AppSettings['visual']['qualityTier'] };
+    capabilities?: HostCapabilities;
   }>;
+  /** Optional Web-only helpers (present on WebBridge, omitted on Electron) */
+  webGetCapabilities?: () => HostCapabilities;
+  webGetGatewayUrl?: () => string;
+  webSetGatewayUrl?: (url: string) => Promise<HostCapabilities>;
+  webRestoreFolderPermissions?: () => Promise<{ restored: number; total: number; message: string }>;
+  webGetPendingFolderCount?: () => Promise<number>;
   windowControl: (action: 'minimize' | 'maximize' | 'unmaximize' | 'toggleMaximize' | 'fullscreen' | 'close' | 'showMain') => Promise<void>;
   getWindowState: () => Promise<{ maximized: boolean; fullscreen: boolean; minimized: boolean }>;
   toggleMiniCapsule: (open?: boolean) => Promise<boolean>;

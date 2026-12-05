@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+# Aurune Optional Self-Hosted Web + Companion Gateway (Mode B)
+
+services:
+  aurune-web:
+    build:
+      context: .
+      dockerfile: apps/web-server/Dockerfile
+    container_name: aurune-web-gateway
+    restart: unless-stopped
+    ports:
+      - "4290:4290"
+    environment:
+      PORT: "4290"
+      HOST: "0.0.0.0"
+      STATIC_DIR: "/app/dist-web"
+      # Replace with your own public HTTPS domain(s), comma-separated (NEVER use '*')
+      CORS_ALLOWED_ORIGINS: "https://aurune.example.com,http://localhost:4290,http://127.0.0.1:4290"
+      # Provide a 32+ char random secret in production for AES-256-GCM HttpOnly session cookies
+      COOKIE_SECRET: "${AURUNE_COOKIE_SECRET:-change-me-to-a-32-char-random-secret}"
+      RATE_LIMIT_PER_MIN: "120"

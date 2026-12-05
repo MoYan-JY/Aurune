@@ -1137,3 +1137,18 @@ export interface EpochSnapshot {
   queueEpoch: number;
   accountEpoch: Record<ProviderId, number>;
 }
+
+export interface HostCapabilities {
+  runtime: 'electron' | 'web_static' | 'web_gateway';
+  isMobileViewport: boolean;
+  supportsWinWallpaper: boolean;
+  supportsTaskbarWidget: boolean;
+  supportsNativeLyricsWindow: boolean;
+  supportsDocumentPiP: boolean;
+  supportsFileSystemAccess: boolean;
+  supportsHiFiMpv: boolean;
+  supportsFfmpegExport: boolean;
+  supportsProviders: boolean;
+  supportsDesktopUpdater: boolean;
+  gatewayBaseUrl?: string | null;
+}

@@ -968,3 +968,55 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
     animation: none;
   }
 }
+
+/* ---- Web / PWA Tablet & Mobile Narrow-Viewport Responsive Support ---- */
+@media (max-width: 1024px) {
+  header {
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+    gap: 8px !important;
+  }
+
+  [data-testid="player-bar"] {
+    padding: 8px 12px 10px !important;
+  }
+}
+
+@media (max-width: 768px) {
+  header {
+    flex-wrap: wrap;
+    row-gap: 6px;
+    padding: 8px 10px !important;
+  }
+
+  [data-testid="me-panel"],
+  [data-testid="scene-panel"] {
+    left: 10px !important;
+    right: 10px !important;
+    width: auto !important;
+    max-width: calc(100vw - 20px) !important;
+  }
+
+  .mh-scene-body {
+    flex-direction: column !important;
+  }
+
+  .mh-scene-nav {
+    flex: 0 0 auto !important;
+    flex-direction: row !important;
+    overflow-x: auto;
+    border-right: none !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+    padding-right: 0 !important;
+    padding-bottom: 8px !important;
+  }
+
+  [data-testid="player-bar-row"] {
+    grid-template-columns: minmax(0, 1fr) auto !important;
+    row-gap: 6px !important;
+  }
+
+  [data-testid="player-bar-title"] {
+    max-width: 42vw !important;
+  }
+}
