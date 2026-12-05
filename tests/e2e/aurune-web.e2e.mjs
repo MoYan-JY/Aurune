@@ -147,6 +147,10 @@ async function run() {
     assert.equal(await page.locator('button[title="关闭"]').count(), 0, 'Desktop close button must be hidden on Web');
 
     // 2. Verify built-in demo track「灯塔来信」is loaded and plays cleanly
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="player-bar-title"]')?.textContent?.trim() === '灯塔来信',
+      { timeout: 6000 }
+    );
     const barTitle = (await page.locator('[data-testid="player-bar-title"]').textContent())?.trim();
     assert.equal(barTitle, '灯塔来信', `Expected built-in demo track 灯塔来信, got ${barTitle}`);
     await page.click('[data-testid="btn-play-toggle"]');

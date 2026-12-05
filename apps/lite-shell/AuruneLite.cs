@@ -107,7 +107,7 @@ namespace AuruneLite
             else
             {
                 string browserArgs = string.Format(
-                    "--app=\"{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check --new-window --window-size=1280,820 --class=AuruneLite",
+                    "--app=\"{0}\" --user-data-dir=\"{1}\" --disable-extensions --no-first-run --no-default-browser-check --new-window --window-size=1280,820 --class=AuruneLite",
                     url,
                     profileDir
                 );
