@@ -141,7 +141,7 @@ export const ObsStageApp: React.FC = () => {
         overrideTrack={
           state
             ? { title: state.title, artist: state.artist, album: state.album }
-            : { title: '音栈 MeloHarbor', artist: 'OBS 透明舞台源' }
+            : { title: 'Aurune', artist: 'OBS 透明舞台源' }
         }
       />
 
@@ -172,7 +172,7 @@ export const ObsStageApp: React.FC = () => {
             }}
           />
           <div>
-            <div style={{ fontSize: 13, fontWeight: 600 }}>{state?.title || '音栈 MeloHarbor'}</div>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>{state?.title || 'Aurune'}</div>
             <div style={{ fontSize: 11, color: 'rgba(240,234,224,0.72)' }}>
               {state?.artist || '等待桌面端播放…'}
             </div>

@@ -14,19 +14,19 @@ const stageDir = path.join(rootDir, 'build', 'stage-app');
 const koffiStageDir = path.join(rootDir, 'build', 'koffi-res');
 const releaseDir = path.join(rootDir, 'release');
 const iconIco = path.join(rootDir, 'build', 'icon.ico');
-const iconPng = path.join(rootDir, 'assets', 'brand', 'meloharbor-icon-256.png');
+const iconPng = path.join(rootDir, 'assets', 'brand', 'aurune-icon-256.png');
 
 // Read exact installed Electron version & root package version so electron-builder matches 100%
 const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const appVersion = rootPkg.version || '2.3.2-beta.0';
-const displayVersion = 'Beta v2.3.2';
-const artifactVersionTag = 'Beta-v2.3.2';
+const appVersion = rootPkg.version || '2.4.0-beta.0';
+const displayVersion = 'Beta v2.4.0';
+const artifactVersionTag = 'Beta-v2.4.0';
 const electronPkgPath = require.resolve('electron/package.json');
 const electronPkg = require(electronPkgPath);
 const electronVersion = electronPkg.version;
 const localElectronDist = path.join(path.dirname(electronPkgPath), 'dist');
 const hasLocalElectronDist = fs.existsSync(path.join(localElectronDist, 'electron.exe'));
-console.log(`[pack] Staging MeloHarbor ${displayVersion} (${appVersion}) for Electron ${electronVersion}`);
+console.log(`[pack] Staging Aurune ${displayVersion} (${appVersion}) for Electron ${electronVersion}`);
 
 // 0. Stage precompiled Win64 MIT `koffi.node` (zero-node_modules safe extraResources!)
 function findKoffiWin64Native() {
@@ -88,7 +88,7 @@ console.log(
   `[pack] Staged Win64 MIT koffi.node (${(fs.statSync(koffiNodeSrc).size / 1024).toFixed(1)} KB) -> resources/koffi/win32_x64/koffi.node`
 );
 
-// 1. Generate original MeloHarbor golden mountain-beacon icon (.ico + .png)
+// 1. Package official Aurune A1 Vinyl-Orbit icon (.ico)
 //    and refresh verbatim THIRD-PARTY-LICENSES.txt for all runtime dependencies
 generateWindowsIcon(iconIco, iconPng);
 const licMeta = generateThirdPartyLicenses();
@@ -108,10 +108,10 @@ fs.writeFileSync(
   path.join(stageDir, 'package.json'),
   JSON.stringify(
     {
-      name: 'meloharbor',
-      productName: '音栈 MeloHarbor',
+      name: 'aurune',
+      productName: 'Aurune',
       version: appVersion,
-      description: `音栈 MeloHarbor ${displayVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
+      description: `Aurune ${displayVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
       author: 'MoYan · 青岛萬视工坊传媒工作室',
       license: 'GPL-3.0-only',
       main: 'desktop/main.cjs',
@@ -122,10 +122,11 @@ fs.writeFileSync(
 );
 
 // 3. Write electron-builder config (Phase 1: --dir unpack; Phase 2: hardened NSIS + Portable + ZIP)
+// NOTE (Plan 1): appId stays 'com.meloharbor.player' so NSIS seamlessly upgrades existing MeloHarbor installs in-place!
 const safeNshPath = path.join(rootDir, 'build', 'installer-safe.nsh');
 const ebConfig = {
   appId: 'com.meloharbor.player',
-  productName: 'MeloHarbor',
+  productName: 'Aurune',
   copyright: 'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan',
   electronVersion,
   ...(hasLocalElectronDist ? { electronDist: localElectronDist } : {}),
@@ -155,10 +156,10 @@ const ebConfig = {
       { target: 'portable', arch: ['x64'] },
       { target: 'zip', arch: ['x64'] },
     ],
-    artifactName: `MeloHarbor-${artifactVersionTag}-Windows-Portable.\${ext}`,
+    artifactName: `Aurune-${artifactVersionTag}-Windows-Portable.\${ext}`,
   },
   portable: {
-    artifactName: `MeloHarbor-${artifactVersionTag}-Portable.\${ext}`,
+    artifactName: `Aurune-${artifactVersionTag}-Portable.\${ext}`,
   },
   nsis: {
     oneClick: false,
@@ -166,11 +167,11 @@ const ebConfig = {
     perMachine: false,
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
-    shortcutName: '音栈 MeloHarbor',
-    uninstallDisplayName: `音栈 MeloHarbor ${displayVersion}`,
+    shortcutName: 'Aurune',
+    uninstallDisplayName: `Aurune ${displayVersion}`,
     deleteAppDataOnUninstall: false,
     include: safeNshPath,
-    artifactName: `MeloHarbor-Setup-${artifactVersionTag}.\${ext}`,
+    artifactName: `Aurune-Setup-${artifactVersionTag}.\${ext}`,
     installerIcon: iconIco,
     uninstallerIcon: iconIco,
   },
@@ -265,7 +266,7 @@ if (res.status !== 0) {
 }
 
 // 4e. Build compact AppPatch delta ZIP (~1 MB, app-layer files ONLY for fast file-level incremental updates)
-const appPatchFileName = `MeloHarbor-AppPatch-${artifactVersionTag}.zip`;
+const appPatchFileName = `Aurune-AppPatch-${artifactVersionTag}.zip`;
 const appPatchPath = path.join(releaseDir, appPatchFileName);
 const patchMeta = buildAppPatchZip(unpackedDir, appPatchPath);
 console.log(
@@ -274,9 +275,9 @@ console.log(
 
 // 5. Compute SHA-256 verification report for all deliverables (3 full tracks + compact delta patch)
 const artifacts = [
-  `MeloHarbor-Setup-${artifactVersionTag}.exe`,
-  `MeloHarbor-${artifactVersionTag}-Portable.exe`,
-  `MeloHarbor-${artifactVersionTag}-Windows-Portable.zip`,
+  `Aurune-Setup-${artifactVersionTag}.exe`,
+  `Aurune-${artifactVersionTag}-Portable.exe`,
+  `Aurune-${artifactVersionTag}-Windows-Portable.zip`,
   appPatchFileName,
 ];
 
@@ -295,7 +296,7 @@ for (const name of artifacts) {
 const sumsPath = path.join(releaseDir, 'SHA256SUMS.txt');
 fs.writeFileSync(
   sumsPath,
-  `# 音栈 MeloHarbor ${displayVersion} Windows 三轨发版 SHA-256 校验清单\n# 生成时间: ${new Date().toISOString()}\n\n${hashLines.join('\n')}\n`,
+  `# Aurune ${displayVersion} Windows 三轨发版 SHA-256 校验清单\n# 生成时间: ${new Date().toISOString()}\n\n${hashLines.join('\n')}\n`,
   'utf8'
 );
 console.log(`[pack] SHA-256 report written to ${sumsPath}`);

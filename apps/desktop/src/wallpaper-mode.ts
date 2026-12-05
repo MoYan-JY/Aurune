@@ -167,13 +167,13 @@ export class WallpaperModeController {
     if (!options?.skipConfirm) {
       const choice = await dialog.showMessageBox(win, {
         type: 'info',
-        title: '开启音栈动态歌词壁纸模式',
-        message: '即将把音栈 3D 歌词舞台原位挂载至 Windows 桌面壁纸层（桌面图标下方）',
+        title: '开启 Aurune 动态歌词壁纸模式',
+        message: '即将把 Aurune 3D 歌词舞台原位挂载至 Windows 桌面壁纸层（桌面图标下方）',
         detail:
           '随时可通过以下任一方式一键退出壁纸模式并恢复普通窗口：\n' +
-          '1. 右键点击右下角系统托盘「音栈 MeloHarbor」图标 → 退出动态壁纸模式\n' +
+          '1. 右键点击右下角系统托盘「Aurune」图标 → 退出动态壁纸模式\n' +
           '2. 按全局快捷键 Ctrl + Alt + W\n\n' +
-          '全屏游戏或全屏视频覆盖该屏幕时，音栈会自动静音停帧（GPU 占用归零）。',
+          '全屏游戏或全屏视频覆盖该屏幕时，Aurune 会自动静音停帧（GPU 占用归零）。',
         buttons: ['立即开启壁纸模式', '取消'],
         defaultId: 0,
         cancelId: 1,

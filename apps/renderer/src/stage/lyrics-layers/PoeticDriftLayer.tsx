@@ -8,7 +8,7 @@ import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLa
 
 function chunkIntoPoeticPairs(text: string): string[] {
   const clean = (text || '').trim();
-  if (!clean) return ['音栈'];
+  if (!clean) return ['Aurune'];
   if (/^[a-zA-Z0-9\s,'".!?-]+$/.test(clean)) {
     return clean.split(/\s+/).filter(Boolean).slice(0, 6);
   }

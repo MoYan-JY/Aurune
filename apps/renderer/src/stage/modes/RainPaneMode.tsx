@@ -304,7 +304,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       const prevLine = timeline.activeIdx > 0 ? timeline.lines[timeline.activeIdx - 1] : null;
 
       const trackTitle = p.overrideTrack?.title || st.currentTrack?.title || '雨窗手笺';
-      const trackArtist = p.overrideTrack?.artist || st.currentTrack?.artist || 'MeloHarbor';
+      const trackArtist = p.overrideTrack?.artist || st.currentTrack?.artist || 'Aurune';
       const mainText = activeLine?.text || trackTitle;
 
       ctx2d.save();

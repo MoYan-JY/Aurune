@@ -161,7 +161,7 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
     const store = usePlayerStore.getState();
     const a = document.createElement('a');
     a.href = dataUrl;
-    const title = (store.currentTrack?.title || 'MeloHarbor').replace(/[\\/:*?"<>|]/g, '_');
+    const title = (store.currentTrack?.title || 'Aurune').replace(/[\\/:*?"<>|]/g, '_');
     a.download = `${title}-声纹年轮海报.png`;
     a.click();
     store.pushToast('声纹年轮海报 PNG 已保存', 'info');

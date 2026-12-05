@@ -37,7 +37,7 @@ import {
 
 export const DEFAULT_UPDATE_FEED_URLS: string[] = [
   // Official GitHub Releases latest static manifest
-  'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/update-manifest.json',
+  'https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
 ];
 
 export interface MeloUpdaterOptions {
@@ -818,7 +818,7 @@ export class MeloUpdaterController {
         await this.opts.onBeforeInstall?.();
         launchDetachedPowerShellScript(script, 'meloharbor-nsis-upgrade');
         this.opts.onQuitForInstall?.();
-        return { started: true, mode: 'nsis', message: '正在启动安装程序并重启音栈…' };
+        return { started: true, mode: 'nsis', message: '正在启动安装程序并重启 Aurune…' };
       }
 
       if (flavor === 'portable_exe') {
@@ -855,7 +855,7 @@ export class MeloUpdaterController {
         oldPid: process.pid,
         targetDir,
         extractedRootDir: extracted.rootDir,
-        exeName: path.basename(this.opts.execPath) || 'MeloHarbor.exe',
+        exeName: extracted.exeName || path.basename(this.opts.execPath) || 'Aurune.exe',
         bakExePath: `${this.opts.execPath}.bak`,
         oldVersion: oldVer,
         cleanupTempDir: extractTempDir,

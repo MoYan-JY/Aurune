@@ -2105,7 +2105,7 @@ export const ScenePanel: React.FC = () => {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Layers size={14} color="var(--mh-accent)" /> MeloMod 视觉主题沙箱
+                    <Layers size={14} color="var(--mh-accent)" /> Aurune 视觉主题沙箱
                   </div>
                   <span
                     style={{
@@ -2131,7 +2131,7 @@ export const ScenePanel: React.FC = () => {
                       const res = await window.meloharbor.meloModImport();
                       if (res.ok && res.mod) {
                         await refreshMeloMods();
-                        pushToast(`已安全导入 MeloMod 主题包「${res.mod.manifest.name}」`, 'success');
+                        pushToast(`已安全导入视觉主题包「${res.mod.manifest.name}」`, 'success');
                       } else if (res.error && res.error !== '已取消导入') {
                         pushToast(res.error, 'warn');
                       }
@@ -2148,8 +2148,8 @@ export const ScenePanel: React.FC = () => {
                       await refreshMeloMods();
                       pushToast(
                         !meloModSafeMode
-                          ? '已开启 MeloMod 安全模式（暂停加载所有扩展主题）'
-                          : '已关闭安全模式，恢复加载已启用的 MeloMod',
+                          ? '已开启视觉主题安全模式（暂停加载所有扩展主题）'
+                          : '已关闭安全模式，恢复加载已启用的扩展主题',
                         'info'
                       );
                     }}
@@ -2266,7 +2266,7 @@ export const ScenePanel: React.FC = () => {
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
-                      音栈 MeloHarbor {updaterState?.currentDisplayVersion || APP_VERSION}
+                      Aurune {updaterState?.currentDisplayVersion || APP_VERSION}
                     </span>
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
                       {updaterState?.lastCheckedAt
