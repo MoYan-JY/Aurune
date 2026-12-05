@@ -103,10 +103,11 @@ export const ShadowCondenseLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.restore();
 
       if (sampled.translation) {
-        ctx.font = `500 ${Math.round(Math.max(18, mainSize * 0.44))}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+        ctx.font = `500 ${Math.round(Math.max(18, mainSize * 0.42))}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
         ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
         ctx.fillStyle = hexToRgba(ink.primary, 0.86);
-        ctx.fillText(sampled.translation, width * 0.5, height * 0.5 + mainSize * 0.84, width * 0.78);
+        ctx.fillText(sampled.translation, width * 0.5, height * 0.5 + mainSize * 0.98, width * 0.78);
       }
 
       ctx.restore();

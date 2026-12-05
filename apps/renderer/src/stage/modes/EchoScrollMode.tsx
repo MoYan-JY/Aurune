@@ -235,9 +235,11 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
         if (focus > 0.6 && st.settings.visual.showTranslation && line.translation) {
           ctx.filter = 'none';
           ctx.shadowBlur = 0;
-          ctx.font = `400 ${Math.max(13, Math.round(baseFontPx * 0.36))}px "PingFang SC", sans-serif`;
+          const transPx = Math.max(13, Math.round(baseFontPx * 0.34));
+          ctx.font = `400 ${transPx}px "PingFang SC", sans-serif`;
           ctx.fillStyle = hexToRgba(p.themeAccent, 0.86 * focus);
-          ctx.fillText(line.translation, vw / 2, y + wrapped.length * fontPx * 0.64 + 14);
+          const lastLineBottomY = y + ((wrapped.length - 1) / 2) * fontPx * 1.24 + fontPx * 0.56;
+          ctx.fillText(line.translation, vw / 2, lastLineBottomY + transPx * 0.65 + 12, vw * 0.84);
         }
 
         ctx.restore();
@@ -246,13 +248,25 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       ctx.restore();
     };
 
+    let lastStillSig = '';
     const render = (now: number) => {
       rafId = requestAnimationFrame(render);
       if (surface === 'video_export') return;
-      if (qualityTier === 'still' && lastTs > 0) return;
+      if (qualityTier === 'still' && lastTs > 0) {
+        const stNow = usePlayerStore.getState();
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        if (sig === lastStillSig) return;
+        lastStillSig = sig;
+        renderStep((now - startTs) / 1000, 0.016);
+        return;
+      }
       if (now - lastTs < minFrameMs) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
+      if (qualityTier === 'still') {
+        const stNow = usePlayerStore.getState();
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+      }
       renderStep((now - startTs) / 1000, dt);
     };
 

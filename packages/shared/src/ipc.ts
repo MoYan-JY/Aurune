@@ -175,7 +175,7 @@ export interface MeloHarborBridge {
   libraryToggleFavorite: (trackId: string) => Promise<Track | null>;
   libraryUpdateTrackMeta: (trackId: string, patch: TrackMetadataPatch) => Promise<Track | null>;
   libraryEnsureTrackCover: (trackId: string) => Promise<Track | null>;
-  libraryRescanMissingCovers: () => Promise<{ checked: number; extracted: number }>;
+  libraryRescanMissingCovers: () => Promise<{ checked: number; extracted: number; bySource?: Record<string, number> }>;
   libraryRelocateMissing: (searchFolder: string) => Promise<RelocateReport>;
   libraryAddWatchedFolder: (folder: string) => Promise<string[]>;
   libraryRemoveWatchedFolder: (folder: string) => Promise<string[]>;
