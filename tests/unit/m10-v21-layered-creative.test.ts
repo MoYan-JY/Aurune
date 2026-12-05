@@ -307,10 +307,10 @@ describe('M10 v2.1.0 — Dual-Layer Stage Matrix, 5 Visual Originals & 4 Immersi
     }
   });
 
-  it('defaults taskbarWidgetEnabled to true and ships complete permissive Open-Source Notices + GPL-3.0 compliance files', async () => {
+  it('defaults taskbarWidgetEnabled to false and ships complete permissive Open-Source Notices + GPL-3.0 compliance files', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
-    expect(DEFAULT_DESKTOP_SETTINGS.taskbarWidgetEnabled).toBe(true);
+    expect(DEFAULT_DESKTOP_SETTINGS.taskbarWidgetEnabled).toBe(false);
     expect(OPEN_SOURCE_NOTICES.length).toBeGreaterThanOrEqual(20);
     for (const item of OPEN_SOURCE_NOTICES) {
       expect(['MIT', 'Apache-2.0', 'ISC', 'Public Domain']).toContain(item.license);

@@ -2199,9 +2199,8 @@ app.whenReady().then(async () => {
   desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
   hifiCtrl.probe(settings.audio.hifi?.mpvPath || null);
 
-  // Auto-open bottom Windows Taskbar Widget by default after mainWindow finishes loading
-  // (never before mainWindow so Playwright firstWindow() and cold-boot splash stay 100% deterministic!)
-  if (settings.desktop.taskbarWidgetEnabled !== false && mainWindow) {
+  // Open bottom Windows Taskbar Widget only when explicitly enabled by user (defaults OFF)
+  if (settings.desktop.taskbarWidgetEnabled === true && mainWindow) {
     mainWindow.webContents.once('did-finish-load', () => {
       if (!isQuitting) {
         toggleTaskbarWidgetWindow(true);
