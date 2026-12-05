@@ -3,8 +3,11 @@
 
 import React from 'react';
 import ReactDOM from 'react-dom/client';
+import { initBridge } from './bridge/initBridge';
 import './styles/global.css';
 import { App } from './App';
+
+initBridge();
 import { DesktopLyricsApp } from './overlays/DesktopLyricsApp';
 import { MiniCapsuleApp } from './overlays/MiniCapsuleApp';
 import { TaskbarWidgetApp } from './overlays/TaskbarWidgetApp';

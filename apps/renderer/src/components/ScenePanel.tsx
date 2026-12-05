@@ -49,6 +49,7 @@ import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
+import { canInstallPwa, subscribePwaState, triggerPwaInstall } from '../bridge/initBridge';
 
 const FLAVOR_BADGE: Record<InstallFlavor, string> = {
   nsis: 'NSIS 安装版',
@@ -118,6 +119,22 @@ export const ScenePanel: React.FC = () => {
   const open = usePlayerStore((s) => s.scenePanelOpen);
   const setOpen = usePlayerStore((s) => s.setScenePanelOpen);
   const settings = usePlayerStore((s) => s.settings);
+  const capabilities = usePlayerStore((s) => s.capabilities);
+  const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
+  const webSetGatewayUrl = usePlayerStore((s) => s.webSetGatewayUrl);
+  const webRestoreFolderPermissions = usePlayerStore((s) => s.webRestoreFolderPermissions);
+  const isWebRuntime = capabilities.runtime !== 'electron';
+  const [gatewayUrlInput, setGatewayUrlInput] = useState(capabilities.gatewayBaseUrl ?? '');
+  const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
+
+  useEffect(() => {
+    setGatewayUrlInput(capabilities.gatewayBaseUrl ?? '');
+  }, [capabilities.gatewayBaseUrl]);
+
+  useEffect(() => {
+    if (!isWebRuntime) return;
+    return subscribePwaState(() => setPwaInstallable(canInstallPwa()));
+  }, [isWebRuntime]);
   const sleepTimer = usePlayerStore((s) => s.sleepTimer);
   const scenePanelTabRequest = usePlayerStore((s) => s.scenePanelTab);
   const scenePanelFocusAiApiKey = usePlayerStore((s) => s.scenePanelFocusAiApiKey);
@@ -1333,7 +1350,8 @@ export const ScenePanel: React.FC = () => {
                 </div>
               </div>
 
-              {/* Sprint 2 (T2.1): Local FFmpeg & Optional ONNX Models Runtime Card */}
+              {/* Sprint 2 (T2.1): Local FFmpeg & Optional ONNX Models Runtime Card (Desktop only) */}
+              {capabilities.supportsFfmpegExport && (
               <div
                 data-testid="analysis-runtime-card"
                 style={{
@@ -1428,8 +1446,10 @@ export const ScenePanel: React.FC = () => {
                   </div>
                 )}
               </div>
+              )}
 
-              {/* Sprint 2 (T2.4): Optional External MPV WASAPI Exclusive Hi-Fi Mode */}
+              {/* Sprint 2 (T2.4): Optional External MPV WASAPI Exclusive Hi-Fi Mode (Desktop only) */}
+              {capabilities.supportsHiFiMpv && (
               <div
                 data-testid="hifi-wasapi-card"
                 style={{
@@ -1476,6 +1496,7 @@ export const ScenePanel: React.FC = () => {
                   。提示：开启独占直通时，WebAudio 10 段 EQ、分轨人声分离与港湾声景混响将自动旁路以保证母带原样输出。
                 </div>
               </div>
+              )}
             </>
           )}
 
@@ -1483,38 +1504,54 @@ export const ScenePanel: React.FC = () => {
           {tab === 'system' && (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="mh-scene-group-title">Windows 桌面生态</div>
+                <div className="mh-scene-group-title">{isWebRuntime ? '网页端窗口与小窗体验' : 'Windows 桌面生态'}</div>
 
-                <SwitchRow
-                  testId="toggle-taskbar-widget"
-                  title="任务栏歌词"
-                  desc="在屏幕下方任务栏显示滚动歌词小部件"
-                  on={desktop.taskbarWidgetEnabled !== false}
-                  onToggle={() =>
-                    void updateDesktopSettings({ taskbarWidgetEnabled: desktop.taskbarWidgetEnabled === false })
-                  }
-                />
-                <SwitchRow
-                  testId="toggle-desktop-lyrics"
-                  title="桌面悬浮歌词"
-                  desc="在桌面上显示独立的悬浮歌词窗口"
-                  on={desktopLyricsOpen}
-                  onToggle={() => void toggleDesktopLyrics()}
-                />
-                <SwitchRow
-                  testId="toggle-desktop-lyrics-lock"
-                  title="悬浮歌词锁定"
-                  desc="锁定后鼠标可穿透，不再误拖动窗口"
-                  on={desktopLyricsLocked}
-                  onToggle={() => void toggleDesktopLyricsLock()}
-                />
-                <SwitchRow
-                  testId="toggle-mini-capsule"
-                  title="迷你悬浮胶囊窗"
-                  desc="收起为超窄胶囊条，常驻桌面角落"
-                  on={miniCapsuleOpen}
-                  onToggle={() => void toggleMiniCapsule()}
-                />
+                {capabilities.supportsTaskbarWidget && (
+                  <SwitchRow
+                    testId="toggle-taskbar-widget"
+                    title="任务栏歌词"
+                    desc="在屏幕下方任务栏显示滚动歌词小部件"
+                    on={desktop.taskbarWidgetEnabled !== false}
+                    onToggle={() =>
+                      void updateDesktopSettings({ taskbarWidgetEnabled: desktop.taskbarWidgetEnabled === false })
+                    }
+                  />
+                )}
+                {(capabilities.supportsNativeLyricsWindow || capabilities.supportsDocumentPiP) && (
+                  <SwitchRow
+                    testId="toggle-desktop-lyrics"
+                    title={isWebRuntime ? '置顶悬浮画中画歌词' : '桌面悬浮歌词'}
+                    desc={
+                      isWebRuntime
+                        ? '基于 Chrome/Edge Document PiP 在桌面任意窗口上方置顶显示双语歌词'
+                        : '在桌面上显示独立的悬浮歌词窗口'
+                    }
+                    on={desktopLyricsOpen}
+                    onToggle={() => void toggleDesktopLyrics()}
+                  />
+                )}
+                {capabilities.supportsNativeLyricsWindow && (
+                  <SwitchRow
+                    testId="toggle-desktop-lyrics-lock"
+                    title="悬浮歌词锁定"
+                    desc="锁定后鼠标可穿透，不再误拖动窗口"
+                    on={desktopLyricsLocked}
+                    onToggle={() => void toggleDesktopLyricsLock()}
+                  />
+                )}
+                {(capabilities.supportsNativeLyricsWindow || capabilities.supportsDocumentPiP) && (
+                  <SwitchRow
+                    testId="toggle-mini-capsule"
+                    title={isWebRuntime ? '置顶迷你胶囊窗 (PiP)' : '迷你悬浮胶囊窗'}
+                    desc={
+                      isWebRuntime
+                        ? '基于浏览器 Document PiP 的独立置顶迷你播放控制条'
+                        : '收起为超窄胶囊条，常驻桌面角落'
+                    }
+                    on={miniCapsuleOpen}
+                    onToggle={() => void toggleMiniCapsule()}
+                  />
+                )}
                 <SwitchRow
                   testId="toggle-perf-hud"
                   title="性能诊断浮层"
@@ -1523,39 +1560,45 @@ export const ScenePanel: React.FC = () => {
                   onToggle={() => setPerfHudOpen(!perfHudOpen)}
                 />
 
-                <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
-                  <span style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <span>桌面悬浮歌词字号</span>
-                    <span>{desktop.desktopLyricsFontSize}px</span>
-                  </span>
-                  <input
-                    data-testid="desktop-lyric-size-slider"
-                    className="mh-slider"
-                    type="range"
-                    min={22}
-                    max={76}
-                    step={2}
-                    value={desktop.desktopLyricsFontSize}
-                    onChange={(e) =>
-                      void updateDesktopSettings({ desktopLyricsFontSize: Number(e.target.value) })
-                    }
-                  />
-                </label>
+                {capabilities.supportsNativeLyricsWindow && (
+                  <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
+                    <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>桌面悬浮歌词字号</span>
+                      <span>{desktop.desktopLyricsFontSize}px</span>
+                    </span>
+                    <input
+                      data-testid="desktop-lyric-size-slider"
+                      className="mh-slider"
+                      type="range"
+                      min={22}
+                      max={76}
+                      step={2}
+                      value={desktop.desktopLyricsFontSize}
+                      onChange={(e) =>
+                        void updateDesktopSettings({ desktopLyricsFontSize: Number(e.target.value) })
+                      }
+                    />
+                  </label>
+                )}
 
-                <SwitchRow
-                  title="最小化到托盘"
-                  desc="关闭主窗口时继续在后台播放"
-                  on={desktop.closeToTray}
-                  onToggle={() => void updateDesktopSettings({ closeToTray: !desktop.closeToTray })}
-                />
-                <SwitchRow
-                  title="全局媒体键与快捷键"
-                  desc="Ctrl+Alt+L 切换歌词 · Ctrl+Alt+W 切壁纸"
-                  on={desktop.globalHotkeysEnabled}
-                  onToggle={() =>
-                    void updateDesktopSettings({ globalHotkeysEnabled: !desktop.globalHotkeysEnabled })
-                  }
-                />
+                {!isWebRuntime && (
+                  <>
+                    <SwitchRow
+                      title="最小化到托盘"
+                      desc="关闭主窗口时继续在后台播放"
+                      on={desktop.closeToTray}
+                      onToggle={() => void updateDesktopSettings({ closeToTray: !desktop.closeToTray })}
+                    />
+                    <SwitchRow
+                      title="全局媒体键与快捷键"
+                      desc="Ctrl+Alt+L 切换歌词 · Ctrl+Alt+W 切壁纸"
+                      on={desktop.globalHotkeysEnabled}
+                      onToggle={() =>
+                        void updateDesktopSettings({ globalHotkeysEnabled: !desktop.globalHotkeysEnabled })
+                      }
+                    />
+                  </>
+                )}
                 <SwitchRow
                   title="优先本地无损"
                   desc="在线曲目自动匹配本地 FLAC/WAV 母带文件"
@@ -1564,19 +1607,22 @@ export const ScenePanel: React.FC = () => {
                     void updateDesktopSettings({ preferredLocalLossless: !desktop.preferredLocalLossless })
                   }
                 />
-                <SwitchRow
-                  testId="toggle-cross-source-fallback"
-                  title="跨平台补全完整版"
-                  desc="试听/无版权时自动匹配已授权平台（仅传公开歌名）"
-                  on={desktop.crossSourceFallbackEnabled !== false}
-                  onToggle={() =>
-                    void updateDesktopSettings({
-                      crossSourceFallbackEnabled: desktop.crossSourceFallbackEnabled === false,
-                    })
-                  }
-                />
+                {capabilities.supportsProviders && (
+                  <SwitchRow
+                    testId="toggle-cross-source-fallback"
+                    title="跨平台补全完整版"
+                    desc="试听/无版权时自动匹配已授权平台（仅传公开歌名）"
+                    on={desktop.crossSourceFallbackEnabled !== false}
+                    onToggle={() =>
+                      void updateDesktopSettings({
+                        crossSourceFallbackEnabled: desktop.crossSourceFallbackEnabled === false,
+                      })
+                    }
+                  />
+                )}
               </div>
 
+              {!isWebRuntime && (
               <div>
                 <div className="mh-scene-group-title">性能与渲染</div>
                 <SwitchRow
@@ -1603,8 +1649,10 @@ export const ScenePanel: React.FC = () => {
                   <RefreshCw size={13} /> 立即重启应用以应用显卡设置
                 </button>
               </div>
+              )}
 
-              {/* T3.1 Windows Dynamic Lyrics Wallpaper Mode (Win10 Classic + Win11 24H2) */}
+              {/* T3.1 Windows Dynamic Lyrics Wallpaper Mode (Desktop Win10/11 only) */}
+              {capabilities.supportsWinWallpaper && (
               <div
                 data-testid="wallpaper-mode-card"
                 style={{
@@ -1747,8 +1795,10 @@ export const ScenePanel: React.FC = () => {
                     : '设为 Windows 动态歌词壁纸'}
                 </button>
               </div>
+              )}
 
               {/* T3.3 Open Stage Gateway (OBS Transparent Source + LAN Mobile Remote + AI Copilot 3.0) */}
+              {!isWebRuntime && (
               <div
                 data-testid="stage-gateway-card"
                 style={{
@@ -1899,6 +1949,7 @@ export const ScenePanel: React.FC = () => {
                   </div>
                 )}
               </div>
+              )}
 
               <div
                 ref={aiConfigSectionRef}
@@ -2220,7 +2271,8 @@ export const ScenePanel: React.FC = () => {
                 </button>
               </div>
 
-              {/* Version & Online Auto-Update Card (Full MeloUpdater controls unified in Settings) */}
+              {/* Version & Online Auto-Update Card (Desktop) OR Web/PWA Host Card (Web) */}
+              {capabilities.supportsDesktopUpdater ? (
               <div
                 data-testid="me-updater-card"
                 style={{
@@ -2440,6 +2492,142 @@ export const ScenePanel: React.FC = () => {
                   </div>
                 </div>
               </div>
+              ) : (
+              <div
+                data-testid="web-host-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldCheck size={14} color="var(--mh-accent)" />
+                    Aurune 网页版 · PWA &amp; 可选伴生网关
+                  </div>
+                  <span
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                      color: 'var(--mh-accent-soft)',
+                    }}
+                  >
+                    {capabilities.runtime === 'web_gateway' ? '伴生网关增强' : '纯静态 PWA'}
+                  </span>
+                </div>
+
+                <div
+                  data-testid="about-version-card"
+                  style={{
+                    padding: '13px 15px',
+                    borderRadius: 14,
+                    background: 'rgba(255,255,255,0.045)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 9,
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
+                      Aurune {APP_VERSION} · HTML / PWA
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>IndexedDB 本地持久化</span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
+                    版权归属：青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。本地曲库、个人资料与视觉调参均仅存于您的浏览器本地 IndexedDB，绝不上传第三方服务器。
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      data-testid="web-settings-download-desktop-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 12, flex: 1, minWidth: 160 }}
+                      onClick={() =>
+                        void window.meloharbor.openExternalUrl('https://github.com/MoYan-JY/Aurune/releases/latest')
+                      }
+                    >
+                      <Download size={13} /> 下载 Windows 完整版
+                    </button>
+                    {pwaInstallable && (
+                      <button
+                        type="button"
+                        data-testid="web-settings-install-pwa-btn"
+                        className="mh-btn"
+                        style={{ fontSize: 12 }}
+                        onClick={() => void triggerPwaInstall()}
+                      >
+                        <Smartphone size={13} color="var(--mh-accent)" /> 安装为桌面 PWA 应用
+                      </button>
+                    )}
+                    {capabilities.supportsFileSystemAccess && (
+                      <button
+                        type="button"
+                        data-testid="web-settings-restore-folders-btn"
+                        className="mh-btn"
+                        style={{ fontSize: 12 }}
+                        onClick={() => void webRestoreFolderPermissions()}
+                      >
+                        <FolderOpen size={13} color="var(--mh-accent)" /> 恢复本地目录授权
+                        {webPendingFolderCount > 0 ? ` (${webPendingFolderCount})` : ''}
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    style={{
+                      borderTop: '1px solid rgba(255,255,255,0.08)',
+                      paddingTop: 9,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <div style={{ fontSize: 11.5, color: '#f7f4ee', fontWeight: 500 }}>
+                      可选自托管伴生网关（解锁四大平台扫码登录）
+                    </div>
+                    <div style={{ fontSize: 10.5, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
+                      留空即以零服务端纯静态模式运行；若已通过 <code>docker-compose.web.yml</code> 自托管伴生网关，填入地址即可解锁网易云/QQ/酷狗/汽水聚合扫码。
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <input
+                        data-testid="web-gateway-url-input"
+                        type="url"
+                        value={gatewayUrlInput}
+                        onChange={(e) => setGatewayUrlInput(e.target.value)}
+                        placeholder="例如 https://aurune-gw.example.com"
+                        style={{
+                          flex: 1,
+                          padding: '6px 9px',
+                          borderRadius: 9,
+                          background: 'rgba(0,0,0,0.34)',
+                          border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                          color: '#fffdf8',
+                          fontSize: 11.5,
+                        }}
+                      />
+                      <button
+                        type="button"
+                        data-testid="web-gateway-save-btn"
+                        className="mh-btn"
+                        style={{ fontSize: 11.5, padding: '5px 12px' }}
+                        onClick={() => void webSetGatewayUrl(gatewayUrlInput)}
+                      >
+                        应用
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              )}
 
               {/* Open-Source Licenses & Attribution (Bottom of Settings) */}
               <OpenSourceNoticesCard />

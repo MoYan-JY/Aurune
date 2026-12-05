@@ -1,0 +1,1094 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
+import type {
+  AcousticProfile,
+  AppSettings,
+  HarborWrappedSummary,
+  ListeningLogSummary,
+  MeloModItem,
+  NavidromeServerConfig,
+  ParsedLyrics,
+  Playlist,
+  QueueItem,
+  QueueOrigin,
+  QueueSnapshot,
+  SceneId,
+  SongNote,
+  Track,
+  TrackBeatGrid,
+  TrackLyricPrefs,
+  TrackMoodTheme,
+  WrappedPeriod,
+} from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import { buildDedupeKey, LibrarySearchIndex } from '@meloharbor/library/browser';
+
+export type WebStoreName =
+  | 'tracks'
+  | 'playlists'
+  | 'playlist_items'
+  | 'queue_items'
+  | 'acoustic_profiles'
+  | 'track_beat_grids'
+  | 'track_lyric_prefs'
+  | 'track_themes'
+  | 'song_notes'
+  | 'play_history'
+  | 'kv_settings'
+  | 'file_handles'
+  | 'blobs';
+
+const ALL_STORES: readonly { name: WebStoreName; keyPath: string }[] = [
+  { name: 'tracks', keyPath: 'trackId' },
+  { name: 'playlists', keyPath: 'playlistId' },
+  { name: 'playlist_items', keyPath: 'id' },
+  { name: 'queue_items', keyPath: 'queueItemId' },
+  { name: 'acoustic_profiles', keyPath: 'trackId' },
+  { name: 'track_beat_grids', keyPath: 'trackId' },
+  { name: 'track_lyric_prefs', keyPath: 'trackId' },
+  { name: 'track_themes', keyPath: 'trackId' },
+  { name: 'song_notes', keyPath: 'noteId' },
+  { name: 'play_history', keyPath: 'id' },
+  { name: 'kv_settings', keyPath: 'key' },
+  { name: 'file_handles', keyPath: 'key' },
+  { name: 'blobs', keyPath: 'key' },
+];
+
+export interface PlaylistItemRow {
+  id: string;
+  playlistId: string;
+  trackId: string;
+  position: number;
+  addedAt: string;
+}
+
+export interface PlayHistoryRow {
+  id: string;
+  trackId: string;
+  sceneUsed: SceneId;
+  listenedMs: number;
+  playedAt: string;
+}
+
+export interface StoredFileHandleRecord {
+  key: string;
+  kind: 'file' | 'directory';
+  name: string;
+  handle: unknown; // FileSystemFileHandle | FileSystemDirectoryHandle
+  parentKey?: string;
+  relativePath?: string;
+  addedAt: string;
+}
+
+export interface StoredBlobRecord {
+  key: string;
+  mimeType: string;
+  blob: Blob | Uint8Array;
+  updatedAt: string;
+}
+
+function deepMerge<T extends Record<string, unknown>>(base: T, patch: Record<string, unknown>): T {
+  const out: Record<string, unknown> = { ...base };
+  for (const [k, v] of Object.entries(patch)) {
+    if (v === undefined) continue;
+    const prev = out[k];
+    if (
+      v &&
+      typeof v === 'object' &&
+      !Array.isArray(v) &&
+      prev &&
+      typeof prev === 'object' &&
+      !Array.isArray(prev)
+    ) {
+      out[k] = deepMerge(prev as Record<string, unknown>, v as Record<string, unknown>);
+    } else {
+      out[k] = v;
+    }
+  }
+  return out as T;
+}
+
+function uid(prefix: string): string {
+  const raw =
+    typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 14)
+      : `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}_${raw}`;
+}
+
+/**
+ * Browser IndexedDB full-schema database mirroring desktop SQLite `meloharbor.db`.
+ * Automatically falls back to an in-memory store when `indexedDB` is unavailable (e.g. Node unit tests).
+ */
+export class WebDatabase {
+  private readonly dbName: string;
+  private idb: IDBDatabase | null = null;
+  private readyPromise: Promise<void> | null = null;
+  private readonly mem = new Map<WebStoreName, Map<string, unknown>>();
+  private queueEpoch = 1;
+
+  // In-memory hot caches hydrated at init() so sync AiDjStorePort queries stay O(1)
+  private tracksCache = new Map<string, Track>();
+  private acousticCache = new Map<string, AcousticProfile>();
+  private beatGridCache = new Map<string, TrackBeatGrid>();
+  private queueCache: QueueItem[] = [];
+  private currentQueueItemId: string | null = null;
+
+  constructor(dbName = 'aurune-web-db') {
+    this.dbName = dbName;
+    for (const s of ALL_STORES) {
+      this.mem.set(s.name, new Map());
+    }
+  }
+
+  public async init(): Promise<void> {
+    if (this.readyPromise) return this.readyPromise;
+    this.readyPromise = this.openAndHydrate();
+    return this.readyPromise;
+  }
+
+  private async openAndHydrate(): Promise<void> {
+    if (typeof indexedDB !== 'undefined') {
+      try {
+        this.idb = await new Promise<IDBDatabase>((resolve, reject) => {
+          const req = indexedDB.open(this.dbName, 1);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            for (const s of ALL_STORES) {
+              if (!db.objectStoreNames.contains(s.name)) {
+                db.createObjectStore(s.name, { keyPath: s.keyPath });
+              }
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
+        });
+      } catch {
+        this.idb = null;
+      }
+    }
+
+    // Hydrate hot caches
+    const [tracks, acoustics, beatGrids, queueItems, qMeta] = await Promise.all([
+      this.getAll<Track>('tracks'),
+      this.getAll<AcousticProfile>('acoustic_profiles'),
+      this.getAll<TrackBeatGrid>('track_beat_grids'),
+      this.getAll<QueueItem>('queue_items'),
+      this.getKv<{ currentQueueItemId: string | null; queueEpoch: number }>('queue_meta'),
+    ]);
+    this.tracksCache = new Map(tracks.map((t) => [t.trackId, t]));
+    this.acousticCache = new Map(acoustics.map((a) => [a.trackId, a]));
+    this.beatGridCache = new Map(beatGrids.map((b) => [b.trackId, b]));
+    this.queueCache = queueItems.sort((a, b) => a.position - b.position);
+    if (qMeta) {
+      this.currentQueueItemId = qMeta.currentQueueItemId ?? null;
+      this.queueEpoch = qMeta.queueEpoch || 1;
+    }
+  }
+
+  // ---- Low-level IDB / Memory primitives ----
+
+  private async putRow<T extends Record<string, unknown>>(store: WebStoreName, value: T): Promise<void> {
+    const keyPath = ALL_STORES.find((s) => s.name === store)!.keyPath;
+    const key = String(value[keyPath]);
+    this.mem.get(store)!.set(key, value);
+    if (!this.idb) return;
+    await new Promise<void>((resolve, reject) => {
+      const tx = this.idb!.transaction(store, 'readwrite');
+      tx.objectStore(store).put(value);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB put failed on ${store}`));
+    });
+  }
+
+  private async getRow<T>(store: WebStoreName, key: string): Promise<T | null> {
+    if (!this.idb) {
+      return (this.mem.get(store)!.get(key) as T | undefined) ?? null;
+    }
+    return new Promise<T | null>((resolve, reject) => {
+      const tx = this.idb!.transaction(store, 'readonly');
+      const req = tx.objectStore(store).get(key);
+      req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
+      req.onerror = () => reject(req.error ?? new Error(`IDB get failed on ${store}`));
+    });
+  }
+
+  private async deleteRow(store: WebStoreName, key: string): Promise<void> {
+    this.mem.get(store)!.delete(key);
+    if (!this.idb) return;
+    await new Promise<void>((resolve, reject) => {
+      const tx = this.idb!.transaction(store, 'readwrite');
+      tx.objectStore(store).delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB delete failed on ${store}`));
+    });
+  }
+
+  private async clearStore(store: WebStoreName): Promise<void> {
+    this.mem.get(store)!.clear();
+    if (!this.idb) return;
+    await new Promise<void>((resolve, reject) => {
+      const tx = this.idb!.transaction(store, 'readwrite');
+      tx.objectStore(store).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error ?? new Error(`IDB clear failed on ${store}`));
+    });
+  }
+
+  private async getAll<T>(store: WebStoreName): Promise<T[]> {
+    if (!this.idb) {
+      return Array.from(this.mem.get(store)!.values()) as T[];
+    }
+    return new Promise<T[]>((resolve, reject) => {
+      const tx = this.idb!.transaction(store, 'readonly');
+      const req = tx.objectStore(store).getAll();
+      req.onsuccess = () => resolve((req.result as T[]) ?? []);
+      req.onerror = () => reject(req.error ?? new Error(`IDB getAll failed on ${store}`));
+    });
+  }
+
+  // ---- KV Settings ----
+
+  public async getKv<T>(key: string): Promise<T | null> {
+    const row = await this.getRow<{ key: string; value: T }>('kv_settings', key);
+    return row ? row.value : null;
+  }
+
+  public async setKv<T>(key: string, value: T): Promise<void> {
+    await this.putRow('kv_settings', { key, value });
+  }
+
+  public async deleteKv(key: string): Promise<void> {
+    await this.deleteRow('kv_settings', key);
+  }
+
+  public async getSettings(): Promise<AppSettings> {
+    const saved = await this.getKv<Partial<AppSettings>>('app_settings');
+    if (!saved) return structuredClone(DEFAULT_APP_SETTINGS);
+    return deepMerge(
+      structuredClone(DEFAULT_APP_SETTINGS) as unknown as Record<string, unknown>,
+      saved as unknown as Record<string, unknown>
+    ) as unknown as AppSettings;
+  }
+
+  public async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+    const current = await this.getSettings();
+    const merged = deepMerge(
+      current as unknown as Record<string, unknown>,
+      patch as unknown as Record<string, unknown>
+    ) as unknown as AppSettings;
+    await this.setKv('app_settings', merged);
+    return merged;
+  }
+
+  // ---- Blobs & File Handles ----
+
+  public async putBlob(key: string, blob: Blob | Uint8Array, mimeType?: string): Promise<void> {
+    const type = mimeType || (typeof Blob !== 'undefined' && blob instanceof Blob ? blob.type : 'application/octet-stream');
+    await this.putRow('blobs', {
+      key,
+      mimeType: type,
+      blob,
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  public async getBlob(key: string): Promise<StoredBlobRecord | null> {
+    return this.getRow<StoredBlobRecord>('blobs', key);
+  }
+
+  public async deleteBlob(key: string): Promise<void> {
+    await this.deleteRow('blobs', key);
+  }
+
+  public async putHandle(rec: StoredFileHandleRecord): Promise<void> {
+    await this.putRow('file_handles', rec as unknown as Record<string, unknown>);
+  }
+
+  public async getHandle(key: string): Promise<StoredFileHandleRecord | null> {
+    return this.getRow<StoredFileHandleRecord>('file_handles', key);
+  }
+
+  public async listHandles(kind?: 'file' | 'directory'): Promise<StoredFileHandleRecord[]> {
+    const all = await this.getAll<StoredFileHandleRecord>('file_handles');
+    return kind ? all.filter((h) => h.kind === kind) : all;
+  }
+
+  public async deleteHandle(key: string): Promise<void> {
+    await this.deleteRow('file_handles', key);
+  }
+
+  // ---- Tracks ----
+
+  public getAllTracksSync(): Track[] {
+    return Array.from(this.tracksCache.values());
+  }
+
+  public getTrackByIdSync(trackId: string): Track | null {
+    return this.tracksCache.get(trackId) ?? null;
+  }
+
+  public async upsertTrack(track: Track): Promise<Track> {
+    const normalized: Track = {
+      ...track,
+      dedupeKey: track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs),
+    };
+    this.tracksCache.set(normalized.trackId, normalized);
+    await this.putRow('tracks', normalized as unknown as Record<string, unknown>);
+    return normalized;
+  }
+
+  public async getTrackById(trackId: string): Promise<Track | null> {
+    const cached = this.tracksCache.get(trackId);
+    if (cached) return cached;
+    const row = await this.getRow<Track>('tracks', trackId);
+    if (row) this.tracksCache.set(row.trackId, row);
+    return row;
+  }
+
+  public async listTracks(query?: {
+    search?: string;
+    source?: string;
+    favoriteOnly?: boolean;
+    folder?: string;
+    album?: string;
+    artist?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ tracks: Track[]; total: number }> {
+    let list = Array.from(this.tracksCache.values());
+    if (query?.source && query.source !== 'all') {
+      list = list.filter((t) => t.source === query.source);
+    }
+    if (query?.favoriteOnly) {
+      list = list.filter((t) => t.isFavorite);
+    }
+    if (query?.folder) {
+      list = list.filter((t) => (t.folderPath ?? '') === query.folder);
+    }
+    if (query?.album) {
+      list = list.filter((t) => t.album === query.album);
+    }
+    if (query?.artist) {
+      list = list.filter((t) => t.artist === query.artist);
+    }
+    if (query?.search?.trim()) {
+      const idx = new LibrarySearchIndex();
+      list = idx.filter(list, query.search.trim());
+    } else {
+      list.sort((a, b) => b.addedAt.localeCompare(a.addedAt));
+    }
+    const total = list.length;
+    const offset = Math.max(0, query?.offset ?? 0);
+    const limit = query?.limit && query.limit > 0 ? query.limit : total;
+    return { tracks: list.slice(offset, offset + limit), total };
+  }
+
+  public async deleteTrack(trackId: string): Promise<void> {
+    this.tracksCache.delete(trackId);
+    this.acousticCache.delete(trackId);
+    this.beatGridCache.delete(trackId);
+    await Promise.all([
+      this.deleteRow('tracks', trackId),
+      this.deleteRow('acoustic_profiles', trackId),
+      this.deleteRow('track_beat_grids', trackId),
+      this.deleteRow('track_lyric_prefs', trackId),
+      this.deleteRow('track_themes', trackId),
+      this.deleteKv(`lyric_cache:${trackId}`),
+    ]);
+    // Remove from playlists, queue, notes
+    const [pItems, notes] = await Promise.all([
+      this.getAll<PlaylistItemRow>('playlist_items'),
+      this.getAll<SongNote>('song_notes'),
+    ]);
+    for (const pi of pItems) {
+      if (pi.trackId === trackId) await this.deleteRow('playlist_items', pi.id);
+    }
+    for (const n of notes) {
+      if (n.trackId === trackId) await this.deleteRow('song_notes', n.noteId);
+    }
+    const remainingQ = this.queueCache.filter((q) => q.trackId !== trackId);
+    if (remainingQ.length !== this.queueCache.length) {
+      await this.replaceQueueItems(remainingQ);
+    }
+  }
+
+  public async toggleFavorite(trackId: string): Promise<Track | null> {
+    const t = await this.getTrackById(trackId);
+    if (!t) return null;
+    const next: Track = { ...t, isFavorite: !t.isFavorite };
+    await this.upsertTrack(next);
+    return next;
+  }
+
+  public async updateTrackMeta(
+    trackId: string,
+    patch: { title?: string; artist?: string; album?: string; coverCacheKey?: string | null; lyricRef?: string | null }
+  ): Promise<Track | null> {
+    const t = await this.getTrackById(trackId);
+    if (!t) return null;
+    const next: Track = {
+      ...t,
+      title: patch.title !== undefined ? patch.title : t.title,
+      artist: patch.artist !== undefined ? patch.artist : t.artist,
+      album: patch.album !== undefined ? patch.album : t.album,
+      coverCacheKey: patch.coverCacheKey !== undefined ? patch.coverCacheKey : t.coverCacheKey,
+      lyricRef: patch.lyricRef !== undefined ? patch.lyricRef : t.lyricRef,
+    };
+    next.dedupeKey = buildDedupeKey(next.title, next.artist, next.durationMs);
+    await this.upsertTrack(next);
+    return next;
+  }
+
+  public async purgeTracksBySource(source: Track['source']): Promise<{ purgedPlaylists: number; purgedTracks: number }> {
+    const toRemove = Array.from(this.tracksCache.values()).filter((t) => t.source === source);
+    for (const t of toRemove) {
+      await this.deleteTrack(t.trackId);
+    }
+    const pls = (await this.getAll<Playlist>('playlists')).filter((p) => p.provider === source);
+    for (const p of pls) {
+      await this.deletePlaylist(p.playlistId);
+    }
+    return { purgedPlaylists: pls.length, purgedTracks: toRemove.length };
+  }
+
+  // ---- Playlists ----
+
+  public async listPlaylists(): Promise<Playlist[]> {
+    const [pls, items] = await Promise.all([
+      this.getAll<Playlist>('playlists'),
+      this.getAll<PlaylistItemRow>('playlist_items'),
+    ]);
+    const counts = new Map<string, number>();
+    for (const item of items) {
+      counts.set(item.playlistId, (counts.get(item.playlistId) ?? 0) + 1);
+    }
+    return pls
+      .map((p) => ({ ...p, trackCount: counts.get(p.playlistId) ?? p.trackCount ?? 0 }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  public async createPlaylist(
+    name: string,
+    coverOverride: string | null = null,
+    opts?: { kind?: Playlist['kind']; provider?: Playlist['provider']; providerPlaylistId?: string | null; playlistId?: string }
+  ): Promise<Playlist> {
+    const pl: Playlist = {
+      playlistId: opts?.playlistId ?? uid('pl'),
+      kind: opts?.kind ?? 'custom',
+      provider: opts?.provider ?? 'local',
+      providerPlaylistId: opts?.providerPlaylistId ?? null,
+      name: name.trim() || '新建歌单',
+      coverOverride,
+      isPrivate: false,
+      trackCount: 0,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.putRow('playlists', pl as unknown as Record<string, unknown>);
+    return pl;
+  }
+
+  public async renamePlaylist(playlistId: string, name: string): Promise<Playlist | null> {
+    const existing = await this.getRow<Playlist>('playlists', playlistId);
+    if (!existing) return null;
+    const next: Playlist = { ...existing, name: name.trim() || existing.name, updatedAt: new Date().toISOString() };
+    await this.putRow('playlists', next as unknown as Record<string, unknown>);
+    return next;
+  }
+
+  public async deletePlaylist(playlistId: string): Promise<void> {
+    await this.deleteRow('playlists', playlistId);
+    const items = await this.getAll<PlaylistItemRow>('playlist_items');
+    for (const item of items) {
+      if (item.playlistId === playlistId) {
+        await this.deleteRow('playlist_items', item.id);
+      }
+    }
+  }
+
+  public async getPlaylistTracks(playlistId: string): Promise<Track[]> {
+    const items = (await this.getAll<PlaylistItemRow>('playlist_items'))
+      .filter((i) => i.playlistId === playlistId)
+      .sort((a, b) => a.position - b.position);
+    const out: Track[] = [];
+    for (const item of items) {
+      const t = await this.getTrackById(item.trackId);
+      if (t) out.push(t);
+    }
+    return out;
+  }
+
+  public async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<void> {
+    const existing = (await this.getAll<PlaylistItemRow>('playlist_items')).filter((i) => i.playlistId === playlistId);
+    let maxPos = existing.reduce((m, x) => Math.max(m, x.position), -1);
+    const existingSet = new Set(existing.map((x) => x.trackId));
+    for (const tid of trackIds) {
+      if (existingSet.has(tid)) continue;
+      maxPos += 1;
+      await this.putRow('playlist_items', {
+        id: `${playlistId}:${tid}`,
+        playlistId,
+        trackId: tid,
+        position: maxPos,
+        addedAt: new Date().toISOString(),
+      });
+      existingSet.add(tid);
+    }
+    const pl = await this.getRow<Playlist>('playlists', playlistId);
+    if (pl) {
+      await this.putRow('playlists', { ...pl, trackCount: existingSet.size, updatedAt: new Date().toISOString() });
+    }
+  }
+
+  public async removeTrackFromPlaylist(playlistId: string, trackId: string): Promise<void> {
+    await this.deleteRow('playlist_items', `${playlistId}:${trackId}`);
+    const remaining = (await this.getAll<PlaylistItemRow>('playlist_items')).filter((i) => i.playlistId === playlistId);
+    const pl = await this.getRow<Playlist>('playlists', playlistId);
+    if (pl) {
+      await this.putRow('playlists', { ...pl, trackCount: remaining.length, updatedAt: new Date().toISOString() });
+    }
+  }
+
+  public async reorderPlaylistTracks(playlistId: string, orderedTrackIds: string[]): Promise<void> {
+    for (let i = 0; i < orderedTrackIds.length; i++) {
+      const tid = orderedTrackIds[i];
+      await this.putRow('playlist_items', {
+        id: `${playlistId}:${tid}`,
+        playlistId,
+        trackId: tid,
+        position: i,
+        addedAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  // ---- Queue ----
+
+  public getQueueSnapshotSync(): QueueSnapshot {
+    const items: QueueItem[] = this.queueCache
+      .map((item, idx) => ({
+        ...item,
+        position: idx,
+        track: this.tracksCache.get(item.trackId) ?? item.track,
+      }))
+      .filter((i) => Boolean(i.track));
+    return {
+      queueEpoch: this.queueEpoch,
+      items,
+      currentQueueItemId: this.currentQueueItemId,
+    };
+  }
+
+  private async replaceQueueItems(items: QueueItem[], bumpEpoch = true): Promise<QueueSnapshot> {
+    if (bumpEpoch) this.queueEpoch += 1;
+    this.queueCache = items.map((item, idx) => ({
+      queueItemId: item.queueItemId,
+      trackId: item.trackId,
+      position: idx,
+      origin: item.origin,
+      aiProposalId: item.aiProposalId ?? null,
+    }));
+    if (this.currentQueueItemId && !this.queueCache.some((q) => q.queueItemId === this.currentQueueItemId)) {
+      this.currentQueueItemId = this.queueCache[0]?.queueItemId ?? null;
+    }
+    await this.clearStore('queue_items');
+    for (const item of this.queueCache) {
+      await this.putRow('queue_items', item as unknown as Record<string, unknown>);
+    }
+    await this.setKv('queue_meta', { currentQueueItemId: this.currentQueueItemId, queueEpoch: this.queueEpoch });
+    return this.getQueueSnapshotSync();
+  }
+
+  public async setQueueTracks(
+    trackIds: string[],
+    startTrackId?: string | null,
+    origin: QueueOrigin = 'manual'
+  ): Promise<QueueSnapshot> {
+    const items: QueueItem[] = trackIds.map((tid, idx) => ({
+      queueItemId: uid('q'),
+      trackId: tid,
+      position: idx,
+      origin,
+      aiProposalId: null,
+    }));
+    const startItem = startTrackId ? items.find((i) => i.trackId === startTrackId) : items[0];
+    this.currentQueueItemId = startItem?.queueItemId ?? null;
+    return this.replaceQueueItems(items, true);
+  }
+
+  public async enqueueTracks(
+    trackIds: string[],
+    mode: 'next' | 'end',
+    origin: QueueOrigin = 'manual',
+    aiProposalId: string | null = null,
+    options?: { skipEpochBump?: boolean }
+  ): Promise<QueueSnapshot> {
+    const newItems: QueueItem[] = trackIds.map((tid) => ({
+      queueItemId: uid('q'),
+      trackId: tid,
+      position: 0,
+      origin,
+      aiProposalId,
+    }));
+    const list = [...this.queueCache];
+    if (mode === 'next') {
+      const curIdx = list.findIndex((x) => x.queueItemId === this.currentQueueItemId);
+      const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
+      list.splice(insertAt, 0, ...newItems);
+    } else {
+      list.push(...newItems);
+    }
+    if (!this.currentQueueItemId && list[0]) {
+      this.currentQueueItemId = list[0].queueItemId;
+    }
+    return this.replaceQueueItems(list, !options?.skipEpochBump);
+  }
+
+  public enqueueTracksSync(
+    trackIds: string[],
+    mode: 'next' | 'end',
+    origin: QueueOrigin,
+    aiProposalId: string | null,
+    options?: { skipEpochBump?: boolean }
+  ): QueueSnapshot {
+    const newItems: QueueItem[] = trackIds.map((tid) => ({
+      queueItemId: uid('q'),
+      trackId: tid,
+      position: 0,
+      origin,
+      aiProposalId,
+    }));
+    const list = [...this.queueCache];
+    if (mode === 'next') {
+      const curIdx = list.findIndex((x) => x.queueItemId === this.currentQueueItemId);
+      list.splice(curIdx >= 0 ? curIdx + 1 : 0, 0, ...newItems);
+    } else {
+      list.push(...newItems);
+    }
+    if (!options?.skipEpochBump) this.queueEpoch += 1;
+    this.queueCache = list.map((it, idx) => ({ ...it, position: idx }));
+    void this.replaceQueueItems(this.queueCache, false);
+    return this.getQueueSnapshotSync();
+  }
+
+  public removeQueueItemsByProposalSync(aiProposalId: string): QueueSnapshot {
+    this.queueCache = this.queueCache
+      .filter((x) => x.aiProposalId !== aiProposalId)
+      .map((it, idx) => ({ ...it, position: idx }));
+    void this.replaceQueueItems(this.queueCache, false);
+    return this.getQueueSnapshotSync();
+  }
+
+  public async removeQueueItem(queueItemId: string): Promise<QueueSnapshot> {
+    const next = this.queueCache.filter((q) => q.queueItemId !== queueItemId);
+    return this.replaceQueueItems(next, true);
+  }
+
+  public async reorderQueue(fromIndex: number, toIndex: number): Promise<QueueSnapshot> {
+    const list = [...this.queueCache];
+    if (fromIndex < 0 || fromIndex >= list.length || toIndex < 0 || toIndex >= list.length) {
+      return this.getQueueSnapshotSync();
+    }
+    const [moved] = list.splice(fromIndex, 1);
+    list.splice(toIndex, 0, moved);
+    return this.replaceQueueItems(list, true);
+  }
+
+  public async clearQueue(): Promise<QueueSnapshot> {
+    this.currentQueueItemId = null;
+    return this.replaceQueueItems([], true);
+  }
+
+  public async setCurrentQueueItem(queueItemId: string | null): Promise<QueueSnapshot> {
+    this.currentQueueItemId = queueItemId;
+    await this.setKv('queue_meta', { currentQueueItemId: this.currentQueueItemId, queueEpoch: this.queueEpoch });
+    return this.getQueueSnapshotSync();
+  }
+
+  // ---- Acoustic Profiles & Beat Grids & Lyrics & Themes ----
+
+  public getAcousticProfileSync(trackId: string): AcousticProfile | null {
+    return this.acousticCache.get(trackId) ?? null;
+  }
+
+  public listAllAcousticProfilesSync(): Map<string, AcousticProfile> {
+    return new Map(this.acousticCache);
+  }
+
+  public async saveAcousticProfile(profile: AcousticProfile): Promise<void> {
+    this.acousticCache.set(profile.trackId, profile);
+    await this.putRow('acoustic_profiles', profile as unknown as Record<string, unknown>);
+  }
+
+  public getBeatGridSync(trackId: string): TrackBeatGrid | null {
+    return this.beatGridCache.get(trackId) ?? null;
+  }
+
+  public listAllBeatGridsSync(): Map<string, TrackBeatGrid> {
+    return new Map(this.beatGridCache);
+  }
+
+  public async saveBeatGrid(grid: TrackBeatGrid): Promise<void> {
+    this.beatGridCache.set(grid.trackId, grid);
+    await this.putRow('track_beat_grids', grid as unknown as Record<string, unknown>);
+  }
+
+  public async getLyricPrefs(trackId: string): Promise<TrackLyricPrefs | null> {
+    return this.getRow<TrackLyricPrefs>('track_lyric_prefs', trackId);
+  }
+
+  public async saveLyricPrefs(
+    trackId: string,
+    patch: { offsetMs?: number; preferredSource?: string | null }
+  ): Promise<TrackLyricPrefs> {
+    const prev = await this.getLyricPrefs(trackId);
+    const next: TrackLyricPrefs = {
+      trackId,
+      offsetMs: patch.offsetMs !== undefined ? patch.offsetMs : prev?.offsetMs ?? 0,
+      preferredSource: patch.preferredSource !== undefined ? patch.preferredSource : prev?.preferredSource ?? null,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.putRow('track_lyric_prefs', next as unknown as Record<string, unknown>);
+    return next;
+  }
+
+  public async getCachedLyrics(trackId: string): Promise<ParsedLyrics | null> {
+    return this.getKv<ParsedLyrics>(`lyric_cache:${trackId}`);
+  }
+
+  public async saveCachedLyrics(trackId: string, lyrics: ParsedLyrics): Promise<void> {
+    await this.setKv(`lyric_cache:${trackId}`, lyrics);
+  }
+
+  public async getTrackTheme(trackId: string): Promise<TrackMoodTheme | null> {
+    return this.getRow<TrackMoodTheme>('track_themes', trackId);
+  }
+
+  public async saveTrackTheme(theme: TrackMoodTheme): Promise<void> {
+    await this.putRow('track_themes', theme as unknown as Record<string, unknown>);
+  }
+
+  // ---- Song Notes ----
+
+  public async listSongNotes(trackId?: string): Promise<SongNote[]> {
+    const all = await this.getAll<SongNote>('song_notes');
+    const filtered = trackId ? all.filter((n) => n.trackId === trackId) : all;
+    return filtered
+      .map((n) => {
+        const t = this.tracksCache.get(n.trackId);
+        return {
+          ...n,
+          trackTitle: t?.title ?? n.trackTitle ?? '未知曲目',
+          trackArtist: t?.artist ?? n.trackArtist ?? 'Aurune',
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  public async addSongNote(params: {
+    trackId: string;
+    timestampSec: number;
+    lyricExcerpt: string;
+    content: string;
+    moodTag?: string | null;
+  }): Promise<SongNote> {
+    const now = new Date().toISOString();
+    const t = this.tracksCache.get(params.trackId);
+    const note: SongNote = {
+      noteId: uid('note'),
+      trackId: params.trackId,
+      timestampSec: Math.max(0, Number(params.timestampSec || 0)),
+      lyricExcerpt: String(params.lyricExcerpt || '').trim(),
+      content: String(params.content || '').trim(),
+      moodTag: params.moodTag ?? null,
+      createdAt: now,
+      updatedAt: now,
+      trackTitle: t?.title ?? '未知曲目',
+      trackArtist: t?.artist ?? 'Aurune',
+    };
+    await this.putRow('song_notes', note as unknown as Record<string, unknown>);
+    return note;
+  }
+
+  public async updateSongNote(
+    noteId: string,
+    patch: { content?: string; moodTag?: string | null }
+  ): Promise<SongNote | null> {
+    const existing = await this.getRow<SongNote>('song_notes', noteId);
+    if (!existing) return null;
+    const next: SongNote = {
+      ...existing,
+      content: patch.content !== undefined ? patch.content.trim() : existing.content,
+      moodTag: patch.moodTag !== undefined ? patch.moodTag : existing.moodTag,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.putRow('song_notes', next as unknown as Record<string, unknown>);
+    return next;
+  }
+
+  public async deleteSongNote(noteId: string): Promise<void> {
+    await this.deleteRow('song_notes', noteId);
+  }
+
+  public async exportSongNotesMarkdown(trackId?: string): Promise<string> {
+    const notes = await this.listSongNotes(trackId);
+    const fmtTs = (sec: number) => {
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    };
+    const lines: string[] = [
+      '# Aurune · 私密听歌日记',
+      '',
+      `> 导出时间：${new Date().toISOString().slice(0, 19).replace('T', ' ')} · 共 ${notes.length} 条批注`,
+      '',
+    ];
+    for (const n of notes) {
+      lines.push(`## 《${n.trackTitle || '未知曲目'}》 — ${n.trackArtist || 'Aurune'}`);
+      lines.push('');
+      lines.push(`### [${fmtTs(n.timestampSec)}] ${n.moodTag ? `\`${n.moodTag}\`` : ''}`.trim());
+      if (n.lyricExcerpt) lines.push(`> ${n.lyricExcerpt}`);
+      lines.push('');
+      lines.push(n.content);
+      lines.push('');
+      lines.push(`_${n.createdAt.slice(0, 16).replace('T', ' ')}_`);
+      lines.push('');
+    }
+    return lines.join('\n');
+  }
+
+  // ---- Play History & Harbor Wrapped ----
+
+  public async recordPlayHistory(trackId: string, sceneUsed: SceneId, listenedMs: number): Promise<void> {
+    const row: PlayHistoryRow = {
+      id: uid('hist'),
+      trackId,
+      sceneUsed,
+      listenedMs: Math.max(0, Math.round(listenedMs)),
+      playedAt: new Date().toISOString(),
+    };
+    await this.putRow('play_history', row as unknown as Record<string, unknown>);
+  }
+
+  public async getRecentTracks(limit = 12): Promise<Track[]> {
+    const rows = (await this.getAll<PlayHistoryRow>('play_history')).sort((a, b) =>
+      b.playedAt.localeCompare(a.playedAt)
+    );
+    const seen = new Set<string>();
+    const out: Track[] = [];
+    for (const r of rows) {
+      if (seen.has(r.trackId)) continue;
+      const t = this.tracksCache.get(r.trackId);
+      if (t) {
+        seen.add(r.trackId);
+        out.push(t);
+        if (out.length >= limit) break;
+      }
+    }
+    if (out.length < limit) {
+      const rest = Array.from(this.tracksCache.values()).filter((t) => !seen.has(t.trackId));
+      out.push(...rest.slice(0, limit - out.length));
+    }
+    return out;
+  }
+
+  public async getListeningSummary(): Promise<ListeningLogSummary> {
+    const rows = await this.getAll<PlayHistoryRow>('play_history');
+    let totalListenedMs = 0;
+    let lateNightPlays = 0;
+    const sceneCount = new Map<SceneId, number>();
+    const trackStats = new Map<string, { playCount: number; listenedMs: number }>();
+    const dayMap = new Map<string, number>();
+
+    for (const r of rows) {
+      totalListenedMs += r.listenedMs;
+      const dt = new Date(r.playedAt);
+      const h = dt.getHours();
+      if (h >= 22 || h < 5) lateNightPlays += 1;
+      sceneCount.set(r.sceneUsed, (sceneCount.get(r.sceneUsed) ?? 0) + 1);
+      const prev = trackStats.get(r.trackId) ?? { playCount: 0, listenedMs: 0 };
+      prev.playCount += 1;
+      prev.listenedMs += r.listenedMs;
+      trackStats.set(r.trackId, prev);
+      const dateKey = r.playedAt.slice(0, 10);
+      dayMap.set(dateKey, (dayMap.get(dateKey) ?? 0) + r.listenedMs);
+    }
+
+    let favoriteScene: SceneId = 'startide';
+    let topSceneN = -1;
+    for (const [s, n] of sceneCount.entries()) {
+      if (n > topSceneN) {
+        favoriteScene = s;
+        topSceneN = n;
+      }
+    }
+
+    const recentDaysMs = Array.from(dayMap.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .slice(-14)
+      .map(([date, listenedMs]) => ({ date, listenedMs }));
+
+    const topTracks: Array<{ track: Track; playCount: number; listenedMs: number }> = [];
+    for (const [tid, st] of Array.from(trackStats.entries()).sort((a, b) => b[1].playCount - a[1].playCount)) {
+      const t = this.tracksCache.get(tid);
+      if (t) {
+        topTracks.push({ track: t, playCount: st.playCount, listenedMs: st.listenedMs });
+        if (topTracks.length >= 5) break;
+      }
+    }
+
+    return {
+      totalListenedMs,
+      totalPlays: rows.length,
+      lateNightPlays,
+      favoriteScene,
+      recentDaysMs,
+      topTracks,
+    };
+  }
+
+  public async getHarborWrappedSummary(period: WrappedPeriod): Promise<HarborWrappedSummary> {
+    const now = Date.now();
+    const cutoffMs =
+      period === 'month'
+        ? now - 30 * 86400_000
+        : period === 'quarter'
+          ? now - 90 * 86400_000
+          : period === 'year'
+            ? now - 365 * 86400_000
+            : 0;
+    const periodLabel =
+      period === 'month' ? '近 30 天' : period === 'quarter' ? '本季度' : period === 'year' ? '年度回忆' : '全部时光';
+
+    const rows = (await this.getAll<PlayHistoryRow>('play_history')).filter(
+      (r) => !cutoffMs || new Date(r.playedAt).getTime() >= cutoffMs
+    );
+    const hourlyDistribution = new Array<number>(24).fill(0);
+    const sceneMap = new Map<SceneId, number>();
+    const trackMap = new Map<string, { playCount: number; listenedMs: number }>();
+    let totalListenedMs = 0;
+    let lateNightPlays = 0;
+
+    for (const r of rows) {
+      totalListenedMs += r.listenedMs;
+      const h = new Date(r.playedAt).getHours();
+      hourlyDistribution[h] += 1;
+      if (h >= 22 || h < 5) lateNightPlays += 1;
+      sceneMap.set(r.sceneUsed, (sceneMap.get(r.sceneUsed) ?? 0) + 1);
+      const prev = trackMap.get(r.trackId) ?? { playCount: 0, listenedMs: 0 };
+      prev.playCount += 1;
+      prev.listenedMs += r.listenedMs;
+      trackMap.set(r.trackId, prev);
+    }
+
+    const sceneBreakdown = Array.from(sceneMap.entries())
+      .map(([scene, count]) => ({ scene, count }))
+      .sort((a, b) => b.count - a.count);
+    const topScene: SceneId = sceneBreakdown[0]?.scene ?? 'startide';
+
+    const bpmBuckets = [
+      { label: '舒缓 <85', count: 0 },
+      { label: '中板 85–110', count: 0 },
+      { label: '轻快 110–130', count: 0 },
+      { label: '高燃 >130', count: 0 },
+    ];
+    const camelotMap = new Map<string, number>();
+    let bpmSum = 0;
+    let bpmCount = 0;
+
+    for (const [tid, stat] of trackMap.entries()) {
+      const grid = this.beatGridCache.get(tid);
+      const ac = this.acousticCache.get(tid);
+      const bpm = grid?.bpm ?? ac?.bpm ?? 0;
+      if (bpm > 0) {
+        bpmSum += bpm * stat.playCount;
+        bpmCount += stat.playCount;
+        if (bpm < 85) bpmBuckets[0].count += stat.playCount;
+        else if (bpm < 110) bpmBuckets[1].count += stat.playCount;
+        else if (bpm < 130) bpmBuckets[2].count += stat.playCount;
+        else bpmBuckets[3].count += stat.playCount;
+      }
+      if (grid?.camelotKey) {
+        camelotMap.set(grid.camelotKey, (camelotMap.get(grid.camelotKey) ?? 0) + stat.playCount);
+      }
+    }
+
+    const topTracks = Array.from(trackMap.entries())
+      .sort((a, b) => b[1].playCount - a[1].playCount || b[1].listenedMs - a[1].listenedMs)
+      .slice(0, 5)
+      .map(([tid, stat]) => {
+        const t = this.tracksCache.get(tid);
+        return {
+          trackId: tid,
+          title: t?.title ?? '未知曲目',
+          artist: t?.artist ?? 'Aurune',
+          album: t?.album ?? '',
+          playCount: stat.playCount,
+          listenedMs: stat.listenedMs,
+          coverCacheKey: t?.coverCacheKey ?? null,
+        };
+      });
+
+    const notes = await this.listSongNotes();
+    const featuredNotes = notes.slice(0, 3).map((n) => ({
+      noteId: n.noteId,
+      trackTitle: n.trackTitle ?? '未知曲目',
+      trackArtist: n.trackArtist ?? 'Aurune',
+      timestampSec: n.timestampSec,
+      lyricExcerpt: n.lyricExcerpt,
+      content: n.content,
+      createdAt: n.createdAt,
+    }));
+
+    const lateRatio = rows.length > 0 ? lateNightPlays / rows.length : 0;
+    const personaTitle =
+      lateRatio >= 0.45 ? '深夜星轨守望者' : bpmCount > 0 && bpmSum / bpmCount > 118 ? '高燃声场漫游者' : '沉浸光影拾音人';
+    const personaSubtitle =
+      lateRatio >= 0.45
+        ? '你偏爱在夜色降临后，把旋律交予星海与空间混响'
+        : '每一段无损旋律都在你的专属声场里留下清晰回响';
+
+    return {
+      period,
+      periodLabel,
+      generatedAt: new Date().toISOString(),
+      totalListenedMs,
+      totalPlays: rows.length,
+      uniqueTracks: trackMap.size,
+      lateNightPlays,
+      hourlyDistribution,
+      topScene,
+      sceneBreakdown,
+      avgBpm: bpmCount > 0 ? Math.round(bpmSum / bpmCount) : 96,
+      bpmDistribution: bpmBuckets,
+      topCamelotKeys: Array.from(camelotMap.entries())
+        .map(([key, count]) => ({ key, count }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 6),
+      topTracks,
+      featuredNotes,
+      personaTitle,
+      personaSubtitle,
+    };
+  }
+
+  // ---- Auxiliary Stores (Navidrome / MeloMods) ----
+
+  public async getNavidromeConfig(): Promise<NavidromeServerConfig | null> {
+    return this.getKv<NavidromeServerConfig>('navidrome_cfg');
+  }
+
+  public async saveNavidromeConfig(cfg: NavidromeServerConfig | null): Promise<void> {
+    if (!cfg) await this.deleteKv('navidrome_cfg');
+    else await this.setKv('navidrome_cfg', cfg);
+  }
+
+  public async getMeloMods(): Promise<MeloModItem[]> {
+    return (await this.getKv<MeloModItem[]>('melomods')) ?? [];
+  }
+
+  public async saveMeloMods(mods: MeloModItem[]): Promise<void> {
+    await this.setKv('melomods', mods);
+  }
+}

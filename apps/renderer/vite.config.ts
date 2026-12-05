@@ -8,6 +8,7 @@ import path from 'node:path';
 export default defineConfig({
   plugins: [react()],
   base: './',
+  publicDir: false,
   resolve: {
     alias: {
       '@': path.resolve(__dirname, 'src'),

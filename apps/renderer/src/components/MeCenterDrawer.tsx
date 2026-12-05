@@ -47,6 +47,8 @@ export const MeCenterDrawer: React.FC = () => {
   const playlists = usePlayerStore((s) => s.playlists);
   const listeningSummary = usePlayerStore((s) => s.listeningSummary);
   const providerAccounts = usePlayerStore((s) => s.providerAccounts);
+  const capabilities = usePlayerStore((s) => s.capabilities);
+  const isWebStatic = capabilities.runtime === 'web_static';
 
   const importAudioFiles = usePlayerStore((s) => s.importAudioFiles);
   const importAudioFolder = usePlayerStore((s) => s.importAudioFolder);
@@ -514,15 +516,52 @@ export const MeCenterDrawer: React.FC = () => {
               {/* Multi-Platform Accounts */}
               <div style={{ borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.16)', paddingTop: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>我的平台账号授权（支持四平台同时登录同步）</span>
-                  <button
-                    className="mh-btn"
-                    style={{ fontSize: 11, padding: '3px 8px' }}
-                    onClick={() => void syncAllProviders()}
-                  >
-                    <RefreshCw size={11} /> 全部同步
-                  </button>
+                  <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                    {isWebStatic
+                      ? '平台账号授权（当前纯静态网页模式）'
+                      : '我的平台账号授权（支持四平台同时登录同步）'}
+                  </span>
+                  {capabilities.supportsProviders && (
+                    <button
+                      className="mh-btn"
+                      style={{ fontSize: 11, padding: '3px 8px' }}
+                      onClick={() => void syncAllProviders()}
+                    >
+                      <RefreshCw size={11} /> 全部同步
+                    </button>
+                  )}
                 </div>
+                {isWebStatic && (
+                  <div
+                    data-testid="me-web-static-provider-hint"
+                    style={{
+                      padding: '9px 11px',
+                      borderRadius: 11,
+                      marginBottom: 8,
+                      background: 'rgba(var(--mh-accent-rgb), 0.08)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                      fontSize: 11.5,
+                      color: 'var(--mh-mist)',
+                      lineHeight: 1.5,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 6,
+                    }}
+                  >
+                    <span>
+                      受浏览器跨域（CORS）安全策略限制，纯静态网页版可直接导入本地无损曲库并直连私有 Navidrome NAS；如需四大平台扫码登录，可在「设置 → 系统」配置自托管伴生网关或下载 Windows 桌面版。
+                    </span>
+                    <button
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 11, padding: '4px 10px', alignSelf: 'flex-start' }}
+                      onClick={() =>
+                        void window.meloharbor.openExternalUrl('https://github.com/MoYan-JY/Aurune/releases/latest')
+                      }
+                    >
+                      <Download size={11} /> 下载 Windows 完整版
+                    </button>
+                  </div>
+                )}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
                   {(['netease', 'kugou', 'qq', 'qishui'] as ProviderId[]).map((pid) => {
                     const acc = providerAccounts.find((a) => a.provider === pid);
@@ -553,17 +592,27 @@ export const MeCenterDrawer: React.FC = () => {
                             {labels[pid]}
                           </div>
                           <div style={{ fontSize: 11, color: 'var(--mh-text-muted)' }}>
-                            {acc?.loggedIn ? `已授权：${acc.nickname || acc.userId}` : '未登录 · DPAPI 安全隔离'}
+                            {acc?.loggedIn
+                              ? `已授权：${acc.nickname || acc.userId}`
+                              : isWebStatic
+                                ? '需伴生网关或桌面版'
+                                : '未登录 · DPAPI 安全隔离'}
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: 5 }}>
                           {!acc?.loggedIn ? (
                             <button
                               className="mh-btn"
-                              style={{ fontSize: 11, padding: '4px 10px' }}
-                              onClick={() => void loginProvider(pid)}
+                              style={{ fontSize: 11, padding: '4px 10px', opacity: isWebStatic ? 0.65 : 1 }}
+                              onClick={() => {
+                                if (isWebStatic) {
+                                  pushToast('纯静态网页版受 CORS 限制，请在「设置 → 系统」填入伴生网关或下载桌面版', 'info');
+                                  return;
+                                }
+                                void loginProvider(pid);
+                              }}
                             >
-                              <LogIn size={11} /> 登录
+                              <LogIn size={11} /> {isWebStatic ? '需网关' : '登录'}
                             </button>
                           ) : (
                             <>

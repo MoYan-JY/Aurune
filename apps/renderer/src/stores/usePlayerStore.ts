@@ -10,6 +10,7 @@ import type {
   BatchEnrichProgress,
   DisplayTopologyInfo,
   HiFiRuntimeStatus,
+  HostCapabilities,
   ListeningLogSummary,
   LocalWeatherInfo,
   MeloModItem,
@@ -85,6 +86,8 @@ interface PlayerStoreState {
     isDiscrete: boolean;
     recommendedTier: AppSettings['visual']['qualityTier'];
   };
+  capabilities: HostCapabilities;
+  webPendingFolderCount: number;
 
   // Core data
   tracks: Track[];
@@ -344,6 +347,8 @@ interface PlayerStoreState {
   saveUserAvatarDataUrl: (dataUrl: string) => Promise<boolean>;
   clearUserAvatar: () => Promise<void>;
   importProfileFromProvider: (provider?: ProviderId) => Promise<void>;
+  webSetGatewayUrl: (url: string) => Promise<void>;
+  webRestoreFolderPermissions: () => Promise<void>;
 
   // VIP Trial Interception & One-Click Playable Alternatives (v2.3.0)
   closeVipTrialPrompt: () => void;
@@ -478,6 +483,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     isDiscrete: true,
     recommendedTier: 'ultra',
   },
+  capabilities: {
+    runtime: 'electron',
+    isMobileViewport: false,
+    supportsWinWallpaper: true,
+    supportsTaskbarWidget: true,
+    supportsNativeLyricsWindow: true,
+    supportsDocumentPiP: false,
+    supportsFileSystemAccess: false,
+    supportsHiFiMpv: true,
+    supportsFfmpegExport: true,
+    supportsProviders: true,
+    supportsDesktopUpdater: true,
+    gatewayBaseUrl: null,
+  },
+  webPendingFolderCount: 0,
 
   tracks: [],
   playlists: [],
@@ -1126,7 +1146,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     beatClockPublisher.setMode(settings.visual.beatFxMode ?? 'analyzed_only');
 
-    const [winState, sleep, analysisSt, hifiSt, wpSt, wpDisplays, gwSt, updaterSt, avatarUrl] = await Promise.all([
+    const [winState, sleep, analysisSt, hifiSt, wpSt, wpDisplays, gwSt, updaterSt, avatarUrl, pendingFolders] = await Promise.all([
       window.meloharbor.getWindowState(),
       window.meloharbor.sleepTimerGet(),
       window.meloharbor.analysisGetStatus().catch(() => null),
@@ -1138,18 +1158,38 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       settings.profile?.avatarPath
         ? window.meloharbor.toLocalMediaUrl(settings.profile.avatarPath).catch(() => null)
         : Promise.resolve(null),
+      window.meloharbor.webGetPendingFolderCount
+        ? window.meloharbor.webGetPendingFolderCount().catch(() => 0)
+        : Promise.resolve(0),
     ]);
+
+    const resolvedCapabilities: HostCapabilities = boot.capabilities ?? {
+      runtime: 'electron',
+      isMobileViewport: false,
+      supportsWinWallpaper: true,
+      supportsTaskbarWidget: true,
+      supportsNativeLyricsWindow: true,
+      supportsDocumentPiP: false,
+      supportsFileSystemAccess: false,
+      supportsHiFiMpv: true,
+      supportsFfmpegExport: true,
+      supportsProviders: true,
+      supportsDesktopUpdater: true,
+      gatewayBaseUrl: null,
+    };
 
     set({
       ready: true,
       settings,
       builtinAssets: boot.builtinAssets,
       gpuInfo: boot.gpuInfo,
+      capabilities: resolvedCapabilities,
+      webPendingFolderCount: pendingFolders,
       windowMaximized: winState.maximized,
       windowFullscreen: winState.fullscreen,
       windowMinimized: winState.minimized,
       desktopLyricsLocked: settings.desktop.desktopLyricsLocked,
-      taskbarWidgetOpen: settings.desktop.taskbarWidgetEnabled !== false,
+      taskbarWidgetOpen: resolvedCapabilities.supportsTaskbarWidget && settings.desktop.taskbarWidgetEnabled !== false,
       sleepTimer: sleep,
       analysisStatus: analysisSt,
       hifiStatus: hifiSt,
@@ -1186,6 +1226,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     // Wire IPC event bus
+    window.meloharbor.onEvent('web:capabilitiesChanged', (p) => {
+      const nextCaps = p as HostCapabilities;
+      if (nextCaps && nextCaps.runtime) {
+        set({ capabilities: nextCaps });
+      }
+    });
+
     window.meloharbor.onEvent('updater:state', (p) => {
       const nextSnap = p as UpdateStateSnapshot;
       set((s) => ({
@@ -3049,6 +3096,40 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     get().pushToast(
       `已一键切换播放：${candidate.track.title}（${candidate.providerName} · ${candidate.badgeText}）`,
       'success'
+    );
+  },
+
+  webSetGatewayUrl: async (url) => {
+    const clean = url.trim().replace(/\/+$/, '');
+    try {
+      window.localStorage.setItem('aurune_web_gateway_url', clean);
+    } catch {
+      // ignore storage quota errors
+    }
+    if (window.meloharbor.webSetGatewayUrl) {
+      const caps = await window.meloharbor.webSetGatewayUrl(clean);
+      set({ capabilities: caps });
+      await get().refreshAccounts();
+      get().pushToast(
+        clean ? `已连接伴生网关：${clean}` : '已切换回纯静态 PWA 模式（零服务端依赖）',
+        'success'
+      );
+    }
+  },
+
+  webRestoreFolderPermissions: async () => {
+    if (!window.meloharbor.webRestoreFolderPermissions) return;
+    const res = await window.meloharbor.webRestoreFolderPermissions();
+    const pending = window.meloharbor.webGetPendingFolderCount
+      ? await window.meloharbor.webGetPendingFolderCount()
+      : 0;
+    set({ webPendingFolderCount: pending });
+    await get().refreshLibrary();
+    get().pushToast(
+      res.restored > 0
+        ? `已恢复 ${res.restored} 个本地音乐目录授权，零复制直读已就绪`
+        : '所有本地目录授权均已生效或已跳过',
+      res.restored > 0 ? 'success' : 'info'
     );
   },
 }));

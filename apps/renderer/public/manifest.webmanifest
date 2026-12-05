@@ -1,0 +1,32 @@
+{
+  "name": "Aurune — 双层混搭 3D 歌词舞台与无损声场实验室",
+  "short_name": "Aurune",
+  "description": "面向全网浏览器的沉浸式无损音乐播放器：107 种 3D/8×11 双层混搭歌词舞台、4 大纯 WebAudio 声场引擎、KTV 四轨混音与本地目录零复制播放。",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#08080c",
+  "theme_color": "#08080c",
+  "categories": ["music", "entertainment", "multimedia"],
+  "lang": "zh-CN",
+  "icons": [
+    {
+      "src": "./icons/aurune-icon-64.png",
+      "sizes": "64x64",
+      "type": "image/png"
+    },
+    {
+      "src": "./icons/aurune-icon-256.png",
+      "sizes": "256x256",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/aurune-icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

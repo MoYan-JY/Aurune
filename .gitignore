@@ -1,5 +1,6 @@
 node_modules/
 dist/
+dist-web/
 release/
 build/koffi-res/
 build/stage-app/
