@@ -18,13 +18,13 @@ function formatMiniTime(sec: number): string {
  */
 export const TaskbarWidgetApp: React.FC = () => {
   const [state, setState] = useState<MiniCapsuleState>({
-    title: '音栈 MeloHarbor',
+    title: 'Aurune',
     artist: '点击播放音乐',
     coverUrl: null,
     playing: false,
     positionSec: 0,
     durationSec: 0,
-    currentLyric: '音栈 · 空间声场',
+    currentLyric: 'Aurune · 空间声场',
   });
   const [hovered, setHovered] = useState(false);
   const [seekHovered, setSeekHovered] = useState(false);

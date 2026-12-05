@@ -632,7 +632,7 @@ describe('M9 Sprint 4 (v2.0.0) — Reliability, Navidrome, Notes/Wrapped, Sync &
     expect(updated?.content).toBe('二刷依然热泪盈眶');
 
     const md = db.exportSongNotesMarkdown(tr.trackId);
-    expect(md).toContain('# 音栈 MeloHarbor · 私密听歌日记');
+    expect(md).toContain('# Aurune · 私密听歌日记');
     expect(md).toContain('《灯塔来信》');
     expect(md).toContain('[01:05]');
     expect(md).toContain('二刷依然热泪盈眶');

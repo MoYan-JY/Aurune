@@ -1,11 +1,11 @@
-音栈 MeloHarbor — 版权与开源归属声明 (NOTICE)
+Aurune — 版权与开源归属声明 (NOTICE)
 ================================================================================
 
 Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 1. 项目主许可协议（GNU GPL v3.0）
 --------------------------------------------------------------------------------
-音栈 MeloHarbor（MeloHarbor-Next）依据 GNU General Public License v3.0
+Aurune 依据 GNU General Public License v3.0
 (GPL-3.0-only) 开源发布。完整协议正文见同目录下的 LICENSE 文件。
 
 您可以依据 GPL-3.0 条款自由使用、研究、修改与再分发本软件；任何基于本项目的
@@ -16,11 +16,11 @@ Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 2. 对应源代码获取声明（GPL-3.0 第 6 条）
 --------------------------------------------------------------------------------
-依据 GNU GPL v3.0 第 6 条，音栈 MeloHarbor 对应版本的完整源代码与构建脚本
+依据 GNU GPL v3.0 第 6 条，Aurune 对应版本的完整源代码与构建脚本
 公开托管于官方仓库：
-  https://github.com/MoYan-JY/MeloHarbor
+  https://github.com/MoYan-JY/Aurune
 
-凡随官方发行渠道获取音栈 MeloHarbor 二进制安装包（Setup.exe / Portable.exe /
+凡随官方发行渠道获取 Aurune 二进制安装包（Setup.exe / Portable.exe /
 Portable.zip）的用户，均可直接从上述仓库获取对应版本的完整源代码；若您从第三方
 渠道获得本二进制包而未随附源码，亦可直接向该分发方或联系作者（青岛萬视工坊传媒
 工作室 · MoYan）索取对应版本的完整开源代码（依据 GPL-3.0 第 6(b) 条，本书面
@@ -36,15 +36,15 @@ Portable.zip）的用户，均可直接从上述仓库获取对应版本的完�
 
 4. 可选外部工具零捆绑声明
 --------------------------------------------------------------------------------
-FFmpeg（LGPL/GPL）与 mpv（LGPL/GPL）均未随音栈 MeloHarbor 打包、链接或分发。
+FFmpeg（LGPL/GPL）与 mpv（LGPL/GPL）均未随 Aurune 打包、链接或分发。
 仅当用户本机已自行安装上述工具且主动启用相关高级功能时，本软件才通过独立外部
 子进程方式按需调用。
 
 5. 内置演示素材归属声明（assets/）
 --------------------------------------------------------------------------------
-本软件内置的少量离线演示素材（assets/brand/meloharbor-icon-256.png、
+本软件内置的少量离线演示素材（assets/brand/aurune-icon-*.png、
 assets/art/harbor.jpg、assets/art/tide.jpg、assets/media/*.wav、
-assets/media/灯塔来信.lrc、assets/media/港湾环游.mp4）均为音栈 MeloHarbor 项目
+assets/media/灯塔来信.lrc、assets/media/港湾环游.mp4）均为 Aurune 项目
 原创绘制或程序化合成生成，仅供首次启动体验与自动化测试验证使用，随本项目一并
 依据 GPL-3.0 协议发布。
 

@@ -184,15 +184,15 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
         );
       }
 
-      // Cinnabar stamp seal (音栈活字印)
+      // Cinnabar stamp seal (Aurune 活字印)
       ctx.strokeStyle = 'rgba(184, 50, 50, 0.72)';
       ctx.lineWidth = 1.4;
       ctx.strokeRect(width * 0.85, height * 0.68, 26, 48);
-      ctx.font = `700 11px "Songti SC", "Noto Serif SC", serif`;
+      ctx.font = `700 10px "Georgia", "Songti SC", serif`;
       ctx.fillStyle = 'rgba(184, 50, 50, 0.85)';
       ctx.textAlign = 'center';
-      ctx.fillText('音', width * 0.85 + 13, height * 0.68 + 16);
-      ctx.fillText('栈', width * 0.85 + 13, height * 0.68 + 34);
+      ctx.fillText('AU', width * 0.85 + 13, height * 0.68 + 18);
+      ctx.fillText('✦', width * 0.85 + 13, height * 0.68 + 36);
 
       ctx.restore();
       ctx.restore();

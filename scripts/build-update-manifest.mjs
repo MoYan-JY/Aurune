@@ -25,9 +25,9 @@ function parseArgs(argv) {
     releaseDir: path.join(rootDir, 'release'),
     outDir: path.join(rootDir, 'release'),
     baseUrls: [
-      'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download',
+      'https://github.com/MoYan-JY/Aurune/releases/latest/download',
     ],
-    releaseNotesUrl: 'https://github.com/MoYan-JY/MeloHarbor/releases/latest',
+    releaseNotesUrl: 'https://github.com/MoYan-JY/Aurune/releases/latest',
     highlights: [],
     forceUpdate: false,
     omitAppPatch: false,
@@ -86,7 +86,7 @@ function findLatestMatching(dir, predicate) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = (opts.version || rootPkg.version || '2.3.2-beta.0').trim();
+  const version = (opts.version || rootPkg.version || '2.4.0-beta.0').trim();
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${version.split('-')[0]}` : `v${version}`);
   const channelArg = (opts.channel || 'stable').toLowerCase();
@@ -98,12 +98,14 @@ async function main() {
   let privateKeyPem = '';
   if (opts.privateKeyFile) {
     privateKeyPem = fs.readFileSync(opts.privateKeyFile, 'utf8').trim();
-  } else if (process.env.MELOHARBOR_UPDATE_PRIVATE_KEY) {
-    privateKeyPem = process.env.MELOHARBOR_UPDATE_PRIVATE_KEY.trim().replace(/\\n/g, '\n');
+  } else if (process.env.AURUNE_UPDATE_PRIVATE_KEY || process.env.MELOHARBOR_UPDATE_PRIVATE_KEY) {
+    privateKeyPem = (process.env.AURUNE_UPDATE_PRIVATE_KEY || process.env.MELOHARBOR_UPDATE_PRIVATE_KEY)
+      .trim()
+      .replace(/\\n/g, '\n');
   }
   if (!privateKeyPem) {
     throw new Error(
-      'Missing Ed25519 private key! Provide --private-key-file <path> or set MELOHARBOR_UPDATE_PRIVATE_KEY.'
+      'Missing Ed25519 private key! Provide --private-key-file <path> or set AURUNE_UPDATE_PRIVATE_KEY.'
     );
   }
 
@@ -113,10 +115,10 @@ async function main() {
     findLatestMatching(opts.releaseDir, (n) => rePrimary.test(n) && n.includes(verCore)) ||
     findLatestMatching(opts.releaseDir, (n) => reFallback.test(n));
 
-  const nsis = pickArtifact(/^MeloHarbor-Setup-.*\.exe$/i, /^MeloHarbor-Setup-.*\.exe$/i);
-  const portableExe = pickArtifact(/^MeloHarbor-.*-Portable\.exe$/i, /^MeloHarbor-.*-Portable\.exe$/i);
-  const portableZip = pickArtifact(/^MeloHarbor-.*-Windows-Portable\.zip$/i, /^MeloHarbor-.*-Windows-Portable\.zip$/i);
-  const appPatchZip = pickArtifact(/^MeloHarbor-AppPatch-.*\.zip$/i, /^MeloHarbor-AppPatch-.*\.zip$/i);
+  const nsis = pickArtifact(/^(?:Aurune|MeloHarbor)-Setup-.*\.exe$/i, /^(?:Aurune|MeloHarbor)-Setup-.*\.exe$/i);
+  const portableExe = pickArtifact(/^(?:Aurune|MeloHarbor)-.*-Portable\.exe$/i, /^(?:Aurune|MeloHarbor)-.*-Portable\.exe$/i);
+  const portableZip = pickArtifact(/^(?:Aurune|MeloHarbor)-.*-Windows-Portable\.zip$/i, /^(?:Aurune|MeloHarbor)-.*-Windows-Portable\.zip$/i);
+  const appPatchZip = pickArtifact(/^(?:Aurune|MeloHarbor)-AppPatch-.*\.zip$/i, /^(?:Aurune|MeloHarbor)-AppPatch-.*\.zip$/i);
 
   const artifacts = {};
   for (const [kind, item] of [
@@ -167,7 +169,7 @@ async function main() {
   }
 
   if (Object.keys(artifacts).length === 0) {
-    throw new Error(`No MeloHarbor release artifacts found in ${opts.releaseDir}. Run pnpm pack:win first.`);
+    throw new Error(`No Aurune release artifacts found in ${opts.releaseDir}. Run pnpm pack:win first.`);
   }
 
   let changelogMarkdown = '';
@@ -178,9 +180,9 @@ async function main() {
     opts.highlights.length > 0
       ? opts.highlights
       : [
-          '内置 MeloUpdater 自研在线更新引擎（Ed25519 数字签名 + SHA-256 校验 + HTTP 206 断点续传）',
-          '「我的」支持自定义昵称、签名与 1:1 圆形裁剪本地托管头像',
-          '支持纯外语与中英/中日/中韩混合歌词原译一体双语显示',
+          '全新品牌正式升级为 Aurune，并启用全新黑胶微纹星轨品牌 Logo 与视觉识别',
+          '老版本（Beta v2.3.x）一键无缝升级，100% 保留本地曲库、歌单、多平台登录态与全部设置',
+          '内置自研在线更新引擎（Ed25519 数字签名 + SHA-256 校验 + HTTP 206 断点续传）',
         ];
   if (!changelogMarkdown) {
     changelogMarkdown = `## ${displayVersion} 更新内容\n` + highlights.map((h) => `- ${h}`).join('\n');

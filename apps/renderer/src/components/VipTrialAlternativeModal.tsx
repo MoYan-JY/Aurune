@@ -103,7 +103,7 @@ export const VipTrialAlternativeModal: React.FC = () => {
           >
             {reason || `您当前登录的 ${sourceProviderName} 账号暂无本曲完整会员权限，平台仅提供试听片段。`}
             <div style={{ fontSize: 11, color: 'var(--mh-mist)', marginTop: 4 }}>
-              音栈已自动为您从本地曲库、私有 NAS 及已登录的会员/正版可播平台检索完整可播版本：
+              Aurune 已自动为您从本地曲库、私有 NAS 及已登录的会员/正版可播平台检索完整可播版本：
             </div>
           </div>
 

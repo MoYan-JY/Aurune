@@ -8,10 +8,10 @@ const SAFE_NSH_PATH = path.join(ROOT_DIR, 'build', 'installer-safe.nsh');
 const EB_CONFIG_PATH = path.join(ROOT_DIR, 'build', 'electron-builder.json');
 const UNPACKED_DIR = path.join(ROOT_DIR, 'release', 'win-unpacked');
 
-const APP_FILENAME = 'MeloHarbor';
-const APP_EXECUTABLE_FILENAME = 'MeloHarbor.exe';
-const UNINSTALL_FILENAME = 'Uninstall MeloHarbor.exe';
-const SHORTCUT_NAME = '音栈 MeloHarbor';
+const APP_FILENAME = 'Aurune';
+const APP_EXECUTABLE_FILENAME = 'Aurune.exe';
+const UNINSTALL_FILENAME = 'Uninstall Aurune.exe';
+const SHORTCUT_NAME = 'Aurune';
 
 function norm(p: string): string {
   return p
@@ -129,7 +129,7 @@ function runMeloSanitizeInstDir(rawInstDir: string): string {
   }
   const lastSlash = instDir.lastIndexOf('\\');
   const leaf = lastSlash >= 0 ? instDir.slice(lastSlash + 1) : instDir;
-  if (leaf.toLowerCase() !== APP_FILENAME.toLowerCase()) {
+  if (leaf.toLowerCase() !== APP_FILENAME.toLowerCase() && leaf.toLowerCase() !== 'meloharbor') {
     instDir = `${instDir}\\${APP_FILENAME}`;
   }
   return instDir;
@@ -214,9 +214,12 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
     const recursiveRmdirs = codeLines.filter((l) => /^RMDir\s+.*\/r\b/i.test(l));
     expect(recursiveRmdirs).toEqual([]);
 
-    // 2. All 3 hardening hooks are defined
+    // 2. All hardening + Plan 1 legacy upgrade hooks are defined
     expect(nsh).toContain('!macro customInit');
     expect(nsh).toContain('!macro customPageAfterChangeDir');
+    expect(nsh).toContain('!macro customInstall');
+    expect(nsh).toContain('Delete "$INSTDIR\\MeloHarbor.exe"');
+    expect(nsh).toContain('Exec \'"$INSTDIR\\${APP_EXECUTABLE_FILENAME}" --updated-from=2.3.x\'');
     expect(nsh).toContain('!macro customRemoveFiles');
 
     // 3. Every file and folder in release/win-unpacked is covered by exact whitelist entries
@@ -355,41 +358,41 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
 
     // 1. Default CurrentUser
     const r1 = runScenario({ name: '1. Default CurrentUser', installMode: 'user' });
-    expect(r1.finalInstDir).toBe('C:\\Users\\Alice\\AppData\\Local\\Programs\\MeloHarbor');
+    expect(r1.finalInstDir).toBe('C:\\Users\\Alice\\AppData\\Local\\Programs\\Aurune');
 
     // 2. Default AllUsers
     const r2 = runScenario({ name: '2. Default AllUsers', installMode: 'all' });
-    expect(r2.finalInstDir).toBe('C:\\Program Files\\MeloHarbor');
+    expect(r2.finalInstDir).toBe('C:\\Program Files\\Aurune');
 
     // 3. GUI picks D:\
     const r3 = runScenario({ name: '3. GUI D:\\', userPickedDir: 'D:\\' });
-    expect(r3.finalInstDir).toBe('D:\\MeloHarbor');
+    expect(r3.finalInstDir).toBe('D:\\Aurune');
 
     // 4. GUI picks D:\Software
     const r4 = runScenario({ name: '4. GUI D:\\Software', userPickedDir: 'D:\\Software' });
-    expect(r4.finalInstDir).toBe('D:\\Software\\MeloHarbor');
+    expect(r4.finalInstDir).toBe('D:\\Software\\Aurune');
 
     // 5. Preserves %APPDATA%\MeloHarbor & D:\Music
     runScenario({ name: '5. AppData & Music preservation' });
 
-    // 6. Previously RISK #1: GUI picks existing D:\MeloHarbor-Songs -> now isolated to D:\MeloHarbor-Songs\MeloHarbor!
+    // 6. Previously RISK #1: GUI picks existing D:\MeloHarbor-Songs -> now isolated to D:\MeloHarbor-Songs\Aurune!
     const r6 = runScenario({ name: '6. GUI D:\\MeloHarbor-Songs', userPickedDir: 'D:\\MeloHarbor-Songs' });
-    expect(r6.finalInstDir).toBe('D:\\MeloHarbor-Songs\\MeloHarbor');
+    expect(r6.finalInstDir).toBe('D:\\MeloHarbor-Songs\\Aurune');
 
-    // 7. Previously RISK #2: User drops personal FLAC inside $INSTDIR -> MeloHarbor removed, user FLAC preserved!
+    // 7. Previously RISK #2: User drops personal FLAC inside $INSTDIR -> Aurune removed, user FLAC preserved!
     runScenario({
       name: '7. User FLAC inside $INSTDIR',
       userPickedDir: 'D:\\Software',
-      postInstallUserFiles: ['D:\\Software\\MeloHarbor\\我的收藏\\绝版黑胶.flac'],
+      postInstallUserFiles: ['D:\\Software\\Aurune\\我的收藏\\绝版黑胶.flac'],
     });
 
-    // 8. Previously RISK #3: Silent /S /D=D:\Software -> sanitized to D:\Software\MeloHarbor!
+    // 8. Previously RISK #3: Silent /S /D=D:\Software -> sanitized to D:\Software\Aurune!
     const r8 = runScenario({ name: '8. Silent /S /D=D:\\Software', silent: true, cliD: 'D:\\Software' });
-    expect(r8.finalInstDir).toBe('D:\\Software\\MeloHarbor');
+    expect(r8.finalInstDir).toBe('D:\\Software\\Aurune');
 
-    // 9. Previously RISK #4: Silent /S /D=D:\ -> sanitized to D:\MeloHarbor!
+    // 9. Previously RISK #4: Silent /S /D=D:\ -> sanitized to D:\Aurune!
     const r9 = runScenario({ name: '9. Silent /S /D=D:\\', silent: true, cliD: 'D:\\' });
-    expect(r9.finalInstDir).toBe('D:\\MeloHarbor');
+    expect(r9.finalInstDir).toBe('D:\\Aurune');
 
     // 10. Adversarial: Tampered Registry points to C:\Windows -> Guard B aborts!
     runScenario({
@@ -405,7 +408,7 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
       expectAborted: true,
     });
 
-    // 12. Adversarial: Tampered Registry points to D:\Software (other apps, no MeloHarbor) -> Guard B aborts!
+    // 12. Adversarial: Tampered Registry points to D:\Software (other apps, no Aurune) -> Guard B aborts!
     runScenario({
       name: '12. Tampered Registry -> D:\\Software',
       tamperedRegistryInstallDir: 'D:\\Software',
@@ -424,7 +427,15 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
       name: '14. Post-AppPatch + user file inside renderer assets preserved',
       userPickedDir: 'D:\\Software',
       simulateAppPatchHashSwap: true,
-      postInstallUserFiles: ['D:\\Software\\MeloHarbor\\resources\\renderer\\assets\\用户珍藏.flac'],
+      postInstallUserFiles: ['D:\\Software\\Aurune\\resources\\renderer\\assets\\用户珍藏.flac'],
     });
+
+    // 15. Plan 1 legacy in-place silent upgrade from C:\Users\Alice\AppData\Local\Programs\MeloHarbor -> stays in-place without nesting \Aurune!
+    const r15 = runScenario({
+      name: '15. Plan 1 legacy MeloHarbor in-place silent upgrade',
+      silent: true,
+      cliD: 'C:\\Users\\Alice\\AppData\\Local\\Programs\\MeloHarbor',
+    });
+    expect(r15.finalInstDir).toBe('C:\\Users\\Alice\\AppData\\Local\\Programs\\MeloHarbor');
   });
 });

@@ -164,7 +164,7 @@ export const RemoteControlApp: React.FC = () => {
       <div style={{ maxWidth: 460, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: 13, fontWeight: 600, letterSpacing: '0.12em', color: '#e6c37a' }}>
-            MELOHARBOR 手机遥控
+            AURUNE 手机遥控
           </span>
           <span
             style={{
@@ -227,7 +227,7 @@ export const RemoteControlApp: React.FC = () => {
             >
               <div style={{ fontSize: 20, fontWeight: 700 }}>{state?.title || '等待播放'}</div>
               <div style={{ fontSize: 13, color: 'rgba(240,234,224,0.68)', marginTop: 2 }}>
-                {state?.artist || '音栈 MeloHarbor'}
+                {state?.artist || 'Aurune'}
               </div>
               <div
                 style={{

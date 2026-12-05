@@ -1151,7 +1151,7 @@ export class QishuiMusicProvider implements MusicProvider {
       url: null,
       playability: isProtected ? 'vip_required' : 'unavailable',
       reason: isProtected
-        ? '汽水音乐仅提供受 DRM 保护音频流（音栈遵守合规边界不破解加密），可点击外链在汽水官方打开'
+        ? '汽水音乐仅提供受 DRM 保护音频流（Aurune 遵守合规边界不破解加密），可点击外链在汽水官方打开'
         : primaryErrMsg
           ? `汽水音频解析暂不可用（${primaryErrMsg}），可点击外链在汽水官方打开`
           : '汽水音乐暂未返回可播放音频流，可点击外链在汽水音乐官方打开',

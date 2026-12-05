@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
+import fs from 'node:fs';
+import path from 'node:path';
 import {
   BrowserWindow,
   Menu,
@@ -9,6 +11,32 @@ import {
   nativeImage,
   powerMonitor,
 } from 'electron';
+
+function loadAuruneBrandIcon(assetsDir?: string, preferredSize: 32 | 256 = 256): Electron.NativeImage | null {
+  const candidates: string[] = [];
+  if (assetsDir) {
+    candidates.push(path.join(assetsDir, 'brand', `aurune-icon-${preferredSize}.png`));
+    candidates.push(path.join(assetsDir, 'brand', 'aurune-icon-256.png'));
+  }
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, 'assets', 'brand', `aurune-icon-${preferredSize}.png`));
+    candidates.push(path.join(process.resourcesPath, 'assets', 'brand', 'aurune-icon-256.png'));
+  }
+  candidates.push(path.resolve(__dirname, `../../../assets/brand/aurune-icon-${preferredSize}.png`));
+  candidates.push(path.resolve(process.cwd(), `assets/brand/aurune-icon-${preferredSize}.png`));
+
+  for (const p of candidates) {
+    try {
+      if (p && fs.existsSync(p)) {
+        const img = nativeImage.createFromPath(p);
+        if (!img.isEmpty()) return img;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return null;
+}
 
 function createMountainBeaconIcon(size = 32): Electron.NativeImage {
   // Draw crisp anti-aliased golden mountain-beacon icon in RGBA buffer (zero external deps!)
@@ -141,14 +169,16 @@ export class WindowsNativeController {
   private desktopLyricsLocked = true;
   private wallpaperActive = false;
   private readonly appIcon: Electron.NativeImage;
+  private readonly trayIcon: Electron.NativeImage;
   private readonly iconPrev: Electron.NativeImage;
   private readonly iconPlay: Electron.NativeImage;
   private readonly iconPause: Electron.NativeImage;
   private readonly iconNext: Electron.NativeImage;
 
-  constructor(callbacks: NativeIntegrationCallbacks) {
+  constructor(callbacks: NativeIntegrationCallbacks, assetsDir?: string) {
     this.callbacks = callbacks;
-    this.appIcon = createMountainBeaconIcon(32);
+    this.appIcon = loadAuruneBrandIcon(assetsDir, 256) ?? createMountainBeaconIcon(32);
+    this.trayIcon = loadAuruneBrandIcon(assetsDir, 32) ?? this.appIcon;
     this.iconPrev = createGlyphIcon('prev');
     this.iconPlay = createGlyphIcon('play');
     this.iconPause = createGlyphIcon('pause');
@@ -162,8 +192,8 @@ export class WindowsNativeController {
   public setupTray(): void {
     if (this.tray && !this.tray.isDestroyed()) return;
     try {
-      this.tray = new Tray(this.appIcon);
-      this.tray.setToolTip('音栈 MeloHarbor · 沉浸式音乐播放器');
+      this.tray = new Tray(this.trayIcon);
+      this.tray.setToolTip('Aurune · 沉浸式音乐播放器');
       this.tray.on('click', () => this.callbacks.onShowMain());
       this.tray.on('double-click', () => this.callbacks.onShowMain());
       this.refreshTrayMenu();
@@ -175,7 +205,7 @@ export class WindowsNativeController {
   public refreshTrayMenu(): void {
     if (!this.tray) return;
     const menu = Menu.buildFromTemplate([
-      { label: '显示音栈主窗口', click: () => this.callbacks.onShowMain() },
+      { label: '显示 Aurune 主窗口', click: () => this.callbacks.onShowMain() },
       { type: 'separator' },
       {
         label: this.isPlaying ? '暂停播放' : '继续播放',
@@ -195,7 +225,7 @@ export class WindowsNativeController {
         click: () => this.callbacks.onToggleWallpaper(),
       },
       { type: 'separator' },
-      { label: '退出音栈 MeloHarbor', click: () => this.callbacks.onQuit() },
+      { label: '退出 Aurune', click: () => this.callbacks.onQuit() },
     ]);
     this.tray.setContextMenu(menu);
   }

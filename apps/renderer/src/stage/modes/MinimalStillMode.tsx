@@ -51,7 +51,7 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
   const nextLine = activeIdx + 1 >= 0 && activeIdx + 1 < lines.length ? lines[activeIdx + 1] : null;
 
   const title = overrideTrack?.title || storeTrack?.title || '静谧极简';
-  const artist = overrideTrack?.artist || storeTrack?.artist || 'MeloHarbor';
+  const artist = overrideTrack?.artist || storeTrack?.artist || 'Aurune';
   const mainPx = Math.round(Math.max(26, Math.min(136, (visual.lyricSize || 62) * 1.12 * (tuning.fontScale ?? 1))));
 
   return (

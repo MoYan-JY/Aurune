@@ -153,7 +153,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
     lyrics && activeLyricIndex >= 0 && activeLyricIndex < lyrics.lines.length
       ? lyrics.lines[activeLyricIndex]
       : null;
-  const activeLineText = activeLineObj?.text || currentTrack?.title || '音栈 MeloHarbor';
+  const activeLineText = activeLineObj?.text || currentTrack?.title || 'Aurune';
   const activeTranslationText =
     visual.showTranslation && activeLineObj?.translation ? activeLineObj.translation : '';
   const nextLineText =
@@ -440,7 +440,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                   whiteSpace: 'nowrap',
                 }}
               >
-                {currentTrack?.title || '音栈 MeloHarbor'}
+                {currentTrack?.title || 'Aurune'}
               </div>
               <div
                 style={{

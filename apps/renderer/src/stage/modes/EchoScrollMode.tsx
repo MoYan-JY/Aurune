@@ -164,7 +164,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
 
       if (lines.length === 0) {
         const title = p.overrideTrack?.title || st.currentTrack?.title || '流光叠影';
-        const artist = p.overrideTrack?.artist || st.currentTrack?.artist || 'MeloHarbor';
+        const artist = p.overrideTrack?.artist || st.currentTrack?.artist || 'Aurune';
         ctx.font = `700 ${baseFontPx}px "PingFang SC", "Microsoft YaHei", sans-serif`;
         ctx.fillStyle = '#faf7f2';
         ctx.textAlign = 'center';
