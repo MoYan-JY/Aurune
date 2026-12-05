@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Activity,
   Cloud,
   Copy,
   Cpu,
@@ -16,9 +15,12 @@ import {
   Monitor,
   Moon,
   Orbit,
+  Palette,
   Radio,
   RefreshCw,
+  RotateCw,
   Shield,
+  ShieldCheck,
   Sliders,
   Smartphone,
   Sparkles,
@@ -30,24 +32,96 @@ import {
 import type {
   BeatFxMode,
   EqPresetId,
+  InstallFlavor,
   QualityTier,
   SceneId,
   SpatialInteractionMode,
 } from '@meloharbor/shared';
-import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES, EQ_PRESETS } from '@meloharbor/shared';
+import {
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_UPDATE_SETTINGS,
+  APP_VERSION,
+  EQ_FREQUENCIES,
+  EQ_PRESETS,
+} from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 
-type PanelTab = 'visual' | 'audio' | 'system';
+const FLAVOR_BADGE: Record<InstallFlavor, string> = {
+  nsis: 'NSIS 安装版',
+  portable_exe: '单文件便携版',
+  portable_zip: '绿色解压版',
+  dev: '开发运行态',
+};
+
+const THEME_PRESETS = [
+  { id: 'black_gold', name: '黑金典藏', hex: '#e6c37a' },
+  { id: 'champagne_rose', name: '黑曜玫瑰金', hex: '#e8a2ad' },
+  { id: 'obsidian_white', name: '极简星银白', hex: '#f2f2f7' },
+  { id: 'deep_sapphire', name: '深空苍蓝', hex: '#6cb8ff' },
+  { id: 'emerald_night', name: '黑金翡翠绿', hex: '#63d6a9' },
+  { id: 'nebula_violet', name: '暗夜星云紫', hex: '#b695ff' },
+];
+
+type PanelTab = 'theme' | 'visual' | 'audio' | 'system';
+
+/** One-line setting row: title + description on the left, pill switch on the right. */
+const SwitchRow: React.FC<{
+  title: string;
+  desc?: string;
+  on: boolean;
+  onToggle: () => void;
+  testId?: string;
+}> = ({ title, desc, on, onToggle, testId }) => (
+  <div
+    style={{
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: 14,
+      padding: '11px 14px',
+      borderRadius: 12,
+      background: 'rgba(255,255,255,0.045)',
+      border: '1px solid rgba(255,255,255,0.07)',
+    }}
+  >
+    <span style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 }}>
+      <span style={{ fontSize: 13, color: '#f7f4ee' }}>{title}</span>
+      {desc && <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>{desc}</span>}
+    </span>
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      data-testid={testId}
+      className={`mh-switch ${on ? 'is-on' : ''}`}
+      aria-label={title}
+      onClick={onToggle}
+    />
+  </div>
+);
+
+const formatCountdown = (ms: number) => {
+  const total = Math.max(0, Math.round(ms / 1000));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, '0');
+  const ss = String(s).padStart(2, '0');
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
 
 export const ScenePanel: React.FC = () => {
   const open = usePlayerStore((s) => s.scenePanelOpen);
   const setOpen = usePlayerStore((s) => s.setScenePanelOpen);
   const settings = usePlayerStore((s) => s.settings);
   const sleepTimer = usePlayerStore((s) => s.sleepTimer);
+  const scenePanelTabRequest = usePlayerStore((s) => s.scenePanelTab);
+  const scenePanelFocusAiApiKey = usePlayerStore((s) => s.scenePanelFocusAiApiKey);
+  const consumeScenePanelTab = usePlayerStore((s) => s.consumeScenePanelTab);
   const wallpaperEngineItems = usePlayerStore((s) => s.wallpaperEngineItems);
   const wallpaperEngineRoot = usePlayerStore((s) => s.wallpaperEngineRoot);
   const desktopLyricsOpen = usePlayerStore((s) => s.desktopLyricsOpen);
@@ -87,8 +161,21 @@ export const ScenePanel: React.FC = () => {
   const setPerfHudOpen = usePlayerStore((s) => s.setPerfHudOpen);
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const pushToast = usePlayerStore((s) => s.pushToast);
+  const updaterState = usePlayerStore((s) => s.updaterState);
+  const checkForUpdates = usePlayerStore((s) => s.checkForUpdates);
+  const downloadUpdate = usePlayerStore((s) => s.downloadUpdate);
+  const installUpdateAndRestart = usePlayerStore((s) => s.installUpdateAndRestart);
+  const skipAvailableUpdate = usePlayerStore((s) => s.skipAvailableUpdate);
+  const updateUpdaterSettings = usePlayerStore((s) => s.updateUpdaterSettings);
+  const setUpdateModalOpen = usePlayerStore((s) => s.setUpdateModalOpen);
 
   const [tab, setTab] = useState<PanelTab>('visual');
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const [lastTimerMinutes, setLastTimerMinutes] = useState(30);
+  const [showCustomTimer, setShowCustomTimer] = useState(false);
+  const [customTimerMinutes, setCustomTimerMinutes] = useState('45');
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
   const [aiApiKeyInput, setAiApiKeyInput] = useState('');
   const [aiBaseUrl, setAiBaseUrl] = useState(settings.ai.baseUrl);
@@ -97,12 +184,25 @@ export const ScenePanel: React.FC = () => {
   const [syncEndpoint, setSyncEndpoint] = useState(settings.desktop.sync?.endpointUrl || '');
   const [syncTokenInput, setSyncTokenInput] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
+  const [gpuAccel, setGpuAccel] = useState(true);
+  const [gpuAdapter, setGpuAdapter] = useState('');
+
+  // Updater custom feed & AI quick-focus refs
+  const updaterCfg = { ...DEFAULT_UPDATE_SETTINGS, ...(settings.desktop.updater ?? {}) };
+  const [customFeedInput, setCustomFeedInput] = useState((updaterCfg.customFeedUrls ?? []).join('\n'));
+  const [showCustomFeed, setShowCustomFeed] = useState(false);
+  const aiConfigSectionRef = useRef<HTMLDivElement | null>(null);
+  const aiApiKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const aiFocusTimerRef = useRef<number | null>(null);
+  const aiGlowTimerRef = useRef<number | null>(null);
+  const [highlightAiConfig, setHighlightAiConfig] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setAiBaseUrl(settings.ai.baseUrl);
     setAiModel(settings.ai.model);
     setSyncEndpoint(settings.desktop.sync?.endpointUrl || '');
+    setCustomFeedInput((settings.desktop.updater?.customFeedUrls ?? []).join('\n'));
     void refreshWallpaperState();
     void refreshStageGateway();
     void refreshSyncStatus();
@@ -113,9 +213,77 @@ export const ScenePanel: React.FC = () => {
       });
     }
     void refreshAnalysisStatus();
-  }, [open, settings.ai.baseUrl, settings.ai.model, refreshAnalysisStatus]);
+    void window.meloharbor
+      .getGpuAcceleration()
+      .then((r) => {
+        setGpuAccel(r.hardwareAcceleration);
+        setGpuAdapter(r.adapter);
+      })
+      .catch(() => {});
+  }, [open, settings.ai.baseUrl, settings.ai.model, settings.desktop.updater, refreshAnalysisStatus]);
 
-  if (!open) return null;
+  useEffect(() => {
+    return () => {
+      if (aiFocusTimerRef.current !== null) window.clearTimeout(aiFocusTimerRef.current);
+      if (aiGlowTimerRef.current !== null) window.clearTimeout(aiGlowTimerRef.current);
+    };
+  }, []);
+
+  // Honor an external request to open a specific section (e.g. from the AI copilot API Key CTA).
+  useEffect(() => {
+    if (!open || !scenePanelTabRequest) return;
+    const shouldFocusAi = scenePanelFocusAiApiKey;
+    setTab(scenePanelTabRequest);
+    consumeScenePanelTab();
+
+    if (shouldFocusAi) {
+      const currentAiMode = usePlayerStore.getState().settings.ai.mode;
+      if (currentAiMode === 'offline_rules') {
+        void window.meloharbor
+          .aiUpdateConfig({ mode: 'openai_compatible' })
+          .then((nextAi) => {
+            usePlayerStore.setState((s) => ({ settings: { ...s.settings, ai: nextAi } }));
+          })
+          .catch(() => {});
+      }
+      setHighlightAiConfig(true);
+      if (aiFocusTimerRef.current !== null) window.clearTimeout(aiFocusTimerRef.current);
+      if (aiGlowTimerRef.current !== null) window.clearTimeout(aiGlowTimerRef.current);
+      aiFocusTimerRef.current = window.setTimeout(() => {
+        aiConfigSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        aiApiKeyInputRef.current?.focus();
+      }, 140);
+      aiGlowTimerRef.current = window.setTimeout(() => {
+        setHighlightAiConfig(false);
+      }, 2400);
+    }
+  }, [open, scenePanelTabRequest, scenePanelFocusAiApiKey, consumeScenePanelTab]);
+
+  // Keep the modal mounted through its exit animation instead of unmounting instantly on close.
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      return;
+    }
+    if (!rendered) return;
+    setClosing(true);
+    const timer = setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+    }, 190);
+    return () => clearTimeout(timer);
+  }, [open, rendered]);
+
+  // Live countdown ticker for the 定时关闭 card.
+  useEffect(() => {
+    if (!sleepTimer.active) return;
+    setNowTick(Date.now());
+    const tick = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [sleepTimer.active, sleepTimer.endsAtMs]);
+
+  if (!rendered) return null;
 
   const { visual, audio, desktop, ai } = settings;
 
@@ -131,55 +299,263 @@ export const ScenePanel: React.FC = () => {
   };
 
   return (
-    <MeloGlass
-      dense
-      data-testid="scene-panel"
+    <div
+      className={`mh-scene-overlay${closing ? ' is-closing' : ''}`}
+      data-testid="scene-panel-overlay"
+      onClick={() => setOpen(false)}
       style={{
         position: 'fixed',
-        top: 66,
-        right: 22,
-        bottom: 94,
-        width: 376,
-        zIndex: 60,
-        padding: 18,
+        inset: 0,
+        zIndex: 95,
+        background: 'rgba(4, 5, 8, 0.72)',
+        backdropFilter: 'blur(12px)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: 24,
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <div style={{ fontSize: 17, fontWeight: 600, color: '#ffffff' }}>3D 空间调景与工坊</div>
-          <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
+      <MeloGlass
+        dense
+        className={`mh-scene-panel${closing ? ' is-closing' : ''}`}
+        data-testid="scene-panel"
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          width: 'min(1180px, 94vw)',
+          height: 'min(864px, 88vh)',
+          padding: 24,
+          overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+        }}
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <Orbit size={18} color="var(--mh-accent)" />
+            <div>
+              <div style={{ fontSize: 19, fontWeight: 600, color: '#ffffff', lineHeight: 1.2 }}>3D 空间调景与工坊</div>
+              <div style={{ fontSize: 11.5, color: 'rgba(240, 234, 224, 0.52)', marginTop: 3 }}>
+                外观 · 舞台 · 声场 · 桌面，全部设置集中于此
+              </div>
+            </div>
+          </div>
+          <button
+            className="mh-btn mh-btn-ghost"
+            style={{ padding: 6, borderRadius: 999 }}
+            onClick={() => setOpen(false)}
+            title="关闭面板（Esc）"
+          >
             <X size={17} />
           </button>
         </div>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 14 }}>
-          <button
-            data-testid="panel-tab-visual"
-            className={`mh-btn ${tab === 'visual' ? 'mh-btn-active' : ''}`}
-            style={{ fontSize: 12, padding: '6px 8px' }}
-            onClick={() => setTab('visual')}
-          >
-            <Orbit size={13} /> 3D 空间
-          </button>
-          <button
-            data-testid="panel-tab-audio"
-            className={`mh-btn ${tab === 'audio' ? 'mh-btn-active' : ''}`}
-            style={{ fontSize: 12, padding: '6px 8px' }}
-            onClick={() => setTab('audio')}
-          >
-            <Sliders size={13} /> 音频工坊
-          </button>
-          <button
-            data-testid="panel-tab-system"
-            className={`mh-btn ${tab === 'system' ? 'mh-btn-active' : ''}`}
-            style={{ fontSize: 12, padding: '6px 8px' }}
-            onClick={() => setTab('system')}
-          >
-            <Monitor size={13} /> 桌面与 AI
-          </button>
-        </div>
+        <div className="mh-scene-body">
+          <div className="mh-scene-nav">
+            <button
+              data-testid="panel-tab-theme"
+              className={tab === 'theme' ? 'is-active' : ''}
+              onClick={() => setTab('theme')}
+            >
+              <Palette size={15} /> 外观主题
+            </button>
+            <button
+              data-testid="panel-tab-visual"
+              className={tab === 'visual' ? 'is-active' : ''}
+              onClick={() => setTab('visual')}
+            >
+              <Orbit size={15} /> 3D 空间
+            </button>
+            <button
+              data-testid="panel-tab-audio"
+              className={tab === 'audio' ? 'is-active' : ''}
+              onClick={() => setTab('audio')}
+            >
+              <Sliders size={15} /> 音频工坊
+            </button>
+            <button
+              data-testid="panel-tab-system"
+              className={tab === 'system' ? 'is-active' : ''}
+              onClick={() => setTab('system')}
+            >
+              <Monitor size={15} /> 桌面与 AI
+            </button>
+            </div>
 
-        <div style={{ flex: 1, overflowY: 'auto', paddingRight: 4, display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div className="mh-scene-scroll-wrap">
+          <div className="mh-scene-scroll">
+          {tab === 'theme' && (
+            <>
+              <div>
+                <div className="mh-scene-group-title">主题配色</div>
+                <div className="mh-scene-group-desc">默认黑金典藏，选中即时生效，无需保存</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  {THEME_PRESETS.map((tp) => {
+                    const active = visual.themeAccent.toLowerCase() === tp.hex.toLowerCase();
+                    return (
+                      <button
+                        key={tp.id}
+                        data-testid={`theme-preset-${tp.id}`}
+                        className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
+                        style={{ justifyContent: 'flex-start', fontSize: 12, padding: '9px 11px' }}
+                        onClick={() => void updateVisualSettings({ themeAccent: tp.hex })}
+                      >
+                        <span
+                          style={{
+                            width: 14,
+                            height: 14,
+                            borderRadius: '50%',
+                            background: tp.hex,
+                            border: '1px solid rgba(255,255,255,0.45)',
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span>{tp.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div
+                  style={{
+                    marginTop: 10,
+                    padding: '11px 14px',
+                    borderRadius: 14,
+                    background: 'rgba(255,255,255,0.045)',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <span style={{ fontSize: 13 }}>自定义主题主色</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
+                      {visual.themeAccent.toUpperCase()}
+                    </span>
+                    <input
+                      data-testid="theme-color-picker"
+                      type="color"
+                      value={visual.themeAccent}
+                      onChange={(e) => void updateVisualSettings({ themeAccent: e.target.value })}
+                      style={{ width: 32, height: 24, border: 'none', background: 'transparent', cursor: 'pointer', padding: 0 }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="mh-scene-group-title">玻璃材质</div>
+                <div className="mh-scene-group-desc">微调全局毛玻璃面板的浓度与模糊</div>
+
+                <label style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
+                  <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>玻璃底色浓度</span>
+                    <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round(visual.glassOpacity * 100)}%</span>
+                  </span>
+                  <input
+                    className="mh-slider"
+                    type="range"
+                    min={0}
+                    max={0.45}
+                    step={0.01}
+                    value={visual.glassOpacity}
+                    onChange={(e) => void updateVisualSettings({ glassOpacity: Number(e.target.value) })}
+                  />
+                </label>
+
+                <label style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
+                  <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>玻璃光学模糊</span>
+                    <span style={{ color: 'var(--mh-accent-soft)' }}>{visual.glassBlur}px</span>
+                  </span>
+                  <input
+                    className="mh-slider"
+                    type="range"
+                    min={0}
+                    max={36}
+                    step={1}
+                    value={visual.glassBlur}
+                    onChange={(e) => void updateVisualSettings({ glassBlur: Number(e.target.value) })}
+                  />
+                </label>
+
+                <label style={{ fontSize: 12.5, display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
+                  <input
+                    type="checkbox"
+                    checked={visual.glassDispersion}
+                    onChange={(e) => void updateVisualSettings({ glassDispersion: e.target.checked })}
+                  />
+                  启用玻璃边缘高光倒角
+                </label>
+
+                <button
+                  className="mh-btn"
+                  style={{ fontSize: 12, marginTop: 14, alignSelf: 'flex-start' }}
+                  onClick={() =>
+                    void updateVisualSettings({ themeAccent: '#e6c37a', glassOpacity: 0.02, glassBlur: 4 })
+                  }
+                >
+                  <Sparkles size={13} /> 恢复默认「黑金 + 液态水晶玻璃」
+                </button>
+              </div>
+
+              <div>
+                <div className="mh-scene-group-title">背景图</div>
+                <div className="mh-scene-group-desc">自定义主界面与舞台底图，支持图片或静音视频</div>
+
+                <div
+                  style={{
+                    padding: '11px 14px',
+                    borderRadius: 14,
+                    background: 'rgba(255,255,255,0.045)',
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    fontSize: 12,
+                    color: 'var(--mh-mist)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    marginBottom: 10,
+                  }}
+                >
+                  <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {visual.backdropPath
+                      ? `当前：${visual.backdropPath.split(/[\\/]/).pop()}`
+                      : '当前：内置默认背景'}
+                  </span>
+                  {visual.backdropPath && (
+                    <button
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11.5, padding: '4px 10px', flexShrink: 0 }}
+                      onClick={() => void updateVisualSettings({ backdropPath: '', backdropType: 'builtin_video' })}
+                    >
+                      恢复默认
+                    </button>
+                  )}
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                  <button
+                    data-testid="theme-pick-background"
+                    className="mh-btn mh-btn-gold"
+                    style={{ fontSize: 12 }}
+                    onClick={() => void pickBackgroundImage()}
+                  >
+                    <ImageIcon size={13} /> 选择背景图片…
+                  </button>
+                  <button
+                    className="mh-btn"
+                    style={{ fontSize: 12 }}
+                    onClick={() => void pickBackdrop('video')}
+                  >
+                    <Film size={13} /> 选择静音视频…
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+
           {tab === 'visual' && (
             <>
               <div>
@@ -344,14 +720,16 @@ export const ScenePanel: React.FC = () => {
               </div>
 
               {/* Toggles */}
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 7, fontSize: 12 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 12.5 }}>
+                <div className="mh-scene-group-title">背景与歌词显示</div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
                   <input
+                    data-testid="settings-particles-toggle"
                     type="checkbox"
                     checked={visual.particlesEnabled !== false}
                     onChange={(e) => void updateVisualSettings({ particlesEnabled: e.target.checked })}
                   />
-                  开启背景 3D 空间粒子特效
+                  背景 3D 粒子特效（关闭后歌词与画面照常显示）
                 </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
@@ -577,56 +955,9 @@ export const ScenePanel: React.FC = () => {
           {/* TAB 2: AUDIO CRAFT */}
           {tab === 'audio' && (
             <>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={audio.gaplessEnabled}
-                    onChange={(e) => void updateAudioSettings({ gaplessEnabled: e.target.checked })}
-                  />
-                  现场专辑 Gapless 0ms 真无缝衔接
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={audio.replayGainEnabled}
-                    onChange={(e) => void updateAudioSettings({ replayGainEnabled: e.target.checked })}
-                  />
-                  EBU R128 跨平台响度标准化（目标 {audio.targetLufs} LUFS）
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    data-testid="toggle-automix-v2"
-                    type="checkbox"
-                    checked={audio.autoMixEnabled}
-                    onChange={(e) => void updateAudioSettings({ autoMixEnabled: e.target.checked })}
-                  />
-                  AutoMix 2.0 真节拍智能过渡（Bass Swap / 踩点切 / 余韵托举）
-                </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={audio.crossfadeEnabled}
-                    onChange={(e) => void updateAudioSettings({ crossfadeEnabled: e.target.checked })}
-                  />
-                  非专辑队列平滑 Crossfade（{audio.crossfadeSec.toFixed(1)}s）
-                </label>
-                {(audio.crossfadeEnabled || audio.autoMixEnabled) && (
-                  <input
-                    className="mh-slider"
-                    type="range"
-                    min={1}
-                    max={10}
-                    step={0.5}
-                    value={audio.crossfadeSec}
-                    onChange={(e) => void updateAudioSettings({ crossfadeSec: Number(e.target.value) })}
-                  />
-                )}
-              </div>
-
               <div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>10 段专业均衡器 (EQ)</span>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+                  <span style={{ fontSize: 13, fontWeight: 600 }}>均衡器</span>
                   <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                     <input
                       type="checkbox"
@@ -637,62 +968,139 @@ export const ScenePanel: React.FC = () => {
                   </label>
                 </div>
 
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 10 }}>
-                  {(Object.keys(EQ_PRESETS) as Array<Exclude<EqPresetId, 'custom'>>).map((key) => (
-                    <button
-                      key={key}
-                      className={`mh-btn ${audio.eqPreset === key ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 11, padding: '4px 9px' }}
-                      onClick={() =>
-                        void updateAudioSettings({
-                          eqEnabled: true,
-                          eqPreset: key,
-                          eqBands: [...EQ_PRESETS[key].bands],
-                        })
+                <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 20 }}>
+                  <select
+                    className="mh-eq-select"
+                    value={audio.eqPreset}
+                    onChange={(e) => {
+                      const key = e.target.value as EqPresetId;
+                      if (key === 'custom') {
+                        void updateAudioSettings({ eqEnabled: true, eqPreset: 'custom' });
+                        return;
                       }
-                    >
-                      {EQ_PRESETS[key].label}
-                    </button>
-                  ))}
+                      void updateAudioSettings({
+                        eqEnabled: true,
+                        eqPreset: key,
+                        eqBands: [...EQ_PRESETS[key as Exclude<EqPresetId, 'custom'>].bands],
+                      });
+                    }}
+                  >
+                    <option value="custom">自定义</option>
+                    {(Object.keys(EQ_PRESETS) as Array<Exclude<EqPresetId, 'custom'>>).map((key) => (
+                      <option key={key} value={key}>
+                        {EQ_PRESETS[key].label}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    className="mh-btn mh-btn-ghost"
+                    style={{ fontSize: 12, padding: '8px 18px' }}
+                    onClick={() =>
+                      void updateAudioSettings({
+                        eqEnabled: true,
+                        eqPreset: 'custom',
+                        eqBands: EQ_FREQUENCIES.map(() => 0),
+                      })
+                    }
+                  >
+                    重置
+                  </button>
                 </div>
 
-                <div
-                  style={{
-                    display: 'grid',
-                    gridTemplateColumns: 'repeat(5, 1fr)',
-                    gap: 8,
-                    padding: 10,
-                    borderRadius: 12,
-                    background: 'rgba(255, 255, 255, 0.05)',
-                    border: '1px solid rgba(255, 255, 255, 0.08)',
-                    opacity: audio.eqEnabled ? 1 : 0.45,
-                  }}
-                >
-                  {EQ_FREQUENCIES.map((freq, idx) => (
-                    <div key={freq} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}>
-                      <span style={{ fontSize: 10, color: '#ffffff' }}>
-                        {(audio.eqBands[idx] ?? 0) > 0 ? '+' : ''}
-                        {(audio.eqBands[idx] ?? 0).toFixed(1)}
+                <div style={{ display: 'flex', gap: 16, opacity: audio.eqEnabled ? 1 : 0.45 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                      height: 150,
+                      paddingBottom: 26,
+                      fontSize: 11,
+                      color: 'rgba(240, 234, 224, 0.45)',
+                      textAlign: 'right',
+                      flexShrink: 0,
+                    }}
+                  >
+                    <span>+12dB</span>
+                    <span>0dB</span>
+                    <span>-12dB</span>
+                  </div>
+
+                  <div style={{ flex: 1, display: 'grid', gridTemplateColumns: 'repeat(10, 1fr)', gap: 4 }}>
+                    {EQ_FREQUENCIES.map((freq, idx) => (
+                      <div key={freq} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 9 }}>
+                        <input
+                          className="mh-eq-slider"
+                          type="range"
+                          min={-12}
+                          max={12}
+                          step={0.5}
+                          value={audio.eqBands[idx] ?? 0}
+                          onChange={(e) => {
+                            const next = [...audio.eqBands];
+                            next[idx] = Number(e.target.value);
+                            void updateAudioSettings({ eqEnabled: true, eqPreset: 'custom', eqBands: next });
+                          }}
+                          title={`${freq >= 1000 ? `${freq / 1000}k` : freq}Hz · ${(audio.eqBands[idx] ?? 0).toFixed(1)}dB`}
+                        />
+                        <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
+                          {freq >= 1000 ? `${freq / 1000}k` : freq}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 22, display: 'flex', flexDirection: 'column', gap: 14 }}>
+                  <div style={{ fontSize: 12, color: 'var(--mh-mist)' }}>增强音效</div>
+                  <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>低音</span>
+                      <span>
+                        {(audio.eqBands[0] ?? 0) > 0 ? '+' : ''}
+                        {(audio.eqBands[0] ?? 0).toFixed(1)} dB
                       </span>
-                      <input
-                        className="mh-slider"
-                        type="range"
-                        min={-12}
-                        max={12}
-                        step={0.5}
-                        value={audio.eqBands[idx] ?? 0}
-                        onChange={(e) => {
-                          const next = [...audio.eqBands];
-                          next[idx] = Number(e.target.value);
-                          void updateAudioSettings({ eqEnabled: true, eqPreset: 'custom', eqBands: next });
-                        }}
-                        style={{ width: 52 }}
-                      />
-                      <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
-                        {freq >= 1000 ? `${freq / 1000}k` : freq}
+                    </span>
+                    <input
+                      className="mh-slider"
+                      type="range"
+                      min={-12}
+                      max={12}
+                      step={0.5}
+                      value={audio.eqBands[0] ?? 0}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        const next = [...audio.eqBands];
+                        next[0] = v;
+                        next[1] = v;
+                        void updateAudioSettings({ eqEnabled: true, eqPreset: 'custom', eqBands: next });
+                      }}
+                    />
+                  </label>
+                  <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                      <span>高音</span>
+                      <span>
+                        {(audio.eqBands[9] ?? 0) > 0 ? '+' : ''}
+                        {(audio.eqBands[9] ?? 0).toFixed(1)} dB
                       </span>
-                    </div>
-                  ))}
+                    </span>
+                    <input
+                      className="mh-slider"
+                      type="range"
+                      min={-12}
+                      max={12}
+                      step={0.5}
+                      value={audio.eqBands[9] ?? 0}
+                      onChange={(e) => {
+                        const v = Number(e.target.value);
+                        const next = [...audio.eqBands];
+                        next[8] = v;
+                        next[9] = v;
+                        void updateAudioSettings({ eqEnabled: true, eqPreset: 'custom', eqBands: next });
+                      }}
+                    />
+                  </label>
                 </div>
               </div>
 
@@ -740,45 +1148,188 @@ export const ScenePanel: React.FC = () => {
               </div>
 
               <div>
-                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
-                  <Moon size={12} style={{ verticalAlign: -1, marginRight: 4 }} />
-                  睡眠渐弱定时（结束前 10 秒温柔淡出）
+                <div className="mh-scene-group-title">定时关闭</div>
+
+                <div
+                  style={{
+                    borderRadius: 18,
+                    background: 'rgba(255, 255, 255, 0.055)',
+                    border: '1px solid rgba(255, 255, 255, 0.07)',
+                    overflow: 'hidden',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: '16px 20px',
+                    }}
+                  >
+                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 14, color: '#f7f4ee' }}>
+                      上次定时
+                      <Moon size={15} color="var(--mh-accent-soft)" />
+                      <span style={{ fontVariantNumeric: 'tabular-nums', letterSpacing: '0.02em' }}>
+                        {sleepTimer.active && sleepTimer.endsAtMs
+                          ? formatCountdown(Math.max(0, sleepTimer.endsAtMs - nowTick))
+                          : `${String(lastTimerMinutes).padStart(2, '0')}:00`}
+                      </span>
+                    </span>
+                    <button
+                      className={`mh-switch ${sleepTimer.active && sleepTimer.mode === 'minutes' ? 'is-on' : ''}`}
+                      aria-label="定时关闭开关"
+                      onClick={() =>
+                        void setSleepTimer(
+                          sleepTimer.active && sleepTimer.mode === 'minutes' ? 'off' : 'minutes',
+                          lastTimerMinutes
+                        )
+                      }
+                    />
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(6, 1fr)',
+                      gap: 10,
+                      padding: '4px 20px 18px',
+                    }}
+                  >
+                    {[10, 20, 30, 45, 60, 90].map((m) => (
+                      <button
+                        key={m}
+                        className="mh-timer-circle"
+                        onClick={() => {
+                          setLastTimerMinutes(m);
+                          void setSleepTimer('minutes', m);
+                        }}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div style={{ height: 1, background: 'rgba(255, 255, 255, 0.08)' }} />
+
+                  <button
+                    style={{
+                      width: '100%',
+                      padding: '15px 20px',
+                      border: 0,
+                      background: 'transparent',
+                      color: 'rgba(247, 244, 238, 0.86)',
+                      fontSize: 14,
+                      cursor: 'pointer',
+                      textAlign: 'center',
+                    }}
+                    onClick={() => setShowCustomTimer((v) => !v)}
+                  >
+                    自定义
+                  </button>
+
+                  {showCustomTimer && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '0 20px 18px' }}>
+                      <input
+                        type="number"
+                        min={1}
+                        max={480}
+                        value={customTimerMinutes}
+                        onChange={(e) => setCustomTimerMinutes(e.target.value)}
+                        style={{
+                          flex: 1,
+                          padding: '9px 12px',
+                          borderRadius: 10,
+                          border: '1px solid rgba(255,255,255,0.16)',
+                          background: 'rgba(0,0,0,0.35)',
+                          color: '#f5f5f7',
+                          fontSize: 13,
+                        }}
+                      />
+                      <span style={{ fontSize: 12.5, color: 'var(--mh-mist)' }}>分钟</span>
+                      <button
+                        className="mh-btn mh-btn-gold"
+                        style={{ fontSize: 12, padding: '8px 16px' }}
+                        onClick={() => {
+                          const m = Math.max(1, Math.min(480, Math.round(Number(customTimerMinutes) || 0)));
+                          setLastTimerMinutes(m);
+                          void setSleepTimer('minutes', m);
+                          setShowCustomTimer(false);
+                        }}
+                      >
+                        开始
+                      </button>
+                    </div>
+                  )}
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
-                  <button
-                    className={`mh-btn ${sleepTimer.mode === 'minutes' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 11 }}
-                    onClick={() => void setSleepTimer('minutes', 15)}
-                  >
-                    15 分钟
-                  </button>
-                  <button className="mh-btn" style={{ fontSize: 11 }} onClick={() => void setSleepTimer('minutes', 30)}>
-                    30 分钟
-                  </button>
-                  <button className="mh-btn" style={{ fontSize: 11 }} onClick={() => void setSleepTimer('minutes', 60)}>
-                    60 分钟
-                  </button>
-                  <button
-                    className={`mh-btn ${sleepTimer.mode === 'end_of_track' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 11 }}
-                    onClick={() => void setSleepTimer('end_of_track')}
-                  >
-                    播完本首
-                  </button>
-                  <button
-                    className={`mh-btn ${sleepTimer.mode === 'end_of_album' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 11 }}
-                    onClick={() => void setSleepTimer('end_of_album')}
-                  >
-                    播完本专辑
-                  </button>
-                  <button
-                    className="mh-btn"
-                    style={{ fontSize: 11, color: '#ff9fa8' }}
-                    onClick={() => void setSleepTimer('off')}
-                  >
-                    关闭定时
-                  </button>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: 8,
+                    marginTop: 16,
+                    fontSize: 12.5,
+                    color: 'rgba(247, 244, 238, 0.72)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={sleepTimer.active && sleepTimer.mode === 'end_of_track'}
+                    onChange={(e) => void setSleepTimer(e.target.checked ? 'end_of_track' : 'off')}
+                  />
+                  播完整首歌再停止播放
+                </label>
+              </div>
+
+              <div>
+                <div className="mh-scene-group-title">高级播放引擎</div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12.5 }}>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={audio.gaplessEnabled}
+                      onChange={(e) => void updateAudioSettings({ gaplessEnabled: e.target.checked })}
+                    />
+                    现场专辑 Gapless 0ms 真无缝衔接
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={audio.replayGainEnabled}
+                      onChange={(e) => void updateAudioSettings({ replayGainEnabled: e.target.checked })}
+                    />
+                    EBU R128 跨平台响度标准化（目标 {audio.targetLufs} LUFS）
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
+                    <input
+                      data-testid="toggle-automix-v2"
+                      type="checkbox"
+                      checked={audio.autoMixEnabled}
+                      onChange={(e) => void updateAudioSettings({ autoMixEnabled: e.target.checked })}
+                    />
+                    AutoMix 2.0 真节拍智能过渡（Bass Swap / 踩点切 / 余韵托举）
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={audio.crossfadeEnabled}
+                      onChange={(e) => void updateAudioSettings({ crossfadeEnabled: e.target.checked })}
+                    />
+                    非专辑队列平滑 Crossfade（{audio.crossfadeSec.toFixed(1)}s）
+                  </label>
+                  {(audio.crossfadeEnabled || audio.autoMixEnabled) && (
+                    <input
+                      className="mh-slider"
+                      type="range"
+                      min={1}
+                      max={10}
+                      step={0.5}
+                      value={audio.crossfadeSec}
+                      onChange={(e) => void updateAudioSettings({ crossfadeSec: Number(e.target.value) })}
+                    />
+                  )}
                 </div>
               </div>
 
@@ -932,37 +1483,45 @@ export const ScenePanel: React.FC = () => {
           {tab === 'system' && (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Windows 桌面生态</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  <button
-                    className={`mh-btn ${desktopLyricsOpen ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 12 }}
-                    onClick={() => void toggleDesktopLyrics()}
-                  >
-                    桌面悬浮歌词
-                  </button>
-                  <button
-                    className={`mh-btn ${desktopLyricsLocked ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 12 }}
-                    onClick={() => void toggleDesktopLyricsLock()}
-                  >
-                    {desktopLyricsLocked ? '已锁(鼠标穿透)' : '已解锁(可拖动)'}
-                  </button>
-                  <button
-                    className={`mh-btn ${miniCapsuleOpen ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 12 }}
-                    onClick={() => void toggleMiniCapsule()}
-                  >
-                    迷你悬浮胶囊窗
-                  </button>
-                  <button
-                    className={`mh-btn ${perfHudOpen ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 12 }}
-                    onClick={() => setPerfHudOpen(!perfHudOpen)}
-                  >
-                    <Activity size={13} /> 性能诊断浮层
-                  </button>
-                </div>
+                <div className="mh-scene-group-title">Windows 桌面生态</div>
+
+                <SwitchRow
+                  testId="toggle-taskbar-widget"
+                  title="任务栏歌词"
+                  desc="在屏幕下方任务栏显示滚动歌词小部件"
+                  on={desktop.taskbarWidgetEnabled !== false}
+                  onToggle={() =>
+                    void updateDesktopSettings({ taskbarWidgetEnabled: desktop.taskbarWidgetEnabled === false })
+                  }
+                />
+                <SwitchRow
+                  testId="toggle-desktop-lyrics"
+                  title="桌面悬浮歌词"
+                  desc="在桌面上显示独立的悬浮歌词窗口"
+                  on={desktopLyricsOpen}
+                  onToggle={() => void toggleDesktopLyrics()}
+                />
+                <SwitchRow
+                  testId="toggle-desktop-lyrics-lock"
+                  title="悬浮歌词锁定"
+                  desc="锁定后鼠标可穿透，不再误拖动窗口"
+                  on={desktopLyricsLocked}
+                  onToggle={() => void toggleDesktopLyricsLock()}
+                />
+                <SwitchRow
+                  testId="toggle-mini-capsule"
+                  title="迷你悬浮胶囊窗"
+                  desc="收起为超窄胶囊条，常驻桌面角落"
+                  on={miniCapsuleOpen}
+                  onToggle={() => void toggleMiniCapsule()}
+                />
+                <SwitchRow
+                  testId="toggle-perf-hud"
+                  title="性能诊断浮层"
+                  desc="实时显示 FPS、帧耗时与内存占用"
+                  on={perfHudOpen}
+                  onToggle={() => setPerfHudOpen(!perfHudOpen)}
+                />
 
                 <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4, marginTop: 4 }}>
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
@@ -983,50 +1542,66 @@ export const ScenePanel: React.FC = () => {
                   />
                 </label>
 
-                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 4 }}>
-                  <input
-                    data-testid="toggle-taskbar-widget"
-                    type="checkbox"
-                    checked={desktop.taskbarWidgetEnabled !== false}
-                    onChange={(e) => void updateDesktopSettings({ taskbarWidgetEnabled: e.target.checked })}
-                  />
-                  屏幕下方任务栏小部件（默认开，可随时关闭）
-                </label>
-                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={desktop.closeToTray}
-                    onChange={(e) => void updateDesktopSettings({ closeToTray: e.target.checked })}
-                  />
-                  关闭主窗口时最小化至系统托盘
-                </label>
-                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={desktop.globalHotkeysEnabled}
-                    onChange={(e) => void updateDesktopSettings({ globalHotkeysEnabled: e.target.checked })}
-                  />
-                  启用全局媒体键与快捷键 (Ctrl+Alt+L / Ctrl+Alt+W)
-                </label>
-                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={desktop.preferredLocalLossless}
-                    onChange={(e) => void updateDesktopSettings({ preferredLocalLossless: e.target.checked })}
-                  />
-                  在线曲目自动优先匹配本地无损 FLAC/WAV
-                </label>
-                <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                  <input
-                    data-testid="toggle-cross-source-fallback"
-                    type="checkbox"
-                    checked={desktop.crossSourceFallbackEnabled !== false}
-                    onChange={(e) =>
-                      void updateDesktopSettings({ crossSourceFallbackEnabled: e.target.checked })
-                    }
-                  />
-                  试听/无版权时自动跨已授权平台匹配完整版（仅传公开歌名）
-                </label>
+                <SwitchRow
+                  title="最小化到托盘"
+                  desc="关闭主窗口时继续在后台播放"
+                  on={desktop.closeToTray}
+                  onToggle={() => void updateDesktopSettings({ closeToTray: !desktop.closeToTray })}
+                />
+                <SwitchRow
+                  title="全局媒体键与快捷键"
+                  desc="Ctrl+Alt+L 切换歌词 · Ctrl+Alt+W 切壁纸"
+                  on={desktop.globalHotkeysEnabled}
+                  onToggle={() =>
+                    void updateDesktopSettings({ globalHotkeysEnabled: !desktop.globalHotkeysEnabled })
+                  }
+                />
+                <SwitchRow
+                  title="优先本地无损"
+                  desc="在线曲目自动匹配本地 FLAC/WAV 母带文件"
+                  on={desktop.preferredLocalLossless}
+                  onToggle={() =>
+                    void updateDesktopSettings({ preferredLocalLossless: !desktop.preferredLocalLossless })
+                  }
+                />
+                <SwitchRow
+                  testId="toggle-cross-source-fallback"
+                  title="跨平台补全完整版"
+                  desc="试听/无版权时自动匹配已授权平台（仅传公开歌名）"
+                  on={desktop.crossSourceFallbackEnabled !== false}
+                  onToggle={() =>
+                    void updateDesktopSettings({
+                      crossSourceFallbackEnabled: desktop.crossSourceFallbackEnabled === false,
+                    })
+                  }
+                />
+              </div>
+
+              <div>
+                <div className="mh-scene-group-title">性能与渲染</div>
+                <SwitchRow
+                  testId="toggle-gpu-acceleration"
+                  title="GPU 硬件加速"
+                  desc={
+                    gpuAdapter
+                      ? `当前显卡：${gpuAdapter} · 关闭后改用 CPU 软件渲染，需重启生效`
+                      : '关闭后改用 CPU 软件渲染，需重启生效'
+                  }
+                  on={gpuAccel}
+                  onToggle={() => {
+                    const next = !gpuAccel;
+                    setGpuAccel(next);
+                    void window.meloharbor.setGpuAcceleration(next);
+                    pushToast(next ? '已开启 GPU 硬件加速，重启后生效' : '已关闭 GPU 硬件加速，重启后生效', 'info');
+                  }}
+                />
+                <button
+                  className="mh-btn"
+                  style={{ fontSize: 12, alignSelf: 'flex-start', marginTop: 2 }}
+                  onClick={() => void window.meloharbor.relaunchApp()}
+                >
+                  <RefreshCw size={13} /> 立即重启应用以应用显卡设置
+                </button>
               </div>
 
               {/* T3.1 Windows Dynamic Lyrics Wallpaper Mode (Win10 Classic + Win11 24H2) */}
@@ -1325,10 +1900,25 @@ export const ScenePanel: React.FC = () => {
                 )}
               </div>
 
-              <div style={{ borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div
+                ref={aiConfigSectionRef}
+                data-testid="me-ai-config-section"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  padding: highlightAiConfig ? '12px 12px 12px' : '12px 0 0',
+                  borderRadius: highlightAiConfig ? 12 : 0,
+                  background: highlightAiConfig ? 'rgba(var(--mh-accent-rgb), 0.11)' : 'transparent',
+                  boxShadow: highlightAiConfig ? '0 0 0 1px rgba(var(--mh-accent-rgb), 0.45)' : 'none',
+                  transition: 'background 300ms ease, box-shadow 300ms ease, padding 200ms ease',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
                 <div style={{ fontSize: 13, fontWeight: 600 }}>
                   <Cpu size={13} style={{ verticalAlign: -2, marginRight: 5, color: '#ffffff' }} />
-                  AI 听歌副驾 2.0 引擎配置
+                  AI 听歌副驾 3.0 引擎配置
                 </div>
                 <select
                   value={ai.mode}
@@ -1369,6 +1959,8 @@ export const ScenePanel: React.FC = () => {
                     />
                     {ai.mode === 'openai_compatible' && (
                       <input
+                        ref={aiApiKeyInputRef}
+                        data-testid="me-ai-apikey-input"
                         type="password"
                         value={aiApiKeyInput}
                         onChange={(e) => setAiApiKeyInput(e.target.value)}
@@ -1628,12 +2220,236 @@ export const ScenePanel: React.FC = () => {
                 </button>
               </div>
 
+              {/* Version & Online Auto-Update Card (Full MeloUpdater controls unified in Settings) */}
+              <div
+                data-testid="me-updater-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <ShieldCheck size={14} color="var(--mh-accent)" />
+                    版本与在线更新
+                  </div>
+                  <span
+                    data-testid="me-updater-flavor-badge"
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                      color: 'var(--mh-accent-soft)',
+                    }}
+                  >
+                    {FLAVOR_BADGE[updaterState?.flavor ?? 'dev']}
+                  </span>
+                </div>
+
+                <div
+                  data-testid="about-version-card"
+                  style={{
+                    padding: '13px 15px',
+                    borderRadius: 14,
+                    background: 'rgba(255,255,255,0.045)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
+                      音栈 MeloHarbor {updaterState?.currentDisplayVersion || APP_VERSION}
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                      {updaterState?.lastCheckedAt
+                        ? `上次检查：${new Date(updaterState.lastCheckedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                        : '尚未检查'}
+                    </span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
+                    版权归属：青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0
+                  </div>
+
+                  {/* Official Public Release Channel */}
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                    <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>更新通道</span>
+                    <span
+                      data-testid="updater-channel-stable"
+                      style={{
+                        fontSize: 11,
+                        padding: '3px 10px',
+                        borderRadius: 999,
+                        background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                        border: '1px solid rgba(var(--mh-accent-rgb), 0.4)',
+                        color: 'var(--mh-accent-soft)',
+                        fontWeight: 500,
+                      }}
+                    >
+                      正式版（公开发布最新）
+                    </span>
+                  </div>
+
+                  <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={updaterCfg.autoCheckOnStartup !== false}
+                      onChange={(e) => void updateUpdaterSettings({ autoCheckOnStartup: e.target.checked })}
+                    />
+                    启动 8 秒后静默检查更新（不打扰听歌）
+                  </label>
+                  <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={updaterCfg.silentInstall !== false}
+                      onChange={(e) => void updateUpdaterSettings({ silentInstall: e.target.checked })}
+                    />
+                    NSIS 安装版升级时使用静默覆盖安装
+                  </label>
+
+                  {/* Advanced: Custom Mirror Feed URL */}
+                  <div>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11, padding: '2px 4px', color: 'var(--mh-mist)' }}
+                      onClick={() => setShowCustomFeed((v) => !v)}
+                    >
+                      {showCustomFeed ? '▾ 收起自定义更新源' : '▸ 高级：自定义更新源 URL（内网/自建镜像）'}
+                    </button>
+                    {showCustomFeed && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                        <textarea
+                          data-testid="updater-custom-feed-input"
+                          rows={2}
+                          value={customFeedInput}
+                          onChange={(e) => setCustomFeedInput(e.target.value)}
+                          placeholder="每行一个 HTTPS 更新源 URL（如 https://releases.example.com/latest/update-manifest.json）"
+                          style={{
+                            width: '100%',
+                            padding: 7,
+                            borderRadius: 9,
+                            background: 'rgba(0,0,0,0.34)',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                            color: '#fffdf8',
+                            fontSize: 11,
+                            resize: 'vertical',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="updater-save-feeds-btn"
+                          className="mh-btn"
+                          style={{ fontSize: 11, alignSelf: 'flex-end', padding: '4px 10px' }}
+                          onClick={async () => {
+                            const urls = customFeedInput
+                              .split(/\r?\n/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            await updateUpdaterSettings({ customFeedUrls: urls });
+                            pushToast('已保存自定义更新源配置', 'success');
+                          }}
+                        >
+                          保存更新源
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {updaterState?.status === 'downloading' && updaterState.progress && (
+                    <div style={{ fontSize: 11.5, color: 'var(--mh-accent)' }}>
+                      正在下载新版本：{updaterState.progress.percent}%（点击下方查看详情）
+                    </div>
+                  )}
+                  {updaterState?.status === 'error' && updaterState.error && (
+                    <div style={{ fontSize: 11, color: '#ffb4b4' }}>{updaterState.error}</div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 2 }}>
+                    {updaterState?.status === 'ready_to_install' ? (
+                      <button
+                        type="button"
+                        data-testid="updater-install-btn"
+                        className="mh-btn mh-btn-gold"
+                        style={{ flex: 1, fontSize: 12 }}
+                        onClick={() => void installUpdateAndRestart()}
+                      >
+                        <RotateCw size={13} /> 立即重启完成更新 ({updaterState.availableRelease?.displayVersion})
+                      </button>
+                    ) : updaterState?.status === 'available' && updaterState.availableRelease ? (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="updater-open-modal-btn"
+                          className="mh-btn mh-btn-gold"
+                          style={{ flex: 1, fontSize: 12 }}
+                          onClick={() => setUpdateModalOpen(true)}
+                        >
+                          <Download size={13} /> 一键下载更新 ({updaterState.availableRelease.displayVersion})
+                        </button>
+                        {!updaterState.availableRelease.forceUpdate && (
+                          <button
+                            type="button"
+                            className="mh-btn mh-btn-ghost"
+                            style={{ fontSize: 11 }}
+                            onClick={() => void skipAvailableUpdate()}
+                          >
+                            跳过
+                          </button>
+                        )}
+                      </>
+                    ) : updaterState?.status === 'downloading' || updaterState?.status === 'verifying' ? (
+                      <button
+                        type="button"
+                        className="mh-btn mh-btn-gold"
+                        style={{ flex: 1, fontSize: 12 }}
+                        onClick={() => setUpdateModalOpen(true)}
+                      >
+                        查看下载进度 ({updaterState.progress?.percent ?? 0}%)
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid="updater-check-btn"
+                        className="mh-btn mh-btn-gold"
+                        style={{ flex: 1, fontSize: 12 }}
+                        disabled={updaterState?.status === 'checking'}
+                        onClick={() => void checkForUpdates({ manual: true })}
+                      >
+                        <RefreshCw size={13} />{' '}
+                        {updaterState?.status === 'checking' ? '正在检查更新…' : '检查更新'}
+                      </button>
+                    )}
+                    {updaterState?.status === 'available' && (
+                      <button
+                        type="button"
+                        className="mh-btn"
+                        style={{ fontSize: 11.5 }}
+                        onClick={() => void downloadUpdate()}
+                      >
+                        后台下载
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               {/* Open-Source Licenses & Attribution (Bottom of Settings) */}
               <OpenSourceNoticesCard />
             </>
           )}
+          </div>
         </div>
-      </div>
-    </MeloGlass>
+        </div>
+        </div>
+      </MeloGlass>
+    </div>
   );
 };

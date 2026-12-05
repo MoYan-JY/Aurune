@@ -200,91 +200,109 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
     overscan: 6,
   });
 
-  if (!open) {
-    return (
-      <div
-        data-stage-ui="true"
-        className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
-        style={{
-          position: 'absolute',
-          right: 6,
-          top: '50%',
-          transform: 'translateY(-50%)',
-          zIndex: 42,
-          pointerEvents: 'auto',
-        }}
-      >
-        <button
-          type="button"
-          data-testid="stage-directory-toggle"
-          onClick={() => setOpen(true)}
-          title="展开右侧歌曲目录"
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            gap: 6,
-            padding: '14px 8px',
-            borderRadius: 16,
-            background: 'linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.34))',
-            backdropFilter: 'blur(var(--mh-glass-blur)) saturate(135%)',
-            WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(135%)',
-            border: '1px solid rgba(var(--mh-accent-rgb), 0.30)',
-            boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), 0 12px 28px rgba(0,0,0,0.36)',
-            color: 'var(--mh-accent-soft)',
-            cursor: 'pointer',
-            fontSize: 11,
-            letterSpacing: 1.5,
-          }}
-        >
-          <ChevronLeft size={14} color="var(--mh-accent)" />
-          <span style={{ writingMode: 'vertical-rl', textOrientation: 'upright' }}>歌曲目录</span>
-        </button>
-      </div>
-    );
-  }
+  // --- Morph choreography: 先让框体撑开，框大体成型后再自上而下铺开内部组件 ----
+  const [expanded, setExpanded] = useState(open);
+  const [contentIn, setContentIn] = useState(open);
+
+  useEffect(() => {
+    if (open) {
+      setExpanded(true);
+      const t = setTimeout(() => setContentIn(true), 230);
+      return () => clearTimeout(t);
+    }
+    // 收起：内容自下而上先退场，框体再缩回胶囊
+    setContentIn(false);
+    const t = setTimeout(() => setExpanded(false), 250);
+    return () => clearTimeout(t);
+  }, [open]);
+
+  useEffect(() => {
+    if (contentIn) {
+      virtualizer.measure();
+    }
+  }, [contentIn, virtualizer]);
+
+  const STAGGER_COUNT = 4;
+  const blockStyle = (i: number): React.CSSProperties => ({
+    opacity: contentIn ? 1 : 0,
+    transform: contentIn ? 'translateY(0)' : 'translateY(10px)',
+    transition: 'opacity 280ms ease, transform 340ms cubic-bezier(0.22, 1, 0.36, 1)',
+    transitionDelay: `${(contentIn ? i : STAGGER_COUNT - 1 - i) * 60}ms`,
+    pointerEvents: contentIn ? 'auto' : 'none',
+  });
 
   return (
     <div
       data-stage-ui="true"
-      data-testid="stage-song-directory"
+      data-testid={expanded ? 'stage-song-directory' : 'stage-directory-rail'}
+      className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
       onWheel={(e) => e.stopPropagation()}
       style={{
         position: 'absolute',
         right: 8,
-        top: 8,
-        bottom: 82,
-        width: 'clamp(292px, 23vw, 368px)',
+        top: expanded ? 8 : 'calc(50% - 66px)',
+        height: expanded ? 'calc(100% - 90px)' : 132,
+        width: expanded ? 'clamp(292px, 23vw, 368px)' : 44,
+        borderRadius: expanded ? 22 : 999,
         zIndex: 45,
         pointerEvents: 'auto',
         display: 'flex',
+        overflow: 'hidden',
+        background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.38))',
+        backdropFilter: 'blur(6px) saturate(135%)',
+        WebkitBackdropFilter: 'blur(6px) saturate(135%)',
+        border: '1px solid rgba(var(--mh-accent-rgb), 0.30)',
+        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), 0 12px 28px rgba(0,0,0,0.36)',
+        transition:
+          'width 340ms cubic-bezier(0.22, 1, 0.36, 1), height 380ms cubic-bezier(0.22, 1, 0.36, 1), top 380ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 320ms ease',
       }}
     >
-      {/* interactive={false} prevents full-height backdrop-filter repaints over WebGL for silky 60fps! */}
-      <MeloGlass
-        dense
-        interactive={false}
+      {/* Collapsed rail (‹ 歌曲目录) */}
+      <button
+        type="button"
+        data-testid="stage-directory-toggle"
+        onClick={() => setOpen(true)}
+        title="展开右侧歌曲目录"
         style={{
-          width: '100%',
-          height: '100%',
-          padding: '14px 12px 10px',
-          borderRadius: 22,
-          backdropFilter: 'blur(6px) saturate(128%)',
-          WebkitBackdropFilter: 'blur(6px) saturate(128%)',
+          position: 'absolute',
+          inset: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: 6,
+          border: 'none',
+          background: 'transparent',
+          color: 'var(--mh-accent-soft)',
+          cursor: 'pointer',
+          fontSize: 11,
+          letterSpacing: 1.5,
+          opacity: expanded ? 0 : 1,
+          transform: expanded ? 'scale(0.9)' : 'scale(1)',
+          // 收起时等框体基本缩回再浮现，避免宽框里露出竖排文字
+          transition: 'opacity 150ms ease, transform 200ms ease',
+          transitionDelay: expanded ? '0ms' : '180ms',
+          pointerEvents: expanded ? 'none' : 'auto',
         }}
       >
-        {/* Bounded flex column inside MeloGlass content wrapper ensures smooth native scrolling */}
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            height: '100%',
-            minHeight: 0,
-            gap: 10,
-          }}
-        >
+        <ChevronLeft size={14} color="var(--mh-accent)" />
+        <span style={{ writingMode: 'vertical-rl', textOrientation: 'upright' }}>歌曲目录</span>
+      </button>
+
+      {/* Expanded panel content — 4 blocks staggered top → bottom */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          width: '100%',
+          height: '100%',
+          minWidth: 0,
+          padding: '14px 12px 10px',
+          gap: 10,
+        }}
+      >
           {/* Header + Collapse Button */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexShrink: 0, ...blockStyle(0) }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
               <ListMusic size={15} color="var(--mh-accent)" />
               <span style={{ fontSize: 14, fontWeight: 600, color: '#fffdf8' }}>歌曲目录</span>
@@ -313,6 +331,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
               background: 'rgba(10, 9, 8, 0.3)',
               border: '1px solid rgba(255, 255, 255, 0.1)',
               flexShrink: 0,
+              ...blockStyle(1),
             }}
           >
             <button
@@ -334,7 +353,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
           </div>
 
           {/* Quick Search Input */}
-          <div style={{ position: 'relative', flexShrink: 0 }}>
+          <div style={{ position: 'relative', flexShrink: 0, ...blockStyle(2) }}>
             <Search
               size={13}
               style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', opacity: 0.6 }}
@@ -389,6 +408,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
               overscrollBehavior: 'contain',
               contain: 'strict',
               paddingRight: 2,
+              ...blockStyle(3),
             }}
           >
             {filteredRows.length === 0 ? (
@@ -573,8 +593,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
               </div>
             )}
           </div>
-        </div>
-      </MeloGlass>
+      </div>
     </div>
   );
 };

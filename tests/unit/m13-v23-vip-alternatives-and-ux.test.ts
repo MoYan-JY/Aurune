@@ -51,11 +51,12 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version Bump', () => {
-  it('exposes Beta v2.3.1 / 2.3.1-beta.0 and sorts strictly newer than Beta v2.2.0 and Beta v2.3.0', () => {
-    expect(APP_VERSION).toBe('Beta v2.3.1');
-    expect(APP_SEMVER).toBe('2.3.1-beta.0');
+  it('exposes Beta v2.3.2 / 2.3.2-beta.0 and sorts strictly newer than Beta v2.2.0, Beta v2.3.0 and Beta v2.3.1', () => {
+    expect(APP_VERSION).toBe('Beta v2.3.2');
+    expect(APP_SEMVER).toBe('2.3.2-beta.0');
     expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.0-beta.0', APP_SEMVER)).toBe(-1);
+    expect(compareSemVer('2.3.1-beta.0', APP_SEMVER)).toBe(-1);
   });
 
   it('uses balanced moderate audio reactivity bounds for musical yet non-chaotic background particles', () => {

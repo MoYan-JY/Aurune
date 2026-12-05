@@ -148,6 +148,9 @@ export interface MeloHarborBridge {
   ) => void;
   updateSmtc: (payload: SmtcTrackPayload) => void;
   getTelemetry: () => Promise<PerformanceTelemetry>;
+  getGpuAcceleration: () => Promise<{ hardwareAcceleration: boolean; adapter: string; isDiscrete: boolean }>;
+  setGpuAcceleration: (enabled: boolean) => Promise<{ hardwareAcceleration: boolean }>;
+  relaunchApp: () => Promise<void>;
   triggerMemoryTrim: () => Promise<{ trimmed: boolean }>;
   getLocalWeather: (customCity?: string, forceRefresh?: boolean) => Promise<LocalWeatherInfo | null>;
 
