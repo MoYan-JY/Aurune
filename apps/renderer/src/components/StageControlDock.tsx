@@ -145,6 +145,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
   const remainingSec = durationSec > 0 ? Math.max(0, durationSec - positionSec) : 999;
   const showUpNext =
     visual.showUpNextToast !== false &&
+    audio.playMode !== 'repeat_one' &&
     Boolean(nextTrack) &&
     (forceUpNextPreview || (durationSec > 15 && remainingSec <= 12 && remainingSec > 0.2));
 

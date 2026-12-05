@@ -671,3 +671,300 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
     background-position: 0% 50%;
   }
 }
+
+/* Scene Lighting Modal — balanced two-column card flow, replacing the old 376px side rail */
+@keyframes mhSceneOverlayIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes mhSceneOverlayOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes mhScenePanelIn {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.972);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes mhScenePanelOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(6px) scale(0.984);
+  }
+}
+
+.mh-scene-overlay {
+  animation: mhSceneOverlayIn 240ms ease-out both;
+}
+
+.mh-scene-overlay.is-closing {
+  animation: mhSceneOverlayOut 180ms ease-in both;
+  pointer-events: none;
+}
+
+.mh-scene-panel {
+  animation: mhScenePanelIn 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity, transform;
+}
+
+.mh-scene-panel.is-closing {
+  animation: mhScenePanelOut 180ms ease-in both;
+}
+
+/* Scene settings — NetEase-style: left category rail + single-column setting groups */
+.mh-scene-body {
+  display: flex;
+  gap: 26px;
+  flex: 1;
+  min-height: 0;
+}
+
+.mh-scene-nav {
+  flex: 0 0 170px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 18px;
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.mh-scene-nav button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: rgba(240, 234, 224, 0.62);
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease;
+}
+
+.mh-scene-nav button:hover {
+  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+}
+
+.mh-scene-nav button.is-active {
+  background: rgba(var(--mh-accent-rgb), 0.14);
+  color: var(--mh-accent-soft);
+  font-weight: 600;
+}
+
+.mh-scene-nav-note {
+  margin-top: auto;
+  padding: 12px 14px 0;
+  font-size: 11px;
+  line-height: 1.7;
+  color: rgba(240, 234, 224, 0.32);
+}
+
+.mh-scene-scroll-wrap {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding-right: 12px;
+}
+
+.mh-scene-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+
+.mh-scene-scroll > * {
+  min-width: 0;
+  padding-bottom: 24px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
+}
+
+.mh-scene-scroll > *:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.mh-scene-scroll label {
+  line-height: 1.55;
+}
+
+.mh-scene-scroll input[type='checkbox'] {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--mh-accent);
+}
+
+.mh-scene-group-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #ffffff;
+  margin-bottom: 12px;
+}
+
+.mh-scene-group-desc {
+  font-size: 11.5px;
+  color: rgba(240, 234, 224, 0.42);
+  margin-top: -6px;
+  margin-bottom: 12px;
+}
+
+/* Vertical 10-band EQ (reference: NetEase equalizer) */
+.mh-eq-slider {
+  -webkit-appearance: slider-vertical;
+  appearance: slider-vertical;
+  writing-mode: vertical-lr;
+  direction: rtl;
+  width: 26px;
+  height: 124px;
+  margin: 0;
+  background: transparent;
+  accent-color: var(--mh-accent);
+  cursor: pointer;
+}
+
+.mh-eq-select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 170px;
+  padding: 8px 34px 8px 14px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background-color: rgba(24, 24, 26, 0.72);
+  background-image: linear-gradient(45deg, transparent 50%, rgba(240, 234, 224, 0.6) 50%),
+    linear-gradient(135deg, rgba(240, 234, 224, 0.6) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 50%, calc(100% - 13px) 50%;
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat;
+  color: #f5f5f7;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.mh-eq-select option {
+  background: #14141a;
+  color: #f5f5f7;
+}
+
+/* Timer-off circles (reference: 定时关闭) */
+.mh-timer-circle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 1;
+  max-width: 64px;
+  margin: 0 auto;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(247, 244, 238, 0.86);
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.mh-timer-circle:hover {
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.mh-timer-circle.is-active {
+  border-color: rgba(var(--mh-accent-rgb), 0.65);
+  background: rgba(var(--mh-accent-rgb), 0.2);
+  color: var(--mh-accent-soft);
+  font-weight: 600;
+}
+
+.mh-switch {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  border: 0;
+  background: rgba(255, 255, 255, 0.16);
+  cursor: pointer;
+  transition: background 180ms ease;
+}
+
+.mh-switch.is-on {
+  background: rgba(var(--mh-accent-rgb), 0.85);
+}
+
+.mh-switch::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mh-switch.is-on::after {
+  transform: translateX(20px);
+}
+
+@media (max-width: 900px) {
+  .mh-scene-body {
+    gap: 14px;
+  }
+
+  .mh-scene-nav {
+    flex-basis: 128px;
+    padding-right: 10px;
+  }
+}
+
+/* 双声对白舞台：换行时先短暂停顿，再缓动跟随到位（避免整段歌词硬跳） */
+@keyframes mh-duet-follow {
+  0% {
+    transform: translate3d(0, -20px, 0);
+    opacity: 0.42;
+  }
+  18% {
+    transform: translate3d(0, -20px, 0);
+    opacity: 0.42;
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+    opacity: 1;
+  }
+}
+
+.mh-duet-follow {
+  animation: mh-duet-follow 700ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mh-duet-follow {
+    animation: none;
+  }
+}
