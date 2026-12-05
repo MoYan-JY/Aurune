@@ -73,7 +73,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
 
   return (
     <div
-      className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+      className={`mh-playerbar-wrap mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
       style={{ width: '100%', maxWidth: 'min(1880px, 92vw)', margin: '0 auto' }}
     >
       <MeloGlass data-testid="player-bar" style={{ padding: '8px 18px 10px' }}>
@@ -130,6 +130,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
         >
           {/* Left (1fr): Track Title & Clock */}
           <div
+            className="mh-playerbar-info"
             style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, cursor: 'pointer' }}
             onClick={() => navigate('stage')}
           >
@@ -248,7 +249,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
           </div>
 
           {/* Right (1fr): Ultra-clean Icon-Only Utility Dock (labels live cleanly inside hover tooltips!) */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexWrap: 'nowrap', minWidth: 0 }}>
+          <div className="mh-playerbar-utils" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexWrap: 'nowrap', minWidth: 0 }}>
             <button
               data-testid="btn-toggle-stem-mixer"
               className={`mh-btn mh-btn-ghost ${stemPopoverOpen || audio.stemMixer?.enabled ? 'mh-btn-active' : ''}`}
@@ -337,7 +338,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               <ListMusic size={15} />
             </button>
             <button
-              className="mh-btn mh-btn-ghost"
+              className="mh-btn mh-btn-ghost mh-playerbar-vol"
               style={{ width: 28, height: 28, padding: 0, justifyContent: 'center', flexShrink: 0 }}
               onClick={() => void updateAudioSettings({ muted: !audio.muted })}
               title={audio.muted || audio.volume === 0 ? '音量：取消静音' : '音量：静音'}
@@ -346,7 +347,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               {audio.muted || audio.volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
             <input
-              className="mh-slider"
+              className="mh-slider mh-playerbar-vol"
               type="range"
               min={0}
               max={1}

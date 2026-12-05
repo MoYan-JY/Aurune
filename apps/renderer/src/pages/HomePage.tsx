@@ -229,6 +229,7 @@ export const HomePage: React.FC = () => {
   return (
     <div
       data-testid="home-page"
+      className="mh-home-page"
       style={{
         width: '100%',
         height: '100%',
@@ -243,6 +244,7 @@ export const HomePage: React.FC = () => {
     >
       {/* Upper Zone: Elevated Centered Hero so the 3D Blackhole / Nebula shines unobstructed in the center! */}
       <div
+        className="mh-home-hero"
         style={{
           flex: 1,
           minHeight: 0,
@@ -267,6 +269,7 @@ export const HomePage: React.FC = () => {
         >
           {/* Single Unified Centered Status Line: Greeting · Live Clock · Live Weather */}
           <div
+            className="mh-home-status-pill"
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -349,7 +352,7 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* Symmetrical 3-Action Pill Row: 背景图 · [进入 3D 空间舞台] · 年鉴 */}
-          <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 'clamp(10px, 1vw, 18px)' }}>
+          <div className="mh-home-actions" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 'clamp(10px, 1vw, 18px)' }}>
             <button
               type="button"
               data-testid="home-import-bg-btn"
@@ -407,6 +410,7 @@ export const HomePage: React.FC = () => {
 
       {/* Lower Zone: Unified Sleek Tabbed Spatial Cover Gallery Ribbon */}
       <MeloGlass
+        className="mh-home-gallery-panel"
         style={{
           padding: 'clamp(14px, 1.1vw, 20px) clamp(20px, 1.6vw, 28px) clamp(16px, 1.25vw, 22px)',
           borderRadius: 22,
