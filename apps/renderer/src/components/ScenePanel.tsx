@@ -2557,6 +2557,16 @@ export const ScenePanel: React.FC = () => {
                     >
                       <Download size={13} /> 下载 Windows 完整版
                     </button>
+                    <a
+                      data-testid="web-settings-download-lite-btn"
+                      href="./lite/Aurune-Lite-Beta-v2.4.0.exe"
+                      download="Aurune-Lite-Beta-v2.4.0.exe"
+                      className="mh-btn"
+                      style={{ fontSize: 12, textDecoration: 'none' }}
+                      title="仅 0.88 MB，内嵌单 HTML + 极简自动热更新器，双击即开"
+                    >
+                      <Download size={13} color="var(--mh-accent)" /> 下载极速轻量版 (0.88MB .exe)
+                    </a>
                     {pwaInstallable && (
                       <button
                         type="button"
