@@ -18,9 +18,10 @@ const iconPng = path.join(rootDir, 'assets', 'brand', 'aurune-icon-256.png');
 
 // Read exact installed Electron version & root package version so electron-builder matches 100%
 const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const appVersion = rootPkg.version || '2.4.0-beta.0';
-const displayVersion = 'Beta v2.4.0';
-const artifactVersionTag = 'Beta-v2.4.0';
+const appVersion = rootPkg.version || '2.4.1-beta.0';
+const shortVer = appVersion.split('-')[0];
+const displayVersion = appVersion.includes('beta') ? `Beta v${shortVer}` : `v${shortVer}`;
+const artifactVersionTag = appVersion.includes('beta') ? `Beta-v${shortVer}` : `v${shortVer}`;
 const electronPkgPath = require.resolve('electron/package.json');
 const electronPkg = require(electronPkgPath);
 const electronVersion = electronPkg.version;

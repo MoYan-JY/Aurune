@@ -18,7 +18,7 @@ namespace AuruneLite
 {
     internal static class Program
     {
-        private const string BundledVersion = "2.4.0-beta.0";
+        private const string BundledVersion = "2.4.1-beta.0";
         private const string PublicWebOrigin = "https://aurune.pages.dev";
         private const string DefaultManifestUrl =
             "https://aurune.pages.dev/lite/aurune-lite-manifest.json";
