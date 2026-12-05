@@ -128,11 +128,13 @@ async function run() {
     console.log(`[WEB-E2E] Navigating to ${url}`);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
 
-    // 1. Verify startup splash branding & copyright, then dismiss cleanly
+    // 1. Verify startup splash branding & copyright, and verify it auto-dismisses FAST (<2s) WITHOUT clicking!
     const splashText = await page.locator('#mh-boot-splash').textContent();
     assert.ok(splashText?.includes('AURUNE'), 'Splash must show AURUNE wordmark');
     assert.ok(splashText?.includes('青岛萬视工坊传媒工作室'), 'Splash must show studio copyright');
-    await page.click('#mh-boot-splash');
+    const tSplash0 = Date.now();
+    await page.waitForFunction(() => !document.body.classList.contains('mh-booting'), { timeout: 2500 });
+    console.log(`[WEB-E2E] Splash auto-dismissed without click in ${Date.now() - tSplash0} ms`);
     await page.waitForSelector('[data-testid="home-hero-title"]', { timeout: 15000 });
     await page.waitForTimeout(500);
 

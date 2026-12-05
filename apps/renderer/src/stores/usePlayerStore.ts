@@ -1201,6 +1201,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       userAvatarUrl: avatarUrl || null,
     });
 
+    // On Web / PWA: dismiss splash almost immediately once ready (no 3s desktop wait, no blocking on slow network!)
+    if (resolvedCapabilities.runtime !== 'electron') {
+      const splashWin = window as unknown as {
+        __mhSplashStartTs?: number;
+        __mhDismissSplash?: () => void;
+      };
+      const elapsed = performance.now() - (splashWin.__mhSplashStartTs ?? 0);
+      const waitMs = Math.max(0, 350 - elapsed);
+      setTimeout(() => {
+        if (splashWin.__mhDismissSplash) {
+          splashWin.__mhDismissSplash();
+        } else {
+          document.body.classList.remove('mh-booting');
+          const splash = document.getElementById('mh-boot-splash');
+          if (splash) splash.classList.add('mh-hidden');
+        }
+      }, waitMs);
+    }
+
     if (updaterSt?.updatedFromVersion) {
       get().pushToast(`Aurune 已成功升级至 ${updaterSt.currentDisplayVersion}！`, 'success');
     }
@@ -1495,22 +1514,24 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     });
 
-    // Hold 100% opaque obsidian-gold splash cleanly for a full 3.0s default before revealing HomePage
-    const splashWin = window as unknown as {
-      __mhSplashStartTs?: number;
-      __mhDismissSplash?: () => void;
-    };
-    const splashElapsed = performance.now() - (splashWin.__mhSplashStartTs ?? 0);
-    const splashRemainingMs = Math.max(0, 3000 - splashElapsed);
-    setTimeout(() => {
-      if (splashWin.__mhDismissSplash) {
-        splashWin.__mhDismissSplash();
-      } else {
-        document.body.classList.remove('mh-booting');
-        const splash = document.getElementById('mh-boot-splash');
-        if (splash) splash.classList.add('mh-hidden');
-      }
-    }, splashRemainingMs);
+    // Hold 100% opaque obsidian-gold splash cleanly for 3.0s on Electron desktop (Web already dismissed above)
+    if (resolvedCapabilities.runtime === 'electron') {
+      const splashWin = window as unknown as {
+        __mhSplashStartTs?: number;
+        __mhDismissSplash?: () => void;
+      };
+      const splashElapsed = performance.now() - (splashWin.__mhSplashStartTs ?? 0);
+      const splashRemainingMs = Math.max(0, 3000 - splashElapsed);
+      setTimeout(() => {
+        if (splashWin.__mhDismissSplash) {
+          splashWin.__mhDismissSplash();
+        } else {
+          document.body.classList.remove('mh-booting');
+          const splash = document.getElementById('mh-boot-splash');
+          if (splash) splash.classList.add('mh-hidden');
+        }
+      }, splashRemainingMs);
+    }
 
     // Save exact second on window unload
     window.addEventListener('beforeunload', () => {
