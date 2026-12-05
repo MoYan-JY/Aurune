@@ -21,7 +21,7 @@ namespace AuruneLite
     {
         private const string BundledVersion = "2.4.0-beta.0";
         private const string DefaultManifestUrl =
-            "https://github.com/MoYan-JY/Aurune/releases/latest/download/aurune-lite-manifest.json";
+            "https://aurune.pages.dev/lite/aurune-lite-manifest.json";
 
         private static volatile string _updateStatus = "idle";
         private static volatile string _activeVersion = BundledVersion;
