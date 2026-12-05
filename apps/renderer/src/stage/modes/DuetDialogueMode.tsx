@@ -51,7 +51,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
     }
   }
   const title = overrideTrack?.title || storeTrack?.title || '双声对白';
-  const artist = overrideTrack?.artist || storeTrack?.artist || 'MeloHarbor';
+  const artist = overrideTrack?.artist || storeTrack?.artist || 'Aurune';
 
   const hasExplicitSpeakers = lines.some((l) => l.role === 'duet_a' || l.role === 'duet_b' || Boolean(l.speaker));
 

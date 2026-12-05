@@ -1204,7 +1204,7 @@ export async function searchOnlineLyrics(
     const timer = setTimeout(() => ctrl.abort(), 7000);
     try {
       const res = await fetch(`https://lrclib.net/api/search?${params.toString()}`, {
-        headers: { 'User-Agent': 'MeloHarbor/1.5 (https://meloharbor.local)' },
+        headers: { 'User-Agent': 'Aurune/2.4 (https://github.com/MoYan-JY/Aurune)' },
         signal: ctrl.signal,
       });
       if (!res.ok) return null;

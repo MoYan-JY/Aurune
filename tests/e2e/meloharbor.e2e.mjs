@@ -86,7 +86,7 @@ async function run() {
   assert.equal(await spatialCanvas.count(), 1, '3D Spatial WebGL canvas must be mounted on HomePage');
 
   const heroTitle = await win.locator('[data-testid="home-hero-title"]').textContent();
-  assert.equal(heroTitle?.trim(), '音栈来信', `Expected hero title 音栈来信, got ${heroTitle}`);
+  assert.equal(heroTitle?.trim(), 'Aurune', `Expected hero title Aurune, got ${heroTitle}`);
 
   // Verify Local Time & Real-Time Weather Liquid Glass Widget on HomePage
   await win.waitForSelector('[data-testid="home-time-weather-widget"]', { timeout: 8000 });
@@ -1196,7 +1196,7 @@ async function run() {
       res.end(mockManifestSig);
       return;
     }
-    if (req.url === '/MeloHarbor-Beta-v2.3.0-Portable.exe') {
+    if (req.url === '/Aurune-Beta-v2.5.0-Portable.exe') {
       res.writeHead(200, { 'Content-Length': String(mockArtifactBytes.length), 'Accept-Ranges': 'bytes' });
       res.end(mockArtifactBytes);
       return;
@@ -1212,20 +1212,20 @@ async function run() {
     generatedAt: new Date().toISOString(),
     channels: {
       stable: {
-        version: '2.4.0',
-        displayVersion: 'v2.4.0',
+        version: '2.5.0',
+        displayVersion: 'v2.5.0',
         pubDate: new Date().toISOString(),
         highlights: [
-          'MeloUpdater Ed25519 数字签名 + SHA-256 校验验证成功',
+          'Aurune Ed25519 数字签名 + SHA-256 校验验证成功',
           '「我的」自定义昵称与本地托管头像全链路联动',
         ],
-        changelogMarkdown: '## v2.4.0\n- E2E 自动更新演练版本',
+        changelogMarkdown: '## v2.5.0\n- E2E 自动更新演练版本',
         artifacts: {
           portable_exe: {
-            fileName: 'MeloHarbor-Beta-v2.3.0-Portable.exe',
+            fileName: 'Aurune-Beta-v2.5.0-Portable.exe',
             size: mockArtifactBytes.length,
             sha256: mockArtifactSha,
-            urls: [`${mockBaseUrl}/MeloHarbor-Beta-v2.3.0-Portable.exe`],
+            urls: [`${mockBaseUrl}/Aurune-Beta-v2.5.0-Portable.exe`],
           },
         },
       },
@@ -1247,7 +1247,7 @@ async function run() {
     await win.click('[data-testid="updater-check-btn"]');
     await win.waitForSelector('[data-testid="update-modal"]', { timeout: 8000 });
     const modalText = (await win.locator('[data-testid="update-modal"]').textContent()) || '';
-    assert.ok(modalText.includes('v2.4.0'), `UpdateModal must show discovered version, got "${modalText}"`);
+    assert.ok(modalText.includes('v2.5.0'), `UpdateModal must show discovered version, got "${modalText}"`);
     await win.waitForSelector('[data-testid="update-modal-download-btn"]', { timeout: 5000 });
     await win.waitForTimeout(300);
     await win.screenshot({ path: path.join(screenshotDir, '37-updater-card-and-modal-v22.png') });

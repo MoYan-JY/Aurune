@@ -30,6 +30,7 @@ export function detectInstallFlavor(env: DetectFlavorEnv): InstallFlavor {
   const exists = env.existsSync ?? fs.existsSync;
   const execDir = path.dirname(env.execPath);
   const uninstallCandidates = [
+    path.join(execDir, 'Uninstall Aurune.exe'),
     path.join(execDir, 'Uninstall MeloHarbor.exe'),
     path.join(execDir, 'Uninstall 音栈 MeloHarbor.exe'),
     path.join(execDir, 'uninst.exe'),
@@ -253,14 +254,19 @@ function execFileAsync(cmd: string, args: string[], timeoutMs = 60_000): Promise
   });
 }
 
-function findExtractedAppRoot(extractDir: string): string | null {
-  if (fs.existsSync(path.join(extractDir, 'MeloHarbor.exe'))) return extractDir;
+function findExtractedAppRoot(extractDir: string): { rootDir: string; exeName: string } | null {
+  const exeNames = ['Aurune.exe', 'MeloHarbor.exe'];
+  for (const exe of exeNames) {
+    if (fs.existsSync(path.join(extractDir, exe))) return { rootDir: extractDir, exeName: exe };
+  }
   const entries = fs.readdirSync(extractDir, { withFileTypes: true });
   for (const e of entries) {
     if (e.isDirectory()) {
       const candidate = path.join(extractDir, e.name);
-      if (fs.existsSync(path.join(candidate, 'MeloHarbor.exe'))) {
-        return candidate;
+      for (const exe of exeNames) {
+        if (fs.existsSync(path.join(candidate, exe))) {
+          return { rootDir: candidate, exeName: exe };
+        }
       }
     }
   }
@@ -269,13 +275,13 @@ function findExtractedAppRoot(extractDir: string): string | null {
 
 /**
  * Pre-extracts a verified Portable ZIP into a temporary staging directory and asserts
- * MeloHarbor.exe, resources/app.asar, and resources/koffi/win32_x64/koffi.node ALL exist
+ * Aurune.exe, resources/app.asar, and resources/koffi/win32_x64/koffi.node ALL exist
  * BEFORE touching the live application directory.
  */
 export async function extractAndVerifyPortableZip(
   zipPath: string,
   extractDir: string
-): Promise<{ ok: boolean; rootDir?: string; error?: string }> {
+): Promise<{ ok: boolean; rootDir?: string; exeName?: string; error?: string }> {
   const rawFs = getRawFs();
   rawFs.rmSync(extractDir, { recursive: true, force: true });
   rawFs.mkdirSync(extractDir, { recursive: true });
@@ -292,12 +298,13 @@ export async function extractAndVerifyPortableZip(
     }
   }
 
-  const rootDir = findExtractedAppRoot(extractDir);
-  if (!rootDir) {
-    return { ok: false, error: '压缩包结构校验失败：未找到 MeloHarbor.exe' };
+  const found = findExtractedAppRoot(extractDir);
+  if (!found) {
+    return { ok: false, error: '压缩包结构校验失败：未找到 Aurune.exe' };
   }
+  const { rootDir, exeName } = found;
   const requiredRelPaths = [
-    'MeloHarbor.exe',
+    exeName,
     path.join('resources', 'app.asar'),
     path.join('resources', 'koffi', 'win32_x64', 'koffi.node'),
   ];
@@ -306,7 +313,7 @@ export async function extractAndVerifyPortableZip(
       return { ok: false, error: `压缩包完整性校验失败：缺少关键文件 ${rel}` };
     }
   }
-  return { ok: true, rootDir };
+  return { ok: true, rootDir, exeName };
 }
 
 export interface AppPatchPlan {

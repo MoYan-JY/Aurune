@@ -568,7 +568,7 @@ async function initCore(params: {
       for (const tr of imported.tracks) {
         if (tr.title === '灯塔来信' || tr.title === '薄暮航线' || tr.title === '山涧回声') {
           db.updateTrackMetadata(tr.trackId, {
-            artist: 'MeloHarbor 原创器乐',
+            artist: 'Aurune 原创器乐',
             album: '港湾来信 · 演示专辑',
           });
         }
@@ -639,7 +639,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'scene:export': {
-      const name = String(params.name || '我的音栈氛围');
+      const name = String(params.name || '我的 Aurune 氛围');
       const description = params.description ? String(params.description) : undefined;
       const settings = db.getSettings();
       // Strictly strip local private paths & account data — zero privacy leakage!
@@ -1550,8 +1550,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         (curSettings.visual.lyricOffsetMs ?? 0) +
         (trackPref?.offsetMs ?? 0);
       return {
-        title: track?.title || '音栈 MeloHarbor',
-        artist: track?.artist || 'MeloHarbor',
+        title: track?.title || 'Aurune',
+        artist: track?.artist || 'Aurune',
         album: track?.album || '3D Spatial',
         filePath: track?.filePath && fs.existsSync(track.filePath) ? track.filePath : null,
         coverPath:

@@ -136,7 +136,7 @@ function buildStandaloneObsHtml(): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>音栈 MeloHarbor · OBS 透明舞台源</title>
+<title>Aurune · OBS 透明舞台源</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; }
   html, body {
@@ -209,12 +209,12 @@ function buildStandaloneObsHtml(): string {
     <div id="mini-card">
       <span class="dot"></span>
       <div>
-        <div class="meta-title" id="track-title">音栈 MeloHarbor</div>
+        <div class="meta-title" id="track-title">Aurune</div>
         <div class="meta-artist" id="track-artist">等待播放连接…</div>
       </div>
     </div>
     <div id="lyric-box">
-      <div id="lyric-main">音栈 · 透明直播歌词源</div>
+      <div id="lyric-main">Aurune · 透明直播歌词源</div>
       <div id="lyric-trans"></div>
       <div id="lyric-next"></div>
     </div>
@@ -241,8 +241,8 @@ function buildStandaloneObsHtml(): string {
     if (!s) return;
     const accent = s.themeAccent || '#e6c37a';
     document.documentElement.style.setProperty('--accent', accent);
-    $title.textContent = s.title || '音栈 MeloHarbor';
-    $artist.textContent = (s.artist || 'MeloHarbor') + (s.playing ? ' · 播放中' : ' · 已暂停');
+    $title.textContent = s.title || 'Aurune';
+    $artist.textContent = (s.artist || 'Aurune') + (s.playing ? ' · 播放中' : ' · 已暂停');
     $main.textContent = s.lyricText || s.title || '♪';
     $main.classList.toggle('chorus', Boolean(s.isChorusActive));
     $trans.textContent = s.translationText || '';
@@ -279,7 +279,7 @@ function buildStandaloneRemoteHtml(): string {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
-<title>音栈 MeloHarbor · 手机遥控台</title>
+<title>Aurune · 手机遥控台</title>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   body {
@@ -335,7 +335,7 @@ function buildStandaloneRemoteHtml(): string {
 <body>
 <div class="shell">
   <div class="brand">
-    <span>MELOHARBOR 遥控台</span>
+    <span>AURUNE 遥控台</span>
     <span class="badge" id="conn-badge">待配对</span>
   </div>
 
@@ -349,7 +349,7 @@ function buildStandaloneRemoteHtml(): string {
   <div id="app" class="hidden" style="display:flex;flex-direction:column;gap:14px;">
     <div class="glass">
       <div class="title" id="t-title">等待播放</div>
-      <div class="artist" id="t-artist">音栈 MeloHarbor</div>
+      <div class="artist" id="t-artist">Aurune</div>
       <div class="lyric" id="t-lyric">♪</div>
       <input id="seek-bar" type="range" min="0" max="100" step="0.5" value="0" />
       <div class="controls">
@@ -444,7 +444,7 @@ function buildStandaloneRemoteHtml(): string {
   function applyState(s) {
     if (!s) return;
     document.getElementById('t-title').textContent = s.title || '未在播放';
-    document.getElementById('t-artist').textContent = s.artist || '音栈 MeloHarbor';
+    document.getElementById('t-artist').textContent = s.artist || 'Aurune';
     document.getElementById('t-lyric').textContent = s.lyricText || '♪';
     document.getElementById('btn-toggle').textContent = s.playing ? '暂停' : '播放';
     lastDuration = Math.max(1, s.durationSec || 1);

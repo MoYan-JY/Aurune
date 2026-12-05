@@ -75,25 +75,25 @@ export function generateThirdPartyLicenses() {
 
   const sections = [];
   sections.push(`================================================================================
-音栈 MeloHarbor (${rootPkg.version}) — 第三方开源组件许可与版权原文清单
+Aurune (${rootPkg.version}) — 第三方开源组件许可与版权原文清单
 THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 ================================================================================
 
-音栈 MeloHarbor 本体依据 GNU General Public License v3.0 (GPL-3.0) 开源发布，
+Aurune 本体依据 GNU General Public License v3.0 (GPL-3.0) 开源发布，
 完整协议原文见同目录 LICENSE 文件。
 Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-本文件汇集音栈 MeloHarbor 桌面端运行时所打包或依赖的全部第三方开源软件的
+本文件汇集 Aurune 桌面端运行时所打包或依赖的全部第三方开源软件的
 版权声明与完整许可协议原文（涵盖 MIT、ISC 与 Apache-2.0）。
 另请参阅同目录下的：
-  - LICENSE                 (音栈 MeloHarbor 主协议：GNU GPL v3.0 全文)
+  - LICENSE                 (Aurune 主协议：GNU GPL v3.0 全文)
   - LICENSE.electron.txt    (Electron 运行时 MIT 许可原文)
   - LICENSES.chromium.html  (Chromium 及内置 LGPL ffmpeg.dll 等底层组件许可汇总)
   - NOTICE                  (版权归属、内置演示素材与可选外部工具声明)
   - DISCLAIMER.md           (无担保与第三方平台接口免责声明)
 
 可选外部工具说明：
-  FFmpeg (LGPL/GPL) 与 mpv (LGPL/GPL) 均未随音栈 MeloHarbor 打包或分发，
+  FFmpeg (LGPL/GPL) 与 mpv (LGPL/GPL) 均未随 Aurune 打包或分发，
   仅在用户本机自行安装时通过独立子进程按需调用。
 
 ================================================================================

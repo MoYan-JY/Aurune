@@ -4,7 +4,7 @@
 import type { AiSettings, Track, TrackMoodTheme, TrackThemePalette } from '@meloharbor/shared';
 import { hexWithHslShift, normalizeHex, sanitizeMoodTheme } from './theme-sanitizer.js';
 
-const THEME_SYSTEM_PROMPT = `You are the visual color-director for MeloHarbor (音栈), an immersive desktop music stage.
+const THEME_SYSTEM_PROMPT = `You are the visual color-director for Aurune, an immersive desktop music stage.
 Given a song's title, artist, and a short lyric excerpt, create a refined dual-state (dark + light) palette reflecting the song's atmosphere.
 Output STRICT JSON ONLY (no markdown, no explanation):
 {

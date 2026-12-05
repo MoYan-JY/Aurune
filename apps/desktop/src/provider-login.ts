@@ -218,7 +218,7 @@ function openKugouAppQrLogin(
       width: 440,
       height: 550,
       resizable: false,
-      title: '登录酷狗音乐 · 音栈官方扫码授权',
+      title: '登录酷狗音乐 · Aurune 官方扫码授权',
       parent: parentWindow ?? undefined,
       modal: false,
       autoHideMenuBar: true,
@@ -559,7 +559,7 @@ function openQishuiAppQrLogin(
       width: 446,
       height: 556,
       resizable: false,
-      title: '登录汽水音乐 · 音栈官方抖音扫码授权',
+      title: '登录汽水音乐 · Aurune 官方抖音扫码授权',
       parent: parentWindow ?? undefined,
       modal: false,
       autoHideMenuBar: true,
@@ -780,7 +780,7 @@ function hasQishuiCompleteAuth(allCookies: Electron.Cookie[]): { ok: boolean; us
 
 const PROVIDER_LOGIN_CONFIG: Partial<Record<ProviderId, ProviderLoginConfig>> = {
   netease: {
-    title: '登录网易云音乐 · 音栈隔离授权窗',
+    title: '登录网易云音乐 · Aurune 隔离授权窗',
     loginUrl: 'https://music.163.com/#/login',
     width: 640,
     height: 720,
@@ -789,7 +789,7 @@ const PROVIDER_LOGIN_CONFIG: Partial<Record<ProviderId, ProviderLoginConfig>> = 
     userIdCookies: ['__csrf'],
   },
   kugou: {
-    title: '登录酷狗音乐 · 音栈隔离授权窗',
+    title: '登录酷狗音乐 · Aurune 隔离授权窗',
     loginUrl: 'https://www.kugou.com/',
     width: 980,
     height: 720,
@@ -798,7 +798,7 @@ const PROVIDER_LOGIN_CONFIG: Partial<Record<ProviderId, ProviderLoginConfig>> = 
     userIdCookies: ['KugooID', 'userid'],
   },
   qq: {
-    title: '登录 QQ 音乐 · 音栈隔离授权窗',
+    title: '登录 QQ 音乐 · Aurune 隔离授权窗',
     // /n/ryqq/profile opens QQ Music's official QQ & WeChat QR login modal immediately and loads reliably!
     loginUrl: 'https://y.qq.com/n/ryqq/profile',
     fallbackLoginUrl:
@@ -810,7 +810,7 @@ const PROVIDER_LOGIN_CONFIG: Partial<Record<ProviderId, ProviderLoginConfig>> = 
     userIdCookies: ['uin', 'wxuin', 'p_uin'],
   },
   qishui: {
-    title: '登录汽水音乐（抖音账号扫码 / 验证码）· 音栈隔离授权窗',
+    title: '登录汽水音乐（抖音账号扫码 / 验证码）· Aurune 隔离授权窗',
     // creator.douyin.com renders the official Douyin App QR & SMS login immediately (unlike music.douyin.com/qishui which is an app download landing page)
     loginUrl: 'https://creator.douyin.com/',
     fallbackLoginUrl: 'https://www.douyin.com/user/self',

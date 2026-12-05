@@ -1162,7 +1162,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     });
 
     if (updaterSt?.updatedFromVersion) {
-      get().pushToast(`音栈已成功升级至 ${updaterSt.currentDisplayVersion}！`, 'success');
+      get().pushToast(`Aurune 已成功升级至 ${updaterSt.currentDisplayVersion}！`, 'success');
     }
 
     await Promise.all([
@@ -1350,8 +1350,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const curSc = st.settings.audio.soundscape;
       const payload: StageLiveStatePayload = {
         trackId: st.currentTrack?.trackId ?? null,
-        title: st.currentTrack?.title ?? '音栈 MeloHarbor',
-        artist: st.currentTrack?.artist ?? 'MeloHarbor',
+        title: st.currentTrack?.title ?? 'Aurune',
+        artist: st.currentTrack?.artist ?? 'Aurune',
         album: st.currentTrack?.album ?? '',
         coverUrl: st.currentCoverUrl ?? null,
         playing: st.playing,

@@ -235,7 +235,7 @@ export const LyricPosterModal: React.FC = () => {
       const chosen =
         selectedIndices.length > 0
           ? selectedIndices.map((i) => lines[i]).filter(Boolean)
-          : [{ text: currentTrack?.title || '音栈 MeloHarbor · 3D 空间声场', translation: '' }];
+          : [{ text: currentTrack?.title || 'Aurune · 3D 空间声场', translation: '' }];
 
       const W = 900;
       const cardX = 64;
@@ -437,7 +437,7 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillStyle = '#ffffff';
       ctx.font = '600 25px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
       ctx.fillText(
-        truncateCanvasText(ctx, `《${currentTrack?.title || '音栈'}》`, maxFooterLeftW),
+        truncateCanvasText(ctx, `《${currentTrack?.title || 'Aurune'}》`, maxFooterLeftW),
         cardX + 48,
         footerY
       );
@@ -447,7 +447,7 @@ export const LyricPosterModal: React.FC = () => {
       ctx.fillText(
         truncateCanvasText(
           ctx,
-          `${currentTrack?.artist || 'MeloHarbor'} · ${currentTrack?.album || '3D Spatial'}`,
+          `${currentTrack?.artist || 'Aurune'} · ${currentTrack?.album || '3D Spatial'}`,
           maxFooterLeftW
         ),
         cardX + 48,
@@ -469,7 +469,7 @@ export const LyricPosterModal: React.FC = () => {
       ctx.stroke();
       ctx.fillStyle = '#f5f5f7';
       ctx.font = '500 19px "Segoe UI Variable Display", sans-serif';
-      ctx.fillText('MELOHARBOR', 48, 21);
+      ctx.fillText('AURUNE', 48, 21);
       ctx.restore();
 
       // Bottom-right subtle selected lyric timecode range (aligned symmetrically with artist·album)
@@ -757,14 +757,14 @@ export const LyricPosterModal: React.FC = () => {
           ctx.fillStyle = 'rgba(230,195,122,0.78)';
           ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
           ctx.fillText(
-            `${currentTrack?.title || '音栈'} · ${currentTrack?.artist || 'MeloHarbor'}`,
+            `${currentTrack?.title || 'Aurune'} · ${currentTrack?.artist || 'Aurune'}`,
             width * 0.5,
             aspectRatio === '9:16' ? height * 0.14 : height * 0.12
           );
           ctx.fillStyle = '#fffdf8';
           ctx.font = `600 ${Math.round(58 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
           ctx.fillText(
-            activeLine?.text || currentTrack?.title || '音栈 MeloHarbor',
+            activeLine?.text || currentTrack?.title || 'Aurune',
             width * 0.5,
             height * 0.5,
             width * 0.8
@@ -838,7 +838,7 @@ export const LyricPosterModal: React.FC = () => {
     const res = await window.meloharbor.videoExportSaveFastMp4({
       bytes,
       durationSec: clipDur,
-      defaultFileName: `${currentTrack?.title || '音栈PV'}-${aspectRatio.replace(':', 'x')}.${ext}`,
+      defaultFileName: `${currentTrack?.title || 'Aurune-PV'}-${aspectRatio.replace(':', 'x')}.${ext}`,
     });
     setExporting(false);
     if (res.ok && res.outputPath) {
@@ -932,7 +932,7 @@ export const LyricPosterModal: React.FC = () => {
     (selectedPvIndices.length > 0 ? lines[selectedPvIndices[0]]?.text : pvFirstInRange?.text) ||
     lines[0]?.text ||
     currentTrack?.title ||
-    '音栈 MeloHarbor · 星港歌词 PV';
+    'Aurune · 歌词 PV';
 
   return (
     <div
@@ -970,8 +970,8 @@ export const LyricPosterModal: React.FC = () => {
             <div style={{ fontSize: 18, fontWeight: 600, color: '#ffffff', display: 'flex', alignItems: 'center', gap: 8 }}>
               <Sparkles size={16} color="#e6c37a" />
               {activeTab === 'poster'
-                ? `音栈创作工坊 · 空间歌词海报卡（已选 ${selectedIndices.length} / 最多 ${MAX_POSTER_LINES} 句）`
-                : '音栈创作工坊 · 双通道动态歌词 PV 导出'}
+                ? `Aurune 创作工坊 · 空间歌词海报卡（已选 ${selectedIndices.length} / 最多 ${MAX_POSTER_LINES} 句）`
+                : 'Aurune 创作工坊 · 双通道动态歌词 PV 导出'}
             </div>
             <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 2 }}>
               {activeTab === 'poster'
@@ -1146,7 +1146,7 @@ export const LyricPosterModal: React.FC = () => {
                     if (!previewUrl) return;
                     const res = await window.meloharbor.saveDataUrlPng(
                       previewUrl,
-                      `${currentTrack?.title || '音栈歌词'}-海报卡.png`
+                      `${currentTrack?.title || 'Aurune-歌词'}-海报卡.png`
                     );
                     if (res.saved) pushToast('歌词海报卡 PNG 已保存', 'success');
                   }}
@@ -1679,7 +1679,7 @@ export const LyricPosterModal: React.FC = () => {
                     </div>
                   )}
                   <div style={{ fontSize: 10, color: '#e6c37a', opacity: 0.85, marginBottom: 8 }}>
-                    {currentTrack?.title || '音栈曲目'}
+                    {currentTrack?.title || 'Aurune 曲目'}
                   </div>
                   <div
                     style={{
@@ -1694,7 +1694,7 @@ export const LyricPosterModal: React.FC = () => {
                     {previewLineText}
                   </div>
                   <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.45)', marginTop: 12, letterSpacing: '0.16em' }}>
-                    MELOHARBOR PV
+                    AURUNE PV
                   </div>
                 </div>
                 <div

@@ -418,25 +418,40 @@ export const App: React.FC = () => {
               style={{ display: 'flex', alignItems: 'center', gap: 10, marginRight: 16, cursor: 'pointer' }}
               onClick={() => navigate('home')}
             >
-              <svg width="32" height="22" viewBox="0 0 36 24" fill="none" aria-hidden="true">
-                <ellipse cx="18" cy="14" rx="16" ry="5" stroke="var(--mh-accent)" strokeOpacity="0.45" strokeWidth="1.2" transform="rotate(-10 18 14)" />
+              <svg width="28" height="28" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+                <circle cx="18" cy="18" r="15.5" stroke="var(--mh-accent)" strokeOpacity="0.22" strokeWidth="0.9" />
+                <circle cx="18" cy="18" r="12.2" stroke="var(--mh-accent)" strokeOpacity="0.14" strokeWidth="0.7" />
                 <path
-                  d="M4,21 L13,4 L20,17 L25,9 L32,21"
+                  d="M11,27 L18,8.5 L25,27"
                   stroke="var(--mh-accent)"
-                  strokeWidth="2.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+                  strokeWidth="2.35"
+                  strokeLinecap="butt"
+                  strokeLinejoin="miter"
                 />
+                <path
+                  d="M7.5,21.5 C4.6,19.8 6.8,14.5 14.5,11.6"
+                  stroke="var(--mh-accent)"
+                  strokeOpacity="0.78"
+                  strokeWidth="1.15"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M22.5,10.2 C30.2,9.5 31.2,14.4 22.6,19.2 C15.6,23 9.8,23.2 7.5,21.5"
+                  stroke="var(--mh-accent)"
+                  strokeWidth="1.65"
+                  strokeLinecap="round"
+                />
+                <circle cx="23.4" cy="10.2" r="1.55" fill="var(--mh-accent-soft)" />
               </svg>
               <span
                 style={{
                   fontWeight: 500,
                   fontSize: 'clamp(17px, 1.18vw, 22px)',
-                  letterSpacing: 2.2,
+                  letterSpacing: 3.2,
                   color: 'var(--mh-accent-soft)',
                 }}
               >
-                MELOHARBOR
+                AURUNE
               </span>
             </div>
 

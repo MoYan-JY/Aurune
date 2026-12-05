@@ -40,7 +40,7 @@ if (args.outDir) {
   console.log(`  - 公钥 (写入 apps/desktop/src/updater-verify.ts): ${pubPath}`);
 } else {
   console.log('====================================================================');
-  console.log(' 音栈 MeloHarbor · Ed25519 更新签名密钥对（请妥善离线保管私钥）');
+  console.log(' Aurune · Ed25519 更新签名密钥对（请妥善离线保管私钥）');
   console.log('====================================================================\n');
   console.log('[PUBLIC KEY -> 复制到 apps/desktop/src/updater-verify.ts 的 MELOHARBOR_UPDATE_PUBLIC_KEY_PEM]');
   console.log(publicKey.trim());

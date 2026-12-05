@@ -7,7 +7,7 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self' meloharbor-local: https: data: blob:; script-src 'self' 'unsafe-inline' blob:; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' meloharbor-local: https: http: data: blob:; media-src 'self' meloharbor-local: https: http: blob: data:; connect-src 'self' meloharbor-local: https: http: ws: blob:;"
     />
-    <title>音栈 MeloHarbor · 3D Spatial Audio</title>
+    <title>Aurune · 3D Spatial Audio</title>
     <style>
       html,
       body,
@@ -134,26 +134,24 @@
     </script>
     <div id="mh-boot-splash" onclick="window.__mhDismissSplash && window.__mhDismissSplash()">
       <div class="mh-splash-mark">
-        <svg width="96" height="64" viewBox="0 0 96 64" fill="none" aria-hidden="true">
+        <svg width="88" height="88" viewBox="0 0 88 88" fill="none" aria-hidden="true">
           <defs>
-            <linearGradient id="mhSpaceGrad" x1="8" y1="54" x2="88" y2="10" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stop-color="#FFF5DC" />
-              <stop offset="55%" stop-color="#E6C37A" />
-              <stop offset="100%" stop-color="#A8823B" />
+            <linearGradient id="mhSpaceGrad" x1="16" y1="72" x2="72" y2="16" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#B98E3E" />
+              <stop offset="48%" stop-color="#EED192" />
+              <stop offset="100%" stop-color="#FFF7E3" />
             </linearGradient>
           </defs>
-          <ellipse cx="48" cy="36" rx="42" ry="13" stroke="url(#mhSpaceGrad)" stroke-opacity="0.42" stroke-width="1.3" transform="rotate(-10 48 36)" />
-          <path
-            d="M14,50 L36,12 L53,43 L64,23 L82,50"
-            stroke="url(#mhSpaceGrad)"
-            stroke-width="3.2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <circle cx="36" cy="12" r="3" fill="#FFF5DC" />
+          <circle cx="44" cy="44" r="38" stroke="url(#mhSpaceGrad)" stroke-opacity="0.16" stroke-width="0.9" />
+          <circle cx="44" cy="44" r="32" stroke="url(#mhSpaceGrad)" stroke-opacity="0.12" stroke-width="0.8" />
+          <circle cx="44" cy="44" r="26" stroke="url(#mhSpaceGrad)" stroke-opacity="0.10" stroke-width="0.8" />
+          <path d="M27,66 L44,20 L61,66" stroke="url(#mhSpaceGrad)" stroke-width="5.2" stroke-linecap="butt" stroke-linejoin="miter" />
+          <path d="M18,52 C11,48 16,35 35,28" stroke="url(#mhSpaceGrad)" stroke-width="2.1" stroke-linecap="round" opacity="0.82" />
+          <path d="M55,24 C73,22 76,34 55,46 C38,55 23,56 18,52" stroke="url(#mhSpaceGrad)" stroke-width="3.2" stroke-linecap="round" />
+          <circle cx="57" cy="24" r="3.4" fill="#FFF7E3" />
         </svg>
-        <div class="mh-splash-wordmark">MELOHARBOR</div>
-        <div class="mh-splash-cn">音 栈 · 空 间 声 场</div>
+        <div class="mh-splash-wordmark">AURUNE</div>
+        <div class="mh-splash-cn">3 D 空 间 声 场</div>
         <div class="mh-splash-bar-track">
           <div class="mh-splash-bar-fill"></div>
         </div>

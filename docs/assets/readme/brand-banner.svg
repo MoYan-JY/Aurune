@@ -1,31 +1,31 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300" viewBox="0 0 1200 300" fill="none">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1200" y2="300" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#090a0f"/>
-      <stop offset="50%" stop-color="#10121a"/>
-      <stop offset="100%" stop-color="#090a0f"/>
+      <stop offset="0%" stop-color="#07080d"/>
+      <stop offset="50%" stop-color="#0f1119"/>
+      <stop offset="100%" stop-color="#07080d"/>
     </linearGradient>
-    <radialGradient id="glowCenter" cx="50%" cy="48%" r="48%">
+    <radialGradient id="glowCenter" cx="50%" cy="44%" r="48%">
       <stop offset="0%" stop-color="#e6c37a" stop-opacity="0.22"/>
-      <stop offset="55%" stop-color="#c99f52" stop-opacity="0.06"/>
-      <stop offset="100%" stop-color="#090a0f" stop-opacity="0"/>
+      <stop offset="52%" stop-color="#c99f52" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#07080d" stop-opacity="0"/>
     </radialGradient>
     <linearGradient id="goldLine" x1="160" y1="0" x2="1040" y2="0" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#e6c37a" stop-opacity="0"/>
       <stop offset="25%" stop-color="#e6c37a" stop-opacity="0.45"/>
-      <stop offset="50%" stop-color="#f7dfaa" stop-opacity="0.9"/>
+      <stop offset="50%" stop-color="#f7dfaa" stop-opacity="0.92"/>
       <stop offset="75%" stop-color="#e6c37a" stop-opacity="0.45"/>
       <stop offset="100%" stop-color="#e6c37a" stop-opacity="0"/>
     </linearGradient>
     <linearGradient id="goldText" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0%" stop-color="#fff4da"/>
-      <stop offset="55%" stop-color="#edd08f"/>
-      <stop offset="100%" stop-color="#c69d4d"/>
+      <stop offset="0%" stop-color="#fff6df"/>
+      <stop offset="52%" stop-color="#edd08f"/>
+      <stop offset="100%" stop-color="#bd9040"/>
     </linearGradient>
     <linearGradient id="strokeBorder" x1="0" y1="0" x2="1200" y2="300" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#e6c37a" stop-opacity="0.35"/>
+      <stop offset="0%" stop-color="#e6c37a" stop-opacity="0.38"/>
       <stop offset="50%" stop-color="#e6c37a" stop-opacity="0.14"/>
-      <stop offset="100%" stop-color="#e6c37a" stop-opacity="0.35"/>
+      <stop offset="100%" stop-color="#e6c37a" stop-opacity="0.38"/>
     </linearGradient>
   </defs>
 
@@ -33,9 +33,14 @@
   <rect x="1" y="1" width="1198" height="298" rx="22" fill="url(#bg)" stroke="url(#strokeBorder)" stroke-width="1.5"/>
   <rect x="1" y="1" width="1198" height="298" rx="22" fill="url(#glowCenter)"/>
 
-  <!-- Subtle Cosmic Orbital Rings -->
-  <ellipse cx="600" cy="154" rx="460" ry="96" stroke="#e6c37a" stroke-opacity="0.12" stroke-width="1" transform="rotate(-6 600 154)"/>
-  <ellipse cx="600" cy="154" rx="340" ry="64" stroke="#e6c37a" stroke-opacity="0.16" stroke-width="1" transform="rotate(4 600 154)"/>
+  <!-- Subtle Vinyl Concentric Grooves & Cosmic Orbital Rings -->
+  <g stroke="#e6c37a" fill="none">
+    <circle cx="600" cy="82" r="54" stroke-opacity="0.12" stroke-width="0.9"/>
+    <circle cx="600" cy="82" r="64" stroke-opacity="0.09" stroke-width="0.8"/>
+    <circle cx="600" cy="82" r="74" stroke-opacity="0.06" stroke-width="0.7"/>
+    <ellipse cx="600" cy="154" rx="465" ry="96" stroke-opacity="0.11" stroke-width="1" transform="rotate(-6 600 154)"/>
+    <ellipse cx="600" cy="154" rx="345" ry="64" stroke-opacity="0.15" stroke-width="1" transform="rotate(4 600 154)"/>
+  </g>
 
   <!-- Ambient Starfield Dots -->
   <g fill="#f5deb0">
@@ -53,27 +58,29 @@
     <circle cx="776" cy="244" r="1.1" opacity="0.4"/>
   </g>
 
-  <!-- Official MeloHarbor Emblem -->
-  <g transform="translate(556, 42) scale(2.45)">
-    <ellipse cx="18" cy="14" rx="16" ry="5" stroke="#e6c37a" stroke-opacity="0.55" stroke-width="1.2" transform="rotate(-10 18 14)"/>
-    <path d="M4,21 L13,4 L20,17 L25,9 L32,21" stroke="url(#goldText)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <!-- Official Aurune A1 Vinyl-Orbit Emblem -->
+  <g transform="translate(558, 34) scale(2.1)">
+    <path d="M12,33 L20,7 L28,33" stroke="url(#goldText)" stroke-width="3.2" stroke-linecap="butt" stroke-linejoin="miter"/>
+    <path d="M7.5,24.5 C2.5,23.2 4.5,17.2 14.5,13.4" stroke="url(#goldText)" stroke-width="1.35" stroke-linecap="round" opacity="0.82"/>
+    <path d="M26.2,11.2 C35.5,10.5 36.2,16.8 25.2,22.2 C16.4,26.5 9.2,26.8 7.5,24.5" stroke="url(#goldText)" stroke-width="2.1" stroke-linecap="round"/>
+    <circle cx="27.2" cy="11.2" r="2.1" fill="#fff7e2"/>
   </g>
 
-  <!-- Main Brand Wordmark -->
-  <text x="600" y="168" text-anchor="middle" fill="url(#goldText)" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="44" font-weight="600" letter-spacing="6">
-    音栈 · MELOHARBOR
+  <!-- Main Brand Wordmark (Pure Aurune) -->
+  <text x="600" y="170" text-anchor="middle" fill="url(#goldText)" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', sans-serif" font-size="46" font-weight="600" letter-spacing="14">
+    AURUNE
   </text>
 
   <!-- Decorative Hairline -->
-  <rect x="240" y="190" width="720" height="1.2" fill="url(#goldLine)"/>
+  <rect x="240" y="192" width="720" height="1.2" fill="url(#goldLine)"/>
 
   <!-- Subtitle -->
-  <text x="600" y="226" text-anchor="middle" fill="#dfd7c7" fill-opacity="0.92" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="400" letter-spacing="2.4">
+  <text x="600" y="228" text-anchor="middle" fill="#dfd7c7" fill-opacity="0.92" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="400" letter-spacing="2.4">
     双层正交混搭舞台 · 3D 空间声场 · 沉浸式无损桌面音乐播放器
   </text>
 
   <!-- Studio Tagline -->
-  <text x="600" y="260" text-anchor="middle" fill="#c9b488" fill-opacity="0.65" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" letter-spacing="1.6">
+  <text x="600" y="262" text-anchor="middle" fill="#c9b488" fill-opacity="0.65" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" letter-spacing="1.6">
     OPEN SOURCE GPL-3.0  ·  WINDOWS x64  ·  青岛萬视工坊传媒工作室
   </text>
 </svg>

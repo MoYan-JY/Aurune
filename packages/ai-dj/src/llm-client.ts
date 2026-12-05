@@ -4,7 +4,7 @@
 import type { AcousticProfile, AiIntent, AiSettings } from '@meloharbor/shared';
 import { parseAiIntentOffline } from './rule-parser.js';
 
-const SYSTEM_PROMPT = `You are the acoustic intent parser for MeloHarbor (音栈), an immersive desktop music player.
+const SYSTEM_PROMPT = `You are the acoustic intent parser for Aurune, an immersive desktop music player.
 Convert the user's natural language listening request into strict JSON ONLY (no markdown, no explanation).
 Schema:
 {

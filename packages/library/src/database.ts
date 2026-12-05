@@ -1749,7 +1749,7 @@ export class LibraryDatabase {
     };
 
     const lines: string[] = [
-      '# 音栈 MeloHarbor · 私密听歌日记',
+      '# Aurune · 私密听歌日记',
       '',
       `> 导出时间：${new Date().toISOString().slice(0, 19).replace('T', ' ')} · 共 ${notes.length} 条批注`,
       '',
