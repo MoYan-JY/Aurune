@@ -316,13 +316,14 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
             ctx.shadowBlur = 16 * glowScale * focus;
           }
           const hasTrans = Boolean(line.translation);
-          ctx.fillText(line.text, 0, hasTrans ? -baseHeroPx * 0.22 : 0, scaledMaxW);
+          ctx.fillText(line.text, 0, hasTrans ? -baseHeroPx * 0.32 : 0, scaledMaxW);
 
           if (hasTrans && line.translation) {
             ctx.shadowBlur = focus > 0.15 ? 8 * glowScale * focus : 0;
-            ctx.font = `${focus > 0.55 ? 500 : 400} ${Math.round(baseHeroPx * 0.46)}px "Noto Sans SC", sans-serif`;
+            const transPx = Math.round(baseHeroPx * 0.42);
+            ctx.font = `${focus > 0.55 ? 500 : 400} ${transPx}px "Noto Sans SC", sans-serif`;
             ctx.fillStyle = focus > 0.45 ? hexToRgba(ink.primary, 0.88) : ink.secondary;
-            ctx.fillText(line.translation, 0, baseHeroPx * 0.44, scaledMaxW);
+            ctx.fillText(line.translation, 0, baseHeroPx * 0.56, scaledMaxW);
           }
           ctx.restore();
         }

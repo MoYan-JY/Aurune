@@ -343,6 +343,78 @@ export class ProviderGateway {
     return all;
   }
 
+  /**
+   * Read-only cover art lookup across NetEase / KuGou / QQ / Qishui / Navidrome.
+   * Does NOT upsert search candidates into the user's library.
+   */
+  public async findCoverUrlForTrack(
+    track: Pick<Track, 'title' | 'artist' | 'source' | 'providerMeta'>
+  ): Promise<string | null> {
+    const rawTitle = (track.title || '').trim();
+    if (!rawTitle) return null;
+    const rawArtist = (track.artist || '').trim();
+    const query = rawArtist && rawArtist !== '未知歌手' ? `${rawTitle} ${rawArtist}` : rawTitle;
+    const norm = (s: string) =>
+      (s || '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/[\s\-_.,!?;:'"`~·•/\\|()（）[\]【】《》<>]+/g, '');
+    const targetTitle = norm(rawTitle);
+    const targetArtist = rawArtist && rawArtist !== '未知歌手' ? norm(rawArtist) : '';
+
+    const preferredOrder: ProviderId[] = [];
+    if (track.source !== 'local' && this.providers.has(track.source)) {
+      preferredOrder.push(track.source);
+    }
+    for (const pid of this.priorityOrder) {
+      if (!preferredOrder.includes(pid) && this.providers.has(pid)) {
+        preferredOrder.push(pid);
+      }
+    }
+
+    for (const pid of preferredOrder) {
+      if (!this.cooldowns.canRunRequest(pid, 'background').allowed) continue;
+      try {
+        const provider = this.getProvider(pid);
+        const cred = await this.vault.getCredential(pid);
+        if (pid === 'navidrome' && !cred) continue;
+        const items = await provider.searchTracks(query, cred, 6);
+        this.cooldowns.recordSuccess(pid);
+        let bestUrl: string | null = null;
+        let bestScore = -1;
+        for (const item of items) {
+          const url =
+            (item.coverCacheKey && /^https?:\/\//i.test(item.coverCacheKey) ? item.coverCacheKey : null) ||
+            (typeof item.providerMeta?.remoteCoverUrl === 'string' &&
+            /^https?:\/\//i.test(item.providerMeta.remoteCoverUrl)
+              ? item.providerMeta.remoteCoverUrl
+              : null);
+          if (!url) continue;
+          const itTitle = norm(item.title);
+          const itArtist = norm(item.artist);
+          let score = 0;
+          if (itTitle === targetTitle) score += 60;
+          else if (itTitle.includes(targetTitle) || targetTitle.includes(itTitle)) score += 30;
+          else continue;
+          if (targetArtist) {
+            if (itArtist === targetArtist) score += 40;
+            else if (itArtist.includes(targetArtist) || targetArtist.includes(itArtist)) score += 20;
+          }
+          if (score > bestScore) {
+            bestScore = score;
+            bestUrl = url;
+          }
+        }
+        if (bestUrl && bestScore >= 30) {
+          return bestUrl;
+        }
+      } catch (err) {
+        this.cooldowns.recordError(pid, err);
+      }
+    }
+    return null;
+  }
+
   public async resolveStream(
     trackId: string,
     options?: {

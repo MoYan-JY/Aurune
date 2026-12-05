@@ -113,7 +113,7 @@ export const AiCopilotDrawer: React.FC = () => {
               type="button"
               data-testid="ai-add-apikey-btn"
               className="mh-btn"
-              title={hasApiKey ? '已配置 API Key，点击前往修改或切换大模型' : '前往「空间调景 → 桌面与 AI」配置大模型 API Key'}
+              title={hasApiKey ? '已配置 API Key，点击前往修改或切换大模型' : '前往「空间调景&设置 → 桌面与 AI」配置大模型 API Key'}
               onClick={() => openScenePanel('system', { focusAiApiKey: true })}
               style={{
                 fontSize: 11.5,

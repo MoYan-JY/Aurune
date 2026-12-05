@@ -1841,9 +1841,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           settings.visual.showTranslation && lines.some((l) => Boolean(l.translation?.trim()));
         const lyricScaleBoost = Math.max(0.84, Math.min(1.42, effectiveLyricSize / 64));
         const lineStepY =
-          (isVinylMode ? 1.18 : 1.36) *
-          (hasActiveTranslations ? 1.22 : 1.0) *
-          Math.max(0.95, lyricScaleBoost * 1.02);
+          (isVinylMode ? 1.24 : 1.40) *
+          (hasActiveTranslations ? 1.44 : 1.0) *
+          Math.max(1.0, lyricScaleBoost * 1.08);
         const targetOrbitIdx = lines.length > 0 ? Math.max(0, activeIdx) : 0;
         let hardResetSprings = false;
         if (curTrackId !== prevTrackIdForLyrics) {
@@ -2381,13 +2381,25 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       renderer.render(scene, camera);
     };
 
+    let lastStillSig = '';
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
       if (propsRef.current.surface === 'video_export') return;
-      if (qualityTier === 'still' && lastRender > 0) return;
+      if (qualityTier === 'still' && lastRender > 0) {
+        const stNow = usePlayerStore.getState();
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}`;
+        if (sig === lastStillSig) return;
+        lastStillSig = sig;
+        renderFrame((now - startTs) / 1000, 0.016);
+        return;
+      }
       if (now - lastRender < minFrameMs) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastRender || now)) / 1000));
       lastRender = now;
+      if (qualityTier === 'still') {
+        const stNow = usePlayerStore.getState();
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}`;
+      }
       renderFrame((now - startTs) / 1000, dt);
     };
 
