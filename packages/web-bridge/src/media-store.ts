@@ -237,7 +237,29 @@ export class WebMediaStore {
     }
     if (ref.startsWith('web-demo://')) {
       const name = ref.slice('web-demo://'.length);
-      return `./demo/${encodeURIComponent(name)}`;
+      const rawUrl = `./demo/${encodeURIComponent(name)}`;
+      const ext = extOf(name);
+      // In real browsers, load demo audio/video into an in-memory Blob URL so download managers (e.g. IDM)
+      // NEVER hijack <audio src="...wav"> playback!
+      if (
+        typeof window !== 'undefined' &&
+        typeof URL !== 'undefined' &&
+        typeof URL.createObjectURL === 'function' &&
+        (SUPPORTED_AUDIO_EXTENSIONS.has(ext) || ext === '.mp4')
+      ) {
+        const cached = this.objectUrlCache.get(ref);
+        if (cached) return cached;
+        try {
+          const res = await fetch(rawUrl);
+          if (res.ok) {
+            const blob = await res.blob();
+            return this.registerObjectUrl(ref, blob);
+          }
+        } catch {
+          // fallback to rawUrl below
+        }
+      }
+      return rawUrl;
     }
     if (ref.startsWith('web-blob://')) {
       const key = ref.slice('web-blob://'.length);
