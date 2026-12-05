@@ -4,6 +4,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+
+for (const stream of [process.stdout, process.stderr]) {
+  stream?.on?.('error', (err: NodeJS.ErrnoException) => {
+    if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED' || err?.code === 'EOF') {
+      return;
+    }
+  });
+}
 import type {
   AppSettings,
   BatchEnrichOptions,
@@ -33,7 +41,7 @@ import {
   SyncProtocolClient,
   type SyncRecord,
 } from '@meloharbor/sync-protocol';
-import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import { buildCrossPlatformMergeKey, DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 import {
   LibraryDatabase,
   LibraryScanner,
@@ -770,14 +778,73 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'library:rescanMissingCovers': {
+      // Phase 1 & 2: Local embedded/sidecar extraction + full-library remote cover URL caching (Local / NetEase / KuGou / QQ / Qishui / NAS)
       const rep = await scanner.rescanMissingCovers();
-      if (rep.coverPaths.length > 0) {
-        await allowPathsInProtocol(rep.coverPaths);
+      const bySource: Record<string, number> = { ...rep.bySource };
+      let checked = rep.checked;
+      let extracted = rep.extracted;
+      const newCoverPaths = [...rep.coverPaths];
+
+      // Phase 3: Zero-network cross-platform same-song cover inheritance
+      const allTracksNow = db.listTracks().tracks;
+      const coverBySongKey = new Map<string, string>();
+      for (const t of allTracksNow) {
+        if (t.coverCacheKey && !/^https?:\/\//i.test(t.coverCacheKey) && fs.existsSync(t.coverCacheKey)) {
+          const mk = buildCrossPlatformMergeKey(t);
+          if (!coverBySongKey.has(mk)) coverBySongKey.set(mk, t.coverCacheKey);
+        }
       }
-      if (rep.extracted > 0) {
-        emitEvent('library:changed', { coversExtracted: rep.extracted });
+      const stillMissing: typeof allTracksNow = [];
+      for (const t of allTracksNow) {
+        const hasValidLocal = Boolean(
+          t.coverCacheKey && !/^https?:\/\//i.test(t.coverCacheKey) && fs.existsSync(t.coverCacheKey)
+        );
+        if (hasValidLocal) continue;
+        const inherited = coverBySongKey.get(buildCrossPlatformMergeKey(t));
+        if (inherited) {
+          db.updateTrackMetadata(t.trackId, { coverCacheKey: inherited });
+          extracted += 1;
+          bySource[t.source] = (bySource[t.source] ?? 0) + 1;
+          continue;
+        }
+        stillMissing.push(t);
       }
-      return { checked: rep.checked, extracted: rep.extracted };
+
+      // Phase 4: Read-only online cover lookup across NetEase / KuGou / QQ / Qishui / Navidrome NAS for tracks still missing covers
+      const onlineCap = stillMissing.slice(0, 80);
+      let idx = 0;
+      const runOnlineCoverWorker = async () => {
+        while (idx < onlineCap.length) {
+          const t = onlineCap[idx++];
+          checked += 1;
+          try {
+            const url = await gateway.findCoverUrlForTrack(t);
+            if (!url) continue;
+            const localPath = await scanner.cacheRemoteCoverUrl(url);
+            if (localPath) {
+              db.updateTrackMetadata(t.trackId, { coverCacheKey: localPath });
+              newCoverPaths.push(localPath);
+              extracted += 1;
+              bySource[t.source] = (bySource[t.source] ?? 0) + 1;
+            }
+          } catch {
+            // single track lookup failure is non-fatal
+          }
+        }
+      };
+      if (onlineCap.length > 0) {
+        await Promise.all(
+          Array.from({ length: Math.min(4, onlineCap.length) }, () => runOnlineCoverWorker())
+        );
+      }
+
+      if (newCoverPaths.length > 0) {
+        await allowPathsInProtocol(newCoverPaths);
+      }
+      if (extracted > 0) {
+        emitEvent('library:changed', { coversExtracted: extracted });
+      }
+      return { checked, extracted, bySource };
     }
 
     case 'library:relocateMissing': {

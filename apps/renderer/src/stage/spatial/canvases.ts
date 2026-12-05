@@ -704,28 +704,49 @@ export function drawLyricSlotCanvas(
   // In continuousMode, ALL visible lines render once at full crisp resolution so GPU scale/opacity/color
   // transitions glide at 60-144Hz with ZERO mid-flight font-size jump or texture redraw hitch!
   const useFullStyle = Boolean(params.continuousMode) || params.isActive;
-  // Slightly cap max font size when translation is present so original + translation fit as ONE tight unified block
+  // Cap max font size cleanly when translation/romaji is present so original + translation NEVER overlap!
   const activePx = subText
-    ? Math.max(40, Math.min(132, Math.round(params.lyricSize * 1.38)))
+    ? romaText
+      ? Math.max(36, Math.min(104, Math.round(params.lyricSize * 1.18)))
+      : Math.max(38, Math.min(118, Math.round(params.lyricSize * 1.28)))
     : Math.max(40, Math.min(180, Math.round(params.lyricSize * 1.46)));
   const inactivePx = Math.round(activePx * 0.72);
   let fontSize = useFullStyle ? activePx : inactivePx;
   ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
 
-  while (ctx.measureText(mainText).width > W - 100 && fontSize > 34) {
+  while (ctx.measureText(mainText).width > W - 100 && fontSize > 32) {
     fontSize -= 2;
     ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
   }
 
-  const centerY = subText && romaText ? H * 0.43 : subText ? H * 0.35 : romaText ? H * 0.56 : H * 0.5;
+  let subPx = subText
+    ? useFullStyle
+      ? Math.max(26, Math.min(48, Math.round(fontSize * 0.42)))
+      : Math.max(20, Math.min(38, Math.round(fontSize * 0.38)))
+    : 0;
+  if (subText) {
+    ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    while (ctx.measureText(subText).width > W - 120 && subPx > 20) {
+      subPx -= 2;
+      ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    }
+  }
+  const romaPx = romaText ? Math.max(22, Math.min(44, Math.round(fontSize * 0.32))) : 0;
+  const gapMainSub = subText ? Math.max(18, Math.round(fontSize * 0.22)) : 0;
+  const gapRomaMain = romaText ? Math.max(12, Math.round(fontSize * 0.16)) : 0;
+  const totalBlockH =
+    fontSize +
+    (subText ? gapMainSub + subPx : 0) +
+    (romaText ? gapRomaMain + romaPx : 0);
+  const blockTopY = Math.max(18, (H - totalBlockH) / 2);
+  const centerY = blockTopY + (romaText ? romaPx + gapRomaMain : 0) + fontSize * 0.5;
 
   if (romaText) {
-    const romaPx = Math.max(24, Math.min(54, Math.round(fontSize * 0.34)));
     ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
     ctx.fillStyle = useFullStyle ? `rgba(${ar}, ${ag}, ${ab}, 0.85)` : 'rgba(218, 212, 200, 0.46)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = 12;
-    ctx.fillText(romaText, W / 2, centerY - fontSize * 0.72);
+    ctx.fillText(romaText, W / 2, blockTopY + romaPx * 0.5);
   }
 
   ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
@@ -779,15 +800,8 @@ export function drawLyricSlotCanvas(
 
   let subBottomY = centerY + fontSize * 0.54;
   if (subText) {
-    let subPx = useFullStyle
-      ? Math.max(28, Math.min(54, Math.round(fontSize * 0.44)))
-      : Math.max(22, Math.min(40, Math.round(fontSize * 0.40)));
     ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    while (ctx.measureText(subText).width > W - 120 && subPx > 22) {
-      subPx -= 2;
-      ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    }
-    const subY = Math.min(H - subPx * 0.85, centerY + fontSize * 0.58 + subPx * 0.46);
+    const subY = Math.min(H - subPx * 0.65 - 10, centerY + fontSize * 0.5 + gapMainSub + subPx * 0.5);
     subBottomY = subY + subPx * 0.52;
 
     if (useFullStyle) {

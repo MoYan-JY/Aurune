@@ -857,6 +857,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     // Subscribe ONCE to high-frequency playbackClock to update ONLY discrete lyric line & chorus state (~0.2Hz!)
+    if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const healMinimizedFlag = () => {
+        if (!document.hidden && get().windowMinimized) {
+          set({ windowMinimized: false });
+        }
+      };
+      document.addEventListener('visibilitychange', healMinimizedFlag);
+      window.addEventListener('focus', healMinimizedFlag);
+    }
+
     playbackClock.subscribe((snap) => {
       const st = get();
       if (!st.lyrics || st.lyrics.lines.length === 0) {

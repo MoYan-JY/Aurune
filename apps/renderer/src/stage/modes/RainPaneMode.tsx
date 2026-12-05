@@ -358,36 +358,54 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
         ctx2d.fillText(seg, vw / 2, startY + idx * lineH);
       });
 
-      // Bilingual translation or background harmony whisper
+      // Bilingual translation or background harmony whisper (anchored strictly below last wrapped line)
+      const lastLineBottomY = startY + (wrapped.length - 1) * lineH + baseFontPx * 0.56;
       const subText =
         (st.settings.visual.showTranslation && activeLine?.translation) ||
         activeLine?.bgText ||
         (!activeLine ? trackArtist : '');
+      const subPx = Math.max(14, Math.round(baseFontPx * 0.36));
+      let subBottomY = lastLineBottomY;
       if (subText) {
         ctx2d.shadowBlur = 8;
-        ctx2d.font = `400 ${Math.max(14, Math.round(baseFontPx * 0.38))}px "PingFang SC", sans-serif`;
+        ctx2d.font = `400 ${subPx}px "PingFang SC", sans-serif`;
         ctx2d.fillStyle = hexToRgba(p.themeAccent, 0.85 * ease);
-        ctx2d.fillText(subText, vw / 2, startY + wrapped.length * lineH * 0.68 + 20);
+        const subY = lastLineBottomY + subPx * 0.65 + 14;
+        ctx2d.fillText(subText, vw / 2, subY, maxTextW);
+        subBottomY = subY + subPx * 0.56;
       }
 
       // Next lyric faint preview below
       if (st.settings.visual.showNextLine && nextLine) {
         ctx2d.shadowBlur = 0;
-        ctx2d.font = `400 ${Math.round(baseFontPx * 0.46)}px "Songti SC", "PingFang SC", serif`;
+        const nextPx = Math.round(baseFontPx * 0.44);
+        ctx2d.font = `400 ${nextPx}px "Songti SC", "PingFang SC", serif`;
         ctx2d.fillStyle = 'rgba(220, 230, 242, 0.46)';
-        ctx2d.fillText(nextLine.text, vw / 2, startY + wrapped.length * lineH * 0.68 + 66);
+        ctx2d.fillText(nextLine.text, vw / 2, subBottomY + nextPx * 0.65 + 22, maxTextW);
       }
 
       ctx2d.restore();
     };
 
+    let lastStillSig = '';
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
       if (surface === 'video_export') return;
-      if (qualityTier === 'still' && lastTs > 0) return;
+      if (qualityTier === 'still' && lastTs > 0) {
+        const stNow = usePlayerStore.getState();
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        if (sig === lastStillSig) return;
+        lastStillSig = sig;
+        renderStep((now - startTs) / 1000, 0.016);
+        return;
+      }
       if (now - lastTs < minFrameMs) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
+      if (qualityTier === 'still') {
+        const stNow = usePlayerStore.getState();
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+      }
       renderStep((now - startTs) / 1000, dt);
     };
 

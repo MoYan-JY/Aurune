@@ -245,12 +245,16 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       ctx.fillStyle = p.themeAccent;
       ctx.fillRect(padX + 22, startY - fontPx * 0.38, 4, linesWrapped.length * lineH * 0.72);
 
-      // Bilingual translation
+      // Bilingual translation (strictly anchored below the last wrapped line so it NEVER overlaps!)
       if (st.settings.visual.showTranslation && activeLine?.translation) {
         ctx.shadowBlur = 0;
-        ctx.font = `400 ${Math.max(14, Math.round(fontPx * 0.36))}px "Inter", "PingFang SC", sans-serif`;
+        const transPx = Math.max(14, Math.round(fontPx * 0.34));
+        ctx.font = `400 ${transPx}px "Inter", "PingFang SC", sans-serif`;
         ctx.fillStyle = hexToRgba(p.themeAccent, 0.88);
-        ctx.fillText(activeLine.translation, leftOrigin, startY + linesWrapped.length * lineH * 0.66 + 24);
+        const lastLineBottomY = startY + (linesWrapped.length - 1) * lineH + fontPx * 0.56;
+        const maxTransY = waveY - (st.settings.visual.showNextLine && nextLine ? 52 : 24);
+        const transY = Math.min(maxTransY, lastLineBottomY + transPx * 0.65 + 14);
+        ctx.fillText(activeLine.translation, leftOrigin, transY, maxTextW);
       }
 
       ctx.restore();
@@ -266,13 +270,27 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       ctx.restore();
     };
 
+    let lastStillSig = '';
     const render = (now: number) => {
       rafId = requestAnimationFrame(render);
       if (surface === 'video_export') return;
-      if (qualityTier === 'still' && lastTs > 0) return;
+      if (qualityTier === 'still' && lastTs > 0) {
+        const stNow = usePlayerStore.getState();
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        if (sig === lastStillSig) return;
+        lastStillSig = sig;
+        turnProgress = 1;
+        renderStep((now - startTs) / 1000, 0.016);
+        return;
+      }
       if (now - lastTs < minFrameMs) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
+      if (qualityTier === 'still') {
+        const stNow = usePlayerStore.getState();
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        turnProgress = 1;
+      }
       renderStep((now - startTs) / 1000, dt);
     };
 

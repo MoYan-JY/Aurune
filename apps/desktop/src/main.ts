@@ -74,6 +74,31 @@ import {
   saveManagedAvatarDataUrl,
 } from './profile-storage.js';
 
+// Guard against Windows GUI broken-pipe (EPIPE) crashes when Electron or Node logs to a detached stdout/stderr pipe
+for (const stream of [process.stdout, process.stderr]) {
+  stream?.on?.('error', (err: NodeJS.ErrnoException) => {
+    if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED' || err?.code === 'EOF') {
+      return;
+    }
+  });
+}
+process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
+  if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') {
+    return;
+  }
+  try {
+    const logDir = app.getPath('userData');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.appendFileSync(
+      path.join(logDir, 'main-uncaught.log'),
+      `[${new Date().toISOString()}] ${err?.stack || String(err)}\n`,
+      'utf-8'
+    );
+  } catch {
+    // never cascade out of uncaughtException handler
+  }
+});
+
 // Register privileged custom protocol BEFORE app.whenReady()
 protocol.registerSchemesAsPrivileged([
   {
@@ -484,6 +509,17 @@ function createMainWindow(): BrowserWindow {
     }, 12_000);
   });
 
+  const markWindowVisible = () => {
+    if (!windowMinimized) return;
+    windowMinimized = false;
+    if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
+    broadcastToMain('window:state', {
+      maximized: win.isMaximized(),
+      fullscreen: win.isFullScreen(),
+      minimized: false,
+    });
+  };
+
   win.on('restore', () => {
     windowMinimized = false;
     if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
@@ -494,16 +530,25 @@ function createMainWindow(): BrowserWindow {
     });
   });
 
+  win.on('show', markWindowVisible);
+  win.on('focus', () => {
+    if (!win.isMinimized()) markWindowVisible();
+  });
+
   win.on('maximize', () => {
+    windowMinimized = false;
     broadcastToMain('window:state', { maximized: true, fullscreen: win.isFullScreen(), minimized: false });
   });
   win.on('unmaximize', () => {
+    windowMinimized = false;
     broadcastToMain('window:state', { maximized: false, fullscreen: win.isFullScreen(), minimized: false });
   });
   win.on('enter-full-screen', () => {
+    windowMinimized = false;
     broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: true, minimized: false });
   });
   win.on('leave-full-screen', () => {
+    windowMinimized = false;
     broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: false, minimized: false });
   });
 
@@ -1851,9 +1896,13 @@ app.whenReady().then(async () => {
   meloModMgr = new MeloModManager(app.getPath('userData'));
 
   // Register capability-token secured meloharbor-local:// protocol with Range 206 support
-  protocol.handle(LOCAL_PROTOCOL_SCHEME, (request) =>
-    handleLocalProtocolRequest(request, protocolPolicy)
-  );
+  protocol.handle(LOCAL_PROTOCOL_SCHEME, async (request) => {
+    try {
+      return await handleLocalProtocolRequest(request, protocolPolicy);
+    } catch {
+      return new Response('Local media unavailable', { status: 500 });
+    }
+  });
 
   const qishuiCdnUrls = [
     'https://*.365yg.com/*',

@@ -5,7 +5,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { APP_SEMVER, APP_VERSION, computeEscapementStepCurve, type ProviderId, type Track } from '@meloharbor/shared';
+import {
+  APP_SEMVER,
+  APP_VERSION,
+  computeEscapementStepCurve,
+  groupTracksByArtist,
+  normalizeArtistGroupKey,
+  type ProviderId,
+  type Track,
+} from '@meloharbor/shared';
 import { LibraryDatabase } from '@meloharbor/library';
 import {
   ProviderGateway,
@@ -486,5 +494,25 @@ describe('M13 v2.3.0 — Non-VIP Trial Alternatives, Calmed Particles & Version 
       db.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('merges duplicate artist spelling variants such as G.E.M.邓紫棋 and G.E.M. 邓紫棋 into a single group', () => {
+    expect(normalizeArtistGroupKey('G.E.M.邓紫棋')).toBe(normalizeArtistGroupKey('G.E.M. 邓紫棋'));
+    expect(normalizeArtistGroupKey('en (王翊恩)')).toBe(normalizeArtistGroupKey('en（王翊恩）'));
+    const tracks: Track[] = [
+      ...Array.from({ length: 29 }, (_, i) =>
+        makeTrack({ trackId: `gem_a_${i}`, title: `歌A${i}`, artist: 'G.E.M.邓紫棋' })
+      ),
+      ...Array.from({ length: 4 }, (_, i) =>
+        makeTrack({ trackId: `gem_b_${i}`, title: `歌B${i}`, artist: 'G.E.M. 邓紫棋' })
+      ),
+      makeTrack({ trackId: 'en_1', title: '嚣张', artist: 'en (王翊恩)' }),
+      makeTrack({ trackId: 'en_2', title: '暗示分离', artist: 'en（王翊恩）' }),
+    ];
+    const groups = groupTracksByArtist(tracks);
+    expect(groups).toHaveLength(2);
+    expect(groups[0].artist).toBe('G.E.M.邓紫棋');
+    expect(groups[0].count).toBe(33);
+    expect(groups[1].count).toBe(2);
   });
 });

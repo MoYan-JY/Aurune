@@ -253,13 +253,20 @@ export class LibraryScanner {
   }
 
   public async cacheRemoteTrackCovers(
-    maxUniqueUrls = 100
-  ): Promise<{ checked: number; cached: number; coverPaths: string[] }> {
+    maxUniqueUrls = 2000
+  ): Promise<{ checked: number; cached: number; coverPaths: string[]; bySource: Record<string, number> }> {
     const all = this.db.listTracks().tracks;
     const byUrl = new Map<string, Track[]>();
     for (const t of all) {
-      if (t.coverCacheKey && /^https?:\/\//i.test(t.coverCacheKey)) {
-        const norm = t.coverCacheKey.replace(/^http:\/\//i, 'https://');
+      const hasLocalFile = Boolean(t.coverCacheKey && !/^https?:\/\//i.test(t.coverCacheKey) && fs.existsSync(t.coverCacheKey));
+      if (hasLocalFile) continue;
+      const remoteUrl =
+        (t.coverCacheKey && /^https?:\/\//i.test(t.coverCacheKey) ? t.coverCacheKey : null) ||
+        (typeof t.providerMeta?.remoteCoverUrl === 'string' && /^https?:\/\//i.test(t.providerMeta.remoteCoverUrl)
+          ? t.providerMeta.remoteCoverUrl
+          : null);
+      if (remoteUrl) {
+        const norm = remoteUrl.replace(/^http:\/\//i, 'https://');
         const list = byUrl.get(norm) ?? [];
         list.push(t);
         byUrl.set(norm, list);
@@ -270,6 +277,7 @@ export class LibraryScanner {
     let idx = 0;
     let cached = 0;
     const coverPaths: string[] = [];
+    const bySource: Record<string, number> = {};
 
     const worker = async () => {
       while (idx < entries.length) {
@@ -280,24 +288,31 @@ export class LibraryScanner {
           for (const tr of group) {
             this.db.updateTrackMetadata(tr.trackId, { coverCacheKey: localPath });
             cached += 1;
+            bySource[tr.source] = (bySource[tr.source] ?? 0) + 1;
           }
         }
       }
     };
 
-    const workers = Array.from({ length: Math.min(4, Math.max(1, entries.length)) }, () => worker());
+    const workers = Array.from({ length: Math.min(6, Math.max(1, entries.length)) }, () => worker());
     await Promise.all(workers);
 
-    return { checked: entries.length, cached, coverPaths };
+    return { checked: entries.length, cached, coverPaths, bySource };
   }
 
-  public async rescanMissingCovers(): Promise<{ checked: number; extracted: number; coverPaths: string[] }> {
+  public async rescanMissingCovers(): Promise<{
+    checked: number;
+    extracted: number;
+    coverPaths: string[];
+    bySource: Record<string, number>;
+  }> {
     const all = this.db.listTracks({ source: 'local' }).tracks;
     let checked = 0;
     let extracted = 0;
     const coverPaths: string[] = [];
+    const bySource: Record<string, number> = {};
     for (const t of all) {
-      if (t.coverCacheKey && fs.existsSync(t.coverCacheKey)) continue;
+      if (t.coverCacheKey && !/^https?:\/\//i.test(t.coverCacheKey) && fs.existsSync(t.coverCacheKey)) continue;
       if (!t.filePath || !fs.existsSync(t.filePath)) continue;
       checked += 1;
       const saved = await this.extractCoverForAudioFile(t.filePath);
@@ -305,16 +320,20 @@ export class LibraryScanner {
         this.db.updateTrackMetadata(t.trackId, { coverCacheKey: saved });
         coverPaths.push(saved);
         extracted += 1;
+        bySource.local = (bySource.local ?? 0) + 1;
       }
     }
 
-    // Also cache remote http(s) covers locally so existing NetEase/KuGou/QQ tracks render CORS-free in 3D Vinyl & Album Wall!
-    const remoteRep = await this.cacheRemoteTrackCovers(120);
+    // Also cache remote http(s) covers locally across NetEase / KuGou / QQ / Qishui / Navidrome NAS!
+    const remoteRep = await this.cacheRemoteTrackCovers(2000);
     checked += remoteRep.checked;
     extracted += remoteRep.cached;
     coverPaths.push(...remoteRep.coverPaths);
+    for (const [src, cnt] of Object.entries(remoteRep.bySource)) {
+      bySource[src] = (bySource[src] ?? 0) + cnt;
+    }
 
-    return { checked, extracted, coverPaths };
+    return { checked, extracted, coverPaths, bySource };
   }
 
   public async scanSingleFile(filePath: string): Promise<{ track: Track; isNew: boolean } | null> {

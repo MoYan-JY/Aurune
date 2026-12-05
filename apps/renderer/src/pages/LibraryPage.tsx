@@ -35,7 +35,9 @@ import {
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 import {
+  groupTracksByArtist,
   mergeTracksBySong,
+  normalizeArtistGroupKey,
   type MergedTrackEntry,
   type ProviderId,
   type Track,
@@ -112,6 +114,7 @@ export const LibraryPage: React.FC = () => {
   const [onlineQuery, setOnlineQuery] = useState('');
   const [onlineResults, setOnlineResults] = useState<Track[]>([]);
   const [onlineSearching, setOnlineSearching] = useState(false);
+  const [syncingCovers, setSyncingCovers] = useState(false);
 
   const listParentRef = useRef<HTMLDivElement | null>(null);
 
@@ -140,7 +143,8 @@ export const LibraryPage: React.FC = () => {
       else if (tab === 'recent') list = recentTracks;
       else if (tab === 'playlists' && selectedPlaylistId) list = playlistTracks;
       else if (tab === 'albums' && selectedAlbum) list = tracks.filter((t) => t.album === selectedAlbum);
-      else if (tab === 'artists' && selectedArtist) list = tracks.filter((t) => t.artist === selectedArtist);
+      else if (tab === 'artists' && selectedArtist)
+        list = tracks.filter((t) => normalizeArtistGroupKey(t.artist) === selectedArtist);
       else if (tab === 'folders' && selectedFolder) list = tracks.filter((t) => t.folderPath === selectedFolder);
       base = list.map((t) => ({
         key: t.trackId,
@@ -259,16 +263,27 @@ export const LibraryPage: React.FC = () => {
     return rows;
   }, [filteredAlbums]);
 
-  const artists = useMemo(() => {
-    const map = new Map<string, { artist: string; count: number; trackIds: string[] }>();
-    for (const t of tracks) {
-      const cur = map.get(t.artist) ?? { artist: t.artist, count: 0, trackIds: [] };
-      cur.count += 1;
-      cur.trackIds.push(t.trackId);
-      map.set(t.artist, cur);
-    }
-    return Array.from(map.values()).sort((a, b) => b.count - a.count);
-  }, [tracks]);
+  const artists = useMemo(() => groupTracksByArtist(tracks), [tracks]);
+
+  const filteredArtists = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return artists;
+    return artists.filter((ar) => {
+      const hay = ar.artist.toLowerCase();
+      if (hay.includes(q)) return true;
+      if (/[\u4e00-\u9fff]/.test(hay)) {
+        try {
+          const initials = pinyin(hay, { pattern: 'first', toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (initials.includes(q)) return true;
+          const full = pinyin(hay, { toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (full.includes(q)) return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    });
+  }, [artists, search]);
 
   const folders = useMemo(() => {
     const map = new Map<string, { folder: string; count: number; trackIds: string[] }>();
@@ -319,6 +334,37 @@ export const LibraryPage: React.FC = () => {
     setEditingTrack(null);
     await refreshLibrary();
     pushToast('曲目标签与封面已保存', 'success');
+  };
+
+  const handleSyncAllCovers = async () => {
+    if (syncingCovers) return;
+    setSyncingCovers(true);
+    try {
+      const rep = await window.meloharbor.libraryRescanMissingCovers();
+      await refreshLibrary();
+      const srcNames: Record<string, string> = {
+        local: '本地',
+        navidrome: 'NAS',
+        netease: '网易云',
+        kugou: '酷狗',
+        qq: 'QQ',
+        qishui: '汽水',
+      };
+      const detail = rep.bySource
+        ? Object.entries(rep.bySource)
+            .filter(([, n]) => n > 0)
+            .map(([k, n]) => `${srcNames[k] || k} ${n}`)
+            .join(' · ')
+        : '';
+      pushToast(
+        rep.extracted > 0
+          ? `已同步 ${rep.extracted} 首歌曲封面${detail ? `（${detail}）` : ''}`
+          : `已检查 ${rep.checked} 首曲目，全平台歌曲封面均已就绪`,
+        rep.extracted > 0 ? 'success' : 'info'
+      );
+    } finally {
+      setSyncingCovers(false);
+    }
   };
 
   const handleOnlineSearch = async () => {
@@ -632,6 +678,15 @@ export const LibraryPage: React.FC = () => {
               >
                 <Wand2 size={14} /> 智能批量洗库
               </button>
+              <button
+                data-testid="library-sync-all-covers-btn"
+                className="mh-btn"
+                disabled={syncingCovers}
+                title="一键同步网易云 / 酷狗 / QQ / 汽水 / 本地 / NAS 全平台歌曲封面"
+                onClick={() => void handleSyncAllCovers()}
+              >
+                <RefreshCw size={14} /> {syncingCovers ? '同步封面中…' : '一键同步全平台封面'}
+              </button>
               <button className="mh-btn" onClick={() => void importAudioFiles()}>
                 <Plus size={14} /> 导入本地歌曲
               </button>
@@ -910,12 +965,12 @@ export const LibraryPage: React.FC = () => {
 
             {tab === 'artists' && !selectedArtist && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, alignContent: 'start', paddingTop: 6 }}>
-                {artists.map((ar) => (
+                {filteredArtists.map((ar) => (
                   <button
-                    key={ar.artist}
+                    key={ar.key}
                     className="mh-btn"
                     style={{ justifyContent: 'space-between', padding: '14px 16px' }}
-                    onClick={() => setSelectedArtist(ar.artist)}
+                    onClick={() => setSelectedArtist(ar.key)}
                   >
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{ar.artist}</span>
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>{ar.count} 首</span>
