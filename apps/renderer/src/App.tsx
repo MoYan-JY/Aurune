@@ -510,7 +510,7 @@ export const App: React.FC = () => {
               style={{ fontSize: 'clamp(12px, 0.84vw, 15px)' }}
               onClick={() => setScenePanelOpen(!scenePanelOpen)}
             >
-              <SlidersHorizontal size={14} /> 空间调景
+              <SlidersHorizontal size={14} /> 空间调景&amp;设置
             </button>
             <button
               data-testid="nav-me-center"

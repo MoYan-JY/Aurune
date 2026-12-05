@@ -62,8 +62,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
   const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
   const setStageDirectoryOpen = usePlayerStore((s) => s.setStageDirectoryOpen);
-  const translatingLyrics = usePlayerStore((s) => s.translatingLyrics);
-  const toggleLyricTranslation = usePlayerStore((s) => s.toggleLyricTranslation);
   const translateCurrentTrackLyrics = usePlayerStore((s) => s.translateCurrentTrackLyrics);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
@@ -739,27 +737,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
         <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
-        {/* 5. Bilingual Translation Toggle + Adaptive Cover Palette + Sync / A-B / Poster / AI */}
-        <button
-          data-testid="stage-translation-toggle"
-          className={`mh-btn ${visual.showTranslation ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-          style={{
-            padding: '4px 8px',
-            fontSize: 12,
-            color: visual.showTranslation ? 'var(--mh-accent)' : '#e5e5ea',
-            fontWeight: visual.showTranslation ? 600 : 500,
-          }}
-          onClick={() => void toggleLyricTranslation()}
-          title={
-            translatingLyrics
-              ? '正在匹配中文歌词翻译…'
-              : visual.showTranslation
-                ? '歌词翻译：已开启（点击隐藏双语译文）'
-                : '歌词翻译：已关闭（点击自动匹配并显示译文）'
-          }
-        >
-          {translatingLyrics ? '译…' : '译'}
-        </button>
+        {/* 5. Adaptive Cover Palette + Sync / A-B / Poster / AI (Translation toggle lives on the bottom PlayerBar) */}
         <button
           data-testid="stage-adaptive-accent-btn"
           className={`mh-btn ${visual.adaptiveCoverAccent ? 'mh-btn-active' : 'mh-btn-ghost'}`}

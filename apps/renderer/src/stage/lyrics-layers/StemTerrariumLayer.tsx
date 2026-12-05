@@ -166,12 +166,13 @@ export const StemTerrariumLayer: React.FC<LyricLayerProps> = (props) => {
 
         if (sampled.translation || sampled.nextText) {
           ctx.shadowBlur = 0;
-          ctx.font = `${sampled.translation ? 500 : 400} ${Math.round(sampled.translation ? Math.max(18, mainSize * 0.44) : 19 * fsScale)}px "Noto Sans SC", sans-serif`;
+          ctx.textBaseline = 'middle';
+          ctx.font = `${sampled.translation ? 500 : 400} ${Math.round(sampled.translation ? Math.max(18, mainSize * 0.42) : 19 * fsScale)}px "Noto Sans SC", sans-serif`;
           ctx.fillStyle = sampled.translation ? hexToRgba(ink.primary, 0.86) : ink.secondary;
           ctx.fillText(
             sampled.translation || sampled.nextText,
             width * 0.5,
-            height * 0.48 + mainSize * (sampled.translation ? 0.84 : 1.05),
+            height * 0.48 + mainSize * (sampled.translation ? 0.98 : 1.12),
             width * 0.78
           );
         }

@@ -31,6 +31,60 @@ function normalizeArtistSignature(artist: string): string {
   return Array.from(new Set(parts)).sort().join('|');
 }
 
+export function normalizeArtistGroupKey(artist: string): string {
+  const sig = normalizeArtistSignature(artist);
+  return sig || '__unknown_artist__';
+}
+
+export interface MergedArtistGroup {
+  key: string;
+  artist: string;
+  count: number;
+  trackIds: string[];
+}
+
+/**
+ * Groups tracks by canonical artist identity so formatting variants like
+ * "G.E.M.邓紫棋" vs "G.E.M. 邓紫棋" or "A / B" vs "A/B" merge into one card,
+ * keeping the most frequent display spelling.
+ */
+export function groupTracksByArtist(tracks: Track[]): MergedArtistGroup[] {
+  const map = new Map<
+    string,
+    { key: string; nameCounts: Map<string, number>; count: number; trackIds: string[] }
+  >();
+  for (const t of tracks) {
+    const rawName = (t.artist || '未知歌手').trim() || '未知歌手';
+    const key = normalizeArtistGroupKey(rawName);
+    let entry = map.get(key);
+    if (!entry) {
+      entry = { key, nameCounts: new Map(), count: 0, trackIds: [] };
+      map.set(key, entry);
+    }
+    entry.count += 1;
+    entry.trackIds.push(t.trackId);
+    entry.nameCounts.set(rawName, (entry.nameCounts.get(rawName) ?? 0) + 1);
+  }
+  return Array.from(map.values())
+    .map((entry) => {
+      let bestName = '未知歌手';
+      let bestCount = -1;
+      for (const [name, cnt] of entry.nameCounts.entries()) {
+        if (cnt > bestCount || (cnt === bestCount && name.length < bestName.length)) {
+          bestName = name;
+          bestCount = cnt;
+        }
+      }
+      return {
+        key: entry.key,
+        artist: bestName,
+        count: entry.count,
+        trackIds: entry.trackIds,
+      };
+    })
+    .sort((a, b) => b.count - a.count);
+}
+
 export function buildCrossPlatformMergeKey(track: Track): string {
   const titleKey = normalizeTextToken(track.title);
   const artistKey = normalizeArtistSignature(track.artist);

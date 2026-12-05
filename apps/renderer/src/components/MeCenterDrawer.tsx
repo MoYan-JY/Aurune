@@ -94,10 +94,24 @@ export const MeCenterDrawer: React.FC = () => {
     try {
       const rep = await window.meloharbor.libraryRescanMissingCovers();
       await refreshLibrary();
+      const srcNames: Record<string, string> = {
+        local: '本地',
+        navidrome: 'NAS',
+        netease: '网易云',
+        kugou: '酷狗',
+        qq: 'QQ',
+        qishui: '汽水',
+      };
+      const detail = rep.bySource
+        ? Object.entries(rep.bySource)
+            .filter(([, n]) => n > 0)
+            .map(([k, n]) => `${srcNames[k] || k} ${n}`)
+            .join(' · ')
+        : '';
       pushToast(
         rep.extracted > 0
-          ? `已成功提取 ${rep.extracted} 首歌曲的专辑封面`
-          : `已检查 ${rep.checked} 首曲目，所有内嵌与同目录封面均已就绪`,
+          ? `已同步 ${rep.extracted} 首歌曲封面${detail ? `（${detail}）` : ''}`
+          : `已检查 ${rep.checked} 首曲目，全平台歌曲封面均已就绪`,
         rep.extracted > 0 ? 'success' : 'info'
       );
     } finally {
@@ -469,7 +483,7 @@ export const MeCenterDrawer: React.FC = () => {
                       setScenePanelOpen(true);
                     }}
                   >
-                    <SlidersHorizontal size={13} color="var(--mh-accent)" /> 打开 3D 调景
+                    <SlidersHorizontal size={13} color="var(--mh-accent)" /> 空间调景&amp;设置
                   </button>
                   <button className="mh-btn" style={{ fontSize: 12 }} onClick={() => void importAudioFiles()}>
                     <FolderOpen size={13} /> 导入本地歌曲
@@ -489,9 +503,11 @@ export const MeCenterDrawer: React.FC = () => {
                   className="mh-btn mh-btn-gold"
                   style={{ width: '100%', fontSize: 12, marginTop: 8 }}
                   disabled={rescanningCovers}
+                  title="一键同步网易云 / 酷狗 / QQ / 汽水 / 本地 / NAS 全平台歌曲封面并缓存到本地"
                   onClick={() => void handleRescanCovers()}
                 >
-                  <RefreshCw size={13} /> {rescanningCovers ? '正在深度扫描歌曲封面…' : '一键补扫全部本地歌曲内嵌封面'}
+                  <RefreshCw size={13} />{' '}
+                  {rescanningCovers ? '正在同步全平台歌曲封面…' : '一键同步全平台歌曲封面'}
                 </button>
               </div>
 
