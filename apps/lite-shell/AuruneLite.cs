@@ -161,19 +161,31 @@ namespace AuruneLite
 
         private static void EnsureEmbeddedHtmlExtracted(string htmlPath, string verPath)
         {
-            string existingVer = File.Exists(verPath) ? File.ReadAllText(verPath, Encoding.UTF8).Trim() : "";
-            if (File.Exists(htmlPath) && string.Equals(existingVer, BundledVersion, StringComparison.OrdinalIgnoreCase))
+            string bundleHashPath = Path.Combine(Path.GetDirectoryName(htmlPath) ?? ".", "bundled.sha256");
+            Assembly asm = Assembly.GetExecutingAssembly();
+            string embeddedGzHash = "";
+            using (Stream resCheck = asm.GetManifestResourceStream("aurune.html.gz"))
             {
-                // Keep already extracted or newer auto-updated HTML if present
-                return;
+                if (resCheck == null) throw new InvalidOperationException("Embedded aurune.html.gz resource missing.");
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] h = sha.ComputeHash(resCheck);
+                    StringBuilder sb = new StringBuilder(h.Length * 2);
+                    foreach (byte b in h) sb.Append(b.ToString("X2"));
+                    embeddedGzHash = sb.ToString();
+                }
             }
-            if (File.Exists(htmlPath) && !string.IsNullOrEmpty(existingVer))
+
+            string existingVer = File.Exists(verPath) ? File.ReadAllText(verPath, Encoding.UTF8).Trim() : "";
+            string existingBundleHash = File.Exists(bundleHashPath) ? File.ReadAllText(bundleHashPath, Encoding.UTF8).Trim() : "";
+            if (File.Exists(htmlPath) &&
+                !string.IsNullOrEmpty(existingVer) &&
+                string.Equals(existingBundleHash, embeddedGzHash, StringComparison.OrdinalIgnoreCase))
             {
-                // Preserve auto-updated newer version
+                // Keep already extracted or newer auto-updated HTML when bundled exe payload hasn't changed
                 return;
             }
 
-            Assembly asm = Assembly.GetExecutingAssembly();
             using (Stream res = asm.GetManifestResourceStream("aurune.html.gz"))
             {
                 if (res == null)
@@ -189,6 +201,7 @@ namespace AuruneLite
                 if (File.Exists(htmlPath)) File.Delete(htmlPath);
                 File.Move(tmp, htmlPath);
                 File.WriteAllText(verPath, BundledVersion, Encoding.UTF8);
+                File.WriteAllText(bundleHashPath, embeddedGzHash, Encoding.UTF8);
             }
         }
 
