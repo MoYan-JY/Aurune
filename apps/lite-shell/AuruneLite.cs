@@ -245,7 +245,9 @@ namespace AuruneLite
                         return;
                     }
                     if (!remoteUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
-                    if (string.Equals(remoteVer, _activeVersion, StringComparison.OrdinalIgnoreCase))
+                    string currentSha = File.Exists(htmlPath) ? ComputeSha256Hex(htmlPath) : "";
+                    if (string.Equals(remoteVer, _activeVersion, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(currentSha, expectedSha, StringComparison.OrdinalIgnoreCase))
                     {
                         _updateStatus = "up_to_date";
                         return;
