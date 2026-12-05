@@ -10,7 +10,6 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 interface QueueDragState {
   fromIdx: number;
   overIdx: number;
-  offsetY: number;
 }
 
 export const QueueDrawer: React.FC = () => {
@@ -30,6 +29,9 @@ export const QueueDrawer: React.FC = () => {
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const staticBoundsRef = useRef<Array<{ top: number; bottom: number; mid: number }>>([]);
   const suppressClickRef = useRef(false);
+  const draggedElRef = useRef<HTMLDivElement | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingMoveRef = useRef<{ clientY: number; deltaY: number } | null>(null);
   const activeDragRef = useRef<{
     fromIdx: number;
     overIdx: number;
@@ -37,6 +39,19 @@ export const QueueDrawer: React.FC = () => {
     activated: boolean;
     timer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
+
+  /** Lift / drop the dragged row purely via inline transform — no React render. */
+  const applyDragTransform = (offsetY: number | null) => {
+    const el = draggedElRef.current;
+    if (!el) return;
+    if (offsetY === null) {
+      el.style.transform = '';
+      el.style.willChange = '';
+    } else {
+      el.style.transform = `translate3d(0, ${offsetY}px, 0) scale(1.02)`;
+      el.style.willChange = 'transform';
+    }
+  };
 
   useEffect(() => {
     if (!open) {
@@ -80,12 +95,22 @@ export const QueueDrawer: React.FC = () => {
         ctx.activated = true;
       }
       ev.preventDefault();
-      const overIdx = computeOverIdx(ev.clientY, ctx.fromIdx);
-      ctx.overIdx = overIdx;
-      setDragState({
-        fromIdx: ctx.fromIdx,
-        overIdx,
-        offsetY: deltaY,
+
+      // Coalesce pointer events to one paint per frame: dragging a 500-row queue
+      // used to re-render the whole list on every pointermove.
+      pendingMoveRef.current = { clientY: ev.clientY, deltaY };
+      if (rafRef.current !== null) return;
+      rafRef.current = window.requestAnimationFrame(() => {
+        rafRef.current = null;
+        const move = pendingMoveRef.current;
+        const cur = activeDragRef.current;
+        if (!move || !cur) return;
+        applyDragTransform(move.deltaY);
+        const overIdx = computeOverIdx(move.clientY, cur.fromIdx);
+        if (overIdx !== cur.overIdx) {
+          cur.overIdx = overIdx;
+          setDragState({ fromIdx: cur.fromIdx, overIdx });
+        }
       });
     };
 
@@ -93,6 +118,12 @@ export const QueueDrawer: React.FC = () => {
       const ctx = activeDragRef.current;
       if (!ctx) return;
       if (ctx.timer) clearTimeout(ctx.timer);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      pendingMoveRef.current = null;
+      applyDragTransform(null);
       activeDragRef.current = null;
       if (ctx.activated) {
         suppressClickRef.current = true;
@@ -115,6 +146,11 @@ export const QueueDrawer: React.FC = () => {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', finishDrag);
       window.removeEventListener('pointercancel', finishDrag);
+      if (rafRef.current !== null) {
+        window.cancelAnimationFrame(rafRef.current);
+        rafRef.current = null;
+      }
+      applyDragTransform(null);
     };
   }, [queueItems.length, reorderQueue, pushToast]);
 
@@ -142,16 +178,19 @@ export const QueueDrawer: React.FC = () => {
       timer: null as ReturnType<typeof setTimeout> | null,
     };
     activeDragRef.current = ctx;
+    draggedElRef.current = rowRefs.current[idx] ?? null;
 
     if (isGrip) {
-      setDragState({ fromIdx: idx, overIdx: idx, offsetY: 0 });
+      applyDragTransform(0);
+      setDragState({ fromIdx: idx, overIdx: idx });
     } else {
       // 160ms tactile long-press lifts the song card for smooth up/down reordering
       ctx.timer = setTimeout(() => {
         if (activeDragRef.current !== ctx) return;
         ctx.activated = true;
         ctx.timer = null;
-        setDragState({ fromIdx: idx, overIdx: idx, offsetY: 0 });
+        applyDragTransform(0);
+        setDragState({ fromIdx: idx, overIdx: idx });
       }, 160);
     }
   };
@@ -259,7 +298,7 @@ export const QueueDrawer: React.FC = () => {
                         : dropIndicatorBottom
                           ? 'inset 0 -2.5px 0 rgba(var(--mh-accent-rgb), 0.96)'
                           : undefined,
-                    transform: isDragged ? `translateY(${dragState.offsetY}px) scale(1.02)` : undefined,
+                    willChange: isDragged ? 'transform' : undefined,
                     zIndex: isDragged ? 25 : 1,
                     cursor: isDragged ? 'grabbing' : 'grab',
                     transition: isDragged ? 'none' : 'background 150ms ease, box-shadow 150ms ease',

@@ -6,6 +6,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Headphones,
+  Heart,
   ListMusic,
   Pause,
   Play,
@@ -17,8 +18,6 @@ import {
   Volume2,
   VolumeX,
   Waves,
-  Subtitles,
-  PictureInPicture2,
 } from 'lucide-react';
 import type { PlayMode } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
@@ -49,8 +48,6 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
   const immersivePopoverOpen = usePlayerStore((s) => s.immersivePopoverOpen);
-  const desktopLyricsOpen = usePlayerStore((s) => s.desktopLyricsOpen);
-  const miniCapsuleOpen = usePlayerStore((s) => s.miniCapsuleOpen);
   const loopA = usePlayerStore((s) => s.loopA);
   const loopB = usePlayerStore((s) => s.loopB);
 
@@ -63,9 +60,9 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const setSoundscapePopoverOpen = usePlayerStore((s) => s.setSoundscapePopoverOpen);
   const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
-  const toggleDesktopLyrics = usePlayerStore((s) => s.toggleDesktopLyrics);
-  const toggleMiniCapsule = usePlayerStore((s) => s.toggleMiniCapsule);
   const toggleLyricTranslation = usePlayerStore((s) => s.toggleLyricTranslation);
+  const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
+  const pushToast = usePlayerStore((s) => s.pushToast);
   const navigate = usePlayerStore((s) => s.navigate);
 
   const cycleMode = () => {
@@ -309,22 +306,25 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               <RotateCcw size={15} />
             </button>
             <button
-              className={`mh-btn mh-btn-ghost ${desktopLyricsOpen ? 'mh-btn-active' : ''}`}
+              data-testid="btn-toggle-favorite"
+              className={`mh-btn mh-btn-ghost ${currentTrack?.isFavorite ? 'mh-btn-active' : ''}`}
               style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
-              onClick={() => void toggleDesktopLyrics()}
-              title="桌面歌词：桌面悬浮歌词"
-              aria-label="桌面歌词：桌面悬浮歌词"
+              disabled={!currentTrack}
+              onClick={() => {
+                if (!currentTrack) return;
+                const willLike = !currentTrack.isFavorite;
+                void toggleFavorite(currentTrack.trackId).then(() => {
+                  pushToast(willLike ? '已加入「我喜欢的音乐」' : '已从「我喜欢的音乐」移除', 'success');
+                });
+              }}
+              title={currentTrack?.isFavorite ? '取消喜欢' : '喜欢：加入我喜欢的音乐'}
+              aria-label={currentTrack?.isFavorite ? '取消喜欢' : '喜欢'}
             >
-              <Subtitles size={15} />
-            </button>
-            <button
-              className={`mh-btn mh-btn-ghost ${miniCapsuleOpen ? 'mh-btn-active' : ''}`}
-              style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
-              onClick={() => void toggleMiniCapsule()}
-              title="迷你胶囊：迷你悬浮胶囊窗"
-              aria-label="迷你胶囊：迷你悬浮胶囊窗"
-            >
-              <PictureInPicture2 size={15} />
+              <Heart
+                size={15}
+                fill={currentTrack?.isFavorite ? 'currentColor' : 'none'}
+                color={currentTrack?.isFavorite ? '#ff7a8a' : undefined}
+              />
             </button>
             <button
               data-testid="btn-toggle-queue"

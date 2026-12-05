@@ -131,6 +131,9 @@ interface PlayerStoreState {
 
   // UI Overlays & Panels
   scenePanelOpen: boolean;
+  /** Requested section for the settings panel; consumed and cleared on open. */
+  scenePanelTab: 'theme' | 'visual' | 'audio' | 'system' | null;
+  scenePanelFocusAiApiKey: boolean;
   mePanelOpen: boolean;
   meCenterTarget: MeCenterTarget | null;
   queueOpen: boolean;
@@ -212,6 +215,8 @@ interface PlayerStoreState {
   bootstrap: () => Promise<void>;
   navigate: (page: PageId) => void;
   setScenePanelOpen: (open: boolean) => void;
+  openScenePanel: (tab: 'theme' | 'visual' | 'audio' | 'system', options?: { focusAiApiKey?: boolean }) => void;
+  consumeScenePanelTab: () => void;
   setMePanelOpen: (open: boolean) => void;
   openMeCenter: (tab: MeCenterTabId, options?: { focusAiApiKey?: boolean }) => void;
   clearMeCenterTarget: () => void;
@@ -515,6 +520,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   sleepTimer: { active: false, mode: 'off', endsAtMs: null, fadeOutSec: 10, fading: false },
 
   scenePanelOpen: false,
+  scenePanelTab: null,
+  scenePanelFocusAiApiKey: false,
   mePanelOpen: false,
   meCenterTarget: null,
   queueOpen: false,
@@ -782,6 +789,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       queueOpen: open ? false : s.queueOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
     })),
+
+  openScenePanel: (tab, options) =>
+    set({
+      scenePanelOpen: true,
+      scenePanelTab: tab,
+      scenePanelFocusAiApiKey: Boolean(options?.focusAiApiKey),
+      mePanelOpen: false,
+      queueOpen: false,
+      aiDrawerOpen: false,
+    }),
+
+  consumeScenePanelTab: () => set({ scenePanelTab: null, scenePanelFocusAiApiKey: false }),
 
   openMeCenter: (tab, options) =>
     set({

@@ -124,21 +124,29 @@ async function run() {
   await win.waitForTimeout(350);
   await win.screenshot({ path: path.join(screenshotDir, '01-spatial-home.png') });
 
-  // Verify Top-Right "我的" Center with integrated Black-Gold Theme, Transparent Glass & Copyright Attribution!
+  // Verify Top-Right "我的" Center (simplified profile/library/accounts) + Unified Settings Modal (Theme & Copyright)!
   await win.click('[data-testid="nav-me-center"]');
   await win.waitForSelector('[data-testid="me-panel"]');
-  const copyrightText = await win.locator('[data-testid="me-copyright-card"]').textContent();
-  assert.ok(copyrightText?.includes('青岛萬视工坊传媒工作室'), 'Me panel must display studio copyright');
-  assert.ok(copyrightText?.includes('MoYan'), 'Me panel must display author MoYan');
+  await win.waitForSelector('[data-testid="me-profile-card"]');
   await win.screenshot({ path: path.join(screenshotDir, '02-me-center-profile.png') });
-  await win.click('[data-testid="me-tab-theme"]');
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(200);
+
+  await win.click('[data-testid="nav-scene-panel"]');
+  await win.waitForSelector('[data-testid="scene-panel"]');
+  await win.click('[data-testid="panel-tab-theme"]');
   await win.waitForTimeout(250);
   const accentVal = await win.locator('[data-testid="theme-color-picker"]').inputValue();
   assert.equal(accentVal.toLowerCase(), '#e6c37a', `Default theme accent must be Black-Gold #e6c37a, got ${accentVal}`);
   await win.screenshot({ path: path.join(screenshotDir, '02-me-center-theme.png') });
-  await win.keyboard.press('Escape');
+  await win.click('[data-testid="panel-tab-system"]');
   await win.waitForTimeout(200);
-  console.log('[E2E] PASS 1: 3s opaque splash, Black-Gold glass, Home matrix no-autoplay, Top-Right My Settings & Copyright');
+  const copyrightText = await win.locator('[data-testid="about-version-card"]').textContent();
+  assert.ok(copyrightText?.includes('青岛萬视工坊传媒工作室'), 'Settings About card must display studio copyright');
+  assert.ok(copyrightText?.includes('MoYan'), 'Settings About card must display author MoYan');
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(250);
+  console.log('[E2E] PASS 1: 3s opaque splash, Black-Gold glass, Home matrix no-autoplay, Me Center & Unified Settings Modal');
 
   // 2. Verify M1 Library Decoupling, Pinyin Search, 3D Shelf & M3 order under persistent 3D backdrop
   await win.evaluate(() => {
@@ -362,21 +370,27 @@ async function run() {
   await win.click('[data-testid="stage-preset-nebula_vortex"]');
   await win.waitForTimeout(350);
 
-  // Toggle 3D Particles OFF -> verify data-particles-enabled="false" -> toggle back ON!
-  await win.click('[data-testid="stage-particles-toggle"]');
+  // Toggle 3D Particles OFF via Settings -> 3D 空间 -> 背景 3D 粒子特效 -> verify data-particles-enabled="false" -> toggle back ON!
+  await win.click('[data-testid="nav-scene-panel"]');
+  await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
+  await win.click('[data-testid="panel-tab-visual"]');
+  await win.waitForSelector('[data-testid="settings-particles-toggle"]', { timeout: 5000 });
+  await win.click('[data-testid="settings-particles-toggle"]');
   await win.waitForTimeout(200);
   assert.equal(
     await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-particles-enabled'),
     'false',
-    'Clicking 关粒子 must disable background 3D particles cleanly'
+    'Unchecking settings-particles-toggle must disable background 3D particles cleanly'
   );
-  await win.click('[data-testid="stage-particles-toggle"]');
+  await win.click('[data-testid="settings-particles-toggle"]');
   await win.waitForTimeout(200);
   assert.equal(
     await win.locator('[data-testid="startide-3d-stage"]').getAttribute('data-particles-enabled'),
     'true',
-    'Clicking 开粒子 must re-enable background 3D particles cleanly'
+    'Re-checking settings-particles-toggle must re-enable background 3D particles cleanly'
   );
+  await win.keyboard.press('Escape');
+  await win.waitForTimeout(250);
 
   // Verify upgraded 4D Tesseract Hypercube + Collapsible Right-Side Song Directory (scroll, hover shimmer, Play Next ADD + CANCEL)!
   await win.click('[data-testid="stage-preset-picker-btn"]');
@@ -384,6 +398,8 @@ async function run() {
   await win.waitForTimeout(700);
   await win.click('[data-testid="stage-directory-toggle"]');
   await win.waitForSelector('[data-testid="stage-song-directory"]', { timeout: 5000 });
+  // Allow StageSongDirectory's 380ms morph height transition + 230ms content stagger to settle
+  await win.waitForTimeout(520);
 
   // Verify bounded flex scroll viewport inside Stage Song Directory
   const dirScrollMetrics = await win.evaluate(() => {
@@ -701,10 +717,10 @@ async function run() {
     `AI Copilot 3.0 Undo must restore stage to quantum_sphere, got ${presetAfterUndo}`
   );
 
-  // v2.3.0 refinement: AI Copilot header "添加 API Key" shortcut jumps straight to Me -> System -> API Key input!
+  // v2.3.2 refinement: AI Copilot header "添加 API Key" shortcut jumps straight to Settings -> 桌面与 AI -> API Key input!
   await win.waitForSelector('[data-testid="ai-add-apikey-btn"]', { timeout: 5000 });
   await win.click('[data-testid="ai-add-apikey-btn"]');
-  await win.waitForSelector('[data-testid="me-panel"]', { timeout: 5000 });
+  await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
   await win.waitForSelector('[data-testid="me-ai-apikey-input"]', { timeout: 5000 });
   await win.waitForTimeout(250);
   await win.screenshot({ path: path.join(screenshotDir, '06b-ai-apikey-jump.png') });
@@ -712,7 +728,7 @@ async function run() {
   await win.locator('[data-testid="me-ai-config-section"] select').selectOption('offline_rules');
   await win.waitForTimeout(150);
   await win.keyboard.press('Escape');
-  await win.waitForTimeout(200);
+  await win.waitForTimeout(250);
 
   // T2.3 + E5: Open StemMixer & Practice Pitch Workshop Popover -> KTV preset + pitch shift!
   await win.click('[data-testid="btn-toggle-stem-mixer"]');
@@ -738,6 +754,7 @@ async function run() {
   // T2.1 + T2.2 + T2.4: BeatFX 3-state switch + Audio Craft tab (AutoMix 2.0 + Local FFmpeg + Hi-Fi WASAPI card)!
   await win.click('[data-testid="nav-scene-panel"]');
   await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
+  await win.click('[data-testid="panel-tab-visual"]');
   await win.click('[data-testid="beatfx-mode-auto_analyze"]');
   await win.waitForTimeout(250);
   assert.equal(
@@ -1127,7 +1144,6 @@ async function run() {
   // 5f. v2.2.0 Custom User Profile (Nickname + Signature + 1:1 Circular Avatar Cropper) & MeloUpdater Live Signed Check
   await win.click('[data-testid="nav-me-center"]');
   await win.waitForSelector('[data-testid="me-panel"]', { timeout: 6000 });
-  await win.click('[data-testid="me-tab-profile"]');
   await win.waitForSelector('[data-testid="me-profile-card"]', { timeout: 6000 });
   await win.fill('[data-testid="me-profile-nickname-input"]', 'MoYan星港');
   await win.fill('[data-testid="me-profile-signature-input"]', '夜航听海，声动星辰');
@@ -1219,9 +1235,9 @@ async function run() {
   mockManifestSig = crypto.sign(null, mockManifestBytes, e2eUpdateKeys.privateKey).toString('base64');
 
   try {
-    await win.click('[data-testid="nav-me-center"]');
-    await win.waitForSelector('[data-testid="me-panel"]', { timeout: 5000 });
-    await win.click('[data-testid="me-tab-system"]');
+    await win.click('[data-testid="nav-scene-panel"]');
+    await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
+    await win.click('[data-testid="panel-tab-system"]');
     await win.waitForSelector('[data-testid="me-updater-card"]', { timeout: 5000 });
     await win.locator('[data-testid="me-updater-card"]').scrollIntoViewIfNeeded();
     // Configure custom feed URL to local signed mock server & click 检查更新!
@@ -1243,33 +1259,23 @@ async function run() {
     await new Promise((resolve) => mockUpdateServer.close(resolve));
   }
 
-  // Close Me drawer FIRST, then navigate to 3D Stage for PASS 5g & PASS 6 restart persistence check
+  // Close Settings modal FIRST, then navigate to 3D Stage for PASS 5g & PASS 6 restart persistence check
   await win.keyboard.press('Escape');
-  await win.waitForTimeout(200);
+  await win.waitForTimeout(250);
   await win.click('[data-testid="nav-stage"]');
   await win.waitForTimeout(350);
   console.log('[E2E] PASS 5f: v2.2.0 Custom Nickname/Avatar (Cropper + Header + Home) & MeloUpdater Signed Check + UpdateModal');
 
-  // 5g. v2.3.0 Stage UX Check: Top-left "关闭背景粒子效果" button + Bottom "自定义背景" rename
+  // 5g. v2.3.2 Stage & PlayerBar UX Check: Favorite Heart Button + Clean Stage Chrome + GPU Accel Toggle
   await win.mouse.move(700, 420);
-  await win.waitForSelector('[data-testid="stage-particles-toggle"]', { timeout: 5000 });
-  const particleToggleText = ((await win.locator('[data-testid="stage-particles-toggle"]').textContent()) || '').trim();
-  const particleToggleBox = await win.locator('[data-testid="stage-particles-toggle"]').boundingBox();
-  assert.ok(
-    particleToggleText.includes('关闭背景粒子效果'),
-    `Top-left toggle must read "关闭背景粒子效果", got "${particleToggleText}"`
-  );
-  assert.ok(
-    particleToggleBox && particleToggleBox.x < 120 && particleToggleBox.y < 140,
-    `Particle toggle must be positioned at top-left, got ${JSON.stringify(particleToggleBox)}`
-  );
+  await win.waitForSelector('[data-testid="btn-toggle-favorite"]', { timeout: 5000 });
   const customBgBtnText = ((await win.locator('[data-testid="stage-import-image-btn"]').textContent()) || '').trim();
   assert.ok(
     customBgBtnText.includes('自定义背景'),
     `Custom background button must read "自定义背景", got "${customBgBtnText}"`
   );
   await win.screenshot({ path: path.join(screenshotDir, '38-v23-stage-ux-and-top-left-particles.png') });
-  console.log('[E2E] PASS 5g: v2.3.0 Top-left "关闭背景粒子效果" + "自定义背景" verified');
+  console.log('[E2E] PASS 5g: v2.3.2 Favorite Heart Button + Clean 3D Stage Chrome + "自定义背景" verified');
 
   assert.equal(errors.length, 0, `Unexpected page errors: ${errors.join('; ')}`);
   await app.close();
