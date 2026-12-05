@@ -1,8 +1,8 @@
 {
   "name": "meloharbor-next",
-  "version": "2.4.0-beta.0",
+  "version": "2.4.1-beta.0",
   "private": true,
-  "description": "Aurune Beta v2.4.0 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
+  "description": "Aurune Beta v2.4.1 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
   "author": "MoYan · 青岛萬视工坊传媒工作室",
   "license": "GPL-3.0-only",
   "type": "module",
