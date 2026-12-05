@@ -9,7 +9,7 @@ import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLa
 
 function splitSemanticChunks(text: string): string[] {
   const clean = (text || '').trim();
-  if (!clean) return ['音栈', '星尘', '词境'];
+  if (!clean) return ['Aurune', '星尘', '词境'];
   if (/^[a-zA-Z0-9\s,'".!?-]+$/.test(clean)) {
     return clean.split(/\s+/).filter(Boolean).slice(0, 10);
   }

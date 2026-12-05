@@ -236,7 +236,7 @@ export const StageWorkbenchModal: React.FC = () => {
       ? null
       : {
           title: '星港实验样曲',
-          artist: 'MeloHarbor Lab',
+          artist: 'Aurune Lab',
           album: 'Sprint 1 Workbench',
         };
   const previewChorus =
@@ -270,7 +270,7 @@ export const StageWorkbenchModal: React.FC = () => {
         ? `${BUILTIN_LYRIC_LAYERS.find((l) => l.id === activeLyricLayerId)?.shortName ?? activeLyricLayerId}×${BUILTIN_BACKGROUND_LAYERS.find((b) => b.id === activeBgLayerId)?.shortName ?? activeBgLayerId}`
         : modes.find((m) => m.meta.id === activeModeId)?.meta.name ?? activeModeId;
     const res = await window.meloharbor.exportScenePack(
-      `音栈·${modeName}调参方案`,
+      `Aurune·${modeName}调参方案`,
       `由视觉调参实验台导出（含 ${modeName} 精调参数与气象/副歌策略）`
     );
     if (res.saved) {
@@ -511,7 +511,7 @@ export const StageWorkbenchModal: React.FC = () => {
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600, marginBottom: 6 }}>
-                    歌词编舞层（11 套 · 含 4 套音栈独创）
+                    歌词编舞层（11 套 · 含 4 套 Aurune 独创）
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
                     {BUILTIN_LYRIC_LAYERS.map((layer) => (

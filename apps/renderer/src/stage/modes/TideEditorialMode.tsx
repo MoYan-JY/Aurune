@@ -181,7 +181,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
           ? timeline.lines[timeline.activeIdx + 1]
           : null;
       const trackTitle = p.overrideTrack?.title || st.currentTrack?.title || '潮汐诗稿';
-      const trackArtist = p.overrideTrack?.artist || st.currentTrack?.artist || 'MeloHarbor';
+      const trackArtist = p.overrideTrack?.artist || st.currentTrack?.artist || 'Aurune';
       const mainText = activeLine?.text || trackTitle;
 
       // Top colophon header inside publication frame

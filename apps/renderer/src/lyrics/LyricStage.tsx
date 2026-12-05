@@ -142,7 +142,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
       {lyricsRenderedInWebGL3D ? (
         <>
           <div className="mh-sr-only" data-testid="stage-active-lyric">
-            {activeLine?.text || currentTrack?.title || '音栈 MeloHarbor · 3D 空间声场'}
+            {activeLine?.text || currentTrack?.title || 'Aurune · 3D 空间声场'}
           </div>
           <div className="mh-sr-only" data-testid="stage-active-translation">
             {visual.showTranslation ? activeLine?.translation || '' : ''}
@@ -304,7 +304,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             ) : (
               <div style={{ textAlign: 'left', paddingTop: 40 }}>
                 <div data-testid="stage-active-lyric" className="mh-lyric-core" style={{ fontSize: 34 }}>
-                  {currentTrack?.title || '音栈 MeloHarbor'}
+                  {currentTrack?.title || 'Aurune'}
                 </div>
                 <div className="mh-lyric-sub" style={{ fontSize: 15, marginTop: 10 }}>
                   {currentTrack ? `${currentTrack.artist} · ${currentTrack.album}` : '暂无同步歌词'}
@@ -423,7 +423,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                       {(currentTrack?.title || '音').slice(0, 1)}
                     </div>
                     <div style={{ fontSize: 18, fontWeight: 600, color: '#f5f5f7', marginTop: 12 }}>
-                      {currentTrack?.title || 'MeloHarbor'}
+                      {currentTrack?.title || 'Aurune'}
                     </div>
                     <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 6 }}>
                       {currentTrack?.artist || '点击下方可导入自定义封面图'}

@@ -89,7 +89,7 @@ async function renderWrappedLongCardDataUrl(
 
   ctx.fillStyle = accentHex || '#e6c37a';
   ctx.font = '600 20px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(`MELOHARBOR ${APP_VERSION} · ${displayNick} 的港湾时光年鉴`, headerTextX, 96);
+  ctx.fillText(`AURUNE ${APP_VERSION} · ${displayNick} 的时光年鉴`, headerTextX, 96);
 
   ctx.fillStyle = '#fffdf8';
   ctx.font = '700 48px "Segoe UI", "Microsoft YaHei UI", sans-serif';
@@ -205,7 +205,7 @@ async function renderWrappedLongCardDataUrl(
   // Footer copyright (Zero PII!)
   ctx.fillStyle = 'rgba(230, 195, 122, 0.58)';
   ctx.font = '400 15px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(`音栈 MeloHarbor ${APP_VERSION} · 纯本地离线生成 · 零隐私外泄 · 青岛萬视工坊传媒工作室 · 作者：MoYan`, 68, h - 60);
+  ctx.fillText(`Aurune ${APP_VERSION} · 纯本地离线生成 · 零隐私外泄 · 青岛萬视工坊传媒工作室 · 作者：MoYan`, 68, h - 60);
 
   return canvas.toDataURL('image/png');
 }
@@ -245,7 +245,7 @@ export const HarborWrappedModal: React.FC = () => {
     });
     const res = await window.meloharbor.saveDataUrlPng(
       dataUrl,
-      `音栈港湾时光年鉴-${period}-${new Date().toISOString().slice(0, 10)}.png`
+      `Aurune-时光年鉴-${period}-${new Date().toISOString().slice(0, 10)}.png`
     );
     if (res.saved) pushToast(`已保存高清港湾年鉴长图：${res.filePath}`, 'success');
   };

@@ -13,9 +13,9 @@ import type { DesktopLyricBroadcast } from '@meloharbor/shared';
  */
 export const DesktopLyricsApp: React.FC = () => {
   const [data, setData] = useState<DesktopLyricBroadcast>({
-    text: '音栈 MeloHarbor · 等待播放',
+    text: 'Aurune · 等待播放',
     nextText: '',
-    title: '音栈',
+    title: 'Aurune',
     artist: '',
     playing: false,
     locked: true,

@@ -19,7 +19,7 @@ import type {
 } from './types.js';
 
 const SUBSONIC_API_VERSION = '1.16.1';
-const SUBSONIC_CLIENT_NAME = 'MeloHarbor';
+const SUBSONIC_CLIENT_NAME = 'Aurune';
 
 interface SubsonicEnvelope<T = Record<string, unknown>> {
   'subsonic-response'?: {

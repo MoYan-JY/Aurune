@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src="docs/assets/readme/brand-banner.svg" alt="音栈 MeloHarbor — 双层正交混搭舞台 · 沉浸式无损桌面音乐播放器" width="100%" />
+<img src="docs/assets/readme/brand-banner.svg" alt="Aurune — 双层正交混搭舞台 · 沉浸式无损桌面音乐播放器" width="100%" />
 
 <br />
 <br />
 
-[![Latest Release](https://img.shields.io/github/v/release/MoYan-JY/MeloHarbor?include_prereleases&label=Latest%20Release&color=e6c37a&style=flat-square)](https://github.com/MoYan-JY/MeloHarbor/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/MeloHarbor/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/MoYan-JY/Aurune?include_prereleases&label=Latest%20Release&color=e6c37a&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
 [![Electron](https://img.shields.io/badge/Electron-36-1c2434?style=flat-square&logo=electron&logoColor=9feaf9)](https://www.electronjs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-1e293b?style=flat-square&logo=typescript&logoColor=3178c6)](https://www.typescriptlang.org/)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
-[![Downloads](https://img.shields.io/github/downloads/MoYan-JY/MeloHarbor/total?label=Downloads&color=10b981&style=flat-square)](https://github.com/MoYan-JY/MeloHarbor/releases)
+[![Downloads](https://img.shields.io/github/downloads/MoYan-JY/Aurune/total?label=Downloads&color=10b981&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases)
 
 <p align="center">
   <img src="https://img.shields.io/badge/%E7%BD%91%E6%98%93%E4%BA%91%E9%9F%B3%E4%B9%90-c8102e?style=flat-square" alt="网易云音乐" />
@@ -21,14 +21,14 @@
 
 <br />
 
-**音栈 MeloHarbor** 是一款面向桌面端的**沉浸式无损音乐播放器、声场实验室与动态歌词视觉创作空间**，<br />
+**Aurune** 是一款面向桌面端的**沉浸式无损音乐播放器、声场实验室与动态歌词视觉创作空间**，<br />
 由 **青岛萬视工坊传媒工作室（作者：MoYan）** 独立净室研发，依据 **GPL-3.0** 协议完整开源。
 
 [🔥 核心王牌一览](#-核心王牌亮点一览) ·
 [🎨 8×11 与 3D 舞台](#-一视觉舞台引擎811-双层混搭--19-套经典-3d-舞台) ·
 [🎧 沉浸声场与扒谱](#-二专业音频与听音引擎4-大沉浸声场--四轨练唱扒谱--声景混响) ·
 [🤖 AI 副驾与曲库](#-三ai-听歌副驾-30--音乐大脑统一曲库) ·
-[🎬 创作工坊与年鉴](#-四音栈创作工坊与港湾记忆档案) ·
+[🎬 创作工坊与年鉴](#-四aurune-创作工坊与时光记忆档案) ·
 [🖥️ 桌面融合与生态](#-五windows-桌面深度融合主题定制开放生态与安全更新) ·
 [📦 下载安装](#-下载与安装windows-x64) ·
 [🗺️ 跨端路线](#-跨端演进路线roadmap) ·
@@ -40,19 +40,19 @@
 
 ## 🔥 核心王牌亮点一览
 
-> **所有展示截图均为音栈 MeloHarbor 真实运行画面（共 30 张实机图）**，拒绝概念渲染图。
+> **所有展示截图均为 Aurune 真实运行画面（共 30 张实机图）**，拒绝概念渲染图。
 
-- 🎨 **107 种视觉舞台随心切**：独创 **8 × 11 = 88 种双层正交混搭舞台**（含 5 大音栈原创视觉交互），100% 兼容 **19 套经典 3D 粒子/黑胶舞台**，5 秒无操作自动淡出全 UI 进入纯画面沉浸态；内置**视觉调参实验台**与 **MeloMod 视觉沙箱**。
+- 🎨 **107 种视觉舞台随心切**：独创 **8 × 11 = 88 种双层正交混搭舞台**（含 5 大 Aurune 原创视觉交互），100% 兼容 **19 套经典 3D 粒子/黑胶舞台**，5 秒无操作自动淡出全 UI 进入纯画面沉浸态；内置**视觉调参实验台**与 **Aurune 视觉主题沙箱**。
 - 🌐 **四大主流音乐平台聚合 + 本地无损 + 私有 NAS 直连**：原生支持 **网易云音乐 / QQ 音乐 / 酷狗音乐 / 汽水音乐** 四大平台独立安全隔离窗扫码登录、跨平台聚合搜歌与全平台连通性脱敏自检，同步打通本地无损曲库与 **Navidrome / OpenSubsonic 私有 NAS 直连**；独创**两阶段零污染防试听预检**，遇到受限试听曲目时秒级并行检索可播替代版本，绝不串改正在播放的歌。
 - 🖼️ **一键设为 Windows 动态歌词桌面壁纸**：无需第三方壁纸引擎，基于 `koffi` 零编译 Win32 FFI 直接将 3D 粒子与 8×11 视觉舞台设为 **Win10 / Win11 24H2 原生动态歌词壁纸**；支持多显示器独立指定、裸桌面鼠标星波涟漪互动（绝不拦截桌面图标与右键）、**全屏游戏/视频遮挡自动停帧（GPU 占用归零）**，随时 `Ctrl + Alt + W` 秒退。
 - 🎧 **端侧全链路 WebAudio 听音实验室**：**4 大纯 WebAudio 沉浸引擎**（HRTF 3D 四轨雷达排座 / 5 套物理声学沉浸舱 / 副歌呼吸 M/S 动态声场 / 黑胶落针与 4-7-8 助眠海浪）+ **四轨分轨 KTV 消人声与 ±6 半音保调变速练唱扒谱** + **4 套空间卷积混响 & 5 层程序化白噪** + 可选 **mpv WASAPI Hi-Fi 独占直通**。
 - 🤖 **AI 听歌副驾 3.0 & 立体音乐大脑**：一句话同时切换舞台、混响、环境声并按 Camelot 调性谐波排单；3D 立体唱片架、Bento 原位唱词海报墙、`Ctrl+K` 拼音首字母瞬搜与智能批量洗库一应俱全。
-- 🎬 **一站式动态歌词 PV 创作工坊 & 开放生态**：支持 **16:9 / 9:16 竖屏安全区 / 1:1** 动态歌词 PV 导出（含 **RTX NVENC 0 掉帧 MP4** 与 **透明 Alpha MOV/WebM**）、静态海报卡、私密听歌日记、纯本地**港湾时光年鉴**、**屏幕下方任务栏进度挂件**、**OBS 透明源**、**局域网手机扫码遥控**、**256 桶 Merkle 云同步**与 **Ed25519 安全差异在线更新**。
+- 🎬 **一站式动态歌词 PV 创作工坊 & 开放生态**：支持 **16:9 / 9:16 竖屏安全区 / 1:1** 动态歌词 PV 导出（含 **RTX NVENC 0 掉帧 MP4** 与 **透明 Alpha MOV/WebM**）、静态海报卡、私密听歌日记、纯本地**时光年鉴**、**屏幕下方任务栏进度挂件**、**OBS 透明源**、**局域网手机扫码遥控**、**256 桶 Merkle 云同步**与 **Ed25519 安全差异在线更新**。
 
 <div align="center">
-  <img src="docs/assets/readme/01-home-gallery.png" alt="音栈 MeloHarbor 全新星港画廊主页" width="96%" />
+  <img src="docs/assets/readme/01-home-gallery.png" alt="Aurune 星海画廊主页" width="96%" />
   <br />
-  <sub><b>全新「星港画廊」主页</b> — 居中「音栈来信」仪式主视觉完整露出中央 3D 星海黑洞 · 实时问候/时钟/天气栏 · 标签化横向唱片画廊 · 2K/4K 流体自适应字号 · 极简悬浮底栏</sub>
+  <sub><b>全新「星海画廊」主页</b> — 居中仪式主视觉完整露出中央 3D 星海黑洞 · 实时问候/时钟/天气栏 · 标签化横向唱片画廊 · 2K/4K 流体自适应字号 · 极简悬浮底栏</sub>
 </div>
 
 ---
@@ -61,7 +61,7 @@
 
 ### 1.1 双层正交混搭舞台（8 套背景材质 × 11 套歌词编舞 = 88 种组合）
 
-将**背景材质层**与**歌词编舞层**彻底解耦，任意组合出 88 种截然不同的听觉画卷，并包含 **5 大音栈视觉独创**：
+将**背景材质层**与**歌词编舞层**彻底解耦，任意组合出 88 种截然不同的听觉画卷，并包含 **5 大 Aurune 视觉独创**：
 
 - **8 套独立背景材质层**：`漫迹`（半调纸韵）、`墨境`（东方宣纸水墨）、`液态瓷光`、`建筑折纸`、`星野`、`莫奈`、`雨夜车窗擦雾`（独创：零点列车雨滴轨迹与透光擦雾交互）、`经典底`。
 - **11 套独立歌词编舞层**：`时计`（连续阻尼星盘齿轮与亚像素抗锯齿）、`镜台`、`阶梯宋体`、`高燃 HUD`（实时 BPM/能量遥测）、`凝影`、`浮影`、`导演切幕`、以及 4 大独创交互编舞：
@@ -134,11 +134,11 @@
   </tr>
 </table>
 
-### 1.2 19 套经典 3D 粒子与黑胶氛围舞台 + 实验台 & MeloMod 沙箱
+### 1.2 19 套经典 3D 粒子与黑胶氛围舞台 + 实验台 & 视觉主题沙箱
 
 - **19 套经典预设全兼容**：黑洞吸积盘、三体三日、星云旋涡、环绕星轨、量子球体、流沙消散、赛博立方、封面浮雕、丝绸大黑胶、雨窗手笺、潮汐排版、回声卷轴、双声对白、极简静画等。
 - **3D 空间分离交互**：左键拖拽平移歌词、拖拽空白旋转 3D 粒子星海、滚轮自由缩放、双击回正、点击空白激发星尘涟漪；支持一键**封面智能取色**与**自定义照片/视频背景**。
-- **视觉调参实验台 & MeloMod 视觉主题沙箱**：实时调节声律能量强度、粒子/纹理密度、辉光晕染、动效流速、景深柔焦、歌词字号倍率，支持语境测试（超长中文/中英双语/副歌高潮）与气象共鸣（实况/雨夜/初雪/晴昼），支持导出 `.meloscene` 场景包或导入声明式 `melomod.json` 主题包（严格拦截脚本与原型注入，带安全模式开关）。
+- **视觉调参实验台 & 视觉主题沙箱**：实时调节声律能量强度、粒子/纹理密度、辉光晕染、动效流速、景深柔焦、歌词字号倍率，支持语境测试（超长中文/中英双语/副歌高潮）与气象共鸣（实况/雨夜/初雪/晴昼），支持导出 `.meloscene` 场景包或导入声明式 `melomod.json` 主题包（严格拦截脚本与原型注入，带安全模式开关）。
 
 <table>
   <tr>
@@ -218,7 +218,7 @@
   <img src="https://img.shields.io/badge/%E6%B1%BD%E6%B0%B4%E9%9F%B3%E4%B9%90-00a896?style=flat-square" alt="汽水音乐" />
 </p>
 
-> <sub>*以上平台名称仅用于如实说明个人账号兼容对接能力，音栈 MeloHarbor 与上述第三方平台无官方隶属或授权关系，相关名称与商标权归各自权利人所有。*</sub>
+> <sub>*以上平台名称仅用于如实说明个人账号兼容对接能力，Aurune 与上述第三方平台无官方隶属或授权关系，相关名称与商标权归各自权利人所有。*</sub>
 
 - **四大平台独立安全隔离窗登录**：原生聚合 **网易云音乐、QQ 音乐、酷狗音乐、汽水音乐** 四大平台，支持四平台同时独立安全隔离窗扫码授权、一键同步歌单与跨平台聚合搜歌（支持本地无损优先匹配）；内置**全平台连通性与权益自检**（自动抹除 Cookie / Token / 手机号 / 公网 IP 脱敏展示）。
 - **两阶段零污染防试听预检**：遇到平台受限的 30 秒试听/VIP 曲目时，先在后台静默预检并并行检索可完整播放的替代版本；即使关闭弹窗，也**绝不中断或串改**当前正在播放的歌曲、封面、进度与歌词。
@@ -271,7 +271,7 @@
 
 ---
 
-## 🎬 四、音栈创作工坊与港湾记忆档案
+## 🎬 四、Aurune 创作工坊与时光记忆档案
 
 - **双通道动态歌词 PV 导出**：自由框选歌词片段（支持高潮前 6 句 / 全选 / Shift 连选），一键切换 **16:9 横屏**（B站 / YouTube）、**9:16 竖屏**（内置抖音 / 小红书 / 视频号安全区参考线）、**1:1 方形**；提供免 FFmpeg **通道 A 极速 MP4**，以及调用本机 FFmpeg 解锁的 **通道 B · RTX NVENC 确定性逐帧 0 掉帧 MP4** 与 **透明 Alpha MOV（ProRes 4444）/ WebM（VP9）**（可直接导入剪映 / Premiere 透明叠加）。
 - **静态空间歌词海报卡**：自由勾选最多 20 句歌词、自适应长海报排版、自定义背景图与日期时刻水印，一键复制剪贴板或导出高清 PNG。
@@ -314,7 +314,7 @@
 - **Stage 开放网关（OBS 透明源 + 局域网手机扫码遥控）**：默认仅监听本机 `127.0.0.1:19735` 供 OBS 浏览器源透明叠加（检测到 OBS 活跃连接时主窗自动省电降帧）；勾选后开放局域网手机扫码遥控（附带 **6 位动态 Bearer 配对码**鉴权，手机端同样可联动 AI 听歌副驾 3.0）。
 - **个人中心与液态水晶玻璃外观定制**：支持自定义星港昵称、个性签名与 **1:1 圆形裁剪本地托管头像**；提供 **6 大色调预设**（黑金典藏、黑曜玫瑰金、极简星银白、深空苍蓝、黑金翡翠绿、暗夜星云紫）+ 任意自定义色；支持**玻璃底色浓度、光学模糊度（0–36px）、玻璃边缘高光倒角**精细微调，以及 **4 档画质能耗档位（极致 60 / 平衡 60 / 省电 30 / 零动效）**。
 - **256 桶 Merkle 可选云同步**：支持自托管 `Node + SQLite` 或 `Cloudflare Workers + D1`（仓库内置 `deploy/sync-server/`），仅同步视觉调景、AI 词境主题、自建歌单、歌词偏移与歌曲笔记，**强断言零平台凭据上传**。
-- **MeloUpdater 安全在线更新引擎**：内置 **Ed25519 非对称数字签名验签 + 全文件流式 SHA-256 校验 + HTTP 206 断点续传**；优先启用**文件级差异补丁更新**（逐文件比对哈希，未变文件零写入，异常自动全量回滚），在不满足差异条件时无缝兜底全量静默升级并自动重启。
+- **Aurune 安全在线更新引擎**：内置 **Ed25519 非对称数字签名验签 + 全文件流式 SHA-256 校验 + HTTP 206 断点续传**；优先启用**文件级差异补丁更新**（逐文件比对哈希，未变文件零写入，异常自动全量回滚），在不满足差异条件时无缝兜底全量静默升级并自动重启。
 
 <table>
   <tr>
@@ -340,13 +340,13 @@
 
 ## 📦 下载与安装（Windows x64）
 
-前往 **[GitHub Releases 最新正式发布页](https://github.com/MoYan-JY/MeloHarbor/releases/latest)** 下载对应版本：
+前往 **[GitHub Releases 最新正式发布页](https://github.com/MoYan-JY/Aurune/releases/latest)** 下载对应版本：
 
 | 分发形态 | 文件名示例 | 适用场景与更新体验 |
 | --- | --- | --- |
-| **标准安装版（推荐）** | `MeloHarbor-Setup-Beta-vX.Y.Z.exe` | 一键安装并自动创建快捷方式；后续支持**应用内文件级差异更新**与一键静默升级，覆盖升级 100% 保留本地曲库、歌单与设置。 |
-| **绿色解压版** | `MeloHarbor-Beta-vX.Y.Z-Windows-Portable.zip` | 解压即用、不写系统安装项；目录可写时同样支持应用内一键差异更新。 |
-| **单文件便携版** | `MeloHarbor-Beta-vX.Y.Z-Portable.exe` | 单一可执行文件，适合 U 盘随身携带；支持应用内全量包自动升级。 |
+| **标准安装版（推荐）** | `Aurune-Setup-Beta-vX.Y.Z.exe` | 一键安装并自动创建快捷方式；后续支持**应用内文件级差异更新**与一键静默升级，覆盖升级 100% 保留本地曲库、歌单与设置。 |
+| **绿色解压版** | `Aurune-Beta-vX.Y.Z-Windows-Portable.zip` | 解压即用、不写系统安装项；目录可写时同样支持应用内一键差异更新。 |
+| **单文件便携版** | `Aurune-Beta-vX.Y.Z-Portable.exe` | 单一可执行文件，适合 U 盘随身携带；支持应用内全量包自动升级。 |
 
 > **完整性校验**：每个 Release 均附带 `SHA256SUMS.txt`；客户端在线更新另配有 `update-manifest.json` + `update-manifest.sig`（Ed25519 离线签名校验）。
 >
@@ -372,12 +372,12 @@
 
 ## 🏗️ 技术栈与工程架构
 
-音栈采用 **pnpm Workspace Monorepo** 分层架构，渲染层、核心音频/数据服务层与桌面宿主严格解耦，为全平台独立演进奠定清晰边界：
+Aurune 采用 **pnpm Workspace Monorepo** 分层架构，渲染层、核心音频/数据服务层与桌面宿主严格解耦，为全平台独立演进奠定清晰边界：
 
 ```mermaid
 flowchart LR
     UI["apps/renderer<br/>React 19 + Vite + Three.js + WebAudio"]
-    Shell["apps/desktop<br/>Electron 36 + koffi FFI + MeloUpdater"]
+    Shell["apps/desktop<br/>Electron 36 + koffi FFI + Updater"]
     Core["services/core-service<br/>SQLite WAL + Stage 开放网关 + 音频分析"]
     Pkgs["packages/*<br/>shared · library · providers · ai-dj · audio-analysis · sync-protocol"]
 
@@ -390,7 +390,7 @@ flowchart LR
 
 | 层级 | 路径 | 职责说明 |
 | --- | --- | --- |
-| **桌面宿主** | `apps/desktop` | Electron 36 主进程、托盘与任务栏挂件、`koffi` 动态壁纸、MeloUpdater 安全验签更新引擎 |
+| **桌面宿主** | `apps/desktop` | Electron 36 主进程、托盘与任务栏挂件、`koffi` 动态壁纸、安全验签在线更新引擎 |
 | **视觉与交互** | `apps/renderer` | React + Zustand + Three.js 3D 粒子舞台 + 8×11 Canvas 混搭舞台 + WebAudio 4 大沉浸引擎 |
 | **本地核心服务** | `services/core-service` | SQLite 曲库持久化、双语歌词缓存、OBS/扫码局域网网关、外部 FFmpeg/mpv 按需桥接 |
 | **共享核心包** | `packages/*` | `shared`、`library`、`providers`、`ai-dj`、`audio-analysis`、`sync-protocol` |
@@ -435,7 +435,7 @@ pnpm pack:win
 
 - [x] **1. Windows（`win32-x64`）**：已完成 8×11 双层混搭舞台、19 套 3D 粒子/黑胶舞台、4 大 WebAudio 沉浸听音引擎、四轨练唱扒谱、动态歌词壁纸、任务栏进度挂件、创作工坊与 Ed25519 安全更新体系（持续高频迭代中）
 - [ ] **2. Android（`android-arm64`）**：移动端沉浸舞台与双语歌词、本地无损播放、NAS 直连、局域网互连遥控与独立 APK 验签更新规划中
-- [ ] **3. HTML / Web（浏览器 & PWA 端）**：轻量化跨平台网页端与局域网/自托管服务直连，打开浏览器即可体验音栈视觉舞台与云端曲库规划中
+- [ ] **3. HTML / Web（浏览器 & PWA 端）**：轻量化跨平台网页端与局域网/自托管服务直连，打开浏览器即可体验 Aurune 视觉舞台与云端曲库规划中
 - [ ] **4. macOS（`darwin-arm64` / `darwin-x64`）**：Apple Silicon & Intel 双架构原生适配、macOS 菜单栏控制与 Apple Developer 签名公证分发规划中
 - [ ] **5. iOS（`ios`）**：移动端原生音频体验与 App Store / TestFlight 独立合规发版演进规划中
 
@@ -447,7 +447,7 @@ pnpm pack:win
 
 - **版权归属**：Copyright © 2026 **青岛萬视工坊传媒工作室 · 作者：MoYan**（详阅 [NOTICE](./NOTICE)）。
 - **Copyleft 传染条款**：您可以依据 GPL-3.0 协议自由使用、学习、修改与再分发本项目；任何基于本项目的修改或衍生分发，均须保留原作者版权声明，标注修改说明，并以相同的 **GPL-3.0** 协议公开对应源代码。
-- **对应源代码获取（GPL-3.0 第 6 条）**：完整源代码与构建脚本托管于官方开源仓库 **[https://github.com/MoYan-JY/MeloHarbor](https://github.com/MoYan-JY/MeloHarbor)**，并与 GitHub Releases 发版安装包（`Setup.exe` / `Portable.exe` / `Portable.zip`）保持版本对应；依据 GPL-3.0 第 6(b) 条，用户亦可自发版之日起至少三年内向分发方或作者索取完整对应源代码。
+- **对应源代码获取（GPL-3.0 第 6 条）**：完整源代码与构建脚本托管于官方开源仓库 **[https://github.com/MoYan-JY/Aurune](https://github.com/MoYan-JY/Aurune)**，并与 GitHub Releases 发版安装包（`Setup.exe` / `Portable.exe` / `Portable.zip`）保持版本对应；依据 GPL-3.0 第 6(b) 条，用户亦可自发版之日起至少三年内向分发方或作者索取完整对应源代码。
 - **第三方开源组件完整原文**：本项目全部 23 项依赖（运行时 17 项 + 工具链 6 项，均采用与 GPL-3.0 兼容的 MIT / Apache-2.0 / ISC 协议）的完整版权与许可原文汇总于 **[THIRD-PARTY-LICENSES.txt](./THIRD-PARTY-LICENSES.txt)**，并随安装包与便携版一并分发至安装根目录（同时包含 `LICENSE`、`NOTICE`、`DISCLAIMER.md`、`LICENSE.electron.txt`、`LICENSES.chromium.html`）。
 - **可选外部工具零捆绑**：FFmpeg（LGPL/GPL）与 mpv（LGPL/GPL）未随软件打包或分发，仅在用户本机已自行安装时按需通过外部子进程调用。
 - **内置演示素材**：`assets/` 目录中的图标、封面与离线演示音视频均为本项目原创或程序合成生成，随本项目以 GPL-3.0 开源发布。
@@ -456,5 +456,5 @@ pnpm pack:win
 ---
 
 <div align="center">
-  <sub>如果 <b>音栈 MeloHarbor</b> 曾陪你度过某一个安静的深夜，欢迎点亮右上角的一颗 ⭐ <b>Star</b>！</sub>
+  <sub>如果 <b>Aurune</b> 曾陪你度过某一个安静的深夜，欢迎点亮右上角的一颗 ⭐ <b>Star</b>！</sub>
 </div>

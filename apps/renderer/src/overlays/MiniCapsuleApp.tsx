@@ -11,7 +11,7 @@ import type { MiniCapsuleState } from '@meloharbor/shared';
  */
 export const MiniCapsuleApp: React.FC = () => {
   const [state, setState] = useState<MiniCapsuleState>({
-    title: '音栈 MeloHarbor',
+    title: 'Aurune',
     artist: '等待播放',
     coverUrl: null,
     playing: false,

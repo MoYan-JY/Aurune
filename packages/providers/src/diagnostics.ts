@@ -117,7 +117,7 @@ export async function runProviderDiagnostics(
   }
 
   const lines: string[] = [
-    `# 音栈 MeloHarbor ${APP_VERSION} 平台连通性与权益自检报告（已自动脱敏）`,
+    `# Aurune ${APP_VERSION} 平台连通性与权益自检报告（已自动脱敏）`,
     `生成时间: ${nowIso}`,
     `隐私保护: 已强制抹除全部 Cookie / Token / Authorization / 密码 / 手机号 / 公网 IP`,
     '',

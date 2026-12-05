@@ -657,7 +657,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const sleeveTexture = new THREE.CanvasTexture(sleeveCanvas);
     sleeveTexture.colorSpace = THREE.SRGBColorSpace;
     sleeveTexture.anisotropy = Math.min(8, maxAniso);
-    renderAlbumSleeveCanvas(sleeveCanvas, 'MeloHarbor', '3D Spatial', propsRef.current.themeAccent);
+    renderAlbumSleeveCanvas(sleeveCanvas, 'Aurune', '3D Spatial', propsRef.current.themeAccent);
     sleeveTexture.needsUpdate = true;
 
     const discCoverCanvas = document.createElement('canvas');
@@ -666,7 +666,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const discCoverTexture = new THREE.CanvasTexture(discCoverCanvas);
     discCoverTexture.colorSpace = THREE.SRGBColorSpace;
     discCoverTexture.anisotropy = Math.min(8, maxAniso);
-    renderFullBleedDiscCoverCanvas(discCoverCanvas, 'MeloHarbor', '3D Spatial', propsRef.current.themeAccent);
+    renderFullBleedDiscCoverCanvas(discCoverCanvas, 'Aurune', '3D Spatial', propsRef.current.themeAccent);
     discCoverTexture.needsUpdate = true;
 
     // Sleeve right edge sits at x = -0.38 + 1.92 = +1.54; placing vinylDiscGroup at x = +1.48 exposes cleanly HALF (50%) of the circular disc!
@@ -1455,7 +1455,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       renderer.setClearColor(0x000000, isTransBg ? 0 : 1);
 
       const storeState = usePlayerStore.getState();
-      const curTitle = customTrack?.title || storeState.currentTrack?.title || 'MeloHarbor';
+      const curTitle = customTrack?.title || storeState.currentTrack?.title || 'Aurune';
       const curArtist = customTrack?.artist || storeState.currentTrack?.artist || '3D Spatial';
 
       const presetChanged = wantPreset !== activePreset;
@@ -1925,7 +1925,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         if (showEditorialStage) {
           const activeLineObj = activeIdx >= 0 && lines[activeIdx] ? lines[activeIdx] : null;
           const pvText =
-            activeLineObj?.text || currentTrack?.title || '音栈 MeloHarbor · 浮光辞境';
+            activeLineObj?.text || currentTrack?.title || 'Aurune · 浮光辞境';
           const pvTrans =
             activeLineObj && settings.visual.showTranslation && activeLineObj.translation
               ? activeLineObj.translation
@@ -1938,7 +1938,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               : 'LIVE';
           const pvEyebrow = currentTrack
             ? `${counter}   ·   ${currentTrack.title.slice(0, 22)}   —   ${currentTrack.artist.slice(0, 18)}`
-            : `${counter}   ·   MELOHARBOR SOUNDSTAGE`;
+            : `${counter}   ·   AURUNE SOUNDSTAGE`;
           const edKey = `${curTrackId}|${activeIdx}|${pvText}|${pvTrans}|${settings.visual.lyricSize}|${curAccent}`;
           if (edKey !== lastEditorialKey) {
             lastEditorialKey = edKey;
@@ -1979,7 +1979,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           const activeText =
             (activeIdx >= 0 && lines[activeIdx]?.text) ||
             currentTrack?.title ||
-            '音栈 MeloHarbor · 词粒消散';
+            'Aurune · 词粒消散';
           const textKey = `${curTrackId}|${activeIdx}|${activeText}|${settings.visual.lyricSize}|${curAccent}`;
           if (textKey !== lastDissolveTextKey) {
             const wasEmpty = lastDissolveTextKey === '';
@@ -2134,7 +2134,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               slot.renderedKey = key;
               drawLyricSlotCanvas(slot.ctx, slot.canvas, {
                 line: lineObj,
-                fallbackTitle: currentTrack?.title || '音栈 MeloHarbor · 3D 空间声场',
+                fallbackTitle: currentTrack?.title || 'Aurune · 3D 空间声场',
                 fallbackSub: currentTrack
                   ? `${currentTrack.artist}  ·  ${currentTrack.album}`
                   : '按住歌词平移 · 拖空白转粒子 · 单击光波',
@@ -2308,7 +2308,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             slot.renderedKey = key;
             drawLyricSlotCanvas(slot.ctx, slot.canvas, {
               line: lineObj,
-              fallbackTitle: currentTrack?.title || '音栈 MeloHarbor · 3D 空间声场',
+              fallbackTitle: currentTrack?.title || 'Aurune · 3D 空间声场',
               fallbackSub: currentTrack
                 ? `${currentTrack.artist}  ·  ${currentTrack.album}`
                 : '按住拖空白转粒子 · 拖歌词区调歌词 · 单击光波',

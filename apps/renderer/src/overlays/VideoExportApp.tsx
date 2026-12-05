@@ -209,7 +209,7 @@ export const VideoExportApp: React.FC = () => {
           pointerEvents: 'none',
         }}
       >
-        MELOHARBOR · 音栈空间声场
+        AURUNE · 3D 空间声场
       </div>
 
       {/* E7 9:16 Douyin / Xiaohongshu Safe-Area Overlay Guides */}

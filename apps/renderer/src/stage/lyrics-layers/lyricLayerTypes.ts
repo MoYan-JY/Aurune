@@ -87,7 +87,7 @@ export function sampleLayerLyrics(
       ? normalizedLines[resolved.activeIdx + 1]
       : normalizedLines[0] ?? null;
 
-  const fallbackTitle = track?.title || '音栈 · MeloHarbor';
+  const fallbackTitle = track?.title || 'Aurune';
   const fallbackArtist = track?.artist || 'Spatial Soundstage';
 
   return {

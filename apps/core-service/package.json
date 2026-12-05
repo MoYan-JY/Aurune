@@ -1,6 +1,6 @@
 {
   "name": "@meloharbor/core-service",
-  "version": "2.3.2-beta.0",
+  "version": "2.4.0-beta.0",
   "license": "GPL-3.0-only",
   "private": true,
   "type": "module",

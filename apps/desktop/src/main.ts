@@ -114,9 +114,39 @@ protocol.registerSchemesAsPrivileged([
   },
 ]);
 
-// Ensure consistent Windows AppUserModelId for SMTC & Taskbar grouping
+// Ensure consistent Windows AppUserModelId for SMTC & Taskbar grouping (kept stable across MeloHarbor -> Aurune upgrade)
 if (process.platform === 'win32') {
   app.setAppUserModelId('com.meloharbor.player');
+}
+
+// Plan 1 Rebrand Data Continuity: preserve legacy MeloHarbor userData directory on upgrade so
+// existing users retain 100% of their SQLite library, playlists, vault.bin credentials, avatars, and settings.
+// Fresh installs cleanly use %APPDATA%\Aurune, and explicit --user-data-dir (E2E/QA) is always respected.
+if (!process.argv.some((arg) => arg.startsWith('--user-data-dir'))) {
+  try {
+    const appDataDir = app.getPath('appData');
+    const currentUserData = app.getPath('userData');
+    const hasCurrentData =
+      fs.existsSync(path.join(currentUserData, 'meloharbor.db')) ||
+      fs.existsSync(path.join(currentUserData, 'vault.bin'));
+    if (!hasCurrentData) {
+      const legacyCandidates = [
+        path.join(appDataDir, '音栈 MeloHarbor'),
+        path.join(appDataDir, 'MeloHarbor'),
+        path.join(appDataDir, 'meloharbor'),
+      ];
+      const existingLegacy = legacyCandidates.find(
+        (dir) =>
+          dir.toLowerCase() !== currentUserData.toLowerCase() &&
+          (fs.existsSync(path.join(dir, 'meloharbor.db')) || fs.existsSync(path.join(dir, 'vault.bin')))
+      );
+      if (existingLegacy) {
+        app.setPath('userData', existingLegacy);
+      }
+    }
+  } catch {
+    // Non-fatal; proceed with default userData path
+  }
 }
 
 // ---- GPU hardware acceleration preference ----------------------------------
@@ -476,7 +506,7 @@ function createMainWindow(): BrowserWindow {
     frame: false,
     show: false,
     backgroundColor: '#000000',
-    title: '音栈 MeloHarbor · 3D Spatial',
+    title: 'Aurune · 3D Spatial',
     icon: nativeCtrl.getAppIcon(),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -1004,16 +1034,16 @@ function registerIpcHandlers(): void {
     if (!mainWindow) return [];
     if (kind === 'save_meloscene') {
       const r = await dialog.showSaveDialog(mainWindow, {
-        title: '导出音栈场景包 (.meloscene)',
-        defaultPath: '我的港湾氛围.meloscene',
-        filters: [{ name: '音栈场景包', extensions: ['meloscene'] }],
+        title: '导出 Aurune 场景包 (.meloscene)',
+        defaultPath: '我的氛围场景.meloscene',
+        filters: [{ name: 'Aurune 场景包', extensions: ['meloscene'] }],
       });
       return r.canceled || !r.filePath ? [] : [r.filePath];
     }
     if (kind === 'save_png') {
       const r = await dialog.showSaveDialog(mainWindow, {
         title: '导出歌词海报卡 PNG',
-        defaultPath: '音栈歌词海报.png',
+        defaultPath: 'Aurune-歌词海报.png',
         filters: [{ name: 'PNG 图像', extensions: ['png'] }],
       });
       return r.canceled || !r.filePath ? [] : [r.filePath];
@@ -1033,8 +1063,8 @@ function registerIpcHandlers(): void {
       image: [{ name: '背景图片', extensions: ['jpg', 'jpeg', 'png', 'webp', 'bmp'] }],
       cover: [{ name: '专辑封面图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
       video: [{ name: '循环视频背景', extensions: ['mp4', 'm4v', 'mov', 'webm'] }],
-      meloscene: [{ name: '音栈场景包', extensions: ['meloscene', 'json'] }],
-      melomod: [{ name: 'MeloMod 视觉主题包', extensions: ['json', 'melomod'] }],
+      meloscene: [{ name: 'Aurune 场景包', extensions: ['meloscene', 'json'] }],
+      melomod: [{ name: 'Aurune 视觉主题包', extensions: ['json', 'melomod'] }],
     };
 
     const r = await dialog.showOpenDialog(mainWindow, {
@@ -1051,8 +1081,8 @@ function registerIpcHandlers(): void {
   ipcMain.handle('media:saveDataUrlPng', async (_ev, dataUrl: string, defaultName: string) => {
     if (!mainWindow) return { saved: false };
     const r = await dialog.showSaveDialog(mainWindow, {
-      title: '保存音栈歌词海报卡',
-      defaultPath: defaultName || '音栈歌词海报.png',
+      title: '保存 Aurune 歌词海报卡',
+      defaultPath: defaultName || 'Aurune-歌词海报.png',
       filters: [{ name: 'PNG 图像', extensions: ['png'] }],
     });
     if (r.canceled || !r.filePath) return { saved: false };
@@ -1118,8 +1148,8 @@ function registerIpcHandlers(): void {
     if (!mainWindow) return { saved: false, pack };
     const r = await dialog.showSaveDialog(mainWindow, {
       title: '导出 .meloscene 场景包',
-      defaultPath: `${name.replace(/[\\/:*?"<>|]/g, '_') || 'meloharbor-scene'}.meloscene`,
-      filters: [{ name: '音栈场景包', extensions: ['meloscene'] }],
+      defaultPath: `${name.replace(/[\\/:*?"<>|]/g, '_') || 'aurune-scene'}.meloscene`,
+      filters: [{ name: 'Aurune 场景包', extensions: ['meloscene'] }],
     });
     if (r.canceled || !r.filePath) return { saved: false, pack };
     fs.writeFileSync(r.filePath, JSON.stringify(pack, null, 2), 'utf8');
@@ -1132,7 +1162,7 @@ function registerIpcHandlers(): void {
       const r = await dialog.showOpenDialog(mainWindow, {
         title: '导入 .meloscene 场景包',
         properties: ['openFile'],
-        filters: [{ name: '音栈场景包', extensions: ['meloscene', 'json'] }],
+        filters: [{ name: 'Aurune 场景包', extensions: ['meloscene', 'json'] }],
       });
       if (r.canceled || r.filePaths.length === 0) return { imported: false };
       targetPath = r.filePaths[0];
@@ -1449,7 +1479,7 @@ function registerIpcHandlers(): void {
         const isWebm = params.defaultFileName.toLowerCase().endsWith('.webm');
         const res = await dialog.showSaveDialog(mainWindow, {
           title: '保存动态歌词 PV（通道 A 免 FFmpeg 极速导出）',
-          defaultPath: params.defaultFileName || 'meloharbor-pv.mp4',
+          defaultPath: params.defaultFileName || 'aurune-pv.mp4',
           filters: isWebm
             ? [{ name: 'WebM 视频', extensions: ['webm'] }]
             : [{ name: 'MP4 视频', extensions: ['mp4'] }],
@@ -1487,7 +1517,7 @@ function registerIpcHandlers(): void {
       }
       const ext =
         request.format === 'mov_alpha' ? 'mov' : request.format === 'webm_alpha' ? 'webm' : 'mp4';
-      const safeTitle = (trackMeta.title || '音栈PV').replace(/[\\/:*?"<>|]/g, '_');
+      const safeTitle = (trackMeta.title || 'Aurune-PV').replace(/[\\/:*?"<>|]/g, '_');
       const r = await dialog.showSaveDialog(mainWindow, {
         title: '保存专业级动态歌词 PV（通道 B FFmpeg 管道导出）',
         defaultPath: `${safeTitle}-${request.aspectRatio.replace(':', 'x')}.${ext}`,
@@ -1641,8 +1671,8 @@ function registerIpcHandlers(): void {
       return { saved: false, markdown };
     }
     const pick = await dialog.showSaveDialog(mainWindow, {
-      title: '导出音栈听歌日记 (Markdown)',
-      defaultPath: `音栈听歌日记-${new Date().toISOString().slice(0, 10)}.md`,
+      title: '导出 Aurune 听歌日记 (Markdown)',
+      defaultPath: `Aurune-听歌日记-${new Date().toISOString().slice(0, 10)}.md`,
       filters: [{ name: 'Markdown 日记', extensions: ['md'] }],
     });
     if (pick.canceled || !pick.filePath) {
@@ -2012,7 +2042,7 @@ app.whenReady().then(async () => {
     onSystemResume: () => {
       broadcastToMain('system:powerState', { suspended: false });
     },
-  });
+  }, builtinAssetsDir);
 
   hifiCtrl = new HiFiMpvController({
     onClock: (ev) => broadcastToMain('hifi:clock', ev),

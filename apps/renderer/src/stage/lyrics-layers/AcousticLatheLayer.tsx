@@ -27,7 +27,7 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
       } else {
         const a = document.createElement('a');
         a.href = dataUrl;
-        a.download = `MeloHarbor-AcousticLathe-${Date.now()}.png`;
+        a.download = `Aurune-AcousticLathe-${Date.now()}.png`;
         a.click();
       }
     } catch {

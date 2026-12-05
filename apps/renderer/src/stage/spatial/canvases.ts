@@ -387,7 +387,7 @@ export function renderEditorialFrameCanvas(canvas: HTMLCanvasElement, accentHex:
   ctx.font = '500 18px "Segoe UI Variable Display", monospace';
   ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.48)`;
   ctx.textAlign = 'left';
-  ctx.fillText('MELOHARBOR // TYPOGRAPHY PV', padX + 18, padY + 28);
+  ctx.fillText('AURUNE // TYPOGRAPHY PV', padX + 18, padY + 28);
   ctx.textAlign = 'right';
   ctx.fillText('EDITION 3D · SOUNDSTAGE', W - padX - 18, padY + 28);
   ctx.restore();
@@ -578,7 +578,7 @@ export function renderFullBleedDiscCoverCanvas(
     ctx.fillText((title || '音').slice(0, 1), S / 2, S * 0.45);
     ctx.font = '500 28px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
     ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.85)`;
-    ctx.fillText((artist || 'MeloHarbor').slice(0, 16), S / 2, S * 0.72);
+    ctx.fillText((artist || 'Aurune').slice(0, 16), S / 2, S * 0.72);
   }
 }
 
@@ -652,7 +652,7 @@ export function renderAlbumSleeveCanvas(
 
     ctx.font = '400 22px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
     ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.78)`;
-    ctx.fillText((artist || 'MeloHarbor').slice(0, 20), S / 2, S * 0.86);
+    ctx.fillText((artist || 'Aurune').slice(0, 20), S / 2, S * 0.86);
   }
   ctx.restore();
 
