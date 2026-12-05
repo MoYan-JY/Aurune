@@ -51,9 +51,10 @@ const gzBuf = zlib.gzipSync(htmlBuf, { level: 9 });
 const outGzPath = path.join(outDir, 'aurune.html.gz');
 fs.writeFileSync(outGzPath, gzBuf);
 
+const buildTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
 const manifest = {
   schemaVersion: 1,
-  version,
+  version: `${version}+${buildTag}`,
   displayVersion: `Beta v${version.split('-')[0]}`,
   pubDate: new Date().toISOString(),
   fileName: 'aurune.html',
