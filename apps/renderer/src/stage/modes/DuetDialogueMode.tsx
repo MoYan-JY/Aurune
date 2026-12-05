@@ -68,6 +68,9 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
 
   const windowStart = Math.max(0, (activeIdx >= 0 ? activeIdx : 0) - 2);
   const visibleSlice = lines.slice(windowStart, windowStart + 5);
+  // Smooth catch-up: each line change re-mounts the window with a short hold,
+  // then the whole dialogue column eases into place instead of snapping.
+  const followMotion = surface !== 'video_export' && visual.qualityTier !== 'still';
   const baseFontPx = Math.round(Math.max(18, Math.min(78, (visual.lyricSize || 62) * 0.72 * (tuning.fontScale ?? 1))));
 
   return (
@@ -103,7 +106,12 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
           }}
         >
           {visibleSlice.length > 0 ? (
-            visibleSlice.map((line, relIdx) => {
+            <div
+              key={`${windowStart}_${activeIdx}`}
+              className={followMotion ? 'mh-duet-follow' : undefined}
+              style={{ display: 'flex', flexDirection: 'column', gap: 14, width: '100%' }}
+            >
+              {visibleSlice.map((line, relIdx) => {
               const idx = windowStart + relIdx;
               const isActive = idx === activeIdx;
               const align = getAlignment(line, idx);
@@ -219,7 +227,8 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                   </div>
                 </div>
               );
-            })
+            })}
+            </div>
           ) : (
             <div style={{ textAlign: 'center', color: '#f5f2ea' }}>
               <div style={{ fontSize: 32, fontWeight: 700 }}>{title}</div>

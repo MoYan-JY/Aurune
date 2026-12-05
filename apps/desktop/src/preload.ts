@@ -45,6 +45,9 @@ const api: MeloHarborBridge = {
   revealInFolder: (filePath) => ipcRenderer.invoke('shell:revealInFolder', filePath),
 
   getSettings: () => ipcRenderer.invoke('settings:get'),
+  getGpuAcceleration: () => ipcRenderer.invoke('system:gpuAcceleration:get'),
+  setGpuAcceleration: (enabled) => ipcRenderer.invoke('system:gpuAcceleration:set', enabled),
+  relaunchApp: () => ipcRenderer.invoke('system:relaunch'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),
   exportScenePack: (name, description) => ipcRenderer.invoke('scene:export', name, description),
   importScenePack: (filePath) => ipcRenderer.invoke('scene:import', filePath),

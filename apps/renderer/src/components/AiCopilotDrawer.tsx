@@ -16,7 +16,7 @@ const QUICK_PROMPTS = [
 export const AiCopilotDrawer: React.FC = () => {
   const open = usePlayerStore((s) => s.aiDrawerOpen);
   const setOpen = usePlayerStore((s) => s.setAiDrawerOpen);
-  const openMeCenter = usePlayerStore((s) => s.openMeCenter);
+  const openScenePanel = usePlayerStore((s) => s.openScenePanel);
   const hasApiKey = usePlayerStore((s) => Boolean(s.settings.ai?.hasApiKey));
   const aiLoading = usePlayerStore((s) => s.aiLoading);
   const aiProposal = usePlayerStore((s) => s.aiProposal);
@@ -113,8 +113,8 @@ export const AiCopilotDrawer: React.FC = () => {
               type="button"
               data-testid="ai-add-apikey-btn"
               className="mh-btn"
-              title={hasApiKey ? '已配置 API Key，点击前往修改或切换大模型' : '前往「我的 → 系统」配置大模型 API Key'}
-              onClick={() => openMeCenter('system', { focusAiApiKey: true })}
+              title={hasApiKey ? '已配置 API Key，点击前往修改或切换大模型' : '前往「空间调景 → 桌面与 AI」配置大模型 API Key'}
+              onClick={() => openScenePanel('system', { focusAiApiKey: true })}
               style={{
                 fontSize: 11.5,
                 padding: '4px 10px',

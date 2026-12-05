@@ -94,6 +94,38 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.meloharbor.player');
 }
 
+// ---- GPU hardware acceleration preference ----------------------------------
+// Must be decided before `app.whenReady()`, so it is persisted as a tiny JSON
+// file in userData instead of the SQLite-backed settings store (which is only
+// reachable through the core service after boot).
+function gpuPrefPath(): string {
+  return path.join(app.getPath('userData'), 'gpu-pref.json');
+}
+
+function readGpuAccelerationPref(): boolean {
+  try {
+    const raw = fs.readFileSync(gpuPrefPath(), 'utf-8');
+    const parsed = JSON.parse(raw) as { hardwareAcceleration?: boolean };
+    return parsed.hardwareAcceleration !== false;
+  } catch {
+    return true;
+  }
+}
+
+function writeGpuAccelerationPref(enabled: boolean): void {
+  try {
+    const p = gpuPrefPath();
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, JSON.stringify({ hardwareAcceleration: enabled }, null, 2), 'utf-8');
+  } catch {
+    /* non-fatal: the toggle falls back to the default on next launch */
+  }
+}
+
+if (!readGpuAccelerationPref()) {
+  app.disableHardwareAcceleration();
+}
+
 // Enforce strictly one live instance per userData profile — eliminates duplicate tray icons & competing SQLite/port locks!
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
@@ -1014,6 +1046,26 @@ function registerIpcHandlers(): void {
       closeToTrayEnabled = Boolean(updated.desktop.closeToTray);
     }
     return updated;
+  });
+
+  // GPU hardware acceleration (applied on next launch)
+  ipcMain.handle('system:gpuAcceleration:get', () => ({
+    hardwareAcceleration: readGpuAccelerationPref(),
+    adapter: lastGpuInfo.adapter,
+    isDiscrete: lastGpuInfo.isDiscrete,
+  }));
+
+  ipcMain.handle('system:gpuAcceleration:set', (_ev, enabled: boolean) => {
+    writeGpuAccelerationPref(Boolean(enabled));
+    return { hardwareAcceleration: Boolean(enabled) };
+  });
+
+  ipcMain.handle('system:relaunch', () => {
+    // Graceful relaunch: run before-quit teardown (detach koffi wallpaper, destroy tray, stop core-service)
+    // before spawning the fresh instance so no ghost tray icons or SQLite/port locks linger.
+    isQuitting = true;
+    app.relaunch();
+    app.quit();
   });
 
   ipcMain.handle('scene:export', async (_ev, name: string, description?: string) => {
