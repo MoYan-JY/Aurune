@@ -568,7 +568,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   desktopLyricsOpen: false,
   desktopLyricsLocked: true,
   miniCapsuleOpen: false,
-  taskbarWidgetOpen: true,
+  taskbarWidgetOpen: false,
   windowMaximized: false,
   windowFullscreen: false,
   windowMinimized: false,
@@ -1189,7 +1189,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       windowFullscreen: winState.fullscreen,
       windowMinimized: winState.minimized,
       desktopLyricsLocked: settings.desktop.desktopLyricsLocked,
-      taskbarWidgetOpen: resolvedCapabilities.supportsTaskbarWidget && settings.desktop.taskbarWidgetEnabled !== false,
+      taskbarWidgetOpen: resolvedCapabilities.supportsTaskbarWidget && Boolean(settings.desktop.taskbarWidgetEnabled),
       sleepTimer: sleep,
       analysisStatus: analysisSt,
       hifiStatus: hifiSt,
@@ -1632,7 +1632,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const updated = await window.meloharbor.updateSettings({ desktop: nextDesktop });
     set({
       settings: updated,
-      taskbarWidgetOpen: updated.desktop.taskbarWidgetEnabled !== false,
+      taskbarWidgetOpen: Boolean(updated.desktop.taskbarWidgetEnabled),
     });
     if (patch.taskbarWidgetEnabled !== undefined) {
       await window.meloharbor.toggleTaskbarWidget(Boolean(patch.taskbarWidgetEnabled));

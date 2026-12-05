@@ -1511,9 +1511,9 @@ export const ScenePanel: React.FC = () => {
                     testId="toggle-taskbar-widget"
                     title="任务栏歌词"
                     desc="在屏幕下方任务栏显示滚动歌词小部件"
-                    on={desktop.taskbarWidgetEnabled !== false}
+                    on={Boolean(desktop.taskbarWidgetEnabled)}
                     onToggle={() =>
-                      void updateDesktopSettings({ taskbarWidgetEnabled: desktop.taskbarWidgetEnabled === false })
+                      void updateDesktopSettings({ taskbarWidgetEnabled: !desktop.taskbarWidgetEnabled })
                     }
                   />
                 )}

@@ -1126,12 +1126,12 @@ async function run() {
   await win.keyboard.press('Escape');
   await win.waitForSelector('[data-testid="stage-workbench-modal"]', { state: 'detached', timeout: 5000 });
 
-  // Open ScenePanel -> Desktop tab: verify Taskbar Widget defaults ON + Open-Source License Notices at bottom!
+  // Open ScenePanel -> Desktop tab: verify Taskbar Widget defaults OFF + Open-Source License Notices at bottom!
   await win.click('[data-testid="nav-scene-panel"]');
   await win.waitForSelector('[data-testid="scene-panel"]', { timeout: 5000 });
   await win.click('[data-testid="panel-tab-system"]');
   const tbChecked = await win.locator('[data-testid="toggle-taskbar-widget"]').isChecked();
-  assert.equal(tbChecked, true, 'Bottom Taskbar Widget must default to ON');
+  assert.equal(tbChecked, false, 'Bottom Taskbar Widget must default to OFF');
   await win.locator('[data-testid="open-source-notices-card"]').scrollIntoViewIfNeeded();
   await win.click('[data-testid="toggle-oss-notices-btn"]');
   await win.waitForSelector('[data-testid="open-source-notices-list"]', { timeout: 4000 });
