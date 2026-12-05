@@ -13,19 +13,24 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Windows.Forms;
 
 namespace AuruneLite
 {
     internal static class Program
     {
         private const string BundledVersion = "2.4.0-beta.0";
+        private const string PublicWebOrigin = "https://aurune.pages.dev";
         private const string DefaultManifestUrl =
             "https://aurune.pages.dev/lite/aurune-lite-manifest.json";
 
         private static volatile string _updateStatus = "idle";
         private static volatile string _activeVersion = BundledVersion;
         private static volatile bool _running = true;
+        private static long _lastActivityUtcTicks = DateTime.UtcNow.Ticks;
+        private static volatile bool _clientConnectedOnce = false;
+
+        private const string HeartbeatSnippet =
+            "<script>(function(){var p=function(){fetch('/api/lite/ping',{cache:'no-store'}).catch(function(){});};p();setInterval(p,3000);window.addEventListener('beforeunload',function(){if(navigator.sendBeacon)navigator.sendBeacon('/api/lite/bye');});})();</script>";
 
         [STAThread]
         private static void Main(string[] args)
@@ -51,9 +56,12 @@ namespace AuruneLite
                 if (!string.IsNullOrEmpty(savedVer)) _activeVersion = savedVer;
             }
 
-            // Start ephemeral 127.0.0.1 loopback server so WebGL2/WebAudio/IndexedDB/FSA run in a secure context
-            int port = FindFreePort();
-            Thread serverThread = new Thread(() => RunLoopbackServer(port, htmlPath))
+            // Bind loopback TcpListener SYNCHRONOUSLY before launching browser so port is 100% ready!
+            TcpListener server = new TcpListener(IPAddress.Loopback, 0);
+            server.Start();
+            int port = ((IPEndPoint)server.LocalEndpoint).Port;
+
+            Thread serverThread = new Thread(() => RunLoopbackServer(server, htmlPath))
             {
                 IsBackground = true
             };
@@ -69,58 +77,99 @@ namespace AuruneLite
 
             string url = string.Format("http://127.0.0.1:{0}/aurune.html", port);
 
-            // Allow headless smoke-test mode (--smoke-check)
+            // Headless smoke-test mode (--smoke-check)
             if (args != null && args.Length > 0 && args[0] == "--smoke-check")
             {
-                Thread.Sleep(400);
                 try
                 {
                     using (WebClient wc = new WebClient())
                     {
                         string status = wc.DownloadString(string.Format("http://127.0.0.1:{0}/api/lite/status", port));
+                        string page = wc.DownloadString(url);
+                        if (!page.Contains("AURUNE")) throw new Exception("HTML missing AURUNE");
                         Console.WriteLine("SMOKE_OK " + status);
                     }
                 }
                 finally
                 {
                     _running = false;
+                    try { server.Stop(); } catch { }
                 }
                 return;
             }
 
             string browserExe = FindChromiumBrowser();
+            Process proc = null;
             if (string.IsNullOrEmpty(browserExe))
             {
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-                Thread.Sleep(5000);
-                return;
+            }
+            else
+            {
+                string browserArgs = string.Format(
+                    "--app=\"{0}\" --user-data-dir=\"{1}\" --no-first-run --no-default-browser-check --new-window --window-size=1280,820 --class=AuruneLite",
+                    url,
+                    profileDir
+                );
+                proc = Process.Start(new ProcessStartInfo
+                {
+                    FileName = browserExe,
+                    Arguments = browserArgs,
+                    UseShellExecute = false
+                });
             }
 
-            string browserArgs = string.Format(
-                "--app=\"{0}\" --user-data-dir=\"{1}\" --window-size=1280,820 --class=AuruneLite",
-                url,
-                profileDir
-            );
-            Process proc = Process.Start(new ProcessStartInfo
+            // Keep server alive reliably even when Edge hands off the window to an existing background process!
+            DateTime launchUtc = DateTime.UtcNow;
+            while (_running)
             {
-                FileName = browserExe,
-                Arguments = browserArgs,
-                UseShellExecute = false
-            });
+                Thread.Sleep(500);
+                DateTime now = DateTime.UtcNow;
+                bool procAlive = false;
+                try { procAlive = proc != null && !proc.HasExited; } catch { procAlive = false; }
 
-            if (proc != null)
-            {
-                proc.WaitForExit();
+                double secSinceLastPing = (now - new DateTime(Interlocked.Read(ref _lastActivityUtcTicks), DateTimeKind.Utc)).TotalSeconds;
+                double secSinceLaunch = (now - launchUtc).TotalSeconds;
+
+                if (_clientConnectedOnce)
+                {
+                    // Once page loaded, stay alive as long as heartbeat pings arrive (exit ~10s after tab closes)
+                    if (secSinceLastPing > 10.0)
+                    {
+                        _running = false;
+                        break;
+                    }
+                }
+                else
+                {
+                    // Before first page load, stay alive for up to 35s or while spawned browser process is alive
+                    if (!procAlive && secSinceLaunch > 35.0)
+                    {
+                        _running = false;
+                        break;
+                    }
+                }
             }
-            _running = false;
+
+            try { server.Stop(); } catch { }
+        }
+
+        private static void TouchActivity()
+        {
+            Interlocked.Exchange(ref _lastActivityUtcTicks, DateTime.UtcNow.Ticks);
         }
 
         private static void EnsureEmbeddedHtmlExtracted(string htmlPath, string verPath)
         {
             string existingVer = File.Exists(verPath) ? File.ReadAllText(verPath, Encoding.UTF8).Trim() : "";
+            if (File.Exists(htmlPath) && string.Equals(existingVer, BundledVersion, StringComparison.OrdinalIgnoreCase))
+            {
+                // Keep already extracted or newer auto-updated HTML if present
+                return;
+            }
             if (File.Exists(htmlPath) && !string.IsNullOrEmpty(existingVer))
             {
-                // Keep newer auto-updated HTML if present; only extract if missing or bundled differs from empty
+                // Preserve auto-updated newer version
                 return;
             }
 
@@ -201,7 +250,6 @@ namespace AuruneLite
                         return;
                     }
 
-                    // Atomic swap with .bak rollback safety
                     string bakPath = htmlPath + ".bak";
                     try
                     {
@@ -246,26 +294,15 @@ namespace AuruneLite
             }
         }
 
-        private static int FindFreePort()
+        private static void RunLoopbackServer(TcpListener server, string htmlPath)
         {
-            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
-        }
-
-        private static void RunLoopbackServer(int port, string htmlPath)
-        {
-            TcpListener server = new TcpListener(IPAddress.Loopback, port);
-            server.Start();
             while (_running)
             {
                 try
                 {
                     if (!server.Pending())
                     {
-                        Thread.Sleep(25);
+                        Thread.Sleep(15);
                         continue;
                     }
                     TcpClient client = server.AcceptTcpClient();
@@ -276,7 +313,6 @@ namespace AuruneLite
                     if (!_running) break;
                 }
             }
-            try { server.Stop(); } catch { }
         }
 
         private static void HandleClient(TcpClient client, string htmlPath)
@@ -296,6 +332,21 @@ namespace AuruneLite
                     string[] parts = firstLine.Split(' ');
                     string reqPath = parts.Length >= 2 ? parts[1].Split('?')[0] : "/";
 
+                    if (reqPath == "/api/lite/ping")
+                    {
+                        _clientConnectedOnce = true;
+                        TouchActivity();
+                        WriteHttpResponse(ns, 200, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("ok"));
+                        return;
+                    }
+
+                    if (reqPath == "/api/lite/bye")
+                    {
+                        WriteHttpResponse(ns, 200, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("bye"));
+                        // Give browser 1.5s grace in case it was just a reload (F5)
+                        return;
+                    }
+
                     if (reqPath == "/api/lite/status")
                     {
                         string json = string.Format(
@@ -309,8 +360,31 @@ namespace AuruneLite
 
                     if (reqPath == "/" || reqPath == "/index.html" || reqPath == "/aurune.html")
                     {
-                        byte[] htmlBytes = File.ReadAllBytes(htmlPath);
+                        _clientConnectedOnce = true;
+                        TouchActivity();
+                        string htmlText = File.ReadAllText(htmlPath, Encoding.UTF8);
+                        int bodyIdx = htmlText.LastIndexOf("</body>", StringComparison.OrdinalIgnoreCase);
+                        if (bodyIdx >= 0)
+                        {
+                            htmlText = htmlText.Insert(bodyIdx, HeartbeatSnippet);
+                        }
+                        byte[] htmlBytes = Encoding.UTF8.GetBytes(htmlText);
                         WriteHttpResponse(ns, 200, "text/html; charset=utf-8", htmlBytes);
+                        return;
+                    }
+
+                    // Redirect built-in demo media & icons to public Cloudflare Pages CDN so demo tracks play seamlessly
+                    if (reqPath.StartsWith("/demo/", StringComparison.OrdinalIgnoreCase) ||
+                        reqPath.StartsWith("/icons/", StringComparison.OrdinalIgnoreCase) ||
+                        reqPath.Equals("/favicon.ico", StringComparison.OrdinalIgnoreCase))
+                    {
+                        string redirectHeader = string.Format(
+                            "HTTP/1.1 302 Found\r\nLocation: {0}{1}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                            PublicWebOrigin,
+                            reqPath
+                        );
+                        byte[] rBytes = Encoding.ASCII.GetBytes(redirectHeader);
+                        ns.Write(rBytes, 0, rBytes.Length);
                         return;
                     }
 
