@@ -116,8 +116,15 @@ async function run() {
     page.on('console', (msg) => {
       if (msg.type() === 'error') {
         const text = msg.text();
-        // Ignore optional external weather network abort in offline sandboxes
-        if (text.includes('open-meteo') || text.includes('ipwho.is') || text.includes('ipapi.co')) return;
+        // Ignore optional external weather/geo network abort in offline sandboxes
+        if (
+          text.includes('open-meteo') ||
+          text.includes('ipwho.is') ||
+          text.includes('ipapi.co') ||
+          text.includes('api.ip.sb') ||
+          text.includes('geojs.io') ||
+          text.includes('bigdatacloud')
+        ) return;
         consoleErrors.push(text);
       }
     });
