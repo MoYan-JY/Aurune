@@ -55,6 +55,10 @@ const api: MeloHarborBridge = {
   libraryListTracks: (query) => ipcRenderer.invoke('library:listTracks', query),
   libraryImportPaths: (paths) => ipcRenderer.invoke('library:importPaths', paths),
   libraryDeleteTrack: (trackId) => ipcRenderer.invoke('library:deleteTrack', trackId),
+  libraryDeleteTracks: (trackIds) => ipcRenderer.invoke('library:deleteTracks', trackIds),
+  libraryListDeletedTracks: () => ipcRenderer.invoke('library:listDeletedTracks'),
+  libraryRestoreTrack: (trackId) => ipcRenderer.invoke('library:restoreTrack', trackId),
+  libraryPermanentlyDeleteTrack: (trackId) => ipcRenderer.invoke('library:permanentlyDeleteTrack', trackId),
   libraryToggleFavorite: (trackId) => ipcRenderer.invoke('library:toggleFavorite', trackId),
   libraryUpdateTrackMeta: (trackId, patch) => ipcRenderer.invoke('library:updateTrackMeta', trackId, patch),
   libraryEnsureTrackCover: (trackId) => ipcRenderer.invoke('library:ensureTrackCover', trackId),
@@ -70,14 +74,19 @@ const api: MeloHarborBridge = {
   libraryGetRecentTracks: (limit) => ipcRenderer.invoke('library:getRecentTracks', limit),
 
   playlistList: () => ipcRenderer.invoke('playlist:list'),
+  playlistListDeleted: () => ipcRenderer.invoke('playlist:listDeleted'),
   playlistCreate: (name, coverOverride) => ipcRenderer.invoke('playlist:create', name, coverOverride),
   playlistRename: (playlistId, name) => ipcRenderer.invoke('playlist:rename', playlistId, name),
   playlistDelete: (playlistId) => ipcRenderer.invoke('playlist:delete', playlistId),
+  playlistRestore: (playlistId) => ipcRenderer.invoke('playlist:restore', playlistId),
+  playlistPermanentlyDelete: (playlistId) => ipcRenderer.invoke('playlist:permanentlyDelete', playlistId),
   playlistGetTracks: (playlistId) => ipcRenderer.invoke('playlist:getTracks', playlistId),
   playlistAddTracks: (playlistId, trackIds) => ipcRenderer.invoke('playlist:addTracks', playlistId, trackIds),
   playlistRemoveTrack: (playlistId, trackId) => ipcRenderer.invoke('playlist:removeTrack', playlistId, trackId),
   playlistReorderTracks: (playlistId, orderedTrackIds) =>
     ipcRenderer.invoke('playlist:reorderTracks', playlistId, orderedTrackIds),
+  trashRestoreAll: () => ipcRenderer.invoke('trash:restoreAll'),
+  trashEmpty: () => ipcRenderer.invoke('trash:empty'),
 
   queueGet: () => ipcRenderer.invoke('queue:get'),
   queueSetTracks: (trackIds, startTrackId, origin) =>

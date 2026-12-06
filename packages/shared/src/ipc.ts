@@ -180,6 +180,10 @@ export interface MeloHarborBridge {
   libraryListTracks: (query?: { search?: string; source?: string; favoriteOnly?: boolean; folder?: string; album?: string; artist?: string; limit?: number; offset?: number }) => Promise<{ tracks: Track[]; total: number }>;
   libraryImportPaths: (paths: string[]) => Promise<{ added: number; updated: number; tracks: Track[] }>;
   libraryDeleteTrack: (trackId: string) => Promise<void>;
+  libraryDeleteTracks: (trackIds: string[]) => Promise<{ deleted: number }>;
+  libraryListDeletedTracks: () => Promise<Track[]>;
+  libraryRestoreTrack: (trackId: string) => Promise<Track | null>;
+  libraryPermanentlyDeleteTrack: (trackId: string) => Promise<void>;
   libraryToggleFavorite: (trackId: string) => Promise<Track | null>;
   libraryUpdateTrackMeta: (trackId: string, patch: TrackMetadataPatch) => Promise<Track | null>;
   libraryEnsureTrackCover: (trackId: string) => Promise<Track | null>;
@@ -194,13 +198,19 @@ export interface MeloHarborBridge {
   libraryGetRecentTracks: (limit?: number) => Promise<Track[]>;
 
   playlistList: () => Promise<Playlist[]>;
+  playlistListDeleted: () => Promise<Playlist[]>;
   playlistCreate: (name: string, coverOverride?: string | null) => Promise<Playlist>;
   playlistRename: (playlistId: string, name: string) => Promise<Playlist | null>;
   playlistDelete: (playlistId: string) => Promise<void>;
+  playlistRestore: (playlistId: string) => Promise<Playlist | null>;
+  playlistPermanentlyDelete: (playlistId: string) => Promise<void>;
   playlistGetTracks: (playlistId: string) => Promise<Track[]>;
   playlistAddTracks: (playlistId: string, trackIds: string[]) => Promise<void>;
   playlistRemoveTrack: (playlistId: string, trackId: string) => Promise<void>;
   playlistReorderTracks: (playlistId: string, orderedTrackIds: string[]) => Promise<void>;
+
+  trashRestoreAll: () => Promise<{ restoredTracks: number; restoredPlaylists: number }>;
+  trashEmpty: () => Promise<{ deletedTracks: number; deletedPlaylists: number }>;
 
   queueGet: () => Promise<QueueSnapshot>;
   queueSetTracks: (trackIds: string[], startTrackId?: string | null, origin?: QueueOrigin) => Promise<QueueSnapshot>;
@@ -242,6 +252,7 @@ export interface MeloHarborBridge {
     playlists: Playlist[];
     trackCount: number;
     removedPlaylists?: number;
+    routedToTrashTracks?: number;
     account: ProviderAccountStatus;
   }>;
   providerSearch: (query: string, providers?: ProviderId[]) => Promise<Track[]>;

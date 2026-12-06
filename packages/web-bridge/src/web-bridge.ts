@@ -642,11 +642,39 @@ export class WebBridge implements MeloHarborBridge {
 
   public async libraryDeleteTrack(trackId: string): Promise<void> {
     await this.ensureReady();
+    await this.db.softDeleteTrack(trackId);
+    this.emit('library:changed', { deleted: trackId });
+    this.emit('queue:changed', this.db.getQueueSnapshotSync());
+  }
+
+  public async libraryDeleteTracks(trackIds: string[]): Promise<{ deleted: number }> {
+    await this.ensureReady();
+    const deleted = await this.db.softDeleteTracks(trackIds);
+    this.emit('library:changed', { deletedCount: deleted });
+    this.emit('queue:changed', this.db.getQueueSnapshotSync());
+    return { deleted };
+  }
+
+  public async libraryListDeletedTracks(): Promise<Track[]> {
+    await this.ensureReady();
+    return this.db.listDeletedTracks();
+  }
+
+  public async libraryRestoreTrack(trackId: string): Promise<Track | null> {
+    await this.ensureReady();
+    const restored = await this.db.restoreTrack(trackId);
+    if (restored) this.emit('library:changed', { restored: trackId });
+    return restored;
+  }
+
+  public async libraryPermanentlyDeleteTrack(trackId: string): Promise<void> {
+    await this.ensureReady();
     const t = await this.db.getTrackById(trackId);
     if (t?.filePath) this.media.revokeKey(t.filePath);
     if (t?.coverCacheKey) this.media.revokeKey(t.coverCacheKey);
-    await this.db.deleteTrack(trackId);
-    this.emit('library:changed', { deleted: trackId });
+    await this.db.permanentlyDeleteTrack(trackId);
+    this.emit('library:changed', { purged: trackId });
+    this.emit('queue:changed', this.db.getQueueSnapshotSync());
   }
 
   public async libraryToggleFavorite(trackId: string): Promise<Track | null> {
@@ -746,6 +774,11 @@ export class WebBridge implements MeloHarborBridge {
     return this.db.listPlaylists();
   }
 
+  public async playlistListDeleted(): Promise<Playlist[]> {
+    await this.ensureReady();
+    return this.db.listDeletedPlaylists();
+  }
+
   public async playlistCreate(name: string, coverOverride?: string | null): Promise<Playlist> {
     await this.ensureReady();
     return this.db.createPlaylist(name, coverOverride ?? null);
@@ -758,7 +791,41 @@ export class WebBridge implements MeloHarborBridge {
 
   public async playlistDelete(playlistId: string): Promise<void> {
     await this.ensureReady();
-    await this.db.deletePlaylist(playlistId);
+    await this.db.softDeletePlaylist(playlistId);
+    this.emit('library:changed', { deletedPlaylist: playlistId });
+  }
+
+  public async playlistRestore(playlistId: string): Promise<Playlist | null> {
+    await this.ensureReady();
+    const restored = await this.db.restorePlaylist(playlistId);
+    if (restored) this.emit('library:changed', { restoredPlaylist: playlistId });
+    return restored;
+  }
+
+  public async playlistPermanentlyDelete(playlistId: string): Promise<void> {
+    await this.ensureReady();
+    await this.db.permanentlyDeletePlaylist(playlistId);
+    this.emit('library:changed', { purgedPlaylist: playlistId });
+  }
+
+  public async trashRestoreAll(): Promise<{ restoredTracks: number; restoredPlaylists: number }> {
+    await this.ensureReady();
+    const res = await this.db.restoreAllDeleted();
+    this.emit('library:changed', { restoredAll: true });
+    return res;
+  }
+
+  public async trashEmpty(): Promise<{ deletedTracks: number; deletedPlaylists: number }> {
+    await this.ensureReady();
+    const toPurge = this.db.listDeletedTracks();
+    for (const t of toPurge) {
+      if (t.filePath) this.media.revokeKey(t.filePath);
+      if (t.coverCacheKey) this.media.revokeKey(t.coverCacheKey);
+    }
+    const res = await this.db.emptyDeletedTrash();
+    this.emit('library:changed', { emptiedTrash: true });
+    this.emit('queue:changed', this.db.getQueueSnapshotSync());
+    return res;
   }
 
   public async playlistGetTracks(playlistId: string): Promise<Track[]> {
@@ -1046,8 +1113,27 @@ export class WebBridge implements MeloHarborBridge {
       const res = await fetch(`${this.gatewayBaseUrl}/api/providers/${provider}/playlists`, { credentials: 'include' });
       if (res.ok) {
         const data = (await res.json()) as { playlists: Playlist[]; tracks?: Track[]; account: ProviderAccountStatus };
-        for (const t of data.tracks ?? []) await this.db.upsertTrack(t);
-        return { playlists: data.playlists ?? [], trackCount: data.tracks?.length ?? 0, account: data.account };
+        const savedPlaylists: Playlist[] = [];
+        for (const p of data.playlists ?? []) {
+          const savedPl = await this.db.createPlaylist(p.name, p.coverOverride ?? null, {
+            playlistId: p.playlistId,
+            kind: 'provider_synced',
+            provider,
+            providerPlaylistId: p.providerPlaylistId ?? p.playlistId,
+            description: p.description ?? null,
+            isPrivate: p.isPrivate,
+          });
+          savedPlaylists.push(savedPl);
+        }
+        let activeTracks = 0;
+        let routedToTrashTracks = 0;
+        for (const t of data.tracks ?? []) {
+          const saved = await this.db.upsertTrack(t);
+          if (saved.deletedAt) routedToTrashTracks += 1;
+          else activeTracks += 1;
+        }
+        this.emit('library:changed', { provider });
+        return { playlists: savedPlaylists, trackCount: activeTracks, routedToTrashTracks, account: data.account };
       }
     }
     return { playlists: [], trackCount: 0, account: await this.providerCheckSession(provider) };

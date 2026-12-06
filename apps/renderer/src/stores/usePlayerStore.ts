@@ -93,6 +93,8 @@ interface PlayerStoreState {
   // Core data
   tracks: Track[];
   playlists: Playlist[];
+  deletedTracks: Track[];
+  deletedPlaylists: Playlist[];
   queueItems: QueueItem[];
   playNextQueueIds: Record<string, string>; // trackId -> queueItemId for Play Next add/cancel toggle
   currentQueueItemId: string | null;
@@ -267,6 +269,14 @@ interface PlayerStoreState {
   importAudioFiles: () => Promise<void>;
   importAudioFolder: () => Promise<void>;
   importDroppedPaths: (paths: string[]) => Promise<void>;
+  deleteTracks: (trackIds: string[], label?: string) => Promise<void>;
+  restoreTrack: (trackId: string) => Promise<void>;
+  permanentlyDeleteTrack: (trackId: string) => Promise<void>;
+  deletePlaylist: (playlistId: string, name?: string) => Promise<void>;
+  restorePlaylist: (playlistId: string) => Promise<void>;
+  permanentlyDeletePlaylist: (playlistId: string) => Promise<void>;
+  restoreAllDeleted: () => Promise<void>;
+  emptyDeletedTrash: () => Promise<void>;
   playTrackFromList: (trackIds: string[], startTrackId: string, origin?: QueueOrigin, goToStage?: boolean) => Promise<void>;
   enqueuePlayNext: (trackId: string, title?: string) => Promise<void>;
   playQueueItem: (
@@ -506,6 +516,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   tracks: [],
   playlists: [],
+  deletedTracks: [],
+  deletedPlaylists: [],
   queueItems: [],
   playNextQueueIds: {},
   currentQueueItemId: null,
@@ -1585,9 +1597,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   refreshLibrary: async () => {
-    const [libRes, playlists, recent, summary] = await Promise.all([
+    const [libRes, playlists, deletedTracks, deletedPlaylists, recent, summary] = await Promise.all([
       window.meloharbor.libraryListTracks(),
       window.meloharbor.playlistList(),
+      window.meloharbor.libraryListDeletedTracks(),
+      window.meloharbor.playlistListDeleted(),
       window.meloharbor.libraryGetRecentTracks(12),
       window.meloharbor.libraryGetListeningSummary(),
     ]);
@@ -1609,16 +1623,124 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             // Ignore
           }
         }
+      } else if (deletedTracks.some((dt) => dt.trackId === st.currentTrack!.trackId)) {
+        updatedCurrent = null;
+        updatedCoverUrl = null;
       }
     }
     set({
       tracks: libRes.tracks,
       playlists,
+      deletedTracks,
+      deletedPlaylists,
       recentTracks: recent,
       listeningSummary: summary,
       currentTrack: updatedCurrent,
       currentCoverUrl: updatedCoverUrl,
     });
+  },
+
+  deleteTracks: async (trackIds, label) => {
+    const unique = Array.from(new Set(trackIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    if (unique.length === 0) return;
+    const idSet = new Set(unique);
+    const curTrack = get().currentTrack;
+    const deletingCurrent = Boolean(curTrack && idSet.has(curTrack.trackId));
+    await window.meloharbor.libraryDeleteTracks(unique);
+    if (deletingCurrent) {
+      audioEngine?.pause();
+      set({
+        playing: false,
+        currentTrack: null,
+        currentCoverUrl: null,
+        lyrics: null,
+        activeLyricIndex: -1,
+        positionSec: 0,
+        durationSec: 0,
+      });
+    }
+    set((s) => {
+      const nextMap = { ...s.playNextQueueIds };
+      for (const tid of unique) {
+        delete nextMap[tid];
+      }
+      return { playNextQueueIds: nextMap };
+    });
+    await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
+    get().pushToast(
+      label
+        ? `已将《${label}》移入「已删除」（可随时恢复）`
+        : `已将 ${unique.length} 首歌曲移入「已删除」（可随时恢复）`,
+      'info'
+    );
+  },
+
+  restoreTrack: async (trackId) => {
+    const restored = await window.meloharbor.libraryRestoreTrack(trackId);
+    await get().refreshLibrary();
+    if (restored) {
+      get().pushToast(`已恢复《${restored.title}》至「全部歌曲」`, 'success');
+    }
+  },
+
+  permanentlyDeleteTrack: async (trackId) => {
+    const target = get().deletedTracks.find((t) => t.trackId === trackId);
+    await window.meloharbor.libraryPermanentlyDeleteTrack(trackId);
+    await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
+    get().pushToast(
+      target ? `已彻底移除《${target.title}》记录（后续同步仍归入「已删除」）` : '已彻底移除该曲目记录',
+      'info'
+    );
+  },
+
+  deletePlaylist: async (playlistId, name) => {
+    const target = get().playlists.find((p) => p.playlistId === playlistId);
+    await window.meloharbor.playlistDelete(playlistId);
+    await get().refreshLibrary();
+    get().pushToast(
+      `已将歌单「${name || target?.name || '歌单'}」移入「已删除」（可随时恢复）`,
+      'info'
+    );
+  },
+
+  restorePlaylist: async (playlistId) => {
+    const restored = await window.meloharbor.playlistRestore(playlistId);
+    await get().refreshLibrary();
+    if (restored) {
+      get().pushToast(`已恢复歌单「${restored.name}」至正常状态`, 'success');
+    }
+  },
+
+  permanentlyDeletePlaylist: async (playlistId) => {
+    const target = get().deletedPlaylists.find((p) => p.playlistId === playlistId);
+    await window.meloharbor.playlistPermanentlyDelete(playlistId);
+    await get().refreshLibrary();
+    get().pushToast(
+      target ? `已彻底移除歌单「${target.name}」记录（后续同步仍归入「已删除」）` : '已彻底移除该歌单记录',
+      'info'
+    );
+  },
+
+  restoreAllDeleted: async () => {
+    const res = await window.meloharbor.trashRestoreAll();
+    await get().refreshLibrary();
+    if (res.restoredTracks + res.restoredPlaylists > 0) {
+      get().pushToast(
+        `已全部恢复：${res.restoredTracks} 首歌曲、${res.restoredPlaylists} 个歌单`,
+        'success'
+      );
+    }
+  },
+
+  emptyDeletedTrash: async () => {
+    const res = await window.meloharbor.trashEmpty();
+    await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
+    if (res.deletedTracks + res.deletedPlaylists > 0) {
+      get().pushToast(
+        `已清空「已删除」：彻底清除 ${res.deletedTracks} 首歌曲、${res.deletedPlaylists} 个歌单记录`,
+        'info'
+      );
+    }
   },
 
   refreshQueue: async () => {
@@ -1722,14 +1844,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   importDroppedPaths: async (paths) => {
     const res = await window.meloharbor.libraryImportPaths(paths);
     await get().refreshLibrary();
+    const activeImported = res.tracks.filter((t) => !t.deletedAt);
+    const trashedCount = res.tracks.length - activeImported.length;
+    const trashNote =
+      trashedCount > 0 ? `（另有 ${trashedCount} 首曾删除曲目已自动归入「已删除」）` : '';
     get().pushToast(
-      `导入完成：新增 ${res.added} 首，更新 ${res.updated} 首`,
-      res.added > 0 ? 'success' : 'info'
+      `导入完成：新增 ${res.added} 首，更新 ${res.updated} 首${trashNote}`,
+      activeImported.length > 0 && res.added > 0 ? 'success' : 'info'
     );
-    if (res.tracks.length > 0 && get().queueItems.length === 0) {
+    if (activeImported.length > 0 && get().queueItems.length === 0) {
       await get().playTrackFromList(
-        res.tracks.map((t) => t.trackId),
-        res.tracks[0].trackId,
+        activeImported.map((t) => t.trackId),
+        activeImported[0].trackId,
         'manual',
         false
       );
@@ -2420,18 +2546,26 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     try {
       const res = await window.meloharbor.providerSyncPlaylists(provider);
       await Promise.all([get().refreshLibrary(), get().refreshAccounts()]);
+      const deletedPlCount = res.playlists.filter((p) => Boolean(p.deletedAt)).length;
+      const deletedTrackCount = res.routedToTrashTracks ?? 0;
+      const activePlCount = Math.max(0, res.playlists.length - deletedPlCount);
       const removedNote =
         res.removedPlaylists && res.removedPlaylists > 0
           ? `，已清理 ${res.removedPlaylists} 个云端已删歌单`
           : '';
-      if (res.trackCount === 0 && !res.removedPlaylists) {
+      const trashParts: string[] = [];
+      if (deletedPlCount > 0) trashParts.push(`${deletedPlCount} 个歌单`);
+      if (deletedTrackCount > 0) trashParts.push(`${deletedTrackCount} 首歌曲`);
+      const trashNote =
+        trashParts.length > 0 ? `（另有 ${trashParts.join('、')} 曾删除项已自动归入「已删除」）` : '';
+      if (res.trackCount === 0 && !res.removedPlaylists && deletedTrackCount === 0 && deletedPlCount === 0) {
         get().pushToast(
-          `${label}已同步 ${res.playlists.length} 个歌单，但未拉取到曲目（如账号有歌单请登出后重新扫码授权）`,
+          `${label}已同步 ${activePlCount} 个歌单，但未拉取到曲目（如账号有歌单请登出后重新扫码授权）`,
           'warn'
         );
       } else {
         get().pushToast(
-          `${label}同步完成：${res.playlists.length} 个歌单，共 ${res.trackCount} 首曲目${removedNote}`,
+          `${label}同步完成：${activePlCount} 个歌单，共 ${res.trackCount} 首曲目${removedNote}${trashNote}`,
           'success'
         );
       }

@@ -52,6 +52,7 @@ interface TrackRow {
   external_url: string | null;
   is_favorite: number;
   added_at: string;
+  deleted_at: string | null;
   folder_path: string | null;
   provider_meta: string | null;
 }
@@ -66,6 +67,7 @@ interface PlaylistRow {
   cover_override: string | null;
   is_private: number;
   updated_at: string;
+  deleted_at: string | null;
   track_count?: number;
 }
 
@@ -208,6 +210,7 @@ export class LibraryDatabase {
         external_url TEXT,
         is_favorite INTEGER NOT NULL DEFAULT 0,
         added_at TEXT NOT NULL,
+        deleted_at TEXT,
         folder_path TEXT,
         provider_meta TEXT
       );
@@ -229,10 +232,18 @@ export class LibraryDatabase {
         description TEXT,
         cover_override TEXT,
         is_private INTEGER NOT NULL DEFAULT 0,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        deleted_at TEXT
       );
 
       CREATE INDEX IF NOT EXISTS idx_playlists_provider ON playlists(provider, provider_playlist_id);
+
+      CREATE TABLE IF NOT EXISTS deleted_tombstones (
+        entity_type TEXT NOT NULL,
+        match_key TEXT NOT NULL,
+        deleted_at TEXT NOT NULL,
+        PRIMARY KEY (entity_type, match_key)
+      );
 
       CREATE TABLE IF NOT EXISTS playlist_items (
         playlist_id TEXT NOT NULL,
@@ -338,6 +349,24 @@ export class LibraryDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_song_notes_track_ts ON song_notes(track_id, timestamp_sec);
+    `);
+
+    // Idempotent schema migration for pre-v2.5.2 SQLite databases missing `deleted_at`
+    const trackCols = (
+      this.db.prepare('PRAGMA table_info(tracks)').all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    if (!trackCols.includes('deleted_at')) {
+      this.db.exec('ALTER TABLE tracks ADD COLUMN deleted_at TEXT');
+    }
+    const playlistCols = (
+      this.db.prepare('PRAGMA table_info(playlists)').all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    if (!playlistCols.includes('deleted_at')) {
+      this.db.exec('ALTER TABLE playlists ADD COLUMN deleted_at TEXT');
+    }
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_tracks_deleted ON tracks(deleted_at);
+      CREATE INDEX IF NOT EXISTS idx_playlists_deleted ON playlists(deleted_at);
     `);
   }
 
@@ -551,6 +580,76 @@ export class LibraryDatabase {
     return this.accountEpochs[provider];
   }
 
+  private buildTrackTombstoneKeys(track: {
+    trackId: string;
+    source: TrackSource;
+    nativeId?: string | null;
+    filePath?: string | null;
+    contentFingerprint?: string | null;
+  }): string[] {
+    const keys = new Set<string>();
+    if (track.trackId) keys.add(`id:${track.trackId}`);
+    if (track.nativeId) {
+      const normNative =
+        track.source === 'local' ? path.resolve(track.nativeId).toLowerCase() : track.nativeId.trim();
+      if (normNative) keys.add(`src:${track.source}:${normNative}`);
+    }
+    if (track.source === 'local' && track.filePath) {
+      keys.add(`src:local:${path.resolve(track.filePath).toLowerCase()}`);
+    }
+    if (track.contentFingerprint) {
+      keys.add(`fp:${track.contentFingerprint}`);
+    }
+    return Array.from(keys);
+  }
+
+  private buildPlaylistTombstoneKeys(pl: {
+    playlistId: string;
+    provider: TrackSource;
+    providerPlaylistId?: string | null;
+  }): string[] {
+    const keys = new Set<string>();
+    if (pl.playlistId) keys.add(`id:${pl.playlistId}`);
+    if (pl.providerPlaylistId && pl.providerPlaylistId.trim()) {
+      keys.add(`src:${pl.provider}:${pl.providerPlaylistId.trim()}`);
+    }
+    return Array.from(keys);
+  }
+
+  private recordTombstones(entityType: 'track' | 'playlist', keys: string[], deletedAt: string): void {
+    if (keys.length === 0) return;
+    const stmt = this.db.prepare(
+      `INSERT INTO deleted_tombstones (entity_type, match_key, deleted_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(entity_type, match_key) DO UPDATE SET deleted_at = excluded.deleted_at`
+    );
+    for (const k of keys) {
+      stmt.run(entityType, k, deletedAt);
+    }
+  }
+
+  private clearTombstones(entityType: 'track' | 'playlist', keys: string[]): void {
+    if (keys.length === 0) return;
+    const stmt = this.db.prepare(
+      'DELETE FROM deleted_tombstones WHERE entity_type = ? AND match_key = ?'
+    );
+    for (const k of keys) {
+      stmt.run(entityType, k);
+    }
+  }
+
+  private findTombstoneDeletedAt(entityType: 'track' | 'playlist', keys: string[]): string | null {
+    if (keys.length === 0) return null;
+    const stmt = this.db.prepare(
+      'SELECT deleted_at FROM deleted_tombstones WHERE entity_type = ? AND match_key = ?'
+    );
+    for (const k of keys) {
+      const row = stmt.get(entityType, k) as { deleted_at?: string } | undefined;
+      if (row?.deleted_at) return row.deleted_at;
+    }
+    return null;
+  }
+
   private mapTrackRow(row: TrackRow, localLosslessIndex?: Map<string, string>): Track {
     const audioSpec = safeJsonParse<AudioSpec>(row.audio_spec, {
       codec: 'unknown',
@@ -581,6 +680,7 @@ export class LibraryDatabase {
       externalUrl: row.external_url,
       isFavorite: Boolean(row.is_favorite),
       addedAt: row.added_at,
+      deletedAt: row.deleted_at ?? null,
       folderPath: row.folder_path,
       localLosslessMatchId: localMatch,
       providerMeta: safeJsonParse<Record<string, unknown> | null>(row.provider_meta, null),
@@ -591,7 +691,7 @@ export class LibraryDatabase {
     const rows = this.db
       .prepare(
         `SELECT track_id, dedupe_key, audio_spec FROM tracks
-         WHERE source = 'local' AND playability = 'playable' AND dedupe_key != ''`
+         WHERE source = 'local' AND playability = 'playable' AND deleted_at IS NULL AND dedupe_key != ''`
       )
       .all() as unknown as Array<{ track_id: string; dedupe_key: string; audio_spec: string }>;
     const map = new Map<string, string>();
@@ -608,6 +708,17 @@ export class LibraryDatabase {
     const now = track.addedAt ?? new Date().toISOString();
     const dedupeKey = track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs);
     const folderPath = track.filePath ? path.dirname(track.filePath) : track.folderPath ?? null;
+    const tombstoneAt = this.findTombstoneDeletedAt(
+      'track',
+      this.buildTrackTombstoneKeys({
+        trackId: track.trackId,
+        source: track.source,
+        nativeId: track.nativeId,
+        filePath: track.filePath,
+        contentFingerprint: track.contentFingerprint,
+      })
+    );
+    const resolvedDeletedAt = track.deletedAt ?? tombstoneAt ?? null;
 
     this.db
       .prepare(
@@ -615,12 +726,12 @@ export class LibraryDatabase {
           track_id, source, native_id, file_path, content_fingerprint, dedupe_key,
           title, artist, album, disc_number, track_number, duration_ms,
           audio_spec, cover_cache_key, lyric_ref, playability, playability_reason,
-          external_url, is_favorite, added_at, folder_path, provider_meta
+          external_url, is_favorite, added_at, deleted_at, folder_path, provider_meta
         ) VALUES (
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(track_id) DO UPDATE SET
           file_path = excluded.file_path,
@@ -638,6 +749,7 @@ export class LibraryDatabase {
           playability = excluded.playability,
           playability_reason = excluded.playability_reason,
           external_url = COALESCE(excluded.external_url, tracks.external_url),
+          deleted_at = COALESCE(tracks.deleted_at, excluded.deleted_at),
           folder_path = excluded.folder_path,
           provider_meta = COALESCE(excluded.provider_meta, tracks.provider_meta)`
       )
@@ -662,6 +774,7 @@ export class LibraryDatabase {
         track.externalUrl ?? null,
         track.isFavorite ? 1 : 0,
         now,
+        resolvedDeletedAt,
         folderPath,
         track.providerMeta ? JSON.stringify(track.providerMeta) : null
       );
@@ -702,7 +815,7 @@ export class LibraryDatabase {
     limit?: number;
     offset?: number;
   }): { tracks: Track[]; total: number } {
-    const clauses: string[] = [];
+    const clauses: string[] = ['deleted_at IS NULL'];
     const args: Array<string | number> = [];
 
     if (filters?.source && filters.source !== 'all') {
@@ -743,6 +856,96 @@ export class LibraryDatabase {
       tracks: rows.map((r) => this.mapTrackRow(r, localIdx)),
       total: Number(countRow.cnt ?? 0),
     };
+  }
+
+  public listDeletedTracks(): Track[] {
+    const rows = this.db
+      .prepare('SELECT * FROM tracks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, added_at DESC')
+      .all() as unknown as TrackRow[];
+    return rows.map((r) => this.mapTrackRow(r));
+  }
+
+  public softDeleteTracks(trackIds: string[]): number {
+    const uniqueIds = Array.from(new Set(trackIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return 0;
+    const now = new Date().toISOString();
+    let affected = 0;
+    let queueRemoved = 0;
+    this.db.exec('BEGIN');
+    try {
+      const updateStmt = this.db.prepare(
+        'UPDATE tracks SET deleted_at = COALESCE(deleted_at, ?) WHERE track_id = ?'
+      );
+      const delQueueStmt = this.db.prepare('DELETE FROM queue_items WHERE track_id = ?');
+      for (const tid of uniqueIds) {
+        const track = this.getTrackById(tid);
+        if (!track) continue;
+        const deletedAt = track.deletedAt || now;
+        const res = updateStmt.run(deletedAt, tid);
+        if (Number(res.changes ?? 0) > 0) affected += 1;
+        this.recordTombstones('track', this.buildTrackTombstoneKeys(track), deletedAt);
+        const qRes = delQueueStmt.run(tid);
+        queueRemoved += Number(qRes.changes ?? 0);
+      }
+      if (queueRemoved > 0) {
+        this.renumberQueue();
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    if (queueRemoved > 0) {
+      this.bumpQueueEpoch();
+    }
+    return affected;
+  }
+
+  public softDeleteTrack(trackId: string): Track | null {
+    this.softDeleteTracks([trackId]);
+    return this.getTrackById(trackId);
+  }
+
+  public restoreTrack(trackId: string): Track | null {
+    const track = this.getTrackById(trackId);
+    if (!track) return null;
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('UPDATE tracks SET deleted_at = NULL WHERE track_id = ?').run(trackId);
+      this.clearTombstones('track', this.buildTrackTombstoneKeys(track));
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getTrackById(trackId);
+  }
+
+  public permanentlyDeleteTrack(trackId: string): void {
+    const track = this.getTrackById(trackId);
+    const now = track?.deletedAt || new Date().toISOString();
+    let queueRemoved = 0;
+    this.db.exec('BEGIN');
+    try {
+      if (track) {
+        this.recordTombstones('track', this.buildTrackTombstoneKeys(track), now);
+      } else if (trackId) {
+        this.recordTombstones('track', [`id:${trackId}`], now);
+      }
+      const qRes = this.db.prepare('DELETE FROM queue_items WHERE track_id = ?').run(trackId);
+      queueRemoved = Number(qRes.changes ?? 0);
+      this.db.prepare('DELETE FROM tracks WHERE track_id = ?').run(trackId);
+      if (queueRemoved > 0) {
+        this.renumberQueue();
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    if (queueRemoved > 0) {
+      this.bumpQueueEpoch();
+    }
   }
 
   public deleteTrack(trackId: string): void {
@@ -798,7 +1001,7 @@ export class LibraryDatabase {
 
   public refreshLocalMissingStatuses(): { missingCount: number; restoredCount: number } {
     const rows = this.db
-      .prepare(`SELECT track_id, file_path, playability FROM tracks WHERE source = 'local'`)
+      .prepare(`SELECT track_id, file_path, playability FROM tracks WHERE source = 'local' AND deleted_at IS NULL`)
       .all() as unknown as Array<{ track_id: string; file_path: string | null; playability: PlayabilityState }>;
     let missingCount = 0;
     let restoredCount = 0;
@@ -820,17 +1023,8 @@ export class LibraryDatabase {
 
   // ---- Playlists ----
 
-  public listPlaylists(): Playlist[] {
-    const rows = this.db
-      .prepare(
-        `SELECT p.*, COUNT(pi.track_id) AS track_count
-         FROM playlists p
-         LEFT JOIN playlist_items pi ON p.playlist_id = pi.playlist_id
-         GROUP BY p.playlist_id
-         ORDER BY p.kind ASC, p.updated_at DESC`
-      )
-      .all() as unknown as PlaylistRow[];
-    return rows.map((r) => ({
+  private mapPlaylistRow(r: PlaylistRow): Playlist {
+    return {
       playlistId: r.playlist_id,
       kind: r.kind,
       provider: r.provider,
@@ -841,7 +1035,51 @@ export class LibraryDatabase {
       isPrivate: Boolean(r.is_private),
       trackCount: Number(r.track_count ?? 0),
       updatedAt: r.updated_at,
-    }));
+      deletedAt: r.deleted_at ?? null,
+    };
+  }
+
+  public getPlaylistById(playlistId: string): Playlist | null {
+    const row = this.db
+      .prepare(
+        `SELECT p.*, COUNT(t.track_id) AS track_count
+         FROM playlists p
+         LEFT JOIN playlist_items pi ON p.playlist_id = pi.playlist_id
+         LEFT JOIN tracks t ON t.track_id = pi.track_id AND t.deleted_at IS NULL
+         WHERE p.playlist_id = ?
+         GROUP BY p.playlist_id`
+      )
+      .get(playlistId) as unknown as PlaylistRow | undefined;
+    return row ? this.mapPlaylistRow(row) : null;
+  }
+
+  public listPlaylists(): Playlist[] {
+    const rows = this.db
+      .prepare(
+        `SELECT p.*, COUNT(t.track_id) AS track_count
+         FROM playlists p
+         LEFT JOIN playlist_items pi ON p.playlist_id = pi.playlist_id
+         LEFT JOIN tracks t ON t.track_id = pi.track_id AND t.deleted_at IS NULL
+         WHERE p.deleted_at IS NULL
+         GROUP BY p.playlist_id
+         ORDER BY p.kind ASC, p.updated_at DESC`
+      )
+      .all() as unknown as PlaylistRow[];
+    return rows.map((r) => this.mapPlaylistRow(r));
+  }
+
+  public listDeletedPlaylists(): Playlist[] {
+    const rows = this.db
+      .prepare(
+        `SELECT p.*, COUNT(pi.track_id) AS track_count
+         FROM playlists p
+         LEFT JOIN playlist_items pi ON p.playlist_id = pi.playlist_id
+         WHERE p.deleted_at IS NOT NULL
+         GROUP BY p.playlist_id
+         ORDER BY p.deleted_at DESC, p.updated_at DESC`
+      )
+      .all() as unknown as PlaylistRow[];
+    return rows.map((r) => this.mapPlaylistRow(r));
   }
 
   public createPlaylist(params: {
@@ -855,31 +1093,39 @@ export class LibraryDatabase {
     isPrivate?: boolean;
   }): Playlist {
     const playlistId = params.playlistId ?? `pl_${crypto.randomUUID()}`;
+    const provider = params.provider ?? 'local';
+    const providerPlaylistId = params.providerPlaylistId ?? null;
     const now = new Date().toISOString();
+    const tombstoneAt = this.findTombstoneDeletedAt(
+      'playlist',
+      this.buildPlaylistTombstoneKeys({ playlistId, provider, providerPlaylistId })
+    );
     this.db
       .prepare(
         `INSERT INTO playlists (
-          playlist_id, kind, provider, provider_playlist_id, name, description, cover_override, is_private, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          playlist_id, kind, provider, provider_playlist_id, name, description, cover_override, is_private, updated_at, deleted_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(playlist_id) DO UPDATE SET
           name = excluded.name,
           description = excluded.description,
           cover_override = COALESCE(excluded.cover_override, playlists.cover_override),
           is_private = excluded.is_private,
-          updated_at = excluded.updated_at`
+          updated_at = excluded.updated_at,
+          deleted_at = COALESCE(playlists.deleted_at, excluded.deleted_at)`
       )
       .run(
         playlistId,
         params.kind ?? 'custom',
-        params.provider ?? 'local',
-        params.providerPlaylistId ?? null,
+        provider,
+        providerPlaylistId,
         params.name.trim() || '未命名歌单',
         params.description ?? null,
         sanitizePersistedCoverRef(params.coverOverride),
         params.isPrivate ? 1 : 0,
-        now
+        now,
+        tombstoneAt ?? null
       );
-    return this.listPlaylists().find((p) => p.playlistId === playlistId)!;
+    return this.getPlaylistById(playlistId)!;
   }
 
   public renamePlaylist(playlistId: string, name: string): Playlist | null {
@@ -888,7 +1134,107 @@ export class LibraryDatabase {
       .prepare('UPDATE playlists SET name = ?, updated_at = ? WHERE playlist_id = ?')
       .run(name.trim() || '未命名歌单', now, playlistId);
     if (res.changes === 0) return null;
-    return this.listPlaylists().find((p) => p.playlistId === playlistId) ?? null;
+    return this.getPlaylistById(playlistId);
+  }
+
+  public softDeletePlaylist(playlistId: string): Playlist | null {
+    const pl = this.getPlaylistById(playlistId);
+    if (!pl) return null;
+    const deletedAt = pl.deletedAt || new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare('UPDATE playlists SET deleted_at = COALESCE(deleted_at, ?) WHERE playlist_id = ?')
+        .run(deletedAt, playlistId);
+      this.recordTombstones('playlist', this.buildPlaylistTombstoneKeys(pl), deletedAt);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getPlaylistById(playlistId);
+  }
+
+  public restorePlaylist(playlistId: string): Playlist | null {
+    const pl = this.getPlaylistById(playlistId);
+    if (!pl) return null;
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare('UPDATE playlists SET deleted_at = NULL WHERE playlist_id = ?').run(playlistId);
+      this.clearTombstones('playlist', this.buildPlaylistTombstoneKeys(pl));
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getPlaylistById(playlistId);
+  }
+
+  public permanentlyDeletePlaylist(playlistId: string): void {
+    const pl = this.getPlaylistById(playlistId);
+    const now = pl?.deletedAt || new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      if (pl) {
+        this.recordTombstones('playlist', this.buildPlaylistTombstoneKeys(pl), now);
+      } else if (playlistId) {
+        this.recordTombstones('playlist', [`id:${playlistId}`], now);
+      }
+      this.db.prepare('DELETE FROM playlists WHERE playlist_id = ?').run(playlistId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public restoreAllDeleted(): { restoredTracks: number; restoredPlaylists: number } {
+    const deletedTracks = this.listDeletedTracks();
+    const deletedPlaylists = this.listDeletedPlaylists();
+    this.db.exec('BEGIN');
+    try {
+      for (const tr of deletedTracks) {
+        this.db.prepare('UPDATE tracks SET deleted_at = NULL WHERE track_id = ?').run(tr.trackId);
+        this.clearTombstones('track', this.buildTrackTombstoneKeys(tr));
+      }
+      for (const pl of deletedPlaylists) {
+        this.db.prepare('UPDATE playlists SET deleted_at = NULL WHERE playlist_id = ?').run(pl.playlistId);
+        this.clearTombstones('playlist', this.buildPlaylistTombstoneKeys(pl));
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return {
+      restoredTracks: deletedTracks.length,
+      restoredPlaylists: deletedPlaylists.length,
+    };
+  }
+
+  public emptyDeletedTrash(): { deletedTracks: number; deletedPlaylists: number } {
+    const deletedTracks = this.listDeletedTracks();
+    const deletedPlaylists = this.listDeletedPlaylists();
+    const now = new Date().toISOString();
+    this.db.exec('BEGIN');
+    try {
+      for (const tr of deletedTracks) {
+        this.recordTombstones('track', this.buildTrackTombstoneKeys(tr), tr.deletedAt || now);
+        this.db.prepare('DELETE FROM tracks WHERE track_id = ?').run(tr.trackId);
+      }
+      for (const pl of deletedPlaylists) {
+        this.recordTombstones('playlist', this.buildPlaylistTombstoneKeys(pl), pl.deletedAt || now);
+        this.db.prepare('DELETE FROM playlists WHERE playlist_id = ?').run(pl.playlistId);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return {
+      deletedTracks: deletedTracks.length,
+      deletedPlaylists: deletedPlaylists.length,
+    };
   }
 
   public deletePlaylist(playlistId: string): void {
@@ -899,7 +1245,7 @@ export class LibraryDatabase {
    * Reconciles synced playlists for one online provider after a successful remote fetch:
    * removes stale `provider_synced` playlists that were deleted remotely (cascading playlist_items),
    * and cleans up orphaned non-favorite, non-queued tracks from that provider.
-   * Local custom playlists and other providers are strictly untouched.
+   * Local custom playlists, soft-deleted items, and other providers are strictly untouched.
    */
   public pruneRemovedProviderPlaylists(
     provider: ProviderId,
@@ -907,7 +1253,9 @@ export class LibraryDatabase {
   ): { removedPlaylists: number; removedOrphanTracks: number } {
     const keepSet = new Set(activePlaylistIds);
     const existing = this.db
-      .prepare("SELECT playlist_id FROM playlists WHERE provider = ? AND kind = 'provider_synced'")
+      .prepare(
+        "SELECT playlist_id FROM playlists WHERE provider = ? AND kind = 'provider_synced' AND deleted_at IS NULL"
+      )
       .all(provider) as Array<{ playlist_id: string }>;
     const staleIds = existing.map((r) => r.playlist_id).filter((id) => !keepSet.has(id));
     if (staleIds.length === 0) {
@@ -919,7 +1267,7 @@ export class LibraryDatabase {
     this.db.exec('BEGIN');
     try {
       const delPl = this.db.prepare(
-        "DELETE FROM playlists WHERE playlist_id = ? AND provider = ? AND kind = 'provider_synced'"
+        "DELETE FROM playlists WHERE playlist_id = ? AND provider = ? AND kind = 'provider_synced' AND deleted_at IS NULL"
       );
       for (const pid of staleIds) {
         const res = delPl.run(pid, provider);
@@ -931,6 +1279,7 @@ export class LibraryDatabase {
           `DELETE FROM tracks
            WHERE source = ?
              AND is_favorite = 0
+             AND deleted_at IS NULL
              AND track_id NOT IN (SELECT track_id FROM playlist_items)
              AND track_id NOT IN (SELECT track_id FROM queue_items)`
         )
@@ -951,7 +1300,7 @@ export class LibraryDatabase {
       .prepare(
         `SELECT t.* FROM playlist_items pi
          JOIN tracks t ON t.track_id = pi.track_id
-         WHERE pi.playlist_id = ?
+         WHERE pi.playlist_id = ? AND t.deleted_at IS NULL
          ORDER BY pi.position ASC`
       )
       .all(playlistId) as unknown as TrackRow[];
@@ -1015,6 +1364,7 @@ export class LibraryDatabase {
         `SELECT q.queue_item_id, q.track_id, q.position, q.origin, q.ai_proposal_id, t.*
          FROM queue_items q
          JOIN tracks t ON t.track_id = q.track_id
+         WHERE t.deleted_at IS NULL
          ORDER BY q.position ASC`
       )
       .all() as unknown as Array<
@@ -1292,6 +1642,7 @@ export class LibraryDatabase {
            FROM play_history
            GROUP BY track_id
          ) h ON h.track_id = t.track_id
+         WHERE t.deleted_at IS NULL
          ORDER BY h.last_played DESC
          LIMIT ?`
       )
@@ -1354,10 +1705,13 @@ export class LibraryDatabase {
     const topTracks: ListeningLogSummary['topTracks'] = [];
     const sortedTrackStats = Array.from(trackStats.entries())
       .sort((a, b) => b[1].listenedMs - a[1].listenedMs)
-      .slice(0, 5);
+      .slice(0, 12);
     for (const [tid, st] of sortedTrackStats) {
       const tr = this.getTrackById(tid);
-      if (tr) topTracks.push({ track: tr, playCount: st.playCount, listenedMs: st.listenedMs });
+      if (tr && !tr.deletedAt) {
+        topTracks.push({ track: tr, playCount: st.playCount, listenedMs: st.listenedMs });
+        if (topTracks.length >= 5) break;
+      }
     }
 
     return {
@@ -1966,10 +2320,10 @@ export class LibraryDatabase {
     const topTracks: HarborWrappedSummary['topTracks'] = [];
     const sortedTrackStats = Array.from(trackStats.entries())
       .sort((a, b) => b[1].listenedMs - a[1].listenedMs)
-      .slice(0, 5);
+      .slice(0, 12);
     for (const [tid, st] of sortedTrackStats) {
       const tr = this.getTrackById(tid);
-      if (tr) {
+      if (tr && !tr.deletedAt) {
         topTracks.push({
           trackId: tr.trackId,
           title: tr.title,
@@ -1979,6 +2333,7 @@ export class LibraryDatabase {
           listenedMs: st.listenedMs,
           coverCacheKey: tr.coverCacheKey,
         });
+        if (topTracks.length >= 5) break;
       }
     }
 

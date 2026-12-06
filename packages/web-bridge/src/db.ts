@@ -134,6 +134,8 @@ export class WebDatabase {
   private beatGridCache = new Map<string, TrackBeatGrid>();
   private queueCache: QueueItem[] = [];
   private currentQueueItemId: string | null = null;
+  private deletedTrackTombstones = new Map<string, string>();
+  private deletedPlaylistTombstones = new Map<string, string>();
 
   constructor(dbName = 'aurune-web-db') {
     this.dbName = dbName;
@@ -170,17 +172,20 @@ export class WebDatabase {
     }
 
     // Hydrate hot caches
-    const [tracks, acoustics, beatGrids, queueItems, qMeta] = await Promise.all([
+    const [tracks, acoustics, beatGrids, queueItems, qMeta, tombstones] = await Promise.all([
       this.getAll<Track>('tracks'),
       this.getAll<AcousticProfile>('acoustic_profiles'),
       this.getAll<TrackBeatGrid>('track_beat_grids'),
       this.getAll<QueueItem>('queue_items'),
       this.getKv<{ currentQueueItemId: string | null; queueEpoch: number }>('queue_meta'),
+      this.getKv<{ tracks?: Record<string, string>; playlists?: Record<string, string> }>('deleted_tombstones'),
     ]);
     this.tracksCache = new Map(tracks.map((t) => [t.trackId, t]));
     this.acousticCache = new Map(acoustics.map((a) => [a.trackId, a]));
     this.beatGridCache = new Map(beatGrids.map((b) => [b.trackId, b]));
     this.queueCache = queueItems.sort((a, b) => a.position - b.position);
+    this.deletedTrackTombstones = new Map(Object.entries(tombstones?.tracks ?? {}));
+    this.deletedPlaylistTombstones = new Map(Object.entries(tombstones?.playlists ?? {}));
     if (qMeta) {
       this.currentQueueItemId = qMeta.currentQueueItemId ?? null;
       this.queueEpoch = qMeta.queueEpoch || 1;
@@ -319,10 +324,80 @@ export class WebDatabase {
     await this.deleteRow('file_handles', key);
   }
 
+  // ---- Soft-Delete Tombstones (Persistent Sync Guard) ----
+
+  private buildTrackTombstoneKeys(track: {
+    trackId: string;
+    source: Track['source'];
+    nativeId?: string | null;
+    filePath?: string | null;
+    contentFingerprint?: string | null;
+  }): string[] {
+    const keys = new Set<string>();
+    if (track.trackId) keys.add(`id:${track.trackId}`);
+    if (track.nativeId && track.nativeId.trim()) {
+      const norm = track.source === 'local' ? track.nativeId.trim().toLowerCase() : track.nativeId.trim();
+      keys.add(`src:${track.source}:${norm}`);
+    }
+    if (track.source === 'local' && track.filePath && track.filePath.trim()) {
+      keys.add(`src:local:${track.filePath.trim().toLowerCase()}`);
+    }
+    if (track.contentFingerprint && track.contentFingerprint.trim()) {
+      keys.add(`fp:${track.contentFingerprint.trim()}`);
+    }
+    return Array.from(keys);
+  }
+
+  private buildPlaylistTombstoneKeys(pl: {
+    playlistId: string;
+    provider: Playlist['provider'];
+    providerPlaylistId?: string | null;
+  }): string[] {
+    const keys = new Set<string>();
+    if (pl.playlistId) keys.add(`id:${pl.playlistId}`);
+    if (pl.providerPlaylistId && pl.providerPlaylistId.trim()) {
+      keys.add(`src:${pl.provider}:${pl.providerPlaylistId.trim()}`);
+    }
+    return Array.from(keys);
+  }
+
+  private findTrackTombstoneSync(track: {
+    trackId: string;
+    source: Track['source'];
+    nativeId?: string | null;
+    filePath?: string | null;
+    contentFingerprint?: string | null;
+  }): string | null {
+    for (const k of this.buildTrackTombstoneKeys(track)) {
+      const hit = this.deletedTrackTombstones.get(k);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  public findPlaylistTombstoneSync(pl: {
+    playlistId: string;
+    provider: Playlist['provider'];
+    providerPlaylistId?: string | null;
+  }): string | null {
+    for (const k of this.buildPlaylistTombstoneKeys(pl)) {
+      const hit = this.deletedPlaylistTombstones.get(k);
+      if (hit) return hit;
+    }
+    return null;
+  }
+
+  private async persistTombstones(): Promise<void> {
+    await this.setKv('deleted_tombstones', {
+      tracks: Object.fromEntries(this.deletedTrackTombstones.entries()),
+      playlists: Object.fromEntries(this.deletedPlaylistTombstones.entries()),
+    });
+  }
+
   // ---- Tracks ----
 
   public getAllTracksSync(): Track[] {
-    return Array.from(this.tracksCache.values());
+    return Array.from(this.tracksCache.values()).filter((t) => !t.deletedAt);
   }
 
   public getTrackByIdSync(trackId: string): Track | null {
@@ -330,8 +405,12 @@ export class WebDatabase {
   }
 
   public upsertTrackSync(track: Track): Track {
+    const existing = this.tracksCache.get(track.trackId);
+    const tombstoneAt = this.findTrackTombstoneSync(track);
+    const resolvedDeletedAt = existing?.deletedAt ?? track.deletedAt ?? tombstoneAt ?? null;
     const normalized: Track = {
       ...track,
+      deletedAt: resolvedDeletedAt,
       dedupeKey: track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs),
     };
     this.tracksCache.set(normalized.trackId, normalized);
@@ -340,8 +419,12 @@ export class WebDatabase {
   }
 
   public async upsertTrack(track: Track): Promise<Track> {
+    const existing = this.tracksCache.get(track.trackId);
+    const tombstoneAt = this.findTrackTombstoneSync(track);
+    const resolvedDeletedAt = existing?.deletedAt ?? track.deletedAt ?? tombstoneAt ?? null;
     const normalized: Track = {
       ...track,
+      deletedAt: resolvedDeletedAt,
       dedupeKey: track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs),
     };
     this.tracksCache.set(normalized.trackId, normalized);
@@ -367,7 +450,7 @@ export class WebDatabase {
     limit?: number;
     offset?: number;
   }): Promise<{ tracks: Track[]; total: number }> {
-    let list = Array.from(this.tracksCache.values());
+    let list = this.getAllTracksSync();
     if (query?.source && query.source !== 'all') {
       list = list.filter((t) => t.source === query.source);
     }
@@ -393,6 +476,70 @@ export class WebDatabase {
     const offset = Math.max(0, query?.offset ?? 0);
     const limit = query?.limit && query.limit > 0 ? query.limit : total;
     return { tracks: list.slice(offset, offset + limit), total };
+  }
+
+  public listDeletedTracks(): Track[] {
+    return Array.from(this.tracksCache.values())
+      .filter((t) => Boolean(t.deletedAt))
+      .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
+  }
+
+  public async softDeleteTracks(trackIds: string[]): Promise<number> {
+    const uniqueIds = Array.from(new Set(trackIds.map((id) => String(id || '').trim()).filter(Boolean)));
+    if (uniqueIds.length === 0) return 0;
+    const now = new Date().toISOString();
+    const idSet = new Set(uniqueIds);
+    let affected = 0;
+    for (const tid of uniqueIds) {
+      const existing = await this.getTrackById(tid);
+      if (!existing) continue;
+      const deletedAt = existing.deletedAt || now;
+      const next: Track = { ...existing, deletedAt };
+      this.tracksCache.set(tid, next);
+      await this.putRow('tracks', next as unknown as Record<string, unknown>);
+      for (const k of this.buildTrackTombstoneKeys(next)) {
+        this.deletedTrackTombstones.set(k, deletedAt);
+      }
+      affected += 1;
+    }
+    await this.persistTombstones();
+    const remainingQ = this.queueCache.filter((q) => !idSet.has(q.trackId));
+    if (remainingQ.length !== this.queueCache.length) {
+      await this.replaceQueueItems(remainingQ);
+    }
+    return affected;
+  }
+
+  public async softDeleteTrack(trackId: string): Promise<Track | null> {
+    await this.softDeleteTracks([trackId]);
+    return this.getTrackById(trackId);
+  }
+
+  public async restoreTrack(trackId: string): Promise<Track | null> {
+    const existing = await this.getTrackById(trackId);
+    if (!existing) return null;
+    const next: Track = { ...existing, deletedAt: null };
+    this.tracksCache.set(trackId, next);
+    await this.putRow('tracks', next as unknown as Record<string, unknown>);
+    for (const k of this.buildTrackTombstoneKeys(next)) {
+      this.deletedTrackTombstones.delete(k);
+    }
+    await this.persistTombstones();
+    return next;
+  }
+
+  public async permanentlyDeleteTrack(trackId: string): Promise<void> {
+    const existing = await this.getTrackById(trackId);
+    const deletedAt = existing?.deletedAt || new Date().toISOString();
+    if (existing) {
+      for (const k of this.buildTrackTombstoneKeys(existing)) {
+        this.deletedTrackTombstones.set(k, deletedAt);
+      }
+    } else if (trackId) {
+      this.deletedTrackTombstones.set(`id:${trackId}`, deletedAt);
+    }
+    await this.persistTombstones();
+    await this.deleteTrack(trackId);
   }
 
   public async deleteTrack(trackId: string): Promise<void> {
@@ -472,11 +619,30 @@ export class WebDatabase {
     ]);
     const counts = new Map<string, number>();
     for (const item of items) {
+      const tr = this.tracksCache.get(item.trackId);
+      if (tr && !tr.deletedAt) {
+        counts.set(item.playlistId, (counts.get(item.playlistId) ?? 0) + 1);
+      }
+    }
+    return pls
+      .filter((p) => !p.deletedAt)
+      .map((p) => ({ ...p, deletedAt: null, trackCount: counts.get(p.playlistId) ?? 0 }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  public async listDeletedPlaylists(): Promise<Playlist[]> {
+    const [pls, items] = await Promise.all([
+      this.getAll<Playlist>('playlists'),
+      this.getAll<PlaylistItemRow>('playlist_items'),
+    ]);
+    const counts = new Map<string, number>();
+    for (const item of items) {
       counts.set(item.playlistId, (counts.get(item.playlistId) ?? 0) + 1);
     }
     return pls
+      .filter((p) => Boolean(p.deletedAt))
       .map((p) => ({ ...p, trackCount: counts.get(p.playlistId) ?? p.trackCount ?? 0 }))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
   }
 
   public async createPlaylist(
@@ -491,17 +657,24 @@ export class WebDatabase {
       isPrivate?: boolean;
     }
   ): Promise<Playlist> {
+    const playlistId = opts?.playlistId ?? uid('pl');
+    const provider = opts?.provider ?? 'local';
+    const providerPlaylistId = opts?.providerPlaylistId ?? null;
+    const existing = await this.getRow<Playlist>('playlists', playlistId);
+    const tombstoneAt = this.findPlaylistTombstoneSync({ playlistId, provider, providerPlaylistId });
+    const resolvedDeletedAt = existing?.deletedAt ?? tombstoneAt ?? null;
     const pl: Playlist = {
-      playlistId: opts?.playlistId ?? uid('pl'),
+      playlistId,
       kind: opts?.kind ?? 'custom',
-      provider: opts?.provider ?? 'local',
-      providerPlaylistId: opts?.providerPlaylistId ?? null,
+      provider,
+      providerPlaylistId,
       name: name.trim() || '新建歌单',
-      description: opts?.description ?? null,
-      coverOverride,
+      description: opts?.description ?? existing?.description ?? null,
+      coverOverride: coverOverride ?? existing?.coverOverride ?? null,
       isPrivate: Boolean(opts?.isPrivate),
-      trackCount: 0,
+      trackCount: existing?.trackCount ?? 0,
       updatedAt: new Date().toISOString(),
+      deletedAt: resolvedDeletedAt,
     };
     await this.putRow('playlists', pl as unknown as Record<string, unknown>);
     return pl;
@@ -513,6 +686,93 @@ export class WebDatabase {
     const next: Playlist = { ...existing, name: name.trim() || existing.name, updatedAt: new Date().toISOString() };
     await this.putRow('playlists', next as unknown as Record<string, unknown>);
     return next;
+  }
+
+  public async softDeletePlaylist(playlistId: string): Promise<Playlist | null> {
+    const existing = await this.getRow<Playlist>('playlists', playlistId);
+    if (!existing) return null;
+    const deletedAt = existing.deletedAt || new Date().toISOString();
+    const next: Playlist = { ...existing, deletedAt };
+    await this.putRow('playlists', next as unknown as Record<string, unknown>);
+    for (const k of this.buildPlaylistTombstoneKeys(next)) {
+      this.deletedPlaylistTombstones.set(k, deletedAt);
+    }
+    await this.persistTombstones();
+    return next;
+  }
+
+  public async restorePlaylist(playlistId: string): Promise<Playlist | null> {
+    const existing = await this.getRow<Playlist>('playlists', playlistId);
+    if (!existing) return null;
+    const next: Playlist = { ...existing, deletedAt: null };
+    await this.putRow('playlists', next as unknown as Record<string, unknown>);
+    for (const k of this.buildPlaylistTombstoneKeys(next)) {
+      this.deletedPlaylistTombstones.delete(k);
+    }
+    await this.persistTombstones();
+    return next;
+  }
+
+  public async permanentlyDeletePlaylist(playlistId: string): Promise<void> {
+    const existing = await this.getRow<Playlist>('playlists', playlistId);
+    const deletedAt = existing?.deletedAt || new Date().toISOString();
+    if (existing) {
+      for (const k of this.buildPlaylistTombstoneKeys(existing)) {
+        this.deletedPlaylistTombstones.set(k, deletedAt);
+      }
+    } else if (playlistId) {
+      this.deletedPlaylistTombstones.set(`id:${playlistId}`, deletedAt);
+    }
+    await this.persistTombstones();
+    await this.deletePlaylist(playlistId);
+  }
+
+  public async restoreAllDeleted(): Promise<{ restoredTracks: number; restoredPlaylists: number }> {
+    const deletedTracks = this.listDeletedTracks();
+    const deletedPlaylists = await this.listDeletedPlaylists();
+    for (const tr of deletedTracks) {
+      const next: Track = { ...tr, deletedAt: null };
+      this.tracksCache.set(tr.trackId, next);
+      await this.putRow('tracks', next as unknown as Record<string, unknown>);
+      for (const k of this.buildTrackTombstoneKeys(next)) {
+        this.deletedTrackTombstones.delete(k);
+      }
+    }
+    for (const pl of deletedPlaylists) {
+      const next: Playlist = { ...pl, deletedAt: null };
+      await this.putRow('playlists', next as unknown as Record<string, unknown>);
+      for (const k of this.buildPlaylistTombstoneKeys(next)) {
+        this.deletedPlaylistTombstones.delete(k);
+      }
+    }
+    await this.persistTombstones();
+    return {
+      restoredTracks: deletedTracks.length,
+      restoredPlaylists: deletedPlaylists.length,
+    };
+  }
+
+  public async emptyDeletedTrash(): Promise<{ deletedTracks: number; deletedPlaylists: number }> {
+    const deletedTracks = this.listDeletedTracks();
+    const deletedPlaylists = await this.listDeletedPlaylists();
+    const now = new Date().toISOString();
+    for (const tr of deletedTracks) {
+      for (const k of this.buildTrackTombstoneKeys(tr)) {
+        this.deletedTrackTombstones.set(k, tr.deletedAt || now);
+      }
+      await this.deleteTrack(tr.trackId);
+    }
+    for (const pl of deletedPlaylists) {
+      for (const k of this.buildPlaylistTombstoneKeys(pl)) {
+        this.deletedPlaylistTombstones.set(k, pl.deletedAt || now);
+      }
+      await this.deletePlaylist(pl.playlistId);
+    }
+    await this.persistTombstones();
+    return {
+      deletedTracks: deletedTracks.length,
+      deletedPlaylists: deletedPlaylists.length,
+    };
   }
 
   public async deletePlaylist(playlistId: string): Promise<void> {
@@ -532,7 +792,7 @@ export class WebDatabase {
     const out: Track[] = [];
     for (const item of items) {
       const t = await this.getTrackById(item.trackId);
-      if (t) out.push(t);
+      if (t && !t.deletedAt) out.push(t);
     }
     return out;
   }
@@ -614,7 +874,7 @@ export class WebDatabase {
   ): Promise<{ removedPlaylists: number; removedOrphanTracks: number }> {
     const activeSet = new Set(activePlaylistIds);
     const pls = (await this.getAll<Playlist>('playlists')).filter(
-      (p) => p.kind === 'provider_synced' && p.provider === provider && !activeSet.has(p.playlistId)
+      (p) => p.kind === 'provider_synced' && p.provider === provider && !p.deletedAt && !activeSet.has(p.playlistId)
     );
     for (const pl of pls) {
       await this.deletePlaylist(pl.playlistId);
@@ -631,7 +891,7 @@ export class WebDatabase {
         position: idx,
         track: this.tracksCache.get(item.trackId) ?? item.track,
       }))
-      .filter((i) => Boolean(i.track));
+      .filter((i) => Boolean(i.track && !i.track.deletedAt));
     return {
       queueEpoch: this.queueEpoch,
       items,
@@ -939,14 +1199,14 @@ export class WebDatabase {
     for (const r of rows) {
       if (seen.has(r.trackId)) continue;
       const t = this.tracksCache.get(r.trackId);
-      if (t) {
+      if (t && !t.deletedAt) {
         seen.add(r.trackId);
         out.push(t);
         if (out.length >= limit) break;
       }
     }
     if (out.length < limit) {
-      const rest = Array.from(this.tracksCache.values()).filter((t) => !seen.has(t.trackId));
+      const rest = this.getAllTracksSync().filter((t) => !seen.has(t.trackId));
       out.push(...rest.slice(0, limit - out.length));
     }
     return out;
@@ -991,7 +1251,7 @@ export class WebDatabase {
     const topTracks: Array<{ track: Track; playCount: number; listenedMs: number }> = [];
     for (const [tid, st] of Array.from(trackStats.entries()).sort((a, b) => b[1].playCount - a[1].playCount)) {
       const t = this.tracksCache.get(tid);
-      if (t) {
+      if (t && !t.deletedAt) {
         topTracks.push({ track: t, playCount: st.playCount, listenedMs: st.listenedMs });
         if (topTracks.length >= 5) break;
       }
@@ -1075,6 +1335,10 @@ export class WebDatabase {
 
     const topTracks = Array.from(trackMap.entries())
       .sort((a, b) => b[1].playCount - a[1].playCount || b[1].listenedMs - a[1].listenedMs)
+      .filter(([tid]) => {
+        const t = this.tracksCache.get(tid);
+        return Boolean(t && !t.deletedAt);
+      })
       .slice(0, 5)
       .map(([tid, stat]) => {
         const t = this.tracksCache.get(tid);

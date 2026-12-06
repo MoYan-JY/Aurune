@@ -52,6 +52,7 @@ export interface Track {
   externalUrl?: string | null;
   isFavorite: boolean;
   addedAt: string;
+  deletedAt?: string | null;
   folderPath?: string | null;
   localLosslessMatchId?: string | null;
   providerMeta?: Record<string, unknown> | null;
@@ -70,6 +71,7 @@ export interface Playlist {
   isPrivate: boolean;
   trackCount: number;
   updatedAt: string;
+  deletedAt?: string | null;
 }
 
 export type QueueOrigin = 'manual' | 'playlist' | 'ai_single' | 'ai_journey';

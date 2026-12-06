@@ -740,19 +740,49 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         concurrency: 4,
         onProgress: (ev) => emitEvent('scan:progress', ev),
       });
-      searchIndex.indexTracks(res.tracks);
+      const activeTracks = res.tracks.filter((t) => !t.deletedAt);
+      searchIndex.indexTracks(activeTracks);
       await allowPathsInProtocol([
-        ...res.tracks.map((t) => t.filePath),
-        ...res.tracks.map((t) => t.coverCacheKey),
+        ...activeTracks.map((t) => t.filePath),
+        ...activeTracks.map((t) => t.coverCacheKey),
       ]);
-      enqueueAcousticAnalysis(res.tracks.map((t) => t.trackId));
+      enqueueAcousticAnalysis(activeTracks.map((t) => t.trackId));
       emitEvent('library:changed', { added: res.added, updated: res.updated });
       return res;
     }
 
     case 'library:deleteTrack': {
-      db.deleteTrack(String(params.trackId));
+      db.softDeleteTrack(String(params.trackId));
       emitEvent('library:changed', {});
+      emitEvent('queue:changed', db.getQueueSnapshot());
+      return true;
+    }
+
+    case 'library:deleteTracks': {
+      const ids = Array.isArray(params.trackIds) ? (params.trackIds as string[]) : [];
+      const deleted = db.softDeleteTracks(ids);
+      emitEvent('library:changed', { deleted });
+      emitEvent('queue:changed', db.getQueueSnapshot());
+      return { deleted };
+    }
+
+    case 'library:listDeletedTracks':
+      return db.listDeletedTracks();
+
+    case 'library:restoreTrack': {
+      const restored = db.restoreTrack(String(params.trackId));
+      if (restored) {
+        searchIndex.indexTracks([restored]);
+        await allowPathsInProtocol([restored.filePath, restored.coverCacheKey]);
+      }
+      emitEvent('library:changed', { restored: restored?.trackId ?? null });
+      return restored;
+    }
+
+    case 'library:permanentlyDeleteTrack': {
+      db.permanentlyDeleteTrack(String(params.trackId));
+      emitEvent('library:changed', {});
+      emitEvent('queue:changed', db.getQueueSnapshot());
       return true;
     }
 
@@ -931,6 +961,9 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'playlist:list':
       return db.listPlaylists();
 
+    case 'playlist:listDeleted':
+      return db.listDeletedPlaylists();
+
     case 'playlist:create':
       return db.createPlaylist({
         name: String(params.name || '新建歌单'),
@@ -941,8 +974,39 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       return db.renamePlaylist(String(params.playlistId), String(params.name || ''));
 
     case 'playlist:delete':
-      db.deletePlaylist(String(params.playlistId));
+      db.softDeletePlaylist(String(params.playlistId));
+      emitEvent('library:changed', {});
       return true;
+
+    case 'playlist:restore': {
+      const restored = db.restorePlaylist(String(params.playlistId));
+      emitEvent('library:changed', { restoredPlaylist: restored?.playlistId ?? null });
+      return restored;
+    }
+
+    case 'playlist:permanentlyDelete':
+      db.permanentlyDeletePlaylist(String(params.playlistId));
+      emitEvent('library:changed', {});
+      return true;
+
+    case 'trash:restoreAll': {
+      const res = db.restoreAllDeleted();
+      const activeTracks = db.listTracks().tracks;
+      searchIndex.indexTracks(activeTracks);
+      await allowPathsInProtocol([
+        ...activeTracks.map((t) => t.filePath),
+        ...activeTracks.map((t) => t.coverCacheKey),
+      ]);
+      emitEvent('library:changed', { restoredAll: true });
+      return res;
+    }
+
+    case 'trash:empty': {
+      const res = db.emptyDeletedTrash();
+      emitEvent('library:changed', { emptiedTrash: true });
+      emitEvent('queue:changed', db.getQueueSnapshot());
+      return res;
+    }
 
     case 'playlist:getTracks':
       return db.getPlaylistTracks(String(params.playlistId));

@@ -1289,6 +1289,10 @@ function registerIpcHandlers(): void {
   proxy('library:listTracks', 'library:listTracks', (query) => ({ query }));
   proxy('library:importPaths', 'library:importPaths', (paths) => ({ paths }));
   proxy('library:deleteTrack', 'library:deleteTrack', (trackId) => ({ trackId }));
+  proxy('library:deleteTracks', 'library:deleteTracks', (trackIds) => ({ trackIds }));
+  proxy('library:listDeletedTracks', 'library:listDeletedTracks');
+  proxy('library:restoreTrack', 'library:restoreTrack', (trackId) => ({ trackId }));
+  proxy('library:permanentlyDeleteTrack', 'library:permanentlyDeleteTrack', (trackId) => ({ trackId }));
   proxy('library:toggleFavorite', 'library:toggleFavorite', (trackId) => ({ trackId }));
   ipcMain.handle('library:updateTrackMeta', (_ev, trackId: string, patch: Record<string, unknown>) => {
     const safePatch = { ...(patch ?? {}) };
@@ -1316,9 +1320,12 @@ function registerIpcHandlers(): void {
   proxy('library:getRecentTracks', 'library:getRecentTracks', (limit) => ({ limit }));
 
   proxy('playlist:list', 'playlist:list');
+  proxy('playlist:listDeleted', 'playlist:listDeleted');
   proxy('playlist:create', 'playlist:create', (name, coverOverride) => ({ name, coverOverride }));
   proxy('playlist:rename', 'playlist:rename', (playlistId, name) => ({ playlistId, name }));
   proxy('playlist:delete', 'playlist:delete', (playlistId) => ({ playlistId }));
+  proxy('playlist:restore', 'playlist:restore', (playlistId) => ({ playlistId }));
+  proxy('playlist:permanentlyDelete', 'playlist:permanentlyDelete', (playlistId) => ({ playlistId }));
   proxy('playlist:getTracks', 'playlist:getTracks', (playlistId) => ({ playlistId }));
   proxy('playlist:addTracks', 'playlist:addTracks', (playlistId, trackIds) => ({ playlistId, trackIds }));
   proxy('playlist:removeTrack', 'playlist:removeTrack', (playlistId, trackId) => ({ playlistId, trackId }));
@@ -1326,6 +1333,8 @@ function registerIpcHandlers(): void {
     playlistId,
     orderedTrackIds,
   }));
+  proxy('trash:restoreAll', 'trash:restoreAll');
+  proxy('trash:empty', 'trash:empty');
 
   proxy('queue:get', 'queue:get');
   proxy('queue:setTracks', 'queue:setTracks', (trackIds, startTrackId, origin) => ({

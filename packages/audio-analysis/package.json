@@ -1,6 +1,6 @@
 {
   "name": "@meloharbor/audio-analysis",
-  "version": "2.5.1-beta.0",
+  "version": "2.5.2-beta.0",
   "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
