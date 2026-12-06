@@ -11,7 +11,8 @@ export const APP_PATCH_EXACT_FILES = [
   'THIRD-PARTY-LICENSES.txt',
   'NOTICE',
   'DISCLAIMER.md',
-  'resources/app.asar',
+  // Security: `resources/app.asar` is integrity-pinned into Aurune.exe via Electron Fuse
+  // `EnableEmbeddedAsarIntegrityValidation: true`; never hot-swap app.asar independently of Aurune.exe!
   'resources/LICENSE',
 ];
 
@@ -71,10 +72,13 @@ export function collectAppPatchEntries(unpackedDir) {
 
   const koffiPath = path.join(unpackedDir, 'resources', 'koffi', 'win32_x64', 'koffi.node');
   const koffiSha256 = fs.existsSync(koffiPath) ? sha256FileSync(koffiPath) : undefined;
+  const asarPath = path.join(unpackedDir, 'resources', 'app.asar');
+  const asarSha256 = fs.existsSync(asarPath) ? sha256FileSync(asarPath) : undefined;
 
   return {
     files: entries,
     koffiSha256,
+    asarSha256,
     managedDirs: [...APP_PATCH_MANAGED_DIRS],
   };
 }

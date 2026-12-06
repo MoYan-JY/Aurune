@@ -6,9 +6,9 @@
 <br />
 
 [![Latest Release](https://img.shields.io/github/v/release/MoYan-JY/Aurune?include_prereleases&label=Latest%20Release&color=e6c37a&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v2.5.0-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v1.2.0-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Web PWA](https://img.shields.io/badge/Web%20%2F%20SingleHTML-Beta%20v2.5.0-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
+[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v2.5.1-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v1.2.1-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Web PWA](https://img.shields.io/badge/Web%20%2F%20SingleHTML-Beta%20v2.5.1-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
 [![蓝奏云高速下载](https://img.shields.io/badge/%E5%9B%BD%E5%86%85%E9%AB%98%E9%80%9F%E4%B8%8B%E8%BD%BD-%E8%93%9D%E5%A5%8F%E4%BA%91%20%7C%20%E5%AF%86%E7%A0%81%20Aurune-16a34a?style=flat-square)](https://moyan-jy.lanzoul.com/b01jtlz4qh)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/MoYan-JY/Aurune/total?label=Downloads&color=10b981&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases)
@@ -48,7 +48,7 @@ Aurune 坚持**本地优先、零隐私上传、全链路 Ed25519 安全验签**
 | 能力模块 | 核心特性 |
 | --- | --- |
 | **🎛️ AAE-2.1 旗舰声学引擎** | 全栈自研 6 级母带声学引擎 + **6 大鲜明旗舰音效**（穹顶全景 / 哈曼参考 / 巨场影院 X / 毒蛇母带 / 极夜监听 / 澎湃外放）；桌面/网页端采用 64-bit AudioWorklet（对称全通相位对齐 LR4 + Sub/Mid 双瞬态重击 + 4× 真峰值 `-1.0 dBTP` 限幅），**Android 端专属 100% 原生 C++ WebAudio 硬件加速链**（零卡顿零杂音）；内置**声学实验室**支持实时双频谱、0–150% 总强度、严格等响度 A/B、6 种输出设备补偿、AutoEQ 与 `.aurunefx` 配方导入导出。 |
-| **📱 Windows / Android / Web 三端同步** | **Windows x64**（Electron 36 + `koffi` 动态壁纸/任务栏挂件/WASAPI Hi-Fi）、**Android arm64**（Capacitor 8 + 原生媒体通知/系统悬浮歌词/4×1 桌面小组件/手机平板自适应）、**Web & 2.6 MB 离线单文件 HTML**（GitHub Pages 在线即开即听或双击本地运行）。 |
+| **📱 Windows / Android / Web 三端同步** | **Windows x64**（Electron 45 + `koffi` 动态壁纸/任务栏挂件/WASAPI Hi-Fi）、**Android arm64**（Capacitor 8 + 原生媒体通知/系统悬浮歌词/4×1 桌面小组件/手机平板自适应）、**Web & 2.6 MB 离线单文件 HTML**（GitHub Pages 在线即开即听或双击本地运行）。 |
 | **🎨 107 套沉浸视觉舞台** | 独创 **8 × 11 = 88 种双层正交混搭舞台**（含 5 大 Aurune 原创交互：四轨生态、声纹年轮、物理沙盒、活字日晷、雨夜车窗擦雾）+ 完整兼容 **19 套经典 3D 粒子/丝绸黑胶舞台**；5 秒无操作自动淡出控件进入纯画沉浸态；内置**视觉调参实验台**与安全声明式主题沙箱。 |
 | **🎧 沉浸声场与练唱扒谱** | **4 大纯 WebAudio 沉浸引擎**（HRTF 四轨雷达排座 / 5 套物理声学沉浸舱 / 副歌呼吸 M/S 动态声场 / 黑胶落针与 4-7-8 助眠海浪）+ **四轨分轨 KTV 消人声与 ±6 半音保调变速练唱扒谱** + 4 套 Spatial IR 混响 & 5 层程序化白噪 + 可选 **mpv WASAPI Hi-Fi 独占直通**。 |
 | **🌐 四大平台 + 本地无损 + NAS 聚合** | 原生聚合 **网易云音乐 / QQ 音乐 / 酷狗音乐 / 汽水音乐** 独立隔离窗扫码登录 + 本地无损曲库 + **Navidrome / OpenSubsonic 私有 NAS 直连**；支持**一键同步全平台歌曲封面**、**智能歌手去重合并**、**两阶段零污染防试听预检**与中/英/日/韩双语歌词原译排版。 |
@@ -121,9 +121,9 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**（严禁�
 
 | 平台 | 当前版本 | 技术栈 | 专属原生亮点 |
 | --- | --- | --- | --- |
-| **Windows 10/11 (x64)** | **`Beta v2.5.0`** | Electron 36 + React 19 + SQLite WAL + `koffi` FFI | 64-bit Worklet AAE-2.1、原生动态歌词桌面壁纸、任务栏进度挂件、桌面悬浮歌词、OBS Stage 网关、RTX NVENC 透明 Alpha PV 导出、mpv WASAPI Hi-Fi 独占直通、1.61 MB 差异热更新 |
-| **Android (arm64-v8a)** | **`Beta v1.2.0`** | Capacitor 8 + Kotlin 原生插件 + 原生 C++ WebAudio DSP | 原生 C++ 硬件加速声学引擎（零杂音零快进）、手机竖屏 / 平板横竖屏自适应布局、系统媒体通知栏与锁屏控制、原生桌面悬浮歌词、4×1 桌面微件、四大平台独立隔离窗扫码登录、MediaStore 本地无损扫描、965 KB 增量热更新 |
-| **Web / 离线单文件 HTML** | **`Beta v2.5.0`** | React 19 + IndexedDB + WebAudio + PWA | **[GitHub Pages 在线直开](https://moyan-jy.github.io/Aurune/)**、支持 2.63 MB 零依赖离线单文件 HTML（双击即用）及 0.96 MB `Aurune-Lite.exe` WebView2 轻封装；本地拖拽音频即刻体验 AAE-2.1 与 107 套视觉舞台 |
+| **Windows 10/11 (x64)** | **`Beta v2.5.1`** | Electron 45 + React 19 + SQLite WAL + `koffi` FFI | 64-bit Worklet AAE-2.1、原生动态歌词桌面壁纸、任务栏进度挂件、桌面悬浮歌词、OBS Stage 网关、RTX NVENC 透明 Alpha PV 导出、mpv WASAPI Hi-Fi 独占直通、1.61 MB 差异热更新 |
+| **Android (arm64-v8a)** | **`Beta v1.2.1`** | Capacitor 8 + Kotlin 原生插件 + 原生 C++ WebAudio DSP | 原生 C++ 硬件加速声学引擎（零杂音零快进）、手机竖屏 / 平板横竖屏自适应布局、系统媒体通知栏与锁屏控制、原生桌面悬浮歌词、4×1 桌面微件、四大平台独立隔离窗扫码登录、MediaStore 本地无损扫描、965 KB 增量热更新 |
+| **Web / 离线单文件 HTML** | **`Beta v2.5.1`** | React 19 + IndexedDB + WebAudio + PWA | **[GitHub Pages 在线直开](https://moyan-jy.github.io/Aurune/)**、支持 2.63 MB 零依赖离线单文件 HTML（双击即用）及 0.96 MB `Aurune-Lite.exe` WebView2 轻封装；本地拖拽音频即刻体验 AAE-2.1 与 107 套视觉舞台 |
 
 <table>
   <tr>
@@ -319,12 +319,12 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**（严禁�
 
 | 平台 | 分发形态 | 文件名示例 | 说明 |
 | --- | --- | --- | --- |
-| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v2.5.0.exe` | 一键安装、白名单卸载保护，支持应用内 **1.61 MB 差异热更新** 与老版本无损原地升级 |
-| **Windows x64** | **绿色解压版** | `Aurune-Beta-v2.5.0-Windows-Portable.zip` | 解压即用不写安装项，目录可写时同样支持应用内差异热更新 |
-| **Windows x64** | **单文件便携版** | `Aurune-Beta-v2.5.0-Portable.exe` | 单一可执行文件随身携带，支持应用内原子替换升级 |
-| **Windows x64** | **超轻 WebView2 版** | `Aurune-Lite-Beta-v2.5.0.exe` | 仅 0.96 MB，基于系统 WebView2 秒开运行 |
-| **Android arm64** | **官方直装版（推荐）** | `Aurune-Android-Beta-v1.2.0-direct-arm64-v8a.apk` | 手机/平板自适应，支持应用内 **965 KB 增量热更新** 与自动验签升级 |
-| **Web / 离线 HTML** | **单文件离线 HTML / 静态包** | `Aurune-Web-Beta-v2.5.0-SingleFile.html` / `.zip` | 零依赖双击浏览器即开，或部署至 Nginx / Cloudflare Pages / NAS |
+| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v2.5.1.exe` | 一键安装、白名单卸载保护，支持应用内 **1.61 MB 差异热更新** 与老版本无损原地升级 |
+| **Windows x64** | **绿色解压版** | `Aurune-Beta-v2.5.1-Windows-Portable.zip` | 解压即用不写安装项，目录可写时同样支持应用内差异热更新 |
+| **Windows x64** | **单文件便携版** | `Aurune-Beta-v2.5.1-Portable.exe` | 单一可执行文件随身携带，支持应用内原子替换升级 |
+| **Windows x64** | **超轻 WebView2 版** | `Aurune-Lite-Beta-v2.5.1.exe` | 仅 0.96 MB，基于系统 WebView2 秒开运行 |
+| **Android arm64** | **官方直装版（推荐）** | `Aurune-Android-Beta-v1.2.1-direct-arm64-v8a.apk` | 手机/平板自适应，支持应用内 **965 KB 增量热更新** 与自动验签升级 |
+| **Web / 离线 HTML** | **单文件离线 HTML / 静态包** | `Aurune-Web-Beta-v2.5.1-SingleFile.html` / `.zip` | 零依赖双击浏览器即开，或部署至 Nginx / Cloudflare Pages / NAS |
 
 ### 7.2 四层国内高速加速与安全验签更新体系
 为解决国内直连 GitHub 下载缓慢的问题，Windows 与 Android 更新器现内置 **四层自动故障转移加速链路**：
@@ -358,7 +358,7 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**（严禁�
 ```mermaid
 flowchart LR
     UI["apps/renderer<br/>React 19 + Three.js + AAE-2.1 DSP"]
-    Win["apps/desktop<br/>Electron 36 + koffi + Ed25519 Updater"]
+    Win["apps/desktop<br/>Electron 45 + koffi + Ed25519 Updater"]
     And["apps/android<br/>Capacitor 8 + Kotlin 原生插件 + C++ WebAudio"]
     Core["apps/core-service<br/>SQLite WAL + Stage 网关 + 音频分析"]
     Pkgs["packages/*<br/>shared · library · providers · ai-dj · web-bridge · android-bridge"]
@@ -409,9 +409,9 @@ python tools/aurune-acoustic-trainer/export_to_aurune.py
 
 各端按平台独立维护 Ed25519 签名清单与迭代节奏，互不阻塞：
 
-- [x] **1. Windows（`win32-x64` · `Beta v2.5.0`）**：AAE-2.1 旗舰声学引擎与 6 大自研音效、107 套沉浸舞台、四轨练唱扒谱、四大平台 + NAS 聚合、原生动态歌词壁纸、创作工坊、四层国内镜像与 1.61 MB 差异热更新
-- [x] **2. Android（`android-arm64` · `Beta v1.2.0`）**：原生 C++ 硬件加速声学引擎、手机/平板自适应沉浸舞台、原生悬浮歌词与桌面小组件、四大平台独立隔离窗登录、四层国内镜像与 965 KB 增量热更新
-- [x] **3. Web / PWA & 离线单文件 HTML（`Beta v2.5.0`）**：GitHub Pages 自动部署在线版、2.63 MB 零依赖离线单文件 HTML 与 0.96 MB `Aurune-Lite.exe`
+- [x] **1. Windows（`win32-x64` · `Beta v2.5.1`）**：AAE-2.1 旗舰声学引擎与 6 大自研音效、107 套沉浸舞台、四轨练唱扒谱、四大平台 + NAS 聚合、原生动态歌词壁纸、创作工坊、四层国内镜像与 1.61 MB 差异热更新
+- [x] **2. Android（`android-arm64` · `Beta v1.2.1`）**：原生 C++ 硬件加速声学引擎、手机/平板自适应沉浸舞台、原生悬浮歌词与桌面小组件、四大平台独立隔离窗登录、四层国内镜像与 965 KB 增量热更新
+- [x] **3. Web / PWA & 离线单文件 HTML（`Beta v2.5.1`）**：GitHub Pages 自动部署在线版、2.63 MB 零依赖离线单文件 HTML 与 0.96 MB `Aurune-Lite.exe`
 - [ ] **4. macOS（`darwin-arm64` / `darwin-x64`）**：Apple Silicon & Intel 双架构原生适配、菜单栏播控与 Apple Developer 签名公证分发规划中
 - [ ] **5. iOS（`ios`）**：移动端原生音频体验与 App Store / TestFlight 合规发版演进规划中
 

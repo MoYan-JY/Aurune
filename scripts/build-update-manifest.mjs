@@ -162,6 +162,7 @@ async function main() {
         urls: opts.baseUrls.map((base) => `${base}/${encodeURIComponent(appPatchZip.name)}`),
         electronVersion,
         koffiSha256: patchMeta.koffiSha256,
+        asarSha256: patchMeta.asarSha256,
         files: patchMeta.files,
         managedDirs: patchMeta.managedDirs,
       };

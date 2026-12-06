@@ -39,9 +39,14 @@ import {
   computeSyncBuckets,
   sanitizeSyncRecord,
   SyncProtocolClient,
+  validateSyncEndpointUrl,
   type SyncRecord,
 } from '@meloharbor/sync-protocol';
-import { buildCrossPlatformMergeKey, DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import {
+  buildCrossPlatformMergeKey,
+  DEFAULT_APP_SETTINGS,
+  validateMeloScenePack,
+} from '@meloharbor/shared';
 import {
   LibraryDatabase,
   LibraryScanner,
@@ -604,12 +609,16 @@ async function initCore(params: {
   enqueueAcousticAnalysis();
 
   // Non-blocking background backfill for any previously scanned local tracks missing extracted covers
-  void scanner.rescanMissingCovers().then(async (rep) => {
-    if (rep.extracted > 0) {
-      await allowPathsInProtocol(rep.coverPaths);
-      emitEvent('library:changed', { coversExtracted: rep.extracted });
-    }
-  });
+  void scanner
+    .rescanMissingCovers({
+      resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
+    })
+    .then(async (rep) => {
+      if (rep.extracted > 0) {
+        await allowPathsInProtocol(rep.coverPaths);
+        emitEvent('library:changed', { coversExtracted: rep.extracted });
+      }
+    });
 
   return {
     settings: db.getSettings(),
@@ -627,14 +636,25 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       return db.getSettings();
 
     case 'settings:update': {
-      const patch = params.patch as Partial<AppSettings>;
-      const updated = db.updateSettings(patch);
-      if (patch.visual) {
+      const rawPatch = (params.patch ?? {}) as Partial<AppSettings>;
+      const safePatch: Partial<AppSettings> = { ...rawPatch };
+      // Defense-in-depth: never allow external executable paths to be overwritten via settings:update
+      if (safePatch.audio) {
+        const cleanAudio = { ...safePatch.audio };
+        delete (cleanAudio as Record<string, unknown>).ffmpegPath;
+        if (cleanAudio.hifi) {
+          const cleanHifi = { ...cleanAudio.hifi };
+          delete (cleanHifi as Record<string, unknown>).mpvPath;
+          cleanAudio.hifi = cleanHifi;
+        }
+        safePatch.audio = cleanAudio;
+      }
+      const updated = db.updateSettings(safePatch);
+      if (safePatch.visual) {
         db.setKv('syncVisualUpdatedAt', new Date().toISOString());
       }
-      if (updated.visual.backdropPath) {
-        await allowPathsInProtocol([updated.visual.backdropPath]);
-      }
+      // Security: backdropPath authorization is exclusively owned by main process native file dialogs
+      // and verified Wallpaper Engine items — never auto-allowlist arbitrary renderer-supplied paths here.
       return updated;
     }
 
@@ -663,26 +683,21 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'scene:import': {
-      const pack = params.pack as MeloScenePack;
-      if (!pack || pack.format !== 'meloharbor.scene' || !pack.visual) {
-        throw new Error('无效的 .meloscene 场景包格式');
+      const checked = validateMeloScenePack(params.pack);
+      if (!checked.ok) {
+        throw new Error(checked.error);
       }
+      const { pack, visualPatch, eqPreset, eqBands } = checked.data;
       const current = db.getSettings();
       const nextVisual = {
         ...current.visual,
-        ...pack.visual,
+        ...visualPatch,
         backdropPath: '', // Never blindly trust external absolute paths
-        backdropType:
-          pack.visual.backdropType === 'builtin_video'
-            ? ('builtin_video' as const)
-            : ('builtin_harbor' as const),
       };
       const nextAudio = {
         ...current.audio,
-        ...(pack.eqPreset ? { eqPreset: pack.eqPreset } : {}),
-        ...(Array.isArray(pack.eqBands) && pack.eqBands.length === 10
-          ? { eqBands: pack.eqBands }
-          : {}),
+        ...(eqPreset ? { eqPreset } : {}),
+        ...(eqBands ? { eqBands } : {}),
       };
       const updated = db.updateSettings({ visual: nextVisual, audio: nextAudio });
       return { settings: updated, pack };
@@ -770,7 +785,9 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
     case 'library:ensureTrackCover': {
       const trackId = String(params.trackId);
-      const updated = await scanner.ensureTrackCover(trackId);
+      const updated = await scanner.ensureTrackCover(trackId, {
+        resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
+      });
       if (updated?.coverCacheKey) {
         await allowPathsInProtocol([updated.coverCacheKey]);
       }
@@ -779,7 +796,9 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
     case 'library:rescanMissingCovers': {
       // Phase 1 & 2: Local embedded/sidecar extraction + full-library remote cover URL caching (Local / NetEase / KuGou / QQ / Qishui / NAS)
-      const rep = await scanner.rescanMissingCovers();
+      const rep = await scanner.rescanMissingCovers({
+        resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
+      });
       const bySource: Record<string, number> = { ...rep.bySource };
       let checked = rep.checked;
       let extracted = rep.extracted;
@@ -1255,8 +1274,12 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const customRoot = params.customRoot ? String(params.customRoot) : undefined;
       const settings = db.getSettings();
       const res = scanWallpaperEngineProjects(customRoot || settings.desktop.wallpaperEnginePath || undefined);
-      if (res.rootPath) {
-        await allowPathsInProtocol([res.rootPath], true);
+      // Security: allowlist ONLY discovered validated Wallpaper Engine media files (never entire arbitrary directory!)
+      const validatedMediaPaths = res.items.flatMap((item) =>
+        [item.filePath, item.previewPath].filter((p): p is string => Boolean(p))
+      );
+      if (validatedMediaPaths.length > 0) {
+        await allowPathsInProtocol(validatedMediaPaths, false);
       }
       return res;
     }
@@ -1275,12 +1298,16 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       enqueueAcousticAnalysis();
       emitEvent('library:changed', { provider: params.provider });
       // Non-blocking background caching of synced remote album covers into local covers/ for CORS-free 3D Vinyl & Relief
-      void scanner.cacheRemoteTrackCovers(120).then(async (rep) => {
-        if (rep.cached > 0) {
-          await allowPathsInProtocol(rep.coverPaths);
-          emitEvent('library:changed', { coversCached: rep.cached });
-        }
-      });
+      void scanner
+        .cacheRemoteTrackCovers(120, {
+          resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
+        })
+        .then(async (rep) => {
+          if (rep.cached > 0) {
+            await allowPathsInProtocol(rep.coverPaths);
+            emitEvent('library:changed', { coversCached: rep.cached });
+          }
+        });
       return result;
     }
 
@@ -1381,7 +1408,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           priority,
           playbackEpoch,
           deadlineMs,
-          ffmpegPath: settings.audio.ffmpegPath || null,
+          ffmpegPath: null,
         });
         if (grid) {
           db.upsertTrackBeatGrid(grid);
@@ -1425,21 +1452,23 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'analysis:getStatus': {
-      const settings = db.getSettings();
-      return analysisScheduler.buildRuntimeStatus(settings.audio.ffmpegPath || null);
+      return analysisScheduler.buildRuntimeStatus(null);
     }
 
     case 'analysis:setFfmpegPath': {
       const ffmpegPath = String(params.ffmpegPath || '').trim();
+      if (ffmpegPath) {
+        throw new Error('安全策略拦截：不允许指定任意 FFmpeg 可执行文件路径，仅支持系统默认自动探测');
+      }
       const cur = db.getSettings();
       db.updateSettings({
         audio: {
           ...cur.audio,
-          ffmpegPath,
+          ffmpegPath: '',
         },
       });
-      probeFfmpeg(ffmpegPath || null, true);
-      return analysisScheduler.buildRuntimeStatus(ffmpegPath || null);
+      probeFfmpeg(null, true);
+      return analysisScheduler.buildRuntimeStatus(null);
     }
 
     case 'analysis:verifyOrInstallModel': {
@@ -1472,8 +1501,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'analysis:removeModel': {
       const modelId = String(params.modelId) as 'beat_key_onnx' | 'demucs_stem_onnx';
       analysisScheduler.getModelManager()?.removeModel(modelId);
-      const settings = db.getSettings();
-      return analysisScheduler.buildRuntimeStatus(settings.audio.ffmpegPath || null);
+      return analysisScheduler.buildRuntimeStatus(null);
     }
 
     case 'analysis:renderPitchShift': {
@@ -1490,13 +1518,12 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           message: '在线曲目或缺失本地文件，将使用实时前端变调兜底',
         };
       }
-      const settings = db.getSettings();
       const pitchCacheDir = path.join(userDataDir, 'pitch-cache');
       const res = await renderPitchShiftedWavWithFfmpeg({
         inputPath: track.filePath,
         semitones,
         cacheDir: pitchCacheDir,
-        ffmpegPath: settings.audio.ffmpegPath || null,
+        ffmpegPath: null,
       });
       if (res.ok && res.outputPath) {
         await allowPathsInProtocol([res.outputPath]);
@@ -1675,12 +1702,16 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       searchIndex.indexTracks(allTracks);
       enqueueAcousticAnalysis();
       emitEvent('library:changed', { provider: 'navidrome' });
-      void scanner.cacheRemoteTrackCovers(80).then(async (rep) => {
-        if (rep.cached > 0) {
-          await allowPathsInProtocol(rep.coverPaths);
-          emitEvent('library:changed', { coversCached: rep.cached });
-        }
-      });
+      void scanner
+        .cacheRemoteTrackCovers(80, {
+          resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
+        })
+        .then(async (rep) => {
+          if (rep.cached > 0) {
+            await allowPathsInProtocol(rep.coverPaths);
+            emitEvent('library:changed', { coversCached: rep.cached });
+          }
+        });
       const status = await gateway.inspectNavidromeConnection();
       return {
         playlists: result.playlists,
@@ -1848,7 +1879,9 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
               (!t.coverCacheKey || (!t.coverCacheKey.startsWith('http') && !fs.existsSync(t.coverCacheKey)))
             ) {
               try {
-                const updated = await scanner.ensureTrackCover(t.trackId);
+                const updated = await scanner.ensureTrackCover(t.trackId, {
+                  resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
+                });
                 if (updated?.coverCacheKey) {
                   await allowPathsInProtocol([updated.coverCacheKey]);
                   progress.coversFilled += 1;
@@ -1901,7 +1934,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
                     kind: 'beats_and_key',
                     priority: 'background',
                     playbackEpoch: 0,
-                    ffmpegPath: settings.audio.ffmpegPath || null,
+                    ffmpegPath: null,
                   });
                   if (grid) {
                     db.upsertTrackBeatGrid(grid);
@@ -1939,12 +1972,16 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const syncCfg = settings.desktop.sync ?? DEFAULT_APP_SETTINGS.desktop.sync!;
       const records = buildLocalSyncRecords();
       const digest = computeRootDigest(computeSyncBuckets(records));
-      const hasAuthToken = await callMain<boolean>('vault:hasSyncToken').catch(() => false);
+      const [hasAuthToken, e2eeEnabled] = await Promise.all([
+        callMain<boolean>('vault:hasSyncToken').catch(() => false),
+        callMain<boolean>('vault:hasSyncPassphrase').catch(() => false),
+      ]);
       const status: SyncStatus = {
         enabled: Boolean(syncCfg.enabled),
         endpointUrl: syncCfg.endpointUrl || '',
         deviceId: syncCfg.deviceId || 'meloharbor-desktop',
         hasAuthToken,
+        e2eeEnabled,
         localBucketDigest: digest,
         localRecordCount: records.length,
         lastSyncedAt: lastSyncAt,
@@ -1955,23 +1992,34 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'sync:configure': {
-      const patch = (params.patch as Partial<SyncSettings> & { authToken?: string }) ?? {};
+      const patch =
+        (params.patch as Partial<SyncSettings> & { authToken?: string; e2eePassphrase?: string }) ?? {};
       const cur = db.getSettings();
       const prevSync = cur.desktop.sync ?? DEFAULT_APP_SETTINGS.desktop.sync!;
+      const nextEndpointRaw =
+        patch.endpointUrl !== undefined ? patch.endpointUrl.trim() : prevSync.endpointUrl;
+      // Enforce HTTPS strictly whenever an endpoint URL is provided (never persist/send over plaintext HTTP!)
+      const validatedEndpoint = nextEndpointRaw ? validateSyncEndpointUrl(nextEndpointRaw) : '';
       if (patch.authToken !== undefined) {
         await callMain<boolean>('vault:setSyncToken', { token: patch.authToken });
       }
-      const hasAuthToken = await callMain<boolean>('vault:hasSyncToken').catch(() => false);
+      if (patch.e2eePassphrase !== undefined) {
+        await callMain<boolean>('vault:setSyncPassphrase', { passphrase: patch.e2eePassphrase });
+      }
+      const [hasAuthToken, e2eeEnabled] = await Promise.all([
+        callMain<boolean>('vault:hasSyncToken').catch(() => false),
+        callMain<boolean>('vault:hasSyncPassphrase').catch(() => false),
+      ]);
       const deviceId =
         patch.deviceId?.trim() ||
         prevSync.deviceId ||
         `mh-${crypto.randomBytes(4).toString('hex')}`;
       const nextSync: SyncSettings = {
-        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : prevSync.enabled,
-        endpointUrl:
-          patch.endpointUrl !== undefined ? patch.endpointUrl.trim() : prevSync.endpointUrl,
+        enabled: patch.enabled !== undefined ? Boolean(patch.enabled) && Boolean(validatedEndpoint) : prevSync.enabled,
+        endpointUrl: validatedEndpoint,
         deviceId,
         hasAuthToken,
+        e2eeEnabled,
         autoSyncOnStartup:
           patch.autoSyncOnStartup !== undefined
             ? Boolean(patch.autoSyncOnStartup)
@@ -1999,7 +2047,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           divergentBuckets: 0,
           localDigest,
           syncedAt: new Date().toISOString(),
-          error: '尚未配置云同步服务端地址（支持 Node+SQLite 或 Cloudflare Workers 自托管）',
+          error: '尚未配置云同步服务端地址（强制 HTTPS，支持 Node+SQLite 或 Cloudflare Workers 自托管）',
         } satisfies SyncRunResult;
       }
       if (syncInFlight) {
@@ -2016,16 +2064,22 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
       syncInFlight = true;
       try {
-        const authToken = await callMain<string | null>('vault:getSyncToken').catch(() => null);
+        // Re-validate stored endpoint URL strictly before making any network request or attaching Bearer token
+        const safeEndpoint = validateSyncEndpointUrl(syncCfg.endpointUrl);
+        const [authToken, e2eePassphrase] = await Promise.all([
+          callMain<string | null>('vault:getSyncToken').catch(() => null),
+          callMain<string | null>('vault:getSyncPassphrase').catch(() => null),
+        ]);
         const client = new SyncProtocolClient({
-          endpointUrl: syncCfg.endpointUrl,
+          endpointUrl: safeEndpoint,
           authToken,
+          e2eePassphrase,
           deviceId: syncCfg.deviceId || 'meloharbor-desktop',
         });
         const outcome = await client.runSync(localRecords);
         applyPulledSyncRecords(outcome.pulled);
         lastSyncAt = outcome.syncedAt;
-        lastSyncResultText = `已同步：差异桶 ${outcome.divergentBuckets} · 推送 ${outcome.pushed.length} · 拉取 ${outcome.pulled.length}`;
+        lastSyncResultText = `已同步${e2eePassphrase ? ' (E2EE 密文)' : ' (HTTPS)'}：差异桶 ${outcome.divergentBuckets} · 推送 ${outcome.pushed.length} · 拉取 ${outcome.pulled.length}`;
         emitEvent('library:changed', { cloudSynced: true });
         return {
           ok: true,

@@ -423,6 +423,26 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
   transform: scale(1.22);
 }
 
+/* Crisp Black-Gold keyboard focus rings (:focus-visible only — zero noise on touch taps or mouse clicks!) */
+button:focus-visible,
+a[href]:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible,
+[role='button']:focus-visible,
+[role='tab']:focus-visible,
+[role='switch']:focus-visible,
+[role='checkbox']:focus-visible,
+[role='radio']:focus-visible,
+[role='slider']:focus-visible,
+[role='menuitem']:focus-visible {
+  outline: 2px solid var(--mh-accent) !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 4px rgba(var(--mh-accent-rgb), 0.24);
+}
+
 /* Genuine 3D Perspective Vinyl Record Shelf (立体唱片架) vs Flat Square Grid (平面网格) */
 .mh-record-shelf {
   perspective: 1200px;

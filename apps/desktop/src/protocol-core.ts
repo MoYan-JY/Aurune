@@ -17,6 +17,8 @@ const MIME_MAP: Record<string, string> = {
   '.wma': 'audio/x-ms-wma',
   '.aiff': 'audio/aiff',
   '.aif': 'audio/aiff',
+  '.ape': 'audio/x-ape',
+  '.alac': 'audio/mp4',
   '.mp4': 'video/mp4',
   '.m4v': 'video/mp4',
   '.mov': 'video/quicktime',
@@ -29,6 +31,13 @@ const MIME_MAP: Record<string, string> = {
   '.svg': 'image/svg+xml',
   '.lrc': 'text/plain; charset=utf-8',
 };
+
+export const ALLOWED_MEDIA_EXTENSIONS = new Set<string>(Object.keys(MIME_MAP));
+
+export function isAllowedMediaExtension(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext.length > 1 && ALLOWED_MEDIA_EXTENSIONS.has(ext);
+}
 
 export interface LocalProtocolPolicy {
   capabilityToken: string;
@@ -82,12 +91,21 @@ export function validateRequestedPath(
   if (!rawPath || rawPath.includes('\0')) {
     return { ok: false, status: 403, reason: 'Invalid or null-byte path' };
   }
-  // Reject explicit traversal segments or Windows UNC / device paths
+  // Reject explicit traversal segments, Windows UNC/device paths, or NTFS Alternate Data Streams
   if (rawPath.startsWith('\\\\') || rawPath.startsWith('//') || /(^|[\\/])\.\.([\\/]|$)/.test(rawPath)) {
     return { ok: false, status: 403, reason: 'Path traversal or UNC path denied' };
   }
+  // Allow single Windows drive colon at index 1 (e.g. C:\...), reject any other ':' (NTFS ADS)
+  const colonIdx = rawPath.indexOf(':', 2);
+  if (colonIdx !== -1 || (rawPath.startsWith(':'))) {
+    return { ok: false, status: 403, reason: 'Alternate data stream or invalid colon denied' };
+  }
 
   const resolved = path.resolve(rawPath);
+  // Enforce strict media-only extension allowlist even inside allowlisted directories
+  if (!isAllowedMediaExtension(resolved)) {
+    return { ok: false, status: 403, reason: 'File extension not permitted by media protocol' };
+  }
   const lower = resolved.toLowerCase();
 
   // Verify the resolved path matches either an explicitly allowed file or lies inside an allowed root
@@ -109,6 +127,9 @@ export function validateRequestedPath(
   if (fs.existsSync(resolved)) {
     try {
       const real = fs.realpathSync(resolved);
+      if (!isAllowedMediaExtension(real)) {
+        return { ok: false, status: 403, reason: 'Symlink target extension not permitted' };
+      }
       const realLower = real.toLowerCase();
       let realPermitted = policy.allowedFiles.has(realLower) || policy.allowedFiles.has(lower);
       if (!realPermitted) {
@@ -128,6 +149,21 @@ export function validateRequestedPath(
   }
 
   return { ok: true, resolvedPath: resolved };
+}
+
+/**
+ * Main-process-only helper that issues a capability-signed `meloharbor-local://` URL ONLY
+ * when the target file is ALREADY authorized inside `policy` (never delegates authorization to renderer).
+ */
+export function resolveAuthorizedLocalMediaUrl(
+  policy: LocalProtocolPolicy,
+  filePath: string
+): { ok: true; url: string } | { ok: false; reason: string } {
+  const check = validateRequestedPath(policy, filePath);
+  if (!check.ok) {
+    return { ok: false, reason: check.reason };
+  }
+  return { ok: true, url: buildLocalMediaUrl(check.resolvedPath, policy.capabilityToken) };
 }
 
 export function parseByteRange(

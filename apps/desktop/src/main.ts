@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   BrowserWindow,
+  ClipboardItem as ElectronClipboardItem,
   app,
   clipboard,
   dialog,
@@ -40,13 +41,22 @@ import type {
   UserProfileSettings,
   VideoExportRequest,
 } from '@meloharbor/shared';
-import { APP_SEMVER, APP_VERSION, DEFAULT_UPDATE_SETTINGS, LOCAL_PROTOCOL_SCHEME } from '@meloharbor/shared';
+import {
+  APP_SEMVER,
+  APP_VERSION,
+  DEFAULT_UPDATE_SETTINGS,
+  LOCAL_PROTOCOL_SCHEME,
+  MAX_MELOSCENE_BYTES,
+  validateMeloScenePack,
+} from '@meloharbor/shared';
 import {
   allowLocalFile,
   allowRootDirectory,
   buildLocalMediaUrl,
   createLocalProtocolPolicy,
   handleLocalProtocolRequest,
+  resolveAuthorizedLocalMediaUrl,
+  validateRequestedPath,
 } from './protocol-core.js';
 import { DpapiCredentialVault, type StoredProviderCredential } from './vault.js';
 import { clearProviderSessionPartition, openIsolatedProviderLogin } from './provider-login.js';
@@ -341,6 +351,13 @@ async function handleReverseCoreRpc(method: string, params: Record<string, unkno
       return true;
     case 'vault:hasSyncToken':
       return vault.hasSyncAuthToken();
+    case 'vault:getSyncPassphrase':
+      return vault.getSyncE2eePassphrase();
+    case 'vault:setSyncPassphrase':
+      vault.setSyncE2eePassphrase(String(params.passphrase ?? ''));
+      return true;
+    case 'vault:hasSyncPassphrase':
+      return vault.hasSyncE2eePassphrase();
     case 'net:fetch': {
       const url = String(params.url || '');
       const method = String(params.method || 'GET');
@@ -869,7 +886,8 @@ function registerIpcHandlers(): void {
     const demoDir = path.join(builtinAssetsDir, 'media');
     return {
       settings,
-      protocolToken: protocolPolicy.capabilityToken,
+      // Never expose raw capability token directly to renderer; main process validates & signs each URL.
+      protocolToken: '',
       builtinAssets: {
         harborImage: buildLocalMediaUrl(path.join(builtinAssetsDir, 'art/harbor.jpg'), protocolPolicy.capabilityToken),
         tideImage: buildLocalMediaUrl(path.join(builtinAssetsDir, 'art/tide.jpg'), protocolPolicy.capabilityToken),
@@ -1033,15 +1051,21 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('media:toLocalUrl', (_ev, filePath: string) => {
-    if (!filePath) return '';
+    if (!filePath || typeof filePath !== 'string') return '';
     if (filePath.startsWith('http://')) {
       return filePath.replace(/^http:\/\//i, 'https://');
     }
     if (filePath.startsWith('https://') || filePath.startsWith('meloharbor-local://')) {
       return filePath;
     }
-    allowLocalFile(protocolPolicy, filePath);
-    return buildLocalMediaUrl(filePath, protocolPolicy.capabilityToken);
+    // Security: NEVER authorize renderer-supplied paths here!
+    // Only issue capability-signed URLs for paths ALREADY authorized in main process
+    // (OS native file dialogs, DB-imported tracks, covers, managed profile, builtin assets).
+    const resolved = resolveAuthorizedLocalMediaUrl(protocolPolicy, filePath);
+    if (!resolved.ok) {
+      return '';
+    }
+    return resolved.url;
   });
 
   ipcMain.handle('dialog:pickFiles', async (_ev, kind: string): Promise<string[]> => {
@@ -1067,6 +1091,9 @@ function registerIpcHandlers(): void {
         title: '选择本地音乐文件夹',
         properties: ['openDirectory'],
       });
+      if (!r.canceled) {
+        for (const dir of r.filePaths) allowRootDirectory(protocolPolicy, dir);
+      }
       return r.canceled ? [] : r.filePaths;
     }
 
@@ -1086,7 +1113,7 @@ function registerIpcHandlers(): void {
       properties: kind === 'audio' ? ['openFile', 'multiSelections'] : ['openFile'],
       filters: filtersMap[kind] ?? [],
     });
-    if (!r.canceled) {
+    if (!r.canceled && (kind === 'audio' || kind === 'image' || kind === 'cover' || kind === 'video')) {
       for (const fp of r.filePaths) allowLocalFile(protocolPolicy, fp);
     }
     return r.canceled ? [] : r.filePaths;
@@ -1105,10 +1132,15 @@ function registerIpcHandlers(): void {
     return { saved: true, filePath: r.filePath };
   });
 
-  ipcMain.handle('media:copyDataUrlClipboard', (_ev, dataUrl: string) => {
+  ipcMain.handle('media:copyDataUrlClipboard', async (_ev, dataUrl: string) => {
     const img = nativeImage.createFromDataURL(dataUrl);
     if (img.isEmpty()) return false;
-    clipboard.writeImage(img);
+    const pngBuf = img.toPNG();
+    await clipboard.write([
+      new ElectronClipboardItem({
+        'image/png': new Blob([new Uint8Array(pngBuf)], { type: 'image/png' }),
+      }),
+    ]);
     return true;
   });
 
@@ -1119,15 +1151,39 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('shell:revealInFolder', (_ev, filePath: string) => {
-    if (filePath && fs.existsSync(filePath)) {
-      shell.showItemInFolder(filePath);
+    if (!filePath || typeof filePath !== 'string') return;
+    const check = validateRequestedPath(protocolPolicy, filePath);
+    if (check.ok && fs.existsSync(check.resolvedPath)) {
+      shell.showItemInFolder(check.resolvedPath);
     }
   });
 
   // Settings & Scene Pack
   ipcMain.handle('settings:get', () => callCore('settings:get'));
   ipcMain.handle('settings:update', async (_ev, patch: Partial<AppSettings>) => {
-    const updated = await callCore<AppSettings>('settings:update', { patch });
+    const safePatch: Partial<AppSettings> = { ...(patch ?? {}) };
+    // Never let renderer inject arbitrary unauthorized local paths into visual.backdropPath
+    if (safePatch.visual && typeof safePatch.visual.backdropPath === 'string' && safePatch.visual.backdropPath.trim()) {
+      const bp = safePatch.visual.backdropPath.trim();
+      if (!bp.startsWith('https://') && !bp.startsWith('meloharbor-local://')) {
+        const check = validateRequestedPath(protocolPolicy, bp);
+        if (!check.ok) {
+          safePatch.visual = { ...safePatch.visual, backdropPath: '' };
+        }
+      }
+    }
+    // Never let renderer inject arbitrary executable paths for FFmpeg or mpv via settings:update
+    if (safePatch.audio) {
+      const sanitizedAudio = { ...safePatch.audio };
+      delete (sanitizedAudio as Record<string, unknown>).ffmpegPath;
+      if (sanitizedAudio.hifi) {
+        const sanitizedHifi = { ...sanitizedAudio.hifi };
+        delete (sanitizedHifi as Record<string, unknown>).mpvPath;
+        sanitizedAudio.hifi = sanitizedHifi;
+      }
+      safePatch.audio = sanitizedAudio;
+    }
+    const updated = await callCore<AppSettings>('settings:update', { patch: safePatch });
     if (patch.desktop?.globalHotkeysEnabled !== undefined) {
       nativeCtrl?.registerGlobalHotkeys(updated.desktop.globalHotkeysEnabled);
     }
@@ -1170,24 +1226,52 @@ function registerIpcHandlers(): void {
     return { saved: true, filePath: r.filePath, pack };
   });
 
-  ipcMain.handle('scene:import', async (_ev, explicitPath?: string) => {
-    let targetPath = explicitPath;
-    if (!targetPath && mainWindow) {
-      const r = await dialog.showOpenDialog(mainWindow, {
-        title: '导入 .meloscene 场景包',
-        properties: ['openFile'],
-        filters: [{ name: 'Aurune 场景包', extensions: ['meloscene', 'json'] }],
-      });
-      if (r.canceled || r.filePaths.length === 0) return { imported: false };
-      targetPath = r.filePaths[0];
-    }
-    if (!targetPath || !fs.existsSync(targetPath)) {
-      return { imported: false, error: '文件不存在' };
-    }
+  /**
+   * Non-blocking bounded UTF-8 file reader for untrusted import packs (.meloscene / .melomod).
+   * Enforces regular-file check + hard size ceiling BEFORE reading and re-checks bytes read (TOCTOU-safe).
+   */
+  const readBoundedUtf8File = async (filePath: string, maxBytes: number): Promise<string> => {
+    const fh = await fs.promises.open(filePath, 'r');
     try {
-      const pack = JSON.parse(fs.readFileSync(targetPath, 'utf8')) as MeloScenePack;
+      const st = await fh.stat();
+      if (!st.isFile()) {
+        throw new Error('仅允许导入普通本地文件');
+      }
+      if (st.size > maxBytes) {
+        throw new Error(`文件体积超过安全上限（最大 ${Math.round(maxBytes / 1024)} KB）`);
+      }
+      const buf = Buffer.allocUnsafe(Math.min(st.size, maxBytes) + 1);
+      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+      if (bytesRead > maxBytes) {
+        throw new Error(`文件体积超过安全上限（最大 ${Math.round(maxBytes / 1024)} KB）`);
+      }
+      return buf.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await fh.close();
+    }
+  };
+
+  ipcMain.handle('scene:import', async () => {
+    // Always require OS native file dialog owned by main process; never accept arbitrary renderer paths
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { imported: false, error: '主窗口不可用' };
+    }
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: '导入 .meloscene 场景包',
+      properties: ['openFile'],
+      filters: [{ name: 'Aurune 场景包', extensions: ['meloscene', 'json'] }],
+    });
+    if (r.canceled || r.filePaths.length === 0) return { imported: false };
+    const targetPath = r.filePaths[0];
+    try {
+      const rawText = await readBoundedUtf8File(targetPath, MAX_MELOSCENE_BYTES);
+      const parsed = JSON.parse(rawText) as unknown;
+      const checked = validateMeloScenePack(parsed);
+      if (!checked.ok) {
+        return { imported: false, error: checked.error };
+      }
       const res = await callCore<{ settings: AppSettings; pack: MeloScenePack }>('scene:import', {
-        pack,
+        pack: checked.data.pack,
       });
       return { imported: true, settings: res.settings, pack: res.pack };
     } catch (err) {
@@ -1206,7 +1290,16 @@ function registerIpcHandlers(): void {
   proxy('library:importPaths', 'library:importPaths', (paths) => ({ paths }));
   proxy('library:deleteTrack', 'library:deleteTrack', (trackId) => ({ trackId }));
   proxy('library:toggleFavorite', 'library:toggleFavorite', (trackId) => ({ trackId }));
-  proxy('library:updateTrackMeta', 'library:updateTrackMeta', (trackId, patch) => ({ trackId, patch }));
+  ipcMain.handle('library:updateTrackMeta', (_ev, trackId: string, patch: Record<string, unknown>) => {
+    const safePatch = { ...(patch ?? {}) };
+    if (typeof safePatch.coverFilePath === 'string' && safePatch.coverFilePath.trim()) {
+      const check = validateRequestedPath(protocolPolicy, safePatch.coverFilePath.trim());
+      if (!check.ok) {
+        delete safePatch.coverFilePath;
+      }
+    }
+    return callCore('library:updateTrackMeta', { trackId, patch: safePatch });
+  });
   proxy('library:ensureTrackCover', 'library:ensureTrackCover', (trackId) => ({ trackId }));
   proxy('library:rescanMissingCovers', 'library:rescanMissingCovers');
   proxy('library:relocateMissing', 'library:relocateMissing', (searchFolder) => ({ searchFolder }));
@@ -1339,7 +1432,12 @@ function registerIpcHandlers(): void {
     ...((options as Record<string, unknown>) ?? {}),
   }));
   proxy('analysis:getStatus', 'analysis:getStatus');
-  proxy('analysis:setFfmpegPath', 'analysis:setFfmpegPath', (ffmpegPath) => ({ ffmpegPath }));
+  ipcMain.handle('analysis:setFfmpegPath', async (_ev, ffmpegPath?: string) => {
+    if (typeof ffmpegPath === 'string' && ffmpegPath.trim()) {
+      throw new Error('安全策略拦截：渲染进程不允许指定外部 FFmpeg 可执行文件路径');
+    }
+    return callCore('analysis:setFfmpegPath', { ffmpegPath: '' });
+  });
   proxy('analysis:removeModel', 'analysis:removeModel', (modelId) => ({ modelId }));
 
   ipcMain.handle(
@@ -1388,22 +1486,11 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('hifi:getStatus', () => hifiCtrl.getStatus());
   ipcMain.handle('hifi:probeMpv', async (_ev, customPath?: string) => {
-    const settings = await callCore<AppSettings>('settings:get');
-    const pathToUse = customPath !== undefined ? customPath : settings.audio.hifi?.mpvPath;
-    if (customPath !== undefined) {
-      await callCore('settings:update', {
-        patch: {
-          audio: {
-            ...settings.audio,
-            hifi: {
-              ...(settings.audio.hifi ?? { enabled: false, mpvPath: '', exclusiveMode: true, audioDevice: '' }),
-              mpvPath: customPath,
-            },
-          },
-        },
-      });
+    // SECURITY: Renderer must never dictate arbitrary executables to launch.
+    if (typeof customPath === 'string' && customPath.trim()) {
+      throw new Error('安全策略拦截：渲染进程不允许指定外部 mpv 可执行文件路径');
     }
-    return hifiCtrl.probe(pathToUse);
+    return hifiCtrl.probe(null);
   });
 
   ipcMain.handle('hifi:loadAndPlay', async (_ev, trackId: string, startSec?: number) => {
@@ -1422,7 +1509,7 @@ function registerIpcHandlers(): void {
     return hifiCtrl.loadAndPlay({
       sourcePathOrUrl: resolved.sourcePathOrUrl,
       startSec,
-      customMpvPath: settings.audio.hifi?.mpvPath || null,
+      customMpvPath: null,
       exclusiveMode: settings.audio.hifi?.exclusiveMode ?? true,
       audioDevice: settings.audio.hifi?.audioDevice || null,
     });
@@ -1473,8 +1560,7 @@ function registerIpcHandlers(): void {
 
   // Sprint 3 (T3.2 + E7): Dual-Channel Lyric PV Video Export
   ipcMain.handle('videoExport:getCapabilities', async () => {
-    const settings = await callCore<AppSettings>('settings:get');
-    return videoExportCtrl.getCapabilities(settings.audio.ffmpegPath || null, false);
+    return videoExportCtrl.getCapabilities(null, false);
   });
 
   ipcMain.handle('videoExport:cancel', (_ev, jobId?: string) => videoExportCtrl.cancel(jobId));
@@ -1595,7 +1681,7 @@ function registerIpcHandlers(): void {
       request,
       outputPath: targetPath,
       audioFilePath: resolvedAudioPath,
-      ffmpegPath: settings.audio.ffmpegPath || null,
+      ffmpegPath: null,
       trackPayload: {
         title: trackMeta.title,
         artist: trackMeta.artist,
@@ -1649,17 +1735,11 @@ function registerIpcHandlers(): void {
   proxy('navidrome:disconnect', 'navidrome:disconnect');
 
   ipcMain.handle('audio:transcodeFallback', async (_ev, trackId: string) => {
-    const [settings, info] = await Promise.all([
-      callCore<AppSettings>('settings:get'),
-      callCore<{ filePath: string | null }>('track:getLocalFilePath', { trackId }),
-    ]);
+    const info = await callCore<{ filePath: string | null }>('track:getLocalFilePath', { trackId });
     if (!info?.filePath) {
       return { ok: false, error: '当前曲目非本地文件或路径已缺失，无法执行本地转码兜底' };
     }
-    const res = await transcodeCache.transcodeForPlayback(
-      info.filePath,
-      settings.audio.ffmpegPath || null
-    );
+    const res = await transcodeCache.transcodeForPlayback(info.filePath, null);
     if (res.ok && res.outputPath) {
       allowLocalFile(protocolPolicy, res.outputPath);
       return {
@@ -1707,21 +1787,25 @@ function registerIpcHandlers(): void {
   proxy('sync:runNow', 'sync:runNow');
 
   ipcMain.handle('melomod:list', () => meloModMgr.list());
-  ipcMain.handle('melomod:import', async (_ev, explicitPath?: string) => {
-    let targetPath = explicitPath;
-    if (!targetPath && mainWindow && !mainWindow.isDestroyed()) {
-      const r = await dialog.showOpenDialog(mainWindow, {
-        title: '导入 MeloMod 视觉主题包 (melomod.json)',
-        properties: ['openFile'],
-        filters: [{ name: 'MeloMod 视觉主题清单', extensions: ['json', 'melomod'] }],
-      });
-      if (r.canceled || r.filePaths.length === 0) {
-        return { ok: false, error: '已取消导入' };
-      }
-      targetPath = r.filePaths[0];
+  ipcMain.handle('melomod:import', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, error: '主窗口不可用' };
     }
-    if (!targetPath) return { ok: false, error: '未选择清单文件' };
-    return meloModMgr.importFromFile(targetPath);
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: '导入 MeloMod 视觉主题包 (melomod.json)',
+      properties: ['openFile'],
+      filters: [{ name: 'MeloMod 视觉主题清单', extensions: ['json', 'melomod'] }],
+    });
+    if (r.canceled || r.filePaths.length === 0) {
+      return { ok: false, error: '已取消导入' };
+    }
+    try {
+      const rawText = await readBoundedUtf8File(r.filePaths[0], MAX_MELOSCENE_BYTES);
+      const parsed = JSON.parse(rawText) as unknown;
+      return meloModMgr.importFromObject(parsed);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   });
   ipcMain.handle('melomod:setEnabled', (_ev, modId: string, enabled: boolean) =>
     meloModMgr.setEnabled(modId, enabled)

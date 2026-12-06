@@ -138,7 +138,19 @@ async function selectBestDeliveryForFlavor(
       }
     }
 
-    if (electronMatches && koffiMatches && writable) {
+    let asarMatches = true;
+    if (patch.asarSha256) {
+      const localAsar = path.join(installDir, 'resources', 'app.asar');
+      const rawFs = getRawFs();
+      if (!rawFs.existsSync(localAsar)) {
+        asarMatches = false;
+      } else {
+        const res = await verifyFileSha256(localAsar, patch.asarSha256);
+        asarMatches = res.ok;
+      }
+    }
+
+    if (electronMatches && koffiMatches && asarMatches && writable) {
       const plan = await computeAppPatchPlan(installDir, patch);
       return {
         artifact: patch,

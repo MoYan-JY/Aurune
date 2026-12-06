@@ -24,6 +24,14 @@ class AuruneMediaPlugin : Plugin() {
                 plugin.notifyListeners("visibilityChanged", data)
             }
         }
+
+        fun dispatchHardwareMediaCommand(command: String, value: Long? = null): Boolean {
+            val plugin = instance ?: return false
+            val data = JSObject().put("command", command)
+            if (value != null) data.put("value", value)
+            plugin.notifyListeners("mediaCommand", data)
+            return true
+        }
     }
 
     override fun load() {

@@ -12,3 +12,4 @@ export * from './mp4-duration-fix.js';
 export * from './pv-sync-audit.js';
 export * from './aurune-trained-profiles.js';
 export * from './master-fx.js';
+export * from './meloscene.js';

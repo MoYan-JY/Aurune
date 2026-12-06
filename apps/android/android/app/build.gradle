@@ -4,8 +4,8 @@
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 
-def auruneVersionCodeProp = project.findProperty('auruneVersionCode') ?: System.getenv('AURUNE_ANDROID_VERSION_CODE') ?: '10200'
-def auruneVersionNameProp = project.findProperty('auruneVersionName') ?: System.getenv('AURUNE_ANDROID_VERSION_NAME') ?: '1.2.0-beta.0'
+def auruneVersionCodeProp = project.findProperty('auruneVersionCode') ?: System.getenv('AURUNE_ANDROID_VERSION_CODE') ?: '10201'
+def auruneVersionNameProp = project.findProperty('auruneVersionName') ?: System.getenv('AURUNE_ANDROID_VERSION_NAME') ?: '1.2.1-beta.0'
 def releaseStoreFile = System.getenv('AURUNE_ANDROID_KEYSTORE_PATH')
 def releaseStorePassword = System.getenv('AURUNE_ANDROID_KEYSTORE_PASSWORD')
 def releaseKeyAlias = System.getenv('AURUNE_ANDROID_KEY_ALIAS')

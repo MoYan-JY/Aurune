@@ -219,6 +219,17 @@ export class ProviderGateway {
     return prov.inspectConnection(cred);
   }
 
+  /**
+   * Resolves an ephemeral authenticated Navidrome cover URL strictly in-memory for immediate
+   * local file caching into `covers/`. Never stored in SQLite or returned to renderer.
+   */
+  public async resolveNavidromeCoverArtUrl(coverArtId: string, size = 600): Promise<string | null> {
+    const prov = this.providers.get('navidrome');
+    if (!prov || !(prov instanceof NavidromeMusicProvider)) return null;
+    const cred = await this.vault.getCredential('navidrome');
+    return prov.buildEphemeralCoverArtUrl(coverArtId, cred, size);
+  }
+
   public async runDiagnostics(): Promise<ProviderDiagnosticReport> {
     return runProviderDiagnostics({
       providerIds: this.priorityOrder,
@@ -350,6 +361,12 @@ export class ProviderGateway {
   public async findCoverUrlForTrack(
     track: Pick<Track, 'title' | 'artist' | 'source' | 'providerMeta'>
   ): Promise<string | null> {
+    // For Navidrome tracks with an explicit coverArtId, resolve an ephemeral URL strictly for immediate local caching.
+    if (track.source === 'navidrome' && typeof track.providerMeta?.coverArtId === 'string' && track.providerMeta.coverArtId.trim()) {
+      const ephemeral = await this.resolveNavidromeCoverArtUrl(track.providerMeta.coverArtId.trim(), 600);
+      if (ephemeral) return ephemeral;
+    }
+
     const rawTitle = (track.title || '').trim();
     if (!rawTitle) return null;
     const rawArtist = (track.artist || '').trim();
@@ -383,12 +400,15 @@ export class ProviderGateway {
         let bestUrl: string | null = null;
         let bestScore = -1;
         for (const item of items) {
-          const url =
+          let url =
             (item.coverCacheKey && /^https?:\/\//i.test(item.coverCacheKey) ? item.coverCacheKey : null) ||
             (typeof item.providerMeta?.remoteCoverUrl === 'string' &&
             /^https?:\/\//i.test(item.providerMeta.remoteCoverUrl)
               ? item.providerMeta.remoteCoverUrl
               : null);
+          if (!url && pid === 'navidrome' && typeof item.providerMeta?.coverArtId === 'string' && provider instanceof NavidromeMusicProvider) {
+            url = provider.buildEphemeralCoverArtUrl(item.providerMeta.coverArtId, cred, 600);
+          }
           if (!url) continue;
           const itTitle = norm(item.title);
           const itArtist = norm(item.artist);

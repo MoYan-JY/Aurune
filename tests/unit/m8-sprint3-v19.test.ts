@@ -654,8 +654,14 @@ describe('M8 Sprint 3 (v1.9.0) — T3.1 Wallpaper, T3.2 Dual-Channel Video Expor
 
       const base = `http://127.0.0.1:${st.port}`;
 
-      // OBS & Remote routes return 200 HTML
-      const obsRes = await fetch(`${base}/obs?transparent=1&card=1`);
+      // Unauthenticated OBS request MUST be rejected with 401 EVEN on loopback!
+      const unauthObsRes = await fetch(`${base}/obs?transparent=1&card=1`);
+      expect(unauthObsRes.status).toBe(401);
+
+      // Authenticated OBS (with obsToken embedded in obsTransparentUrl) & Remote routes return 200 HTML
+      expect(st.obsToken && st.obsToken.length >= 32).toBe(true);
+      expect(st.obsTransparentUrl).toContain(`token=${st.obsToken}`);
+      const obsRes = await fetch(st.obsTransparentUrl);
       expect(obsRes.status).toBe(200);
       expect(await obsRes.text()).toContain('OBS 透明舞台源');
 
@@ -706,21 +712,37 @@ describe('M8 Sprint 3 (v1.9.0) — T3.1 Wallpaper, T3.2 Dual-Channel Video Expor
       expect(okCmd.status).toBe(200);
       expect(received[0]).toEqual({ type: 'ai:prompt', prompt: '切雨窗模式来两首夜色爵士' });
 
-      // Unauthorized remote WebSocket closes with 4401
+      // Unauthorized OBS & remote WebSockets close with 4401 (no loopback bypass!)
+      const rejectedObsCode = await new Promise<number>((resolve) => {
+        const badObsWs = new WebSocket(`ws://127.0.0.1:${st.port}/ws?role=obs&token=wrong`);
+        badObsWs.on('close', (code) => resolve(code));
+      });
+      expect(rejectedObsCode).toBe(4401);
+
       const rejectedCode = await new Promise<number>((resolve) => {
-        const badWs = new WebSocket(`ws://127.0.0.1:${st.port}/ws?role=remote`);
+        const badWs = new WebSocket(`ws://127.0.0.1:${st.port}/ws?role=remote&token=wrong`);
         badWs.on('close', (code) => resolve(code));
       });
       expect(rejectedCode).toBe(4401);
 
       // Authorized OBS & Remote WebSocket receive live state broadcasts + remote sends command
-      const obsWs = new WebSocket(`ws://127.0.0.1:${st.port}/ws?role=obs`);
+      const obsWs = new WebSocket(
+        `ws://127.0.0.1:${st.port}/ws?role=obs&token=${encodeURIComponent(st.obsToken!)}`
+      );
       const remoteWs = new WebSocket(
         `ws://127.0.0.1:${st.port}/ws?role=remote&token=${encodeURIComponent(token)}`
       );
       await Promise.all([
-        new Promise<void>((r) => obsWs.once('open', () => r())),
-        new Promise<void>((r) => remoteWs.once('open', () => r())),
+        new Promise<void>((r) =>
+          obsWs.on('message', (d) => {
+            if (d.toString('utf8').includes('"auth_ok"')) r();
+          })
+        ),
+        new Promise<void>((r) =>
+          remoteWs.on('message', (d) => {
+            if (d.toString('utf8').includes('"auth_ok"')) r();
+          })
+        ),
       ]);
       expect(srv.getStatus().obsClientCount).toBe(1);
       expect(srv.getStatus().remoteClientCount).toBe(1);
@@ -748,9 +770,12 @@ describe('M8 Sprint 3 (v1.9.0) — T3.1 Wallpaper, T3.2 Dual-Channel Video Expor
         activeRecipe: 'rainy_monologue',
       };
 
-      const obsMsgPromise = new Promise<string>((r) =>
-        obsWs.once('message', (d) => r(d.toString('utf8')))
-      );
+      const obsMsgPromise = new Promise<string>((r) => {
+        obsWs.on('message', (d) => {
+          const text = d.toString('utf8');
+          if (text.includes('"state"')) r(text);
+        });
+      });
       srv.publishState(livePayload);
       const parsedObs = JSON.parse(await obsMsgPromise) as { type: string; payload: StageLiveStatePayload };
       expect(parsedObs.type).toBe('state');

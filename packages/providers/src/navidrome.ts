@@ -144,10 +144,10 @@ function mapSubsonicSongToTrack(
 ): Omit<Track, 'addedAt' | 'dedupeKey'> {
   const suffix = (song.suffix || 'flac').toLowerCase();
   const lossless = LOSSLESS_SUFFIXES.has(suffix) || Number(song.bitDepth || 0) >= 16;
-  const coverUrl = song.coverArt
-    ? `${cfg.serverUrl}/rest/getCoverArt.view?${buildSubsonicAuthQuery(cfg, { id: song.coverArt, size: 600 })}`
-    : null;
 
+  // SECURITY: Never embed Subsonic auth query params (`u`, `t`, `s`) in persisted track.coverCacheKey!
+  // Only store the opaque `coverArtId` in `providerMeta`; covers are fetched ephemerally in-memory
+  // using the DPAPI-protected vault credential and cached locally as plain image files.
   return {
     trackId: `navidrome_${song.id}`,
     source: 'navidrome',
@@ -169,7 +169,7 @@ function mapSubsonicSongToTrack(
       channels: song.channelCount ? Number(song.channelCount) : 2,
       lossless,
     },
-    coverCacheKey: coverUrl,
+    coverCacheKey: null,
     lyricRef: null,
     playability: 'playable',
     playabilityReason: `${cfg.serverName} 原生直连`,
@@ -321,9 +321,6 @@ export class NavidromeMusicProvider implements MusicProvider {
             playlist?: SubsonicPlaylistSummary & { entry?: SubsonicSong[] };
           }>(cfg, 'getPlaylist', { id: pl.id });
           const songs = detail.playlist?.entry ?? [];
-          const coverUrl = pl.coverArt
-            ? `${cfg.serverUrl}/rest/getCoverArt.view?${buildSubsonicAuthQuery(cfg, { id: pl.coverArt, size: 500 })}`
-            : null;
           results.push({
             playlist: {
               playlistId: `pl_navidrome_${pl.id}`,
@@ -332,7 +329,7 @@ export class NavidromeMusicProvider implements MusicProvider {
               providerPlaylistId: String(pl.id),
               name: pl.name?.trim() || `NAS 歌单 ${pl.id}`,
               description: pl.comment ?? `${cfg.serverName} 同步歌单`,
-              coverOverride: coverUrl,
+              coverOverride: null, // Never persist authenticated Subsonic cover URLs in SQLite
               isPrivate: pl.public === false,
             },
             tracks: songs.map((s) => mapSubsonicSongToTrack(s, cfg)),
@@ -531,6 +528,23 @@ export class NavidromeMusicProvider implements MusicProvider {
     }
 
     return null;
+  }
+
+  /**
+   * Builds a short-lived in-memory cover art URL for immediate local disk caching ONLY.
+   * Callers MUST NEVER persist the returned URL into SQLite, settings, or logs.
+   */
+  public buildEphemeralCoverArtUrl(
+    coverArtId: string,
+    cred: ProviderCredential | null,
+    size = 600
+  ): string | null {
+    const cleanId = (coverArtId || '').trim();
+    if (!cleanId) return null;
+    const cfg = extractNavidromeCredential(cred);
+    if (!cfg) return null;
+    const safeSize = Math.max(128, Math.min(1200, Math.round(size)));
+    return `${cfg.serverUrl}/rest/getCoverArt.view?${buildSubsonicAuthQuery(cfg, { id: cleanId, size: safeSize })}`;
   }
 
   public getExternalTrackUrl(nativeId: string): string {

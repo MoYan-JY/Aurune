@@ -337,7 +337,9 @@ export interface MeloHarborBridge {
   batchEnrichCancel: () => Promise<{ cancelled: boolean }>;
 
   syncGetStatus: () => Promise<SyncStatus>;
-  syncConfigure: (patch: Partial<SyncSettings> & { authToken?: string }) => Promise<SyncStatus>;
+  syncConfigure: (
+    patch: Partial<SyncSettings> & { authToken?: string; e2eePassphrase?: string }
+  ) => Promise<SyncStatus>;
   syncRunNow: () => Promise<SyncRunResult>;
 
   meloModList: () => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
