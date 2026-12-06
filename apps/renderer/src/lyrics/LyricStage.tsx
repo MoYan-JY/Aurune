@@ -25,6 +25,7 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { isWebGL3DLyricsActive } from '../stage/StageBackdrop';
 import { listRegisteredStageModes } from '../stage/registry';
 import { MicroGuideCard } from '../components/MicroGuideCard';
+import { isInstrumentalLyrics } from './instrumental';
 
 const INTERACTION_CYCLE: SpatialInteractionMode[] = ['split', 'linked', 'particles_only'];
 const INTERACTION_LABEL: Record<SpatialInteractionMode, string> = {
@@ -106,9 +107,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
     pushToast(`已切换交互模式：${INTERACTION_LABEL[next]}`, 'info');
   };
 
-  const activeLine = activeIdx >= 0 && lyrics ? lyrics.lines[activeIdx] : null;
+  const instrumental = isInstrumentalLyrics(lyrics);
+  const effectiveLines = instrumental ? [] : (lyrics?.lines ?? []);
+  const activeLine = !instrumental && activeIdx >= 0 && lyrics ? lyrics.lines[activeIdx] : null;
   const nextLine =
-    activeIdx + 1 >= 0 && lyrics && activeIdx + 1 < lyrics.lines.length
+    !instrumental && activeIdx + 1 >= 0 && lyrics && activeIdx + 1 < lyrics.lines.length
       ? lyrics.lines[activeIdx + 1]
       : null;
 
@@ -145,10 +148,14 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             {activeLine?.text || currentTrack?.title || 'Aurune · 3D 空间声场'}
           </div>
           <div className="mh-sr-only" data-testid="stage-active-translation">
-            {visual.showTranslation ? activeLine?.translation || '' : ''}
+            {activeLine
+              ? visual.showTranslation
+                ? activeLine.translation || ''
+                : ''
+              : currentTrack?.artist || ''}
           </div>
           <div className="mh-sr-only" data-testid="stage-next-lyric">
-            {nextLine?.text || ''}
+            {nextLine?.text || (instrumental ? currentTrack?.artist || '' : '')}
           </div>
 
           {/* Background particle toggle now lives in Settings → 3D 空间 → 背景粒子特效, keeping the stage chrome clean. */}
@@ -207,7 +214,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             visual.startidePreset !== 'orbit_ring' && (
             <div
               data-stage-ui="true"
-              className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+              className={`mh-stage-cover-replace-pill mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
               style={{
                 position: 'absolute',
                 right: '11%',
@@ -229,6 +236,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         /* MODE B1: Non-WebGL (Silk / Darkroom / Clean Photo) — LARGE RIGHT-SIDE ALBUM COVER + VINYL + LEFT SCROLLING LYRICS */
         <div
           data-stage-ui="true"
+          className="mh-stage-vinyl-grid"
           style={{
             width: '100%',
             maxWidth: 'min(1560px, 92vw)',
@@ -250,9 +258,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               WebkitMaskImage: 'linear-gradient(transparent 0%, #000 18%, #000 82%, transparent 100%)',
             }}
           >
-            {lyrics && lyrics.lines.length > 0 ? (
+            {effectiveLines.length > 0 ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-                {lyrics.lines.map((line, i) => {
+                {effectiveLines.map((line, i) => {
                   const isActive = i === activeIdx;
                   return (
                     <div
@@ -306,8 +314,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 <div data-testid="stage-active-lyric" className="mh-lyric-core" style={{ fontSize: 34 }}>
                   {currentTrack?.title || 'Aurune'}
                 </div>
-                <div className="mh-lyric-sub" style={{ fontSize: 15, marginTop: 10 }}>
-                  {currentTrack ? `${currentTrack.artist} · ${currentTrack.album}` : '暂无同步歌词'}
+                <div className="mh-lyric-sub" style={{ fontSize: 16, marginTop: 10, opacity: 0.82 }}>
+                  {currentTrack?.artist || '暂无同步歌词'}
                 </div>
               </div>
             )}
@@ -497,23 +505,25 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               </div>
             )}
           </div>
-          {visual.showNextLine && (
+          {(visual.showNextLine || instrumental) && (
             <div
               data-testid="stage-next-lyric"
               className="mh-lyric-sub"
               style={{
                 cursor: 'default',
-                fontSize: Math.max(15, Math.min(21, visual.lyricSize * 0.32)),
-                opacity: 0.7,
+                fontSize: Math.max(15, Math.min(22, visual.lyricSize * 0.34)),
+                opacity: instrumental ? 0.82 : 0.7,
                 marginTop: 6,
                 minHeight: 26,
               }}
             >
               {nextLine
                 ? nextLine.text
-                : !lyrics?.lines.length && currentTrack
-                  ? `${currentTrack.artist}  ·  ${currentTrack.album}`
-                  : ''}
+                : instrumental && currentTrack
+                  ? currentTrack.artist || ''
+                  : !lyrics?.lines.length && currentTrack
+                    ? currentTrack.artist || ''
+                    : ''}
             </div>
           )}
         </div>
@@ -566,7 +576,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             <div style={{ position: 'relative' }}>
               <button
                 data-testid="stage-preset-picker-btn"
-                className={`mh-btn mh-btn-ghost ${presetMenuOpen ? 'mh-btn-active' : ''}`}
+                className={`mh-btn ${presetMenuOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
                 style={{ padding: '4px 10px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
                 onClick={() => {
                   setPresetMenuOpen(!presetMenuOpen);
@@ -664,8 +674,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         {/* 3. Layout Switcher (Panoramic Lyrics vs Vinyl View) */}
         <button
           data-testid="stage-layout-toggle"
-          className={`mh-btn mh-btn-ghost ${visual.stageLayout === 'vinyl' ? 'mh-btn-active' : ''}`}
-          style={{ padding: '4px 10px', fontSize: 12 }}
+          className={`mh-btn ${visual.stageLayout === 'vinyl' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ padding: '4px 10px', fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 }}
           onClick={() =>
             void updateVisualSettings({
               stageLayout: visual.stageLayout === 'panoramic' ? 'vinyl' : 'panoramic',
@@ -681,7 +691,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         <div style={{ position: 'relative' }}>
           <button
             data-testid="stage-import-image-btn"
-            className={`mh-btn mh-btn-ghost ${importMenuOpen ? 'mh-btn-active' : ''}`}
+            className={`mh-btn ${importMenuOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
             style={{ padding: '4px 10px', fontSize: 12 }}
             onClick={() => {
               setImportMenuOpen(!importMenuOpen);

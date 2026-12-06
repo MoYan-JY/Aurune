@@ -506,6 +506,7 @@ export class ProviderGateway {
         title: track.title,
         artist: track.artist,
         album: track.album,
+        durationMs: track.durationMs,
       });
       if (res.url && res.playability === 'playable') {
         this.cooldowns.recordSuccess(providerId);

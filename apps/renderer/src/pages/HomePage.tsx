@@ -420,6 +420,7 @@ export const HomePage: React.FC = () => {
       >
         {/* Slim Segmented Tab Header Row */}
         <div
+          className="mh-home-tab-bar"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -429,7 +430,7 @@ export const HomePage: React.FC = () => {
             marginBottom: 'clamp(14px, 1.1vw, 18px)',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 'clamp(22px, 2vw, 34px)' }}>
+          <div className="mh-home-tab-list" style={{ display: 'flex', alignItems: 'center', gap: 'clamp(22px, 2vw, 34px)' }}>
             {galleryTabs.map((tab) => {
               const active = activeTab === tab.id;
               return (

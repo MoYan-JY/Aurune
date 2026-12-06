@@ -1,0 +1,786 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+// Exhaustive All-Buttons & All-Features E2E Suite for Aurune Android (Phone Portrait, Phone Landscape, Tablet Landscape)
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { chromium } from 'playwright';
+
+const ANDROID_WWW_DIR = path.resolve('apps/android/www');
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.wav': 'audio/wav',
+  '.mp4': 'video/mp4',
+  '.lrc': 'text/plain; charset=utf-8',
+};
+
+function startStaticServer(rootDir) {
+  return new Promise((resolve) => {
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      let rel = decodeURIComponent(reqUrl.pathname);
+      if (rel === '/' || rel === '') rel = '/index.html';
+      const filePath = path.join(rootDir, rel);
+      if (!filePath.startsWith(rootDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        res.writeHead(404);
+        res.end('Not found');
+        return;
+      }
+      const stat = fs.statSync(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, {
+        'Content-Type': MIME[ext] || 'application/octet-stream',
+        'Content-Length': String(stat.size),
+        'Accept-Ranges': 'bytes',
+      });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, url: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+async function launchChromiumBrowser() {
+  const launchOpts = {
+    headless: true,
+    args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--enable-webgl', '--enable-unsafe-swiftshader'],
+  };
+  try {
+    return await chromium.launch(launchOpts);
+  } catch {
+    try {
+      return await chromium.launch({ ...launchOpts, channel: 'msedge' });
+    } catch {
+      return await chromium.launch({ ...launchOpts, channel: 'chrome' });
+    }
+  }
+}
+
+function createFullAndroidMockScript() {
+  return () => {
+    window.__nativeCalls = [];
+    const rec = (name, arg) => window.__nativeCalls.push({ name, arg });
+    // Tiny valid 1x1 PNG base64 for mocked QR images
+    const DUMMY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+    window.Capacitor = {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        AuruneMedia: {
+          startForegroundPlayback: async (o) => { rec('media.start', o?.title); return { active: true }; },
+          updateMetadata: async (o) => { rec('media.meta', o?.title); },
+          stopForegroundPlayback: async () => { rec('media.stop'); },
+          addListener: async () => ({ remove: async () => undefined }),
+        },
+        AuruneLibrary: {
+          requestAudioPermission: async () => { rec('lib.perm'); return { granted: true }; },
+          scanMediaStore: async () => {
+            rec('lib.scan');
+            return { tracks: [], streamBaseUrl: 'http://127.0.0.1:49999', capabilityToken: 'tok' };
+          },
+          pickSafAudioFiles: async () => { rec('lib.saf'); return { tracks: [] }; },
+          readSiblingLyric: async () => ({ found: false }),
+        },
+        AuruneNetVault: {
+          nativeFetch: async (req) => {
+            rec('net.fetch', req?.url);
+            const u = String(req?.url || '');
+            if (u.includes('/api/login/qrcode/unikey')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ code: 200, unikey: 'ne_mock_key_01' }) };
+            }
+            if (u.includes('/api/login/qrcode/client/login')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ code: 801, message: '等待扫码' }) };
+            }
+            if (u.includes('r_register_dev')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ status: 1, data: { dfid: 'mock_dfid' } }) };
+            }
+            if (u.includes('/v2/qrcode')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ status: 1, data: { qrcode: 'kg_mock_key', qrcode_img: `data:image/png;base64,${DUMMY_PNG}` } }) };
+            }
+            if (u.includes('get_userinfo_qrcode')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ status: 1, data: { status: 1 } }) };
+            }
+            if (u.includes('oauth/get_qrcode')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ data: { token: 'qs_mock_tok', qrcode: DUMMY_PNG } }) };
+            }
+            if (u.includes('oauth/check_qrcode')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ data: { status: 'new' } }) };
+            }
+            if (u.includes('ip2city')) {
+              return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: JSON.stringify({ city: '青岛' }) };
+            }
+            return { status: 200, ok: true, headers: {}, setCookies: [], bodyText: '{}' };
+          },
+          fetchImageBase64: async (opt) => {
+            rec('net.fetchImage', opt?.url);
+            return { ok: true, mimeType: 'image/png', base64: DUMMY_PNG };
+          },
+          getAudioProxyConfig: async () => {
+            rec('net.audioProxyConfig');
+            return { baseUrl: 'http://127.0.0.1:49998', token: 'mock_audio_tok' };
+          },
+          openIsolatedLogin: async (o) => {
+            rec('net.isolatedLogin', { provider: o?.provider, loginUrl: o?.loginUrl });
+            return { loggedIn: false, cancelled: true };
+          },
+          saveCredential: async (o) => { rec('net.saveCred', o?.provider); return { saved: true, ok: true }; },
+          getCredential: async () => ({ exists: false, cookieHeader: '', metaJson: '' }),
+          clearCredential: async (o) => { rec('net.clearCred', o?.provider); return { cleared: true }; },
+        },
+        AuruneOverlay: {
+          getSafeAreaInsets: async () => ({ top: 12, bottom: 16, left: 0, right: 0 }),
+          checkOverlayPermission: async () => ({ granted: true }),
+          requestOverlayPermission: async () => ({ granted: true }),
+          toggleFloatingLyrics: async (o) => {
+            rec('overlay.toggleLyrics', o);
+            return { open: Boolean(o?.open), locked: Boolean(o?.locked ?? true) };
+          },
+          setFloatingLyricsLocked: async (o) => {
+            rec('overlay.lockLyrics', o?.locked);
+            return { locked: Boolean(o?.locked) };
+          },
+          updateFloatingLyrics: async () => undefined,
+          updateAppWidget: async () => undefined,
+        },
+        AuruneUpdater: {
+          getFlavorInfo: async () => ({ flavor: 'direct', versionName: '1.2.0-beta.0', versionCode: 10200, abi: 'arm64-v8a' }),
+          confirmWebPatchHealthy: async () => ({ ok: true }),
+          cancelDownload: async () => ({ ok: true }),
+          addListener: async () => ({ remove: async () => undefined }),
+          checkUpdate: async () => {
+            rec('updater.check');
+            await new Promise((r) => setTimeout(r, 260));
+            return {
+              status: 'available',
+              currentVersion: '1.2.0-beta.0',
+              currentVersionCode: 10200,
+              availableVersion: '1.2.1-beta.0',
+              availableVersionCode: 10201,
+              displayVersion: 'Beta v1.2.1',
+              highlights: ['增量热更验证：仅更新变动文件'],
+              flavor: 'direct',
+              updateMode: 'delta_patch',
+              patchFileName: 'Aurune-Android-Beta-v1.2.1-web-patch.zip',
+              patchSize: 420000,
+              patchSha256: 'a'.repeat(64),
+              patchUrls: ['http://127.0.0.1:18899/Aurune-Android-Beta-v1.2.1-web-patch.zip'],
+              patchFileCount: 8,
+              apkFileName: 'Aurune-Android-Beta-v1.2.1-direct-arm64-v8a.apk',
+              apkUrl: 'http://127.0.0.1:18899/Aurune-Android-Beta-v1.2.1-direct-arm64-v8a.apk',
+              apkSha256: 'b'.repeat(64),
+              apkSize: 12000000,
+            };
+          },
+          downloadAndStageWebPatch: async (o) => {
+            rec('updater.stagePatch', o?.fileName);
+            return { ok: true, stagedPath: '/data/files/web-bundles/v10101', changedFiles: 2, unchangedFiles: 6, removedFiles: 1 };
+          },
+          applyStagedWebPatch: async (o) => {
+            rec('updater.applyPatch', o?.version);
+            return { ok: true, appliedPath: o?.stagedPath, version: o?.version, versionCode: o?.versionCode };
+          },
+          downloadAndVerifyApk: async () => ({ ok: true, filePath: '/cache/a.apk' }),
+          installVerifiedApk: async () => ({ ok: true }),
+          openStorePage: async () => ({ ok: true }),
+        },
+        AuruneSystem: {
+          hapticFeedback: async (o) => { rec('sys.haptic', o?.style); },
+          setKeepScreenOn: async () => undefined,
+          getDeviceHealth: async () => ({ batteryPercent: 88, lowPowerMode: false, thermalStatus: 0 }),
+          saveToGallery: async (o) => { rec('sys.saveGallery', o?.fileName); return { saved: true, uri: 'content://media/1' }; },
+          shareMedia: async () => ({ shared: true }),
+          addListener: async () => ({ remove: async () => undefined }),
+        },
+      },
+    };
+  };
+}
+
+const checks = [];
+function pass(label) {
+  checks.push(label);
+  console.log(`  ✓ ${label}`);
+}
+
+async function clickVisible(page, selector, label) {
+  const loc = page.locator(selector).first();
+  await loc.waitFor({ state: 'visible', timeout: 8000 });
+  await loc.scrollIntoViewIfNeeded();
+  await loc.click();
+  await page.waitForTimeout(180);
+  pass(label);
+}
+
+async function run() {
+  assert.ok(fs.existsSync(path.join(ANDROID_WWW_DIR, 'index.html')), 'Build Android web bundle first');
+  const { server, url } = await startStaticServer(ANDROID_WWW_DIR);
+  const browser = await launchChromiumBrowser();
+  const consoleErrors = [];
+  const pageErrors = [];
+
+  try {
+    // =========================================================================
+    // PART 1: PORTRAIT PHONE (390x844) — EVERY SINGLE BUTTON & FEATURE
+    // =========================================================================
+    console.log('\n=== PART 1: Phone Portrait (390x844) Exhaustive All-Buttons Walkthrough ===');
+    const ctx = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 2,
+    });
+    const page = await ctx.newPage();
+    await page.addInitScript(createFullAndroidMockScript());
+    page.on('console', (m) => {
+      if (m.type() === 'error') {
+        const txt = m.text();
+        // Ignore expected external weather network errors in offline headless Chromium
+        if (!/Failed to load resource|net::ERR_|wttr\.in|open-meteo/i.test(txt)) {
+          consoleErrors.push(`[portrait] ${txt}`);
+        }
+      }
+    });
+    page.on('pageerror', (e) => pageErrors.push(`[portrait] ${e.message}`));
+
+    await page.goto(url, { waitUntil: 'networkidle' });
+    await page.waitForSelector('[data-testid="mobile-bottom-nav"]', { state: 'visible', timeout: 15000 });
+    await page.waitForTimeout(600);
+
+    // 1.1 HomePage: Weather widget + Wrapped Modal + Gallery Tabs + Hero Buttons
+    if (await page.locator('[data-testid="home-weather-refresh-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="home-weather-refresh-btn"]', 'Home: Weather Refresh button');
+    }
+    if (await page.locator('[data-testid="home-weather-city-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="home-weather-city-btn"]', 'Home: Weather City edit button');
+      if (await page.locator('[data-testid="home-weather-city-input"]').isVisible()) {
+        await page.fill('[data-testid="home-weather-city-input"]', '青岛');
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(200);
+        pass('Home: Weather City input submit');
+      }
+    }
+
+    // Open Harbor Wrapped Modal -> click copy & save -> close
+    await clickVisible(page, '[data-testid="open-wrapped-btn"]', 'Home: Open Harbor Wrapped modal');
+    await page.waitForSelector('[data-testid="harbor-wrapped-modal"]', { state: 'visible', timeout: 6000 });
+    if (await page.locator('[data-testid="wrapped-save-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="wrapped-save-btn"]', 'Wrapped: Save poster PNG button');
+    }
+    await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await page.waitForTimeout(250);
+    assert.equal(await page.locator('[data-testid="harbor-wrapped-modal"]').isVisible(), false, 'Wrapped modal should close on back');
+    pass('Wrapped: Closed cleanly via Android back');
+
+    // Home Gallery Tabs
+    const homeTabs = page.locator('[data-testid^="home-gallery-tab-"]');
+    const tabCount = await homeTabs.count();
+    assert.ok(tabCount >= 3, `Expected >=3 home gallery tabs, got ${tabCount}`);
+    for (let i = 0; i < tabCount; i++) {
+      const t = homeTabs.nth(i);
+      const txt = (await t.textContent())?.trim() || `tab-${i}`;
+      await t.click();
+      await page.waitForTimeout(160);
+      pass(`Home: Gallery tab "${txt}"`);
+    }
+    // Return to first tab ("最近播放") and play first card
+    await homeTabs.first().click();
+    await page.waitForTimeout(200);
+    const firstCard = page.locator('[data-testid^="home-gallery-card-"]').first();
+    if (await firstCard.isVisible()) {
+      await firstCard.click();
+      await page.waitForTimeout(300);
+      pass('Home: Clicked gallery track card to play');
+    }
+
+    // 1.2 PlayerBar: Transport + Translation + Favorite + Stem + Soundscape + Immersive + Queue
+    await clickVisible(page, '[data-testid="btn-play-toggle"]', 'PlayerBar: Play/Pause toggle');
+    await clickVisible(page, '[data-testid="btn-next"]', 'PlayerBar: Next track');
+    await clickVisible(page, '[data-testid="btn-prev"]', 'PlayerBar: Previous track');
+    await clickVisible(page, '[data-testid="btn-toggle-translation"]', 'PlayerBar: Translation toggle');
+    await clickVisible(page, '[data-testid="btn-toggle-favorite"]', 'PlayerBar: Favorite heart toggle');
+
+    // StemMixerPopover
+    await clickVisible(page, '[data-testid="btn-toggle-stem-mixer"]', 'PlayerBar: Open StemMixerPopover');
+    await page.waitForSelector('[data-testid="stem-mixer-popover"]', { state: 'visible' });
+    await clickVisible(page, '[data-testid="stem-enable-toggle"]', 'StemMixer: Enable toggle');
+    await clickVisible(page, '[data-testid="stem-close-btn"]', 'StemMixer: Close button');
+
+    // SoundscapePopover
+    await clickVisible(page, '[data-testid="btn-toggle-soundscape"]', 'PlayerBar: Open SoundscapePopover');
+    await page.waitForSelector('[data-testid="soundscape-popover"]', { state: 'visible' });
+    if (await page.locator('[data-testid="soundscape-weather-rec-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="soundscape-weather-rec-btn"]', 'Soundscape: Weather recommendation');
+    }
+    if (await page.locator('[data-testid="soundscape-reset-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="soundscape-reset-btn"]', 'Soundscape: Reset button');
+    }
+    await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await page.waitForTimeout(200);
+    pass('Soundscape: Closed via back');
+
+    // ImmersiveAudioPopover + Aurune Acoustic Engine v2 (AAE-2) Master FX
+    await clickVisible(page, '[data-testid="btn-toggle-immersive-audio"]', 'PlayerBar: Open ImmersiveAudioPopover');
+    await page.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'visible' });
+    await page.waitForSelector('[data-testid="master-fx-section"]', { state: 'visible' });
+    for (const [presetId, expectedLabel] of [
+      ['aurune_dome_atmos', 'Aurune 穹顶全景'],
+      ['aurune_harman_lab', 'Aurune 哈曼参考'],
+      ['aurune_stage_x', 'Aurune 巨场影院 X'],
+      ['aurune_viper_pro', 'Aurune 毒蛇母带'],
+      ['aurune_midnight_ref', 'Aurune 极夜监听'],
+      ['aurune_speaker_max', 'Aurune 澎湃外放'],
+    ]) {
+      await clickVisible(page, `[data-testid="master-fx-preset-${presetId}"]`, `AAE-2: Select preset ${presetId}`);
+      const badgeText = (await page.locator('[data-testid="master-fx-active-badge"]').textContent())?.trim();
+      assert.equal(badgeText, expectedLabel, `Expected AAE-2 badge "${expectedLabel}", got "${badgeText}"`);
+    }
+    await clickVisible(page, '[data-testid="master-fx-open-lab-btn"]', 'AAE-2: Open Acoustic Lab modal');
+    await page.waitForSelector('[data-testid="acoustic-lab-modal"]', { state: 'visible' });
+    const abBoxBefore = await page.locator('[data-testid="acoustic-lab-ab-btn"]').boundingBox();
+    await clickVisible(page, '[data-testid="acoustic-lab-ab-btn"]', 'AcousticLab: Toggle Equal-Loudness A/B');
+    const abBoxToggled = await page.locator('[data-testid="acoustic-lab-ab-btn"]').boundingBox();
+    assert.ok(abBoxBefore && abBoxToggled, 'A/B toggle button must have valid bounding box');
+    assert.ok(
+      Math.abs(abBoxBefore.x - abBoxToggled.x) <= 0.5 &&
+        Math.abs(abBoxBefore.y - abBoxToggled.y) <= 0.5 &&
+        Math.abs(abBoxBefore.width - abBoxToggled.width) <= 0.5 &&
+        Math.abs(abBoxBefore.height - abBoxToggled.height) <= 0.5,
+      `AcousticLab A/B button shifted/wrapped on toggle! before=${JSON.stringify(abBoxBefore)}, after=${JSON.stringify(abBoxToggled)}`
+    );
+    await clickVisible(page, '[data-testid="acoustic-lab-ab-btn"]', 'AcousticLab: Restore A/B active');
+    await clickVisible(page, '[data-testid="acoustic-lab-tab-device_autoeq"]', 'AcousticLab: Open Devices & AutoEQ tab');
+    await clickVisible(page, '[data-testid="acoustic-lab-device-in_ear"]', 'AcousticLab: Select In-Ear DDC');
+    await clickVisible(page, '[data-testid="acoustic-lab-close-btn"]', 'AcousticLab: Close modal');
+    await page.waitForSelector('[data-testid="acoustic-lab-modal"]', { state: 'hidden' });
+    await clickVisible(page, '[data-testid="btn-toggle-immersive-audio"]', 'PlayerBar: Re-open ImmersiveAudioPopover');
+    await page.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'visible' });
+    await clickVisible(page, '[data-testid="master-fx-toggle-finetune"]', 'SoundCraft: Expand fine-tune sliders');
+    await page.waitForSelector('[data-testid="master-fx-finetune-sliders"]', { state: 'visible' });
+    await page.locator('[data-testid="master-fx-slider-bassBoost"]').evaluate((el) => {
+      const input = el;
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, '0.68');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await page.waitForTimeout(120);
+    pass('SoundCraft: Adjusted bassBoost harmonic exciter slider');
+    await clickVisible(page, '[data-testid="master-fx-toggle-finetune"]', 'SoundCraft: Collapse fine-tune sliders');
+    await clickVisible(page, '[data-testid="master-fx-reset-btn"]', 'SoundCraft: Reset to bypass');
+    assert.equal(
+      (await page.locator('[data-testid="master-fx-active-badge"]').textContent())?.trim(),
+      '原声直通',
+      'SoundCraft badge should reset to 原声直通'
+    );
+    await clickVisible(page, '[data-testid="btn-toggle-binaural"]', 'Immersive: Toggle 3D Binaural');
+    await clickVisible(page, '[data-testid="btn-toggle-chorus-expander"]', 'Immersive: Toggle Chorus Expander');
+    if (await page.locator('[data-testid="toggle-harmonic-foley"]').isVisible()) {
+      await clickVisible(page, '[data-testid="toggle-harmonic-foley"]', 'Immersive: Toggle Harmonic Foley');
+    }
+    if (await page.locator('[data-testid="toggle-sleep-breath-478"]').isVisible()) {
+      await clickVisible(page, '[data-testid="toggle-sleep-breath-478"]', 'Immersive: Toggle 4-7-8 Sleep Breath');
+    }
+    await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await page.waitForTimeout(200);
+    pass('Immersive: Closed via back');
+
+    // QueueDrawer
+    await clickVisible(page, '[data-testid="btn-toggle-queue"]', 'PlayerBar: Open QueueDrawer');
+    await page.waitForSelector('[data-testid="queue-drawer"]', { state: 'visible' });
+    await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await page.waitForTimeout(200);
+    pass('QueueDrawer: Opened & closed cleanly');
+
+    // 1.3 LibraryPage: Search + Create Playlist + BatchEnrich + Diagnostics + Sync Covers + Navidrome + Album Modes
+    await clickVisible(page, '[data-testid="mobile-nav-library"]', 'BottomNav: Switch to Library');
+    await page.waitForSelector('[data-testid="library-page"]', { state: 'visible' });
+
+    await page.fill('[data-testid="library-search-input"]', '灯塔');
+    await page.waitForTimeout(220);
+    pass('Library: Search input typing');
+    await page.fill('[data-testid="library-search-input"]', '');
+    await page.waitForTimeout(220);
+
+    // Test track row actions: Play Next, Favorite, Song Notes Modal
+    if (await page.locator('[data-testid="btn-play-next-0"]').isVisible()) {
+      await clickVisible(page, '[data-testid="btn-play-next-0"]', 'Library: Track row Play Next');
+    }
+    if (await page.locator('[data-testid="track-row-0"] button[title="私密歌曲笔记"]').isVisible()) {
+      await clickVisible(page, '[data-testid="track-row-0"] button[title="私密歌曲笔记"]', 'Library: Open SongNotesModal');
+      await page.waitForSelector('[data-testid="song-notes-modal"]', { state: 'visible' });
+      await page.fill('[data-testid="song-note-input"]', '全按键测试笔记');
+      await clickVisible(page, '[data-testid="song-note-submit-btn"]', 'SongNotesModal: Submit note');
+      await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+      await page.waitForTimeout(200);
+      pass('SongNotesModal: Closed via back');
+    }
+
+    // Walk EVERY Library sub-tab (`lib-tab-*`)
+    const libTabs = page.locator('[data-testid^="lib-tab-"]');
+    const libTabCount = await libTabs.count();
+    for (let i = 0; i < libTabCount; i++) {
+      const lt = libTabs.nth(i);
+      const id = (await lt.getAttribute('data-testid')) || `lib-tab-${i}`;
+      await lt.scrollIntoViewIfNeeded();
+      await lt.click();
+      await page.waitForTimeout(200);
+      pass(`Library: Sub-tab ${id}`);
+      if (id === 'lib-tab-albums') {
+        if (await page.locator('[data-testid="album-mode-3d"]').isVisible()) {
+          await clickVisible(page, '[data-testid="album-mode-3d"]', 'Library/Albums: 3D Carousel mode');
+        }
+        if (await page.locator('[data-testid="album-mode-grid"]').isVisible()) {
+          await clickVisible(page, '[data-testid="album-mode-grid"]', 'Library/Albums: Grid mode');
+        }
+      }
+      if (id === 'lib-tab-playlists') {
+        if (await page.locator('[data-testid="new-playlist-input"]').isVisible()) {
+          await page.fill('[data-testid="new-playlist-input"]', '安卓实测歌单');
+          await clickVisible(page, '[data-testid="create-playlist-btn"]', 'Library/Playlists: Create custom playlist');
+        }
+      }
+      if (id === 'lib-tab-providers') {
+        if (await page.locator('[data-testid="provider-diagnostics-btn"]').isVisible()) {
+          await clickVisible(page, '[data-testid="provider-diagnostics-btn"]', 'Library/Providers: Run diagnostics');
+          await page.waitForSelector('[data-testid="provider-diagnostics-report"]', { state: 'visible', timeout: 8000 });
+          pass('Library/Providers: Diagnostics report rendered');
+        }
+        if (await page.locator('[data-testid="sync-all-providers-btn"]').isVisible()) {
+          await clickVisible(page, '[data-testid="sync-all-providers-btn"]', 'Library/Providers: Sync all button');
+        }
+        if (await page.locator('[data-testid="navidrome-card"]').isVisible()) {
+          pass('Library/Providers: Navidrome NAS card visible');
+        }
+      }
+    }
+
+    if (await page.locator('[data-testid="library-batch-enrich-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="library-batch-enrich-btn"]', 'Library: Open BatchEnrichModal');
+      await page.waitForSelector('[data-testid="batch-enrich-modal"]', { state: 'visible' });
+      if (await page.locator('[data-testid="batch-enrich-start-btn"]').isVisible()) {
+        await clickVisible(page, '[data-testid="batch-enrich-start-btn"]', 'BatchEnrichModal: Start enrich button');
+      }
+      await clickVisible(page, '[data-testid="batch-enrich-modal"] button[title="关闭窗口"]', 'BatchEnrichModal: Close button');
+    }
+
+    if (await page.locator('[data-testid="library-sync-all-covers-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="library-sync-all-covers-btn"]', 'Library: Sync all covers button');
+    }
+
+    // 1.4 3D StagePage: Enter Stage + Stage Toolbar + Stage Workbench Modal
+    await clickVisible(page, '[data-testid="mobile-nav-stage"]', 'BottomNav: Switch to 3D Stage');
+    await page.waitForSelector('[data-testid="stage-page"]', { state: 'visible' });
+    await page.waitForTimeout(700);
+    const hasStageHost = (await page.locator('[data-testid="startide-3d-stage"], canvas').count()) > 0;
+    assert.ok(hasStageHost, '3D Stage must render spatial stage host or WebGL2 canvas');
+    pass('Stage: 3D Stage mounted cleanly');
+
+    // Open Settings -> Stage Workbench
+    await clickVisible(page, '[data-testid="nav-scene-panel"]', 'Header: Open ScenePanel (Settings)');
+    await page.waitForSelector('[data-testid="scene-panel"]', { state: 'visible' });
+    await page.waitForTimeout(300);
+
+    // 1.5 ScenePanel: ALL 4 TABS & Controls
+    await clickVisible(page, '[data-testid="panel-tab-theme"]', 'Settings: Tab Theme');
+    if (await page.locator('[data-testid="theme-pick-background"]').isVisible()) {
+      pass('Settings/Theme: Pick background button visible');
+    }
+
+    await clickVisible(page, '[data-testid="panel-tab-visual"]', 'Settings: Tab Visual');
+    if (await page.locator('[data-testid="settings-particles-toggle"]').isVisible()) {
+      await clickVisible(page, '[data-testid="settings-particles-toggle"]', 'Settings/Visual: Particles toggle off');
+      await clickVisible(page, '[data-testid="settings-particles-toggle"]', 'Settings/Visual: Particles toggle on');
+    }
+
+    // Open StageWorkbenchModal from Visual tab
+    if (await page.locator('[data-testid="panel-open-workbench-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="panel-open-workbench-btn"]', 'Settings/Visual: Open StageWorkbenchModal');
+      await page.waitForSelector('[data-testid="stage-workbench-modal"]', { state: 'visible' });
+      await clickVisible(page, '[data-testid="workbench-arch-layered"]', 'Workbench: Switch to Layered architecture');
+      await clickVisible(page, '[data-testid="workbench-arch-preset"]', 'Workbench: Switch back to Preset architecture');
+      if (await page.locator('[data-testid="workbench-toggle-chorus"]').isVisible()) {
+        await clickVisible(page, '[data-testid="workbench-toggle-chorus"]', 'Workbench: Toggle chorus fx');
+      }
+      if (await page.locator('[data-testid="workbench-reset-tuning-btn"]').isVisible()) {
+        await clickVisible(page, '[data-testid="workbench-reset-tuning-btn"]', 'Workbench: Reset tuning');
+      }
+      await clickVisible(page, '[data-testid="workbench-close-btn"]', 'Workbench: Close button');
+      // Re-open ScenePanel for Audio & System tabs
+      await clickVisible(page, '[data-testid="nav-scene-panel"]', 'Header: Re-open ScenePanel');
+      await page.waitForSelector('[data-testid="scene-panel"]', { state: 'visible' });
+      await page.waitForTimeout(250);
+    }
+
+    await clickVisible(page, '[data-testid="panel-tab-audio"]', 'Settings: Tab Audio');
+    if (await page.locator('[data-testid="toggle-automix-v2"]').isVisible()) {
+      await clickVisible(page, '[data-testid="toggle-automix-v2"]', 'Settings/Audio: AutoMix 2.0 toggle');
+    }
+
+    await clickVisible(page, '[data-testid="panel-tab-system"]', 'Settings: Tab System');
+    await page.waitForSelector('[data-testid="android-host-card"]', { state: 'visible' });
+    await clickVisible(page, '[data-testid="android-floating-lyrics-btn"]', 'Settings/System: Toggle Android Floating Lyrics');
+    await clickVisible(page, '[data-testid="android-floating-lyrics-lock-btn"]', 'Settings/System: Lock/Unlock Floating Lyrics');
+    const checkBtn = page.locator('[data-testid="updater-check-btn"]');
+    await checkBtn.waitFor({ state: 'visible', timeout: 8000 });
+    await checkBtn.click();
+    // Immediately verify spinning loading icon renders upon click!
+    const spinner = page.locator('[data-testid="updater-check-spinner"]');
+    await spinner.waitFor({ state: 'visible', timeout: 2000 });
+    const hasSpinClass = await spinner.evaluate((el) => el.classList.contains('mh-spin'));
+    assert.equal(hasSpinClass, true, 'Update check spinner must have rotating .mh-spin class');
+    pass('Settings/System: Check Update button shows rotating loading spinner immediately on click');
+    await page.waitForSelector('[data-testid="update-modal"]', { state: 'visible', timeout: 6000 });
+    await page.waitForSelector('[data-testid="update-delta-badge"]', { state: 'visible' });
+    pass('UpdaterModal: Displays Ed25519 incremental delta_patch badge');
+    await clickVisible(page, '[data-testid="update-modal-download-btn"]', 'UpdaterModal: One-click incremental download & stage');
+    await page.waitForSelector('[data-testid="update-modal-install-btn"]', { state: 'visible', timeout: 6000 });
+    await clickVisible(page, '[data-testid="update-modal-install-btn"]', 'UpdaterModal: Apply staged incremental web patch');
+    await clickVisible(page, '[data-testid="update-modal-close-btn"]', 'UpdaterModal: Close modal');
+    if (await page.locator('[data-testid="toggle-oss-notices-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="toggle-oss-notices-btn"]', 'Settings/System: Expand GPL-3.0 OSS Notices');
+      await page.waitForSelector('[data-testid="open-source-notices-list"]', { state: 'visible' });
+    }
+    if (await page.locator('[data-testid="reset-onboarding-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="reset-onboarding-btn"]', 'Settings/System: Reset onboarding guides');
+    }
+    // Close Settings via back
+    await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await page.waitForTimeout(250);
+
+    // 1.6 AI Copilot Drawer
+    await clickVisible(page, '[data-testid="nav-ai-copilot"]', 'Header: Open AI Copilot Drawer');
+    await page.waitForSelector('[data-testid="ai-copilot-drawer"]', { state: 'visible' });
+    await page.fill('[data-testid="ai-prompt-input"]', '给我推荐适合深夜放松的音乐');
+    await clickVisible(page, '[data-testid="ai-submit-btn"]', 'AI Copilot: Submit offline AI-DJ prompt');
+    await page.waitForTimeout(350);
+    await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await page.waitForTimeout(250);
+    pass('AI Copilot: Closed via back');
+
+    // 1.7 MeCenterDrawer: Profile + Rescan Covers + ALL 4 PLATFORMS QR/Auth!
+    await clickVisible(page, '[data-testid="mobile-nav-me"]', 'BottomNav: Open Me Center Drawer');
+    await page.waitForSelector('[data-testid="me-panel"]', { state: 'visible' });
+    await page.fill('[data-testid="me-profile-nickname-input"]', 'MoYan全检');
+    await page.fill('[data-testid="me-profile-signature-input"]', '所有按键全检通过');
+    await clickVisible(page, '[data-testid="me-profile-save-btn"]', 'MeCenter: Save profile nickname & signature');
+
+    // Verify inner scroll container scrolls cleanly so all 4 providers are reachable!
+    const meScrollable = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid="me-panel"]');
+      const scrollDiv = panel?.querySelector('div[style*="overflow-y: auto"]') || panel?.querySelector('div[style*="overflowY"]');
+      if (!scrollDiv) return { ok: false, reason: 'no scroll container' };
+      scrollDiv.scrollTop = scrollDiv.scrollHeight;
+      return { ok: scrollDiv.scrollTop > 0, scrollTop: scrollDiv.scrollTop, scrollHeight: scrollDiv.scrollHeight, clientHeight: scrollDiv.clientHeight };
+    });
+    assert.ok(meScrollable.ok, `MeCenter scroll container must scroll on 390x844, got ${JSON.stringify(meScrollable)}`);
+    pass(`MeCenter: Inner scroll works (scrollTop=${Math.round(meScrollable.scrollTop)}px)`);
+
+    // Test ALL 4 platform login buttons in Me Center!
+    const loginBtns = page.locator('[data-testid="me-panel"] button:has-text("登录")');
+    const loginCount = await loginBtns.count();
+    assert.equal(loginCount, 4, `Expected 4 provider login buttons in MeCenter, got ${loginCount}`);
+
+    // NetEase (index 0) -> invokes zero-black-screen in-Activity IsolatedAuthDialog on music.163.com/#/login
+    await loginBtns.nth(0).scrollIntoViewIfNeeded();
+    await loginBtns.nth(0).click();
+    await page.waitForTimeout(300);
+    const neCall = await page.evaluate(() =>
+      window.__nativeCalls.find((c) => c.name === 'net.isolatedLogin' && c.arg?.provider === 'netease')
+    );
+    assert.ok(neCall && String(neCall.arg.loginUrl).includes('music.163.com/#/login'), `NetEase must open official music.163.com/#/login dialog, got ${JSON.stringify(neCall)}`);
+    pass('NetEase: Triggers zero-black-screen IsolatedAuthDialog on music.163.com/#/login');
+
+    // KuGou (index 1) -> QR modal + Refresh + Hardware Back closes ONLY QR modal (not MeCenter!)
+    await loginBtns.nth(1).scrollIntoViewIfNeeded();
+    await loginBtns.nth(1).click();
+    await page.waitForSelector('[data-testid="android-provider-qr-modal"][data-provider="kugou"]', { state: 'visible', timeout: 8000 });
+    await page.waitForSelector('[data-testid="android-qr-image"]', { state: 'visible', timeout: 8000 });
+    await clickVisible(page, '[data-testid="android-qr-refresh-btn"]', 'KuGou QR: Refresh button');
+    const qrBackHandled = await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    assert.equal(qrBackHandled, true, 'Android back must close open QR modal first');
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('[data-testid="android-provider-qr-modal"]').isVisible(), false, 'QR modal should be closed after Android back');
+    assert.equal(await page.locator('[data-testid="me-panel"]').isVisible(), true, 'MeCenterDrawer must stay open after QR back');
+    pass('KuGou QR: Hardware back closes QR modal cleanly keeping MeCenter open');
+
+    // QQ Music (index 2) -> invokes IsolatedAuthDialog with y.qq.com/n/ryqq/profile
+    await loginBtns.nth(2).scrollIntoViewIfNeeded();
+    await loginBtns.nth(2).click();
+    await page.waitForTimeout(300);
+    const qqCall = await page.evaluate(() =>
+      window.__nativeCalls.find((c) => c.name === 'net.isolatedLogin' && c.arg?.provider === 'qq')
+    );
+    assert.ok(qqCall && String(qqCall.arg.loginUrl).includes('y.qq.com/n/ryqq/profile'), `QQ must open y.qq.com/n/ryqq/profile, got ${JSON.stringify(qqCall)}`);
+    pass('QQ Music: Triggers IsolatedAuthDialog on y.qq.com/n/ryqq/profile');
+
+    // Qishui (index 3) -> QR modal + Refresh + Cancel
+    await loginBtns.nth(3).scrollIntoViewIfNeeded();
+    await loginBtns.nth(3).click();
+    await page.waitForSelector('[data-testid="android-provider-qr-modal"][data-provider="qishui"]', { state: 'visible', timeout: 8000 });
+    await page.waitForSelector('[data-testid="android-qr-image"]', { state: 'visible', timeout: 8000 });
+    await clickVisible(page, '[data-testid="android-qr-refresh-btn"]', 'Qishui QR: Refresh button');
+    await clickVisible(page, '[data-testid="android-qr-cancel-btn"]', 'Qishui QR: Cancel button');
+
+    // Verify native zero-CORS streaming cover proxy returns 127.0.0.1 /proxy-image URL!
+    const proxiedCover = await page.evaluate(async () => {
+      return window.meloharbor.toLocalMediaUrl('https://p3-luna.douyinpic.com/img/demo~c5_720x720.jpeg');
+    });
+    assert.ok(
+      String(proxiedCover).startsWith('http://127.0.0.1:49998/proxy-image?'),
+      `Remote cover must proxy via 127.0.0.1 /proxy-image on Android, got ${proxiedCover}`
+    );
+    pass('Cover Proxy: Remote cover resolves instantaneously via 127.0.0.1 disk-cached /proxy-image');
+
+    await ctx.close();
+
+    // =========================================================================
+    // PART 2: ANDROID TABLET LANDSCAPE (1280x800) — SAFE AREA & ZERO OVERFLOW
+    // =========================================================================
+    console.log('\n=== PART 2: Android Tablet Landscape (1280x800) Walkthrough ===');
+    const tabletCtx = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      isMobile: false,
+      hasTouch: true,
+      deviceScaleFactor: 2,
+    });
+    const tPage = await tabletCtx.newPage();
+    await tPage.addInitScript(createFullAndroidMockScript());
+    tPage.on('console', (m) => {
+      if (m.type() === 'error' && !/Failed to load resource|net::ERR_|wttr\.in|open-meteo/i.test(m.text())) {
+        consoleErrors.push(`[tablet-land] ${m.text()}`);
+      }
+    });
+    tPage.on('pageerror', (e) => pageErrors.push(`[tablet-land] ${e.message}`));
+
+    await tPage.goto(url, { waitUntil: 'networkidle' });
+    await tPage.waitForSelector('[data-testid="home-page"]', { state: 'visible', timeout: 15000 });
+    await tPage.waitForTimeout(500);
+    const tabletRuntime = await tPage.evaluate(() => document.documentElement.dataset.auruneRuntime);
+    assert.equal(tabletRuntime, 'android', 'Tablet Android must set data-aurune-runtime="android"');
+    const tabletOverflow = await tPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    assert.ok(tabletOverflow <= 2, `Tablet horizontal overflow: ${tabletOverflow}px`);
+    const landHeaderBox = await tPage.locator('[data-testid="app-header-bar"]').boundingBox();
+    assert.ok(landHeaderBox && landHeaderBox.y >= 28, `Tablet Landscape header must clear Android status bar (>=28px), got y=${landHeaderBox?.y}`);
+    assert.equal(await tPage.locator('[data-testid="nav-command-bar"]').isVisible(), false, 'Desktop Ctrl+K must be hidden on Android tablet');
+    pass(`Tablet Landscape: Status bar cleared (header.y=${Math.round(landHeaderBox.y)}px) & Ctrl+K hidden`);
+
+    // Open Me Center on Tablet -> click KuGou QR -> verify perfectly centered!
+    await clickVisible(tPage, '[data-testid="nav-me-center"]', 'Tablet: Open Me Center');
+    await tPage.waitForSelector('[data-testid="me-panel"]', { state: 'visible' });
+    const tLogins = tPage.locator('[data-testid="me-panel"] button:has-text("登录")');
+    await tLogins.nth(1).scrollIntoViewIfNeeded();
+    await tLogins.nth(1).click();
+    await tPage.waitForSelector('[data-testid="android-provider-qr-modal"][data-provider="kugou"]', { state: 'visible' });
+    const qrBox = await tPage.locator('[data-testid="android-qr-box"]').boundingBox();
+    assert.ok(qrBox && qrBox.x > 400 && qrBox.x + qrBox.width < 900, `Tablet KuGou QR must be horizontally centered, got ${JSON.stringify(qrBox)}`);
+    pass(`Tablet: KuGou QR perfectly centered (x=${Math.round(qrBox.x)}, w=${Math.round(qrBox.width)})`);
+    await clickVisible(tPage, '[data-testid="android-qr-cancel-btn"]', 'Tablet: Close KuGou QR cleanly');
+
+    await clickVisible(tPage, '[data-testid="nav-library"]', 'Tablet: Switch to Library');
+    await clickVisible(tPage, '[data-testid="nav-stage"]', 'Tablet: Switch to 3D Stage');
+    assert.equal(await tPage.locator('.mh-stage-desktop-hint').first().isVisible(), false, 'Desktop mouse hint (滚轮缩放) must be hidden on Android tablet');
+    pass('Tablet Landscape: 3D Stage hides desktop mouse hint');
+    await tabletCtx.close();
+
+    // =========================================================================
+    // PART 3: ANDROID TABLET PORTRAIT (800x1280) — HEADER, LIBRARY & STAGE CHECK
+    // =========================================================================
+    console.log('\n=== PART 3: Android Tablet Portrait (800x1280) Walkthrough ===');
+    const portTabCtx = await browser.newContext({
+      viewport: { width: 800, height: 1280 },
+      isMobile: false,
+      hasTouch: true,
+      deviceScaleFactor: 2,
+    });
+    const ptPage = await portTabCtx.newPage();
+    await ptPage.addInitScript(createFullAndroidMockScript());
+    ptPage.on('console', (m) => {
+      if (m.type() === 'error' && !/Failed to load resource|net::ERR_|wttr\.in|open-meteo/i.test(m.text())) {
+        consoleErrors.push(`[tablet-port] ${m.text()}`);
+      }
+    });
+    ptPage.on('pageerror', (e) => pageErrors.push(`[tablet-port] ${e.message}`));
+
+    await ptPage.goto(url, { waitUntil: 'networkidle' });
+    await ptPage.waitForSelector('[data-testid="home-page"]', { state: 'visible', timeout: 15000 });
+    await ptPage.waitForTimeout(500);
+
+    const ptHeaderBox = await ptPage.locator('[data-testid="app-header-bar"]').boundingBox();
+    assert.ok(ptHeaderBox && ptHeaderBox.y >= 28, `Portrait Tablet header must clear Android status bar (>=28px), got y=${ptHeaderBox?.y}`);
+    const wrappedBtns = await ptPage.evaluate(() => {
+      const btns = Array.from(document.querySelectorAll('[data-testid="app-header-bar"] button'));
+      return btns
+        .map((b) => ({ text: (b.textContent || '').trim(), h: Math.round(b.getBoundingClientRect().height), vis: b.getBoundingClientRect().width > 0 }))
+        .filter((x) => x.vis && x.h > 44);
+    });
+    assert.equal(wrappedBtns.length, 0, `Portrait Tablet header buttons must NOT wrap onto 2 lines: ${JSON.stringify(wrappedBtns)}`);
+    pass(`Tablet Portrait: Status bar cleared (header.y=${Math.round(ptHeaderBox.y)}px) & 0 wrapped header buttons`);
+
+    // Library on Portrait Tablet -> song titles must have generous full width (>=200px, zero 1-char truncation!)
+    await clickVisible(ptPage, '[data-testid="nav-library"]', 'Tablet Portrait: Switch to Library');
+    await ptPage.waitForSelector('[data-testid="library-page"]', { state: 'visible' });
+    await ptPage.waitForTimeout(300);
+    const ptTrackMetrics = await ptPage.evaluate(() => {
+      const row = document.querySelector('.mh-track-row-glow');
+      const titleCol = row?.querySelector('div:nth-child(2)');
+      return {
+        rowW: row ? Math.round(row.getBoundingClientRect().width) : 0,
+        titleW: titleCol ? Math.round(titleCol.getBoundingClientRect().width) : 0,
+      };
+    });
+    assert.ok(ptTrackMetrics.titleW >= 240, `Portrait Tablet song title width must be >=240px (no 1-char squeeze), got ${JSON.stringify(ptTrackMetrics)}`);
+    pass(`Tablet Portrait: Library track title width=${ptTrackMetrics.titleW}px (row=${ptTrackMetrics.rowW}px)`);
+
+    // 3D Stage on Portrait Tablet -> no desktop hint, no colliding right directory rail, aligned 全景歌词 pill border!
+    await clickVisible(ptPage, '[data-testid="nav-stage"]', 'Tablet Portrait: Switch to 3D Stage');
+    await ptPage.waitForSelector('[data-testid="stage-page"]', { state: 'visible' });
+    await ptPage.waitForTimeout(400);
+    assert.equal(await ptPage.locator('[data-testid="stage-directory-rail"]').isVisible(), false, 'Portrait Tablet must hide colliding stage-directory-rail');
+    assert.equal(await ptPage.locator('.mh-stage-desktop-hint').first().isVisible(), false, 'Portrait Tablet must hide desktop mouse hint');
+    await clickVisible(ptPage, '[data-testid="stage-layout-toggle"]', 'Tablet Portrait: Toggle Vinyl / 全景歌词');
+    await ptPage.waitForTimeout(250);
+    const pillAlign = await ptPage.evaluate(() => {
+      const bar = document.querySelector('.mh-stage-toolbar');
+      const btn = document.querySelector('[data-testid="stage-layout-toggle"]');
+      if (!bar || !btn) return null;
+      const br = bar.getBoundingClientRect();
+      const tr = btn.getBoundingClientRect();
+      const barCenterY = br.top + br.height / 2;
+      const btnCenterY = tr.top + tr.height / 2;
+      return {
+        dy: Math.abs(barCenterY - btnCenterY),
+        topGap: tr.top - br.top,
+        bottomGap: br.bottom - tr.bottom,
+        btnH: Math.round(tr.height),
+      };
+    });
+    assert.ok(pillAlign && pillAlign.dy <= 1.5 && pillAlign.topGap >= 2 && pillAlign.bottomGap >= 2, `Portrait Stage 全景歌词 border must stay vertically centered inside toolbar, got ${JSON.stringify(pillAlign)}`);
+    pass(`Tablet Portrait: 3D Stage uncluttered & 全景歌词 border aligned (dy=${pillAlign.dy.toFixed(1)}px)`);
+    await portTabCtx.close();
+
+    assert.equal(consoleErrors.length, 0, `Console errors:\n${consoleErrors.join('\n')}`);
+    assert.equal(pageErrors.length, 0, `Page errors:\n${pageErrors.join('\n')}`);
+
+    console.log(`\n✅ EXHAUSTIVE ALL-BUTTONS E2E PASSED! Total verified interactions: ${checks.length}, 0 console errors, 0 page errors!`);
+  } finally {
+    await browser.close();
+    server.close();
+  }
+}
+
+run().catch((err) => {
+  console.error('❌ EXHAUSTIVE ALL-BUTTONS E2E FAILED:', err);
+  process.exit(1);
+});

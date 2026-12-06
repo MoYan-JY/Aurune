@@ -28,6 +28,12 @@ textarea {
   font-family: inherit;
 }
 
+input,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 /* Thin Black-Gold Scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
@@ -606,6 +612,9 @@ input[type='range'].mh-slider::-webkit-slider-thumb:hover {
 }
 
 .mh-spin {
+  display: inline-block;
+  flex-shrink: 0;
+  transform-origin: center center;
   animation: mh-spin 900ms linear infinite;
 }
 

@@ -1,0 +1,175 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
+package com.meloharbor.aurune.system
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Environment
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.provider.MediaStore
+import android.util.Base64
+import android.view.WindowManager
+import com.getcapacitor.JSObject
+import com.getcapacitor.Plugin
+import com.getcapacitor.PluginCall
+import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.CapacitorPlugin
+
+/**
+ * AuruneSystemPlugin:
+ * - Tactile Haptics (VibrationEffect)
+ * - Screen WakeLock (FLAG_KEEP_SCREEN_ON) for desk-stand / lyrics stage mode
+ * - Thermal & Battery health monitoring for MobileQualityGovernor auto-downgrade
+ * - Save lyric posters & exported videos directly to system MediaStore Gallery + native share sheet
+ */
+@CapacitorPlugin(name = "AuruneSystem")
+class AuruneSystemPlugin : Plugin() {
+
+    private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+
+    override fun load() {
+        super.load()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                notifyListeners("thermalChanged", JSObject().put("thermalStatus", status))
+            }
+            thermalListener = listener
+            runCatching { pm.addThermalStatusListener(listener) }
+        }
+    }
+
+    override fun handleOnDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            thermalListener?.let { listener ->
+                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                runCatching { pm.removeThermalStatusListener(listener) }
+            }
+        }
+        thermalListener = null
+        super.handleOnDestroy()
+    }
+
+    @PluginMethod
+    fun hapticFeedback(call: PluginCall) {
+        val style = call.getString("style") ?: "light"
+        val durationMs = when (style) {
+            "heavy" -> 35L
+            "medium" -> 20L
+            else -> 10L
+        }
+        val amplitude = when (style) {
+            "heavy" -> 220
+            "medium" -> 140
+            else -> 80
+        }
+        runCatching {
+            val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+            }
+            if (vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createOneShot(durationMs, amplitude))
+            }
+        }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun setKeepScreenOn(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        activity?.runOnUiThread {
+            if (enabled) {
+                activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+        call.resolve(JSObject().put("enabled", enabled))
+    }
+
+    @PluginMethod
+    fun getDeviceHealth(call: PluginCall) {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+        val lowPower = pm.isPowerSaveMode
+        val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) pm.currentThermalStatus else 0
+
+        call.resolve(
+            JSObject()
+                .put("batteryPercent", batteryPct)
+                .put("lowPowerMode", lowPower)
+                .put("thermalStatus", thermal)
+        )
+    }
+
+    @PluginMethod
+    fun saveToGallery(call: PluginCall) {
+        val b64 = call.getString("base64Data").orEmpty()
+        val mime = call.getString("mimeType") ?: "image/png"
+        val fileName = call.getString("fileName") ?: "aurune-export.png"
+        if (b64.isBlank()) {
+            call.resolve(JSObject().put("saved", false))
+            return
+        }
+        try {
+            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val isVideo = mime.startsWith("video/")
+            val collection = if (isVideo) {
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            } else {
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+            }
+            val relativeDir = if (isVideo) {
+                "${Environment.DIRECTORY_MOVIES}/Aurune"
+            } else {
+                "${Environment.DIRECTORY_PICTURES}/Aurune"
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                }
+            }
+            val uri = context.contentResolver.insert(collection, values)
+            if (uri != null) {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                call.resolve(JSObject().put("saved", true).put("uri", uri.toString()))
+            } else {
+                call.resolve(JSObject().put("saved", false))
+            }
+        } catch (_: Throwable) {
+            call.resolve(JSObject().put("saved", false))
+        }
+    }
+
+    @PluginMethod
+    fun shareContent(call: PluginCall) {
+        val title = call.getString("title") ?: "Aurune"
+        val text = call.getString("text").orEmpty()
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            putExtra(Intent.EXTRA_TEXT, text)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val chooser = Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runCatching { context.startActivity(chooser); true }.getOrDefault(false)
+        call.resolve(JSObject().put("shared", ok))
+    }
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Aurune</string>
+    <string name="title_activity_main">Aurune</string>
+    <string name="title_isolated_auth">Aurune 音源账号授权</string>
+    <string name="package_name">com.meloharbor.aurune</string>
+    <string name="custom_url_scheme">aurune</string>
+    <string name="widget_name">Aurune 迷你播放条</string>
+    <string name="widget_description">快速控制 Aurune 播放与查看当前歌词</string>
+</resources>

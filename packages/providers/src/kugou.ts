@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import crypto from 'node:crypto';
+import { base64ToUtf8, md5Hex, utf8ToBase64 } from './crypto-compat.js';
 import type {
   ParsedLyrics,
   PlayabilityState,
@@ -94,7 +94,7 @@ export function parseKugouAuth(cred: ProviderCredential | null): KugouParsedAuth
 
   const uuid =
     extractCookieValue(cred.cookieHeader, 'kg_uuid') ||
-    crypto.createHash('md5').update(`mh-kg-${userId}`).digest('hex');
+    md5Hex(`mh-kg-${userId}`);
   const mid =
     extractCookieValue(cred.cookieHeader, 'kg_mid') ||
     BigInt(`0x${uuid}`).toString(10);
@@ -108,11 +108,7 @@ export function signKugouRegister(params: Record<string, string>): string {
     .map((v) => String(v ?? ''))
     .sort()
     .join('');
-  return crypto
-    .createHash('md5')
-    .update(`1014${vals}1014`)
-    .digest('hex')
-    .toLowerCase();
+  return md5Hex(`1014${vals}1014`).toLowerCase();
 }
 
 export function signKugouGateway(
@@ -124,11 +120,7 @@ export function signKugouGateway(
     .sort()
     .map((k) => `${k}=${params[k]}`)
     .join('');
-  return crypto
-    .createHash('md5')
-    .update(salt + sorted + body + salt)
-    .digest('hex')
-    .toLowerCase();
+  return md5Hex(salt + sorted + body + salt).toLowerCase();
 }
 
 async function ensureRegisteredDfid(auth: KugouParsedAuth): Promise<string> {
@@ -136,9 +128,9 @@ async function ensureRegisteredDfid(auth: KugouParsedAuth): Promise<string> {
   const cached = registeredDfidCache.get(auth.mid);
   if (cached) return cached;
   try {
-    const bodyB64 = Buffer.from(
+    const bodyB64 = utf8ToBase64(
       JSON.stringify({ mid: auth.mid, uuid: '', appid: '1014', userid: '0' })
-    ).toString('base64');
+    );
     const regParams: Record<string, string> = {
       mid: auth.mid,
       uuid: '',
@@ -871,7 +863,7 @@ export class KugouMusicProvider implements MusicProvider {
     const albumAudioId = String(meta?.albumAudioId ?? meta?.mixId ?? '0').replace(/[^\d]/g, '') || '0';
     const encodeAlbumAudioId = String(meta?.encodeAlbumAudioId ?? '');
     const auth = parseKugouAuth(cred);
-    const mid = auth?.mid || crypto.createHash('md5').update('meloharbor-kg').digest('hex');
+    const mid = auth?.mid || md5Hex('meloharbor-kg');
     const dfid = auth?.dfid || '-';
 
     // 1. Primary official KuGou App tracker stream API (v5/url with required `quality`, `pidversion`, `free_part`, `album_audio_id`!)
@@ -897,10 +889,9 @@ export class KugouMusicProvider implements MusicProvider {
 
       for (const cand of candidates) {
         try {
-          const keyStr = crypto
-            .createHash('md5')
-            .update(`${cand.targetHash}57ae12eb6890223e355ccfcb74edf70d${targetAppId}${auth.mid}${auth.userId}`)
-            .digest('hex');
+          const keyStr = md5Hex(
+            `${cand.targetHash}57ae12eb6890223e355ccfcb74edf70d${targetAppId}${auth.mid}${auth.userId}`
+          );
           const v5Res = await callKugouGateway<{
             url?: string[];
             backupUrl?: string[];
@@ -1112,9 +1103,7 @@ export class KugouMusicProvider implements MusicProvider {
               cred
             );
             if (dlRes.content) {
-              const decoded = Buffer.from(dlRes.content, 'base64')
-                .toString('utf8')
-                .replace(/^\uFEFF/, '');
+              const decoded = base64ToUtf8(dlRes.content).replace(/^\uFEFF/, '');
               if (decoded.trim()) {
                 return {
                   format: 'lrc',
@@ -1168,7 +1157,7 @@ export class KugouMusicProvider implements MusicProvider {
     const fallbackHash = candidateHashes[0] || nativeId;
     try {
       const auth = parseKugouAuth(cred);
-      const mid = auth?.mid || crypto.createHash('md5').update('meloharbor-kg').digest('hex');
+      const mid = auth?.mid || md5Hex('meloharbor-kg');
       const res = await fetchKugouJson<{
         status?: number;
         data?: { lyrics?: string };

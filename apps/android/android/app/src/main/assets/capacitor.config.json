@@ -1,0 +1,17 @@
+{
+	"appId": "com.meloharbor.aurune",
+	"appName": "Aurune",
+	"webDir": "www",
+	"server": {
+		"androidScheme": "https",
+		"cleartext": false
+	},
+	"android": {
+		"allowMixedContent": false,
+		"captureInput": false,
+		"webContentsDebuggingEnabled": false,
+		"backgroundColor": "#07080b",
+		"minWebViewVersion": 90
+	},
+	"plugins": {}
+}

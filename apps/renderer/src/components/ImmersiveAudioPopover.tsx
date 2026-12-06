@@ -2,14 +2,20 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useMemo, useRef, useState } from 'react';
-import { Headphones, Radio, Sparkles, Waves, X } from 'lucide-react';
+import { Headphones, Radio, RotateCcw, Sliders, Sparkles, Trash2, Upload, Waves, X } from 'lucide-react';
 import {
+  buildMasterFxFromPreset,
   computeBinauralStemPositions,
   computeChorusExpansionParams,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_MASTER_FX_SETTINGS,
+  MASTER_FX_PRESETS,
+  normalizeMasterFxPresetId,
   type AcousticChamberId,
   type BinauralPresetId,
   type ImmersiveAudioSettings,
+  type MasterAudioFxSettings,
+  type MasterFxPresetId,
   type RitualStartMode,
   type SpatialStemKey,
 } from '@meloharbor/shared';
@@ -49,10 +55,12 @@ const STEM_NODES: Array<{ key: SpatialStemKey; label: string; color: string }> =
 export const ImmersiveAudioPopover: React.FC = () => {
   const open = usePlayerStore((s) => s.immersivePopoverOpen);
   const setOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
+  const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
   const audio = usePlayerStore((s) => s.settings.audio);
   const isChorusActive = usePlayerStore((s) => s.isChorusActive);
   const hifiEnabled = Boolean(audio.hifi?.enabled);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
+  const pushToast = usePlayerStore((s) => s.pushToast);
 
   const def = DEFAULT_APP_SETTINGS.audio.immersive!;
   const imm: ImmersiveAudioSettings = {
@@ -62,9 +70,90 @@ export const ImmersiveAudioPopover: React.FC = () => {
     ritual: { ...def.ritual, ...(audio.immersive?.ritual ?? {}) },
   };
 
+  const masterFx: MasterAudioFxSettings = {
+    ...DEFAULT_MASTER_FX_SETTINGS,
+    ...(audio.masterFx ?? {}),
+  };
+
   const radarRef = useRef<HTMLDivElement | null>(null);
+  const irFileInputRef = useRef<HTMLInputElement | null>(null);
   const [draggingStem, setDraggingStem] = useState<SpatialStemKey | null>(null);
   const [surfacedHeld, setSurfacedHeld] = useState(false);
+  const [irLoading, setIrLoading] = useState(false);
+  const [fineTuneExpanded, setFineTuneExpanded] = useState(false);
+
+  const patchMasterFx = (patch: Partial<MasterAudioFxSettings>) => {
+    void updateAudioSettings({
+      masterFx: {
+        ...masterFx,
+        ...patch,
+      },
+    });
+  };
+
+  const selectMasterPreset = (presetId: Exclude<MasterFxPresetId, 'custom'>) => {
+    const next = buildMasterFxFromPreset(presetId, masterFx);
+    void updateAudioSettings({ masterFx: next });
+  };
+
+  const handleLoadIrFile = async (file: File | null | undefined) => {
+    if (!file) return;
+    const engine = getAudioCraftEngine();
+    if (!engine) {
+      pushToast('音频引擎尚未就绪，请先点击播放后再试', 'warn');
+      return;
+    }
+    setIrLoading(true);
+    try {
+      const buf = await file.arrayBuffer();
+      const info = await engine.loadCustomConvolverIr(buf, file.name);
+      patchMasterFx({
+        convolverEnabled: true,
+        convolverName: info.name,
+        convolverMix: masterFx.convolverMix > 0.05 ? masterFx.convolverMix : 0.35,
+      });
+      pushToast(
+        `已加载脉冲响应「${info.name}」(${info.durationSec}s · ${Math.round(info.sampleRate / 1000)}kHz · 自动等能量归一化)`,
+        'success'
+      );
+    } catch {
+      pushToast('脉冲文件解码失败，请选择标准 PCM .wav 或 .irs 文件', 'warn');
+    } finally {
+      setIrLoading(false);
+      if (irFileInputRef.current) {
+        irFileInputRef.current.value = '';
+      }
+    }
+  };
+
+  const handleClearIr = () => {
+    getAudioCraftEngine()?.clearCustomConvolverIr();
+    patchMasterFx({
+      convolverEnabled: false,
+      convolverName: null,
+    });
+    pushToast('已移除自定义卷积脉冲', 'info');
+  };
+
+  const canonicalPreset = normalizeMasterFxPresetId(masterFx.preset);
+  const activePresetDef = MASTER_FX_PRESETS.find((p) => p.id === canonicalPreset);
+  const activePresetLabel =
+    canonicalPreset === 'custom'
+      ? '自定义精调'
+      : activePresetDef?.name ?? '原声直通';
+  const liveIrStatus = getAudioCraftEngine()?.getCustomConvolverStatus();
+  const irNeedsReimport =
+    Boolean(masterFx.convolverName) &&
+    Boolean(liveIrStatus && !liveIrStatus.loaded);
+  const masterFxIsActive =
+    masterFx.preset !== 'off' ||
+    (masterFx.convolverEnabled && Boolean(masterFx.convolverName) && !irNeedsReimport) ||
+    masterFx.bassBoost > 0.005 ||
+    masterFx.clarity > 0.005 ||
+    Math.abs(masterFx.stereoWidth - 0.5) > 0.005 ||
+    masterFx.tubeWarmth > 0.005 ||
+    masterFx.crossfeed > 0.005 ||
+    masterFx.surroundReverb > 0.005;
 
   const patchImm = (patch: Partial<ImmersiveAudioSettings>) => {
     void updateAudioSettings({
@@ -128,11 +217,11 @@ export const ImmersiveAudioPopover: React.FC = () => {
       data-testid="immersive-audio-popover"
       style={{
         position: 'fixed',
-        right: 22,
-        top: 64,
-        bottom: 96,
-        width: 446,
-        maxWidth: 'calc(100vw - 32px)',
+        right: 'min(22px, 3vw)',
+        top: 'calc(64px + var(--mh-safe-top, 0px))',
+        bottom: 'calc(96px + var(--mh-safe-bottom, 0px))',
+        width: 454,
+        maxWidth: 'calc(100vw - 24px)',
         overflowY: 'auto',
         zIndex: 96,
       }}
@@ -141,7 +230,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
         style={{
           borderRadius: 20,
           padding: 16,
-          background: 'rgba(13, 12, 11, 0.84)',
+          background: 'rgba(13, 12, 11, 0.88)',
           border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
           boxShadow: '0 24px 64px rgba(0, 0, 0, 0.62)',
         }}
@@ -151,7 +240,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <Headphones size={16} color="var(--mh-accent)" />
             <span style={{ fontSize: 14, fontWeight: 600, color: '#fffdf8' }}>
-              沉浸听音引擎 · 4 大纯 WebAudio 声场
+              Aurune SoundCraft · 大师音效 & 沉浸声场
             </span>
           </div>
           <button
@@ -181,6 +270,356 @@ export const ImmersiveAudioPopover: React.FC = () => {
             Hi-Fi WASAPI 独占模式已开启：以下 WebAudio 渲染引擎已自动旁路，确保原码直出无染。
           </div>
         )}
+
+        {/* Section S0: Aurune SoundCraft Master Audio FX Engine (6 Profiles + Fine Sliders + Custom WAV/IRS Convolver) */}
+        <div
+          data-testid="master-fx-section"
+          style={{
+            padding: 12,
+            borderRadius: 14,
+            background:
+              'linear-gradient(155deg, rgba(230, 195, 122, 0.085), rgba(255, 255, 255, 0.025))',
+            border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+            marginBottom: 12,
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              marginBottom: 9,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Sliders size={14} color="var(--mh-accent)" />
+              <span style={{ fontSize: 12.5, fontWeight: 600, color: '#fff8eb' }}>
+                S0 · 大师声学音效引擎
+              </span>
+              <span
+                data-testid="master-fx-active-badge"
+                style={{
+                  fontSize: 10,
+                  padding: '2px 7px',
+                  borderRadius: 999,
+                  background: masterFxIsActive
+                    ? 'rgba(var(--mh-accent-rgb), 0.22)'
+                    : 'rgba(255,255,255,0.08)',
+                  color: masterFxIsActive ? '#f6d992' : 'rgba(235,228,214,0.68)',
+                  border: masterFxIsActive
+                    ? '1px solid rgba(var(--mh-accent-rgb), 0.45)'
+                    : '1px solid rgba(255,255,255,0.1)',
+                }}
+              >
+                {activePresetLabel}
+              </span>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+              <button
+                type="button"
+                data-testid="master-fx-open-lab-btn"
+                className="mh-btn mh-btn-gold"
+                style={{ fontSize: 10.5, padding: '3px 8px' }}
+                onClick={() => {
+                  setOpen(false);
+                  setAcousticLabOpen(true);
+                }}
+              >
+                声学实验室 →
+              </button>
+              <button
+                type="button"
+                data-testid="master-fx-toggle-finetune"
+                className={`mh-btn mh-btn-ghost ${fineTuneExpanded ? 'mh-btn-active' : ''}`}
+                style={{ fontSize: 10.5, padding: '3px 8px' }}
+                onClick={() => setFineTuneExpanded((v) => !v)}
+              >
+                {fineTuneExpanded ? '收起精调' : '高级精调'}
+              </button>
+              <button
+                type="button"
+                data-testid="master-fx-reset-btn"
+                className="mh-btn mh-btn-ghost"
+                style={{ fontSize: 10.5, padding: '3px 7px', gap: 3 }}
+                onClick={() =>
+                  void updateAudioSettings({
+                    masterFx: {
+                      ...buildMasterFxFromPreset('off', masterFx),
+                      convolverEnabled: false,
+                    },
+                  })
+                }
+                title="一键重置全部大师音效与卷积为原声直通"
+              >
+                <RotateCcw size={11} />
+                原声
+              </button>
+            </div>
+          </div>
+
+          {/* 6 Master Acoustic Profile Cards + Bypass */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 7, marginBottom: 10 }}>
+            {MASTER_FX_PRESETS.map((preset) => {
+              const active = canonicalPreset === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`master-fx-preset-${preset.id}`}
+                  onClick={() => selectMasterPreset(preset.id)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '8px 10px',
+                    borderRadius: 11,
+                    cursor: 'pointer',
+                    background: active
+                      ? 'linear-gradient(135deg, rgba(var(--mh-accent-rgb), 0.24), rgba(var(--mh-accent-rgb), 0.08))'
+                      : 'rgba(255, 255, 255, 0.035)',
+                    border: active
+                      ? '1px solid rgba(var(--mh-accent-rgb), 0.65)'
+                      : '1px solid rgba(255, 255, 255, 0.08)',
+                    boxShadow: active ? '0 0 16px rgba(var(--mh-accent-rgb), 0.16)' : 'none',
+                    transition: 'border-color 140ms ease, background 140ms ease',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4 }}>
+                    <span
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 600,
+                        color: active ? '#fff8e8' : 'rgba(245, 238, 224, 0.9)',
+                      }}
+                    >
+                      {preset.name}
+                    </span>
+                    <span
+                      style={{
+                        fontSize: 9.5,
+                        padding: '1px 5px',
+                        borderRadius: 6,
+                        background: active ? 'rgba(var(--mh-accent-rgb), 0.28)' : 'rgba(255,255,255,0.07)',
+                        color: active ? '#fae0a0' : 'rgba(235, 228, 214, 0.6)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {preset.badge}
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 10,
+                      color: 'rgba(235, 228, 214, 0.62)',
+                      marginTop: 3,
+                      lineHeight: 1.32,
+                    }}
+                  >
+                    {preset.subtitle}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Live 6-Parameter Mastering Sliders */}
+          {fineTuneExpanded && (
+            <div
+              data-testid="master-fx-finetune-sliders"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                gap: '8px 12px',
+                padding: '9px 10px',
+                borderRadius: 11,
+                background: 'rgba(0, 0, 0, 0.26)',
+                border: '1px solid rgba(255, 255, 255, 0.07)',
+                marginBottom: 10,
+              }}
+            >
+              {(
+                [
+                  {
+                    key: 'bassBoost',
+                    label: '次低音谐波激励',
+                    value: masterFx.bassBoost,
+                    display: `${Math.round(masterFx.bassBoost * 100)}%`,
+                  },
+                  {
+                    key: 'clarity',
+                    label: '高频防齿音解析',
+                    value: masterFx.clarity,
+                    display: `${Math.round(masterFx.clarity * 100)}%`,
+                  },
+                  {
+                    key: 'stereoWidth',
+                    label: '立体声场宽度',
+                    value: masterFx.stereoWidth,
+                    display: `${Math.round(masterFx.stereoWidth * 200)}%`,
+                  },
+                  {
+                    key: 'tubeWarmth',
+                    label: '甲类胆机暖度',
+                    value: masterFx.tubeWarmth,
+                    display: `${Math.round(masterFx.tubeWarmth * 100)}%`,
+                  },
+                  {
+                    key: 'crossfeed',
+                    label: 'BS2B 耳机互馈',
+                    value: masterFx.crossfeed,
+                    display: `${Math.round(masterFx.crossfeed * 100)}%`,
+                  },
+                  {
+                    key: 'surroundReverb',
+                    label: '影院早反射环绕',
+                    value: masterFx.surroundReverb,
+                    display: `${Math.round(masterFx.surroundReverb * 100)}%`,
+                  },
+                ] as const
+              ).map((ctrl) => (
+                <label key={ctrl.key} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: 10.5,
+                      color: 'rgba(240, 232, 218, 0.86)',
+                    }}
+                  >
+                    <span>{ctrl.label}</span>
+                    <span style={{ color: '#f2d389', fontVariantNumeric: 'tabular-nums' }}>
+                      {ctrl.display}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    data-testid={`master-fx-slider-${ctrl.key}`}
+                    min={0}
+                    max={1}
+                    step={0.01}
+                    value={ctrl.value}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      patchMasterFx({
+                        preset: masterFx.preset === 'off' ? 'custom' : masterFx.preset,
+                        [ctrl.key]: val,
+                      });
+                    }}
+                    style={{ width: '100%', accentColor: 'var(--mh-accent)' }}
+                  />
+                </label>
+              ))}
+              <div
+                style={{
+                  gridColumn: '1 / -1',
+                  fontSize: 10,
+                  color: 'rgba(235, 228, 214, 0.52)',
+                  marginTop: 2,
+                }}
+              >
+                全链路内置 150Hz 低频锁中防相位抵消 + 自动等响度补偿，切换音效不炸耳不破音。
+              </div>
+            </div>
+          )}
+
+          {/* Custom .wav / .irs Convolver Engine */}
+          <div
+            data-testid="master-fx-convolver-box"
+            style={{
+              padding: '8px 10px',
+              borderRadius: 11,
+              background: 'rgba(255, 255, 255, 0.03)',
+              border: '1px solid rgba(255, 255, 255, 0.08)',
+            }}
+          >
+            <input
+              ref={irFileInputRef}
+              type="file"
+              accept=".wav,.irs,audio/wav,audio/x-wav"
+              style={{ display: 'none' }}
+              onChange={(e) => void handleLoadIrFile(e.target.files?.[0])}
+            />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: '#f5efe2' }}>
+                  自定义脉冲响应卷积器 (.wav / .irs)
+                </div>
+                <div
+                  style={{
+                    fontSize: 10,
+                    color: irNeedsReimport ? '#f3c66c' : 'rgba(235, 228, 214, 0.6)',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {masterFx.convolverName
+                    ? irNeedsReimport
+                      ? `「${masterFx.convolverName}」为大文件，重启后请重新导入`
+                      : `当前脉冲：${masterFx.convolverName}`
+                    : '兼容 ViPER4Android .irs 与录音室 .wav 脉冲 · 自动等能量归一化'}
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  data-testid="master-fx-load-ir-btn"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ fontSize: 10.5, padding: '4px 8px', gap: 4 }}
+                  disabled={irLoading}
+                  onClick={() => irFileInputRef.current?.click()}
+                >
+                  <Upload size={11} />
+                  {irLoading ? '解码中...' : '导入脉冲'}
+                </button>
+                {masterFx.convolverName && (
+                  <>
+                    <button
+                      type="button"
+                      data-testid="master-fx-toggle-ir-btn"
+                      className={`mh-btn mh-btn-ghost ${masterFx.convolverEnabled ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10.5, padding: '4px 8px' }}
+                      onClick={() => patchMasterFx({ convolverEnabled: !masterFx.convolverEnabled })}
+                    >
+                      {masterFx.convolverEnabled ? '已启用' : '已旁路'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="master-fx-clear-ir-btn"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 4 }}
+                      onClick={handleClearIr}
+                      title="清除自定义脉冲"
+                      aria-label="清除自定义脉冲"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+            {masterFx.convolverName && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 7 }}>
+                <span style={{ fontSize: 10.5, color: 'rgba(235, 228, 214, 0.72)', flexShrink: 0 }}>
+                  卷积干湿比
+                </span>
+                <input
+                  type="range"
+                  data-testid="master-fx-slider-convolverMix"
+                  min={0}
+                  max={1}
+                  step={0.01}
+                  value={masterFx.convolverMix}
+                  onChange={(e) => patchMasterFx({ convolverMix: Number(e.target.value) })}
+                  style={{ flex: 1, accentColor: 'var(--mh-accent)' }}
+                />
+                <span style={{ fontSize: 10.5, color: '#f2d389', width: 34, textAlign: 'right' }}>
+                  {Math.round(masterFx.convolverMix * 100)}%
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
 
         {/* Section A1: 3D HRTF Binaural Spatial Soundstage + Draggable Radar */}
         <div

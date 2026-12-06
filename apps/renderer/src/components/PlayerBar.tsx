@@ -5,6 +5,7 @@
 import {
   ChevronLeft,
   ChevronRight,
+  FlaskConical,
   Headphones,
   Heart,
   ListMusic,
@@ -48,6 +49,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
   const immersivePopoverOpen = usePlayerStore((s) => s.immersivePopoverOpen);
+  const acousticLabOpen = usePlayerStore((s) => s.acousticLabOpen);
   const loopA = usePlayerStore((s) => s.loopA);
   const loopB = usePlayerStore((s) => s.loopB);
 
@@ -59,11 +61,14 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const setStemPopoverOpen = usePlayerStore((s) => s.setStemPopoverOpen);
   const setSoundscapePopoverOpen = usePlayerStore((s) => s.setSoundscapePopoverOpen);
   const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
+  const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const toggleLyricTranslation = usePlayerStore((s) => s.toggleLyricTranslation);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const pushToast = usePlayerStore((s) => s.pushToast);
   const navigate = usePlayerStore((s) => s.navigate);
+
+  const touchStartRef = React.useRef<{ x: number; y: number; ignored: boolean } | null>(null);
 
   const cycleMode = () => {
     const idx = MODE_ORDER.indexOf(audio.playMode);
@@ -71,10 +76,33 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
     void updateAudioSettings({ playMode: next });
   };
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement | null;
+    const isRangeInput = target?.tagName === 'INPUT';
+    const t = e.touches[0];
+    if (!t) return;
+    touchStartRef.current = { x: t.clientX, y: t.clientY, ignored: isRangeInput };
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || start.ignored) return;
+    const t = e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      void stepTrack(dx < 0 ? 1 : -1);
+    }
+  };
+
   return (
     <div
       className={`mh-playerbar-wrap mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
       style={{ width: '100%', maxWidth: 'min(1880px, 92vw)', margin: '0 auto' }}
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
     >
       <MeloGlass data-testid="player-bar" style={{ padding: '8px 18px 10px' }}>
         {/* Progress Slider with optional A-B Loop indicator */}
@@ -278,9 +306,32 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               <Waves size={15} />
             </button>
             <button
+              data-testid="btn-open-acoustic-lab"
+              className={`mh-btn mh-btn-ghost ${
+                acousticLabOpen ||
+                Boolean(
+                  audio.masterFx &&
+                    audio.masterFx.preset !== 'off' &&
+                    !audio.masterFx.abBypass
+                )
+                  ? 'mh-btn-active'
+                  : ''
+              }`}
+              style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
+              onClick={() => setAcousticLabOpen(!acousticLabOpen)}
+              title="Aurune 声学实验室 · AAE-2 六大旗舰音效 / 等响度 A-B (B) / 设备补偿"
+              aria-label="Aurune 声学实验室"
+            >
+              <FlaskConical size={15} />
+            </button>
+            <button
               data-testid="btn-toggle-immersive-audio"
               className={`mh-btn mh-btn-ghost ${
                 immersivePopoverOpen ||
+                Boolean(
+                  audio.masterFx &&
+                    (audio.masterFx.preset !== 'off' || audio.masterFx.convolverEnabled)
+                ) ||
                 Boolean(
                   audio.immersive &&
                     (audio.immersive.binaural?.enabled ||
@@ -292,8 +343,8 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               }`}
               style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
               onClick={() => setImmersivePopoverOpen(!immersivePopoverOpen)}
-              title="沉浸：3D 双耳声场 / 物理听音舱 / 副歌呼吸 / 起播仪式"
-              aria-label="沉浸：3D 双耳声场 / 物理听音舱 / 副歌呼吸 / 起播仪式"
+              title="大师音效 (空间环绕/超重低音/旗舰参考/胆机/BS2B/自定义卷积) & 3D 沉浸声场"
+              aria-label="大师音效与沉浸声场"
             >
               <Headphones size={15} />
             </button>

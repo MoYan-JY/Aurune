@@ -135,7 +135,7 @@ export const MeCenterDrawer: React.FC = () => {
         padding: 18,
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
+      <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }}>
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0 }}>
@@ -188,7 +188,20 @@ export const MeCenterDrawer: React.FC = () => {
 
 
         {/* Body */}
-        <div style={{ flex: 1, overflowY: 'auto', paddingRight: 4, display: 'flex', flexDirection: 'column', gap: 14 }}>
+        <div
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: 'auto',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            paddingRight: 4,
+            paddingBottom: 48,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+          }}
+        >
               {/* Personal Profile Card: Managed Circular Avatar + Inline Nickname/Signature */}
               <div
                 data-testid="me-profile-card"
@@ -276,8 +289,13 @@ export const MeCenterDrawer: React.FC = () => {
                       <input
                         data-testid="me-profile-nickname-input"
                         type="text"
+                        inputMode="text"
+                        enterKeyHint="done"
                         maxLength={24}
                         value={nicknameInput}
+                        onFocus={(e) => {
+                          e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                        }}
                         onChange={(e) => setNicknameInput(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
@@ -288,13 +306,15 @@ export const MeCenterDrawer: React.FC = () => {
                         style={{
                           flex: 1,
                           minWidth: 0,
-                          padding: '5px 9px',
+                          padding: '6px 10px',
                           borderRadius: 9,
                           background: 'rgba(0,0,0,0.34)',
                           border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
                           color: '#fffdf8',
-                          fontSize: 12.5,
+                          fontSize: 13.5,
                           fontWeight: 500,
+                          userSelect: 'text',
+                          WebkitUserSelect: 'text',
                         }}
                       />
                       <span style={{ fontSize: 10, color: 'var(--mh-mist)', flexShrink: 0 }}>
@@ -305,8 +325,13 @@ export const MeCenterDrawer: React.FC = () => {
                       <input
                         data-testid="me-profile-signature-input"
                         type="text"
+                        inputMode="text"
+                        enterKeyHint="done"
                         maxLength={48}
                         value={signatureInput}
+                        onFocus={(e) => {
+                          e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                        }}
                         onChange={(e) => setSignatureInput(e.target.value)}
                         onKeyDown={(e) => {
                           if (e.key === 'Enter') {
@@ -317,12 +342,14 @@ export const MeCenterDrawer: React.FC = () => {
                         style={{
                           flex: 1,
                           minWidth: 0,
-                          padding: '4px 9px',
+                          padding: '6px 10px',
                           borderRadius: 9,
                           background: 'rgba(0,0,0,0.28)',
                           border: '1px solid rgba(255,255,255,0.14)',
                           color: 'rgba(240,234,224,0.9)',
-                          fontSize: 11.5,
+                          fontSize: 13,
+                          userSelect: 'text',
+                          WebkitUserSelect: 'text',
                         }}
                       />
                     </div>
@@ -596,7 +623,9 @@ export const MeCenterDrawer: React.FC = () => {
                               ? `已授权：${acc.nickname || acc.userId}`
                               : isWebStatic
                                 ? '需伴生网关或桌面版'
-                                : '未登录 · DPAPI 安全隔离'}
+                                : capabilities.isAndroid
+                                  ? '未登录 · Android Keystore 安全隔离'
+                                  : '未登录 · DPAPI 安全隔离'}
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: 5 }}>

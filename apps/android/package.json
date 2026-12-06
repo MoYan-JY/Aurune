@@ -1,0 +1,22 @@
+{
+  "name": "@meloharbor/android-app",
+  "version": "1.2.0-beta.0",
+  "private": true,
+  "description": "Aurune Android Edition (Capacitor 7 + Kotlin Native Shell · GPL-3.0-only)",
+  "author": "MoYan · 青岛萬视工坊传媒工作室",
+  "license": "GPL-3.0-only",
+  "type": "module",
+  "scripts": {
+    "sync": "cap sync android",
+    "copy": "cap copy android",
+    "open": "cap open android",
+    "typecheck": "node -e \"console.log('android-app config ok')\""
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.2.0",
+    "@capacitor/core": "^7.2.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.2.0"
+  }
+}

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import crypto from 'node:crypto';
+import { md5Hex, randomHexCompat } from './crypto-compat.js';
 import type {
   LyricLine,
   NavidromeConnectionStatus,
@@ -119,8 +119,8 @@ export function buildSubsonicAuthQuery(
   extraParams: Record<string, string | number | undefined> = {},
   fixedSalt?: string
 ): string {
-  const salt = fixedSalt || crypto.randomBytes(6).toString('hex');
-  const token = crypto.createHash('md5').update(`${cfg.password}${salt}`).digest('hex');
+  const salt = fixedSalt || randomHexCompat(6);
+  const token = md5Hex(`${cfg.password}${salt}`);
   const params = new URLSearchParams();
   params.set('u', cfg.username);
   params.set('t', token);

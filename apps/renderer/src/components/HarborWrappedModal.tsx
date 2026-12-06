@@ -383,7 +383,7 @@ export const HarborWrappedModal: React.FC = () => {
               </div>
 
               {/* 24h Clock Distribution + BPM & Key Spectrum */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 14 }}>
+              <div className="mh-wrapped-grid-2" style={{ display: 'grid', gridTemplateColumns: '1.35fr 1fr', gap: 14 }}>
                 <div
                   style={{
                     padding: 15,

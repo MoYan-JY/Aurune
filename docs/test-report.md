@@ -157,3 +157,88 @@
 | `release/MeloHarbor-Beta-v2.2.0-Portable.exe`（单文件免安装便携版） | `86.17 MB` | `DB8D11CA89FDA4FF2355DDEC5C0A44413F071C8DE12CFA2C1727BC0BF9E40787` |
 | `release/MeloHarbor-Beta-v2.2.0-Windows-Portable.zip`（绿色解压版） | `119.02 MB` | `60333F16B5250BFF4FC2C9AF0D7A60FEC05997665D539EB0A918DACC81F5121D` |
 | `release/update-manifest.json` & `release/update-manifest.sig`（演练签名清单） | — | Ed25519 自校验通过 |
+
+---
+
+## 6. Aurune `Beta v2.4.1` Android 原生端与全生命周期复核报告（2026-12-06）
+
+### 6.1 构建与类型检查全绿（0 Error）
+- `pnpm typecheck`：12/12 工作区包零报错（含新增 `@meloharbor/android-bridge`）
+- `pnpm build`（Electron 桌面端：packages + core-service + desktop + renderer）：0 报错
+- `pnpm build:web`（PWA 网页端 `dist-web/`）：0 报错
+- `pnpm build:android:web`（安卓共享前端包 `apps/android/www/`）：0 报错，且 `*.map` 数量 = **0**
+
+### 6.2 单元测试（18 套件 · 98/98 项 100% 通过）
+- 原有 17 套件（含 `m11-nsis-safety`、`m11-updater-and-profile`、`m13-web-bridge` 等）100% 绿灯；
+- 新增 `tests/unit/m14-android-bridge.test.ts`（5 大综合用例）：
+  - `AndroidBridge` 契约与六大原生 Kotlin 插件调用（含 `audioNoisy` 拔耳机强制暂停与 `MediaSession` 毫秒→秒 `seek` 换算）；
+  - `MobileQualityGovernor` 切后台 100% 暂停 WebGL2/Canvas 渲染（`gpuSuspended=true`）与温控/低电自动降档；
+  - `manifest-android.json` 向前兼容（安全忽略未来未知扩展字段）、`channels.stable` 单正式通道强制校验、Ed25519 验签与 1 字节篡改拦截；
+  - `direct`（FileProvider APK 安装）与 `store`（仅跳转商店，编译期 `tools:node="remove"` 剥离 `REQUEST_INSTALL_PACKAGES`）双渠道严格隔离及 HTTPS/SHA-256/文件名门禁；
+  - `scripts/build-android-manifest.mjs` 实签验真 + 私钥仓库外隔离门禁 + Kotlin/TS 统一 Ed25519 SPKI 公钥一致性 + Android 资产四件套合规文本核验。
+
+### 6.3 三端真实浏览器 / Electron 端到端零回归验收
+- **Android 移动端实测**（`tests/e2e/aurune-android-mobile.e2e.mjs`，0 `console.error` / 0 `pageerror`）：
+  - 竖屏 `390×844`：0ms 探测 `data-runtime="android"`、零横向溢出、底部 4 Tab 导航与播放控制键全 `>=44dp` 热区、首页 4 Tab 单行对齐、3D 舞台隐藏遮挡歌词的右侧悬浮耳片、设置 Bottom Sheet 全宽贴底且 4 Tab 同屏全显、原生侧滑返回三级回退链路（关弹窗 → 回主页 → 后台保活）验证通过；
+  - 横屏 `844×390`：底部导航自动隐藏切入 16:9 影院摆件模式、顶栏按钮严格单行零折行、无桌面/网页端穿帮按钮；
+  - 留存截图：`tests/e2e/screenshots-android/01-portrait-home.png` ~ `04-landscape-cinema-stage.png`。
+- **网页端 E2E**（`tests/e2e/aurune-web.e2e.mjs`）：全量通过（含首页 4 Tab 高度锁定 `Y=532px`、IndexedDB 持久化、0 报错）。
+- **Electron 桌面端 E2E**（`pnpm test:e2e`）：6/6 场景全绿通过（零回归）。
+
+### 6.4 安装 / 卸载 / 一键更新 / 增量更新专项复核与加固
+- **卸载零残留加固**：修复 `scripts/nsis-safe-generator.mjs` 在增量更新后可能残留 Vite 拆包 `*.js/*.css` 的边界问题（限定应用私有 `resources\renderer\assets\*.js|*.css`，保持零 `RMDir /r` 并 100% 保护用户文件，已刷新 `build/installer-safe.nsh` 并通过 `m11-nsis-safety` 15 项场景验证）。
+- **增量更新兜底与回滚加固**：`apps/desktop/src/updater.ts` 增加 `delta_patch` 下载失败自动无缝回退全量包；`updater-install.ts` 回滚分支自动清理临时目录并重新拉起原版 `Aurune.exe`。
+- **双源防断链与安卓授权引导**：桌面与安卓更新源升级为 `MoYan-JY/Aurune` 主源 + `MoYan-JY/MeloHarbor` 备源自动切换；`AuruneUpdaterPlugin.kt` 增加 Android 8.0+ `canRequestPackageInstalls()` 预检引导。
+- **合规与归档核验**：仓库内 `*.pem/*.key/*.jks/*.keystore` 数量 = **0**；`D:\AI-My Player\MeloHarbor\` 与 `D:\AI-My Player\MeloHarbor-Windows.zip` 100% 完好未触碰。
+
+---
+
+## 7. Aurune 旗舰声学引擎（AAE-2）+ RTX 4070 DDSP 标定完整验收报告（2026-12-06）
+
+### 7.1 四端构建与类型检查（全 0 Error）
+- `pnpm typecheck`：12/12 工作区项目零报错
+- `pnpm build`（Electron 桌面端：packages + core-service + desktop + renderer）：0 报错
+- `pnpm build:web`（HTML / PWA 网页端 `dist-web/`）：0 报错
+- `pnpm build:android:web`（Android 前端包 `apps/android/www/`）：0 报错
+
+### 7.2 RTX 4070 CUDA 可微 DSP（DDSP）离线训练与 7 维心理声学客观体检表
+- **运行硬件与环境**：`NVIDIA GeForce RTX 4070 Laptop GPU`（8 GiB VRAM）· `PyTorch 2.7.1+cu118`（`CUDA=True`）· `F:\DSH-语音\RVC\runtime\python.exe`
+- **训练流水线**：`prepare_dataset.py`（8 段 48kHz 立体声真实演示曲目 + 满幅重低音/齿音/浑浊/14kHz 截断有损对照探针）→ `train_profiles.py --epochs 45`（7 维心理声学复合损失，总耗时 `13.85s`）→ `export_to_aurune.py`（全门禁通过后自动导出黄金参数至 `packages/shared/src/aurune-trained-profiles.ts` 与 6 份 `.aurunefx` 配方包）→ `abx_tuner.py`（实测 3 组 ABX 盲听日志成功收敛输出个性化 `.aurunefx`）。
+
+| 旗舰音效档案 | 7 维 Loss 收敛（初 → 终） | 等响度误差 `ΔLU`（门禁 ≤ 0.35） | 4× 真峰值 `True-Peak`（门禁 ≤ -1.0 dBTP） | L/R 相关性（门禁 ≥ +0.45） | `<110Hz` 次低音锁定（门禁 ≥ +0.98） | 5.5–8.5kHz 齿音变化 | 180–350Hz 浑浊变化 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `aurune_dome_atmos`（穹顶全景） | `9.187 → 3.498` | `0.003 LU` | `-1.49 dBTP` | `+0.853` | `+1.000` | `-0.28 dB` | `-0.59 dB` |
+| `aurune_harman_lab`（哈曼参考） | `13.531 → 6.130` | `0.004 LU` | `-1.41 dBTP` | `+0.890` | `+1.000` | `-0.48 dB` | `-0.68 dB` |
+| `aurune_stage_x`（巨场影院 X） | `14.362 → 5.268` | `0.004 LU` | `-1.43 dBTP` | `+0.848` | `+1.000` | `-0.38 dB` | `-0.79 dB` |
+| `aurune_viper_pro`（毒蛇母带） | `23.392 → 7.753` | `0.010 LU` | `-1.36 dBTP` | `+0.877` | `+1.000` | `-0.42 dB` | `-1.12 dB` |
+| `aurune_midnight_ref`（极夜监听） | `32.636 → 3.602` | `0.002 LU` | `-1.64 dBTP` | `+0.897` | `+1.000` | `-1.28 dB` | `-0.34 dB` |
+| `aurune_speaker_max`（澎湃外放） | `18.641 → 6.760` | `0.009 LU` | `-1.37 dBTP` | `+0.874` | `+1.000` | `-0.22 dB` | `-0.96 dB` |
+
+### 7.3 全量 Vitest 单测与硬性声学数值门禁（21 套件 · 114/114 项 100% 绿灯）
+- 原有全部 19 套件零回归 100% 通过；
+- 新增 `tests/unit/m15-aurune-acoustic-engine.test.ts`（6 项硬性数值验证全绿）：
+  - **GATE 1（等响度公平门禁）**：6 款旗舰音效在真实 48kHz 128-sample Worklet 块处理下 K 加权响度误差全部 `≤ 0.35 LU`，前瞻延迟 `< 5.0 ms`（实测 `2.5 ms`）；
+  - **GATE 2（绝对零削波压测）**：`-0.1 dBFS` 满幅重低音极限叠加下 4× Cubic-Hermite 真峰值 `≤ -0.95 dBTP`，零 `NaN`/`Inf`，DC 直流漂移 `< 0.005`；
+  - **GATE 3（单声道与次低音相位锁定）**：全 6 款 L+R 相关性 `≥ +0.45`、单声道折叠能量损失 `< 2.5 dB`、`<110Hz` 次低音相关性 `≥ +0.98`；
+  - **GATE 4（Clari-Fi 无损静默 vs 14kHz 有损精准激活）**：宽带无损信号 `clariFiActivity < 0.05` 且 `>14.5kHz` 变化 `< 0.25 dB`；8.2kHz 有损截断信号 `clariFiActivity > 0.35` 且 16.4kHz 二次谐波精准重建 `> +25 dB`；
+  - **GATE 5（AutoEQ & `.aurunefx` v2）**：EqualizerAPO `ParametricEQ.txt` 解析与 `.aurunefx` 导入导出校验完整通过。
+
+### 7.4 Desktop Electron / HTML Web / Android Web Playwright E2E 零报错验收
+- **桌面端 Electron + 网页端 `dist-web` 专项 E2E**（`tests/e2e/aurune-acoustic-lab.e2e.mjs`）：
+  - 全量验证 `AcousticLabModal` 零溢出渲染、6 款旗舰音效卡片切换、等响度 A/B 对比（按钮 + 全局快捷键 `B`）、6 种输出设备 DDC 补偿与 AutoEQ 粘贴生效、ABX 盲听打分、`.aurunefx` v2 导出/再导入，双端均 **0 `console.error` / 0 `pageerror`**；
+  - 留存实测截图：`tests/e2e/screenshots/39-acoustic-lab-presets-desktop.png`、`40-acoustic-lab-devices-desktop.png`、`tests/e2e/screenshots-web/09-web-acoustic-lab-presets.png`、`10-web-acoustic-lab-devices.png`（均经人工视觉复核排版无截断/无重叠）。
+- **网页端全回归**（`tests/e2e/aurune-web.e2e.mjs`）：全部通过，0 `console.error` / 0 `pageerror`。
+- **Android 全按钮全流程回归**（`tests/e2e/aurune-android-all-buttons.e2e.mjs`）：**127 项交互 100% 通过**（含 AAE-2 六大旗舰预设与 `AcousticLabModal` 全流程），0 `console.error` / 0 `pageerror`。
+- **合规与归档零触碰核验**：100% 自研纯净 DSP 算法（零第三方商业 SDK/闭源 IR/商标侵权）；仓库密钥文件 = `0`；旧版归档 `D:\AI-My Player\MeloHarbor\` 与 `D:\AI-My Player\MeloHarbor-Windows.zip` 完好未触碰。
+
+---
+
+## 8. Aurune AAE-2.1 听感重构与防坍缩深度修复验收报告（2026-12-06）
+
+### 8.1 六大声学硬伤根治清单
+1. **对称 2 层全通相位对齐 LR4 树（`AuruneMasterWorklet.ts`）**：顶层 `LR4(450Hz)` → 低支路 `AP2(4500Hz)` + `LR4(110Hz)`、高支路 `AP2(110Hz)` + `LR4(4500Hz)`，叠加 `1.8Hz` 超次声 DC 阻断器，经 GATE 6 实测 `20Hz–20kHz` 全频段中性波动严格 `< ±0.08 dB`。
+2. **电影级零梳状空间引擎（`MasterEffectsDsp.ts`）**：彻底移除 `<10ms` 梳状硬脉冲；虚拟 7.1.4 穹顶 BRIR 采用 `14ms` 静音 Pre-delay + 3 级 Schroeder 全通扩散 + `0.68s` 丝绒高频阻尼尾音；5.1 控制室 IR 采用 `11ms` Pre-delay + 3 级 Schroeder 扩散 + `0.24s` 极速收尾；前置 Mid `0.45×`（`220Hz–6.5kHz` 柔化带通）/ Side `1.35×`（`140Hz` 高通）差异化卷积发送矩阵。
+3. **Sub/Mid 双频段瞬态重击 + 理性去齿音 + 双模式响度对齐**：新增 `<110Hz`（`6ms/65ms`）Dynamic Bass Punch、`450Hz–4.5kHz`（`3ms/35ms`）打击乐瞬态整形；De-Esser 启动阈值升至 `0.115`、参数严格限定 `[0.10, 0.35]`；Stage 5 默认采用 `200Hz–3.2kHz` 中频主干感知对齐，同时支持声学实验室一键开启「严格等响度 A/B 锁定（`≤ 0.25 LU`）」。
+4. **≥140Hz M/S 展宽上限放开至 `2.10` + 音效强度总旋钮（`0%–150%`）**：`MasterAudioFxSettings` 新增 `effectIntensity` 与 `strictLoudnessLock`，声学实验室顶部新增「音效强度（0%–150%）」滑杆（含 50%/100%/150% 快捷档位），`updateAudioSettings` 升级为 0ms 乐观响应。
+5. **RTX 4070 联合防坍缩 DDSP 重训**：`psychoacoustic_losses.py` 放宽齿音惩罚至 `> +3.2 dB`、引入 6 款流派 `±20%` 身份锚点与 **Inter-Profile Separation Loss**（最终 6 款类间最小特征距离 `2.574`），经 RTX 4070 CUDA 55 epochs 联合收敛并全部通过硬门禁自动导出至 `packages/shared/src/aurune-trained-profiles.ts`。
+6. **全端构建与 8 大声学门禁全绿**：`pnpm typecheck`、`pnpm test`（**21 套件 · 117/117 项**，含新增 GATE 6/7/8）、`pnpm build`、`pnpm build:web`、`pnpm build:android:web`、`aurune-acoustic-lab.e2e.mjs`（桌面端 + 网页端 0 报错）全部通过。

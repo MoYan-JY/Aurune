@@ -1,18 +1,19 @@
 {
   "name": "meloharbor-next",
-  "version": "2.4.1-beta.0",
+  "version": "2.5.0-beta.0",
   "private": true,
-  "description": "Aurune Beta v2.4.1 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
+  "description": "Aurune Beta v2.5.0 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
   "author": "MoYan · 青岛萬视工坊传媒工作室",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "build:shared": "pnpm --filter @meloharbor/shared build",
-    "build:packages": "pnpm --filter @meloharbor/shared build && pnpm --filter @meloharbor/sync-protocol build && pnpm --filter @meloharbor/library build && pnpm --filter @meloharbor/audio-analysis build && pnpm --filter @meloharbor/providers build && pnpm --filter @meloharbor/ai-dj build && pnpm --filter @meloharbor/web-bridge build",
+    "build:packages": "pnpm --filter @meloharbor/shared build && pnpm --filter @meloharbor/sync-protocol build && pnpm --filter @meloharbor/library build && pnpm --filter @meloharbor/audio-analysis build && pnpm --filter @meloharbor/providers build && pnpm --filter @meloharbor/ai-dj build && pnpm --filter @meloharbor/web-bridge build && pnpm --filter @meloharbor/android-bridge build",
     "build:core": "pnpm --filter @meloharbor/core-service build",
     "build:desktop": "pnpm --filter @meloharbor/desktop build",
     "build:renderer": "pnpm --filter @meloharbor/renderer build",
     "build:web": "pnpm build:packages && pnpm --filter @meloharbor/renderer build:web",
+    "build:android:web": "pnpm build:packages && pnpm --filter @meloharbor/renderer build:android",
     "build:single-html": "pnpm build:packages && node scripts/build-single-html.mjs",
     "build:lite-exe": "pnpm build:packages && node scripts/build-lite-exe.mjs",
     "build:web-server": "pnpm build:packages && pnpm --filter @meloharbor/web-server build",
@@ -28,7 +29,8 @@
     "pack:win": "node scripts/package-win.mjs",
     "license:generate": "node scripts/generate-third-party-licenses.mjs",
     "release:keys": "node scripts/generate-update-keys.mjs",
-    "release:manifest": "node scripts/build-update-manifest.mjs"
+    "release:manifest": "node scripts/build-update-manifest.mjs",
+    "release:manifest:android": "node scripts/build-android-manifest.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

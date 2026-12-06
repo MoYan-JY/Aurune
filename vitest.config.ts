@@ -14,6 +14,7 @@ export default defineConfig({
       { find: '@meloharbor/audio-analysis/browser', replacement: path.resolve(__dirname, 'packages/audio-analysis/src/browser.ts') },
       { find: '@meloharbor/ai-dj/browser', replacement: path.resolve(__dirname, 'packages/ai-dj/src/browser.ts') },
       { find: '@meloharbor/web-bridge', replacement: path.resolve(__dirname, 'packages/web-bridge/src/index.ts') },
+      { find: '@meloharbor/android-bridge', replacement: path.resolve(__dirname, 'packages/android-bridge/src/index.ts') },
       { find: '@meloharbor/shared', replacement: path.resolve(__dirname, 'packages/shared/src/index.ts') },
       { find: '@meloharbor/sync-protocol', replacement: path.resolve(__dirname, 'packages/sync-protocol/src/index.ts') },
       { find: '@meloharbor/library', replacement: path.resolve(__dirname, 'packages/library/src/index.ts') },

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+def auruneVersionCodeProp = project.findProperty('auruneVersionCode') ?: System.getenv('AURUNE_ANDROID_VERSION_CODE') ?: '10200'
+def auruneVersionNameProp = project.findProperty('auruneVersionName') ?: System.getenv('AURUNE_ANDROID_VERSION_NAME') ?: '1.2.0-beta.0'
+def releaseStoreFile = System.getenv('AURUNE_ANDROID_KEYSTORE_PATH')
+def releaseStorePassword = System.getenv('AURUNE_ANDROID_KEYSTORE_PASSWORD')
+def releaseKeyAlias = System.getenv('AURUNE_ANDROID_KEY_ALIAS')
+def releaseKeyPassword = System.getenv('AURUNE_ANDROID_KEY_PASSWORD')
+def hasReleaseKeystore = releaseStoreFile && new File(releaseStoreFile).exists() && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+
+android {
+    namespace "com.meloharbor.aurune"
+    compileSdk rootProject.ext.compileSdkVersion
+
+    defaultConfig {
+        applicationId "com.meloharbor.aurune"
+        minSdk rootProject.ext.minSdkVersion
+        targetSdk rootProject.ext.targetSdkVersion
+        versionCode auruneVersionCodeProp.toString().toInteger()
+        versionName auruneVersionNameProp.toString()
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+
+        // Target mainstream arm64-v8a per AGENTS.md Section 1
+        ndk {
+            abiFilters "arm64-v8a"
+        }
+
+        aaptOptions {
+            ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_21
+        targetCompatibility JavaVersion.VERSION_21
+    }
+
+    kotlinOptions {
+        jvmTarget = '21'
+    }
+
+    // Dual Distribution Product Flavors (AGENTS.md Section 3.2):
+    // - direct: Website/GitHub direct APK with FileProvider & REQUEST_INSTALL_PACKAGES
+    // - store: App Store channel strictly stripping APK installer permission & downloader at compile time
+    flavorDimensions += "distribution"
+    productFlavors {
+        direct {
+            dimension "distribution"
+            buildConfigField "String", "AURUNE_FLAVOR", "\"direct\""
+            buildConfigField "boolean", "AURUNE_ALLOW_APK_INSTALL", "true"
+        }
+        store {
+            dimension "distribution"
+            buildConfigField "String", "AURUNE_FLAVOR", "\"store\""
+            buildConfigField "boolean", "AURUNE_ALLOW_APK_INSTALL", "false"
+        }
+    }
+
+    signingConfigs {
+        release {
+            if (hasReleaseKeystore) {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            minifyEnabled false
+        }
+        release {
+            minifyEnabled true
+            shrinkResources false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
+                signingConfig signingConfigs.release
+            } else {
+                signingConfig signingConfigs.debug
+            }
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += [
+                'META-INF/DEPENDENCIES',
+                'META-INF/LICENSE.md',
+                'META-INF/NOTICE.md',
+                'META-INF/*.kotlin_module'
+            ]
+        }
+    }
+}
+
+repositories {
+    flatDir {
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    if (findProject(':capacitor-android') != null) {
+        implementation project(':capacitor-android')
+    }
+    implementation project(':capacitor-cordova-android-plugins')
+
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-ktx:$androidxCoreVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.media:media:1.7.0"
+    implementation "androidx.security:security-crypto:1.1.0-alpha06"
+    implementation "androidx.webkit:webkit:$androidxWebkitVersion"
+
+    implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0"
+    implementation "com.squareup.okhttp3:okhttp:4.12.0"
+    // BouncyCastle provides portable Ed25519 SPKI verification across API 26-35
+    implementation "org.bouncycastle:bcprov-jdk18on:1.79"
+
+    testImplementation "junit:junit:$junitVersion"
+}
+
+apply from: 'capacitor.build.gradle'

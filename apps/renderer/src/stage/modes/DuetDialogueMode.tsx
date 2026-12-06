@@ -232,7 +232,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
           ) : (
             <div style={{ textAlign: 'center', color: '#f5f2ea' }}>
               <div style={{ fontSize: 32, fontWeight: 700 }}>{title}</div>
-              <div style={{ fontSize: 14, opacity: 0.7, marginTop: 8 }}>{artist} · 双声对白舞台</div>
+              <div style={{ fontSize: 15, opacity: 0.78, marginTop: 8 }}>{artist}</div>
             </div>
           )}
         </div>

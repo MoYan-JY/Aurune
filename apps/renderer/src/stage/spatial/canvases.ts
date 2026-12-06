@@ -680,6 +680,8 @@ export function drawLyricSlotCanvas(
     showRomaji: boolean;
     accentHex: string;
     continuousMode?: boolean;
+    /** Exact fraction (0.32..0.94) of canvas width visible inside the camera frustum / non-vinyl safe corridor */
+    maxTextRatio?: number;
   }
 ): void {
   const W = canvas.width;
@@ -697,6 +699,36 @@ export function drawLyricSlotCanvas(
 
   if (!mainText) return;
 
+  // Compute exact safe horizontal pixel budget so NO lyric EVER clips off screen or collides with 3D Vinyl/Astrolabe!
+  const safeRatio = Math.max(0.32, Math.min(0.94, params.maxTextRatio ?? 0.92));
+  const maxMainPx = Math.max(360, Math.round(W * safeRatio));
+  const maxSubPx = Math.max(340, maxMainPx - 24);
+
+  const splitBalancedTwoLines = (text: string): [string, string] => {
+    const clean = text.trim();
+    const mid = Math.floor(clean.length / 2);
+    // Prefer splitting at a natural space or punctuation near the middle
+    let bestIdx = -1;
+    let bestDist = Infinity;
+    for (let i = 2; i < clean.length - 2; i++) {
+      const ch = clean[i];
+      if (ch === ' ' || ch === '，' || ch === ',' || ch === '、' || ch === '·' || ch === '—') {
+        const d = Math.abs(i - mid);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIdx = i;
+        }
+      }
+    }
+    if (bestIdx > 0 && bestDist <= Math.max(6, clean.length * 0.34)) {
+      const sep = clean[bestIdx];
+      const left = (sep === ' ' ? clean.slice(0, bestIdx) : clean.slice(0, bestIdx + 1)).trim();
+      const right = clean.slice(bestIdx + 1).trim();
+      if (left && right) return [left, right];
+    }
+    return [clean.slice(0, mid).trim(), clean.slice(mid).trim()];
+  };
+
   ctx.save();
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -712,44 +744,86 @@ export function drawLyricSlotCanvas(
     : Math.max(40, Math.min(180, Math.round(params.lyricSize * 1.46)));
   const inactivePx = Math.round(activePx * 0.72);
   let fontSize = useFullStyle ? activePx : inactivePx;
-  ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  const setMainFont = (px: number) => {
+    ctx.font = `${useFullStyle ? '600' : '400'} ${px}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  };
+  setMainFont(fontSize);
 
-  while (ctx.measureText(mainText).width > W - 100 && fontSize > 32) {
+  const minSingleLinePx = Math.max(28, Math.round(activePx * 0.48));
+  while (ctx.measureText(mainText).width > maxMainPx && fontSize > minSingleLinePx) {
     fontSize -= 2;
-    ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    setMainFont(fontSize);
+  }
+
+  // If a very long sentence still exceeds safe width at minSingleLinePx, wrap cleanly onto 2 balanced lines!
+  let mainLines: string[] = [mainText];
+  if (ctx.measureText(mainText).width > maxMainPx && mainText.length >= 10) {
+    const [l1, l2] = splitBalancedTwoLines(mainText);
+    mainLines = [l1, l2];
+    fontSize = Math.min(fontSize, subText ? Math.round(activePx * 0.72) : Math.round(activePx * 0.80));
+    setMainFont(fontSize);
+    while (
+      Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > maxMainPx &&
+      fontSize > 22
+    ) {
+      fontSize -= 2;
+      setMainFont(fontSize);
+    }
+  } else {
+    while (ctx.measureText(mainText).width > maxMainPx && fontSize > 20) {
+      fontSize -= 2;
+      setMainFont(fontSize);
+    }
   }
 
   let subPx = subText
     ? useFullStyle
-      ? Math.max(26, Math.min(48, Math.round(fontSize * 0.42)))
-      : Math.max(20, Math.min(38, Math.round(fontSize * 0.38)))
+      ? Math.max(24, Math.min(46, Math.round(fontSize * 0.44)))
+      : Math.max(20, Math.min(36, Math.round(fontSize * 0.40)))
     : 0;
   if (subText) {
     ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    while (ctx.measureText(subText).width > W - 120 && subPx > 20) {
+    while (ctx.measureText(subText).width > maxSubPx && subPx > 16) {
       subPx -= 2;
       ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
     }
   }
-  const romaPx = romaText ? Math.max(22, Math.min(44, Math.round(fontSize * 0.32))) : 0;
-  const gapMainSub = subText ? Math.max(18, Math.round(fontSize * 0.22)) : 0;
-  const gapRomaMain = romaText ? Math.max(12, Math.round(fontSize * 0.16)) : 0;
+  let romaPx = romaText ? Math.max(20, Math.min(40, Math.round(fontSize * 0.32))) : 0;
+  if (romaText) {
+    ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    while (ctx.measureText(romaText).width > maxSubPx && romaPx > 14) {
+      romaPx -= 2;
+      ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    }
+  }
+  const lineGap = mainLines.length > 1 ? Math.round(fontSize * 0.22) : 0;
+  const mainBlockH = fontSize * mainLines.length + lineGap * (mainLines.length - 1);
+  const gapMainSub = subText ? Math.max(14, Math.round(fontSize * 0.22)) : 0;
+  const gapRomaMain = romaText ? Math.max(10, Math.round(fontSize * 0.16)) : 0;
   const totalBlockH =
-    fontSize +
+    mainBlockH +
     (subText ? gapMainSub + subPx : 0) +
     (romaText ? gapRomaMain + romaPx : 0);
-  const blockTopY = Math.max(18, (H - totalBlockH) / 2);
-  const centerY = blockTopY + (romaText ? romaPx + gapRomaMain : 0) + fontSize * 0.5;
+  const blockTopY = Math.max(14, (H - totalBlockH) / 2);
+  const firstMainCenterY = blockTopY + (romaText ? romaPx + gapRomaMain : 0) + fontSize * 0.5;
+  const mainLineYs = mainLines.map((_, idx) => firstMainCenterY + idx * (fontSize + lineGap));
+  const mainBottomY = mainLineYs[mainLineYs.length - 1] + fontSize * 0.5;
 
   if (romaText) {
     ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
     ctx.fillStyle = useFullStyle ? `rgba(${ar}, ${ag}, ${ab}, 0.85)` : 'rgba(218, 212, 200, 0.46)';
     ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
     ctx.shadowBlur = 12;
-    ctx.fillText(romaText, W / 2, blockTopY + romaPx * 0.5);
+    ctx.fillText(romaText, W / 2, blockTopY + romaPx * 0.5, maxSubPx);
   }
 
-  ctx.font = `${useFullStyle ? '600' : '400'} ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  setMainFont(fontSize);
+
+  const drawMainLines = () => {
+    for (let i = 0; i < mainLines.length; i++) {
+      ctx.fillText(mainLines[i], W / 2, mainLineYs[i], maxMainPx);
+    }
+  };
 
   if (useFullStyle) {
     const drawActiveText = () => {
@@ -758,7 +832,7 @@ export function drawLyricSlotCanvas(
       grad.addColorStop(0.5, '#ffffff');
       grad.addColorStop(1, `rgb(${Math.min(255, ar + 36)}, ${Math.min(255, ag + 36)}, ${Math.min(255, ab + 36)})`);
       ctx.fillStyle = grad;
-      ctx.fillText(mainText, W / 2, centerY);
+      drawMainLines();
     };
 
     // Pass 1: Wide ethereal golden bloom halo
@@ -769,7 +843,7 @@ export function drawLyricSlotCanvas(
     ctx.shadowBlur = 42;
     ctx.globalAlpha = 0.68;
     ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, 0.85)`;
-    ctx.fillText(mainText, W / 2, centerY);
+    drawMainLines();
     ctx.restore();
 
     // Pass 2: Tight bright ivory-white core luminescence
@@ -794,14 +868,14 @@ export function drawLyricSlotCanvas(
     ctx.fillStyle = params.isHovered
       ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.96)`
       : 'rgba(242, 236, 224, 0.60)';
-    ctx.fillText(mainText, W / 2, centerY);
+    drawMainLines();
     ctx.restore();
   }
 
-  let subBottomY = centerY + fontSize * 0.54;
+  let subBottomY = mainBottomY + fontSize * 0.04;
   if (subText) {
     ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
-    const subY = Math.min(H - subPx * 0.65 - 10, centerY + fontSize * 0.5 + gapMainSub + subPx * 0.5);
+    const subY = Math.min(H - subPx * 0.65 - 10, mainBottomY + gapMainSub + subPx * 0.5);
     subBottomY = subY + subPx * 0.52;
 
     if (useFullStyle) {
@@ -810,21 +884,21 @@ export function drawLyricSlotCanvas(
       ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.52)`;
       ctx.shadowBlur = 22;
       ctx.fillStyle = `rgba(${Math.min(255, ar + 64)}, ${Math.min(255, ag + 60)}, ${Math.min(255, ab + 50)}, 0.92)`;
-      ctx.fillText(subText, W / 2, subY);
+      ctx.fillText(subText, W / 2, subY, maxSubPx);
       ctx.restore();
 
       ctx.save();
       ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
       ctx.shadowBlur = 8;
       ctx.fillStyle = `rgba(${Math.min(255, ar + 74)}, ${Math.min(255, ag + 70)}, ${Math.min(255, ab + 60)}, 0.94)`;
-      ctx.fillText(subText, W / 2, subY);
+      ctx.fillText(subText, W / 2, subY, maxSubPx);
       ctx.restore();
     } else {
       ctx.save();
       ctx.fillStyle = 'rgba(224, 218, 206, 0.56)';
       ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
       ctx.shadowBlur = 10;
-      ctx.fillText(subText, W / 2, subY);
+      ctx.fillText(subText, W / 2, subY, maxSubPx);
       ctx.restore();
     }
   }
