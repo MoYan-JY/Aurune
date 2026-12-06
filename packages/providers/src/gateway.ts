@@ -242,7 +242,13 @@ export class ProviderGateway {
 
   public async syncPlaylists(
     providerId: ProviderId
-  ): Promise<{ playlists: Playlist[]; trackCount: number; removedPlaylists: number; account: ProviderAccountStatus }> {
+  ): Promise<{
+    playlists: Playlist[];
+    trackCount: number;
+    removedPlaylists: number;
+    routedToTrashTracks: number;
+    account: ProviderAccountStatus;
+  }> {
     const provider = this.getProvider(providerId);
     const cd = this.cooldowns.canRunRequest(providerId, 'explicit');
     if (!cd.allowed) {
@@ -274,15 +280,16 @@ export class ProviderGateway {
 
     // Crucial accountEpoch check AFTER network fetch, BEFORE persisting private playlists!
     if (this.store.getAccountEpoch(providerId) !== epochStart) {
-      return { playlists: [], trackCount: 0, removedPlaylists: 0, account };
+      return { playlists: [], trackCount: 0, removedPlaylists: 0, routedToTrashTracks: 0, account };
     }
 
     const savedPlaylists: Playlist[] = [];
     let totalTracks = 0;
+    const trashedTrackIds = new Set<string>();
 
     for (const payload of payloads) {
       if (this.store.getAccountEpoch(providerId) !== epochStart) {
-        return { playlists: [], trackCount: 0, removedPlaylists: 0, account };
+        return { playlists: [], trackCount: 0, removedPlaylists: 0, routedToTrashTracks: 0, account };
       }
 
       const pl = this.store.createPlaylist({
@@ -297,13 +304,19 @@ export class ProviderGateway {
       });
 
       const trackIds: string[] = [];
+      let activeCountInPl = 0;
       for (const rawTrack of payload.tracks) {
         const saved = this.store.upsertTrack(rawTrack);
         trackIds.push(saved.trackId);
+        if (saved.deletedAt) {
+          trashedTrackIds.add(saved.trackId);
+        } else {
+          activeCountInPl += 1;
+        }
       }
       this.store.replacePlaylistTracks(pl.playlistId, trackIds);
-      totalTracks += trackIds.length;
-      savedPlaylists.push({ ...pl, trackCount: trackIds.length });
+      totalTracks += activeCountInPl;
+      savedPlaylists.push({ ...pl, trackCount: pl.deletedAt ? trackIds.length : activeCountInPl });
     }
 
     // Reconcile deletions: remove stale provider_synced playlists deleted on the remote platform
@@ -317,7 +330,13 @@ export class ProviderGateway {
     }
 
     this.accountCache.set(providerId, account);
-    return { playlists: savedPlaylists, trackCount: totalTracks, removedPlaylists, account };
+    return {
+      playlists: savedPlaylists,
+      trackCount: totalTracks,
+      removedPlaylists,
+      routedToTrashTracks: trashedTrackIds.size,
+      account,
+    };
   }
 
   public async search(

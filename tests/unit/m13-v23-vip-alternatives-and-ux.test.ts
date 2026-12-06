@@ -59,15 +59,16 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune Version Bump', () => {
-  it('exposes Aurune Beta v2.5.1 / 2.5.1-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v2.5.0', () => {
-    expect(APP_VERSION).toBe('Beta v2.5.1');
-    expect(APP_SEMVER).toBe('2.5.1-beta.0');
+  it('exposes Aurune Beta v2.5.2 / 2.5.2-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v2.5.1', () => {
+    expect(APP_VERSION).toBe('Beta v2.5.2');
+    expect(APP_SEMVER).toBe('2.5.2-beta.0');
     expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.1-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.2-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.4.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.5.0-beta.0', APP_SEMVER)).toBe(-1);
+    expect(compareSemVer('2.5.1-beta.0', APP_SEMVER)).toBe(-1);
   });
 
   it('uses balanced moderate audio reactivity bounds for musical yet non-chaotic background particles', () => {

@@ -21,6 +21,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Server,
   ShieldCheck,
@@ -32,6 +33,7 @@ import {
   Layers,
   Grid,
   Wand2,
+  X,
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 import {
@@ -39,6 +41,7 @@ import {
   mergeTracksBySong,
   normalizeArtistGroupKey,
   type MergedTrackEntry,
+  type Playlist,
   type ProviderId,
   type Track,
 } from '@meloharbor/shared';
@@ -47,17 +50,34 @@ import { PlatformLogoBadge, PLATFORM_DISPLAY_NAME } from '../components/Platform
 import { LatticePosterWall } from '../components/LatticePosterWall';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
-type LibraryTab = 'all' | 'lattice' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'providers';
+type LibraryTab = 'all' | 'lattice' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'trash' | 'providers';
+type TrashFilter = 'all' | 'tracks' | 'playlists';
 
 function formatDur(ms: number): string {
   const s = Math.max(0, Math.floor((ms || 0) / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 }
 
+function formatDeletedAt(iso?: string | null): string {
+  if (!iso) return '已删除';
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return '已删除';
+  const diffSec = Math.floor((Date.now() - dt.getTime()) / 1000);
+  if (diffSec < 60) return '刚刚删除';
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} 分钟前`;
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  const hh = String(dt.getHours()).padStart(2, '0');
+  const mm = String(dt.getMinutes()).padStart(2, '0');
+  return `${m}-${d} ${hh}:${mm}`;
+}
+
 export const LibraryPage: React.FC = () => {
   const runtime = usePlayerStore((s) => s.capabilities.runtime);
   const tracks = usePlayerStore((s) => s.tracks);
   const playlists = usePlayerStore((s) => s.playlists);
+  const deletedTracks = usePlayerStore((s) => s.deletedTracks);
+  const deletedPlaylists = usePlayerStore((s) => s.deletedPlaylists);
   const recentTracks = usePlayerStore((s) => s.recentTracks);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const queueItems = usePlayerStore((s) => s.queueItems);
@@ -73,6 +93,14 @@ export const LibraryPage: React.FC = () => {
   const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
+  const deleteTracks = usePlayerStore((s) => s.deleteTracks);
+  const restoreTrack = usePlayerStore((s) => s.restoreTrack);
+  const permanentlyDeleteTrack = usePlayerStore((s) => s.permanentlyDeleteTrack);
+  const deletePlaylist = usePlayerStore((s) => s.deletePlaylist);
+  const restorePlaylist = usePlayerStore((s) => s.restorePlaylist);
+  const permanentlyDeletePlaylist = usePlayerStore((s) => s.permanentlyDeletePlaylist);
+  const restoreAllDeleted = usePlayerStore((s) => s.restoreAllDeleted);
+  const emptyDeletedTrash = usePlayerStore((s) => s.emptyDeletedTrash);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const loginProvider = usePlayerStore((s) => s.loginProvider);
   const syncProviderPlaylists = usePlayerStore((s) => s.syncProviderPlaylists);
@@ -111,6 +139,15 @@ export const LibraryPage: React.FC = () => {
   // Add-to-playlist menu
   const [addMenuTrackId, setAddMenuTrackId] = useState<string | null>(null);
 
+  // Deleted / Trash module state
+  const [trashFilter, setTrashFilter] = useState<TrashFilter>('all');
+  const [confirmPurge, setConfirmPurge] = useState<
+    | { kind: 'track'; track: Track }
+    | { kind: 'playlist'; playlist: Playlist }
+    | { kind: 'empty_all' }
+    | null
+  >(null);
+
   // Aggregated online search (M3)
   const [onlineQuery, setOnlineQuery] = useState('');
   const [onlineResults, setOnlineResults] = useState<Track[]>([]);
@@ -118,6 +155,18 @@ export const LibraryPage: React.FC = () => {
   const [syncingCovers, setSyncingCovers] = useState(false);
 
   const listParentRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!confirmPurge && !editingTrack && !addMenuTrackId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (confirmPurge) setConfirmPurge(null);
+      else if (editingTrack) setEditingTrack(null);
+      else if (addMenuTrackId) setAddMenuTrackId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [confirmPurge, editingTrack, addMenuTrackId]);
 
   useEffect(() => {
     if (selectedPlaylistId && !playlists.some((p) => p.playlistId === selectedPlaylistId)) {
@@ -387,6 +436,51 @@ export const LibraryPage: React.FC = () => {
   };
 
   const show3dShelf = settings.visual.recordShelf3D;
+  const deletedTotalCount = deletedTracks.length + deletedPlaylists.length;
+  const selectedPlaylist = useMemo(
+    () => playlists.find((p) => p.playlistId === selectedPlaylistId) ?? null,
+    [playlists, selectedPlaylistId]
+  );
+
+  const filteredDeletedTracks = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return deletedTracks;
+    return deletedTracks.filter((t) => {
+      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec.codec} ${t.source}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      if (/[\u4e00-\u9fff]/.test(hay)) {
+        try {
+          const initials = pinyin(hay, { pattern: 'first', toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (initials.includes(q)) return true;
+          const full = pinyin(hay, { toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (full.includes(q)) return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    });
+  }, [deletedTracks, search]);
+
+  const filteredDeletedPlaylists = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return deletedPlaylists;
+    return deletedPlaylists.filter((pl) => {
+      const hay = `${pl.name} ${pl.description || ''} ${pl.provider}`.toLowerCase();
+      if (hay.includes(q)) return true;
+      if (/[\u4e00-\u9fff]/.test(hay)) {
+        try {
+          const initials = pinyin(hay, { pattern: 'first', toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (initials.includes(q)) return true;
+          const full = pinyin(hay, { toneType: 'none', type: 'array' }).join('').toLowerCase();
+          if (full.includes(q)) return true;
+        } catch {
+          return false;
+        }
+      }
+      return false;
+    });
+  }, [deletedPlaylists, search]);
 
   const navItems: Array<{ id: LibraryTab; label: string; icon: React.ReactNode }> = [
     { id: 'all', label: `全部歌曲 (${mergedAllEntries.length})`, icon: <Music size={14} /> },
@@ -395,8 +489,9 @@ export const LibraryPage: React.FC = () => {
     { id: 'artists', label: '歌手', icon: <User size={14} /> },
     { id: 'folders', label: '文件夹', icon: <FolderOpen size={14} /> },
     { id: 'favorites', label: '我喜欢的', icon: <Heart size={14} /> },
-    { id: 'playlists', label: `自建歌单 (${playlists.length})`, icon: <ListMusic size={14} /> },
+    { id: 'playlists', label: `歌单 (${playlists.length})`, icon: <ListMusic size={14} /> },
     { id: 'recent', label: '最近播放', icon: <Clock size={14} /> },
+    { id: 'trash', label: deletedTotalCount > 0 ? `已删除 (${deletedTotalCount})` : '已删除', icon: <Trash2 size={14} /> },
     { id: 'providers', label: '多平台与 NAS', icon: <ShieldCheck size={14} /> },
   ];
 
@@ -441,7 +536,7 @@ export const LibraryPage: React.FC = () => {
                     height: 48,
                     transform: `translateY(${vRow.start}px)`,
                     display: 'grid',
-                    gridTemplateColumns: '34px 2.35fr 1.15fr 1.15fr 92px 58px 124px',
+                    gridTemplateColumns: '34px 2.2fr 1.1fr 1.1fr 88px 56px 162px',
                     alignItems: 'center',
                     gap: 8,
                     padding: '0 12px',
@@ -662,6 +757,42 @@ export const LibraryPage: React.FC = () => {
                         <ExternalLink size={13} />
                       </button>
                     )}
+                    {tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom' && (
+                      <button
+                        data-testid={`btn-remove-from-playlist-${vRow.index}`}
+                        className="mh-btn mh-btn-ghost"
+                        style={{ padding: 4 }}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, t.trackId);
+                          const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
+                          setPlaylistTracks(nextTracks);
+                          await refreshLibrary();
+                          pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
+                        }}
+                        title="从当前歌单移出（保留在全部歌曲中）"
+                      >
+                        <X size={13} color="rgba(235,228,214,0.72)" />
+                      </button>
+                    )}
+                    <button
+                      data-testid={`btn-delete-track-${vRow.index}`}
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 4 }}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const idsToDelete =
+                          tab === 'all' ? entry.variants.map((v) => v.trackId) : [t.trackId];
+                        void deleteTracks(idsToDelete, t.title);
+                      }}
+                      title={
+                        tab === 'all' && entry.variants.length > 1
+                          ? `删除歌曲（含 ${entry.variants.length} 个来源，移入「已删除」）`
+                          : '删除歌曲（移入「已删除」）'
+                      }
+                    >
+                      <Trash2 size={13} color="rgba(243, 164, 142, 0.85)" />
+                    </button>
                   </div>
                 </div>
               );
@@ -768,7 +899,11 @@ export const LibraryPage: React.FC = () => {
                     data-testid="library-search-input"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
-                    placeholder="瞬时搜索歌名 / 歌手 / 专辑 / 拼音首字母（如 sjhs）…"
+                    placeholder={
+                      tab === 'trash'
+                        ? '搜索已删除的歌曲或歌单（支持拼音首字母）…'
+                        : '瞬时搜索歌名 / 歌手 / 专辑 / 拼音首字母（如 sjhs）…'
+                    }
                     style={{
                       width: '100%',
                       padding: '8px 12px 8px 34px',
@@ -1116,20 +1251,19 @@ export const LibraryPage: React.FC = () => {
                           {pl.trackCount} 首
                         </div>
                       </div>
-                      {pl.kind === 'custom' && (
-                        <button
-                          className="mh-btn mh-btn-ghost"
-                          style={{ padding: 4 }}
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            await window.meloharbor.playlistDelete(pl.playlistId);
-                            if (selectedPlaylistId === pl.playlistId) setSelectedPlaylistId(null);
-                            await refreshLibrary();
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
+                      <button
+                        data-testid={`btn-delete-playlist-${pl.playlistId}`}
+                        className="mh-btn mh-btn-ghost"
+                        style={{ padding: 4 }}
+                        title="删除歌单（移入「已删除」）"
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          if (selectedPlaylistId === pl.playlistId) setSelectedPlaylistId(null);
+                          await deletePlaylist(pl.playlistId, pl.name);
+                        }}
+                      >
+                        <Trash2 size={13} color="rgba(243, 164, 142, 0.85)" />
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -1141,6 +1275,256 @@ export const LibraryPage: React.FC = () => {
                     <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
                       选择左侧歌单查看曲目，或在歌曲列表中点击「+」加入歌单
                     </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Deleted / Trash Module (Soft-Deleted Tracks & Playlists + Sync Tombstone Recovery) */}
+            {tab === 'trash' && (
+              <div
+                data-testid="deleted-trash-view"
+                style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 10, overflow: 'hidden' }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 10,
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      padding: 3,
+                      borderRadius: 12,
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                      background: 'rgba(10, 8, 6, 0.24)',
+                      gap: 3,
+                    }}
+                  >
+                    <button
+                      data-testid="trash-filter-all"
+                      className={`mh-btn mh-btn-ghost ${trashFilter === 'all' ? 'mh-btn-active' : ''}`}
+                      style={{ padding: '5px 11px', fontSize: 12, borderRadius: 9 }}
+                      onClick={() => setTrashFilter('all')}
+                    >
+                      全部 ({deletedTotalCount})
+                    </button>
+                    <button
+                      data-testid="trash-filter-tracks"
+                      className={`mh-btn mh-btn-ghost ${trashFilter === 'tracks' ? 'mh-btn-active' : ''}`}
+                      style={{ padding: '5px 11px', fontSize: 12, borderRadius: 9 }}
+                      onClick={() => setTrashFilter('tracks')}
+                    >
+                      歌曲 ({deletedTracks.length})
+                    </button>
+                    <button
+                      data-testid="trash-filter-playlists"
+                      className={`mh-btn mh-btn-ghost ${trashFilter === 'playlists' ? 'mh-btn-active' : ''}`}
+                      style={{ padding: '5px 11px', fontSize: 12, borderRadius: 9 }}
+                      onClick={() => setTrashFilter('playlists')}
+                    >
+                      歌单 ({deletedPlaylists.length})
+                    </button>
+                  </div>
+
+                  {deletedTotalCount > 0 && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <button
+                        data-testid="trash-restore-all-btn"
+                        className="mh-btn mh-btn-gold"
+                        style={{ fontSize: 12, padding: '6px 12px' }}
+                        onClick={() => void restoreAllDeleted()}
+                      >
+                        <RotateCcw size={13} /> 全部恢复
+                      </button>
+                      <button
+                        data-testid="trash-empty-btn"
+                        className="mh-btn"
+                        style={{ fontSize: 12, padding: '6px 12px', color: '#f3a48e', borderColor: 'rgba(243,164,142,0.34)' }}
+                        onClick={() => setConfirmPurge({ kind: 'empty_all' })}
+                      >
+                        <Trash2 size={13} /> 清空已删除
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                <div
+                  style={{
+                    fontSize: 11.5,
+                    lineHeight: 1.55,
+                    color: 'var(--mh-mist)',
+                    padding: '8px 12px',
+                    borderRadius: 12,
+                    background: 'rgba(255, 255, 255, 0.04)',
+                    border: '1px solid rgba(255, 255, 255, 0.08)',
+                  }}
+                >
+                  已删除的歌曲不会出现在「全部歌曲」、歌单与播放队列中；后续再同步平台或扫描目录时，曾删除过的歌曲与歌单也会自动归入此处。点击「恢复」可立即还原至正常状态（本地歌曲仅删除曲库记录，绝不删除设备上的原始音频文件）。
+                </div>
+
+                <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, paddingRight: 2 }}>
+                  {deletedTotalCount === 0 ? (
+                    <div
+                      data-testid="trash-empty-state"
+                      style={{
+                        flex: 1,
+                        minHeight: 220,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: 10,
+                        color: 'var(--mh-text-muted)',
+                        fontSize: 13,
+                      }}
+                    >
+                      <Trash2 size={32} opacity={0.35} />
+                      <div>「已删除」为空 — 删除的歌曲与歌单会暂存于此，支持随时恢复</div>
+                    </div>
+                  ) : (
+                    <>
+                      {/* Deleted Playlists Section */}
+                      {(trashFilter === 'all' || trashFilter === 'playlists') && filteredDeletedPlaylists.length > 0 && (
+                        <div data-testid="trash-playlists-section" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mh-accent-soft)', padding: '2px 4px' }}>
+                            已删除歌单 ({filteredDeletedPlaylists.length})
+                          </div>
+                          {filteredDeletedPlaylists.map((pl) => (
+                            <div
+                              key={pl.playlistId}
+                              data-testid={`trash-playlist-row-${pl.playlistId}`}
+                              className="mh-trash-row"
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 10,
+                                padding: '9px 12px',
+                                borderRadius: 12,
+                                background: 'rgba(255,255,255,0.04)',
+                                border: '1px solid rgba(255,255,255,0.08)',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                                <ListMusic size={15} color="var(--mh-accent-soft)" style={{ flexShrink: 0 }} />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                    <span style={{ fontSize: 13, fontWeight: 500, color: '#f7f4ee', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      {pl.name}
+                                    </span>
+                                    {pl.provider !== 'local' ? (
+                                      <PlatformLogoBadge source={pl.provider} size={14} />
+                                    ) : (
+                                      <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 99, background: 'rgba(255,255,255,0.1)', color: 'var(--mh-mist)', flexShrink: 0 }}>
+                                        自建歌单
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginTop: 2 }}>
+                                    {pl.trackCount} 首 · {formatDeletedAt(pl.deletedAt)}
+                                  </div>
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                                <button
+                                  data-testid={`btn-restore-playlist-${pl.playlistId}`}
+                                  className="mh-btn mh-btn-gold"
+                                  style={{ padding: '5px 10px', fontSize: 12 }}
+                                  onClick={() => void restorePlaylist(pl.playlistId)}
+                                >
+                                  <RotateCcw size={12} /> 恢复
+                                </button>
+                                <button
+                                  data-testid={`btn-purge-playlist-${pl.playlistId}`}
+                                  className="mh-btn mh-btn-ghost"
+                                  style={{ padding: 6, color: '#f3a48e' }}
+                                  title="彻底删除记录"
+                                  onClick={() => setConfirmPurge({ kind: 'playlist', playlist: pl })}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Deleted Tracks Section */}
+                      {(trashFilter === 'all' || trashFilter === 'tracks') && filteredDeletedTracks.length > 0 && (
+                        <div data-testid="trash-tracks-section" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--mh-accent-soft)', padding: '2px 4px' }}>
+                            已删除歌曲 ({filteredDeletedTracks.length})
+                          </div>
+                          {filteredDeletedTracks.map((t) => (
+                            <div
+                              key={t.trackId}
+                              data-testid={`trash-track-row-${t.trackId}`}
+                              className="mh-trash-row"
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 10,
+                                padding: '8px 12px',
+                                borderRadius: 12,
+                                background: 'rgba(255,255,255,0.035)',
+                                border: '1px solid rgba(255,255,255,0.07)',
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: 1 }}>
+                                <Music size={14} color="rgba(235,228,214,0.55)" style={{ flexShrink: 0 }} />
+                                <div style={{ minWidth: 0, flex: 1 }}>
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                                    <span style={{ fontSize: 13, color: '#f7f4ee', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                      {t.title}
+                                    </span>
+                                    <PlatformLogoBadge source={t.source} size={14} />
+                                  </div>
+                                  <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                    {t.artist} · {t.album} · {t.audioSpec.codec} · {formatDur(t.durationMs)} · {formatDeletedAt(t.deletedAt)}
+                                  </div>
+                                </div>
+                              </div>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                                <button
+                                  data-testid={`btn-restore-track-${t.trackId}`}
+                                  className="mh-btn mh-btn-gold"
+                                  style={{ padding: '5px 10px', fontSize: 12 }}
+                                  onClick={() => void restoreTrack(t.trackId)}
+                                >
+                                  <RotateCcw size={12} /> 恢复
+                                </button>
+                                <button
+                                  data-testid={`btn-purge-track-${t.trackId}`}
+                                  className="mh-btn mh-btn-ghost"
+                                  style={{ padding: 6, color: '#f3a48e' }}
+                                  title="彻底删除记录"
+                                  onClick={() => setConfirmPurge({ kind: 'track', track: t })}
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {((trashFilter === 'tracks' && filteredDeletedTracks.length === 0) ||
+                        (trashFilter === 'playlists' && filteredDeletedPlaylists.length === 0) ||
+                        (trashFilter === 'all' &&
+                          filteredDeletedTracks.length === 0 &&
+                          filteredDeletedPlaylists.length === 0)) && (
+                        <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
+                          当前筛选下暂无已删除项目
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>
@@ -1677,6 +2061,65 @@ export const LibraryPage: React.FC = () => {
                     </button>
                   ))
               )}
+            </div>
+          </MeloGlass>
+        </div>
+      )}
+
+      {/* In-App Permanent Delete Confirmation Modal */}
+      {confirmPurge && (
+        <div
+          data-testid="confirm-purge-modal"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 90,
+            background: 'rgba(4,9,14,0.62)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+          onClick={() => setConfirmPurge(null)}
+        >
+          <MeloGlass dense style={{ width: 410, maxWidth: '92vw', padding: 22 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ fontSize: 16, fontWeight: 600, color: '#ffffff', marginBottom: 10 }}>
+              {confirmPurge.kind === 'empty_all'
+                ? '确认清空「已删除」？'
+                : confirmPurge.kind === 'track'
+                  ? `彻底移除《${confirmPurge.track.title}》？`
+                  : `彻底移除歌单「${confirmPurge.playlist.name}」？`}
+            </div>
+            <div style={{ fontSize: 12.5, lineHeight: 1.65, color: 'var(--mh-mist)', marginBottom: 18 }}>
+              {confirmPurge.kind === 'empty_all'
+                ? `将永久清除「已删除」中的 ${deletedTracks.length} 首歌曲与 ${deletedPlaylists.length} 个歌单记录（不会删除磁盘上的本地音频文件）。后续若再次同步到曾删除过的歌曲/歌单，系统仍会自动归入「已删除」。`
+                : '将从「已删除」中永久移除该记录（不会删除磁盘上的本地音频文件）。后续若再次同步到此项，系统仍会自动归入「已删除」，届时您仍可点击恢复。'}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button className="mh-btn" onClick={() => setConfirmPurge(null)}>
+                取消
+              </button>
+              <button
+                data-testid="confirm-purge-ok-btn"
+                className="mh-btn"
+                style={{
+                  background: 'rgba(220, 76, 62, 0.24)',
+                  borderColor: 'rgba(243, 164, 142, 0.55)',
+                  color: '#ffd6cc',
+                }}
+                onClick={async () => {
+                  const target = confirmPurge;
+                  setConfirmPurge(null);
+                  if (target.kind === 'empty_all') {
+                    await emptyDeletedTrash();
+                  } else if (target.kind === 'track') {
+                    await permanentlyDeleteTrack(target.track.trackId);
+                  } else {
+                    await permanentlyDeletePlaylist(target.playlist.playlistId);
+                  }
+                }}
+              >
+                <Trash2 size={13} /> 确认彻底移除
+              </button>
             </div>
           </MeloGlass>
         </div>

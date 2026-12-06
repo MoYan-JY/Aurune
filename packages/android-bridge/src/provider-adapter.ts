@@ -165,11 +165,12 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
       ...raw,
       isFavorite: existing?.isFavorite ?? raw.isFavorite ?? false,
       addedAt: existing?.addedAt ?? new Date().toISOString(),
+      deletedAt: existing?.deletedAt ?? raw.deletedAt ?? null,
       dedupeKey: buildDedupeKey(raw.title, raw.artist, raw.durationMs),
     };
-    this.db.upsertTrackSync(full);
-    this.trackWrite(this.db.upsertTrack(full));
-    return full;
+    const saved = this.db.upsertTrackSync(full);
+    this.trackWrite(this.db.upsertTrack(saved));
+    return saved;
   }
 
   public createPlaylist(params: {
@@ -183,19 +184,24 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
     isPrivate?: boolean;
   }): Playlist {
     const now = new Date().toISOString();
+    const playlistId =
+      params.playlistId ||
+      `pl_${params.provider ?? 'local'}_${params.providerPlaylistId ?? Date.now().toString(36)}`;
+    const provider = params.provider ?? 'local';
+    const providerPlaylistId = params.providerPlaylistId ?? null;
+    const tombstoneAt = this.db.findPlaylistTombstoneSync({ playlistId, provider, providerPlaylistId });
     const pl: Playlist = {
-      playlistId:
-        params.playlistId ||
-        `pl_${params.provider ?? 'local'}_${params.providerPlaylistId ?? Date.now().toString(36)}`,
+      playlistId,
       kind: params.kind ?? 'provider_synced',
-      provider: params.provider ?? 'local',
-      providerPlaylistId: params.providerPlaylistId ?? null,
+      provider,
+      providerPlaylistId,
       name: params.name.trim() || '同步歌单',
       description: params.description ?? null,
       coverOverride: params.coverOverride ?? null,
       isPrivate: Boolean(params.isPrivate),
       trackCount: 0,
       updatedAt: now,
+      deletedAt: tombstoneAt ?? null,
     };
     this.trackWrite(
       this.db.createPlaylist(pl.name, pl.coverOverride ?? null, {
