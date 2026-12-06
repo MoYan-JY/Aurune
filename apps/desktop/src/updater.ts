@@ -36,7 +36,12 @@ import {
 } from './updater-install.js';
 
 export const DEFAULT_UPDATE_FEED_URLS: string[] = [
-  // Official GitHub Releases latest static manifest (Aurune primary + legacy MeloHarbor fallback)
+  // Layer 1: Aurune Official Cloudflare Edge Mirror (streamed, HTTP 206 Range, smart edge cache)
+  'https://dl.moyan-aurune.workers.dev/latest/update-manifest.json',
+  // Layer 2 & 3: Verified China Domestic GitHub Release Mirrors (Ed25519 + SHA-256 zero-trust guarded)
+  'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
+  'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
+  // Layer 4: Official GitHub Releases Direct Fallback (Aurune primary + legacy MeloHarbor fallback)
   'https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
   'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/update-manifest.json',
 ];

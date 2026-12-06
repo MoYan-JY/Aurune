@@ -63,8 +63,14 @@ class AuruneUpdaterPlugin : Plugin() {
         const val KEY_BOOT_FAIL_COUNT = "boot_fail_count"
 
         val DEFAULT_MANIFEST_URLS = listOf(
-            "https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/manifest-android.json",
-            "https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json"
+            // Layer 1: Aurune Official Cloudflare Edge Mirror
+            "https://dl.moyan-aurune.workers.dev/latest/manifest-android.json",
+            // Layer 2 & 3: Verified China Domestic GitHub Release Mirrors (Ed25519 + SHA-256 guarded)
+            "https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
+            "https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
+            // Layer 4: Official GitHub Releases Direct Fallback
+            "https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
+            "https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/manifest-android.json"
         )
 
         /**

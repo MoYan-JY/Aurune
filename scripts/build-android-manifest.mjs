@@ -275,8 +275,13 @@ export function buildAndSignAndroidManifest(options) {
 
 function parseCliArgs(argv) {
   const opts = {
-    baseUrls: ['https://github.com/MoYan-JY/MeloHarbor/releases/latest/download'],
-    releaseNotesUrl: 'https://github.com/MoYan-JY/MeloHarbor/releases/latest',
+    baseUrls: [
+      'https://dl.moyan-aurune.workers.dev/latest',
+      'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download',
+      'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download',
+      'https://github.com/MoYan-JY/Aurune/releases/latest/download',
+    ],
+    releaseNotesUrl: 'https://github.com/MoYan-JY/Aurune/releases/latest',
     highlights: [],
     forceUpdate: false,
     abi: 'arm64-v8a',

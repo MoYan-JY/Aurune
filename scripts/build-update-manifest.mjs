@@ -25,6 +25,9 @@ function parseArgs(argv) {
     releaseDir: path.join(rootDir, 'release'),
     outDir: path.join(rootDir, 'release'),
     baseUrls: [
+      'https://dl.moyan-aurune.workers.dev/latest',
+      'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download',
+      'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download',
       'https://github.com/MoYan-JY/Aurune/releases/latest/download',
     ],
     releaseNotesUrl: 'https://github.com/MoYan-JY/Aurune/releases/latest',
