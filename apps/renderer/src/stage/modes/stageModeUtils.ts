@@ -12,6 +12,7 @@ import type {
   StartidePreset,
 } from '@meloharbor/shared';
 import type { PlaybackClock } from '../../audio/playbackClock';
+import { isInstrumentalLyrics } from '../../lyrics/instrumental';
 
 export interface StageModeRendererProps {
   modeId: StartidePreset;
@@ -69,7 +70,7 @@ export function resolveLyricTimeline(params: {
   isChorus: boolean;
 } {
   const activeLyrics = params.overrideLyrics ?? params.lyrics;
-  const lines = activeLyrics?.lines ?? [];
+  const lines = isInstrumentalLyrics(activeLyrics) ? [] : (activeLyrics?.lines ?? []);
   if (lines.length === 0) {
     return { lines: [], activeIdx: -1, effectiveMs: 0, lineProgress: 0, isChorus: false };
   }

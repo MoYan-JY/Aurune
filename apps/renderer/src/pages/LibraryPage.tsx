@@ -55,6 +55,7 @@ function formatDur(ms: number): string {
 }
 
 export const LibraryPage: React.FC = () => {
+  const runtime = usePlayerStore((s) => s.capabilities.runtime);
   const tracks = usePlayerStore((s) => s.tracks);
   const playlists = usePlayerStore((s) => s.playlists);
   const recentTracks = usePlayerStore((s) => s.recentTracks);
@@ -217,7 +218,12 @@ export const LibraryPage: React.FC = () => {
           if (!al.cover) return;
           try {
             const url = await window.meloharbor.toLocalMediaUrl(al.cover);
-            if (url) next[al.album] = url.replace(/^http:\/\//i, 'https://');
+            if (url) {
+              next[al.album] = url.replace(
+                /^http:\/\/(?!127\.0\.0\.1(?::|\/)|localhost(?::|\/))/i,
+                'https://'
+              );
+            }
           } catch {
             // Ignore
           }
@@ -456,104 +462,134 @@ export const LibraryPage: React.FC = () => {
 
                   {/* Song Title + Inline Platform Source LOGO Badges right after song name! */}
                   <div
+                    className="mh-track-col-title"
+                    onClick={() => {
+                      if (typeof window !== 'undefined' && window.innerWidth <= 768) {
+                        void playTrackFromList(orderedIds, t.trackId, origin, true);
+                      }
+                    }}
                     style={{
                       display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
+                      flexDirection: 'column',
+                      justifyContent: 'center',
                       minWidth: 0,
                       overflow: 'hidden',
                     }}
                   >
-                    <span
+                    <div
                       style={{
-                        color: isCurrent ? 'var(--mh-accent-soft)' : '#f7f4ee',
-                        fontWeight: isCurrent ? 600 : 400,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        minWidth: 0,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <span
+                        style={{
+                          color: isCurrent ? 'var(--mh-accent-soft)' : '#f7f4ee',
+                          fontWeight: isCurrent ? 600 : 400,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {t.title}
+                      </span>
+
+                      <span
+                        data-testid={`track-source-logos-${vRow.index}`}
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
+                      >
+                        {entry.sources.map((src) => {
+                          const variant = entry.variants.find((v) => v.source === src) ?? t;
+                          return (
+                            <PlatformLogoBadge
+                              key={src}
+                              source={src}
+                              size={15}
+                              title={`来源：${PLATFORM_DISPLAY_NAME[src]}${entry.variants.length > 1 ? '（点击使用此源播放）' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                const listForVariant = orderedIds.map((id) =>
+                                  id === t.trackId ? variant.trackId : id
+                                );
+                                void playTrackFromList(listForVariant, variant.trackId, origin, true);
+                              }}
+                            />
+                          );
+                        })}
+                      </span>
+
+                      {t.localLosslessMatchId && !entry.sources.includes('local') && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '1px 6px',
+                            borderRadius: 99,
+                            background: 'rgba(255, 255, 255, 0.14)',
+                            color: '#f5f5f7',
+                            flexShrink: 0,
+                          }}
+                        >
+                          本地无损优先
+                        </span>
+                      )}
+                      {isMissing && (
+                        <span style={{ fontSize: 10, color: '#f3a48e', flexShrink: 0 }}>文件已移动</span>
+                      )}
+                      {isRestricted && (
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '1px 6px',
+                            borderRadius: 99,
+                            background: 'rgba(241, 165, 118, 0.22)',
+                            color: '#f5be95',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {t.playability === 'trial_only'
+                            ? '仅试听'
+                            : t.playability === 'vip_required'
+                              ? '需会员'
+                              : '无版权'}
+                        </span>
+                      )}
+                    </div>
+                    <span
+                      className="mh-track-mobile-artist"
+                      style={{
+                        display: 'none',
+                        fontSize: 11,
+                        color: 'var(--mh-text-muted)',
                         overflow: 'hidden',
                         textOverflow: 'ellipsis',
                         whiteSpace: 'nowrap',
+                        marginTop: 1,
                       }}
                     >
-                      {t.title}
+                      {t.artist} · {formatDur(t.durationMs)}
                     </span>
-
-                    <span
-                      data-testid={`track-source-logos-${vRow.index}`}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
-                    >
-                      {entry.sources.map((src) => {
-                        const variant = entry.variants.find((v) => v.source === src) ?? t;
-                        return (
-                          <PlatformLogoBadge
-                            key={src}
-                            source={src}
-                            size={15}
-                            title={`来源：${PLATFORM_DISPLAY_NAME[src]}${entry.variants.length > 1 ? '（点击使用此源播放）' : ''}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              const listForVariant = orderedIds.map((id) =>
-                                id === t.trackId ? variant.trackId : id
-                              );
-                              void playTrackFromList(listForVariant, variant.trackId, origin, true);
-                            }}
-                          />
-                        );
-                      })}
-                    </span>
-
-                    {t.localLosslessMatchId && !entry.sources.includes('local') && (
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: '1px 6px',
-                          borderRadius: 99,
-                          background: 'rgba(255, 255, 255, 0.14)',
-                          color: '#f5f5f7',
-                          flexShrink: 0,
-                        }}
-                      >
-                        本地无损优先
-                      </span>
-                    )}
-                    {isMissing && (
-                      <span style={{ fontSize: 10, color: '#f3a48e', flexShrink: 0 }}>文件已移动</span>
-                    )}
-                    {isRestricted && (
-                      <span
-                        style={{
-                          fontSize: 10,
-                          padding: '1px 6px',
-                          borderRadius: 99,
-                          background: 'rgba(241, 165, 118, 0.22)',
-                          color: '#f5be95',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {t.playability === 'trial_only'
-                          ? '仅试听'
-                          : t.playability === 'vip_required'
-                            ? '需会员'
-                            : '无版权'}
-                      </span>
-                    )}
                   </div>
 
-                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
+                  <div className="mh-track-col-artist" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
                     {t.artist}
                   </div>
-                  <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
+                  <div className="mh-track-col-album" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--mh-text-muted)' }}>
                     {t.album}
                   </div>
 
-                  <div style={{ fontSize: 11, color: t.audioSpec.lossless ? 'var(--mh-accent)' : 'var(--mh-mist)' }}>
+                  <div className="mh-track-col-spec" style={{ fontSize: 11, color: t.audioSpec.lossless ? 'var(--mh-accent)' : 'var(--mh-mist)' }}>
                     {t.audioSpec.codec}
                     {t.audioSpec.bitDepth ? ` ${t.audioSpec.bitDepth}b` : ''}
                   </div>
 
-                  <div style={{ fontSize: 12, color: 'var(--mh-text-muted)', textAlign: 'right' }}>
+                  <div className="mh-track-col-dur" style={{ fontSize: 12, color: 'var(--mh-text-muted)', textAlign: 'right' }}>
                     {formatDur(t.durationMs)}
                   </div>
 
-                  <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                  <div className="mh-track-col-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
                     {(() => {
                       const qid = playNextQueueIds[t.trackId];
                       const isNext = Boolean(
@@ -648,29 +684,31 @@ export const LibraryPage: React.FC = () => {
       }}
     >
       <MeloGlass dense style={{ height: '100%', padding: 18 }}>
-        <div style={{ display: 'grid', gridTemplateColumns: '204px 1fr', gap: 18, height: '100%' }}>
+        <div className="mh-library-shell" style={{ display: 'grid', gridTemplateColumns: '204px 1fr', gap: 18, height: '100%' }}>
           {/* Left Library Sidebar */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6, borderRight: '1px solid rgba(255,255,255,0.1)', paddingRight: 12 }}>
-            <div style={{ fontSize: 18, fontWeight: 600, color: '#ffffff', marginBottom: 6 }}>音乐大脑</div>
-            {navItems.map((item) => (
-              <button
-                key={item.id}
-                data-testid={`lib-tab-${item.id}`}
-                className={`mh-btn ${tab === item.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                style={{ justifyContent: 'flex-start', padding: '8px 12px', fontSize: 13 }}
-                onClick={() => {
-                  setTab(item.id);
-                  setSelectedAlbum(null);
-                  setSelectedArtist(null);
-                  setSelectedFolder(null);
-                }}
-              >
-                {item.icon}
-                <span>{item.label}</span>
-              </button>
-            ))}
+          <div className="mh-library-sidebar" style={{ display: 'flex', flexDirection: 'column', gap: 6, borderRight: '1px solid rgba(255,255,255,0.1)', paddingRight: 12 }}>
+            <div className="mh-library-title" style={{ fontSize: 18, fontWeight: 600, color: '#ffffff', marginBottom: 6 }}>音乐大脑</div>
+            <div className="mh-library-nav-list" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {navItems.map((item) => (
+                <button
+                  key={item.id}
+                  data-testid={`lib-tab-${item.id}`}
+                  className={`mh-btn ${tab === item.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                  style={{ justifyContent: 'flex-start', padding: '8px 12px', fontSize: 13 }}
+                  onClick={() => {
+                    setTab(item.id);
+                    setSelectedAlbum(null);
+                    setSelectedArtist(null);
+                    setSelectedFolder(null);
+                  }}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
 
-            <div style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="mh-library-actions" style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <button
                 data-testid="library-batch-enrich-btn"
                 className="mh-btn mh-btn-gold"
@@ -703,6 +741,7 @@ export const LibraryPage: React.FC = () => {
                 </button>
               )}
               <div
+                className="mh-library-copyright"
                 style={{
                   marginTop: 6,
                   fontSize: 10,
@@ -719,7 +758,7 @@ export const LibraryPage: React.FC = () => {
           </div>
 
           {/* Right Workspace */}
-          <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'hidden' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             {/* Top Search & Action Bar */}
             {tab !== 'providers' && tab !== 'lattice' && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
@@ -1112,7 +1151,7 @@ export const LibraryPage: React.FC = () => {
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                   <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6, flex: 1, minWidth: 260 }}>
-                    合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐及私有 Navidrome NAS 同步授权；所有凭据走 Windows DPAPI 加密与会话隔离，绝不绕过 DRM。
+                    合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐及私有 Navidrome NAS 同步授权；所有凭据走 {runtime === 'android' ? 'Android Keystore 硬件' : 'Windows DPAPI '}加密与会话隔离，绝不绕过 DRM。
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
                     <button
@@ -1282,7 +1321,7 @@ export const LibraryPage: React.FC = () => {
                                 className="mh-btn"
                                 style={{ fontSize: 12, color: '#f3a48e' }}
                                 onClick={() => void logoutProvider(pid)}
-                                title="退出并彻底清除 DPAPI 凭据、Partition Cookie 与私密歌单"
+                                title="退出并彻底清除硬件加密凭据、会话 Cookie 与私密歌单"
                               >
                                 <LogOut size={12} /> 登出
                               </button>
@@ -1335,7 +1374,7 @@ export const LibraryPage: React.FC = () => {
                   </div>
 
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-                    标准 Subsonic v1.16.1 (MD5 加盐 Token) + OpenSubsonic 扩展探测 · 密码经 Windows DPAPI 硬件加密，支持无损直连串流、专辑/歌单同步与结构化逐字歌词。
+                    标准 Subsonic v1.16.1 (MD5 加盐 Token) + OpenSubsonic 扩展探测 · 密码经 {runtime === 'android' ? 'Android Keystore' : 'Windows DPAPI'} 硬件加密，支持无损直连串流、专辑/歌单同步与结构化逐字歌词。
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', gap: 8 }}>

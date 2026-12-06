@@ -1,0 +1,685 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan */
+/* Aurune Mobile 3-State Responsive Layer (Phone Portrait · Phone Landscape Cinema · Tablet/Desktop Zero-Impact) */
+
+:root {
+  --mh-safe-top: env(safe-area-inset-top, 0px);
+  --mh-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --mh-safe-left: env(safe-area-inset-left, 0px);
+  --mh-safe-right: env(safe-area-inset-right, 0px);
+  --mh-mobile-nav-height: 60px;
+}
+
+/* Desktop & Tablet (>768px): Bottom 4-Tab Nav is strictly hidden so Desktop/Web layout is 100% untouched */
+.mh-mobile-bottom-nav {
+  display: none;
+}
+
+/* Android WebView (both phones AND landscape tablets): disable nested backdrop-filter passes on
+   .melo-glass cards and .mh-btn buttons over the WebGL2 stage. Android Chromium WebView has a
+   Skia 512x512 GPU tile-cache corruption bug when 15+ backdrop-filter layers stack inside
+   scrollable views over WebGL2 or resume from a second WebView Activity. Replacing with crisp
+   Obsidian Black-Gold translucent gradients eliminates 100% of tile slicing & black screens AND
+   cuts Android GPU/battery load dramatically (Desktop & Web Liquid Glass are 100% untouched). */
+:root[data-aurune-runtime="android"] .melo-glass,
+:root[data-aurune-runtime="android"] .mh-btn,
+:root[data-aurune-runtime="android"] [data-testid="me-panel"],
+:root[data-aurune-runtime="android"] [data-testid="scene-panel"],
+:root[data-aurune-runtime="android"] [data-testid="queue-drawer"],
+:root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"],
+:root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"],
+:root[data-aurune-runtime="android"] [data-testid="soundscape-popover"],
+:root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"],
+:root[data-aurune-runtime="android"] [data-testid="batch-enrich-modal"],
+:root[data-aurune-runtime="android"] [data-testid="harbor-wrapped-modal"],
+:root[data-aurune-runtime="android"] [data-testid="song-notes-modal"],
+:root[data-aurune-runtime="android"] [data-testid="stage-workbench-modal"],
+:root[data-aurune-runtime="android"] [data-testid="update-modal"],
+:root[data-aurune-runtime="android"] [data-testid="vip-trial-modal"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+:root[data-aurune-runtime="android"] .melo-glass {
+  background: linear-gradient(160deg, rgba(22, 19, 16, 0.86), rgba(9, 10, 14, 0.88)) !important;
+}
+
+:root[data-aurune-runtime="android"] [data-testid="me-panel"],
+:root[data-aurune-runtime="android"] [data-testid="scene-panel"],
+:root[data-aurune-runtime="android"] [data-testid="queue-drawer"],
+:root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"] {
+  background: linear-gradient(160deg, rgba(22, 19, 16, 0.96), rgba(9, 10, 14, 0.98)) !important;
+}
+
+/* Global Android Edge-to-Edge Safe Area (ALL orientations: phones & tablets, portrait & landscape).
+   Guarantees top header NEVER overlaps the Android status bar (even on OEM tablets before first inset callback!). */
+:root[data-aurune-runtime="android"] .mh-app-shell {
+  padding-top: calc(6px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px), 28px)) !important;
+  padding-bottom: calc(6px + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) !important;
+  padding-left: calc(12px + max(var(--mh-safe-left), env(safe-area-inset-left, 0px))) !important;
+  padding-right: calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+}
+
+/* Hide desktop-only mouse/keyboard controls on Android touch devices (Ctrl+K, F11, 滚轮缩放) */
+:root[data-aurune-runtime="android"] [data-testid="nav-command-bar"],
+:root[data-aurune-runtime="android"] button[title="全屏 (F11)"],
+:root[data-aurune-runtime="android"] .mh-stage-desktop-hint {
+  display: none !important;
+}
+
+/* Prevent top header buttons from EVER wrapping onto 2 vertical lines on Android tablets & phones */
+:root[data-aurune-runtime="android"] [data-testid="app-header-bar"] {
+  flex-wrap: nowrap !important;
+  gap: 8px !important;
+  overflow: visible !important;
+}
+
+:root[data-aurune-runtime="android"] [data-testid="app-header-bar"] .mh-btn {
+  white-space: nowrap !important;
+  flex-shrink: 0 !important;
+}
+
+/* Disable sticky hover lift (`translateY(-1px)`) on Android touch devices so tapped stage/toolbar pills never shift out of alignment */
+:root[data-aurune-runtime="android"] .mh-btn:hover,
+:root[data-aurune-runtime="android"] .mh-btn-ghost:hover {
+  transform: none !important;
+}
+
+/* ==========================================================================
+   PORTRAIT TABLET & PHONE SHARED RESPONSIVE LAYOUT (<= 1024px & portrait)
+   - Fixes Portrait Tablet (768px-1024px) 2-line wrapped header & 1-char squeezed Library rows!
+   - Stacks 2D Vinyl Stage cover cleanly above lyrics & hides colliding right directory rail.
+   - Keeps Stage bottom toolbar pills (全景歌词 / 黑胶视图 etc.) perfectly aligned inside rounded capsule.
+   ========================================================================== */
+@media (max-width: 1024px) and (orientation: portrait) {
+  .mh-stage-toolbar {
+    bottom: 10px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    max-width: calc(100vw - 24px) !important;
+    overflow-x: auto !important;
+    padding: 5px 10px !important;
+    gap: 6px !important;
+    align-items: center !important;
+    box-sizing: border-box !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mh-stage-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mh-stage-toolbar .mh-btn,
+  .mh-stage-toolbar > div {
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+    box-sizing: border-box !important;
+    margin: 0 !important;
+  }
+
+  .mh-stage-toolbar .mh-btn {
+    display: inline-flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    height: 30px !important;
+    line-height: 1 !important;
+    transform: none !important;
+  }
+  [data-testid="app-header-bar"] {
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+  }
+
+  [data-testid="app-header-bar"] .mh-btn {
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+    padding: 6px 10px !important;
+    font-size: 12.5px !important;
+    line-height: 1.2 !important;
+  }
+
+  [data-testid="app-header-bar"] [data-testid="nav-command-bar"],
+  [data-testid="app-header-bar"] button[title="全屏 (F11)"] {
+    display: none !important;
+  }
+
+  /* Hide collapsed right-edge song directory rail & floating cover-replace pill on portrait stage so centered lyrics are 100% unobstructed */
+  [data-testid="stage-directory-rail"],
+  .mh-stage-cover-replace-pill {
+    display: none !important;
+  }
+
+  /* Portrait Library (phones AND portrait tablets): top horizontal pill bar + full-width readable rows */
+  [data-testid="library-page"] {
+    padding: 4px 2px 6px !important;
+    max-width: 100% !important;
+  }
+
+  [data-testid="library-page"] > .melo-glass {
+    padding: 12px !important;
+  }
+
+  .mh-library-shell {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+  }
+
+  .mh-library-sidebar {
+    border-right: none !important;
+    padding-right: 0 !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+    padding-bottom: 8px !important;
+    flex-shrink: 0 !important;
+    gap: 6px !important;
+  }
+
+  .mh-library-title {
+    display: none !important;
+  }
+
+  .mh-library-nav-list,
+  .mh-library-actions {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    overflow-x: auto !important;
+    margin-top: 0 !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mh-library-nav-list::-webkit-scrollbar,
+  .mh-library-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mh-library-nav-list button,
+  .mh-library-actions button {
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+    padding: 6px 11px !important;
+    font-size: 12px !important;
+  }
+
+  .mh-library-copyright {
+    display: none !important;
+  }
+
+  /* Portrait Library Track Rows: crisp 3-col layout (Play | Title + Artist | Actions) -> ZERO 1-char truncation! */
+  .mh-track-row-glow {
+    grid-template-columns: 32px minmax(0, 1fr) auto !important;
+    gap: 8px !important;
+    padding: 0 10px !important;
+  }
+
+  .mh-track-col-artist,
+  .mh-track-col-album,
+  .mh-track-col-spec,
+  .mh-track-col-dur {
+    display: none !important;
+  }
+
+  .mh-track-mobile-artist {
+    display: block !important;
+  }
+
+  .mh-track-col-actions {
+    gap: 4px !important;
+  }
+
+  /* Portrait Harbor Wrapped: single full-width column (zero clipped counts!) */
+  .mh-wrapped-grid-2 {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* Portrait 2D Vinyl Stage: stack cover cleanly above lyrics */
+  .mh-stage-vinyl-grid {
+    grid-template-columns: 1fr !important;
+    grid-template-rows: auto minmax(0, 1fr) !important;
+    gap: 16px !important;
+    height: 86% !important;
+  }
+
+  .mh-stage-vinyl-grid > div:last-child {
+    order: -1 !important;
+    transform: scale(0.76);
+    transform-origin: center top;
+    margin-bottom: -48px;
+  }
+
+  .mh-stage-vinyl-grid > div:first-child {
+    padding: 12% 10px !important;
+  }
+}
+
+/* ==========================================================================
+   STATE 1: PHONE PORTRAIT (<= 768px width & portrait orientation)
+   - Bottom 4-Tab Navigation (主页 / 曲库 / 舞台 / 我的)
+   - >= 44dp Touch Targets & Edge-to-Edge Safe Area Insets
+   - Native Flush Full-Width Bottom Sheet Drawers with All 4 Tabs Visible
+   - Single-line Home Tabs & Unobstructed Stage Lyrics
+   ========================================================================== */
+@media (max-width: 768px) and (orientation: portrait) {
+  .mh-app-shell {
+    padding-top: calc(6px + var(--mh-safe-top)) !important;
+    padding-bottom: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom) + 8px) !important;
+    padding-left: calc(10px + var(--mh-safe-left)) !important;
+    padding-right: calc(10px + var(--mh-safe-right)) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-app-shell {
+    padding-top: calc(6px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px), 28px)) !important;
+    padding-bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 8px) !important;
+  }
+
+  /* Move top page-nav & duplicate "我的" button into ergonomic thumb-zone bottom bar */
+  [data-testid="app-header-bar"] [data-testid="nav-home"],
+  [data-testid="app-header-bar"] [data-testid="nav-library"],
+  [data-testid="app-header-bar"] [data-testid="nav-stage"],
+  [data-testid="app-header-bar"] [data-testid="nav-me-center"] {
+    display: none !important;
+  }
+
+  /* Hide collapsed right-edge song directory rail & floating cover-replace pill on portrait stage so centered lyrics are 100% unobstructed */
+  [data-testid="stage-directory-rail"],
+  .mh-stage-cover-replace-pill {
+    display: none !important;
+  }
+
+  /* Keep Home 4-tab bar strictly single-line on 390px screens (zero 2-line text wrapping!) */
+  .mh-home-tab-bar {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    justify-content: space-between !important;
+    gap: 8px !important;
+    overflow-x: auto !important;
+    scrollbar-width: none;
+  }
+
+  .mh-home-tab-list {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center !important;
+    gap: 11px !important;
+    flex-shrink: 0 !important;
+  }
+
+  .mh-home-tab-bar button,
+  [data-testid^="home-gallery-tab-"] {
+    white-space: nowrap !important;
+    flex-shrink: 0 !important;
+    font-size: 12px !important;
+    line-height: 1.25 !important;
+    padding: 3px 0 4px !important;
+  }
+
+  .mh-mobile-bottom-nav {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 68;
+    height: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom));
+    padding: 4px calc(8px + var(--mh-safe-right)) calc(4px + var(--mh-safe-bottom)) calc(8px + var(--mh-safe-left));
+    background: linear-gradient(180deg, rgba(12, 13, 18, 0.86), rgba(7, 8, 11, 0.96));
+    backdrop-filter: blur(22px) saturate(140%);
+    -webkit-backdrop-filter: blur(22px) saturate(140%);
+    border-top: 1px solid rgba(var(--mh-accent-rgb), 0.24);
+    box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.48);
+    pointer-events: auto;
+    box-sizing: border-box;
+  }
+
+  .mh-mobile-nav-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    min-height: 46px;
+    min-width: 44px;
+    padding: 4px 2px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: rgba(235, 228, 214, 0.64);
+    font-size: 11px;
+    font-weight: 500;
+    cursor: pointer;
+    transition: color 160ms ease, background 160ms ease, transform 120ms ease;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .mh-mobile-nav-btn:active {
+    transform: scale(0.95);
+  }
+
+  .mh-mobile-nav-btn.is-active {
+    color: var(--mh-accent-soft);
+    background: rgba(var(--mh-accent-rgb), 0.16);
+    font-weight: 600;
+  }
+
+  /* Guarantee >=44dp touch targets on primary transport controls */
+  [data-testid="player-bar-transport"] [data-testid="btn-prev"],
+  [data-testid="player-bar-transport"] [data-testid="btn-play-toggle"],
+  [data-testid="player-bar-transport"] [data-testid="btn-next"] {
+    min-width: 44px !important;
+    min-height: 44px !important;
+    width: 44px !important;
+    height: 44px !important;
+  }
+
+  /* Native Flush Full-Width Bottom Sheet presentation for Settings & Drawers on Portrait Phones */
+  .mh-scene-overlay {
+    align-items: flex-end !important;
+    justify-content: center !important;
+    padding: 0 !important;
+  }
+
+  [data-testid="scene-panel"] {
+    position: relative !important;
+    left: auto !important;
+    right: auto !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 85vh !important;
+    max-height: 85vh !important;
+    border-radius: 22px 22px 0 0 !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-bottom: none !important;
+    padding: 10px 14px calc(16px + var(--mh-safe-bottom)) !important;
+    box-sizing: border-box !important;
+  }
+
+  .mh-home-tab-bar::-webkit-scrollbar,
+  [data-testid="home-cover-gallery"]::-webkit-scrollbar,
+  .mh-stage-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* Me Center sits cleanly above the 4-Tab bottom nav with definite flex height so inner touch scroll works 100%.
+     Avoid backdrop-filter on full-height scrollable mobile drawers (prevents Android Chromium Skia GPU tile
+     corruption / black screen when scrolling or returning from IsolatedAuthActivity!). */
+  [data-testid="me-panel"] {
+    z-index: 66 !important;
+    top: auto !important;
+    bottom: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom)) !important;
+    left: 0 !important;
+    right: 0 !important;
+    transform: none !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: calc(100vh - var(--mh-mobile-nav-height) - var(--mh-safe-bottom) - 58px) !important;
+    height: calc(100dvh - var(--mh-mobile-nav-height) - var(--mh-safe-bottom) - 58px) !important;
+    max-height: calc(100vh - var(--mh-mobile-nav-height) - var(--mh-safe-bottom) - 58px) !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 22px 22px 0 0 !important;
+    padding-bottom: 14px !important;
+    box-sizing: border-box !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: linear-gradient(160deg, rgba(22, 19, 16, 0.96), rgba(9, 10, 14, 0.97)) !important;
+  }
+
+  [data-testid="me-panel"] > div:last-child,
+  [data-testid="queue-drawer"] > div:last-child,
+  [data-testid="ai-copilot-drawer"] > div:last-child {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  [data-testid="scene-panel"],
+  [data-testid="queue-drawer"],
+  [data-testid="ai-copilot-drawer"] {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: linear-gradient(160deg, rgba(22, 19, 16, 0.96), rgba(9, 10, 14, 0.97)) !important;
+  }
+
+  [data-testid="queue-drawer"],
+  [data-testid="ai-copilot-drawer"],
+  [data-testid="immersive-audio-popover"],
+  [data-testid="stem-mixer-popover"],
+  [data-testid="soundscape-popover"] {
+    z-index: 90 !important;
+    top: auto !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    transform: none !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 80vh !important;
+    max-height: 82vh !important;
+    display: flex !important;
+    flex-direction: column !important;
+    border-radius: 22px 22px 0 0 !important;
+    padding-bottom: calc(14px + var(--mh-safe-bottom)) !important;
+    box-sizing: border-box !important;
+  }
+
+  /* 4-column equal-width segmented tab bar so ALL 4 settings tabs are simultaneously visible on 390px */
+  .mh-scene-nav {
+    display: grid !important;
+    grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
+    gap: 5px !important;
+    width: 100% !important;
+    overflow: visible !important;
+    padding: 0 0 10px 0 !important;
+    margin-bottom: 4px !important;
+    border-right: none !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+  }
+
+  .mh-scene-nav button {
+    display: flex !important;
+    align-items: center !important;
+    justify-content: center !important;
+    white-space: nowrap !important;
+    width: 100% !important;
+    min-width: 0 !important;
+    padding: 8px 4px !important;
+    font-size: 11.5px !important;
+    border-radius: 10px !important;
+    gap: 4px !important;
+    text-align: center !important;
+  }
+
+  .mh-scene-nav button svg {
+    width: 13px !important;
+    height: 13px !important;
+    flex-shrink: 0 !important;
+  }
+
+  .mh-scene-nav-note {
+    display: none !important;
+  }
+
+  /* Subtle drag-handle pill atop mobile bottom sheets */
+  [data-testid="scene-panel"]::before,
+  [data-testid="me-panel"]::before,
+  [data-testid="queue-drawer"]::before {
+    content: '';
+    display: block;
+    width: 40px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.24);
+    margin: 2px auto 10px;
+    flex-shrink: 0;
+  }
+
+  [data-testid="updater-toast-banner"] {
+    bottom: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom) + 92px) !important;
+    left: 12px !important;
+    right: 12px !important;
+  }
+
+  /* Portrait Phone Library: convert 204px desktop sidebar into top horizontal pill bar so song rows get 100% width! */
+  [data-testid="library-page"] {
+    padding: 4px 2px 6px !important;
+    max-width: 100% !important;
+  }
+
+  [data-testid="library-page"] > .melo-glass {
+    padding: 12px !important;
+  }
+
+  .mh-library-shell {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+  }
+
+  .mh-library-sidebar {
+    border-right: none !important;
+    padding-right: 0 !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.1) !important;
+    padding-bottom: 8px !important;
+    flex-shrink: 0 !important;
+    gap: 6px !important;
+  }
+
+  .mh-library-title {
+    display: none !important;
+  }
+
+  .mh-library-nav-list,
+  .mh-library-actions {
+    display: flex !important;
+    flex-direction: row !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    overflow-x: auto !important;
+    margin-top: 0 !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mh-library-nav-list::-webkit-scrollbar,
+  .mh-library-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mh-library-nav-list button,
+  .mh-library-actions button {
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+    padding: 6px 10px !important;
+    font-size: 12px !important;
+  }
+
+  .mh-library-copyright {
+    display: none !important;
+  }
+
+  /* Portrait Phone Harbor Wrapped: stack 2-column chart grid into 1 full-width column (zero clipped counts!) */
+  .mh-wrapped-grid-2 {
+    grid-template-columns: 1fr !important;
+  }
+
+  /* Portrait Phone Library Track Rows: collapse 7-col desktop table into crisp 3-col mobile row (Title+Artist 100% readable!) */
+  .mh-track-row-glow {
+    grid-template-columns: 30px minmax(0, 1fr) auto !important;
+    gap: 6px !important;
+    padding: 0 8px !important;
+  }
+
+  .mh-track-col-artist,
+  .mh-track-col-album,
+  .mh-track-col-spec,
+  .mh-track-col-dur {
+    display: none !important;
+  }
+
+  .mh-track-mobile-artist {
+    display: block !important;
+  }
+
+  .mh-track-col-actions {
+    gap: 2px !important;
+  }
+}
+
+/* ==========================================================================
+   STATE 2: PHONE LANDSCAPE 16:9 PURE CINEMA DESK-STAND MODE
+   (e.g. 844x390 / 915x412 landscape mobile screen)
+   - Automatically hides bottom nav & maximizes horizontal 16:9 stage canvas
+   - Single-line uncluttered top bar (zero 2-line button wrapping!)
+   ========================================================================== */
+@media (max-height: 480px) and (orientation: landscape) {
+  .mh-mobile-bottom-nav {
+    display: none !important;
+  }
+
+  .mh-app-shell {
+    grid-template-rows: 42px 1fr 66px !important;
+    padding: calc(4px + var(--mh-safe-top)) calc(12px + var(--mh-safe-right)) calc(4px + var(--mh-safe-bottom)) calc(12px + var(--mh-safe-left)) !important;
+    gap: 2px !important;
+  }
+
+  [data-testid="app-header-bar"] {
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+  }
+
+  [data-testid="app-header-bar"] .mh-btn {
+    white-space: nowrap !important;
+    padding: 4px 9px !important;
+    font-size: 12px !important;
+    height: 30px !important;
+    flex-shrink: 0 !important;
+  }
+
+  [data-testid="app-header-bar"] .mh-mobile-hide,
+  [data-testid="app-header-bar"] .mh-mobile-hide-label {
+    display: none !important;
+  }
+
+  /* Pure 16:9 Cinema Desk-Stand mode when on Stage in Landscape */
+  .mh-app-shell[data-page="stage"] [data-testid="app-header-bar"] {
+    opacity: 0.35;
+    transition: opacity 220ms ease;
+  }
+
+  .mh-app-shell[data-page="stage"] [data-testid="app-header-bar"]:hover,
+  .mh-app-shell[data-page="stage"] [data-testid="app-header-bar"]:focus-within {
+    opacity: 1;
+  }
+
+  .mh-app-shell[data-page="stage"] [data-testid="stage-active-lyric"] {
+    font-size: clamp(22px, 5.2vh, 36px) !important;
+  }
+
+  [data-testid="player-bar"] {
+    padding: 4px 12px 6px !important;
+  }
+
+  .mh-playerbar-vol,
+  .mh-stage-desktop-hint {
+    display: none !important;
+  }
+
+  .mh-home-hero {
+    padding-top: 2px !important;
+    padding-bottom: 2px !important;
+  }
+
+  [data-testid="home-hero-title"] {
+    font-size: 30px !important;
+    margin: 2px 0 2px !important;
+  }
+}

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { create } from 'zustand';
+import { isInstrumentalLyrics } from '../lyrics/instrumental';
 import type {
   AcousticProfile,
   AiProposal,
@@ -149,6 +150,7 @@ interface PlayerStoreState {
   stemPopoverOpen: boolean;
   soundscapePopoverOpen: boolean;
   immersivePopoverOpen: boolean;
+  acousticLabOpen: boolean;
   songNotesModalOpen: boolean;
   songNotesTargetTrack: Track | null;
   wrappedModalOpen: boolean;
@@ -188,6 +190,7 @@ interface PlayerStoreState {
 
   // MeloUpdater & User Profile (v2.2.0) + VIP Trial Alternative Prompt & Online Resolving State (v2.3.0)
   updaterState: UpdateStateSnapshot | null;
+  updateActionPending: 'checking' | 'downloading' | 'installing' | null;
   updateModalOpen: boolean;
   updateBannerDismissed: boolean;
   userAvatarUrl: string | null;
@@ -233,6 +236,8 @@ interface PlayerStoreState {
   setStemPopoverOpen: (open: boolean) => void;
   setSoundscapePopoverOpen: (open: boolean) => void;
   setImmersivePopoverOpen: (open: boolean) => void;
+  setAcousticLabOpen: (open: boolean) => void;
+  toggleMasterFxAbBypass: () => Promise<void>;
   refreshAnalysisStatus: () => Promise<void>;
   applyPitchSemitones: (semitones: number) => Promise<void>;
   applySoundscapeRecipe: (recipeId: SoundscapeRecipeId) => Promise<void>;
@@ -554,6 +559,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   stemPopoverOpen: false,
   soundscapePopoverOpen: false,
   immersivePopoverOpen: false,
+  acousticLabOpen: false,
   songNotesModalOpen: false,
   songNotesTargetTrack: null,
   wrappedModalOpen: false,
@@ -587,6 +593,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   activeVideoElementRef: null,
 
   updaterState: null,
+  updateActionPending: null,
   updateModalOpen: false,
   updateBannerDismissed: false,
   userAvatarUrl: null,
@@ -624,6 +631,28 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       stemPopoverOpen: open ? false : s.stemPopoverOpen,
       soundscapePopoverOpen: open ? false : s.soundscapePopoverOpen,
     })),
+  setAcousticLabOpen: (open) =>
+    set((s) => ({
+      acousticLabOpen: open,
+      immersivePopoverOpen: open ? false : s.immersivePopoverOpen,
+      stemPopoverOpen: open ? false : s.stemPopoverOpen,
+      soundscapePopoverOpen: open ? false : s.soundscapePopoverOpen,
+    })),
+  toggleMasterFxAbBypass: async () => {
+    const st = get();
+    const cur = {
+      ...(DEFAULT_APP_SETTINGS.audio.masterFx!),
+      ...(st.settings.audio.masterFx ?? {}),
+    };
+    const nextAb = !cur.abBypass;
+    await st.updateAudioSettings({
+      masterFx: { ...cur, abBypass: nextAb },
+    });
+    st.pushToast(
+      nextAb ? '等响度 A/B 对比：当前为「原声直通 (A)」' : '等响度 A/B 对比：已切回「Aurune AAE-2 音效 (B)」',
+      'info'
+    );
+  },
   refreshAnalysisStatus: async () => {
     try {
       const status = await window.meloharbor.analysisGetStatus();
@@ -913,12 +942,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
         // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays
         const totalOffset = state.settings.visual.lyricOffsetMs + state.trackLyricOffsetMs;
-        const lrcLine = getLyricLineAt(state.lyrics, pos, totalOffset);
+        const instrumentalNow = isInstrumentalLyrics(state.lyrics);
+        const lrcLine = instrumentalNow
+          ? { current: '', next: '', translation: '' }
+          : getLyricLineAt(state.lyrics, pos, totalOffset);
         if (state.desktopLyricsOpen && state.currentTrack) {
           window.meloharbor.broadcastDesktopLyrics({
             text: lrcLine.current || state.currentTrack.title,
-            nextText: lrcLine.next,
-            translation: state.settings.visual.showTranslation ? lrcLine.translation : '',
+            nextText: instrumentalNow ? state.currentTrack.artist : lrcLine.next,
+            translation: instrumentalNow ? '' : (state.settings.visual.showTranslation ? lrcLine.translation : ''),
             title: state.currentTrack.title,
             artist: state.currentTrack.artist,
             playing: state.playing,
@@ -1277,7 +1309,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const payload = p as { command?: string; value?: number };
       const cmd = payload?.command;
       if (cmd === 'toggle') void get().togglePlay();
-      else if (cmd === 'prev') void get().stepTrack(-1);
+      else if (cmd === 'play') {
+        if (!get().playing) void get().togglePlay();
+      } else if (cmd === 'pause') {
+        if (get().playing) void get().togglePlay();
+      } else if (cmd === 'prev') void get().stepTrack(-1);
       else if (cmd === 'next') void get().stepTrack(1);
       else if (cmd === 'seek' && typeof payload?.value === 'number' && Number.isFinite(payload.value)) {
         get().seekTo(payload.value);
@@ -1622,6 +1658,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const cur = get().settings;
     const nextAudio = { ...cur.audio, ...patch };
     audioEngine?.applySettings(nextAudio);
+    // Optimistically update UI state immediately so sliders & checkboxes respond in 0ms on Web/IndexedDB & Android
+    set({ settings: { ...cur, audio: nextAudio } });
     const updated = await window.meloharbor.updateSettings({ audio: nextAudio });
     set({ settings: updated });
   },
@@ -2032,10 +2070,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const fastOnlineCoverDeferred =
       track.source !== 'local' && (!track.coverCacheKey || /^https?:\/\//i.test(track.coverCacheKey));
 
+    let deferredCoverUrl: string | null = null;
     if (fastOnlineCoverDeferred) {
       void ensureCoverPromise().then((res) => {
-        if (get().playbackEpoch === myEpoch && res.coverUrl) {
-          set({ currentCoverUrl: res.coverUrl, currentTrack: res.trackWithCover });
+        if (get().playbackEpoch === myEpoch) {
+          deferredCoverUrl = res.coverUrl;
+          if (res.coverUrl) {
+            set({ currentCoverUrl: res.coverUrl, currentTrack: res.trackWithCover });
+          }
         }
       });
     }
@@ -2075,6 +2117,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       get().settings.visual.lyricOffsetMs + trackOffsetMs
     );
 
+    const latestCoverUrl = coverUrl ?? deferredCoverUrl;
+
     set({
       currentTrack: effectiveTrack,
       lyrics,
@@ -2084,7 +2128,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       currentMoodTheme: cachedTheme ?? null,
       currentAcoustic: acoustic,
       currentBeatGrid: cachedBeatGrid ?? null,
-      currentCoverUrl: coverUrl,
+      currentCoverUrl: latestCoverUrl,
     });
 
     // T2.1/T2.2: Request on-screen beat & key grid asynchronously when BeatFX auto_analyze or AutoMix 2.0 is active
@@ -2346,11 +2390,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   // ---- Providers (M3) ----
   loginProvider: async (provider) => {
-    const status = await window.meloharbor.providerOpenLogin(provider);
-    await get().refreshAccounts();
-    if (status.loggedIn) {
-      get().pushToast(`${status.nickname || provider} 授权成功，正在同步歌单…`, 'success');
-      await get().syncProviderPlaylists(provider);
+    try {
+      const status = await window.meloharbor.providerOpenLogin(provider);
+      await get().refreshAccounts();
+      if (status.loggedIn) {
+        get().pushToast(`${status.nickname || provider} 授权成功，正在同步歌单…`, 'success');
+        await get().syncProviderPlaylists(provider);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast(`打开平台登录窗失败：${msg}`, 'warn');
     }
   },
 
@@ -2886,42 +2935,72 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   checkForUpdates: async (options) => {
-    const snap = await window.meloharbor.updaterCheck(options);
-    set({
-      updaterState: snap,
-      updateBannerDismissed: snap.status === 'available' ? false : get().updateBannerDismissed,
-    });
-    if (options?.manual) {
-      if (snap.status === 'available' || snap.status === 'ready_to_install') {
-        set({ updateModalOpen: true });
-      } else if (snap.status === 'up_to_date') {
-        get().pushToast(`当前已是最新版本（${snap.currentDisplayVersion}）`, 'success');
-      } else if (snap.status === 'error' && snap.error) {
-        get().pushToast(snap.error, 'warn');
+    set((s) => ({
+      updateActionPending: 'checking',
+      updaterState: s.updaterState ? { ...s.updaterState, status: 'checking', error: null } : s.updaterState,
+    }));
+    try {
+      const snap = await window.meloharbor.updaterCheck(options);
+      set({
+        updaterState: snap,
+        updateActionPending: null,
+        updateBannerDismissed: snap.status === 'available' ? false : get().updateBannerDismissed,
+      });
+      if (options?.manual) {
+        if (snap.status === 'available' || snap.status === 'ready_to_install') {
+          set({ updateModalOpen: true });
+        } else if (snap.status === 'up_to_date') {
+          get().pushToast(`当前已是最新版本（${snap.currentDisplayVersion}）`, 'success');
+        } else if (snap.status === 'error' && snap.error) {
+          get().pushToast(snap.error, 'warn');
+        }
       }
+      return snap;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '检查更新失败，请稍后重试';
+      set((s) => ({
+        updateActionPending: null,
+        updaterState: s.updaterState ? { ...s.updaterState, status: 'error', error: msg } : s.updaterState,
+      }));
+      if (options?.manual) {
+        get().pushToast(msg, 'warn');
+      }
+      throw err;
     }
-    return snap;
   },
 
   downloadUpdate: async () => {
-    const snap = await window.meloharbor.updaterDownload();
-    set({ updaterState: snap });
-    if (snap.status === 'ready_to_install') {
-      get().pushToast('更新包校验通过，点击「立即重启完成更新」即可升级', 'success');
-    } else if (snap.status === 'error' && snap.error) {
-      get().pushToast(snap.error, 'warn');
+    set({ updateActionPending: 'downloading' });
+    try {
+      const snap = await window.meloharbor.updaterDownload();
+      set({ updaterState: snap, updateActionPending: null });
+      if (snap.status === 'ready_to_install') {
+        get().pushToast('更新包校验通过，点击「立即重启完成更新」即可升级', 'success');
+      } else if (snap.status === 'error' && snap.error) {
+        get().pushToast(snap.error, 'warn');
+      }
+    } catch (err) {
+      set({ updateActionPending: null });
+      get().pushToast(err instanceof Error ? err.message : '下载更新失败', 'warn');
     }
   },
 
   cancelUpdateDownload: async () => {
     const snap = await window.meloharbor.updaterCancelDownload();
-    set({ updaterState: snap });
+    set({ updaterState: snap, updateActionPending: null });
     get().pushToast('已取消下载（已保留本地断点，下次可续传）', 'info');
   },
 
   installUpdateAndRestart: async () => {
-    const res = await window.meloharbor.updaterInstallAndRestart();
-    get().pushToast(res.message, res.started ? 'success' : 'info');
+    set({ updateActionPending: 'installing' });
+    try {
+      const res = await window.meloharbor.updaterInstallAndRestart();
+      set({ updateActionPending: null });
+      get().pushToast(res.message, res.started ? 'success' : 'info');
+    } catch (err) {
+      set({ updateActionPending: null });
+      get().pushToast(err instanceof Error ? err.message : '启动安装程序失败', 'warn');
+    }
   },
 
   skipAvailableUpdate: async () => {

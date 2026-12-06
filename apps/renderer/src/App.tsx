@@ -2,7 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Command, Download, FolderCheck, Loader2, Maximize2, Minimize2, Minus, RefreshCw, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
+import { Command, Download, FolderCheck, Home, Library, Loader2, Maximize2, Minimize2, Minus, Orbit, RefreshCw, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
 import { getBackgroundLayerMeta } from '@meloharbor/shared';
 import {
   applyPwaUpdate,
@@ -27,11 +27,13 @@ import { StageWorkbenchModal } from './components/StageWorkbenchModal';
 import { StemMixerPopover } from './components/StemMixerPopover';
 import { SoundscapePopover } from './components/SoundscapePopover';
 import { ImmersiveAudioPopover } from './components/ImmersiveAudioPopover';
+import { AcousticLabModal } from './components/AcousticLabModal';
 import { SongNotesModal } from './components/SongNotesModal';
 import { HarborWrappedModal } from './components/HarborWrappedModal';
 import { BatchEnrichModal } from './components/BatchEnrichModal';
 import { UpdateModal } from './components/UpdateModal';
 import { VipTrialAlternativeModal } from './components/VipTrialAlternativeModal';
+import { ProviderQrLoginModal } from './components/ProviderQrLoginModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -77,6 +79,7 @@ export const App: React.FC = () => {
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
   const soundscapePopoverOpen = usePlayerStore((s) => s.soundscapePopoverOpen);
   const immersivePopoverOpen = usePlayerStore((s) => s.immersivePopoverOpen);
+  const acousticLabOpen = usePlayerStore((s) => s.acousticLabOpen);
   const songNotesModalOpen = usePlayerStore((s) => s.songNotesModalOpen);
   const wrappedModalOpen = usePlayerStore((s) => s.wrappedModalOpen);
   const batchEnrichModalOpen = usePlayerStore((s) => s.batchEnrichModalOpen);
@@ -91,7 +94,7 @@ export const App: React.FC = () => {
   const capabilities = usePlayerStore((s) => s.capabilities);
   const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
   const webRestoreFolderPermissions = usePlayerStore((s) => s.webRestoreFolderPermissions);
-  const isWebRuntime = capabilities.runtime !== 'electron';
+  const isWebRuntime = capabilities.runtime === 'web_static' || capabilities.runtime === 'web_gateway';
   const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
   const [pwaUpdateReady, setPwaUpdateReady] = useState(() => hasPwaUpdateReady());
 
@@ -140,6 +143,8 @@ export const App: React.FC = () => {
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const setStemPopoverOpen = usePlayerStore((s) => s.setStemPopoverOpen);
   const setSoundscapePopoverOpen = usePlayerStore((s) => s.setSoundscapePopoverOpen);
+  const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
+  const toggleMasterFxAbBypass = usePlayerStore((s) => s.toggleMasterFxAbBypass);
   const closeSongNotesModal = usePlayerStore((s) => s.closeSongNotesModal);
   const setWrappedModalOpen = usePlayerStore((s) => s.setWrappedModalOpen);
   const setBatchEnrichModalOpen = usePlayerStore((s) => s.setBatchEnrichModalOpen);
@@ -156,6 +161,43 @@ export const App: React.FC = () => {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Android native hardware Back button / edge swipe-back handler:
+  // 1) Closes top-most open modal/drawer/popover first
+  // 2) Navigates back to Home from Library or Stage
+  // 3) Returns false on clean Home so MainActivity moves app to background without killing playback
+  useEffect(() => {
+    const win = window as unknown as {
+      __auruneHandleAndroidBack?: () => boolean;
+      __auruneCloseQrModal?: () => boolean;
+    };
+    win.__auruneHandleAndroidBack = () => {
+      if (win.__auruneCloseQrModal?.()) return true;
+      const st = usePlayerStore.getState();
+      if (st.vipTrialPrompt?.open) { st.closeVipTrialPrompt(); return true; }
+      if (st.updateModalOpen) { st.setUpdateModalOpen(false); return true; }
+      if (st.commandBarOpen) { st.setCommandBarOpen(false); return true; }
+      if (st.lyricPosterOpen) { st.setLyricPosterOpen(false); return true; }
+      if (st.stageWorkbenchOpen) { st.setStageWorkbenchOpen(false); return true; }
+      if (st.songNotesModalOpen) { st.closeSongNotesModal(); return true; }
+      if (st.wrappedModalOpen) { st.setWrappedModalOpen(false); return true; }
+      if (st.batchEnrichModalOpen) { st.setBatchEnrichModalOpen(false); return true; }
+      if (st.scenePanelOpen) { st.setScenePanelOpen(false); return true; }
+      if (st.mePanelOpen) { st.setMePanelOpen(false); return true; }
+      if (st.queueOpen) { st.setQueueOpen(false); return true; }
+      if (st.aiDrawerOpen) { st.setAiDrawerOpen(false); return true; }
+      if (st.stageDirectoryOpen) { st.setStageDirectoryOpen(false); return true; }
+      if (st.stemPopoverOpen) { st.setStemPopoverOpen(false); return true; }
+      if (st.soundscapePopoverOpen) { st.setSoundscapePopoverOpen(false); return true; }
+      if (st.acousticLabOpen) { st.setAcousticLabOpen(false); return true; }
+      if (st.immersivePopoverOpen) { st.setImmersivePopoverOpen(false); return true; }
+      if (st.page !== 'home') { st.navigate('home'); return true; }
+      return false;
+    };
+    return () => {
+      delete win.__auruneHandleAndroidBack;
+    };
+  }, []);
 
   // Extract luminous accent color dynamically from current album cover when 「封面取色」 is enabled!
   useEffect(() => {
@@ -273,6 +315,7 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         e.preventDefault();
         if (commandBarOpen) setCommandBarOpen(false);
+        else if (acousticLabOpen) setAcousticLabOpen(false);
         else if (vipTrialPromptOpen) closeVipTrialPrompt();
         else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
         else if (songNotesModalOpen) closeSongNotesModal();
@@ -297,6 +340,9 @@ export const App: React.FC = () => {
       if (e.key.toLowerCase() === 'r') {
         e.preventDefault();
         replayCurrentLine();
+      } else if (e.key.toLowerCase() === 'b' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        void toggleMasterFxAbBypass();
       } else if (e.key.toLowerCase() === 'n' && page === 'stage') {
         e.preventDefault();
         usePlayerStore.getState().openSongNotesModal();
@@ -392,6 +438,7 @@ export const App: React.FC = () => {
       {/* Main Foreground Chrome Shell (pointerEvents: none on shell so empty space reaches 3D canvas!) */}
       <div
         className="mh-app-shell"
+        data-page={page}
         style={{
           position: 'relative',
           zIndex: 10,
@@ -668,7 +715,7 @@ export const App: React.FC = () => {
             >
               {windowFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
-            {!isWebRuntime && (
+            {capabilities.runtime === 'electron' && (
               <>
                 <button
                   className="mh-btn mh-btn-ghost"
@@ -730,6 +777,61 @@ export const App: React.FC = () => {
           <PlayerBar chromeVisible={effectiveChromeVisible} />
         </footer>
       </div>
+
+      {/* Mobile Portrait Bottom 4-Tab Navigation Bar (hidden on Desktop/Tablet & Landscape Cinema via mobile.css) */}
+      {!wallpaperActive && (
+        <nav
+          data-testid="mobile-bottom-nav"
+          className="mh-mobile-bottom-nav"
+          aria-label="移动端主导航"
+        >
+          <button
+            type="button"
+            data-testid="mobile-nav-home"
+            className={`mh-mobile-nav-btn ${page === 'home' && !mePanelOpen ? 'is-active' : ''}`}
+            onClick={() => {
+              setMePanelOpen(false);
+              navigate('home');
+            }}
+          >
+            <Home size={19} />
+            <span>主页</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-nav-library"
+            className={`mh-mobile-nav-btn ${page === 'library' && !mePanelOpen ? 'is-active' : ''}`}
+            onClick={() => {
+              setMePanelOpen(false);
+              navigate('library');
+            }}
+          >
+            <Library size={19} />
+            <span>曲库</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-nav-stage"
+            className={`mh-mobile-nav-btn ${page === 'stage' && !mePanelOpen ? 'is-active' : ''}`}
+            onClick={() => {
+              setMePanelOpen(false);
+              navigate('stage');
+            }}
+          >
+            <Orbit size={19} />
+            <span>舞台</span>
+          </button>
+          <button
+            type="button"
+            data-testid="mobile-nav-me"
+            className={`mh-mobile-nav-btn ${mePanelOpen ? 'is-active' : ''}`}
+            onClick={() => setMePanelOpen(!mePanelOpen)}
+          >
+            <User size={19} />
+            <span>我的</span>
+          </button>
+        </nav>
+      )}
 
       {/* Drawers, Command Bar, Poster Modal & Diagnostics HUD */}
       <ScenePanel />
@@ -834,6 +936,12 @@ export const App: React.FC = () => {
           <span>正在加载音源《{resolvingTrack.title}》…</span>
         </div>
       )}
+
+      {/* Android In-App Official Provider QR Login Modal (NetEase / KuGou / Qishui) */}
+      <ProviderQrLoginModal />
+
+      {/* Aurune Acoustic Engine v2 (AAE-2) Mastering Lab Modal */}
+      <AcousticLabModal />
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}
       <div

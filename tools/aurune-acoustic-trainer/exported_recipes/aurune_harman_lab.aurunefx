@@ -1,0 +1,67 @@
+{
+  "schema": "aurunefx/v2",
+  "name": "Aurune Flagship — aurune_harman_lab",
+  "author": "Aurune Acoustic Lab (RTX 4070 DDSP v2.1)",
+  "description": "Calibrated on NVIDIA GeForce RTX 4070 Laptop GPU (55 epochs, Anti-Collapse Joint DDSP)",
+  "createdAt": "2026-12-06T11:00:44.815641Z",
+  "settings": {
+    "preset": "aurune_harman_lab",
+    "outputDevice": "over_ear",
+    "effectIntensity": 1.0,
+    "strictLoudnessLock": false,
+    "abBypass": false,
+    "bassBoost": 0.338,
+    "clarity": 0.672,
+    "stereoWidth": 0.731,
+    "tubeWarmth": 0.184,
+    "crossfeed": 0.085,
+    "surroundReverb": 0.0,
+    "convolverEnabled": false,
+    "convolverMix": 0.35,
+    "convolverName": null,
+    "advanced": {
+      "clariFiAmount": 0.687,
+      "transientAttack": 0.296,
+      "transientSustain": 0.102,
+      "bassPunch": 0.304,
+      "deEsserAmount": 0.116,
+      "vocalFocus": 0.496,
+      "mudControl": 0.08,
+      "spatialHeight": 0.12,
+      "diffSurround": 0.135,
+      "iso226Loudness": 0.58,
+      "autoMakeupEnabled": true,
+      "truePeakCeilingDb": -1.0,
+      "multiband": [
+        {
+          "thresholdDb": -16,
+          "ratio": 2.0,
+          "attackMs": 14,
+          "releaseMs": 120,
+          "gainDb": 0.76
+        },
+        {
+          "thresholdDb": -18,
+          "ratio": 1.9,
+          "attackMs": 16,
+          "releaseMs": 130,
+          "gainDb": -0.19
+        },
+        {
+          "thresholdDb": -17,
+          "ratio": 1.8,
+          "attackMs": 10,
+          "releaseMs": 100,
+          "gainDb": 0.57
+        },
+        {
+          "thresholdDb": -20,
+          "ratio": 1.9,
+          "attackMs": 6,
+          "releaseMs": 80,
+          "gainDb": 1.29
+        }
+      ]
+    }
+  }
+}

@@ -4,6 +4,7 @@
 import type {
   AcousticProfile,
   AudioSettings,
+  MasterFxTelemetrySnapshot,
   StemEnergySnapshot,
   Track,
   TrackBeatGrid,
@@ -17,6 +18,7 @@ import { BinauralSpatialEngine } from './BinauralSpatialEngine';
 import { AcousticChamberDsp } from './AcousticChamberDsp';
 import { ChorusAcousticExpander } from './ChorusAcousticExpander';
 import { AudioRitualSynth } from './AudioRitualSynth';
+import { MasterEffectsDsp } from './MasterEffectsDsp';
 
 let activeEngineSingleton: AudioCraftEngine | null = null;
 
@@ -89,6 +91,7 @@ export class AudioCraftEngine {
   private replayGainNode: GainNode | null = null;
   private nativeStemBus: NativeStemMixerBus | null = null;
   private soundscapeMixer: SoundscapeMixer | null = null;
+  private masterEffectsDsp: MasterEffectsDsp | null = null;
   private chorusExpander: ChorusAcousticExpander | null = null;
   private chamberDsp: AcousticChamberDsp | null = null;
   private binauralEngine: BinauralSpatialEngine | null = null;
@@ -160,6 +163,14 @@ export class AudioCraftEngine {
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx({ latencyHint: 'playback' });
     this.ctx = ctx;
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', () => {
+        const active = this.getActiveDeck();
+        if (this.ctx && this.ctx.state === 'suspended' && active && !active.audio.paused) {
+          void this.ctx.resume().catch(() => undefined);
+        }
+      });
+    }
 
     const replayGain = ctx.createGain();
     replayGain.gain.value = 1;
@@ -194,12 +205,14 @@ export class AudioCraftEngine {
     this.analyserNode = analyser;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-    // Chain: ReplayGain -> NativeStemMixerBus -> EQ[0..9] -> ChorusExpander -> AcousticChamber -> BinauralHRTF -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
+    // Chain: ReplayGain -> NativeStemMixerBus -> EQ[0..9] -> MasterEffectsDsp -> ChorusExpander -> AcousticChamber -> BinauralHRTF -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
     const nativeStemBus = new NativeStemMixerBus(ctx);
     this.nativeStemBus = nativeStemBus;
     const stemInitial = this.settings.stemMixer ?? DEFAULT_APP_SETTINGS.audio.stemMixer!;
     nativeStemBus.applyConfig(Boolean(stemInitial.enabled), stemInitial.gains);
 
+    const masterEffectsDsp = new MasterEffectsDsp(ctx);
+    this.masterEffectsDsp = masterEffectsDsp;
     const chorusExpander = new ChorusAcousticExpander(ctx);
     this.chorusExpander = chorusExpander;
     const chamberDsp = new AcousticChamberDsp(ctx);
@@ -219,7 +232,8 @@ export class AudioCraftEngine {
       prev.connect(f);
       prev = f;
     }
-    prev.connect(chorusExpander.input);
+    prev.connect(masterEffectsDsp.input);
+    masterEffectsDsp.output.connect(chorusExpander.input);
     chorusExpander.output.connect(chamberDsp.input);
     chamberDsp.output.connect(binauralEngine.input);
     binauralEngine.output.connect(soundscape.musicInput);
@@ -234,6 +248,7 @@ export class AudioCraftEngine {
     const makeDeck = (deckIndex: 0 | 1): DeckNodes => {
       const audio = new Audio();
       audio.crossOrigin = 'anonymous';
+      audio.setAttribute('referrerpolicy', 'no-referrer');
       audio.preload = 'auto';
       setPreservesPitch(audio, true);
       const source = ctx.createMediaElementSource(audio);
@@ -1011,18 +1026,30 @@ export class AudioCraftEngine {
 
   private syncImmersiveEngines(): void {
     const imm = this.settings.immersive ?? DEFAULT_APP_SETTINGS.audio.immersive!;
+    const masterFx = this.settings.masterFx ?? DEFAULT_APP_SETTINGS.audio.masterFx!;
     const hifiBypass = Boolean(this.settings.hifi?.enabled);
+    const masterFxActive =
+      masterFx.preset !== 'off' ||
+      masterFx.convolverEnabled ||
+      masterFx.bassBoost > 0.005 ||
+      masterFx.clarity > 0.005 ||
+      Math.abs(masterFx.stereoWidth - 0.5) > 0.005 ||
+      masterFx.tubeWarmth > 0.005 ||
+      masterFx.crossfeed > 0.005 ||
+      masterFx.surroundReverb > 0.005;
     const needsCtx =
       !hifiBypass &&
       (imm.binaural.enabled ||
         imm.chamber.mode !== 'off' ||
-        imm.ritual.breathingSleepEnabled);
+        imm.ritual.breathingSleepEnabled ||
+        masterFxActive);
     if (needsCtx && !this.ctx) {
       this.ensureContext();
     }
     if (this.ctx && imm.ritual.breathingSleepEnabled && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
+    this.masterEffectsDsp?.update(masterFx, hifiBypass, this.settings.volume);
     this.binauralEngine?.updateConfig(
       {
         enabled: imm.binaural.enabled,
@@ -1067,6 +1094,38 @@ export class AudioCraftEngine {
 
   public setUnderwaterSurfaced(surfaced: boolean): void {
     this.chamberDsp?.setSurfaced(surfaced);
+  }
+
+  public async loadCustomConvolverIr(
+    rawBuffer: ArrayBuffer,
+    fileName: string
+  ): Promise<{ ok: boolean; name: string; durationSec: number; sampleRate: number }> {
+    this.ensureContext();
+    if (!this.masterEffectsDsp) {
+      throw new Error('MasterEffectsDsp 未初始化');
+    }
+    const res = await this.masterEffectsDsp.loadCustomImpulseResponse(rawBuffer, fileName);
+    this.syncImmersiveEngines();
+    return res;
+  }
+
+  public clearCustomConvolverIr(): void {
+    this.masterEffectsDsp?.clearCustomImpulseResponse();
+  }
+
+  public getCustomConvolverStatus(): { loaded: boolean; name: string | null } {
+    return this.masterEffectsDsp?.getCustomIrStatus() ?? { loaded: false, name: null };
+  }
+
+  public subscribeMasterFxTelemetry(cb: (snap: MasterFxTelemetrySnapshot) => void): () => void {
+    if (!this.masterEffectsDsp) {
+      return () => undefined;
+    }
+    return this.masterEffectsDsp.subscribeTelemetry(cb);
+  }
+
+  public getMasterFxTelemetry(): MasterFxTelemetrySnapshot | null {
+    return this.masterEffectsDsp?.getLatestTelemetry() ?? null;
   }
 
   public playHarmonicFoley(kind: 'fog_wipe' | 'pin_star' | 'cut_whoosh'): void {
@@ -1233,6 +1292,8 @@ export class AudioCraftEngine {
     this.stopPreview(false);
     this.soundscapeMixer?.dispose();
     this.soundscapeMixer = null;
+    this.masterEffectsDsp?.dispose();
+    this.masterEffectsDsp = null;
     this.binauralEngine?.dispose();
     this.binauralEngine = null;
     this.chamberDsp?.dispose();

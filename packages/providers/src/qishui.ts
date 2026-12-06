@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import crypto from 'node:crypto';
 import {
-  createQishuiApi,
+  buildQishuiQueryString,
+  buildQishuiTicketGuardHeadersAsync,
   createQishuiDeviceId,
+  createQishuiUniversalApi as createQishuiApi,
   isQishuiDeviceId,
   type QishuiApi,
   type QishuiAudioSource,
   type QishuiSession,
   type QishuiSessionStore,
-} from 'qishui-music-api';
+} from './qishui-universal.js';
 import type {
   ParsedLyrics,
   PlayabilityState,
@@ -30,18 +31,28 @@ const TRUSTED_QISHUI_MEDIA_HOSTS = [
   '365yg.com',
   'douyinvod.com',
   'douyinscdn.com',
+  'douyincdn.com',
+  'iesdouyin.com',
+  'amemv.com',
   'bytefcdn.com',
   'bytecdn.cn',
   'byteicdn.com',
+  'bytegoofy.com',
+  'byteaudio.com',
   'ibytedtos.com',
   'pstatp.com',
   'snssdk.com',
   'bytedance.com',
   'bytetos.com',
+  'bytedns.com',
+  'bytedns1.com',
   'volcvideo.com',
+  'volcvod.com',
   'volccdn.com',
   'volces.com',
   'volcengineapi.com',
+  'toutiaovod.com',
+  'ixigua.com',
   'douyin.com',
   'qishui.com',
   'zijieapi.com',
@@ -75,9 +86,22 @@ interface CachedQishuiPlayerDescriptor {
   trackId: string;
   titleNorm: string;
   artistNorm: string;
+  rawTitle: string;
+  durationMs: number;
   capturedAtMs: number;
   full?: CachedPlaintextVariant;
   preview?: CachedPlaintextVariant;
+}
+
+function extractVersionKind(title: string): string {
+  const s = (title || '').toLowerCase();
+  const tags: string[] = [];
+  if (/\bdj\b|慢摇|混音|remix|电音/.test(s)) tags.push('dj');
+  if (/\blive\b|现场|演唱会/.test(s)) tags.push('live');
+  if (/\bcover\b|翻唱/.test(s)) tags.push('cover');
+  if (/伴奏|纯音乐|instrumental|off\s*vocal/.test(s)) tags.push('inst');
+  if (/变速|加速|降调|sped\s*up|slowed/.test(s)) tags.push('speed');
+  return tags.join('+');
 }
 
 function normalizeMatchText(s: string): string {
@@ -91,11 +115,16 @@ function validateTrustedQishuiHttpsUrl(raw: unknown): string | null {
   if (typeof raw !== 'string' || !raw.trim()) return null;
   try {
     const u = new URL(raw.trim());
-    if (u.protocol !== 'https:' || u.username || u.password) return null;
-    if (u.port && u.port !== '443') return null;
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return null;
+    if (u.port && u.port !== '443' && u.port !== '80') return null;
     const host = u.hostname.toLowerCase();
     const ok = TRUSTED_QISHUI_MEDIA_HOSTS.some((h) => host === h || host.endsWith(`.${h}`));
-    return ok ? u.href : null;
+    if (!ok) return null;
+    if (u.protocol === 'http:') {
+      u.protocol = 'https:';
+      if (u.port === '80') u.port = '';
+    }
+    return u.href;
   } catch {
     return null;
   }
@@ -139,7 +168,9 @@ function extractPlaintextVariant(
       const bestCandidates: Array<{ url: string; quality: QishuiAudioSource['quality']; bitrate: number }> = [];
       for (const item of model.video_list ?? []) {
         if (!item || typeof item !== 'object' || isEncryptedStreamEntry(item)) continue;
-        const trusted = validateTrustedQishuiHttpsUrl(item.main_url);
+        const trusted =
+          validateTrustedQishuiHttpsUrl(item.main_url) ||
+          validateTrustedQishuiHttpsUrl(item.backup_url);
         if (!trusted) continue;
         const meta = (item.video_meta as Record<string, unknown> | undefined) ?? {};
         const q = QUALITY_LEVEL_MAP[String(meta.quality ?? '')] ?? 'standard';
@@ -171,59 +202,14 @@ const QISHUI_CAR_PREFIX = '/api/luna/v1/platform';
 const QISHUI_CAR_UA = 'LunaOpenSDK/1.0.10';
 
 function buildQishuiCarQueryString(deviceId: string): string {
-  return new URLSearchParams({
-    aid: '765213',
-    app_id: '765213',
-    app_name: 'byte_autoservice_lite',
-    version_code: '100010',
-    version_name: '1.0.10',
-    channel: 'bydSong',
-    sdk_aid: '753999',
-    caller_name: 'luna_open_sdk',
-    sdk_version_code: '100000100',
-    sdk_version_name: '0.0.1',
-    sdk_channel: 'Test',
-    vehicle_type: 'BYD',
-    device_brand: 'BYD',
-    device_type: 'BYD',
-    device_platform: 'android',
-    resolution: '1920x1080',
-    os_version: '13',
-    ac: 'wifi',
-    device_id: deviceId,
-    did: deviceId,
-    iid: deviceId,
-    vehicle_id: `qishui-${deviceId}`,
-    _timestamp: String(Math.floor(Date.now() / 1000)),
-    _nonce: String(crypto.randomBytes(2).readUInt16BE()),
-  }).toString();
+  return buildQishuiQueryString(deviceId);
 }
 
-function buildQishuiTicketGuardHeaders(session: QishuiSession, apiPath: string): Record<string, string> | null {
-  try {
-    if (!session.ticket || !session.guardKey || !session.guardCert || !session.guardTsSign) return null;
-    const key = crypto.createPrivateKey(session.guardKey);
-    const timestamp = Math.floor(Date.now() / 1000);
-    const content = `ticket=${session.ticket}&path=${QISHUI_CAR_PREFIX}${apiPath}&timestamp=${timestamp}`;
-    const sig = crypto.sign('sha256', Buffer.from(content), key).toString('base64');
-    return {
-      'user-agent': QISHUI_CAR_UA,
-      'content-type': 'application/json',
-      'access-token': session.ticket,
-      'bd-ticket-guard-version': '1',
-      'bd-ticket-guard-client-cert': session.guardCert,
-      'bd-ticket-guard-client-data': Buffer.from(
-        JSON.stringify({
-          ts_sign: session.guardTsSign,
-          req_content: 'ticket,path,timestamp',
-          req_sign: sig,
-          timestamp,
-        })
-      ).toString('base64'),
-    };
-  } catch {
-    return null;
-  }
+async function buildQishuiTicketGuardHeaders(
+  session: QishuiSession,
+  apiPath: string
+): Promise<Record<string, string> | null> {
+  return buildQishuiTicketGuardHeadersAsync(session, apiPath);
 }
 
 function parseQishuiSession(cred: ProviderCredential | null): QishuiSession | null {
@@ -500,15 +486,21 @@ export class QishuiMusicProvider implements MusicProvider {
   // In-memory observer caches for plaintext playback descriptors & lyrics from official /playlist/detail/ and /search/ responses
   private readonly plaintextPlayerCache = new Map<string, CachedQishuiPlayerDescriptor>();
   private readonly lyricInfoCache = new Map<string, Record<string, unknown>>();
+  private readonly resolvedAliasIdMap = new Map<string, string>();
+  private readonly trackClipStartMs = new Map<string, number>();
 
   private harvestTrackEntity(raw: unknown): void {
     if (!raw || typeof raw !== 'object') return;
     const obj = raw as Record<string, unknown>;
+    const ent = obj.entity as Record<string, unknown> | undefined;
+    const entMedia = ent?.media as Record<string, unknown> | undefined;
     const entity =
       (obj.track_entity as Record<string, unknown> | undefined) ??
-      ((obj.entity as Record<string, unknown> | undefined)?.track as Record<string, unknown> | undefined) ??
-      (((obj.entity as Record<string, unknown> | undefined)?.media as Record<string, unknown> | undefined)
-        ?.track_entity as Record<string, unknown> | undefined) ??
+      (obj.track as Record<string, unknown> | undefined) ??
+      (ent?.track_entity as Record<string, unknown> | undefined) ??
+      (ent?.track as Record<string, unknown> | undefined) ??
+      (entMedia?.track_entity as Record<string, unknown> | undefined) ??
+      (entMedia?.track as Record<string, unknown> | undefined) ??
       (obj.base_info ? obj : undefined);
 
     if (!entity || typeof entity !== 'object') return;
@@ -541,10 +533,15 @@ export class QishuiMusicProvider implements MusicProvider {
           const firstKey = this.plaintextPlayerCache.keys().next().value;
           if (firstKey) this.plaintextPlayerCache.delete(firstKey);
         }
+        const rawDur = Number(base?.duration_ms ?? base?.duration ?? entity.duration_ms ?? 0);
+        const durationMs = rawDur > 0 && rawDur < 3600 ? rawDur * 1000 : Math.max(0, rawDur);
+        const rawTitle = String(base?.name ?? '');
         this.plaintextPlayerCache.set(id, {
           trackId: id,
-          titleNorm: normalizeMatchText(String(base?.name ?? '')),
+          titleNorm: normalizeMatchText(rawTitle),
           artistNorm: normalizeMatchText(artistStr),
+          rawTitle,
+          durationMs,
           capturedAtMs: Date.now(),
           full,
           preview,
@@ -649,7 +646,9 @@ export class QishuiMusicProvider implements MusicProvider {
         const candidates: Array<{ url: string; quality: QishuiAudioSource['quality']; bitrate: number }> = [];
         for (const item of list) {
           if (!item || typeof item !== 'object' || isEncryptedStreamEntry(item)) continue;
-          const trusted = validateTrustedQishuiHttpsUrl(item.MainPlayUrl);
+          const trusted =
+            validateTrustedQishuiHttpsUrl(item.MainPlayUrl) ||
+            validateTrustedQishuiHttpsUrl(item.BackupPlayUrl);
           if (!trusted) continue;
           const q = QUALITY_LEVEL_MAP[String(item.Quality ?? '')] ?? 'standard';
           const br = Number(item.Bitrate ?? 0);
@@ -690,6 +689,11 @@ export class QishuiMusicProvider implements MusicProvider {
   private toStreamResolution(nativeId: string, source: QishuiAudioSource): ProviderStreamResolution {
     const externalUrl = this.getExternalTrackUrl(nativeId);
     const isTrial = Boolean(source.preview);
+    if (isTrial && source.clipStartMs && source.clipStartMs > 0) {
+      this.trackClipStartMs.set(nativeId, Math.round(source.clipStartMs));
+    } else {
+      this.trackClipStartMs.delete(nativeId);
+    }
     const bitrate =
       source.quality === 'lossless' || source.quality === 'hires'
         ? 900_000
@@ -1011,7 +1015,7 @@ export class QishuiMusicProvider implements MusicProvider {
     // credentials first so Qishui VIP accounts receive full plaintext streams instead of guest previews!
     if (activeSession) {
       try {
-        const guardHeaders = buildQishuiTicketGuardHeaders(activeSession, '/media/mget/');
+        const guardHeaders = await buildQishuiTicketGuardHeaders(activeSession, '/media/mget/');
         if (guardHeaders) {
           const mgetUrl = `https://open.douyin.com${QISHUI_CAR_PREFIX}/media/mget/?${buildQishuiCarQueryString(activeSession.deviceId)}`;
           const mgetJson = await providerFetchJson<{
@@ -1076,7 +1080,7 @@ export class QishuiMusicProvider implements MusicProvider {
     const plOwner = typeof meta?.playlistOwnerId === 'string' ? meta.playlistOwnerId.trim() : '';
     if (plId && /^\d{1,30}$/.test(plId) && this.getAuthenticatedClient(cred)) {
       let off = 0;
-      for (let page = 0; page < 3; page++) {
+      for (let page = 0; page < 6; page++) {
         const plRes = await api.request<{ items?: unknown[]; hasMore?: boolean; nextOffset?: number }>(
           'playlist_tracks',
           {
@@ -1098,12 +1102,18 @@ export class QishuiMusicProvider implements MusicProvider {
     // 4. Fresh recovery via official /search/ endpoint (returns plaintext player_info even when /media/mget/ returns risk_result=2!)
     const title = typeof meta?.title === 'string' ? meta.title.trim() : '';
     const artist = typeof meta?.artist === 'string' ? meta.artist.trim() : '';
+    const wantDurationMs = typeof meta?.durationMs === 'number' && meta.durationMs > 0 ? meta.durationMs : 0;
     if (title) {
+      const strippedTitle = title.replace(/[（(【\[][^）)\]】]*[）)\]】]/g, '').trim();
       const queries = Array.from(
-        new Set([`${title} ${artist}`.trim(), title].filter((q) => q.length > 0))
+        new Set(
+          [`${title} ${artist}`.trim(), title, strippedTitle].filter((q) => q.length > 0)
+        )
       );
       const wantTitleNorm = normalizeMatchText(title);
+      const wantStrippedNorm = normalizeMatchText(strippedTitle);
       const wantArtistNorm = normalizeMatchText(artist);
+      const wantVersionKind = extractVersionKind(title);
 
       for (const q of queries) {
         const sr = await api.request<{ items?: Array<Record<string, unknown>> }>('search', {
@@ -1116,27 +1126,34 @@ export class QishuiMusicProvider implements MusicProvider {
         // Exact nativeId match first!
         const exactMatch = await this.resolveFromDescriptor(this.plaintextPlayerCache.get(nativeId));
         if (exactMatch) {
+          this.resolvedAliasIdMap.delete(nativeId);
           return this.toStreamResolution(nativeId, exactMatch);
         }
 
-        // Exact normalized title + artist match fallback (handles Qishui song re-indexing across IDs)
+        // Strict same-song & same-version fallback (prevents DJ/Cover/Live audio vs original lyrics mismatch!)
         for (const item of sr.data?.items ?? []) {
           const candId = String(item.id ?? '');
           const desc = this.plaintextPlayerCache.get(candId);
           if (!desc || !desc.titleNorm) continue;
+          const candVersionKind = extractVersionKind(desc.rawTitle);
+          if (candVersionKind !== wantVersionKind) continue;
+          if (wantDurationMs > 10_000 && desc.durationMs > 10_000) {
+            if (Math.abs(desc.durationMs - wantDurationMs) > 7_000) continue;
+          }
           const titleOk =
             desc.titleNorm === wantTitleNorm ||
-            (wantTitleNorm.length >= 2 &&
-              (desc.titleNorm.startsWith(wantTitleNorm) || wantTitleNorm.startsWith(desc.titleNorm)));
+            (wantStrippedNorm.length >= 2 && desc.titleNorm === wantStrippedNorm);
           const artistOk =
             !wantArtistNorm ||
             wantArtistNorm === '未知歌手' ||
-            !desc.artistNorm ||
-            desc.artistNorm.includes(wantArtistNorm.slice(0, 3)) ||
-            wantArtistNorm.includes(desc.artistNorm.slice(0, 3));
+            (Boolean(desc.artistNorm) &&
+              (desc.artistNorm === wantArtistNorm ||
+                desc.artistNorm.includes(wantArtistNorm.slice(0, 3)) ||
+                wantArtistNorm.includes(desc.artistNorm.slice(0, 3))));
           if (titleOk && artistOk) {
             const matchedSource = await this.resolveFromDescriptor(desc);
             if (matchedSource) {
+              this.resolvedAliasIdMap.set(nativeId, candId);
               return this.toStreamResolution(nativeId, matchedSource);
             }
           }
@@ -1166,48 +1183,73 @@ export class QishuiMusicProvider implements MusicProvider {
     context?: LyricsFetchContext
   ): Promise<ParsedLyrics | null> {
     if (!/^\d{1,30}$/.test(nativeId)) return null;
+    const actualId = this.resolvedAliasIdMap.get(nativeId) ?? nativeId;
     const api = this.getAuthenticatedClient(cred)?.api ?? this.getGuestApi();
+
+    const clipStart = this.trackClipStartMs.get(nativeId) ?? 0;
+    const toParsed = (rawObj: Record<string, unknown> | undefined): ParsedLyrics | null => {
+      if (!rawObj || typeof rawObj !== 'object') return null;
+      const bundle = extractQishuiLyricsBundle(rawObj);
+      if (!bundle) return null;
+      return {
+        format: bundle.hintFormat,
+        offsetMs: clipStart > 0 ? -clipStart : 0,
+        lines: [],
+        sourceLabel: '汽水音乐歌词',
+        raw: JSON.stringify(bundle),
+      };
+    };
+
+    // 1. Exact-ID in-memory lyric_info already harvested from /playlist/detail/ or /search/
+    const immediate = toParsed(this.lyricInfoCache.get(actualId));
+    if (immediate) return immediate;
+
+    // 2. Direct /media/mget/ lyrics lookup (now reads display_info.lyric_info cleanly!)
     try {
-      const res = await api.request<Record<string, unknown>>('lyrics', { id: nativeId });
+      const res = await api.request<Record<string, unknown>>('lyrics', { id: actualId });
       if (res.ok && res.data && typeof res.data === 'object') {
-        const bundle = extractQishuiLyricsBundle(res.data);
-        if (bundle) {
-          return {
-            format: bundle.hintFormat,
-            offsetMs: 0,
-            lines: [],
-            sourceLabel: '汽水音乐歌词',
-            raw: JSON.stringify(bundle),
-          };
-        }
+        const direct = toParsed(res.data);
+        if (direct) return direct;
       }
     } catch {
-      // Fallback to cached display_info.lyric_info
+      // Fallback to playlist/search harvest
     }
 
-    let cachedLrc = this.lyricInfoCache.get(nativeId);
-    if (!cachedLrc && context?.title) {
+    // 3. Refresh originating playlist page if known to harvest exact nativeId lyric_info
+    const meta = (context?.meta ?? null) as Record<string, unknown> | null;
+    const plId = typeof meta?.playlistId === 'string' ? meta.playlistId.trim() : '';
+    const plOwner = typeof meta?.playlistOwnerId === 'string' ? meta.playlistOwnerId.trim() : '';
+    if (plId && /^\d{1,30}$/.test(plId) && this.getAuthenticatedClient(cred)) {
+      let off = 0;
+      for (let page = 0; page < 4; page++) {
+        const plRes = await api
+          .request<{ items?: unknown[]; hasMore?: boolean; nextOffset?: number }>('playlist_tracks', {
+            id: plId,
+            ownerId: /^\d{1,30}$/.test(plOwner) ? plOwner : undefined,
+            limit: 100,
+            offset: off,
+          })
+          .catch(() => null);
+        const harvested = toParsed(this.lyricInfoCache.get(actualId));
+        if (harvested) return harvested;
+        if (!plRes?.ok || !plRes.data?.hasMore || !plRes.data.items?.length) break;
+        off = plRes.data.nextOffset ?? off + plRes.data.items.length;
+      }
+    }
+
+    // 4. Exact-ID search harvest (strictly matches actualId ONLY — never attaches another song's lyrics!)
+    if (context?.title) {
       await api
         .request('search', {
           query: `${context.title} ${context.artist ?? ''}`.trim(),
-          limit: 8,
+          limit: 10,
           offset: 0,
         })
         .catch(() => {});
-      cachedLrc = this.lyricInfoCache.get(nativeId);
+      const searched = toParsed(this.lyricInfoCache.get(actualId));
+      if (searched) return searched;
     }
-    if (cachedLrc) {
-      const bundle = extractQishuiLyricsBundle(cachedLrc);
-      if (bundle) {
-        return {
-          format: bundle.hintFormat,
-          offsetMs: 0,
-          lines: [],
-          sourceLabel: '汽水音乐歌词',
-          raw: JSON.stringify(bundle),
-        };
-      }
-    }
+
     return null;
   }
 }

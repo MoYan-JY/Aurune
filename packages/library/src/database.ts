@@ -349,6 +349,10 @@ export class LibraryDatabase {
           ...DEFAULT_APP_SETTINGS.audio.hifi!,
           ...(audioStored.hifi ?? {}),
         },
+        masterFx: {
+          ...DEFAULT_APP_SETTINGS.audio.masterFx!,
+          ...(audioStored.masterFx ?? {}),
+        },
       },
       desktop: {
         ...DEFAULT_APP_SETTINGS.desktop,
@@ -416,6 +420,10 @@ export class LibraryDatabase {
         hifi: {
           ...current.audio.hifi!,
           ...(audioPatch.hifi ?? {}),
+        },
+        masterFx: {
+          ...current.audio.masterFx!,
+          ...(audioPatch.masterFx ?? {}),
         },
       },
       desktop: {

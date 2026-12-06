@@ -304,6 +304,175 @@ export interface VisualSettings {
   autoHideControlsSec: number;
 }
 
+export type FlagshipMasterFxPresetId =
+  | 'aurune_dome_atmos'
+  | 'aurune_harman_lab'
+  | 'aurune_stage_x'
+  | 'aurune_viper_pro'
+  | 'aurune_midnight_ref'
+  | 'aurune_speaker_max';
+
+export type LegacyMasterFxPresetId =
+  | 'cinema_surround'
+  | 'pulse_bass'
+  | 'harman_target'
+  | 'class_a_tube'
+  | 'bs2b_studio';
+
+export type MasterFxPresetId =
+  | 'off'
+  | FlagshipMasterFxPresetId
+  | LegacyMasterFxPresetId
+  | 'custom';
+
+export type OutputDeviceProfileId =
+  | 'in_ear'
+  | 'over_ear'
+  | 'laptop_speaker'
+  | 'phone_speaker'
+  | 'desktop_monitors'
+  | 'car_audio';
+
+export type SpatialEngineMode =
+  | 'off'
+  | 'dome_714_brir'
+  | 'stage_51_ooh'
+  | 'bs2b_nearfield'
+  | 'diff_haas'
+  | 'speaker_xtc';
+
+export interface ParametricFilterBand {
+  type: 'peaking' | 'lowshelf' | 'highshelf' | 'highpass' | 'lowpass';
+  freqHz: number;
+  gainDb: number;
+  q: number;
+}
+
+export interface MultibandBandDynamics {
+  thresholdDb: number; // -36..0 dB
+  ratio: number;       // 1..8
+  attackMs: number;    // 1..60 ms
+  releaseMs: number;   // 20..400 ms
+  gainDb: number;      // -6..+6 dB
+}
+
+export interface MasterFxAdvancedParams {
+  /** Enable Clari-Fi automatic >14kHz lossy audio high-frequency reconstruction (0..1) */
+  clariFiAmount: number;
+  /** Bipolar transient shaper attack boost/cut (-0.5..+1.0) */
+  transientAttack: number;
+  /** Bipolar transient shaper sustain control (-0.5..+0.5) */
+  transientSustain: number;
+  /** Dynamic Sub (<110Hz) kick punch shaper (0..1) */
+  bassPunch?: number;
+  /** Dynamic 5.5-8.5kHz de-esser strength (0..1) */
+  deEsserAmount: number;
+  /** Mid-channel 1-4kHz vocal foreground clarity lift (0..1) */
+  vocalFocus: number;
+  /** Dynamic 180-350Hz anti-mud suppression strength (0..1) */
+  mudControl: number;
+  /** Virtual 7.1.4 height elevation / out-of-head spatial depth (0..1) */
+  spatialHeight: number;
+  /** Differential Haas micro-delay surround width (0..1) */
+  diffSurround: number;
+  /** ISO 226 volume-coupled equal-loudness compensation (0..1) */
+  iso226Loudness: number;
+  /** Strict equal-loudness Auto-Makeup Gain lock */
+  autoMakeupEnabled: boolean;
+  /** 4x oversampled lookahead true-peak ceiling (-2.0..-0.5 dBTP, default -1.0) */
+  truePeakCeilingDb: number;
+  /** 4-band Linkwitz-Riley multiband dynamics parameters [Sub, LowMid, Vocal, Air] */
+  multiband?: [
+    MultibandBandDynamics,
+    MultibandBandDynamics,
+    MultibandBandDynamics,
+    MultibandBandDynamics,
+  ];
+}
+
+export interface MasterAudioFxSettings {
+  preset: MasterFxPresetId;
+  /** Output playback hardware compensation target (DDC) */
+  outputDevice?: OutputDeviceProfileId;
+  /** Global acoustic intensity scale (0.0..1.5, default 1.0 = 100% flagship recommended) */
+  effectIntensity?: number;
+  /** Strict equal-loudness blind A/B lock (true: <=0.25 LU strict lock; false: vivid mid-backbone alignment) */
+  strictLoudnessLock?: boolean;
+  /** Instant zero-latency equal-loudness A/B comparison bypass (shortcut B) */
+  abBypass?: boolean;
+  /** Psychoacoustic sub-bass harmonic exciter (0..1) */
+  bassBoost: number;
+  /** Vocal-safe high-frequency air & clarity exciter (0..1) */
+  clarity: number;
+  /** Bass-anchored Mid-Side stereo width (0=mono, 0.5=neutral 1.0x, 1=wide 1.85x) */
+  stereoWidth: number;
+  /** Class-A asymmetric even-harmonic tube warmth (0..1) */
+  tubeWarmth: number;
+  /** BS2B headphone natural soundstage crossfeed (0..1) */
+  crossfeed: number;
+  /** Spatial ambience / virtual BRIR early-reflections mix (0..1) */
+  surroundReverb: number;
+  /** Custom user .wav / .irs convolver toggle */
+  convolverEnabled: boolean;
+  /** Custom convolver wet/dry mix (0..1) */
+  convolverMix: number;
+  /** Display name of currently loaded custom .wav / .irs file */
+  convolverName?: string | null;
+  /** Optional imported MIT AutoEQ parametric device correction filters */
+  autoEqEnabled?: boolean;
+  autoEqName?: string | null;
+  autoEqPreampDb?: number;
+  autoEqFilters?: ParametricFilterBand[];
+  /** AAE-2 advanced mastering parameters */
+  advanced?: Partial<MasterFxAdvancedParams>;
+}
+
+export interface MasterFxTelemetrySnapshot {
+  active: boolean;
+  abBypassActive: boolean;
+  engineBackend: 'audioworklet_aae2' | 'webaudio_native_cpp' | 'webaudio_fallback';
+  /** Actual active AudioContext sample rate (Hz), e.g. 48000 or 44100 */
+  sampleRate?: number;
+  latencyMs: number;
+  /** Per-band dynamic gain reduction (dB, <= 0) for [Sub, Low-Mid, Vocal, Air] */
+  bandGrDb: [number, number, number, number];
+  deEsserGrDb: number;
+  limiterGrDb: number;
+  /** Overall stereo phase correlation (-1..+1) */
+  phaseCorrelation: number;
+  /** Sub-bass (<110Hz) phase correlation (-1..+1, mono-locked >= 0.98) */
+  subPhaseCorrelation: number;
+  /** Clari-Fi HF reconstruction activity (0 on full-band lossless, >0 on <14kHz lossy) */
+  clariFiActivity: number;
+  inputRmsDbfs: number;
+  outputRmsDbfs: number;
+  autoMakeupDb: number;
+  /** 4x oversampled true peak level (dBTP) */
+  truePeakDbtp: number;
+  /** 24-band pre/post normalized display spectrum (0..1) */
+  preSpectrum: number[];
+  postSpectrum: number[];
+}
+
+export interface AuruneFxRecipePackage {
+  schema: 'aurunefx/v2';
+  name: string;
+  author: string;
+  description?: string;
+  createdAt: string;
+  settings: MasterAudioFxSettings;
+}
+
+export interface AbxBlindTrialRecord {
+  trialIndex: number;
+  timestamp: string;
+  trackTitle: string;
+  candidateA: string;
+  candidateB: string;
+  preferred: 'A' | 'B' | 'tie';
+  notes?: string;
+}
+
 export interface AudioSettings {
   volume: number; // 0..1
   muted: boolean;
@@ -323,6 +492,7 @@ export interface AudioSettings {
   stemMixer?: StemMixerSettings;
   soundscape?: SoundscapeSettings;
   immersive?: ImmersiveAudioSettings;
+  masterFx?: MasterAudioFxSettings;
   hifi?: HiFiSettings;
 }
 
@@ -1139,11 +1309,16 @@ export interface EpochSnapshot {
 }
 
 export interface HostCapabilities {
-  runtime: 'electron' | 'web_static' | 'web_gateway';
+  runtime: 'electron' | 'web_static' | 'web_gateway' | 'android';
   isMobileViewport: boolean;
+  isAndroid?: boolean;
+  androidFlavor?: 'direct' | 'store';
   supportsWinWallpaper: boolean;
   supportsTaskbarWidget: boolean;
   supportsNativeLyricsWindow: boolean;
+  supportsFloatingLyrics?: boolean;
+  supportsMediaStoreScan?: boolean;
+  supportsNativeShare?: boolean;
   supportsDocumentPiP: boolean;
   supportsFileSystemAccess: boolean;
   supportsHiFiMpv: boolean;
@@ -1151,4 +1326,53 @@ export interface HostCapabilities {
   supportsProviders: boolean;
   supportsDesktopUpdater: boolean;
   gatewayBaseUrl?: string | null;
+}
+
+export interface AndroidUpdateArtifact {
+  fileName: string;
+  size: number;
+  sha256: string;
+  urls: string[];
+}
+
+export interface AndroidWebPatchArtifact {
+  fileName: string;
+  size: number;
+  sha256: string;
+  nativeMinVersionCode: number;
+  fileCount?: number;
+  urls: string[];
+}
+
+export interface AndroidUpdateChannelRelease {
+  version: string;
+  versionCode: number;
+  displayVersion: string;
+  pubDate: string;
+  minAndroidSdk?: number;
+  minRequiredVersion?: string;
+  forceUpdate?: boolean;
+  releaseNotesUrl?: string;
+  highlights: string[];
+  changelogMarkdown?: string;
+  storeUrls?: {
+    googlePlay?: string;
+    githubRelease?: string;
+    [key: string]: string | undefined;
+  };
+  webPatch?: AndroidWebPatchArtifact;
+  artifacts: {
+    'arm64-v8a'?: AndroidUpdateArtifact;
+    [abi: string]: AndroidUpdateArtifact | undefined;
+  };
+}
+
+export interface AndroidUpdateManifest {
+  schemaVersion: number;
+  platform: 'android';
+  generatedAt: string;
+  channels: {
+    stable?: AndroidUpdateChannelRelease;
+    [channel: string]: AndroidUpdateChannelRelease | undefined;
+  };
 }

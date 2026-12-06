@@ -5,6 +5,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import { initBridge } from './bridge/initBridge';
 import './styles/global.css';
+import './styles/mobile.css';
 import { App } from './App';
 
 initBridge();

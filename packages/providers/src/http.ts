@@ -18,6 +18,7 @@ export interface ProviderHttpResponse {
   status: number;
   text: string;
   headers?: Record<string, string>;
+  setCookies?: string[];
 }
 
 export type ProviderHttpTransport = (req: ProviderHttpRequest) => Promise<ProviderHttpResponse>;
@@ -77,7 +78,13 @@ export async function providerFetchText(req: ProviderHttpRequest): Promise<Provi
     res.headers.forEach((v, k) => {
       headers[k.toLowerCase()] = v;
     });
-    return { ok: res.ok, status: res.status, text, headers };
+    const setCookies =
+      typeof (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie === 'function'
+        ? (res.headers as unknown as { getSetCookie: () => string[] }).getSetCookie()
+        : headers['set-cookie']
+          ? [headers['set-cookie']]
+          : undefined;
+    return { ok: res.ok, status: res.status, text, headers, setCookies };
   } catch (err) {
     const cause = (err as { cause?: { code?: string; message?: string } })?.cause;
     const detail = cause?.code || cause?.message || '';

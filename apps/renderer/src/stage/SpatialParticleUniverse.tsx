@@ -85,6 +85,7 @@ import {
   renderSpotlightBeamCanvas,
   drawLyricSlotCanvas,
 } from './spatial/canvases';
+import { isInstrumentalLyrics } from '../lyrics/instrumental';
 
 /**
  * Exact closed-form analytical step for a 2nd-order critically damped spring:
@@ -1777,14 +1778,29 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       astrolabeGroup.visible = showAstrolabeStage;
       editorialGroup.visible = showEditorialStage;
       editorialFrameMesh.visible = showEditorialStage;
+      // Responsive viewport aspect fit: keeps 3D Vinyl, Astrolabe, Cover Relief & Lyrics 100% inside portrait screens!
+      const viewAspect = Math.max(0.36, camera.aspect || 1);
+      const isPortraitView = viewAspect < 0.96;
+      const portraitFit = viewAspect < 1.18 ? Math.max(0.46, Math.min(1.0, viewAspect / 1.18)) : 1.0;
+
       // Gently glide Cover Relief LEFT in Vinyl View so it never overlaps the right-side album cover!
       coverReliefUniforms.uVinylFade.value +=
-        ((isVinylMode ? 1 : 0) - coverReliefUniforms.uVinylFade.value) * 0.14;
+        ((isVinylMode && !isPortraitView ? 1 : 0) - coverReliefUniforms.uVinylFade.value) * 0.14;
+      coverReliefCloud.scale.setScalar(isPortraitView ? Math.min(1.0, portraitFit * 1.16) : 1.0);
 
       if (isVinylMode) {
-        // Shifted gracefully inward so the half-peeking right vinyl disc clears the right-edge 歌曲目录 pill cleanly!
-        vinylGroup.position.set(2.88, 0.12 + Math.sin(t * 0.55) * 0.04, 0.45 + state.lCurZ * 0.5);
-        vinylGroup.rotation.y = -0.20 + state.lCurYaw * 0.45;
+        if (isPortraitView) {
+          // Portrait phone & portrait tablet: center 3D album sleeve + spinning vinyl cleanly ABOVE lyrics!
+          const vinylPortraitScale = Math.max(0.52, Math.min(0.76, portraitFit * 0.92));
+          vinylGroup.position.set(-0.34 * vinylPortraitScale, 1.62 + Math.sin(t * 0.55) * 0.035, 0.35 + state.lCurZ * 0.4);
+          vinylGroup.scale.setScalar(vinylPortraitScale);
+          vinylGroup.rotation.y = -0.06 + state.lCurYaw * 0.35;
+        } else {
+          // Landscape desktop & tablet: right-side floating 3D vinyl clearing the right-edge 歌曲目录 pill
+          vinylGroup.position.set(2.88, 0.12 + Math.sin(t * 0.55) * 0.04, 0.45 + state.lCurZ * 0.5);
+          vinylGroup.scale.setScalar(1.0);
+          vinylGroup.rotation.y = -0.20 + state.lCurYaw * 0.45;
+        }
         vinylGroup.rotation.x = state.lCurPitch * 0.35;
         if (storeState.playing) {
           vinylDiscGroup.rotation.z -= dt * 0.52;
@@ -1793,8 +1809,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       }
 
       if (showAstrolabeStage) {
-        astrolabeGroup.position.set(-3.32, 0.08 + Math.sin(t * 0.5) * 0.04, 0.35 + state.lCurZ * 0.45);
-        astrolabeGroup.rotation.y = 0.14 + state.lCurYaw * 0.4;
+        if (isPortraitView) {
+          const astroPortraitScale = Math.max(0.50, Math.min(0.74, portraitFit * 0.88));
+          astrolabeGroup.position.set(0, 1.72 + Math.sin(t * 0.5) * 0.035, 0.30 + state.lCurZ * 0.4);
+          astrolabeGroup.scale.setScalar(astroPortraitScale);
+          astrolabeGroup.rotation.y = state.lCurYaw * 0.35;
+        } else {
+          astrolabeGroup.position.set(-3.32, 0.08 + Math.sin(t * 0.5) * 0.04, 0.35 + state.lCurZ * 0.45);
+          astrolabeGroup.scale.setScalar(1.0);
+          astrolabeGroup.rotation.y = 0.14 + state.lCurYaw * 0.4;
+        }
         astrolabeGroup.rotation.x = state.lCurPitch * 0.3;
         const speedMul = storeState.playing ? 1.0 : 0.25;
         astroGearMesh.rotation.z -= dt * 0.22 * speedMul * Math.max(0.25, mot);
@@ -1818,16 +1842,18 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             }
           : storeTrack;
         const isVideoExport = propsRef.current.surface === 'video_export';
+        const isInstrumental = isInstrumentalLyrics(lyrics);
+        const rawLines = isInstrumental ? [] : (lyrics?.lines ?? []);
         const positionSec =
           customLyrics && !isVideoExport
-            ? (t * 0.65) % Math.max(4, ((customLyrics.lines[customLyrics.lines.length - 1]?.endMs ?? 12000) + 1500) / 1000)
+            ? (t * 0.65) % Math.max(4, ((rawLines[rawLines.length - 1]?.endMs ?? 12000) + 1500) / 1000)
             : activeClock.getTimeSec();
         const offsetTotal =
           (lyrics?.offsetMs ?? 0) +
           (customLyrics ? 0 : settings.visual.lyricOffsetMs + trackLyricOffsetMs);
         const effectiveMs = positionSec * 1000 - offsetTotal;
         const effectiveLyricSize = Math.round(settings.visual.lyricSize * fontScale);
-        const lines = lyrics?.lines ?? [];
+        const lines = rawLines;
 
         let activeIdx = -1;
         for (let i = 0; i < lines.length; i++) {
@@ -1897,13 +1923,43 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         const easeOut = 1 - Math.pow(1 - lineShiftProgress, 3);
         const transitionPop = Math.sin(lineShiftProgress * Math.PI);
 
-        const xShift = isVinylMode ? -2.62 : showAstrolabeStage ? 2.28 : 0;
-        lyricHitZone.position.set(
-          isVinylMode ? -2.95 : showAstrolabeStage ? 2.55 : 0,
-          0,
-          0.35
+        // Compute exact camera frustum safe corridor so EVERY lyric line auto-fits strictly inside screen
+        // AND never clips off the left/right edges or overlaps the 3D Vinyl / Astrolabe artwork!
+        const distToActiveLyric = Math.max(4.0, camera.position.z - 0.72);
+        const halfVisW =
+          Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distToActiveLyric * viewAspect;
+
+        let xShift = 0;
+        let availLyricWorldW = halfVisW * 1.82;
+        if (!isPortraitView && isVinylMode) {
+          const leftBound = -halfVisW * 0.93;
+          const vinylLeftEdge = vinylGroup.position.x - 2.30; // sleeve left edge
+          const rightBound = Math.max(leftBound + 2.8, vinylLeftEdge - 0.28);
+          xShift = (leftBound + rightBound) * 0.5;
+          availLyricWorldW = Math.max(2.8, rightBound - leftBound);
+        } else if (!isPortraitView && showAstrolabeStage) {
+          const astroRightEdge = astrolabeGroup.position.x + 2.55;
+          const rightBound = halfVisW * 0.93;
+          const leftBound = Math.min(rightBound - 2.8, astroRightEdge + 0.28);
+          xShift = (leftBound + rightBound) * 0.5;
+          availLyricWorldW = Math.max(2.8, rightBound - leftBound);
+        }
+
+        const maxActiveSlotScale =
+          (isVinylMode || showAstrolabeStage ? 0.94 : 1.08) * lyricScaleBoost * portraitFit;
+        const maxTextRatio =
+          Math.round(
+            Math.max(0.32, Math.min(0.92, availLyricWorldW / (10.6 * Math.max(0.35, maxActiveSlotScale)))) *
+              50
+          ) / 50;
+
+        const yPortraitShift = isPortraitView && (isVinylMode || showAstrolabeStage) ? -1.32 : 0;
+        lyricHitZone.position.set(xShift, yPortraitShift, 0.35);
+        lyricHitZone.scale.set(
+          Math.max(0.42, Math.min(1.0, availLyricWorldW / 10.0)),
+          1.0,
+          1.0
         );
-        lyricHitZone.scale.set(isVinylMode || showAstrolabeStage ? 0.84 : 1.0, 1.0, 1.0);
 
         state.hoveredSlotIdx = -1;
         state.hoveringLyricZone = false;
@@ -1930,7 +1986,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             activeLineObj && settings.visual.showTranslation && activeLineObj.translation
               ? activeLineObj.translation
               : !activeLineObj && currentTrack
-                ? `${currentTrack.artist}  ·  ${currentTrack.album}`
+                ? currentTrack.artist || ''
                 : '';
           const counter =
             lines.length > 0 && activeIdx >= 0
@@ -1961,7 +2017,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             Math.sin(t * 0.42) * 0.035,
             Math.sin(t * 0.55) * 0.008
           );
-          editorialMainMesh.scale.setScalar(0.94 + 0.06 * easeOut + audio.bass * 0.03 + transitionPop * 0.045);
+          editorialMainMesh.scale.setScalar(
+            (0.94 + 0.06 * easeOut + audio.bass * 0.03 + transitionPop * 0.045) * portraitFit
+          );
           editorialMainMat.opacity = 0.35 + 0.65 * easeOut;
 
           editorialEchoMesh.position.set(
@@ -2128,7 +2186,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             const focusSmooth = u * u * u * (u * (u * 6 - 15) + 10);
 
             const isHovered = state.hoveredSlotIdx === slotIdx;
-            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
+            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
 
             if (slot.renderedKey !== key) {
               slot.renderedKey = key;
@@ -2136,7 +2194,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 line: lineObj,
                 fallbackTitle: currentTrack?.title || 'Aurune · 3D 空间声场',
                 fallbackSub: currentTrack
-                  ? `${currentTrack.artist}  ·  ${currentTrack.album}`
+                  ? currentTrack.artist || ''
                   : '按住歌词平移 · 拖空白转粒子 · 单击光波',
                 isActive: true,
                 isHovered,
@@ -2146,6 +2204,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 showRomaji: settings.visual.showRomaji,
                 accentHex: curAccent,
                 continuousMode: true,
+                maxTextRatio,
               });
               slot.texture.needsUpdate = true;
             }
@@ -2171,17 +2230,17 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
               const inactiveScale = Math.max(0.46, 0.74 - absD * 0.085) * Math.min(1.18, lyricScaleBoost);
               const activeScale = (1.06 + chorusEnergy * 0.08) * lyricScaleBoost;
-              const smoothScale = inactiveScale + (activeScale - inactiveScale) * focusSmooth;
+              const smoothScale = (inactiveScale + (activeScale - inactiveScale) * focusSmooth) * portraitFit;
 
               const inactiveOpacity = Math.max(0.12, 0.56 - absD * 0.13);
               const smoothOpacity = (inactiveOpacity + (1.0 - inactiveOpacity) * focusSmooth) * edgeFade;
 
-              slot.currentY = orbitY;
+              slot.currentY = orbitY + yPortraitShift;
               slot.currentZ = orbitZ;
               slot.currentScale = smoothScale;
               slot.currentOpacity = smoothOpacity;
 
-              slot.mesh.position.set(orbitX, orbitY, orbitZ);
+              slot.mesh.position.set(orbitX * portraitFit, orbitY + yPortraitShift, orbitZ);
               slot.mesh.rotation.set(
                 contDelta * 0.075,
                 -orbitAng * 0.42,
@@ -2195,17 +2254,18 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                   lineObj ? settings.visual.showTranslation && lineObj.translation?.trim() : currentTrack
                 );
                 spotlightFocusPeak = focusSmooth;
-                spotlightX = orbitX;
-                spotlightY = orbitY - (slotHasSub ? 0.68 : 0.56) * smoothScale;
+                spotlightX = orbitX * portraitFit;
+                spotlightY = orbitY + yPortraitShift - (slotHasSub ? 0.68 : 0.56) * smoothScale;
                 spotlightZ = orbitZ + 0.02;
                 spotlightScale = smoothScale;
               }
             } else {
               // All standard 3D spatial corridor modes (Nebula, Blackhole, Quantum Sphere, Cyber Cube, Vinyl, Astrolabe...)
-              const astroArcX = showAstrolabeStage ? -Math.pow(absD, 1.32) * 0.28 : 0;
+              const astroArcX = showAstrolabeStage && !isPortraitView ? -Math.pow(absD, 1.32) * 0.28 : 0;
               const posX = xShift + astroArcX;
               const posY =
-                -contDelta * lineStepY +
+                yPortraitShift +
+                -contDelta * lineStepY * (isPortraitView ? Math.max(0.72, portraitFit) : 1.0) +
                 focusSmooth * Math.sin(t * 0.55) * 0.02;
               const inactiveZ = -0.82 - Math.pow(absD, 1.28) * 1.05;
               const activeZ = 0.68 + audio.bass * 0.07 + chorusEnergy * 0.18;
@@ -2213,7 +2273,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
               const inactiveScale = Math.max(0.48, 0.72 - absD * 0.075) * Math.min(1.18, lyricScaleBoost);
               const activeScale = (isVinylMode || showAstrolabeStage ? 0.94 : 1.08) * lyricScaleBoost;
-              const smoothScale = inactiveScale + (activeScale - inactiveScale) * focusSmooth;
+              const smoothScale = (inactiveScale + (activeScale - inactiveScale) * focusSmooth) * portraitFit;
 
               const inactiveOpacity = Math.max(0.10, 0.54 - absD * 0.12);
               const smoothOpacity = (inactiveOpacity + (1.0 - inactiveOpacity) * focusSmooth) * edgeFade;
@@ -2226,7 +2286,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               slot.mesh.position.set(posX, posY, posZ);
               slot.mesh.rotation.set(
                 contDelta * 0.09,
-                isVinylMode ? 0.12 : showAstrolabeStage ? -0.10 : 0,
+                isPortraitView ? 0 : isVinylMode ? 0.12 : showAstrolabeStage ? -0.10 : 0,
                 0
               );
               slot.mesh.scale.setScalar(smoothScale);
@@ -2302,7 +2362,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           const isActive = delta === 0;
           const isHovered = state.hoveredSlotIdx === s;
-          const key = `${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
+          const key = `${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
 
           if (slot.renderedKey !== key) {
             slot.renderedKey = key;
@@ -2310,7 +2370,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               line: lineObj,
               fallbackTitle: currentTrack?.title || 'Aurune · 3D 空间声场',
               fallbackSub: currentTrack
-                ? `${currentTrack.artist}  ·  ${currentTrack.album}`
+                ? currentTrack.artist || ''
                 : '按住拖空白转粒子 · 拖歌词区调歌词 · 单击光波',
               isActive,
               isHovered,
@@ -2319,6 +2379,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               showTranslation: settings.visual.showTranslation,
               showRomaji: settings.visual.showRomaji,
               accentHex: curAccent,
+              maxTextRatio,
             });
             slot.texture.needsUpdate = true;
           }
@@ -2382,8 +2443,59 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     };
 
     let lastStillSig = '';
+    let gpuSuspended = false;
+    let contextLost = false;
+    const onGpuSuspend = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ suspended?: boolean }>).detail;
+      const nextSuspended = Boolean(detail?.suspended);
+      const wasSuspended = gpuSuspended;
+      gpuSuspended = nextSuspended;
+      if (wasSuspended && !nextSuspended && !contextLost) {
+        lastRender = 0;
+        lastStillSig = '';
+        requestAnimationFrame((ts) => {
+          if (!gpuSuspended && !contextLost) {
+            renderFrame((ts - startTs) / 1000, 0.016);
+          }
+        });
+      }
+    };
+    const onDocVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        gpuSuspended = false;
+        if (!contextLost) {
+          lastRender = 0;
+          lastStillSig = '';
+          requestAnimationFrame((ts) => {
+            if (!gpuSuspended && !contextLost) {
+              renderFrame((ts - startTs) / 1000, 0.016);
+            }
+          });
+        }
+      }
+    };
+    const onContextLost = (ev: Event) => {
+      ev.preventDefault();
+      contextLost = true;
+    };
+    const onContextRestored = () => {
+      contextLost = false;
+      gpuSuspended = false;
+      lastRender = 0;
+      lastStillSig = '';
+      onResize();
+      requestAnimationFrame((ts) => {
+        renderFrame((ts - startTs) / 1000, 0.016);
+      });
+    };
+    window.addEventListener('aurune:gpuSuspend', onGpuSuspend);
+    document.addEventListener('visibilitychange', onDocVisibility);
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
+
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
+      if (gpuSuspended || contextLost) return;
       if (propsRef.current.surface === 'video_export') return;
       if (qualityTier === 'still' && lastRender > 0) {
         const stNow = usePlayerStore.getState();
@@ -2420,6 +2532,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     return () => {
       cancelAnimationFrame(rafId);
+      window.removeEventListener('aurune:gpuSuspend', onGpuSuspend);
+      document.removeEventListener('visibilitychange', onDocVisibility);
+      renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       window.removeEventListener('meloharbor:exportRenderFrame', onExportRenderFrame);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerdown', onPointerDown);

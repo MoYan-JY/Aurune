@@ -36,8 +36,9 @@ import {
 } from './updater-install.js';
 
 export const DEFAULT_UPDATE_FEED_URLS: string[] = [
-  // Official GitHub Releases latest static manifest
+  // Official GitHub Releases latest static manifest (Aurune primary + legacy MeloHarbor fallback)
   'https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
+  'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/update-manifest.json',
 ];
 
 export interface MeloUpdaterOptions {
@@ -653,6 +654,23 @@ export class MeloUpdaterController {
       }
 
       if (!downloadCompleted) {
+        // Automatic seamless fallback from delta_patch -> full_package per AGENTS.md Section 3.1
+        if (this.state.updateMode === 'delta_patch') {
+          const fullFallback = pickFullArtifactForFlavor(release, this.opts.flavor);
+          if (fullFallback && fullFallback.fileName !== artifact.fileName) {
+            this.setState({
+              status: 'available',
+              selectedArtifact: fullFallback,
+              updateMode: 'full_package',
+              deltaSummary: null,
+              error: null,
+              progress: null,
+            });
+            this.downloadInFlight = null;
+            this.downloadAbort = null;
+            return this.downloadUpdate();
+          }
+        }
         return this.setState({
           status: 'error',
           error: lastError,

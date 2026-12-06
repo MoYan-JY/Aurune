@@ -2,6 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { createWebBridge } from '@meloharbor/web-bridge';
+import { createAndroidBridge, isCapacitorAndroidRuntime } from '@meloharbor/android-bridge';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -91,18 +92,33 @@ function registerWebServiceWorker(): void {
 
 /**
  * 0ms Synchronous Runtime Bridge Initializer:
- * - On Electron Desktop: `window.meloharbor` is already injected by preload.cjs -> zero-cost no-op.
- * - On Public Web / PWA: synchronously instantiates `WebBridge` (IndexedDB + FSA/OPFS + WebAudio + Document PiP)
- *   and registers PWA install/update listeners.
+ * Priority order:
+ * 1. Capacitor Android (`window.Capacitor.isNativePlatform() && getPlatform() === 'android'`) -> `AndroidBridge`
+ * 2. Electron Desktop (`window.meloharbor` pre-injected by preload.cjs) -> zero-cost no-op
+ * 3. Public Web / PWA -> `WebBridge` (IndexedDB + FSA/OPFS + WebAudio + Document PiP)
  */
-export function initBridge(): 'electron' | 'web' {
+export function initBridge(): 'android' | 'electron' | 'web' {
   if (typeof window === 'undefined') return 'web';
 
-  // Electron preload already provided window.meloharbor -> preserve 100% untouched!
+  // 1. Capacitor Android native shell
+  if (!window.meloharbor && isCapacitorAndroidRuntime()) {
+    const androidBridge = createAndroidBridge();
+    window.meloharbor = androidBridge;
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.runtime = 'android';
+    }
+    return 'android';
+  }
+
+  // 2. Electron Desktop preload already provided window.meloharbor -> preserve 100% untouched!
   if (window.meloharbor) {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.runtime = 'electron';
+    }
     return 'electron';
   }
 
+  // 3. Public Web / PWA fallback
   let savedGateway: string | null = null;
   try {
     savedGateway = window.localStorage.getItem('aurune_web_gateway_url');
@@ -114,6 +130,9 @@ export function initBridge(): 'electron' | 'web' {
     gatewayBaseUrl: savedGateway,
   });
   window.meloharbor = bridge;
+  if (typeof document !== 'undefined') {
+    document.documentElement.dataset.runtime = 'web';
+  }
 
   // Capture PWA beforeinstallprompt
   window.addEventListener('beforeinstallprompt', (e) => {

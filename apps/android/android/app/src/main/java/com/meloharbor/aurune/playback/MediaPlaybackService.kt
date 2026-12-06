@@ -1,0 +1,393 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
+package com.meloharbor.aurune.playback
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
+import android.net.wifi.WifiManager
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.PowerManager
+import android.support.v4.media.MediaMetadataCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
+import androidx.core.app.NotificationCompat
+import androidx.media.app.NotificationCompat.MediaStyle
+import androidx.media.session.MediaButtonReceiver
+import com.meloharbor.aurune.MainActivity
+import com.meloharbor.aurune.R
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
+
+/**
+ * Foreground MediaPlaybackService:
+ * - Declares FOREGROUND_SERVICE_MEDIA_PLAYBACK for Android 14/15 background audio survival.
+ * - Exposes AndroidX MediaSessionCompat (lock screen cover, seek bar, Bluetooth AVRCP controls).
+ * - Manages AudioFocus (duck/pause on calls or other players) & ACTION_AUDIO_BECOMING_NOISY (headphone unplug).
+ * - Holds PARTIAL_WAKE_LOCK only while playing; auto-releases after 30s of pause to prevent battery drain.
+ */
+class MediaPlaybackService : Service() {
+
+    companion object {
+        const val CHANNEL_ID = "aurune_media_playback"
+        const val NOTIFICATION_ID = 2401
+        const val ACTION_START_OR_UPDATE = "com.meloharbor.aurune.MEDIA_UPDATE"
+        const val ACTION_STOP = "com.meloharbor.aurune.MEDIA_STOP"
+        const val ACTION_CMD_PREV = "com.meloharbor.aurune.CMD_PREV"
+        const val ACTION_CMD_TOGGLE = "com.meloharbor.aurune.CMD_TOGGLE"
+        const val ACTION_CMD_NEXT = "com.meloharbor.aurune.CMD_NEXT"
+
+        @Volatile
+        var isActivelyPlaying: Boolean = false
+            private set
+
+        @Volatile
+        var onMediaCommand: ((command: String, value: Long?) -> Unit)? = null
+
+        @Volatile
+        var onAudioNoisy: (() -> Unit)? = null
+    }
+
+    private lateinit var mediaSession: MediaSessionCompat
+    private lateinit var audioManager: AudioManager
+    private var focusRequest: AudioFocusRequest? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val coverExecutor = Executors.newSingleThreadExecutor()
+
+    private var currentTitle: String = "Aurune"
+    private var currentArtist: String = ""
+    private var currentAlbum: String = ""
+    private var currentCoverUrl: String? = null
+    private var currentCoverBitmap: Bitmap? = null
+    private var currentPositionMs: Long = 0L
+    private var currentDurationMs: Long = 0L
+
+    private val releaseWakeLockRunnable = Runnable {
+        releaseWakeLock()
+    }
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                isActivelyPlaying = false
+                onAudioNoisy?.invoke()
+                updatePlaybackState(false, currentPositionMs)
+                postNotification()
+            }
+        }
+    }
+
+    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        when (change) {
+            AudioManager.AUDIOFOCUS_LOSS,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                isActivelyPlaying = false
+                onMediaCommand?.invoke("pause", null)
+                updatePlaybackState(false, currentPositionMs)
+                postNotification()
+            }
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                // User-initiated resume remains controlled by renderer state
+            }
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        createNotificationChannel()
+        initMediaSession()
+        val filter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(noisyReceiver, filter)
+        }
+    }
+
+    private fun createNotificationChannel() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "Aurune 音乐播放控制",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "锁屏、通知栏与蓝牙线控播放状态"
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun initMediaSession() {
+        mediaSession = MediaSessionCompat(this, "AuruneMediaSession").apply {
+            setCallback(object : MediaSessionCompat.Callback() {
+                override fun onPlay() {
+                    onMediaCommand?.invoke("play", null)
+                }
+                override fun onPause() {
+                    onMediaCommand?.invoke("pause", null)
+                }
+                override fun onSkipToNext() {
+                    onMediaCommand?.invoke("next", null)
+                }
+                override fun onSkipToPrevious() {
+                    onMediaCommand?.invoke("prev", null)
+                }
+                override fun onSeekTo(pos: Long) {
+                    onMediaCommand?.invoke("seek", pos)
+                }
+                override fun onStop() {
+                    onMediaCommand?.invoke("pause", null)
+                }
+            })
+            isActive = true
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent != null) {
+            MediaButtonReceiver.handleIntent(mediaSession, intent)
+            when (intent.action) {
+                ACTION_STOP -> {
+                    isActivelyPlaying = false
+                    abandonAudioFocus()
+                    releaseWakeLock()
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                ACTION_CMD_PREV -> onMediaCommand?.invoke("prev", null)
+                ACTION_CMD_TOGGLE -> onMediaCommand?.invoke("toggle", null)
+                ACTION_CMD_NEXT -> onMediaCommand?.invoke("next", null)
+                ACTION_START_OR_UPDATE -> {
+                    currentTitle = intent.getStringExtra("title") ?: currentTitle
+                    currentArtist = intent.getStringExtra("artist") ?: currentArtist
+                    currentAlbum = intent.getStringExtra("album") ?: currentAlbum
+                    val nextCover = intent.getStringExtra("coverUrl")
+                    val playing = intent.getBooleanExtra("playing", false)
+                    currentPositionMs = intent.getLongExtra("positionMs", currentPositionMs)
+                    currentDurationMs = intent.getLongExtra("durationMs", currentDurationMs)
+                    isActivelyPlaying = playing
+
+                    if (playing) {
+                        requestAudioFocus()
+                        acquireWakeLock()
+                    } else {
+                        scheduleWakeLockRelease()
+                    }
+
+                    updateMetadata()
+                    updatePlaybackState(playing, currentPositionMs)
+                    promoteForeground()
+
+                    if (!nextCover.isNullOrBlank() && nextCover != currentCoverUrl) {
+                        currentCoverUrl = nextCover
+                        fetchCoverAsync(nextCover)
+                    }
+                }
+            }
+        }
+        return START_STICKY
+    }
+
+    private fun requestAudioFocus() {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(attrs)
+            .setOnAudioFocusChangeListener(audioFocusListener)
+            .build()
+        focusRequest = req
+        audioManager.requestAudioFocus(req)
+    }
+
+    private fun abandonAudioFocus() {
+        focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+        focusRequest = null
+    }
+
+    private fun acquireWakeLock() {
+        mainHandler.removeCallbacks(releaseWakeLockRunnable)
+        if (wakeLock == null) {
+            val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Aurune::MediaPlaybackWakeLock").apply {
+                setReferenceCounted(false)
+            }
+        }
+        if (wakeLock?.isHeld == false) {
+            wakeLock?.acquire(6 * 60 * 60 * 1000L)
+        }
+        runCatching {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "Aurune::MediaStreamWifiLock")?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            if (wifiLock?.isHeld == false) {
+                wifiLock?.acquire()
+            }
+        }
+    }
+
+    private fun scheduleWakeLockRelease() {
+        mainHandler.removeCallbacks(releaseWakeLockRunnable)
+        mainHandler.postDelayed(releaseWakeLockRunnable, 30_000L)
+    }
+
+    private fun releaseWakeLock() {
+        mainHandler.removeCallbacks(releaseWakeLockRunnable)
+        if (wakeLock?.isHeld == true) {
+            wakeLock?.release()
+        }
+        runCatching {
+            if (wifiLock?.isHeld == true) {
+                wifiLock?.release()
+            }
+        }
+    }
+
+    private fun updateMetadata() {
+        val builder = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, currentTitle)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, currentArtist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, currentAlbum)
+            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, currentDurationMs)
+        currentCoverBitmap?.let {
+            builder.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it)
+        }
+        mediaSession.setMetadata(builder.build())
+    }
+
+    private fun updatePlaybackState(playing: Boolean, positionMs: Long) {
+        val actions = PlaybackStateCompat.ACTION_PLAY or
+            PlaybackStateCompat.ACTION_PAUSE or
+            PlaybackStateCompat.ACTION_PLAY_PAUSE or
+            PlaybackStateCompat.ACTION_SKIP_TO_NEXT or
+            PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
+            PlaybackStateCompat.ACTION_SEEK_TO
+        val state = if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+        val pb = PlaybackStateCompat.Builder()
+            .setActions(actions)
+            .setState(state, positionMs, if (playing) 1.0f else 0f)
+            .build()
+        mediaSession.setPlaybackState(pb)
+    }
+
+    private fun buildNotification(): Notification {
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPending = PendingIntent.getActivity(
+            this, 0, launchIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        fun actionPending(action: String, reqCode: Int): PendingIntent {
+            val i = Intent(this, MediaPlaybackService::class.java).setAction(action)
+            return PendingIntent.getService(this, reqCode, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        }
+
+        val toggleIcon = if (isActivelyPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val toggleLabel = if (isActivelyPlaying) "暂停" else "播放"
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(currentTitle)
+            .setContentText(currentArtist.ifBlank { currentAlbum })
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setLargeIcon(currentCoverBitmap)
+            .setContentIntent(contentPending)
+            .setOngoing(isActivelyPlaying)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .addAction(android.R.drawable.ic_media_previous, "上一首", actionPending(ACTION_CMD_PREV, 1))
+            .addAction(toggleIcon, toggleLabel, actionPending(ACTION_CMD_TOGGLE, 2))
+            .addAction(android.R.drawable.ic_media_next, "下一首", actionPending(ACTION_CMD_NEXT, 3))
+            .setStyle(
+                MediaStyle()
+                    .setMediaSession(mediaSession.sessionToken)
+                    .setShowActionsInCompactView(0, 1, 2)
+            )
+            .build()
+    }
+
+    private fun promoteForeground() {
+        val notif = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+        } else {
+            startForeground(NOTIFICATION_ID, notif)
+        }
+    }
+
+    private fun postNotification() {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun fetchCoverAsync(urlStr: String) {
+        if (!urlStr.startsWith("https://") && !urlStr.startsWith("http://127.0.0.1")) return
+        coverExecutor.execute {
+            try {
+                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4000
+                    readTimeout = 4000
+                }
+                conn.inputStream.use { stream ->
+                    val bmp = BitmapFactory.decodeStream(stream)
+                    if (bmp != null) {
+                        currentCoverBitmap = bmp
+                        mainHandler.post {
+                            updateMetadata()
+                            postNotification()
+                        }
+                    }
+                }
+            } catch (_: Throwable) {
+                // Keep default artwork
+            }
+        }
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onDestroy() {
+        try {
+            unregisterReceiver(noisyReceiver)
+        } catch (_: Throwable) {
+        }
+        isActivelyPlaying = false
+        abandonAudioFocus()
+        releaseWakeLock()
+        mediaSession.isActive = false
+        mediaSession.release()
+        coverExecutor.shutdownNow()
+        super.onDestroy()
+    }
+}

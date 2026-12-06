@@ -128,8 +128,15 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
             </div>
           )}
 
-          <div style={{ fontSize: 11, letterSpacing: 2.2, color: 'rgba(210, 214, 224, 0.38)', marginTop: 18 }}>
-            {title} · {artist}
+          <div
+            style={{
+              fontSize: activeLine ? 11 : Math.max(15, Math.round(mainPx * 0.36)),
+              letterSpacing: activeLine ? 2.2 : 1.2,
+              color: activeLine ? 'rgba(210, 214, 224, 0.38)' : 'rgba(232, 226, 214, 0.78)',
+              marginTop: activeLine ? 18 : 6,
+            }}
+          >
+            {activeLine ? `${title} · ${artist}` : artist}
           </div>
         </div>
       )}

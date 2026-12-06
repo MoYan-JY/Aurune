@@ -116,7 +116,12 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
           if (!t.coverCacheKey) return;
           try {
             const url = await window.meloharbor.toLocalMediaUrl(t.coverCacheKey);
-            if (url) batchUpdates[t.trackId] = url.replace(/^http:\/\//i, 'https://');
+            if (url) {
+              batchUpdates[t.trackId] = url.replace(
+                /^http:\/\/(?!127\.0\.0\.1(?::|\/)|localhost(?::|\/))/i,
+                'https://'
+              );
+            }
           } catch {
             // ignore
           }

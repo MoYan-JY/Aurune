@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Download,
   ExternalLink,
+  Loader2,
   RefreshCw,
   RotateCw,
   ShieldCheck,
@@ -40,6 +41,8 @@ export const UpdateModal: React.FC = () => {
   const open = usePlayerStore((s) => s.updateModalOpen);
   const setOpen = usePlayerStore((s) => s.setUpdateModalOpen);
   const updaterState = usePlayerStore((s) => s.updaterState);
+  const updateActionPending = usePlayerStore((s) => s.updateActionPending);
+  const capabilities = usePlayerStore((s) => s.capabilities);
   const checkForUpdates = usePlayerStore((s) => s.checkForUpdates);
   const downloadUpdate = usePlayerStore((s) => s.downloadUpdate);
   const cancelUpdateDownload = usePlayerStore((s) => s.cancelUpdateDownload);
@@ -48,10 +51,17 @@ export const UpdateModal: React.FC = () => {
 
   if (!open || !updaterState) return null;
 
+  const isAndroid = Boolean(capabilities.isAndroid);
+  const isAndroidStore = isAndroid && capabilities.androidFlavor === 'store';
+  const runtimeLabel = isAndroid
+    ? isAndroidStore
+      ? '安卓商店版 (store)'
+      : '安卓直装正式版 (direct)'
+    : FLAVOR_LABEL[updaterState.flavor];
+
   const {
     status,
     currentDisplayVersion,
-    flavor,
     availableRelease,
     selectedArtifact,
     progress,
@@ -99,7 +109,11 @@ export const UpdateModal: React.FC = () => {
                   justifyContent: 'center',
                 }}
               >
-                <Sparkles size={18} color="var(--mh-accent)" />
+                {status === 'checking' || status === 'downloading' || status === 'verifying' || updateActionPending ? (
+                  <Loader2 size={18} color="var(--mh-accent)" className="mh-spin" />
+                ) : (
+                  <Sparkles size={18} color="var(--mh-accent)" />
+                )}
               </div>
               <div>
                 <div style={{ fontSize: 17, fontWeight: 600, color: '#fffdf8', display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -128,7 +142,7 @@ export const UpdateModal: React.FC = () => {
                 <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', marginTop: 2, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                   <span>当前：{currentDisplayVersion}</span>
                   <span>·</span>
-                  <span>{FLAVOR_LABEL[flavor]}</span>
+                  <span>{runtimeLabel}</span>
                   <span>·</span>
                   <span>正式版（公开发布最新）</span>
                 </div>
@@ -376,9 +390,22 @@ export const UpdateModal: React.FC = () => {
                   data-testid="update-modal-download-btn"
                   className="mh-btn mh-btn-gold"
                   style={{ fontSize: 12.5, padding: '8px 18px' }}
+                  disabled={updateActionPending === 'downloading'}
+                  aria-busy={updateActionPending === 'downloading'}
                   onClick={() => void downloadUpdate()}
                 >
-                  <Download size={14} /> 一键下载并更新
+                  {updateActionPending === 'downloading' ? (
+                    <Loader2 size={14} className="mh-spin" />
+                  ) : (
+                    <Download size={14} />
+                  )}{' '}
+                  {updateActionPending === 'downloading'
+                    ? '正在连接下载…'
+                    : isAndroidStore
+                      ? '前往应用商店更新'
+                      : updaterState.updateMode === 'delta_patch'
+                        ? '一键增量更新'
+                        : '一键下载并更新'}
                 </button>
               </>
             )}
@@ -394,22 +421,45 @@ export const UpdateModal: React.FC = () => {
                   data-testid="update-modal-install-btn"
                   className="mh-btn mh-btn-gold"
                   style={{ fontSize: 12.5, padding: '8px 18px' }}
+                  disabled={updateActionPending === 'installing'}
+                  aria-busy={updateActionPending === 'installing'}
                   onClick={() => void installUpdateAndRestart()}
                 >
-                  <RotateCw size={14} /> 立即重启完成更新
+                  {updateActionPending === 'installing' ? (
+                    <Loader2 size={14} className="mh-spin" />
+                  ) : (
+                    <RotateCw size={14} />
+                  )}{' '}
+                  {updateActionPending === 'installing'
+                    ? '正在执行更新…'
+                    : isAndroid
+                      ? updaterState.updateMode === 'delta_patch'
+                        ? '立即热重载完成更新'
+                        : '立即安装新版本 APK'
+                      : '立即重启完成更新'}
                 </button>
               </>
             )}
 
-            {(status === 'idle' || status === 'up_to_date' || status === 'error') && (
+            {(status === 'idle' || status === 'checking' || status === 'up_to_date' || status === 'error') && (
               <button
                 data-testid="update-modal-recheck-btn"
+                data-loading={status === 'checking' || updateActionPending === 'checking' ? 'true' : 'false'}
+                aria-busy={status === 'checking' || updateActionPending === 'checking'}
                 className="mh-btn mh-btn-gold"
                 style={{ fontSize: 12.5, padding: '7px 16px' }}
-                disabled={isBusy}
+                disabled={isBusy || updateActionPending === 'checking'}
                 onClick={() => void checkForUpdates({ manual: true })}
               >
-                <RefreshCw size={13} /> {status === 'error' ? '重试检查更新' : '重新检查更新'}
+                {status === 'checking' || updateActionPending === 'checking' ? (
+                  <>
+                    <Loader2 size={13} className="mh-spin" data-testid="update-modal-spinner" /> 正在检查更新…
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={13} /> {status === 'error' ? '重试检查更新' : '重新检查更新'}
+                  </>
+                )}
               </button>
             )}
           </div>

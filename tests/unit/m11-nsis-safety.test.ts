@@ -234,8 +234,8 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
         expect(nsh).toContain(`RMDir "$INSTDIR\\${relDir}"`);
       }
       expect(nsh).toContain('Delete "$INSTDIR\\uninstallerIcon.ico"');
-      expect(nsh).toContain('Delete "$INSTDIR\\resources\\renderer\\assets\\index-*.js"');
-      expect(nsh).toContain('Delete "$INSTDIR\\resources\\renderer\\assets\\index-*.css"');
+      expect(nsh).toContain('Delete "$INSTDIR\\resources\\renderer\\assets\\*.js"');
+      expect(nsh).toContain('Delete "$INSTDIR\\resources\\renderer\\assets\\*.css"');
       expect(nsh).toContain('Delete "$INSTDIR\\${UNINSTALL_FILENAME}"');
       expect(nsh).toContain('RMDir "$INSTDIR"');
     }
@@ -300,14 +300,16 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
       const regKey = `${opts.installMode === 'all' ? 'HKLM' : 'HKCU'}\\Software\\APP_GUID\\InstallLocation`;
       env.reg.set(regKey, opts.tamperedRegistryInstallDir ?? instDir);
 
-      // Optional simulation of a future AppPatch delta update replacing hashed Vite renderer assets
+      // Optional simulation of a future AppPatch delta update replacing hashed Vite renderer assets (entry + lazy parser chunks)
       if (opts.simulateAppPatchHashSwap) {
         for (const rel of realAppFiles) {
-          if (/^resources\\renderer\\assets\\index-.*\.(js|css)$/i.test(rel)) {
+          if (/^resources\\renderer\\assets\\.*\.(js|css)$/i.test(rel)) {
             env.deleteFile(`${instDir}\\${rel}`);
           }
         }
         env.writeFile(`${instDir}\\resources\\renderer\\assets\\index-FUTURE99.js`);
+        env.writeFile(`${instDir}\\resources\\renderer\\assets\\FlacParser-FUTURE77.js`);
+        env.writeFile(`${instDir}\\resources\\renderer\\assets\\core-FUTURE66.js`);
         env.writeFile(`${instDir}\\resources\\renderer\\assets\\index-FUTURE88.css`);
       }
 

@@ -12,6 +12,7 @@ import {
   HelpCircle,
   Image as ImageIcon,
   Layers,
+  Loader2,
   Monitor,
   Moon,
   Orbit,
@@ -38,11 +39,15 @@ import type {
   SpatialInteractionMode,
 } from '@meloharbor/shared';
 import {
+  ANDROID_APP_VERSION,
+  buildMasterFxFromPreset,
   DEFAULT_APP_SETTINGS,
+  DEFAULT_MASTER_FX_SETTINGS,
   DEFAULT_UPDATE_SETTINGS,
   APP_VERSION,
   EQ_FREQUENCIES,
   EQ_PRESETS,
+  MASTER_FX_PRESETS,
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
@@ -118,12 +123,15 @@ const formatCountdown = (ms: number) => {
 export const ScenePanel: React.FC = () => {
   const open = usePlayerStore((s) => s.scenePanelOpen);
   const setOpen = usePlayerStore((s) => s.setScenePanelOpen);
+  const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
+  const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
   const settings = usePlayerStore((s) => s.settings);
   const capabilities = usePlayerStore((s) => s.capabilities);
   const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
   const webSetGatewayUrl = usePlayerStore((s) => s.webSetGatewayUrl);
   const webRestoreFolderPermissions = usePlayerStore((s) => s.webRestoreFolderPermissions);
-  const isWebRuntime = capabilities.runtime !== 'electron';
+  const isAndroidRuntime = Boolean(capabilities.isAndroid || capabilities.runtime === 'android');
+  const isWebRuntime = capabilities.runtime === 'web_static' || capabilities.runtime === 'web_gateway';
   const [gatewayUrlInput, setGatewayUrlInput] = useState(capabilities.gatewayBaseUrl ?? '');
   const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
 
@@ -179,6 +187,8 @@ export const ScenePanel: React.FC = () => {
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const pushToast = usePlayerStore((s) => s.pushToast);
   const updaterState = usePlayerStore((s) => s.updaterState);
+  const updateActionPending = usePlayerStore((s) => s.updateActionPending);
+  const isCheckingUpdate = updaterState?.status === 'checking' || updateActionPending === 'checking';
   const checkForUpdates = usePlayerStore((s) => s.checkForUpdates);
   const downloadUpdate = usePlayerStore((s) => s.downloadUpdate);
   const installUpdateAndRestart = usePlayerStore((s) => s.installUpdateAndRestart);
@@ -972,6 +982,93 @@ export const ScenePanel: React.FC = () => {
           {/* TAB 2: AUDIO CRAFT */}
           {tab === 'audio' && (
             <>
+              <div
+                data-testid="scene-panel-master-fx-card"
+                style={{
+                  padding: 12,
+                  borderRadius: 14,
+                  background:
+                    'linear-gradient(145deg, rgba(230, 195, 122, 0.1), rgba(255, 255, 255, 0.03))',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.3)',
+                  marginBottom: 18,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Sparkles size={14} color="var(--mh-accent)" />
+                    <span style={{ fontSize: 13, fontWeight: 600 }}>Aurune SoundCraft · 大师音效</span>
+                    {audio.masterFx?.preset === 'custom' && (
+                      <span
+                        style={{
+                          fontSize: 10,
+                          padding: '1px 6px',
+                          borderRadius: 999,
+                          background: 'rgba(var(--mh-accent-rgb), 0.2)',
+                          color: '#f6d992',
+                        }}
+                      >
+                        精调中
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      data-testid="scene-panel-open-acoustic-lab-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 11, padding: '4px 10px' }}
+                      onClick={() => {
+                        setOpen(false);
+                        setAcousticLabOpen(true);
+                      }}
+                    >
+                      打开声学实验室 →
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="scene-panel-open-soundcraft-btn"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11, padding: '4px 10px' }}
+                      onClick={() => {
+                        setOpen(false);
+                        setImmersivePopoverOpen(true);
+                      }}
+                    >
+                      精调 &amp; 脉冲 →
+                    </button>
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                  {MASTER_FX_PRESETS.map((p) => {
+                    const curFx = { ...DEFAULT_MASTER_FX_SETTINGS, ...(audio.masterFx ?? {}) };
+                    const active = curFx.preset === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        data-testid={`scene-master-fx-${p.id}`}
+                        className={`mh-btn mh-btn-ghost ${active ? 'mh-btn-active' : ''}`}
+                        style={{
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: 2,
+                          padding: '7px 8px',
+                          fontSize: 11.5,
+                        }}
+                        onClick={() =>
+                          void updateAudioSettings({
+                            masterFx: buildMasterFxFromPreset(p.id, curFx),
+                          })
+                        }
+                      >
+                        <span style={{ fontWeight: 600 }}>{p.name}</span>
+                        <span style={{ fontSize: 9.5, opacity: 0.68 }}>{p.badge}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
                   <span style={{ fontSize: 13, fontWeight: 600 }}>均衡器</span>
@@ -1504,7 +1601,13 @@ export const ScenePanel: React.FC = () => {
           {tab === 'system' && (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div className="mh-scene-group-title">{isWebRuntime ? '网页端窗口与小窗体验' : 'Windows 桌面生态'}</div>
+                <div className="mh-scene-group-title">
+                  {isAndroidRuntime
+                    ? '安卓端窗口与悬浮体验'
+                    : isWebRuntime
+                      ? '网页端窗口与小窗体验'
+                      : 'Windows 桌面生态'}
+                </div>
 
                 {capabilities.supportsTaskbarWidget && (
                   <SwitchRow
@@ -1517,24 +1620,32 @@ export const ScenePanel: React.FC = () => {
                     }
                   />
                 )}
-                {(capabilities.supportsNativeLyricsWindow || capabilities.supportsDocumentPiP) && (
+                {(capabilities.supportsNativeLyricsWindow || capabilities.supportsDocumentPiP || capabilities.supportsFloatingLyrics) && (
                   <SwitchRow
                     testId="toggle-desktop-lyrics"
-                    title={isWebRuntime ? '置顶悬浮画中画歌词' : '桌面悬浮歌词'}
+                    title={
+                      isAndroidRuntime
+                        ? '系统级悬浮穿透歌词'
+                        : isWebRuntime
+                          ? '置顶悬浮画中画歌词'
+                          : '桌面悬浮歌词'
+                    }
                     desc={
-                      isWebRuntime
-                        ? '基于 Chrome/Edge Document PiP 在桌面任意窗口上方置顶显示双语歌词'
-                        : '在桌面上显示独立的悬浮歌词窗口'
+                      isAndroidRuntime
+                        ? '基于 Android SYSTEM_ALERT_WINDOW 在桌面或其他应用上方显示双语悬浮歌词'
+                        : isWebRuntime
+                          ? '基于 Chrome/Edge Document PiP 在桌面任意窗口上方置顶显示双语歌词'
+                          : '在桌面上显示独立的悬浮歌词窗口'
                     }
                     on={desktopLyricsOpen}
                     onToggle={() => void toggleDesktopLyrics()}
                   />
                 )}
-                {capabilities.supportsNativeLyricsWindow && (
+                {(capabilities.supportsNativeLyricsWindow || capabilities.supportsFloatingLyrics) && (
                   <SwitchRow
                     testId="toggle-desktop-lyrics-lock"
-                    title="悬浮歌词锁定"
-                    desc="锁定后鼠标可穿透，不再误拖动窗口"
+                    title="悬浮歌词锁定穿透"
+                    desc="锁定后触摸/鼠标可完全穿透，不影响刷其他应用"
                     on={desktopLyricsLocked}
                     onToggle={() => void toggleDesktopLyricsLock()}
                   />
@@ -1581,7 +1692,7 @@ export const ScenePanel: React.FC = () => {
                   </label>
                 )}
 
-                {!isWebRuntime && (
+                {!isWebRuntime && !isAndroidRuntime && (
                   <>
                     <SwitchRow
                       title="最小化到托盘"
@@ -1622,7 +1733,7 @@ export const ScenePanel: React.FC = () => {
                 )}
               </div>
 
-              {!isWebRuntime && (
+              {!isWebRuntime && !isAndroidRuntime && (
               <div>
                 <div className="mh-scene-group-title">性能与渲染</div>
                 <SwitchRow
@@ -1798,7 +1909,7 @@ export const ScenePanel: React.FC = () => {
               )}
 
               {/* T3.3 Open Stage Gateway (OBS Transparent Source + LAN Mobile Remote + AI Copilot 3.0) */}
-              {!isWebRuntime && (
+              {!isWebRuntime && !isAndroidRuntime && (
               <div
                 data-testid="stage-gateway-card"
                 style={{
@@ -2431,9 +2542,18 @@ export const ScenePanel: React.FC = () => {
                         data-testid="updater-install-btn"
                         className="mh-btn mh-btn-gold"
                         style={{ flex: 1, fontSize: 12 }}
+                        disabled={updateActionPending === 'installing'}
+                        aria-busy={updateActionPending === 'installing'}
                         onClick={() => void installUpdateAndRestart()}
                       >
-                        <RotateCw size={13} /> 立即重启完成更新 ({updaterState.availableRelease?.displayVersion})
+                        {updateActionPending === 'installing' ? (
+                          <Loader2 size={13} className="mh-spin" />
+                        ) : (
+                          <RotateCw size={13} />
+                        )}{' '}
+                        {updateActionPending === 'installing'
+                          ? '正在准备重启安装…'
+                          : `立即重启完成更新 (${updaterState.availableRelease?.displayVersion})`}
                       </button>
                     ) : updaterState?.status === 'available' && updaterState.availableRelease ? (
                       <>
@@ -2464,19 +2584,25 @@ export const ScenePanel: React.FC = () => {
                         style={{ flex: 1, fontSize: 12 }}
                         onClick={() => setUpdateModalOpen(true)}
                       >
-                        查看下载进度 ({updaterState.progress?.percent ?? 0}%)
+                        <Loader2 size={13} className="mh-spin" /> 查看下载进度 ({updaterState.progress?.percent ?? 0}%)
                       </button>
                     ) : (
                       <button
                         type="button"
                         data-testid="updater-check-btn"
+                        data-loading={isCheckingUpdate ? 'true' : 'false'}
+                        aria-busy={isCheckingUpdate}
                         className="mh-btn mh-btn-gold"
                         style={{ flex: 1, fontSize: 12 }}
-                        disabled={updaterState?.status === 'checking'}
+                        disabled={isCheckingUpdate}
                         onClick={() => void checkForUpdates({ manual: true })}
                       >
-                        <RefreshCw size={13} />{' '}
-                        {updaterState?.status === 'checking' ? '正在检查更新…' : '检查更新'}
+                        {isCheckingUpdate ? (
+                          <Loader2 size={13} className="mh-spin" data-testid="updater-check-spinner" />
+                        ) : (
+                          <RefreshCw size={13} />
+                        )}{' '}
+                        {isCheckingUpdate ? '正在检查更新…' : '检查更新'}
                       </button>
                     )}
                     {updaterState?.status === 'available' && (
@@ -2484,11 +2610,175 @@ export const ScenePanel: React.FC = () => {
                         type="button"
                         className="mh-btn"
                         style={{ fontSize: 11.5 }}
+                        disabled={updateActionPending === 'downloading'}
                         onClick={() => void downloadUpdate()}
                       >
-                        后台下载
+                        {updateActionPending === 'downloading' ? (
+                          <>
+                            <Loader2 size={12} className="mh-spin" /> 准备下载…
+                          </>
+                        ) : (
+                          '后台下载'
+                        )}
                       </button>
                     )}
+                  </div>
+                </div>
+              </div>
+              ) : capabilities.isAndroid ? (
+              <div
+                data-testid="android-host-card"
+                style={{
+                  borderTop: '1px solid rgba(255,255,255,0.12)',
+                  paddingTop: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Smartphone size={14} color="var(--mh-accent)" />
+                    Aurune 安卓原生端 · 独立正式更新通道
+                  </div>
+                  <span
+                    data-testid="android-flavor-badge"
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 8px',
+                      borderRadius: 999,
+                      background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                      color: 'var(--mh-accent-soft)',
+                    }}
+                  >
+                    {capabilities.androidFlavor === 'store' ? '应用商店渠道 (store)' : '直装正式渠道 (direct)'}
+                  </span>
+                </div>
+
+                <div
+                  data-testid="about-version-card"
+                  style={{
+                    padding: '13px 15px',
+                    borderRadius: 14,
+                    background: 'rgba(255,255,255,0.045)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 9,
+                    fontSize: 12,
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
+                      Aurune {updaterState?.currentDisplayVersion?.split(' (')[0] || ANDROID_APP_VERSION} · Android (arm64-v8a)
+                    </span>
+                    <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>Ed25519 验签 · 支持增量热更</span>
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
+                    版权归属：青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
+                  </div>
+
+                  {updaterState?.status === 'available' && updaterState.availableRelease && (
+                    <div
+                      data-testid="android-update-available-banner"
+                      style={{
+                        padding: '8px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                        border: '1px solid rgba(var(--mh-accent-rgb), 0.42)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <span style={{ fontSize: 11.5, color: '#fff8e8' }}>
+                        发现新版 {updaterState.availableRelease.displayVersion}
+                        {updaterState.updateMode === 'delta_patch' ? '（支持增量差异热更）' : '（全量 APK）'}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="android-open-update-modal-btn"
+                        className="mh-btn mh-btn-gold"
+                        style={{ fontSize: 11.5, padding: '4px 12px' }}
+                        onClick={() => setUpdateModalOpen(true)}
+                      >
+                        立即一键更新
+                      </button>
+                    </div>
+                  )}
+
+                  {updaterState?.status === 'ready_to_install' && updaterState.availableRelease && (
+                    <button
+                      type="button"
+                      data-testid="android-install-ready-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 12 }}
+                      onClick={() => void installUpdateAndRestart()}
+                    >
+                      <RotateCw size={13} />{' '}
+                      {updaterState.updateMode === 'delta_patch'
+                        ? `立即热重载升级 (${updaterState.availableRelease.displayVersion})`
+                        : `立即安装 APK (${updaterState.availableRelease.displayVersion})`}
+                    </button>
+                  )}
+
+                  <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      data-testid="android-scan-mediastore-btn"
+                      className="mh-btn"
+                      style={{ fontSize: 12 }}
+                      onClick={() =>
+                        void window.meloharbor
+                          .libraryImportPaths(['__android_mediastore__'])
+                          .then((res) => pushToast(`本机曲库扫描完成：新增 ${res.added} 首曲目`, 'success'))
+                          .catch(() => pushToast('扫描本机音频失败，请检查存储音频权限', 'warn'))
+                      }
+                    >
+                      <FolderOpen size={13} color="var(--mh-accent)" /> 扫描手机本地曲库
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="android-floating-lyrics-btn"
+                      className="mh-btn"
+                      style={{ fontSize: 12 }}
+                      onClick={() => void toggleDesktopLyrics()}
+                    >
+                      悬浮穿透歌词
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="android-floating-lyrics-lock-btn"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 12 }}
+                      onClick={() => void toggleDesktopLyricsLock()}
+                    >
+                      锁定/解锁穿透
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="updater-check-btn"
+                      data-loading={isCheckingUpdate ? 'true' : 'false'}
+                      aria-busy={isCheckingUpdate}
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 12, flex: 1, minWidth: 140 }}
+                      disabled={isCheckingUpdate}
+                      onClick={() => void checkForUpdates({ manual: true })}
+                    >
+                      {isCheckingUpdate ? (
+                        <Loader2 size={13} className="mh-spin" data-testid="updater-check-spinner" />
+                      ) : (
+                        <RefreshCw size={13} />
+                      )}{' '}
+                      {isCheckingUpdate
+                        ? '正在校验签名…'
+                        : capabilities.androidFlavor === 'store'
+                          ? '检查商店新版'
+                          : '检查安卓正式版更新'}
+                    </button>
                   </div>
                 </div>
               </div>

@@ -329,6 +329,16 @@ export class WebDatabase {
     return this.tracksCache.get(trackId) ?? null;
   }
 
+  public upsertTrackSync(track: Track): Track {
+    const normalized: Track = {
+      ...track,
+      dedupeKey: track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs),
+    };
+    this.tracksCache.set(normalized.trackId, normalized);
+    void this.putRow('tracks', normalized as unknown as Record<string, unknown>);
+    return normalized;
+  }
+
   public async upsertTrack(track: Track): Promise<Track> {
     const normalized: Track = {
       ...track,
@@ -472,7 +482,14 @@ export class WebDatabase {
   public async createPlaylist(
     name: string,
     coverOverride: string | null = null,
-    opts?: { kind?: Playlist['kind']; provider?: Playlist['provider']; providerPlaylistId?: string | null; playlistId?: string }
+    opts?: {
+      kind?: Playlist['kind'];
+      provider?: Playlist['provider'];
+      providerPlaylistId?: string | null;
+      playlistId?: string;
+      description?: string | null;
+      isPrivate?: boolean;
+    }
   ): Promise<Playlist> {
     const pl: Playlist = {
       playlistId: opts?.playlistId ?? uid('pl'),
@@ -480,8 +497,9 @@ export class WebDatabase {
       provider: opts?.provider ?? 'local',
       providerPlaylistId: opts?.providerPlaylistId ?? null,
       name: name.trim() || '新建歌单',
+      description: opts?.description ?? null,
       coverOverride,
-      isPrivate: false,
+      isPrivate: Boolean(opts?.isPrivate),
       trackCount: 0,
       updatedAt: new Date().toISOString(),
     };
@@ -561,6 +579,47 @@ export class WebDatabase {
         addedAt: new Date().toISOString(),
       });
     }
+  }
+
+  public async replacePlaylistTracks(playlistId: string, orderedTrackIds: string[]): Promise<void> {
+    const existing = (await this.getAll<PlaylistItemRow>('playlist_items')).filter(
+      (i) => i.playlistId === playlistId
+    );
+    for (const item of existing) {
+      await this.deleteRow('playlist_items', item.id);
+    }
+    const now = new Date().toISOString();
+    const seen = new Set<string>();
+    let pos = 0;
+    for (const tid of orderedTrackIds) {
+      if (!tid || seen.has(tid)) continue;
+      seen.add(tid);
+      await this.putRow('playlist_items', {
+        id: `${playlistId}:${tid}`,
+        playlistId,
+        trackId: tid,
+        position: pos++,
+        addedAt: now,
+      });
+    }
+    const pl = await this.getRow<Playlist>('playlists', playlistId);
+    if (pl) {
+      await this.putRow('playlists', { ...pl, trackCount: seen.size, updatedAt: now });
+    }
+  }
+
+  public async pruneRemovedProviderPlaylists(
+    provider: Track['source'],
+    activePlaylistIds: readonly string[]
+  ): Promise<{ removedPlaylists: number; removedOrphanTracks: number }> {
+    const activeSet = new Set(activePlaylistIds);
+    const pls = (await this.getAll<Playlist>('playlists')).filter(
+      (p) => p.kind === 'provider_synced' && p.provider === provider && !activeSet.has(p.playlistId)
+    );
+    for (const pl of pls) {
+      await this.deletePlaylist(pl.playlistId);
+    }
+    return { removedPlaylists: pls.length, removedOrphanTracks: 0 };
   }
 
   // ---- Queue ----

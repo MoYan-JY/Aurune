@@ -1,22 +1,25 @@
 {
   "name": "@meloharbor/renderer",
-  "version": "2.4.1-beta.0",
+  "version": "2.5.0-beta.0",
   "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
   "dependencies": {
     "@chenglou/pretext": "^1.0.0",
+    "@meloharbor/android-bridge": "workspace:*",
     "@meloharbor/shared": "workspace:*",
     "@meloharbor/web-bridge": "workspace:*",
     "@tanstack/react-virtual": "^3.13.9",
     "lucide-react": "^0.511.0",
     "pinyin-pro": "^3.26.0",
+    "qrcode": "^1.5.4",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "three": "^0.176.0",
     "zustand": "^5.0.5"
   },
   "devDependencies": {
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.0",
     "@types/react-dom": "^19.1.0",
     "@types/three": "^0.176.0",
@@ -28,6 +31,7 @@
     "dev:web": "vite --config vite.web.config.ts",
     "build": "vite build",
     "build:web": "vite build --config vite.web.config.ts",
+    "build:android": "vite build --config vite.android.config.ts",
     "preview:web": "vite preview --config vite.web.config.ts --port 4173",
     "typecheck": "tsc --noEmit -p tsconfig.json"
   }
