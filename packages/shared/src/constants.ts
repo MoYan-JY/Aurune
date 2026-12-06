@@ -13,11 +13,11 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v2.5.0';
-export const APP_SEMVER = '2.5.0-beta.0';
-export const ANDROID_APP_VERSION = 'Beta v1.2.0';
-export const ANDROID_APP_SEMVER = '1.2.0-beta.0';
-export const ANDROID_VERSION_CODE = 10200;
+export const APP_VERSION = 'Beta v2.5.1';
+export const APP_SEMVER = '2.5.1-beta.0';
+export const ANDROID_APP_VERSION = 'Beta v1.2.1';
+export const ANDROID_APP_SEMVER = '1.2.1-beta.0';
+export const ANDROID_VERSION_CODE = 10201;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;

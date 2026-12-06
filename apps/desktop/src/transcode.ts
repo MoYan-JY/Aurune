@@ -18,18 +18,43 @@ const DEFAULT_FFMPEG_CANDIDATES = [
   'ffmpeg',
 ];
 
+const ALLOWED_FFMPEG_BASENAMES = new Set(['ffmpeg.exe', 'ffmpeg']);
+
+function isSafeFfmpegBinaryPath(rawPath: string | null | undefined): boolean {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
+  if (trimmed === 'ffmpeg') return true;
+  if (/^(\\\\|\/\/)/.test(trimmed)) return false;
+  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
+  if (!path.isAbsolute(trimmed)) return false;
+  if (!ALLOWED_FFMPEG_BASENAMES.has(path.basename(trimmed).toLowerCase())) return false;
+  try {
+    const resolved = fs.realpathSync(trimmed);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return false;
+    return ALLOWED_FFMPEG_BASENAMES.has(path.basename(resolved).toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 function probeLocalFfmpegBinary(customFfmpegPath?: string | null): {
   available: boolean;
   ffmpegPath: string | null;
 } {
   const candidates: string[] = [];
-  if (customFfmpegPath && customFfmpegPath.trim()) candidates.push(customFfmpegPath.trim());
-  if (process.env.MELOHARBOR_FFMPEG_PATH) candidates.push(process.env.MELOHARBOR_FFMPEG_PATH);
+  if (customFfmpegPath && isSafeFfmpegBinaryPath(customFfmpegPath)) candidates.push(customFfmpegPath.trim());
+  if (process.env.MELOHARBOR_FFMPEG_PATH && isSafeFfmpegBinaryPath(process.env.MELOHARBOR_FFMPEG_PATH)) {
+    candidates.push(process.env.MELOHARBOR_FFMPEG_PATH.trim());
+  }
   for (const c of DEFAULT_FFMPEG_CANDIDATES) {
     if (!candidates.includes(c)) candidates.push(c);
   }
   for (const cand of candidates) {
     try {
+      if (!isSafeFfmpegBinaryPath(cand)) continue;
       if (cand !== 'ffmpeg' && !fs.existsSync(cand)) continue;
       const ver = spawnSync(cand, ['-version'], {
         encoding: 'utf8',
@@ -37,6 +62,8 @@ function probeLocalFfmpegBinary(customFfmpegPath?: string | null): {
         windowsHide: true,
       });
       if (ver.status === 0 && ver.stdout) {
+        const firstLine = ver.stdout.split(/\r?\n/)[0]?.trim() ?? '';
+        if (!/^ffmpeg version\s+\S+/i.test(firstLine)) continue;
         return { available: true, ffmpegPath: cand };
       }
     } catch {

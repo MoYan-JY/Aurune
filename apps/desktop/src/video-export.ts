@@ -241,6 +241,28 @@ let cachedCaps: { key: string; caps: VideoExportCapabilities } | null = null;
  * - Verifies `-encoders` for `h264_nvenc`, `hevc_nvenc`, `libx264`, `prores_ks`, `libvpx-vp9`
  * - NEVER bundles or links FFmpeg!
  */
+const ALLOWED_FFMPEG_BASENAMES = new Set(['ffmpeg.exe', 'ffmpeg']);
+
+export function isSafeFfmpegBinaryPath(rawPath: string | null | undefined): boolean {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
+  if (trimmed === 'ffmpeg') return true;
+  if (/^(\\\\|\/\/)/.test(trimmed)) return false;
+  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
+  if (!path.isAbsolute(trimmed)) return false;
+  if (!ALLOWED_FFMPEG_BASENAMES.has(path.basename(trimmed).toLowerCase())) return false;
+  try {
+    const resolved = fs.realpathSync(trimmed);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return false;
+    return ALLOWED_FFMPEG_BASENAMES.has(path.basename(resolved).toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
 export function probeVideoExportCapabilities(
   customFfmpegPath?: string | null,
   forceRefresh = false
@@ -251,14 +273,17 @@ export function probeVideoExportCapabilities(
   }
 
   const candidates: string[] = [];
-  if (key) candidates.push(key);
-  if (process.env.MELOHARBOR_FFMPEG_PATH) candidates.push(process.env.MELOHARBOR_FFMPEG_PATH);
+  if (key && isSafeFfmpegBinaryPath(key)) candidates.push(key);
+  if (process.env.MELOHARBOR_FFMPEG_PATH && isSafeFfmpegBinaryPath(process.env.MELOHARBOR_FFMPEG_PATH)) {
+    candidates.push(process.env.MELOHARBOR_FFMPEG_PATH.trim());
+  }
   for (const c of DEFAULT_FFMPEG_CANDIDATES) {
     if (!candidates.includes(c)) candidates.push(c);
   }
 
   for (const candidate of candidates) {
     try {
+      if (!isSafeFfmpegBinaryPath(candidate)) continue;
       if (candidate !== 'ffmpeg' && !fs.existsSync(candidate)) continue;
       const ver = spawnSync(candidate, ['-version'], {
         encoding: 'utf8',
@@ -267,7 +292,8 @@ export function probeVideoExportCapabilities(
       });
       if (ver.status !== 0 || !ver.stdout) continue;
       const firstLine = ver.stdout.split(/\r?\n/)[0]?.trim() ?? '';
-      const vm = /ffmpeg version\s+([^\s]+)/i.exec(firstLine);
+      const vm = /^ffmpeg version\s+([^\s]+)/i.exec(firstLine);
+      if (!vm) continue;
 
       const demux = spawnSync(candidate, ['-hide_banner', '-demuxers'], {
         encoding: 'utf8',

@@ -76,6 +76,7 @@ import {
   SyncProtocolClient,
   computeRootDigest,
   computeSyncBuckets,
+  validateSyncEndpointUrl,
   type SyncRecord,
 } from '@meloharbor/sync-protocol';
 import { WebDatabase } from './db.js';
@@ -1794,11 +1795,13 @@ export class WebBridge implements MeloHarborBridge {
       },
     }));
     const localBucketDigest = computeRootDigest(computeSyncBuckets(records));
+    const e2eePass = await this.db.getKv<string>('sync_e2ee_passphrase');
     return {
       enabled: Boolean(settings.desktop.sync?.enabled),
       endpointUrl: settings.desktop.sync?.endpointUrl ?? '',
       deviceId: settings.desktop.sync?.deviceId || 'aurune-web',
       hasAuthToken: Boolean(token),
+      e2eeEnabled: Boolean(e2eePass),
       localBucketDigest,
       localRecordCount: records.length,
       lastSyncedAt,
@@ -1807,14 +1810,28 @@ export class WebBridge implements MeloHarborBridge {
     };
   }
 
-  public async syncConfigure(patch: Partial<SyncSettings> & { authToken?: string }): Promise<SyncStatus> {
+  public async syncConfigure(
+    patch: Partial<SyncSettings> & { authToken?: string; e2eePassphrase?: string }
+  ): Promise<SyncStatus> {
     await this.ensureReady();
     const settings = await this.db.getSettings();
+    const rawEndpoint =
+      patch.endpointUrl !== undefined
+        ? patch.endpointUrl.trim()
+        : (settings.desktop.sync?.endpointUrl ?? '');
+    const validatedEndpoint = rawEndpoint ? validateSyncEndpointUrl(rawEndpoint) : '';
     if (patch.authToken !== undefined) {
       if (patch.authToken.trim()) await this.db.setKv('sync_token', patch.authToken.trim());
       else await this.db.deleteKv('sync_token');
     }
-    const { authToken: _ignored, ...syncPatch } = patch;
+    if (patch.e2eePassphrase !== undefined) {
+      if (patch.e2eePassphrase.trim()) {
+        await this.db.setKv('sync_e2ee_passphrase', patch.e2eePassphrase.trim());
+      } else {
+        await this.db.deleteKv('sync_e2ee_passphrase');
+      }
+    }
+    const { authToken: _ignored, e2eePassphrase: _ignoredPass, ...syncPatch } = patch;
     await this.db.updateSettings({
       desktop: {
         ...settings.desktop,
@@ -1824,10 +1841,17 @@ export class WebBridge implements MeloHarborBridge {
             endpointUrl: '',
             deviceId: 'aurune-web',
             hasAuthToken: false,
+            e2eeEnabled: false,
             autoSyncOnStartup: false,
           }),
           ...syncPatch,
+          endpointUrl: validatedEndpoint,
+          enabled:
+            patch.enabled !== undefined
+              ? Boolean(patch.enabled) && Boolean(validatedEndpoint)
+              : Boolean(settings.desktop.sync?.enabled && validatedEndpoint),
           hasAuthToken: Boolean(await this.db.getKv<string>('sync_token')),
+          e2eeEnabled: Boolean(await this.db.getKv<string>('sync_e2ee_passphrase')),
         },
       },
     });
@@ -1845,15 +1869,18 @@ export class WebBridge implements MeloHarborBridge {
         divergentBuckets: 0,
         localDigest: st.localBucketDigest,
         syncedAt: new Date().toISOString(),
-        error: '未配置云同步服务端地址',
+        error: '未配置云同步服务端地址（强制 HTTPS）',
       };
     }
     try {
+      const safeEndpoint = validateSyncEndpointUrl(st.endpointUrl);
       const token = (await this.db.getKv<string>('sync_token')) ?? '';
+      const e2eePassphrase = (await this.db.getKv<string>('sync_e2ee_passphrase')) ?? '';
       const client = new SyncProtocolClient({
-        endpointUrl: st.endpointUrl,
+        endpointUrl: safeEndpoint,
         deviceId: st.deviceId || 'aurune-web',
         authToken: token,
+        e2eePassphrase: e2eePassphrase || null,
       });
       const notes = await this.db.listSongNotes();
       const localItems: SyncRecord[] = notes.map((n) => ({

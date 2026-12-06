@@ -210,6 +210,7 @@ export const ScenePanel: React.FC = () => {
   const [showWeList, setShowWeList] = useState(false);
   const [syncEndpoint, setSyncEndpoint] = useState(settings.desktop.sync?.endpointUrl || '');
   const [syncTokenInput, setSyncTokenInput] = useState('');
+  const [syncE2eeInput, setSyncE2eeInput] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
   const [gpuAccel, setGpuAccel] = useState(true);
   const [gpuAdapter, setGpuAdapter] = useState('');
@@ -2054,7 +2055,13 @@ export const ScenePanel: React.FC = () => {
                         <div style={{ fontSize: 10, color: '#8ef0b8' }}>
                           在线客户端：OBS {stageGatewayStatus.obsClientCount} · 手机遥控{' '}
                           {stageGatewayStatus.remoteClientCount}
+                          {stageGatewayStatus.tlsEnabled ? ' · HTTPS/WSS TLS 加密' : ' · 本机回环 + Token 鉴权'}
                         </div>
+                        {stageGatewayStatus.tlsEnabled && stageGatewayStatus.tlsFingerprint && (
+                          <div style={{ fontSize: 9.5, color: 'rgba(235,228,214,0.56)', wordBreak: 'break-all' }}>
+                            TLS SHA-256 指纹：{stageGatewayStatus.tlsFingerprint.slice(0, 35)}…
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -2163,22 +2170,47 @@ export const ScenePanel: React.FC = () => {
                   gap: 8,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                   <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Cloud size={14} color="var(--mh-accent)" /> 256 桶 Merkle 可选云同步
                   </div>
-                  <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
-                    {syncStatus ? `${syncStatus.localRecordCount} 条 · #${syncStatus.localBucketDigest.slice(0, 8)}` : '就绪'}
+                  <span style={{ fontSize: 10, color: syncStatus?.e2eeEnabled ? '#8ef0b8' : 'var(--mh-mist)' }}>
+                    {syncStatus?.e2eeEnabled ? '🔒 E2EE 端到端加密' : 'HTTPS 传输'}
+                    {syncStatus ? ` · ${syncStatus.localRecordCount} 条` : ''}
                   </span>
                 </div>
-                <div style={{ fontSize: 11, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
-                  支持自托管 Node+SQLite 或 Cloudflare Workers+D1（<code>deploy/sync-server/</code>）。仅同步视觉调景、AI 词境主题、自建歌单、歌词偏移与歌曲笔记，强断言零平台凭据。
+                <div
+                  style={{
+                    fontSize: 10.5,
+                    color: 'var(--mh-mist)',
+                    lineHeight: 1.5,
+                    padding: '7px 9px',
+                    borderRadius: 9,
+                    background: 'rgba(255,255,255,0.04)',
+                    border: '1px solid rgba(255,255,255,0.09)',
+                  }}
+                >
+                  <div>
+                    <strong style={{ color: '#fff' }}>强制 HTTPS 传输</strong>（拒绝明文 HTTP，防窃听私密笔记与令牌）。
+                  </div>
+                  <div>
+                    <strong style={{ color: '#fff' }}>服务端可读数据说明：</strong>
+                    {syncStatus?.e2eeEnabled ? (
+                      <span style={{ color: '#8ef0b8' }}>
+                        已开启客户端 AES-256-GCM 端到端加密——笔记正文、歌词摘录、自建歌单与主题均在本机加密后再上传，同步服务端仅存密文，无法读取正文。
+                      </span>
+                    ) : (
+                      <span>
+                        未设置加密口令时，同步服务将以 JSON 存储并<strong>可读取</strong>您上传的歌曲笔记正文、歌词摘录、自建歌单名、AI 词境主题与视觉/歌词偏好（绝不上传音乐平台 Cookie/密码或本地路径）。如需服务端零可读，请在下方设置端到端加密口令。
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <input
                   data-testid="sync-endpoint-input"
                   value={syncEndpoint}
                   onChange={(e) => setSyncEndpoint(e.target.value)}
-                  placeholder="同步端点 URL（如 http://127.0.0.1:8788）"
+                  placeholder="同步端点 URL（强制 https://，如 https://sync.example.com）"
                   style={{
                     padding: 7,
                     borderRadius: 10,
@@ -2202,22 +2234,50 @@ export const ScenePanel: React.FC = () => {
                     fontSize: 12,
                   }}
                 />
+                <input
+                  data-testid="sync-e2ee-input"
+                  type="password"
+                  value={syncE2eeInput}
+                  onChange={(e) => setSyncE2eeInput(e.target.value)}
+                  placeholder={
+                    syncStatus?.e2eeEnabled
+                      ? '端到端加密口令已配置（留空保持不变，多端须一致）'
+                      : '推荐：设置端到端加密口令（AES-256-GCM 本机加密后再上传）'
+                  }
+                  style={{
+                    padding: 7,
+                    borderRadius: 10,
+                    background: 'rgba(24,24,26,0.58)',
+                    border: '1px solid rgba(255,255,255,0.16)',
+                    color: '#fff',
+                    fontSize: 12,
+                  }}
+                />
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button
                     className="mh-btn"
                     style={{ flex: 1, fontSize: 11.5 }}
                     disabled={syncBusy}
                     onClick={async () => {
+                      const trimmedUrl = syncEndpoint.trim();
+                      if (trimmedUrl && !/^https:\/\//i.test(trimmedUrl)) {
+                        pushToast('云同步强制要求 https:// 加密地址，已拦截明文 HTTP', 'warn');
+                        return;
+                      }
                       setSyncBusy(true);
                       try {
                         await window.meloharbor.syncConfigure({
-                          enabled: Boolean(syncEndpoint.trim()),
-                          endpointUrl: syncEndpoint.trim(),
+                          enabled: Boolean(trimmedUrl),
+                          endpointUrl: trimmedUrl,
                           ...(syncTokenInput.trim() ? { authToken: syncTokenInput.trim() } : {}),
+                          ...(syncE2eeInput.trim() ? { e2eePassphrase: syncE2eeInput.trim() } : {}),
                         });
                         setSyncTokenInput('');
+                        setSyncE2eeInput('');
                         await refreshSyncStatus();
                         pushToast('云同步端点配置已安全保存', 'success');
+                      } catch (err) {
+                        pushToast(err instanceof Error ? err.message : '保存同步配置失败', 'warn');
                       } finally {
                         setSyncBusy(false);
                       }

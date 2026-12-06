@@ -739,7 +739,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const st = get();
     const curHiFi = st.settings.audio.hifi ?? DEFAULT_APP_SETTINGS.audio.hifi!;
     if (enabled) {
-      const status = await st.probeHiFiMpv(curHiFi.mpvPath || undefined);
+      const status = await st.probeHiFiMpv();
       if (!status.available) {
         st.pushToast(
           status.lastError || '未探测到本机 mpv.exe，继续使用内置 WebAudio 音频引擎',

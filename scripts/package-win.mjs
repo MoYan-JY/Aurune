@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createRequire } from 'node:module';
+import { flipFuses, FuseState, FuseVersion, FuseV1Options, getCurrentFuseWire } from '@electron/fuses';
 import { generateWindowsIcon } from './generate-icon.mjs';
 import { generateSafeNsisInclude } from './nsis-safe-generator.mjs';
 import { generateThirdPartyLicenses } from './generate-third-party-licenses.mjs';
@@ -182,10 +183,18 @@ const ebConfigPath = path.join(rootDir, 'build', 'electron-builder.json');
 fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2));
 
 const builderCli = require.resolve('electron-builder/cli.js');
+const hasSigningConfig = Boolean(
+  process.env.WIN_CSC_LINK || process.env.CSC_LINK || process.env.AZURE_SIGNING_ENDPOINT
+);
 const builderEnv = {
   ...process.env,
-  CSC_IDENTITY_AUTO_DISCOVERY: 'false',
+  ...(hasSigningConfig ? {} : { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }),
 };
+if (!hasSigningConfig) {
+  console.warn(
+    '[pack] Notice: No Authenticode signing certificate configured (WIN_CSC_LINK / CSC_LINK). Binaries will still enforce hardened Electron Fuses + ASAR integrity validation.'
+  );
+}
 
 // 4a. Phase 1: Build unpacked release/win-unpacked first so we can capture the exact file manifest
 console.log('[pack] Phase 1/2: Building unpacked release/win-unpacked...');
@@ -245,6 +254,36 @@ if (forbiddenBinaries.length > 0) {
 }
 console.log(
   '[pack] Verified koffi.node + root LICENSE/THIRD-PARTY-LICENSES.txt/NOTICE/DISCLAIMER.md bundled & external ffmpeg/ffprobe/mpv binary count = 0'
+);
+
+// 4b-2. Harden Aurune.exe with Electron Security Fuses (enforces startup ASAR integrity validation!)
+const unpackedExe = path.join(unpackedDir, 'Aurune.exe');
+await flipFuses(unpackedExe, {
+  version: FuseVersion.V1,
+  resetAdHocDarwinSignature: false,
+  [FuseV1Options.RunAsNode]: false,
+  [FuseV1Options.EnableCookieEncryption]: true,
+  [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: false,
+  [FuseV1Options.EnableNodeCliInspectArguments]: false,
+  [FuseV1Options.EnableEmbeddedAsarIntegrityValidation]: true,
+  [FuseV1Options.OnlyLoadAppFromAsar]: true,
+});
+const verifiedFuses = await getCurrentFuseWire(unpackedExe);
+const expectedFuses = [
+  [FuseV1Options.RunAsNode, FuseState.DISABLE, 'RunAsNode=DISABLE'],
+  [FuseV1Options.EnableCookieEncryption, FuseState.ENABLE, 'EnableCookieEncryption=ENABLE'],
+  [FuseV1Options.EnableNodeOptionsEnvironmentVariable, FuseState.DISABLE, 'EnableNodeOptionsEnvironmentVariable=DISABLE'],
+  [FuseV1Options.EnableNodeCliInspectArguments, FuseState.DISABLE, 'EnableNodeCliInspectArguments=DISABLE'],
+  [FuseV1Options.EnableEmbeddedAsarIntegrityValidation, FuseState.ENABLE, 'EnableEmbeddedAsarIntegrityValidation=ENABLE'],
+  [FuseV1Options.OnlyLoadAppFromAsar, FuseState.ENABLE, 'OnlyLoadAppFromAsar=ENABLE'],
+];
+for (const [opt, want, label] of expectedFuses) {
+  if (verifiedFuses[opt] !== want) {
+    throw new Error(`Security fuse verification failed for ${label} (got ${verifiedFuses[opt]})`);
+  }
+}
+console.log(
+  '[pack] Hardened & verified Electron Fuses on Aurune.exe: EnableEmbeddedAsarIntegrityValidation=ON, OnlyLoadAppFromAsar=ON, RunAsNode=OFF, NodeOptions=OFF, NodeCliInspect=OFF, CookieEncryption=ON'
 );
 
 // 4c. Generate Zero-Collateral-Damage NSIS safety include (exact manifest whitelist, ZERO RMDir /r)

@@ -555,6 +555,8 @@ export interface UpdateAppPatchArtifact extends UpdateArtifact {
   electronVersion: string;
   /** Optional SHA-256 of resources/koffi/win32_x64/koffi.node; mismatch forces full upgrade */
   koffiSha256?: string;
+  /** Optional SHA-256 of resources/app.asar; mismatch forces full upgrade so embedded ASAR integrity validation stays intact */
+  asarSha256?: string;
   /** Complete list of app-layer files included in this patch archive */
   files: UpdatePatchFileEntry[];
   /** Relative directories managed by the patch where obsolete hashed assets should be pruned */
@@ -786,6 +788,8 @@ export interface SyncSettings {
   endpointUrl: string;
   deviceId: string;
   hasAuthToken: boolean;
+  /** True when a local DPAPI-protected E2EE passphrase is configured to encrypt sync payloads client-side before upload */
+  e2eeEnabled?: boolean;
   autoSyncOnStartup: boolean;
 }
 
@@ -794,6 +798,8 @@ export interface SyncStatus {
   endpointUrl: string;
   deviceId: string;
   hasAuthToken: boolean;
+  /** True when client-side AES-256-GCM end-to-end encryption is active for sync payloads */
+  e2eeEnabled?: boolean;
   localBucketDigest: string;
   localRecordCount: number;
   lastSyncedAt: string | null;
@@ -960,6 +966,12 @@ export interface StageGatewayStatus {
   allowLanRemote: boolean;
   pairingCode: string;
   authToken: string;
+  /** Dedicated random token required for OBS Browser Source HTTP/WS authentication (even on loopback) */
+  obsToken?: string;
+  /** True when Stage Gateway is serving encrypted HTTPS + WSS (always enabled for LAN remote) */
+  tlsEnabled?: boolean;
+  /** SHA-256 fingerprint of the active self-signed LAN TLS certificate (AA:BB:...) */
+  tlsFingerprint?: string | null;
   obsUrl: string;
   obsTransparentUrl: string;
   remoteLocalUrl: string;

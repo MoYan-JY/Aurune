@@ -837,7 +837,6 @@ export async function clearProviderSessionPartition(provider: ProviderId): Promi
       'indexdb',
       'localstorage',
       'shadercache',
-      'websql',
       'serviceworkers',
       'cachestorage',
     ],

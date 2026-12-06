@@ -60,10 +60,11 @@
   padding-right: calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
 }
 
-/* Hide desktop-only mouse/keyboard controls on Android touch devices (Ctrl+K, F11, 滚轮缩放) */
-:root[data-aurune-runtime="android"] [data-testid="nav-command-bar"],
-:root[data-aurune-runtime="android"] button[title="全屏 (F11)"],
-:root[data-aurune-runtime="android"] .mh-stage-desktop-hint {
+/* Hide desktop-only mouse/keyboard controls on pure-touch Android devices;
+   automatically RE-ENABLE them whenever an external keyboard or mouse/trackpad is connected (tablets, DeX, Chromebook)! */
+:root[data-aurune-runtime="android"]:not([data-aurune-hw-keyboard="true"]):not([data-aurune-pointer="true"]) [data-testid="nav-command-bar"],
+:root[data-aurune-runtime="android"]:not([data-aurune-hw-keyboard="true"]):not([data-aurune-pointer="true"]) button[title="全屏 (F11)"],
+:root[data-aurune-runtime="android"]:not([data-aurune-hw-keyboard="true"]):not([data-aurune-pointer="true"]) .mh-stage-desktop-hint {
   display: none !important;
 }
 
@@ -79,10 +80,18 @@
   flex-shrink: 0 !important;
 }
 
-/* Disable sticky hover lift (`translateY(-1px)`) on Android touch devices so tapped stage/toolbar pills never shift out of alignment */
-:root[data-aurune-runtime="android"] .mh-btn:hover,
-:root[data-aurune-runtime="android"] .mh-btn-ghost:hover {
+/* Disable sticky hover lift (`translateY(-1px)`) ONLY on pure-touch Android without a mouse/trackpad;
+   preserve crisp desktop hover feedback when an external mouse or trackpad is active! */
+:root[data-aurune-runtime="android"]:not([data-aurune-pointer="true"]) .mh-btn:hover,
+:root[data-aurune-runtime="android"]:not([data-aurune-pointer="true"]) .mh-btn-ghost:hover {
   transform: none !important;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :root[data-aurune-runtime="android"][data-aurune-pointer="true"] .mh-btn:hover,
+  :root[data-aurune-runtime="android"][data-aurune-pointer="true"] .mh-btn-ghost:hover {
+    cursor: pointer;
+  }
 }
 
 /* ==========================================================================

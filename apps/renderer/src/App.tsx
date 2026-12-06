@@ -37,6 +37,33 @@ import { ProviderQrLoginModal } from './components/ProviderQrLoginModal';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
+const INTERACTIVE_SPACE_SELECTOR = [
+  'button',
+  'a[href]',
+  'input',
+  'textarea',
+  'select',
+  'summary',
+  'label',
+  '[contenteditable=""]',
+  '[contenteditable="true"]',
+  '[contenteditable="plaintext-only"]',
+  '[role="button"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="tab"]',
+  '[role="menuitem"]',
+  '[role="menuitemcheckbox"]',
+  '[role="menuitemradio"]',
+  '[role="option"]',
+  '[role="combobox"]',
+  '[role="listbox"]',
+  '[role="slider"]',
+  '[role="link"]',
+  '[role="treeitem"]',
+].join(',');
+
 function isTextEditableElement(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   if (el.isContentEditable) return true;
@@ -54,6 +81,23 @@ function isTextEditableElement(el: EventTarget | null): boolean {
     );
   }
   return false;
+}
+
+function isInteractiveSpaceTarget(el: EventTarget | null): boolean {
+  if (!(el instanceof Element)) return false;
+  return Boolean(el.closest(INTERACTIVE_SPACE_SELECTOR));
+}
+
+function isArrowNavControl(el: EventTarget | null): boolean {
+  if (!(el instanceof Element)) return false;
+  if (isTextEditableElement(el)) return true;
+  if (el instanceof HTMLSelectElement) return true;
+  if (el instanceof HTMLInputElement) return true;
+  return Boolean(
+    el.closest(
+      'input,textarea,select,[contenteditable=""],[contenteditable="true"],[role="slider"],[role="listbox"],[role="menu"],[role="tablist"],[role="radiogroup"],[role="combobox"]'
+    )
+  );
 }
 
 function hexToRgbTuple(hex: string): [number, number, number] {
@@ -169,13 +213,14 @@ export const App: React.FC = () => {
   useEffect(() => {
     const win = window as unknown as {
       __auruneHandleAndroidBack?: () => boolean;
+      __auruneHandleAndroidForward?: () => boolean;
       __auruneCloseQrModal?: () => boolean;
     };
     win.__auruneHandleAndroidBack = () => {
       if (win.__auruneCloseQrModal?.()) return true;
       const st = usePlayerStore.getState();
       if (st.vipTrialPrompt?.open) { st.closeVipTrialPrompt(); return true; }
-      if (st.updateModalOpen) { st.setUpdateModalOpen(false); return true; }
+      if (st.updateModalOpen && !st.updaterState?.availableRelease?.forceUpdate) { st.setUpdateModalOpen(false); return true; }
       if (st.commandBarOpen) { st.setCommandBarOpen(false); return true; }
       if (st.lyricPosterOpen) { st.setLyricPosterOpen(false); return true; }
       if (st.stageWorkbenchOpen) { st.setStageWorkbenchOpen(false); return true; }
@@ -194,8 +239,92 @@ export const App: React.FC = () => {
       if (st.page !== 'home') { st.navigate('home'); return true; }
       return false;
     };
+    win.__auruneHandleAndroidForward = () => {
+      const st = usePlayerStore.getState();
+      if (st.page === 'home') { st.navigate('library'); return true; }
+      if (st.page === 'library') { st.navigate('stage'); return true; }
+      return false;
+    };
     return () => {
       delete win.__auruneHandleAndroidBack;
+      delete win.__auruneHandleAndroidForward;
+    };
+  }, []);
+
+  // Detect external mouse/trackpad & hardware keyboard dynamically (Android tablets, DeX, Chromebook, Web, Desktop):
+  // - Enables desktop hover states, Ctrl+K command bar button, horizontal mouse wheel scrolling,
+  //   and clean non-editable right-click suppression on Android WebView.
+  useEffect(() => {
+    const root = document.documentElement;
+    const finePointerMq =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(pointer: fine), (any-pointer: fine)')
+        : null;
+    const syncPointerMedia = () => {
+      if (finePointerMq?.matches) {
+        root.dataset.aurunePointer = 'true';
+      }
+    };
+    syncPointerMedia();
+    finePointerMq?.addEventListener?.('change', syncPointerMedia);
+
+    const onPointerInput = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') {
+        if (root.dataset.aurunePointer !== 'true') {
+          root.dataset.aurunePointer = 'true';
+        }
+      }
+    };
+
+    const onPhysicalKeyHint = (e: KeyboardEvent) => {
+      if (
+        e.key === 'Tab' ||
+        e.key === 'Escape' ||
+        e.key === 'F11' ||
+        e.key.startsWith('Arrow') ||
+        e.ctrlKey ||
+        e.metaKey ||
+        e.altKey
+      ) {
+        if (root.dataset.auruneHwKeyboard !== 'true') {
+          root.dataset.auruneHwKeyboard = 'true';
+        }
+      }
+    };
+
+    // Assist vertical mouse wheel over horizontal-only toolbars/strips (e.g. .mh-stage-toolbar)
+    const onHorizontalWheelAssist = (e: WheelEvent) => {
+      if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+      const start = e.target instanceof Element ? e.target : null;
+      const horiz = start?.closest('.mh-stage-toolbar, [data-horizontal-wheel="true"]') as HTMLElement | null;
+      if (!horiz) return;
+      if (horiz.scrollWidth > horiz.clientWidth + 2 && horiz.scrollHeight <= horiz.clientHeight + 2) {
+        horiz.scrollLeft += e.deltaY;
+        e.preventDefault();
+      }
+    };
+
+    // On Android WebView with external mouse, suppress unwanted browser context menus on non-editable UI chrome
+    // while keeping native right-click copy/paste inside text inputs and StagePage's custom note menu.
+    const onAndroidContextMenu = (e: MouseEvent) => {
+      if (root.dataset.auruneRuntime !== 'android') return;
+      if (e.defaultPrevented) return;
+      if (isTextEditableElement(e.target)) return;
+      e.preventDefault();
+    };
+
+    window.addEventListener('pointermove', onPointerInput, { passive: true });
+    window.addEventListener('pointerdown', onPointerInput, { passive: true });
+    window.addEventListener('keydown', onPhysicalKeyHint, { passive: true });
+    window.addEventListener('wheel', onHorizontalWheelAssist, { passive: false });
+    window.addEventListener('contextmenu', onAndroidContextMenu);
+    return () => {
+      finePointerMq?.removeEventListener?.('change', syncPointerMedia);
+      window.removeEventListener('pointermove', onPointerInput);
+      window.removeEventListener('pointerdown', onPointerInput);
+      window.removeEventListener('keydown', onPhysicalKeyHint);
+      window.removeEventListener('wheel', onHorizontalWheelAssist);
+      window.removeEventListener('contextmenu', onAndroidContextMenu);
     };
   }, []);
 
@@ -241,6 +370,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('mousemove', wake, { passive: true });
     window.addEventListener('pointerdown', wake, { passive: true });
+    window.addEventListener('wheel', wake, { passive: true });
     window.addEventListener('keydown', wake);
 
     const timer = setInterval(() => {
@@ -277,6 +407,7 @@ export const App: React.FC = () => {
       clearInterval(timer);
       window.removeEventListener('mousemove', wake);
       window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('wheel', wake);
       window.removeEventListener('keydown', wake);
     };
   }, [page, stageArchitecture, playing, scenePanelOpen, mePanelOpen, queueOpen, stageDirectoryOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, vipTrialPromptOpen, autoHideSec]);
@@ -290,11 +421,42 @@ export const App: React.FC = () => {
       const inTextEditable = isTextEditableElement(target) || isTextEditableElement(document.activeElement);
       const inFormControl = inTextEditable || target instanceof HTMLSelectElement;
 
-      // Global Spacebar ALWAYS toggles Play/Pause unless actively typing in a text input/textarea.
-      // Captured in capture phase so focused <button>, <input type="range">, checkboxes, etc. NEVER hijack Space as a click!
-      if (isSpaceKey(e) && !inTextEditable) {
+      // Dedicated hardware media keys (Bluetooth/USB keyboards on Android, Chromebook, Windows, Web)
+      if (e.key === 'MediaPlayPause') {
         e.preventDefault();
-        e.stopPropagation();
+        if (!e.repeat) void togglePlay();
+        return;
+      }
+      if (e.key === 'MediaTrackNext') {
+        e.preventDefault();
+        if (!e.repeat) void usePlayerStore.getState().stepTrack(1);
+        return;
+      }
+      if (e.key === 'MediaTrackPrevious') {
+        e.preventDefault();
+        if (!e.repeat) void usePlayerStore.getState().stepTrack(-1);
+        return;
+      }
+      if (e.key === 'MediaStop') {
+        e.preventDefault();
+        const st = usePlayerStore.getState();
+        if (st.playing) void st.togglePlay();
+        return;
+      }
+
+      // Accessibility (WCAG 2.1.1): When a button, checkbox, switch, tab, link, slider, or form control
+      // has keyboard focus (e.g., via Tab), let Space perform native control activation instead of hijacking it for playback.
+      // Space toggles Play/Pause only when focus is on non-interactive canvas/page regions.
+      if (isSpaceKey(e)) {
+        if (
+          e.defaultPrevented ||
+          inTextEditable ||
+          isInteractiveSpaceTarget(target) ||
+          isInteractiveSpaceTarget(document.activeElement)
+        ) {
+          return;
+        }
+        e.preventDefault();
         if (!e.repeat) {
           void togglePlay();
         }
@@ -310,6 +472,20 @@ export const App: React.FC = () => {
         e.preventDefault();
         setPerfHudOpen(!perfHudOpen);
         return;
+      }
+
+      // Track skip shortcuts (Ctrl/Alt + Left/Right) — safe even outside text inputs
+      if ((e.ctrlKey || e.altKey) && !e.metaKey && !e.shiftKey && !inTextEditable) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          if (!e.repeat) void usePlayerStore.getState().stepTrack(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          if (!e.repeat) void usePlayerStore.getState().stepTrack(1);
+          return;
+        }
       }
 
       if (e.key === 'Escape') {
@@ -337,13 +513,71 @@ export const App: React.FC = () => {
 
       if (inFormControl) return;
 
-      if (e.key.toLowerCase() === 'r') {
+      const inArrowControl =
+        isArrowNavControl(target) || isArrowNavControl(document.activeElement);
+      const anyOverlayOpen =
+        commandBarOpen ||
+        acousticLabOpen ||
+        scenePanelOpen ||
+        mePanelOpen ||
+        queueOpen ||
+        aiDrawerOpen ||
+        stageDirectoryOpen ||
+        songNotesModalOpen ||
+        wrappedModalOpen ||
+        batchEnrichModalOpen ||
+        stageWorkbenchOpen ||
+        lyricPosterOpen ||
+        stemPopoverOpen ||
+        soundscapePopoverOpen ||
+        immersivePopoverOpen ||
+        vipTrialPromptOpen ||
+        updateModalOpen;
+
+      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        // Quick search shortcut '/' (ideal on Android keyboards where Ctrl+K may be intercepted by OEM shortcuts)
+        if (e.key === '/' && !e.shiftKey) {
+          e.preventDefault();
+          setCommandBarOpen(true);
+          return;
+        }
+
+        // ArrowLeft / ArrowRight -> seek -5s / +5s (yields to sliders, selects, inputs, and open modals)
+        if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !inArrowControl && !anyOverlayOpen) {
+          const st = usePlayerStore.getState();
+          if (st.currentTrack && st.durationSec > 0) {
+            e.preventDefault();
+            const delta = e.key === 'ArrowRight' ? 5 : -5;
+            st.seekTo(Math.max(0, Math.min(st.durationSec, st.positionSec + delta)));
+            return;
+          }
+        }
+
+        // ArrowUp / ArrowDown -> volume +/- 5% (yields to sliders, selects, inputs, and scrollable drawers/modals)
+        if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !inArrowControl && !anyOverlayOpen) {
+          e.preventDefault();
+          const st = usePlayerStore.getState();
+          const curVol = st.settings.audio.muted ? 0 : st.settings.audio.volume;
+          const nextVol = Math.round(Math.max(0, Math.min(1, curVol + (e.key === 'ArrowUp' ? 0.05 : -0.05))) * 100) / 100;
+          void st.updateAudioSettings({ volume: nextVol, muted: nextVol === 0 });
+          return;
+        }
+
+        if (e.key.toLowerCase() === 'm') {
+          e.preventDefault();
+          const st = usePlayerStore.getState();
+          void st.updateAudioSettings({ muted: !st.settings.audio.muted });
+          return;
+        }
+      }
+
+      if (e.key.toLowerCase() === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         replayCurrentLine();
       } else if (e.key.toLowerCase() === 'b' && !e.ctrlKey && !e.metaKey && !e.altKey) {
         e.preventDefault();
         void toggleMasterFxAbBypass();
-      } else if (e.key.toLowerCase() === 'n' && page === 'stage') {
+      } else if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey && page === 'stage') {
         e.preventDefault();
         usePlayerStore.getState().openSongNotesModal();
       } else if (e.key === 'F11') {
@@ -352,24 +586,15 @@ export const App: React.FC = () => {
       }
     };
 
-    const onKeyUp = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null;
-      const inTextEditable = isTextEditableElement(target) || isTextEditableElement(document.activeElement);
-      if (isSpaceKey(e) && !inTextEditable) {
-        // Prevent Chromium's native Space-keyup click activation on focused <button> / checkbox elements!
-        e.preventDefault();
-        e.stopPropagation();
-      }
-    };
-
-    window.addEventListener('keydown', onKeyDown, true);
-    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('keydown', onKeyDown);
     return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [
     commandBarOpen,
+    acousticLabOpen,
+    updateModalOpen,
+    updaterState,
     songNotesModalOpen,
     wrappedModalOpen,
     batchEnrichModalOpen,
@@ -377,6 +602,7 @@ export const App: React.FC = () => {
     closeVipTrialPrompt,
     stemPopoverOpen,
     soundscapePopoverOpen,
+    immersivePopoverOpen,
     stageWorkbenchOpen,
     lyricPosterOpen,
     mePanelOpen,
@@ -388,6 +614,8 @@ export const App: React.FC = () => {
     perfHudOpen,
     page,
     setCommandBarOpen,
+    setAcousticLabOpen,
+    setUpdateModalOpen,
     closeSongNotesModal,
     setWrappedModalOpen,
     setBatchEnrichModalOpen,

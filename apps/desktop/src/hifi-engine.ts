@@ -4,6 +4,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import type { HiFiRuntimeStatus } from '@meloharbor/shared';
 
@@ -14,6 +15,32 @@ const DEFAULT_MPV_CANDIDATES = [
   'C:\\mpv\\mpv.exe',
   'mpv',
 ];
+
+const ALLOWED_MPV_BASENAMES = new Set(['mpv.exe', 'mpv.com', 'mpv']);
+
+/**
+ * Strictly validates that an mpv candidate is a local regular `mpv.exe` / `mpv` executable.
+ * Blocks UNC/SMB paths, ADS, scripts (.bat/.cmd/.ps1), symlinks to non-mpv binaries, and arbitrary executables.
+ */
+export function isSafeMpvBinaryPath(rawPath: string | null | undefined): boolean {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
+  if (trimmed === 'mpv') return true;
+  if (/^(\\\\|\/\/)/.test(trimmed)) return false;
+  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
+  if (!path.isAbsolute(trimmed)) return false;
+  if (!ALLOWED_MPV_BASENAMES.has(path.basename(trimmed).toLowerCase())) return false;
+  try {
+    const resolved = fs.realpathSync(trimmed);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return false;
+    return ALLOWED_MPV_BASENAMES.has(path.basename(resolved).toLowerCase());
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Strictly sanitizes WASAPI device identifiers before passing to external mpv CLI
@@ -69,14 +96,17 @@ export function probeMpvBinary(customPath?: string | null): {
   mpvVersion: string | null;
 } {
   const candidates: string[] = [];
-  if (customPath && customPath.trim()) candidates.push(customPath.trim());
-  if (process.env.MELOHARBOR_MPV_PATH) candidates.push(process.env.MELOHARBOR_MPV_PATH);
+  if (customPath && isSafeMpvBinaryPath(customPath)) candidates.push(customPath.trim());
+  if (process.env.MELOHARBOR_MPV_PATH && isSafeMpvBinaryPath(process.env.MELOHARBOR_MPV_PATH)) {
+    candidates.push(process.env.MELOHARBOR_MPV_PATH.trim());
+  }
   for (const c of DEFAULT_MPV_CANDIDATES) {
     if (!candidates.includes(c)) candidates.push(c);
   }
 
   for (const candidate of candidates) {
     try {
+      if (!isSafeMpvBinaryPath(candidate)) continue;
       if (candidate !== 'mpv' && !fs.existsSync(candidate)) continue;
       const res = spawnSync(candidate, ['--version'], {
         encoding: 'utf8',
@@ -85,11 +115,12 @@ export function probeMpvBinary(customPath?: string | null): {
       });
       if (res.status === 0 && res.stdout) {
         const firstLine = res.stdout.split(/\r?\n/)[0]?.trim() ?? '';
-        const verMatch = /mpv\s+([^\s]+)/i.exec(firstLine);
+        const verMatch = /^mpv\s+([^\s]+)/i.exec(firstLine);
+        if (!verMatch) continue;
         return {
           available: true,
           mpvPath: candidate,
-          mpvVersion: verMatch ? verMatch[1] : firstLine.slice(0, 48),
+          mpvVersion: verMatch[1],
         };
       }
     } catch {

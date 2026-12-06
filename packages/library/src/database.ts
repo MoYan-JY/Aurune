@@ -90,6 +90,40 @@ function safeJsonParse<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
+/**
+ * Detects URLs carrying embedded authentication credentials (e.g. Subsonic/Navidrome
+ * `getCoverArt.view?u=...&t=...&s=...`, basic auth userinfo, password, or bearer/api tokens)
+ * so they can NEVER be persisted into the plaintext library SQLite database.
+ */
+export function containsSensitiveUrlCredentials(raw: string | null | undefined): boolean {
+  if (!raw || typeof raw !== 'string') return false;
+  const trimmed = raw.trim();
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.username || parsed.password) return true;
+    const sp = parsed.searchParams;
+    if (/\/rest\/getCoverArt/i.test(parsed.pathname) && (sp.has('t') || sp.has('s') || sp.has('p') || sp.has('u'))) {
+      return true;
+    }
+    if (sp.has('t') && sp.has('s') && sp.has('u')) return true;
+    if (sp.has('password') || sp.has('passwd') || sp.has('api_key') || sp.has('apikey') || sp.has('access_token')) {
+      return true;
+    }
+    return false;
+  } catch {
+    return /[?&](?:t=|s=|p=|password=|api_key=|apikey=|access_token=)/i.test(trimmed);
+  }
+}
+
+export function sanitizePersistedCoverRef(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (containsSensitiveUrlCredentials(trimmed)) return null;
+  return trimmed;
+}
+
 import { buildDedupeKey } from './dedupe.js';
 export { buildDedupeKey };
 
@@ -112,7 +146,37 @@ export class LibraryDatabase {
     }
     this.db = new DatabaseSync(dbPath);
     this.initSchema();
+    this.scrubSensitiveCoverUrls();
     this.loadEpochs();
+  }
+
+  /**
+   * Idempotent migration/scrubber: removes any legacy persisted Subsonic/Navidrome
+   * authenticated cover URLs from SQLite so credentials never remain on disk.
+   */
+  private scrubSensitiveCoverUrls(): void {
+    try {
+      const trackRows = this.db
+        .prepare(`SELECT track_id, cover_cache_key FROM tracks WHERE cover_cache_key LIKE 'http%'`)
+        .all() as unknown as Array<{ track_id: string; cover_cache_key: string | null }>;
+      const clearTrack = this.db.prepare('UPDATE tracks SET cover_cache_key = NULL WHERE track_id = ?');
+      for (const r of trackRows) {
+        if (containsSensitiveUrlCredentials(r.cover_cache_key)) {
+          clearTrack.run(r.track_id);
+        }
+      }
+      const plRows = this.db
+        .prepare(`SELECT playlist_id, cover_override FROM playlists WHERE cover_override LIKE 'http%'`)
+        .all() as unknown as Array<{ playlist_id: string; cover_override: string | null }>;
+      const clearPl = this.db.prepare('UPDATE playlists SET cover_override = NULL WHERE playlist_id = ?');
+      for (const r of plRows) {
+        if (containsSensitiveUrlCredentials(r.cover_override)) {
+          clearPl.run(r.playlist_id);
+        }
+      }
+    } catch {
+      // non-fatal
+    }
   }
 
   private initSchema(): void {
@@ -591,7 +655,7 @@ export class LibraryDatabase {
         track.trackNumber,
         Math.round(track.durationMs),
         JSON.stringify(track.audioSpec),
-        track.coverCacheKey,
+        sanitizePersistedCoverRef(track.coverCacheKey),
         track.lyricRef,
         track.playability,
         track.playabilityReason ?? null,
@@ -702,7 +766,10 @@ export class LibraryDatabase {
     const title = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title;
     const artist = patch.artist !== undefined ? patch.artist.trim() || existing.artist : existing.artist;
     const album = patch.album !== undefined ? patch.album.trim() || existing.album : existing.album;
-    const coverCacheKey = patch.coverCacheKey !== undefined ? patch.coverCacheKey : existing.coverCacheKey;
+    const coverCacheKey =
+      patch.coverCacheKey !== undefined
+        ? sanitizePersistedCoverRef(patch.coverCacheKey)
+        : sanitizePersistedCoverRef(existing.coverCacheKey);
     const lyricRef = patch.lyricRef !== undefined ? patch.lyricRef : existing.lyricRef;
     const dedupeKey = buildDedupeKey(title, artist, existing.durationMs);
 
@@ -808,7 +875,7 @@ export class LibraryDatabase {
         params.providerPlaylistId ?? null,
         params.name.trim() || '未命名歌单',
         params.description ?? null,
-        params.coverOverride ?? null,
+        sanitizePersistedCoverRef(params.coverOverride),
         params.isPrivate ? 1 : 0,
         now
       );

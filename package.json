@@ -1,8 +1,8 @@
 {
   "name": "meloharbor-next",
-  "version": "2.5.0-beta.0",
+  "version": "2.5.1-beta.0",
   "private": true,
-  "description": "Aurune Beta v2.5.0 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
+  "description": "Aurune Beta v2.5.1 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
   "author": "MoYan · 青岛萬视工坊传媒工作室",
   "license": "GPL-3.0-only",
   "type": "module",
@@ -33,8 +33,9 @@
     "release:manifest:android": "node scripts/build-android-manifest.mjs"
   },
   "devDependencies": {
+    "@electron/fuses": "^2.1.3",
     "@types/node": "^22.15.0",
-    "electron": "^36.3.2",
+    "electron": "^45.6.1",
     "electron-builder": "^26.0.12",
     "esbuild": "^0.25.4",
     "playwright": "^1.52.0",

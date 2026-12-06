@@ -3,6 +3,7 @@
 
 import crypto from 'node:crypto';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import { URL } from 'node:url';
 import QRCode from 'qrcode';
@@ -17,10 +18,14 @@ import {
   type StageLiveStatePayload,
   type StageRemoteCommand,
 } from '@meloharbor/shared';
+import { generateSelfSignedLanCert } from './lan-tls.js';
 
 export const STAGE_MAX_JSON_BYTES = 16 * 1024;
 export const STAGE_RATE_WINDOW_MS = 10_000;
 export const STAGE_RATE_MAX_REQUESTS = 30;
+export const STAGE_PAIR_LOCKOUT_MAX_FAILS = 5;
+export const STAGE_PAIR_LOCKOUT_WINDOW_MS = 5 * 60_000;
+export const STAGE_WS_AUTH_TIMEOUT_MS = 3_000;
 
 const VALID_ROOMS = new Set<ReverbRoomId>([
   'off',
@@ -66,15 +71,6 @@ export function detectLanIpv4(): string | null {
   }
   candidates.sort((a, b) => b.score - a.score);
   return candidates[0]?.ip ?? null;
-}
-
-function isLoopbackAddress(remoteAddress: string | undefined): boolean {
-  if (!remoteAddress) return false;
-  return (
-    remoteAddress === '127.0.0.1' ||
-    remoteAddress === '::1' ||
-    remoteAddress === '::ffff:127.0.0.1'
-  );
 }
 
 function timingSafeEquals(a: string, b: string): boolean {
@@ -251,17 +247,20 @@ function buildStandaloneObsHtml(): string {
 
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const params = new URLSearchParams({ role: 'obs' });
-    if (token) params.set('token', token);
-    if (code) params.set('code', code);
-    const ws = new WebSocket(proto + '//' + location.host + '/ws?' + params.toString());
+    const ws = new WebSocket(proto + '//' + location.host + '/ws?role=obs');
+    ws.onopen = () => {
+      ws.send(JSON.stringify({ type: 'auth', token: token || code }));
+    };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'state') applyState(msg.payload);
       } catch {}
     };
-    ws.onclose = () => setTimeout(connect, 1800);
+    ws.onclose = (ev) => {
+      if (ev.code === 4401 || ev.code === 4403) return;
+      setTimeout(connect, 1800);
+    };
   }
   connect();
 })();
@@ -394,8 +393,12 @@ function buildStandaloneRemoteHtml(): string {
 (function(){
   const MODES = ${modeOptionsJson};
   const qs = new URLSearchParams(location.search);
-  let token = qs.get('token') || localStorage.getItem('mh_stage_token') || '';
-  const urlCode = qs.get('code') || '';
+  const hashQs = new URLSearchParams((location.hash || '').replace(/^#/, ''));
+  let token = hashQs.get('token') || qs.get('token') || localStorage.getItem('mh_stage_token') || '';
+  const urlCode = hashQs.get('code') || qs.get('code') || '';
+  if (location.hash || qs.has('code') || qs.has('token')) {
+    try { history.replaceState(null, '', location.pathname); } catch {}
+  }
   let ws = null;
   let lastDuration = 100;
 
@@ -464,16 +467,20 @@ function buildStandaloneRemoteHtml(): string {
   function startWs() {
     if (ws) try { ws.close(); } catch {}
     const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-    ws = new WebSocket(proto + '//' + location.host + '/ws?role=remote&token=' + encodeURIComponent(token));
+    ws = new WebSocket(proto + '//' + location.host + '/ws?role=remote');
     ws.onopen = () => {
-      $badge.textContent = '已安全连接';
-      $pair.classList.add('hidden');
-      $app.classList.remove('hidden');
+      ws.send(JSON.stringify({ type: 'auth', token }));
     };
     ws.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'state') applyState(msg.payload);
+        if (msg.type === 'auth_ok') {
+          $badge.textContent = location.protocol === 'https:' ? 'TLS 安全连接' : '已安全连接';
+          $pair.classList.add('hidden');
+          $app.classList.remove('hidden');
+        } else if (msg.type === 'state') {
+          applyState(msg.payload);
+        }
       } catch {}
     };
     ws.onclose = (ev) => {
@@ -556,11 +563,12 @@ export interface StageGatewayServerOptions {
  *   per-IP sliding-window rate limiting (30 req / 10s).
  */
 export class StageGatewayServer {
-  private server: http.Server | null = null;
+  private server: http.Server | https.Server | null = null;
   private wss: WebSocketServer | null = null;
   private readonly obsClients = new Set<WebSocket>();
   private readonly remoteClients = new Set<WebSocket>();
   private readonly rateHits = new Map<string, number[]>();
+  private readonly pairFailures = new Map<string, number[]>();
 
   private settings: StageGatewaySettings = {
     enabled: false,
@@ -570,8 +578,11 @@ export class StageGatewayServer {
   };
   private actualPort = 19735;
   private bindHost = '127.0.0.1';
+  private tlsEnabled = false;
+  private tlsFingerprint: string | null = null;
   private pairingCode = '';
   private authToken = '';
+  private obsToken = '';
   private qrDataUrl: string | null = null;
   private lanIp: string | null = null;
   private lastError: string | null = null;
@@ -599,6 +610,7 @@ export class StageGatewayServer {
   private generateCredentials(): void {
     this.pairingCode = String(crypto.randomInt(100000, 1000000));
     this.authToken = crypto.randomBytes(24).toString('hex');
+    this.obsToken = crypto.randomBytes(24).toString('hex');
   }
 
   private async refreshQrDataUrl(): Promise<void> {
@@ -606,10 +618,12 @@ export class StageGatewayServer {
       this.qrDataUrl = null;
       return;
     }
+    const proto = this.tlsEnabled ? 'https' : 'http';
+    // Use URL #fragment so pairing code is NEVER sent in HTTP GET lines or Referer headers
     const targetUrl =
       this.settings.allowLanRemote && this.lanIp
-        ? `http://${this.lanIp}:${this.actualPort}/remote?code=${this.pairingCode}`
-        : `http://127.0.0.1:${this.actualPort}/remote?code=${this.pairingCode}`;
+        ? `https://${this.lanIp}:${this.actualPort}/remote#code=${this.pairingCode}`
+        : `${proto}://127.0.0.1:${this.actualPort}/remote#code=${this.pairingCode}`;
     try {
       this.qrDataUrl = await QRCode.toDataURL(targetUrl, {
         margin: 1,
@@ -628,12 +642,13 @@ export class StageGatewayServer {
   public getStatus(): StageGatewayStatus {
     const running = this.server !== null;
     const port = running ? this.actualPort : this.settings.port;
-    const obsUrl = `http://127.0.0.1:${port}/obs?transparent=0&card=1`;
-    const obsTransparentUrl = `http://127.0.0.1:${port}/obs?transparent=1&card=1`;
-    const remoteLocalUrl = `http://127.0.0.1:${port}/remote?code=${this.pairingCode}`;
+    const proto = this.tlsEnabled ? 'https' : 'http';
+    const obsUrl = `${proto}://127.0.0.1:${port}/obs?transparent=0&card=1&token=${this.obsToken}`;
+    const obsTransparentUrl = `${proto}://127.0.0.1:${port}/obs?transparent=1&card=1&token=${this.obsToken}`;
+    const remoteLocalUrl = `${proto}://127.0.0.1:${port}/remote#code=${this.pairingCode}`;
     const remoteLanUrl =
       running && this.settings.allowLanRemote && this.lanIp
-        ? `http://${this.lanIp}:${port}/remote?code=${this.pairingCode}`
+        ? `https://${this.lanIp}:${port}/remote#code=${this.pairingCode}`
         : null;
     return {
       running,
@@ -642,6 +657,9 @@ export class StageGatewayServer {
       allowLanRemote: this.settings.allowLanRemote,
       pairingCode: this.pairingCode,
       authToken: this.authToken,
+      obsToken: this.obsToken,
+      tlsEnabled: this.tlsEnabled,
+      tlsFingerprint: this.tlsFingerprint,
       obsUrl,
       obsTransparentUrl,
       remoteLocalUrl,
@@ -695,15 +713,17 @@ export class StageGatewayServer {
 
   public async rotateCode(): Promise<StageGatewayStatus> {
     this.generateCredentials();
-    // Disconnect existing remote clients so old tokens cannot keep operating
-    for (const ws of this.remoteClients) {
+    this.pairFailures.clear();
+    // Disconnect existing remote AND OBS clients so rotated tokens cannot keep operating
+    for (const ws of [...this.remoteClients, ...this.obsClients]) {
       try {
-        ws.close(4401, 'Pairing code rotated');
+        ws.close(4401, 'Credentials rotated');
       } catch {
         // ignore
       }
     }
     this.remoteClients.clear();
+    this.obsClients.clear();
     await this.refreshQrDataUrl();
     this.emitStatus();
     return this.getStatus();
@@ -746,16 +766,63 @@ export class StageGatewayServer {
     return true;
   }
 
+  private isPairingLockedOut(ip: string): boolean {
+    const now = Date.now();
+    const list = (this.pairFailures.get(ip) ?? []).filter((ts) => now - ts < STAGE_PAIR_LOCKOUT_WINDOW_MS);
+    this.pairFailures.set(ip, list);
+    return list.length >= STAGE_PAIR_LOCKOUT_MAX_FAILS;
+  }
+
+  private recordPairingFailure(ip: string): void {
+    const now = Date.now();
+    const list = (this.pairFailures.get(ip) ?? []).filter((ts) => now - ts < STAGE_PAIR_LOCKOUT_WINDOW_MS);
+    list.push(now);
+    this.pairFailures.set(ip, list);
+  }
+
+  private isAllowedWsOrigin(req: IncomingMessage): boolean {
+    const origin = req.headers.origin;
+    if (!origin) return true; // Non-browser native clients (OBS / Node ws)
+    try {
+      const parsed = new URL(origin);
+      const host = parsed.hostname.toLowerCase();
+      if (host === '127.0.0.1' || host === 'localhost' || host === '::1') return true;
+      if (this.lanIp && host === this.lanIp.toLowerCase()) return true;
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  private isValidRemoteSecret(candidate: string): boolean {
+    if (!candidate) return false;
+    return timingSafeEquals(candidate, this.authToken);
+  }
+
+  private isValidObsSecret(candidate: string): boolean {
+    if (!candidate) return false;
+    return timingSafeEquals(candidate, this.obsToken) || timingSafeEquals(candidate, this.authToken);
+  }
+
   private isAuthorized(req: IncomingMessage, url: URL): boolean {
     const authHeader = req.headers.authorization || '';
     if (authHeader.startsWith('Bearer ')) {
       const candidate = authHeader.slice(7).trim();
-      if (candidate && timingSafeEquals(candidate, this.authToken)) return true;
+      if (this.isValidRemoteSecret(candidate)) return true;
     }
     const qToken = url.searchParams.get('token') || '';
-    if (qToken && timingSafeEquals(qToken, this.authToken)) return true;
-    const qCode = url.searchParams.get('code') || '';
-    if (qCode && timingSafeEquals(qCode, this.pairingCode)) return true;
+    if (this.isValidRemoteSecret(qToken)) return true;
+    return false;
+  }
+
+  private isObsAuthorized(req: IncomingMessage, url: URL): boolean {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      const candidate = authHeader.slice(7).trim();
+      if (this.isValidObsSecret(candidate)) return true;
+    }
+    const qToken = url.searchParams.get('token') || '';
+    if (this.isValidObsSecret(qToken)) return true;
     return false;
   }
 
@@ -803,18 +870,24 @@ export class StageGatewayServer {
 
   private sendJson(res: ServerResponse, status: number, body: unknown): void {
     const payload = JSON.stringify(body);
-    res.writeHead(status, {
+    const headers: Record<string, string> = {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
-    });
+      'Referrer-Policy': 'no-referrer',
+    };
+    if (this.tlsEnabled) {
+      headers['Strict-Transport-Security'] = 'max-age=3600';
+    }
+    res.writeHead(status, headers);
     res.end(payload);
   }
 
   private async handleHttpRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const clientIp = req.socket.remoteAddress || 'unknown';
     const method = (req.method || 'GET').toUpperCase();
-    const url = new URL(req.url || '/', `http://127.0.0.1:${this.actualPort}`);
+    const proto = this.tlsEnabled ? 'https' : 'http';
+    const url = new URL(req.url || '/', `${proto}://127.0.0.1:${this.actualPort}`);
 
     // Apply rate limit to API endpoints
     if (url.pathname.startsWith('/api/')) {
@@ -825,18 +898,23 @@ export class StageGatewayServer {
     }
 
     if (method === 'GET' && url.pathname === '/health') {
-      this.sendJson(res, 200, {
-        ok: true,
-        obsClients: this.obsClients.size,
-        remoteClients: this.remoteClients.size,
-      });
+      // Minimal health check — do not leak connected client telemetry to unauthenticated LAN scanners
+      this.sendJson(res, 200, { ok: true, tls: this.tlsEnabled });
       return;
     }
 
     if (method === 'GET' && (url.pathname === '/obs' || url.pathname === '/obs/')) {
+      // Mandatory OBS token authentication EVEN on loopback (prevents unauthenticated local/cross-origin snooping!)
+      if (!this.isObsAuthorized(req, url)) {
+        this.sendJson(res, 401, { ok: false, error: 'Unauthorized OBS request: valid obs token required' });
+        return;
+      }
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Referrer-Policy': 'no-referrer',
+        ...(this.tlsEnabled ? { 'Strict-Transport-Security': 'max-age=3600' } : {}),
       });
       res.end(this.obsHtml);
       return;
@@ -846,12 +924,20 @@ export class StageGatewayServer {
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        ...(this.tlsEnabled ? { 'Strict-Transport-Security': 'max-age=3600' } : {}),
       });
       res.end(this.remoteHtml);
       return;
     }
 
     if (method === 'POST' && url.pathname === '/api/pair') {
+      if (this.isPairingLockedOut(clientIp)) {
+        this.sendJson(res, 429, { ok: false, error: 'Too many invalid pairing attempts; temporarily locked' });
+        return;
+      }
       const parsed = await this.readJsonBody(req);
       if (!parsed.ok) {
         this.sendJson(res, parsed.status, { ok: false, error: parsed.error });
@@ -862,9 +948,11 @@ export class StageGatewayServer {
           ? String((parsed.data as Record<string, unknown>).code ?? '').trim()
           : '';
       if (!code || !timingSafeEquals(code, this.pairingCode)) {
+        this.recordPairingFailure(clientIp);
         this.sendJson(res, 401, { ok: false, error: 'Invalid pairing code' });
         return;
       }
+      this.pairFailures.delete(clientIp);
       this.sendJson(res, 200, { ok: true, token: this.authToken });
       return;
     }
@@ -905,13 +993,34 @@ export class StageGatewayServer {
     this.bindHost = this.settings.allowLanRemote ? '0.0.0.0' : '127.0.0.1';
     this.lanIp = this.settings.allowLanRemote ? detectLanIpv4() : null;
 
-    const srv = http.createServer((req, res) => {
+    const requestHandler = (req: IncomingMessage, res: ServerResponse) => {
       void this.handleHttpRequest(req, res).catch(() => {
         if (!res.headersSent) {
           this.sendJson(res, 500, { ok: false, error: 'Internal gateway error' });
         }
       });
-    });
+    };
+
+    // Security: LAN remote mode ALWAYS runs over TLS 1.2/1.3 (HTTPS + WSS) using an auto-generated
+    // ECDSA P-256 X.509 v3 certificate (zero plaintext credentials/commands over Wi-Fi!).
+    let srv: http.Server | https.Server;
+    if (this.settings.allowLanRemote) {
+      const tlsBundle = generateSelfSignedLanCert(this.lanIp);
+      this.tlsEnabled = true;
+      this.tlsFingerprint = tlsBundle.fingerprintSha256;
+      srv = https.createServer(
+        {
+          key: tlsBundle.keyPem,
+          cert: tlsBundle.certPem,
+          minVersion: 'TLSv1.2',
+        },
+        requestHandler
+      );
+    } else {
+      this.tlsEnabled = false;
+      this.tlsFingerprint = null;
+      srv = http.createServer(requestHandler);
+    }
 
     const wss = new WebSocketServer({
       server: srv,
@@ -921,57 +1030,123 @@ export class StageGatewayServer {
 
     wss.on('connection', (ws, req) => {
       const clientIp = req.socket.remoteAddress || 'unknown';
-      const url = new URL(req.url || '/ws', `http://127.0.0.1:${this.actualPort}`);
+      if (!this.isAllowedWsOrigin(req)) {
+        ws.close(4403, 'Forbidden cross-site WebSocket origin');
+        return;
+      }
+
+      const proto = this.tlsEnabled ? 'https' : 'http';
+      const url = new URL(req.url || '/ws', `${proto}://127.0.0.1:${this.actualPort}`);
       const role = url.searchParams.get('role') === 'obs' ? 'obs' : 'remote';
 
-      if (role === 'obs') {
-        if (!isLoopbackAddress(clientIp) && !this.isAuthorized(req, url)) {
-          ws.close(4401, 'Unauthorized OBS client');
-          return;
-        }
+      const attachObs = () => {
         this.obsClients.add(ws);
         this.emitStatus();
-        if (this.latestState) {
-          ws.send(JSON.stringify({ type: 'state', payload: this.latestState }));
+        try {
+          ws.send(JSON.stringify({ type: 'auth_ok', role: 'obs' }));
+          if (this.latestState) {
+            ws.send(JSON.stringify({ type: 'state', payload: this.latestState }));
+          }
+        } catch {
+          // ignore
         }
         ws.on('close', () => {
           this.obsClients.delete(ws);
           this.emitStatus();
         });
-        return;
-      }
+      };
 
-      // Mobile Remote WS always requires valid Bearer token or pairing code
-      if (!this.isAuthorized(req, url)) {
-        ws.close(4401, 'Unauthorized remote client');
-        return;
-      }
-
-      this.remoteClients.add(ws);
-      this.emitStatus();
-      if (this.latestState) {
-        ws.send(JSON.stringify({ type: 'state', payload: this.latestState }));
-      }
-      ws.on('message', (raw) => {
-        if (!this.checkRateLimit(clientIp)) {
-          ws.send(JSON.stringify({ type: 'error', status: 429, error: 'Rate limit exceeded' }));
-          return;
-        }
+      const attachRemote = () => {
+        this.remoteClients.add(ws);
+        this.emitStatus();
         try {
-          const parsed = JSON.parse(raw.toString('utf8'));
-          const payload = parsed?.type === 'command' ? parsed.payload : parsed;
-          const cmd = validateRemoteCommand(payload);
-          if (cmd) {
-            this.onCommand(cmd, { clientIp });
-            ws.send(JSON.stringify({ type: 'ack', accepted: cmd.type }));
+          ws.send(JSON.stringify({ type: 'auth_ok', role: 'remote' }));
+          if (this.latestState) {
+            ws.send(JSON.stringify({ type: 'state', payload: this.latestState }));
           }
         } catch {
-          // ignore malformed WS frames
+          // ignore
         }
+        ws.on('message', (raw) => {
+          if (!this.checkRateLimit(clientIp)) {
+            ws.send(JSON.stringify({ type: 'error', status: 429, error: 'Rate limit exceeded' }));
+            return;
+          }
+          try {
+            const parsed = JSON.parse(raw.toString('utf8'));
+            if (parsed?.type === 'auth') return;
+            const payload = parsed?.type === 'command' ? parsed.payload : parsed;
+            const cmd = validateRemoteCommand(payload);
+            if (cmd) {
+              this.onCommand(cmd, { clientIp });
+              ws.send(JSON.stringify({ type: 'ack', accepted: cmd.type }));
+            }
+          } catch {
+            // ignore malformed WS frames
+          }
+        });
+        ws.on('close', () => {
+          this.remoteClients.delete(ws);
+          this.emitStatus();
+        });
+      };
+
+      // Option 1: Already authenticated via Authorization header or explicit token param
+      const hasImmediateToken =
+        Boolean(req.headers.authorization) || url.searchParams.has('token') || url.searchParams.has('code');
+      if (role === 'obs') {
+        if (this.isObsAuthorized(req, url)) {
+          attachObs();
+          return;
+        }
+        if (hasImmediateToken) {
+          ws.close(4401, 'Unauthorized OBS client');
+          return;
+        }
+      } else {
+        if (this.isAuthorized(req, url)) {
+          attachRemote();
+          return;
+        }
+        if (hasImmediateToken) {
+          ws.close(4401, 'Unauthorized remote client');
+          return;
+        }
+      }
+
+      // Option 2: First-frame JSON auth handshake `{ type: 'auth', token }` (no secrets in WS URL!)
+      let settled = false;
+      const authTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          ws.close(4401, role === 'obs' ? 'Unauthorized OBS client' : 'Unauthorized remote client');
+        }
+      }, STAGE_WS_AUTH_TIMEOUT_MS);
+
+      ws.once('close', () => {
+        settled = true;
+        clearTimeout(authTimer);
       });
-      ws.on('close', () => {
-        this.remoteClients.delete(ws);
-        this.emitStatus();
+
+      ws.once('message', (raw) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(authTimer);
+        try {
+          const msg = JSON.parse(raw.toString('utf8')) as { type?: string; token?: string };
+          const cand = typeof msg?.token === 'string' ? msg.token.trim() : '';
+          if (msg?.type === 'auth' && role === 'obs' && this.isValidObsSecret(cand)) {
+            attachObs();
+            return;
+          }
+          if (msg?.type === 'auth' && role === 'remote' && this.isValidRemoteSecret(cand)) {
+            attachRemote();
+            return;
+          }
+        } catch {
+          // fall through to 4401 close
+        }
+        ws.close(4401, role === 'obs' ? 'Unauthorized OBS client' : 'Unauthorized remote client');
       });
     });
 
@@ -1024,6 +1199,9 @@ export class StageGatewayServer {
       await new Promise<void>((resolve) => s.close(() => resolve()));
     }
     this.qrDataUrl = null;
+    this.tlsEnabled = false;
+    this.tlsFingerprint = null;
+    this.pairFailures.clear();
     this.emitStatus();
   }
 }

@@ -28,6 +28,41 @@ const DEFAULT_FFMPEG_CANDIDATES = [
   'ffmpeg',
 ];
 
+const ALLOWED_TOOL_BASENAMES: Record<'ffmpeg' | 'mpv', Set<string>> = {
+  ffmpeg: new Set(['ffmpeg.exe', 'ffmpeg']),
+  mpv: new Set(['mpv.exe', 'mpv.com', 'mpv']),
+};
+
+/**
+ * Validates that an external tool candidate is strictly a trusted local ffmpeg/mpv executable:
+ * - Rejects UNC/network shares (`\\server\share`), device paths (`\\.\`, `\\?\`), NTFS ADS, traversal, scripts (.bat/.cmd/.ps1), and arbitrary binaries.
+ * - Requires the resolved realpath basename to match the exact expected binary name.
+ */
+export function isSafeExternalToolPath(
+  rawPath: string | null | undefined,
+  tool: 'ffmpeg' | 'mpv'
+): boolean {
+  const trimmed = String(rawPath ?? '').trim();
+  if (!trimmed || trimmed.length > 512) return false;
+  if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
+  if (trimmed === tool) return true;
+  if (/^(\\\\|\/\/)/.test(trimmed)) return false;
+  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
+  if (!path.isAbsolute(trimmed)) return false;
+  const baseLower = path.basename(trimmed).toLowerCase();
+  if (!ALLOWED_TOOL_BASENAMES[tool].has(baseLower)) return false;
+  try {
+    const resolved = fs.realpathSync(trimmed);
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile()) return false;
+    const realBase = path.basename(resolved).toLowerCase();
+    return ALLOWED_TOOL_BASENAMES[tool].has(realBase);
+  } catch {
+    return false;
+  }
+}
+
 let cachedProbeKey = '';
 let cachedProbeResult: FfmpegProbeResult | null = null;
 
@@ -43,14 +78,17 @@ export function probeFfmpeg(customPath?: string | null, force = false): FfmpegPr
   }
 
   const candidates: string[] = [];
-  if (cleanCustom) candidates.push(cleanCustom);
-  if (process.env.MELOHARBOR_FFMPEG_PATH) candidates.push(process.env.MELOHARBOR_FFMPEG_PATH);
+  if (cleanCustom && isSafeExternalToolPath(cleanCustom, 'ffmpeg')) candidates.push(cleanCustom);
+  if (process.env.MELOHARBOR_FFMPEG_PATH && isSafeExternalToolPath(process.env.MELOHARBOR_FFMPEG_PATH, 'ffmpeg')) {
+    candidates.push(process.env.MELOHARBOR_FFMPEG_PATH.trim());
+  }
   for (const c of DEFAULT_FFMPEG_CANDIDATES) {
     if (!candidates.includes(c)) candidates.push(c);
   }
 
   for (const candidate of candidates) {
     try {
+      if (!isSafeExternalToolPath(candidate, 'ffmpeg')) continue;
       if (candidate !== 'ffmpeg' && !fs.existsSync(candidate)) continue;
       const res = spawnSync(candidate, ['-version'], {
         encoding: 'utf8',
@@ -58,13 +96,14 @@ export function probeFfmpeg(customPath?: string | null, force = false): FfmpegPr
         windowsHide: true,
       });
       if (res.status === 0 && res.stdout) {
-        const firstLine = res.stdout.split(/\r?\n/)[0] ?? '';
-        const verMatch = /ffmpeg version\s+([^\s]+)/i.exec(firstLine);
+        const firstLine = res.stdout.split(/\r?\n/)[0]?.trim() ?? '';
+        const verMatch = /^ffmpeg version\s+([^\s]+)/i.exec(firstLine);
+        if (!verMatch) continue;
         const hasRubberband = /--enable-librubberband/i.test(res.stdout);
         const result: FfmpegProbeResult = {
           available: true,
           ffmpegPath: candidate,
-          version: verMatch ? verMatch[1] : firstLine.slice(0, 40),
+          version: verMatch[1],
           hasRubberband,
         };
         cachedProbeKey = key;

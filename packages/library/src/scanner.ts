@@ -157,10 +157,18 @@ export class LibraryScanner {
     return null;
   }
 
-  public async cacheRemoteCoverUrl(remoteUrl: string): Promise<string | null> {
+  public async cacheRemoteCoverUrl(remoteUrl: string, cacheKeyOverride?: string): Promise<string | null> {
     if (!remoteUrl || !/^https?:\/\//i.test(remoteUrl)) return null;
-    const normalizedUrl = remoteUrl.replace(/^http:\/\//i, 'https://');
-    const urlHash = crypto.createHash('sha256').update(normalizedUrl).digest('hex').slice(0, 20);
+    // Preserve HTTP for private/loopback NAS hosts; prefer HTTPS upgrade for public CDNs.
+    const isLocalOrLan = /^http:\/\/(?:127\.0\.0\.1|localhost|\[::1\]|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.)/i.test(
+      remoteUrl
+    );
+    const normalizedUrl = isLocalOrLan ? remoteUrl : remoteUrl.replace(/^http:\/\//i, 'https://');
+    const urlHash = crypto
+      .createHash('sha256')
+      .update(cacheKeyOverride || normalizedUrl)
+      .digest('hex')
+      .slice(0, 20);
     for (const ext of ['.jpg', '.png', '.webp']) {
       const existing = path.join(this.coverCacheDir, `remote_${urlHash}${ext}`);
       if (fs.existsSync(existing)) return existing;
@@ -211,7 +219,10 @@ export class LibraryScanner {
     }
   }
 
-  public async ensureTrackCover(trackId: string): Promise<Track | null> {
+  public async ensureTrackCover(
+    trackId: string,
+    options?: { resolveNavidromeCoverUrl?: (coverArtId: string) => Promise<string | null> }
+  ): Promise<Track | null> {
     const track = this.db.getTrackById(trackId);
     if (!track) return null;
 
@@ -227,6 +238,23 @@ export class LibraryScanner {
     // 2. Already cached local file
     if (track.coverCacheKey && fs.existsSync(track.coverCacheKey)) {
       return track;
+    }
+
+    // 2b. Navidrome track with opaque coverArtId -> fetch via ephemeral in-memory auth URL and cache as local image ONLY
+    if (
+      track.source === 'navidrome' &&
+      typeof track.providerMeta?.coverArtId === 'string' &&
+      track.providerMeta.coverArtId.trim() &&
+      options?.resolveNavidromeCoverUrl
+    ) {
+      const coverArtId = track.providerMeta.coverArtId.trim();
+      const ephemeralUrl = await options.resolveNavidromeCoverUrl(coverArtId);
+      if (ephemeralUrl) {
+        const cached = await this.cacheRemoteCoverUrl(ephemeralUrl, `navidrome:${coverArtId}`);
+        if (cached) {
+          return this.db.updateTrackMetadata(trackId, { coverCacheKey: cached }) ?? track;
+        }
+      }
     }
 
     // 3. Local track missing cover -> extract embedded ID3/FLAC artwork or sidecar cover.jpg
@@ -253,13 +281,22 @@ export class LibraryScanner {
   }
 
   public async cacheRemoteTrackCovers(
-    maxUniqueUrls = 2000
+    maxUniqueUrls = 2000,
+    options?: { resolveNavidromeCoverUrl?: (coverArtId: string) => Promise<string | null> }
   ): Promise<{ checked: number; cached: number; coverPaths: string[]; bySource: Record<string, number> }> {
     const all = this.db.listTracks().tracks;
     const byUrl = new Map<string, Track[]>();
+    const byNavidromeCoverId = new Map<string, Track[]>();
     for (const t of all) {
       const hasLocalFile = Boolean(t.coverCacheKey && !/^https?:\/\//i.test(t.coverCacheKey) && fs.existsSync(t.coverCacheKey));
       if (hasLocalFile) continue;
+      if (t.source === 'navidrome' && typeof t.providerMeta?.coverArtId === 'string' && t.providerMeta.coverArtId.trim()) {
+        const cid = t.providerMeta.coverArtId.trim();
+        const list = byNavidromeCoverId.get(cid) ?? [];
+        list.push(t);
+        byNavidromeCoverId.set(cid, list);
+        continue;
+      }
       const remoteUrl =
         (t.coverCacheKey && /^https?:\/\//i.test(t.coverCacheKey) ? t.coverCacheKey : null) ||
         (typeof t.providerMeta?.remoteCoverUrl === 'string' && /^https?:\/\//i.test(t.providerMeta.remoteCoverUrl)
@@ -297,10 +334,38 @@ export class LibraryScanner {
     const workers = Array.from({ length: Math.min(6, Math.max(1, entries.length)) }, () => worker());
     await Promise.all(workers);
 
-    return { checked: entries.length, cached, coverPaths, bySource };
+    // Ephemeral authenticated Navidrome cover caching (credentials NEVER persisted to SQLite!)
+    const navEntries = options?.resolveNavidromeCoverUrl
+      ? Array.from(byNavidromeCoverId.entries()).slice(0, maxUniqueUrls)
+      : [];
+    let navIdx = 0;
+    const navWorker = async () => {
+      while (navIdx < navEntries.length) {
+        const [coverArtId, group] = navEntries[navIdx++];
+        const ephemeralUrl = await options!.resolveNavidromeCoverUrl!(coverArtId);
+        if (!ephemeralUrl) continue;
+        const localPath = await this.cacheRemoteCoverUrl(ephemeralUrl, `navidrome:${coverArtId}`);
+        if (localPath) {
+          coverPaths.push(localPath);
+          for (const tr of group) {
+            this.db.updateTrackMetadata(tr.trackId, { coverCacheKey: localPath });
+            cached += 1;
+            bySource[tr.source] = (bySource[tr.source] ?? 0) + 1;
+          }
+        }
+      }
+    };
+    if (navEntries.length > 0) {
+      const navWorkers = Array.from({ length: Math.min(4, navEntries.length) }, () => navWorker());
+      await Promise.all(navWorkers);
+    }
+
+    return { checked: entries.length + navEntries.length, cached, coverPaths, bySource };
   }
 
-  public async rescanMissingCovers(): Promise<{
+  public async rescanMissingCovers(
+    options?: { resolveNavidromeCoverUrl?: (coverArtId: string) => Promise<string | null> }
+  ): Promise<{
     checked: number;
     extracted: number;
     coverPaths: string[];
@@ -325,7 +390,7 @@ export class LibraryScanner {
     }
 
     // Also cache remote http(s) covers locally across NetEase / KuGou / QQ / Qishui / Navidrome NAS!
-    const remoteRep = await this.cacheRemoteTrackCovers(2000);
+    const remoteRep = await this.cacheRemoteTrackCovers(2000, options);
     checked += remoteRep.checked;
     extracted += remoteRep.cached;
     coverPaths.push(...remoteRep.coverPaths);

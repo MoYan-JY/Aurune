@@ -24,58 +24,96 @@ export interface SafeStorageLike {
   decryptString(encrypted: Buffer): string;
 }
 
-interface VaultDiskFormat {
-  version: 1;
-  dpapi: boolean;
-  providers: Partial<Record<ProviderId, string>>; // base64 encrypted blobs
-  aiApiKey?: string; // base64 encrypted blob
-  syncAuthToken?: string; // base64 encrypted blob (E8.3)
+export interface CredentialVaultOptions {
+  /**
+   * Explicit opt-in ONLY for headless unit tests without an OS GUI keyring.
+   * Generates a fresh 256-bit cryptographically random ephemeral key held strictly in RAM
+   * (NEVER derived from hostname, paths, or constants). Production MUST keep this `false`.
+   */
+  allowEphemeralTestKey?: boolean;
 }
 
+interface VaultDiskFormat {
+  version: 1 | 2;
+  dpapi: boolean;
+  providers: Partial<Record<ProviderId, string>>; // encrypted blobs
+  aiApiKey?: string;
+  syncAuthToken?: string;
+  syncE2eePassphrase?: string;
+}
+
+const DPAPI_PREFIX = 'dpapi:';
+const EPHEMERAL_PREFIX = 'ephemeral:';
+
 /**
- * Windows DPAPI (Electron safeStorage) Credential Vault.
- * Stores provider cookies/tokens & AI API keys strictly encrypted in <userData>/vault.bin.
- * Never exposes secrets in SQLite, settings JSON, or .meloscene exports.
+ * OS-Backed Hardware/DPAPI/Keychain Credential Vault (Electron `safeStorage`).
+ * - Stores provider cookies/tokens, AI API keys, and sync tokens strictly encrypted in `<userData>/vault.bin`.
+ * - FAIL-CLOSED: When OS `safeStorage` encryption is unavailable in production, refuses to persist
+ *   credentials rather than downgrading to any derivable or static key.
+ * - Never exposes secrets in SQLite, settings JSON, or `.meloscene` exports.
  */
 export class DpapiCredentialVault {
   private readonly vaultPath: string;
   private readonly safeStorage: SafeStorageLike;
-  private readonly fallbackKey: Buffer;
+  private readonly allowEphemeralTestKey: boolean;
+  private readonly ephemeralTestKey: Buffer | null;
 
-  constructor(userDataDir: string, safeStorageImpl: SafeStorageLike) {
+  constructor(
+    userDataDir: string,
+    safeStorageImpl: SafeStorageLike,
+    options?: CredentialVaultOptions
+  ) {
     this.vaultPath = path.join(userDataDir, 'vault.bin');
     this.safeStorage = safeStorageImpl;
-    // Machine-scoped AES-256-GCM fallback ONLY used in non-GUI unit test environments
-    this.fallbackKey = crypto
-      .createHash('sha256')
-      .update(`meloharbor-vault:${userDataDir}:${process.env.COMPUTERNAME ?? 'local'}`)
-      .digest();
+    this.allowEphemeralTestKey = Boolean(options?.allowEphemeralTestKey);
+    // Ephemeral non-derivable 256-bit random key ONLY when explicitly opted-in for headless unit tests
+    this.ephemeralTestKey = this.allowEphemeralTestKey ? crypto.randomBytes(32) : null;
   }
 
-  private encrypt(plain: string): { b64: string; usedDpapi: boolean } {
+  private encrypt(plain: string): { blob: string; usedDpapi: boolean } {
     if (this.safeStorage.isEncryptionAvailable()) {
       const buf = this.safeStorage.encryptString(plain);
-      return { b64: buf.toString('base64'), usedDpapi: true };
+      return { blob: `${DPAPI_PREFIX}${buf.toString('base64')}`, usedDpapi: true };
+    }
+    if (!this.allowEphemeralTestKey || !this.ephemeralTestKey) {
+      throw new Error(
+        'OS secure credential storage (DPAPI/Keychain) is unavailable; refusing to persist credentials without OS-backed encryption.'
+      );
     }
     const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', this.fallbackKey, iv);
+    const cipher = crypto.createCipheriv('aes-256-gcm', this.ephemeralTestKey, iv);
     const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
     const tag = cipher.getAuthTag();
-    return { b64: Buffer.concat([iv, tag, enc]).toString('base64'), usedDpapi: false };
+    return {
+      blob: `${EPHEMERAL_PREFIX}${Buffer.concat([iv, tag, enc]).toString('base64')}`,
+      usedDpapi: false,
+    };
   }
 
-  private decrypt(b64: string, usedDpapi: boolean): string | null {
+  private decrypt(blob: string, legacyDpapiFlag: boolean): string | null {
     try {
-      const buf = Buffer.from(b64, 'base64');
-      if (usedDpapi) {
+      if (blob.startsWith(DPAPI_PREFIX)) {
+        if (!this.safeStorage.isEncryptionAvailable()) return null;
+        const buf = Buffer.from(blob.slice(DPAPI_PREFIX.length), 'base64');
         return this.safeStorage.decryptString(buf);
       }
-      const iv = buf.subarray(0, 12);
-      const tag = buf.subarray(12, 28);
-      const enc = buf.subarray(28);
-      const decipher = crypto.createDecipheriv('aes-256-gcm', this.fallbackKey, iv);
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+      if (blob.startsWith(EPHEMERAL_PREFIX)) {
+        if (!this.ephemeralTestKey) return null;
+        const buf = Buffer.from(blob.slice(EPHEMERAL_PREFIX.length), 'base64');
+        const iv = buf.subarray(0, 12);
+        const tag = buf.subarray(12, 28);
+        const enc = buf.subarray(28);
+        const decipher = crypto.createDecipheriv('aes-256-gcm', this.ephemeralTestKey, iv);
+        decipher.setAuthTag(tag);
+        return Buffer.concat([decipher.update(enc), decipher.final()]).toString('utf8');
+      }
+      // Backward compatibility for existing v1 DPAPI-encrypted user vault files (dpapi === true ONLY!)
+      // Legacy insecure non-DPAPI blobs are intentionally NOT decrypted and require clean re-login.
+      if (legacyDpapiFlag && this.safeStorage.isEncryptionAvailable()) {
+        const buf = Buffer.from(blob, 'base64');
+        return this.safeStorage.decryptString(buf);
+      }
+      return null;
     } catch {
       return null;
     }
@@ -83,19 +121,22 @@ export class DpapiCredentialVault {
 
   private readDisk(): VaultDiskFormat {
     if (!fs.existsSync(this.vaultPath)) {
-      return { version: 1, dpapi: this.safeStorage.isEncryptionAvailable(), providers: {} };
+      return { version: 2, dpapi: this.safeStorage.isEncryptionAvailable(), providers: {} };
     }
     try {
       return JSON.parse(fs.readFileSync(this.vaultPath, 'utf8')) as VaultDiskFormat;
     } catch {
-      return { version: 1, dpapi: this.safeStorage.isEncryptionAvailable(), providers: {} };
+      return { version: 2, dpapi: this.safeStorage.isEncryptionAvailable(), providers: {} };
     }
   }
 
   private writeDisk(data: VaultDiskFormat): void {
     fs.mkdirSync(path.dirname(this.vaultPath), { recursive: true });
     const tmp = `${this.vaultPath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(tmp, JSON.stringify({ ...data, version: 2 }, null, 2), {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
     fs.renameSync(tmp, this.vaultPath);
   }
 
@@ -103,7 +144,7 @@ export class DpapiCredentialVault {
     const data = this.readDisk();
     const blob = data.providers[provider];
     if (!blob) return null;
-    const raw = this.decrypt(blob, data.dpapi);
+    const raw = this.decrypt(blob, Boolean(data.dpapi));
     if (!raw) return null;
     try {
       return JSON.parse(raw) as StoredProviderCredential;
@@ -114,9 +155,9 @@ export class DpapiCredentialVault {
 
   public saveProviderCredential(cred: StoredProviderCredential): void {
     const data = this.readDisk();
-    const { b64, usedDpapi } = this.encrypt(JSON.stringify(cred));
+    const { blob, usedDpapi } = this.encrypt(JSON.stringify(cred));
     data.dpapi = usedDpapi;
-    data.providers[cred.provider] = b64;
+    data.providers[cred.provider] = blob;
     this.writeDisk(data);
   }
 
@@ -134,9 +175,9 @@ export class DpapiCredentialVault {
     if (!trimmed) {
       delete data.aiApiKey;
     } else {
-      const { b64, usedDpapi } = this.encrypt(trimmed);
+      const { blob, usedDpapi } = this.encrypt(trimmed);
       data.dpapi = usedDpapi;
-      data.aiApiKey = b64;
+      data.aiApiKey = blob;
     }
     this.writeDisk(data);
   }
@@ -144,7 +185,7 @@ export class DpapiCredentialVault {
   public getAiApiKey(): string | null {
     const data = this.readDisk();
     if (!data.aiApiKey) return null;
-    return this.decrypt(data.aiApiKey, data.dpapi);
+    return this.decrypt(data.aiApiKey, Boolean(data.dpapi));
   }
 
   public hasAiApiKey(): boolean {
@@ -158,9 +199,9 @@ export class DpapiCredentialVault {
     if (!trimmed) {
       delete data.syncAuthToken;
     } else {
-      const { b64, usedDpapi } = this.encrypt(trimmed);
+      const { blob, usedDpapi } = this.encrypt(trimmed);
       data.dpapi = usedDpapi;
-      data.syncAuthToken = b64;
+      data.syncAuthToken = blob;
     }
     this.writeDisk(data);
   }
@@ -168,12 +209,36 @@ export class DpapiCredentialVault {
   public getSyncAuthToken(): string | null {
     const data = this.readDisk();
     if (!data.syncAuthToken) return null;
-    return this.decrypt(data.syncAuthToken, data.dpapi);
+    return this.decrypt(data.syncAuthToken, Boolean(data.dpapi));
   }
 
   public hasSyncAuthToken(): boolean {
     const data = this.readDisk();
     return Boolean(data.syncAuthToken);
+  }
+
+  public setSyncE2eePassphrase(passphrase: string): void {
+    const data = this.readDisk();
+    const trimmed = passphrase.trim();
+    if (!trimmed) {
+      delete data.syncE2eePassphrase;
+    } else {
+      const { blob, usedDpapi } = this.encrypt(trimmed);
+      data.dpapi = usedDpapi;
+      data.syncE2eePassphrase = blob;
+    }
+    this.writeDisk(data);
+  }
+
+  public getSyncE2eePassphrase(): string | null {
+    const data = this.readDisk();
+    if (!data.syncE2eePassphrase) return null;
+    return this.decrypt(data.syncE2eePassphrase, Boolean(data.dpapi));
+  }
+
+  public hasSyncE2eePassphrase(): boolean {
+    const data = this.readDisk();
+    return Boolean(data.syncE2eePassphrase);
   }
 
   public getVaultFilePath(): string {

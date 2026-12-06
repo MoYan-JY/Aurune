@@ -3,15 +3,25 @@
 
 package com.meloharbor.aurune
 
+import android.content.Context
 import android.content.res.Configuration
+import android.hardware.input.InputManager
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.KeyboardShortcutGroup
+import android.view.KeyboardShortcutInfo
+import android.view.Menu
+import android.view.MotionEvent
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.getcapacitor.BridgeActivity
 import com.meloharbor.aurune.library.AuruneLibraryPlugin
 import com.meloharbor.aurune.network.AuruneNetVaultPlugin
@@ -28,6 +38,12 @@ import kotlin.math.ceil
  * - Enables Edge-to-Edge layout AND continuously injects live status-bar/navigation-bar/cutout
  *   WindowInsets into CSS variables (`--mh-safe-top/bottom/left/right`) on startup, resume,
  *   and every tablet/phone orientation rotation so the top header NEVER overlaps the status bar!
+ * - First-class external keyboard & mouse support (Android tablets, DeX, Chromebook, OTG/BT peripherals):
+ *   * Live InputManager hot-plug/unplug detection -> `data-aurune-hw-keyboard` & `data-aurune-pointer`
+ *   * Hardware media keys (Play/Pause/Next/Prev/Stop) routed directly to AuruneMediaPlugin
+ *   * Safe `Escape` & Mouse Side Back/Forward navigation (Esc closes modals/returns Home without exiting app)
+ *   * `F11` toggles Android immersive fullscreen cleanly
+ *   * Android system Keyboard Shortcuts Helper (`Meta + /`) menu via `onProvideKeyboardShortcuts`
  * - Keeps WebView audio engine alive in background while MediaPlaybackService holds foreground state,
  *   and dispatches `visibilityChanged` so JS MobileQualityGovernor halts WebGL2/Canvas2D 100%.
  */
@@ -53,6 +69,32 @@ class MainActivity : BridgeActivity() {
         @Volatile
         var latestSafeRightDp: Int = 0
             private set
+
+        @Volatile
+        var hasHardwareKeyboard: Boolean = false
+            private set
+
+        @Volatile
+        var hasPointerDevice: Boolean = false
+            private set
+    }
+
+    private var inputManager: InputManager? = null
+    private var lastEscapeKeyEventMs: Long = 0L
+    private var immersiveFullscreen: Boolean = false
+
+    private val inputDeviceListener = object : InputManager.InputDeviceListener {
+        override fun onInputDeviceAdded(deviceId: Int) {
+            refreshPeripheralCapabilities()
+        }
+
+        override fun onInputDeviceRemoved(deviceId: Int) {
+            refreshPeripheralCapabilities()
+        }
+
+        override fun onInputDeviceChanged(deviceId: Int) {
+            refreshPeripheralCapabilities()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -71,6 +113,9 @@ class MainActivity : BridgeActivity() {
             bridge?.setServerBasePath(activeBundlePath)
         }
         bridge?.webView?.apply {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isClickable = true
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 // Keep Chromium renderer process at IMPORTANT priority so Android NEVER CPU-throttles
                 // the WebAudio thread into stuttering while playing music in the background!
@@ -85,6 +130,11 @@ class MainActivity : BridgeActivity() {
                 mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             }
         }
+
+        // Observe hot-plugged external keyboards, mice, and trackpads in real time
+        inputManager = getSystemService(Context.INPUT_SERVICE) as? InputManager
+        runCatching { inputManager?.registerInputDeviceListener(inputDeviceListener, null) }
+        refreshPeripheralCapabilities()
 
         // Continuously observe live system bar & display cutout insets (portrait + landscape, phones + tablets!)
         ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
@@ -103,21 +153,184 @@ class MainActivity : BridgeActivity() {
         ViewCompat.requestApplyInsets(window.decorView)
 
         // Daily Android user habit: swipe-back closes active Bottom Sheet/Modal -> returns Home ->
-        // moves app smoothly to background (keeping foreground audio playing instead of killing Activity!)
+        // moves app smoothly to background (keeping foreground audio playing instead of killing Activity!).
+        // When triggered via external keyboard Escape, NEVER minimize/exit the app on Home screen.
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                val triggeredByEscape = (SystemClock.uptimeMillis() - lastEscapeKeyEventMs) < 180L
                 val wv = bridge?.webView
                 if (wv == null) {
-                    moveTaskToBack(true)
+                    if (!triggeredByEscape) moveTaskToBack(true)
                     return
                 }
                 wv.evaluateJavascript("(function(){return Boolean(window.__auruneHandleAndroidBack && window.__auruneHandleAndroidBack());})()") { res ->
-                    if (res?.trim() != "true") {
+                    if (res?.trim() != "true" && !triggeredByEscape) {
                         moveTaskToBack(true)
                     }
                 }
             }
         })
+    }
+
+    override fun onDestroy() {
+        runCatching { inputManager?.unregisterInputDeviceListener(inputDeviceListener) }
+        super.onDestroy()
+    }
+
+    private fun refreshPeripheralCapabilities() {
+        var foundHwKeyboard = false
+        var foundPointer = false
+
+        val cfg = resources.configuration
+        if (cfg.keyboard != Configuration.KEYBOARD_NOKEYS &&
+            cfg.hardKeyboardHidden == Configuration.HARDKEYBOARDHIDDEN_NO
+        ) {
+            foundHwKeyboard = true
+        }
+
+        val im = inputManager
+        if (im != null) {
+            for (id in im.inputDeviceIds) {
+                val dev = im.getInputDevice(id) ?: continue
+                if (dev.isVirtual) continue
+                val sources = dev.sources
+                val isAlphaKeyboard =
+                    (sources and InputDevice.SOURCE_KEYBOARD) == InputDevice.SOURCE_KEYBOARD &&
+                        dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC
+                if (isAlphaKeyboard) {
+                    foundHwKeyboard = true
+                }
+                val isMouseOrTrackpad =
+                    (sources and InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE ||
+                        (sources and InputDevice.SOURCE_MOUSE_RELATIVE) == InputDevice.SOURCE_MOUSE_RELATIVE ||
+                        (sources and InputDevice.SOURCE_TOUCHPAD) == InputDevice.SOURCE_TOUCHPAD
+                if (isMouseOrTrackpad) {
+                    foundPointer = true
+                }
+            }
+        }
+
+        hasHardwareKeyboard = foundHwKeyboard
+        hasPointerDevice = foundPointer
+        pushSafeAreaInsetsToWebView()
+    }
+
+    private fun toggleImmersiveFullscreen() {
+        immersiveFullscreen = !immersiveFullscreen
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        if (immersiveFullscreen) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val keyCode = event.keyCode
+        if (keyCode == KeyEvent.KEYCODE_ESCAPE) {
+            lastEscapeKeyEventMs = SystemClock.uptimeMillis()
+        }
+
+        // Route hardware keyboard dedicated media keys directly to AuruneMediaPlugin so playback works
+        // even when a text field, drawer, or WebView widget holds focus.
+        if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+            val mediaCmd = when (keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> "toggle"
+                KeyEvent.KEYCODE_MEDIA_PLAY -> "play"
+                KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> "pause"
+                KeyEvent.KEYCODE_MEDIA_NEXT -> "next"
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> "prev"
+                else -> null
+            }
+            if (mediaCmd != null && AuruneMediaPlugin.dispatchHardwareMediaCommand(mediaCmd)) {
+                return true
+            }
+
+            if (keyCode == KeyEvent.KEYCODE_F11) {
+                toggleImmersiveFullscreen()
+                return true
+            }
+        }
+
+        // Guarantee WebView has focus when user starts pressing hardware keyboard navigation keys
+        val wv = bridge?.webView
+        if (wv != null && !wv.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
+            val dev = event.device
+            if (dev != null && !dev.isVirtual && dev.keyboardType == InputDevice.KEYBOARD_TYPE_ALPHABETIC) {
+                wv.requestFocus()
+            }
+        }
+
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
+        // Handle external mouse side Back/Forward navigation buttons cleanly
+        if (ev.isFromSource(InputDevice.SOURCE_MOUSE) || ev.isFromSource(InputDevice.SOURCE_TOUCHPAD)) {
+            if (!hasPointerDevice) {
+                hasPointerDevice = true
+                pushSafeAreaInsetsToWebView()
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+                when (ev.actionButton) {
+                    MotionEvent.BUTTON_BACK -> {
+                        bridge?.webView?.evaluateJavascript(
+                            "(function(){return Boolean(window.__auruneHandleAndroidBack && window.__auruneHandleAndroidBack());})()",
+                            null
+                        )
+                        return true
+                    }
+                    MotionEvent.BUTTON_FORWARD -> {
+                        bridge?.webView?.evaluateJavascript(
+                            "(function(){if(window.__auruneHandleAndroidForward)window.__auruneHandleAndroidForward();})()",
+                            null
+                        )
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchGenericMotionEvent(ev)
+    }
+
+    override fun onProvideKeyboardShortcuts(
+        data: MutableList<KeyboardShortcutGroup>,
+        menu: Menu?,
+        deviceId: Int
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            val playbackGroup = KeyboardShortcutGroup(
+                "Aurune 播放控制",
+                listOf(
+                    KeyboardShortcutInfo("播放 / 暂停（非按钮聚焦时）", KeyEvent.KEYCODE_SPACE, 0),
+                    KeyboardShortcutInfo("快退 5 秒", KeyEvent.KEYCODE_DPAD_LEFT, 0),
+                    KeyboardShortcutInfo("快进 5 秒", KeyEvent.KEYCODE_DPAD_RIGHT, 0),
+                    KeyboardShortcutInfo("上一首", KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.META_CTRL_ON),
+                    KeyboardShortcutInfo("下一首", KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.META_CTRL_ON),
+                    KeyboardShortcutInfo("提高音量", KeyEvent.KEYCODE_DPAD_UP, 0),
+                    KeyboardShortcutInfo("降低音量", KeyEvent.KEYCODE_DPAD_DOWN, 0),
+                    KeyboardShortcutInfo("静音切换", KeyEvent.KEYCODE_M, 0),
+                    KeyboardShortcutInfo("复读当前歌词句", KeyEvent.KEYCODE_R, 0),
+                    KeyboardShortcutInfo("声学实验室 A/B 对比", KeyEvent.KEYCODE_B, 0),
+                )
+            )
+            val navGroup = KeyboardShortcutGroup(
+                "Aurune 导航与界面",
+                listOf(
+                    KeyboardShortcutInfo("全局命令面板 / 搜索", KeyEvent.KEYCODE_K, KeyEvent.META_CTRL_ON),
+                    KeyboardShortcutInfo("快速搜索", KeyEvent.KEYCODE_SLASH, 0),
+                    KeyboardShortcutInfo("沉浸全屏切换", KeyEvent.KEYCODE_F11, 0),
+                    KeyboardShortcutInfo("收起/展开舞台底栏", KeyEvent.KEYCODE_F, 0),
+                    KeyboardShortcutInfo("当前歌曲私密笔记（舞台页）", KeyEvent.KEYCODE_N, 0),
+                    KeyboardShortcutInfo("关闭弹窗 / 返回主页", KeyEvent.KEYCODE_ESCAPE, 0),
+                )
+            )
+            data.add(playbackGroup)
+            data.add(navGroup)
+        }
+        super.onProvideKeyboardShortcuts(data, menu, deviceId)
     }
 
     private fun pushSafeAreaInsetsToWebView() {
@@ -126,11 +339,15 @@ class MainActivity : BridgeActivity() {
         val bottom = latestSafeBottomDp.coerceAtLeast(0)
         val left = latestSafeLeftDp.coerceAtLeast(0)
         val right = latestSafeRightDp.coerceAtLeast(0)
+        val hwKb = if (hasHardwareKeyboard) "true" else "false"
+        val ptr = if (hasPointerDevice) "true" else "false"
         val js = """
             (function(){
               var r = document.documentElement;
               if (!r) return;
               r.dataset.auruneRuntime = 'android';
+              r.dataset.auruneHwKeyboard = '${hwKb}';
+              r.dataset.aurunePointer = '${ptr}';
               r.style.setProperty('--mh-safe-top', '${top}px');
               r.style.setProperty('--mh-safe-bottom', '${bottom}px');
               r.style.setProperty('--mh-safe-left', '${left}px');
@@ -142,12 +359,14 @@ class MainActivity : BridgeActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        refreshPeripheralCapabilities()
         ViewCompat.requestApplyInsets(window.decorView)
         bridge?.webView?.postDelayed({ pushSafeAreaInsetsToWebView() }, 120L)
     }
 
     override fun onResume() {
         super.onResume()
+        refreshPeripheralCapabilities()
         ViewCompat.requestApplyInsets(window.decorView)
         bridge?.webView?.apply {
             onResume()
@@ -158,6 +377,7 @@ class MainActivity : BridgeActivity() {
         pushSafeAreaInsetsToWebView()
         AuruneMediaPlugin.notifyVisibilityChanged("foreground")
         bridge?.webView?.postDelayed({
+            refreshPeripheralCapabilities()
             pushSafeAreaInsetsToWebView()
             AuruneMediaPlugin.notifyVisibilityChanged("foreground")
             bridge?.webView?.postInvalidate()
