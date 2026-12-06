@@ -286,12 +286,14 @@ export class ProviderGateway {
     const savedPlaylists: Playlist[] = [];
     let totalTracks = 0;
     const trashedTrackIds = new Set<string>();
+    const activeTrackIds = new Set<string>();
 
+    // Pass 1: Create/update playlist headers first so we can process active playlists BEFORE soft-deleted playlists
+    const stagedPayloads: Array<{ payload: (typeof payloads)[number]; pl: Playlist }> = [];
     for (const payload of payloads) {
       if (this.store.getAccountEpoch(providerId) !== epochStart) {
         return { playlists: [], trackCount: 0, removedPlaylists: 0, routedToTrashTracks: 0, account };
       }
-
       const pl = this.store.createPlaylist({
         playlistId: payload.playlist.playlistId,
         name: payload.playlist.name,
@@ -302,15 +304,31 @@ export class ProviderGateway {
         coverOverride: payload.playlist.coverOverride,
         isPrivate: payload.playlist.isPrivate,
       });
+      stagedPayloads.push({ payload, pl });
+    }
+
+    // Active playlists first, deleted playlists second — tracks exclusive to deleted playlists never leak into All Songs!
+    stagedPayloads.sort((a, b) => Number(Boolean(a.pl.deletedAt)) - Number(Boolean(b.pl.deletedAt)));
+
+    for (const { payload, pl } of stagedPayloads) {
+      if (this.store.getAccountEpoch(providerId) !== epochStart) {
+        return { playlists: [], trackCount: 0, removedPlaylists: 0, routedToTrashTracks: 0, account };
+      }
 
       const trackIds: string[] = [];
       let activeCountInPl = 0;
       for (const rawTrack of payload.tracks) {
-        const saved = this.store.upsertTrack(rawTrack);
+        const shouldRouteDeleted = Boolean(pl.deletedAt) && !activeTrackIds.has(rawTrack.trackId);
+        const saved = this.store.upsertTrack(
+          shouldRouteDeleted
+            ? { ...rawTrack, deletedAt: rawTrack.deletedAt ?? pl.deletedAt }
+            : rawTrack
+        );
         trackIds.push(saved.trackId);
         if (saved.deletedAt) {
           trashedTrackIds.add(saved.trackId);
         } else {
+          activeTrackIds.add(saved.trackId);
           activeCountInPl += 1;
         }
       }

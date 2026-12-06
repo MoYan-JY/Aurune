@@ -190,6 +190,37 @@ export class WebDatabase {
       this.currentQueueItemId = qMeta.currentQueueItemId ?? null;
       this.queueEpoch = qMeta.queueEpoch || 1;
     }
+    await this.reconcileLegacyDeletedPlaylists();
+  }
+
+  private async reconcileLegacyDeletedPlaylists(): Promise<void> {
+    try {
+      if (await this.getKv<boolean>('migrated_deleted_playlist_cascade_v1')) return;
+      const [pls, items] = await Promise.all([
+        this.getAll<Playlist>('playlists'),
+        this.getAll<PlaylistItemRow>('playlist_items'),
+      ]);
+      const deletedPls = pls.filter((p) => Boolean(p.deletedAt));
+      if (deletedPls.length > 0) {
+        const activePlIds = new Set(pls.filter((p) => !p.deletedAt).map((p) => p.playlistId));
+        const activeTrackIds = new Set(items.filter((i) => activePlIds.has(i.playlistId)).map((i) => i.trackId));
+        const toSoftDelete = new Set<string>();
+        for (const pl of deletedPls) {
+          for (const item of items) {
+            if (item.playlistId === pl.playlistId && !activeTrackIds.has(item.trackId)) {
+              const tr = this.tracksCache.get(item.trackId);
+              if (tr && !tr.deletedAt) toSoftDelete.add(tr.trackId);
+            }
+          }
+        }
+        if (toSoftDelete.size > 0) {
+          await this.softDeleteTracks(Array.from(toSoftDelete));
+        }
+      }
+      await this.setKv('migrated_deleted_playlist_cascade_v1', true);
+    } catch {
+      // non-fatal
+    }
   }
 
   // ---- Low-level IDB / Memory primitives ----
@@ -698,6 +729,29 @@ export class WebDatabase {
       this.deletedPlaylistTombstones.set(k, deletedAt);
     }
     await this.persistTombstones();
+
+    // Cascade soft-delete tracks exclusive to this deleted playlist (not in any remaining active playlist)
+    const [allPls, allItems] = await Promise.all([
+      this.getAll<Playlist>('playlists'),
+      this.getAll<PlaylistItemRow>('playlist_items'),
+    ]);
+    const activePlIds = new Set(allPls.filter((p) => !p.deletedAt).map((p) => p.playlistId));
+    const trackIdsInActivePls = new Set(
+      allItems.filter((i) => activePlIds.has(i.playlistId)).map((i) => i.trackId)
+    );
+    const exclusiveTrackIds = Array.from(
+      new Set(
+        allItems
+          .filter((i) => i.playlistId === playlistId && !trackIdsInActivePls.has(i.trackId))
+          .map((i) => i.trackId)
+      )
+    ).filter((tid) => {
+      const tr = this.tracksCache.get(tid);
+      return Boolean(tr && !tr.deletedAt);
+    });
+    if (exclusiveTrackIds.length > 0) {
+      await this.softDeleteTracks(exclusiveTrackIds);
+    }
     return next;
   }
 
@@ -708,6 +762,20 @@ export class WebDatabase {
     await this.putRow('playlists', next as unknown as Record<string, unknown>);
     for (const k of this.buildPlaylistTombstoneKeys(next)) {
       this.deletedPlaylistTombstones.delete(k);
+    }
+    const items = (await this.getAll<PlaylistItemRow>('playlist_items')).filter(
+      (i) => i.playlistId === playlistId
+    );
+    for (const item of items) {
+      const tr = this.tracksCache.get(item.trackId);
+      if (tr && tr.deletedAt) {
+        const restoredTrack: Track = { ...tr, deletedAt: null };
+        this.tracksCache.set(tr.trackId, restoredTrack);
+        await this.putRow('tracks', restoredTrack as unknown as Record<string, unknown>);
+        for (const k of this.buildTrackTombstoneKeys(restoredTrack)) {
+          this.deletedTrackTombstones.delete(k);
+        }
+      }
     }
     await this.persistTombstones();
     return next;
@@ -723,7 +791,16 @@ export class WebDatabase {
     } else if (playlistId) {
       this.deletedPlaylistTombstones.set(`id:${playlistId}`, deletedAt);
     }
+    const allItems = await this.getAll<PlaylistItemRow>('playlist_items');
+    const inOtherPl = new Set(allItems.filter((i) => i.playlistId !== playlistId).map((i) => i.trackId));
+    const exclusiveDeletedTrackIds = Array.from(
+      new Set(allItems.filter((i) => i.playlistId === playlistId && !inOtherPl.has(i.trackId)).map((i) => i.trackId))
+    ).filter((tid) => Boolean(this.tracksCache.get(tid)?.deletedAt));
+
     await this.persistTombstones();
+    for (const tid of exclusiveDeletedTrackIds) {
+      await this.permanentlyDeleteTrack(tid);
+    }
     await this.deletePlaylist(playlistId);
   }
 

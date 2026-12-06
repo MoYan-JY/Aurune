@@ -1695,10 +1695,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   deletePlaylist: async (playlistId, name) => {
     const target = get().playlists.find((p) => p.playlistId === playlistId);
+    const prevCurrentId = get().currentTrack?.trackId ?? null;
     await window.meloharbor.playlistDelete(playlistId);
-    await get().refreshLibrary();
+    await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
+    if (prevCurrentId && !get().currentTrack) {
+      audioEngine?.pause();
+      set({
+        playing: false,
+        lyrics: null,
+        activeLyricIndex: -1,
+        positionSec: 0,
+        durationSec: 0,
+      });
+    }
     get().pushToast(
-      `已将歌单「${name || target?.name || '歌单'}」移入「已删除」（可随时恢复）`,
+      `已将歌单「${name || target?.name || '歌单'}」及其专属曲目移入「已删除」（可随时恢复）`,
       'info'
     );
   },
@@ -1707,14 +1718,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const restored = await window.meloharbor.playlistRestore(playlistId);
     await get().refreshLibrary();
     if (restored) {
-      get().pushToast(`已恢复歌单「${restored.name}」至正常状态`, 'success');
+      get().pushToast(`已恢复歌单「${restored.name}」及其曲目至正常状态`, 'success');
     }
   },
 
   permanentlyDeletePlaylist: async (playlistId) => {
     const target = get().deletedPlaylists.find((p) => p.playlistId === playlistId);
     await window.meloharbor.playlistPermanentlyDelete(playlistId);
-    await get().refreshLibrary();
+    await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
     get().pushToast(
       target ? `已彻底移除歌单「${target.name}」记录（后续同步仍归入「已删除」）` : '已彻底移除该歌单记录',
       'info'

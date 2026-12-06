@@ -793,6 +793,7 @@ export class WebBridge implements MeloHarborBridge {
     await this.ensureReady();
     await this.db.softDeletePlaylist(playlistId);
     this.emit('library:changed', { deletedPlaylist: playlistId });
+    this.emit('queue:changed', this.db.getQueueSnapshotSync());
   }
 
   public async playlistRestore(playlistId: string): Promise<Playlist | null> {
@@ -806,6 +807,7 @@ export class WebBridge implements MeloHarborBridge {
     await this.ensureReady();
     await this.db.permanentlyDeletePlaylist(playlistId);
     this.emit('library:changed', { purgedPlaylist: playlistId });
+    this.emit('queue:changed', this.db.getQueueSnapshotSync());
   }
 
   public async trashRestoreAll(): Promise<{ restoredTracks: number; restoredPlaylists: number }> {
