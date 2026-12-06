@@ -149,7 +149,68 @@ export class LibraryDatabase {
     this.db = new DatabaseSync(dbPath);
     this.initSchema();
     this.scrubSensitiveCoverUrls();
+    this.reconcileLegacyDeletedPlaylists();
     this.loadEpochs();
+  }
+
+  /**
+   * One-time idempotent migration for databases where playlists were soft-deleted on v2.5.2
+   * before cascading exclusive tracks into the Deleted module was introduced.
+   */
+  private reconcileLegacyDeletedPlaylists(): void {
+    try {
+      if (this.getKv<boolean>('migrated_deleted_playlist_cascade_v1')) return;
+      const deletedPls = this.db
+        .prepare('SELECT playlist_id, deleted_at FROM playlists WHERE deleted_at IS NOT NULL')
+        .all() as unknown as Array<{ playlist_id: string; deleted_at: string }>;
+      if (deletedPls.length > 0) {
+        let queueRemoved = 0;
+        const exclusiveQuery = this.db.prepare(
+          `SELECT DISTINCT t.*
+           FROM playlist_items pi
+           JOIN tracks t ON t.track_id = pi.track_id
+           WHERE pi.playlist_id = ?
+             AND t.deleted_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1
+               FROM playlist_items pi2
+               JOIN playlists p2 ON p2.playlist_id = pi2.playlist_id
+               WHERE pi2.track_id = t.track_id
+                 AND p2.deleted_at IS NULL
+             )`
+        );
+        const markTrackDeleted = this.db.prepare(
+          'UPDATE tracks SET deleted_at = COALESCE(deleted_at, ?) WHERE track_id = ?'
+        );
+        const delQueue = this.db.prepare('DELETE FROM queue_items WHERE track_id = ?');
+        this.db.exec('BEGIN');
+        try {
+          for (const pl of deletedPls) {
+            const rows = exclusiveQuery.all(pl.playlist_id) as unknown as TrackRow[];
+            for (const row of rows) {
+              const tr = this.mapTrackRow(row);
+              markTrackDeleted.run(pl.deleted_at, tr.trackId);
+              this.recordTombstones('track', this.buildTrackTombstoneKeys(tr), pl.deleted_at);
+              const qRes = delQueue.run(tr.trackId);
+              queueRemoved += Number(qRes.changes ?? 0);
+            }
+          }
+          if (queueRemoved > 0) {
+            this.renumberQueue();
+          }
+          this.db.exec('COMMIT');
+        } catch (err) {
+          this.db.exec('ROLLBACK');
+          throw err;
+        }
+        if (queueRemoved > 0) {
+          this.bumpQueueEpoch();
+        }
+      }
+      this.setKv('migrated_deleted_playlist_cascade_v1', true);
+    } catch {
+      // non-fatal
+    }
   }
 
   /**
@@ -1141,16 +1202,53 @@ export class LibraryDatabase {
     const pl = this.getPlaylistById(playlistId);
     if (!pl) return null;
     const deletedAt = pl.deletedAt || new Date().toISOString();
+    let queueRemoved = 0;
     this.db.exec('BEGIN');
     try {
       this.db
         .prepare('UPDATE playlists SET deleted_at = COALESCE(deleted_at, ?) WHERE playlist_id = ?')
         .run(deletedAt, playlistId);
       this.recordTombstones('playlist', this.buildPlaylistTombstoneKeys(pl), deletedAt);
+
+      // Cascade soft-delete tracks that ONLY belong to this deleted playlist (not in any remaining active playlist)
+      const exclusiveRows = this.db
+        .prepare(
+          `SELECT DISTINCT t.*
+           FROM playlist_items pi
+           JOIN tracks t ON t.track_id = pi.track_id
+           WHERE pi.playlist_id = ?
+             AND t.deleted_at IS NULL
+             AND NOT EXISTS (
+               SELECT 1
+               FROM playlist_items pi2
+               JOIN playlists p2 ON p2.playlist_id = pi2.playlist_id
+               WHERE pi2.track_id = t.track_id
+                 AND p2.deleted_at IS NULL
+             )`
+        )
+        .all(playlistId) as unknown as TrackRow[];
+
+      const markTrackDeleted = this.db.prepare(
+        'UPDATE tracks SET deleted_at = COALESCE(deleted_at, ?) WHERE track_id = ?'
+      );
+      const delQueue = this.db.prepare('DELETE FROM queue_items WHERE track_id = ?');
+      for (const row of exclusiveRows) {
+        const tr = this.mapTrackRow(row);
+        markTrackDeleted.run(deletedAt, tr.trackId);
+        this.recordTombstones('track', this.buildTrackTombstoneKeys(tr), deletedAt);
+        const qRes = delQueue.run(tr.trackId);
+        queueRemoved += Number(qRes.changes ?? 0);
+      }
+      if (queueRemoved > 0) {
+        this.renumberQueue();
+      }
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    }
+    if (queueRemoved > 0) {
+      this.bumpQueueEpoch();
     }
     return this.getPlaylistById(playlistId);
   }
@@ -1162,6 +1260,23 @@ export class LibraryDatabase {
     try {
       this.db.prepare('UPDATE playlists SET deleted_at = NULL WHERE playlist_id = ?').run(playlistId);
       this.clearTombstones('playlist', this.buildPlaylistTombstoneKeys(pl));
+
+      // Restore soft-deleted tracks belonging to this playlist so all its songs return cleanly to All Songs & the playlist
+      const deletedRows = this.db
+        .prepare(
+          `SELECT DISTINCT t.*
+           FROM playlist_items pi
+           JOIN tracks t ON t.track_id = pi.track_id
+           WHERE pi.playlist_id = ?
+             AND t.deleted_at IS NOT NULL`
+        )
+        .all(playlistId) as unknown as TrackRow[];
+      const restoreTr = this.db.prepare('UPDATE tracks SET deleted_at = NULL WHERE track_id = ?');
+      for (const row of deletedRows) {
+        const tr = this.mapTrackRow(row);
+        restoreTr.run(tr.trackId);
+        this.clearTombstones('track', this.buildTrackTombstoneKeys(tr));
+      }
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -1173,6 +1288,7 @@ export class LibraryDatabase {
   public permanentlyDeletePlaylist(playlistId: string): void {
     const pl = this.getPlaylistById(playlistId);
     const now = pl?.deletedAt || new Date().toISOString();
+    let queueRemoved = 0;
     this.db.exec('BEGIN');
     try {
       if (pl) {
@@ -1180,11 +1296,45 @@ export class LibraryDatabase {
       } else if (playlistId) {
         this.recordTombstones('playlist', [`id:${playlistId}`], now);
       }
+
+      // Also permanently remove soft-deleted tracks exclusive to this playlist while preserving their sync tombstones
+      const exclusiveDeletedRows = this.db
+        .prepare(
+          `SELECT DISTINCT t.*
+           FROM playlist_items pi
+           JOIN tracks t ON t.track_id = pi.track_id
+           WHERE pi.playlist_id = ?
+             AND t.deleted_at IS NOT NULL
+             AND NOT EXISTS (
+               SELECT 1
+               FROM playlist_items pi2
+               WHERE pi2.track_id = t.track_id
+                 AND pi2.playlist_id != ?
+             )`
+        )
+        .all(playlistId, playlistId) as unknown as TrackRow[];
+
+      const delQueue = this.db.prepare('DELETE FROM queue_items WHERE track_id = ?');
+      const delTrack = this.db.prepare('DELETE FROM tracks WHERE track_id = ?');
+      for (const row of exclusiveDeletedRows) {
+        const tr = this.mapTrackRow(row);
+        this.recordTombstones('track', this.buildTrackTombstoneKeys(tr), tr.deletedAt || now);
+        const qRes = delQueue.run(tr.trackId);
+        queueRemoved += Number(qRes.changes ?? 0);
+        delTrack.run(tr.trackId);
+      }
+
       this.db.prepare('DELETE FROM playlists WHERE playlist_id = ?').run(playlistId);
+      if (queueRemoved > 0) {
+        this.renumberQueue();
+      }
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
+    }
+    if (queueRemoved > 0) {
+      this.bumpQueueEpoch();
     }
   }
 

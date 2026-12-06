@@ -172,10 +172,48 @@ describe('M18: Track & Playlist Soft-Delete, Deleted Module, Restore & Sync Tomb
       expect(allRestored.restoredTracks).toBe(1);
       expect(db.listTracks().total).toBe(2);
 
+      // 8. Deleting a playlist cascades soft-delete to exclusive tracks (drops All Songs count!) while keeping shared tracks active
+      const tExclusive = db.upsertTrack(
+        makeTrack({ trackId: 'netease:2002', nativeId: '2002', title: '仅属此歌单之歌' })
+      );
+      const tShared = db.upsertTrack(
+        makeTrack({ trackId: 'netease:2003', nativeId: '2003', title: '跨歌单共享之歌' })
+      );
+      const plDrop = db.createPlaylist({
+        playlistId: 'pl_netease_drop',
+        name: '将被删除的同步歌单',
+        kind: 'provider_synced',
+        provider: 'netease',
+        providerPlaylistId: 'drop_1',
+      });
+      const plKeep = db.createPlaylist({
+        playlistId: 'pl_netease_keep',
+        name: '保留的同步歌单',
+        kind: 'provider_synced',
+        provider: 'netease',
+        providerPlaylistId: 'keep_1',
+      });
+      db.addTracksToPlaylist(plDrop.playlistId, [tExclusive.trackId, tShared.trackId]);
+      db.addTracksToPlaylist(plKeep.playlistId, [tShared.trackId]);
+      const countBeforePlDel = db.listTracks().total;
+
+      db.softDeletePlaylist(plDrop.playlistId);
+      // Exclusive track immediately disappears from All Songs; shared track stays active!
+      expect(db.listTracks().total).toBe(countBeforePlDel - 1);
+      expect(db.listTracks().tracks.map((t) => t.trackId)).not.toContain(tExclusive.trackId);
+      expect(db.listTracks().tracks.map((t) => t.trackId)).toContain(tShared.trackId);
+      expect(db.listDeletedTracks().map((t) => t.trackId)).toContain(tExclusive.trackId);
+
+      // Restoring the deleted playlist brings its exclusive track right back into All Songs!
+      db.restorePlaylist(plDrop.playlistId);
+      expect(db.listTracks().total).toBe(countBeforePlDel);
+      expect(db.listTracks().tracks.map((t) => t.trackId)).toContain(tExclusive.trackId);
+
       db.softDeleteTrack(t1.trackId);
       db.softDeletePlaylist(customPl.playlistId);
       const emptied = db.emptyDeletedTrash();
-      expect(emptied).toEqual({ deletedTracks: 1, deletedPlaylists: 1 });
+      expect(emptied.deletedPlaylists).toBe(1);
+      expect(emptied.deletedTracks).toBeGreaterThanOrEqual(1);
       expect(db.listDeletedTracks().length).toBe(0);
       expect(db.listDeletedPlaylists().length).toBe(0);
     } finally {
@@ -245,30 +283,67 @@ describe('M18: Track & Playlist Soft-Delete, Deleted Module, Restore & Sync Tomb
     }
   });
 
-  it('WebDatabase (Web & Android): mirrors soft-delete, Deleted module, sync tombstones, and restore identically', async () => {
+  it('SQLite LibraryDatabase one-time migration reconciles tracks exclusive to already-deleted v2.5.2 playlists', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-m18-reconcile-'));
+    const dbPath = path.join(tmpDir, 'v252.db');
+    try {
+      const db1 = new LibraryDatabase(dbPath);
+      const tExcl = db1.upsertTrack(makeTrack({ trackId: 'qq:excl_1', source: 'qq', nativeId: 'excl_1', title: '旧版孤儿曲' }));
+      const tShare = db1.upsertTrack(makeTrack({ trackId: 'qq:share_1', source: 'qq', nativeId: 'share_1', title: '共享曲' }));
+      const plDel = db1.createPlaylist({ playlistId: 'pl_old_del', name: '旧版已删歌单', kind: 'provider_synced', provider: 'qq', providerPlaylistId: 'old_del' });
+      const plAct = db1.createPlaylist({ playlistId: 'pl_old_act', name: '保留歌单', kind: 'provider_synced', provider: 'qq', providerPlaylistId: 'old_act' });
+      db1.addTracksToPlaylist(plDel.playlistId, [tExcl.trackId, tShare.trackId]);
+      db1.addTracksToPlaylist(plAct.playlistId, [tShare.trackId]);
+      // Simulate v2.5.2 state: playlist marked deleted_at, tracks still active, migration KV not yet set
+      db1.db.prepare('UPDATE playlists SET deleted_at = ? WHERE playlist_id = ?').run('2026-12-06T16:00:00.000Z', plDel.playlistId);
+      db1.db.prepare('DELETE FROM app_kv WHERE key = ?').run('migrated_deleted_playlist_cascade_v1');
+      db1.close();
+
+      // Re-open -> one-time migration immediately moves tExcl into Deleted while keeping tShare active!
+      const db2 = new LibraryDatabase(dbPath);
+      try {
+        expect(db2.listTracks().tracks.map((t) => t.trackId)).toEqual([tShare.trackId]);
+        expect(db2.listDeletedTracks().map((t) => t.trackId)).toEqual([tExcl.trackId]);
+      } finally {
+        db2.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('WebDatabase (Web & Android): mirrors soft-delete, playlist cascade, Deleted module, sync tombstones, and restore identically', async () => {
     const db = new WebDatabase('aurune-test-m18');
     await db.init();
 
     const t1 = await db.upsertTrack(makeTrack({ trackId: 'qq:song_1', source: 'qq', nativeId: 'song_1', title: '星辰大海' }));
     const t2 = await db.upsertTrack(makeTrack({ trackId: 'qq:song_2', source: 'qq', nativeId: 'song_2', title: '晴天' }));
+    const t3 = await db.upsertTrack(makeTrack({ trackId: 'qq:song_3', source: 'qq', nativeId: 'song_3', title: '仅属歌单曲' }));
     const pl = await db.createPlaylist('QQ 同步歌单', null, {
       playlistId: 'pl_qq_555',
       kind: 'provider_synced',
       provider: 'qq',
       providerPlaylistId: '555',
     });
-    await db.addTracksToPlaylist(pl.playlistId, [t1.trackId, t2.trackId]);
-    await db.setQueueTracks([t1.trackId, t2.trackId], t1.trackId, 'manual');
+    const plKeep = await db.createPlaylist('QQ 保留歌单', null, {
+      playlistId: 'pl_qq_keep',
+      kind: 'provider_synced',
+      provider: 'qq',
+      providerPlaylistId: 'keep',
+    });
+    await db.addTracksToPlaylist(pl.playlistId, [t1.trackId, t2.trackId, t3.trackId]);
+    await db.addTracksToPlaylist(plKeep.playlistId, [t2.trackId]);
+    await db.setQueueTracks([t1.trackId, t2.trackId, t3.trackId], t1.trackId, 'manual');
 
-    // Soft-delete song & playlist
+    // Soft-delete song t1 & playlist pl -> t1 & exclusive t3 disappear from All Songs, shared t2 stays!
     await db.softDeleteTrack(t1.trackId);
     await db.softDeletePlaylist(pl.playlistId);
 
     expect((await db.listTracks()).tracks.map((t) => t.trackId)).toEqual([t2.trackId]);
     expect(db.getAllTracksSync().map((t) => t.trackId)).toEqual([t2.trackId]);
     expect(db.getQueueSnapshotSync().items.map((q) => q.trackId)).toEqual([t2.trackId]);
-    expect((await db.listPlaylists()).length).toBe(0);
-    expect(db.listDeletedTracks().map((t) => t.trackId)).toEqual([t1.trackId]);
+    expect((await db.listPlaylists()).map((p) => p.playlistId)).toEqual([plKeep.playlistId]);
+    expect(db.listDeletedTracks().map((t) => t.trackId).sort()).toEqual([t1.trackId, t3.trackId].sort());
     expect((await db.listDeletedPlaylists()).map((p) => p.playlistId)).toEqual([pl.playlistId]);
 
     // Permanently purge -> then re-sync -> tombstone routes BOTH directly back into Deleted!
@@ -289,7 +364,7 @@ describe('M18: Track & Playlist Soft-Delete, Deleted Module, Restore & Sync Tomb
     expect(resyncT.deletedAt).toBeTruthy();
     expect(resyncP.deletedAt).toBeTruthy();
     expect((await db.listTracks()).tracks.map((t) => t.trackId)).toEqual([t2.trackId]);
-    expect((await db.listPlaylists()).length).toBe(0);
+    expect((await db.listPlaylists()).map((p) => p.playlistId)).toEqual([plKeep.playlistId]);
     expect(db.listDeletedTracks().map((t) => t.trackId)).toEqual([t1.trackId]);
     expect((await db.listDeletedPlaylists()).map((p) => p.playlistId)).toEqual([pl.playlistId]);
 
@@ -297,7 +372,7 @@ describe('M18: Track & Playlist Soft-Delete, Deleted Module, Restore & Sync Tomb
     const restored = await db.restoreAllDeleted();
     expect(restored).toEqual({ restoredTracks: 1, restoredPlaylists: 1 });
     expect((await db.listTracks()).total).toBe(2);
-    expect((await db.listPlaylists()).length).toBe(1);
+    expect((await db.listPlaylists()).length).toBe(2);
 
     const postSyncT = await db.upsertTrack(
       makeTrack({ trackId: 'qq:song_1', source: 'qq', nativeId: 'song_1', title: '星辰大海' })

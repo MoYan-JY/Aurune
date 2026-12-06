@@ -28,6 +28,7 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
 }) => {
   const queueItems = usePlayerStore((s) => s.queueItems);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const playing = usePlayerStore((s) => s.playing);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const activeLyricIndex = usePlayerStore((s) => s.activeLyricIndex);
@@ -45,6 +46,7 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
   const [layoutMode, setLayoutMode] = useState<'grid' | 'bento'>(latticeCfg?.layoutMode ?? 'bento');
   const [inlineHeroLyrics, setInlineHeroLyrics] = useState<boolean>(latticeCfg?.inlineHeroLyrics ?? true);
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
+  const [failedCoverIds, setFailedCoverIds] = useState<Record<string, boolean>>({});
   const [pulseTrackId, setPulseTrackId] = useState<string | null>(null);
   const [containerWidth, setContainerWidth] = useState<number>(920);
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_RENDER_BATCH);
@@ -52,7 +54,16 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
   const autoFocus = latticeCfg?.autoFocusOnTrackChange ?? true;
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const cardRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const resolvedCoverIdsRef = useRef<Set<string>>(new Set());
+  const resolvedCoverKeyRef = useRef<Map<string, string>>(new Map());
+  const inFlightCoverRef = useRef<Set<string>>(new Set());
+  const unmountedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     const el = scrollContainerRef.current;
@@ -72,21 +83,39 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
   }, [visible]);
 
   useEffect(() => {
+    if (playlists.length === 0) {
+      if (selectedPlaylistId) setSelectedPlaylistId('');
+      setPlaylistTracks([]);
+      return;
+    }
+    if (!selectedPlaylistId || !playlists.some((p) => p.playlistId === selectedPlaylistId)) {
+      setSelectedPlaylistId(playlists[0].playlistId);
+      return;
+    }
     if (source === 'playlist' && selectedPlaylistId) {
       void window.meloharbor.playlistGetTracks(selectedPlaylistId).then(setPlaylistTracks);
     }
   }, [source, selectedPlaylistId, playlists]);
 
+  const allTracksById = useMemo(() => {
+    const map = new Map<string, Track>();
+    for (const t of allTracks) map.set(t.trackId, t);
+    return map;
+  }, [allTracks]);
+
   const wallTracks = useMemo<Track[]>(() => {
     if (source === 'queue') {
-      const fromQ = queueItems.map((q) => q.track).filter((t): t is Track => Boolean(t));
+      const fromQ = queueItems
+        .map((q) => (q.track ? (allTracksById.get(q.track.trackId) ?? q.track) : null))
+        .filter((t): t is Track => Boolean(t));
       return fromQ.length > 0 ? fromQ : allTracks;
     }
     if (source === 'playlist') {
-      return playlistTracks.length > 0 ? playlistTracks : allTracks;
+      const hydrated = playlistTracks.map((t) => allTracksById.get(t.trackId) ?? t);
+      return hydrated.length > 0 ? hydrated : allTracks;
     }
     return allTracks;
-  }, [source, queueItems, playlistTracks, allTracks]);
+  }, [source, queueItems, playlistTracks, allTracks, allTracksById]);
 
   // Reset visible batch cleanly when switching source
   useEffect(() => {
@@ -100,41 +129,110 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
     [wallTracks, visibleLimit]
   );
 
-  // Incrementally resolve local cover URLs for visible tiles (supports 1,294+ tracks smoothly!)
+  // Immediately hydrate currently playing track's already-verified cover URL
   useEffect(() => {
-    let cancelled = false;
-    const pending = visibleTracks.filter(
-      (t) => Boolean(t.coverCacheKey) && !resolvedCoverIdsRef.current.has(t.trackId)
-    );
+    if (currentTrack && currentCoverUrl) {
+      setCoverUrls((prev) =>
+        prev[currentTrack.trackId] === currentCoverUrl
+          ? prev
+          : { ...prev, [currentTrack.trackId]: currentCoverUrl }
+      );
+      setFailedCoverIds((prev) => {
+        if (!prev[currentTrack.trackId]) return prev;
+        const next = { ...prev };
+        delete next[currentTrack.trackId];
+        return next;
+      });
+    }
+  }, [currentTrack?.trackId, currentCoverUrl]);
+
+  // Incrementally resolve local & remote cover URLs for visible tiles WITHOUT race-condition cancellation drops!
+  useEffect(() => {
+    const pending: Array<{ track: Track; coverKey: string }> = [];
+    for (const t of visibleTracks) {
+      const remoteMetaUrl =
+        typeof t.providerMeta?.remoteCoverUrl === 'string' && /^https?:\/\//i.test(t.providerMeta.remoteCoverUrl)
+          ? t.providerMeta.remoteCoverUrl
+          : '';
+      const coverKey = t.coverCacheKey || remoteMetaUrl || '__ensure__';
+      if (resolvedCoverKeyRef.current.get(t.trackId) === coverKey) continue;
+      if (inFlightCoverRef.current.has(t.trackId)) continue;
+      pending.push({ track: t, coverKey });
+    }
     if (pending.length === 0) return;
+
+    const batch = pending;
+    for (const item of batch) {
+      inFlightCoverRef.current.add(item.track.trackId);
+    }
+
+    const normalizeUrl = (raw: string): string =>
+      raw.replace(/^http:\/\/(?!127\.0\.0\.1(?::|\/)|localhost(?::|\/))/i, 'https://');
 
     const resolve = async () => {
       const batchUpdates: Record<string, string> = {};
-      await Promise.all(
-        pending.slice(0, 120).map(async (t) => {
-          resolvedCoverIdsRef.current.add(t.trackId);
-          if (!t.coverCacheKey) return;
+      let cursor = 0;
+      const workerCount = Math.min(8, batch.length);
+
+      const worker = async () => {
+        while (cursor < batch.length && !unmountedRef.current) {
+          const item = batch[cursor++];
+          const t = item.track;
           try {
-            const url = await window.meloharbor.toLocalMediaUrl(t.coverCacheKey);
-            if (url) {
-              batchUpdates[t.trackId] = url.replace(
-                /^http:\/\/(?!127\.0\.0\.1(?::|\/)|localhost(?::|\/))/i,
-                'https://'
-              );
+            let candidateKey = t.coverCacheKey || '';
+            if (!candidateKey && typeof t.providerMeta?.remoteCoverUrl === 'string') {
+              candidateKey = t.providerMeta.remoteCoverUrl;
             }
+            if (!candidateKey) {
+              try {
+                const ensured = await window.meloharbor.libraryEnsureTrackCover(t.trackId);
+                if (ensured?.coverCacheKey) candidateKey = ensured.coverCacheKey;
+              } catch {
+                // non-fatal
+              }
+            }
+            let resolvedUrl = '';
+            if (candidateKey) {
+              if (/^https?:\/\//i.test(candidateKey) || candidateKey.startsWith('data:') || candidateKey.startsWith('blob:')) {
+                resolvedUrl = normalizeUrl(candidateKey);
+              } else {
+                const url = await window.meloharbor.toLocalMediaUrl(candidateKey);
+                if (url) resolvedUrl = normalizeUrl(url);
+              }
+            }
+            if (!resolvedUrl && typeof t.providerMeta?.remoteCoverUrl === 'string' && /^https?:\/\//i.test(t.providerMeta.remoteCoverUrl)) {
+              resolvedUrl = normalizeUrl(t.providerMeta.remoteCoverUrl);
+            }
+            if (resolvedUrl) {
+              batchUpdates[t.trackId] = resolvedUrl;
+            }
+            resolvedCoverKeyRef.current.set(t.trackId, item.coverKey);
           } catch {
-            // ignore
+            // Allow retry on next render if transient IPC error
+          } finally {
+            inFlightCoverRef.current.delete(t.trackId);
           }
-        })
-      );
-      if (!cancelled && Object.keys(batchUpdates).length > 0) {
+        }
+      };
+
+      await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+      if (!unmountedRef.current && Object.keys(batchUpdates).length > 0) {
         setCoverUrls((prev) => ({ ...prev, ...batchUpdates }));
+        setFailedCoverIds((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const tid of Object.keys(batchUpdates)) {
+            if (next[tid]) {
+              delete next[tid];
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
       }
     };
     void resolve();
-    return () => {
-      cancelled = true;
-    };
   }, [visibleTracks]);
 
   const locateCurrentSong = (silent = false) => {
@@ -372,7 +470,9 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
           {visibleTracks.map((tr, idx) => {
             const isCurrent = currentTrack?.trackId === tr.trackId;
             const isPulsing = pulseTrackId === tr.trackId;
-            const imgUrl = coverUrls[tr.trackId];
+            const imgUrl =
+              (isCurrent && currentCoverUrl ? currentCoverUrl : coverUrls[tr.trackId]) || '';
+            const showImg = Boolean(imgUrl && !failedCoverIds[tr.trackId]);
             const isHero = isBento && isCurrent && cols >= 2;
             const seqLabel = String(idx + 1).padStart(2, '0');
             const heroChars = Array.from(activeLine?.text || tr.title);
@@ -419,12 +519,24 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
                 }}
                 title={`${tr.title} — ${tr.artist}`}
               >
-                {imgUrl ? (
+                {showImg ? (
                   <img
                     src={imgUrl}
                     alt={tr.title}
                     loading="lazy"
                     referrerPolicy="no-referrer"
+                    onError={() => {
+                      const remoteFallback =
+                        typeof tr.providerMeta?.remoteCoverUrl === 'string' &&
+                        /^https?:\/\//i.test(tr.providerMeta.remoteCoverUrl)
+                          ? tr.providerMeta.remoteCoverUrl.replace(/^http:\/\//i, 'https://')
+                          : '';
+                      if (remoteFallback && imgUrl !== remoteFallback) {
+                        setCoverUrls((prev) => ({ ...prev, [tr.trackId]: remoteFallback }));
+                      } else {
+                        setFailedCoverIds((prev) => ({ ...prev, [tr.trackId]: true }));
+                      }
+                    }}
                     style={{
                       width: '100%',
                       height: '100%',

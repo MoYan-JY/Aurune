@@ -976,10 +976,19 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'playlist:delete':
       db.softDeletePlaylist(String(params.playlistId));
       emitEvent('library:changed', {});
+      emitEvent('queue:changed', db.getQueueSnapshot());
       return true;
 
     case 'playlist:restore': {
       const restored = db.restorePlaylist(String(params.playlistId));
+      if (restored) {
+        const restoredTracks = db.getPlaylistTracks(restored.playlistId);
+        searchIndex.indexTracks(restoredTracks);
+        await allowPathsInProtocol([
+          ...restoredTracks.map((t) => t.filePath),
+          ...restoredTracks.map((t) => t.coverCacheKey),
+        ]);
+      }
       emitEvent('library:changed', { restoredPlaylist: restored?.playlistId ?? null });
       return restored;
     }
@@ -987,6 +996,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'playlist:permanentlyDelete':
       db.permanentlyDeletePlaylist(String(params.playlistId));
       emitEvent('library:changed', {});
+      emitEvent('queue:changed', db.getQueueSnapshot());
       return true;
 
     case 'trash:restoreAll': {
