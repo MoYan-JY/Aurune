@@ -9,6 +9,7 @@
 [![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v2.5.0-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
 [![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v1.2.0-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
 [![Web PWA](https://img.shields.io/badge/Web%20%2F%20SingleHTML-Beta%20v2.5.0-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
+[![蓝奏云高速下载](https://img.shields.io/badge/%E5%9B%BD%E5%86%85%E9%AB%98%E9%80%9F%E4%B8%8B%E8%BD%BD-%E8%93%9D%E5%A5%8F%E4%BA%91%20%7C%20%E5%AF%86%E7%A0%81%20Aurune-16a34a?style=flat-square)](https://moyan-jy.lanzoul.com/b01jtlz4qh)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/MoYan-JY/Aurune/total?label=Downloads&color=10b981&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases)
 
@@ -294,7 +295,25 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**（严禁�
 
 ## 📦 七、下载、安装与四层国内镜像高速更新
 
-前往 **[GitHub Releases 最新正式发布页](https://github.com/MoYan-JY/Aurune/releases/latest)** 下载对应平台版本，或直接访问 **[Aurune 网页在线版](https://moyan-jy.github.io/Aurune/)**。
+- **国内高速下载（推荐，蓝奏云免限速直下）**：**[点击进入蓝奏云下载目录](https://moyan-jy.lanzoul.com/b01jtlz4qh)** · 提取密码：**`Aurune`**
+- **官方开源发布页（全球线路 + 完整校验文件）**：**[GitHub Releases 最新正式发布页](https://github.com/MoYan-JY/Aurune/releases/latest)**
+- **网页端免安装体验**：**[Aurune 网页在线版 (GitHub Pages)](https://moyan-jy.github.io/Aurune/)**
+
+<table>
+  <tr>
+    <td width="76%">
+      <b>🚀 国内蓝奏云高速分流通道</b><br /><br />
+      • 下载地址：<a href="https://moyan-jy.lanzoul.com/b01jtlz4qh">https://moyan-jy.lanzoul.com/b01jtlz4qh</a><br />
+      • 提取密码：<code>Aurune</code><br />
+      • 适用范围：Windows 桌面版、Android 手机/平板 APK、离线单文件 HTML 等最新安装包，国内宽带与手机流量免登录满速下载；手机可直接扫描右侧二维码直达。
+    </td>
+    <td align="center" width="24%">
+      <img src="docs/assets/readme/lanzou-download-qr.png" alt="蓝奏云国内高速下载二维码（密码 Aurune）" width="136" />
+      <br />
+      <sub><b>扫码直达蓝奏云</b><br />密码：<code>Aurune</code></sub>
+    </td>
+  </tr>
+</table>
 
 ### 7.1 三端分发形态一览
 
