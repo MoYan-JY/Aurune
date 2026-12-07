@@ -76,11 +76,11 @@
 
   <!-- Subtitle -->
   <text x="600" y="228" text-anchor="middle" fill="#dfd7c7" fill-opacity="0.92" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="400" letter-spacing="2.4">
-    AAE-2 旗舰声学引擎 · 107 套沉浸舞台 · 全平台无损音乐播放器
+    AAE-2 旗舰声学引擎 · Liquid Glass 4.0 · 开放 Mod 框架 v2
   </text>
 
-  <!-- Studio Tagline -->
+  <!-- Tagline -->
   <text x="600" y="262" text-anchor="middle" fill="#c9b488" fill-opacity="0.65" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" letter-spacing="1.6">
-    OPEN SOURCE GPL-3.0  ·  WINDOWS · ANDROID · WEB  ·  青岛萬视工坊传媒工作室
+    OPEN SOURCE GPL-3.0  ·  WINDOWS · ANDROID · WEB  ·  AURUNE MOD SDK v2.0
   </text>
 </svg>
