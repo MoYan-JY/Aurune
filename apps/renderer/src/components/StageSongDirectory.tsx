@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -243,7 +242,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
     <div
       data-stage-ui="true"
       data-testid={expanded ? 'stage-song-directory' : 'stage-directory-rail'}
-      className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+      className={`mh-liquid-surface mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
       onWheel={(e) => e.stopPropagation()}
       style={{
         position: 'absolute',
@@ -256,11 +255,6 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
         pointerEvents: 'auto',
         display: 'flex',
         overflow: 'hidden',
-        background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.38))',
-        backdropFilter: 'blur(6px) saturate(135%)',
-        WebkitBackdropFilter: 'blur(6px) saturate(135%)',
-        border: '1px solid rgba(var(--mh-accent-rgb), 0.30)',
-        boxShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), 0 12px 28px rgba(0,0,0,0.36)',
         transition:
           'width 340ms cubic-bezier(0.22, 1, 0.36, 1), height 380ms cubic-bezier(0.22, 1, 0.36, 1), top 380ms cubic-bezier(0.22, 1, 0.36, 1), border-radius 320ms ease',
       }}

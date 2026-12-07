@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef } from 'react';
+import { resolveLyricFontCss } from '@meloharbor/shared';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { beatClockPublisher } from '../../audio/playbackClock';
 import {
@@ -67,7 +67,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = qualityTier === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2) : 1.3;
+    const dpr = Math.min(window.devicePixelRatio || 1, qualityTier === 'ultra' ? 1.5 : 1.25);
     const resize = () => {
       const parent = canvas.parentElement;
       const w = Math.max(260, parent?.clientWidth || window.innerWidth);
@@ -84,7 +84,8 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
     let prevIdx = -999;
     let turnProgress = 1;
     const startTs = performance.now();
-    const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
+    // Cap 2D editorial canvas to ~45fps (eco 25fps) to eliminate main-thread / GPU contention with WebAudio!
+    const minFrameMs = qualityTier === 'eco' ? 40.0 : 22.0;
 
     const renderStep = (elapsed: number, dt: number) => {
       const p = propsRef.current;
@@ -153,22 +154,37 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       const padTop = surface === 'main' ? Math.max(78, vh * 0.115) : Math.max(24, vh * 0.08);
       const padBottom = surface === 'main' ? Math.max(158, vh * 0.22) : Math.max(32, vh * 0.11);
       const frameH = Math.max(120, vh - padTop - padBottom);
-      ctx.strokeStyle = hexToRgba(p.themeAccent, 0.16 + chorusEnergy * 0.16);
+      ctx.save();
+      if (p.transparentBg) {
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.36)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(padX, padTop + 1, vw - padX * 2, frameH);
+      }
+      ctx.strokeStyle = hexToRgba(p.themeAccent, (p.transparentBg ? 0.30 : 0.16) + chorusEnergy * 0.16);
       ctx.lineWidth = 1;
       ctx.strokeRect(padX, padTop, vw - padX * 2, frameH);
+      ctx.restore();
 
-      // Subtle vertical rule + animated tide sine wave across lower band
+      // Subtle vertical rule + animated tide sine wave across lower band (zero expensive shadowBlur!)
+      ctx.save();
       ctx.beginPath();
       const waveY = padTop + frameH - 22;
       const waveAmp = (4 + audio.bass * 12 + chorusEnergy * 8) * (p.tuning.intensity ?? 1);
-      for (let x = padX + 16; x <= vw - padX - 16; x += 12) {
+      for (let x = padX + 16; x <= vw - padX - 16; x += 14) {
         const phase = (x / vw) * 10 + elapsed * 1.4 * Math.max(0.2, p.motion * (p.tuning.speed ?? 1));
         const y = waveY + Math.sin(phase) * waveAmp;
         if (x === padX + 16) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
-      ctx.strokeStyle = hexToRgba(p.themeAccent, 0.34 + chorusEnergy * 0.32);
+      if (p.transparentBg) {
+        ctx.strokeStyle = 'rgba(0, 0, 0, 0.48)';
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+      }
+      ctx.strokeStyle = hexToRgba(p.themeAccent, (p.transparentBg ? 0.52 : 0.34) + chorusEnergy * 0.32);
+      ctx.lineWidth = 1.2;
       ctx.stroke();
+      ctx.restore();
 
       if (!p.showLyrics) {
         ctx.restore();
@@ -183,40 +199,78 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       const trackTitle = p.overrideTrack?.title || st.currentTrack?.title || '潮汐诗稿';
       const trackArtist = p.overrideTrack?.artist || st.currentTrack?.artist || 'Aurune';
       const mainText = activeLine?.text || trackTitle;
+      const customFontId = st.settings.visual.lyricFontFamily || 'system_sans';
+      const lyricFontFamily =
+        customFontId === 'system_sans'
+          ? '"Songti SC", "Noto Serif SC", "PingFang SC", serif'
+          : resolveLyricFontCss(customFontId);
 
-      // Top colophon header inside publication frame
+      // Top colophon header inside publication frame (0-cost crisp offset shadow instead of software Gaussian blur!)
+      ctx.save();
       ctx.font = '600 11px "Inter", "PingFang SC", sans-serif';
-      ctx.fillStyle = hexToRgba(p.themeAccent, 0.78);
-      ctx.textAlign = 'left';
       const pageNum =
         timeline.lines.length > 0 && timeline.activeIdx >= 0
           ? `FOLIO ${String(timeline.activeIdx + 1).padStart(2, '0')} / ${String(timeline.lines.length).padStart(2, '0')}`
           : 'FOLIO 01';
-      ctx.fillText(`${pageNum}   ·   TIDE EDITORIAL`, padX + 18, padTop + 24);
-
-      ctx.textAlign = 'right';
+      const leftHeader = `${pageNum}   ·   TIDE EDITORIAL`;
       const chorusBadge = wantChorus ? '  ◆ CHORUS' : '';
-      ctx.fillText(`${trackTitle} — ${trackArtist}${chorusBadge}`, vw - padX - 18, padTop + 24);
+      const rightHeader = `${trackTitle} — ${trackArtist}${chorusBadge}`;
 
-      // Oversized hollow stroke watermark glyph behind main verse
-      const centerFrameY = padTop + frameH * 0.48;
-      const echoGlyph = mainText.slice(0, 4);
-      const echoPx = Math.round(Math.min(vw * 0.21, frameH * 0.56));
-      ctx.save();
-      ctx.font = `800 ${echoPx}px "Songti SC", "PingFang SC", serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.strokeStyle = hexToRgba(p.themeAccent, (0.09 + chorusEnergy * 0.1) * (p.tuning.glow ?? 1));
-      ctx.lineWidth = 1.5;
-      const driftX = Math.sin(elapsed * 0.35 * Math.max(0.2, p.motion)) * 18;
-      ctx.strokeText(echoGlyph, vw * 0.52 + driftX, centerFrameY);
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+      ctx.textAlign = 'left';
+      ctx.fillText(leftHeader, padX + 18, padTop + 25.5);
+      ctx.textAlign = 'right';
+      ctx.fillText(rightHeader, vw - padX - 18, padTop + 25.5);
+
+      ctx.fillStyle = hexToRgba(p.themeAccent, p.transparentBg ? 0.92 : 0.78);
+      ctx.textAlign = 'left';
+      ctx.fillText(leftHeader, padX + 18, padTop + 24);
+      ctx.textAlign = 'right';
+      ctx.fillText(rightHeader, vw - padX - 18, padTop + 24);
       ctx.restore();
+
+      // Oversized hollow stroke watermark glyph behind main verse —
+      // Supports both current high-contrast dark-backed outline (`contrast_outline`) & original airy hairline (`classic_subtle`) or `hidden`!
+      const centerFrameY = padTop + frameH * 0.48;
+      const watermarkStyle = st.settings.visual.editorialWatermarkStyle || 'contrast_outline';
+      if (watermarkStyle !== 'hidden') {
+        const echoGlyph = mainText.slice(0, 4);
+        const echoPx = Math.round(Math.min(vw * 0.21, frameH * 0.56));
+        const driftX = Math.sin(elapsed * 0.35 * Math.max(0.2, p.motion)) * 18;
+        ctx.save();
+        ctx.font = `800 ${echoPx}px ${lyricFontFamily}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineJoin = 'round';
+        ctx.shadowBlur = 0;
+        if (watermarkStyle === 'classic_subtle') {
+          // Original minimalist single-pass gossamer hairline outline
+          ctx.strokeStyle = hexToRgba(
+            p.themeAccent,
+            Math.min(0.42, ((p.transparentBg ? 0.16 : 0.085) + chorusEnergy * 0.08) * (p.tuning.glow ?? 1))
+          );
+          ctx.lineWidth = 1.4;
+          ctx.strokeText(echoGlyph, vw * 0.52 + driftX, centerFrameY);
+        } else {
+          // Current high-contrast dual-pass dark contour + crisp luminous theme outline (legible over bright photos)
+          ctx.strokeStyle = p.transparentBg ? 'rgba(0, 0, 0, 0.44)' : 'rgba(0, 0, 0, 0.26)';
+          ctx.lineWidth = p.transparentBg ? 4.4 : 2.6;
+          ctx.strokeText(echoGlyph, vw * 0.52 + driftX, centerFrameY + 2.5);
+          ctx.strokeStyle = hexToRgba(
+            p.themeAccent,
+            Math.min(0.68, ((p.transparentBg ? 0.36 : 0.16) + chorusEnergy * 0.14) * (p.tuning.glow ?? 1))
+          );
+          ctx.lineWidth = p.transparentBg ? 1.9 : 1.5;
+          ctx.strokeText(echoGlyph, vw * 0.52 + driftX, centerFrameY);
+        }
+        ctx.restore();
+      }
 
       // Main balanced poetic typography with horizontal page-turn wipe
       const fontPx = Math.round(
         Math.max(24, Math.min(128, (st.settings.visual.lyricSize || 62) * 1.08 * (p.tuning.fontScale ?? 1)))
       );
-      const mainFont = `700 ${fontPx}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+      const mainFont = `700 ${fontPx}px ${lyricFontFamily}`;
       const maxTextW = Math.max(220, vw - padX * 2 - 96);
       const linesWrapped = wrapPoeticLines(mainText, maxTextW, mainFont, fontPx, 3);
 
@@ -230,41 +284,61 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       ctx.font = mainFont;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.shadowColor = hexToRgba(p.themeAccent, (0.28 + chorusEnergy * 0.42) * (p.tuning.glow ?? 1));
-      ctx.shadowBlur = (14 + chorusEnergy * 24) * (p.tuning.glow ?? 1);
-      ctx.fillStyle = '#faf7f0';
+      ctx.shadowBlur = 0;
 
       const lineH = fontPx * 1.36;
       const startY = centerFrameY - ((linesWrapped.length - 1) * lineH) / 2;
       const leftOrigin = padX + 44 + (1 - ease) * 26;
+
+      // Zero-cost layered black drop shadow underneath main lyric (crisp & zero GPU blur stall!)
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.34)';
+      linesWrapped.forEach((seg, idx) => {
+        ctx.fillText(seg, leftOrigin + 1, startY + idx * lineH + 5);
+      });
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.68)';
+      linesWrapped.forEach((seg, idx) => {
+        ctx.fillText(seg, leftOrigin, startY + idx * lineH + 2.5);
+      });
+
+      // Crisp warm-ivory foreground pass
+      ctx.fillStyle = '#faf7f0';
       linesWrapped.forEach((seg, idx) => {
         ctx.fillText(seg, leftOrigin, startY + idx * lineH);
       });
 
-      // Accent seal dot beside active poem
+      // Accent seal bar beside active poem (with 0-cost offset dark backing)
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.65)';
+      ctx.fillRect(padX + 22, startY - fontPx * 0.38 + 2, 5, linesWrapped.length * lineH * 0.72);
       ctx.fillStyle = p.themeAccent;
       ctx.fillRect(padX + 22, startY - fontPx * 0.38, 4, linesWrapped.length * lineH * 0.72);
 
       // Bilingual translation (strictly anchored below the last wrapped line so it NEVER overlaps!)
       if (st.settings.visual.showTranslation && activeLine?.translation) {
-        ctx.shadowBlur = 0;
+        ctx.save();
         const transPx = Math.max(14, Math.round(fontPx * 0.34));
-        ctx.font = `400 ${transPx}px "Inter", "PingFang SC", sans-serif`;
-        ctx.fillStyle = hexToRgba(p.themeAccent, 0.88);
+        ctx.font = `500 ${transPx}px ${lyricFontFamily}`;
         const lastLineBottomY = startY + (linesWrapped.length - 1) * lineH + fontPx * 0.56;
         const maxTransY = waveY - (st.settings.visual.showNextLine && nextLine ? 52 : 24);
         const transY = Math.min(maxTransY, lastLineBottomY + transPx * 0.65 + 14);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.75)';
+        ctx.fillText(activeLine.translation, leftOrigin, transY + 2, maxTextW);
+        ctx.fillStyle = hexToRgba(p.themeAccent, 0.94);
         ctx.fillText(activeLine.translation, leftOrigin, transY, maxTextW);
+        ctx.restore();
       }
 
       ctx.restore();
 
-      // Next line preview quietly anchored cleanly above tide wave inside frame
+      // Next line preview quietly anchored cleanly above tide wave inside frame (0-cost offset black shadow)
       if (st.settings.visual.showNextLine && nextLine) {
-        ctx.font = `400 14px "PingFang SC", sans-serif`;
-        ctx.fillStyle = 'rgba(224, 228, 236, 0.52)';
+        ctx.save();
+        ctx.font = `500 14px ${lyricFontFamily}`;
         ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.78)';
+        ctx.fillText(`NEXT  /  ${nextLine.text}`, padX + 44, waveY - 20.5);
+        ctx.fillStyle = p.transparentBg ? 'rgba(246, 248, 252, 0.86)' : 'rgba(224, 228, 236, 0.62)';
         ctx.fillText(`NEXT  /  ${nextLine.text}`, padX + 44, waveY - 22);
+        ctx.restore();
       }
 
       ctx.restore();
@@ -276,7 +350,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       if (surface === 'video_export') return;
       if (qualityTier === 'still' && lastTs > 0) {
         const stNow = usePlayerStore.getState();
-        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${stNow.settings.visual.editorialWatermarkStyle ?? 'contrast_outline'}|${propsRef.current.themeAccent}`;
         if (sig === lastStillSig) return;
         lastStillSig = sig;
         turnProgress = 1;
@@ -288,7 +362,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       lastTs = now;
       if (qualityTier === 'still') {
         const stNow = usePlayerStore.getState();
-        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${stNow.settings.visual.editorialWatermarkStyle ?? 'contrast_outline'}|${propsRef.current.themeAccent}`;
         turnProgress = 1;
       }
       renderStep((now - startTs) / 1000, dt);

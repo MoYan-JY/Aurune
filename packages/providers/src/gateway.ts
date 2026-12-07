@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import {
   type NavidromeConnectionStatus,
@@ -477,6 +476,7 @@ export class ProviderGateway {
     options?: {
       preferLocalLossless?: boolean;
       crossSourceFallback?: boolean;
+      preferredQuality?: 'max' | 'lossless' | 'high' | 'standard';
       requestKind?: ProviderRequestKind;
       perBatchTimeoutMs?: number;
       totalTimeoutMs?: number;
@@ -564,6 +564,7 @@ export class ProviderGateway {
         artist: track.artist,
         album: track.album,
         durationMs: track.durationMs,
+        preferredQuality: options?.preferredQuality ?? 'max',
       });
       if (res.url && res.playability === 'playable') {
         this.cooldowns.recordSuccess(providerId);

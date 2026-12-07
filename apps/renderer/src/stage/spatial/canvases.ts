@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import * as THREE from 'three';
 import type { LyricLine } from '@meloharbor/shared';
@@ -427,6 +426,7 @@ export function drawEditorialPvCanvas(
     eyebrow: string;
     lyricSize: number;
     accentHex: string;
+    fontFamilyCss?: string;
   }
 ): void {
   const W = canvas.width;
@@ -443,14 +443,17 @@ export function drawEditorialPvCanvas(
   if (params.eyebrow) {
     ctx.font = '500 24px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
     ctx.fillStyle = `rgba(${Math.min(255, ar + 30)}, ${Math.min(255, ag + 30)}, ${Math.min(255, ab + 30)}, 0.84)`;
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-    ctx.shadowBlur = 10;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 2;
     ctx.fillText(params.eyebrow, W / 2, H * 0.17);
+    ctx.shadowOffsetY = 0;
   }
 
   const [partA, partB] = splitEditorialPoeticLine(params.text);
   const hasTwoLines = Boolean(partB);
-  const fontFamily = '"STZhongsong", "Songti SC", "Georgia", "Segoe UI Variable Display", "Microsoft YaHei UI", serif';
+  const fontFamily =
+    params.fontFamilyCss || '"STZhongsong", "Songti SC", "Georgia", "Segoe UI Variable Display", "Microsoft YaHei UI", serif';
   let fontPx = Math.max(58, Math.min(176, Math.round(params.lyricSize * (hasTwoLines ? 1.48 : 1.66))));
   ctx.font = `700 ${fontPx}px ${fontFamily}`;
   const longest = partA.length >= partB.length ? partA : partB;
@@ -460,6 +463,15 @@ export function drawEditorialPvCanvas(
   }
 
   const drawCalligraphy = (lineStr: string, yPos: number, goldenEmph: boolean) => {
+    // Grounded soft black drop shadow underneath for crisp contrast over bright backgrounds
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
+    ctx.shadowBlur = 20;
+    ctx.shadowOffsetY = 5;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillText(lineStr, W / 2, yPos);
+    ctx.restore();
+
     // Soft bloom pass
     ctx.save();
     ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, ${goldenEmph ? 0.88 : 0.65})`;
@@ -469,7 +481,7 @@ export function drawEditorialPvCanvas(
     ctx.fillText(lineStr, W / 2, yPos);
     ctx.restore();
 
-    // Luminous crisp foreground pass
+    // Luminous crisp foreground pass with black contour shadow
     ctx.save();
     const grad = ctx.createLinearGradient(W * 0.22, 0, W * 0.78, 0);
     if (goldenEmph) {
@@ -481,8 +493,9 @@ export function drawEditorialPvCanvas(
       grad.addColorStop(0.6, '#ffffff');
       grad.addColorStop(1, `rgb(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 40)})`);
     }
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.62)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
     ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
     ctx.fillStyle = grad;
     ctx.fillText(lineStr, W / 2, yPos);
     ctx.restore();
@@ -499,16 +512,17 @@ export function drawEditorialPvCanvas(
   // Translation sits directly beneath the original lyric as ONE unified bilingual unit, ABOVE the golden divider
   if (hasTrans && params.translation) {
     let transPx = 36;
-    ctx.font = `500 ${transPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `500 ${transPx}px ${fontFamily}`;
     while (ctx.measureText(params.translation).width > W - 180 && transPx > 24) {
       transPx -= 2;
-      ctx.font = `500 ${transPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+      ctx.font = `500 ${transPx}px ${fontFamily}`;
     }
     const transY = hasTwoLines ? H * 0.64 : H * 0.56;
     ctx.save();
-    ctx.fillStyle = `rgba(${Math.min(255, ar + 64)}, ${Math.min(255, ag + 62)}, ${Math.min(255, ab + 54)}, 0.92)`;
-    ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.42)`;
-    ctx.shadowBlur = 16;
+    ctx.fillStyle = `rgba(${Math.min(255, ar + 64)}, ${Math.min(255, ag + 62)}, ${Math.min(255, ab + 54)}, 0.94)`;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
     ctx.fillText(params.translation, W / 2, transY);
     ctx.restore();
   }
@@ -679,6 +693,7 @@ export function drawLyricSlotCanvas(
     showTranslation: boolean;
     showRomaji: boolean;
     accentHex: string;
+    fontFamilyCss?: string;
     continuousMode?: boolean;
     /** Exact fraction (0.32..0.94) of canvas width visible inside the camera frustum / non-vinyl safe corridor */
     maxTextRatio?: number;
@@ -744,8 +759,10 @@ export function drawLyricSlotCanvas(
     : Math.max(40, Math.min(180, Math.round(params.lyricSize * 1.46)));
   const inactivePx = Math.round(activePx * 0.72);
   let fontSize = useFullStyle ? activePx : inactivePx;
+  const lyricFont =
+    params.fontFamilyCss || '"Segoe UI Variable Display", "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", sans-serif';
   const setMainFont = (px: number) => {
-    ctx.font = `${useFullStyle ? '600' : '400'} ${px}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `${useFullStyle ? '600' : '400'} ${px}px ${lyricFont}`;
   };
   setMainFont(fontSize);
 
@@ -782,18 +799,18 @@ export function drawLyricSlotCanvas(
       : Math.max(20, Math.min(36, Math.round(fontSize * 0.40)))
     : 0;
   if (subText) {
-    ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px ${lyricFont}`;
     while (ctx.measureText(subText).width > maxSubPx && subPx > 16) {
       subPx -= 2;
-      ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+      ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px ${lyricFont}`;
     }
   }
   let romaPx = romaText ? Math.max(20, Math.min(40, Math.round(fontSize * 0.32))) : 0;
   if (romaText) {
-    ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `400 ${romaPx}px ${lyricFont}`;
     while (ctx.measureText(romaText).width > maxSubPx && romaPx > 14) {
       romaPx -= 2;
-      ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+      ctx.font = `400 ${romaPx}px ${lyricFont}`;
     }
   }
   const lineGap = mainLines.length > 1 ? Math.round(fontSize * 0.22) : 0;
@@ -810,11 +827,13 @@ export function drawLyricSlotCanvas(
   const mainBottomY = mainLineYs[mainLineYs.length - 1] + fontSize * 0.5;
 
   if (romaText) {
-    ctx.font = `400 ${romaPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `400 ${romaPx}px ${lyricFont}`;
     ctx.fillStyle = useFullStyle ? `rgba(${ar}, ${ag}, ${ab}, 0.85)` : 'rgba(218, 212, 200, 0.46)';
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.90)';
     ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 3;
     ctx.fillText(romaText, W / 2, blockTopY + romaPx * 0.5, maxSubPx);
+    ctx.shadowOffsetY = 0;
   }
 
   setMainFont(fontSize);
@@ -835,6 +854,15 @@ export function drawLyricSlotCanvas(
       drawMainLines();
     };
 
+    // Pass 0: Grounded subtle black drop shadow underneath so lyrics remain legible on bright custom photos
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.86)';
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 5;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.48)';
+    drawMainLines();
+    ctx.restore();
+
     // Pass 1: Wide ethereal golden bloom halo
     ctx.save();
     ctx.shadowColor = params.isHovered
@@ -853,33 +881,33 @@ export function drawLyricSlotCanvas(
     drawActiveText();
     ctx.restore();
 
-    // Pass 3: Razor-crisp foreground readability over any background
+    // Pass 3: Razor-crisp foreground readability with subtle black contour shadow over any background
     ctx.save();
-    ctx.shadowColor = 'rgba(0, 0, 0, 0.58)';
-    ctx.shadowBlur = 8;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.82)';
+    ctx.shadowBlur = 10;
+    ctx.shadowOffsetY = 3;
     drawActiveText();
     ctx.restore();
   } else {
     ctx.save();
-    ctx.shadowColor = params.isHovered
-      ? `rgba(${ar}, ${ag}, ${ab}, 0.75)`
-      : `rgba(${ar}, ${ag}, ${ab}, 0.28)`;
-    ctx.shadowBlur = params.isHovered ? 24 : 14;
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.85)';
+    ctx.shadowBlur = 14;
+    ctx.shadowOffsetY = 3;
     ctx.fillStyle = params.isHovered
       ? `rgba(${Math.min(255, ar + 45)}, ${Math.min(255, ag + 45)}, ${Math.min(255, ab + 45)}, 0.96)`
-      : 'rgba(242, 236, 224, 0.60)';
+      : 'rgba(242, 236, 224, 0.68)';
     drawMainLines();
     ctx.restore();
   }
 
   let subBottomY = mainBottomY + fontSize * 0.04;
   if (subText) {
-    ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `${useFullStyle ? '500' : '400'} ${subPx}px ${lyricFont}`;
     const subY = Math.min(H - subPx * 0.65 - 10, mainBottomY + gapMainSub + subPx * 0.5);
     subBottomY = subY + subPx * 0.52;
 
     if (useFullStyle) {
-      // Unified golden-ivory bloom so original + translation form ONE cohesive visual unit
+      // Unified golden-ivory bloom + crisp black drop shadow for high-contrast bilingual readability
       ctx.save();
       ctx.shadowColor = `rgba(${ar}, ${ag}, ${ab}, 0.52)`;
       ctx.shadowBlur = 22;
@@ -888,16 +916,18 @@ export function drawLyricSlotCanvas(
       ctx.restore();
 
       ctx.save();
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-      ctx.shadowBlur = 8;
-      ctx.fillStyle = `rgba(${Math.min(255, ar + 74)}, ${Math.min(255, ag + 70)}, ${Math.min(255, ab + 60)}, 0.94)`;
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.88)';
+      ctx.shadowBlur = 11;
+      ctx.shadowOffsetY = 3;
+      ctx.fillStyle = `rgba(${Math.min(255, ar + 74)}, ${Math.min(255, ag + 70)}, ${Math.min(255, ab + 60)}, 0.95)`;
       ctx.fillText(subText, W / 2, subY, maxSubPx);
       ctx.restore();
     } else {
       ctx.save();
-      ctx.fillStyle = 'rgba(224, 218, 206, 0.56)';
-      ctx.shadowColor = 'rgba(0, 0, 0, 0.78)';
-      ctx.shadowBlur = 10;
+      ctx.fillStyle = 'rgba(224, 218, 206, 0.62)';
+      ctx.shadowColor = 'rgba(0, 0, 0, 0.86)';
+      ctx.shadowBlur = 11;
+      ctx.shadowOffsetY = 2;
       ctx.fillText(subText, W / 2, subY, maxSubPx);
       ctx.restore();
     }

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import {
   buildQishuiQueryString,
@@ -1054,9 +1053,12 @@ export class QishuiMusicProvider implements MusicProvider {
     let primaryErrMsg = '';
     let primaryErrCode = '';
     try {
+      const pref = String(meta?.preferredQuality || 'max');
+      const reqQuality =
+        pref === 'standard' ? 'standard' : pref === 'high' ? 'high' : 'lossless';
       const res = await api.request<QishuiAudioSource>('audio', {
         id: nativeId,
-        quality: 'high',
+        quality: reqQuality,
       });
       if (res.ok && res.data?.url) {
         return this.toStreamResolution(nativeId, res.data);

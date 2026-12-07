@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type {
   AmbientSoundId,
@@ -213,6 +212,8 @@ export class SoundscapeMixer {
   private dryGain: GainNode;
   private wetGain: GainNode;
   private convolver: ConvolverNode;
+  private convolverConnected = false;
+  private convolverDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private irCache = new Map<ReverbRoomId, AudioBuffer>();
   private currentRoom: ReverbRoomId = 'off';
 
@@ -235,12 +236,9 @@ export class SoundscapeMixer {
     this.wetGain.gain.value = 0;
 
     // Signal graph: musicInput -> dryGain -> musicOutput
-    //               musicInput -> convolver -> wetGain -> musicOutput
+    // Convolver & wetGain stay disconnected until a reverb room is active (true 0% pull-graph FFT load!)
     this.musicInput.connect(this.dryGain);
     this.dryGain.connect(this.musicOutput);
-    this.musicInput.connect(this.convolver);
-    this.convolver.connect(this.wetGain);
-    this.wetGain.connect(this.musicOutput);
 
     // Ambient soundscape bus routes directly to destination (independent of music deck pause!)
     this.ambientBus = ctx.createGain();
@@ -366,7 +364,11 @@ export class SoundscapeMixer {
     this.settings = structuredClone(next);
     const now = this.ctx.currentTime;
 
-    // 1. Spatial IR Convolver room & lush equal-power dry/wet mix
+    // 1. Spatial IR Convolver room & lush equal-power dry/wet mix (true disconnect when off -> 0% idle FFT load!)
+    if (this.convolverDisconnectTimer) {
+      clearTimeout(this.convolverDisconnectTimer);
+      this.convolverDisconnectTimer = null;
+    }
     if (next.reverbRoom !== this.currentRoom) {
       this.currentRoom = next.reverbRoom;
       if (next.reverbRoom !== 'off') {
@@ -380,19 +382,38 @@ export class SoundscapeMixer {
         }
         if (ir) {
           // Swap in a fresh ConvolverNode so Chromium immediately engages the new room IR cleanly
-          try {
-            this.musicInput.disconnect(this.convolver);
-            this.convolver.disconnect();
-          } catch {
-            // ignore
+          if (this.convolverConnected) {
+            try {
+              this.musicInput.disconnect(this.convolver);
+              this.convolver.disconnect();
+            } catch {
+              // ignore
+            }
           }
           const nextConv = this.ctx.createConvolver();
           nextConv.normalize = true;
           nextConv.buffer = ir;
           this.musicInput.connect(nextConv);
           nextConv.connect(this.wetGain);
+          if (!this.convolverConnected) {
+            this.wetGain.connect(this.musicOutput);
+          }
           this.convolver = nextConv;
+          this.convolverConnected = true;
         }
+      } else if (this.convolverConnected) {
+        this.convolverDisconnectTimer = setTimeout(() => {
+          this.convolverDisconnectTimer = null;
+          if (this.currentRoom !== 'off') return;
+          try {
+            this.musicInput.disconnect(this.convolver);
+            this.convolver.disconnect();
+            this.wetGain.disconnect(this.musicOutput);
+          } catch {
+            // ignore
+          }
+          this.convolverConnected = false;
+        }, 220);
       }
     }
 

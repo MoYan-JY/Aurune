@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
-import { BrowserWindow, net, session } from 'electron';
+import { BrowserWindow, Menu, net, session, type MenuItemConstructorOptions } from 'electron';
 import {
   createQishuiApi,
   createQishuiDeviceId,
@@ -939,8 +938,31 @@ export function openIsolatedProviderLogin(
       },
     });
 
+    const attachLoginContextMenu = (targetWin: BrowserWindow) => {
+      if (process.platform !== 'darwin') return;
+      targetWin.webContents.on('context-menu', (_ev, params) => {
+        if (!params.isEditable && !params.selectionText) return;
+        const items: MenuItemConstructorOptions[] = params.isEditable
+          ? [
+              { role: 'cut', label: '剪切', enabled: params.editFlags.canCut },
+              { role: 'copy', label: '复制', enabled: params.editFlags.canCopy },
+              { role: 'paste', label: '粘贴', enabled: params.editFlags.canPaste },
+              { type: 'separator' },
+              { role: 'selectAll', label: '全选', enabled: params.editFlags.canSelectAll },
+            ]
+          : [{ role: 'copy', label: '复制' }];
+        Menu.buildFromTemplate(items).popup({ window: targetWin });
+      });
+    };
+
     loginWin.webContents.setUserAgent(CHROME_USER_AGENT);
+    attachLoginContextMenu(loginWin);
     loginWin.webContents.on('will-navigate', (ev, targetUrl) => {
+      if (!isAllowedProviderLoginNavigation(targetUrl)) {
+        ev.preventDefault();
+      }
+    });
+    loginWin.webContents.on('will-redirect', (ev, targetUrl) => {
       if (!isAllowedProviderLoginNavigation(targetUrl)) {
         ev.preventDefault();
       }
@@ -968,7 +990,14 @@ export function openIsolatedProviderLogin(
           },
         });
         popup.webContents.setUserAgent(CHROME_USER_AGENT);
+        attachLoginContextMenu(popup);
+        popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
         popup.webContents.on('will-navigate', (ev, targetUrl) => {
+          if (!isAllowedProviderLoginNavigation(targetUrl)) {
+            ev.preventDefault();
+          }
+        });
+        popup.webContents.on('will-redirect', (ev, targetUrl) => {
           if (!isAllowedProviderLoginNavigation(targetUrl)) {
             ev.preventDefault();
           }

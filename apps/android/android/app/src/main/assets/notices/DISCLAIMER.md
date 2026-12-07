@@ -1,6 +1,5 @@
 # Aurune 免责与合规声明（DISCLAIMER）
 
-> **Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan**  
 > 本项目依据 **[GNU General Public License v3.0 (GPL-3.0)](./LICENSE)** 开源发布。
 
 ---

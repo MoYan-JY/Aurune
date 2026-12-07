@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type {
   AcousticProfile,
@@ -20,8 +19,13 @@ import type {
   LocalWeatherInfo,
   MeloHarborBridge,
   MeloModItem,
+  MeloModManifest,
   MeloScenePack,
   MiniCapsuleState,
+  ModBundlePayload,
+  ModInspectResult,
+  ModNetFetchRequest,
+  ModNetFetchResponse,
   NavidromeConnectionStatus,
   NavidromeServerConfig,
   OnnxModelStatus,
@@ -68,7 +72,14 @@ import {
   APP_SEMVER,
   APP_VERSION,
   DEFAULT_UPDATE_SETTINGS,
+  isAllowedModNetworkUrl,
+  isZipMagic,
+  MAX_AURUNEMOD_ARCHIVE_BYTES,
+  MAX_MOD_KV_TOTAL_BYTES,
+  MAX_MOD_SCRIPT_BYTES,
+  parseAuruneModArchive,
   patchMp4Duration,
+  validateAuruneModManifest,
 } from '@meloharbor/shared';
 import { autoParseLyrics, buildDedupeKey, decodeLyricBytes } from '@meloharbor/library/browser';
 import { AiDjService, generateTrackMoodTheme } from '@meloharbor/ai-dj/browser';
@@ -142,6 +153,22 @@ function sanitizeMeloModObject(raw: unknown): { ok: boolean; mod?: MeloModItem; 
   if (!id || !name) {
     return { ok: false, error: '主题包缺少必填字段 id 或 name' };
   }
+  const kind: MeloModItem['manifest']['kind'] = obj.kind === 'feature_mod' ? 'feature_mod' : 'stage_theme';
+  const validCaps = new Set(['stage_theme', 'vip_cross_source_fallback', 'lyric_pv_export']);
+  const capabilities: NonNullable<MeloModItem['manifest']['capabilities']> = [];
+  if (Array.isArray(obj.capabilities)) {
+    for (const c of obj.capabilities) {
+      const s = String(c || '').trim();
+      if (!validCaps.has(s)) {
+        return { ok: false, error: `包含未受支持的扩展能力声明：${s}` };
+      }
+      if (!capabilities.includes(s as NonNullable<MeloModItem['manifest']['capabilities']>[number])) {
+        capabilities.push(s as NonNullable<MeloModItem['manifest']['capabilities']>[number]);
+      }
+    }
+  }
+  if (capabilities.length === 0) capabilities.push('stage_theme');
+
   const manifest: MeloModItem['manifest'] = {
     schemaVersion: 1 as const,
     id,
@@ -149,6 +176,8 @@ function sanitizeMeloModObject(raw: unknown): { ok: boolean; mod?: MeloModItem; 
     version,
     author: String(obj.author || '社区创作者').trim(),
     description: String(obj.description || '').trim(),
+    kind,
+    capabilities,
     baseStageMode: ((obj.baseStageMode ?? obj.baseMode) as MeloModItem['manifest']['baseStageMode']) ?? 'nebula_vortex',
     accentColor:
       typeof (obj.accentColor ?? obj.accent) === 'string' && /^#[0-9a-fA-F]{6}$/.test(String(obj.accentColor ?? obj.accent))
@@ -358,7 +387,15 @@ export class WebBridge implements MeloHarborBridge {
   }
 
   public async windowControl(
-    action: 'minimize' | 'maximize' | 'unmaximize' | 'toggleMaximize' | 'fullscreen' | 'close' | 'showMain'
+    action:
+      | 'minimize'
+      | 'maximize'
+      | 'unmaximize'
+      | 'toggleMaximize'
+      | 'fullscreen'
+      | 'close'
+      | 'showMain'
+      | 'titlebarDoubleClick'
   ): Promise<void> {
     if (typeof document === 'undefined') return;
     if (action === 'fullscreen' || action === 'toggleMaximize' || action === 'maximize') {
@@ -469,8 +506,15 @@ export class WebBridge implements MeloHarborBridge {
 
   public async getLocalWeather(customCity?: string, forceRefresh?: boolean): Promise<LocalWeatherInfo | null> {
     await this.ensureReady();
+    const targetCity = (customCity ?? '').trim();
+    if (!targetCity) {
+      const currentSettings = await this.getSettings();
+      if (currentSettings.desktop.weatherLocationEnabled !== true) {
+        return null;
+      }
+    }
     return fetchWebWeather({
-      customCity,
+      customCity: targetCity || undefined,
       forceRefresh,
       gatewayBaseUrl: this.gatewayBaseUrl || null,
     });
@@ -1193,6 +1237,23 @@ export class WebBridge implements MeloHarborBridge {
     };
   }
 
+  protected async hasActiveModCapability(
+    capability: 'vip_cross_source_fallback' | 'lyric_pv_export'
+  ): Promise<boolean> {
+    try {
+      const state = await this.meloModList();
+      if (state.safeMode) return false;
+      return state.mods.some(
+        (m) =>
+          m.enabled &&
+          Array.isArray(m.manifest?.capabilities) &&
+          m.manifest.capabilities.includes(capability)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   public async providerFindPlayableAlternatives(trackId: string): Promise<PlayableAlternativesResult> {
     await this.ensureReady();
     const track = await this.db.getTrackById(trackId);
@@ -1216,6 +1277,15 @@ export class WebBridge implements MeloHarborBridge {
       isFavorite: false,
       addedAt: new Date().toISOString(),
     };
+    const vipModEnabled = await this.hasActiveModCapability('vip_cross_source_fallback');
+    if (!vipModEnabled) {
+      return {
+        sourceTrack: fallbackTrack,
+        sourceProviderName: fallbackTrack.source,
+        searchedSources: [],
+        candidates: [],
+      };
+    }
     return {
       sourceTrack: fallbackTrack,
       sourceProviderName: fallbackTrack.source,
@@ -1445,6 +1515,14 @@ export class WebBridge implements MeloHarborBridge {
     durationSec: number;
     defaultFileName: string;
   }): Promise<VideoExportResult> {
+    const pvModEnabled = await this.hasActiveModCapability('lyric_pv_export');
+    if (!pvModEnabled) {
+      return {
+        ok: false,
+        jobId: 'mod_disabled',
+        error: '动态歌词 PV 导出属于外置 Mod 扩展，请在「设置 -> Aurune 开放 Mod 插件中心」导入并启用对应插件。',
+      };
+    }
     const isWebm = params.defaultFileName.toLowerCase().endsWith('.webm');
     let outBytes = params.bytes instanceof Uint8Array ? params.bytes : new Uint8Array(params.bytes);
     let finalDur = params.durationSec;
@@ -2010,12 +2088,108 @@ export class WebBridge implements MeloHarborBridge {
     }
   }
 
-  // ---- MeloMod Visual Theme Sandbox ----
+  // ---- Aurune Open Mod Framework v2 (100% compatible with v1 .melomod.json + .aurunemod) ----
+
+  private async parsePickedModFile(file: File, fileRef: string): Promise<ModInspectResult & { scriptCode?: string | null }> {
+    if (file.size > MAX_AURUNEMOD_ARCHIVE_BYTES) {
+      return { ok: false, error: 'Mod 文件体积超过 4 MB 安全上限' };
+    }
+    const ab = await file.arrayBuffer();
+    const bytes = new Uint8Array(ab);
+    const fileName = file.name || 'mod.melomod.json';
+
+    if (isZipMagic(bytes) || fileName.toLowerCase().endsWith('.aurunemod')) {
+      const parsed = await parseAuruneModArchive(bytes);
+      if (!parsed.ok || !parsed.files) {
+        return { ok: false, error: parsed.error || '无法解析 .aurunemod 归档包' };
+      }
+      const manifestBytes = parsed.files['manifest.json'];
+      if (!manifestBytes) {
+        return { ok: false, error: '.aurunemod 归档包缺少 manifest.json' };
+      }
+      let manifestRaw: unknown;
+      try {
+        manifestRaw = JSON.parse(new TextDecoder('utf-8').decode(manifestBytes));
+      } catch {
+        return { ok: false, error: 'manifest.json 不是合法的 UTF-8 JSON' };
+      }
+      const check = validateAuruneModManifest(manifestRaw);
+      if (!check.valid || !check.manifest) {
+        return { ok: false, error: check.error || 'manifest.json 校验失败' };
+      }
+      let scriptCode: string | null = check.manifest.inlineScript ?? null;
+      if (check.manifest.entry) {
+        const entryBytes = parsed.files[check.manifest.entry];
+        if (!entryBytes) {
+          return { ok: false, error: `归档包缺少声明的脚本入口：${check.manifest.entry}` };
+        }
+        if (entryBytes.byteLength > MAX_MOD_SCRIPT_BYTES) {
+          return { ok: false, error: '脚本入口文件超过 512 KB 安全上限' };
+        }
+        scriptCode = new TextDecoder('utf-8').decode(entryBytes);
+      }
+      return {
+        ok: true,
+        filePath: fileRef,
+        fileName,
+        manifest: check.manifest,
+        runtimeFormat: 'archive_v2',
+        hasScript: Boolean(scriptCode),
+        permissions: check.manifest.permissions ?? [],
+        networkDomains: check.manifest.networkDomains ?? [],
+        categories: check.manifest.categories ?? [],
+        scriptCode,
+      };
+    }
+
+    let rawJson: unknown;
+    try {
+      rawJson = JSON.parse(new TextDecoder('utf-8').decode(bytes));
+    } catch {
+      return { ok: false, error: '无法解析 JSON：请确认文件为合法 .melomod.json 或 .aurunemod' };
+    }
+    const check = validateAuruneModManifest(rawJson);
+    if (!check.valid || !check.manifest) {
+      return { ok: false, error: check.error || '清单校验失败' };
+    }
+    const scriptCode = check.manifest.inlineScript ?? null;
+    return {
+      ok: true,
+      filePath: fileRef,
+      fileName,
+      manifest: check.manifest,
+      runtimeFormat: check.manifest.schemaVersion === 2 ? 'json_v2' : 'json_v1',
+      hasScript: Boolean(scriptCode),
+      permissions: check.manifest.permissions ?? [],
+      networkDomains: check.manifest.networkDomains ?? [],
+      categories: check.manifest.categories ?? [],
+      scriptCode,
+    };
+  }
 
   public async meloModList() {
     await this.ensureReady();
     const [settings, mods] = await Promise.all([this.db.getSettings(), this.db.getMeloMods()]);
     return { safeMode: Boolean(settings.desktop.meloModSafeMode), mods };
+  }
+
+  public async meloModInspect(filePath?: string): Promise<ModInspectResult> {
+    await this.ensureReady();
+    try {
+      let ref = filePath;
+      if (!ref) {
+        const picked = await this.media.pickFiles('melomod');
+        ref = picked[0];
+      }
+      if (!ref) return { ok: false, error: '已取消导入' };
+      const file = this.media.peekPickedFile(ref);
+      if (!file) return { ok: false, error: '无法读取 Mod 文件' };
+      const parsed = await this.parsePickedModFile(file, ref);
+      const { scriptCode: _omit, ...safeInspect } = parsed;
+      return safeInspect;
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
   }
 
   public async meloModImport(filePath?: string) {
@@ -2026,19 +2200,149 @@ export class WebBridge implements MeloHarborBridge {
         const picked = await this.media.pickFiles('melomod');
         ref = picked[0];
       }
-      if (!ref) return { ok: false, error: '已取消选择' };
+      if (!ref) return { ok: false, error: '已取消导入' };
       const file = this.media.consumePickedFile(ref);
-      if (!file) return { ok: false, error: '无法读取主题包文件' };
-      const raw = JSON.parse(await file.text());
-      const check = sanitizeMeloModObject(raw);
-      if (!check.ok || !check.mod) return { ok: false, error: check.error || '无效的主题包' };
-      const mods = (await this.db.getMeloMods()).filter((m) => m.id !== check.mod!.id);
-      mods.push(check.mod);
+      if (!file) return { ok: false, error: '无法读取 Mod 插件文件' };
+      const parsed = await this.parsePickedModFile(file, ref);
+      if (!parsed.ok || !parsed.manifest) {
+        return { ok: false, error: parsed.error || '无效的 Mod 插件包' };
+      }
+      const settings = await this.db.getSettings();
+      const manifestForStore: MeloModManifest = parsed.scriptCode
+        ? { ...parsed.manifest, inlineScript: undefined }
+        : parsed.manifest;
+      const modItem: MeloModItem = {
+        id: manifestForStore.id,
+        manifest: manifestForStore,
+        enabled: !settings.desktop.meloModSafeMode,
+        installedAt: new Date().toISOString(),
+        sourceFileName: parsed.fileName || `${manifestForStore.id}.melomod.json`,
+        stageModeId: `mod:${manifestForStore.id}`,
+        validationError: null,
+        runtimeFormat: parsed.runtimeFormat ?? 'json_v1',
+        hasScript: Boolean(parsed.scriptCode),
+        grantedPermissions: manifestForStore.permissions ?? [],
+      };
+      if (parsed.scriptCode) {
+        await this.db.setKv(`mod_script:${modItem.id}`, parsed.scriptCode);
+      } else {
+        await this.db.setKv(`mod_script:${modItem.id}`, null);
+      }
+      const mods = (await this.db.getMeloMods()).filter((m) => m.id !== modItem.id);
+      mods.unshift(modItem);
       await this.db.saveMeloMods(mods);
-      return { ok: true, mod: check.mod };
+      return { ok: true, mod: modItem };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
+  }
+
+  public async meloModGetBundle(modId: string): Promise<ModBundlePayload> {
+    await this.ensureReady();
+    const { safeMode, mods } = await this.meloModList();
+    if (safeMode) return { ok: false, modId, error: '安全模式已启用' };
+    const mod = mods.find((m) => m.id === modId && m.enabled);
+    if (!mod) return { ok: false, modId, error: 'Mod 不存在或未启用' };
+    const scriptCode =
+      mod.manifest.inlineScript ?? (await this.db.getKv<string | null>(`mod_script:${modId}`)) ?? null;
+    return { ok: true, modId, manifest: mod.manifest, scriptCode };
+  }
+
+  public async meloModUpdateConfig(
+    modId: string,
+    patch: Record<string, string | number | boolean>
+  ): Promise<{ ok: boolean; mod?: MeloModItem; error?: string }> {
+    await this.ensureReady();
+    let updatedMod: MeloModItem | undefined;
+    const mods = (await this.db.getMeloMods()).map((m) => {
+      if (m.id !== modId) return m;
+      const merged: Record<string, string | number | boolean> = { ...(m.manifest.config ?? {}) };
+      for (const [k, v] of Object.entries(patch || {})) {
+        if (!/^[a-zA-Z0-9_.-]{1,40}$/.test(k)) continue;
+        if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) merged[k] = v;
+        else if (typeof v === 'string') merged[k] = v.slice(0, 160);
+      }
+      updatedMod = { ...m, manifest: { ...m.manifest, config: merged } };
+      return updatedMod;
+    });
+    if (!updatedMod) return { ok: false, error: '找不到指定的 Mod' };
+    await this.db.saveMeloMods(mods);
+    return { ok: true, mod: updatedMod };
+  }
+
+  public async meloModNetFetch(modId: string, req: ModNetFetchRequest): Promise<ModNetFetchResponse> {
+    await this.ensureReady();
+    const { safeMode, mods } = await this.meloModList();
+    if (safeMode) return { ok: false, status: 403, bodyText: '', error: '安全模式已启用' };
+    const mod = mods.find((m) => m.id === modId && m.enabled);
+    if (!mod) return { ok: false, status: 403, bodyText: '', error: 'Mod 不存在或未启用' };
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('net:https')) {
+      return { ok: false, status: 403, bodyText: '', error: '该 Mod 未获批 net:https 权限' };
+    }
+    const urlCheck = isAllowedModNetworkUrl(String(req?.url || ''), mod.manifest.networkDomains);
+    if (!urlCheck.allowed || !urlCheck.normalizedUrl) {
+      return { ok: false, status: 403, bodyText: '', error: urlCheck.reason || '域名不在白名单内' };
+    }
+    const method = req?.method === 'POST' || req?.method === 'HEAD' ? req.method : 'GET';
+    const safeHeaders: Record<string, string> = { Accept: 'application/json, text/plain, */*' };
+    if (req?.headers && typeof req.headers === 'object') {
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lk = k.toLowerCase();
+        if (lk === 'cookie' || lk === 'authorization' || lk === 'host' || lk === 'origin' || lk === 'referer') {
+          continue;
+        }
+        safeHeaders[k] = String(v ?? '').slice(0, 300);
+      }
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(10000, Math.max(1000, Number(req?.timeoutMs) || 6000)));
+    try {
+      const resp = await fetch(urlCheck.normalizedUrl, {
+        method,
+        headers: safeHeaders,
+        body: method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined,
+        credentials: 'omit',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+      const text = (await resp.text()).slice(0, 512 * 1024);
+      return {
+        ok: resp.ok,
+        status: resp.status,
+        contentType: resp.headers.get('content-type') || undefined,
+        bodyText: text,
+      };
+    } catch (err) {
+      return { ok: false, status: 0, bodyText: '', error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  public async meloModStorageGet(modId: string, key: string): Promise<unknown> {
+    await this.ensureReady();
+    const store = (await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {};
+    return key in store ? store[key] : null;
+  }
+
+  public async meloModStorageSet(modId: string, key: string, value: unknown): Promise<{ ok: boolean; error?: string }> {
+    await this.ensureReady();
+    const { mods } = await this.meloModList();
+    const mod = mods.find((m) => m.id === modId);
+    if (!mod) return { ok: false, error: 'Mod 不存在' };
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('storage:kv')) return { ok: false, error: '该 Mod 未获批 storage:kv 权限' };
+    if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(key)) return { ok: false, error: 'KV 键名格式非法' };
+    const store = (await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {};
+    if (value === undefined || value === null) delete store[key];
+    else store[key] = value;
+    const serialized = JSON.stringify(store);
+    if (serialized.length > MAX_MOD_KV_TOTAL_BYTES) {
+      return { ok: false, error: 'Mod 隔离存储超过 2 MB 安全上限' };
+    }
+    await this.db.setKv(`mod_kv:${modId}`, store);
+    return { ok: true };
   }
 
   public async meloModSetEnabled(modId: string, enabled: boolean) {
@@ -2052,6 +2356,8 @@ export class WebBridge implements MeloHarborBridge {
     await this.ensureReady();
     const mods = (await this.db.getMeloMods()).filter((m) => m.id !== modId);
     await this.db.saveMeloMods(mods);
+    await this.db.setKv(`mod_script:${modId}`, null);
+    await this.db.setKv(`mod_kv:${modId}`, null);
     return this.meloModList();
   }
 

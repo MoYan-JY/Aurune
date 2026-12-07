@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -13,11 +12,11 @@ import {
   createAndroidWebPatchZip,
 } from '../../scripts/build-android-manifest.mjs';
 
-describe('M16 Android Beta v1.2.3 One-Click & Incremental WebPatch Updater', () => {
-  it('exposes bumped independent Android Beta v1.2.3 constants', () => {
-    expect(ANDROID_APP_VERSION).toBe('Beta v1.2.3');
-    expect(ANDROID_APP_SEMVER).toBe('1.2.3-beta.0');
-    expect(ANDROID_VERSION_CODE).toBe(10203);
+describe('M16 Android Beta v2.0.0 One-Click & Incremental WebPatch Updater', () => {
+  it('exposes bumped independent Android Beta v2.0.0 constants', () => {
+    expect(ANDROID_APP_VERSION).toBe('Beta v2.0.0');
+    expect(ANDROID_APP_SEMVER).toBe('2.0.0-beta.0');
+    expect(ANDROID_VERSION_CODE).toBe(20000);
   });
 
   it('builds reproducible web-patch ZIP (excluding *.map) and Ed25519-signs manifest with both full APK and webPatch', () => {

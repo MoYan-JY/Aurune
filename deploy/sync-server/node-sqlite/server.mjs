@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * MeloHarbor v2.0 Self-Hosted 256-Bucket XOR Merkle Sync Server (Zero-Dependency Node 22 + node:sqlite).
- * Clean-room implementation. Copyright: 青岛萬视工坊传媒工作室 · 作者：MoYan.
+ * Clean-room implementation. Copyright: .
  */
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';

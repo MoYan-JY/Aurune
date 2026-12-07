@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import {
   ANDROID_APP_SEMVER,
   ANDROID_APP_VERSION,
+  isAllowedModNetworkUrl,
   type DesktopLyricBroadcast,
   type HostCapabilities,
   type InstallFlavor,
   type LocalWeatherInfo,
+  type ModNetFetchRequest,
+  type ModNetFetchResponse,
   type ParsedLyrics,
   type PlayableAlternativesResult,
   type Playlist,
@@ -827,10 +829,11 @@ export class AndroidBridge extends WebBridge {
   }
 
   public override async providerFindPlayableAlternatives(trackId: string): Promise<PlayableAlternativesResult> {
-    if (!this.providerGateway) {
+    await this.ensureReady();
+    const vipModEnabled = await this.hasActiveModCapability('vip_cross_source_fallback');
+    if (!vipModEnabled || !this.providerGateway) {
       return super.providerFindPlayableAlternatives(trackId);
     }
-    await this.ensureReady();
     const res = await this.providerGateway.findPlayableAlternatives(trackId);
     await this.providerStore?.flush();
     return res;
@@ -929,16 +932,23 @@ export class AndroidBridge extends WebBridge {
   }
 
   public override async getLocalWeather(customCity?: string, forceRefresh?: boolean): Promise<LocalWeatherInfo | null> {
-    if (this.plugins.AuruneNetVault && !customCity) {
+    const targetCity = (customCity ?? '').trim();
+    if (!targetCity) {
+      const currentSettings = await this.getSettings();
+      if (currentSettings.desktop.weatherLocationEnabled !== true) {
+        return null;
+      }
+    }
+    if (this.plugins.AuruneNetVault && !targetCity) {
       try {
         const ipRes = await this.plugins.AuruneNetVault.nativeFetch({
-          url: 'https://r.inews.qq.com/api/ip2city',
+          url: 'https://ipwho.is/',
           method: 'GET',
           timeoutMs: 3500,
         });
         if (ipRes.ok) {
-          const ipData = JSON.parse(ipRes.bodyText) as { ret?: number; city?: string; province?: string };
-          const city = (ipData.city || ipData.province || '').trim();
+          const ipData = JSON.parse(ipRes.bodyText) as { success?: boolean; city?: string; region?: string };
+          const city = (ipData.success !== false ? (ipData.city || ipData.region || '') : '').trim();
           if (city) {
             return super.getLocalWeather(city, forceRefresh);
           }
@@ -947,7 +957,7 @@ export class AndroidBridge extends WebBridge {
         // fallback to WebBridge weather
       }
     }
-    return super.getLocalWeather(customCity, forceRefresh);
+    return super.getLocalWeather(targetCity || undefined, forceRefresh);
   }
 
   // ---- Plugin 4: AuruneOverlayPlugin (Floating Touch-Through Lyrics + Widget) ----
@@ -1025,6 +1035,17 @@ export class AndroidBridge extends WebBridge {
     channel?: UpdateChannel;
     feedUrls?: string[];
   }): Promise<UpdateStateSnapshot> {
+    if (!options?.manual && typeof localStorage !== 'undefined') {
+      let consented = false;
+      try {
+        consented = localStorage.getItem('aurune_android_privacy_consent_v1') === 'accepted';
+      } catch {
+        consented = false;
+      }
+      if (!consented) {
+        return this.buildDefaultAndroidUpdateState();
+      }
+    }
     if (!this.plugins.AuruneUpdater) return super.updaterCheck(options);
     const dispVer = this.androidDisplayVersion || ANDROID_APP_VERSION;
     const customUrls = options?.feedUrls?.filter((u) => typeof u === 'string' && u.trim().length > 0);
@@ -1363,6 +1384,10 @@ export class AndroidBridge extends WebBridge {
     durationSec: number;
     defaultFileName: string;
   }): Promise<VideoExportResult> {
+    const pvModEnabled = await this.hasActiveModCapability('lyric_pv_export');
+    if (!pvModEnabled) {
+      return super.videoExportSaveFastMp4(params);
+    }
     if (this.plugins.AuruneSystem) {
       const mime = params.defaultFileName.toLowerCase().endsWith('.webm') ? 'video/webm' : 'video/mp4';
       const b64 = bytesToBase64(params.bytes instanceof Uint8Array ? params.bytes : new Uint8Array(params.bytes));
@@ -1383,6 +1408,55 @@ export class AndroidBridge extends WebBridge {
       }
     }
     return super.videoExportSaveFastMp4(params);
+  }
+
+  public override async meloModNetFetch(
+    modId: string,
+    req: ModNetFetchRequest
+  ): Promise<ModNetFetchResponse> {
+    await this.ensureReady();
+    if (!this.plugins.AuruneNetVault) {
+      return super.meloModNetFetch(modId, req);
+    }
+    const { safeMode, mods } = await this.meloModList();
+    if (safeMode) return { ok: false, status: 403, bodyText: '', error: '安全模式已启用' };
+    const mod = mods.find((m) => m.id === modId && m.enabled);
+    if (!mod) return { ok: false, status: 403, bodyText: '', error: 'Mod 不存在或未启用' };
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('net:https')) {
+      return { ok: false, status: 403, bodyText: '', error: '该 Mod 未获批 net:https 权限' };
+    }
+    const urlCheck = isAllowedModNetworkUrl(String(req?.url || ''), mod.manifest.networkDomains);
+    if (!urlCheck.allowed || !urlCheck.normalizedUrl) {
+      return { ok: false, status: 403, bodyText: '', error: urlCheck.reason || '域名不在白名单内' };
+    }
+    const method = req?.method === 'POST' || req?.method === 'HEAD' ? req.method : 'GET';
+    const safeHeaders: Record<string, string> = { Accept: 'application/json, text/plain, */*' };
+    if (req?.headers && typeof req.headers === 'object') {
+      for (const [k, v] of Object.entries(req.headers)) {
+        const lk = k.toLowerCase();
+        if (lk === 'cookie' || lk === 'authorization' || lk === 'host' || lk === 'origin' || lk === 'referer') {
+          continue;
+        }
+        safeHeaders[k] = String(v ?? '').slice(0, 300);
+      }
+    }
+    try {
+      const res = await this.plugins.AuruneNetVault.nativeFetch({
+        url: urlCheck.normalizedUrl,
+        method,
+        headers: safeHeaders,
+        body: method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined,
+        timeoutMs: Math.min(10000, Math.max(1000, Number(req?.timeoutMs) || 6000)),
+      });
+      return {
+        ok: Boolean(res.ok),
+        status: Number(res.status || 0),
+        bodyText: String(res.bodyText || '').slice(0, 512 * 1024),
+      };
+    } catch (err) {
+      return { ok: false, status: 0, bodyText: '', error: err instanceof Error ? err.message : String(err) };
+    }
   }
 }
 

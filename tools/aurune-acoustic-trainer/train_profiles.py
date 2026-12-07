@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 """
 train_profiles.py — RTX 4070 CUDA Joint Differentiable DSP (DDSP) Training Pipeline for all 6 Aurune Flagship Profiles.
 Jointly optimizes all 6 profiles with:

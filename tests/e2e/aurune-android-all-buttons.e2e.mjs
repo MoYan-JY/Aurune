@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 // Exhaustive All-Buttons & All-Features E2E Suite for Aurune Android (Phone Portrait, Phone Landscape, Tablet Landscape)
 
 import assert from 'node:assert/strict';

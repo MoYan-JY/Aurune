@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   APP_SEMVER,
   APP_VERSION,
+  DEFAULT_VISUAL_SETTINGS,
+  LYRIC_FONT_CATALOG,
+  analyzeTrackRhythmAndEmotion,
+  computeAdaptiveMusicMotion,
   computeEscapementStepCurve,
   groupTracksByArtist,
   normalizeArtistGroupKey,
+  resolveLyricFontCss,
   type ProviderId,
   type Track,
 } from '@meloharbor/shared';
@@ -27,6 +32,12 @@ import {
 import { compareSemVer } from '../../apps/desktop/src/updater-verify.js';
 import { PARTICLE_AUDIO_CALM_PROFILE } from '../../apps/renderer/src/stage/SpatialParticleUniverse.js';
 import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock.js';
+import {
+  STEM_PRESET_GAINS,
+  SpectralStemSeparatorKernel,
+  decodeAuruneVocalNetInt8,
+} from '../../apps/renderer/src/audio/StemMixerWorklet.js';
+import { AURUNE_VOCAL_NET_CONFIG } from '../../apps/renderer/src/audio/auruneVocalNetWeights.js';
 
 function makeTrack(overrides: Partial<Track>): Track {
   return {
@@ -59,9 +70,9 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune Version Bump', () => {
-  it('exposes Aurune Beta v2.5.2 / 2.5.2-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v2.5.1', () => {
-    expect(APP_VERSION).toBe('Beta v2.5.2');
-    expect(APP_SEMVER).toBe('2.5.2-beta.0');
+  it('exposes Aurune Beta v2.6.0 / 2.6.0-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v2.5.3', () => {
+    expect(APP_VERSION).toBe('Beta v2.6.0');
+    expect(APP_SEMVER).toBe('2.6.0-beta.0');
     expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.1-beta.0', APP_SEMVER)).toBe(-1);
@@ -69,6 +80,8 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(compareSemVer('2.4.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.5.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.5.1-beta.0', APP_SEMVER)).toBe(-1);
+    expect(compareSemVer('2.5.2-beta.0', APP_SEMVER)).toBe(-1);
+    expect(compareSemVer('2.5.3-beta.0', APP_SEMVER)).toBe(-1);
   });
 
   it('uses balanced moderate audio reactivity bounds for musical yet non-chaotic background particles', () => {
@@ -518,5 +531,459 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(groups[0].artist).toBe('G.E.M.邓紫棋');
     expect(groups[0].count).toBe(33);
     expect(groups[1].count).toBe(2);
+  });
+
+  it('defaults appearance theme to Black-Gold (#e6c37a) and applies theme color immediately without waiting for next track', () => {
+    expect(DEFAULT_VISUAL_SETTINGS.themeAccent).toBe('#e6c37a');
+    expect(DEFAULT_VISUAL_SETTINGS.aiThemeEnabled).toBe(false);
+    expect(DEFAULT_VISUAL_SETTINGS.adaptiveCoverAccent).toBe(false);
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const panelSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const dockSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/StageControlDock.tsx'), 'utf8');
+    const layeredSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/LayeredStageHost.tsx'), 'utf8');
+    const silkSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/AmbientSilkShader.tsx'), 'utf8');
+    const universeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/SpatialParticleUniverse.tsx'), 'utf8');
+
+    // 1. Store auto-disables AI/cover dynamic accent overrides & optimistically applies themeAccent in 0ms
+    expect(storeSrc).toContain('normalizedPatch.themeAccent !== undefined');
+    expect(storeSrc).toContain('normalizedPatch.aiThemeEnabled = false');
+    expect(storeSrc).toContain('normalizedPatch.adaptiveCoverAccent = false');
+
+    // 2. ScenePanel presets, color picker & restore-default all clear aiThemeEnabled/adaptiveCoverAccent and restore #e6c37a
+    expect(panelSrc).toContain('theme-restore-default-btn');
+    expect(panelSrc).toContain('theme-dynamic-override-banner');
+    expect(panelSrc).toContain("themeAccent: '#e6c37a'");
+    expect(panelSrc).toContain('aiThemeEnabled: false');
+    expect(panelSrc).toContain('adaptiveCoverAccent: false');
+
+    // 3. StageControlDock「自定义」must NOT silently turn on adaptiveCoverAccent: true, and「默认」must restore Black-Gold
+    expect(dockSrc).not.toContain('updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: true })');
+    expect(dockSrc).toContain("openScenePanel('theme')");
+    expect(dockSrc).toContain("themeAccent: '#e6c37a'");
+
+    // 4. LayeredStageHost, AmbientSilkShader & SpatialParticleUniverse react immediately to themeAccent (not waiting for next track!)
+    expect(layeredSrc).toContain('buildEditorialPaletteFromHex(themeAccent)');
+    expect(silkSrc).toContain('buildSilkPaletteFromAccent(themeAccent)');
+    expect(universeSrc).toContain('${propsRef.current.themeAccent}');
+  });
+
+  it('supports lyric font selector, black drop shadow, toolbar particle toggle, and audio stutter/silence safeguards', () => {
+    expect(LYRIC_FONT_CATALOG.length).toBeGreaterThanOrEqual(7);
+    expect(DEFAULT_VISUAL_SETTINGS.lyricFontFamily).toBe('system_sans');
+    expect(resolveLyricFontCss('kaiti_calligraphy')).toContain('KaiTi');
+    expect(resolveLyricFontCss('editorial_serif')).toContain('Songti');
+    expect(resolveLyricFontCss('unknown_font' as never)).toBe(LYRIC_FONT_CATALOG[0].cssFamily);
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const canvasesSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/spatial/canvases.ts'), 'utf8');
+    const lyricStageSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
+    const panelSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const audioSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/AudioCraftEngine.ts'), 'utf8');
+    const masterFxSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/MasterEffectsDsp.ts'), 'utf8');
+    const mainSrc = fs.readFileSync(path.join(repoRoot, 'apps/desktop/src/main.ts'), 'utf8');
+
+    // Grounded black shadow under 3D lyrics & custom font family wiring
+    expect(canvasesSrc).toContain("ctx.shadowColor = 'rgba(0, 0, 0, 0.86)'");
+    expect(canvasesSrc).toContain('ctx.shadowOffsetY = 5');
+    expect(canvasesSrc).toContain('params.fontFamilyCss');
+
+    // One-click particle toggle button in the floating stage toolbar & lyric font UI in ScenePanel
+    expect(lyricStageSrc).toContain('data-testid="stage-particles-toggle-btn"');
+    expect(panelSrc).toContain('LYRIC_FONT_CATALOG');
+    expect(panelSrc).toContain('lyric-font-');
+
+    // Audio stutter & silence safeguards: 80ms jitter buffer, stall watchdog, AudioWorklet fail-safe, universal media CORS
+    expect(audioSrc).toContain('latencyHint: isAndroid ? 0.14 : 0.08');
+    expect(audioSrc).toContain('scheduleStallRecovery');
+    expect(audioSrc).toContain('ctx.onstatechange');
+    expect(masterFxSrc).toContain('node.onprocessorerror');
+    expect(mainSrc).toContain("details.resourceType === 'media'");
+
+    // Custom backdrop live adjustment controls & high-contrast TideEditorial outline watermark
+    const backdropSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/StageBackdrop.tsx'), 'utf8');
+    const tideSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/modes/TideEditorialMode.tsx'), 'utf8');
+    expect(DEFAULT_VISUAL_SETTINGS.backdropBrightness).toBe(1.0);
+    expect(DEFAULT_VISUAL_SETTINGS.backdropBlur).toBe(0);
+    expect(panelSrc).toContain('custom-backdrop-adjust-panel');
+    expect(panelSrc).toContain('backdrop-brightness-slider');
+    expect(panelSrc).toContain('backdrop-blur-slider');
+    expect(backdropSrc).toContain('custom-backdrop-layer');
+    expect(backdropSrc).toContain('backdropBrightness');
+    expect(lyricStageSrc).toContain('stage-adjust-backdrop-btn');
+    expect(tideSrc).toContain("p.transparentBg ? 'rgba(0, 0, 0, 0.44)' : 'rgba(0, 0, 0, 0.26)'");
+
+    // Rhythm & emotion adaptive particle/animation pace (enabled by default)
+    expect(DEFAULT_VISUAL_SETTINGS.rhythmEmotionMotionEnabled).toBe(true);
+    const sereneBallad = computeAdaptiveMusicMotion({
+      bpm: 66,
+      energy: 0.22,
+      brightness: 0.35,
+      moodTags: ['静谧', '舒缓'],
+      isChorus: false,
+      playing: true,
+    });
+    const upbeatChorus = computeAdaptiveMusicMotion({
+      bpm: 136,
+      energy: 0.85,
+      brightness: 0.78,
+      moodTags: ['燃', '动感'],
+      isChorus: true,
+      playing: true,
+    });
+    expect(sereneBallad.emotionKind).toBe('serene');
+    expect(upbeatChorus.emotionKind).toBe('euphoric');
+    expect(sereneBallad.motionScale).toBeLessThan(0.75);
+    expect(upbeatChorus.motionScale).toBeGreaterThan(1.35);
+    expect(upbeatChorus.pulseScale).toBeGreaterThan(sereneBallad.pulseScale);
+    expect(panelSrc).toContain('settings-rhythm-emotion-toggle');
+    expect(backdropSrc).toContain('computeAdaptiveMusicMotion');
+
+    // Live-scrub transparent 3D stage peek when dragging glass / custom backdrop / 3D stage sliders
+    expect(panelSrc).toContain('scene-live-scrub-pill');
+    expect(panelSrc).toContain("scrubLabelProps('glassOpacity', true)");
+    expect(panelSrc).toContain("scrubLabelProps('backdropBlur')");
+    expect(panelSrc).toContain("scrubLabelProps('stageLyricSize')");
+    expect(backdropSrc).toContain('!sceneLiveScrubbing');
+    expect(backdropSrc).toContain("page === 'stage' || sceneLiveScrubbing");
+
+    // Deep anti-stutter guarantees: true pull-graph DSP disconnect, debounced slider SQLite persistence,
+    // pointer-dirty raycast gating, converged color buffer skips, and zero heavy per-frame Canvas2D shadowBlur
+    const binauralSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/BinauralSpatialEngine.ts'), 'utf8');
+    const chamberSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/AcousticChamberDsp.ts'), 'utf8');
+    const soundscapeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/SoundscapeMixer.ts'), 'utf8');
+    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const universeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/SpatialParticleUniverse.tsx'), 'utf8');
+    const echoSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/modes/EchoScrollMode.tsx'), 'utf8');
+
+    expect(masterFxSrc).toContain('syncFxGraphConnections');
+    expect(masterFxSrc).toContain('disconnectActiveFxCore');
+    expect(masterFxSrc).toContain('this.fxBusGain.disconnect(this.output)');
+    expect(binauralSrc).toContain('this.wetGain.disconnect(this.output)');
+    expect(chamberSrc).toContain('this.wetBusGain.disconnect(this.output)');
+    expect(soundscapeSrc).toContain('this.wetGain.disconnect(this.musicOutput)');
+
+    expect(storeSrc).toContain('SETTINGS_PERSIST_DEBOUNCE_MS');
+    expect(storeSrc).toContain('flushPendingVisualPersist');
+    expect(storeSrc).toContain('flushPendingAudioPersist');
+
+    expect(universeSrc).toContain('let pointerDirty = false;');
+    expect(universeSrc).toContain('let colorLerpActive = false;');
+    expect(universeSrc).toContain('Math.min(raw, 1.75)');
+    expect(tideSrc).not.toContain('ctx.shadowBlur = 14');
+    expect(tideSrc).not.toContain('ctx.shadowBlur = 16');
+    expect(echoSrc).not.toContain('ctx.filter = `blur(');
+  });
+
+  it('sorts Wrapped & ListeningSummary Top 5 strictly by playCount DESC, analyzes rhythm/emotion before playback, and keeps particles clean/uncluttered', () => {
+    // 1. Wrapped & ListeningSummary Top 5 must sort by playCount DESC (tie-break listenedMs DESC)
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-wrapped-sort-'));
+    const db = new LibraryDatabase(path.join(tmpDir, 'library.sqlite'));
+    try {
+      const makeT = (id: string, title: string) => ({
+        trackId: id,
+        source: 'local' as const,
+        nativeId: id,
+        filePath: null,
+        contentFingerprint: null,
+        title,
+        artist: 'Test Artist',
+        album: 'Test Album',
+        discNumber: 1,
+        trackNumber: 1,
+        durationMs: 240_000,
+        audioSpec: { codec: 'FLAC', bitrate: 900_000, sampleRate: 44100, bitDepth: 16, lossless: true },
+        coverCacheKey: null,
+        lyricRef: null,
+        playability: 'playable' as const,
+        playabilityReason: null,
+        isFavorite: false,
+      });
+      db.upsertTrack(makeT('t_10', '十次循环曲'));
+      db.upsertTrack(makeT('t_9', '九次循环曲'));
+      db.upsertTrack(makeT('t_2_long', '两次超长曲'));
+      db.upsertTrack(makeT('t_7', '七次循环曲'));
+
+      for (let i = 0; i < 10; i++) db.recordPlayHistory('t_10', 'startide', 15_000); // 10 plays, 150s
+      for (let i = 0; i < 9; i++) db.recordPlayHistory('t_9', 'startide', 20_000); // 9 plays, 180s
+      for (let i = 0; i < 2; i++) db.recordPlayHistory('t_2_long', 'startide', 500_000); // 2 plays, 1000s!
+      for (let i = 0; i < 7; i++) db.recordPlayHistory('t_7', 'startide', 18_000); // 7 plays, 126s
+
+      const wrapped = db.getHarborWrappedSummary('month');
+      expect(wrapped.topTracks.map((t) => t.playCount)).toEqual([10, 9, 7, 2]);
+      expect(wrapped.topTracks[0].trackId).toBe('t_10');
+
+      const summary = db.getListeningSummary();
+      expect(summary.topTracks.map((t) => t.playCount)).toEqual([10, 9, 7, 2]);
+    } finally {
+      db.close();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 2. Pre-playback Rhythm & Emotion Analyzer distinguishes slow serene ballad vs fast energetic track via lyrics cadence + mood
+    const slowBalladVerdict = analyzeTrackRhythmAndEmotion({
+      track: { trackId: 'b1', title: '晚安月光', artist: '歌手A', album: '静谧夜色', durationMs: 260_000 },
+      lyrics: {
+        source: 'local_lrc',
+        offsetMs: 0,
+        lines: [
+          { startMs: 0, endMs: 6200, text: '月光轻柔洒落湖面' },
+          { startMs: 6200, endMs: 12800, text: '微风安眠静谧星河' },
+          { startMs: 12800, endMs: 19400, text: '晚安今夜温柔陪伴' },
+          { startMs: 19400, endMs: 26000, text: '钢琴安静缓缓流淌' },
+          { startMs: 26000, endMs: 32500, text: '清风轻柔吹过梦乡' },
+        ],
+      },
+      playing: true,
+    });
+    const upbeatRockVerdict = analyzeTrackRhythmAndEmotion({
+      track: { trackId: 'r1', title: '热血燃情电音派对', artist: '歌手B', album: '狂欢霓虹', durationMs: 200_000 },
+      lyrics: {
+        source: 'local_lrc',
+        offsetMs: 0,
+        lines: [
+          { startMs: 0, endMs: 2100, text: '加速奔跑跟着鼓点心跳狂欢节奏爆发' },
+          { startMs: 2100, endMs: 4200, text: '燃起火焰霓虹派对动感摇滚全场炸裂' },
+          { startMs: 4200, endMs: 6300, text: '飞翔青春无畏热血电音一起跃动疯狂' },
+          { startMs: 6300, endMs: 8400, text: '高能节拍澎湃热浪奔向自由光芒四射' },
+          { startMs: 8400, endMs: 10500, text: '心跳加速全力冲刺热血沸腾永不停歇' },
+        ],
+      },
+      playing: true,
+    });
+    expect(slowBalladVerdict.source).toBe('lyrics_cadence');
+    expect(upbeatRockVerdict.source).toBe('lyrics_cadence');
+    expect(slowBalladVerdict.bpmUsed).toBeLessThan(88);
+    expect(upbeatRockVerdict.bpmUsed).toBeGreaterThan(118);
+    expect(upbeatRockVerdict.motionScale).toBeGreaterThan(slowBalladVerdict.motionScale * 1.45);
+    expect(upbeatRockVerdict.pulseScale).toBeGreaterThan(slowBalladVerdict.pulseScale * 1.25);
+
+    // 3. Pre-play analysis executes BEFORE audioEngine.loadAndPlay & particle field uses curated sparse coherent shaders
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const universeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/SpatialParticleUniverse.tsx'), 'utf8');
+    const shadersSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/spatial/shaders.ts'), 'utf8');
+    const lyricStageSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
+
+    const verdictPos = storeSrc.indexOf('const prePlayVerdict = analyzeTrackRhythmAndEmotion(');
+    const loadPlayPos = storeSrc.indexOf('const engineEpoch = await audioEngine.loadAndPlay(');
+    expect(verdictPos).toBeGreaterThan(0);
+    expect(loadPlayPos).toBeGreaterThan(verdictPos);
+    expect(lyricStageSrc).toContain('stage-rhythm-verdict-pill');
+
+    expect(universeSrc).toContain("qualityTier === 'ultra' ? 2600 : qualityTier === 'balanced' ? 1750 : 950");
+    expect(universeSrc).toContain("qualityTier === 'ultra' ? 320 : qualityTier === 'balanced' ? 210 : 120");
+    expect(shadersSrc).toContain('uniform float uRhythmPhase;');
+    expect(shadersSrc).toContain('uniform float uSwayAmp;');
+    expect(shadersSrc).toContain('uniform float uOverlayDim;');
+
+    // 4. TideEditorial outline watermark style supports both current (`contrast_outline`) & original (`classic_subtle`) + `hidden` in Settings
+    const tideSrc2 = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/modes/TideEditorialMode.tsx'), 'utf8');
+    const panelSrc2 = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    expect(DEFAULT_VISUAL_SETTINGS.editorialWatermarkStyle).toBe('contrast_outline');
+    expect(tideSrc2).toContain("watermarkStyle === 'classic_subtle'");
+    expect(tideSrc2).toContain("watermarkStyle !== 'hidden'");
+    expect(panelSrc2).toContain('watermark-style-');
+    expect(panelSrc2).toContain("'contrast_outline'");
+    expect(panelSrc2).toContain("'classic_subtle'");
+
+    // 5. Duplicate bottom stage toolbar AI button removed (only top-bar AI 副驾 kept)
+    const appSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/App.tsx'), 'utf8');
+    expect(lyricStageSrc).not.toContain('setAiDrawerOpen');
+    expect(appSrc).toContain('setAiDrawerOpen(!aiDrawerOpen)');
+
+    // 6. Silky play/pause audio fade-in/out, Global Unified iPhone Liquid Glass 4.0, adjustable PlayerBar width, and 4-in-1 stage tools menu
+    const audioEngineSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/AudioCraftEngine.ts'), 'utf8');
+    const glassSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/glass/MeloGlass.tsx'), 'utf8');
+    const cssSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/styles/global.css'), 'utf8');
+    const playerBarSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/PlayerBar.tsx'), 'utf8');
+    const dirSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/StageSongDirectory.tsx'), 'utf8');
+    expect(audioEngineSrc).toContain('playPauseFadeGain');
+    expect(audioEngineSrc).toContain('pausingFadeOut');
+    expect(audioEngineSrc).toContain('linearRampToValueAtTime(1.0, now + 0.28)');
+    expect(glassSrc).toContain('melo-glass-meniscus');
+    expect(glassSrc).toContain('melo-glass-rim');
+    expect(cssSrc).toContain('.melo-glass-meniscus');
+    expect(cssSrc).toContain('.melo-glass-rim');
+    expect(cssSrc).toContain('.mh-liquid-surface');
+    expect(cssSrc).toContain('.mh-liquid-popover');
+    expect(lyricStageSrc).toContain('mh-liquid-surface');
+    expect(lyricStageSrc).toContain('stage-tools-menu-btn');
+    expect(lyricStageSrc).toContain('stage-tools-popover');
+    expect(lyricStageSrc).not.toContain('stage-toolbar-directory-btn');
+    expect(dirSrc).toContain('mh-liquid-surface');
+    expect(appSrc).toContain('mh-liquid-surface');
+    expect(DEFAULT_VISUAL_SETTINGS.playerBarWidthPct).toBe(82);
+    expect(playerBarSrc).toContain('playerBarWidthPct');
+    expect(panelSrc2).toContain('playerbar-width-slider');
+    expect(panelSrc2).toContain('stream-quality-');
+    expect(panelSrc2).not.toContain('如动态歌词 PV 导出、跨源试听检索等');
+    expect(fs.readFileSync(path.join(repoRoot, 'NOTICE'), 'utf8')).not.toContain('青岛萬视工坊');
+    expect(fs.readFileSync(path.join(repoRoot, 'DISCLAIMER.md'), 'utf8')).not.toContain('青岛萬视工坊');
+  });
+
+  it('STFT SpectralStemSeparatorKernel delivers deep KTV vocal cancellation (>=18dB), crisp Pure Vocal isolation (>=18dB accompaniment rejection), and unity pass-through', () => {
+    const sr = 48000;
+    const total = sr * 1; // 1 second
+    const inL = new Float32Array(total);
+    const inR = new Float32Array(total);
+    for (let i = 0; i < total; i++) {
+      const t = i / sr;
+      // Centered sub-bass (65Hz) + centered vocal (440Hz, 2200Hz, 5800Hz sibilant)
+      const sub = 0.22 * Math.sin(2 * Math.PI * 65 * t);
+      const vox =
+        0.18 * Math.sin(2 * Math.PI * 440 * t) +
+        0.14 * Math.sin(2 * Math.PI * 2200 * t) +
+        0.10 * Math.sin(2 * Math.PI * 5800 * t);
+      // Stereo panned guitars (880Hz Left, 1320Hz Right)
+      const gtrL = 0.20 * Math.sin(2 * Math.PI * 880 * t);
+      const gtrR = 0.20 * Math.sin(2 * Math.PI * 1320 * t);
+      inL[i] = sub + vox + gtrL;
+      inR[i] = sub + vox + gtrR;
+    }
+
+    const measureToneDb = (buf: Float32Array, freqHz: number, startIdx: number): number => {
+      let cSum = 0;
+      let sSum = 0;
+      const n = buf.length - startIdx;
+      const w = (2 * Math.PI * freqHz) / sr;
+      for (let i = startIdx; i < buf.length; i++) {
+        cSum += buf[i] * Math.cos(w * i);
+        sSum += buf[i] * Math.sin(w * i);
+      }
+      const amp = (2 / n) * Math.hypot(cSum, sSum);
+      return 20 * Math.log10(Math.max(1e-9, amp));
+    };
+
+    const run = (gains: typeof STEM_PRESET_GAINS.original) => {
+      const kernel = new SpectralStemSeparatorKernel(sr);
+      kernel.gains = { ...gains };
+      const outL = new Float32Array(total);
+      const outR = new Float32Array(total);
+      for (let off = 0; off < total; off += 128) {
+        kernel.processBlock(
+          inL.subarray(off, off + 128),
+          inR.subarray(off, off + 128),
+          outL.subarray(off, off + 128),
+          outR.subarray(off, off + 128)
+        );
+      }
+      return { outL, outR };
+    };
+
+    const settle = 8192;
+    const orig = run(STEM_PRESET_GAINS.original);
+    const ktv = run(STEM_PRESET_GAINS.ktv);
+    const voxOnly = run(STEM_PRESET_GAINS.vocals_only);
+
+    // 1. Unity pass-through preserves every tone within ±0.2 dB
+    expect(Math.abs(measureToneDb(orig.outL, 440, settle) - measureToneDb(inL, 440, settle))).toBeLessThan(0.2);
+    expect(Math.abs(measureToneDb(orig.outL, 880, settle) - measureToneDb(inL, 880, settle))).toBeLessThan(0.2);
+
+    // 2. KTV vocal removal: centered vocal (440Hz, 2200Hz, AND 5800Hz consonant!) suppressed by >= 18 dB,
+    //    while 65Hz sub-bass and stereo guitars (880Hz L / 1320Hz R) stay punchy & intact!
+    expect(measureToneDb(inL, 440, settle) - measureToneDb(ktv.outL, 440, settle)).toBeGreaterThan(18);
+    expect(measureToneDb(inL, 2200, settle) - measureToneDb(ktv.outL, 2200, settle)).toBeGreaterThan(18);
+    expect(measureToneDb(inL, 5800, settle) - measureToneDb(ktv.outL, 5800, settle)).toBeGreaterThan(18);
+    expect(Math.abs(measureToneDb(ktv.outL, 65, settle) - measureToneDb(inL, 65, settle))).toBeLessThan(2.5);
+    expect(Math.abs(measureToneDb(ktv.outL, 880, settle) - measureToneDb(inL, 880, settle))).toBeLessThan(3.0);
+    expect(Math.abs(measureToneDb(ktv.outR, 1320, settle) - measureToneDb(inR, 1320, settle))).toBeLessThan(3.0);
+
+    // 3. Pure Vocals: centered vocal (440Hz + 2200Hz + 5800Hz air!) stays clear,
+    //    while stereo guitars (880Hz L, 1320Hz R) & 65Hz sub-bass are rejected by >= 18 dB!
+    expect(measureToneDb(voxOnly.outL, 440, settle)).toBeGreaterThan(measureToneDb(inL, 440, settle) - 1.5);
+    expect(measureToneDb(voxOnly.outL, 2200, settle)).toBeGreaterThan(measureToneDb(inL, 2200, settle) - 1.5);
+    expect(measureToneDb(voxOnly.outL, 5800, settle)).toBeGreaterThan(measureToneDb(inL, 5800, settle) - 2.0);
+    expect(measureToneDb(inL, 880, settle) - measureToneDb(voxOnly.outL, 880, settle)).toBeGreaterThan(18);
+    expect(measureToneDb(inR, 1320, settle) - measureToneDb(voxOnly.outR, 1320, settle)).toBeGreaterThan(18);
+    expect(measureToneDb(inL, 65, settle) - measureToneDb(voxOnly.outL, 65, settle)).toBeGreaterThan(18);
+  });
+
+  it('AuruneVocalNet-v2 RTX 4070 Int8 neural weights load cleanly and suppress centered-piano bleed + stereo vocal reverb tail', () => {
+    expect(AURUNE_VOCAL_NET_CONFIG.version).toBe('AuruneVocalNet-v2-RTX4070');
+    expect(AURUNE_VOCAL_NET_CONFIG.valVocalSdrDb).toBeGreaterThan(5.0);
+    expect(AURUNE_VOCAL_NET_CONFIG.valKtvAccSdrDb).toBeGreaterThan(12.0);
+    const weights = decodeAuruneVocalNetInt8();
+    expect(weights.length).toBe(106176);
+
+    // Real-world Mandopop ballad test:
+    // Segment 1 (0..1.0s): Centered singing voice (260Hz formant harmonics + 5.5Hz vibrato) + stereo hall reverb tail
+    // Segment 2 (1.0..2.0s): Vocal pause — ONLY centered percussive piano chord (C4-E4-G4-C5, L==R!)
+    const sr = 48000;
+    const total = sr * 2;
+    const inL = new Float32Array(total);
+    const inR = new Float32Array(total);
+    const voxDry = new Float32Array(total);
+    let phase = 0;
+    for (let i = 0; i < total; i++) {
+      const t = i / sr;
+      const f0 = 260 * (1 + 0.02 * Math.sin(2 * Math.PI * 5.5 * t));
+      phase += (2 * Math.PI * f0) / sr;
+      const singing = t < 0.95 ? 1 : 0;
+      let v = 0;
+      for (let h = 1; h <= 12; h++) {
+        const fh = f0 * h;
+        const g1 = Math.exp(-0.5 * ((fh - 700) / 220) ** 2);
+        const g2 = Math.exp(-0.5 * ((fh - 1800) / 360) ** 2) * 0.8;
+        v += ((0.14 + g1 + g2) / Math.pow(h, 0.72)) * Math.sin(phase * h);
+      }
+      voxDry[i] = singing * v * 0.14;
+    }
+    for (let i = 0; i < total; i++) {
+      const t = i / sr;
+      const revL = (i >= 1150 ? voxDry[i - 1150] * 0.32 : 0) - (i >= 2420 ? voxDry[i - 2420] * 0.22 : 0);
+      const revR = -(i >= 1390 ? voxDry[i - 1390] * 0.30 : 0) + (i >= 2810 ? voxDry[i - 2810] * 0.21 : 0);
+      // Centered percussive piano chord in second half (no singing!)
+      let piano = 0;
+      if (t >= 1.0) {
+        const lt = (t - 1.0) % 0.45;
+        const env = (1 - Math.exp(-lt / 0.005)) * Math.exp(-lt / 0.22);
+        for (const f of [261.6, 329.6, 392.0, 523.2]) {
+          piano += 0.08 * Math.sin(2 * Math.PI * f * t) + 0.03 * Math.sin(2 * Math.PI * f * 2.002 * t);
+        }
+        piano *= env;
+      }
+      inL[i] = voxDry[i] + revL + piano;
+      inR[i] = voxDry[i] + revR + piano;
+    }
+
+    const rms = (buf: Float32Array, a: number, b: number) => {
+      let s = 0;
+      for (let i = a; i < b; i++) s += buf[i] * buf[i];
+      return Math.sqrt(s / Math.max(1, b - a));
+    };
+
+    const run = (gains: typeof STEM_PRESET_GAINS.original) => {
+      const k = new SpectralStemSeparatorKernel(sr);
+      k.gains = { ...gains };
+      const outL = new Float32Array(total);
+      const outR = new Float32Array(total);
+      for (let off = 0; off < total; off += 128) {
+        k.processBlock(
+          inL.subarray(off, off + 128),
+          inR.subarray(off, off + 128),
+          outL.subarray(off, off + 128),
+          outR.subarray(off, off + 128)
+        );
+      }
+      return { outL, outR };
+    };
+
+    const ktv = run(STEM_PRESET_GAINS.ktv);
+    const voxOnly = run(STEM_PRESET_GAINS.vocals_only);
+
+    // KTV deeply removes singing voice + stereo vocal reverb during singing segment (0.2s..0.9s)
+    const inVoxRms = rms(inL, Math.floor(sr * 0.2), Math.floor(sr * 0.9));
+    const ktvVoxRms = rms(ktv.outL, Math.floor(sr * 0.2), Math.floor(sr * 0.9));
+    const ktvSuppressionDb = 20 * Math.log10((inVoxRms + 1e-9) / (ktvVoxRms + 1e-9));
+    expect(ktvSuppressionDb).toBeGreaterThan(14);
+
+    // Pure Vocals keeps singing voice strong while suppressing centered piano-only segment (1.2s..1.9s) significantly!
+    const isoVoxRms = rms(voxOnly.outL, Math.floor(sr * 0.2), Math.floor(sr * 0.9));
+    const inPianoRms = rms(inL, Math.floor(sr * 1.2), Math.floor(sr * 1.9));
+    const isoPianoRms = rms(voxOnly.outL, Math.floor(sr * 1.2), Math.floor(sr * 1.9));
+    expect(isoVoxRms).toBeGreaterThan(inVoxRms * 0.72);
+    expect(isoPianoRms).toBeLessThan(inPianoRms * 0.55);
   });
 });

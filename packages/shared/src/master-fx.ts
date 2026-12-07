@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { AURUNE_TRAINED_PROFILES } from './aurune-trained-profiles.js';
 import type {
@@ -230,10 +229,10 @@ export const MASTER_FX_PRESETS: readonly MasterFxPresetDefinition[] = [
   },
   {
     id: 'aurune_harman_lab',
-    name: 'Aurune 哈曼参考',
+    name: 'Aurune 监听参考',
     badge: '参考曲线',
-    benchmark: 'Harman 2019 标杆',
-    subtitle: '精密参考曲线 · Clari-Fi 压缩高频重建 · ISO 226 等响度',
+    benchmark: '工作室参考曲线',
+    subtitle: '精密参考曲线 · 压缩高频谐波重建 · ISO 226 等响度',
     accentColor: '#86d9b4',
     spatialMode: AURUNE_TRAINED_PROFILES.aurune_harman_lab.spatialMode,
     params: { ...AURUNE_TRAINED_PROFILES.aurune_harman_lab.coreParams },
@@ -254,7 +253,7 @@ export const MASTER_FX_PRESETS: readonly MasterFxPresetDefinition[] = [
   },
   {
     id: 'aurune_viper_pro',
-    name: 'Aurune 毒蛇母带',
+    name: 'Aurune 脉冲母带',
     badge: '母带解析',
     benchmark: '高解析脉冲标杆',
     subtitle: '脉冲重低音 · 差动环绕 · 甲类胆机 · .irs 卷积 & 4× 真峰值限幅',

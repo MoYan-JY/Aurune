@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import {
   computeMasterFxDspParams,
@@ -700,6 +699,18 @@ export class MasterEffectsDsp {
   private readonly nativeChain: NativeCppDspChain;
   private readonly nativeChainBusGain: GainNode;
   private readonly postCoreBus: GainNode;
+  private readonly msSplitter: ChannelSplitterNode;
+  private readonly postSpatialBus: GainNode;
+  private readonly postCustomBus: GainNode;
+
+  // Dynamic zero-CPU pull-graph routing flags (disconnected = 0% audio-thread CPU when idle!)
+  private fxSourceKind: 'none' | 'native' | 'worklet' = 'none';
+  private fxOutputConnected = false;
+  private spatialWetConnected = false;
+  private customWetConnected = false;
+  private fxDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private spatialDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private customDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Lightweight on-demand AnalyserNodes for native C++ engine telemetry (polled ONLY while modal is open)
   private readonly preAnalyser: AnalyserNode;
@@ -753,14 +764,13 @@ export class MasterEffectsDsp {
     this.input.connect(this.bypassGain);
     this.bypassGain.connect(this.output);
 
-    // Native C++ WebAudio DSP chain (primary engine on Android; seamless fallback on Desktop/Web until Worklet loads)
+    // Native C++ WebAudio DSP chain (primary engine on Android; seamless fallback on Desktop/Web until Worklet loads).
+    // Starts DISCONNECTED from input & output -> 0% audio-thread CPU while MasterFX is off!
     this.nativeChain = buildNativeCppDspChain(ctx);
     this.nativeChainBusGain = ctx.createGain();
     this.nativeChainBusGain.gain.value = 1;
     this.postCoreBus = ctx.createGain();
-    this.input.connect(this.nativeChain.input);
     this.nativeChain.output.connect(this.nativeChainBusGain);
-    this.nativeChainBusGain.connect(this.postCoreBus);
 
     // Lightweight Analysers for on-demand Native C++ telemetry (no per-frame work unless subscribed)
     this.preAnalyser = ctx.createAnalyser();
@@ -778,11 +788,11 @@ export class MasterEffectsDsp {
     this.dome714Ir = createVirtual714DomeBrir(ctx, { compact: this.isAndroid });
     this.stage51Ir = createOutOfHead51StageIr(ctx, { compact: this.isAndroid });
 
-    const postSpatialBus = ctx.createGain();
+    this.postSpatialBus = ctx.createGain();
     this.spatialDryGain = ctx.createGain();
     this.spatialDryGain.gain.value = 1;
 
-    const msSplitter = ctx.createChannelSplitter(2);
+    this.msSplitter = ctx.createChannelSplitter(2);
     const msMerger = ctx.createChannelMerger(2);
 
     // Mid = 0.5*(L + R) -> 220Hz HPF -> 6.0kHz LPF -> 0.35x
@@ -816,16 +826,16 @@ export class MasterEffectsDsp {
     sideNeg.gain.value = -1.0;
 
     // Reconstruct stereo send: L = Mid_soft + Side_wide, R = Mid_soft - Side_wide
-    this.postCoreBus.connect(msSplitter);
-    msSplitter.connect(midSumL, 0);
-    msSplitter.connect(midSumR, 1);
+    // NOTE: postCoreBus -> msSplitter and spatialWetGain -> postSpatialBus are connected ONLY when spatial wet > 0!
+    this.msSplitter.connect(midSumL, 0);
+    this.msSplitter.connect(midSumR, 1);
     midSumL.connect(midBpHp);
     midSumR.connect(midBpHp);
     midBpHp.connect(midBpLp);
     midBpLp.connect(midSendGain);
 
-    msSplitter.connect(sideDiffL, 0);
-    msSplitter.connect(sideDiffR, 1);
+    this.msSplitter.connect(sideDiffL, 0);
+    this.msSplitter.connect(sideDiffR, 1);
     sideDiffL.connect(sideSendHp);
     sideDiffR.connect(sideSendHp);
     sideSendHp.connect(sideSendGain);
@@ -844,13 +854,12 @@ export class MasterEffectsDsp {
     this.spatialWetGain.gain.value = 0;
 
     this.postCoreBus.connect(this.spatialDryGain);
-    this.spatialDryGain.connect(postSpatialBus);
+    this.spatialDryGain.connect(this.postSpatialBus);
     msMerger.connect(this.spatialConvolver);
     this.spatialConvolver.connect(this.spatialWetGain);
-    this.spatialWetGain.connect(postSpatialBus);
 
-    // Custom User .wav / .irs Convolver
-    const postCustomBus = ctx.createGain();
+    // Custom User .wav / .irs Convolver (disconnected from postSpatialBus/postCustomBus until custom wet > 0!)
+    this.postCustomBus = ctx.createGain();
     this.customDryGain = ctx.createGain();
     this.customDryGain.gain.value = 1;
 
@@ -864,14 +873,12 @@ export class MasterEffectsDsp {
     this.customWetGain = ctx.createGain();
     this.customWetGain.gain.value = 0;
 
-    postSpatialBus.connect(this.customDryGain);
-    this.customDryGain.connect(postCustomBus);
-    postSpatialBus.connect(this.customConvolver);
+    this.postSpatialBus.connect(this.customDryGain);
+    this.customDryGain.connect(this.postCustomBus);
     this.customConvolver.connect(this.customWetGain);
-    this.customWetGain.connect(postCustomBus);
 
-    postCustomBus.connect(this.fxBusGain);
-    this.fxBusGain.connect(this.output);
+    this.postCustomBus.connect(this.fxBusGain);
+    // NOTE: fxBusGain -> output stays disconnected while bypassed -> true 0% pull-graph CPU!
     this.output.connect(this.postAnalyser);
 
     // On Android, strictly stay on 100% Native C++ WebAudio DSP (never spawn JS AudioWorkletNode!)
@@ -902,16 +909,180 @@ export class MasterEffectsDsp {
           this.emitTelemetry(this.latestTelemetry);
         }
       };
-      this.input.connect(node);
-      node.connect(this.postCoreBus);
-      // Seamlessly hand off from Native C++ chain to 64-bit AAE-2 Worklet
-      this.nativeChainBusGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.015);
+      node.onprocessorerror = () => {
+        // Fail-safe recovery: if AudioWorklet ever errors (e.g. device sample-rate switch),
+        // immediately restore the 100% Native C++ WebAudio chain so playback NEVER goes silent!
+        try {
+          this.input.disconnect(node);
+        } catch {
+          // ignore
+        }
+        try {
+          node.disconnect();
+        } catch {
+          // ignore
+        }
+        if (this.workletNode === node) {
+          this.workletNode = null;
+          if (this.fxSourceKind === 'worklet') {
+            this.fxSourceKind = 'none';
+          }
+          this.nativeChainBusGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.01);
+          this.applyAudioParams();
+        }
+      };
       this.workletNode = node;
       this.stopNativeTelemetryTimer();
+      // Only attach worklet to the audio graph if MasterFX is currently active (0% idle CPU when bypassed!)
       this.applyAudioParams();
     } catch {
       // Keep Native C++ DSP chain active if AudioWorkletNode fails
     }
+  }
+
+  private setSpatialWetConnected(wantConnected: boolean): void {
+    if (this.spatialDisconnectTimer) {
+      clearTimeout(this.spatialDisconnectTimer);
+      this.spatialDisconnectTimer = null;
+    }
+    if (wantConnected) {
+      if (!this.spatialWetConnected) {
+        this.postCoreBus.connect(this.msSplitter);
+        this.spatialWetGain.connect(this.postSpatialBus);
+        this.spatialWetConnected = true;
+      }
+      return;
+    }
+    if (this.spatialWetConnected) {
+      this.spatialDisconnectTimer = setTimeout(() => {
+        this.spatialDisconnectTimer = null;
+        if (!this.lastComputedParams.isBypassed && this.lastComputedParams.cinemaReverbWet > 0.001) return;
+        try {
+          this.postCoreBus.disconnect(this.msSplitter);
+        } catch {
+          // ignore
+        }
+        try {
+          this.spatialWetGain.disconnect(this.postSpatialBus);
+        } catch {
+          // ignore
+        }
+        this.spatialWetConnected = false;
+      }, 180);
+    }
+  }
+
+  private setCustomWetConnected(wantConnected: boolean): void {
+    if (this.customDisconnectTimer) {
+      clearTimeout(this.customDisconnectTimer);
+      this.customDisconnectTimer = null;
+    }
+    if (wantConnected) {
+      if (!this.customWetConnected) {
+        this.postSpatialBus.connect(this.customConvolver);
+        this.customWetGain.connect(this.postCustomBus);
+        this.customWetConnected = true;
+      }
+      return;
+    }
+    if (this.customWetConnected) {
+      this.customDisconnectTimer = setTimeout(() => {
+        this.customDisconnectTimer = null;
+        if (!this.lastComputedParams.isBypassed && this.lastComputedParams.customConvolverWet > 0.001) return;
+        try {
+          this.postSpatialBus.disconnect(this.customConvolver);
+        } catch {
+          // ignore
+        }
+        try {
+          this.customWetGain.disconnect(this.postCustomBus);
+        } catch {
+          // ignore
+        }
+        this.customWetConnected = false;
+      }, 180);
+    }
+  }
+
+  private disconnectActiveFxCore(): void {
+    if (this.fxSourceKind === 'worklet' && this.workletNode) {
+      try {
+        this.input.disconnect(this.workletNode);
+      } catch {
+        // ignore
+      }
+      try {
+        this.workletNode.disconnect(this.postCoreBus);
+      } catch {
+        // ignore
+      }
+    } else if (this.fxSourceKind === 'native') {
+      try {
+        this.input.disconnect(this.nativeChain.input);
+      } catch {
+        // ignore
+      }
+      try {
+        this.nativeChainBusGain.disconnect(this.postCoreBus);
+      } catch {
+        // ignore
+      }
+    }
+    this.fxSourceKind = 'none';
+  }
+
+  private syncFxGraphConnections(p: ComputedMasterFxDspParams): void {
+    if (this.fxDisconnectTimer) {
+      clearTimeout(this.fxDisconnectTimer);
+      this.fxDisconnectTimer = null;
+    }
+
+    if (p.isBypassed) {
+      this.setSpatialWetConnected(false);
+      this.setCustomWetConnected(false);
+      if (this.fxOutputConnected || this.fxSourceKind !== 'none') {
+        this.fxDisconnectTimer = setTimeout(() => {
+          this.fxDisconnectTimer = null;
+          if (!this.lastComputedParams.isBypassed) return;
+          this.disconnectActiveFxCore();
+          if (this.fxOutputConnected) {
+            try {
+              this.fxBusGain.disconnect(this.output);
+            } catch {
+              // ignore
+            }
+            this.fxOutputConnected = false;
+          }
+        }, 180);
+      }
+      return;
+    }
+
+    // Active FX: connect EXCLUSIVELY workletNode OR nativeChain (never both running simultaneously!)
+    const desiredSource: 'worklet' | 'native' = this.workletNode ? 'worklet' : 'native';
+    if (this.fxSourceKind !== desiredSource) {
+      this.disconnectActiveFxCore();
+      if (desiredSource === 'worklet' && this.workletNode) {
+        this.input.connect(this.workletNode);
+        this.workletNode.connect(this.postCoreBus);
+        this.nativeChainBusGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.01);
+        this.fxSourceKind = 'worklet';
+      } else {
+        this.nativeChainBusGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.01);
+        this.input.connect(this.nativeChain.input);
+        this.nativeChainBusGain.connect(this.postCoreBus);
+        this.fxSourceKind = 'native';
+      }
+    }
+
+    if (!this.fxOutputConnected) {
+      this.fxBusGain.connect(this.output);
+      this.fxOutputConnected = true;
+    }
+
+    // Only connect spatial & custom FFT convolvers when their wet send is actually > 0
+    this.setSpatialWetConnected(p.cinemaReverbWet > 0.001);
+    this.setCustomWetConnected(p.customConvolverWet > 0.001);
   }
 
   private emitTelemetry(snap: MasterFxTelemetrySnapshot): void {
@@ -1183,15 +1354,28 @@ export class MasterEffectsDsp {
 
     // Push full 6-stage AAE-2 parameters into AudioWorklet thread (Desktop/Web)
     if (this.workletNode) {
-      this.workletNode.port.postMessage({
-        type: 'params',
-        params: p,
-        abBypassActive: Boolean(this.settings.abBypass),
-      });
-    } else {
+      try {
+        this.workletNode.port.postMessage({
+          type: 'params',
+          params: p,
+          abBypassActive: Boolean(this.settings.abBypass),
+        });
+      } catch {
+        // Worklet port closed -> fail back to Native C++ chain immediately
+        this.workletNode = null;
+        if (this.fxSourceKind === 'worklet') {
+          this.fxSourceKind = 'none';
+        }
+        this.nativeChainBusGain.gain.setTargetAtTime(1, now, 0.01);
+        this.applyNativeCppParams(p, now, tau);
+      }
+    } else if (!p.isBypassed) {
       // Update 100% Native C++ WebAudio DSP chain (Android / Fallback)
       this.applyNativeCppParams(p, now, tau);
     }
+
+    // Dynamically connect/disconnect DSP subgraphs so idle FX uses literally 0% audio-thread CPU!
+    this.syncFxGraphConnections(p);
 
     if (p.isBypassed) {
       this.bypassGain.gain.setTargetAtTime(1, now, tau);
@@ -1217,6 +1401,18 @@ export class MasterEffectsDsp {
 
   public dispose(): void {
     this.stopNativeTelemetryTimer();
+    if (this.fxDisconnectTimer) {
+      clearTimeout(this.fxDisconnectTimer);
+      this.fxDisconnectTimer = null;
+    }
+    if (this.spatialDisconnectTimer) {
+      clearTimeout(this.spatialDisconnectTimer);
+      this.spatialDisconnectTimer = null;
+    }
+    if (this.customDisconnectTimer) {
+      clearTimeout(this.customDisconnectTimer);
+      this.customDisconnectTimer = null;
+    }
     this.telemetryListeners.clear();
     try {
       this.workletNode?.disconnect();

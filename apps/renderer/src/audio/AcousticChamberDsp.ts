@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { computeChamberDspParams, type AcousticChamberId } from '@meloharbor/shared';
 
@@ -68,6 +67,8 @@ export class AcousticChamberDsp {
   private volume = 0.85;
   private underwaterSurfaced = false;
   private hifiBypass = false;
+  private wetConnected = false;
+  private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(ctx: AudioContext) {
     this.ctx = ctx;
@@ -129,8 +130,8 @@ export class AcousticChamberDsp {
     this.reverbWetGain.gain.value = 0;
     this.directDryGain.gain.value = 1;
 
-    // Chain: input -> hpf -> lpf -> lowShelf -> highShelf -> (shaperDry/Wet) -> wowDelay -> (direct + convolver) -> wetBus -> output
-    this.input.connect(this.hpf);
+    // Chain (disconnected from input until active -> 0% idle Convolver/WaveShaper CPU on audio thread!):
+    // input -> [when active] -> hpf -> lpf -> lowShelf -> highShelf -> (shaperDry/Wet) -> wowDelay -> (direct + convolver) -> wetBus -> output
     this.hpf.connect(this.lpf);
     this.lpf.connect(this.lowShelf);
     this.lowShelf.connect(this.highShelf);
@@ -148,7 +149,39 @@ export class AcousticChamberDsp {
 
     this.directDryGain.connect(this.wetBusGain);
     this.reverbWetGain.connect(this.wetBusGain);
-    this.wetBusGain.connect(this.output);
+    // Do NOT connect wetBusGain -> output until active (true 0% pull-graph CPU when idle!)
+  }
+
+  private setWetGraphConnected(connect: boolean): void {
+    if (this.disconnectTimer) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = null;
+    }
+    if (connect) {
+      if (!this.wetConnected) {
+        this.input.connect(this.hpf);
+        this.wetBusGain.connect(this.output);
+        this.wetConnected = true;
+      }
+      return;
+    }
+    if (this.wetConnected) {
+      this.disconnectTimer = setTimeout(() => {
+        this.disconnectTimer = null;
+        if (this.chamberId !== 'off' && !this.hifiBypass) return;
+        try {
+          this.input.disconnect(this.hpf);
+        } catch {
+          // ignore
+        }
+        try {
+          this.wetBusGain.disconnect(this.output);
+        } catch {
+          // ignore
+        }
+        this.wetConnected = false;
+      }, 240);
+    }
   }
 
   update(params: {
@@ -174,9 +207,13 @@ export class AcousticChamberDsp {
   private apply(): void {
     const now = this.ctx.currentTime;
     const active = this.chamberId !== 'off' && !this.hifiBypass;
+    if (active) this.setWetGraphConnected(true);
     this.bypassGain.gain.setTargetAtTime(active ? 0 : 1, now, 0.05);
     this.wetBusGain.gain.setTargetAtTime(active ? 1 : 0, now, 0.05);
-    if (!active) return;
+    if (!active) {
+      this.setWetGraphConnected(false);
+      return;
+    }
 
     const dsp = computeChamberDspParams({
       mode: this.chamberId,

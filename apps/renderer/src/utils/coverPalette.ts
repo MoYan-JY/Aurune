@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 const paletteCache = new Map<string, string | null>();
 const editorialPaletteCache = new Map<string, EditorialPaletteBundle>();
@@ -198,6 +197,15 @@ export function buildEditorialPaletteFromRgb(r: number, g: number, b: number): E
 
 export const DEFAULT_EDITORIAL_PALETTE: EditorialPaletteBundle = buildEditorialPaletteFromRgb(230, 195, 122);
 
+/**
+ * Synchronously builds a full WCAG-AA editorial palette directly from a hex theme color
+ * (used when manual theme presets / Black-Gold default are active instead of cover color extraction).
+ */
+export function buildEditorialPaletteFromHex(accentHex = '#e6c37a'): EditorialPaletteBundle {
+  const [r, g, b] = hexToRgb(accentHex || '#e6c37a');
+  return buildEditorialPaletteFromRgb(r, g, b);
+}
+
 function extractDominantRgbFromImage(imageUrl: string): Promise<[number, number, number] | null> {
   return new Promise((resolve) => {
     const img = new Image();
@@ -299,21 +307,21 @@ export async function extractEditorialPalette(
 ): Promise<EditorialPaletteBundle> {
   const key = (imageUrl || '').trim();
   if (!key) {
-    const [r, g, b] = hexToRgb(fallbackAccent);
-    return buildEditorialPaletteFromRgb(r, g, b);
+    return buildEditorialPaletteFromHex(fallbackAccent);
   }
-  const cached = editorialPaletteCache.get(key);
+  const cacheKey = `${key}|${fallbackAccent.toLowerCase()}`;
+  const cached = editorialPaletteCache.get(cacheKey);
   if (cached) return cached;
 
   const rgb = await extractDominantRgbFromImage(key);
   const bundle = rgb
     ? buildEditorialPaletteFromRgb(rgb[0], rgb[1], rgb[2])
-    : buildEditorialPaletteFromRgb(...hexToRgb(fallbackAccent));
+    : buildEditorialPaletteFromHex(fallbackAccent);
 
   if (editorialPaletteCache.size > 48) {
     const firstKey = editorialPaletteCache.keys().next().value;
     if (firstKey) editorialPaletteCache.delete(firstKey);
   }
-  editorialPaletteCache.set(key, bundle);
+  editorialPaletteCache.set(cacheKey, bundle);
   return bundle;
 }

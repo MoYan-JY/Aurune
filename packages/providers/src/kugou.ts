@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { base64ToUtf8, md5Hex, utf8ToBase64 } from './crypto-compat.js';
 import type {
@@ -875,12 +874,24 @@ export class KugouMusicProvider implements MusicProvider {
           candidates.push({ targetHash: h.toLowerCase(), quality: q });
         }
       };
-      if (sqHash) pushCandidate(sqHash, 'flac');
-      if (hqHash) pushCandidate(hqHash, '320');
-      if (hash) {
-        pushCandidate(hash, '128');
-        pushCandidate(hash, '320');
-        pushCandidate(hash, 'flac');
+      const pref = String(meta?.preferredQuality || 'max');
+      if (pref === 'standard') {
+        if (hash) pushCandidate(hash, '128');
+        if (hqHash) pushCandidate(hqHash, '320');
+      } else if (pref === 'high') {
+        if (hqHash) pushCandidate(hqHash, '320');
+        if (hash) {
+          pushCandidate(hash, '320');
+          pushCandidate(hash, '128');
+        }
+      } else {
+        if (sqHash) pushCandidate(sqHash, 'flac');
+        if (hqHash) pushCandidate(hqHash, '320');
+        if (hash) {
+          pushCandidate(hash, 'flac');
+          pushCandidate(hash, '320');
+          pushCandidate(hash, '128');
+        }
       }
 
       const targetAppId = auth.appId === '3116' ? '3116' : '1005';

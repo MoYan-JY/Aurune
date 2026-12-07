@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 """
 abx_tuner.py — Human-in-the-Loop Blind ABX Preference Refiner (Evolutionary Bradley-Terry Optimizer).
 Consumes exported JSON trial records from Aurune's built-in Acoustic Lab (`AbxBlindTrialRecord[]`),

@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": "2.0",
+  "id": "open-lyric-source-demo",
+  "name": "开放歌词检索 & 扩展导航页示例",
+  "version": "1.0.0",
+  "author": "Aurune Mod SDK",
+  "description": "演示如何使用 HTTPS 域名白名单（lrclib.net）编写自定义歌词扩展与独立 Liquid Glass 导航扩展页。",
+  "license": "MIT",
+  "badgeText": "歌词/扩展",
+  "categories": ["lyric_extension", "source_provider", "ui_extension"],
+  "permissions": ["player:read", "lyrics:provide", "ui:render", "ui:toast", "net:https"],
+  "networkDomains": ["lrclib.net"],
+  "entry": "entry.js",
+  "slots": [
+    { "slot": "nav.page", "id": "open-lyric-explorer", "title": "开放歌词探索", "icon": "globe", "order": 10 }
+  ]
+}

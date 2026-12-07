@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -244,7 +243,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(bridge).toBeInstanceOf(AndroidBridge);
 
     const boot = await bridge.getBootstrap();
-    expect(boot.appVersion).toBe('Beta v1.2.3');
+    expect(boot.appVersion).toBe('Beta v2.0.0');
     expect(boot.platform).toBe('android');
     expect(boot.capabilities.runtime).toBe('android');
     expect(boot.capabilities.isAndroid).toBe(true);

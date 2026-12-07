@@ -67,35 +67,19 @@ describe('M5 Local Time & Weather Engine', () => {
     expect(picked?.latitude).toBeCloseTo(36.06488, 3);
   });
 
-  it('resolves local China city via Tencent IP-to-City + Open-Meteo and honors cache', async () => {
+  it('resolves local city via public ipwho.is + Open-Meteo and honors cache', async () => {
     let forecastCalls = 0;
     const mockFetch = async (url: string): Promise<Response> => {
-      if (url.includes('r.inews.qq.com/api/ip2city')) {
+      if (url.includes('ipwho.is')) {
         return new Response(
           JSON.stringify({
-            ret: 0,
-            country: '中国',
-            province: '山东省',
-            city: '青岛市',
-          }),
-          { status: 200 }
-        );
-      }
-      if (url.includes('geocoding-api.open-meteo.com')) {
-        return new Response(
-          JSON.stringify({
-            results: [
-              {
-                id: 1797929,
-                name: '青岛市',
-                latitude: 36.06488,
-                longitude: 120.38042,
-                feature_code: 'PPLA2',
-                country_code: 'CN',
-                admin1: '山东',
-                population: 7172451,
-              },
-            ],
+            success: true,
+            country_code: 'CN',
+            country: 'China',
+            region: 'Shandong',
+            city: 'Qingdao',
+            latitude: 36.06488,
+            longitude: 120.38042,
           }),
           { status: 200 }
         );
@@ -125,18 +109,19 @@ describe('M5 Local Time & Weather Engine', () => {
 
     const first = await fetchLocalWeather(undefined, false, mockFetch);
     expect(first).not.toBeNull();
-    expect(first?.city).toBe('青岛');
-    expect(first?.region).toBe('山东省');
+    expect(first?.city).toBe('Qingdao');
+    expect(first?.region).toBe('Shandong');
     expect(first?.temperatureC).toBe(12);
     expect(first?.tempMinC).toBe(6);
     expect(first?.tempMaxC).toBe(14);
     expect(first?.conditionText).toBe('晴');
     expect(first?.icon).toBe('sun');
+    expect(first?.source).toBe('open-meteo+ipwho');
     expect(forecastCalls).toBe(1);
 
     // Second call hits 10-min cache
     const cached = await fetchLocalWeather(undefined, false, mockFetch);
-    expect(cached?.city).toBe('青岛');
+    expect(cached?.city).toBe('Qingdao');
     expect(forecastCalls).toBe(1);
 
     // Force refresh bypasses cache
@@ -144,36 +129,60 @@ describe('M5 Local Time & Weather Engine', () => {
     expect(forecastCalls).toBe(2);
   });
 
-  it('uses China-direct Tencent Weather (wis.qq.com) without requiring overseas Open-Meteo', async () => {
-    const mockChinaDirectFetch = async (url: string): Promise<Response> => {
-      if (url.includes('r.inews.qq.com/api/ip2city')) {
+  it('resolves manually entered city via Open-Meteo Geocoding + Forecast without IP geolocation', async () => {
+    const mockOpenMeteoOnly = async (url: string): Promise<Response> => {
+      if (url.includes('ipwho.is')) {
+        throw new Error('IP geolocation must not be called for manual city');
+      }
+      if (url.includes('geocoding-api.open-meteo.com')) {
         return new Response(
-          JSON.stringify({ ret: 0, country: '中国', province: '山东省', city: '青岛市' }),
+          JSON.stringify({
+            results: [
+              {
+                id: 1797929,
+                name: '青岛市',
+                latitude: 36.06488,
+                longitude: 120.38042,
+                feature_code: 'PPLA2',
+                country_code: 'CN',
+                admin1: '山东',
+                population: 7172451,
+              },
+            ],
+          }),
           { status: 200 }
         );
       }
-      if (url.includes('wis.qq.com/weather/common')) {
+      if (url.includes('api.open-meteo.com/v1/forecast')) {
         return new Response(
           JSON.stringify({
-            status: 200,
-            data: {
-              observe: { degree: '14', humidity: '78', weather_short: '多云', wind_power: '3-4' },
-              forecast_24h: { '1': { min_degree: '9', max_degree: '15' } },
+            current: {
+              temperature_2m: 14.1,
+              relative_humidity_2m: 78,
+              apparent_temperature: 13.2,
+              weather_code: 2,
+              wind_speed_10m: 15.0,
+              is_day: 1,
+            },
+            daily: {
+              temperature_2m_max: [15.4],
+              temperature_2m_min: [8.8],
             },
           }),
           { status: 200 }
         );
       }
-      throw new Error('Overseas endpoint should not be needed when Tencent Weather responds');
+      return new Response('not found', { status: 404 });
     };
 
-    const wx = await fetchLocalWeather(undefined, true, mockChinaDirectFetch);
+    const wx = await fetchLocalWeather('青岛', true, mockOpenMeteoOnly);
     expect(wx).not.toBeNull();
     expect(wx?.city).toBe('青岛');
     expect(wx?.temperatureC).toBe(14);
     expect(wx?.tempMinC).toBe(9);
     expect(wx?.tempMaxC).toBe(15);
     expect(wx?.conditionText).toBe('多云');
-    expect(wx?.source).toContain('wis-qq');
+    expect(wx?.isCustomCity).toBe(true);
+    expect(wx?.source).toBe('open-meteo-city');
   });
 });

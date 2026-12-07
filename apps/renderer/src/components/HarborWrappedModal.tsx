@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useState } from 'react';
 import { Award, Clock, Copy, Download, Moon, Music, Sparkles, X } from 'lucide-react';
@@ -164,7 +163,9 @@ async function renderWrappedLongCardDataUrl(
   ctx.fillStyle = '#fffdf8';
   ctx.font = '600 22px "Segoe UI", "Microsoft YaHei UI", sans-serif';
   ctx.fillText('年度循环心选曲目', 68, 848);
-  const topList = summary.topTracks.slice(0, 5);
+  const topList = [...summary.topTracks]
+    .sort((a, b) => b.playCount - a.playCount || b.listenedMs - a.listenedMs)
+    .slice(0, 5);
   if (topList.length === 0) {
     ctx.fillStyle = 'rgba(220,214,200,0.6)';
     ctx.font = '400 18px "Segoe UI", "Microsoft YaHei UI", sans-serif';
@@ -205,7 +206,7 @@ async function renderWrappedLongCardDataUrl(
   // Footer copyright (Zero PII!)
   ctx.fillStyle = 'rgba(230, 195, 122, 0.58)';
   ctx.font = '400 15px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(`Aurune ${APP_VERSION} · 纯本地离线生成 · 零隐私外泄 · 青岛萬视工坊传媒工作室 · 作者：MoYan`, 68, h - 60);
+  ctx.fillText(`Aurune ${APP_VERSION} · 纯本地离线生成 · 零隐私外泄 · `, 68, h - 60);
 
   return canvas.toDataURL('image/png');
 }
@@ -506,7 +507,10 @@ export const HarborWrappedModal: React.FC = () => {
                     <div style={{ fontSize: 12, color: 'var(--mh-text-muted)' }}>暂无该时段播放记录</div>
                   ) : (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-                      {summary.topTracks.map((tr, idx) => (
+                      {[...summary.topTracks]
+                        .sort((a, b) => b.playCount - a.playCount || b.listenedMs - a.listenedMs)
+                        .slice(0, 5)
+                        .map((tr, idx) => (
                         <div key={tr.trackId} style={{ display: 'flex', alignItems: 'center', gap: 9, fontSize: 12.5 }}>
                           <span style={{ fontWeight: 700, color: 'var(--mh-accent)', width: 20 }}>0{idx + 1}</span>
                           <div style={{ flex: 1, minWidth: 0 }}>

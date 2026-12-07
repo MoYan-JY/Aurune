@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { create } from 'zustand';
 import { isInstrumentalLyrics } from '../lyrics/instrumental';
@@ -42,6 +41,7 @@ import type {
   Track,
   TrackBeatGrid,
   TrackMoodTheme,
+  TrackRhythmEmotionVerdict,
   UpdateChannel,
   UpdateSettings,
   UpdateStateSnapshot,
@@ -53,7 +53,9 @@ import {
   BUILTIN_STAGE_MODE_IDS,
   DEFAULT_APP_SETTINGS,
   DEFAULT_MASTER_FX_SETTINGS,
+  analyzeTrackRhythmAndEmotion,
   buildMasterFxFromPreset,
+  hasActiveMeloModCapability,
 } from '@meloharbor/shared';
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
@@ -113,6 +115,8 @@ interface PlayerStoreState {
   localWeather: LocalWeatherInfo | null;
   currentAcoustic: AcousticProfile | null;
   currentBeatGrid: TrackBeatGrid | null;
+  currentRhythmVerdict: TrackRhythmEmotionVerdict | null;
+  analyzingRhythmTrackId: string | null;
   analysisStatus: AudioAnalysisRuntimeStatus | null;
   hifiStatus: HiFiRuntimeStatus | null;
   wallpaperStatus: WallpaperRuntimeStatus | null;
@@ -145,6 +149,7 @@ interface PlayerStoreState {
 
   // UI Overlays & Panels
   scenePanelOpen: boolean;
+  sceneLiveScrubbing: boolean;
   /** Requested section for the settings panel; consumed and cleared on open. */
   scenePanelTab: 'theme' | 'visual' | 'audio' | 'system' | null;
   scenePanelFocusAiApiKey: boolean;
@@ -234,6 +239,7 @@ interface PlayerStoreState {
   bootstrap: () => Promise<void>;
   navigate: (page: PageId) => void;
   setScenePanelOpen: (open: boolean) => void;
+  setSceneLiveScrubbing: (active: boolean) => void;
   openScenePanel: (tab: 'theme' | 'visual' | 'audio' | 'system', options?: { focusAiApiKey?: boolean }) => void;
   consumeScenePanelTab: () => void;
   setMePanelOpen: (open: boolean) => void;
@@ -498,6 +504,77 @@ async function resolvePlayableUrl(
   };
 }
 
+let visualUpdateSeq = 0;
+let audioUpdateSeq = 0;
+const SETTINGS_PERSIST_DEBOUNCE_MS = 140;
+let visualPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingVisualPersist: AppSettings['visual'] | null = null;
+let pendingVisualSeq = 0;
+let visualPersistResolvers: Array<() => void> = [];
+
+let audioPersistTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingAudioPersist: AppSettings['audio'] | null = null;
+let pendingAudioSeq = 0;
+let audioPersistResolvers: Array<() => void> = [];
+
+function flushPendingVisualPersist(setSettings: (updated: AppSettings) => void): void {
+  if (visualPersistTimer) {
+    clearTimeout(visualPersistTimer);
+    visualPersistTimer = null;
+  }
+  const payload = pendingVisualPersist;
+  const seq = pendingVisualSeq;
+  const resolvers = visualPersistResolvers;
+  pendingVisualPersist = null;
+  visualPersistResolvers = [];
+  if (!payload) {
+    resolvers.forEach((r) => r());
+    return;
+  }
+  void window.meloharbor
+    .updateSettings({ visual: payload })
+    .then((updated) => {
+      if (seq === visualUpdateSeq) {
+        setSettings(updated);
+      }
+    })
+    .catch(() => {
+      // ignore transient write errors; next update will persist latest state
+    })
+    .finally(() => {
+      resolvers.forEach((r) => r());
+    });
+}
+
+function flushPendingAudioPersist(setSettings: (updated: AppSettings) => void): void {
+  if (audioPersistTimer) {
+    clearTimeout(audioPersistTimer);
+    audioPersistTimer = null;
+  }
+  const payload = pendingAudioPersist;
+  const seq = pendingAudioSeq;
+  const resolvers = audioPersistResolvers;
+  pendingAudioPersist = null;
+  audioPersistResolvers = [];
+  if (!payload) {
+    resolvers.forEach((r) => r());
+    return;
+  }
+  void window.meloharbor
+    .updateSettings({ audio: payload })
+    .then((updated) => {
+      if (seq === audioUpdateSeq) {
+        setSettings(updated);
+      }
+    })
+    .catch(() => {
+      // ignore transient write errors
+    })
+    .finally(() => {
+      resolvers.forEach((r) => r());
+    });
+}
+
 export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   ready: false,
   page: 'home',
@@ -543,6 +620,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   localWeather: null,
   currentAcoustic: null,
   currentBeatGrid: null,
+  currentRhythmVerdict: null,
+  analyzingRhythmTrackId: null,
   analysisStatus: null,
   hifiStatus: null,
   wallpaperStatus: null,
@@ -572,6 +651,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   sleepTimer: { active: false, mode: 'off', endsAtMs: null, fadeOutSec: 10, fading: false },
 
   scenePanelOpen: false,
+  sceneLiveScrubbing: false,
   scenePanelTab: null,
   scenePanelFocusAiApiKey: false,
   mePanelOpen: false,
@@ -848,6 +928,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({
       page,
       scenePanelOpen: false,
+  sceneLiveScrubbing: false,
       mePanelOpen: false,
       queueOpen: false,
     }),
@@ -855,10 +936,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   setScenePanelOpen: (open) =>
     set((s) => ({
       scenePanelOpen: open,
+      sceneLiveScrubbing: open ? s.sceneLiveScrubbing : false,
       mePanelOpen: open ? false : s.mePanelOpen,
       queueOpen: open ? false : s.queueOpen,
       aiDrawerOpen: open ? false : s.aiDrawerOpen,
     })),
+
+  setSceneLiveScrubbing: (active) => set({ sceneLiveScrubbing: active }),
 
   setMePanelOpen: (open) =>
     set((s) => ({
@@ -885,6 +969,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({
       mePanelOpen: true,
       scenePanelOpen: false,
+  sceneLiveScrubbing: false,
       queueOpen: false,
       aiDrawerOpen: false,
       meCenterTarget: {
@@ -993,6 +1078,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             playing: state.playing,
             locked: state.desktopLyricsLocked,
             fontSize: state.settings.desktop.desktopLyricsFontSize,
+            fontFamily: state.settings.visual.lyricFontFamily || 'system_sans',
           });
         }
         const miniPayload = state.currentTrack
@@ -1155,11 +1241,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             ? await window.meloharbor.toLocalMediaUrl(trackWithCover.coverCacheKey)
             : null;
           const acoustic = await window.meloharbor.libraryGetAcousticProfile(nextTrack.trackId);
+          const nextGrid = await window.meloharbor.analysisGetBeatGrid(nextTrack.trackId).catch(() => null);
+          const nextVerdict = analyzeTrackRhythmAndEmotion({
+            track: trackWithCover,
+            lyrics: lrc,
+            acoustic,
+            beatGrid: nextGrid,
+            isChorus: false,
+            playing: true,
+          });
+          beatClockPublisher.setBeatGrid(nextGrid);
           set({
             currentQueueItemId: matchingItem.queueItemId,
             currentTrack: trackWithCover,
             currentCoverUrl: coverUrl,
             currentAcoustic: acoustic,
+            currentBeatGrid: nextGrid,
+            currentRhythmVerdict: nextVerdict,
             lyrics: lrc,
             playbackEpoch: audioEngine?.getPlaybackEpoch() ?? st.playbackEpoch + 1,
           });
@@ -1612,10 +1710,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     window.meloharbor.onEvent('analysis:beatGridReady', (p) => {
       const grid = p as TrackBeatGrid;
       if (!grid?.trackId) return;
-      if (get().currentTrack?.trackId === grid.trackId) {
+      const st = get();
+      if (st.currentTrack?.trackId === grid.trackId) {
         beatClockPublisher.setBeatGrid(grid);
         audioEngine?.setCurrentBeatGrid(grid);
-        set({ currentBeatGrid: grid });
+        const upgradedVerdict = analyzeTrackRhythmAndEmotion({
+          track: st.currentTrack,
+          lyrics: st.lyrics,
+          acoustic: st.currentAcoustic,
+          beatGrid: grid,
+          moodTheme: st.currentMoodTheme,
+          isChorus: st.isChorusActive,
+          playing: st.playing,
+        });
+        set({ currentBeatGrid: grid, currentRhythmVerdict: upgradedVerdict });
       }
     });
 
@@ -1708,8 +1816,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }, splashRemainingMs);
     }
 
-    // Save exact second on window unload
+    // Save exact second & flush any debounced visual/audio slider writes on window unload
     window.addEventListener('beforeunload', () => {
+      flushPendingVisualPersist((updated) => set({ settings: updated }));
+      flushPendingAudioPersist((updated) => set({ settings: updated }));
       const st = get();
       if (st.currentTrack) {
         void window.meloharbor.updateSettings({
@@ -1897,11 +2007,35 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   updateVisualSettings: async (patch) => {
     const cur = get().settings;
-    const nextVisual = { ...cur.visual, ...patch };
-    if (patch.beatFxMode !== undefined) {
-      beatClockPublisher.setMode(patch.beatFxMode);
+    const normalizedPatch: Partial<AppSettings['visual']> = { ...patch };
+    // Whenever user explicitly sets a fixed theme accent (preset, color picker, or restore-default),
+    // automatically exit AI/cover dynamic color overrides so the chosen theme takes effect immediately!
+    if (
+      normalizedPatch.themeAccent !== undefined &&
+      normalizedPatch.aiThemeEnabled !== true &&
+      normalizedPatch.adaptiveCoverAccent !== true
+    ) {
+      normalizedPatch.aiThemeEnabled = false;
+      normalizedPatch.adaptiveCoverAccent = false;
+    } else if (normalizedPatch.adaptiveCoverAccent === true && normalizedPatch.aiThemeEnabled !== true) {
+      normalizedPatch.aiThemeEnabled = false;
+    } else if (normalizedPatch.aiThemeEnabled === true && normalizedPatch.adaptiveCoverAccent !== true) {
+      normalizedPatch.adaptiveCoverAccent = false;
+    }
+
+    const nextVisual = { ...cur.visual, ...normalizedPatch };
+    const seq = ++visualUpdateSeq;
+    // Optimistically update store immediately so color pickers, presets & sliders feel instant
+    // and rapid consecutive updates never read stale state.
+    set((s) => ({
+      settings: { ...s.settings, visual: nextVisual },
+      ...(nextVisual.adaptiveCoverAccent ? {} : { adaptiveCoverHex: null }),
+    }));
+
+    if (normalizedPatch.beatFxMode !== undefined) {
+      beatClockPublisher.setMode(normalizedPatch.beatFxMode);
       const st = get();
-      if (patch.beatFxMode === 'auto_analyze' && st.currentTrack && !st.currentBeatGrid) {
+      if (normalizedPatch.beatFxMode === 'auto_analyze' && st.currentTrack && !st.currentBeatGrid) {
         void window.meloharbor
           .analysisRequestTrack(st.currentTrack.trackId, {
             priority: 'on_screen',
@@ -1910,18 +2044,34 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           .catch(() => {});
       }
     }
-    const updated = await window.meloharbor.updateSettings({ visual: nextVisual });
-    set({ settings: updated });
+    // Debounce SQLite disk persistence (140ms) so dragging sliders never triggers 60-120 disk fsyncs/sec!
+    pendingVisualPersist = nextVisual;
+    pendingVisualSeq = seq;
+    if (visualPersistTimer) clearTimeout(visualPersistTimer);
+    return new Promise<void>((resolve) => {
+      visualPersistResolvers.push(resolve);
+      visualPersistTimer = setTimeout(() => {
+        flushPendingVisualPersist((updated) => set({ settings: updated }));
+      }, SETTINGS_PERSIST_DEBOUNCE_MS);
+    });
   },
 
   updateAudioSettings: async (patch) => {
     const cur = get().settings;
     const nextAudio = { ...cur.audio, ...patch };
+    const seq = ++audioUpdateSeq;
     audioEngine?.applySettings(nextAudio);
-    // Optimistically update UI state immediately so sliders & checkboxes respond in 0ms on Web/IndexedDB & Android
+    // Optimistically update UI state immediately so sliders & checkboxes respond in 0ms on Desktop/Web & Android
     set({ settings: { ...cur, audio: nextAudio } });
-    const updated = await window.meloharbor.updateSettings({ audio: nextAudio });
-    set({ settings: updated });
+    pendingAudioPersist = nextAudio;
+    pendingAudioSeq = seq;
+    if (audioPersistTimer) clearTimeout(audioPersistTimer);
+    return new Promise<void>((resolve) => {
+      audioPersistResolvers.push(resolve);
+      audioPersistTimer = setTimeout(() => {
+        flushPendingAudioPersist((updated) => set({ settings: updated }));
+      }, SETTINGS_PERSIST_DEBOUNCE_MS);
+    });
   },
 
   updateDesktopSettings: async (patch) => {
@@ -2021,8 +2171,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // mutating queue, currentTrack, lyrics, cover, or active playback!
     if (candidateTrack && candidateTrack.source !== 'local') {
       const myRequestId = ++pendingPlayRequestSeq;
+      const vipFallbackModActive = hasActiveMeloModCapability(
+        st.meloMods,
+        st.meloModSafeMode,
+        'vip_cross_source_fallback'
+      );
       const sourceAccount = st.providerAccounts.find((a) => a.provider === candidateTrack.source) ?? null;
       const likelyVipRestricted =
+        vipFallbackModActive &&
         !candidateTrack.localLosslessMatchId &&
         (candidateTrack.playability === 'vip_required' || candidateTrack.playability === 'trial_only') &&
         !sourceAccount?.isVip;
@@ -2069,29 +2225,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         );
 
       if (hitVipOrTrialLimit) {
-        const existingPrompt = get().vipTrialPrompt;
-        if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === candidateTrack.trackId) {
-          set((s) =>
-            s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === candidateTrack.trackId
-              ? {
-                  vipTrialPrompt: {
-                    ...s.vipTrialPrompt,
-                    reason: resolved.reason || s.vipTrialPrompt.reason,
-                    trialUrl: resolved.url ?? s.vipTrialPrompt.trialUrl,
-                  },
-                }
-              : s
-          );
-        } else if (!likelyVipRestricted) {
-          void get().triggerVipTrialAlternativePrompt(
-            candidateTrack,
-            '',
-            resolved.reason,
-            resolved.url,
-            pendingListCtx
-          );
+        if (!vipFallbackModActive) {
+          // Strict compliance mode (default without external Mod): respect platform account rights —
+          // never auto-search cross-source free alternatives!
+          if (!resolved.url) {
+            get().pushToast(resolved.reason || '当前账号暂无本曲会员播放权限', 'warn');
+            return;
+          }
+          get().pushToast(resolved.reason || '当前账号非会员，本曲仅支持平台试听片段', 'info');
+        } else {
+          const existingPrompt = get().vipTrialPrompt;
+          if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === candidateTrack.trackId) {
+            set((s) =>
+              s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === candidateTrack.trackId
+                ? {
+                    vipTrialPrompt: {
+                      ...s.vipTrialPrompt,
+                      reason: resolved.reason || s.vipTrialPrompt.reason,
+                      trialUrl: resolved.url ?? s.vipTrialPrompt.trialUrl,
+                    },
+                  }
+                : s
+            );
+          } else if (!likelyVipRestricted) {
+            void get().triggerVipTrialAlternativePrompt(
+              candidateTrack,
+              '',
+              resolved.reason,
+              resolved.url,
+              pendingListCtx
+            );
+          }
+          return;
         }
-        return;
       }
 
       if (likelyVipRestricted) {
@@ -2206,8 +2372,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // BEFORE mutating currentTrack, lyrics, cover, playbackEpoch, or pausing the currently playing song!
     let preFlightResolved: ResolvedPlayableStream | null = options?.preResolved ?? null;
     if (interactiveVipCheck && !preFlightResolved) {
+      const vipFallbackModActive = hasActiveMeloModCapability(
+        st.meloMods,
+        st.meloModSafeMode,
+        'vip_cross_source_fallback'
+      );
       const sourceAccount = st.providerAccounts.find((a) => a.provider === track.source) ?? null;
       const likelyVipRestricted =
+        vipFallbackModActive &&
         !track.localLosslessMatchId &&
         (track.playability === 'vip_required' || track.playability === 'trial_only') &&
         !sourceAccount?.isVip;
@@ -2251,28 +2423,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         );
 
       if (hitVipOrTrialLimit) {
-        const existingPrompt = get().vipTrialPrompt;
-        if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === track.trackId) {
-          set((s) =>
-            s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === track.trackId
-              ? {
-                  vipTrialPrompt: {
-                    ...s.vipTrialPrompt,
-                    reason: probeResolved.reason || s.vipTrialPrompt.reason,
-                    trialUrl: probeResolved.url ?? s.vipTrialPrompt.trialUrl,
-                  },
-                }
-              : s
-          );
-        } else if (!likelyVipRestricted) {
-          void get().triggerVipTrialAlternativePrompt(
-            track,
-            queueItemId,
-            probeResolved.reason,
-            probeResolved.url
-          );
+        if (!vipFallbackModActive) {
+          if (!probeResolved.url) {
+            get().pushToast(probeResolved.reason || '当前账号暂无本曲会员播放权限', 'warn');
+            return false;
+          }
+          get().pushToast(probeResolved.reason || '当前账号非会员，本曲仅支持平台试听片段', 'info');
+        } else {
+          const existingPrompt = get().vipTrialPrompt;
+          if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === track.trackId) {
+            set((s) =>
+              s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === track.trackId
+                ? {
+                    vipTrialPrompt: {
+                      ...s.vipTrialPrompt,
+                      reason: probeResolved.reason || s.vipTrialPrompt.reason,
+                      trialUrl: probeResolved.url ?? s.vipTrialPrompt.trialUrl,
+                    },
+                  }
+                : s
+            );
+          } else if (!likelyVipRestricted) {
+            void get().triggerVipTrialAlternativePrompt(
+              track,
+              queueItemId,
+              probeResolved.reason,
+              probeResolved.url
+            );
+          }
+          return false;
         }
-        return false;
       }
 
       if (likelyVipRestricted) {
@@ -2361,7 +2541,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       preFlightResolved
         ? Promise.resolve(preFlightResolved)
         : resolvePlayableUrl(track, myEpoch, interactiveVipCheck ? { skipSilentFallback: true } : undefined),
-      window.meloharbor.lyricsLoadForTrack(track.trackId),
+      window.meloharbor.lyricsLoadForTrack(track.trackId).then(async (loaded) => {
+        if (loaded && loaded.lines.length > 0) return loaded;
+        try {
+          const { resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
+          const modLrc = await resolveModLyricsFallback(track);
+          return modLrc ?? loaded;
+        } catch {
+          return loaded;
+        }
+      }),
       window.meloharbor.libraryGetAcousticProfile(track.trackId),
       fastOnlineCoverDeferred
         ? Promise.resolve({ coverUrl: null as string | null, trackWithCover: track })
@@ -2393,6 +2582,47 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     );
 
     const latestCoverUrl = coverUrl ?? deferredCoverUrl;
+    const curSettingsNow = get().settings;
+    const rhythmAdaptiveEnabled = curSettingsNow.visual.rhythmEmotionMotionEnabled !== false;
+
+    // Pre-Playback Rhythm & Emotion Analysis Stage:
+    // Analyze rhythm (BPM / beat grid / lyric cadence) & emotional profile BEFORE starting audio playback,
+    // then lock particle pace, dynamics & rhythm verdict immediately so the stage enters in sync with the song!
+    let effectiveBeatGrid: TrackBeatGrid | null = cachedBeatGrid ?? null;
+    if (rhythmAdaptiveEnabled) {
+      set({ analyzingRhythmTrackId: track.trackId });
+      if (!effectiveBeatGrid && track.source === 'local' && autoPlay) {
+        try {
+          const analysisPromise = window.meloharbor
+            .analysisRequestTrack(track.trackId, {
+              priority: 'on_screen',
+              playbackEpoch: myEpoch,
+            })
+            .catch(() => null);
+          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
+          const analyzed = await Promise.race([analysisPromise, timeoutPromise]);
+          if (get().playbackEpoch !== myEpoch) return false;
+          if (analyzed) {
+            effectiveBeatGrid = analyzed;
+          }
+        } catch {
+          // non-fatal; falls back cleanly to lyric cadence + acoustic/metadata verdict
+        }
+      }
+    }
+
+    const prePlayVerdict = analyzeTrackRhythmAndEmotion({
+      track: effectiveTrack,
+      lyrics,
+      acoustic,
+      beatGrid: effectiveBeatGrid,
+      moodTheme: cachedTheme ?? null,
+      isChorus: initialDiscrete.isChorusActive,
+      playing: autoPlay,
+    });
+
+    beatClockPublisher.setBeatGrid(effectiveBeatGrid);
+    audioEngine.setCurrentBeatGrid(effectiveBeatGrid);
 
     set({
       currentTrack: effectiveTrack,
@@ -2402,14 +2632,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       isChorusActive: initialDiscrete.isChorusActive,
       currentMoodTheme: cachedTheme ?? null,
       currentAcoustic: acoustic,
-      currentBeatGrid: cachedBeatGrid ?? null,
+      currentBeatGrid: effectiveBeatGrid,
+      currentRhythmVerdict: prePlayVerdict,
+      analyzingRhythmTrackId: null,
       currentCoverUrl: latestCoverUrl,
     });
 
-    // T2.1/T2.2: Request on-screen beat & key grid asynchronously when BeatFX auto_analyze or AutoMix 2.0 is active
-    const curSettingsNow = get().settings;
+    // T2.1/T2.2: Request on-screen beat & key grid asynchronously if still pending
     if (
-      !cachedBeatGrid &&
+      !effectiveBeatGrid &&
       (curSettingsNow.visual.beatFxMode === 'auto_analyze' || curSettingsNow.audio.autoMixEnabled)
     ) {
       void window.meloharbor
@@ -2696,7 +2927,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const status = await window.meloharbor.providerOpenLogin(provider);
       await get().refreshAccounts();
       if (status.loggedIn) {
-        get().pushToast(`${status.nickname || provider} 授权成功，正在同步歌单…`, 'success');
+        get().pushToast(`${status.nickname || provider} 登录成功，正在自动同步歌曲与专辑封面…`, 'success');
         await get().syncProviderPlaylists(provider);
       }
     } catch (err) {
@@ -3191,6 +3422,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (!res.safeMode) {
       for (const mod of res.mods) {
         if (!mod.enabled) continue;
+        // Feature-only external mods (e.g. vip_cross_source_fallback / lyric_pv_export) do not register as 3D stage presets!
+        const isStageThemeMod =
+          mod.manifest.kind !== 'feature_mod' ||
+          Boolean(mod.manifest.capabilities?.includes('stage_theme'));
+        if (!isStageThemeMod) continue;
         const base = getStageModeEntry(mod.manifest.baseStageMode || 'nebula_vortex');
         registerDynamicStageMode({
           meta: {
@@ -3403,6 +3639,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     trialUrl = null,
     pendingListPlay = null
   ) => {
+    const st = get();
+    if (!hasActiveMeloModCapability(st.meloMods, st.meloModSafeMode, 'vip_cross_source_fallback')) {
+      st.pushToast(reason || `当前账号暂无《${track.title}》的完整会员播放权限`, 'warn');
+      return;
+    }
     const providerLabel = PROVIDER_DISPLAY_LABEL[track.source] || track.source;
     set({
       vipTrialPrompt: {

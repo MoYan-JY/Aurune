@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { MeloHarborBridge } from '@meloharbor/shared';
@@ -210,10 +209,16 @@ const api: MeloHarborBridge = {
   syncRunNow: () => ipcRenderer.invoke('sync:runNow'),
 
   meloModList: () => ipcRenderer.invoke('melomod:list'),
+  meloModInspect: (filePath) => ipcRenderer.invoke('melomod:inspect', filePath),
   meloModImport: (filePath) => ipcRenderer.invoke('melomod:import', filePath),
   meloModSetEnabled: (modId, enabled) => ipcRenderer.invoke('melomod:setEnabled', modId, enabled),
   meloModRemove: (modId) => ipcRenderer.invoke('melomod:remove', modId),
   meloModSetSafeMode: (safeMode) => ipcRenderer.invoke('melomod:setSafeMode', safeMode),
+  meloModGetBundle: (modId) => ipcRenderer.invoke('melomod:getBundle', modId),
+  meloModUpdateConfig: (modId, patch) => ipcRenderer.invoke('melomod:updateConfig', modId, patch),
+  meloModNetFetch: (modId, req) => ipcRenderer.invoke('melomod:netFetch', modId, req),
+  meloModStorageGet: (modId, key) => ipcRenderer.invoke('melomod:storageGet', modId, key),
+  meloModStorageSet: (modId, key, value) => ipcRenderer.invoke('melomod:storageSet', modId, key, value),
 
   // MeloUpdater (v2.2.0)
   updaterGetState: () => ipcRenderer.invoke('updater:getState'),

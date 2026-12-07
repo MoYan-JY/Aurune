@@ -834,4 +834,47 @@ describe('M9 Sprint 4 (v2.0.0) — Reliability, Navidrome, Notes/Wrapped, Sync &
     expect(mgr.getActiveMods().length).toBe(0);
     expect(mgr.list().mods.length).toBe(1);
   });
+
+  it('External feature Mods gate VIP cross-source fallback & Dynamic Lyric PV export off by default until imported', () => {
+    const modDir = makeTempDir('mh-feature-mods-');
+    const mgr = new MeloModManager(modDir, { envForcedSafeMode: false });
+
+    // Out of the box (no external Mods imported), both extracted capabilities MUST be disabled!
+    expect(mgr.hasActiveCapability('vip_cross_source_fallback')).toBe(false);
+    expect(mgr.hasActiveCapability('lyric_pv_export')).toBe(false);
+
+    // Reject unknown / arbitrary capabilities cleanly
+    expect(
+      validateMeloModManifest({
+        schemaVersion: 1,
+        id: 'bad_cap_mod',
+        name: 'Unknown Cap',
+        version: '1.0.0',
+        author: 'bad',
+        kind: 'feature_mod',
+        capabilities: ['arbitrary_shell_exec'],
+      }).valid
+    ).toBe(false);
+
+    // Import the real standalone external Mod files from D:\AI-My Player\Aurune-External-Mods\
+    const extDir = path.resolve(process.cwd(), '..', 'Aurune-External-Mods');
+    const vipRes = mgr.importFromFile(path.join(extDir, 'aurune-mod-vip-cross-source.melomod.json'));
+    const pvRes = mgr.importFromFile(path.join(extDir, 'aurune-mod-lyric-pv-export.melomod.json'));
+
+    expect(vipRes.ok).toBe(true);
+    expect(pvRes.ok).toBe(true);
+    expect(vipRes.mod?.manifest.kind).toBe('feature_mod');
+    expect(pvRes.mod?.manifest.kind).toBe('feature_mod');
+    expect(mgr.hasActiveCapability('vip_cross_source_fallback')).toBe(true);
+    expect(mgr.hasActiveCapability('lyric_pv_export')).toBe(true);
+
+    // Disabling one mod cleanly revokes only that capability
+    mgr.setEnabled('vip-cross-source-fallback', false);
+    expect(mgr.hasActiveCapability('vip_cross_source_fallback')).toBe(false);
+    expect(mgr.hasActiveCapability('lyric_pv_export')).toBe(true);
+
+    // Safe mode suspends all external feature mods immediately
+    mgr.setSafeMode(true);
+    expect(mgr.hasActiveCapability('lyric_pv_export')).toBe(false);
+  });
 });

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import * as THREE from 'three';
 import type { StartidePreset } from '@meloharbor/shared';
@@ -66,45 +65,46 @@ export function computeFormationTargets(
     let z = 0;
 
     if (preset === 'nebula_vortex') {
-      // Gallery-grade 3-arm Logarithmic Spiral Galaxy with incandescent core, dust ridges & champagne star-halo
-      if (i < count * 0.16) {
-        const r = Math.pow(Math.random(), 1.8) * 2.25;
+      // Gallery-grade refined 3-arm Logarithmic Spiral Galaxy: crisp sculpted arms + generous calm negative space
+      if (i < count * 0.12) {
+        const r = Math.pow(Math.random(), 2.0) * 1.95;
         const a = Math.random() * Math.PI * 2;
         const phi = Math.acos(2 * Math.random() - 1);
         x = r * Math.sin(phi) * Math.cos(a);
-        y = r * Math.cos(phi) * 0.42;
-        z = r * Math.sin(phi) * Math.sin(a) - 2.0;
-        tmpCol.lerpColors(cPure, cAccentLight, r / 2.25);
-      } else if (i < count * 0.88) {
+        y = r * Math.cos(phi) * 0.34;
+        z = r * Math.sin(phi) * Math.sin(a) - 2.4;
+        tmpCol.lerpColors(cPure, cAccentLight, r / 1.95);
+      } else if (i < count * 0.94) {
         const arms = 3;
         const arm = i % arms;
-        const tArm = (i - count * 0.16) / (count * 0.72);
-        const radius = 1.4 + Math.pow(tArm, 0.72) * 10.2;
-        const isRidge = i % 3 !== 0; // 2/3 tight luminous core arm, 1/3 gossamer trailing dust veil
-        const spin = radius * 0.46 + (arm / arms) * Math.PI * 2 + (isRidge ? 0 : 0.24);
-        const spreadAmp = isRidge ? 0.18 + radius * 0.045 : 0.52 + radius * 0.12;
+        const tArm = (i - count * 0.12) / (count * 0.82);
+        const radius = 1.65 + Math.pow(tArm, 0.76) * 10.0;
+        const isRidge = i % 4 !== 0; // 3/4 clean sculptural arm ribbon, 1/4 subtle gossamer mist
+        const spin = radius * 0.44 + (arm / arms) * Math.PI * 2 + (isRidge ? 0 : 0.18);
+        const spreadAmp = isRidge ? 0.09 + radius * 0.024 : 0.28 + radius * 0.065;
         const lx = Math.cos(spin) * radius + (Math.random() - 0.5) * spreadAmp;
-        const ly = (Math.random() - 0.5) * (isRidge ? 0.22 + radius * 0.035 : 0.6 + radius * 0.06);
+        const ly = (Math.random() - 0.5) * (isRidge ? 0.12 + radius * 0.02 : 0.34 + radius * 0.036);
         const lz = Math.sin(spin) * radius + (Math.random() - 0.5) * spreadAmp;
         const [ry, rz] = rotatePointX(ly, lz, 0.66);
         const [rx, ry2] = rotatePointZ(lx, ry, -0.18);
         x = rx;
         y = ry2;
-        z = rz - 2.0;
+        z = rz - 2.4;
         const tCol = Math.min(1, radius / 11.4);
         if (tCol < 0.3) tmpCol.lerpColors(cPure, cAccentLight, tCol / 0.3);
         else if (tCol < 0.7) tmpCol.lerpColors(cAccentLight, cAccent, (tCol - 0.3) / 0.4);
         else tmpCol.lerpColors(cAccent, isRidge ? cIce : cAccentDeep, (tCol - 0.7) / 0.3);
       } else {
+        // Sparse outer perimeter anchor stars keeping central lyric zone breathable & uncluttered
         const a = Math.random() * Math.PI * 2;
-        const r = 3.8 + Math.random() * 9.8;
+        const r = 6.2 + Math.random() * 6.8;
         const lx = Math.cos(a) * r;
-        const ly = (Math.random() - 0.5) * 6.2;
-        const lz = Math.sin(a) * r * 0.55;
+        const ly = (Math.random() - 0.5) * 5.2;
+        const lz = Math.sin(a) * r * 0.48;
         x = lx;
         y = ly;
-        z = lz - 3.2;
-        tmpCol.lerpColors(cAccentLight, cIce, Math.random() * 0.55);
+        z = lz - 3.8;
+        tmpCol.lerpColors(cAccentLight, cIce, Math.random() * 0.5);
       }
     } else if (preset === 'blackhole_accretion') {
       // Gargantua Cinematic Accretion Disk: inner incandescent photon sparks + 4-arm Keplerian disk + Einstein lensing arches
@@ -359,16 +359,16 @@ export function computeFormationTargets(
       z = -20;
       tmpCol.copy(cAccent);
     } else if (preset === 'astrolabe_clock' || preset === 'kinetic_editorial') {
-      // Serene perimeter constellation stardust ring framing Typography PV stages without cluttering lyrics!
-      const angle = (i / Math.max(1, count)) * Math.PI * 2 * 19 + Math.random() * 0.24;
-      const r = 4.8 + Math.pow(Math.random(), 0.78) * 7.6;
+      // Serene perimeter constellation stardust ring framing Typography PV stages with generous calm negative space
+      const angle = (i / Math.max(1, count)) * Math.PI * 2 * 13 + (Math.random() - 0.5) * 0.14;
+      const r = 5.6 + Math.pow(Math.random(), 0.85) * 6.4;
       const lx = Math.cos(angle) * r;
-      const ly = (Math.random() - 0.5) * 7.2;
-      const lz = Math.sin(angle) * r * 0.55 - 3.6;
+      const ly = (Math.random() - 0.5) * 5.4;
+      const lz = Math.sin(angle) * r * 0.48 - 4.0;
       x = lx;
       y = ly;
       z = lz;
-      tmpCol.lerpColors(cAccentDeep, i % 5 === 0 ? cPure : cAccentLight, Math.random() * 0.85);
+      tmpCol.lerpColors(cAccentDeep, i % 6 === 0 ? cPure : cAccentLight, Math.random() * 0.75);
     } else if (preset === 'cyber_cube') {
       // ARCHITECTURAL 4D TESSERACT SANCTUARY (triple nested golden-ratio cubes + vertex light-beads + subtle crystal face lattice + equatorial calibration ring!)
       const p0 = count * 0.28; // Outer cube crisp double-rail edges

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1385,9 +1384,21 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       searchIndex.indexTracks(allTracks);
       enqueueAcousticAnalysis();
       emitEvent('library:changed', { provider: params.provider });
-      // Non-blocking background caching of synced remote album covers into local covers/ for CORS-free 3D Vinyl & Relief
+      // Immediately cache first-screen synced remote album covers so login auto-sync displays covers right away,
+      // then continue background caching up to 500 covers for CORS-free 3D Vinyl & Relief!
+      try {
+        const firstBatch = await scanner.cacheRemoteTrackCovers(24, {
+          resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
+        });
+        if (firstBatch.cached > 0) {
+          await allowPathsInProtocol(firstBatch.coverPaths);
+          emitEvent('library:changed', { coversCached: firstBatch.cached });
+        }
+      } catch {
+        // non-fatal
+      }
       void scanner
-        .cacheRemoteTrackCovers(120, {
+        .cacheRemoteTrackCovers(500, {
           resolveNavidromeCoverUrl: (cid) => gateway.resolveNavidromeCoverArtUrl(cid, 600),
         })
         .then(async (rep) => {
@@ -1410,7 +1421,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const skipSilentFallback = Boolean((params.options as { skipSilentFallback?: boolean } | undefined)?.skipSilentFallback);
       return gateway.resolveStream(String(params.trackId), {
         preferLocalLossless: settings.desktop.preferredLocalLossless,
-        crossSourceFallback: skipSilentFallback ? false : settings.desktop.crossSourceFallbackEnabled !== false,
+        crossSourceFallback: skipSilentFallback ? false : settings.desktop.crossSourceFallbackEnabled === true,
+        preferredQuality: settings.audio.streamQuality ?? 'max',
       });
     }
 

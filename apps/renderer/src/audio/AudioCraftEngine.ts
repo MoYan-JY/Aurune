@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type {
   AcousticProfile,
@@ -97,6 +96,10 @@ export class AudioCraftEngine {
   private binauralEngine: BinauralSpatialEngine | null = null;
   private ritualSynth: AudioRitualSynth | null = null;
   private eqFilters: BiquadFilterNode[] = [];
+  private playPauseFadeGain: GainNode | null = null;
+  private pauseFadeTimer: ReturnType<typeof setTimeout> | null = null;
+  private playPauseFadeSeq = 0;
+  private pausingFadeOut = false;
   private masterGainNode: GainNode | null = null;
   private limiterNode: DynamicsCompressorNode | null = null;
   private analyserNode: AnalyserNode | null = null;
@@ -133,6 +136,11 @@ export class AudioCraftEngine {
   private rafClock: number | null = null;
   private currentProfile: AcousticProfile | null = null;
   private crossfadeInProgress = false;
+  private lastMediaSessionSyncMs = 0;
+  private lastMediaSessionDuration = -1;
+  private lastMediaSessionPos = -1;
+  private lastMediaSessionRate = -1;
+  private lastMediaSessionPlaying: boolean | null = null;
 
   constructor(initialSettings: AudioSettings, callbacks: AudioDeckCallbacks) {
     this.settings = { ...initialSettings };
@@ -164,13 +172,26 @@ export class AudioCraftEngine {
     const isAndroid =
       typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '') ||
       (typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android');
-    // On Android, allocate a generous 140ms playback buffer so background CPU scheduling never underruns!
-    const ctx = new AudioCtx({ latencyHint: isAndroid ? 0.14 : 'playback' });
+    // Allocate a jitter-proof playback buffer (140ms Android, 80ms Desktop/Web) so heavy 3D stage rendering
+    // or OS scheduling bursts never cause audio crackling, stuttering, or buffer underruns!
+    let ctx: AudioContext;
+    try {
+      ctx = new AudioCtx({ latencyHint: isAndroid ? 0.14 : 0.08 });
+    } catch {
+      ctx = new AudioCtx({ latencyHint: 'playback' });
+    }
     this.ctx = ctx;
+    ctx.onstatechange = () => {
+      const active = this.getActiveDeck();
+      const st = ctx.state as string;
+      if ((st === 'suspended' || st === 'interrupted') && active && !active.audio.paused && !active.audio.ended) {
+        void ctx.resume().catch(() => undefined);
+      }
+    };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         const active = this.getActiveDeck();
-        if (this.ctx && this.ctx.state === 'suspended' && active && !active.audio.paused) {
+        if (this.ctx && this.ctx.state !== 'running' && active && !active.audio.paused && !active.audio.ended) {
           void this.ctx.resume().catch(() => undefined);
         }
       });
@@ -230,6 +251,11 @@ export class AudioCraftEngine {
     const soundscape = new SoundscapeMixer(ctx, limiter, soundscapeInitial);
     this.soundscapeMixer = soundscape;
 
+    // Dedicated silky play/pause fade-in & fade-out envelope (never interferes with volume slider or sleep timer!)
+    const playPauseFadeGain = ctx.createGain();
+    playPauseFadeGain.gain.value = 1;
+    this.playPauseFadeGain = playPauseFadeGain;
+
     replayGain.connect(nativeStemBus.input);
     let prev: AudioNode = nativeStemBus.output;
     for (const f of filters) {
@@ -241,7 +267,8 @@ export class AudioCraftEngine {
     chorusExpander.output.connect(chamberDsp.input);
     chamberDsp.output.connect(binauralEngine.input);
     binauralEngine.output.connect(soundscape.musicInput);
-    soundscape.musicOutput.connect(masterGain);
+    soundscape.musicOutput.connect(playPauseFadeGain);
+    playPauseFadeGain.connect(masterGain);
     masterGain.connect(limiter);
     ritualSynth.output.connect(limiter);
     limiter.connect(analyser);
@@ -272,6 +299,59 @@ export class AudioCraftEngine {
       gain.connect(replayGain);
 
       const deck: DeckNodes = { audio, source, lowCut, highCut, gain, track: null, url: null, epoch: 0 };
+
+      let stallRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+      let lastStallRecoveryEpoch = -1;
+      const clearStallTimer = () => {
+        if (stallRecoveryTimer !== null) {
+          clearTimeout(stallRecoveryTimer);
+          stallRecoveryTimer = null;
+        }
+      };
+      const scheduleStallRecovery = () => {
+        if (deckIndex !== this.activeDeckIdx || deck.epoch !== this.playbackEpoch) return;
+        if (audio.paused || audio.ended) return;
+        if (stallRecoveryTimer !== null || lastStallRecoveryEpoch === deck.epoch) return;
+        const stalledAtPos = audio.currentTime || 0;
+        const watchEpoch = deck.epoch;
+        stallRecoveryTimer = setTimeout(() => {
+          stallRecoveryTimer = null;
+          if (deckIndex !== this.activeDeckIdx || deck.epoch !== watchEpoch) return;
+          if (audio.paused || audio.ended) return;
+          const nowPos = audio.currentTime || 0;
+          if (Math.abs(nowPos - stalledAtPos) > 0.12) return; // Already resumed!
+          lastStallRecoveryEpoch = watchEpoch;
+          if (this.ctx && this.ctx.state !== 'running') {
+            void this.ctx.resume().catch(() => undefined);
+          }
+          try {
+            if (audio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA && deck.url) {
+              const savedUrl = deck.url;
+              audio.src = savedUrl;
+              audio.load();
+              audio.addEventListener(
+                'loadedmetadata',
+                () => {
+                  if (deck.epoch !== watchEpoch) return;
+                  if (stalledAtPos > 0.1) audio.currentTime = stalledAtPos;
+                  void audio.play().catch(() => undefined);
+                },
+                { once: true }
+              );
+            } else {
+              audio.currentTime = Math.max(0, stalledAtPos + 0.02);
+              void audio.play().catch(() => undefined);
+            }
+          } catch {
+            // ignore
+          }
+        }, 4500);
+      };
+      audio.addEventListener('waiting', scheduleStallRecovery);
+      audio.addEventListener('stalled', scheduleStallRecovery);
+      audio.addEventListener('playing', clearStallTimer);
+      audio.addEventListener('pause', clearStallTimer);
+      audio.addEventListener('ended', clearStallTimer);
 
       audio.addEventListener('ended', () => {
         if (deckIndex !== this.activeDeckIdx) return;
@@ -461,7 +541,19 @@ export class AudioCraftEngine {
       !oldDeck.audio.paused &&
       params.autoPlay !== false;
 
+    if (this.pauseFadeTimer !== null) {
+      clearTimeout(this.pauseFadeTimer);
+      this.pauseFadeTimer = null;
+    }
+    this.playPauseFadeSeq += 1;
+    this.pausingFadeOut = false;
+
     if (shouldCrossfade) {
+      if (this.playPauseFadeGain) {
+        const nowFade = ctx.currentTime;
+        this.playPauseFadeGain.gain.cancelScheduledValues(nowFade);
+        this.playPauseFadeGain.gain.setTargetAtTime(1.0, nowFade, 0.025);
+      }
       const nextIdx: 0 | 1 = this.activeDeckIdx === 0 ? 1 : 0;
       const newDeck = this.decks![nextIdx];
       this.activeDeckIdx = nextIdx;
@@ -512,14 +604,38 @@ export class AudioCraftEngine {
 
       if (params.autoPlay !== false) {
         try {
+          if (ctx.state !== 'running') {
+            await ctx.resume().catch(() => {});
+          }
           const now = ctx.currentTime;
           deck.gain.gain.cancelScheduledValues(now);
-          deck.gain.gain.setValueAtTime(0.001, now);
-          deck.gain.gain.linearRampToValueAtTime(1, now + 0.014);
+          deck.gain.gain.setValueAtTime(1, now);
+          if (this.playPauseFadeGain) {
+            this.playPauseFadeGain.gain.cancelScheduledValues(now);
+            this.playPauseFadeGain.gain.setValueAtTime(0.001, now);
+            this.playPauseFadeGain.gain.linearRampToValueAtTime(1.0, now + 0.22);
+          }
           await deck.audio.play();
           if (epoch !== this.playbackEpoch) {
             deck.audio.pause();
             return epoch;
+          }
+          if (ctx.state !== 'running') {
+            await ctx.resume().catch(() => {});
+          }
+          // Smoothly finish musical fade-in & guarantee master gain is unmuted after play() resolves
+          const postNow = ctx.currentTime;
+          deck.gain.gain.cancelScheduledValues(postNow);
+          deck.gain.gain.setValueAtTime(1, postNow);
+          if (this.playPauseFadeGain) {
+            const curFade = Math.max(0.001, Math.min(1, this.playPauseFadeGain.gain.value || 0.001));
+            this.playPauseFadeGain.gain.cancelScheduledValues(postNow);
+            this.playPauseFadeGain.gain.setValueAtTime(curFade, postNow);
+            this.playPauseFadeGain.gain.setTargetAtTime(1.0, postNow, 0.06);
+          }
+          if (this.masterGainNode && !this.settings.muted && this.masterGainNode.gain.value < 0.001 && this.settings.volume > 0) {
+            this.masterGainNode.gain.cancelScheduledValues(postNow);
+            this.masterGainNode.gain.setTargetAtTime(Math.max(0, Math.min(1, this.settings.volume)), postNow, 0.015);
           }
           this.soundscapeMixer?.setMusicPlaying(true);
           this.callbacks.onPlaybackStateChange(true);
@@ -802,19 +918,52 @@ export class AudioCraftEngine {
     if (deck.audio.ended) deck.audio.currentTime = 0;
 
     // Guarantee deck gain is restored cleanly (with 14ms anti-DC-pop ramp) even after interrupted crossfades/stops!
+    if (this.pauseFadeTimer !== null) {
+      clearTimeout(this.pauseFadeTimer);
+      this.pauseFadeTimer = null;
+    }
+    this.playPauseFadeSeq += 1;
+    const wasFadingOut = this.pausingFadeOut;
+    this.pausingFadeOut = false;
+
     const now = ctx.currentTime;
     deck.gain.gain.cancelScheduledValues(now);
-    const startGain = Math.max(0.001, Math.min(1, deck.gain.gain.value || 0.001));
-    deck.gain.gain.setValueAtTime(startGain, now);
-    deck.gain.gain.linearRampToValueAtTime(1, now + 0.014);
+    deck.gain.gain.setValueAtTime(1, now);
+
+    // Silky 280ms musical fade-in on Play / Resume (resumes cleanly from mid-fade-out if rapidly toggled!)
+    if (this.playPauseFadeGain) {
+      const startFade = wasFadingOut
+        ? Math.max(0.001, Math.min(1, this.playPauseFadeGain.gain.value || 0.001))
+        : 0.001;
+      this.playPauseFadeGain.gain.cancelScheduledValues(now);
+      this.playPauseFadeGain.gain.setValueAtTime(startFade, now);
+      this.playPauseFadeGain.gain.linearRampToValueAtTime(1.0, now + 0.28);
+    }
 
     try {
       await deck.audio.play();
       if (deck.audio.paused) return false;
+      if (ctx.state !== 'running') {
+        await ctx.resume().catch(() => {});
+      }
+      const postNow = ctx.currentTime;
+      deck.gain.gain.cancelScheduledValues(postNow);
+      deck.gain.gain.setValueAtTime(1, postNow);
+      if (this.playPauseFadeGain) {
+        const curFade = Math.max(0.001, Math.min(1, this.playPauseFadeGain.gain.value || 0.001));
+        this.playPauseFadeGain.gain.cancelScheduledValues(postNow);
+        this.playPauseFadeGain.gain.setValueAtTime(curFade, postNow);
+        this.playPauseFadeGain.gain.setTargetAtTime(1.0, postNow, 0.072);
+      }
+      if (this.masterGainNode && !this.settings.muted && this.masterGainNode.gain.value < 0.001 && this.settings.volume > 0) {
+        this.masterGainNode.gain.cancelScheduledValues(postNow);
+        this.masterGainNode.gain.setTargetAtTime(Math.max(0, Math.min(1, this.settings.volume)), postNow, 0.015);
+      }
       this.soundscapeMixer?.setMusicPlaying(true);
       playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), true);
       this.callbacks.onPlaybackStateChange(true);
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+      this.updateMediaSessionPositionState(deck.audio.currentTime || 0, this.getDuration(), deck.audio.playbackRate || 1, true, true);
       return true;
     } catch {
       this.soundscapeMixer?.setMusicPlaying(false);
@@ -823,19 +972,62 @@ export class AudioCraftEngine {
     }
   }
 
-  public pause(): void {
+  public pause(immediate = false): void {
     const deck = this.getActiveDeck();
     if (!deck) return;
+
+    if (this.pauseFadeTimer !== null) {
+      clearTimeout(this.pauseFadeTimer);
+      this.pauseFadeTimer = null;
+    }
+    const mySeq = ++this.playPauseFadeSeq;
+
+    // Silky 260ms musical fade-out on Pause while UI play/pause icon updates in 0ms!
+    if (!immediate && this.ctx && this.playPauseFadeGain && !deck.audio.paused && !deck.audio.ended) {
+      this.pausingFadeOut = true;
+      const now = this.ctx.currentTime;
+      const curFade = Math.max(0.001, Math.min(1, this.playPauseFadeGain.gain.value || 1));
+      this.playPauseFadeGain.gain.cancelScheduledValues(now);
+      this.playPauseFadeGain.gain.setValueAtTime(curFade, now);
+      this.playPauseFadeGain.gain.setTargetAtTime(0.0001, now, 0.062);
+
+      this.soundscapeMixer?.setMusicPlaying(false);
+      playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), false);
+      this.callbacks.onPlaybackStateChange(false);
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+      this.updateMediaSessionPositionState(deck.audio.currentTime || 0, this.getDuration(), deck.audio.playbackRate || 1, false, true);
+
+      this.pauseFadeTimer = setTimeout(() => {
+        this.pauseFadeTimer = null;
+        if (this.playPauseFadeSeq !== mySeq) return;
+        this.pausingFadeOut = false;
+        deck.audio.pause();
+        if (this.ctx && this.playPauseFadeGain) {
+          const endNow = this.ctx.currentTime;
+          this.playPauseFadeGain.gain.cancelScheduledValues(endNow);
+          this.playPauseFadeGain.gain.setValueAtTime(0.001, endNow);
+        }
+      }, 260);
+      return;
+    }
+
+    this.pausingFadeOut = false;
     deck.audio.pause();
+    if (this.ctx && this.playPauseFadeGain) {
+      const now = this.ctx.currentTime;
+      this.playPauseFadeGain.gain.cancelScheduledValues(now);
+      this.playPauseFadeGain.gain.setValueAtTime(1.0, now);
+    }
     this.soundscapeMixer?.setMusicPlaying(false);
     playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), false);
     this.callbacks.onPlaybackStateChange(false);
     if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
+    this.updateMediaSessionPositionState(deck.audio.currentTime || 0, this.getDuration(), deck.audio.playbackRate || 1, false, true);
   }
 
   public isPlaying(): boolean {
     const deck = this.getActiveDeck();
-    return Boolean(deck && !deck.audio.paused && !deck.audio.ended);
+    return Boolean(deck && !deck.audio.paused && !deck.audio.ended && !this.pausingFadeOut);
   }
 
   public seek(positionSec: number): void {
@@ -849,8 +1041,10 @@ export class AudioCraftEngine {
     deck.audio.currentTime = clamped;
     this.bumpStemGeneration();
     const safeDur = Number.isFinite(dur) ? dur : 0;
-    playbackClock.update(clamped, safeDur, !deck.audio.paused && !deck.audio.ended, true);
+    const isPlayingNow = !deck.audio.paused && !deck.audio.ended;
+    playbackClock.update(clamped, safeDur, isPlayingNow, true);
     this.callbacks.onTimeUpdate(clamped, safeDur);
+    this.updateMediaSessionPositionState(clamped, safeDur, deck.audio.playbackRate || 1, isPlayingNow, true);
   }
 
   public getCurrentTime(): number {
@@ -1221,6 +1415,8 @@ export class AudioCraftEngine {
 
   private updateMediaSessionMetadata(track: Track, coverUrl: string | null): void {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    this.lastMediaSessionDuration = -1;
+    this.lastMediaSessionSyncMs = 0;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.title,
@@ -1230,6 +1426,62 @@ export class AudioCraftEngine {
       });
     } catch {
       // ignore
+    }
+  }
+
+  /**
+   * Syncs live playback position & duration to OS MediaSession (macOS Control Center
+   * Now Playing / Touch Bar / Lock Screen, Windows SMTC, and Web browsers).
+   */
+  private updateMediaSessionPositionState(
+    positionSec: number,
+    durationSec: number,
+    playbackRate: number,
+    isPlaying: boolean,
+    force = false
+  ): void {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    try {
+      const targetState = isPlaying ? 'playing' : 'paused';
+      if (ms.playbackState !== targetState) {
+        ms.playbackState = targetState;
+      }
+      if (typeof ms.setPositionState !== 'function') return;
+      if (!Number.isFinite(durationSec) || durationSec <= 0) return;
+
+      const safeRate = Number.isFinite(playbackRate) && playbackRate > 0 ? playbackRate : 1;
+      const safePos = Math.max(0, Math.min(durationSec, Number.isFinite(positionSec) ? positionSec : 0));
+      const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const elapsedSec = Math.max(0, (nowMs - this.lastMediaSessionSyncMs) / 1000);
+      const expectedPos =
+        this.lastMediaSessionPlaying && this.lastMediaSessionPos >= 0
+          ? this.lastMediaSessionPos + elapsedSec * (this.lastMediaSessionRate > 0 ? this.lastMediaSessionRate : 1)
+          : this.lastMediaSessionPos;
+
+      const needsSync =
+        force ||
+        this.lastMediaSessionSyncMs === 0 ||
+        Math.abs(durationSec - this.lastMediaSessionDuration) >= 0.5 ||
+        Math.abs(safeRate - this.lastMediaSessionRate) >= 0.01 ||
+        this.lastMediaSessionPlaying !== isPlaying ||
+        Math.abs(safePos - expectedPos) >= 1.5 ||
+        elapsedSec >= 8;
+
+      if (!needsSync) return;
+
+      ms.setPositionState({
+        duration: durationSec,
+        playbackRate: safeRate,
+        position: safePos,
+      });
+      this.lastMediaSessionSyncMs = nowMs;
+      this.lastMediaSessionDuration = durationSec;
+      this.lastMediaSessionPos = safePos;
+      this.lastMediaSessionRate = safeRate;
+      this.lastMediaSessionPlaying = isPlaying;
+    } catch {
+      // ignore unsupported MediaSession position state
     }
   }
 
@@ -1326,6 +1578,7 @@ export class AudioCraftEngine {
       if (now - lastEmit >= 250) {
         lastEmit = now;
         this.callbacks.onTimeUpdate(cur, dur);
+        this.updateMediaSessionPositionState(cur, dur, deck.audio.playbackRate || 1, isPlayingNow, false);
       }
     };
 
@@ -1334,6 +1587,12 @@ export class AudioCraftEngine {
 
   public dispose(): void {
     if (this.rafClock !== null) cancelAnimationFrame(this.rafClock);
+    if (this.pauseFadeTimer !== null) {
+      clearTimeout(this.pauseFadeTimer);
+      this.pauseFadeTimer = null;
+    }
+    this.playPauseFadeSeq += 1;
+    this.pausingFadeOut = false;
     if (this.stageAngleHandler && typeof window !== 'undefined') {
       window.removeEventListener('meloharbor:stageViewAngle', this.stageAngleHandler);
       this.stageAngleHandler = null;

@@ -1,14 +1,13 @@
 {
   "name": "meloharbor-next",
-  "version": "2.5.2-beta.0",
+  "version": "2.6.0-beta.0",
   "private": true,
-  "description": "Aurune Beta v2.5.2 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
-  "author": "MoYan · 青岛萬视工坊传媒工作室",
+  "description": "Aurune Beta v2.6.0 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "build:shared": "pnpm --filter @meloharbor/shared build",
-    "build:packages": "pnpm --filter @meloharbor/shared build && pnpm --filter @meloharbor/sync-protocol build && pnpm --filter @meloharbor/library build && pnpm --filter @meloharbor/audio-analysis build && pnpm --filter @meloharbor/providers build && pnpm --filter @meloharbor/ai-dj build && pnpm --filter @meloharbor/web-bridge build && pnpm --filter @meloharbor/android-bridge build",
+    "build:packages": "pnpm --filter @meloharbor/shared build && pnpm --filter @meloharbor/mod-runtime build && pnpm --filter @meloharbor/sync-protocol build && pnpm --filter @meloharbor/library build && pnpm --filter @meloharbor/audio-analysis build && pnpm --filter @meloharbor/providers build && pnpm --filter @meloharbor/ai-dj build && pnpm --filter @meloharbor/web-bridge build && pnpm --filter @meloharbor/android-bridge build",
     "build:core": "pnpm --filter @meloharbor/core-service build",
     "build:desktop": "pnpm --filter @meloharbor/desktop build",
     "build:renderer": "pnpm --filter @meloharbor/renderer build",

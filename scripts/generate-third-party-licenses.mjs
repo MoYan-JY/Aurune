@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -81,7 +80,7 @@ THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 
 Aurune 本体依据 GNU General Public License v3.0 (GPL-3.0) 开源发布，
 完整协议原文见同目录 LICENSE 文件。
-Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+
 
 本文件汇集 Aurune 桌面端运行时所打包或依赖的全部第三方开源软件的
 版权声明与完整许可协议原文（涵盖 MIT、ISC 与 Apache-2.0）。

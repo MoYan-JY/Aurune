@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -122,10 +121,10 @@ function loadMacAppIcon(assetsDir?: string): Electron.NativeImage | null {
 
 const FLAGSHIP_AAE_PRESETS: Array<{ id: MasterFxPresetId; label: string }> = [
   { id: 'off', label: '关闭声学引擎（原生直通）' },
-  { id: 'aurune_dome_atmos', label: '穹顶全景声 (Dome Atmos)' },
-  { id: 'aurune_harman_lab', label: '哈曼参考实验室 (Harman Lab)' },
+  { id: 'aurune_dome_atmos', label: '穹顶全景声 (Dome 3D)' },
+  { id: 'aurune_harman_lab', label: '监听参考实验室 (Studio Ref)' },
   { id: 'aurune_stage_x', label: '宽广舞台厅堂 (Stage X)' },
-  { id: 'aurune_viper_pro', label: '深潜脉冲重低音 (Viper Pro)' },
+  { id: 'aurune_viper_pro', label: '深潜脉冲重低音 (Pulse Master)' },
   { id: 'aurune_midnight_ref', label: '午夜胆机暖韵 (Midnight Ref)' },
   { id: 'aurune_speaker_max', label: '扬声器立体声增强 (Speaker Max)' },
 ];
@@ -222,6 +221,7 @@ export class MacNativeController {
         submenu: [
           {
             label: '主页',
+            accelerator: 'Command+1',
             click: () => {
               this.callbacks.onShowMain();
               this.callbacks.onNavigate('home');
@@ -229,6 +229,7 @@ export class MacNativeController {
           },
           {
             label: '曲库',
+            accelerator: 'Command+2',
             click: () => {
               this.callbacks.onShowMain();
               this.callbacks.onNavigate('library');
@@ -236,6 +237,7 @@ export class MacNativeController {
           },
           {
             label: '3D 舞台',
+            accelerator: 'Command+3',
             click: () => {
               this.callbacks.onShowMain();
               this.callbacks.onNavigate('stage');
@@ -248,6 +250,7 @@ export class MacNativeController {
       {
         label: '窗口',
         submenu: [
+          { role: 'close', label: '关闭窗口' },
           { role: 'minimize', label: '最小化' },
           { role: 'zoom', label: '缩放' },
           { type: 'separator' },

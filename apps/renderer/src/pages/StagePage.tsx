@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React from 'react';
 import { LyricStage } from '../lyrics/LyricStage';
 import { StageSongDirectory } from '../components/StageSongDirectory';
 import { StageControlDock } from '../components/StageControlDock';
+import { ModSlotHost } from '../mods/ModSlotHost';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 export const StagePage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
@@ -24,6 +24,17 @@ export const StagePage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
       }}
     >
       <LyricStage chromeVisible={chromeVisible} />
+      <ModSlotHost
+        slot="stage.canvas"
+        style={{
+          position: 'absolute',
+          left: 24,
+          bottom: 112,
+          zIndex: 25,
+          maxWidth: 360,
+          pointerEvents: 'auto',
+        }}
+      />
       <StageSongDirectory chromeVisible={chromeVisible} />
       <StageControlDock chromeVisible={chromeVisible} />
     </div>

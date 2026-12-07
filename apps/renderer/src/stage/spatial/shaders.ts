@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 export const PARTICLE_VERT = `
 attribute float aSize;
 attribute float aPhase;
 attribute vec3 aColor;
 uniform float uTime;
+uniform float uRhythmPhase;
+uniform float uSwayAmp;
+uniform float uOverlayDim;
 uniform float uPixelRatio;
 uniform float uBass;
 uniform float uEnergy;
@@ -22,46 +24,51 @@ varying float vPointSize;
 void main() {
   vec3 pos = position;
 
-  // Balanced, musical breathing ripple (moderate-lively rhythm responsiveness; disabled in Cover Relief mode)
+  // Coherent, music-tempo-locked spatial wave (neighboring particles glide in graceful unison — zero chaotic jitter!)
   float radialLen = length(pos);
   if (uCoverMode < 0.5 && radialLen > 0.05) {
-    float ripple = sin(radialLen * 0.66 - uTime * (0.94 + uEnergy * 0.50) + aPhase * 0.5);
-    float sway = cos(uTime * (0.62 + uEnergy * 0.36) + aPhase);
+    float angle = atan(pos.y, pos.x);
+    float ripple = sin(radialLen * 0.44 - uRhythmPhase * 1.15 + angle * 2.0);
+    float sway = cos(uRhythmPhase * 0.72 - radialLen * 0.22 + aPhase * 0.14);
     vec3 dir = pos / radialLen;
-    pos += dir * ripple * (uBass * 0.15 + uEnergy * 0.065);
-    pos.y += sway * (0.028 + uEnergy * 0.068 + uBass * 0.058);
+    pos += dir * ripple * (0.02 + uBass * 0.14 + uEnergy * 0.055) * uSwayAmp;
+    pos.y += sway * (0.018 + uEnergy * 0.048 + uBass * 0.04) * uSwayAmp;
   }
 
   float sDist = distance(pos, uShockOrigin);
   float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.05, 2.0)) * uShockStrength;
   if (sWave > 0.001 && sDist > 0.001) {
-    pos += normalize(pos - uShockOrigin) * sWave * 0.72;
+    pos += normalize(pos - uShockOrigin) * sWave * 0.68;
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  float depthScale = 290.0 / max(1.6, -mvPosition.z);
-  // Gentle slow shimmer only; small particles stay rock-steady (never rapid strobing)
-  float twinkleSpeed = 0.44 + uEnergy * 0.24;
-  float twinkle = mix(0.88 + (0.12 + uBass * 0.07) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
-  float baseMul = mix(1.0 + uBass * 0.30 + uEnergy * 0.14, 1.55 + uBass * 0.06, uCoverMode);
-  float size = aSize * (baseMul + sWave * 0.85) * twinkle;
+  float depthScale = 275.0 / max(1.6, -mvPosition.z);
+  // Serene slow optical shimmer locked gently to song rhythm (never rapid noisy strobing)
+  float twinkleSpeed = 0.36 + uEnergy * 0.20;
+  float twinkle = mix(0.86 + (0.14 + uBass * 0.06) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
+  float baseMul = mix(1.0 + (uBass * 0.28 + uEnergy * 0.12) * uSwayAmp, 1.55 + uBass * 0.06, uCoverMode);
+  float size = aSize * (baseMul + sWave * 0.80) * twinkle;
 
-  // Energy-preserving sub-pixel anti-aliasing: clamp minimum point diameter >= 2.8px
-  // and compensate perceived smallness via smooth area-weighted alpha fade (eliminates small-particle flicker!)
+  // Energy-preserving sub-pixel anti-aliasing: smooth velvety orbs without pixelated speckling
   float rawPointPx = size * depthScale * uPixelRatio;
-  float minPointPx = max(2.8, 2.5 * uPixelRatio);
-  float finalPointPx = clamp(rawPointPx, minPointPx, 38.0);
-  float subpixelCoverage = clamp(rawPointPx / minPointPx, 0.42, 1.0);
+  float minPointPx = max(2.6, 2.3 * uPixelRatio);
+  float finalPointPx = clamp(rawPointPx, minPointPx, 34.0);
+  float subpixelCoverage = clamp(rawPointPx / minPointPx, 0.38, 1.0);
   float areaFade = mix(subpixelCoverage * subpixelCoverage, 1.0, uCoverMode);
 
   gl_PointSize = finalPointPx;
   gl_Position = projectionMatrix * mvPosition;
 
-  float rhythmTint = clamp(sWave * 0.78 + uBass * 0.24 + uEnergy * 0.13, 0.0, 0.92);
-  vColor = mix(aColor, vec3(1.0, 0.96, 0.86), mix(rhythmTint, clamp(sWave * 0.78, 0.0, 0.9), uCoverMode));
-  float depthFade = smoothstep(56.0, 4.5, -mvPosition.z);
-  vAlpha = mix(clamp((0.52 + 0.48 * twinkle + uBass * 0.11) * depthFade * areaFade, 0.10, 0.98), 0.96, uCoverMode);
-  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.28 + uEnergy * 0.16), 0.0, 1.0);
+  float rhythmTint = clamp(sWave * 0.76 + (uBass * 0.22 + uEnergy * 0.12) * uSwayAmp, 0.0, 0.88);
+  vColor = mix(aColor, vec3(1.0, 0.96, 0.88), mix(rhythmTint, clamp(sWave * 0.78, 0.0, 0.9), uCoverMode));
+  float depthFade = smoothstep(52.0, 4.8, -mvPosition.z);
+  float overlaySoftener = mix(1.0, 0.64, uOverlayDim);
+  vAlpha = mix(
+    clamp((0.40 + 0.42 * twinkle + uBass * 0.12) * depthFade * areaFade * overlaySoftener, 0.06, 0.86),
+    0.96,
+    uCoverMode
+  );
+  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.26 + uEnergy * 0.14) * uSwayAmp, 0.0, 1.0);
   vCoverMode = uCoverMode;
   vPointSize = finalPointPx;
 }
@@ -79,19 +86,17 @@ void main() {
   float d = length(uv);
   if (d > 0.5) discard;
 
-  // Size-adaptive anti-aliased Gaussian starlight:
-  // Small particles (< 6px) use a smooth continuous Gaussian disk without sub-pixel pinpoint hotCore
-  // so they NEVER pop/flicker on pixel boundaries; larger particles retain a crisp luminous core!
-  float largeFactor = smoothstep(3.4, 8.2, vPointSize);
-  float softDisk = exp(-d * d * mix(11.5, 9.0, largeFactor)) * smoothstep(0.5, 0.34, d);
-  float halo = pow(smoothstep(0.5, 0.02, d), mix(1.45, 2.05, largeFactor));
+  // Velvety optical bokeh falloff: silky soft-edge stardust (zero harsh grainy specks)
+  float largeFactor = smoothstep(4.2, 9.4, vPointSize);
+  float softDisk = exp(-d * d * mix(10.0, 8.2, largeFactor)) * smoothstep(0.5, 0.24, d);
+  float halo = pow(smoothstep(0.5, 0.02, d), mix(1.65, 2.2, largeFactor));
   float body = mix(softDisk, halo, mix(largeFactor, 1.0, vCoverMode));
-  float hotCore = pow(smoothstep(0.26, 0.0, d), 2.5) * largeFactor;
+  float hotCore = pow(smoothstep(0.24, 0.0, d), 2.8) * largeFactor;
 
-  vec3 starCol = vColor * (0.94 + vGlow * 0.65) + vec3(1.0, 0.98, 0.92) * hotCore * 0.82;
+  vec3 starCol = vColor * (0.90 + vGlow * 0.55) + vec3(1.0, 0.98, 0.94) * hotCore * 0.68;
   vec3 coverCol = vColor * (1.02 + vGlow * 0.45);
   vec3 col = mix(starCol, coverCol, vCoverMode);
-  float alpha = clamp(body * 0.88 + hotCore * 0.48, 0.0, 1.0) * vAlpha;
+  float alpha = clamp(body * 0.82 + hotCore * 0.42, 0.0, 1.0) * vAlpha;
   gl_FragColor = vec4(col, alpha);
 }
 `;

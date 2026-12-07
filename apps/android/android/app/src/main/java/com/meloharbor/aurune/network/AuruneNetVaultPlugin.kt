@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 package com.meloharbor.aurune.network
 
@@ -27,7 +26,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * AuruneNetVaultPlugin:
- * - Zero-CORS native OkHttp transport for @meloharbor/providers (NetEase/KuGou/QQ/Qishui) and Tencent Weather.
+ * - Zero-CORS native OkHttp transport for @meloharbor/providers (NetEase/KuGou/QQ/Qishui).
  * - Zero-CORS cached native image fetcher (`fetchImageBase64`) so remote album covers render cleanly in
  *   WebGL2 3D Stage (Vinyl, Astrolabe, Cover Relief, Monet/Prism/Silk backgrounds) and 2D Canvas posters!
  * - In-Activity `IsolatedAuthDialog` (NEVER pauses MainActivity -> ZERO black screen on tablets & phones!).

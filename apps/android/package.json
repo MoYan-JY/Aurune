@@ -1,9 +1,9 @@
 {
   "name": "@meloharbor/android-app",
-  "version": "1.2.3-beta.0",
+  "version": "2.0.0-beta.0",
   "private": true,
   "description": "Aurune Android Edition (Capacitor 7 + Kotlin Native Shell · GPL-3.0-only)",
-  "author": "MoYan · 青岛萬视工坊传媒工作室",
+  "author": "",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {

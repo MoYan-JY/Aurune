@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useState } from 'react';
 import { usePlayerStore } from '../../stores/usePlayerStore';
@@ -103,21 +102,29 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
 
           <div
             style={{
+              fontFamily: 'var(--mh-lyric-font, inherit)',
               fontSize: mainPx,
               fontWeight: 600,
               lineHeight: 1.38,
               letterSpacing: 1.8,
               color: '#faf8f4',
               textShadow: chorusActive
-                ? `0 0 ${Math.round(28 * (tuning.glow ?? 1))}px ${hexToRgba(themeAccent, 0.45)}`
-                : '0 4px 20px rgba(0, 0, 0, 0.5)',
+                ? `0 2px 10px rgba(0, 0, 0, 0.90), 0 0 ${Math.round(28 * (tuning.glow ?? 1))}px ${hexToRgba(themeAccent, 0.45)}`
+                : '0 2px 10px rgba(0, 0, 0, 0.90), 0 4px 20px rgba(0, 0, 0, 0.65)',
             }}
           >
             {activeLine?.text || title}
           </div>
 
           {visual.showTranslation && activeLine?.translation && (
-            <div style={{ fontSize: Math.max(15, Math.round(mainPx * 0.36)), color: 'rgba(228, 232, 240, 0.78)' }}>
+            <div
+              style={{
+                fontFamily: 'var(--mh-lyric-font, inherit)',
+                fontSize: Math.max(15, Math.round(mainPx * 0.36)),
+                color: 'rgba(240, 242, 248, 0.88)',
+                textShadow: '0 2px 10px rgba(0, 0, 0, 0.90)',
+              }}
+            >
               {activeLine.translation}
             </div>
           )}

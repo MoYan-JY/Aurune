@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
@@ -82,9 +81,11 @@ export const OpenSourceNoticesCard: React.FC = () => {
         <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--mh-accent-soft)' }}>
           本项目开源协议：{PROJECT_LICENSE_NAME}
         </div>
-        <div style={{ fontSize: 10.5, color: 'rgba(245, 240, 230, 0.78)' }}>
-          {PROJECT_COPYRIGHT_NOTICE}
-        </div>
+        {PROJECT_COPYRIGHT_NOTICE && (
+          <div style={{ fontSize: 10.5, color: 'rgba(245, 240, 230, 0.78)' }}>
+            {PROJECT_COPYRIGHT_NOTICE}
+          </div>
+        )}
       </div>
 
       <div style={{ fontSize: 11, color: 'rgba(235, 228, 214, 0.74)', lineHeight: 1.5 }}>

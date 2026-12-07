@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -11,7 +10,6 @@ import {
   Hand,
   Image as ImageIcon,
   ImagePlus,
-  ListMusic,
   Orbit,
   Palette,
   Repeat,
@@ -19,6 +17,7 @@ import {
   Search,
   Sliders,
   Sparkles,
+  Wand2,
   X,
 } from 'lucide-react';
 import type { SpatialInteractionMode } from '@meloharbor/shared';
@@ -60,18 +59,20 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const toggleAbLoopPoint = usePlayerStore((s) => s.toggleAbLoopPoint);
   const setLyricPosterOpen = usePlayerStore((s) => s.setLyricPosterOpen);
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
+  const openScenePanel = usePlayerStore((s) => s.openScenePanel);
   const openSongNotesModal = usePlayerStore((s) => s.openSongNotesModal);
   const meloMods = usePlayerStore((s) => s.meloMods);
-  const setAiDrawerOpen = usePlayerStore((s) => s.setAiDrawerOpen);
-  const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
-  const setStageDirectoryOpen = usePlayerStore((s) => s.setStageDirectoryOpen);
   const translateCurrentTrackLyrics = usePlayerStore((s) => s.translateCurrentTrackLyrics);
   const pushToast = usePlayerStore((s) => s.pushToast);
+  const currentRhythmVerdict = usePlayerStore((s) => s.currentRhythmVerdict);
+  const analyzingRhythmTrackId = usePlayerStore((s) => s.analyzingRhythmTrackId);
 
   const [searchingLrc, setSearchingLrc] = useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [importMenuOpen, setImportMenuOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const activeDomLineRef = useRef<HTMLDivElement | null>(null);
+  const toolsActive = Boolean(visual.adaptiveCoverAccent || loopA !== null || trackLyricOffsetMs !== 0);
 
   // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
   const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);
@@ -141,6 +142,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
       onClick={() => {
         if (presetMenuOpen) setPresetMenuOpen(false);
         if (importMenuOpen) setImportMenuOpen(false);
+        if (toolsMenuOpen) setToolsMenuOpen(false);
       }}
     >
       {/* MODE A: WebGL Native 3D Spatial Lyrics (rendered inside SpatialParticleUniverse!) */}
@@ -167,7 +169,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           <>
           <div
             data-stage-ui="true"
-            className={`mh-stage-desktop-hint mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+            className={`mh-stage-desktop-hint mh-liquid-surface mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
             style={{
               position: 'absolute',
               top: 8,
@@ -177,17 +179,36 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               gap: 8,
               padding: '5px 14px',
               borderRadius: 999,
-              background: 'linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.16))',
-              backdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
-              WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
-              border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
-              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 10px 28px rgba(0, 0, 0, 0.4)',
+              overflow: 'hidden',
               fontSize: 11,
               color: 'var(--mh-accent-soft)',
             }}
           >
             <Orbit size={12} color="var(--mh-accent)" />
             <span>{INTERACTION_HINT[interactionMode]}</span>
+            {visual.rhythmEmotionMotionEnabled !== false && (analyzingRhythmTrackId || currentRhythmVerdict) && (
+              <span
+                data-testid="stage-rhythm-verdict-pill"
+                style={{
+                  padding: '1px 8px',
+                  borderRadius: 999,
+                  background: 'rgba(var(--mh-accent-rgb), 0.14)',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                  color: 'var(--mh-accent-soft)',
+                  fontSize: 10.5,
+                  letterSpacing: 0.2,
+                }}
+                title={
+                  currentRhythmVerdict
+                    ? `节奏情感分析已锁定：${currentRhythmVerdict.emotionLabel} · ${currentRhythmVerdict.rhythmLabel}（动态倍率 ${currentRhythmVerdict.motionScale.toFixed(2)}x）`
+                    : '播放前正在分析当前曲目的节奏与情感…'
+                }
+              >
+                {analyzingRhythmTrackId
+                  ? '分析节奏情感中…'
+                  : `${currentRhythmVerdict!.emotionLabel} · ${currentRhythmVerdict!.bpmUsed} BPM`}
+              </span>
+            )}
             <button
               className="mh-btn mh-btn-ghost"
               style={{ padding: '1px 6px', fontSize: 10, color: 'var(--mh-accent)' }}
@@ -531,11 +552,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         </div>
       )}
 
-      {/* Clean, Grouped Stage Floating Micro-Toolbar (Apple iPhone Liquid Frosted Pill — hidden in cinema_dock / minimal_pill) */}
+      {/* Clean, Grouped Stage Floating Micro-Toolbar (Unified Apple iPhone Liquid Glass 4.0 Pill) */}
       {(visual.stageChromeStyle || 'classic_bar') === 'classic_bar' && (
       <div
         data-stage-ui="true"
-        className={`mh-stage-toolbar mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+        className={`mh-stage-toolbar mh-liquid-surface mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
         onClick={(e) => e.stopPropagation()}
         style={{
           position: 'absolute',
@@ -549,11 +570,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           gap: 3,
           padding: '5px 10px',
           borderRadius: 999,
-          background: 'linear-gradient(155deg, rgba(255,255,255,0.06), rgba(10,8,6,0.16))',
-          backdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
-          WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(130%)',
-          border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
-          boxShadow: '0 16px 40px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
+          overflow: 'hidden',
         }}
       >
         <button
@@ -583,6 +600,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               e.stopPropagation();
               setPresetMenuOpen((v) => !v);
               setImportMenuOpen(false);
+              setToolsMenuOpen(false);
             }}
           >
             <Orbit size={13} color="var(--mh-accent)" /> {currentPresetMeta.name} <ChevronDown size={12} />
@@ -628,49 +646,70 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             e.stopPropagation();
             setImportMenuOpen((v) => !v);
             setPresetMenuOpen(false);
+            setToolsMenuOpen(false);
           }}
         >
           <ImagePlus size={13} color="#e5e5ea" /> 自定义背景
         </button>
 
+        {/* 4b. One-click Background 3D Particle Effects Toggle */}
+        <button
+          type="button"
+          data-testid="stage-particles-toggle-btn"
+          className={`mh-btn ${visual.particlesEnabled !== false ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ padding: '4px 9px', fontSize: 12, flexShrink: 0 }}
+          onClick={() => {
+            const next = visual.particlesEnabled === false;
+            void updateVisualSettings({ particlesEnabled: next });
+            pushToast(
+              next
+                ? '已开启背景 3D 粒子特效'
+                : '已关闭背景 3D 粒子特效（歌词与背景照常显示，更省电流畅）',
+              'info'
+            );
+          }}
+          title={
+            visual.particlesEnabled !== false
+              ? '点击关闭背景 3D 粒子特效（可降低 GPU/CPU 占用）'
+              : '点击重新开启背景 3D 粒子特效'
+          }
+        >
+          <Sparkles
+            size={13}
+            color={visual.particlesEnabled !== false ? 'var(--mh-accent)' : 'rgba(229, 229, 234, 0.55)'}
+          />
+          {visual.particlesEnabled !== false ? '粒子开' : '粒子关'}
+        </button>
+
         <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
-        {/* 5. Adaptive Cover Palette + Sync / A-B / Poster / AI (Translation toggle lives on the bottom PlayerBar) */}
+        {/* 5. Consolidated Stage Tools Popover Button (取色 + 歌词偏移 -0.2s/+0.2s + A-B 复读) */}
         <button
-          data-testid="stage-adaptive-accent-btn"
-          className={`mh-btn ${visual.adaptiveCoverAccent ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-          style={{ padding: '4px 8px', fontSize: 12 }}
-          onClick={() => {
-            const next = !visual.adaptiveCoverAccent;
-            void updateVisualSettings({ adaptiveCoverAccent: next });
-            pushToast(next ? '已开启封面智能取色（舞台光色随专辑封面流动）' : '已切回自定义黑金主题色', 'info');
+          type="button"
+          data-testid="stage-tools-menu-btn"
+          className={`mh-btn ${toolsMenuOpen || toolsActive ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ padding: '4px 9px', fontSize: 12, flexShrink: 0 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setToolsMenuOpen((v) => !v);
+            setPresetMenuOpen(false);
+            setImportMenuOpen(false);
           }}
-          title="根据当前歌曲专辑封面自动提取舞台光色"
+          title="快捷工具：封面取色 · 歌词偏移 (-0.2s/+0.2s) · A-B 复读"
         >
-          <Palette size={13} color={visual.adaptiveCoverAccent ? 'var(--mh-accent)' : '#e5e5ea'} /> 取色
-        </button>
-        <button
-          className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 6px', fontSize: 11 }}
-          onClick={() => void adjustTrackLyricOffset(-200)}
-          title="当前曲目歌词提前 0.2s（单曲持久化）"
-        >
-          -0.2s
-        </button>
-        <button
-          className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 6px', fontSize: 11 }}
-          onClick={() => void adjustTrackLyricOffset(200)}
-          title="当前曲目歌词延后 0.2s（单曲持久化）"
-        >
-          +0.2s
-        </button>
-        <button
-          className={`mh-btn mh-btn-ghost ${loopA !== null ? 'mh-btn-active' : ''}`}
-          style={{ padding: '4px 8px', fontSize: 12 }}
-          onClick={toggleAbLoopPoint}
-        >
-          <Repeat size={13} /> {loopA === null ? 'A-B' : loopB === null ? 'B点' : '关A-B'}
+          <Wand2 size={13} color={toolsActive ? 'var(--mh-accent)' : '#e5e5ea'} /> 工具
+          {toolsActive && (
+            <span
+              style={{
+                width: 5,
+                height: 5,
+                borderRadius: '50%',
+                background: 'var(--mh-accent)',
+                display: 'inline-block',
+              }}
+            />
+          )}
+          <ChevronDown size={11} />
         </button>
         {!lyrics?.lines.length && currentTrack && (
           <button
@@ -708,22 +747,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         >
           <ImageIcon size={13} /> 海报卡
         </button>
-        <button
-          data-testid="stage-toolbar-directory-btn"
-          className={`mh-btn mh-btn-ghost ${stageDirectoryOpen ? 'mh-btn-active' : ''}`}
-          style={{ padding: '4px 9px', fontSize: 12 }}
-          onClick={() => setStageDirectoryOpen(!stageDirectoryOpen)}
-          title="展开/收起右侧歌曲目录"
-        >
-          <ListMusic size={13} color="var(--mh-accent-soft)" /> 目录
-        </button>
-        <button
-          className="mh-btn mh-btn-ghost"
-          style={{ padding: '4px 9px', fontSize: 12, color: '#ffffff' }}
-          onClick={() => setAiDrawerOpen(true)}
-        >
-          <Sparkles size={13} /> AI
-        </button>
       </div>
       )}
 
@@ -747,6 +770,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           >
             <div
               data-testid="stage-preset-popover"
+              className="mh-liquid-popover"
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(448px, calc(100vw - 24px))',
@@ -754,11 +778,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 overflowY: 'auto',
                 padding: 12,
                 borderRadius: 20,
-                background: 'linear-gradient(155deg, rgba(24,22,18,0.94), rgba(10,9,8,0.96))',
-                backdropFilter: 'blur(20px) saturate(140%)',
-                WebkitBackdropFilter: 'blur(20px) saturate(140%)',
-                border: '1px solid rgba(var(--mh-accent-rgb), 0.38)',
-                boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
@@ -848,16 +867,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             onClick={() => setImportMenuOpen(false)}
           >
             <div
+              className="mh-liquid-popover"
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(260px, calc(100vw - 24px))',
                 padding: 10,
                 borderRadius: 18,
-                background: 'linear-gradient(155deg, rgba(24,22,18,0.94), rgba(10,9,8,0.96))',
-                backdropFilter: 'blur(20px) saturate(140%)',
-                WebkitBackdropFilter: 'blur(20px) saturate(140%)',
-                border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
-                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,
@@ -884,6 +899,183 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 }}
               >
                 <Disc3 size={14} color="#d1d1d6" /> 导入为当前歌曲封面…
+              </button>
+              {visual.backdropPath && (
+                <>
+                  <button
+                    type="button"
+                    data-testid="stage-adjust-backdrop-btn"
+                    className="mh-btn mh-btn-ghost"
+                    style={{ justifyContent: 'flex-start', fontSize: 12.5, padding: '8px 10px', color: 'var(--mh-accent-soft)' }}
+                    onClick={() => {
+                      setImportMenuOpen(false);
+                      openScenePanel('theme');
+                    }}
+                  >
+                    <Sliders size={14} color="var(--mh-accent)" /> 调整背景亮度 / 模糊 / 构图…
+                  </button>
+                  <button
+                    type="button"
+                    className="mh-btn mh-btn-ghost"
+                    style={{ justifyContent: 'flex-start', fontSize: 12, padding: '7px 10px', color: 'var(--mh-mist)' }}
+                    onClick={() => {
+                      setImportMenuOpen(false);
+                      void updateVisualSettings({ backdropPath: '', backdropType: 'builtin_video' });
+                      pushToast('已恢复默认内置背景', 'info');
+                    }}
+                  >
+                    <RotateCcw size={13} /> 清除自定义背景
+                  </button>
+                </>
+              )}
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {toolsMenuOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-stage-ui="true"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 140,
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'center',
+              padding: '16px 12px max(156px, calc(env(safe-area-inset-bottom) + 148px))',
+              background: 'rgba(4, 4, 6, 0.36)',
+            }}
+            onClick={() => setToolsMenuOpen(false)}
+          >
+            <div
+              data-testid="stage-tools-popover"
+              className="mh-liquid-popover"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: 'min(296px, calc(100vw - 24px))',
+                padding: 12,
+                borderRadius: 20,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mh-accent-soft)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Wand2 size={13} color="var(--mh-accent)" /> 舞台快捷工具
+                </span>
+                <button
+                  type="button"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 4 }}
+                  aria-label="关闭舞台工具菜单"
+                  onClick={() => setToolsMenuOpen(false)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+
+              {/* 1. Adaptive Cover Color Accent */}
+              <button
+                type="button"
+                data-testid="stage-adaptive-accent-btn"
+                className={`mh-btn ${visual.adaptiveCoverAccent ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ justifyContent: 'space-between', fontSize: 12.5, padding: '8px 11px' }}
+                onClick={() => {
+                  const next = !visual.adaptiveCoverAccent;
+                  void updateVisualSettings(
+                    next ? { adaptiveCoverAccent: true, aiThemeEnabled: false } : { adaptiveCoverAccent: false }
+                  );
+                  pushToast(next ? '已开启封面智能取色（舞台光色随专辑封面流动）' : '已切回自定义主题色', 'info');
+                }}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <Palette size={14} color={visual.adaptiveCoverAccent ? 'var(--mh-accent)' : '#e5e5ea'} />
+                  封面智能取色
+                </span>
+                <span style={{ fontSize: 11, color: visual.adaptiveCoverAccent ? 'var(--mh-accent-soft)' : 'var(--mh-mist)' }}>
+                  {visual.adaptiveCoverAccent ? '已开启' : '关闭'}
+                </span>
+              </button>
+
+              {/* 2. Per-Track Lyric Offset (-0.2s / +0.2s / Reset) */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  padding: '6px 10px',
+                  borderRadius: 12,
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  border: '1px solid rgba(255, 255, 255, 0.10)',
+                }}
+              >
+                <span style={{ fontSize: 12, color: 'rgba(255,252,244,0.88)' }}>歌词偏移</span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <button
+                    type="button"
+                    data-testid="stage-lyric-offset-minus"
+                    className="mh-btn"
+                    style={{ padding: '4px 8px', fontSize: 11.5 }}
+                    onClick={() => void adjustTrackLyricOffset(-200)}
+                    title="当前曲目歌词提前 0.2s（单曲持久化）"
+                  >
+                    -0.2s
+                  </button>
+                  <span
+                    style={{
+                      minWidth: 42,
+                      textAlign: 'center',
+                      fontSize: 11.5,
+                      color: trackLyricOffsetMs !== 0 ? 'var(--mh-accent-soft)' : 'var(--mh-mist)',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {trackLyricOffsetMs > 0 ? `+${(trackLyricOffsetMs / 1000).toFixed(1)}s` : `${(trackLyricOffsetMs / 1000).toFixed(1)}s`}
+                  </span>
+                  <button
+                    type="button"
+                    data-testid="stage-lyric-offset-plus"
+                    className="mh-btn"
+                    style={{ padding: '4px 8px', fontSize: 11.5 }}
+                    onClick={() => void adjustTrackLyricOffset(200)}
+                    title="当前曲目歌词延后 0.2s（单曲持久化）"
+                  >
+                    +0.2s
+                  </button>
+                  {trackLyricOffsetMs !== 0 && (
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: '4px 6px', fontSize: 11 }}
+                      onClick={() => void adjustTrackLyricOffset(-trackLyricOffsetMs)}
+                      title="归零歌词偏移"
+                    >
+                      <RotateCcw size={11} />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 3. A-B Loop Point */}
+              <button
+                type="button"
+                data-testid="stage-ab-loop-btn"
+                className={`mh-btn ${loopA !== null ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ justifyContent: 'space-between', fontSize: 12.5, padding: '8px 11px' }}
+                onClick={toggleAbLoopPoint}
+              >
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+                  <Repeat size={14} color={loopA !== null ? 'var(--mh-accent)' : '#e5e5ea'} />
+                  A-B 区间复读
+                </span>
+                <span style={{ fontSize: 11, color: loopA !== null ? 'var(--mh-accent-soft)' : 'var(--mh-mist)' }}>
+                  {loopA === null ? '点击设 A 点' : loopB === null ? '点击设 B 点' : '复读中 · 点击关闭'}
+                </span>
               </button>
             </div>
           </div>,

@@ -1,0 +1,32 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": "2.0",
+  "id": "midnight-amber-theme",
+  "name": "午夜琥珀 · 液态玻璃主题",
+  "version": "1.0.0",
+  "author": "Aurune Mod SDK",
+  "description": "纯声明式视觉与舞台主题 Mod：以深邃琥珀暖金配色、细腻液态玻璃质感与柔和星轨粒子重塑 Aurune 舞台氛围（零脚本、全端原生支持）。",
+  "license": "MIT",
+  "badgeText": "琥珀主题",
+  "categories": ["stage_theme"],
+  "permissions": [],
+  "theme": {
+    "baseEngine": "three_spatial",
+    "baseStageMode": "nebula_vortex",
+    "accentColor": "#f0b464",
+    "cssVariables": {
+      "--mh-accent": "#f0b464",
+      "--mh-accent-soft": "#fbe2ba",
+      "--mh-glass-blur": "6px",
+      "--mh-glass-sat": "188%"
+    },
+    "modeTuning": {
+      "intensity": 0.92,
+      "density": 0.78,
+      "glow": 1.15,
+      "speed": 0.85,
+      "blur": 1.0,
+      "fontScale": 1.04
+    }
+  }
+}

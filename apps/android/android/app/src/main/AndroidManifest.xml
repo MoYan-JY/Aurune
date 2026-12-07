@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-only -->
-<!-- Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan -->
 <!-- Base manifest shared by direct & store flavors. REQUEST_INSTALL_PACKAGES is STRICTLY excluded here. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
@@ -94,14 +93,15 @@
             android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
-                <action android:name="com.meloharbor.aurune.WIDGET_TOGGLE" />
-                <action android:name="com.meloharbor.aurune.WIDGET_NEXT" />
-                <action android:name="com.meloharbor.aurune.WIDGET_PREV" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/aurune_widget_info" />
         </receiver>
+
+        <receiver
+            android:name=".overlay.AuruneWidgetActionReceiver"
+            android:exported="false" />
 
     </application>
 </manifest>

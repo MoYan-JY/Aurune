@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -178,7 +177,7 @@ export function buildMacFirstOpenGuideText(displayVersion) {
   return [
     `Aurune ${displayVersion} for macOS — 安装与首次打开说明`,
     '============================================================',
-    'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan (GPL-3.0-only)',
+    ' (GPL-3.0-only)',
     '官方仓库：https://github.com/MoYan-JY/Aurune',
     '',
     '1. 安装步骤',
@@ -268,7 +267,7 @@ export function buildMacElectronBuilderConfig(params) {
   return {
     appId: 'com.aurune.player',
     productName: 'Aurune',
-    copyright: 'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan',
+    copyright: '',
     electronVersion,
     directories: {
       app: stageDir,
@@ -501,7 +500,7 @@ async function main() {
         productName: 'Aurune',
         version: appVersion,
         description: `Aurune ${displayVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
-        author: 'MoYan · 青岛萬视工坊传媒工作室',
+        author: '',
         license: 'GPL-3.0-only',
         main: 'desktop/main.cjs',
       },

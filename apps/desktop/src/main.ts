@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -18,6 +17,7 @@ import {
   screen,
   session,
   shell,
+  systemPreferences,
   utilityProcess,
   type UtilityProcess,
 } from 'electron';
@@ -609,7 +609,11 @@ function createMainWindow(): BrowserWindow {
     minHeight: 620,
     frame: isMac,
     titleBarStyle: isMac ? 'hiddenInset' : undefined,
-    trafficLightPosition: isMac ? { x: 20, y: 29 } : undefined,
+    trafficLightPosition: isMac ? { x: 18, y: 21 } : undefined,
+    vibrancy: isMac ? 'under-window' : undefined,
+    visualEffectState: isMac ? 'active' : undefined,
+    roundedCorners: isMac ? true : undefined,
+    acceptFirstMouse: isMac ? true : undefined,
     show: false,
     backgroundColor: '#000000',
     title: 'Aurune · 3D Spatial',
@@ -673,6 +677,13 @@ function createMainWindow(): BrowserWindow {
 
   win.on('show', () => {
     clampWindowToActiveDisplays(win);
+    if (isMac) {
+      try {
+        win.setWindowButtonVisibility(true);
+      } catch {
+        // non-fatal
+      }
+    }
     markWindowVisible();
   });
   win.on('focus', () => {
@@ -693,6 +704,13 @@ function createMainWindow(): BrowserWindow {
   });
   win.on('leave-full-screen', () => {
     windowMinimized = false;
+    if (isMac) {
+      try {
+        win.setWindowButtonVisibility(true);
+      } catch {
+        // non-fatal
+      }
+    }
     broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: false, minimized: false });
   });
 
@@ -702,6 +720,19 @@ function createMainWindow(): BrowserWindow {
     // Standard macOS UX: clicking the red close button hides the window without interrupting audio playback!
     if (process.platform === 'darwin' || closeToTrayEnabled) {
       e.preventDefault();
+      // CRITICAL macOS AppKit fix: calling win.hide() while in native Space Fullscreen leaves a permanent
+      // black empty Space! Exit fullscreen first, then hide cleanly on leave-full-screen.
+      if (process.platform === 'darwin' && win.isFullScreen()) {
+        win.once('leave-full-screen', () => {
+          if (!isQuitting && !win.isDestroyed()) {
+            win.hide();
+            windowMinimized = true;
+            broadcastToMain('window:state', { maximized: false, fullscreen: false, minimized: true });
+          }
+        });
+        win.setFullScreen(false);
+        return;
+      }
       win.hide();
       windowMinimized = true;
       broadcastToMain('window:state', { maximized: false, fullscreen: false, minimized: true });
@@ -1042,6 +1073,26 @@ function registerIpcHandlers(): void {
         else if (mainWindow.isMaximized()) mainWindow.unmaximize();
         else mainWindow.maximize();
         break;
+      case 'titlebarDoubleClick':
+        if (process.platform === 'darwin') {
+          let dblAction = 'Maximize';
+          try {
+            dblAction = String(systemPreferences.getUserDefault('AppleActionOnDoubleClick', 'string') || 'Maximize');
+          } catch {
+            dblAction = 'Maximize';
+          }
+          if (dblAction === 'Minimize') {
+            mainWindow.minimize();
+          } else if (dblAction !== 'None') {
+            if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+            else if (mainWindow.isMaximized()) mainWindow.unmaximize();
+            else mainWindow.maximize();
+          }
+        } else {
+          if (mainWindow.isMaximized()) mainWindow.unmaximize();
+          else mainWindow.maximize();
+        }
+        break;
       case 'fullscreen':
         mainWindow.setFullScreen(!mainWindow.isFullScreen());
         break;
@@ -1196,7 +1247,7 @@ function registerIpcHandlers(): void {
     const stamp = new Date().toISOString().slice(0, 10);
     const res = await dialog.showSaveDialog(mainWindow, {
       title: '导出 Aurune 数据库备份 (.db)',
-      defaultPath: `Aurune-Library-Backup-${stamp}.db`,
+      defaultPath: path.join(app.getPath('downloads'), `Aurune-Library-Backup-${stamp}.db`),
       filters: [{ name: 'SQLite 数据库备份', extensions: ['db'] }],
     });
     if (res.canceled || !res.filePath) {
@@ -1313,7 +1364,14 @@ function registerIpcHandlers(): void {
   ipcMain.handle(
     'system:getLocalWeather',
     async (_ev, customCity?: string, forceRefresh?: boolean) => {
-      return fetchLocalWeather(customCity, Boolean(forceRefresh), (url, init) =>
+      const targetCity = typeof customCity === 'string' ? customCity.trim() : '';
+      if (!targetCity) {
+        const currentSettings = await callCore<AppSettings>('settings:get');
+        if (currentSettings.desktop.weatherLocationEnabled !== true) {
+          return null;
+        }
+      }
+      return fetchLocalWeather(targetCity || undefined, Boolean(forceRefresh), (url, init) =>
         net.fetch(url, init)
       );
     }
@@ -1342,7 +1400,7 @@ function registerIpcHandlers(): void {
     if (kind === 'save_meloscene') {
       const r = await dialog.showSaveDialog(mainWindow, {
         title: '导出 Aurune 场景包 (.meloscene)',
-        defaultPath: '我的氛围场景.meloscene',
+        defaultPath: path.join(app.getPath('downloads'), '我的氛围场景.meloscene'),
         filters: [{ name: 'Aurune 场景包', extensions: ['meloscene'] }],
       });
       return r.canceled || !r.filePath ? [] : [r.filePath];
@@ -1350,7 +1408,7 @@ function registerIpcHandlers(): void {
     if (kind === 'save_png') {
       const r = await dialog.showSaveDialog(mainWindow, {
         title: '导出歌词海报卡 PNG',
-        defaultPath: 'Aurune-歌词海报.png',
+        defaultPath: path.join(app.getPath('downloads'), 'Aurune-歌词海报.png'),
         filters: [{ name: 'PNG 图像', extensions: ['png'] }],
       });
       return r.canceled || !r.filePath ? [] : [r.filePath];
@@ -1374,7 +1432,7 @@ function registerIpcHandlers(): void {
       cover: [{ name: '专辑封面图片', extensions: ['jpg', 'jpeg', 'png', 'webp'] }],
       video: [{ name: '循环视频背景', extensions: ['mp4', 'm4v', 'mov', 'webm'] }],
       meloscene: [{ name: 'Aurune 场景包', extensions: ['meloscene', 'json'] }],
-      melomod: [{ name: 'Aurune 视觉主题包', extensions: ['json', 'melomod'] }],
+      melomod: [{ name: 'Aurune 开放扩展 Mod 插件', extensions: ['aurunemod', 'melomod', 'json'] }],
     };
 
     const r = await dialog.showOpenDialog(mainWindow, {
@@ -1389,16 +1447,21 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('media:saveDataUrlPng', async (_ev, dataUrl: string, defaultName: string) => {
-    if (!mainWindow) return { saved: false };
+    if (!mainWindow || mainWindow.isDestroyed()) return { saved: false };
+    const safeFileName = path.basename(String(defaultName || 'Aurune-歌词海报.png')).replace(/[\\/:*?"<>|\0]/g, '_') || 'Aurune-歌词海报.png';
     const r = await dialog.showSaveDialog(mainWindow, {
       title: '保存 Aurune 歌词海报卡',
-      defaultPath: defaultName || 'Aurune-歌词海报.png',
+      defaultPath: path.join(app.getPath('downloads'), safeFileName),
       filters: [{ name: 'PNG 图像', extensions: ['png'] }],
     });
     if (r.canceled || !r.filePath) return { saved: false };
-    const base64 = dataUrl.replace(/^data:image\/png;base64,/, '');
-    fs.writeFileSync(r.filePath, Buffer.from(base64, 'base64'));
-    return { saved: true, filePath: r.filePath };
+    try {
+      const base64 = String(dataUrl || '').replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+      fs.writeFileSync(r.filePath, Buffer.from(base64, 'base64'));
+      return { saved: true, filePath: r.filePath };
+    } catch {
+      return { saved: false };
+    }
   });
 
   ipcMain.handle('media:copyDataUrlClipboard', async (_ev, dataUrl: string) => {
@@ -1671,7 +1734,12 @@ function registerIpcHandlers(): void {
     playbackEpoch,
     options,
   }));
-  proxy('provider:findPlayableAlternatives', 'provider:findPlayableAlternatives', (trackId) => ({ trackId }));
+  ipcMain.handle('provider:findPlayableAlternatives', async (_ev, trackId: string) => {
+    if (!meloModMgr?.hasActiveCapability('vip_cross_source_fallback')) {
+      return { sourceProviderName: '', searchedSources: [], candidates: [] };
+    }
+    return callCore('provider:findPlayableAlternatives', { trackId });
+  });
   proxy('provider:logout', 'provider:logout', (provider) => ({ provider }));
 
   ipcMain.handle('provider:openLogin', async (_ev, provider: ProviderId) => {
@@ -1892,6 +1960,13 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('videoExport:start', async (_ev, request: VideoExportRequest) => {
+    if (!meloModMgr?.hasActiveCapability('lyric_pv_export')) {
+      return {
+        ok: false,
+        jobId: 'exp_mod_required',
+        error: '「动态歌词 PV 导出」已拆分为独立外置 Mod，请先在「空间调景 & 设置 → 开放 Mod 插件中心」导入并启用',
+      };
+    }
     const settings = await callCore<AppSettings>('settings:get');
     const trackMeta = await callCore<{
       title: string;
@@ -2056,14 +2131,18 @@ function registerIpcHandlers(): void {
     }
     const pick = await dialog.showSaveDialog(mainWindow, {
       title: '导出 Aurune 听歌日记 (Markdown)',
-      defaultPath: `Aurune-听歌日记-${new Date().toISOString().slice(0, 10)}.md`,
+      defaultPath: path.join(app.getPath('downloads'), `Aurune-听歌日记-${new Date().toISOString().slice(0, 10)}.md`),
       filters: [{ name: 'Markdown 日记', extensions: ['md'] }],
     });
     if (pick.canceled || !pick.filePath) {
       return { saved: false, markdown };
     }
-    fs.writeFileSync(pick.filePath, markdown, 'utf8');
-    return { saved: true, filePath: pick.filePath, markdown };
+    try {
+      fs.writeFileSync(pick.filePath, markdown, 'utf8');
+      return { saved: true, filePath: pick.filePath, markdown };
+    } catch {
+      return { saved: false, markdown };
+    }
   });
 
   proxy('wrapped:getSummary', 'wrapped:getSummary', (period) => ({ period }));
@@ -2077,26 +2156,116 @@ function registerIpcHandlers(): void {
   proxy('sync:runNow', 'sync:runNow');
 
   ipcMain.handle('melomod:list', () => meloModMgr.list());
-  ipcMain.handle('melomod:import', async () => {
-    if (!mainWindow || mainWindow.isDestroyed()) {
-      return { ok: false, error: '主窗口不可用' };
+  ipcMain.handle('melomod:inspect', async (_ev, filePath?: string) => {
+    let targetPath = typeof filePath === 'string' && filePath.trim() ? filePath.trim() : '';
+    if (!targetPath) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: '主窗口不可用' };
+      }
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '选择 Aurune 扩展 Mod 插件 (.aurunemod / .melomod.json)',
+        properties: ['openFile'],
+        filters: [{ name: 'Aurune 扩展 Mod', extensions: ['aurunemod', 'json', 'melomod'] }],
+      });
+      if (r.canceled || r.filePaths.length === 0) {
+        return { ok: false, error: '已取消导入' };
+      }
+      targetPath = r.filePaths[0];
     }
-    const r = await dialog.showOpenDialog(mainWindow, {
-      title: '导入 MeloMod 视觉主题包 (melomod.json)',
-      properties: ['openFile'],
-      filters: [{ name: 'MeloMod 视觉主题清单', extensions: ['json', 'melomod'] }],
-    });
-    if (r.canceled || r.filePaths.length === 0) {
-      return { ok: false, error: '已取消导入' };
+    const res = await meloModMgr.inspectFile(targetPath);
+    const { scriptCode: _omit, ...safeInspect } = res;
+    return safeInspect;
+  });
+  ipcMain.handle('melomod:import', async (_ev, filePath?: string) => {
+    let targetPath = typeof filePath === 'string' && filePath.trim() ? filePath.trim() : '';
+    if (!targetPath) {
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        return { ok: false, error: '主窗口不可用' };
+      }
+      const r = await dialog.showOpenDialog(mainWindow, {
+        title: '导入 Aurune 扩展 Mod 插件 (.aurunemod / .melomod.json)',
+        properties: ['openFile'],
+        filters: [{ name: 'Aurune 扩展 Mod', extensions: ['aurunemod', 'json', 'melomod'] }],
+      });
+      if (r.canceled || r.filePaths.length === 0) {
+        return { ok: false, error: '已取消导入' };
+      }
+      targetPath = r.filePaths[0];
     }
     try {
-      const rawText = await readBoundedUtf8File(r.filePaths[0], MAX_MELOSCENE_BYTES);
-      const parsed = JSON.parse(rawText) as unknown;
-      return meloModMgr.importFromObject(parsed);
+      return await meloModMgr.importFromFileAsync(targetPath);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+  ipcMain.handle('melomod:getBundle', (_ev, modId: string) => meloModMgr.getBundle(modId));
+  ipcMain.handle(
+    'melomod:updateConfig',
+    (_ev, modId: string, patch: Record<string, string | number | boolean>) =>
+      meloModMgr.updateConfig(modId, patch)
+  );
+  ipcMain.handle(
+    'melomod:netFetch',
+    async (
+      _ev,
+      modId: string,
+      req: {
+        url: string;
+        method?: 'GET' | 'POST' | 'HEAD';
+        headers?: Record<string, string>;
+        body?: string;
+        timeoutMs?: number;
+      }
+    ) => {
+      const check = meloModMgr.validateNetFetch(modId, String(req?.url || ''));
+      if (!check.allowed || !check.normalizedUrl) {
+        return { ok: false, status: 403, bodyText: '', error: check.reason || '权限或域名白名单拒绝' };
+      }
+      const method = req?.method === 'POST' || req?.method === 'HEAD' ? req.method : 'GET';
+      const safeHeaders: Record<string, string> = {
+        Accept: 'application/json, text/plain, */*',
+      };
+      if (req?.headers && typeof req.headers === 'object') {
+        for (const [k, v] of Object.entries(req.headers)) {
+          const lk = k.toLowerCase();
+          if (lk === 'cookie' || lk === 'authorization' || lk === 'host' || lk === 'origin' || lk === 'referer') {
+            continue;
+          }
+          safeHeaders[k] = String(v ?? '').slice(0, 300);
+        }
+      }
+      const controller = new AbortController();
+      const timeout = Math.min(10000, Math.max(1000, Number(req?.timeoutMs) || 6000));
+      const timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        const resp = await fetch(check.normalizedUrl, {
+          method,
+          headers: safeHeaders,
+          body: method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined,
+          credentials: 'omit',
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        const text = (await resp.text()).slice(0, 512 * 1024);
+        return {
+          ok: resp.ok,
+          status: resp.status,
+          contentType: resp.headers.get('content-type') || undefined,
+          bodyText: text,
+        };
+      } catch (err) {
+        return { ok: false, status: 0, bodyText: '', error: err instanceof Error ? err.message : String(err) };
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+  );
+  ipcMain.handle('melomod:storageGet', (_ev, modId: string, key: string) =>
+    meloModMgr.storageGet(modId, key)
+  );
+  ipcMain.handle('melomod:storageSet', (_ev, modId: string, key: string, value: unknown) =>
+    meloModMgr.storageSet(modId, key, value)
+  );
   ipcMain.handle('melomod:setEnabled', (_ev, modId: string, enabled: boolean) =>
     meloModMgr.setEnabled(modId, enabled)
   );
@@ -2470,35 +2639,44 @@ app.whenReady().then(async () => {
     }
   );
 
-  // Ensure trusted music & cover CDN responses include CORS headers so WebAudio <audio crossOrigin="anonymous">
-  // and 3D FFT visualizers never get CORS-blocked across NetEase, KuGou, QQ, and Qishui CDNs.
+  // Ensure ALL media audio/video streams (including HTTP redirects, multi-CDN edge nodes, & Navidrome NAS)
+  // and trusted music/cover CDNs return permissive CORS headers so WebAudio <audio crossOrigin="anonymous">
+  // NEVER gets silently zeroed-out by Chromium MediaElementAudioSourceNode!
+  const corsTrustedMediaHostRe =
+    /(?:^|\.)(?:126\.net|kugou\.com|kugou\.net|kgimg\.com|qq\.com|qpic\.cn|qcloud\.com|myqcloud\.com|kuwo\.cn|gtimg\.cn|douyinvod\.com|byteimg\.com|bytedance\.com|qishui\.com|luna\.com|migu\.cn|bilivideo\.com|alicdn\.com|ksyuncdn\.com|ourdvsss\.com)$/i;
   session.defaultSession.webRequest.onHeadersReceived(
     {
-      urls: [
-        ...qishuiCdnUrls,
-        'https://*.music.126.net/*',
-        'https://*.126.net/*',
-        'https://*.kugou.com/*',
-        'https://*.kugou.net/*',
-        'https://*.kgimg.com/*',
-        'https://*.qq.com/*',
-        'https://*.qpic.cn/*',
-        'https://*.qcloud.com/*',
-        'https://*.myqcloud.com/*',
-        'https://*.kuwo.cn/*',
-      ],
+      urls: ['http://*/*', 'https://*/*'],
     },
     (details, callback) => {
-      const responseHeaders = { ...(details.responseHeaders ?? {}) };
-      const hasAcao = Object.keys(responseHeaders).some(
-        (k) => k.toLowerCase() === 'access-control-allow-origin'
-      );
-      if (!hasAcao) {
-        responseHeaders['Access-Control-Allow-Origin'] = ['*'];
-        responseHeaders['Access-Control-Expose-Headers'] = [
-          'Content-Length, Content-Range, Accept-Ranges',
-        ];
+      let shouldInjectCors = details.resourceType === 'media';
+      if (!shouldInjectCors) {
+        try {
+          const parsedUrl = new URL(details.url);
+          shouldInjectCors = corsTrustedMediaHostRe.test(parsedUrl.hostname);
+        } catch {
+          shouldInjectCors = false;
+        }
       }
+      if (!shouldInjectCors) {
+        callback({});
+        return;
+      }
+      const responseHeaders = { ...(details.responseHeaders ?? {}) };
+      for (const k of Object.keys(responseHeaders)) {
+        const lower = k.toLowerCase();
+        if (
+          lower === 'access-control-allow-origin' ||
+          lower === 'access-control-expose-headers' ||
+          lower === 'access-control-allow-credentials'
+        ) {
+          delete responseHeaders[k];
+        }
+      }
+      responseHeaders['Access-Control-Allow-Origin'] = ['*'];
+      responseHeaders['Access-Control-Expose-Headers'] = [
+        'Content-Length, Content-Range, Accept-Ranges',
+      ];
       callback({ responseHeaders });
     }
   );

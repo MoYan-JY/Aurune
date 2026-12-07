@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -51,6 +50,8 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { PlatformLogoBadge, PLATFORM_DISPLAY_NAME } from '../components/PlatformBadge';
 import { LatticePosterWall } from '../components/LatticePosterWall';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { ModSlotHost } from '../mods/ModSlotHost';
+import { ModSourceSearchPanel } from '../mods/ModSourceSearchPanel';
 
 type LibraryTab = 'all' | 'lattice' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'trash' | 'providers';
 type TrashFilter = 'all' | 'tracks' | 'playlists';
@@ -895,20 +896,8 @@ export const LibraryPage: React.FC = () => {
                   <FolderSearch size={14} /> 定位缺失 ({missingCount})
                 </button>
               )}
-              <div
-                className="mh-library-copyright"
-                style={{
-                  marginTop: 6,
-                  fontSize: 10,
-                  lineHeight: 1.5,
-                  color: 'rgba(230, 214, 184, 0.42)',
-                  textAlign: 'center',
-                }}
-              >
-                © 青岛萬视工坊传媒工作室
-                <br />
-                作者：MoYan
-              </div>
+              <ModSourceSearchPanel />
+              <ModSlotHost slot="track.context_menu" style={{ marginTop: 8 }} />
             </div>
           </div>
 

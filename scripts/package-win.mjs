@@ -114,7 +114,7 @@ fs.writeFileSync(
       productName: 'Aurune',
       version: appVersion,
       description: `Aurune ${displayVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
-      author: 'MoYan · 青岛萬视工坊传媒工作室',
+      author: '',
       license: 'GPL-3.0-only',
       main: 'desktop/main.cjs',
     },
@@ -129,7 +129,7 @@ const safeNshPath = path.join(rootDir, 'build', 'installer-safe.nsh');
 const ebConfig = {
   appId: 'com.meloharbor.player',
   productName: 'Aurune',
-  copyright: 'Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan',
+  copyright: '',
   electronVersion,
   ...(hasLocalElectronDist ? { electronDist: localElectronDist } : {}),
   directories: {

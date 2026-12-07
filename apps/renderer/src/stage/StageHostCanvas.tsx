@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React from 'react';
 import {
@@ -37,6 +36,7 @@ export interface StageHostCanvasProps {
   coverImageUrl?: string;
   nextCoverImageUrl?: string;
   themeAccent?: string;
+  useCoverPalette?: boolean;
   clock?: PlaybackClock;
   chorusActive?: boolean;
   weatherSignal?: StageWeatherSignal | null;
@@ -90,6 +90,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   coverImageUrl = '',
   nextCoverImageUrl = '',
   themeAccent = '#e6c37a',
+  useCoverPalette = false,
   clock = playbackClock,
   chorusActive = false,
   weatherSignal = null,
@@ -116,6 +117,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
         coverImageUrl={coverImageUrl}
         nextCoverImageUrl={nextCoverImageUrl}
         themeAccent={themeAccent}
+        useCoverPalette={useCoverPalette}
         clock={clock}
         chorusActive={chorusActive}
         weatherSignal={weatherSignal}

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1968,7 +1967,7 @@ export class LibraryDatabase {
 
     const topTracks: ListeningLogSummary['topTracks'] = [];
     const sortedTrackStats = Array.from(trackStats.entries())
-      .sort((a, b) => b[1].listenedMs - a[1].listenedMs)
+      .sort((a, b) => b[1].playCount - a[1].playCount || b[1].listenedMs - a[1].listenedMs)
       .slice(0, 12);
     for (const [tid, st] of sortedTrackStats) {
       const tr = this.getTrackById(tid);
@@ -2583,7 +2582,7 @@ export class LibraryDatabase {
 
     const topTracks: HarborWrappedSummary['topTracks'] = [];
     const sortedTrackStats = Array.from(trackStats.entries())
-      .sort((a, b) => b[1].listenedMs - a[1].listenedMs)
+      .sort((a, b) => b[1].playCount - a[1].playCount || b[1].listenedMs - a[1].listenedMs)
       .slice(0, 12);
     for (const [tid, st] of sortedTrackStats) {
       const tr = this.getTrackById(tid);

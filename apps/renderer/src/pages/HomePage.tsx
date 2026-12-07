@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -21,6 +20,7 @@ import type { StartidePreset, Track } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { LocalTimeWeatherWidget } from '../components/LocalTimeWeatherWidget';
 import { PlatformLogoBadge } from '../components/PlatformBadge';
+import { ModSlotHost } from '../mods/ModSlotHost';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 type HomeGalleryTab = 'recent' | 'favorites' | 'formations' | 'wrapped';
@@ -405,6 +405,7 @@ export const HomePage: React.FC = () => {
               <Clock size={15} color="var(--mh-accent)" /> 年鉴
             </button>
           </div>
+          <ModSlotHost slot="home.widget" style={{ marginTop: 14, maxWidth: 420, pointerEvents: 'auto' }} />
         </div>
       </div>
 

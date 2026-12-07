@@ -1,6 +1,6 @@
 # Aurune Android 安卓端构建、双渠道打包与离线签名指南
 
-> **开源协议**：`GPL-3.0-only` · Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+> **开源协议**：`GPL-3.0-only` · 
 > **架构原则**：与桌面端（Electron）、网页端（PWA）100% 共享 `apps/renderer`，严禁分叉复制前端源码，严禁捆绑 FFmpeg / mpv 二进制。
 
 ---

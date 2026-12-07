@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -211,6 +210,8 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
       }
       {...rest}
     >
+      <div className="melo-glass-meniscus" aria-hidden="true" />
+      <div className="melo-glass-rim" aria-hidden="true" />
       {interactive && <div className="melo-glass-sheen" aria-hidden="true" />}
       {interactive && <div className="melo-glass-contact-glow" aria-hidden="true" />}
       {interactive && <div className="melo-glass-specular" aria-hidden="true" />}

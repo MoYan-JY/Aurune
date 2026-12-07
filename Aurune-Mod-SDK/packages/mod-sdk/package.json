@@ -1,0 +1,15 @@
+{
+  "name": "@aurune/mod-sdk",
+  "version": "2.0.0",
+  "description": "Official TypeScript SDK & Declarative Liquid Glass 4.0 UI builders for Aurune Mod Framework v2",
+  "license": "MIT",
+  "type": "module",
+  "main": "./index.mjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs"
+    }
+  }
+}

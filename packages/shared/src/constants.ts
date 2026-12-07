@@ -1,25 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { DEFAULT_MASTER_FX_SETTINGS } from './master-fx.js';
 import type {
+  AcousticProfile,
+  AdaptiveEmotionKind,
+  AdaptiveMusicMotionProfile,
   AppSettings,
   AudioSettings,
   DesktopSettings,
   EqPresetId,
+  LyricFontFamily,
+  MeloModCapabilityId,
+  MeloModItem,
+  ParsedLyrics,
+  RhythmAnalysisSource,
+  StreamQualityPreference,
+  Track,
+  TrackBeatGrid,
+  TrackMoodTheme,
+  TrackRhythmEmotionVerdict,
   UpdateSettings,
   UserProfileSettings,
   VisualSettings,
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v2.5.2';
-export const APP_SEMVER = '2.5.2-beta.0';
+export const APP_VERSION = 'Beta v2.6.0';
+export const APP_SEMVER = '2.6.0-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
-export const ANDROID_APP_VERSION = 'Beta v1.2.3';
-export const ANDROID_APP_SEMVER = '1.2.3-beta.0';
-export const ANDROID_VERSION_CODE = 10203;
+export const ANDROID_APP_VERSION = 'Beta v2.0.0';
+export const ANDROID_APP_SEMVER = '2.0.0-beta.0';
+export const ANDROID_VERSION_CODE = 20000;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 /**
@@ -88,6 +100,342 @@ export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
   '.webm',
 ]);
 
+export const LYRIC_FONT_CATALOG: ReadonlyArray<{
+  id: LyricFontFamily;
+  name: string;
+  sample: string;
+  cssFamily: string;
+}> = [
+  {
+    id: 'system_sans',
+    name: '默认无衬线',
+    sample: '清澈现代',
+    cssFamily: '"Segoe UI Variable Display", "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+  },
+  {
+    id: 'editorial_serif',
+    name: '典雅宋体',
+    sample: '杂志诗意',
+    cssFamily: '"STZhongsong", "Songti SC", "SimSun", "Noto Serif SC", Georgia, serif',
+  },
+  {
+    id: 'kaiti_calligraphy',
+    name: '书韵楷体',
+    sample: '手写风骨',
+    cssFamily: '"KaiTi", "STKaiti", "Kaiti SC", "BiauKai", Georgia, serif',
+  },
+  {
+    id: 'fangsong_poetic',
+    name: '诗词仿宋',
+    sample: '清雅修长',
+    cssFamily: '"FangSong", "STFangsong", "FangSong_GB2312", "Noto Serif SC", serif',
+  },
+  {
+    id: 'rounded_soft',
+    name: '圆润柔黑',
+    sample: '柔和亲切',
+    cssFamily: '"YouYuan", "STYuanti", "Yuanti SC", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+  },
+  {
+    id: 'heiti_bold',
+    name: '映画黑体',
+    sample: '巨幕张力',
+    cssFamily: '"SimHei", "STHeiti", "Heiti SC", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+  },
+  {
+    id: 'mono_studio',
+    name: '录音室等宽',
+    sample: '先锋律动',
+    cssFamily: '"JetBrains Mono", "Cascadia Mono", "SF Mono", "Consolas", "Microsoft YaHei UI", monospace',
+  },
+] as const;
+
+export function resolveLyricFontCss(fontId?: LyricFontFamily | string | null): string {
+  const matched = LYRIC_FONT_CATALOG.find((item) => item.id === fontId);
+  return matched ? matched.cssFamily : LYRIC_FONT_CATALOG[0].cssFamily;
+}
+
+/**
+ * Computes musical pacing multipliers (`motionScale`, `pulseScale`, `swayScale`) from a track's
+ * rhythm (BPM), acoustic energy/brightness, mood tags, and live chorus state so slow ballads drift
+ * serenely while upbeat pop/rock/EDM choruses surge dynamically in sync with the song's emotion.
+ */
+export function computeAdaptiveMusicMotion(params: {
+  bpm?: number | null;
+  energy?: number | null;
+  brightness?: number | null;
+  vocalness?: number | null;
+  moodTags?: string[] | null;
+  moodLabel?: string | null;
+  isChorus?: boolean;
+  playing?: boolean;
+}): AdaptiveMusicMotionProfile {
+  const rawBpm = Number(params.bpm);
+  const bpm = Number.isFinite(rawBpm) && rawBpm >= 40 && rawBpm <= 220 ? rawBpm : 96;
+  const energy = Number.isFinite(Number(params.energy))
+    ? Math.max(0, Math.min(1, Number(params.energy)))
+    : 0.46;
+  const brightness = Number.isFinite(Number(params.brightness))
+    ? Math.max(0, Math.min(1, Number(params.brightness)))
+    : 0.5;
+  const tagBlob = `${(params.moodTags ?? []).join(' ')} ${params.moodLabel ?? ''}`.toLowerCase();
+
+  const isCalmMood = /(calm|serene|sleep|chill|ambient|soft|lullaby|piano|acoustic|静谧|舒缓|治愈|助眠|晚安|轻柔|微风|古风|纯音乐)/.test(
+    tagBlob
+  );
+  const isMelancholicMood = /(sad|melanchol|rain|lonely|nostalg|blue|ballad|忧郁|伤感|雨夜|思念|孤单|怀旧|抒情|慢歌)/.test(
+    tagBlob
+  );
+  const isHighMood = /(rock|edm|dance|party|epic|hype|energetic|upbeat|club|electronic|metal|燃|热血|电音|摇滚|舞曲|动感|澎湃|高能|欢快)/.test(
+    tagBlob
+  );
+
+  // Base tempo factor anchored around 98 BPM = 1.0x
+  const tempoFactor = Math.max(0.62, Math.min(1.42, 0.52 + (bpm / 100) * 0.48));
+  const energyFactor = 0.76 + energy * 0.48 + (brightness - 0.5) * 0.12;
+  let moodBias = 1.0;
+  if (isHighMood) moodBias = 1.14;
+  else if (isCalmMood) moodBias = 0.78;
+  else if (isMelancholicMood) moodBias = 0.84;
+
+  const chorusBoost = params.isChorus ? 1.16 : 1.0;
+  const playingFactor = params.playing === false ? 0.62 : 1.0;
+
+  const motionScale = Number(
+    Math.max(0.48, Math.min(1.65, tempoFactor * energyFactor * moodBias * chorusBoost * playingFactor)).toFixed(3)
+  );
+  const pulseScale = Number(
+    Math.max(0.55, Math.min(1.55, (0.72 + energy * 0.58) * (isCalmMood ? 0.82 : isHighMood ? 1.14 : 1.0) * (params.isChorus ? 1.18 : 1.0))).toFixed(3)
+  );
+  const swayScale = Number(
+    Math.max(0.6, Math.min(1.45, 0.76 + energy * 0.36 + (bpm > 115 ? 0.14 : bpm < 78 ? -0.1 : 0))).toFixed(3)
+  );
+
+  let emotionKind: AdaptiveEmotionKind = 'warm';
+  let emotionLabel = '温暖律动';
+  if (params.isChorus && (energy >= 0.62 || bpm >= 118 || isHighMood)) {
+    emotionKind = 'euphoric';
+    emotionLabel = '澎湃高潮';
+  } else if (energy >= 0.66 || bpm >= 122 || isHighMood) {
+    emotionKind = 'energetic';
+    emotionLabel = '燃情跃动';
+  } else if (isCalmMood || (energy <= 0.32 && bpm <= 84)) {
+    emotionKind = 'serene';
+    emotionLabel = '静谧抒情';
+  } else if (isMelancholicMood || (energy <= 0.44 && brightness <= 0.46)) {
+    emotionKind = 'melancholic';
+    emotionLabel = '温柔沉思';
+  }
+
+  return {
+    emotionKind,
+    emotionLabel,
+    motionScale,
+    pulseScale,
+    swayScale,
+    bpmUsed: Math.round(bpm),
+  };
+}
+
+/**
+ * Pre-playback comprehensive Rhythm & Emotion Analyzer:
+ * Runs BEFORE a song begins playing (combining real FFmpeg/audio beat grid + acoustic profile when available,
+ * LRC lyric cadence / singing-rate / line-pause density, and bilingual emotional lexicon analysis)
+ * so background particles lock onto the track's determined pace, energy, and rhythm from the very first frame.
+ */
+export function analyzeTrackRhythmAndEmotion(params: {
+  track: Pick<Track, 'trackId' | 'title' | 'artist' | 'album' | 'durationMs'>;
+  lyrics?: ParsedLyrics | null;
+  acoustic?: AcousticProfile | null;
+  beatGrid?: TrackBeatGrid | null;
+  moodTheme?: TrackMoodTheme | null;
+  isChorus?: boolean;
+  playing?: boolean;
+}): TrackRhythmEmotionVerdict {
+  const { track, lyrics, acoustic, beatGrid, moodTheme } = params;
+
+  // 1. Collect semantic corpus from track metadata + up to 48 lyric lines
+  const lines = lyrics?.lines ?? [];
+  const lyricSampleText = lines
+    .slice(0, 48)
+    .map((l) => l.text)
+    .join(' ');
+  const corpus = `${track.title || ''} ${track.album || ''} ${track.artist || ''} ${moodTheme?.moodLabel || ''} ${(acoustic?.moodTags ?? []).join(' ')} ${lyricSampleText}`.toLowerCase();
+
+  // Weighted emotion keyword scoring (CN + EN)
+  const countMatches = (re: RegExp) => (corpus.match(re) || []).length;
+  const sereneScore = countMatches(
+    /(静谧|舒缓|治愈|晚安|月光|星空|微风|安眠|轻柔|安静|湖面|海风|雪|白雪|古风|纯音乐|钢琴|独奏|清风|星河|calm|serene|sleep|chill|ambient|lullaby|piano|acoustic|soft|whisper|moon|gentle|quiet)/g
+  );
+  const melancholicScore = countMatches(
+    /(伤感|思念|孤单|孤独|遗憾|眼泪|流泪|告别|再见|雨夜|下雨|失落|心碎|回忆|深夜|离别|寂寞|忧郁|悲伤|痛|哭|想你|错过|sad|rain|lonely|tears|goodbye|sorry|broken|melanchol|miss you|cry|alone|nostalg)/g
+  );
+  const energeticScore = countMatches(
+    /(燃|热血|电音|摇滚|舞曲|动感|澎湃|高能|狂欢|奔跑|疯狂|炸|节奏|派对|霓虹|心跳|火焰|爆发|战斗|疾风|rock|edm|dance|party|fire|beat|club|funk|rap|remix|dj|hype|run|jump|electric|wild|fast|boom|bass)/g
+  );
+  const euphoricScore = countMatches(
+    /(青春|梦想|自由|骄傲|飞翔|张扬|火热|星辰|光芒|盛大|奇迹|热爱|勇敢|灿烂|无畏|希望|一起|forever|dream|fly|free|shine|alive|rise|light|youth|epic|glory|soar|hero)/g
+  );
+  const warmScore = countMatches(
+    /(温暖|微笑|阳光|陪伴|温柔|喜欢|恋爱|甜蜜|晴天|春天|拥抱|幸福|约定|微光|暖|warm|smile|sunny|love|sweet|hug|together|happy|home|spring)/g
+  );
+
+  // 2. Measure LRC Lyric Cadence (syllables/chars per second & line pacing) for pre-play tempo estimation!
+  let cadenceBpm: number | null = null;
+  let cadenceEnergy: number | null = null;
+  let hasLyricCadence = false;
+  if (lines.length >= 4) {
+    let totalUnits = 0;
+    let totalSpanSec = 0;
+    let shortLineCount = 0;
+    let validPairs = 0;
+    for (let i = 0; i < lines.length - 1; i++) {
+      const text = lines[i].text.trim();
+      if (!text || /^(作词|作曲|编曲|制作|混音|词|曲|演唱|lyric|composer|arranger)/i.test(text)) continue;
+      const gapSec = (lines[i + 1].startMs - lines[i].startMs) / 1000;
+      if (gapSec < 0.7 || gapSec > 16) continue;
+      // Count CJK characters + English words as rhythmic syllables
+      const cjkCount = (text.match(/[\u4e00-\u9fff]/g) || []).length;
+      const latinWords = (text.replace(/[\u4e00-\u9fff]/g, ' ').match(/[a-z0-9]+/gi) || []).length;
+      const units = cjkCount + latinWords * 1.45;
+      if (units < 2) continue;
+      totalUnits += units;
+      totalSpanSec += gapSec;
+      if (gapSec <= 3.1) shortLineCount += 1;
+      validPairs += 1;
+    }
+    if (validPairs >= 3 && totalSpanSec >= 5) {
+      hasLyricCadence = true;
+      const unitsPerSec = totalUnits / totalSpanSec; // ~1.4 slow ballad, ~2.6 mid pop, ~4.2+ fast upbeat/rap
+      const fastLineRatio = shortLineCount / validPairs;
+      cadenceBpm = Math.round(
+        Math.max(64, Math.min(152, 62 + (unitsPerSec - 1.2) * 21.5 + fastLineRatio * 18))
+      );
+      cadenceEnergy = Math.max(0.2, Math.min(0.88, 0.24 + (unitsPerSec - 1.2) * 0.17 + fastLineRatio * 0.16));
+    }
+  }
+
+  // 3. Fuse Real DSP (highest priority) + Lyric Cadence + Semantic Lexicon
+  const hasRealGridBpm = Boolean(
+    beatGrid && Number.isFinite(beatGrid.bpm) && beatGrid.bpm >= 45 && beatGrid.bpm <= 210 && (beatGrid.confidence ?? 0) >= 0.2
+  );
+  const hasRealAcousticBpm = Boolean(
+    acoustic && Number.isFinite(acoustic.bpm) && acoustic.bpm >= 45 && acoustic.bpm <= 210 && acoustic.bpm !== 96 && acoustic.bpm !== 100
+  );
+
+  let source: RhythmAnalysisSource = 'metadata_heuristic';
+  let resolvedBpm = 94;
+  let resolvedEnergy = 0.46;
+  let resolvedBrightness = 0.5;
+  let confidence = 0.52;
+
+  if (hasRealGridBpm && beatGrid) {
+    source = 'audio_dsp';
+    resolvedBpm = beatGrid.bpm;
+    const durSec = Math.max(30, (track.durationMs || 180_000) / 1000);
+    const onsetRate = (beatGrid.drumOnsets?.length ?? 0) / durSec;
+    const onsetEnergy = onsetRate > 0 ? Math.max(0.22, Math.min(0.92, 0.22 + onsetRate * 0.24)) : null;
+    resolvedEnergy = acoustic?.energy ?? onsetEnergy ?? cadenceEnergy ?? (resolvedBpm >= 118 ? 0.72 : resolvedBpm <= 82 ? 0.28 : 0.5);
+    resolvedBrightness = acoustic?.brightness ?? (resolvedBpm >= 118 ? 0.66 : 0.48);
+    confidence = Math.max(0.75, Math.min(0.98, beatGrid.confidence || 0.85));
+  } else if (hasRealAcousticBpm && acoustic) {
+    source = 'audio_dsp';
+    resolvedBpm = acoustic.bpm;
+    resolvedEnergy = acoustic.energy;
+    resolvedBrightness = acoustic.brightness;
+    confidence = 0.82;
+  } else if (hasLyricCadence && cadenceBpm !== null && cadenceEnergy !== null) {
+    source = 'lyrics_cadence';
+    resolvedBpm = cadenceBpm;
+    resolvedEnergy = cadenceEnergy;
+    resolvedBrightness = Math.max(0.25, Math.min(0.85, 0.38 + cadenceEnergy * 0.42));
+    confidence = 0.72;
+  } else {
+    // Metadata & duration heuristic (e.g., instrumental/online track without lyrics yet)
+    const durSec = (track.durationMs || 210_000) / 1000;
+    if (energeticScore >= 2) {
+      resolvedBpm = 128;
+      resolvedEnergy = 0.78;
+      resolvedBrightness = 0.72;
+    } else if (euphoricScore >= 2) {
+      resolvedBpm = 116;
+      resolvedEnergy = 0.68;
+      resolvedBrightness = 0.66;
+    } else if (sereneScore >= 2 || durSec > 300) {
+      resolvedBpm = 72;
+      resolvedEnergy = 0.26;
+      resolvedBrightness = 0.4;
+    } else if (melancholicScore >= 2) {
+      resolvedBpm = 78;
+      resolvedEnergy = 0.34;
+      resolvedBrightness = 0.36;
+    } else if (warmScore >= 2) {
+      resolvedBpm = 94;
+      resolvedEnergy = 0.48;
+      resolvedBrightness = 0.56;
+    }
+  }
+
+  // Apply gentle semantic nudges to energy/brightness & synthesized mood tags so emotion verdict is expressive
+  const inferredTags: string[] = [...(acoustic?.moodTags ?? [])];
+  const maxScore = Math.max(sereneScore, melancholicScore, energeticScore, euphoricScore, warmScore);
+  if (maxScore >= 1) {
+    if (energeticScore === maxScore && energeticScore >= 2) {
+      inferredTags.push('动感', '燃');
+      resolvedEnergy = Math.min(0.95, resolvedEnergy + 0.12);
+      if (source !== 'audio_dsp') resolvedBpm = Math.max(resolvedBpm, 118);
+    } else if (euphoricScore === maxScore && euphoricScore >= 2) {
+      inferredTags.push('澎湃', '燃');
+      resolvedEnergy = Math.min(0.92, resolvedEnergy + 0.1);
+      resolvedBrightness = Math.min(0.92, resolvedBrightness + 0.1);
+      if (source !== 'audio_dsp') resolvedBpm = Math.max(resolvedBpm, 110);
+    } else if (sereneScore === maxScore && sereneScore >= 2) {
+      inferredTags.push('静谧', '舒缓');
+      resolvedEnergy = Math.max(0.16, resolvedEnergy - 0.12);
+      if (source !== 'audio_dsp') resolvedBpm = Math.min(resolvedBpm, 82);
+    } else if (melancholicScore === maxScore && melancholicScore >= 2) {
+      inferredTags.push('伤感', '抒情');
+      resolvedEnergy = Math.max(0.2, resolvedEnergy - 0.08);
+      resolvedBrightness = Math.max(0.22, resolvedBrightness - 0.1);
+      if (source !== 'audio_dsp') resolvedBpm = Math.min(resolvedBpm, 88);
+    } else if (warmScore === maxScore) {
+      inferredTags.push('温暖');
+    }
+  }
+
+  const profile = computeAdaptiveMusicMotion({
+    bpm: resolvedBpm,
+    energy: resolvedEnergy,
+    brightness: resolvedBrightness,
+    vocalness: acoustic?.vocalness,
+    moodTags: inferredTags,
+    moodLabel: moodTheme?.moodLabel,
+    isChorus: params.isChorus,
+    playing: params.playing,
+  });
+
+  const tempoWord =
+    profile.bpmUsed < 82
+      ? '舒缓慢板'
+      : profile.bpmUsed < 104
+        ? '从容中板'
+        : profile.bpmUsed < 124
+          ? '轻快律动'
+          : '劲爽快板';
+
+  return {
+    ...profile,
+    trackId: track.trackId,
+    rhythmLabel: `${tempoWord} · ${profile.bpmUsed} BPM`,
+    energyUsed: Number(resolvedEnergy.toFixed(3)),
+    brightnessUsed: Number(resolvedBrightness.toFixed(3)),
+    tempoHz: Number((profile.bpmUsed / 60).toFixed(3)),
+    source,
+    confidence: Number(confidence.toFixed(2)),
+    analyzedAt: Date.now(),
+  };
+}
+
 export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   scene: 'startide',
   startidePreset: 'nebula_vortex',
@@ -107,10 +455,17 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   backdropPath: '',
   backdropFocusX: 0.5,
   backdropFocusY: 0.5,
+  backdropBrightness: 1.0,
+  backdropContrast: 1.0,
+  backdropSaturation: 1.0,
+  backdropBlur: 0,
+  backdropScale: 1.0,
   portraitBlurFill: true,
   motion: 1.0,
   dim: 0.14,
   lyricSize: 62,
+  lyricFontFamily: 'system_sans',
+  editorialWatermarkStyle: 'contrast_outline',
   showNextLine: true,
   showTranslation: true,
   showRomaji: false,
@@ -121,6 +476,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   adaptiveCoverAccent: false,
   weatherSyncEnabled: false,
   chorusIgnitionEnabled: true,
+  rhythmEmotionMotionEnabled: true,
   beatFxMode: 'analyzed_only',
   randomModePerSong: false,
   aiThemeEnabled: false,
@@ -128,16 +484,29 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   themeAccent: '#e6c37a',
   glassOpacity: 0.02,
   glassBlur: 4,
+  playerBarWidthPct: 82,
   qualityTier: 'ultra',
   autoQualityTier: true,
   recordShelf3D: true,
   autoHideControlsSec: 3,
 };
 
+export const STREAM_QUALITY_OPTIONS: ReadonlyArray<{
+  id: StreamQualityPreference;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'max', label: '最高音质', desc: 'Hi-Res / 母带 / 无损优先（默认）' },
+  { id: 'lossless', label: '无损 SQ', desc: 'FLAC 16bit / 44.1kHz' },
+  { id: 'high', label: '极高 320k', desc: 'MP3 / AAC 320kbps' },
+  { id: 'standard', label: '标准 128k', desc: '流畅省流 128kbps' },
+];
+
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   volume: 0.65,
   muted: false,
   playMode: 'sequence',
+  streamQuality: 'max',
   gaplessEnabled: true,
   replayGainEnabled: true,
   targetLufs: -14,
@@ -235,6 +604,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   watchedFolders: [],
   wallpaperEnginePath: '',
   weatherCity: '',
+  weatherLocationEnabled: false,
   wallpaper: {
     displayId: null,
     interactiveMouse: true,
@@ -247,7 +617,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     allowLanRemote: false,
     autoEcoOnObsConnect: true,
   },
-  crossSourceFallbackEnabled: true,
+  crossSourceFallbackEnabled: false,
   lattice: {
     autoFocusOnTrackChange: true,
     zoom: 1.0,
@@ -289,3 +659,34 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   profile: DEFAULT_PROFILE_SETTINGS,
   migratedFromV0: false,
 };
+
+export const MELO_MOD_CAPABILITY_LABELS: Record<MeloModCapabilityId, string> = {
+  stage_theme: '视觉舞台主题',
+  vip_cross_source_fallback: '跨源试听替代检索',
+  lyric_pv_export: '动态歌词 PV 导出',
+  ui_extension: '界面组件与工具',
+  audio_fx: '声学实验室预设',
+  lyric_extension: '歌词与元数据扩展',
+  automation: '播放联动自动化',
+  source_provider: '数据源与歌单扩展',
+};
+
+/**
+ * Checks whether a specific optional external Mod capability is currently installed, enabled,
+ * and not suspended by MeloMod Safe Mode.
+ */
+export function hasActiveMeloModCapability(
+  mods: ReadonlyArray<MeloModItem> | null | undefined,
+  safeMode: boolean,
+  capability: MeloModCapabilityId
+): boolean {
+  if (safeMode || !Array.isArray(mods) || mods.length === 0) return false;
+  return mods.some((m) => {
+    if (!m?.enabled || !m.manifest) return false;
+    const caps = m.manifest.capabilities;
+    if (Array.isArray(caps) && caps.length > 0) {
+      return caps.includes(capability);
+    }
+    return capability === 'stage_theme' && m.manifest.kind !== 'feature_mod';
+  });
+}

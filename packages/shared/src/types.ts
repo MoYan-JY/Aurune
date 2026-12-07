@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type { BuiltinStageModeId, StageModeTuning } from './stage-modes.js';
 import type {
@@ -260,6 +259,41 @@ export interface ImmersiveAudioSettings {
   };
 }
 
+export type LyricFontFamily =
+  | 'system_sans'
+  | 'editorial_serif'
+  | 'kaiti_calligraphy'
+  | 'fangsong_poetic'
+  | 'rounded_soft'
+  | 'heiti_bold'
+  | 'mono_studio';
+
+export type EditorialWatermarkStyle = 'contrast_outline' | 'classic_subtle' | 'hidden';
+
+export type AdaptiveEmotionKind = 'serene' | 'melancholic' | 'warm' | 'energetic' | 'euphoric';
+
+export interface AdaptiveMusicMotionProfile {
+  emotionKind: AdaptiveEmotionKind;
+  emotionLabel: string;
+  motionScale: number; // 0.48..1.65 multiplier on stage/particle animation speed
+  pulseScale: number; // 0.55..1.55 multiplier on bass/beat breathing amplitude
+  swayScale: number; // 0.60..1.45 multiplier on orbital/wave sway fluidity
+  bpmUsed: number;
+}
+
+export type RhythmAnalysisSource = 'audio_dsp' | 'lyrics_cadence' | 'metadata_heuristic';
+
+export interface TrackRhythmEmotionVerdict extends AdaptiveMusicMotionProfile {
+  trackId: string;
+  rhythmLabel: string; // e.g., '舒缓慢板 · 72 BPM', '劲爽快板 · 132 BPM'
+  energyUsed: number; // 0..1
+  brightnessUsed: number; // 0..1
+  tempoHz: number; // bpm / 60
+  source: RhythmAnalysisSource;
+  confidence: number; // 0..1
+  analyzedAt: number;
+}
+
 export interface VisualSettings {
   scene: SceneId;
   startidePreset: StartidePreset;
@@ -279,10 +313,17 @@ export interface VisualSettings {
   backdropPath: string;
   backdropFocusX: number; // 0..1
   backdropFocusY: number; // 0..1
+  backdropBrightness?: number; // 0.3..1.4 (default 1.0)
+  backdropContrast?: number; // 0.6..1.5 (default 1.0)
+  backdropSaturation?: number; // 0..1.8 (default 1.0)
+  backdropBlur?: number; // 0..28 px (default 0)
+  backdropScale?: number; // 1.0..1.5 (default 1.0)
   portraitBlurFill: boolean;
   motion: number; // 0..1.5
   dim: number; // 0.05..0.85
   lyricSize: number; // 28..140
+  lyricFontFamily?: LyricFontFamily;
+  editorialWatermarkStyle?: EditorialWatermarkStyle;
   showNextLine: boolean;
   showTranslation: boolean;
   showRomaji: boolean;
@@ -293,6 +334,7 @@ export interface VisualSettings {
   adaptiveCoverAccent?: boolean;
   weatherSyncEnabled?: boolean;
   chorusIgnitionEnabled?: boolean;
+  rhythmEmotionMotionEnabled?: boolean; // Default true: auto-adapt particle & stage animation pace to music rhythm & emotion
   beatFxMode?: BeatFxMode;
   randomModePerSong?: boolean;
   aiThemeEnabled?: boolean;
@@ -300,6 +342,7 @@ export interface VisualSettings {
   themeAccent: string; // Default Black-Gold '#e6c37a', customizable by user
   glassOpacity: number; // 0..0.45 transparent glass tint opacity
   glassBlur: number; // 0..40 px glass optical blur
+  playerBarWidthPct?: number; // 58..96 bottom player dock width percentage (default 82)
   qualityTier: QualityTier;
   autoQualityTier: boolean;
   recordShelf3D: boolean;
@@ -475,10 +518,13 @@ export interface AbxBlindTrialRecord {
   notes?: string;
 }
 
+export type StreamQualityPreference = 'max' | 'lossless' | 'high' | 'standard';
+
 export interface AudioSettings {
   volume: number; // 0..1
   muted: boolean;
   playMode: PlayMode;
+  streamQuality?: StreamQualityPreference; // Default 'max' (Hi-Res / 母带 / 无损优先)
   gaplessEnabled: boolean;
   replayGainEnabled: boolean;
   targetLufs: number; // -14 default
@@ -513,6 +559,8 @@ export interface DesktopSettings {
   watchedFolders: string[];
   wallpaperEnginePath: string;
   weatherCity: string;
+  /** Opt-in privacy toggle: whether automatic IP-based location lookup for weather is allowed (default false) */
+  weatherLocationEnabled?: boolean;
   wallpaper?: WallpaperSettings;
   stageGateway?: StageGatewaySettings;
   crossSourceFallbackEnabled?: boolean;
@@ -838,19 +886,242 @@ export interface SyncRunResult {
   error?: string;
 }
 
+export type MeloModKind = 'stage_theme' | 'feature_mod' | 'universal_mod';
+
+export type MeloModCapabilityId =
+  | 'stage_theme'
+  | 'vip_cross_source_fallback'
+  | 'lyric_pv_export'
+  | 'ui_extension'
+  | 'audio_fx'
+  | 'lyric_extension'
+  | 'automation'
+  | 'source_provider';
+
+export type AuruneModCategory =
+  | 'stage_theme'
+  | 'ui_extension'
+  | 'audio_fx'
+  | 'lyric_extension'
+  | 'automation'
+  | 'source_provider';
+
+export type AuruneModSlotId =
+  | 'home.widget'
+  | 'player.tools'
+  | 'track.context_menu'
+  | 'nav.page'
+  | 'lyric.tab'
+  | 'settings.section'
+  | 'stage.canvas';
+
+export type AuruneModPermission =
+  | 'player:read'
+  | 'player:control'
+  | 'library:read'
+  | 'library:import'
+  | 'lyrics:provide'
+  | 'audio_fx:preset'
+  | 'ui:render'
+  | 'ui:toast'
+  | 'storage:kv'
+  | 'net:https';
+
+export type ModIconName =
+  | 'sparkles'
+  | 'sliders'
+  | 'music'
+  | 'timer'
+  | 'radio'
+  | 'globe'
+  | 'layers'
+  | 'wand'
+  | 'file-text'
+  | 'headphones'
+  | 'zap'
+  | 'heart'
+  | 'play'
+  | 'pause'
+  | 'refresh'
+  | 'search'
+  | 'shield'
+  | 'puzzle';
+
+export interface AuruneModSlotDeclaration {
+  slot: AuruneModSlotId;
+  id: string;
+  title: string;
+  icon?: ModIconName;
+  order?: number;
+}
+
+export interface ModSettingField {
+  key: string;
+  label: string;
+  description?: string;
+  type: 'boolean' | 'number' | 'string' | 'select';
+  defaultValue: boolean | number | string;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: Array<{ label: string; value: string }>;
+}
+
+export interface AuruneModAudioPreset {
+  id: string;
+  name: string;
+  badge?: string;
+  subtitle?: string;
+  accentColor?: string;
+  spatialMode?: SpatialEngineMode;
+  params: {
+    bassBoost: number;
+    clarity: number;
+    stereoWidth: number;
+    tubeWarmth: number;
+    crossfeed: number;
+    surroundReverb: number;
+  };
+  voicing?: {
+    lowShelfDb?: number;
+    mudCutDb?: number;
+    presenceDb?: number;
+    airShelfDb?: number;
+    fatigueCutDb?: number;
+  };
+  advanced?: Partial<MasterFxAdvancedParams>;
+}
+
+export type ModCanvasCommand =
+  | { op: 'clear' }
+  | { op: 'rect'; x: number; y: number; w: number; h: number; r?: number; fill?: string; stroke?: string; alpha?: number }
+  | { op: 'circle'; x: number; y: number; r: number; fill?: string; stroke?: string; alpha?: number }
+  | { op: 'line'; x1: number; y1: number; x2: number; y2: number; stroke?: string; width?: number; alpha?: number }
+  | { op: 'text'; x: number; y: number; text: string; fill?: string; size?: number; align?: 'left' | 'center' | 'right'; alpha?: number }
+  | { op: 'bars'; x: number; y: number; w: number; h: number; values: number[]; fill?: string; gap?: number; radius?: number };
+
+export type ModUiNode =
+  | {
+      type: 'card';
+      title?: string;
+      subtitle?: string;
+      badge?: string;
+      glass?: 'surface' | 'popover' | 'subtle';
+      children: ModUiNode[];
+    }
+  | {
+      type: 'stack';
+      direction?: 'vertical' | 'horizontal';
+      gap?: number;
+      align?: 'start' | 'center' | 'end' | 'stretch';
+      justify?: 'start' | 'between' | 'end';
+      wrap?: boolean;
+      children: ModUiNode[];
+    }
+  | { type: 'grid'; columns?: 1 | 2 | 3 | 4; gap?: number; children: ModUiNode[] }
+  | {
+      type: 'text';
+      value: string;
+      variant?: 'title' | 'body' | 'muted' | 'accent' | 'mono';
+      align?: 'left' | 'center' | 'right';
+    }
+  | { type: 'badge'; label: string; tone?: 'accent' | 'success' | 'warn' | 'neutral' }
+  | { type: 'stat'; label: string; value: string; hint?: string }
+  | {
+      type: 'button';
+      label: string;
+      actionId: string;
+      payload?: unknown;
+      variant?: 'gold' | 'active' | 'ghost' | 'default';
+      icon?: ModIconName;
+      disabled?: boolean;
+      size?: 'sm' | 'md';
+    }
+  | { type: 'toggle'; label: string; description?: string; checked: boolean; actionId: string }
+  | {
+      type: 'slider';
+      label: string;
+      min: number;
+      max: number;
+      step?: number;
+      value: number;
+      unit?: string;
+      actionId: string;
+    }
+  | {
+      type: 'select';
+      label: string;
+      value: string;
+      options: Array<{ label: string; value: string }>;
+      actionId: string;
+    }
+  | {
+      type: 'input';
+      label?: string;
+      value: string;
+      placeholder?: string;
+      actionId: string;
+      submitActionId?: string;
+    }
+  | { type: 'progress'; value: number; max?: number; label?: string }
+  | {
+      type: 'list';
+      emptyText?: string;
+      items: Array<{
+        id: string;
+        title: string;
+        subtitle?: string;
+        badge?: string;
+        actionId?: string;
+        payload?: unknown;
+      }>;
+    }
+  | { type: 'divider' }
+  | { type: 'canvas_2d'; width?: number; height: number; commands: ModCanvasCommand[] };
+
+export interface AuruneModThemeSpec {
+  baseEngine?: 'three_spatial' | 'canvas2d' | 'dom_editorial';
+  baseStageMode?: BuiltinStageModeId;
+  accentColor?: string;
+  cssVariables?: Record<string, string>;
+  modeTuning?: Partial<StageModeTuning>;
+}
+
 export interface MeloModManifest {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  apiVersion?: '2.0';
   id: string;
   name: string;
   version: string;
   author: string;
   description?: string;
+  homepage?: string;
+  license?: string;
+  kind?: MeloModKind;
+  categories?: AuruneModCategory[];
+  capabilities?: MeloModCapabilityId[];
+  permissions?: AuruneModPermission[];
+  networkDomains?: string[];
+  entry?: string;
+  inlineScript?: string;
+  slots?: AuruneModSlotDeclaration[];
+  theme?: AuruneModThemeSpec;
+  audioPresets?: AuruneModAudioPreset[];
+  settingsSchema?: ModSettingField[];
+  config?: Record<string, string | number | boolean>;
   baseEngine?: 'three_spatial' | 'canvas2d' | 'dom_editorial';
   baseStageMode?: BuiltinStageModeId;
   accentColor?: string;
   cssVariables?: Record<string, string>;
   modeTuning?: Partial<StageModeTuning>;
   badgeText?: string;
+}
+
+export interface AuruneModManifestV2 extends MeloModManifest {
+  schemaVersion: 2;
+  apiVersion: '2.0';
+  categories: AuruneModCategory[];
+  permissions: AuruneModPermission[];
 }
 
 export interface MeloModItem {
@@ -861,6 +1132,81 @@ export interface MeloModItem {
   sourceFileName: string;
   stageModeId: string;
   validationError?: string | null;
+  runtimeFormat?: 'json_v1' | 'json_v2' | 'archive_v2';
+  hasScript?: boolean;
+  grantedPermissions?: AuruneModPermission[];
+  runtimeState?: 'idle' | 'running' | 'error' | 'disabled';
+  runtimeError?: string | null;
+}
+
+export interface ModInspectResult {
+  ok: boolean;
+  filePath?: string;
+  fileName?: string;
+  manifest?: MeloModManifest;
+  runtimeFormat?: 'json_v1' | 'json_v2' | 'archive_v2';
+  hasScript?: boolean;
+  permissions?: AuruneModPermission[];
+  networkDomains?: string[];
+  categories?: AuruneModCategory[];
+  error?: string;
+}
+
+export interface ModBundlePayload {
+  ok: boolean;
+  modId: string;
+  manifest?: MeloModManifest;
+  scriptCode?: string | null;
+  error?: string;
+}
+
+export interface ModNetFetchRequest {
+  url: string;
+  method?: 'GET' | 'POST' | 'HEAD';
+  headers?: Record<string, string>;
+  body?: string;
+  timeoutMs?: number;
+}
+
+export interface ModNetFetchResponse {
+  ok: boolean;
+  status: number;
+  contentType?: string;
+  bodyText: string;
+  error?: string;
+}
+
+export interface ModLyricSearchQuery {
+  title: string;
+  artist: string;
+  album?: string;
+  durationMs?: number;
+}
+
+export interface ModLyricSearchResult {
+  lrcText?: string;
+  translatedLrcText?: string;
+  sourceLabel?: string;
+}
+
+export interface ModSourceTrackCandidate {
+  id: string;
+  title: string;
+  artist: string;
+  album?: string;
+  durationMs?: number;
+  coverUrl?: string;
+  streamUrl?: string;
+  lossless?: boolean;
+  codec?: string;
+}
+
+export interface ModRuntimeStatus {
+  modId: string;
+  state: 'idle' | 'running' | 'error' | 'disabled';
+  errorCount: number;
+  lastError?: string | null;
+  activeSlots: AuruneModSlotId[];
 }
 
 // ---- Sprint 3 (v1.9.0): Dynamic Wallpaper Mode, Dual-Channel Video Export & Stage Gateway ----

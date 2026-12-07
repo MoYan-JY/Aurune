@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 // Real Playwright Chromium Mobile E2E against apps/android/www (390x844 Portrait & 844x390 Landscape)
 
 import assert from 'node:assert/strict';

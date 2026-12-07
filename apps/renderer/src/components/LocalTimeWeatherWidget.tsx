@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -56,13 +55,14 @@ function renderWeatherIcon(kind: WeatherIconKind): React.ReactNode {
 
 export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }> = ({ variant = 'stacked' }) => {
   const savedCity = usePlayerStore((s) => s.settings.desktop.weatherCity ?? '');
+  const weatherLocationEnabled = usePlayerStore((s) => Boolean(s.settings.desktop.weatherLocationEnabled));
   const updateDesktopSettings = usePlayerStore((s) => s.updateDesktopSettings);
   const setLocalWeather = usePlayerStore((s) => s.setLocalWeather);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [now, setNow] = useState(() => new Date());
   const [weather, setWeather] = useState<LocalWeatherInfo | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [loading, setLoading] = useState<boolean>(false);
   const [failed, setFailed] = useState<boolean>(false);
   const [editingCity, setEditingCity] = useState<boolean>(false);
   const [cityDraft, setCityDraft] = useState<string>('');
@@ -98,18 +98,29 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
   }, [setLocalWeather]);
 
   useEffect(() => {
+    if (!savedCity.trim() && !weatherLocationEnabled) {
+      setWeather(null);
+      setLocalWeather(null);
+      setLoading(false);
+      setFailed(false);
+      return;
+    }
     void loadWeather(savedCity, false);
     const interval = setInterval(() => {
       void loadWeather(savedCity, true);
     }, 20 * 60 * 1000);
     return () => clearInterval(interval);
-  }, [savedCity, loadWeather]);
+  }, [savedCity, weatherLocationEnabled, loadWeather, setLocalWeather]);
 
   const handleSaveCity = async (e: React.FormEvent) => {
     e.preventDefault();
     const target = cityDraft.trim();
     const api = window.meloharbor;
     if (!api?.getLocalWeather) return;
+
+    if (!target && !weatherLocationEnabled) {
+      await updateDesktopSettings({ weatherCity: '', weatherLocationEnabled: true });
+    }
 
     setLoading(true);
     try {
@@ -124,7 +135,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
       setLocalWeather(result);
       setFailed(false);
       setEditingCity(false);
-      pushToast(target ? `天气城市已切换为 ${result.city}` : `已恢复自动定位：${result.city}`, 'success');
+      pushToast(target ? `天气城市已切换为 ${result.city}` : `已开启自动定位：${result.city}`, 'success');
     } catch {
       pushToast('天气服务暂时不可用，请稍后重试', 'warn');
     } finally {
@@ -135,7 +146,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
   const handleResetAutoCity = async () => {
     setCityDraft('');
     setEditingCity(false);
-    await updateDesktopSettings({ weatherCity: '' });
+    await updateDesktopSettings({ weatherCity: '', weatherLocationEnabled: true });
     await loadWeather('', true);
   };
 
@@ -275,26 +286,28 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
                   cursor: 'pointer',
                 }}
               >
-                <span>{loading ? '定位天气…' : failed ? '设城市' : '本地天气'}</span>
+                <span>{loading ? '定位天气…' : (!savedCity.trim() && !weatherLocationEnabled) ? '设城市' : failed ? '设城市' : '本地天气'}</span>
               </button>
-              <button
-                type="button"
-                data-testid="home-weather-refresh-btn"
-                aria-label="刷新本地天气"
-                disabled={loading}
-                onClick={() => void loadWeather(savedCity, true)}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  padding: 2,
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--mh-mist)',
-                  cursor: loading ? 'default' : 'pointer',
-                }}
-              >
-                <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
-              </button>
+              {(savedCity.trim() || weatherLocationEnabled) && (
+                <button
+                  type="button"
+                  data-testid="home-weather-refresh-btn"
+                  aria-label="刷新本地天气"
+                  disabled={loading}
+                  onClick={() => void loadWeather(savedCity, true)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    padding: 2,
+                    border: 'none',
+                    background: 'transparent',
+                    color: 'var(--mh-mist)',
+                    cursor: loading ? 'default' : 'pointer',
+                  }}
+                >
+                  <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
+                </button>
+              )}
             </>
           )}
         </div>
@@ -346,7 +359,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
             >
               确定
             </button>
-            {savedCity && (
+            {(savedCity || !weatherLocationEnabled) && (
               <button
                 type="button"
                 onClick={() => void handleResetAutoCity()}
@@ -358,9 +371,9 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
                   fontSize: 10.5,
                   cursor: 'pointer',
                 }}
-                title="恢复自动定位当前城市"
+                title="授权并自动定位当前城市"
               >
-                自动
+                自动定位
               </button>
             )}
             <button
@@ -531,7 +544,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
           <>
             <CloudSun size={13} color="var(--mh-accent)" />
             <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-              {loading ? '定位本地天气…' : failed ? '暂未获取天气' : '本地天气'}
+              {loading ? '定位本地天气…' : (!savedCity.trim() && !weatherLocationEnabled) ? '天气未开启' : failed ? '暂未获取天气' : '本地天气'}
             </span>
             <button
               type="button"
@@ -554,24 +567,26 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
             >
               <MapPin size={10} /> 设城市
             </button>
-            <button
-              type="button"
-              data-testid="home-weather-refresh-btn"
-              aria-label="刷新本地天气"
-              disabled={loading}
-              onClick={() => void loadWeather(savedCity, true)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                padding: 2,
-                border: 'none',
-                background: 'transparent',
-                color: 'var(--mh-mist)',
-                cursor: loading ? 'default' : 'pointer',
-              }}
-            >
-              <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
-            </button>
+            {(savedCity.trim() || weatherLocationEnabled) && (
+              <button
+                type="button"
+                data-testid="home-weather-refresh-btn"
+                aria-label="刷新本地天气"
+                disabled={loading}
+                onClick={() => void loadWeather(savedCity, true)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  padding: 2,
+                  border: 'none',
+                  background: 'transparent',
+                  color: 'var(--mh-mist)',
+                  cursor: loading ? 'default' : 'pointer',
+                }}
+              >
+                <RefreshCw size={11} className={loading ? 'mh-spin' : undefined} />
+              </button>
+            )}
           </>
         )}
       </div>
@@ -621,7 +636,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
           >
             确定
           </button>
-          {savedCity && (
+          {(savedCity || !weatherLocationEnabled) && (
             <button
               type="button"
               onClick={() => void handleResetAutoCity()}
@@ -633,9 +648,9 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' }
                 fontSize: 10.5,
                 cursor: 'pointer',
               }}
-              title="恢复自动定位当前城市"
+              title="授权并自动定位当前城市"
             >
-              自动
+              自动定位
             </button>
           )}
           <button

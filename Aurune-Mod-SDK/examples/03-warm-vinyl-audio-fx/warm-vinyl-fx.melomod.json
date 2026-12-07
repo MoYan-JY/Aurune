@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": "2.0",
+  "id": "warm-vinyl-audio-fx",
+  "name": "黑胶暖韵母带 · AAE-2 声学包",
+  "version": "1.0.0",
+  "author": "Aurune Mod SDK",
+  "description": "纯声明式声学预设 Mod：自动向 Aurune 声学实验室注册「黑胶暖韵母带」与「深夜书房近场」两组自定义 AAE-2 参数，零脚本直接生效。",
+  "license": "MIT",
+  "badgeText": "AAE-2预设",
+  "categories": ["audio_fx"],
+  "permissions": ["audio_fx:preset"],
+  "audioPresets": [
+    {
+      "id": "warm-vinyl-master",
+      "name": "黑胶暖韵母带",
+      "badge": "VINYL",
+      "subtitle": "柔和偶次胆机暖度 + 温润中低频包围感，适合人声爵士与民谣",
+      "accentColor": "#e8a86b",
+      "spatialMode": "bs2b_nearfield",
+      "params": {
+        "bassBoost": 0.36,
+        "clarity": 0.28,
+        "stereoWidth": 0.52,
+        "tubeWarmth": 0.62,
+        "crossfeed": 0.38,
+        "surroundReverb": 0.14
+      },
+      "voicing": {
+        "lowShelfDb": 1.6,
+        "mudCutDb": -0.8,
+        "presenceDb": 0.9,
+        "airShelfDb": 0.4,
+        "fatigueCutDb": -1.2
+      }
+    },
+    {
+      "id": "late-night-study",
+      "name": "深夜书房近场",
+      "badge": "NIGHT",
+      "subtitle": "防听觉疲劳近场交叉馈送 + 克制低频，小音量同样通透耐听",
+      "accentColor": "#9ab8f2",
+      "spatialMode": "bs2b_nearfield",
+      "params": {
+        "bassBoost": 0.22,
+        "clarity": 0.34,
+        "stereoWidth": 0.44,
+        "tubeWarmth": 0.35,
+        "crossfeed": 0.48,
+        "surroundReverb": 0.08
+      },
+      "voicing": {
+        "lowShelfDb": 0.8,
+        "mudCutDb": -1.1,
+        "presenceDb": 1.2,
+        "airShelfDb": 0.6,
+        "fatigueCutDb": -1.8
+      }
+    }
+  ]
+}

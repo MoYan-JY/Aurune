@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type {
   AcousticProfile,
@@ -15,7 +14,12 @@ import type {
   HostCapabilities,
   ListeningLogSummary,
   LocalWeatherInfo,
+  LyricFontFamily,
   MeloModItem,
+  ModBundlePayload,
+  ModInspectResult,
+  ModNetFetchRequest,
+  ModNetFetchResponse,
   MeloScenePack,
   NavidromeConnectionStatus,
   NavidromeServerConfig,
@@ -98,6 +102,7 @@ export interface DesktopLyricBroadcast {
   playing: boolean;
   locked: boolean;
   fontSize: number;
+  fontFamily?: LyricFontFamily;
 }
 
 export interface MiniCapsuleState {
@@ -168,7 +173,7 @@ export interface MeloHarborBridge {
   webSetGatewayUrl?: (url: string) => Promise<HostCapabilities>;
   webRestoreFolderPermissions?: () => Promise<{ restored: number; total: number; message: string }>;
   webGetPendingFolderCount?: () => Promise<number>;
-  windowControl: (action: 'minimize' | 'maximize' | 'unmaximize' | 'toggleMaximize' | 'fullscreen' | 'close' | 'showMain') => Promise<void>;
+  windowControl: (action: 'minimize' | 'maximize' | 'unmaximize' | 'toggleMaximize' | 'fullscreen' | 'close' | 'showMain' | 'titlebarDoubleClick') => Promise<void>;
   getWindowState: () => Promise<{ maximized: boolean; fullscreen: boolean; minimized: boolean }>;
   toggleMiniCapsule: (open?: boolean) => Promise<boolean>;
   toggleTaskbarWidget: (open?: boolean) => Promise<boolean>;
@@ -381,10 +386,19 @@ export interface MeloHarborBridge {
   syncRunNow: () => Promise<SyncRunResult>;
 
   meloModList: () => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
+  meloModInspect?: (filePath?: string) => Promise<ModInspectResult>;
   meloModImport: (filePath?: string) => Promise<{ ok: boolean; mod?: MeloModItem; error?: string }>;
   meloModSetEnabled: (modId: string, enabled: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
   meloModRemove: (modId: string) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
   meloModSetSafeMode: (safeMode: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
+  meloModGetBundle?: (modId: string) => Promise<ModBundlePayload>;
+  meloModUpdateConfig?: (
+    modId: string,
+    patch: Record<string, string | number | boolean>
+  ) => Promise<{ ok: boolean; mod?: MeloModItem; error?: string }>;
+  meloModNetFetch?: (modId: string, req: ModNetFetchRequest) => Promise<ModNetFetchResponse>;
+  meloModStorageGet?: (modId: string, key: string) => Promise<unknown>;
+  meloModStorageSet?: (modId: string, key: string, value: unknown) => Promise<{ ok: boolean; error?: string }>;
 
   // MeloUpdater (v2.2.0): Unified Online Check & One-Click Update
   updaterGetState: () => Promise<UpdateStateSnapshot>;

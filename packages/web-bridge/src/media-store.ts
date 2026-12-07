@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type { ParsedLyrics, Track } from '@meloharbor/shared';
 import { SUPPORTED_AUDIO_EXTENSIONS } from '@meloharbor/shared';
@@ -458,7 +457,7 @@ export class WebMediaStore {
     }
 
     if (kind === 'meloscene' || kind === 'melomod') {
-      const accept = kind === 'meloscene' ? '.meloscene,.json' : '.json,.melomod';
+      const accept = kind === 'meloscene' ? '.meloscene,.json' : '.aurunemod,.json,.melomod';
       const files = await this.openBrowserFileInput(accept, false, false);
       if (!files[0]) return [];
       return this.stagePickedFiles(files);
@@ -475,6 +474,10 @@ export class WebMediaStore {
       refs.push(token);
     }
     return refs;
+  }
+
+  public peekPickedFile(ref: string): File | null {
+    return this.pendingPickedFiles.get(ref) ?? null;
   }
 
   public consumePickedFile(ref: string): File | null {

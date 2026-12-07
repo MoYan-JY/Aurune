@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useState } from 'react';
 import type { LyricLine } from '@meloharbor/shared';
@@ -192,9 +191,11 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
 
                     <div
                       style={{
+                        fontFamily: 'var(--mh-lyric-font, inherit)',
                         fontSize: isActive ? baseFontPx : Math.max(15, Math.round(baseFontPx * 0.78)),
                         fontWeight: isActive ? 700 : 500,
                         lineHeight: 1.38,
+                        textShadow: '0 2px 10px rgba(0, 0, 0, 0.88)',
                       }}
                     >
                       {line.text}
@@ -203,9 +204,11 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                     {visual.showTranslation && line.translation && (
                       <div
                         style={{
+                          fontFamily: 'var(--mh-lyric-font, inherit)',
                           marginTop: 5,
                           fontSize: Math.max(12, Math.round(baseFontPx * 0.54)),
-                          color: 'rgba(226, 232, 244, 0.78)',
+                          color: 'rgba(236, 240, 248, 0.88)',
+                          textShadow: '0 1px 8px rgba(0, 0, 0, 0.88)',
                         }}
                       >
                         {line.translation}

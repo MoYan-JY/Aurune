@@ -90,6 +90,9 @@ importers:
       '@meloharbor/android-bridge':
         specifier: workspace:*
         version: link:../../packages/android-bridge
+      '@meloharbor/mod-runtime':
+        specifier: workspace:*
+        version: link:../../packages/mod-runtime
       '@meloharbor/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -213,6 +216,12 @@ importers:
       pinyin-pro:
         specifier: ^3.26.0
         version: 3.29.5
+
+  packages/mod-runtime:
+    dependencies:
+      '@meloharbor/shared':
+        specifier: workspace:*
+        version: link:../shared
 
   packages/providers:
     dependencies:

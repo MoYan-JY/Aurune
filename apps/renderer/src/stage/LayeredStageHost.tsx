@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useCallback, useEffect, useState } from 'react';
 import {
@@ -16,7 +15,7 @@ import {
 } from '@meloharbor/shared';
 import type { PlaybackClock } from '../audio/playbackClock';
 import {
-  DEFAULT_EDITORIAL_PALETTE,
+  buildEditorialPaletteFromHex,
   extractEditorialPalette,
   type EditorialPaletteBundle,
 } from '../utils/coverPalette';
@@ -37,6 +36,7 @@ export interface LayeredStageHostProps {
   coverImageUrl: string;
   nextCoverImageUrl?: string;
   themeAccent: string;
+  useCoverPalette?: boolean;
   clock: PlaybackClock;
   chorusActive: boolean;
   weatherSignal: StageWeatherSignal | null;
@@ -68,6 +68,7 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
   coverImageUrl,
   nextCoverImageUrl = '',
   themeAccent,
+  useCoverPalette = false,
   clock,
   chorusActive,
   weatherSignal,
@@ -79,10 +80,17 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
   overrideTrack = null,
   chromeVisible = true,
 }) => {
-  const [palette, setPalette] = useState<EditorialPaletteBundle>(DEFAULT_EDITORIAL_PALETTE);
+  const [palette, setPalette] = useState<EditorialPaletteBundle>(() =>
+    buildEditorialPaletteFromHex(themeAccent)
+  );
   const [nextPalette, setNextPalette] = useState<EditorialPaletteBundle | null>(null);
 
   useEffect(() => {
+    if (!useCoverPalette) {
+      // Manual theme preset / custom color / AI mood accent: apply instantaneously (0ms)
+      setPalette(buildEditorialPaletteFromHex(themeAccent));
+      return;
+    }
     let cancelled = false;
     void extractEditorialPalette(coverImageUrl, themeAccent).then((bundle) => {
       if (!cancelled) setPalette(bundle);
@@ -90,10 +98,10 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [coverImageUrl, themeAccent]);
+  }, [coverImageUrl, themeAccent, useCoverPalette]);
 
   useEffect(() => {
-    if (!nextCoverImageUrl) {
+    if (!nextCoverImageUrl || !useCoverPalette) {
       setNextPalette(null);
       return;
     }
@@ -104,7 +112,7 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [nextCoverImageUrl, themeAccent]);
+  }, [nextCoverImageUrl, themeAccent, useCoverPalette]);
 
   const bgMeta = getBackgroundLayerMeta(backgroundLayerId);
   const lightSurface = !transparentBg && Boolean(bgMeta.lightSurface);

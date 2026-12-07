@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 """
 prepare_dataset.py — Builds a deterministic multi-genre stereo audio benchmark dataset (48 kHz)
 combining real workspace lossless WAV demo tracks (`apps/renderer/public/demo/*.wav`) with

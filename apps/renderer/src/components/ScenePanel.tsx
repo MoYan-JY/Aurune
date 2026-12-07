@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -34,12 +33,14 @@ import type {
   BeatFxMode,
   EqPresetId,
   InstallFlavor,
+  ModInspectResult,
   QualityTier,
   SceneId,
   SpatialInteractionMode,
 } from '@meloharbor/shared';
 import {
   ANDROID_APP_VERSION,
+  AURUNE_MOD_CATEGORY_LABELS,
   buildMasterFxFromPreset,
   DEFAULT_APP_SETTINGS,
   DEFAULT_MASTER_FX_SETTINGS,
@@ -47,12 +48,19 @@ import {
   APP_VERSION,
   EQ_FREQUENCIES,
   EQ_PRESETS,
+  hasActiveMeloModCapability,
+  LYRIC_FONT_CATALOG,
   MASTER_FX_PRESETS,
+  MELO_MOD_CAPABILITY_LABELS,
+  STREAM_QUALITY_OPTIONS,
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { ModPermissionConfirmModal } from '../mods/ModPermissionConfirmModal';
+import { ModSlotHost } from '../mods/ModSlotHost';
+import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 import { canInstallPwa, subscribePwaState, triggerPwaInstall } from '../bridge/initBridge';
 
@@ -125,6 +133,7 @@ const formatCountdown = (ms: number) => {
 export const ScenePanel: React.FC = () => {
   const open = usePlayerStore((s) => s.scenePanelOpen);
   const setOpen = usePlayerStore((s) => s.setScenePanelOpen);
+  const setSceneLiveScrubbing = usePlayerStore((s) => s.setSceneLiveScrubbing);
   const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
   const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
   const settings = usePlayerStore((s) => s.settings);
@@ -199,8 +208,13 @@ export const ScenePanel: React.FC = () => {
   const setUpdateModalOpen = usePlayerStore((s) => s.setUpdateModalOpen);
 
   const [tab, setTab] = useState<PanelTab>('visual');
+  const modSnapshot = useModRuntimeSnapshot();
+  const [pendingModInspect, setPendingModInspect] = useState<ModInspectResult | null>(null);
+  const [modInstalling, setModInstalling] = useState(false);
   const [rendered, setRendered] = useState(open);
   const [closing, setClosing] = useState(false);
+  const [activeScrubKey, setActiveScrubKey] = useState<string | null>(null);
+  const isLiveScrubbing = activeScrubKey !== null;
   const [lastTimerMinutes, setLastTimerMinutes] = useState(30);
   const [showCustomTimer, setShowCustomTimer] = useState(false);
   const [customTimerMinutes, setCustomTimerMinutes] = useState('45');
@@ -305,6 +319,43 @@ export const ScenePanel: React.FC = () => {
     return () => clearTimeout(timer);
   }, [open, rendered]);
 
+  // Live-Scrub 3D Stage Peek: release pointer/mouse/touch anywhere to restore Settings panel cleanly
+  useEffect(() => {
+    setSceneLiveScrubbing(isLiveScrubbing);
+    if (!isLiveScrubbing) return;
+    const endScrub = () => setActiveScrubKey(null);
+    window.addEventListener('pointerup', endScrub, true);
+    window.addEventListener('pointercancel', endScrub, true);
+    window.addEventListener('mouseup', endScrub, true);
+    window.addEventListener('touchend', endScrub, true);
+    window.addEventListener('blur', endScrub);
+    return () => {
+      window.removeEventListener('pointerup', endScrub, true);
+      window.removeEventListener('pointercancel', endScrub, true);
+      window.removeEventListener('mouseup', endScrub, true);
+      window.removeEventListener('touchend', endScrub, true);
+      window.removeEventListener('blur', endScrub);
+    };
+  }, [isLiveScrubbing, setSceneLiveScrubbing]);
+
+  useEffect(() => {
+    if (!open) setActiveScrubKey(null);
+  }, [open]);
+
+  const scrubLabelProps = (key: string, isGlass = false) => ({
+    'data-scrub-active': activeScrubKey === key ? 'true' : undefined,
+    'data-scrub-glass': isGlass ? 'true' : undefined,
+  });
+
+  const scrubInputProps = (key: string) => ({
+    onPointerDown: () => setActiveScrubKey(key),
+    onMouseDown: () => setActiveScrubKey(key),
+    onTouchStart: () => setActiveScrubKey(key),
+    onPointerUp: () => setActiveScrubKey(null),
+    onMouseUp: () => setActiveScrubKey(null),
+    onTouchEnd: () => setActiveScrubKey(null),
+  });
+
   // Live countdown ticker for the 定时关闭 card.
   useEffect(() => {
     if (!sleepTimer.active) return;
@@ -330,9 +381,12 @@ export const ScenePanel: React.FC = () => {
 
   return (
     <div
-      className={`mh-scene-overlay${closing ? ' is-closing' : ''}`}
+      className={`mh-scene-overlay${closing ? ' is-closing' : ''}${isLiveScrubbing ? ' is-live-scrubbing' : ''}`}
       data-testid="scene-panel-overlay"
-      onClick={() => setOpen(false)}
+      data-live-scrubbing={isLiveScrubbing ? 'true' : 'false'}
+      onClick={() => {
+        if (!isLiveScrubbing) setOpen(false);
+      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -345,9 +399,34 @@ export const ScenePanel: React.FC = () => {
         padding: 24,
       }}
     >
+      {isLiveScrubbing && (
+        <div
+          data-testid="scene-live-scrub-pill"
+          style={{
+            position: 'fixed',
+            top: 66,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 110,
+            pointerEvents: 'none',
+            padding: '6px 14px',
+            borderRadius: 999,
+            background: 'rgba(8, 10, 14, 0.62)',
+            border: '1px solid rgba(var(--mh-accent-rgb), 0.45)',
+            backdropFilter: 'blur(10px)',
+            WebkitBackdropFilter: 'blur(10px)',
+            color: 'var(--mh-accent-soft)',
+            fontSize: 12,
+            letterSpacing: 0.3,
+            boxShadow: '0 8px 24px rgba(0, 0, 0, 0.45)',
+          }}
+        >
+          实时透视 3D 舞台中 · 松开滑块返回设置
+        </div>
+      )}
       <MeloGlass
         dense
-        className={`mh-scene-panel${closing ? ' is-closing' : ''}`}
+        className={`mh-scene-panel${closing ? ' is-closing' : ''}${isLiveScrubbing ? ' is-live-scrubbing' : ''}`}
         data-testid="scene-panel"
         onClick={(e) => e.stopPropagation()}
         style={{
@@ -360,7 +439,10 @@ export const ScenePanel: React.FC = () => {
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 }}>
+        <div
+          className="mh-scene-header"
+          style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <Orbit size={18} color="var(--mh-accent)" />
             <div>
@@ -419,16 +501,61 @@ export const ScenePanel: React.FC = () => {
               <div>
                 <div className="mh-scene-group-title">主题配色</div>
                 <div className="mh-scene-group-desc">默认黑金典藏，选中即时生效，无需保存</div>
+                {(visual.aiThemeEnabled || visual.adaptiveCoverAccent) && (
+                  <div
+                    data-testid="theme-dynamic-override-banner"
+                    style={{
+                      marginBottom: 10,
+                      padding: '9px 12px',
+                      borderRadius: 12,
+                      background: 'rgba(var(--mh-accent-rgb), 0.12)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      fontSize: 11.5,
+                      color: '#fffdf8',
+                    }}
+                  >
+                    <span>
+                      当前正由「{visual.aiThemeEnabled ? 'AI 词境主题' : '封面智能取色'}」动态接管主色；点选下方配色将自动切回手动主题
+                    </span>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 11, padding: '4px 10px', flexShrink: 0 }}
+                      onClick={() => {
+                        void updateVisualSettings({
+                          themeAccent: '#e6c37a',
+                          aiThemeEnabled: false,
+                          adaptiveCoverAccent: false,
+                        });
+                        pushToast('已切回默认「黑金典藏」主题', 'success');
+                      }}
+                    >
+                      切回黑金典藏
+                    </button>
+                  </div>
+                )}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
                   {THEME_PRESETS.map((tp) => {
-                    const active = visual.themeAccent.toLowerCase() === tp.hex.toLowerCase();
+                    const dynamicOverride = Boolean(visual.aiThemeEnabled || visual.adaptiveCoverAccent);
+                    const active =
+                      !dynamicOverride && (visual.themeAccent || '#e6c37a').toLowerCase() === tp.hex.toLowerCase();
                     return (
                       <button
                         key={tp.id}
                         data-testid={`theme-preset-${tp.id}`}
                         className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
                         style={{ justifyContent: 'flex-start', fontSize: 12, padding: '9px 11px' }}
-                        onClick={() => void updateVisualSettings({ themeAccent: tp.hex })}
+                        onClick={() =>
+                          void updateVisualSettings({
+                            themeAccent: tp.hex,
+                            aiThemeEnabled: false,
+                            adaptiveCoverAccent: false,
+                          })
+                        }
                       >
                         <span
                           style={{
@@ -461,13 +588,19 @@ export const ScenePanel: React.FC = () => {
                   <span style={{ fontSize: 13 }}>自定义主题主色</span>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
                     <span style={{ fontSize: 11.5, color: 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
-                      {visual.themeAccent.toUpperCase()}
+                      {(visual.themeAccent || '#e6c37a').toUpperCase()}
                     </span>
                     <input
                       data-testid="theme-color-picker"
                       type="color"
-                      value={visual.themeAccent}
-                      onChange={(e) => void updateVisualSettings({ themeAccent: e.target.value })}
+                      value={visual.themeAccent || '#e6c37a'}
+                      onChange={(e) =>
+                        void updateVisualSettings({
+                          themeAccent: e.target.value,
+                          aiThemeEnabled: false,
+                          adaptiveCoverAccent: false,
+                        })
+                      }
                       style={{ width: 32, height: 24, border: 'none', background: 'transparent', cursor: 'pointer', padding: 0 }}
                     />
                   </div>
@@ -475,10 +608,97 @@ export const ScenePanel: React.FC = () => {
               </div>
 
               <div>
-                <div className="mh-scene-group-title">玻璃材质</div>
-                <div className="mh-scene-group-desc">微调全局毛玻璃面板的浓度与模糊</div>
+                <div className="mh-scene-group-title">歌词字体</div>
+                <div className="mh-scene-group-desc">实时切换 3D 舞台、全景歌词与桌面悬浮歌词的显示字体</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  {LYRIC_FONT_CATALOG.map((f) => {
+                    const active = (visual.lyricFontFamily || 'system_sans') === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        data-testid={`lyric-font-${f.id}`}
+                        className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
+                        style={{
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: 2,
+                          padding: '8px 11px',
+                        }}
+                        onClick={() => {
+                          void updateVisualSettings({ lyricFontFamily: f.id });
+                          pushToast(`已切换歌词字体：${f.name}`, 'info');
+                        }}
+                      >
+                        <span style={{ fontSize: 13.5, fontFamily: f.cssFamily, fontWeight: 600, color: '#fffdf8' }}>
+                          {f.name}
+                        </span>
+                        <span style={{ fontSize: 10.5, fontFamily: f.cssFamily, color: 'var(--mh-mist)' }}>
+                          {f.sample} · Abc
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-                <label style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
+              <div>
+                <div className="mh-scene-group-title">背景描边轮廓字样式</div>
+                <div className="mh-scene-group-desc">切换潮汐诗稿等舞台背景中巨幅镂空轮廓字层的视觉风格</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+                  {(
+                    [
+                      {
+                        id: 'contrast_outline' as const,
+                        name: '清晰黑底轮廓',
+                        desc: '当前样式 · 亮图清晰',
+                      },
+                      {
+                        id: 'classic_subtle' as const,
+                        name: '原版轻雅细线',
+                        desc: '之前样式 · 极简通透',
+                      },
+                      {
+                        id: 'hidden' as const,
+                        name: '隐藏轮廓字',
+                        desc: '仅保留主歌词',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = (visual.editorialWatermarkStyle || 'contrast_outline') === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        data-testid={`watermark-style-${opt.id}`}
+                        className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
+                        style={{
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: 2,
+                          padding: '8px 11px',
+                        }}
+                        onClick={() => {
+                          void updateVisualSettings({ editorialWatermarkStyle: opt.id });
+                          pushToast(`已切换背景轮廓字样式：${opt.name}`, 'info');
+                        }}
+                      >
+                        <span style={{ fontSize: 13, fontWeight: 600, color: '#fffdf8' }}>{opt.name}</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{opt.desc}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mh-scene-group-title">玻璃材质</div>
+                <div className="mh-scene-group-desc">微调全局毛玻璃面板的浓度与模糊（拖动滑块实时透视舞台）</div>
+
+                <label
+                  {...scrubLabelProps('glassOpacity', true)}
+                  style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}
+                >
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>玻璃底色浓度</span>
                     <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round(visual.glassOpacity * 100)}%</span>
@@ -490,11 +710,15 @@ export const ScenePanel: React.FC = () => {
                     max={0.45}
                     step={0.01}
                     value={visual.glassOpacity}
+                    {...scrubInputProps('glassOpacity')}
                     onChange={(e) => void updateVisualSettings({ glassOpacity: Number(e.target.value) })}
                   />
                 </label>
 
-                <label style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}>
+                <label
+                  {...scrubLabelProps('glassBlur', true)}
+                  style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}
+                >
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>玻璃光学模糊</span>
                     <span style={{ color: 'var(--mh-accent-soft)' }}>{visual.glassBlur}px</span>
@@ -506,7 +730,29 @@ export const ScenePanel: React.FC = () => {
                     max={36}
                     step={1}
                     value={visual.glassBlur}
+                    {...scrubInputProps('glassBlur')}
                     onChange={(e) => void updateVisualSettings({ glassBlur: Number(e.target.value) })}
+                  />
+                </label>
+
+                <label
+                  {...scrubLabelProps('playerBarWidth', true)}
+                  style={{ fontSize: 12.5, display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 14 }}
+                >
+                  <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                    <span>底部播放条长度</span>
+                    <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round(visual.playerBarWidthPct ?? 82)}%</span>
+                  </span>
+                  <input
+                    data-testid="playerbar-width-slider"
+                    className="mh-slider"
+                    type="range"
+                    min={58}
+                    max={96}
+                    step={2}
+                    value={visual.playerBarWidthPct ?? 82}
+                    {...scrubInputProps('playerBarWidth')}
+                    onChange={(e) => void updateVisualSettings({ playerBarWidthPct: Number(e.target.value) })}
                   />
                 </label>
 
@@ -520,11 +766,22 @@ export const ScenePanel: React.FC = () => {
                 </label>
 
                 <button
+                  data-testid="theme-restore-default-btn"
                   className="mh-btn"
                   style={{ fontSize: 12, marginTop: 14, alignSelf: 'flex-start' }}
-                  onClick={() =>
-                    void updateVisualSettings({ themeAccent: '#e6c37a', glassOpacity: 0.02, glassBlur: 4 })
-                  }
+                  onClick={() => {
+                    void updateVisualSettings({
+                      themeAccent: '#e6c37a',
+                      glassOpacity: 0.02,
+                      glassBlur: 4,
+                      playerBarWidthPct: 82,
+                      glassDispersion: true,
+                      lyricFontFamily: 'system_sans',
+                      aiThemeEnabled: false,
+                      adaptiveCoverAccent: false,
+                    });
+                    pushToast('已恢复默认「黑金典藏 + 液态水晶玻璃」', 'success');
+                  }}
                 >
                   <Sparkles size={13} /> 恢复默认「黑金 + 液态水晶玻璃」
                 </button>
@@ -582,6 +839,229 @@ export const ScenePanel: React.FC = () => {
                     <Film size={13} /> 选择静音视频…
                   </button>
                 </div>
+
+                {visual.backdropPath && (
+                  <div
+                    data-testid="custom-backdrop-adjust-panel"
+                    style={{
+                      marginTop: 12,
+                      padding: '12px 14px',
+                      borderRadius: 14,
+                      background: 'rgba(255,255,255,0.04)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 11,
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
+                        自定义背景画面精调
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="custom-backdrop-reset-btn"
+                        className="mh-btn mh-btn-ghost"
+                        style={{ fontSize: 11, padding: '3px 9px' }}
+                        onClick={() => {
+                          void updateVisualSettings({
+                            dim: 0.24,
+                            backdropBrightness: 1.0,
+                            backdropContrast: 1.0,
+                            backdropSaturation: 1.0,
+                            backdropBlur: 0,
+                            backdropScale: 1.0,
+                            backdropFocusX: 0.5,
+                            backdropFocusY: 0.5,
+                          });
+                          pushToast('已重置自定义背景画面参数', 'info');
+                        }}
+                      >
+                        重置参数
+                      </button>
+                    </div>
+
+                    <label
+                      {...scrubLabelProps('backdropDim')}
+                      style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                    >
+                      <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>背景压暗（亮图护眼 / 增强歌词清晰度）</span>
+                        <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round((visual.dim ?? 0.14) * 100)}%</span>
+                      </span>
+                      <input
+                        data-testid="backdrop-dim-slider"
+                        className="mh-slider"
+                        type="range"
+                        min={0}
+                        max={0.85}
+                        step={0.01}
+                        value={visual.dim ?? 0.14}
+                        {...scrubInputProps('backdropDim')}
+                        onChange={(e) => void updateVisualSettings({ dim: Number(e.target.value) })}
+                      />
+                    </label>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                      <label
+                        {...scrubLabelProps('backdropBrightness')}
+                        style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                      >
+                        <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span>亮度</span>
+                          <span style={{ color: 'var(--mh-accent-soft)' }}>
+                            {Math.round((visual.backdropBrightness ?? 1) * 100)}%
+                          </span>
+                        </span>
+                        <input
+                          data-testid="backdrop-brightness-slider"
+                          className="mh-slider"
+                          type="range"
+                          min={0.3}
+                          max={1.4}
+                          step={0.02}
+                          value={visual.backdropBrightness ?? 1}
+                          {...scrubInputProps('backdropBrightness')}
+                          onChange={(e) => void updateVisualSettings({ backdropBrightness: Number(e.target.value) })}
+                        />
+                      </label>
+
+                      <label
+                        {...scrubLabelProps('backdropContrast')}
+                        style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                      >
+                        <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span>对比度</span>
+                          <span style={{ color: 'var(--mh-accent-soft)' }}>
+                            {Math.round((visual.backdropContrast ?? 1) * 100)}%
+                          </span>
+                        </span>
+                        <input
+                          data-testid="backdrop-contrast-slider"
+                          className="mh-slider"
+                          type="range"
+                          min={0.6}
+                          max={1.5}
+                          step={0.02}
+                          value={visual.backdropContrast ?? 1}
+                          {...scrubInputProps('backdropContrast')}
+                          onChange={(e) => void updateVisualSettings({ backdropContrast: Number(e.target.value) })}
+                        />
+                      </label>
+
+                      <label
+                        {...scrubLabelProps('backdropSaturation')}
+                        style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                      >
+                        <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span>饱和度</span>
+                          <span style={{ color: 'var(--mh-accent-soft)' }}>
+                            {Math.round((visual.backdropSaturation ?? 1) * 100)}%
+                          </span>
+                        </span>
+                        <input
+                          data-testid="backdrop-saturation-slider"
+                          className="mh-slider"
+                          type="range"
+                          min={0}
+                          max={1.8}
+                          step={0.02}
+                          value={visual.backdropSaturation ?? 1}
+                          {...scrubInputProps('backdropSaturation')}
+                          onChange={(e) => void updateVisualSettings({ backdropSaturation: Number(e.target.value) })}
+                        />
+                      </label>
+
+                      <label
+                        {...scrubLabelProps('backdropBlur')}
+                        style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                      >
+                        <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span>景深模糊</span>
+                          <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round(visual.backdropBlur ?? 0)}px</span>
+                        </span>
+                        <input
+                          data-testid="backdrop-blur-slider"
+                          className="mh-slider"
+                          type="range"
+                          min={0}
+                          max={28}
+                          step={1}
+                          value={visual.backdropBlur ?? 0}
+                          {...scrubInputProps('backdropBlur')}
+                          onChange={(e) => void updateVisualSettings({ backdropBlur: Number(e.target.value) })}
+                        />
+                      </label>
+
+                      <label
+                        {...scrubLabelProps('backdropScale')}
+                        style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                      >
+                        <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span>画面缩放</span>
+                          <span style={{ color: 'var(--mh-accent-soft)' }}>
+                            {Math.round((visual.backdropScale ?? 1) * 100)}%
+                          </span>
+                        </span>
+                        <input
+                          data-testid="backdrop-scale-slider"
+                          className="mh-slider"
+                          type="range"
+                          min={1}
+                          max={1.5}
+                          step={0.01}
+                          value={visual.backdropScale ?? 1}
+                          {...scrubInputProps('backdropScale')}
+                          onChange={(e) => void updateVisualSettings({ backdropScale: Number(e.target.value) })}
+                        />
+                      </label>
+
+                      <label
+                        {...scrubLabelProps('backdropFocusX')}
+                        style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                      >
+                        <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                          <span>水平焦点</span>
+                          <span style={{ color: 'var(--mh-accent-soft)' }}>
+                            {Math.round((visual.backdropFocusX ?? 0.5) * 100)}%
+                          </span>
+                        </span>
+                        <input
+                          className="mh-slider"
+                          type="range"
+                          min={0}
+                          max={1}
+                          step={0.01}
+                          value={visual.backdropFocusX ?? 0.5}
+                          {...scrubInputProps('backdropFocusX')}
+                          onChange={(e) => void updateVisualSettings({ backdropFocusX: Number(e.target.value) })}
+                        />
+                      </label>
+                    </div>
+
+                    <label
+                      {...scrubLabelProps('backdropFocusY')}
+                      style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 5 }}
+                    >
+                      <span style={{ display: 'flex', justifyContent: 'space-between' }}>
+                        <span>垂直构图焦点</span>
+                        <span style={{ color: 'var(--mh-accent-soft)' }}>
+                          {Math.round((visual.backdropFocusY ?? 0.5) * 100)}%
+                        </span>
+                      </span>
+                      <input
+                        className="mh-slider"
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.01}
+                        value={visual.backdropFocusY ?? 0.5}
+                        {...scrubInputProps('backdropFocusY')}
+                        onChange={(e) => void updateVisualSettings({ backdropFocusY: Number(e.target.value) })}
+                      />
+                    </label>
+                  </div>
+                )}
               </div>
             </>
           )}
@@ -697,9 +1177,12 @@ export const ScenePanel: React.FC = () => {
                 </>
               )}
 
-              {/* Sliders */}
+              {/* Sliders (dragging any slider transparently reveals live 3D stage behind!) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <label
+                  {...scrubLabelProps('stageMotion')}
+                  style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}
+                >
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>粒子动能速率</span>
                     <span>{visual.motion.toFixed(2)}x</span>
@@ -711,11 +1194,15 @@ export const ScenePanel: React.FC = () => {
                     max={1.5}
                     step={0.05}
                     value={visual.motion}
+                    {...scrubInputProps('stageMotion')}
                     onChange={(e) => void updateVisualSettings({ motion: Number(e.target.value) })}
                   />
                 </label>
 
-                <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <label
+                  {...scrubLabelProps('stageLyricSize')}
+                  style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}
+                >
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>空间歌词字号</span>
                     <span>{visual.lyricSize}px</span>
@@ -728,11 +1215,15 @@ export const ScenePanel: React.FC = () => {
                     max={140}
                     step={2}
                     value={visual.lyricSize}
+                    {...scrubInputProps('stageLyricSize')}
                     onChange={(e) => void updateVisualSettings({ lyricSize: Number(e.target.value) })}
                   />
                 </label>
 
-                <label style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <label
+                  {...scrubLabelProps('stageDim')}
+                  style={{ fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }}
+                >
                   <span style={{ display: 'flex', justifyContent: 'space-between' }}>
                     <span>深空压暗强度</span>
                     <span>{Math.round(visual.dim * 100)}%</span>
@@ -740,10 +1231,11 @@ export const ScenePanel: React.FC = () => {
                   <input
                     className="mh-slider"
                     type="range"
-                    min={0.05}
-                    max={0.8}
+                    min={0}
+                    max={0.85}
                     step={0.01}
                     value={visual.dim}
+                    {...scrubInputProps('stageDim')}
                     onChange={(e) => void updateVisualSettings({ dim: Number(e.target.value) })}
                   />
                 </label>
@@ -761,11 +1253,26 @@ export const ScenePanel: React.FC = () => {
                   />
                   背景 3D 粒子特效（关闭后歌词与画面照常显示）
                 </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
+                  <input
+                    data-testid="settings-rhythm-emotion-toggle"
+                    type="checkbox"
+                    checked={visual.rhythmEmotionMotionEnabled !== false}
+                    onChange={(e) => void updateVisualSettings({ rhythmEmotionMotionEnabled: e.target.checked })}
+                  />
+                  音乐节奏与情感自适应动效（慢歌抒情缓流，快歌/副歌随节拍跃动）
+                </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
                     type="checkbox"
                     checked={Boolean(visual.adaptiveCoverAccent)}
-                    onChange={(e) => void updateVisualSettings({ adaptiveCoverAccent: e.target.checked })}
+                    onChange={(e) =>
+                      void updateVisualSettings(
+                        e.target.checked
+                          ? { adaptiveCoverAccent: true, aiThemeEnabled: false }
+                          : { adaptiveCoverAccent: false }
+                      )
+                    }
                   />
                   封面智能取色（舞台光色自动随当前专辑封面流动）
                 </label>
@@ -1066,6 +1573,37 @@ export const ScenePanel: React.FC = () => {
                       >
                         <span style={{ fontWeight: 600 }}>{p.name}</span>
                         <span style={{ fontSize: 9.5, opacity: 0.68 }}>{p.badge}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <div className="mh-scene-group-title">在线播放音质</div>
+                <div className="mh-scene-group-desc">默认优先请求平台最高音质（Hi-Res / 母带 / 无损），无对应权益时自动平滑降级</div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+                  {STREAM_QUALITY_OPTIONS.map((q) => {
+                    const active = (audio.streamQuality || 'max') === q.id;
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        data-testid={`stream-quality-${q.id}`}
+                        className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
+                        style={{
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: 2,
+                          padding: '8px 11px',
+                        }}
+                        onClick={() => {
+                          void updateAudioSettings({ streamQuality: q.id });
+                          pushToast(`在线播放音质已切换为「${q.label}」（下首或重新播放生效）`, 'info');
+                        }}
+                      >
+                        <span style={{ fontSize: 12.5, fontWeight: 600 }}>{q.label}</span>
+                        <span style={{ fontSize: 10, opacity: 0.72 }}>{q.desc}</span>
                       </button>
                     );
                   })}
@@ -1878,11 +2416,26 @@ export const ScenePanel: React.FC = () => {
                     void updateDesktopSettings({ preferredLocalLossless: !desktop.preferredLocalLossless })
                   }
                 />
-                {capabilities.supportsProviders && (
+                <SwitchRow
+                  testId="toggle-weather-location"
+                  title="允许自动获取位置信息（天气定位）"
+                  desc="默认关闭（不联网获取 IP 位置）；开启后通过公开天气接口自动显示本地天气，也可在主页手动输入城市名"
+                  on={Boolean(desktop.weatherLocationEnabled)}
+                  onToggle={() => {
+                    const next = !desktop.weatherLocationEnabled;
+                    void updateDesktopSettings({ weatherLocationEnabled: next });
+                    pushToast(
+                      next ? '已开启位置定位（天气小组件将自动获取所在城市天气）' : '已关闭位置定位（仅在手动填写城市时查询天气）',
+                      'info'
+                    );
+                  }}
+                />
+                {capabilities.supportsProviders &&
+                  hasActiveMeloModCapability(meloMods, meloModSafeMode, 'vip_cross_source_fallback') && (
                   <SwitchRow
                     testId="toggle-cross-source-fallback"
-                    title="跨平台补全完整版"
-                    desc="试听/无版权时自动匹配已授权平台（仅传公开歌名）"
+                    title="跨平台补全完整版（外置 Mod）"
+                    desc="试听/无版权时自动匹配本地无损、NAS 或其他已登录平台完整版"
                     on={desktop.crossSourceFallbackEnabled !== false}
                     onToggle={() =>
                       void updateDesktopSettings({
@@ -2486,7 +3039,7 @@ export const ScenePanel: React.FC = () => {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div style={{ fontSize: 13, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <Layers size={14} color="var(--mh-accent)" /> Aurune 视觉主题沙箱
+                    <Layers size={14} color="var(--mh-accent)" /> Aurune 开放 Mod 插件中心
                   </div>
                   <span
                     style={{
@@ -2501,7 +3054,7 @@ export const ScenePanel: React.FC = () => {
                   </span>
                 </div>
                 <div style={{ fontSize: 11, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
-                  支持声明式 <code>melomod.json</code> 视觉预设包并动态注册至统一舞台，严格拦截脚本与原型注入。
+                  开放 <strong>Aurune Mod Framework v2</strong> 插件沙箱（兼容 <code>.aurunemod</code> 与 <code>.melomod.json</code>）：支持视觉主题、Liquid Glass 小组件、AAE-2 声学预设、歌词/数据源与自动化扩展，Web Worker 隔离运行并严格校验权限白名单。
                 </div>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <button
@@ -2509,16 +3062,41 @@ export const ScenePanel: React.FC = () => {
                     className="mh-btn mh-btn-gold"
                     style={{ flex: 1, fontSize: 11.5 }}
                     onClick={async () => {
+                      if (window.meloharbor.meloModInspect) {
+                        const inspected = await window.meloharbor.meloModInspect();
+                        if (!inspected.ok || !inspected.manifest) {
+                          if (inspected.error && inspected.error !== '已取消导入') {
+                            pushToast(inspected.error, 'warn');
+                          }
+                          return;
+                        }
+                        const needsReview =
+                          inspected.hasScript ||
+                          (inspected.permissions?.length ?? 0) > 0 ||
+                          inspected.manifest.schemaVersion === 2;
+                        if (needsReview) {
+                          setPendingModInspect(inspected);
+                          return;
+                        }
+                        const res = await window.meloharbor.meloModImport(inspected.filePath);
+                        if (res.ok && res.mod) {
+                          await refreshMeloMods();
+                          pushToast(`已安全导入扩展 Mod「${res.mod.manifest.name}」`, 'success');
+                        } else if (res.error && res.error !== '已取消导入') {
+                          pushToast(res.error, 'warn');
+                        }
+                        return;
+                      }
                       const res = await window.meloharbor.meloModImport();
                       if (res.ok && res.mod) {
                         await refreshMeloMods();
-                        pushToast(`已安全导入视觉主题包「${res.mod.manifest.name}」`, 'success');
+                        pushToast(`已安全导入扩展 Mod「${res.mod.manifest.name}」`, 'success');
                       } else if (res.error && res.error !== '已取消导入') {
                         pushToast(res.error, 'warn');
                       }
                     }}
                   >
-                    <Upload size={12} /> 导入 melomod.json
+                    <Upload size={12} /> 导入 Mod (.aurunemod / .melomod.json)
                   </button>
                   <button
                     data-testid="melomod-safemode-toggle"
@@ -2529,8 +3107,8 @@ export const ScenePanel: React.FC = () => {
                       await refreshMeloMods();
                       pushToast(
                         !meloModSafeMode
-                          ? '已开启视觉主题安全模式（暂停加载所有扩展主题）'
-                          : '已关闭安全模式，恢复加载已启用的扩展主题',
+                          ? '已开启 Mod 安全模式（瞬间熔断并停止所有沙箱与扩展插件）'
+                          : '已关闭安全模式，恢复加载已启用的 Mod 插件',
                         'info'
                       );
                     }}
@@ -2539,53 +3117,226 @@ export const ScenePanel: React.FC = () => {
                   </button>
                 </div>
                 {meloMods.length > 0 && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-                    {meloMods.map((mod) => (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {meloMods.map((mod) => {
+                      const isFeature = mod.manifest.kind === 'feature_mod';
+                      const isUniversal = mod.manifest.schemaVersion === 2;
+                      const rt = modSnapshot.statuses[mod.id];
+                      const catTags =
+                        mod.manifest.categories && mod.manifest.categories.length > 0
+                          ? mod.manifest.categories.map((c) => AURUNE_MOD_CATEGORY_LABELS[c] || c)
+                          : (mod.manifest.capabilities ?? ['stage_theme']).map(
+                              (c) => MELO_MOD_CAPABILITY_LABELS[c] || c
+                            );
+                      const settingsFields = mod.manifest.settingsSchema ?? [];
+                      return (
                       <div
                         key={mod.id}
                         style={{
-                          padding: '7px 10px',
-                          borderRadius: 10,
+                          padding: '8px 10px',
+                          borderRadius: 12,
                           background: 'rgba(255,255,255,0.04)',
-                          border: '1px solid rgba(255,255,255,0.1)',
+                          border:
+                            rt?.state === 'error'
+                              ? '1px solid rgba(241, 165, 118, 0.45)'
+                              : '1px solid rgba(255,255,255,0.1)',
                           display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'space-between',
+                          flexDirection: 'column',
                           gap: 6,
                         }}
                       >
-                        <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {mod.manifest.name} <span style={{ fontSize: 10, opacity: 0.65 }}>v{mod.manifest.version}</span>
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <div style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 5 }}>
+                              <span>{mod.manifest.name}</span>
+                              <span style={{ fontSize: 10, opacity: 0.65 }}>v{mod.manifest.version}</span>
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  padding: '1px 5px',
+                                  borderRadius: 99,
+                                  background:
+                                    rt?.state === 'error'
+                                      ? 'rgba(241, 165, 118, 0.25)'
+                                      : isUniversal || isFeature
+                                        ? 'rgba(230, 195, 122, 0.2)'
+                                        : 'rgba(142, 240, 184, 0.14)',
+                                  color:
+                                    rt?.state === 'error'
+                                      ? '#f5be95'
+                                      : isUniversal || isFeature
+                                        ? 'var(--mh-accent-soft)'
+                                        : '#8ef0b8',
+                                }}
+                              >
+                                {rt?.state === 'error'
+                                  ? '异常熔断'
+                                  : mod.hasScript
+                                    ? '沙箱 v2'
+                                    : isUniversal
+                                      ? '声明式 v2'
+                                      : isFeature
+                                        ? '功能扩展'
+                                        : '视觉主题'}
+                              </span>
+                            </div>
+                            <div style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
+                              作者 {mod.manifest.author} · {catTags.join(' / ')}
+                            </div>
+                            {rt?.lastError && (
+                              <div style={{ fontSize: 10, color: '#f5be95', marginTop: 2 }}>
+                                {rt.lastError}
+                              </div>
+                            )}
                           </div>
-                          <div style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
-                            作者 {mod.manifest.author} · 基底 {mod.manifest.baseStageMode || 'nebula_vortex'}
-                          </div>
+                          <button
+                            className={`mh-btn ${mod.enabled ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                            style={{ fontSize: 10.5, padding: '3px 7px' }}
+                            onClick={async () => {
+                              await window.meloharbor.meloModSetEnabled(mod.id, !mod.enabled);
+                              await refreshMeloMods();
+                            }}
+                          >
+                            {mod.enabled ? '已启用' : '已禁用'}
+                          </button>
+                          <button
+                            className="mh-btn mh-btn-ghost"
+                            style={{ padding: 4, color: '#f3a48e' }}
+                            onClick={async () => {
+                              await window.meloharbor.meloModRemove(mod.id);
+                              await refreshMeloMods();
+                            }}
+                            title="移除 Mod 插件"
+                          >
+                            <Trash2 size={12} />
+                          </button>
                         </div>
-                        <button
-                          className={`mh-btn ${mod.enabled ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                          style={{ fontSize: 10.5, padding: '3px 7px' }}
-                          onClick={async () => {
-                            await window.meloharbor.meloModSetEnabled(mod.id, !mod.enabled);
-                            await refreshMeloMods();
-                          }}
-                        >
-                          {mod.enabled ? '已启用' : '已禁用'}
-                        </button>
-                        <button
-                          className="mh-btn mh-btn-ghost"
-                          style={{ padding: 4, color: '#f3a48e' }}
-                          onClick={async () => {
-                            await window.meloharbor.meloModRemove(mod.id);
-                            await refreshMeloMods();
-                          }}
-                          title="移除主题包"
-                        >
-                          <Trash2 size={12} />
-                        </button>
+                        {mod.enabled && !meloModSafeMode && settingsFields.length > 0 && window.meloharbor.meloModUpdateConfig && (
+                          <div
+                            style={{
+                              paddingTop: 6,
+                              borderTop: '1px solid rgba(255,255,255,0.08)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 5,
+                            }}
+                          >
+                            {settingsFields.map((field) => {
+                              const curVal = mod.manifest.config?.[field.key] ?? field.defaultValue;
+                              return (
+                                <div
+                                  key={field.key}
+                                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 11 }}
+                                >
+                                  <span style={{ color: 'var(--mh-mist)' }}>{field.label}</span>
+                                  {field.type === 'boolean' ? (
+                                    <button
+                                      type="button"
+                                      className={`mh-btn ${curVal ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                                      style={{ fontSize: 10, padding: '2px 8px' }}
+                                      onClick={async () => {
+                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: !curVal });
+                                        await refreshMeloMods();
+                                      }}
+                                    >
+                                      {curVal ? '开' : '关'}
+                                    </button>
+                                  ) : field.type === 'number' ? (
+                                    <input
+                                      type="number"
+                                      min={field.min}
+                                      max={field.max}
+                                      step={field.step ?? 1}
+                                      value={Number(curVal)}
+                                      onChange={async (e) => {
+                                        const n = Number(e.target.value);
+                                        if (!Number.isFinite(n)) return;
+                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: n });
+                                        await refreshMeloMods();
+                                      }}
+                                      style={{
+                                        width: 66,
+                                        padding: '2px 6px',
+                                        borderRadius: 8,
+                                        background: 'rgba(255,255,255,0.07)',
+                                        border: '1px solid rgba(255,255,255,0.14)',
+                                        color: '#fffdf8',
+                                        fontSize: 11,
+                                      }}
+                                    />
+                                  ) : field.type === 'select' && field.options ? (
+                                    <select
+                                      value={String(curVal)}
+                                      onChange={async (e) => {
+                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: e.target.value });
+                                        await refreshMeloMods();
+                                      }}
+                                      style={{
+                                        padding: '2px 6px',
+                                        borderRadius: 8,
+                                        background: 'rgba(18,16,14,0.75)',
+                                        border: '1px solid rgba(255,255,255,0.14)',
+                                        color: '#fffdf8',
+                                        fontSize: 11,
+                                      }}
+                                    >
+                                      {field.options.map((opt) => (
+                                        <option key={opt.value} value={opt.value}>
+                                          {opt.label}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <input
+                                      type="text"
+                                      value={String(curVal)}
+                                      onChange={async (e) => {
+                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: e.target.value });
+                                        await refreshMeloMods();
+                                      }}
+                                      style={{
+                                        width: 120,
+                                        padding: '2px 6px',
+                                        borderRadius: 8,
+                                        background: 'rgba(255,255,255,0.07)',
+                                        border: '1px solid rgba(255,255,255,0.14)',
+                                        color: '#fffdf8',
+                                        fontSize: 11,
+                                      }}
+                                    />
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
+                )}
+                <ModSlotHost slot="settings.section" />
+                {pendingModInspect && (
+                  <ModPermissionConfirmModal
+                    inspected={pendingModInspect}
+                    installing={modInstalling}
+                    onCancel={() => setPendingModInspect(null)}
+                    onConfirm={async () => {
+                      setModInstalling(true);
+                      try {
+                        const res = await window.meloharbor.meloModImport(pendingModInspect.filePath);
+                        if (res.ok && res.mod) {
+                          await refreshMeloMods();
+                          pushToast(`已授权并安全安装 Mod「${res.mod.manifest.name}」`, 'success');
+                          setPendingModInspect(null);
+                        } else if (res.error) {
+                          pushToast(res.error, 'warn');
+                        }
+                      } finally {
+                        setModInstalling(false);
+                      }
+                    }}
+                  />
                 )}
               </div>
 
@@ -2657,7 +3408,7 @@ export const ScenePanel: React.FC = () => {
                     </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-                    版权归属：青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0
+                    版权归属： · GPL-3.0
                   </div>
 
                   {/* Official Public Release Channel */}
@@ -2895,7 +3646,7 @@ export const ScenePanel: React.FC = () => {
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>Ed25519 验签 · 支持增量热更</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
-                    版权归属：青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
+                    版权归属： · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
                   </div>
 
                   {updaterState?.status === 'available' && updaterState.availableRelease && (
@@ -3051,7 +3802,7 @@ export const ScenePanel: React.FC = () => {
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>IndexedDB 本地持久化</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
-                    版权归属：青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。本地曲库、个人资料与视觉调参均仅存于您的浏览器本地 IndexedDB，绝不上传第三方服务器。
+                    版权归属： · GPL-3.0-only。本地曲库、个人资料与视觉调参均仅存于您的浏览器本地 IndexedDB，绝不上传第三方服务器。
                   </div>
 
                   <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>

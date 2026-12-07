@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import { BUILTIN_STAGE_MODE_IDS, type StageModeTuning } from './stage-modes.js';
 import { BUILTIN_BACKGROUND_LAYER_IDS, BUILTIN_LYRIC_LAYER_IDS } from './stage-layers.js';
@@ -72,10 +71,16 @@ const ALLOWED_VISUAL_KEYS = new Set([
   'backdropHint',
   'backdropFocusX',
   'backdropFocusY',
+  'backdropBrightness',
+  'backdropContrast',
+  'backdropSaturation',
+  'backdropBlur',
+  'backdropScale',
   'portraitBlurFill',
   'motion',
   'dim',
   'lyricSize',
+  'lyricFontFamily',
   'showNextLine',
   'showTranslation',
   'showRomaji',
@@ -86,6 +91,7 @@ const ALLOWED_VISUAL_KEYS = new Set([
   'adaptiveCoverAccent',
   'weatherSyncEnabled',
   'chorusIgnitionEnabled',
+  'rhythmEmotionMotionEnabled',
   'beatFxMode',
   'randomModePerSong',
   'aiThemeEnabled',
@@ -303,6 +309,22 @@ export function validateMeloScenePack(
   if (!beatFxCheck.ok) return beatFxCheck;
   if (beatFxCheck.value !== undefined) visualPatch.beatFxMode = beatFxCheck.value;
 
+  if (v.lyricFontFamily !== undefined) {
+    const allowedFonts = new Set([
+      'system_sans',
+      'editorial_serif',
+      'kaiti_calligraphy',
+      'fangsong_poetic',
+      'rounded_soft',
+      'heiti_bold',
+      'mono_studio',
+    ]);
+    if (typeof v.lyricFontFamily !== 'string' || !allowedFonts.has(v.lyricFontFamily)) {
+      return { ok: false, error: '字段 visual.lyricFontFamily 不是有效的歌词字体标识' };
+    }
+    visualPatch.lyricFontFamily = v.lyricFontFamily as VisualSettings['lyricFontFamily'];
+  }
+
   // Hex color
   if (v.themeAccent !== undefined) {
     if (typeof v.themeAccent !== 'string' || !HEX_COLOR_RE.test(v.themeAccent)) {
@@ -315,6 +337,11 @@ export function validateMeloScenePack(
   const numericSpecs: Array<[keyof VisualSettings, number, number]> = [
     ['backdropFocusX', 0, 1],
     ['backdropFocusY', 0, 1],
+    ['backdropBrightness', 0.3, 1.4],
+    ['backdropContrast', 0.6, 1.5],
+    ['backdropSaturation', 0, 1.8],
+    ['backdropBlur', 0, 28],
+    ['backdropScale', 1, 1.5],
     ['motion', 0, 1.5],
     ['dim', 0.05, 0.85],
     ['lyricSize', 28, 140],
@@ -349,6 +376,7 @@ export function validateMeloScenePack(
     'adaptiveCoverAccent',
     'weatherSyncEnabled',
     'chorusIgnitionEnabled',
+    'rhythmEmotionMotionEnabled',
     'randomModePerSong',
     'aiThemeEnabled',
     'autoQualityTier',

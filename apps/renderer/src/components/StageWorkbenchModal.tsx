@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useMemo, useState } from 'react';
 import {
@@ -683,7 +682,9 @@ export const StageWorkbenchModal: React.FC = () => {
                 style={{ fontSize: 11, padding: '7px 8px', justifyContent: 'flex-start' }}
                 onClick={() => {
                   const next = !visual.aiThemeEnabled;
-                  void updateVisualSettings({ aiThemeEnabled: next });
+                  void updateVisualSettings(
+                    next ? { aiThemeEnabled: true, adaptiveCoverAccent: false } : { aiThemeEnabled: false }
+                  );
                   if (next) void refreshTrackMoodTheme(false);
                 }}
               >

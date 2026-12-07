@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type {
   ParsedLyrics,
@@ -370,46 +369,68 @@ export class QQMusicProvider implements MusicProvider {
 
   public async resolveStream(
     nativeId: string,
-    cred: ProviderCredential | null
+    cred: ProviderCredential | null,
+    meta?: Record<string, unknown> | null
   ): Promise<ProviderStreamResolution> {
     const externalUrl = this.getExternalTrackUrl(nativeId);
     const uin =
       (cred?.cookieHeader && extractCookieValue(cred.cookieHeader, 'uin'))?.replace(/^[o0]+/i, '') ||
       '0';
+    const pref = String(meta?.preferredQuality || 'max');
+    const filenameCandidates: string[] =
+      pref === 'standard'
+        ? [`M500${nativeId}.mp3`]
+        : pref === 'high'
+          ? [`M800${nativeId}.mp3`, `M500${nativeId}.mp3`]
+          : [`F000${nativeId}.flac`, `M800${nativeId}.mp3`, `M500${nativeId}.mp3`];
 
     try {
-      const res = await fetchQqJson<{
-        code?: number;
-        req_0?: {
-          data?: {
-            sip?: string[];
-            midurlinfo?: Array<{
-              purl?: string;
-              trybegin?: number;
-              tryend?: number;
-            }>;
-          };
+      let info: { purl?: string; trybegin?: number; tryend?: number } | undefined;
+      let sip = 'https://ws.stream.qqmusic.qq.com/';
+      let usedFilename = '';
+
+      for (const fname of [...filenameCandidates, '']) {
+        const param: Record<string, unknown> = {
+          guid: '10000',
+          songmid: [nativeId],
+          songtype: [0],
+          uin,
+          loginflag: cred?.cookieHeader ? 1 : 0,
+          platform: '20',
         };
-      }>('https://u.y.qq.com/cgi-bin/musicu.fcg', cred, {
-        method: 'POST',
-        jsonBody: {
-          req_0: {
-            module: 'vkey.GetVkeyServer',
-            method: 'CgiGetVkey',
-            param: {
-              guid: '10000',
-              songmid: [nativeId],
-              songtype: [0],
-              uin,
-              loginflag: cred?.cookieHeader ? 1 : 0,
-              platform: '20',
+        if (fname) {
+          param.filename = [fname];
+        }
+        const res = await fetchQqJson<{
+          code?: number;
+          req_0?: {
+            data?: {
+              sip?: string[];
+              midurlinfo?: Array<{
+                purl?: string;
+                trybegin?: number;
+                tryend?: number;
+              }>;
+            };
+          };
+        }>('https://u.y.qq.com/cgi-bin/musicu.fcg', cred, {
+          method: 'POST',
+          jsonBody: {
+            req_0: {
+              module: 'vkey.GetVkeyServer',
+              method: 'CgiGetVkey',
+              param,
             },
           },
-        },
-      });
-
-      const info = res.req_0?.data?.midurlinfo?.[0];
-      const sip = res.req_0?.data?.sip?.[0] || 'https://ws.stream.qqmusic.qq.com/';
+        });
+        const candidate = res.req_0?.data?.midurlinfo?.[0];
+        if (res.req_0?.data?.sip?.[0]) sip = res.req_0.data.sip[0];
+        if (candidate?.purl) {
+          info = candidate;
+          usedFilename = fname;
+          break;
+        }
+      }
       if (!info?.purl) {
         return {
           trackId: `qq:${nativeId}`,
@@ -436,6 +457,8 @@ export class QQMusicProvider implements MusicProvider {
         };
       }
 
+      const isFlac = usedFilename.startsWith('F000') || /\.flac(\?|$)/i.test(fullUrl);
+      const isMp3 = /\.mp3(\?|$)/i.test(fullUrl);
       return {
         trackId: `qq:${nativeId}`,
         provider: 'qq',
@@ -443,7 +466,11 @@ export class QQMusicProvider implements MusicProvider {
         playability: 'playable',
         externalUrl,
         isTrial: false,
-        audioSpec: { codec: 'M4A', lossless: false },
+        audioSpec: {
+          codec: isFlac ? 'FLAC' : isMp3 ? 'MP3' : 'M4A',
+          bitrate: isFlac ? 960000 : usedFilename.startsWith('M800') ? 320000 : 128000,
+          lossless: isFlac,
+        },
         expiresAt: Date.now() + 15 * 60 * 1000,
       };
     } catch (err) {

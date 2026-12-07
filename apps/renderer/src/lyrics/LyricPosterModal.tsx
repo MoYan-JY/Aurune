@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 ﻿import React, { useEffect, useRef, useState } from 'react';
 import {
@@ -20,6 +19,7 @@ import {
 import {
   computeVocalProminenceEnvelope,
   detectAudioLyricOffsetFromEnvelope,
+  hasActiveMeloModCapability,
   STAGE_MODE_MANIFEST,
   type StartidePreset,
   type VideoAspectRatio,
@@ -28,6 +28,7 @@ import {
   type VideoExportProgress,
   type VideoExportResolution,
 } from '@meloharbor/shared';
+import { ModSlotHost } from '../mods/ModSlotHost';
 import { MeloGlass } from '../glass/MeloGlass';
 import { MicroGuideCard } from '../components/MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -89,8 +90,18 @@ export const LyricPosterModal: React.FC = () => {
   const loopB = usePlayerStore((s) => s.loopB);
   const durationSec = usePlayerStore((s) => s.durationSec);
   const pushToast = usePlayerStore((s) => s.pushToast);
+  const meloMods = usePlayerStore((s) => s.meloMods);
+  const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
+  const openScenePanel = usePlayerStore((s) => s.openScenePanel);
 
+  const pvExportModEnabled = hasActiveMeloModCapability(meloMods, meloModSafeMode, 'lyric_pv_export');
   const [activeTab, setActiveTab] = useState<StudioTab>('poster');
+
+  useEffect(() => {
+    if (!pvExportModEnabled && activeTab === 'video') {
+      setActiveTab('poster');
+    }
+  }, [pvExportModEnabled, activeTab]);
 
   // --- Tab 1: Static Poster state ---
   const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
@@ -999,14 +1010,16 @@ export const LyricPosterModal: React.FC = () => {
               >
                 <ImageIcon size={13} /> 静态歌词海报卡
               </button>
-              <button
-                data-testid="studio-tab-video"
-                className={`mh-btn ${activeTab === 'video' ? 'mh-btn-gold' : 'mh-btn-ghost'}`}
-                style={{ fontSize: 12, padding: '5px 12px', borderRadius: 999 }}
-                onClick={() => setActiveTab('video')}
-              >
-                <Film size={13} /> 动态歌词 PV 导出
-              </button>
+              {pvExportModEnabled && (
+                <button
+                  data-testid="studio-tab-video"
+                  className={`mh-btn ${activeTab === 'video' ? 'mh-btn-gold' : 'mh-btn-ghost'}`}
+                  style={{ fontSize: 12, padding: '5px 12px', borderRadius: 999 }}
+                  onClick={() => setActiveTab('video')}
+                >
+                  <Film size={13} /> 动态歌词 PV 导出
+                </button>
+              )}
             </div>
             <button className="mh-btn mh-btn-ghost" onClick={() => !exporting && setOpen(false)}>
               <X size={18} />
@@ -1736,6 +1749,7 @@ export const LyricPosterModal: React.FC = () => {
             </div>
           </div>
         )}
+        <ModSlotHost slot="lyric.tab" style={{ marginTop: 12 }} />
       </MeloGlass>
     </div>
   );

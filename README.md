@@ -24,7 +24,7 @@
 <br />
 
 **Aurune** 是一款覆盖 **Windows 桌面端、Android 手机/平板端与 Web / 离线单文件 HTML 端** 的**全平台沉浸式无损音乐播放器、AAE-2.1 旗舰声学实验室与动态歌词视觉创作空间**。<br />
-由 **青岛萬视工坊传媒工作室（作者：MoYan）** 独立净室研发，依据 **[GNU GPL v3.0](./LICENSE)** 协议完整开源。
+由 **（）** 独立净室研发，依据 **[GNU GPL v3.0](./LICENSE)** 协议完整开源。
 
 [✨ 核心亮点](#-核心亮点全景) ·
 [🎛️ AAE-2 旗舰声学引擎](#-一aurune-aae-21-旗舰声学引擎与声学实验室) ·
@@ -421,7 +421,7 @@ python tools/aurune-acoustic-trainer/export_to_aurune.py
 
 本项目依据 **[GNU General Public License v3.0 (GPL-3.0-only)](./LICENSE)** 开源发布。
 
-- **版权归属**：Copyright © 2026 **青岛萬视工坊传媒工作室 · 作者：MoYan**（详阅 [NOTICE](./NOTICE)）。
+- **版权归属**：Copyright © 2026 ****（详阅 [NOTICE](./NOTICE)）。
 - **Copyleft 条款**：您可以依据 GPL-3.0 协议自由使用、学习、修改与再分发本项目；任何基于本项目的修改或衍生分发，均须保留原作者版权声明，标注修改说明，并以相同的 **GPL-3.0** 协议公开对应源代码。
 - **对应源代码获取（GPL-3.0 第 6 条）**：完整源代码与构建脚本托管于官方开源仓库 **[https://github.com/MoYan-JY/Aurune](https://github.com/MoYan-JY/Aurune)**，并与 GitHub Releases 发版安装包保持版本对应。
 - **第三方开源组件与净室研发**：本项目第三方依赖（均采用与 GPL-3.0 兼容的 MIT / Apache-2.0 / ISC 协议）的完整许可原文汇总于 **[THIRD-PARTY-LICENSES.txt](./THIRD-PARTY-LICENSES.txt)** 并随安装包根目录分发；AAE-2.1 声学引擎与全部 6 款音效均为数学公式与程序化净室自研，未包含任何第三方闭源组件或私有 IR。

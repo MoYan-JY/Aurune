@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -36,6 +35,7 @@ import {
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { applyModAudioPresetToHost, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
 
 type LabTab = 'console' | 'device_autoeq' | 'abx' | 'recipes';
@@ -128,6 +128,7 @@ export const AcousticLabModal: React.FC = () => {
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const toggleMasterFxAbBypass = usePlayerStore((s) => s.toggleMasterFxAbBypass);
   const pushToast = usePlayerStore((s) => s.pushToast);
+  const modSnapshot = useModRuntimeSnapshot();
 
   const [tab, setTab] = useState<LabTab>('console');
   const [telemetry, setTelemetry] = useState<MasterFxTelemetrySnapshot>(INITIAL_TELEMETRY);
@@ -675,6 +676,50 @@ export const AcousticLabModal: React.FC = () => {
               })}
             </div>
 
+            {modSnapshot.audioPresets.length > 0 && (
+              <div
+                data-testid="acoustic-lab-mod-presets"
+                style={{
+                  marginTop: 10,
+                  padding: 12,
+                  borderRadius: 14,
+                  background: 'rgba(255, 255, 255, 0.035)',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                }}
+              >
+                <div style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--mh-accent-soft)', marginBottom: 8 }}>
+                  外置 Mod 声学预设（{modSnapshot.audioPresets.length}）
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
+                  {modSnapshot.audioPresets.map((item) => (
+                    <button
+                      key={item.fullPresetId}
+                      type="button"
+                      className="mh-btn"
+                      onClick={() => applyModAudioPresetToHost(item.preset)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '9px 11px',
+                        borderRadius: 12,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'flex-start',
+                        gap: 3,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', justifyContent: 'space-between' }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8' }}>{item.preset.name}</span>
+                        <span style={{ fontSize: 9.5, color: 'var(--mh-accent-soft)' }}>{item.preset.badge || 'MOD'}</span>
+                      </div>
+                      <div style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
+                        {item.preset.subtitle || `来自 Mod · ${item.modName}`}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Real-Time Acoustic Telemetry Meters */}
             <div
               data-testid="acoustic-lab-meters"
@@ -740,7 +785,7 @@ export const AcousticLabModal: React.FC = () => {
                 <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: '#f3e9d6' }}>
                   <span>LR4 四频段动态衰减 (GR)</span>
                   <span style={{ color: '#9ee8be' }}>
-                    Clari-Fi: {telemetry.clariFiActivity > 0.05 ? `重建 ${Math.round(telemetry.clariFiActivity * 100)}%` : '无损静默'}
+                    高频重建: {telemetry.clariFiActivity > 0.05 ? `活跃 ${Math.round(telemetry.clariFiActivity * 100)}%` : '无损静默'}
                   </span>
                 </div>
                 {(['Sub <110Hz', 'Low-Mid', 'Vocal', 'Air >4.5kHz'] as const).map((label, idx) => {
@@ -828,7 +873,7 @@ export const AcousticLabModal: React.FC = () => {
                   { label: '次低音谐波激励', value: masterFx.bassBoost, min: 0, max: 1, disp: `${Math.round(masterFx.bassBoost * 100)}%`, onChange: (v: number) => patchMasterFx({ preset: canonicalPreset === 'off' ? 'custom' : masterFx.preset, bassBoost: v }) },
                   { label: '高频解析空气感', value: masterFx.clarity, min: 0, max: 1, disp: `${Math.round(masterFx.clarity * 100)}%`, onChange: (v: number) => patchMasterFx({ preset: canonicalPreset === 'off' ? 'custom' : masterFx.preset, clarity: v }) },
                   { label: '声场展宽 (>110Hz)', value: masterFx.stereoWidth, min: 0, max: 1, disp: `${Math.round(masterFx.stereoWidth * 200)}%`, onChange: (v: number) => patchMasterFx({ preset: canonicalPreset === 'off' ? 'custom' : masterFx.preset, stereoWidth: v }) },
-                  { label: 'Clari-Fi 高频重建', value: adv.clariFiAmount, min: 0, max: 1, disp: `${Math.round(adv.clariFiAmount * 100)}%`, onChange: (v: number) => patchAdvanced({ clariFiAmount: v }) },
+                  { label: '压缩高频谐波重建', value: adv.clariFiAmount, min: 0, max: 1, disp: `${Math.round(adv.clariFiAmount * 100)}%`, onChange: (v: number) => patchAdvanced({ clariFiAmount: v }) },
                   { label: '双极瞬态起音 Attack', value: adv.transientAttack, min: -0.5, max: 1.0, disp: `${adv.transientAttack >= 0 ? '+' : ''}${Math.round(adv.transientAttack * 100)}%`, onChange: (v: number) => patchAdvanced({ transientAttack: v }) },
                   { label: '动态去齿音 5.5–8.5k', value: adv.deEsserAmount, min: 0, max: 1, disp: `${Math.round(adv.deEsserAmount * 100)}%`, onChange: (v: number) => patchAdvanced({ deEsserAmount: v }) },
                   { label: '人声 Mid 前景聚焦', value: adv.vocalFocus, min: 0, max: 1, disp: `${Math.round(adv.vocalFocus * 100)}%`, onChange: (v: number) => patchAdvanced({ vocalFocus: v }) },

@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useState } from 'react';
 import {
@@ -125,7 +124,7 @@ export const StemMixerPopover: React.FC = () => {
               <div style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
                 {hasDemucsModel && stem.useOnnxDemucs
                   ? 'Demucs ONNX 25s 滑窗分轨'
-                  : '实时中置人声分离 DSP（零下载即开即用）'}
+                  : 'AuruneVocalNet v2 神经网络人声分离（RTX 4070 训练 · 实时消人声/提纯）'}
               </div>
             </div>
           </div>

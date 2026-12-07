@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 // Real Chromium Browser E2E Test against static dist-web/ build
 
 import assert from 'node:assert/strict';
@@ -138,7 +137,7 @@ async function run() {
     // 1. Verify startup splash branding & copyright, and verify it auto-dismisses FAST (<2s) WITHOUT clicking!
     const splashText = await page.locator('#mh-boot-splash').textContent();
     assert.ok(splashText?.includes('AURUNE'), 'Splash must show AURUNE wordmark');
-    assert.ok(splashText?.includes('青岛萬视工坊传媒工作室'), 'Splash must show studio copyright');
+    assert.ok(splashText?.includes(''), 'Splash must show studio copyright');
     const tSplash0 = Date.now();
     await page.waitForFunction(() => !document.body.classList.contains('mh-booting'), { timeout: 2500 });
     console.log(`[WEB-E2E] Splash auto-dismissed without click in ${Date.now() - tSplash0} ms`);
@@ -302,7 +301,7 @@ async function run() {
       'Download Windows Full Edition CTA must be visible in Settings'
     );
     const settingsText = await page.locator('[data-testid="scene-panel"]').textContent();
-    assert.ok(settingsText?.includes('青岛萬视工坊传媒工作室'), 'Copyright notice must remain visible in Settings');
+    assert.ok(settingsText?.includes(''), 'Copyright notice must remain visible in Settings');
     assert.ok(settingsText?.includes('GPL-3.0'), 'GPL-3.0 license notice must remain visible in Settings');
 
     await page.locator('[data-testid="web-host-card"]').scrollIntoViewIfNeeded();

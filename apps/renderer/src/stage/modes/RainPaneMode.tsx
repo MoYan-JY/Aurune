@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef } from 'react';
+import { resolveLyricFontCss } from '@meloharbor/shared';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { beatClockPublisher } from '../../audio/playbackClock';
 import {
@@ -216,13 +216,13 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       }
     }
 
-    const dpr = qualityTier === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2) : 1.25;
+    const dpr = Math.min(window.devicePixelRatio || 1, qualityTier === 'ultra' ? 1.5 : 1.25);
     const resize = () => {
       const parent = txtCanvas.parentElement;
       const w = Math.max(240, parent?.clientWidth || window.innerWidth);
       const h = Math.max(180, parent?.clientHeight || window.innerHeight);
-      glCanvas.width = Math.round(w * (qualityTier === 'eco' ? 0.75 : 1));
-      glCanvas.height = Math.round(h * (qualityTier === 'eco' ? 0.75 : 1));
+      glCanvas.width = Math.round(w * (qualityTier === 'eco' ? 0.65 : 0.85));
+      glCanvas.height = Math.round(h * (qualityTier === 'eco' ? 0.65 : 0.85));
       txtCanvas.width = Math.round(w * dpr);
       txtCanvas.height = Math.round(h * dpr);
       if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
@@ -236,7 +236,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
     let prevActiveIdx = -999;
     let lineFade = 1;
     const startTs = performance.now();
-    const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
+    const minFrameMs = qualityTier === 'eco' ? 40.0 : 22.0;
 
     const renderStep = (elapsed: number, dt: number) => {
       const p = propsRef.current;
@@ -332,28 +332,46 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       const baseFontPx = Math.round(
         Math.max(24, Math.min(126, (st.settings.visual.lyricSize || 62) * 1.05 * (p.tuning.fontScale ?? 1)))
       );
-      const mainFont = `600 ${baseFontPx}px "STKaiti", "Kaiti SC", "Songti SC", "PingFang SC", serif`;
+      const customFontId = st.settings.visual.lyricFontFamily || 'system_sans';
+      const rainFontFamily =
+        customFontId === 'system_sans'
+          ? '"STKaiti", "Kaiti SC", "Songti SC", "PingFang SC", serif'
+          : resolveLyricFontCss(customFontId);
+      const mainFont = `600 ${baseFontPx}px ${rainFontFamily}`;
       const maxTextW = Math.min(vw * 0.86, 1320);
       const wrapped = wrapPoeticLines(mainText, maxTextW, mainFont, baseFontPx, 3);
 
-      // Previous whispering line above
+      // Previous whispering line above (zero-cost crisp offset shadow, no Canvas2D shadowBlur!)
       if (prevLine) {
-        ctx2d.font = `400 ${Math.round(baseFontPx * 0.44)}px "Songti SC", "PingFang SC", serif`;
-        ctx2d.fillStyle = 'rgba(226, 234, 245, 0.34)';
+        ctx2d.save();
+        ctx2d.font = `400 ${Math.round(baseFontPx * 0.44)}px ${rainFontFamily}`;
         ctx2d.textAlign = 'center';
-        ctx2d.fillText(prevLine.text, vw / 2, vh * 0.48 - wrapped.length * baseFontPx * 0.62 - 34);
+        const prevY = vh * 0.48 - wrapped.length * baseFontPx * 0.62 - 34;
+        ctx2d.fillStyle = 'rgba(0, 0, 0, 0.56)';
+        ctx2d.fillText(prevLine.text, vw / 2, prevY + 2);
+        ctx2d.fillStyle = 'rgba(226, 234, 245, 0.44)';
+        ctx2d.fillText(prevLine.text, vw / 2, prevY);
+        ctx2d.restore();
       }
 
-      // Main luminous ink-on-glass active lyric
+      // Main luminous ink-on-glass active lyric with 0-cost layered black drop shadow
       ctx2d.font = mainFont;
       ctx2d.textAlign = 'center';
       ctx2d.textBaseline = 'middle';
-      ctx2d.shadowColor = hexToRgba(p.themeAccent, (0.34 + chorusEnergy * 0.4) * (p.tuning.glow ?? 1));
-      ctx2d.shadowBlur = (16 + chorusEnergy * 22 + audio.bass * 12) * (p.tuning.glow ?? 1);
-      ctx2d.fillStyle = `rgba(252, 248, 240, ${(0.3 + 0.7 * ease).toFixed(3)})`;
-
+      ctx2d.shadowBlur = 0;
       const lineH = baseFontPx * 1.38;
       const startY = vh * 0.48 - ((wrapped.length - 1) * lineH) / 2 + (1 - ease) * 14;
+
+      ctx2d.fillStyle = `rgba(0, 0, 0, ${(0.34 * ease).toFixed(3)})`;
+      wrapped.forEach((seg, idx) => {
+        ctx2d.fillText(seg, vw / 2 + 1, startY + idx * lineH + 5);
+      });
+      ctx2d.fillStyle = `rgba(0, 0, 0, ${(0.68 * ease).toFixed(3)})`;
+      wrapped.forEach((seg, idx) => {
+        ctx2d.fillText(seg, vw / 2, startY + idx * lineH + 2.5);
+      });
+
+      ctx2d.fillStyle = `rgba(252, 248, 240, ${(0.3 + 0.7 * ease).toFixed(3)})`;
       wrapped.forEach((seg, idx) => {
         ctx2d.fillText(seg, vw / 2, startY + idx * lineH);
       });
@@ -367,21 +385,28 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       const subPx = Math.max(14, Math.round(baseFontPx * 0.36));
       let subBottomY = lastLineBottomY;
       if (subText) {
-        ctx2d.shadowBlur = 8;
-        ctx2d.font = `400 ${subPx}px "PingFang SC", sans-serif`;
-        ctx2d.fillStyle = hexToRgba(p.themeAccent, 0.85 * ease);
+        ctx2d.save();
+        ctx2d.font = `500 ${subPx}px ${rainFontFamily}`;
         const subY = lastLineBottomY + subPx * 0.65 + 14;
+        ctx2d.fillStyle = `rgba(0, 0, 0, ${(0.72 * ease).toFixed(3)})`;
+        ctx2d.fillText(subText, vw / 2, subY + 2, maxTextW);
+        ctx2d.fillStyle = hexToRgba(p.themeAccent, 0.92 * ease);
         ctx2d.fillText(subText, vw / 2, subY, maxTextW);
+        ctx2d.restore();
         subBottomY = subY + subPx * 0.56;
       }
 
       // Next lyric faint preview below
       if (st.settings.visual.showNextLine && nextLine) {
-        ctx2d.shadowBlur = 0;
+        ctx2d.save();
         const nextPx = Math.round(baseFontPx * 0.44);
-        ctx2d.font = `400 ${nextPx}px "Songti SC", "PingFang SC", serif`;
-        ctx2d.fillStyle = 'rgba(220, 230, 242, 0.46)';
-        ctx2d.fillText(nextLine.text, vw / 2, subBottomY + nextPx * 0.65 + 22, maxTextW);
+        ctx2d.font = `400 ${nextPx}px ${rainFontFamily}`;
+        const nextY = subBottomY + nextPx * 0.65 + 22;
+        ctx2d.fillStyle = 'rgba(0, 0, 0, 0.62)';
+        ctx2d.fillText(nextLine.text, vw / 2, nextY + 2, maxTextW);
+        ctx2d.fillStyle = 'rgba(232, 238, 246, 0.64)';
+        ctx2d.fillText(nextLine.text, vw / 2, nextY, maxTextW);
+        ctx2d.restore();
       }
 
       ctx2d.restore();
@@ -393,7 +418,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       if (surface === 'video_export') return;
       if (qualityTier === 'still' && lastTs > 0) {
         const stNow = usePlayerStore.getState();
-        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
         if (sig === lastStillSig) return;
         lastStillSig = sig;
         renderStep((now - startTs) / 1000, 0.016);
@@ -404,7 +429,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       lastTs = now;
       if (qualityTier === 'still') {
         const stNow = usePlayerStore.getState();
-        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
       }
       renderStep((now - startTs) / 1000, dt);
     };

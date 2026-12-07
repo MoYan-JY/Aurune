@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 """
 psychoacoustic_losses.py — Anti-Collapse 7D Psychoacoustic Loss + Inter-Profile Separation Suite (AAE-2.1):
   1. L_lufs:            Equal-loudness lock under K-weighting (strict A/B <= 0.25 LU)

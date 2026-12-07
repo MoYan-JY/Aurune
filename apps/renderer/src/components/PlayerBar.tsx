@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-﻿import React from 'react';
+import React, { useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -11,6 +10,7 @@ import {
   ListMusic,
   Pause,
   Play,
+  Puzzle,
   Repeat,
   Repeat1,
   RotateCcw,
@@ -22,6 +22,8 @@ import {
 } from 'lucide-react';
 import type { PlayMode } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { ModSlotHost } from '../mods/ModSlotHost';
+import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function formatTime(sec: number): string {
@@ -45,6 +47,9 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const durationSec = usePlayerStore((s) => s.durationSec);
   const audio = usePlayerStore((s) => s.settings.audio);
   const showTranslation = usePlayerStore((s) => s.settings.visual.showTranslation);
+  const playerBarWidthPct = usePlayerStore((s) => s.settings.visual.playerBarWidthPct ?? 82);
+  const clampedBarPct = Math.max(58, Math.min(96, Math.round(playerBarWidthPct)));
+  const barMaxPx = Math.round(clampedBarPct * 16.5);
   const translatingLyrics = usePlayerStore((s) => s.translatingLyrics);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const stemPopoverOpen = usePlayerStore((s) => s.stemPopoverOpen);
@@ -68,6 +73,9 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const pushToast = usePlayerStore((s) => s.pushToast);
   const navigate = usePlayerStore((s) => s.navigate);
+  const modSnapshot = useModRuntimeSnapshot();
+  const [modToolsOpen, setModToolsOpen] = useState(false);
+  const hasPlayerModTools = !modSnapshot.safeMode && modSnapshot.slots['player.tools'].length > 0;
 
   const touchStartRef = React.useRef<{ x: number; y: number; ignored: boolean } | null>(null);
 
@@ -101,7 +109,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   return (
     <div
       className={`mh-playerbar-wrap mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
-      style={{ width: '100%', maxWidth: 'min(1880px, 92vw)', margin: '0 auto' }}
+      style={{ width: '100%', maxWidth: `min(${barMaxPx}px, ${clampedBarPct}vw)`, margin: '0 auto' }}
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
@@ -190,7 +198,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                maxWidth: 'clamp(180px, 17vw, 310px)',
+                maxWidth: 'clamp(130px, 14vw, 230px)',
               }}
             >
               {currentTrack?.title || '未选择曲目'}
@@ -397,6 +405,39 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 color={currentTrack?.isFavorite ? '#ff7a8a' : undefined}
               />
             </button>
+            {hasPlayerModTools && (
+              <div style={{ position: 'relative', display: 'inline-flex' }}>
+                <button
+                  type="button"
+                  data-testid="btn-toggle-mod-tools"
+                  className={`mh-btn mh-btn-ghost ${modToolsOpen ? 'mh-btn-active' : ''}`}
+                  style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
+                  onClick={() => setModToolsOpen((v) => !v)}
+                  title="已安装的扩展 Mod 工具"
+                  aria-label="扩展 Mod 工具"
+                >
+                  <Puzzle size={15} />
+                </button>
+                {modToolsOpen && (
+                  <div
+                    className="mh-liquid-popover"
+                    style={{
+                      position: 'absolute',
+                      right: 0,
+                      bottom: 'calc(100% + 14px)',
+                      width: 300,
+                      maxHeight: '52vh',
+                      overflowY: 'auto',
+                      padding: 12,
+                      borderRadius: 18,
+                      zIndex: 90,
+                    }}
+                  >
+                    <ModSlotHost slot="player.tools" />
+                  </div>
+                )}
+              </div>
+            )}
             <button
               data-testid="btn-toggle-queue"
               className={`mh-btn mh-btn-ghost ${queueOpen ? 'mh-btn-active' : ''}`}
@@ -424,7 +465,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               step={0.01}
               value={audio.muted ? 0 : audio.volume}
               onChange={(e) => void updateAudioSettings({ muted: false, volume: Number(e.target.value) })}
-              style={{ width: 'clamp(56px, 5vw, 96px)', flexShrink: 0 }}
+              style={{ width: 'clamp(52px, 4.6vw, 84px)', flexShrink: 0 }}
               title={`音量 ${Math.round(audio.volume * 100)}%`}
             />
           </div>

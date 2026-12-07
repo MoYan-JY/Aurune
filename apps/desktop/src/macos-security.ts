@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -212,8 +211,12 @@ const PROVIDER_LOGIN_ALLOWED_HOSTS: ReadonlyArray<RegExp> = [
   /(^|\.)music\.163\.com$/i,
   /(^|\.)163\.com$/i,
   /(^|\.)126\.net$/i,
+  /(^|\.)126\.com$/i,
+  /(^|\.)netease\.com$/i,
   /(^|\.)kugou\.com$/i,
   /(^|\.)qq\.com$/i,
+  /(^|\.)tencent\.com$/i,
+  /(^|\.)gtimg\.cn$/i,
   /(^|\.)wechat\.com$/i,
   /(^|\.)weixin\.qq\.com$/i,
   /(^|\.)douyin\.com$/i,

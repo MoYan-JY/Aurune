@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type {
   ParsedLyrics,
@@ -293,13 +292,24 @@ export class NeteaseMusicProvider implements MusicProvider {
 
   public async resolveStream(
     nativeId: string,
-    cred: ProviderCredential | null
+    cred: ProviderCredential | null,
+    meta?: Record<string, unknown> | null
   ): Promise<ProviderStreamResolution> {
     const externalUrl = this.getExternalTrackUrl(nativeId);
+    const pref = String(meta?.preferredQuality || 'max');
+    const level =
+      pref === 'standard'
+        ? 'standard'
+        : pref === 'high'
+          ? 'exhigh'
+          : pref === 'lossless'
+            ? 'lossless'
+            : 'jymaster';
+    const encodeType = pref === 'standard' || pref === 'high' ? 'mp3' : 'flac';
     const body = new URLSearchParams({
       ids: JSON.stringify([Number(nativeId)]),
-      level: 'lossless',
-      encodeType: 'flac',
+      level,
+      encodeType,
     });
 
     try {

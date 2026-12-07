@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -76,7 +75,8 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
   const openSongNotesModal = usePlayerStore((s) => s.openSongNotesModal);
   const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
-  const setScenePanelOpen = usePlayerStore((s) => s.setScenePanelOpen);
+  const openScenePanel = usePlayerStore((s) => s.openScenePanel);
+  const refreshTrackMoodTheme = usePlayerStore((s) => s.refreshTrackMoodTheme);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [mixDrawerOpen, setMixDrawerOpen] = useState(false);
@@ -164,9 +164,9 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
 
   const themeSegment: 'default' | 'ai' | 'custom' = visual.aiThemeEnabled
     ? 'ai'
-    : visual.adaptiveCoverAccent
-      ? 'custom'
-      : 'default';
+    : !visual.adaptiveCoverAccent && (visual.themeAccent || '#e6c37a').toLowerCase() === '#e6c37a'
+      ? 'default'
+      : 'custom';
 
   const cycleMode = () => {
     const idx = MODE_ORDER.indexOf(audio.playMode);
@@ -268,6 +268,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
             data-stage-ui="true"
             data-collapsed={dockCollapsed ? 'true' : 'false'}
             aria-hidden={dockCollapsed}
+            className="mh-liquid-surface"
             style={{
               position: 'fixed',
               right: 20,
@@ -277,17 +278,6 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               overflowY: 'auto',
               padding: 14,
               borderRadius: 22,
-              background: bgMeta.lightSurface
-                ? 'linear-gradient(155deg, rgba(52, 47, 58, 0.46) 0%, rgba(32, 29, 38, 0.38) 54%, rgba(24, 22, 30, 0.44) 100%)'
-                : 'linear-gradient(155deg, rgba(255, 255, 255, 0.11) 0%, rgba(22, 20, 28, 0.48) 54%, rgba(14, 13, 19, 0.56) 100%)',
-              backdropFilter: 'blur(30px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(30px) saturate(180%)',
-              border: bgMeta.lightSurface
-                ? '1px solid rgba(255, 255, 255, 0.34)'
-                : '1px solid rgba(var(--mh-accent-rgb), 0.40)',
-              boxShadow: bgMeta.lightSurface
-                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.42), inset 0 -1px 0 rgba(255, 255, 255, 0.12), 0 20px 52px rgba(0, 0, 0, 0.22)'
-                : 'inset 0 1px 0 rgba(255, 255, 255, 0.24), 0 22px 58px rgba(0, 0, 0, 0.48)',
               textShadow: bgMeta.lightSurface ? '0 1px 6px rgba(0, 0, 0, 0.34)' : 'none',
               transformOrigin: 'calc(100% - 14px) calc(100% + 36px)',
               transform: dockCollapsed
@@ -768,7 +758,14 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 type="button"
                 className={`mh-btn mh-btn-ghost ${themeSegment === 'default' ? 'mh-btn-active' : ''}`}
                 style={{ fontSize: 11, padding: '5px 0', justifyContent: 'center' }}
-                onClick={() => void updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: false })}
+                onClick={() => {
+                  void updateVisualSettings({
+                    themeAccent: '#e6c37a',
+                    aiThemeEnabled: false,
+                    adaptiveCoverAccent: false,
+                  });
+                  pushToast('已恢复默认「黑金典藏」主题', 'success');
+                }}
               >
                 默认
               </button>
@@ -777,7 +774,8 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 className={`mh-btn mh-btn-ghost ${themeSegment === 'ai' ? 'mh-btn-active' : ''}`}
                 style={{ fontSize: 11, padding: '5px 0', justifyContent: 'center' }}
                 onClick={() => {
-                  void updateVisualSettings({ aiThemeEnabled: true });
+                  void updateVisualSettings({ aiThemeEnabled: true, adaptiveCoverAccent: false });
+                  void refreshTrackMoodTheme(false);
                   pushToast('已启用 AI 意境主题联动', 'info');
                 }}
               >
@@ -788,8 +786,8 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 className={`mh-btn mh-btn-ghost ${themeSegment === 'custom' ? 'mh-btn-active' : ''}`}
                 style={{ fontSize: 11, padding: '5px 0', justifyContent: 'center' }}
                 onClick={() => {
-                  void updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: true });
-                  setScenePanelOpen(true);
+                  void updateVisualSettings({ aiThemeEnabled: false, adaptiveCoverAccent: false });
+                  openScenePanel('theme');
                 }}
               >
                 自定义
@@ -855,7 +853,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
         <>
           <div
             data-testid="stage-minimal-pill"
-            className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+            className={`mh-liquid-surface mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
             style={{
               position: 'fixed',
               left: '50%',
@@ -864,9 +862,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               width: 'min(540px, 84vw)',
               padding: '12px 22px 10px',
               borderRadius: 24,
-              background: 'radial-gradient(ellipse at 50% 60%, rgba(8, 8, 10, 0.74) 0%, rgba(8, 8, 10, 0.22) 72%, rgba(8,8,10,0) 100%)',
-              backdropFilter: 'blur(14px)',
-              WebkitBackdropFilter: 'blur(14px)',
+              overflow: 'hidden',
               textAlign: 'center',
               pointerEvents: 'auto',
               zIndex: 74,
@@ -935,7 +931,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
           <button
             type="button"
             data-testid="minimal-pill-restore-btn"
-            className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+            className={`mh-liquid-surface mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
             onClick={() => void updateVisualSettings({ stageChromeStyle: 'cinema_dock', dockCollapsed: false })}
             style={{
               position: 'fixed',
@@ -944,12 +940,10 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               width: 38,
               height: 38,
               borderRadius: '50%',
+              overflow: 'hidden',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              background: 'rgba(12, 11, 10, 0.72)',
-              backdropFilter: 'blur(16px)',
-              border: '1px solid rgba(var(--mh-accent-rgb), 0.44)',
               color: 'var(--mh-accent)',
               pointerEvents: chromeVisible ? 'auto' : 'none',
               cursor: 'pointer',

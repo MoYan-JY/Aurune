@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": "2.0",
+  "id": "focus-pomodoro-widget",
+  "name": "专注番茄钟 · 听歌仪式卡片",
+  "version": "1.0.0",
+  "author": "Aurune Mod SDK",
+  "description": "挂载于主页小组件区与底栏工具菜单的番茄钟 Mod：100% 自动适配 Liquid Glass 4.0，支持隔离存储计数与倒计时结束自动暂停音乐。",
+  "license": "MIT",
+  "badgeText": "番茄钟",
+  "categories": ["ui_extension", "automation"],
+  "permissions": ["player:read", "player:control", "ui:render", "ui:toast", "storage:kv"],
+  "entry": "entry.js",
+  "slots": [
+    { "slot": "home.widget", "id": "pomodoro-home", "title": "专注番茄钟", "icon": "timer", "order": 1 },
+    { "slot": "player.tools", "id": "pomodoro-tools", "title": "专注番茄钟", "icon": "timer", "order": 1 }
+  ],
+  "settingsSchema": [
+    {
+      "key": "focusMinutes",
+      "label": "单轮专注时长（分钟）",
+      "type": "number",
+      "defaultValue": 25,
+      "min": 5,
+      "max": 90,
+      "step": 5
+    },
+    {
+      "key": "autoPauseOnFinish",
+      "label": "结束时柔和暂停播放",
+      "type": "boolean",
+      "defaultValue": true
+    }
+  ]
+}

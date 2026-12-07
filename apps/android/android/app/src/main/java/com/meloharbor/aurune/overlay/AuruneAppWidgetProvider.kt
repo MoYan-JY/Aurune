@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 package com.meloharbor.aurune.overlay
 
@@ -47,7 +46,9 @@ class AuruneAppWidgetProvider : AppWidgetProvider() {
             views.setOnClickPendingIntent(R.id.widget_root, openPending)
 
             fun broadcastPending(action: String, code: Int): PendingIntent {
-                val i = Intent(context, AuruneAppWidgetProvider::class.java).setAction(action)
+                val i = Intent(context, AuruneWidgetActionReceiver::class.java)
+                    .setAction(action)
+                    .setPackage(context.packageName)
                 return PendingIntent.getBroadcast(
                     context, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
                 )

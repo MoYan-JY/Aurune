@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useMemo, useState } from 'react';
-import type { VisualSettings } from '@meloharbor/shared';
+import { computeAdaptiveMusicMotion, type VisualSettings } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { DualVideoWallpaper } from './DualVideoWallpaper';
 import { StageHostCanvas, mapLocalWeatherToStageSignal } from './StageHostCanvas';
@@ -32,7 +31,10 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
   const builtinAssets = usePlayerStore((s) => s.builtinAssets);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const currentAcoustic = usePlayerStore((s) => s.currentAcoustic);
   const currentBeatGrid = usePlayerStore((s) => s.currentBeatGrid);
+  const currentRhythmVerdict = usePlayerStore((s) => s.currentRhythmVerdict);
+  const playing = usePlayerStore((s) => s.playing);
   const queueItems = usePlayerStore((s) => s.queueItems);
   const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const adaptiveCoverHex = usePlayerStore((s) => s.adaptiveCoverHex);
@@ -51,6 +53,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
   const renderPaused = windowMinimized || wallpaperOccluded;
   const effectiveQualityTier = obsEcoActive ? 'eco' : visual.qualityTier;
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
+  const sceneLiveScrubbing = usePlayerStore((s) => s.sceneLiveScrubbing);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const commandBarOpen = usePlayerStore((s) => s.commandBarOpen);
@@ -78,6 +81,29 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       : visual.startidePreset;
   const activeTuning = visual.modeTunings?.[activeTuningKey] ?? null;
   const chorusSignal = visual.chorusIgnitionEnabled !== false && isChorusActive;
+  const rhythmEmotionEnabled = visual.rhythmEmotionMotionEnabled !== false;
+  const adaptiveMusicMotion = useMemo(
+    () =>
+      computeAdaptiveMusicMotion({
+        bpm: currentRhythmVerdict?.bpmUsed ?? currentBeatGrid?.bpm ?? currentAcoustic?.bpm,
+        energy: currentRhythmVerdict?.energyUsed ?? currentAcoustic?.energy,
+        brightness: currentRhythmVerdict?.brightnessUsed ?? currentAcoustic?.brightness,
+        vocalness: currentAcoustic?.vocalness,
+        moodTags: currentAcoustic?.moodTags,
+        moodLabel: currentRhythmVerdict?.emotionLabel ?? currentMoodTheme?.moodLabel,
+        isChorus: chorusSignal,
+        playing,
+      }),
+    [currentRhythmVerdict, currentBeatGrid?.bpm, currentAcoustic, currentMoodTheme?.moodLabel, chorusSignal, playing]
+  );
+  const effectiveStageMotion = Math.max(
+    0.15,
+    Math.min(
+      2.2,
+      (obsEcoActive ? visual.motion * 0.25 : visual.motion) *
+        (rhythmEmotionEnabled ? adaptiveMusicMotion.motionScale : 1.0)
+    )
+  );
 
   const [resolvedMediaUrl, setResolvedMediaUrl] = useState<string>('');
   const [nextCoverUrl, setNextCoverUrl] = useState<string>('');
@@ -153,7 +179,8 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
         /\.(mp4|m4v|mov|webm)$/i.test(visual.backdropPath)));
 
   const dofActive =
-    scenePanelOpen || mePanelOpen || queueOpen || commandBarOpen || aiDrawerOpen || stageWorkbenchOpen;
+    !sceneLiveScrubbing &&
+    (scenePanelOpen || mePanelOpen || queueOpen || commandBarOpen || aiDrawerOpen || stageWorkbenchOpen);
 
   return (
     <div
@@ -166,8 +193,37 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       data-dof={dofActive ? 'true' : 'false'}
     >
       {/* Layer 1: Custom User Photo / Muted Video / Wallpaper Engine (when chosen) */}
-      {hasCustomMedia && resolvedMediaUrl && (
-        <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
+      {hasCustomMedia && resolvedMediaUrl && (() => {
+        const bgBrightness = typeof visual.backdropBrightness === 'number' ? visual.backdropBrightness : 1;
+        const bgContrast = typeof visual.backdropContrast === 'number' ? visual.backdropContrast : 1;
+        const bgSaturation = typeof visual.backdropSaturation === 'number' ? visual.backdropSaturation : 1;
+        const bgBlur = typeof visual.backdropBlur === 'number' ? visual.backdropBlur : 0;
+        const bgScale = typeof visual.backdropScale === 'number' ? visual.backdropScale : 1;
+        // Slightly overscale when blurred so soft gaussian edges never expose dark seams
+        const effectiveScale = bgScale + (bgBlur > 0 ? Math.min(0.12, bgBlur * 0.0045) : 0);
+        const filterStr = [
+          bgBrightness !== 1 ? `brightness(${bgBrightness.toFixed(2)})` : '',
+          bgContrast !== 1 ? `contrast(${bgContrast.toFixed(2)})` : '',
+          bgSaturation !== 1 ? `saturate(${bgSaturation.toFixed(2)})` : '',
+          bgBlur > 0 ? `blur(${bgBlur.toFixed(1)}px)` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const focusOrigin = `${Math.round(visual.backdropFocusX * 100)}% ${Math.round(visual.backdropFocusY * 100)}%`;
+        return (
+        <div
+          data-testid="custom-backdrop-layer"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            pointerEvents: 'none',
+            overflow: 'hidden',
+            filter: filterStr || undefined,
+            transform: effectiveScale > 1.001 ? `scale(${effectiveScale.toFixed(3)})` : undefined,
+            transformOrigin: focusOrigin,
+            transition: 'filter 140ms ease-out, transform 180ms ease-out',
+          }}
+        >
           {isVideoBackdrop ? (
             <DualVideoWallpaper
               videoUrl={resolvedMediaUrl}
@@ -194,19 +250,22 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
                 width: '100%',
                 height: '100%',
                 objectFit: 'cover',
-                objectPosition: `${Math.round(visual.backdropFocusX * 100)}% ${Math.round(visual.backdropFocusY * 100)}%`,
+                objectPosition: focusOrigin,
               }}
             />
           )}
         </div>
-      )}
+        );
+      })()}
 
       {/* Layer 2: Cosmic Silk GPU Fluid Shader */}
       {isSilkScene && (
         <AmbientSilkShader
           active={!renderPaused && !obsEcoActive}
           coverUrl={currentCoverUrl || ''}
-          motion={visual.motion}
+          themeAccent={effectiveAccent}
+          useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
+          motion={effectiveStageMotion}
           qualityTier={effectiveQualityTier}
         />
       )}
@@ -220,7 +279,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       )}
 
       {/* Subtle Pure-Black Dim Veil behind 3D Particles & Lyrics */}
-      {!isDarkroomScene && visual.dim > 0.06 && (
+      {!isDarkroomScene && visual.dim > 0.005 && (
         <div
           style={{
             position: 'absolute',
@@ -242,18 +301,19 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
           backgroundLayerId={visual.backgroundLayerId || 'bg_porcelain_fold'}
           lyricLayerId={visual.lyricLayerId || 'lyric_diorama_ribbon'}
           active={!renderPaused && !stageWorkbenchOpen}
-          showLyrics={page === 'stage'}
+          showLyrics={page === 'stage' || sceneLiveScrubbing}
           particlesEnabled={visual.particlesEnabled !== false && !obsEcoActive}
           interactionMode={visual.interactionMode || 'split'}
           transparentBg={transparentParticleOverlay}
-          motion={obsEcoActive ? visual.motion * 0.25 : visual.motion}
+          motion={effectiveStageMotion}
           qualityTier={effectiveQualityTier}
           coverImageUrl={currentCoverUrl || ''}
           nextCoverImageUrl={nextCoverUrl}
           themeAccent={effectiveAccent}
+          useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
           chorusActive={chorusSignal}
           weatherSignal={weatherSignal}
-          bpm={currentBeatGrid?.bpm || 112}
+          bpm={currentRhythmVerdict?.bpmUsed || currentBeatGrid?.bpm || 96}
           camelotKey={currentBeatGrid?.camelotKey || null}
           lyricSizePx={visual.lyricSize || 62}
           tuning={activeTuning}

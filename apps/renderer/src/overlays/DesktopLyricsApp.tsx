@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 ﻿import React, { useEffect, useState } from 'react';
 import { Lock, Unlock } from 'lucide-react';
-import type { DesktopLyricBroadcast } from '@meloharbor/shared';
+import { resolveLyricFontCss, type DesktopLyricBroadcast } from '@meloharbor/shared';
 
 /**
  * Standalone Transparent Click-Through Desktop Floating Lyrics Window (#desktop-lyrics):
@@ -83,6 +82,7 @@ export const DesktopLyricsApp: React.FC = () => {
       <div
         className="mh-lyric-core"
         style={{
+          fontFamily: resolveLyricFontCss(data.fontFamily),
           fontSize: data.fontSize || 30,
           lineHeight: 1.28,
           fontWeight: 600,
@@ -96,6 +96,7 @@ export const DesktopLyricsApp: React.FC = () => {
         <div
           className="mh-lyric-sub"
           style={{
+            fontFamily: resolveLyricFontCss(data.fontFamily),
             fontSize: Math.max(14, Math.round((data.fontSize || 30) * 0.46)),
             marginTop: 4,
             opacity: 0.88,

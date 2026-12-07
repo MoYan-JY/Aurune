@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef } from 'react';
+import { resolveLyricFontCss } from '@meloharbor/shared';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { beatClockPublisher } from '../../audio/playbackClock';
 import {
@@ -66,7 +66,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = qualityTier === 'ultra' ? Math.min(window.devicePixelRatio || 1, 2) : 1.25;
+    const dpr = Math.min(window.devicePixelRatio || 1, qualityTier === 'ultra' ? 1.5 : 1.25);
     const resize = () => {
       const parent = canvas.parentElement;
       const w = Math.max(260, parent?.clientWidth || window.innerWidth);
@@ -83,7 +83,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
     let cameraVel = 0;
     let chorusEnergy = 0;
     const startTs = performance.now();
-    const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
+    const minFrameMs = qualityTier === 'eco' ? 40.0 : 22.0;
 
     const renderStep = (elapsed: number, dt: number) => {
       const p = propsRef.current;
@@ -192,15 +192,17 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
         const scale = 0.72 + focus * 0.34 + (focus > 0.7 ? chorusEnergy * 0.05 : 0);
         const alpha = Math.max(0.12, Math.pow(1 - Math.min(1, absDist / 4.2), 1.55));
         const fontPx = Math.round(baseFontPx * scale);
-        const font = `${focus > 0.5 ? 700 : 500} ${fontPx}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+        const echoFontFamily = resolveLyricFontCss(st.settings.visual.lyricFontFamily);
+        const font = `${focus > 0.5 ? 700 : 500} ${fontPx}px ${echoFontFamily}`;
         const wrapped = wrapPoeticLines(line.text, Math.min(vw * 0.78, 960), font, fontPx, 2);
 
         ctx.save();
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.font = font;
+        ctx.shadowBlur = 0;
 
-        // Soft ghost echo shadow on focused line
+        // Soft ghost echo shadow on focused line (zero-cost offset pass, no per-frame Canvas2D filter/shadowBlur!)
         if (focus > 0.55) {
           ctx.fillStyle = hexToRgba(p.themeAccent, (0.22 + chorusEnergy * 0.25) * focus);
           const echoShift = Math.sin(elapsed * 1.4) * 5;
@@ -209,23 +211,23 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
           });
         }
 
-        const blurPx = absDist > 0.55 ? Math.min(6, (absDist - 0.45) * 1.8 * (p.tuning.blur ?? 1)) : 0;
-        if (blurPx > 0.4 && 'filter' in ctx) {
-          ctx.filter = `blur(${blurPx.toFixed(1)}px)`;
-        }
+        // Crisp 0-cost offset black drop shadow underneath each line (eliminates Skia Gaussian blur frame spikes!)
+        ctx.fillStyle = `rgba(0, 0, 0, ${(focus > 0.65 ? 0.68 : alpha * 0.72).toFixed(3)})`;
+        const shadowDy = focus > 0.65 ? 3 : 2;
+        wrapped.forEach((seg, si) => {
+          ctx.fillText(seg, vw / 2, y + (si - (wrapped.length - 1) / 2) * fontPx * 1.24 + shadowDy);
+        });
 
         if (focus > 0.65) {
-          ctx.shadowColor = hexToRgba(p.themeAccent, (0.45 + chorusEnergy * 0.35) * (p.tuning.glow ?? 1));
-          ctx.shadowBlur = (18 + chorusEnergy * 24 + audio.bass * 14) * (p.tuning.glow ?? 1);
           const sweepGrad = ctx.createLinearGradient(vw * 0.2, y, vw * 0.8, y);
           const prog = Math.max(0.08, Math.min(0.95, timeline.lineProgress));
           sweepGrad.addColorStop(0, '#fffdf7');
           sweepGrad.addColorStop(prog, '#fff7e0');
           sweepGrad.addColorStop(Math.min(1, prog + 0.14), hexToRgba(p.themeAccent, 0.92));
-          sweepGrad.addColorStop(1, 'rgba(235, 240, 248, 0.76)');
+          sweepGrad.addColorStop(1, 'rgba(235, 240, 248, 0.84)');
           ctx.fillStyle = sweepGrad;
         } else {
-          ctx.fillStyle = `rgba(226, 232, 242, ${alpha.toFixed(3)})`;
+          ctx.fillStyle = `rgba(226, 232, 242, ${(alpha * 0.92).toFixed(3)})`;
         }
 
         wrapped.forEach((seg, si) => {
@@ -233,13 +235,14 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
         });
 
         if (focus > 0.6 && st.settings.visual.showTranslation && line.translation) {
-          ctx.filter = 'none';
-          ctx.shadowBlur = 0;
           const transPx = Math.max(13, Math.round(baseFontPx * 0.34));
-          ctx.font = `400 ${transPx}px "PingFang SC", sans-serif`;
-          ctx.fillStyle = hexToRgba(p.themeAccent, 0.86 * focus);
+          ctx.font = `500 ${transPx}px ${echoFontFamily}`;
           const lastLineBottomY = y + ((wrapped.length - 1) / 2) * fontPx * 1.24 + fontPx * 0.56;
-          ctx.fillText(line.translation, vw / 2, lastLineBottomY + transPx * 0.65 + 12, vw * 0.84);
+          const transY = lastLineBottomY + transPx * 0.65 + 12;
+          ctx.fillStyle = `rgba(0, 0, 0, ${(0.72 * focus).toFixed(3)})`;
+          ctx.fillText(line.translation, vw / 2, transY + 2, vw * 0.84);
+          ctx.fillStyle = hexToRgba(p.themeAccent, 0.92 * focus);
+          ctx.fillText(line.translation, vw / 2, transY, vw * 0.84);
         }
 
         ctx.restore();
@@ -254,7 +257,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       if (surface === 'video_export') return;
       if (qualityTier === 'still' && lastTs > 0) {
         const stNow = usePlayerStore.getState();
-        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
         if (sig === lastStillSig) return;
         lastStillSig = sig;
         renderStep((now - startTs) / 1000, 0.016);
@@ -265,7 +268,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       lastTs = now;
       if (qualityTier === 'still') {
         const stNow = usePlayerStore.getState();
-        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${propsRef.current.themeAccent}`;
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
       }
       renderStep((now - startTs) / 1000, dt);
     };

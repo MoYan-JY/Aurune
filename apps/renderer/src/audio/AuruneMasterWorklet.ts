@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import type {
   ComputedMasterFxDspParams,
@@ -10,7 +9,7 @@ import type {
 /**
  * Aurune Acoustic Engine v2.1 (AAE-2) — Zero-GC, 64-bit Internal Accumulator 6-Stage Master DSP Kernel:
  * 1. Minimum-Phase DDC Device Compensation (up to 12 AutoEQ/Device bands) + 5-Band Mastering Voicing
- * 2. Clari-Fi Dynamic >14.5kHz Lossy Audio HF Reconstruction (4th-order detector: silent <0.2dB on lossless)
+ * 2. HF-Restore Dynamic >14.5kHz Lossy Audio HF Reconstruction (4th-order detector: silent <0.2dB on lossless)
  * 3. Symmetric 2-Tier All-Pass Phase-Aligned Linkwitz-Riley 4th-Order (LR4) 4-Band Tree (110 / 450 / 4500 Hz):
  *      - Tier 1: LR4(450Hz) -> LowBranch + HighBranch
  *      - LowBranch -> AP2(4500Hz, Q=0.7071) -> LR4(110Hz) -> Sub (<110Hz) & LowMid (110-450Hz)
@@ -19,7 +18,7 @@ import type {
  *    - Sub (<110Hz): Strict Sub-Mono Lock + 6ms/65ms Dynamic Bass Punch + Missing-Fundamental Sub-Harmonics
  *    - Low-Mid (110-450Hz): Dynamic 250Hz Anti-Mud Comp + Class-A Asymmetric Even-Harmonic Tube
  *    - Vocal (450-4500Hz): Mid-Channel Foreground Focus + 3ms/35ms Percussion/Vocal Transient Shaper + Smooth Comp
- *    - Air (>4500Hz): Sparkle Transient Shaper + Rational 5.5-8.5kHz De-Esser (thresh 0.115) + Air Sheen + Clari-Fi
+ *    - Air (>4500Hz): Sparkle Transient Shaper + Rational 5.5-8.5kHz De-Esser (thresh 0.115) + Air Sheen + HF-Restore
  *    - >=140Hz M/S Stereo Expansion up to 2.10x (Sub <110Hz strictly mono-locked + Mid vocal anchor)
  * 4. Spatial Micro-Delay Matrix (True 0.28ms BS2B Crossfeed + Differential Haas Micro-Surround)
  * 5. Dual-Mode Auto-Makeup Gain:
@@ -197,7 +196,7 @@ export class AuruneAae2DspKernel {
   private readonly ddcFilters: BiquadState[] = Array.from({ length: 12 }, makeBiquad);
   private ddcPreampGain = 1.0;
 
-  // Stage 2: Clari-Fi detectors (4th-order 15.2kHz HPF cleanly rejects 8kHz band) & harmonic HPF
+  // Stage 2: HF-Restore detectors (4th-order 15.2kHz HPF cleanly rejects 8kHz band) & harmonic HPF
   private readonly cfMidBp = makeBiquad();
   private readonly cfAirHpA = makeBiquad();
   private readonly cfAirHpB = makeBiquad();
@@ -345,7 +344,7 @@ export class AuruneAae2DspKernel {
     // Side-only 140Hz HPF keeps 110-140Hz upper bass anchored in center during heavy widening
     setBiquadCoeffs(this.sideHp140, 'highpass', 140, 0, Q_BUTTER, this.sampleRate);
 
-    // Clari-Fi detectors (4th-order 15.2kHz HPF cleanly rejects 8.2kHz lossy band) & harmonic HPF
+    // HF-Restore detectors (4th-order 15.2kHz HPF cleanly rejects 8.2kHz lossy band) & harmonic HPF
     setBiquadCoeffs(this.cfMidBp, 'bandpass', 7800, 0, 1.35, this.sampleRate);
     setBiquadCoeffs(this.cfAirHpA, 'highpass', 15200, 0, Q_BUTTER, this.sampleRate);
     setBiquadCoeffs(this.cfAirHpB, 'highpass', 15200, 0, Q_BUTTER, this.sampleRate);
@@ -529,7 +528,7 @@ export class AuruneAae2DspKernel {
         }
       }
 
-      // ---- Stage 2: Clari-Fi Dynamic >14.5kHz Lossy Audio HF Reconstruction ----
+      // ---- Stage 2: HF-Restore Dynamic >14.5kHz Lossy Audio HF Reconstruction ----
       const midHfL = tickBiquadL(this.cfMidBp, dryL);
       const midHfR = tickBiquadR(this.cfMidBp, dryR);
       const airHfL = tickBiquadL(this.cfAirHpB, tickBiquadL(this.cfAirHpA, dryL));
@@ -657,7 +656,7 @@ export class AuruneAae2DspKernel {
       b2L *= vocComp * mbLinGains[2];
       b2R *= vocComp * mbLinGains[2];
 
-      // Band 3: Air (>4500Hz) — Sparkle Transient Shaper + Rational De-Esser (thresh 0.115) + Sheen + Clari-Fi
+      // Band 3: Air (>4500Hz) — Sparkle Transient Shaper + Rational De-Esser (thresh 0.115) + Sheen + HF-Restore
       const airAbs = Math.max(Math.abs(airL), Math.abs(airR));
       this.airFastEnv += airFastAlpha * (airAbs - this.airFastEnv);
       this.airSlowEnv += airSlowAlpha * (airAbs - this.airSlowEnv);
@@ -684,7 +683,7 @@ export class AuruneAae2DspKernel {
       }
       lastDeRed = deEssReduce;
 
-      // Air Band Comp + Sheen Harmonics + Clari-Fi Add
+      // Air Band Comp + Sheen Harmonics + HF-Restore Add
       const airEnvIn = Math.max(Math.abs(b3L), Math.abs(b3R));
       this.bandEnv[3] += (airEnvIn > this.bandEnv[3] ? 0.006 : 0.0008) * (airEnvIn - this.bandEnv[3]);
       let airComp = 1.0;
@@ -1286,7 +1285,7 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       lastVC = vComp;
       b2L *= vComp * mbG[2]; b2R *= vComp * mbG[2];
 
-      // Band 3: Air (>4500Hz) + Rational De-Esser (thresh 0.115) + Sheen + Clari-Fi
+      // Band 3: Air (>4500Hz) + Rational De-Esser (thresh 0.115) + Sheen + HF-Restore
       const aAbs = Math.max(Math.abs(airL), Math.abs(airR));
       this.airFastEnv += airFastAlpha * (aAbs - this.airFastEnv);
       this.airSlowEnv += airSlowAlpha * (aAbs - this.airSlowEnv);

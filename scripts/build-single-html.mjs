@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 // Builds a single self-contained HTML file (dist-single/aurune.html),
 // gzipped embedded payload (dist-single/aurune.html.gz), and SHA-256 manifest.
 

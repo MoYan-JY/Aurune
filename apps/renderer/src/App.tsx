@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Command, Download, FolderCheck, Home, Library, Loader2, Maximize2, Minimize2, Minus, Orbit, RefreshCw, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
-import { getBackgroundLayerMeta } from '@meloharbor/shared';
+import { getBackgroundLayerMeta, resolveLyricFontCss } from '@meloharbor/shared';
 import {
   applyPwaUpdate,
   canInstallPwa,
@@ -34,6 +33,13 @@ import { BatchEnrichModal } from './components/BatchEnrichModal';
 import { UpdateModal } from './components/UpdateModal';
 import { VipTrialAlternativeModal } from './components/VipTrialAlternativeModal';
 import { ProviderQrLoginModal } from './components/ProviderQrLoginModal';
+import {
+  ANDROID_PRIVACY_CONSENT_KEY,
+  AndroidPrivacyConsentModal,
+  hasAndroidPrivacyConsent,
+} from './components/AndroidPrivacyConsentModal';
+import { getModRuntime, useModRuntimeSnapshot } from './mods/modRuntimeBridge';
+import { ModSlotHost } from './mods/ModSlotHost';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -113,6 +119,7 @@ export const App: React.FC = () => {
   const page = usePlayerStore((s) => s.page);
   const playing = usePlayerStore((s) => s.playing);
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
+  const sceneLiveScrubbing = usePlayerStore((s) => s.sceneLiveScrubbing);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const stageDirectoryOpen = usePlayerStore((s) => s.stageDirectoryOpen);
@@ -146,6 +153,86 @@ export const App: React.FC = () => {
   const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
   const webRestoreFolderPermissions = usePlayerStore((s) => s.webRestoreFolderPermissions);
   const isWebRuntime = capabilities.runtime === 'web_static' || capabilities.runtime === 'web_gateway';
+  const isAndroidRuntime = capabilities.runtime === 'android' || platform === 'android';
+  const [androidPrivacyPromptDismissed, setAndroidPrivacyPromptDismissed] = useState<boolean>(() =>
+    hasAndroidPrivacyConsent()
+  );
+  const meloMods = usePlayerStore((s) => s.meloMods);
+  const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
+  const playingForMods = usePlayerStore((s) => s.playing);
+  const modCurrentTrack = usePlayerStore((s) => s.currentTrack);
+  const modSnapshot = useModRuntimeSnapshot();
+  const [modNavModalOpen, setModNavModalOpen] = useState(false);
+  const appliedModCssKeysRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    void getModRuntime().syncMods(meloMods, meloModSafeMode);
+  }, [meloMods, meloModSafeMode]);
+
+  // Apply active `stage_theme` Mod CSS variables (--mh-*) & accentColor to documentElement,
+  // and cleanly restore defaults whenever disabled or Safe Mode is enabled.
+  useEffect(() => {
+    const rootStyle = document.documentElement.style;
+    for (const prevKey of appliedModCssKeysRef.current) {
+      rootStyle.removeProperty(prevKey);
+    }
+    appliedModCssKeysRef.current = [];
+    if (meloModSafeMode) return;
+
+    const themeMods = meloMods.filter(
+      (m) =>
+        m.enabled &&
+        ((m.manifest.categories ?? []).includes('stage_theme') ||
+          m.manifest.kind === 'stage_theme' ||
+          Boolean(m.manifest.theme?.cssVariables || m.manifest.cssVariables))
+    );
+    const activeTheme = themeMods[0];
+    if (!activeTheme) return;
+
+    const nextKeys: string[] = [];
+    const accentHex = activeTheme.manifest.theme?.accentColor ?? activeTheme.manifest.accentColor;
+    if (accentHex && /^#[0-9a-fA-F]{6}$/.test(accentHex)) {
+      const r = parseInt(accentHex.slice(1, 3), 16);
+      const g = parseInt(accentHex.slice(3, 5), 16);
+      const b = parseInt(accentHex.slice(5, 7), 16);
+      rootStyle.setProperty('--mh-accent', accentHex);
+      rootStyle.setProperty('--mh-accent-rgb', `${r}, ${g}, ${b}`);
+      nextKeys.push('--mh-accent', '--mh-accent-rgb');
+    }
+    const vars = activeTheme.manifest.theme?.cssVariables ?? activeTheme.manifest.cssVariables;
+    if (vars) {
+      for (const [k, v] of Object.entries(vars)) {
+        if (k.startsWith('--mh-')) {
+          rootStyle.setProperty(k, v);
+          if (!nextKeys.includes(k)) nextKeys.push(k);
+        }
+      }
+    }
+    appliedModCssKeysRef.current = nextKeys;
+  }, [meloMods, meloModSafeMode]);
+
+  useEffect(() => {
+    getModRuntime().broadcastEvent(
+      'track:changed',
+      modCurrentTrack
+        ? {
+            trackId: modCurrentTrack.trackId,
+            title: modCurrentTrack.title,
+            artist: modCurrentTrack.artist,
+            album: modCurrentTrack.album,
+            source: modCurrentTrack.source,
+            durationMs: modCurrentTrack.durationMs,
+          }
+        : null
+    );
+  }, [modCurrentTrack?.trackId]);
+
+  useEffect(() => {
+    getModRuntime().broadcastEvent('playback:state', {
+      isPlaying: playingForMods,
+      trackId: modCurrentTrack?.trackId ?? null,
+    });
+  }, [playingForMods, modCurrentTrack?.trackId]);
   const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
   const [pwaUpdateReady, setPwaUpdateReady] = useState(() => hasPwaUpdateReady());
 
@@ -181,6 +268,7 @@ export const App: React.FC = () => {
   const setAdaptiveCoverHex = usePlayerStore((s) => s.setAdaptiveCoverHex);
   const glassOpacity = usePlayerStore((s) => s.settings.visual.glassOpacity);
   const glassBlur = usePlayerStore((s) => s.settings.visual.glassBlur);
+  const lyricFontFamily = usePlayerStore((s) => s.settings.visual.lyricFontFamily);
   const toasts = usePlayerStore((s) => s.toasts);
 
   const navigate = usePlayerStore((s) => s.navigate);
@@ -451,7 +539,8 @@ export const App: React.FC = () => {
     root.setProperty('--mh-accent-soft', `rgb(${sr}, ${sg}, ${sb})`);
     root.setProperty('--mh-smoke-alpha', String(typeof glassOpacity === 'number' ? glassOpacity : 0.02));
     root.setProperty('--mh-glass-blur', `${typeof glassBlur === 'number' ? glassBlur : 4}px`);
-  }, [themeAccent, adaptiveCoverAccent, adaptiveCoverHex, aiThemeEnabled, currentMoodTheme, glassOpacity, glassBlur]);
+    root.setProperty('--mh-lyric-font', resolveLyricFontCss(lyricFontFamily));
+  }, [themeAccent, adaptiveCoverAccent, adaptiveCoverHex, aiThemeEnabled, currentMoodTheme, glassOpacity, glassBlur, lyricFontFamily]);
 
   useEffect(() => {
     const wake = () => {
@@ -831,7 +920,13 @@ export const App: React.FC = () => {
         <header
           data-testid="app-header-bar"
           data-light-backdrop={isLightStageSurface ? 'true' : 'false'}
-          className={`app-drag mh-chrome-fade ${effectiveChromeVisible ? '' : 'mh-chrome-hidden'}`}
+          className={`app-drag mh-chrome-fade ${isLightStageSurface ? 'mh-liquid-surface' : ''} ${effectiveChromeVisible ? '' : 'mh-chrome-hidden'}`}
+          onDoubleClick={(e) => {
+            if (!isMac) return;
+            const target = e.target as Element | null;
+            if (target?.closest('.app-no-drag, button, input, a')) return;
+            void window.meloharbor.windowControl('titlebarDoubleClick');
+          }}
           onMouseEnter={() => {
             hoverHoldRef.current = true;
           }}
@@ -1163,7 +1258,9 @@ export const App: React.FC = () => {
             minHeight: 0,
             overflow: 'hidden',
             position: 'relative',
-            pointerEvents: page === 'library' ? 'auto' : 'none',
+            pointerEvents: page === 'library' && !sceneLiveScrubbing ? 'auto' : 'none',
+            opacity: sceneLiveScrubbing && page !== 'stage' ? 0 : 1,
+            transition: 'opacity 160ms ease',
           }}
         >
           {page === 'home' && <HomePage />}
@@ -1315,6 +1412,7 @@ export const App: React.FC = () => {
         (updaterState.status === 'available' || updaterState.status === 'ready_to_install') && (
           <div
             data-testid="updater-toast-banner"
+            className="mh-liquid-surface"
             style={{
               position: 'fixed',
               bottom: 102,
@@ -1325,11 +1423,7 @@ export const App: React.FC = () => {
               gap: 10,
               padding: '8px 12px 8px 14px',
               borderRadius: 999,
-              background: 'linear-gradient(155deg, rgba(255,255,255,0.10), rgba(10,8,6,0.78))',
-              backdropFilter: 'blur(18px) saturate(145%)',
-              WebkitBackdropFilter: 'blur(18px) saturate(145%)',
-              border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
-              boxShadow: '0 16px 40px rgba(0, 0, 0, 0.55)',
+              overflow: 'hidden',
               color: '#fffdf8',
               fontSize: 12,
               pointerEvents: 'auto',
@@ -1366,6 +1460,7 @@ export const App: React.FC = () => {
       {!wallpaperActive && resolvingTrack && !vipTrialPromptOpen && (
         <div
           data-testid="resolving-track-pill"
+          className="mh-liquid-surface"
           style={{
             position: 'fixed',
             top: 66,
@@ -1377,11 +1472,7 @@ export const App: React.FC = () => {
             gap: 8,
             padding: '7px 16px',
             borderRadius: 999,
-            background: 'rgba(14, 13, 18, 0.88)',
-            backdropFilter: 'blur(18px) saturate(140%)',
-            WebkitBackdropFilter: 'blur(18px) saturate(140%)',
-            border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
-            boxShadow: '0 12px 32px rgba(0, 0, 0, 0.46)',
+            overflow: 'hidden',
             color: '#fffdf8',
             fontSize: 12,
             fontWeight: 500,
@@ -1396,8 +1487,96 @@ export const App: React.FC = () => {
       {/* Android In-App Official Provider QR Login Modal (NetEase / KuGou / Qishui) */}
       <ProviderQrLoginModal />
 
+      {/* Android First-Launch Privacy Policy Consent Gate (blocks background network checks before consent) */}
+      {isAndroidRuntime && !androidPrivacyPromptDismissed && (
+        <AndroidPrivacyConsentModal
+          onAccept={() => {
+            try {
+              localStorage.setItem(ANDROID_PRIVACY_CONSENT_KEY, 'accepted');
+            } catch {
+              // ignore
+            }
+            setAndroidPrivacyPromptDismissed(true);
+          }}
+          onOfflineOnly={() => {
+            setAndroidPrivacyPromptDismissed(true);
+          }}
+        />
+      )}
+
       {/* Aurune Acoustic Engine v2 (AAE-2) Mastering Lab Modal */}
       <AcousticLabModal />
+
+      {/* Mod Framework v2 Floating Nav Page Launcher & Modal (zero footprint unless a nav.page Mod is enabled) */}
+      {!wallpaperActive && modSnapshot.navPages.length > 0 && !modNavModalOpen && (
+        <button
+          type="button"
+          data-testid="mod-nav-page-launcher"
+          className="mh-btn mh-liquid-surface"
+          onClick={() => setModNavModalOpen(true)}
+          style={{
+            position: 'fixed',
+            right: 20,
+            bottom: hideBottomPlayerBar ? 22 : 108,
+            zIndex: 68,
+            padding: '7px 14px',
+            borderRadius: 999,
+            fontSize: 12,
+          }}
+        >
+          <Sparkles size={13} color="var(--mh-accent)" />
+          <span>{modSnapshot.navPages[0]?.title || 'Mod 扩展'}</span>
+        </button>
+      )}
+      {modNavModalOpen && (
+        <div
+          data-testid="mod-nav-page-modal"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 135,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 20,
+            background: 'rgba(6, 6, 8, 0.65)',
+            backdropFilter: 'blur(12px)',
+          }}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setModNavModalOpen(false);
+          }}
+        >
+          <div
+            className="mh-liquid-popover"
+            style={{
+              width: '100%',
+              maxWidth: 640,
+              maxHeight: '80vh',
+              overflowY: 'auto',
+              borderRadius: 22,
+              padding: 18,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ fontSize: 15, fontWeight: 700, color: '#fffdf8' }}>
+                {modSnapshot.navPages[0]?.title || 'Mod 扩展页面'}
+              </div>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 4 }}
+                onClick={() => setModNavModalOpen(false)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <ModSlotHost slot="nav.page" />
+          </div>
+        </div>
+      )}
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}
       <div
@@ -1417,23 +1596,16 @@ export const App: React.FC = () => {
         {toasts.map((t) => (
           <div
             key={t.id}
+            className="mh-liquid-surface"
             onClick={() => dismissToast(t.id)}
             style={{
+              position: 'relative',
+              overflow: 'hidden',
               pointerEvents: 'auto',
               padding: '9px 18px',
               borderRadius: 999,
-              background: 'linear-gradient(155deg, rgba(255,255,255,0.08), rgba(10,8,6,0.34))',
-              backdropFilter: 'blur(var(--mh-glass-blur)) saturate(135%)',
-              WebkitBackdropFilter: 'blur(var(--mh-glass-blur)) saturate(135%)',
-              border:
-                t.tone === 'success'
-                  ? '1px solid rgba(var(--mh-accent-rgb), 0.55)'
-                  : t.tone === 'warn'
-                    ? '1px solid rgba(255, 166, 158, 0.5)'
-                    : '1px solid rgba(var(--mh-accent-rgb), 0.34)',
               color: '#fffdf8',
               fontSize: 13,
-              boxShadow: '0 14px 36px rgba(0,0,0,0.48), inset 0 1px 0 rgba(255,255,255,0.22)',
               cursor: 'pointer',
             }}
           >

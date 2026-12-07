@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -812,6 +811,77 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
         db?.close();
         fs.rmSync(dir, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('5. Native macOS Polish, Login OAuth Hardening, Safe Save Dialogs & 120Hz ProMotion Regression Guards', () => {
+    it('allows official HTTPS NetEase/QQ OAuth & captcha domains while blocking HTTP and arbitrary hosts', () => {
+      const allowed = [
+        'https://dun.163.com/v2/check',
+        'https://login.netease.com/oauth2/authorize',
+        'https://ssl.ptlogin2.qq.com/ptqrshow',
+        'https://graph.qq.com/oauth2.0/authorize',
+        'https://res.wx.qq.com/connect/zh_CN/htmledition/js/wxLogin.js',
+        'https://auth.tencent.com/verify',
+        'https://imgcache.gtimg.cn/ptlogin/ver/1/captcha.png',
+        'https://passport.126.com/login',
+      ];
+      for (const u of allowed) {
+        expect(isAllowedProviderLoginNavigation(u)).toBe(true);
+      }
+
+      const blocked = [
+        'http://login.netease.com/oauth2/authorize',
+        'http://auth.tencent.com/verify',
+        'https://evil-tencent.com/login',
+        'https://netease.com.phish.example/login',
+        'javascript:alert(1)',
+      ];
+      for (const u of blocked) {
+        expect(isAllowedProviderLoginNavigation(u)).toBe(false);
+      }
+    });
+
+    it('guards will-redirect and attaches native Cut/Copy/Paste context menu in provider-login.ts', () => {
+      const src = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'provider-login.ts'), 'utf8');
+      expect(src).toContain('attachLoginContextMenu');
+      expect(src).toContain("on('will-redirect'");
+      expect(src).toContain("popup.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))");
+    });
+
+    it('enables macOS vibrancy, acceptFirstMouse, double-click titlebar zoom, fullscreen-safe close, and writable Downloads save paths in main.ts', () => {
+      const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'main.ts'), 'utf8');
+      expect(mainSrc).toContain("vibrancy: isMac ? 'under-window' : undefined");
+      expect(mainSrc).toContain("visualEffectState: isMac ? 'active' : undefined");
+      expect(mainSrc).toContain('roundedCorners: isMac ? true : undefined');
+      expect(mainSrc).toContain('acceptFirstMouse: isMac ? true : undefined');
+      expect(mainSrc).toContain("case 'titlebarDoubleClick':");
+      expect(mainSrc).toContain("getUserDefault('AppleActionOnDoubleClick', 'string')");
+      expect(mainSrc).toContain("win.once('leave-full-screen'");
+      expect(mainSrc).toContain('win.setWindowButtonVisibility(true)');
+      expect(mainSrc).toContain("app.getPath('downloads')");
+
+      const menuSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'macos-native.ts'), 'utf8');
+      expect(menuSrc).toContain("accelerator: 'Command+1'");
+      expect(menuSrc).toContain("accelerator: 'Command+2'");
+      expect(menuSrc).toContain("accelerator: 'Command+3'");
+      expect(menuSrc).toContain("role: 'close'");
+    });
+
+    it('unlocks true 120Hz ProMotion VSync in SpatialParticleUniverse.tsx and syncs macOS Control Center MediaSession position state', () => {
+      const stageSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'stage', 'SpatialParticleUniverse.tsx'),
+        'utf8'
+      );
+      expect(stageSrc).toContain("const minFrameMs = qualityTier === 'eco' ? 31.5 : 0;");
+      expect(stageSrc).toContain('Math.exp(-12.0 * dt)');
+
+      const audioSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'audio', 'AudioCraftEngine.ts'),
+        'utf8'
+      );
+      expect(audioSrc).toContain('setPositionState');
+      expect(audioSrc).toContain('updateMediaSessionPositionState');
     });
   });
 });

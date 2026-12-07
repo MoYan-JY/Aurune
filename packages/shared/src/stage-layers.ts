@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 /**
  * MeloHarbor v2.1.0 — Orthogonal Dual-Layer Stage Matrix & Creative DSP Pure Math (100% Clean-Room)

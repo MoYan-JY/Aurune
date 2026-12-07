@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef } from 'react';
 import type { QualityTier } from '@meloharbor/shared';
@@ -8,8 +7,27 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 interface AmbientSilkShaderProps {
   active: boolean;
   coverUrl: string;
+  themeAccent?: string;
+  useCoverPalette?: boolean;
   motion: number;
   qualityTier: QualityTier;
+}
+
+function buildSilkPaletteFromAccent(
+  hex: string
+): [[number, number, number], [number, number, number], [number, number, number], [number, number, number]] {
+  const clean = (hex || '#e6c37a').replace('#', '').trim();
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean.padEnd(6, '0').slice(0, 6);
+  const n = parseInt(full, 16);
+  const r = Number.isNaN(n) ? 230 / 255 : ((n >> 16) & 255) / 255;
+  const g = Number.isNaN(n) ? 195 / 255 : ((n >> 8) & 255) / 255;
+  const b = Number.isNaN(n) ? 122 / 255 : (n & 255) / 255;
+  return [
+    [r * 0.025, g * 0.025, b * 0.025],
+    [r * 0.14, g * 0.14, b * 0.14],
+    [r * 0.30, g * 0.30, b * 0.30],
+    [Math.min(1, r * 0.86 + 0.06), Math.min(1, g * 0.86 + 0.06), Math.min(1, b * 0.86 + 0.06)],
+  ];
 }
 
 const VERT_SRC = `
@@ -153,23 +171,29 @@ function extractFourPaletteColors(
 export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
   active,
   coverUrl,
+  themeAccent = '#e6c37a',
+  useCoverPalette = false,
   motion,
   qualityTier,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const sampleAudioMetrics = usePlayerStore((s) => s.sampleAudioMetrics);
-  const targetPaletteRef = useRef<[number[], number[], number[], number[]]>([
-    [0.05, 0.11, 0.17],
-    [0.14, 0.29, 0.37],
-    [0.36, 0.26, 0.31],
-    [0.92, 0.72, 0.52],
-  ]);
+  const targetPaletteRef = useRef<[number[], number[], number[], number[]]>(
+    buildSilkPaletteFromAccent(themeAccent)
+  );
+  const paletteVersionRef = useRef(0);
 
   useEffect(() => {
+    if (!useCoverPalette) {
+      targetPaletteRef.current = buildSilkPaletteFromAccent(themeAccent);
+      paletteVersionRef.current += 1;
+      return;
+    }
     extractFourPaletteColors(coverUrl, (cols) => {
       targetPaletteRef.current = cols;
+      paletteVersionRef.current += 1;
     });
-  }, [coverUrl]);
+  }, [coverUrl, themeAccent, useCoverPalette]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -223,20 +247,24 @@ export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
 
     let rafId = 0;
     let lastTs = 0;
+    let renderedVersion = -1;
     const minFrameMs = qualityTier === 'eco' ? 33.3 : 16;
     const t0 = performance.now();
 
     const frame = (now: number) => {
       rafId = requestAnimationFrame(frame);
-      if (qualityTier === 'still' && lastTs > 0) return;
-      if (now - lastTs < minFrameMs) return;
+      const versionChanged = renderedVersion !== paletteVersionRef.current;
+      if (qualityTier === 'still' && lastTs > 0 && !versionChanged) return;
+      if (!versionChanged && now - lastTs < minFrameMs) return;
       lastTs = now;
 
-      // Smooth palette morphing when songs switch
+      // Instant snap on still mode & responsive morphing on active playback when theme color changes
       const target = targetPaletteRef.current;
+      const blend = qualityTier === 'still' ? 1.0 : versionChanged ? 0.45 : 0.12;
+      renderedVersion = paletteVersionRef.current;
       for (let i = 0; i < 4; i++) {
         for (let k = 0; k < 3; k++) {
-          curPalette[i][k] += (target[i][k] - curPalette[i][k]) * 0.035;
+          curPalette[i][k] += (target[i][k] - curPalette[i][k]) * blend;
         }
         gl.uniform3fv(uC[i], curPalette[i]);
       }

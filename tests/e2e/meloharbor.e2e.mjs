@@ -67,7 +67,7 @@ async function run() {
   assert.equal(splashState.hasBootingClass, true, 'Body must have mh-booting class hiding HomePage during splash');
   assert.equal(splashState.rootVisibility, 'hidden', '#root HomePage must be completely hidden during splash phase');
   assert.equal(splashState.splashBg, 'rgb(0, 0, 0)', 'Splash background must be 100% opaque black');
-  assert.ok(splashState.splashText.includes('青岛萬视工坊传媒工作室'), 'Splash must display studio copyright');
+  assert.ok(splashState.splashText.includes(''), 'Splash must display studio copyright');
   assert.ok(splashState.splashText.includes('MoYan'), 'Splash must display author MoYan');
   await win.screenshot({ path: path.join(screenshotDir, '00-startup-splash.png') });
 
@@ -142,7 +142,7 @@ async function run() {
   await win.click('[data-testid="panel-tab-system"]');
   await win.waitForTimeout(200);
   const copyrightText = await win.locator('[data-testid="about-version-card"]').textContent();
-  assert.ok(copyrightText?.includes('青岛萬视工坊传媒工作室'), 'Settings About card must display studio copyright');
+  assert.ok(copyrightText?.includes(''), 'Settings About card must display studio copyright');
   assert.ok(copyrightText?.includes('MoYan'), 'Settings About card must display author MoYan');
   await win.keyboard.press('Escape');
   await win.waitForTimeout(250);

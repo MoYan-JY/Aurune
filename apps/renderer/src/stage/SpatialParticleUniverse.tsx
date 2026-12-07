@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
@@ -12,7 +11,7 @@ import type {
   StageWeatherSignal,
   StartidePreset,
 } from '@meloharbor/shared';
-import { DEFAULT_STAGE_MODE_TUNING, STAGE_MODE_MANIFEST } from '@meloharbor/shared';
+import { DEFAULT_STAGE_MODE_TUNING, STAGE_MODE_MANIFEST, resolveLyricFontCss } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { beatClockPublisher, playbackClock, type PlaybackClock } from '../audio/playbackClock';
 
@@ -182,9 +181,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     const computeStageDpr = () => {
       const raw = window.devicePixelRatio || 1;
-      if (qualityTier === 'ultra') return Math.min(raw, 2.5);
-      if (qualityTier === 'balanced') return Math.min(raw, 2.0);
-      return Math.min(raw, 1.5);
+      if (qualityTier === 'ultra') return Math.min(raw, 1.75);
+      if (qualityTier === 'balanced') return Math.min(raw, 1.5);
+      return Math.min(raw, 1.25);
     };
     const dpr = computeStageDpr();
     renderer.setPixelRatio(dpr);
@@ -218,6 +217,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     const sharedUniforms = {
       uTime: { value: 0 },
+      uRhythmPhase: { value: 0 },
+      uSwayAmp: { value: 0.85 },
+      uOverlayDim: { value: propsRef.current.transparentBg ? 1 : 0 },
       uPixelRatio: { value: dpr },
       uBass: { value: 0 },
       uEnergy: { value: 0 },
@@ -227,24 +229,24 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       uShockStrength: { value: 0 },
     };
 
-    // 1. Quiet Distant Background Starfield
-    const bgCount = qualityTier === 'ultra' ? 1500 : qualityTier === 'balanced' ? 850 : 380;
+    // 1. Quiet Distant Background Starfield (curated sparse anchor stars — never noisy clutter!)
+    const bgCount = qualityTier === 'ultra' ? 320 : qualityTier === 'balanced' ? 210 : 120;
     const bgPos = new Float32Array(bgCount * 3);
     const bgCol = new Float32Array(bgCount * 3);
     const bgSize = new Float32Array(bgCount);
     const bgPhase = new Float32Array(bgCount);
     for (let i = 0; i < bgCount; i++) {
-      const r = 18 + Math.random() * 44;
+      const r = 20 + Math.random() * 44;
       const theta = Math.random() * Math.PI * 2;
       const phi = Math.acos(2 * Math.random() - 1);
       bgPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       bgPos[i * 3 + 1] = r * Math.cos(phi);
-      bgPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta) - 8;
-      const lum = 0.56 + Math.random() * 0.4;
+      bgPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta) - 9;
+      const lum = 0.44 + Math.random() * 0.36;
       bgCol[i * 3] = lum;
       bgCol[i * 3 + 1] = lum * 0.96;
       bgCol[i * 3 + 2] = lum * 0.88;
-      bgSize[i] = 0.046 + Math.random() * 0.085;
+      bgSize[i] = 0.042 + Math.pow(Math.random(), 2.4) * 0.078;
       bgPhase[i] = Math.random() * Math.PI * 2;
     }
     const bgGeo = new THREE.BufferGeometry();
@@ -268,8 +270,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     scene.add(bgPoints);
     disposables.push(bgGeo, bgMat);
 
-    // 2. Primary 3D Architectural Particle Cloud (10,000 ultra-fine luminous points on ultra!)
-    const count = qualityTier === 'ultra' ? 10000 : qualityTier === 'balanced' ? 5625 : 2500;
+    // 2. Primary 3D Architectural Particle Cloud (curated breathable gallery density — crisp, serene, never cluttered!)
+    const count = qualityTier === 'ultra' ? 2600 : qualityTier === 'balanced' ? 1750 : 950;
     const curPos = new Float32Array(count * 3);
     const velPos = new Float32Array(count * 3);
     const curCol = new Float32Array(count * 3);
@@ -289,8 +291,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     curCol.set(targetCol);
 
     for (let i = 0; i < count; i++) {
-      // Refined jewel-like micro-star distribution (crisp filigree + rare bright anchor stars)
-      pSizes[i] = 0.052 + Math.pow(Math.random(), 2.8) * 0.135;
+      // Clear optical hierarchy: 86% delicate quiet stardust + 14% luminous jewel anchor stars
+      const isAnchorStar = i % 7 === 0;
+      pSizes[i] = isAnchorStar
+        ? 0.088 + Math.random() * 0.068
+        : 0.042 + Math.pow(Math.random(), 2.2) * 0.036;
       pPhases[i] = Math.random() * Math.PI * 2;
     }
 
@@ -1141,9 +1146,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       pointerNdc.set(((clientX - rect.left) / w) * 2 - 1, -((clientY - rect.top) / h) * 2 + 1);
     };
 
+    let pointerDirty = false;
     const onPointerMove = (e: PointerEvent) => {
       updateNdc(e.clientX, e.clientY);
       state.pointerInside = true;
+      pointerDirty = true;
 
       // ZERO hover perturbation! Only responds while mouse button is explicitly pressed & dragged!
       if (state.pointerDownActive) {
@@ -1268,6 +1275,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     };
     const onPointerLeave = () => {
       state.pointerInside = false;
+      pointerDirty = false;
+      state.hoveringLyricZone = false;
       state.pointerDownActive = false;
       state.draggingTarget = null;
       syncTransformAttrs();
@@ -1413,6 +1422,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     let activePreset = propsRef.current.preset;
     let activeAccent = propsRef.current.themeAccent;
+    let colorLerpActive = false;
     let prevActiveLineIdx = -999;
     let prevTrackIdForLyrics = '';
     let orbitActivePos = 0;
@@ -1425,10 +1435,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     let smoothBass = 0;
     let smoothMid = 0;
     let smoothEnergy = 0;
+    let liveEmotionArousal = 0.42;
     let flowPhase = 0;
+    let rhythmPhase = 0;
+    let verdictPaceCur = 1.0;
+    let verdictPulseCur = 1.0;
+    let verdictSwayCur = 0.85;
     let rafId = 0;
     let lastRender = 0;
-    const minFrameMs = qualityTier === 'eco' ? 33.3 : 16.0;
+    // Unlock native 120Hz ProMotion / 144Hz VSync cadence for balanced & ultra tiers (zero skipped frames on MacBook Pro!)
+    const minFrameMs = qualityTier === 'eco' ? 31.5 : 0;
     const startTs = performance.now();
 
     const renderFrame = (t: number, dt: number) => {
@@ -1490,6 +1506,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           syncCoverVisuals(curCover, curTitle, curArtist, curAccent, true);
         } else {
           computeFormationTargets(activePreset, count, targetPos, targetCol, curAccent);
+          colorLerpActive = true;
+          if (accentChanged) {
+            // Immediate visual response when user changes theme accent (full snap in still mode, 65% instant jump + silky settle otherwise)
+            const snapFactor = qualityTier === 'still' ? 1.0 : 0.65;
+            for (let ci = 0; ci < count * 3; ci++) {
+              curCol[ci] += (targetCol[ci] - curCol[ci]) * snapFactor;
+            }
+            (mainGeo.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+            if (qualityTier === 'still') colorLerpActive = false;
+          }
           syncCoverVisuals(curCover, curTitle, curArtist, curAccent, false);
         }
         if (activePreset === 'lyric_dissolve') {
@@ -1530,25 +1556,56 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       const rawAudio = sampleAudioMetrics();
       const beatFx = beatClockPublisher.sample(activeClock);
-      const acousticEnergy = storeState.currentAcoustic?.energy ?? 0.45;
-      const acousticTempoMul = storeState.currentAcoustic?.bpm
-        ? Math.max(0.84, Math.min(1.16, storeState.currentAcoustic.bpm / 104))
+      const verdict = storeState.currentRhythmVerdict;
+      const acousticEnergy = verdict?.energyUsed ?? storeState.currentAcoustic?.energy ?? 0.45;
+      const rhythmAdaptiveOn = storeState.settings.visual.rhythmEmotionMotionEnabled !== false;
+      const targetVerdictPace = rhythmAdaptiveOn && verdict ? verdict.motionScale : 1.0;
+      const targetVerdictPulse = rhythmAdaptiveOn && verdict ? verdict.pulseScale : 1.0;
+      const targetVerdictSway = rhythmAdaptiveOn && verdict ? verdict.swayScale : 0.85;
+      const verdictLerp = Math.min(1, dt * 1.4);
+      verdictPaceCur += (targetVerdictPace - verdictPaceCur) * verdictLerp;
+      verdictPulseCur += (targetVerdictPulse - verdictPulseCur) * verdictLerp;
+      verdictSwayCur += (targetVerdictSway - verdictSwayCur) * verdictLerp;
+
+      const resolvedBpm = verdict?.bpmUsed ?? storeState.currentBeatGrid?.bpm ?? storeState.currentAcoustic?.bpm ?? 96;
+      const tempoHz = rhythmAdaptiveOn ? Math.max(0.9, Math.min(2.8, resolvedBpm / 60)) : 1.4;
+      const acousticTempoMul = rhythmAdaptiveOn
+        ? Math.max(0.68, Math.min(1.42, resolvedBpm / 98))
         : 1.0;
       const playingFactor = storeState.playing ? 1.0 : 0.22;
       const calm = PARTICLE_AUDIO_CALM_PROFILE;
-      // Gentle, serene breathing envelope (v2.3.0): avoids aggressive beat-jumping / strobe fatigue
-      const chorusLift = chorusEnergy * calm.chorusGain * intensityScale;
+      // Smooth real-time musical phrase arousal (~1.6s musical EMA) layered cleanly over the pre-play rhythm & emotion verdict!
+      const instantArousal = Math.min(
+        1,
+        rawAudio.energy * 0.62 +
+          rawAudio.bass * 0.36 +
+          beatFx.beatPulse * 0.24 +
+          beatFx.drumPulse * 0.18 +
+          chorusEnergy * 0.28
+      );
+      const targetArousal = storeState.playing ? instantArousal : 0.15;
+      liveEmotionArousal += (targetArousal - liveEmotionArousal) * Math.min(1, dt * 1.15);
+      const liveEmotionPaceMul = rhythmAdaptiveOn
+        ? (0.76 + liveEmotionArousal * 0.48) * verdictPaceCur
+        : 1.0;
+      const liveEmotionPulseMul = rhythmAdaptiveOn
+        ? (0.76 + liveEmotionArousal * 0.44) * verdictPulseCur
+        : 1.0;
+
+      // Gentle, serene breathing envelope modulated by pre-play rhythm verdict + live phrase arousal
+      const chorusLift = chorusEnergy * calm.chorusGain * intensityScale * liveEmotionPulseMul;
       const beatLift =
         (beatFx.beatPulse * calm.beatGain + beatFx.downbeatPulse * 0.05 + beatFx.drumPulse * 0.035) *
-        intensityScale;
-      const targetBass = Math.min(calm.maxBass, rawAudio.bass * calm.bassGain * intensityScale + chorusLift + beatLift);
+        intensityScale *
+        liveEmotionPulseMul;
+      const targetBass = Math.min(calm.maxBass * 1.18, rawAudio.bass * calm.bassGain * intensityScale * liveEmotionPulseMul + chorusLift + beatLift);
       const targetMid = Math.min(
-        calm.maxBass,
-        rawAudio.mid * calm.midGain * intensityScale + chorusLift * 0.45 + beatFx.drumPulse * 0.04
+        calm.maxBass * 1.15,
+        rawAudio.mid * calm.midGain * intensityScale * liveEmotionPulseMul + chorusLift * 0.45 + beatFx.drumPulse * 0.04
       );
       const targetEnergy = Math.min(
-        0.65,
-        (rawAudio.energy * calm.energyGain + acousticEnergy * 0.16 * playingFactor) * intensityScale +
+        0.78,
+        (rawAudio.energy * calm.energyGain + acousticEnergy * 0.16 * playingFactor) * intensityScale * liveEmotionPulseMul +
           chorusLift * 0.42 +
           beatLift * 0.3
       );
@@ -1563,12 +1620,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         mid: smoothMid,
         energy: smoothEnergy,
       };
-      // Calm, velvety orbital drift (mildly breathes with tempo & chorus, never surges wildly)
+      // Musical orbital drift & BPM-locked shader wave phase driven directly by pre-play rhythm & emotion analysis
       flowPhase +=
         dt *
         mot *
         acousticTempoMul *
-        (0.72 + smoothEnergy * 0.2 + smoothBass * calm.flowBassBoost + chorusEnergy * 0.12);
+        liveEmotionPaceMul *
+        (0.68 + smoothEnergy * 0.22 + smoothBass * calm.flowBassBoost + chorusEnergy * 0.16);
+      rhythmPhase += dt * tempoHz * Math.PI * 0.46 * (storeState.playing ? 1.0 : 0.32) * Math.max(0.35, speedScale);
 
       // ZERO hover parallax! Smoothly eases ONLY to user's deliberate drag/wheel targets!
       state.pCurYaw += (state.pTargetYaw - state.pCurYaw) * 0.085;
@@ -1579,8 +1638,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       particleGroup.rotation.x = state.pCurPitch;
       particleGroup.position.z = state.pCurZ;
 
-      bgPoints.rotation.y = state.pCurYaw * 0.25 + flowPhase * 0.0036;
-      bgPoints.rotation.x = state.pCurPitch * 0.2 + Math.sin(t * 0.22) * (0.006 + smoothEnergy * 0.007);
+      bgPoints.rotation.y = state.pCurYaw * 0.25 + flowPhase * 0.0032;
+      bgPoints.rotation.x = state.pCurPitch * 0.2 + Math.sin(t * 0.22) * (0.005 + smoothEnergy * 0.006);
 
       const lyricPanEase = state.draggingTarget === 'lyrics' ? 0.28 : 0.14;
       state.lCurX += (state.lTargetX - state.lCurX) * lyricPanEase;
@@ -1601,6 +1660,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       }
 
       sharedUniforms.uTime.value = t;
+      sharedUniforms.uRhythmPhase.value = rhythmPhase;
+      sharedUniforms.uSwayAmp.value = Math.max(0.38, Math.min(1.45, verdictSwayCur * intensityScale));
+      sharedUniforms.uOverlayDim.value = isTransBg ? 1.0 : 0.0;
       sharedUniforms.uBass.value = audio.bass;
       sharedUniforms.uEnergy.value = audio.energy;
       coverReliefUniforms.uMid.value = audio.mid;
@@ -1656,7 +1718,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           audio.energy * 0.018 +
           chorusEnergy * 0.014 +
           Math.sin(t * 0.42 * mot) * 0.008;
-        const swayAmp = 0.018 + audio.energy * 0.036 + audio.mid * 0.03;
+        const swayAmp = (0.012 + audio.energy * 0.024 + audio.mid * 0.02) * verdictSwayCur;
         const pCorona = count * 0.36;
         const pTrail = count * 0.78;
         const pPlanet = count * 0.92;
@@ -1664,6 +1726,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         const planetCx = Math.cos(planetAng) * 1.25;
         const planetCy = Math.sin(planetAng * 1.3) * 0.45;
         const planetCz = -2.0 + Math.sin(planetAng) * 1.15;
+        let maxColorDelta = 0;
 
         for (let i = 0; i < count; i++) {
           const i3 = i * 3;
@@ -1758,12 +1821,24 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           curPos[i3 + 1] += velPos[i3 + 1];
           curPos[i3 + 2] += velPos[i3 + 2];
 
-          curCol[i3] += (targetCol[i3] - curCol[i3]) * 0.075;
-          curCol[i3 + 1] += (targetCol[i3 + 1] - curCol[i3 + 1]) * 0.075;
-          curCol[i3 + 2] += (targetCol[i3 + 2] - curCol[i3 + 2]) * 0.075;
+          if (colorLerpActive) {
+            const dr = targetCol[i3] - curCol[i3];
+            const dg = targetCol[i3 + 1] - curCol[i3 + 1];
+            const db = targetCol[i3 + 2] - curCol[i3 + 2];
+            curCol[i3] += dr * 0.085;
+            curCol[i3 + 1] += dg * 0.085;
+            curCol[i3 + 2] += db * 0.085;
+            const d = Math.abs(dr) + Math.abs(dg) + Math.abs(db);
+            if (d > maxColorDelta) maxColorDelta = d;
+          }
         }
         posAttr.needsUpdate = true;
-        colAttr.needsUpdate = true;
+        if (colorLerpActive) {
+          colAttr.needsUpdate = true;
+          if (maxColorDelta < 0.002) {
+            colorLerpActive = false;
+          }
+        }
       }
 
       ring1.rotation.z = t * (isOrbitRing ? 0.065 : 0.018) * mot;
@@ -1858,6 +1933,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           (customLyrics ? 0 : settings.visual.lyricOffsetMs + trackLyricOffsetMs);
         const effectiveMs = positionSec * 1000 - offsetTotal;
         const effectiveLyricSize = Math.round(settings.visual.lyricSize * fontScale);
+        const lyricFontId = settings.visual.lyricFontFamily || 'system_sans';
+        const lyricFontCss = resolveLyricFontCss(lyricFontId);
         const lines = rawLines;
 
         let activeIdx = -1;
@@ -1967,8 +2044,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         );
 
         state.hoveredSlotIdx = -1;
-        state.hoveringLyricZone = false;
-        if (state.pointerInside && !state.draggingTarget) {
+        if (!state.pointerInside || state.draggingTarget) {
+          state.hoveringLyricZone = false;
+        } else if (pointerDirty) {
+          // Only invoke Three.js Raycaster when pointer actually moved (saves 60-144Hz wasted raycasts!)
+          pointerDirty = false;
           state.hoveringLyricZone = hitTestLyrics();
         }
         const nextCursor = state.draggingTarget
@@ -2000,7 +2080,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           const pvEyebrow = currentTrack
             ? `${counter}   ·   ${currentTrack.title.slice(0, 22)}   —   ${currentTrack.artist.slice(0, 18)}`
             : `${counter}   ·   AURUNE SOUNDSTAGE`;
-          const edKey = `${curTrackId}|${activeIdx}|${pvText}|${pvTrans}|${settings.visual.lyricSize}|${curAccent}`;
+          const edKey = `${curTrackId}|${activeIdx}|${pvText}|${pvTrans}|${settings.visual.lyricSize}|${lyricFontId}|${curAccent}`;
           if (edKey !== lastEditorialKey) {
             lastEditorialKey = edKey;
             drawEditorialPvCanvas(editorialPvCtx, editorialPvCanvas, {
@@ -2009,6 +2089,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               eyebrow: pvEyebrow,
               lyricSize: settings.visual.lyricSize,
               accentHex: curAccent,
+              fontFamilyCss: lyricFontId === 'system_sans' ? undefined : lyricFontCss,
             });
             editorialPvTex.needsUpdate = true;
           }
@@ -2191,7 +2272,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             const focusSmooth = u * u * u * (u * (u * 6 - 15) + 10);
 
             const isHovered = state.hoveredSlotIdx === slotIdx;
-            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
+            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${lyricFontId}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
 
             if (slot.renderedKey !== key) {
               slot.renderedKey = key;
@@ -2208,6 +2289,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 showTranslation: settings.visual.showTranslation,
                 showRomaji: settings.visual.showRomaji,
                 accentHex: curAccent,
+                fontFamilyCss: lyricFontCss,
                 continuousMode: true,
                 maxTextRatio,
               });
@@ -2417,8 +2499,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           slot.currentY += (targetY - slot.currentY) * 0.17;
           slot.currentZ += (targetZ - slot.currentZ) * 0.16;
-          slot.currentScale += (targetScale - slot.currentScale) * 0.18;
-          slot.currentOpacity += (targetOpacity - slot.currentOpacity) * 0.16;
+          const scaleAlpha = 1 - Math.exp(-12.0 * dt);
+          const opacityAlpha = 1 - Math.exp(-10.5 * dt);
+          slot.currentScale += (targetScale - slot.currentScale) * scaleAlpha;
+          slot.currentOpacity += (targetOpacity - slot.currentOpacity) * opacityAlpha;
 
           const activePitchKick = isActive ? lineShiftDir * (1 - easeOut) * 0.24 : 0;
           const astroArcX = showAstrolabeStage ? -Math.pow(absD, 1.32) * 0.28 : 0;
@@ -2504,18 +2588,18 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       if (propsRef.current.surface === 'video_export') return;
       if (qualityTier === 'still' && lastRender > 0) {
         const stNow = usePlayerStore.getState();
-        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}`;
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}|${propsRef.current.themeAccent}`;
         if (sig === lastStillSig) return;
         lastStillSig = sig;
         renderFrame((now - startTs) / 1000, 0.016);
         return;
       }
-      if (now - lastRender < minFrameMs) return;
-      const dt = Math.min(0.05, Math.max(0.008, (now - (lastRender || now)) / 1000));
+      if (minFrameMs > 0 && now - lastRender < minFrameMs) return;
+      const dt = Math.min(0.05, Math.max(0.001, (now - (lastRender || now)) / 1000));
       lastRender = now;
       if (qualityTier === 'still') {
         const stNow = usePlayerStore.getState();
-        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}`;
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}|${propsRef.current.themeAccent}`;
       }
       renderFrame((now - startTs) / 1000, dt);
     };

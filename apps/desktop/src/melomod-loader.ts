@@ -1,150 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  BUILTIN_STAGE_MODE_IDS,
-  type BuiltinStageModeId,
+  isAllowedModNetworkUrl,
+  isZipMagic,
+  MAX_AURUNEMOD_ARCHIVE_BYTES,
+  MAX_MOD_KV_TOTAL_BYTES,
+  MAX_MOD_SCRIPT_BYTES,
+  parseAuruneModArchive,
+  validateAuruneModManifest,
+  type AuruneModValidationResult,
+  type MeloModCapabilityId,
   type MeloModItem,
   type MeloModManifest,
-  type StageModeTuning,
+  type ModBundlePayload,
+  type ModInspectResult,
 } from '@meloharbor/shared';
 
-const BUILTIN_ID_SET = new Set<string>(BUILTIN_STAGE_MODE_IDS);
-const VALID_MOD_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
-const VALID_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
-const FORBIDDEN_SNIPPET_RE =
-  /(<script|javascript:|expression\s*\(|url\s*\(|@import|eval\s*\(|new\s+function|__proto__|constructor|prototype|document\.|window\.)/i;
-const SAFE_CSS_VALUE_RE = /^(#[0-9a-fA-F]{3,8}|[0-9.]+(px|rem|em|%|s|ms)?|rgba?\(\s*[0-9.,\s]+\)|[a-zA-Z0-9,\s.-]{1,40})$/;
+export type MeloModValidationResult = AuruneModValidationResult;
 
-export interface MeloModValidationResult {
-  valid: boolean;
-  manifest?: MeloModManifest;
-  error?: string;
+const SAFE_MOD_ID_RE = /^[a-z0-9][a-z0-9_-]{1,39}$/;
+
+function isSafeModId(modId: string): boolean {
+  return typeof modId === 'string' && SAFE_MOD_ID_RE.test(modId);
 }
 
 /**
- * E8.4 Strict Declarative MeloMod Manifest Validator (Clean-Room Sandbox).
- * Allows ONLY declarative visual tokens, stage preset tuning, and CSS custom properties.
- * Rejects arbitrary JavaScript, CSS url()/expression(), script tags, or prototype pollution.
+ * Unified v1 + v2 Aurune Mod Manifest Validator (re-exported for full backward compatibility).
  */
 export function validateMeloModManifest(raw: unknown): MeloModValidationResult {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    return { valid: false, error: 'melomod.json 必须是有效的 JSON 对象' };
-  }
-
-  const serialized = JSON.stringify(raw);
-  if (serialized.length > 64 * 1024) {
-    return { valid: false, error: 'melomod.json 体积超过 64 KB 安全上限' };
-  }
-  if (FORBIDDEN_SNIPPET_RE.test(serialized)) {
-    return { valid: false, error: '安全沙箱拦截：检测到禁止的脚本、原型链或外链注入字段' };
-  }
-
-  const obj = raw as Record<string, unknown>;
-  if (obj.schemaVersion !== 1) {
-    return { valid: false, error: '不支持的 schemaVersion（当前仅支持 1）' };
-  }
-
-  const id = String(obj.id || '').trim().toLowerCase();
-  if (!VALID_MOD_ID_RE.test(id)) {
-    return { valid: false, error: 'id 格式非法（仅允许 2-40 位小写字母/数字/连字符/下划线）' };
-  }
-  if (BUILTIN_ID_SET.has(id)) {
-    return { valid: false, error: `id "${id}" 与内置舞台保留名冲突` };
-  }
-
-  const name = String(obj.name || '').trim().slice(0, 48);
-  const version = String(obj.version || '1.0.0').trim().slice(0, 24);
-  const author = String(obj.author || 'Anonymous').trim().slice(0, 48);
-  if (!name) {
-    return { valid: false, error: '缺少主题包名称 (name)' };
-  }
-
-  const description = obj.description ? String(obj.description).trim().slice(0, 160) : undefined;
-  const badgeText = obj.badgeText ? String(obj.badgeText).trim().slice(0, 12) : 'MOD';
-
-  const baseEngineRaw = obj.baseEngine;
-  const baseEngine: MeloModManifest['baseEngine'] =
-    baseEngineRaw === 'canvas2d' || baseEngineRaw === 'dom_editorial' || baseEngineRaw === 'three_spatial'
-      ? baseEngineRaw
-      : 'three_spatial';
-
-  let baseStageMode: BuiltinStageModeId = 'nebula_vortex';
-  if (obj.baseStageMode !== undefined) {
-    const candidate = String(obj.baseStageMode);
-    if (!BUILTIN_ID_SET.has(candidate)) {
-      return { valid: false, error: `无效的 baseStageMode: ${candidate}` };
-    }
-    baseStageMode = candidate as BuiltinStageModeId;
-  }
-
-  let accentColor: string | undefined;
-  if (obj.accentColor !== undefined && obj.accentColor !== '') {
-    const hex = String(obj.accentColor).trim();
-    if (!VALID_HEX_COLOR_RE.test(hex)) {
-      return { valid: false, error: 'accentColor 必须为 6 位十六进制色值（如 #e6c37a）' };
-    }
-    accentColor = hex;
-  }
-
-  const cssVariables: Record<string, string> = {};
-  if (obj.cssVariables && typeof obj.cssVariables === 'object' && !Array.isArray(obj.cssVariables)) {
-    const entries = Object.entries(obj.cssVariables as Record<string, unknown>);
-    if (entries.length > 12) {
-      return { valid: false, error: 'cssVariables 最多允许声明 12 个安全变量' };
-    }
-    for (const [k, v] of entries) {
-      if (!k.startsWith('--mh-')) {
-        return { valid: false, error: `cssVariables 键名必须以 --mh- 开头：${k}` };
-      }
-      const val = String(v ?? '').trim();
-      if (!SAFE_CSS_VALUE_RE.test(val)) {
-        return { valid: false, error: `cssVariables "${k}" 的值未通过安全校验` };
-      }
-      cssVariables[k] = val;
-    }
-  }
-
-  const modeTuning: Partial<StageModeTuning> = {};
-  if (obj.modeTuning && typeof obj.modeTuning === 'object' && !Array.isArray(obj.modeTuning)) {
-    const t = obj.modeTuning as Record<string, unknown>;
-    const clampNum = (v: unknown, min: number, max: number): number | undefined => {
-      if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
-      return Math.max(min, Math.min(max, v));
-    };
-    const intensity = clampNum(t.intensity, 0, 2.0);
-    if (intensity !== undefined) modeTuning.intensity = intensity;
-    const density = clampNum(t.density, 0, 2.0);
-    if (density !== undefined) modeTuning.density = density;
-    const glow = clampNum(t.glow, 0, 2.0);
-    if (glow !== undefined) modeTuning.glow = glow;
-    const speed = clampNum(t.speed, 0, 2.0);
-    if (speed !== undefined) modeTuning.speed = speed;
-    const blur = clampNum(t.blur, 0, 2.0);
-    if (blur !== undefined) modeTuning.blur = blur;
-    const fontScale = clampNum(t.fontScale, 0.6, 2.0);
-    if (fontScale !== undefined) modeTuning.fontScale = fontScale;
-  }
-
-  return {
-    valid: true,
-    manifest: {
-      schemaVersion: 1,
-      id,
-      name,
-      version,
-      author,
-      description,
-      baseEngine,
-      baseStageMode,
-      accentColor,
-      cssVariables: Object.keys(cssVariables).length > 0 ? cssVariables : undefined,
-      modeTuning: Object.keys(modeTuning).length > 0 ? modeTuning : undefined,
-      badgeText,
-    },
-  };
+  return validateAuruneModManifest(raw);
 }
 
 interface StoredModRegistry {
@@ -174,6 +60,12 @@ export class MeloModManager {
       for (const item of Array.isArray(parsed.mods) ? parsed.mods : []) {
         const check = validateMeloModManifest(item?.manifest);
         if (check.valid && check.manifest) {
+          const scriptPath = path.join(this.modsDir, `${check.manifest.id}.entry.js`);
+          const hasScript = Boolean(
+            item.hasScript ||
+              check.manifest.inlineScript ||
+              (check.manifest.entry && fs.existsSync(scriptPath))
+          );
           validMods.push({
             id: check.manifest.id,
             manifest: check.manifest,
@@ -182,6 +74,15 @@ export class MeloModManager {
             sourceFileName: String(item.sourceFileName || `${check.manifest.id}.melomod.json`),
             stageModeId: `mod:${check.manifest.id}`,
             validationError: null,
+            runtimeFormat:
+              item.runtimeFormat ??
+              (check.manifest.schemaVersion === 2
+                ? hasScript && check.manifest.entry
+                  ? 'archive_v2'
+                  : 'json_v2'
+                : 'json_v1'),
+            hasScript,
+            grantedPermissions: item.grantedPermissions ?? check.manifest.permissions ?? [],
           });
         }
       }
@@ -215,6 +116,116 @@ export class MeloModManager {
     return reg.mods.filter((m) => m.enabled);
   }
 
+  public hasActiveCapability(capability: MeloModCapabilityId): boolean {
+    const active = this.getActiveMods();
+    return active.some((m) => {
+      const caps = m.manifest.capabilities;
+      if (Array.isArray(caps) && caps.length > 0) {
+        return caps.includes(capability);
+      }
+      return capability === 'stage_theme' && m.manifest.kind !== 'feature_mod';
+    });
+  }
+
+  /**
+   * Parses and validates a `.melomod.json` OR `.aurunemod` archive file without installing it,
+   * returning manifest + permissions + domain whitelist for user consent confirmation.
+   */
+  public async inspectFile(filePath: string): Promise<ModInspectResult & { scriptCode?: string | null }> {
+    if (!filePath || !fs.existsSync(filePath)) {
+      return { ok: false, error: '找不到指定的 Mod 文件' };
+    }
+    const stat = fs.statSync(filePath);
+    if (stat.size > MAX_AURUNEMOD_ARCHIVE_BYTES) {
+      return { ok: false, error: 'Mod 文件体积超过 4 MB 安全上限' };
+    }
+    const rawBuf = fs.readFileSync(filePath);
+    const bytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
+    const fileName = path.basename(filePath);
+
+    if (isZipMagic(bytes) || fileName.toLowerCase().endsWith('.aurunemod')) {
+      const parsed = await parseAuruneModArchive(bytes);
+      if (!parsed.ok || !parsed.files) {
+        return { ok: false, error: parsed.error || '无法解析 .aurunemod 归档包' };
+      }
+      const manifestBytes = parsed.files['manifest.json'];
+      if (!manifestBytes) {
+        return { ok: false, error: '.aurunemod 归档包根目录缺少 manifest.json' };
+      }
+      let manifestRaw: unknown;
+      try {
+        manifestRaw = JSON.parse(new TextDecoder('utf-8').decode(manifestBytes));
+      } catch {
+        return { ok: false, error: 'manifest.json 不是合法的 UTF-8 JSON' };
+      }
+      const check = validateMeloModManifest(manifestRaw);
+      if (!check.valid || !check.manifest) {
+        return { ok: false, error: check.error || 'manifest.json 校验失败' };
+      }
+      let scriptCode: string | null = check.manifest.inlineScript ?? null;
+      if (check.manifest.entry) {
+        const entryBytes = parsed.files[check.manifest.entry];
+        if (!entryBytes) {
+          return { ok: false, error: `归档包缺少声明的脚本入口：${check.manifest.entry}` };
+        }
+        if (entryBytes.byteLength > MAX_MOD_SCRIPT_BYTES) {
+          return { ok: false, error: '脚本入口文件超过 512 KB 安全上限' };
+        }
+        scriptCode = new TextDecoder('utf-8').decode(entryBytes);
+      }
+      return {
+        ok: true,
+        filePath,
+        fileName,
+        manifest: check.manifest,
+        runtimeFormat: 'archive_v2',
+        hasScript: Boolean(scriptCode),
+        permissions: check.manifest.permissions ?? [],
+        networkDomains: check.manifest.networkDomains ?? [],
+        categories: check.manifest.categories ?? [],
+        scriptCode,
+      };
+    }
+
+    // Plain JSON `.melomod.json` (v1 or v2)
+    let parsedJson: unknown;
+    try {
+      parsedJson = JSON.parse(rawBuf.toString('utf8'));
+    } catch {
+      return { ok: false, error: '无法解析 JSON：请确认文件为合法 UTF-8 JSON 或 .aurunemod 压缩包' };
+    }
+    const check = validateMeloModManifest(parsedJson);
+    if (!check.valid || !check.manifest) {
+      return { ok: false, error: check.error || '清单校验失败' };
+    }
+    const scriptCode = check.manifest.inlineScript ?? null;
+    return {
+      ok: true,
+      filePath,
+      fileName,
+      manifest: check.manifest,
+      runtimeFormat: check.manifest.schemaVersion === 2 ? 'json_v2' : 'json_v1',
+      hasScript: Boolean(scriptCode),
+      permissions: check.manifest.permissions ?? [],
+      networkDomains: check.manifest.networkDomains ?? [],
+      categories: check.manifest.categories ?? [],
+      scriptCode,
+    };
+  }
+
+  public async importFromFileAsync(filePath: string): Promise<{ ok: boolean; mod?: MeloModItem; error?: string }> {
+    const inspected = await this.inspectFile(filePath);
+    if (!inspected.ok || !inspected.manifest) {
+      return { ok: false, error: inspected.error || 'Mod 校验失败' };
+    }
+    return this.commitInstalledMod(
+      inspected.manifest,
+      inspected.fileName || path.basename(filePath),
+      inspected.runtimeFormat || 'json_v1',
+      inspected.scriptCode ?? null
+    );
+  }
+
   public importFromFile(filePath: string): { ok: boolean; mod?: MeloModItem; error?: string } {
     if (!filePath || !fs.existsSync(filePath)) {
       return { ok: false, error: '找不到指定的 melomod.json 文件' };
@@ -237,27 +248,174 @@ export class MeloModManager {
       return { ok: false, error: check.error || '清单校验失败' };
     }
     const manifest = check.manifest;
+    const format = manifest.schemaVersion === 2 ? 'json_v2' : 'json_v1';
+    return this.commitInstalledMod(manifest, sourceFileName, format, manifest.inlineScript ?? null);
+  }
+
+  private commitInstalledMod(
+    manifest: MeloModManifest,
+    sourceFileName: string,
+    runtimeFormat: 'json_v1' | 'json_v2' | 'archive_v2',
+    scriptCode: string | null
+  ): { ok: boolean; mod?: MeloModItem; error?: string } {
     const reg = this.readRegistry();
+    // Strip inlineScript from registry copy so registry.json stays lightweight; persist script separately
+    const manifestForStore: MeloModManifest = scriptCode
+      ? { ...manifest, inlineScript: undefined }
+      : manifest;
+
     const item: MeloModItem = {
       id: manifest.id,
-      manifest,
+      manifest: manifestForStore,
       enabled: !reg.safeMode,
       installedAt: new Date().toISOString(),
       sourceFileName,
       stageModeId: `mod:${manifest.id}`,
       validationError: null,
+      runtimeFormat,
+      hasScript: Boolean(scriptCode),
+      grantedPermissions: manifest.permissions ?? [],
     };
 
     fs.mkdirSync(this.modsDir, { recursive: true });
     fs.writeFileSync(
       path.join(this.modsDir, `${manifest.id}.melomod.json`),
-      JSON.stringify(manifest, null, 2),
+      JSON.stringify(manifestForStore, null, 2),
       'utf8'
     );
+    const scriptFile = path.join(this.modsDir, `${manifest.id}.entry.js`);
+    if (scriptCode) {
+      fs.writeFileSync(scriptFile, scriptCode, 'utf8');
+    } else if (fs.existsSync(scriptFile)) {
+      fs.unlinkSync(scriptFile);
+    }
 
     const others = reg.mods.filter((m) => m.id !== manifest.id);
     this.writeRegistry({ safeMode: reg.safeMode, mods: [item, ...others] });
     return { ok: true, mod: item };
+  }
+
+  public getBundle(modId: string): ModBundlePayload {
+    if (!isSafeModId(modId)) {
+      return { ok: false, modId: String(modId || ''), error: '安全拦截：非法的 Mod ID' };
+    }
+    const reg = this.readRegistry();
+    if (reg.safeMode) {
+      return { ok: false, modId, error: '安全模式已启用，已暂停加载 Mod 脚本' };
+    }
+    const mod = reg.mods.find((m) => m.id === modId);
+    if (!mod) return { ok: false, modId, error: 'Mod 不存在' };
+    if (!mod.enabled) return { ok: false, modId, error: 'Mod 未启用' };
+
+    const scriptFile = path.join(this.modsDir, `${modId}.entry.js`);
+    let scriptCode: string | null = mod.manifest.inlineScript ?? null;
+    if (!scriptCode && fs.existsSync(scriptFile)) {
+      scriptCode = fs.readFileSync(scriptFile, 'utf8');
+    }
+    return {
+      ok: true,
+      modId,
+      manifest: mod.manifest,
+      scriptCode,
+    };
+  }
+
+  public updateConfig(
+    modId: string,
+    patch: Record<string, string | number | boolean>
+  ): { ok: boolean; mod?: MeloModItem; error?: string } {
+    const reg = this.readRegistry();
+    let updatedMod: MeloModItem | undefined;
+    const nextMods = reg.mods.map((m) => {
+      if (m.id !== modId) return m;
+      const mergedConfig: Record<string, string | number | boolean> = {
+        ...(m.manifest.config ?? {}),
+      };
+      for (const [k, v] of Object.entries(patch || {})) {
+        if (!/^[a-zA-Z0-9_.-]{1,40}$/.test(k)) continue;
+        if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+          mergedConfig[k] = v;
+        } else if (typeof v === 'string') {
+          mergedConfig[k] = v.slice(0, 160);
+        }
+      }
+      updatedMod = {
+        ...m,
+        manifest: {
+          ...m.manifest,
+          config: mergedConfig,
+        },
+      };
+      return updatedMod;
+    });
+    if (!updatedMod) return { ok: false, error: '找不到指定的 Mod' };
+    this.writeRegistry({ safeMode: reg.safeMode, mods: nextMods });
+    return { ok: true, mod: updatedMod };
+  }
+
+  public validateNetFetch(modId: string, url: string): { allowed: boolean; normalizedUrl?: string; reason?: string } {
+    const reg = this.readRegistry();
+    if (reg.safeMode) return { allowed: false, reason: '安全模式已启用' };
+    const mod = reg.mods.find((m) => m.id === modId && m.enabled);
+    if (!mod) return { allowed: false, reason: 'Mod 不存在或未启用' };
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('net:https')) {
+      return { allowed: false, reason: '该 Mod 未获批 net:https 权限' };
+    }
+    return isAllowedModNetworkUrl(url, mod.manifest.networkDomains);
+  }
+
+  private getKvPath(modId: string): string {
+    return path.join(this.modsDir, `${modId}.kv.json`);
+  }
+
+  public storageGet(modId: string, key: string): unknown {
+    if (!isSafeModId(modId)) return null;
+    const kvPath = this.getKvPath(modId);
+    if (!fs.existsSync(kvPath)) return null;
+    try {
+      const store = JSON.parse(fs.readFileSync(kvPath, 'utf8')) as Record<string, unknown>;
+      return key in store ? store[key] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  public storageSet(modId: string, key: string, value: unknown): { ok: boolean; error?: string } {
+    if (!isSafeModId(modId)) return { ok: false, error: '安全拦截：非法的 Mod ID' };
+    const reg = this.readRegistry();
+    const mod = reg.mods.find((m) => m.id === modId);
+    if (!mod) return { ok: false, error: 'Mod 不存在' };
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('storage:kv')) {
+      return { ok: false, error: '该 Mod 未获批 storage:kv 权限' };
+    }
+    if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(key)) {
+      return { ok: false, error: 'KV 键名格式非法' };
+    }
+    const kvPath = this.getKvPath(modId);
+    let store: Record<string, unknown> = {};
+    if (fs.existsSync(kvPath)) {
+      try {
+        store = JSON.parse(fs.readFileSync(kvPath, 'utf8')) as Record<string, unknown>;
+      } catch {
+        store = {};
+      }
+    }
+    if (value === undefined || value === null) {
+      delete store[key];
+    } else {
+      store[key] = value;
+    }
+    const serialized = JSON.stringify(store);
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_MOD_KV_TOTAL_BYTES) {
+      return { ok: false, error: 'Mod 隔离存储超过 2 MB 安全上限' };
+    }
+    fs.mkdirSync(this.modsDir, { recursive: true });
+    const tmp = `${kvPath}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, serialized, 'utf8');
+    fs.renameSync(tmp, kvPath);
+    return { ok: true };
   }
 
   public setEnabled(modId: string, enabled: boolean): { safeMode: boolean; mods: MeloModItem[] } {
@@ -268,13 +426,16 @@ export class MeloModManager {
   }
 
   public remove(modId: string): { safeMode: boolean; mods: MeloModItem[] } {
+    if (!isSafeModId(modId)) return this.list();
     const reg = this.readRegistry();
     const updated = reg.mods.filter((m) => m.id !== modId);
-    const modFile = path.join(this.modsDir, `${modId}.melomod.json`);
-    try {
-      if (fs.existsSync(modFile)) fs.unlinkSync(modFile);
-    } catch {
-      // non-fatal
+    for (const suffix of ['.melomod.json', '.entry.js', '.kv.json']) {
+      try {
+        const p = path.join(this.modsDir, `${modId}${suffix}`);
+        if (fs.existsSync(p)) fs.unlinkSync(p);
+      } catch {
+        // ignore
+      }
     }
     this.writeRegistry({ safeMode: reg.safeMode, mods: updated });
     return { safeMode: reg.safeMode, mods: updated };
@@ -282,8 +443,8 @@ export class MeloModManager {
 
   public setSafeMode(safeMode: boolean): { safeMode: boolean; mods: MeloModItem[] } {
     const reg = this.readRegistry();
-    const effective = this.envForcedSafeMode ? true : Boolean(safeMode);
-    this.writeRegistry({ safeMode: effective, mods: reg.mods });
-    return { safeMode: effective, mods: reg.mods };
+    const nextSafe = this.envForcedSafeMode || Boolean(safeMode);
+    this.writeRegistry({ safeMode: nextSafe, mods: reg.mods });
+    return { safeMode: nextSafe, mods: reg.mods };
   }
 }

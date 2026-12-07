@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import {
   computeBinauralStemPositions,
@@ -26,6 +25,9 @@ export class BinauralSpatialEngine {
   private readonly wetGain: GainNode;
   private readonly panners: Record<SpatialStemKey, PannerNode>;
   private readonly bandGains: Record<SpatialStemKey, GainNode>;
+  private readonly bandFilters: BiquadFilterNode[];
+  private wetConnected = false;
+  private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   private config: BinauralSpatialConfig = {
     enabled: false,
@@ -105,25 +107,63 @@ export class BinauralSpatialEngine {
       ['bass', bassFilter],
       ['other', otherFilter],
     ];
+    this.bandFilters = pairs.map(([, f]) => f);
 
     for (const [key, filter] of pairs) {
-      this.input.connect(filter);
       filter.connect(this.bandGains[key]);
       this.bandGains[key].connect(this.panners[key]);
       this.panners[key].connect(this.wetGain);
     }
 
-    this.wetGain.connect(this.output);
+    // Do NOT connect input/output of 4x HRTF PannerNodes until enabled (true 0% pull-graph CPU when idle!)
     this.applyPositions();
+  }
+
+  private setWetGraphConnected(connect: boolean): void {
+    if (this.disconnectTimer) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = null;
+    }
+    if (connect) {
+      if (!this.wetConnected) {
+        for (const f of this.bandFilters) {
+          this.input.connect(f);
+        }
+        this.wetGain.connect(this.output);
+        this.wetConnected = true;
+      }
+      return;
+    }
+    if (this.wetConnected) {
+      this.disconnectTimer = setTimeout(() => {
+        this.disconnectTimer = null;
+        if (this.config.enabled && this.config.preset !== 'off') return;
+        for (const f of this.bandFilters) {
+          try {
+            this.input.disconnect(f);
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          this.wetGain.disconnect(this.output);
+        } catch {
+          // ignore
+        }
+        this.wetConnected = false;
+      }, 220);
+    }
   }
 
   updateConfig(next: BinauralSpatialConfig, hifiBypass = false): void {
     this.config = { ...this.config, ...next };
     const active = this.config.enabled && this.config.preset !== 'off' && !hifiBypass;
+    if (active) this.setWetGraphConnected(true);
     const now = this.ctx.currentTime;
     this.bypassGain.gain.setTargetAtTime(active ? 0.0 : 1.0, now, 0.045);
     this.wetGain.gain.setTargetAtTime(active ? 1.0 : 0.0, now, 0.045);
-    this.applyPositions();
+    if (!active) this.setWetGraphConnected(false);
+    else this.applyPositions();
   }
 
   setChorusEnergy(energy: number): void {
