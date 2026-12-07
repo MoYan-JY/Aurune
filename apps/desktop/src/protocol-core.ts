@@ -3,8 +3,10 @@
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
+import { SUPPORTED_AUDIO_EXTENSIONS } from '@meloharbor/shared';
 
 const MIME_MAP: Record<string, string> = {
   '.flac': 'audio/flac',
@@ -41,18 +43,94 @@ export function isAllowedMediaExtension(filePath: string): boolean {
 
 export interface LocalProtocolPolicy {
   capabilityToken: string;
-  /** Explicit allowlisted files (resolved lowercase paths) */
+  /** Explicit allowlisted files (NFC-normalized; lowercase folded on win32 only) */
   allowedFiles: Set<string>;
-  /** Explicit allowlisted directories (resolved lowercase paths with trailing sep) */
+  /** Explicit allowlisted directories (NFC-normalized with trailing sep; lowercase folded on win32 only) */
   allowedRoots: Set<string>;
+  /** Target platform semantics (defaults to current runtime process.platform) */
+  platform?: NodeJS.Platform;
 }
 
-export function createLocalProtocolPolicy(initialRoots: string[] = []): LocalProtocolPolicy {
+function normalizePolicyPath(inputPath: string, platform: NodeJS.Platform = process.platform): string {
+  const nfc = inputPath.normalize('NFC');
+  return platform === 'win32' ? nfc.toLowerCase() : nfc;
+}
+
+function tryRealpath(targetPath: string): string | null {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Blocks broad system roots and user home directories from ever being added to `allowedRoots`
+ * (SEC-MAC-4: prevents dragging `/`, `~`, `/Users`, `/System`, `/Library`, or `C:\` to expose the whole disk).
+ */
+export function isForbiddenRootDirectory(
+  dirPath: string,
+  options?: { platform?: NodeJS.Platform; homeDir?: string }
+): boolean {
+  const plat = options?.platform ?? process.platform;
+  const raw = String(dirPath ?? '').trim();
+  if (!raw || raw === '~' || raw === '~/' || raw === '~\\') return true;
+
+  const isPosixStyle = plat !== 'win32' || raw.startsWith('/');
+  if (isPosixStyle) {
+    const cleaned = raw.normalize('NFC').replace(/\/+$/, '') || '/';
+    const home = (options?.homeDir ?? os.homedir()).normalize('NFC').replace(/\/+$/, '');
+    const forbiddenPosix = new Set([
+      '/',
+      '/users',
+      '/system',
+      '/library',
+      '/applications',
+      '/volumes',
+      '/private',
+      '/private/var',
+      '/private/etc',
+      '/etc',
+      '/var',
+      '/usr',
+      '/bin',
+      '/sbin',
+      '/opt',
+      '/home',
+      '/root',
+    ]);
+    if (forbiddenPosix.has(cleaned.toLowerCase())) return true;
+    if (home && cleaned === home) return true;
+    // Also reject immediate /Users/<name> home folder root on macOS
+    if (/^\/Users\/[^/]+$/i.test(cleaned)) return true;
+    return false;
+  }
+
+  // Windows root checks
+  const resolved = path.win32.resolve(raw).replace(/[\\/]+$/, '');
+  if (/^[a-zA-Z]:$/.test(resolved)) return true; // Drive root e.g. C:\
+  const lower = resolved.toLowerCase();
+  const winHome = path.win32.resolve(options?.homeDir ?? os.homedir()).replace(/[\\/]+$/, '').toLowerCase();
+  if (lower === winHome) return true;
+  if (
+    /^[a-z]:\\(users|windows|program files|program files \(x86\)|programdata)$/i.test(resolved) ||
+    /^[a-z]:\\users\\[^\\]+$/i.test(resolved)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function createLocalProtocolPolicy(
+  initialRoots: string[] = [],
+  platform: NodeJS.Platform = process.platform
+): LocalProtocolPolicy {
   const token = crypto.randomBytes(24).toString('hex');
   const policy: LocalProtocolPolicy = {
     capabilityToken: token,
     allowedFiles: new Set(),
     allowedRoots: new Set(),
+    platform,
   };
   for (const root of initialRoots) {
     allowRootDirectory(policy, root);
@@ -60,15 +138,110 @@ export function createLocalProtocolPolicy(initialRoots: string[] = []): LocalPro
   return policy;
 }
 
-export function allowLocalFile(policy: LocalProtocolPolicy, filePath: string): void {
-  const resolved = path.resolve(filePath);
-  policy.allowedFiles.add(resolved.toLowerCase());
+function addResolvedFileKey(policy: LocalProtocolPolicy, filePath: string): void {
+  const plat = policy.platform ?? process.platform;
+  const normalized = normalizePolicyPath(filePath, plat);
+  policy.allowedFiles.add(normalized);
 }
 
-export function allowRootDirectory(policy: LocalProtocolPolicy, dirPath: string): void {
+function addResolvedRootKey(policy: LocalProtocolPolicy, dirPath: string): void {
+  const plat = policy.platform ?? process.platform;
+  const sep = plat === 'win32' ? '\\' : '/';
+  const clean = dirPath.endsWith(sep) || dirPath.endsWith(path.sep) ? dirPath : `${dirPath}${path.sep}`;
+  policy.allowedRoots.add(normalizePolicyPath(clean, plat));
+}
+
+export function allowLocalFile(policy: LocalProtocolPolicy, filePath: string): void {
+  if (!filePath || typeof filePath !== 'string') return;
+  const resolved = path.resolve(filePath);
+  addResolvedFileKey(policy, resolved);
+  // Register realpath alongside logical path so macOS symlinks (/tmp -> /private/tmp, /var -> /private/var) never 403
+  const real = tryRealpath(resolved);
+  if (real && real !== resolved) {
+    addResolvedFileKey(policy, real);
+  }
+}
+
+export function allowRootDirectory(policy: LocalProtocolPolicy, dirPath: string): boolean {
+  if (!dirPath || typeof dirPath !== 'string') return false;
+  if (isForbiddenRootDirectory(dirPath, { platform: policy.platform ?? process.platform })) {
+    return false;
+  }
   const resolved = path.resolve(dirPath);
-  const withSep = resolved.endsWith(path.sep) ? resolved : `${resolved}${path.sep}`;
-  policy.allowedRoots.add(withSep.toLowerCase());
+  if (isForbiddenRootDirectory(resolved, { platform: policy.platform ?? process.platform })) {
+    return false;
+  }
+  addResolvedRootKey(policy, resolved);
+  // Sync realpath registration for macOS /var -> /private/var and /tmp -> /private/tmp symlinks
+  const real = tryRealpath(resolved);
+  if (real && real !== resolved && !isForbiddenRootDirectory(real, { platform: policy.platform ?? process.platform })) {
+    addResolvedRootKey(policy, real);
+  }
+  return true;
+}
+
+/**
+ * Main-process-only validator & authorizer for drag-and-drop (`webUtils.getPathForFile`) and `open-file` paths.
+ * Enforces v2.5.1 least-privilege boundary:
+ * - Rejects forbidden system/home roots (`/`, `~`, `/Users`, `/System`, `/Library`, drive roots)
+ * - Authorizes ONLY safe subdirectories or audio files matching SUPPORTED_AUDIO_EXTENSIONS
+ */
+export function authorizeDroppedOrOpenedPaths(
+  policy: LocalProtocolPolicy,
+  rawPaths: string[],
+  options?: { maxItems?: number }
+): { acceptedPaths: string[]; rejectedPaths: string[] } {
+  const maxItems = Math.max(1, Math.min(500, options?.maxItems ?? 200));
+  const acceptedPaths: string[] = [];
+  const rejectedPaths: string[] = [];
+  const seen = new Set<string>();
+  const plat = policy.platform ?? process.platform;
+
+  for (const raw of rawPaths.slice(0, maxItems)) {
+    const trimmed = String(raw ?? '').trim();
+    if (!trimmed || trimmed.includes('\0') || /(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) {
+      rejectedPaths.push(trimmed);
+      continue;
+    }
+    const resolved = path.resolve(trimmed);
+    const key = normalizePolicyPath(resolved, plat);
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    if (!fs.existsSync(resolved)) {
+      rejectedPaths.push(trimmed);
+      continue;
+    }
+    try {
+      const real = fs.realpathSync(resolved);
+      const stat = fs.statSync(real);
+      if (stat.isDirectory()) {
+        if (
+          isForbiddenRootDirectory(resolved, { platform: plat }) ||
+          isForbiddenRootDirectory(real, { platform: plat })
+        ) {
+          rejectedPaths.push(trimmed);
+          continue;
+        }
+        allowRootDirectory(policy, resolved);
+        acceptedPaths.push(resolved);
+      } else if (stat.isFile()) {
+        const ext = path.extname(real).toLowerCase();
+        if (!SUPPORTED_AUDIO_EXTENSIONS.has(ext)) {
+          rejectedPaths.push(trimmed);
+          continue;
+        }
+        allowLocalFile(policy, resolved);
+        acceptedPaths.push(resolved);
+      } else {
+        rejectedPaths.push(trimmed);
+      }
+    } catch {
+      rejectedPaths.push(trimmed);
+    }
+  }
+
+  return { acceptedPaths, rejectedPaths };
 }
 
 export function buildLocalMediaUrl(filePath: string, capabilityToken: string): string {
@@ -88,17 +261,20 @@ export function validateRequestedPath(
   policy: LocalProtocolPolicy,
   rawPath: string
 ): { ok: true; resolvedPath: string } | { ok: false; status: number; reason: string } {
+  const plat = policy.platform ?? process.platform;
   if (!rawPath || rawPath.includes('\0')) {
     return { ok: false, status: 403, reason: 'Invalid or null-byte path' };
   }
-  // Reject explicit traversal segments, Windows UNC/device paths, or NTFS Alternate Data Streams
+  // Reject explicit traversal segments or Windows UNC/device paths
   if (rawPath.startsWith('\\\\') || rawPath.startsWith('//') || /(^|[\\/])\.\.([\\/]|$)/.test(rawPath)) {
     return { ok: false, status: 403, reason: 'Path traversal or UNC path denied' };
   }
-  // Allow single Windows drive colon at index 1 (e.g. C:\...), reject any other ':' (NTFS ADS)
-  const colonIdx = rawPath.indexOf(':', 2);
-  if (colonIdx !== -1 || (rawPath.startsWith(':'))) {
-    return { ok: false, status: 403, reason: 'Alternate data stream or invalid colon denied' };
+  // NTFS Alternate Data Stream colon guard applies strictly on Windows (POSIX Finder allows `:` in filenames)
+  if (plat === 'win32') {
+    const colonIdx = rawPath.indexOf(':', 2);
+    if (colonIdx !== -1 || rawPath.startsWith(':')) {
+      return { ok: false, status: 403, reason: 'Alternate data stream or invalid colon denied' };
+    }
   }
 
   const resolved = path.resolve(rawPath);
@@ -106,16 +282,29 @@ export function validateRequestedPath(
   if (!isAllowedMediaExtension(resolved)) {
     return { ok: false, status: 403, reason: 'File extension not permitted by media protocol' };
   }
-  const lower = resolved.toLowerCase();
+  const normalized = normalizePolicyPath(resolved, plat);
+
+  const isMatched = (candidateKey: string): boolean => {
+    if (policy.allowedFiles.has(candidateKey)) return true;
+    for (const root of policy.allowedRoots) {
+      if (candidateKey.startsWith(root)) return true;
+    }
+    return false;
+  };
 
   // Verify the resolved path matches either an explicitly allowed file or lies inside an allowed root
-  let permitted = policy.allowedFiles.has(lower);
-  if (!permitted) {
-    for (const root of policy.allowedRoots) {
-      if (lower.startsWith(root)) {
-        permitted = true;
-        break;
-      }
+  let permitted = isMatched(normalized);
+
+  // Also check realpath if the path traverses a macOS OS-level symlink like /tmp -> /private/tmp
+  let cachedReal: string | null = null;
+  if (fs.existsSync(resolved)) {
+    try {
+      cachedReal = fs.realpathSync(resolved);
+    } catch {
+      return { ok: false, status: 403, reason: 'Failed to verify real path' };
+    }
+    if (!permitted && cachedReal) {
+      permitted = isMatched(normalizePolicyPath(cachedReal, plat));
     }
   }
 
@@ -124,27 +313,14 @@ export function validateRequestedPath(
   }
 
   // Symlink / realpath escape check
-  if (fs.existsSync(resolved)) {
-    try {
-      const real = fs.realpathSync(resolved);
-      if (!isAllowedMediaExtension(real)) {
-        return { ok: false, status: 403, reason: 'Symlink target extension not permitted' };
-      }
-      const realLower = real.toLowerCase();
-      let realPermitted = policy.allowedFiles.has(realLower) || policy.allowedFiles.has(lower);
-      if (!realPermitted) {
-        for (const root of policy.allowedRoots) {
-          if (realLower.startsWith(root)) {
-            realPermitted = true;
-            break;
-          }
-        }
-      }
-      if (!realPermitted) {
-        return { ok: false, status: 403, reason: 'Symlink target outside allowlist' };
-      }
-    } catch {
-      return { ok: false, status: 403, reason: 'Failed to verify real path' };
+  if (cachedReal) {
+    if (!isAllowedMediaExtension(cachedReal)) {
+      return { ok: false, status: 403, reason: 'Symlink target extension not permitted' };
+    }
+    const realKey = normalizePolicyPath(cachedReal, plat);
+    const realPermitted = isMatched(realKey) || policy.allowedFiles.has(normalized);
+    if (!realPermitted) {
+      return { ok: false, status: 403, reason: 'Symlink target outside allowlist' };
     }
   }
 

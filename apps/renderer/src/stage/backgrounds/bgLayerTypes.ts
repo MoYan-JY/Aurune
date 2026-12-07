@@ -57,14 +57,15 @@ export function resizeCanvasToParent(
   qualityTier: QualityTier,
   surface: StageSurfaceKind
 ): { width: number; height: number; dpr: number } {
+  const rawDpr = window.devicePixelRatio || 1;
   const maxDpr =
     surface === 'video_export'
       ? 1.5
       : qualityTier === 'eco'
-        ? 1
+        ? Math.min(1.35, rawDpr)
         : qualityTier === 'balanced'
-          ? 1.5
-          : Math.min(2, window.devicePixelRatio || 1);
+          ? Math.min(2.0, rawDpr)
+          : Math.min(2.5, rawDpr);
   const w = Math.max(320, Math.round(canvas.clientWidth || window.innerWidth || 1280));
   const h = Math.max(180, Math.round(canvas.clientHeight || window.innerHeight || 720));
   const pw = Math.round(w * maxDpr);

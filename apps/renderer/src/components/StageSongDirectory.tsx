@@ -217,9 +217,17 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
   }, [open]);
 
   useEffect(() => {
-    if (contentIn) {
-      virtualizer.measure();
-    }
+    if (!contentIn) return;
+    virtualizer.measure();
+    const onResize = () => {
+      requestAnimationFrame(() => virtualizer.measure());
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    window.addEventListener('orientationchange', onResize, { passive: true });
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
+    };
   }, [contentIn, virtualizer]);
 
   const STAGGER_COUNT = 4;
@@ -291,6 +299,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
 
       {/* Expanded panel content — 4 blocks staggered top → bottom */}
       <div
+        className="mh-stage-dir-inner"
         style={{
           display: 'flex',
           flexDirection: 'column',
@@ -302,7 +311,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
         }}
       >
           {/* Header + Collapse Button */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexShrink: 0, ...blockStyle(0) }}>
+          <div className="mh-stage-dir-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexShrink: 0, ...blockStyle(0) }}>
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
               <ListMusic size={15} color="var(--mh-accent)" />
               <span style={{ fontSize: 14, fontWeight: 600, color: '#fffdf8' }}>歌曲目录</span>
@@ -322,6 +331,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
 
           {/* Mode Tabs: Full Library vs Current Queue */}
           <div
+            className="mh-stage-dir-tabs"
             style={{
               display: 'grid',
               gridTemplateColumns: '1fr 1fr',

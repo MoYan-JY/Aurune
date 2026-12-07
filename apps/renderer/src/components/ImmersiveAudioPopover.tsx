@@ -20,6 +20,7 @@ import {
   type SpatialStemKey,
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
 
@@ -191,7 +192,8 @@ export const ImmersiveAudioPopover: React.FC = () => {
     [isChorusActive, imm.chorusExpander.enabled, imm.chorusExpander.intensity]
   );
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 170);
+  if (!shouldRender) return null;
 
   const updateRadarCoord = (clientX: number, clientY: number, stemKey: SpatialStemKey) => {
     const el = radarRef.current;
@@ -215,6 +217,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
   return (
     <div
       data-testid="immersive-audio-popover"
+      className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         right: 'min(22px, 3vw)',
@@ -267,7 +270,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
               color: '#f5dfa6',
             }}
           >
-            Hi-Fi WASAPI 独占模式已开启：以下 WebAudio 渲染引擎已自动旁路，确保原码直出无染。
+            Hi-Fi {usePlayerStore.getState().capabilities.isMac ? 'CoreAudio' : 'WASAPI'} 独占模式已开启：以下 WebAudio 渲染引擎已自动旁路，确保原码直出无染。
           </div>
         )}
 

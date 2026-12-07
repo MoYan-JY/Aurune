@@ -15,12 +15,15 @@ import {
 } from 'lucide-react';
 import type { InstallFlavor } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 const FLAVOR_LABEL: Record<InstallFlavor, string> = {
   nsis: 'NSIS 安装版',
   portable_exe: '单文件便携版',
   portable_zip: '绿色解压版',
+  mac_app: 'macOS 应用包 (.app)',
+  mac_readonly: 'macOS 只读镜像 / 隔离态',
   dev: '开发运行态',
 };
 
@@ -49,7 +52,8 @@ export const UpdateModal: React.FC = () => {
   const installUpdateAndRestart = usePlayerStore((s) => s.installUpdateAndRestart);
   const skipAvailableUpdate = usePlayerStore((s) => s.skipAvailableUpdate);
 
-  if (!open || !updaterState) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(Boolean(open && updaterState), 170);
+  if (!shouldRender || !updaterState) return null;
 
   const isAndroid = Boolean(capabilities.isAndroid);
   const isAndroidStore = isAndroid && capabilities.androidFlavor === 'store';
@@ -73,6 +77,7 @@ export const UpdateModal: React.FC = () => {
   return (
     <div
       data-testid="update-modal"
+      className={`mh-presence-modal ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,

@@ -1,29 +1,85 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import { execFile, spawn } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { InstallFlavor, UpdateAppPatchArtifact } from '@meloharbor/shared';
-import { computeFileSha256, getRawFs, isSafeManagedPatchDir, isSafePatchRelativePath, verifyFileSha256 } from './updater-verify.js';
+import {
+  computeFileSha256,
+  getRawFs,
+  isSafeManagedPatchDir,
+  isSafePatchRelativePath,
+  parseCodesignInfo,
+  validateZipEntryNames,
+  verifyFileSha256,
+  verifyMacSignatureContinuity,
+} from './updater-verify.js';
+
+export const AURUNE_MAC_BUNDLE_ID = 'com.aurune.player';
 
 export interface DetectFlavorEnv {
   isPackaged: boolean;
   execPath: string;
   portableExecutableFile?: string;
+  platform?: NodeJS.Platform;
   existsSync?: (p: string) => boolean;
+  isDirWritable?: (p: string) => boolean;
 }
 
 /**
- * Automatically detects the exact Windows distribution flavor currently running:
+ * Resolves the enclosing `*.app` bundle path from a macOS executable path
+ * (e.g. `/Applications/Aurune.app/Contents/MacOS/Aurune` -> `/Applications/Aurune.app`).
+ */
+export function resolveMacAppBundlePath(execPath: string): string | null {
+  const normalized = String(execPath || '').replace(/\\/g, '/');
+  const idx = normalized.indexOf('.app/');
+  if (idx > 0) {
+    return normalized.slice(0, idx + 4);
+  }
+  if (normalized.endsWith('.app')) {
+    return normalized;
+  }
+  return null;
+}
+
+function defaultDirWritableCheck(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) return false;
+    fs.accessSync(dirPath, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Automatically detects the exact distribution flavor currently running:
  * - `dev`: unpackaged Electron dev / Playwright harness
+ * - `mac_readonly`: macOS running from `/Volumes/` (DMG), `/AppTranslocation/`, or non-writable `/Applications`
+ * - `mac_app`: macOS installed `.app` bundle with write permission
  * - `portable_exe`: electron-builder single-file Portable EXE (sets PORTABLE_EXECUTABLE_FILE)
  * - `nsis`: installed via NSIS Setup (sibling Uninstall executable present)
  * - `portable_zip`: extracted green portable ZIP folder
  */
 export function detectInstallFlavor(env: DetectFlavorEnv): InstallFlavor {
   if (!env.isPackaged) return 'dev';
+  const plat = env.platform ?? process.platform;
+  if (plat === 'darwin') {
+    const norm = String(env.execPath || '').replace(/\\/g, '/');
+    if (/^\/Volumes\/[^/]+\//i.test(norm) || norm.includes('/AppTranslocation/')) {
+      return 'mac_readonly';
+    }
+    const appBundle = resolveMacAppBundlePath(norm);
+    if (!appBundle) return 'mac_readonly';
+    const checkWritable = env.isDirWritable ?? defaultDirWritableCheck;
+    const parentDir = path.posix.dirname(appBundle);
+    if (!checkWritable(parentDir) || !checkWritable(appBundle)) {
+      return 'mac_readonly';
+    }
+    return 'mac_app';
+  }
   if (env.portableExecutableFile && env.portableExecutableFile.trim().length > 0) {
     return 'portable_exe';
   }
@@ -55,6 +111,15 @@ export function assertSafeScriptValue(value: string, label: string): string {
 export function escapePsSingleQuoted(value: string): string {
   const clean = assertSafeScriptValue(value, 'PowerShell literal');
   return `'${clean.replace(/'/g, "''")}'`;
+}
+
+/**
+ * Escapes a string for strict POSIX `/bin/sh` single-quoted literals ('...'),
+ * preventing ALL `$()`, backtick, glob, space, Chinese, or quote injection.
+ */
+export function escapePosixSingleQuoted(value: string): string {
+  const clean = assertSafeScriptValue(value, 'POSIX shell literal');
+  return `'${clean.replace(/'/g, "'\\''")}'`;
 }
 
 export interface PortableExeSwapOptions {
@@ -560,6 +625,486 @@ export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
   ].join('\r\n');
 }
 
+export interface MacAppPatchSwapOptions {
+  oldPid: number;
+  targetAppPath: string;
+  stagedRootDir: string;
+  backupDir: string;
+  changedFiles: string[];
+  obsoleteFiles: string[];
+  oldVersion: string;
+  cleanupTempDir: string;
+}
+
+/**
+ * Pure POSIX `/bin/sh` file-level delta swap script for Ad-hoc macOS community `.app` bundles:
+ * - ZERO `sudo`, ZERO `osascript`, ZERO `/tmp` temp paths (all staging under 0o700 `userData/updates/`)
+ * - Asserts `$TARGET_APP` ends with `.app` and `CFBundleIdentifier === com.aurune.player`
+ * - Rejects ANY symlink in destination paths or parent directories before writing (SEC-MAC-7)
+ * - NEVER touches `Contents/Resources/app.asar`
+ * - Backs up every modified/pruned file and atomically rolls back on ANY failure
+ * - Refreshes ad-hoc signature (`codesign --force --deep --sign -`) and relaunches with `open -n`
+ */
+export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string {
+  if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
+    throw new Error('Invalid oldPid');
+  }
+  if (!opts.targetAppPath.endsWith('.app')) {
+    throw new Error('Invalid macOS targetAppPath (must end with .app)');
+  }
+  for (const rel of [...opts.changedFiles, ...opts.obsoleteFiles]) {
+    if (!isSafePatchRelativePath(rel) || rel.endsWith('app.asar')) {
+      throw new Error(`Unsafe or forbidden macOS patch path: ${rel}`);
+    }
+  }
+
+  const changedLines = opts.changedFiles
+    .map((rel) => `apply_file ${escapePosixSingleQuoted(rel)}`)
+    .join('\n');
+  const obsoleteLines = opts.obsoleteFiles
+    .map((rel) => `prune_file ${escapePosixSingleQuoted(rel)}`)
+    .join('\n');
+
+  return [
+    '#!/bin/sh',
+    'set -eu',
+    '',
+    `OLD_PID=${opts.oldPid}`,
+    `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
+    `STAGED_ROOT=${escapePosixSingleQuoted(opts.stagedRootDir)}`,
+    `BACKUP_DIR=${escapePosixSingleQuoted(opts.backupDir)}`,
+    `OLD_VER=${escapePosixSingleQuoted(opts.oldVersion)}`,
+    `CLEANUP_TEMP=${escapePosixSingleQuoted(opts.cleanupTempDir)}`,
+    `BUNDLE_ID=${escapePosixSingleQuoted(AURUNE_MAC_BUNDLE_ID)}`,
+    'SELF_SCRIPT="$0"',
+    '',
+    '# Wait up to 15s for old Aurune process to exit cleanly',
+    'i=0',
+    'while [ "$i" -lt 75 ]; do',
+    '  if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi',
+    '  sleep 0.2',
+    '  i=$((i + 1))',
+    'done',
+    'sleep 0.3',
+    '',
+    '# Hard identity guard: refuse to touch anything except com.aurune.player .app bundle',
+    'case "$TARGET_APP" in',
+    '  *.app) ;;',
+    '  *) exit 2 ;;',
+    'esac',
+    'PLIST="$TARGET_APP/Contents/Info.plist"',
+    'if [ ! -f "$PLIST" ] || [ -L "$TARGET_APP" ] || [ -L "$TARGET_APP/Contents" ] || [ -L "$TARGET_APP/Contents/Resources" ]; then',
+    '  exit 2',
+    'fi',
+    'ACTUAL_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$PLIST" 2>/dev/null || true)',
+    'if [ "$ACTUAL_ID" != "$BUNDLE_ID" ]; then',
+    '  exit 2',
+    'fi',
+    '',
+    'umask 077',
+    'mkdir -p "$BACKUP_DIR"',
+    'BACKED_LIST="$BACKUP_DIR/.backed.list"',
+    'CREATED_LIST="$BACKUP_DIR/.created.list"',
+    ': > "$BACKED_LIST"',
+    ': > "$CREATED_LIST"',
+    '',
+    'rollback() {',
+    '  set +e',
+    '  if [ -f "$CREATED_LIST" ]; then',
+    '    while IFS= read -r rel; do',
+    '      [ -n "$rel" ] && rm -f "$TARGET_APP/$rel"',
+    '    done < "$CREATED_LIST"',
+    '  fi',
+    '  if [ -f "$BACKED_LIST" ]; then',
+    '    while IFS= read -r rel; do',
+    '      if [ -n "$rel" ] && [ -f "$BACKUP_DIR/$rel" ]; then',
+    '        mkdir -p "$(dirname "$TARGET_APP/$rel")"',
+    '        cp -p "$BACKUP_DIR/$rel" "$TARGET_APP/$rel"',
+    '      fi',
+    '    done < "$BACKED_LIST"',
+    '  fi',
+    '  rm -rf "$CLEANUP_TEMP"',
+    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  rm -f "$SELF_SCRIPT"',
+    '  exit 1',
+    '}',
+    '',
+    'assert_no_symlink() {',
+    '  rel="$1"',
+    '  cur="$TARGET_APP"',
+    '  old_ifs="$IFS"',
+    '  IFS="/"',
+    '  for seg in $rel; do',
+    '    cur="$cur/$seg"',
+    '    if [ -L "$cur" ]; then',
+    '      IFS="$old_ifs"',
+    '      rollback',
+    '    fi',
+    '  done',
+    '  IFS="$old_ifs"',
+    '}',
+    '',
+    'apply_file() {',
+    '  rel="$1"',
+    '  assert_no_symlink "$rel"',
+    '  src="$STAGED_ROOT/$rel"',
+    '  dest="$TARGET_APP/$rel"',
+    '  bak="$BACKUP_DIR/$rel"',
+    '  mkdir -p "$(dirname "$dest")" || rollback',
+    '  if [ -f "$dest" ]; then',
+    '    mkdir -p "$(dirname "$bak")" || rollback',
+    '    cp -p "$dest" "$bak" || rollback',
+    '    printf "%s\\n" "$rel" >> "$BACKED_LIST"',
+    '  else',
+    '    printf "%s\\n" "$rel" >> "$CREATED_LIST"',
+    '  fi',
+    '  cp -p "$src" "$dest" || rollback',
+    '}',
+    '',
+    'prune_file() {',
+    '  rel="$1"',
+    '  assert_no_symlink "$rel"',
+    '  dest="$TARGET_APP/$rel"',
+    '  bak="$BACKUP_DIR/$rel"',
+    '  if [ -f "$dest" ]; then',
+    '    mkdir -p "$(dirname "$bak")" || rollback',
+    '    cp -p "$dest" "$bak" || rollback',
+    '    printf "%s\\n" "$rel" >> "$BACKED_LIST"',
+    '    rm -f "$dest" || rollback',
+    '  fi',
+    '}',
+    '',
+    changedLines || ':',
+    obsoleteLines || ':',
+    '',
+    '# Refresh ad-hoc signature so Apple Silicon Gatekeeper/AMFI keeps executing cleanly',
+    'if command -v codesign >/dev/null 2>&1; then',
+    '  codesign --force --deep --sign - "$TARGET_APP" >/dev/null 2>&1 || true',
+    'fi',
+    '',
+    'open -n "$TARGET_APP" --args "--updated-from=$OLD_VER" "--cleanup-temp=$CLEANUP_TEMP" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    'rm -f "$SELF_SCRIPT"',
+    '',
+  ].join('\n');
+}
+
+export interface MacFullZipSwapOptions {
+  oldPid: number;
+  targetAppPath: string;
+  verifiedZipPath: string;
+  stagingDir: string;
+  bakAppPath: string;
+  oldVersion: string;
+  cleanupTempDir: string;
+}
+
+/**
+ * Pure POSIX `/bin/sh` + `ditto -x -k` full `.app` atomic swap script for macOS:
+ * - ZERO `sudo`, ZERO `osascript`, ZERO `/tmp` hardcoding (all staging under 0o700 `userData/updates/`)
+ * - Validates `$TARGET_APP` ends with `.app` and `CFBundleIdentifier === com.aurune.player`
+ * - Stages the verified `.app` onto the SAME volume beside `$TARGET_APP` before swapping (eliminates `EXDEV`)
+ * - Atomically moves `$TARGET_APP` -> `$BAK_APP` and `$SAME_VOL_NEW` -> `$TARGET_APP`, rolling back on ANY failure
+ * - Relaunches via `open -n "$TARGET_APP" --args --updated-from=... --cleanup-bak=... --cleanup-temp=...`
+ */
+export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
+  if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
+    throw new Error('Invalid oldPid');
+  }
+  if (!opts.targetAppPath.endsWith('.app')) {
+    throw new Error('Invalid macOS targetAppPath (must end with .app)');
+  }
+  const sameVolNewApp = `${opts.targetAppPath}.new-${opts.oldPid}`;
+
+  return [
+    '#!/bin/sh',
+    'set -eu',
+    '',
+    `OLD_PID=${opts.oldPid}`,
+    `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
+    `ZIP_PATH=${escapePosixSingleQuoted(opts.verifiedZipPath)}`,
+    `STAGING_DIR=${escapePosixSingleQuoted(opts.stagingDir)}`,
+    `SAME_VOL_NEW=${escapePosixSingleQuoted(sameVolNewApp)}`,
+    `BAK_APP=${escapePosixSingleQuoted(opts.bakAppPath)}`,
+    `OLD_VER=${escapePosixSingleQuoted(opts.oldVersion)}`,
+    `CLEANUP_TEMP=${escapePosixSingleQuoted(opts.cleanupTempDir)}`,
+    `BUNDLE_ID=${escapePosixSingleQuoted(AURUNE_MAC_BUNDLE_ID)}`,
+    'SELF_SCRIPT="$0"',
+    '',
+    'i=0',
+    'while [ "$i" -lt 75 ]; do',
+    '  if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi',
+    '  sleep 0.2',
+    '  i=$((i + 1))',
+    'done',
+    'sleep 0.35',
+    '',
+    '# Hard identity guard: NEVER touch non-Aurune directories',
+    'case "$TARGET_APP" in',
+    '  *.app) ;;',
+    '  *) exit 2 ;;',
+    'esac',
+    'if [ -L "$TARGET_APP" ] || [ ! -f "$TARGET_APP/Contents/Info.plist" ]; then',
+    '  exit 2',
+    'fi',
+    'CUR_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$TARGET_APP/Contents/Info.plist" 2>/dev/null || true)',
+    'if [ "$CUR_ID" != "$BUNDLE_ID" ]; then',
+    '  exit 2',
+    'fi',
+    '',
+    'umask 077',
+    'rm -rf "$STAGING_DIR" "$SAME_VOL_NEW"',
+    'mkdir -p "$STAGING_DIR"',
+    'ditto -x -k "$ZIP_PATH" "$STAGING_DIR"',
+    '',
+    'NEW_APP="$STAGING_DIR/Aurune.app"',
+    'if [ ! -d "$NEW_APP" ]; then',
+    '  NEW_APP=$(find "$STAGING_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1 || true)',
+    'fi',
+    'if [ -z "$NEW_APP" ] || [ ! -f "$NEW_APP/Contents/Info.plist" ] || [ ! -f "$NEW_APP/Contents/MacOS/Aurune" ]; then',
+    '  rm -rf "$STAGING_DIR"',
+    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  rm -f "$SELF_SCRIPT"',
+    '  exit 1',
+    'fi',
+    'NEW_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$NEW_APP/Contents/Info.plist" 2>/dev/null || true)',
+    'if [ "$NEW_ID" != "$BUNDLE_ID" ]; then',
+    '  rm -rf "$STAGING_DIR"',
+    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  rm -f "$SELF_SCRIPT"',
+    '  exit 1',
+    'fi',
+    '',
+    '# Stage onto the same volume as TARGET_APP first so final swap is atomic (prevents EXDEV cross-volume breaks!)',
+    'ditto "$NEW_APP" "$SAME_VOL_NEW"',
+    '',
+    'rollback() {',
+    '  set +e',
+    '  rm -rf "$SAME_VOL_NEW"',
+    '  if [ -d "$BAK_APP" ] && [ ! -d "$TARGET_APP" ]; then',
+    '    mv "$BAK_APP" "$TARGET_APP"',
+    '  fi',
+    '  rm -rf "$STAGING_DIR"',
+    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  rm -f "$SELF_SCRIPT"',
+    '  exit 1',
+    '}',
+    '',
+    'if [ -d "$BAK_APP" ]; then',
+    '  rm -rf "$BAK_APP" || rollback',
+    'fi',
+    'mv "$TARGET_APP" "$BAK_APP" || rollback',
+    'mv "$SAME_VOL_NEW" "$TARGET_APP" || rollback',
+    '',
+    'open -n "$TARGET_APP" --args "--updated-from=$OLD_VER" "--cleanup-bak=$BAK_APP" "--cleanup-temp=$CLEANUP_TEMP" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    'rm -f "$SELF_SCRIPT"',
+    '',
+  ].join('\n');
+}
+
+/**
+ * Inspects a macOS `.app` bundle's code signature via `codesign -dvv`.
+ */
+export function inspectMacAppCodesign(appBundlePath: string): {
+  signed: boolean;
+  adHoc: boolean;
+  teamId: string | null;
+} {
+  if (process.platform !== 'darwin') {
+    return { signed: false, adHoc: true, teamId: null };
+  }
+  try {
+    const res = spawnSync('codesign', ['-dvv', appBundlePath], { encoding: 'utf8', timeout: 8000 });
+    return parseCodesignInfo(`${res.stdout || ''}\n${res.stderr || ''}`);
+  } catch {
+    return { signed: false, adHoc: true, teamId: null };
+  }
+}
+
+/**
+ * Checks whether any path segment under `baseDir` for the provided relative paths is a symlink (SEC-MAC-7).
+ */
+export function hasSymlinkInTargetPaths(baseDir: string, relPaths: string[]): boolean {
+  const rawFs = getRawFs();
+  for (const rel of relPaths) {
+    const segs = rel.split('/').filter(Boolean);
+    let cur = baseDir;
+    for (const seg of segs) {
+      cur = path.join(cur, seg);
+      try {
+        if (rawFs.lstatSync(cur).isSymbolicLink()) return true;
+      } catch {
+        break;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Lists ZIP entries using `unzip -Z1` (POSIX) and validates every entry against Zip-Slip before extraction.
+ */
+export function scanMacZipForZipSlip(zipPath: string): { ok: boolean; error?: string } {
+  try {
+    const listRes = spawnSync('unzip', ['-Z1', zipPath], { encoding: 'utf8', timeout: 30_000 });
+    if (listRes.status !== 0) {
+      return { ok: false, error: '无法读取 ZIP 目录结构进行 Zip-Slip 安全校验' };
+    }
+    const entries = (listRes.stdout || '').split(/\r?\n/).filter(Boolean);
+    const check = validateZipEntryNames(entries);
+    if (!check.ok) {
+      return { ok: false, error: `安全拦截：更新包存在 Zip-Slip 非法路径 (${check.badEntry})` };
+    }
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: `ZIP 目录校验异常：${err instanceof Error ? err.message : String(err)}` };
+  }
+}
+
+/**
+ * Pre-extracts and verifies a macOS full `.zip` bundle inside `0o700` private `extractDir`:
+ * 1. Scans ZIP entries for Zip-Slip
+ * 2. Extracts with `ditto -x -k` (preserving symlinks & Mach-O execute bits)
+ * 3. Verifies `Contents/MacOS/Aurune`, `Contents/Resources/app.asar`, and `CFBundleIdentifier === com.aurune.player`
+ * 4. Runs `codesign --verify --deep --strict`
+ * 5. Enforces Anti-Signature-Strip guard against `currentAppPath`
+ */
+export async function extractAndVerifyMacFullZip(
+  zipPath: string,
+  extractDir: string,
+  currentAppPath: string
+): Promise<{ ok: boolean; appPath?: string; error?: string }> {
+  const zipCheck = scanMacZipForZipSlip(zipPath);
+  if (!zipCheck.ok) return { ok: false, error: zipCheck.error };
+
+  const rawFs = getRawFs();
+  rawFs.rmSync(extractDir, { recursive: true, force: true });
+  rawFs.mkdirSync(extractDir, { recursive: true, mode: 0o700 });
+
+  try {
+    await execFileAsync('ditto', ['-x', '-k', zipPath, extractDir], 120_000);
+  } catch (err) {
+    return { ok: false, error: `解压 macOS 更新包失败：${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  let candidateApp = path.join(extractDir, 'Aurune.app');
+  if (!rawFs.existsSync(candidateApp)) {
+    const found = rawFs
+      .readdirSync(extractDir, { withFileTypes: true })
+      .find((d) => d.isDirectory() && d.name.endsWith('.app'));
+    if (found) candidateApp = path.join(extractDir, found.name);
+  }
+
+  const required = [
+    path.join(candidateApp, 'Contents', 'Info.plist'),
+    path.join(candidateApp, 'Contents', 'MacOS', 'Aurune'),
+    path.join(candidateApp, 'Contents', 'Resources', 'app.asar'),
+  ];
+  for (const p of required) {
+    if (!rawFs.existsSync(p)) {
+      return { ok: false, error: `macOS 更新包结构校验失败：缺少 ${path.basename(p)}` };
+    }
+  }
+
+  const plistRes = spawnSync(
+    '/usr/libexec/PlistBuddy',
+    ['-c', 'Print :CFBundleIdentifier', path.join(candidateApp, 'Contents', 'Info.plist')],
+    { encoding: 'utf8', timeout: 5000 }
+  );
+  if ((plistRes.stdout || '').trim() !== AURUNE_MAC_BUNDLE_ID) {
+    return { ok: false, error: 'macOS 更新包 BundleIdentifier 校验失败，已拒绝替换' };
+  }
+
+  const verifySign = spawnSync('codesign', ['--verify', '--deep', '--strict', candidateApp], {
+    encoding: 'utf8',
+    timeout: 15_000,
+  });
+  if (verifySign.status !== 0) {
+    return { ok: false, error: `macOS 更新包代码签名校验失败：${verifySign.stderr || 'codesign verify failed'}` };
+  }
+
+  const currentSig = inspectMacAppCodesign(currentAppPath);
+  const candidateSig = inspectMacAppCodesign(candidateApp);
+  const cont = verifyMacSignatureContinuity({ current: currentSig, candidate: candidateSig });
+  if (!cont.ok) {
+    return { ok: false, error: cont.reason };
+  }
+
+  return { ok: true, appPath: candidateApp };
+}
+
+/**
+ * Pre-extracts and verifies a macOS `app_patch` ZIP inside `0o700` private `extractDir`,
+ * scanning for Zip-Slip and verifying every single declared file's SHA-256.
+ */
+export async function extractAndVerifyMacAppPatchZip(
+  zipPath: string,
+  extractDir: string,
+  patch: UpdateAppPatchArtifact
+): Promise<{ ok: boolean; rootDir?: string; error?: string }> {
+  const zipCheck = scanMacZipForZipSlip(zipPath);
+  if (!zipCheck.ok) return { ok: false, error: zipCheck.error };
+
+  const rawFs = getRawFs();
+  rawFs.rmSync(extractDir, { recursive: true, force: true });
+  rawFs.mkdirSync(extractDir, { recursive: true, mode: 0o700 });
+
+  try {
+    await execFileAsync('ditto', ['-x', '-k', zipPath, extractDir], 60_000);
+  } catch (err) {
+    return { ok: false, error: `预解压 macOS 差异补丁失败：${err instanceof Error ? err.message : String(err)}` };
+  }
+
+  for (const entry of patch.files) {
+    if (!isSafePatchRelativePath(entry.path) || entry.path.endsWith('app.asar')) {
+      return { ok: false, error: `差异补丁包含非法路径：${entry.path}` };
+    }
+    const stagedFile = path.join(extractDir, ...entry.path.split('/'));
+    if (!rawFs.existsSync(stagedFile)) {
+      return { ok: false, error: `差异补丁缺少声明文件：${entry.path}` };
+    }
+    const check = await verifyFileSha256(stagedFile, entry.sha256);
+    if (!check.ok) {
+      return { ok: false, error: `差异补丁文件校验失败：${entry.path}` };
+    }
+  }
+  return { ok: true, rootDir: extractDir };
+}
+
+/**
+ * Launches a detached POSIX `/bin/sh` swap script strictly stored inside the `0o700`
+ * owner-private `scriptDir` (`userData/updates/`, NEVER shared `/tmp`).
+ */
+export function launchDetachedPosixShellScript(
+  scriptContent: string,
+  scriptDir: string,
+  scriptPrefix: string
+): string {
+  const rawFs = getRawFs();
+  rawFs.mkdirSync(scriptDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    try {
+      rawFs.chmodSync(scriptDir, 0o700);
+    } catch {
+      // non-fatal
+    }
+  }
+  const scriptPath = path.join(scriptDir, `${scriptPrefix}-${Date.now()}-${process.pid}.sh`);
+  rawFs.writeFileSync(scriptPath, scriptContent, { encoding: 'utf8', mode: 0o700 });
+  if (process.platform !== 'win32') {
+    try {
+      rawFs.chmodSync(scriptPath, 0o700);
+    } catch {
+      // non-fatal
+    }
+  }
+  const child = spawn('/bin/sh', [scriptPath], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+  return scriptPath;
+}
+
 export function launchDetachedPowerShellScript(scriptContent: string, scriptPrefix: string): string {
   const rawFs = getRawFs();
   const scriptPath = path.join(os.tmpdir(), `${scriptPrefix}-${Date.now()}-${process.pid}.ps1`);
@@ -655,7 +1200,9 @@ export function cleanupPostUpdateArtifacts(opts: {
   const rawFs = getRawFs();
   if (opts.cleanupBak && opts.cleanupBak.toLowerCase().endsWith('.bak')) {
     try {
-      if (rawFs.existsSync(opts.cleanupBak)) rawFs.unlinkSync(opts.cleanupBak);
+      if (rawFs.existsSync(opts.cleanupBak)) {
+        rawFs.rmSync(opts.cleanupBak, { recursive: true, force: true });
+      }
     } catch {
       // Ignore if still locked; will clean next run
     }
@@ -663,8 +1210,15 @@ export function cleanupPostUpdateArtifacts(opts: {
   if (opts.cleanupTempDir) {
     const resolvedTemp = path.resolve(opts.cleanupTempDir);
     const osTmp = path.resolve(os.tmpdir());
-    // Safety guard: ONLY delete temp dirs inside OS temp directory!
-    if (resolvedTemp.toLowerCase().startsWith(osTmp.toLowerCase() + path.sep)) {
+    const allowedRoots = [osTmp];
+    if (opts.updatesCacheDir) {
+      allowedRoots.push(path.resolve(opts.updatesCacheDir));
+    }
+    const isInsideAllowed = allowedRoots.some((root) =>
+      resolvedTemp.toLowerCase().startsWith(root.toLowerCase() + path.sep)
+    );
+    // Safety guard: ONLY delete temp dirs inside OS temp directory or our own updatesCacheDir!
+    if (isInsideAllowed) {
       try {
         rawFs.rmSync(resolvedTemp, { recursive: true, force: true });
       } catch {

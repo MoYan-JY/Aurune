@@ -20,13 +20,16 @@ export interface UnifiedDecodeResult extends DecodedPcm {
   decoderUsed: 'wav_ts' | 'ffmpeg_pipe';
 }
 
-const DEFAULT_FFMPEG_CANDIDATES = [
-  'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
-  'ffmpeg',
-];
+const DEFAULT_FFMPEG_CANDIDATES =
+  process.platform === 'darwin'
+    ? ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg']
+    : [
+        'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
+        'ffmpeg',
+      ];
 
 const ALLOWED_TOOL_BASENAMES: Record<'ffmpeg' | 'mpv', Set<string>> = {
   ffmpeg: new Set(['ffmpeg.exe', 'ffmpeg']),

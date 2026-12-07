@@ -18,15 +18,33 @@ export const APP_PATCH_EXACT_FILES = [
 
 export const APP_PATCH_MANAGED_DIRS = ['resources/core-service', 'resources/renderer'];
 
+export const MAC_APP_PATCH_EXACT_FILES = [
+  'Contents/Resources/LICENSE',
+  'Contents/Resources/THIRD-PARTY-LICENSES.txt',
+  'Contents/Resources/NOTICE',
+  'Contents/Resources/DISCLAIMER.md',
+];
+
+export const MAC_APP_PATCH_MANAGED_DIRS = [
+  'Contents/Resources/core-service',
+  'Contents/Resources/renderer',
+];
+
 function sha256FileSync(filePath) {
   return crypto.createHash('sha256').update(fs.readFileSync(filePath)).digest('hex').toUpperCase();
 }
 
 /**
- * Collects all whitelisted app-layer files under `unpackedDir` (excluding ~295 MB Electron/Chromium binaries)
- * along with exact byte sizes, SHA-256 digests, and `koffi.node` SHA-256 for runtime compatibility checks.
+ * Collects all whitelisted app-layer files under `unpackedDir` (or `Aurune.app` when `platform === 'darwin'`)
+ * along with exact byte sizes, SHA-256 digests, `asarSha256`, and (Windows-only) `koffiSha256`.
+ * Strictly excludes `*.map` debug files and never hot-swaps `app.asar`.
  */
-export function collectAppPatchEntries(unpackedDir) {
+export function collectAppPatchEntries(unpackedDir, options = {}) {
+  const platform = options.platform || (unpackedDir.endsWith('.app') ? 'darwin' : 'win32');
+  const isMac = platform === 'darwin';
+  const exactList = isMac ? MAC_APP_PATCH_EXACT_FILES : APP_PATCH_EXACT_FILES;
+  const managedList = isMac ? MAC_APP_PATCH_MANAGED_DIRS : APP_PATCH_MANAGED_DIRS;
+
   const entries = [];
   const seen = new Set();
 
@@ -42,7 +60,7 @@ export function collectAppPatchEntries(unpackedDir) {
     });
   };
 
-  for (const rel of APP_PATCH_EXACT_FILES) {
+  for (const rel of exactList) {
     addFile(rel);
   }
 
@@ -64,89 +82,107 @@ export function collectAppPatchEntries(unpackedDir) {
     walk(fullDir, dirRel);
   };
 
-  for (const dirRel of APP_PATCH_MANAGED_DIRS) {
+  for (const dirRel of managedList) {
     walkDir(dirRel);
   }
 
   entries.sort((a, b) => a.path.localeCompare(b.path));
 
-  const koffiPath = path.join(unpackedDir, 'resources', 'koffi', 'win32_x64', 'koffi.node');
-  const koffiSha256 = fs.existsSync(koffiPath) ? sha256FileSync(koffiPath) : undefined;
-  const asarPath = path.join(unpackedDir, 'resources', 'app.asar');
+  const koffiPath = isMac ? null : path.join(unpackedDir, 'resources', 'koffi', 'win32_x64', 'koffi.node');
+  const koffiSha256 = koffiPath && fs.existsSync(koffiPath) ? sha256FileSync(koffiPath) : undefined;
+  const asarPath = isMac
+    ? path.join(unpackedDir, 'Contents', 'Resources', 'app.asar')
+    : path.join(unpackedDir, 'resources', 'app.asar');
   const asarSha256 = fs.existsSync(asarPath) ? sha256FileSync(asarPath) : undefined;
 
   return {
+    platform,
     files: entries,
     koffiSha256,
     asarSha256,
-    managedDirs: [...APP_PATCH_MANAGED_DIRS],
+    managedDirs: [...managedList],
   };
 }
 
 /**
- * Packages ONLY the whitelisted app-layer files into a compact ZIP archive (`MeloHarbor-AppPatch-*.zip`)
- * with POSIX forward-slash paths using Windows built-in .NET System.IO.Compression.ZipFile.
+ * Packages ONLY the whitelisted app-layer files into a compact ZIP archive (`Aurune-AppPatch-*.zip`)
+ * with POSIX forward-slash paths.
+ * - On macOS / Linux: uses native POSIX `zip -q -9 -@` (zero PowerShell dependency!)
+ * - On Windows: uses built-in .NET `System.IO.Compression.ZipFile`
  */
-export function buildAppPatchZip(unpackedDir, outZipPath) {
-  const meta = collectAppPatchEntries(unpackedDir);
+export function buildAppPatchZip(unpackedDir, outZipPath, options = {}) {
+  const meta = collectAppPatchEntries(unpackedDir, options);
   if (meta.files.length === 0) {
     throw new Error(`No app-layer files found under ${unpackedDir} to build AppPatch ZIP`);
   }
 
-  fs.mkdirSync(path.dirname(outZipPath), { recursive: true });
-  fs.rmSync(outZipPath, { force: true });
+  const absOutZip = path.resolve(outZipPath);
+  fs.mkdirSync(path.dirname(absOutZip), { recursive: true });
+  fs.rmSync(absOutZip, { force: true });
 
-  const fileListPath = path.join(os.tmpdir(), `meloharbor-patch-list-${process.pid}-${Date.now()}.json`);
-  const scriptPath = path.join(os.tmpdir(), `meloharbor-patch-zip-${process.pid}-${Date.now()}.ps1`);
-  fs.writeFileSync(
-    fileListPath,
-    JSON.stringify(
-      meta.files.map((f) => ({
-        rel: f.path,
-        src: path.join(unpackedDir, ...f.path.split('/')),
-      }))
-    ),
-    'utf8'
-  );
-
-  const esc = (s) => `'${String(s).replace(/'/g, "''")}'`;
-  const psScript = [
-    "$ErrorActionPreference = 'Stop'",
-    'Add-Type -AssemblyName System.IO.Compression',
-    'Add-Type -AssemblyName System.IO.Compression.FileSystem',
-    `$list = Get-Content -LiteralPath ${esc(fileListPath)} -Raw -Encoding UTF8 | ConvertFrom-Json`,
-    `$zipPath = ${esc(outZipPath)}`,
-    'if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }',
-    '$zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)',
-    'try {',
-    '  foreach ($item in $list) {',
-    '    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item.src, $item.rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null',
-    '  }',
-    '} finally {',
-    '  $zip.Dispose()',
-    '}',
-  ].join('\r\n');
-
-  fs.writeFileSync(scriptPath, `\uFEFF${psScript}`, 'utf8');
-  try {
-    const res = spawnSync(
-      'powershell.exe',
-      ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
-      { encoding: 'utf8', windowsHide: true }
-    );
+  if (process.platform !== 'win32') {
+    const fileListInput = `${meta.files.map((f) => f.path).join('\n')}\n`;
+    const res = spawnSync('zip', ['-q', '-9', '-@', absOutZip], {
+      cwd: unpackedDir,
+      input: fileListInput,
+      encoding: 'utf8',
+    });
     if (res.status !== 0) {
-      throw new Error(`AppPatch ZIP creation failed: ${res.stderr || res.stdout || `exit ${res.status}`}`);
+      throw new Error(`POSIX zip creation failed: ${res.stderr || res.stdout || `exit ${res.status}`}`);
     }
-  } finally {
-    fs.rmSync(fileListPath, { force: true });
-    fs.rmSync(scriptPath, { force: true });
+  } else {
+    const fileListPath = path.join(os.tmpdir(), `meloharbor-patch-list-${process.pid}-${Date.now()}.json`);
+    const scriptPath = path.join(os.tmpdir(), `meloharbor-patch-zip-${process.pid}-${Date.now()}.ps1`);
+    fs.writeFileSync(
+      fileListPath,
+      JSON.stringify(
+        meta.files.map((f) => ({
+          rel: f.path,
+          src: path.join(unpackedDir, ...f.path.split('/')),
+        }))
+      ),
+      'utf8'
+    );
+
+    const esc = (s) => `'${String(s).replace(/'/g, "''")}'`;
+    const psScript = [
+      "$ErrorActionPreference = 'Stop'",
+      'Add-Type -AssemblyName System.IO.Compression',
+      'Add-Type -AssemblyName System.IO.Compression.FileSystem',
+      `$list = Get-Content -LiteralPath ${esc(fileListPath)} -Raw -Encoding UTF8 | ConvertFrom-Json`,
+      `$zipPath = ${esc(absOutZip)}`,
+      'if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }',
+      '$zip = [System.IO.Compression.ZipFile]::Open($zipPath, [System.IO.Compression.ZipArchiveMode]::Create)',
+      'try {',
+      '  foreach ($item in $list) {',
+      '    [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, $item.src, $item.rel, [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null',
+      '  }',
+      '} finally {',
+      '  $zip.Dispose()',
+      '}',
+    ].join('\r\n');
+
+    fs.writeFileSync(scriptPath, `\uFEFF${psScript}`, 'utf8');
+    try {
+      const res = spawnSync(
+        'powershell.exe',
+        ['-NoProfile', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', scriptPath],
+        { encoding: 'utf8', windowsHide: true }
+      );
+      if (res.status !== 0) {
+        throw new Error(`AppPatch ZIP creation failed: ${res.stderr || res.stdout || `exit ${res.status}`}`);
+      }
+    } finally {
+      fs.rmSync(fileListPath, { force: true });
+      fs.rmSync(scriptPath, { force: true });
+    }
   }
 
-  const stat = fs.statSync(outZipPath);
-  const zipSha256 = sha256FileSync(outZipPath);
+  const stat = fs.statSync(absOutZip);
+  const zipSha256 = sha256FileSync(absOutZip);
   return {
     ...meta,
-    zipPath: outZipPath,
+    zipPath: absOutZip,
     size: stat.size,
     sha256: zipSha256,
   };

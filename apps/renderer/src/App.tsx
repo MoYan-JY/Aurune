@@ -136,6 +136,13 @@ export const App: React.FC = () => {
   const userProfile = usePlayerStore((s) => s.settings.profile);
   const userAvatarUrl = usePlayerStore((s) => s.userAvatarUrl);
   const capabilities = usePlayerStore((s) => s.capabilities);
+  const platform = usePlayerStore((s) => s.platform);
+  const isMac = platform === 'darwin' || capabilities.isMac === true;
+  const installLocationNotice = usePlayerStore((s) => s.installLocationNotice);
+  const dismissInstallLocationNotice = usePlayerStore((s) => s.dismissInstallLocationNotice);
+  const pauseOnAudioDeviceDisconnect = usePlayerStore(
+    (s) => s.settings.desktop.pauseOnAudioDeviceDisconnect !== false
+  );
   const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
   const webRestoreFolderPermissions = usePlayerStore((s) => s.webRestoreFolderPermissions);
   const isWebRuntime = capabilities.runtime === 'web_static' || capabilities.runtime === 'web_gateway';
@@ -201,10 +208,91 @@ export const App: React.FC = () => {
   const [chromeVisible, setChromeVisible] = useState(true);
   const lastActivityRef = useRef(Date.now());
   const hoverHoldRef = useRef(false);
+  const navTrackRef = useRef<HTMLDivElement | null>(null);
+  const navBtnRefs = useRef<Record<'home' | 'library' | 'stage', HTMLButtonElement | null>>({
+    home: null,
+    library: null,
+    stage: null,
+  });
+  const [navPillStyle, setNavPillStyle] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
 
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Shared-Element Morph Pill measurement for top navigation (Home / Library / 3D Stage)
+  useEffect(() => {
+    const updatePill = () => {
+      const container = navTrackRef.current;
+      const activeBtn = navBtnRefs.current[page];
+      if (!container || !activeBtn) return;
+      const cRect = container.getBoundingClientRect();
+      const bRect = activeBtn.getBoundingClientRect();
+      setNavPillStyle({
+        left: bRect.left - cRect.left,
+        width: bRect.width,
+        ready: bRect.width > 0,
+      });
+    };
+    updatePill();
+    window.addEventListener('resize', updatePill);
+    return () => window.removeEventListener('resize', updatePill);
+  }, [page, isMac, windowFullscreen]);
+
+  // Auto-pause on headphone / USB DAC / AirPods disconnect to prevent embarrassing speaker blast
+  useEffect(() => {
+    if (!pauseOnAudioDeviceDisconnect) return;
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md || typeof md.enumerateDevices !== 'function') return;
+
+    let prevOutputIds: Set<string> | null = null;
+    let active = true;
+
+    const snapshotOutputs = async (): Promise<Set<string>> => {
+      try {
+        const list = await md.enumerateDevices();
+        return new Set(
+          list
+            .filter((d) => d.kind === 'audiooutput')
+            .map((d) => d.deviceId || d.label)
+            .filter(Boolean)
+        );
+      } catch {
+        return new Set();
+      }
+    };
+
+    void snapshotOutputs().then((ids) => {
+      if (active) prevOutputIds = ids;
+    });
+
+    const onDeviceChange = () => {
+      void snapshotOutputs().then((nextIds) => {
+        if (!active) return;
+        const removed =
+          prevOutputIds !== null &&
+          Array.from(prevOutputIds).some((id) => !nextIds.has(id));
+        prevOutputIds = nextIds;
+        if (removed) {
+          const st = usePlayerStore.getState();
+          if (st.playing) {
+            void st.togglePlay();
+            st.pushToast('检测到音频输出设备已断开，已自动暂停播放以防公放', 'info');
+          }
+        }
+      });
+    };
+
+    md.addEventListener?.('devicechange', onDeviceChange);
+    return () => {
+      active = false;
+      md.removeEventListener?.('devicechange', onDeviceChange);
+    };
+  }, [pauseOnAudioDeviceDisconnect]);
 
   // Android native hardware Back button / edge swipe-back handler:
   // 1) Closes top-most open modal/drawer/popover first
@@ -293,7 +381,9 @@ export const App: React.FC = () => {
     };
 
     // Assist vertical mouse wheel over horizontal-only toolbars/strips (e.g. .mh-stage-toolbar)
+    // MacBook Trackpad fix (N6): yield immediately whenever native horizontal deltaX is present!
     const onHorizontalWheelAssist = (e: WheelEvent) => {
+      if (Math.abs(e.deltaX) > 0) return;
       if (e.ctrlKey || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
       const start = e.target instanceof Element ? e.target : null;
       const horiz = start?.closest('.mh-stage-toolbar, [data-horizontal-wheel="true"]') as HTMLElement | null;
@@ -444,11 +534,13 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Accessibility (WCAG 2.1.1): When a button, checkbox, switch, tab, link, slider, or form control
-      // has keyboard focus (e.g., via Tab), let Space perform native control activation instead of hijacking it for playback.
-      // Space toggles Play/Pause only when focus is on non-interactive canvas/page regions.
+      // Accessibility (WCAG 2.1.1) + IME Composition Guard (N6):
+      // 1) Never hijack Space during Chinese/Japanese/Korean IME candidate selection (`isComposing` / keyCode 229).
+      // 2) When a button/checkbox/switch/tab/link/slider/form control has focus, let Space activate it natively.
       if (isSpaceKey(e)) {
         if (
+          e.isComposing ||
+          e.keyCode === 229 ||
           e.defaultPrevented ||
           inTextEditable ||
           isInteractiveSpaceTarget(target) ||
@@ -474,8 +566,57 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Track skip shortcuts (Ctrl/Alt + Left/Right) — safe even outside text inputs
-      if ((e.ctrlKey || e.altKey) && !e.metaKey && !e.shiftKey && !inTextEditable) {
+      // macOS native shortcuts: ⌘, (Settings), ⌘F (Search), ⌘W (Close overlay -> hide window), ⌘⌫ (Move to Trash)
+      if (isMac && e.metaKey && !e.ctrlKey && !e.altKey) {
+        if (e.key === ',') {
+          e.preventDefault();
+          setScenePanelOpen(!scenePanelOpen);
+          return;
+        }
+        if (e.key.toLowerCase() === 'f') {
+          e.preventDefault();
+          setCommandBarOpen(true);
+          return;
+        }
+        if (e.key.toLowerCase() === 'w') {
+          e.preventDefault();
+          if (commandBarOpen) setCommandBarOpen(false);
+          else if (acousticLabOpen) setAcousticLabOpen(false);
+          else if (vipTrialPromptOpen) closeVipTrialPrompt();
+          else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
+          else if (songNotesModalOpen) closeSongNotesModal();
+          else if (wrappedModalOpen) setWrappedModalOpen(false);
+          else if (batchEnrichModalOpen) setBatchEnrichModalOpen(false);
+          else if (stemPopoverOpen) setStemPopoverOpen(false);
+          else if (soundscapePopoverOpen) setSoundscapePopoverOpen(false);
+          else if (immersivePopoverOpen) usePlayerStore.getState().setImmersivePopoverOpen(false);
+          else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
+          else if (lyricPosterOpen) setLyricPosterOpen(false);
+          else if (mePanelOpen) setMePanelOpen(false);
+          else if (scenePanelOpen) setScenePanelOpen(false);
+          else if (queueOpen) setQueueOpen(false);
+          else if (stageDirectoryOpen) setStageDirectoryOpen(false);
+          else if (aiDrawerOpen) setAiDrawerOpen(false);
+          else void window.meloharbor.windowControl('close');
+          return;
+        }
+        if (e.key === 'Backspace' && !inTextEditable && page === 'library') {
+          const cur = usePlayerStore.getState().currentTrack;
+          if (cur) {
+            e.preventDefault();
+            void usePlayerStore.getState().deleteTracks([cur.trackId], cur.title);
+            return;
+          }
+        }
+      }
+
+      // Track skip shortcuts:
+      // - macOS: ⌘←/→ or ⌥←/→ (avoids conflict with macOS Mission Control Ctrl+←/→!)
+      // - Windows/Linux/Web: Ctrl+←/→ or Alt+←/→
+      const trackSkipModifier = isMac
+        ? (e.metaKey || e.altKey) && !e.ctrlKey && !e.shiftKey
+        : (e.ctrlKey || e.altKey) && !e.metaKey && !e.shiftKey;
+      if (trackSkipModifier && !inTextEditable) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
           if (!e.repeat) void usePlayerStore.getState().stepTrack(-1);
@@ -499,6 +640,7 @@ export const App: React.FC = () => {
         else if (batchEnrichModalOpen) setBatchEnrichModalOpen(false);
         else if (stemPopoverOpen) setStemPopoverOpen(false);
         else if (soundscapePopoverOpen) setSoundscapePopoverOpen(false);
+        else if (immersivePopoverOpen) usePlayerStore.getState().setImmersivePopoverOpen(false);
         else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
         else if (lyricPosterOpen) setLyricPosterOpen(false);
         else if (mePanelOpen) setMePanelOpen(false);
@@ -613,6 +755,7 @@ export const App: React.FC = () => {
     windowFullscreen,
     perfHudOpen,
     page,
+    isMac,
     setCommandBarOpen,
     setAcousticLabOpen,
     setUpdateModalOpen,
@@ -638,7 +781,7 @@ export const App: React.FC = () => {
     e.preventDefault();
     const files = Array.from(e.dataTransfer.files);
     const paths = files
-      .map((f) => (f as File & { path?: string }).path)
+      .map((f) => window.meloharbor.getPathForDroppedFile?.(f) || (f as File & { path?: string }).path || '')
       .filter((p): p is string => Boolean(p));
     if (paths.length > 0) {
       void importDroppedPaths(paths);
@@ -646,6 +789,12 @@ export const App: React.FC = () => {
   };
 
   const effectiveChromeVisible = wallpaperActive ? false : chromeVisible;
+
+  // Sync macOS native traffic-light buttons with 3D Stage auto-hide chrome visibility
+  useEffect(() => {
+    if (!isMac) return;
+    void window.meloharbor.setWindowButtonVisibility?.(effectiveChromeVisible);
+  }, [isMac, effectiveChromeVisible]);
 
   return (
     <div
@@ -710,7 +859,16 @@ export const App: React.FC = () => {
               'opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), background 240ms ease, border-color 240ms ease, box-shadow 240ms ease, padding 240ms ease',
           }}
         >
-          <div className="app-no-drag mh-header-left" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div
+            className="app-no-drag mh-header-left"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 8,
+              paddingLeft: isMac && !windowFullscreen ? 78 : 0,
+              transition: 'padding-left 280ms var(--ease-spring-fluid)',
+            }}
+          >
             <div
               className="mh-brand-btn"
               style={{ display: 'flex', alignItems: 'center', gap: 10, marginRight: 16, cursor: 'pointer' }}
@@ -754,30 +912,51 @@ export const App: React.FC = () => {
               </span>
             </div>
 
-            <button
-              data-testid="nav-home"
-              className={`mh-btn ${page === 'home' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
-              onClick={() => navigate('home')}
-            >
-              主页
-            </button>
-            <button
-              data-testid="nav-library"
-              className={`mh-btn ${page === 'library' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
-              onClick={() => navigate('library')}
-            >
-              曲库
-            </button>
-            <button
-              data-testid="nav-stage"
-              className={`mh-btn ${page === 'stage' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
-              onClick={() => navigate('stage')}
-            >
-              3D 舞台
-            </button>
+            <div ref={navTrackRef} className="mh-nav-morph-track">
+              {navPillStyle.ready && (
+                <span
+                  aria-hidden="true"
+                  className="mh-nav-morph-pill"
+                  style={{
+                    transform: `translate3d(${navPillStyle.left}px, 0, 0)`,
+                    width: navPillStyle.width,
+                  }}
+                />
+              )}
+              <button
+                ref={(el) => {
+                  navBtnRefs.current.home = el;
+                }}
+                data-testid="nav-home"
+                className={`mh-btn mh-nav-tab-btn ${page === 'home' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
+                onClick={() => navigate('home')}
+              >
+                主页
+              </button>
+              <button
+                ref={(el) => {
+                  navBtnRefs.current.library = el;
+                }}
+                data-testid="nav-library"
+                className={`mh-btn mh-nav-tab-btn ${page === 'library' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
+                onClick={() => navigate('library')}
+              >
+                曲库
+              </button>
+              <button
+                ref={(el) => {
+                  navBtnRefs.current.stage = el;
+                }}
+                data-testid="nav-stage"
+                className={`mh-btn mh-nav-tab-btn ${page === 'stage' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 'clamp(12.5px, 0.88vw, 15.5px)' }}
+                onClick={() => navigate('stage')}
+              >
+                3D 舞台
+              </button>
+            </div>
           </div>
 
           <div className="app-no-drag mh-header-right" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -794,9 +973,13 @@ export const App: React.FC = () => {
                   letterSpacing: 0.4,
                   fontWeight: 600,
                 }}
-                title="Hi-Fi WASAPI 独占位精确直通已启用（WebAudio DSP 已旁路）"
+                title={
+                  isMac
+                    ? 'Hi-Fi CoreAudio 独占位精确直通已启用（WebAudio DSP 已旁路）'
+                    : 'Hi-Fi WASAPI 独占位精确直通已启用（WebAudio DSP 已旁路）'
+                }
               >
-                Hi-Fi {hifiStatus.exclusiveActive ? 'WASAPI 独占' : '直通'}
+                Hi-Fi {hifiStatus.exclusiveActive ? (isMac ? 'CoreAudio 独占' : 'WASAPI 独占') : '直通'}
                 {hifiStatus.sampleRate ? ` · ${Math.round(hifiStatus.sampleRate / 1000)}kHz` : ''}
                 {hifiStatus.bitDepth ? `/${hifiStatus.bitDepth}bit` : ''}
               </span>
@@ -806,9 +989,9 @@ export const App: React.FC = () => {
               className="mh-btn mh-btn-ghost mh-mobile-hide"
               style={{ fontSize: 'clamp(12px, 0.84vw, 15px)' }}
               onClick={() => setCommandBarOpen(true)}
-              title="全局命令条 (Ctrl+K)"
+              title={isMac ? '全局命令条 (⌘K)' : '全局命令条 (Ctrl+K)'}
             >
-              <Command size={14} color="var(--mh-accent)" /> Ctrl+K
+              <Command size={14} color="var(--mh-accent)" /> {isMac ? '⌘K' : 'Ctrl+K'}
             </button>
             <button
               data-testid="nav-ai-copilot"
@@ -939,11 +1122,11 @@ export const App: React.FC = () => {
             <button
               className="mh-btn mh-btn-ghost mh-mobile-hide"
               onClick={() => void window.meloharbor.windowControl('fullscreen')}
-              title="全屏 (F11)"
+              title={isMac ? '全屏 (⌃⌘F)' : '全屏 (F11)'}
             >
               {windowFullscreen ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
-            {capabilities.runtime === 'electron' && (
+            {capabilities.runtime === 'electron' && !isMac && (
               <>
                 <button
                   className="mh-btn mh-btn-ghost"
@@ -1006,13 +1189,17 @@ export const App: React.FC = () => {
         </footer>
       </div>
 
-      {/* Mobile Portrait Bottom 4-Tab Navigation Bar (hidden on Desktop/Tablet & Landscape Cinema via mobile.css) */}
-      {!wallpaperActive && (
+      {/* Mobile Portrait Floating Apple iOS 26 Liquid Glass 4-Tab Navigation Capsule */}
+      {!wallpaperActive && (() => {
+        const activeNavIdx = mePanelOpen ? 3 : page === 'library' ? 1 : page === 'stage' ? 2 : 0;
+        return (
         <nav
           data-testid="mobile-bottom-nav"
           className="mh-mobile-bottom-nav"
           aria-label="移动端主导航"
+          style={{ ['--mh-nav-idx' as string]: activeNavIdx }}
         >
+          <span className="mh-mobile-nav-lens" aria-hidden="true" />
           <button
             type="button"
             data-testid="mobile-nav-home"
@@ -1059,7 +1246,8 @@ export const App: React.FC = () => {
             <span>我的</span>
           </button>
         </nav>
-      )}
+        );
+      })()}
 
       {/* Drawers, Command Bar, Poster Modal & Diagnostics HUD */}
       <ScenePanel />
@@ -1078,6 +1266,46 @@ export const App: React.FC = () => {
       <UpdateModal />
       <VipTrialAlternativeModal />
       <PerformanceHud />
+
+      {/* Gentle macOS /Volumes/ or /AppTranslocation/ drag-to-Applications guidance banner */}
+      {!wallpaperActive && installLocationNotice && (
+        <div
+          data-testid="mac-install-location-banner"
+          style={{
+            position: 'fixed',
+            top: 66,
+            left: '50%',
+            transform: 'translateX(-50%)',
+            zIndex: 74,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            maxWidth: 'min(92vw, 740px)',
+            padding: '8px 14px',
+            borderRadius: 14,
+            background: 'linear-gradient(155deg, rgba(255,255,255,0.12), rgba(14,12,9,0.84))',
+            backdropFilter: 'blur(18px) saturate(145%)',
+            WebkitBackdropFilter: 'blur(18px) saturate(145%)',
+            border: '1px solid rgba(var(--mh-accent-rgb), 0.5)',
+            boxShadow: '0 16px 40px rgba(0, 0, 0, 0.52)',
+            color: '#fffdf8',
+            fontSize: 12,
+            pointerEvents: 'auto',
+          }}
+        >
+          <Sparkles size={14} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+          <span style={{ lineHeight: 1.5 }}>{installLocationNotice.message}</span>
+          <button
+            type="button"
+            className="mh-btn mh-btn-ghost"
+            style={{ padding: 3, flexShrink: 0 }}
+            onClick={dismissInstallLocationNotice}
+            title="知道了"
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       {/* Unobtrusive Non-Modal Update Pill Banner (Never interrupts listening) */}
       {!wallpaperActive &&

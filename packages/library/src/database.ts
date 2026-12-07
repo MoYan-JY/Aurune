@@ -144,10 +144,25 @@ export class LibraryDatabase {
   constructor(dbPath: string) {
     this.dbPath = dbPath;
     if (dbPath !== ':memory:') {
-      fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+      const parentDir = path.dirname(dbPath);
+      fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(parentDir, 0o700);
+        } catch {
+          // non-fatal
+        }
+      }
     }
     this.db = new DatabaseSync(dbPath);
     this.initSchema();
+    if (dbPath !== ':memory:' && process.platform !== 'win32') {
+      try {
+        if (fs.existsSync(dbPath)) fs.chmodSync(dbPath, 0o600);
+      } catch {
+        // non-fatal
+      }
+    }
     this.scrubSensitiveCoverUrls();
     this.reconcileLegacyDeletedPlaylists();
     this.loadEpochs();
@@ -451,7 +466,106 @@ export class LibraryDatabase {
     return String(row?.journal_mode ?? '').toLowerCase();
   }
 
+  /**
+   * Forces SQLite WAL checkpoint (TRUNCATE) so all committed transactions are safely flushed
+   * into the primary `.db` file before suspend, OS shutdown, backup, or app update restart.
+   */
+  public walCheckpointTruncate(): boolean {
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Exports a clean, WAL-checkpointed snapshot of the database with 0o600 permissions.
+   */
+  public exportBackupToFile(destFilePath: string): { ok: boolean; filePath?: string; error?: string } {
+    if (this.dbPath === ':memory:' || !fs.existsSync(this.dbPath)) {
+      return { ok: false, error: 'Database is in-memory or unavailable' };
+    }
+    try {
+      this.walCheckpointTruncate();
+      const destDir = path.dirname(destFilePath);
+      fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
+      const tmpPath = `${destFilePath}.${process.pid}.tmp`;
+      fs.copyFileSync(this.dbPath, tmpPath);
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(tmpPath, 0o600);
+        } catch {
+          // non-fatal
+        }
+      }
+      fs.renameSync(tmpPath, destFilePath);
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(destFilePath, 0o600);
+        } catch {
+          // non-fatal
+        }
+      }
+      return { ok: true, filePath: destFilePath };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  /**
+   * Creates a rotating pre-update cold backup (`meloharbor-pre-update-<ver>.db`, 0o600, max 3 kept)
+   * inside `<userDataDir>/backups/` so any cross-version migration anomaly is 100% recoverable.
+   */
+  public createPreUpdateBackup(
+    userDataDir: string,
+    versionTag: string,
+    maxKeep = 3
+  ): { ok: boolean; filePath?: string; error?: string } {
+    const safeVer = String(versionTag || 'unknown').replace(/[^0-9A-Za-z._-]/g, '_').slice(0, 40) || 'unknown';
+    const backupsDir = path.join(userDataDir, 'backups');
+    fs.mkdirSync(backupsDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(backupsDir, 0o700);
+      } catch {
+        // non-fatal
+      }
+    }
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const outPath = path.join(backupsDir, `meloharbor-pre-update-${safeVer}-${stamp}.db`);
+    const res = this.exportBackupToFile(outPath);
+    if (res.ok) {
+      try {
+        const files = fs
+          .readdirSync(backupsDir)
+          .filter((name) => name.startsWith('meloharbor-pre-update-') && name.endsWith('.db'))
+          .map((name) => {
+            const full = path.join(backupsDir, name);
+            return { full, name, mtimeMs: fs.statSync(full).mtimeMs };
+          })
+          .sort((a, b) => {
+            if (a.full === outPath) return -1;
+            if (b.full === outPath) return 1;
+            if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+            return b.name.localeCompare(a.name);
+          });
+        for (const stale of files.slice(Math.max(1, maxKeep))) {
+          try {
+            fs.unlinkSync(stale.full);
+          } catch {
+            // ignore
+          }
+        }
+      } catch {
+        // non-fatal rotation failure
+      }
+    }
+    return res;
+  }
+
   public close(): void {
+    this.walCheckpointTruncate();
     this.db.close();
   }
 

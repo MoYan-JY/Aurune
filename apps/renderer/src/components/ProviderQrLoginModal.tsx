@@ -3,7 +3,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Globe, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react';
+import { ExternalLink, Globe, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import QRCode from 'qrcode';
 
 type QrProvider = 'netease' | 'kugou' | 'qishui';
@@ -38,6 +38,11 @@ interface AndroidQrBridgeLike {
     requestId: string,
     result: { credential?: unknown; fallbackToWeb?: boolean; cancelled?: boolean }
   ) => void;
+  androidSaveQrAndOpenApp?: (
+    provider: QrProvider,
+    qrDataUrl?: string,
+    targetApp?: 'netease' | 'kugou' | 'qq' | 'wechat' | 'qishui' | 'douyin'
+  ) => Promise<{ saved: boolean; opened: boolean }>;
   onEvent?: (channel: string, listener: (payload: unknown) => void) => () => void;
 }
 
@@ -51,40 +56,78 @@ const PROVIDER_THEME: Record<
     accent: string;
     subtitle: string;
     footer: string;
+    appLabel: string;
     allowWebFallback: boolean;
   }
 > = {
   netease: {
-    name: '网易云音乐 · 官方扫码授权',
+    name: '网易云音乐 · 官方授权',
     badge: '云',
     badgeBg: 'linear-gradient(135deg, #e53935, #c62828)',
     badgeColor: '#ffffff',
     accent: '#e6c37a',
-    subtitle: '直连网易云官方扫码接口 · Keystore 硬件加密',
+    subtitle: '支持一键存码打开网易云，或免扫码手机号登录',
     footer: '支持「我喜欢的音乐」及全部自建/收藏歌单完整同步',
+    appLabel: '网易云音乐',
     allowWebFallback: true,
   },
   kugou: {
-    name: '酷狗音乐 · 官方扫码授权',
+    name: '酷狗音乐 · 官方授权',
     badge: 'K',
     badgeBg: 'linear-gradient(135deg, #2196f3, #1565c0)',
     badgeColor: '#ffffff',
     accent: '#e6c37a',
-    subtitle: '直连酷狗 App 云歌单协议 · Keystore 硬件加密',
+    subtitle: '本机一键存码打开酷狗扫一扫，或切换网页手机号登录',
     footer: '支持「我喜欢」与全部自建/收藏云歌单同步',
-    allowWebFallback: false,
+    appLabel: '酷狗音乐',
+    allowWebFallback: true,
   },
   qishui: {
-    name: '汽水音乐 · 官方抖音扫码授权',
+    name: '汽水音乐 · 官方授权',
     badge: '汽',
     badgeBg: 'linear-gradient(135deg, #12ef9f, #06b6d4)',
     badgeColor: '#04130f',
     accent: '#7ef7cd',
-    subtitle: '直连汽水车机开放协议 · Keystore 硬件加密',
+    subtitle: '存码后使用抖音或汽水音乐扫一扫确认，切回自动同步',
     footer: '支持「我喜欢」、自建/收藏歌单完整同步与逐字歌词',
+    appLabel: '抖音 / 汽水',
     allowWebFallback: false,
   },
 };
+
+/**
+ * Renders any QR image/data URL onto a crisp 640x640 pure-white padded canvas (56px quiet zone)
+ * with nearest-neighbor scaling so Android scanners (Douyin / KuGou / NetEase) recognize it in <0.1s!
+ */
+async function buildCrispPaddedQrDataUrl(rawSrc: string): Promise<string> {
+  if (typeof document === 'undefined' || !rawSrc) return rawSrc;
+  return new Promise<string>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 640;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve(rawSrc);
+          return;
+        }
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, 640, 640);
+        ctx.imageSmoothingEnabled = false;
+        const pad = 56;
+        ctx.drawImage(img, pad, pad, 640 - pad * 2, 640 - pad * 2);
+        resolve(canvas.toDataURL('image/png'));
+      } catch {
+        resolve(rawSrc);
+      }
+    };
+    img.onerror = () => resolve(rawSrc);
+    img.src = rawSrc;
+  });
+}
 
 export const ProviderQrLoginModal: React.FC = () => {
   const [activeReq, setActiveReq] = useState<{ requestId: string; provider: QrProvider } | null>(null);
@@ -95,6 +138,7 @@ export const ProviderQrLoginModal: React.FC = () => {
 
   const sessionRef = useRef<QrSessionLike | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const pollNowRef = useRef<(() => Promise<void>) | null>(null);
   const activeReqRef = useRef<{ requestId: string; provider: QrProvider } | null>(null);
 
   const getBridge = (): AndroidQrBridgeLike | null => {
@@ -169,7 +213,7 @@ export const ProviderQrLoginModal: React.FC = () => {
         setSubText(created.subText);
 
         let polling = false;
-        pollTimerRef.current = window.setInterval(async () => {
+        const runPollOnce = async () => {
           if (polling || sessionRef.current !== session) return;
           polling = true;
           try {
@@ -193,6 +237,10 @@ export const ProviderQrLoginModal: React.FC = () => {
           } finally {
             polling = false;
           }
+        };
+        pollNowRef.current = runPollOnce;
+        pollTimerRef.current = window.setInterval(() => {
+          void runPollOnce();
         }, 1800);
       } catch (err) {
         if (sessionRef.current !== session) return;
@@ -245,10 +293,19 @@ export const ProviderQrLoginModal: React.FC = () => {
         closeModal({ cancelled: true });
       }
     };
+    const onResume = () => {
+      if (document.visibilityState === 'visible') {
+        void pollNowRef.current?.();
+      }
+    };
     window.addEventListener('keydown', onKey);
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
     return () => {
       delete win.__auruneCloseQrModal;
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
     };
   }, [activeReq, closeModal]);
 
@@ -445,37 +502,137 @@ export const ProviderQrLoginModal: React.FC = () => {
           {subText}
         </div>
 
-        {/* Actions */}
-        <div style={{ marginTop: 16, display: 'flex', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
-          <button
-            type="button"
-            data-testid="android-qr-refresh-btn"
-            className="mh-btn mh-btn-gold"
-            style={{ fontSize: 12.5, padding: '8px 16px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', gap: 6 }}
-            onClick={() => void loadQr(activeReq.provider)}
-          >
-            <RefreshCw size={13} />
-            刷新二维码
-          </button>
+        {/* Primary One-Tap Single-Phone Action (Saves 640x640 crisp white-padded QR PNG + opens chosen App!) */}
+        {qrDataUrl && state === 'waiting' && (
+          <div style={{ marginTop: 14, width: '100%', display: 'flex', gap: 8 }}>
+            {activeReq.provider === 'qishui' ? (
+              <>
+                <button
+                  type="button"
+                  data-testid="android-qr-save-open-douyin-btn"
+                  className="mh-btn mh-btn-gold"
+                  style={{
+                    flex: 1,
+                    justifyContent: 'center',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    padding: '10px 10px',
+                    borderRadius: 14,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                  onClick={async () => {
+                    const bridge = getBridge();
+                    if (!bridge?.androidSaveQrAndOpenApp) return;
+                    const padded = await buildCrispPaddedQrDataUrl(qrDataUrl);
+                    const res = await bridge.androidSaveQrAndOpenApp('qishui', padded, 'douyin');
+                    setStatusText(res.saved && res.opened ? '已存高清码并打开抖音' : res.saved ? '高清码已存至相册' : '保存失败');
+                    setSubText('请在抖音点「扫一扫 → 相册」选第一张图确认授权后切回 Aurune');
+                  }}
+                >
+                  <ExternalLink size={13} />
+                  存码打开抖音
+                </button>
+                <button
+                  type="button"
+                  data-testid="android-qr-save-open-qishui-btn"
+                  className="mh-btn"
+                  style={{
+                    flex: 1,
+                    justifyContent: 'center',
+                    fontSize: 12.5,
+                    fontWeight: 600,
+                    padding: '10px 10px',
+                    borderRadius: 14,
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 5,
+                  }}
+                  onClick={async () => {
+                    const bridge = getBridge();
+                    if (!bridge?.androidSaveQrAndOpenApp) return;
+                    const padded = await buildCrispPaddedQrDataUrl(qrDataUrl);
+                    const res = await bridge.androidSaveQrAndOpenApp('qishui', padded, 'qishui');
+                    setStatusText(res.saved && res.opened ? '已存高清码并打开汽水音乐' : res.saved ? '高清码已存至相册' : '保存失败');
+                    setSubText('请在汽水音乐点「扫一扫 → 相册」选第一张图确认授权后切回 Aurune');
+                  }}
+                >
+                  <ExternalLink size={13} />
+                  存码打开汽水
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                data-testid="android-qr-save-open-btn"
+                className="mh-btn mh-btn-gold"
+                style={{
+                  width: '100%',
+                  justifyContent: 'center',
+                  fontSize: 13,
+                  fontWeight: 600,
+                  padding: '10px 16px',
+                  borderRadius: 14,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                }}
+                onClick={async () => {
+                  const bridge = getBridge();
+                  if (!bridge?.androidSaveQrAndOpenApp) return;
+                  const padded = await buildCrispPaddedQrDataUrl(qrDataUrl);
+                  const res = await bridge.androidSaveQrAndOpenApp(activeReq.provider, padded, activeReq.provider);
+                  if (res.saved && res.opened) {
+                    setStatusText(`已存高清码并打开${theme.appLabel}`);
+                    setSubText('在 App 中点「扫一扫 → 相册」选择第一张图确认后切回 Aurune 即可自动完成登录');
+                  } else if (res.saved) {
+                    setStatusText('高清二维码已自动保存到手机相册');
+                    setSubText(`未检测到已安装的${theme.appLabel}，请手动打开并从相册扫码`);
+                  } else {
+                    setStatusText('未能自动保存二维码');
+                    setSubText('可点击下方「免扫码 · 手机号/网页登录」一步登录');
+                  }
+                }}
+              >
+                <ExternalLink size={14} />
+                一键存码并打开{theme.appLabel}
+              </button>
+            )}
+          </div>
+        )}
 
+        {/* Secondary Actions */}
+        <div style={{ marginTop: 10, display: 'flex', flexWrap: 'wrap', gap: 8, justifyContent: 'center', width: '100%' }}>
           {theme.allowWebFallback && (
             <button
               type="button"
               data-testid="android-qr-web-fallback-btn"
               className="mh-btn"
-              style={{ fontSize: 12.5, padding: '8px 14px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', gap: 6 }}
+              style={{ fontSize: 12, padding: '7px 13px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', gap: 5 }}
               onClick={() => closeModal({ fallbackToWeb: true })}
             >
               <Globe size={13} />
-              切换网页登录
+              免扫码 · 手机号/网页登录
             </button>
           )}
 
           <button
             type="button"
+            data-testid="android-qr-refresh-btn"
+            className="mh-btn mh-btn-ghost"
+            style={{ fontSize: 12, padding: '7px 12px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', gap: 5 }}
+            onClick={() => void loadQr(activeReq.provider)}
+          >
+            <RefreshCw size={12} />
+            刷新
+          </button>
+
+          <button
+            type="button"
             data-testid="android-qr-cancel-btn"
             className="mh-btn mh-btn-ghost"
-            style={{ fontSize: 12.5, padding: '8px 14px', borderRadius: 999 }}
+            style={{ fontSize: 12, padding: '7px 12px', borderRadius: 999 }}
             onClick={() => closeModal({ cancelled: true })}
           >
             取消

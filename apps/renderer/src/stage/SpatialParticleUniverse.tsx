@@ -172,7 +172,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: qualityTier === 'ultra',
+        antialias: qualityTier !== 'eco',
         alpha: true,
         powerPreference: qualityTier === 'eco' ? 'low-power' : 'high-performance',
       });
@@ -180,12 +180,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       return;
     }
 
-    const dpr =
-      qualityTier === 'ultra'
-        ? Math.min(window.devicePixelRatio || 1, 2)
-        : qualityTier === 'balanced'
-          ? Math.min(window.devicePixelRatio || 1, 1.4)
-          : 1;
+    const computeStageDpr = () => {
+      const raw = window.devicePixelRatio || 1;
+      if (qualityTier === 'ultra') return Math.min(raw, 2.5);
+      if (qualityTier === 'balanced') return Math.min(raw, 2.0);
+      return Math.min(raw, 1.5);
+    };
+    const dpr = computeStageDpr();
     renderer.setPixelRatio(dpr);
     renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
     renderer.setClearColor(0x000000, propsRef.current.transparentBg ? 0 : 1);
@@ -590,7 +591,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       const ctx = canvas.getContext('2d')!;
       const texture = new THREE.CanvasTexture(canvas);
       texture.colorSpace = THREE.SRGBColorSpace;
-      texture.minFilter = THREE.LinearFilter;
+      texture.generateMipmaps = true;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.magFilter = THREE.LinearFilter;
       texture.anisotropy = Math.min(8, maxAniso);
 
@@ -1283,9 +1285,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
       const h = Math.max(1, container.clientHeight || window.innerHeight);
+      const nextDpr = computeStageDpr();
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
+      renderer.setPixelRatio(nextDpr);
       renderer.setSize(w, h);
+      sharedUniforms.uPixelRatio.value = nextDpr;
       coverReliefUniforms.uViewportHeight.value = h;
       for (const ds of dissolveSlots) {
         ds.mat.uniforms.uViewportHeight.value = h;

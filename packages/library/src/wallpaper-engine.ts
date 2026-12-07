@@ -20,6 +20,10 @@ export function detectWallpaperEngineRoot(customRoot?: string): string | null {
   if (customRoot && fs.existsSync(customRoot)) {
     return path.resolve(customRoot);
   }
+  // Steam Wallpaper Engine is Windows-only; never probe C:\ paths on macOS/Linux
+  if (process.platform !== 'win32') {
+    return null;
+  }
   for (const candidate of CANDIDATE_STEAM_ROOTS) {
     if (fs.existsSync(candidate)) {
       return candidate;

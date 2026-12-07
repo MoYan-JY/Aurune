@@ -27,6 +27,8 @@ import type {
   CoreRpcResponse,
   DesktopLyricBroadcast,
   MeloScenePack,
+  MacMenuBarLyricsMode,
+  MasterFxPresetId,
   MiniCapsuleState,
   PerformanceTelemetry,
   ProviderAccountStatus,
@@ -44,30 +46,47 @@ import type {
 import {
   APP_SEMVER,
   APP_VERSION,
+  DEFAULT_MAC_UPDATE_FEED_URLS,
   DEFAULT_UPDATE_SETTINGS,
   LOCAL_PROTOCOL_SCHEME,
+  MAC_APP_SEMVER,
+  MAC_APP_VERSION,
   MAX_MELOSCENE_BYTES,
   validateMeloScenePack,
 } from '@meloharbor/shared';
 import {
   allowLocalFile,
   allowRootDirectory,
+  authorizeDroppedOrOpenedPaths,
   buildLocalMediaUrl,
   createLocalProtocolPolicy,
   handleLocalProtocolRequest,
   resolveAuthorizedLocalMediaUrl,
   validateRequestedPath,
 } from './protocol-core.js';
-import { DpapiCredentialVault, type StoredProviderCredential } from './vault.js';
+import { DpapiCredentialVault, getProviderPartitionName, type StoredProviderCredential } from './vault.js';
 import { clearProviderSessionPartition, openIsolatedProviderLogin } from './provider-login.js';
 import { fetchLocalWeather } from './weather.js';
 import { WindowsNativeController } from './windows-native.js';
-import { HiFiMpvController } from './hifi-engine.js';
+import { MacNativeController } from './macos-native.js';
+import { HiFiMpvController, isSafeMpvBinaryPath } from './hifi-engine.js';
 import { WallpaperModeController } from './wallpaper-mode.js';
-import { VideoExportController, saveFastMp4WithDurationFix } from './video-export.js';
+import { VideoExportController, isSafeFfmpegBinaryPath, saveFastMp4WithDurationFix } from './video-export.js';
 import { AudioTranscodeCache } from './transcode.js';
 import { MeloModManager } from './melomod-loader.js';
 import { MeloUpdaterController } from './updater.js';
+import {
+  buildLocalFileUrl,
+  clampWindowBoundsToDisplays,
+  createDeepLinkRateLimiter,
+  createOpenFileBatchQueue,
+  detectMacInstallLocationNotice,
+  isAllowedExternalUrl,
+  isAllowedSessionPermission,
+  parseSafeAuruneDeepLink,
+  resolveRebuildableCacheRoot,
+  sanitizeLogText,
+} from './macos-security.js';
 import {
   cleanupPostUpdateArtifacts,
   detectInstallFlavor,
@@ -98,12 +117,17 @@ process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
   }
   try {
     const logDir = app.getPath('userData');
-    fs.mkdirSync(logDir, { recursive: true });
-    fs.appendFileSync(
-      path.join(logDir, 'main-uncaught.log'),
-      `[${new Date().toISOString()}] ${err?.stack || String(err)}\n`,
-      'utf-8'
-    );
+    fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+    const logFile = path.join(logDir, 'main-uncaught.log');
+    const safeLine = sanitizeLogText(`[${new Date().toISOString()}] ${err?.stack || String(err)}\n`);
+    fs.appendFileSync(logFile, safeLine, { encoding: 'utf-8', mode: 0o600 });
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(logFile, 0o600);
+      } catch {
+        // non-fatal
+      }
+    }
   } catch {
     // never cascade out of uncaughtException handler
   }
@@ -129,33 +153,44 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.meloharbor.player');
 }
 
-// Plan 1 Rebrand Data Continuity: preserve legacy MeloHarbor userData directory on upgrade so
-// existing users retain 100% of their SQLite library, playlists, vault.bin credentials, avatars, and settings.
-// Fresh installs cleanly use %APPDATA%\Aurune, and explicit --user-data-dir (E2E/QA) is always respected.
+// Plan 1 Rebrand Data Continuity (Windows-only): preserve legacy MeloHarbor userData directory on upgrade so
+// existing Windows users retain 100% of their SQLite library, playlists, vault.bin credentials, avatars, and settings.
+// On macOS, cleanly use ~/Library/Application Support/Aurune (0o700) unless --user-data-dir is passed.
 if (!process.argv.some((arg) => arg.startsWith('--user-data-dir'))) {
-  try {
-    const appDataDir = app.getPath('appData');
-    const currentUserData = app.getPath('userData');
-    const hasCurrentData =
-      fs.existsSync(path.join(currentUserData, 'meloharbor.db')) ||
-      fs.existsSync(path.join(currentUserData, 'vault.bin'));
-    if (!hasCurrentData) {
-      const legacyCandidates = [
-        path.join(appDataDir, '音栈 MeloHarbor'),
-        path.join(appDataDir, 'MeloHarbor'),
-        path.join(appDataDir, 'meloharbor'),
-      ];
-      const existingLegacy = legacyCandidates.find(
-        (dir) =>
-          dir.toLowerCase() !== currentUserData.toLowerCase() &&
-          (fs.existsSync(path.join(dir, 'meloharbor.db')) || fs.existsSync(path.join(dir, 'vault.bin')))
-      );
-      if (existingLegacy) {
-        app.setPath('userData', existingLegacy);
-      }
+  if (process.platform === 'darwin') {
+    try {
+      const macUserData = path.join(app.getPath('appData'), 'Aurune');
+      app.setPath('userData', macUserData);
+      fs.mkdirSync(macUserData, { recursive: true, mode: 0o700 });
+      fs.chmodSync(macUserData, 0o700);
+    } catch {
+      // Non-fatal
     }
-  } catch {
-    // Non-fatal; proceed with default userData path
+  } else if (process.platform === 'win32') {
+    try {
+      const appDataDir = app.getPath('appData');
+      const currentUserData = app.getPath('userData');
+      const hasCurrentData =
+        fs.existsSync(path.join(currentUserData, 'meloharbor.db')) ||
+        fs.existsSync(path.join(currentUserData, 'vault.bin'));
+      if (!hasCurrentData) {
+        const legacyCandidates = [
+          path.join(appDataDir, '音栈 MeloHarbor'),
+          path.join(appDataDir, 'MeloHarbor'),
+          path.join(appDataDir, 'meloharbor'),
+        ];
+        const existingLegacy = legacyCandidates.find(
+          (dir) =>
+            dir.toLowerCase() !== currentUserData.toLowerCase() &&
+            (fs.existsSync(path.join(dir, 'meloharbor.db')) || fs.existsSync(path.join(dir, 'vault.bin')))
+        );
+        if (existingLegacy) {
+          app.setPath('userData', existingLegacy);
+        }
+      }
+    } catch {
+      // Non-fatal; proceed with default userData path
+    }
   }
 }
 
@@ -238,13 +273,20 @@ const builtinAssetsDir = resolveAssetsDir();
 const protocolPolicy = createLocalProtocolPolicy([builtinAssetsDir]);
 
 let vault: DpapiCredentialVault;
-let nativeCtrl: WindowsNativeController;
+let nativeCtrl: WindowsNativeController | MacNativeController;
+let macNativeCtrl: MacNativeController | null = null;
 let hifiCtrl: HiFiMpvController;
 let wallpaperCtrl: WallpaperModeController;
 let videoExportCtrl: VideoExportController;
 let transcodeCache: AudioTranscodeCache;
 let meloModMgr: MeloModManager;
 let updaterCtrl: MeloUpdaterController;
+let appBootstrapReady = false;
+const pendingOpenFilePaths: string[] = [];
+const pendingDeepLinks: string[] = [];
+const deepLinkRateLimiter = createDeepLinkRateLimiter(6, 2000);
+let approvedExternalFfmpegPath: string | null = null;
+let approvedExternalMpvPath: string | null = null;
 const updateLaunchArgs = parseUpdatedFromArgs(process.argv);
 let coreProc: UtilityProcess | null = null;
 let coreReadyPromise: Promise<void> | null = null;
@@ -470,10 +512,20 @@ function spawnCoreService(): Promise<void> {
 
 async function initCoreService(): Promise<void> {
   const userDataDir = app.getPath('userData');
+  const cacheRoot = resolveRebuildableCacheRoot(userDataDir);
+  if (process.platform !== 'win32') {
+    try {
+      fs.mkdirSync(cacheRoot, { recursive: true, mode: 0o700 });
+    } catch {
+      // non-fatal
+    }
+  }
   allowRootDirectory(protocolPolicy, path.join(userDataDir, 'covers'));
+  allowRootDirectory(protocolPolicy, path.join(cacheRoot, 'covers'));
   allowRootDirectory(protocolPolicy, getManagedProfileDir(userDataDir));
   await callCore('init', {
     userDataDir,
+    cacheDir: cacheRoot,
     builtinAssetsDir,
     skipV0Migration: process.env.MELOHARBOR_SKIP_V0_MIGRATION === '1',
     v0SessionPathOverride: process.env.MELOHARBOR_V0_SESSION_OVERRIDE || undefined,
@@ -509,52 +561,93 @@ function getOverlayUrl(hash: string): string {
   if (isDev) {
     return `${devRendererUrl}#${hash}`;
   }
-  const fileUrl = new URL(`file:///${resolveRendererHtml().replace(/\\/g, '/')}`);
-  fileUrl.hash = hash;
-  return fileUrl.toString();
+  return buildLocalFileUrl(resolveRendererHtml(), hash);
+}
+
+function getHardenedWebPreferences(extra: Electron.WebPreferences = {}): Electron.WebPreferences {
+  return {
+    preload: path.join(__dirname, 'preload.cjs'),
+    contextIsolation: true,
+    nodeIntegration: false,
+    sandbox: true,
+    webviewTag: false,
+    webSecurity: true,
+    allowRunningInsecureContent: false,
+    navigateOnDragDrop: false,
+    ...extra,
+  };
+}
+
+function clampWindowToActiveDisplays(win: BrowserWindow): void {
+  try {
+    const displays = screen.getAllDisplays().map((d) => d.workArea);
+    const primary = screen.getPrimaryDisplay().workArea;
+    const current = win.getBounds();
+    const clamped = clampWindowBoundsToDisplays(current, displays, primary);
+    if (
+      clamped.x !== current.x ||
+      clamped.y !== current.y ||
+      clamped.width !== current.width ||
+      clamped.height !== current.height
+    ) {
+      win.setBounds(clamped);
+    }
+  } catch {
+    // non-fatal
+  }
 }
 
 function createMainWindow(): BrowserWindow {
+  const isMac = process.platform === 'darwin';
+  const primaryWork = screen.getPrimaryDisplay().workArea;
+  const initWidth = Math.min(1280, Math.max(900, primaryWork.width - 40));
+  const initHeight = Math.min(800, Math.max(620, primaryWork.height - 40));
   const win = new BrowserWindow({
-    width: 1280,
-    height: 800,
+    width: initWidth,
+    height: initHeight,
     minWidth: 900,
     minHeight: 620,
-    frame: false,
+    frame: isMac,
+    titleBarStyle: isMac ? 'hiddenInset' : undefined,
+    trafficLightPosition: isMac ? { x: 20, y: 29 } : undefined,
     show: false,
     backgroundColor: '#000000',
     title: 'Aurune · 3D Spatial',
     icon: nativeCtrl.getAppIcon(),
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
+    webPreferences: getHardenedWebPreferences({
       backgroundThrottling: false, // Keep audio clock accurate even when minimized
-    },
+    }),
   });
+
+  if (isMac && macNativeCtrl) {
+    macNativeCtrl.attachEditableContextMenu(win);
+  }
 
   // Ultra-fast <300ms mountain-beacon reveal on ready-to-show
   win.once('ready-to-show', () => {
+    clampWindowToActiveDisplays(win);
     win.show();
     nativeCtrl.updateTaskbarThumbar(win, false);
   });
 
-  win.on('minimize', () => {
+  const markWindowHiddenForPowerSave = () => {
     windowMinimized = true;
     broadcastToMain('window:state', {
       maximized: win.isMaximized(),
       fullscreen: win.isFullScreen(),
       minimized: true,
     });
-    // Background working-set cache trim after 12s minimized
+    // Background working-set cache trim after 12s minimized/hidden
     if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
     minimizeTrimTimer = setTimeout(() => {
       if (windowMinimized) {
         void session.defaultSession.clearCache();
       }
     }, 12_000);
-  });
+  };
+
+  win.on('minimize', markWindowHiddenForPowerSave);
+  win.on('hide', markWindowHiddenForPowerSave);
 
   const markWindowVisible = () => {
     if (!windowMinimized) return;
@@ -568,6 +661,7 @@ function createMainWindow(): BrowserWindow {
   };
 
   win.on('restore', () => {
+    clampWindowToActiveDisplays(win);
     windowMinimized = false;
     if (minimizeTrimTimer) clearTimeout(minimizeTrimTimer);
     broadcastToMain('window:state', {
@@ -577,7 +671,10 @@ function createMainWindow(): BrowserWindow {
     });
   });
 
-  win.on('show', markWindowVisible);
+  win.on('show', () => {
+    clampWindowToActiveDisplays(win);
+    markWindowVisible();
+  });
   win.on('focus', () => {
     if (!win.isMinimized()) markWindowVisible();
   });
@@ -602,7 +699,8 @@ function createMainWindow(): BrowserWindow {
   // SYNCHRONOUS close handler: calling e.preventDefault() after await is ignored by Electron!
   win.on('close', (e) => {
     if (isQuitting) return;
-    if (closeToTrayEnabled) {
+    // Standard macOS UX: clicking the red close button hides the window without interrupting audio playback!
+    if (process.platform === 'darwin' || closeToTrayEnabled) {
       e.preventDefault();
       win.hide();
       windowMinimized = true;
@@ -620,7 +718,7 @@ function createMainWindow(): BrowserWindow {
     if (mainWindow === win) {
       mainWindow = null;
     }
-    if (!isQuitting && !closeToTrayEnabled) {
+    if (!isQuitting && process.platform !== 'darwin' && !closeToTrayEnabled) {
       isQuitting = true;
       closeAllAuxiliaryWindows();
       nativeCtrl?.dispose();
@@ -655,7 +753,7 @@ async function loadMainRenderer(win: BrowserWindow): Promise<void> {
   if (isDev) {
     await win.loadURL(devRendererUrl);
   } else {
-    await win.loadFile(resolveRendererHtml());
+    await win.loadURL(buildLocalFileUrl(resolveRendererHtml()));
   }
 }
 
@@ -685,14 +783,12 @@ function toggleMiniCapsuleWindow(forceOpen?: boolean): boolean {
     resizable: false,
     skipTaskbar: true,
     hasShadow: true,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    webPreferences: getHardenedWebPreferences(),
   });
   miniWindow.setAlwaysOnTop(true, 'floating');
+  if (process.platform === 'darwin') {
+    miniWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  }
   miniWindow.on('closed', () => {
     miniWindow = null;
   });
@@ -741,12 +837,7 @@ function toggleTaskbarWidgetWindow(forceOpen?: boolean): boolean {
     focusable: false,
     hasShadow: false,
     show: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    webPreferences: getHardenedWebPreferences(),
   });
   taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
   taskbarWindow.once('ready-to-show', () => {
@@ -804,14 +895,14 @@ function toggleDesktopLyricsWindow(forceOpen?: boolean): boolean {
     skipTaskbar: true,
     focusable: !desktopLyricsLocked,
     hasShadow: false,
-    webPreferences: {
-      preload: path.join(__dirname, 'preload.cjs'),
-      contextIsolation: true,
-      nodeIntegration: false,
-      sandbox: true,
-    },
+    webPreferences: getHardenedWebPreferences(),
   });
-  lyricsWindow.setAlwaysOnTop(true, 'screen-saver');
+  if (process.platform === 'darwin') {
+    lyricsWindow.setAlwaysOnTop(true, 'floating');
+    lyricsWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  } else {
+    lyricsWindow.setAlwaysOnTop(true, 'screen-saver');
+  }
   applyDesktopLyricsLock(desktopLyricsLocked);
   lyricsWindow.on('closed', () => {
     lyricsWindow = null;
@@ -896,13 +987,18 @@ function registerIpcHandlers(): void {
       },
       appVersion: app.getVersion() || '1.0.0',
       platform: process.platform,
+      arch: process.arch,
       userDataDir: app.getPath('userData'),
       gpuInfo: lastGpuInfo,
+      installLocationNotice: detectMacInstallLocationNotice(process.execPath),
       capabilities: {
         runtime: 'electron' as const,
         isMobileViewport: false,
+        isMac: process.platform === 'darwin',
         supportsWinWallpaper: process.platform === 'win32',
         supportsTaskbarWidget: process.platform === 'win32',
+        supportsMenuBarLyrics: process.platform === 'darwin',
+        supportsLoginItem: process.platform === 'darwin',
         supportsNativeLyricsWindow: true,
         supportsDocumentPiP: false,
         supportsFileSystemAccess: false,
@@ -913,6 +1009,16 @@ function registerIpcHandlers(): void {
         gatewayBaseUrl: null,
       },
     };
+  });
+
+  ipcMain.handle('window:setButtonVisibility', (_ev, visible: boolean) => {
+    if (process.platform === 'darwin' && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.setWindowButtonVisibility(Boolean(visible));
+      } catch {
+        // non-fatal
+      }
+    }
   });
 
   ipcMain.handle('window:control', (_ev, action: string) => {
@@ -1012,6 +1118,169 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('native:updateSmtc', (_ev, payload: SmtcTrackPayload) => {
     nativeCtrl?.updateTaskbarThumbar(mainWindow, payload.playing);
+    macNativeCtrl?.updatePlaybackMeta({
+      title: payload.title,
+      artist: payload.artist,
+      playing: payload.playing,
+    });
+  });
+
+  ipcMain.on(
+    'native:updateMacMenuBarLyric',
+    (_ev, payload: { text: string; title?: string; artist?: string; playing?: boolean; preset?: MasterFxPresetId }) => {
+      macNativeCtrl?.updatePlaybackMeta(payload);
+    }
+  );
+
+  ipcMain.handle('system:setMacMenuBarLyricsMode', async (_ev, mode: MacMenuBarLyricsMode) => {
+    const safeMode: MacMenuBarLyricsMode =
+      mode === 'compact' || mode === 'standard' || mode === 'wide' ? mode : 'off';
+    macNativeCtrl?.setMenuBarLyricsMode(safeMode, false);
+    try {
+      const cur = await callCore<AppSettings>('settings:get');
+      await callCore('settings:update', {
+        patch: { desktop: { ...cur.desktop, macMenuBarLyricsMode: safeMode } },
+      });
+    } catch {
+      // non-fatal
+    }
+    return { ok: true, mode: safeMode };
+  });
+
+  ipcMain.handle('system:setLaunchAtLogin', async (_ev, enabled: boolean) => {
+    const applied = macNativeCtrl ? macNativeCtrl.setLoginItemEnabled(Boolean(enabled)) : false;
+    try {
+      const cur = await callCore<AppSettings>('settings:get');
+      await callCore('settings:update', {
+        patch: { desktop: { ...cur.desktop, launchAtLogin: applied } },
+      });
+    } catch {
+      // non-fatal
+    }
+    return { ok: true, enabled: applied };
+  });
+
+  ipcMain.handle('system:clearCache', async () => {
+    let freedBytes = 0;
+    const removeDirContents = (dirPath: string) => {
+      if (!dirPath || !fs.existsSync(dirPath)) return;
+      for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+        const full = path.join(dirPath, entry.name);
+        try {
+          const st = fs.statSync(full);
+          if (st.isFile()) freedBytes += st.size;
+          fs.rmSync(full, { recursive: true, force: true });
+        } catch {
+          // ignore locked cache files
+        }
+      }
+    };
+    try {
+      await session.defaultSession.clearCache();
+    } catch {
+      // non-fatal
+    }
+    const userDataDir = app.getPath('userData');
+    const cacheRoot = resolveRebuildableCacheRoot(userDataDir);
+    removeDirContents(path.join(cacheRoot, 'transcode-cache'));
+    removeDirContents(path.join(userDataDir, 'transcode-cache'));
+    removeDirContents(path.join(userDataDir, 'updates'));
+    const mb = (freedBytes / (1024 * 1024)).toFixed(1);
+    return { ok: true, freedBytes, message: `已清理缓存（释放 ${mb} MB 可重建文件，曲库与歌单完好无损）` };
+  });
+
+  ipcMain.handle('system:backupDatabase', async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      return { ok: false, message: '主窗口不可用' };
+    }
+    const stamp = new Date().toISOString().slice(0, 10);
+    const res = await dialog.showSaveDialog(mainWindow, {
+      title: '导出 Aurune 数据库备份 (.db)',
+      defaultPath: `Aurune-Library-Backup-${stamp}.db`,
+      filters: [{ name: 'SQLite 数据库备份', extensions: ['db'] }],
+    });
+    if (res.canceled || !res.filePath) {
+      return { ok: false, message: '已取消备份' };
+    }
+    const result = await callCore<{ ok: boolean; filePath?: string; error?: string }>('db:exportBackup', {
+      destPath: res.filePath,
+    });
+    return {
+      ok: result.ok,
+      filePath: result.filePath,
+      message: result.ok ? `已导出完整数据库备份至 ${path.basename(res.filePath)}` : result.error || '导出备份失败',
+    };
+  });
+
+  ipcMain.handle('system:logoutAllAndClearCredentials', async () => {
+    const providers: ProviderId[] = ['netease', 'kugou', 'qq', 'qishui', 'navidrome'];
+    let clearedProviders = 0;
+    for (const p of providers) {
+      try {
+        await callCore('provider:logout', { provider: p });
+        clearedProviders += 1;
+      } catch {
+        // non-fatal
+      }
+      try {
+        await clearProviderSessionPartition(p);
+      } catch {
+        // non-fatal
+      }
+    }
+    vault.clearAllCredentials();
+    try {
+      const cur = await callCore<AppSettings>('settings:get');
+      await callCore('settings:update', {
+        patch: {
+          ai: { ...cur.ai, hasApiKey: false },
+          desktop: {
+            ...cur.desktop,
+            sync: cur.desktop.sync
+              ? { ...cur.desktop.sync, hasAuthToken: false, e2eeEnabled: false }
+              : cur.desktop.sync,
+          },
+        },
+      });
+    } catch {
+      // non-fatal
+    }
+    return {
+      ok: true,
+      clearedProviders,
+      message: '已注销全部音乐平台账号并清除所有本地加密凭据（Keychain / Vault）与登录会话缓存',
+    };
+  });
+
+  ipcMain.handle('dialog:pickExternalBinary', async (_ev, tool: 'ffmpeg' | 'mpv') => {
+    if (!mainWindow || mainWindow.isDestroyed()) return null;
+    const isMac = process.platform === 'darwin';
+    const isWin = process.platform === 'win32';
+    const defaultDir = isMac && fs.existsSync('/opt/homebrew/bin') ? '/opt/homebrew/bin' : undefined;
+    const res = await dialog.showOpenDialog(mainWindow, {
+      title: tool === 'mpv' ? '选择外部 mpv 可执行文件' : '选择外部 FFmpeg 可执行文件',
+      defaultPath: defaultDir,
+      properties: isMac ? ['openFile', 'showHiddenFiles'] : ['openFile'],
+      filters: isWin
+        ? [{ name: `${tool.toUpperCase()} 可执行文件`, extensions: ['exe'] }]
+        : undefined,
+    });
+    if (res.canceled || !res.filePaths[0]) return null;
+    const chosen = res.filePaths[0];
+    if (tool === 'mpv') {
+      if (!isSafeMpvBinaryPath(chosen)) {
+        throw new Error('安全策略拦截：所选文件不是合法的本地 mpv 可执行文件');
+      }
+      approvedExternalMpvPath = chosen;
+      hifiCtrl.probe(chosen);
+      return chosen;
+    }
+    if (!isSafeFfmpegBinaryPath(chosen)) {
+      throw new Error('安全策略拦截：所选文件不是合法的本地 FFmpeg 可执行文件');
+    }
+    approvedExternalFfmpegPath = chosen;
+    videoExportCtrl.getCapabilities(chosen, true);
+    return chosen;
   });
 
   ipcMain.handle('system:getTelemetry', async (): Promise<PerformanceTelemetry> => {
@@ -1145,8 +1414,8 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('shell:openExternal', async (_ev, url: string) => {
-    if (url.startsWith('https://') || url.startsWith('http://')) {
-      await shell.openExternal(url);
+    if (isAllowedExternalUrl(url)) {
+      await shell.openExternal(url.trim());
     }
   });
 
@@ -1288,6 +1557,22 @@ function registerIpcHandlers(): void {
 
   proxy('library:listTracks', 'library:listTracks', (query) => ({ query }));
   proxy('library:importPaths', 'library:importPaths', (paths) => ({ paths }));
+  ipcMain.handle('library:importDroppedPaths', async (_ev, rawPaths: string[]) => {
+    if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
+      return { added: 0, updated: 0, tracks: [], rejected: 0 };
+    }
+    // Strictly validate & authorize dropped paths in Main process ONLY (rejects `/`, `~`, `/Users`, non-audio files)
+    const { acceptedPaths, rejectedPaths } = authorizeDroppedOrOpenedPaths(protocolPolicy, rawPaths, {
+      maxItems: 200,
+    });
+    if (acceptedPaths.length === 0) {
+      return { added: 0, updated: 0, tracks: [], rejected: rejectedPaths.length };
+    }
+    const res = await callCore<{ added: number; updated: number; tracks: unknown[] }>('library:importPaths', {
+      paths: acceptedPaths,
+    });
+    return { ...res, rejected: rejectedPaths.length };
+  });
   proxy('library:deleteTrack', 'library:deleteTrack', (trackId) => ({ trackId }));
   proxy('library:deleteTracks', 'library:deleteTracks', (trackIds) => ({ trackIds }));
   proxy('library:listDeletedTracks', 'library:listDeletedTracks');
@@ -1499,7 +1784,7 @@ function registerIpcHandlers(): void {
     if (typeof customPath === 'string' && customPath.trim()) {
       throw new Error('安全策略拦截：渲染进程不允许指定外部 mpv 可执行文件路径');
     }
-    return hifiCtrl.probe(null);
+    return hifiCtrl.probe(approvedExternalMpvPath);
   });
 
   ipcMain.handle('hifi:loadAndPlay', async (_ev, trackId: string, startSec?: number) => {
@@ -1518,7 +1803,7 @@ function registerIpcHandlers(): void {
     return hifiCtrl.loadAndPlay({
       sourcePathOrUrl: resolved.sourcePathOrUrl,
       startSec,
-      customMpvPath: null,
+      customMpvPath: approvedExternalMpvPath,
       exclusiveMode: settings.audio.hifi?.exclusiveMode ?? true,
       audioDevice: settings.audio.hifi?.audioDevice || null,
     });
@@ -1569,7 +1854,7 @@ function registerIpcHandlers(): void {
 
   // Sprint 3 (T3.2 + E7): Dual-Channel Lyric PV Video Export
   ipcMain.handle('videoExport:getCapabilities', async () => {
-    return videoExportCtrl.getCapabilities(null, false);
+    return videoExportCtrl.getCapabilities(approvedExternalFfmpegPath, false);
   });
 
   ipcMain.handle('videoExport:cancel', (_ev, jobId?: string) => videoExportCtrl.cancel(jobId));
@@ -1690,7 +1975,7 @@ function registerIpcHandlers(): void {
       request,
       outputPath: targetPath,
       audioFilePath: resolvedAudioPath,
-      ffmpegPath: null,
+      ffmpegPath: approvedExternalFfmpegPath,
       trackPayload: {
         title: trackMeta.title,
         artist: trackMeta.artist,
@@ -1707,13 +1992,9 @@ function registerIpcHandlers(): void {
           frame: false,
           transparent,
           backgroundColor: transparent ? '#00000000' : '#020203',
-          webPreferences: {
+          webPreferences: getHardenedWebPreferences({
             offscreen: true,
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: true,
-            preload: path.join(__dirname, 'preload.cjs'),
-          },
+          }),
         });
         offWin.setContentSize(width, height);
         await offWin.loadURL(getOverlayUrl('video-export'));
@@ -1748,7 +2029,7 @@ function registerIpcHandlers(): void {
     if (!info?.filePath) {
       return { ok: false, error: '当前曲目非本地文件或路径已缺失，无法执行本地转码兜底' };
     }
-    const res = await transcodeCache.transcodeForPlayback(info.filePath, null);
+    const res = await transcodeCache.transcodeForPlayback(info.filePath, approvedExternalFfmpegPath);
     if (res.ok && res.outputPath) {
       allowLocalFile(protocolPolicy, res.outputPath);
       return {
@@ -2011,6 +2292,94 @@ function closeAllAuxiliaryWindows(): void {
   lyricsWindow = null;
 }
 
+function dispatchDeepLinkUrl(rawUrl: string): void {
+  if (!deepLinkRateLimiter()) return;
+  const parsed = parseSafeAuruneDeepLink(rawUrl);
+  if (!parsed.ok) return;
+  if (!appBootstrapReady) {
+    if (pendingDeepLinks.length < 8) pendingDeepLinks.push(rawUrl);
+    return;
+  }
+  if (parsed.kind === 'focus') {
+    showAndFocusMainWindow();
+  } else if (parsed.kind === 'playback') {
+    broadcastToMain('playback:command', { command: parsed.command });
+  } else if (parsed.kind === 'stage') {
+    showAndFocusMainWindow();
+    broadcastToMain('native:navigate', { page: 'stage', modeId: parsed.modeId ?? null });
+  }
+}
+
+async function importAndPlayExternalFiles(rawPaths: string[]): Promise<void> {
+  const { acceptedPaths } = authorizeDroppedOrOpenedPaths(protocolPolicy, rawPaths, { maxItems: 200 });
+  if (acceptedPaths.length === 0) return;
+  try {
+    const res = await callCore<{ added: number; updated: number; tracks: Array<{ trackId: string }> }>(
+      'library:importPaths',
+      { paths: acceptedPaths }
+    );
+    showAndFocusMainWindow();
+    const trackIds = (res.tracks ?? []).map((t) => t.trackId).filter(Boolean);
+    if (trackIds.length > 0) {
+      broadcastToMain('library:externalOpened', { trackIds });
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+const openFileBatchQueue = createOpenFileBatchQueue(
+  (batch) => {
+    if (!appBootstrapReady) {
+      for (const p of batch) {
+        if (pendingOpenFilePaths.length < 200) pendingOpenFilePaths.push(p);
+      }
+      return;
+    }
+    void importAndPlayExternalFiles(batch);
+  },
+  { delayMs: 150, maxBatch: 200 }
+);
+
+// Global Defense-in-Depth (SEC-MAC-2): lock down ALL webContents except isolated provider-login sessions
+app.on('web-contents-created', (_ev, contents) => {
+  const isProviderPartition =
+    typeof contents.session?.getStoragePath === 'function' &&
+    String(contents.session.getStoragePath() ?? '').includes('meloharbor-provider-');
+  if (isProviderPartition) return;
+
+  contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  contents.on('will-navigate', (ev, targetUrl) => {
+    const allowedDevPrefix = isDev && devRendererUrl ? devRendererUrl : '';
+    if (allowedDevPrefix && targetUrl.startsWith(allowedDevPrefix)) return;
+    if (targetUrl.startsWith(buildLocalFileUrl(resolveRendererHtml()).split('#')[0])) return;
+    ev.preventDefault();
+  });
+});
+
+// macOS Standard Lifecycle: Dock click restores hidden or closed main window
+app.on('activate', () => {
+  if (!isQuitting && app.isReady()) {
+    showAndFocusMainWindow();
+  }
+});
+
+// macOS Finder double-click / Dock drag-and-drop audio files (150ms coalescing + 200 file cap)
+app.on('open-file', (ev, filePath) => {
+  ev.preventDefault();
+  if (filePath) {
+    openFileBatchQueue.push(filePath);
+  }
+});
+
+// macOS aurune:// deep link protocol handler (strict action allowlist + <=512B + rate limited)
+app.on('open-url', (ev, rawUrl) => {
+  ev.preventDefault();
+  if (rawUrl) {
+    dispatchDeepLinkUrl(rawUrl);
+  }
+});
+
 app.on('second-instance', () => {
   showAndFocusMainWindow();
 });
@@ -2025,12 +2394,40 @@ app.on('child-process-gone', (_ev, details) => {
 
 if (gotSingleInstanceLock) {
 app.whenReady().then(async () => {
-  vault = new DpapiCredentialVault(app.getPath('userData'), safeStorage);
+  const userDataDir = app.getPath('userData');
+  const rebuildableCacheRoot = resolveRebuildableCacheRoot(userDataDir);
+  if (process.platform !== 'win32') {
+    try {
+      fs.mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
+      fs.chmodSync(userDataDir, 0o700);
+      fs.mkdirSync(rebuildableCacheRoot, { recursive: true, mode: 0o700 });
+    } catch {
+      // non-fatal
+    }
+  }
+
+  vault = new DpapiCredentialVault(userDataDir, safeStorage);
   transcodeCache = new AudioTranscodeCache({
-    cacheDir: path.join(app.getPath('userData'), 'transcode-cache'),
+    cacheDir: path.join(rebuildableCacheRoot, 'transcode-cache'),
     maxCacheBytes: 512 * 1024 * 1024,
   });
-  meloModMgr = new MeloModManager(app.getPath('userData'));
+  meloModMgr = new MeloModManager(userDataDir);
+
+  // SEC-MAC-6: Deny-by-default permissions on main session AND every provider partition
+  // (Blocks media/mic to prevent AirPods HFP 16kHz drop, plus geo/usb/hid/bluetooth/openExternal)
+  session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(isAllowedSessionPermission(permission, true));
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
+    isAllowedSessionPermission(permission, true)
+  );
+  for (const p of ['netease', 'kugou', 'qq', 'qishui', 'navidrome'] as ProviderId[]) {
+    const pSes = session.fromPartition(getProviderPartitionName(p));
+    pSes.setPermissionRequestHandler((_wc, permission, callback) => {
+      callback(isAllowedSessionPermission(permission, false));
+    });
+    pSes.setPermissionCheckHandler((_wc, permission) => isAllowedSessionPermission(permission, false));
+  }
 
   // Register capability-token secured meloharbor-local:// protocol with Range 206 support
   protocol.handle(LOCAL_PROTOCOL_SCHEME, async (request) => {
@@ -2106,50 +2503,111 @@ app.whenReady().then(async () => {
     }
   );
 
-  nativeCtrl = new WindowsNativeController({
-    onShowMain: () => {
-      showAndFocusMainWindow();
-    },
-    onPlaybackCommand: (cmd) => broadcastToMain('playback:command', { command: cmd }),
-    onToggleMiniCapsule: () => {
-      toggleMiniCapsuleWindow();
-    },
-    onToggleDesktopLyrics: () => {
-      toggleDesktopLyricsWindow();
-    },
-    onToggleDesktopLyricsLock: () => {
-      applyDesktopLyricsLock(!desktopLyricsLocked);
-    },
-    onToggleWallpaper: () => {
-      if (!wallpaperCtrl) return;
-      if (wallpaperCtrl.getStatus().active) {
-        const st = wallpaperCtrl.disable();
-        nativeCtrl?.setWallpaperActiveState(st.active);
-      } else {
-        void (async () => {
-          const cur = await callCore<AppSettings>('settings:get');
-          const wp = cur.desktop.wallpaper;
-          const st = await wallpaperCtrl.enable(mainWindow, {
-            displayId: wp?.displayId ?? null,
-            skipConfirm: Boolean(wp?.confirmedFirstWarning),
-            interactiveMouse: wp?.interactiveMouse ?? true,
-            pauseOnFullscreen: wp?.pauseOnFullscreen ?? true,
-          });
-          nativeCtrl?.setWallpaperActiveState(st.active);
-        })();
-      }
-    },
-    onQuit: () => {
-      isQuitting = true;
-      app.quit();
-    },
-    onSystemSuspend: () => {
-      broadcastToMain('system:powerState', { suspended: true });
-    },
-    onSystemResume: () => {
-      broadcastToMain('system:powerState', { suspended: false });
-    },
-  }, builtinAssetsDir);
+  const handleSystemSuspend = () => {
+    hifiCtrl?.stop();
+    if (coreProc) {
+      void callCore('db:walCheckpoint').catch(() => {});
+    }
+    broadcastToMain('system:powerState', { suspended: true });
+  };
+
+  const handleSystemResume = () => {
+    broadcastToMain('system:powerState', { suspended: false });
+  };
+
+  const handleSystemShutdown = () => {
+    isQuitting = true;
+    hifiCtrl?.stop();
+    if (coreProc) {
+      void callCore('db:walCheckpoint').catch(() => {});
+    }
+    app.quit();
+  };
+
+  if (process.platform === 'darwin') {
+    macNativeCtrl = new MacNativeController(
+      {
+        onShowMain: () => showAndFocusMainWindow(),
+        onPlaybackCommand: (cmd) => broadcastToMain('playback:command', { command: cmd }),
+        onToggleMiniCapsule: () => toggleMiniCapsuleWindow(),
+        onToggleDesktopLyrics: () => toggleDesktopLyricsWindow(),
+        onToggleDesktopLyricsLock: () => applyDesktopLyricsLock(!desktopLyricsLocked),
+        onOpenSettings: () => broadcastToMain('native:openSettings', {}),
+        onNavigate: (page) => broadcastToMain('native:navigate', { page }),
+        onSelectMasterFxPreset: (preset) => broadcastToMain('native:selectMasterFxPreset', { preset }),
+        onSetMenuBarLyricsMode: (mode) => {
+          broadcastToMain('native:macMenuBarLyricsMode', { mode });
+          void callCore<AppSettings>('settings:get')
+            .then((cur) =>
+              callCore('settings:update', {
+                patch: { desktop: { ...cur.desktop, macMenuBarLyricsMode: mode } },
+              })
+            )
+            .catch(() => {});
+        },
+        onCheckForUpdates: () => {
+          showAndFocusMainWindow();
+          void updaterCtrl?.checkForUpdates({ manual: true });
+        },
+        onOpenExternalUrl: (url) => {
+          if (isAllowedExternalUrl(url)) void shell.openExternal(url);
+        },
+        onQuit: () => {
+          isQuitting = true;
+          app.quit();
+        },
+        onSystemSuspend: handleSystemSuspend,
+        onSystemResume: handleSystemResume,
+        onSystemShutdown: handleSystemShutdown,
+      },
+      builtinAssetsDir
+    );
+    nativeCtrl = macNativeCtrl;
+  } else {
+    nativeCtrl = new WindowsNativeController(
+      {
+        onShowMain: () => {
+          showAndFocusMainWindow();
+        },
+        onPlaybackCommand: (cmd) => broadcastToMain('playback:command', { command: cmd }),
+        onToggleMiniCapsule: () => {
+          toggleMiniCapsuleWindow();
+        },
+        onToggleDesktopLyrics: () => {
+          toggleDesktopLyricsWindow();
+        },
+        onToggleDesktopLyricsLock: () => {
+          applyDesktopLyricsLock(!desktopLyricsLocked);
+        },
+        onToggleWallpaper: () => {
+          if (!wallpaperCtrl) return;
+          if (wallpaperCtrl.getStatus().active) {
+            const st = wallpaperCtrl.disable();
+            nativeCtrl?.setWallpaperActiveState(st.active);
+          } else {
+            void (async () => {
+              const cur = await callCore<AppSettings>('settings:get');
+              const wp = cur.desktop.wallpaper;
+              const st = await wallpaperCtrl.enable(mainWindow, {
+                displayId: wp?.displayId ?? null,
+                skipConfirm: Boolean(wp?.confirmedFirstWarning),
+                interactiveMouse: wp?.interactiveMouse ?? true,
+                pauseOnFullscreen: wp?.pauseOnFullscreen ?? true,
+              });
+              nativeCtrl?.setWallpaperActiveState(st.active);
+            })();
+          }
+        },
+        onQuit: () => {
+          isQuitting = true;
+          app.quit();
+        },
+        onSystemSuspend: handleSystemSuspend,
+        onSystemResume: handleSystemResume,
+      },
+      builtinAssetsDir
+    );
+  }
 
   hifiCtrl = new HiFiMpvController({
     onClock: (ev) => broadcastToMain('hifi:clock', ev),
@@ -2177,8 +2635,8 @@ app.whenReady().then(async () => {
   if (process.env.MELOHARBOR_WRITE_DIAGNOSTICS === '1') {
     try {
       const wpSt = wallpaperCtrl.getStatus();
-      const diagPath = path.join(app.getPath('userData'), 'runtime-diagnostics.json');
-      fs.mkdirSync(path.dirname(diagPath), { recursive: true });
+      const diagPath = path.join(userDataDir, 'runtime-diagnostics.json');
+      fs.mkdirSync(path.dirname(diagPath), { recursive: true, mode: 0o700 });
       fs.writeFileSync(
         diagPath,
         JSON.stringify(
@@ -2208,24 +2666,37 @@ app.whenReady().then(async () => {
   await spawnCoreService();
   await initCoreService();
 
+  const fallbackSemVer = process.platform === 'darwin' ? MAC_APP_SEMVER : APP_SEMVER;
+  const fallbackDisplayVersion = process.platform === 'darwin' ? MAC_APP_VERSION : APP_VERSION;
   const currentSemVer =
     app.isPackaged && /^\d+\.\d+\.\d+/.test(app.getVersion())
       ? app.getVersion()
-      : APP_SEMVER;
+      : fallbackSemVer;
   const currentFlavor = detectInstallFlavor({
     isPackaged: app.isPackaged,
     execPath: process.execPath,
     portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
+    platform: process.platform,
   });
-  const updatesCacheDir = path.join(app.getPath('userData'), 'updates');
+  // SEC-MAC-3: Keep all update staging & swap scripts strictly inside 0o700 userData/updates/ (NEVER shared /tmp!)
+  const updatesCacheDir = path.join(userDataDir, 'updates');
+  fs.mkdirSync(updatesCacheDir, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(updatesCacheDir, 0o700);
+    } catch {
+      // non-fatal
+    }
+  }
 
   updaterCtrl = new MeloUpdaterController({
     currentVersion: currentSemVer,
-    currentDisplayVersion: APP_VERSION,
+    currentDisplayVersion: fallbackDisplayVersion,
     flavor: currentFlavor,
     execPath: process.execPath,
     portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
     updatesDir: updatesCacheDir,
+    defaultFeedUrls: process.platform === 'darwin' ? [...DEFAULT_MAC_UPDATE_FEED_URLS] : undefined,
     updatedFromVersion: updateLaunchArgs.updatedFrom,
     fetchImpl: (input, init) => net.fetch(input, init),
     getSettings: async () => {
@@ -2247,8 +2718,11 @@ app.whenReady().then(async () => {
     onStateChange: (snapshot) => {
       broadcastToMain('updater:state', snapshot);
     },
+    onOpenDmgFallback: (dmgPath: string) => {
+      shell.showItemInFolder(dmgPath);
+    },
     onBeforeInstall: async () => {
-      // Mandatory safe teardown: Detach Win11 Wallpaper + close overlays + flush SQLite WAL + destroy Tray!
+      // Mandatory safe teardown + pre-update cold DB backup (0o600, max 3 rotated) + WAL checkpoint!
       isQuitting = true;
       closeAllAuxiliaryWindows();
       if (sleepTimerHandle) {
@@ -2262,6 +2736,10 @@ app.whenReady().then(async () => {
       if (coreProc) {
         quitShutdownDone = true;
         const procToStop = coreProc;
+        await Promise.race([
+          callCore('db:backupPreUpdate', { versionTag: currentSemVer, maxKeep: 3 }).catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
         await Promise.race([
           callCore('shutdown').catch(() => {}),
           new Promise((resolve) => setTimeout(resolve, 1500)),
@@ -2290,16 +2768,30 @@ app.whenReady().then(async () => {
   closeToTrayEnabled = Boolean(settings.desktop.closeToTray);
   nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
   desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
-  hifiCtrl.probe(settings.audio.hifi?.mpvPath || null);
-
-  // Open bottom Windows Taskbar Widget only when explicitly enabled by user (defaults OFF)
-  if (settings.desktop.taskbarWidgetEnabled === true && mainWindow) {
-    mainWindow.webContents.once('did-finish-load', () => {
-      if (!isQuitting) {
-        toggleTaskbarWidgetWindow(true);
-      }
-    });
+  if (macNativeCtrl && settings.desktop.macMenuBarLyricsMode) {
+    macNativeCtrl.setMenuBarLyricsMode(settings.desktop.macMenuBarLyricsMode, false);
   }
+  if (macNativeCtrl && settings.audio.masterFx?.preset) {
+    macNativeCtrl.updatePlaybackMeta({ preset: settings.audio.masterFx.preset });
+  }
+  hifiCtrl.probe(approvedExternalMpvPath);
+
+  // Flush cold-start macOS open-file / open-url queues once main renderer finishes loading
+  mainWindow.webContents.once('did-finish-load', () => {
+    appBootstrapReady = true;
+    if (pendingOpenFilePaths.length > 0) {
+      const queued = pendingOpenFilePaths.splice(0, 200);
+      void importAndPlayExternalFiles(queued);
+    }
+    if (pendingDeepLinks.length > 0) {
+      const links = pendingDeepLinks.splice(0, 8);
+      for (const link of links) dispatchDeepLinkUrl(link);
+    }
+    // Open bottom Windows Taskbar Widget only when explicitly enabled by user (Windows-only, defaults OFF)
+    if (process.platform === 'win32' && settings.desktop.taskbarWidgetEnabled === true && !isQuitting) {
+      toggleTaskbarWidgetWindow(true);
+    }
+  });
 
   // Post-update welcome cleanup (.bak + stale updates cache) after 3 seconds of healthy startup
   if (updateLaunchArgs.updatedFrom || updateLaunchArgs.cleanupBak || updateLaunchArgs.cleanupTempDir) {
@@ -2328,6 +2820,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', (e) => {
   isQuitting = true;
+  openFileBatchQueue.dispose();
   closeAllAuxiliaryWindows();
   if (sleepTimerHandle) {
     clearTimeout(sleepTimerHandle);
@@ -2336,7 +2829,7 @@ app.on('before-quit', (e) => {
   videoExportCtrl?.cancel();
   wallpaperCtrl?.dispose();
   hifiCtrl?.stop();
-  // Destroy Windows Tray icon SYNCHRONOUSLY before any async teardown so ZERO ghost icons ever remain!
+  // Destroy Tray icon SYNCHRONOUSLY before any async teardown so ZERO ghost icons ever remain!
   nativeCtrl?.dispose();
 
   if (coreProc && !quitShutdownDone) {

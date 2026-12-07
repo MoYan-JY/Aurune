@@ -253,9 +253,9 @@ export class AuruneAae2DspKernel {
   private dcPrevInR = 0;
   private dcPrevOutR = 0;
 
-  // Stage 4: BS2B + Differential Haas ring buffer (64 samples @ 48kHz = 1.33ms max)
-  private readonly bs2bBufL = new Float64Array(64);
-  private readonly bs2bBufR = new Float64Array(64);
+  // Stage 4: BS2B + Differential Haas ring buffer (256 samples -> exact delay up to 192kHz CoreAudio DAC!)
+  private readonly bs2bBufL = new Float64Array(256);
+  private readonly bs2bBufR = new Float64Array(256);
   private bs2bWrite = 0;
   private bs2bLpL = 0;
   private bs2bLpR = 0;
@@ -309,13 +309,13 @@ export class AuruneAae2DspKernel {
 
   constructor(sampleRate = 48000) {
     this.sampleRate = Math.max(22050, sampleRate);
-    this.lookaheadSamples = Math.max(32, Math.min(256, Math.round((this.sampleRate * AAE2_LOOKAHEAD_MS) / 1000)));
+    this.lookaheadSamples = Math.max(32, Math.min(512, Math.round((this.sampleRate * AAE2_LOOKAHEAD_MS) / 1000)));
     this.limRingL = new Float64Array(this.lookaheadSamples);
     this.limRingR = new Float64Array(this.lookaheadSamples);
     this.limNumChunks = Math.max(4, Math.ceil(this.lookaheadSamples / this.limChunkSize));
     this.limChunkMax = new Float64Array(this.limNumChunks);
-    this.bs2bDelaySamples = Math.max(4, Math.min(32, Math.round(this.sampleRate * 0.00028)));
-    this.haasDelaySamples = Math.max(8, Math.min(48, Math.round(this.sampleRate * 0.00046)));
+    this.bs2bDelaySamples = Math.max(4, Math.min(128, Math.round(this.sampleRate * 0.00028)));
+    this.haasDelaySamples = Math.max(8, Math.min(192, Math.round(this.sampleRate * 0.00046)));
 
     const Q_BUTTER = Math.SQRT1_2;
 
@@ -722,7 +722,7 @@ export class AuruneAae2DspKernel {
       // ---- Stage 4: BS2B Crossfeed (0.28ms + 700Hz LP) + Differential Haas Micro-Surround ----
       this.bs2bBufL[this.bs2bWrite] = sumL;
       this.bs2bBufR[this.bs2bWrite] = sumR;
-      const cfIdx = (this.bs2bWrite - this.bs2bDelaySamples) & 63;
+      const cfIdx = (this.bs2bWrite - this.bs2bDelaySamples) & 255;
       const delL = this.bs2bBufL[cfIdx];
       const delR = this.bs2bBufR[cfIdx];
       this.bs2bLpL += bs2bLpAlpha * (delL - this.bs2bLpL);
@@ -732,13 +732,13 @@ export class AuruneAae2DspKernel {
       let spR = sumR * cfDirect + this.bs2bLpL * cfCross;
 
       if (diffSurround > 0.01) {
-        const hIdx = (this.bs2bWrite - this.haasDelaySamples) & 63;
+        const hIdx = (this.bs2bWrite - this.haasDelaySamples) & 255;
         const haasSide = 0.5 * (this.bs2bBufL[hIdx] - this.bs2bBufR[hIdx]);
         const hAmt = diffSurround * 0.22;
         spL += haasSide * hAmt;
         spR -= haasSide * hAmt;
       }
-      this.bs2bWrite = (this.bs2bWrite + 1) & 63;
+      this.bs2bWrite = (this.bs2bWrite + 1) & 255;
 
       // 1.8Hz Ultra-Subsonic DC Blocker (-0.035dB @ 20Hz, zero DC drift!)
       const dcOutL = spL - this.dcPrevInL + dcR * this.dcPrevOutL;

@@ -441,7 +441,9 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
         onWheel={(e) => {
           if (e.ctrlKey) {
             e.preventDefault();
-            const next = Math.max(0.6, Math.min(2.0, Number((zoom + (e.deltaY < 0 ? 0.1 : -0.1)).toFixed(2))));
+            // Smooth proportional trackpad pinch-to-zoom (supports MacBook Pro fine deltaY & mouse wheel)
+            const delta = Math.abs(e.deltaY) < 12 ? -e.deltaY * 0.014 : e.deltaY < 0 ? 0.1 : -0.1;
+            const next = Math.max(0.6, Math.min(2.0, Number((zoom + delta).toFixed(3))));
             setZoom(next);
             persistLattice({ zoom: next });
           }

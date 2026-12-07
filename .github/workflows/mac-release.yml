@@ -1,0 +1,188 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+#
+# Aurune macOS Dual-Arch Cloud Build & Draft Release Pipeline (macos-14 · Public Repo Free)
+# Security Red Lines (AGENTS.md & SEC-MAC-5):
+# - ZERO pull_request trigger (prevents PR secret exfiltration).
+# - Offline Ed25519 private key is NEVER stored in GitHub Secrets!
+#   CI outputs a Draft Release + unsigned `manifest-mac.json` + `SHA256SUMS-mac.txt` so the author
+#   signs `manifest-mac.sig` locally with the offline key before publishing.
+# - Optional Apple Developer `.p12` certificate is imported ONLY into an ephemeral Keychain
+#   that is unconditionally deleted in an `if: always()` cleanup step.
+# - Every third-party Action is pinned to its full 40-character Commit SHA.
+
+name: Aurune macOS Release Build
+
+on:
+  push:
+    tags:
+      - 'mac-v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Immutable macOS Release tag (e.g. mac-v2.5.2-beta.0)'
+        required: true
+        default: 'mac-v2.5.2-beta.0'
+      arch:
+        description: 'Target architecture (both | arm64 | x64)'
+        required: true
+        default: 'both'
+        type: choice
+        options:
+          - both
+          - arm64
+          - x64
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build & Verify macOS (Apple Silicon + Intel)
+    runs-on: macos-14
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository (commit-SHA pinned)
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Setup pnpm (commit-SHA pinned)
+        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.0.0
+        with:
+          version: 9
+
+      - name: Setup Node.js 22 (commit-SHA pinned)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck, Unit Tests & Full Workspace Build
+        run: |
+          pnpm build
+          pnpm typecheck
+          pnpm test
+
+      - name: Prepare ephemeral Keychain for optional Apple Developer ID signing
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          if [ -z "${CSC_LINK:-}" ] || [ -z "${CSC_KEY_PASSWORD:-}" ]; then
+            echo "[signing] No Apple Developer certificate configured; building hardened Ad-hoc community release."
+            exit 0
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/aurune-signing.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          echo "AURUNE_KEYCHAIN_PATH=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          CERT_FILE="$RUNNER_TEMP/aurune-cert.p12"
+          echo "$CSC_LINK" | base64 --decode > "$CERT_FILE"
+          security import "$CERT_FILE" -P "$CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          rm -f "$CERT_FILE"
+
+      - name: Package hardened macOS builds (6 Electron 45 Fuses + DMG + ZIP + AppPatch)
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          ARCH_VAL="${{ github.event.inputs.arch || 'both' }}"
+          TAG_NAME="${{ github.event.inputs.release_tag || github.ref_name }}"
+          MAC_VER="${TAG_NAME#mac-v}"
+          echo "AURUNE_MAC_TAG=$TAG_NAME" >> "$GITHUB_ENV"
+          if echo "$MAC_VER" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+'; then
+            echo "AURUNE_MAC_VER=$MAC_VER" >> "$GITHUB_ENV"
+            node scripts/package-mac.mjs --arch "$ARCH_VAL" --version "$MAC_VER"
+          else
+            node scripts/package-mac.mjs --arch "$ARCH_VAL"
+          fi
+
+      - name: Hard Gate — Mach-O lipo slices & codesign verification
+        run: |
+          ARCH_VAL="${{ github.event.inputs.arch || 'both' }}"
+          if [ "$ARCH_VAL" = "both" ] || [ "$ARCH_VAL" = "arm64" ]; then
+            echo "[gate] Checking arm64 slice & signature..."
+            ARM_APP="release-mac/mac-arm64/Aurune.app"
+            lipo -info "$ARM_APP/Contents/MacOS/Aurune" | grep -q "arm64"
+            codesign --verify --deep --strict "$ARM_APP"
+          fi
+          if [ "$ARCH_VAL" = "both" ] || [ "$ARCH_VAL" = "x64" ]; then
+            echo "[gate] Checking x86_64 slice & signature..."
+            X64_APP="release-mac/mac-x64/Aurune.app"
+            if [ ! -d "$X64_APP" ]; then X64_APP="release-mac/mac/Aurune.app"; fi
+            lipo -info "$X64_APP/Contents/MacOS/Aurune" | grep -q "x86_64"
+            codesign --verify --deep --strict "$X64_APP"
+          fi
+
+      - name: Hard Gate — Real macos-14 arm64 8-second Launch & SQLite Smoke Test
+        if: ${{ (github.event.inputs.arch || 'both') != 'x64' }}
+        run: |
+          SMOKE_DIR="$RUNNER_TEMP/aurune-smoke-userdata"
+          mkdir -p "$SMOKE_DIR"
+          MELOHARBOR_SKIP_AUTO_UPDATE_CHECK=1 \
+          MELOHARBOR_SKIP_V0_MIGRATION=1 \
+          MELOHARBOR_WRITE_DIAGNOSTICS=1 \
+          release-mac/mac-arm64/Aurune.app/Contents/MacOS/Aurune \
+            --user-data-dir="$SMOKE_DIR" \
+            --no-sandbox &
+          APP_PID=$!
+          sleep 8
+          kill -TERM "$APP_PID" 2>/dev/null || true
+          wait "$APP_PID" 2>/dev/null || true
+          if [ -f "$SMOKE_DIR/main-uncaught.log" ]; then
+            echo "[gate] FAILED: main-uncaught.log was created during smoke run!"
+            cat "$SMOKE_DIR/main-uncaught.log"
+            exit 1
+          fi
+          if [ ! -f "$SMOKE_DIR/meloharbor.db" ]; then
+            echo "[gate] FAILED: SQLite meloharbor.db was not initialized during 8s smoke run!"
+            ls -la "$SMOKE_DIR"
+            exit 1
+          fi
+          echo "[gate] PASSED: arm64 Aurune.app booted cleanly, initialized meloharbor.db, zero uncaught exceptions!"
+
+      - name: Generate unsigned manifest-mac.json (offline Ed25519 key stays strictly local!)
+        run: |
+          TAG_NAME="${AURUNE_MAC_TAG:-${{ github.event.inputs.release_tag || github.ref_name }}}"
+          VER_ARGS=""
+          if [ -n "${AURUNE_MAC_VER:-}" ]; then
+            VER_ARGS="--version $AURUNE_MAC_VER"
+          fi
+          node scripts/build-mac-manifest.mjs \
+            --release-dir release-mac \
+            --out-dir release-mac \
+            --tag "$TAG_NAME" \
+            $VER_ARGS \
+            --unsigned
+
+      - name: Publish Draft GitHub Release (commit-SHA pinned; sign manifest-mac.sig offline before publishing)
+        uses: softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b # v2.5.0
+        with:
+          tag_name: ${{ env.AURUNE_MAC_TAG }}
+          name: Aurune macOS (${{ env.AURUNE_MAC_TAG }}) [Draft - Pending Offline Ed25519 Signature]
+          draft: true
+          prerelease: true
+          files: |
+            release-mac/Aurune-*-macOS-*.dmg
+            release-mac/Aurune-*-macOS-*.zip
+            release-mac/Aurune-AppPatch-*-macOS-*.zip
+            release-mac/SHA256SUMS-mac.txt
+            release-mac/manifest-mac.json
+
+      - name: Cleanup ephemeral Keychain unconditionally
+        if: always()
+        run: |
+          if [ -n "${AURUNE_KEYCHAIN_PATH:-}" ] && [ -f "$AURUNE_KEYCHAIN_PATH" ]; then
+            security delete-keychain "$AURUNE_KEYCHAIN_PATH" || true
+          fi
+          rm -f "$RUNNER_TEMP/aurune-cert.p12" || true

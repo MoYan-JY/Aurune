@@ -60,6 +60,8 @@ const FLAVOR_BADGE: Record<InstallFlavor, string> = {
   nsis: 'NSIS 安装版',
   portable_exe: '单文件便携版',
   portable_zip: '绿色解压版',
+  mac_app: 'macOS 应用包',
+  mac_readonly: 'macOS 只读镜像',
   dev: '开发运行态',
 };
 
@@ -1558,24 +1560,71 @@ export const ScenePanel: React.FC = () => {
                   gap: 7,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>Hi-Fi WASAPI 独占直通 (可选外部 MPV)</span>
-                  <button
-                    data-testid="btn-probe-mpv"
-                    className="mh-btn mh-btn-ghost"
-                    style={{ fontSize: 10.5, padding: '3px 8px' }}
-                    onClick={async () => {
-                      const st = await probeHiFiMpv();
-                      pushToast(
-                        st.available
-                          ? `已探测到外部 MPV (${st.mpvVersion || 'OK'})`
-                          : st.lastError || '未探测到 mpv.exe',
-                        st.available ? 'success' : 'info'
-                      );
-                    }}
-                  >
-                    探测本机 MPV
-                  </button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 12.5, fontWeight: 600 }}>
+                    {capabilities.isMac
+                      ? 'Hi-Fi CoreAudio 独占直通 (可选外部 MPV)'
+                      : 'Hi-Fi WASAPI 独占直通 (可选外部 MPV)'}
+                  </span>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    {capabilities.isMac && (
+                      <button
+                        type="button"
+                        className="mh-btn mh-btn-ghost"
+                        style={{ fontSize: 10.5, padding: '3px 8px' }}
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText('brew install ffmpeg mpv');
+                            pushToast('已复制安装命令：brew install ffmpeg mpv', 'success');
+                          } catch {
+                            pushToast('请在终端运行：brew install ffmpeg mpv', 'info');
+                          }
+                        }}
+                        title="复制 Homebrew 一键安装命令（Aurune 零捆绑外部二进制）"
+                      >
+                        <Copy size={11} /> 复制 brew 命令
+                      </button>
+                    )}
+                    {window.meloharbor.pickExternalBinary && (
+                      <button
+                        type="button"
+                        className="mh-btn mh-btn-ghost"
+                        style={{ fontSize: 10.5, padding: '3px 8px' }}
+                        onClick={async () => {
+                          try {
+                            const picked = await window.meloharbor.pickExternalBinary?.('mpv');
+                            if (picked) {
+                              const st = await probeHiFiMpv();
+                              pushToast(
+                                st.available ? `已验证并载入 MPV (${st.mpvVersion || 'OK'})` : '未检测到有效 mpv 可执行文件',
+                                st.available ? 'success' : 'warn'
+                              );
+                            }
+                          } catch (err) {
+                            pushToast(err instanceof Error ? err.message : '选择 mpv 失败', 'warn');
+                          }
+                        }}
+                      >
+                        指定路径
+                      </button>
+                    )}
+                    <button
+                      data-testid="btn-probe-mpv"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      onClick={async () => {
+                        const st = await probeHiFiMpv();
+                        pushToast(
+                          st.available
+                            ? `已探测到外部 MPV (${st.mpvVersion || 'OK'})`
+                            : st.lastError || (capabilities.isMac ? '未探测到本机 mpv' : '未探测到 mpv.exe'),
+                          st.available ? 'success' : 'info'
+                        );
+                      }}
+                    >
+                      探测本机 MPV
+                    </button>
+                  </div>
                 </div>
                 <label style={{ fontSize: 11.5, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
                   <input
@@ -1584,13 +1633,17 @@ export const ScenePanel: React.FC = () => {
                     checked={Boolean((audio.hifi ?? DEFAULT_APP_SETTINGS.audio.hifi!).enabled)}
                     onChange={(e) => void toggleHiFiMode(e.target.checked)}
                   />
-                  启用 WASAPI Exclusive 位精确直通（绕过系统混音器）
+                  {capabilities.isMac
+                    ? '启用 CoreAudio 独占直通（Hog Mode · 自动匹配 DAC 物理采样率）'
+                    : '启用 WASAPI Exclusive 位精确直通（绕过系统混音器）'}
                 </label>
                 <div style={{ fontSize: 10.5, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
                   状态：
                   {hifiStatus?.available
                     ? `已就绪 (${hifiStatus.mpvVersion || 'mpv'})`
-                    : '未检测到本机 mpv.exe（默认使用内置 WebAudio 引擎）'}
+                    : capabilities.isMac
+                      ? '未检测到本机 mpv（可在终端运行 brew install ffmpeg mpv；默认使用内置 WebAudio 引擎）'
+                      : '未检测到本机 mpv.exe（默认使用内置 WebAudio 引擎）'}
                   。提示：开启独占直通时，WebAudio 10 段 EQ、分轨人声分离与港湾声景混响将自动旁路以保证母带原样输出。
                 </div>
               </div>
@@ -1607,8 +1660,42 @@ export const ScenePanel: React.FC = () => {
                     ? '安卓端窗口与悬浮体验'
                     : isWebRuntime
                       ? '网页端窗口与小窗体验'
-                      : 'Windows 桌面生态'}
+                      : capabilities.isMac
+                        ? 'macOS 桌面生态'
+                        : 'Windows 桌面生态'}
                 </div>
+
+                {capabilities.supportsMenuBarLyrics && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginBottom: 4 }}>
+                    <div style={{ fontSize: 12, fontWeight: 500 }}>顶部菜单栏歌词（刘海屏安全档位）</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+                      {(
+                        [
+                          { id: 'off', label: '关闭' },
+                          { id: 'compact', label: '紧凑 8 字' },
+                          { id: 'standard', label: '标准 14 字' },
+                          { id: 'wide', label: '宽屏 24 字' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = (desktop.macMenuBarLyricsMode ?? 'off') === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`mh-btn ${active ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                            style={{ fontSize: 11, padding: '5px 6px' }}
+                            onClick={async () => {
+                              await window.meloharbor.systemSetMacMenuBarLyricsMode?.(opt.id);
+                              await updateDesktopSettings({ macMenuBarLyricsMode: opt.id });
+                            }}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
 
                 {capabilities.supportsTaskbarWidget && (
                   <SwitchRow
@@ -1696,20 +1783,92 @@ export const ScenePanel: React.FC = () => {
                 {!isWebRuntime && !isAndroidRuntime && (
                   <>
                     <SwitchRow
-                      title="最小化到托盘"
-                      desc="关闭主窗口时继续在后台播放"
-                      on={desktop.closeToTray}
+                      title={capabilities.isMac ? '关闭窗口常驻顶部菜单栏' : '最小化到托盘'}
+                      desc={capabilities.isMac ? '点击红色关闭按钮时隐藏窗口并继续在后台播放' : '关闭主窗口时继续在后台播放'}
+                      on={capabilities.isMac ? true : desktop.closeToTray}
                       onToggle={() => void updateDesktopSettings({ closeToTray: !desktop.closeToTray })}
                     />
+                    {capabilities.supportsLoginItem && (
+                      <SwitchRow
+                        title="开机自动启动（系统登录项）"
+                        desc="通过苹果原生 SMAppService 注册，随时可在系统设置中取消"
+                        on={Boolean(desktop.launchAtLogin)}
+                        onToggle={async () => {
+                          const next = !desktop.launchAtLogin;
+                          const res = await window.meloharbor.systemSetLaunchAtLogin?.(next);
+                          await updateDesktopSettings({ launchAtLogin: res ? res.enabled : next });
+                        }}
+                      />
+                    )}
                     <SwitchRow
                       title="全局媒体键与快捷键"
-                      desc="Ctrl+Alt+L 切换歌词 · Ctrl+Alt+W 切壁纸"
+                      desc={capabilities.isMac ? '支持 F7–F9 媒体键 · ⌥⌘L 切换桌面歌词锁定' : 'Ctrl+Alt+L 切换歌词 · Ctrl+Alt+W 切壁纸'}
                       on={desktop.globalHotkeysEnabled}
                       onToggle={() =>
                         void updateDesktopSettings({ globalHotkeysEnabled: !desktop.globalHotkeysEnabled })
                       }
                     />
                   </>
+                )}
+                <SwitchRow
+                  testId="toggle-pause-on-disconnect"
+                  title="拔出耳机 / 断开蓝牙时自动暂停"
+                  desc="音频输出设备断开切回扬声器时立即暂停播放，防止意外公放"
+                  on={desktop.pauseOnAudioDeviceDisconnect !== false}
+                  onToggle={() =>
+                    void updateDesktopSettings({
+                      pauseOnAudioDeviceDisconnect: desktop.pauseOnAudioDeviceDisconnect === false,
+                    })
+                  }
+                />
+                {!isWebRuntime && !isAndroidRuntime && (
+                  <div
+                    data-testid="desktop-data-security-actions"
+                    style={{
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      paddingTop: 6,
+                      borderTop: '1px solid rgba(255,255,255,0.1)',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11.5, padding: '5px 10px' }}
+                      onClick={async () => {
+                        const res = await window.meloharbor.systemClearCache?.();
+                        if (res) pushToast(res.message, res.ok ? 'success' : 'warn');
+                      }}
+                    >
+                      <Trash2 size={12} /> 清理缓存
+                    </button>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11.5, padding: '5px 10px' }}
+                      onClick={async () => {
+                        const res = await window.meloharbor.systemBackupDatabase?.();
+                        if (res && res.message) pushToast(res.message, res.ok ? 'success' : 'info');
+                      }}
+                    >
+                      <Download size={12} /> 导出数据备份
+                    </button>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11.5, padding: '5px 10px', color: '#ffb4a8' }}
+                      onClick={async () => {
+                        const res = await window.meloharbor.systemLogoutAllAndClearCredentials?.();
+                        if (res) {
+                          pushToast(res.message, res.ok ? 'success' : 'warn');
+                          void usePlayerStore.getState().refreshAccounts();
+                        }
+                      }}
+                    >
+                      <Shield size={12} /> 注销全部账号并清除凭据
+                    </button>
+                  </div>
                 )}
                 <SwitchRow
                   title="优先本地无损"

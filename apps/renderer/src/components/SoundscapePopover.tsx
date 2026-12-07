@@ -6,6 +6,7 @@ import { CloudRain, Flame, Sparkles, Volume2, Waves, Wind, Disc3, X } from 'luci
 import type { AmbientSoundId, ReverbRoomId } from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import {
   AMBIENT_SOUND_CATALOG,
@@ -37,7 +38,8 @@ export const SoundscapePopover: React.FC = () => {
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const applySoundscapeRecipe = usePlayerStore((s) => s.applySoundscapeRecipe);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 170);
+  if (!shouldRender) return null;
 
   const sc = audio.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
   const weatherRec = recommendSoundscapeRecipe(localWeather);
@@ -75,6 +77,7 @@ export const SoundscapePopover: React.FC = () => {
       dense
       interactive={false}
       data-testid="soundscape-popover"
+      className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         right: 26,

@@ -131,6 +131,8 @@ export class AndroidBridge extends WebBridge {
   private audioProxyConfig: { baseUrl: string; token: string } | null = null;
   private audioProxyPromise: Promise<{ baseUrl: string; token: string } | null> | null = null;
   private lastSmtcKey = '';
+  private lastSmtcStateKey = '';
+  private lastSmtcPosSec = 0;
   private lastSmtcSentAt = 0;
   private readonly coverBlobCache = new Map<string, string>();
   private readonly coverInFlight = new Map<string, Promise<string>>();
@@ -187,6 +189,63 @@ export class AndroidBridge extends WebBridge {
       this.pendingQrResolvers.delete(requestId);
       resolver(result);
     }
+  }
+
+  /**
+   * One-tap single-phone QR login helper:
+   * Saves the generated QR PNG straight to the system MediaStore Gallery (`Pictures/Aurune/`)
+   * and immediately launches the corresponding official music/auth app so the user NEVER needs
+   * to manually take a screenshot!
+   */
+  public async androidSaveQrAndOpenApp(
+    provider: 'netease' | 'kugou' | 'qq' | 'qishui',
+    qrDataUrl?: string,
+    targetApp?: 'netease' | 'kugou' | 'qq' | 'wechat' | 'qishui' | 'douyin'
+  ): Promise<{ saved: boolean; opened: boolean }> {
+    let saved = false;
+    if (qrDataUrl && qrDataUrl.startsWith('data:image/') && this.plugins.AuruneSystem?.saveToGallery) {
+      const commaIdx = qrDataUrl.indexOf(',');
+      if (commaIdx > 0) {
+        const b64 = qrDataUrl.slice(commaIdx + 1);
+        const mime = qrDataUrl.slice(5, qrDataUrl.indexOf(';')) || 'image/png';
+        try {
+          const res = await this.plugins.AuruneSystem.saveToGallery({
+            base64Data: b64,
+            mimeType: mime,
+            fileName: `Aurune-${provider}-QR-${Date.now()}.png`,
+          });
+          saved = Boolean(res?.saved);
+        } catch {
+          saved = false;
+        }
+      }
+    }
+
+    const explicitMap: Record<NonNullable<typeof targetApp>, { packageNames: string[]; deepLinkUrl?: string }> = {
+      netease: { packageNames: ['com.netease.cloudmusic'], deepLinkUrl: 'orpheus://' },
+      kugou: { packageNames: ['com.kugou.android', 'com.kugou.android.lite'], deepLinkUrl: 'kugou://' },
+      qq: { packageNames: ['com.tencent.mobileqq', 'com.tencent.qqmusic'] },
+      wechat: { packageNames: ['com.tencent.mm'] },
+      qishui: { packageNames: ['com.luna.music', 'com.ss.android.ugc.aweme'] },
+      douyin: { packageNames: ['com.ss.android.ugc.aweme', 'com.ss.android.ugc.aweme.lite'] },
+    };
+    const defaultMap: Record<typeof provider, { packageNames: string[]; deepLinkUrl?: string }> = {
+      netease: explicitMap.netease,
+      qq: explicitMap.qq,
+      kugou: explicitMap.kugou,
+      qishui: explicitMap.douyin,
+    };
+    const launchCfg = targetApp ? explicitMap[targetApp] : defaultMap[provider];
+    let opened = false;
+    if (this.plugins.AuruneSystem?.openExternalApp) {
+      try {
+        const res = await this.plugins.AuruneSystem.openExternalApp(launchCfg);
+        opened = Boolean(res?.opened);
+      } catch {
+        opened = false;
+      }
+    }
+    return { saved, opened };
   }
 
   private wireNativeListeners(): void {
@@ -343,14 +402,22 @@ export class AndroidBridge extends WebBridge {
     durationSec: number;
   }): void {
     super.updateSmtc(payload);
-    // Throttle redundant Capacitor MediaPlaybackService IPC during steady playback so background
-    // audio threads are never interrupted by repeated startForegroundService() calls!
-    const smtcKey = `${payload.title}|${payload.artist}|${payload.coverPath ?? ''}|${payload.playing ? 1 : 0}`;
+    // Keep Android MediaSession / Dynamic Island duration & seek position 100% accurate
+    // while throttling redundant steady-state IPC so background audio threads never stutter!
+    const durSec = Math.max(0, Number.isFinite(payload.durationSec) ? payload.durationSec : 0);
+    const posSec = Math.max(0, Number.isFinite(payload.positionSec) ? payload.positionSec : 0);
+    const stateKey = `${payload.title}|${payload.artist}|${payload.coverPath ?? ''}|${payload.playing ? 1 : 0}`;
+    const smtcKey = `${stateKey}|${Math.round(durSec)}`;
     const now = Date.now();
-    if (smtcKey === this.lastSmtcKey && now - this.lastSmtcSentAt < 4000) {
+    const expectedPos = this.lastSmtcPosSec + (payload.playing && this.lastSmtcSentAt > 0 ? (now - this.lastSmtcSentAt) / 1000 : 0);
+    const seeked = Math.abs(posSec - expectedPos) >= 1.8;
+    if (smtcKey === this.lastSmtcKey && !seeked && now - this.lastSmtcSentAt < 4000) {
       return;
     }
+    const stateChanged = stateKey !== this.lastSmtcStateKey;
     this.lastSmtcKey = smtcKey;
+    this.lastSmtcStateKey = stateKey;
+    this.lastSmtcPosSec = posSec;
     this.lastSmtcSentAt = now;
 
     const meta = {
@@ -359,22 +426,23 @@ export class AndroidBridge extends WebBridge {
       album: payload.album,
       coverUrl: payload.coverPath,
       playing: payload.playing,
-      positionMs: Math.round((payload.positionSec || 0) * 1000),
-      durationMs: Math.round((payload.durationSec || 0) * 1000),
+      positionMs: Math.round(posSec * 1000),
+      durationMs: Math.round(durSec * 1000),
     };
-    if (payload.playing) {
+    if (payload.playing && stateChanged) {
       void this.plugins.AuruneMedia?.startForegroundPlayback(meta).catch(() => undefined);
-      void this.plugins.AuruneSystem?.setKeepScreenOn({ enabled: true }).catch(() => undefined);
     } else {
       void this.plugins.AuruneMedia?.updateMetadata(meta).catch(() => undefined);
-      void this.plugins.AuruneSystem?.setKeepScreenOn({ enabled: false }).catch(() => undefined);
     }
-    void this.plugins.AuruneOverlay?.updateAppWidget({
-      title: payload.title,
-      artist: payload.artist,
-      lyric: '',
-      playing: payload.playing,
-    }).catch(() => undefined);
+    if (stateChanged) {
+      void this.plugins.AuruneSystem?.setKeepScreenOn({ enabled: payload.playing }).catch(() => undefined);
+      void this.plugins.AuruneOverlay?.updateAppWidget({
+        title: payload.title,
+        artist: payload.artist,
+        lyric: '',
+        playing: payload.playing,
+      }).catch(() => undefined);
+    }
   }
 
   // ---- Plugin 2: AuruneLibraryPlugin (MediaStore Scan + Range 206 Local Stream Bridge) ----

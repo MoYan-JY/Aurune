@@ -26,14 +26,23 @@ import {
 } from './updater-verify.js';
 import {
   buildAppPatchSwapScript,
+  buildMacAppPatchSwapScript,
+  buildMacFullZipSwapScript,
   buildNsisUpgradeWatchdogScript,
   buildPortableExeSwapScript,
   buildPortableZipSwapScript,
   computeAppPatchPlan,
   extractAndVerifyAppPatchZip,
+  extractAndVerifyMacAppPatchZip,
+  extractAndVerifyMacFullZip,
   extractAndVerifyPortableZip,
+  hasSymlinkInTargetPaths,
+  inspectMacAppCodesign,
+  launchDetachedPosixShellScript,
   launchDetachedPowerShellScript,
+  resolveMacAppBundlePath,
 } from './updater-install.js';
+import { checkFreeDiskSpace, MIN_UPDATE_FREE_DISK_BYTES } from './macos-security.js';
 
 export const DEFAULT_UPDATE_FEED_URLS: string[] = [
   // Layer 1: Aurune Official Cloudflare Edge Mirror (streamed, HTTP 206 Range, smart edge cache)
@@ -50,6 +59,8 @@ export interface MeloUpdaterOptions {
   currentVersion: string;
   currentDisplayVersion: string;
   currentElectronVersion?: string;
+  platform?: NodeJS.Platform;
+  arch?: string;
   flavor: InstallFlavor;
   execPath: string;
   portableExecutableFile?: string;
@@ -65,6 +76,7 @@ export interface MeloUpdaterOptions {
   onStateChange?: (snapshot: UpdateStateSnapshot) => void;
   onBeforeInstall?: () => Promise<void>;
   onQuitForInstall?: () => void;
+  onOpenDmgFallback?: (dmgPath: string) => void;
 }
 
 function resolveManifestPairUrls(feedUrl: string): { manifestUrl: string; sigUrl: string; host: string } {
@@ -78,10 +90,24 @@ function resolveManifestPairUrls(feedUrl: string): { manifestUrl: string; sigUrl
   return { manifestUrl, sigUrl, host };
 }
 
+function resolveMacPlatformBucket(release: UpdateChannelRelease, arch: string) {
+  const key = arch === 'x64' ? 'darwin-x64' : 'darwin-arm64';
+  return release.platforms?.[key] ?? null;
+}
+
 function pickFullArtifactForFlavor(
   release: UpdateChannelRelease,
-  flavor: InstallFlavor
+  flavor: InstallFlavor,
+  arch: string = process.arch
 ): UpdateArtifact | null {
+  if (flavor === 'mac_app') {
+    const bucket = resolveMacPlatformBucket(release, arch);
+    return bucket?.zip ?? bucket?.dmg ?? release.artifacts.zip ?? release.artifacts.dmg ?? null;
+  }
+  if (flavor === 'mac_readonly') {
+    const bucket = resolveMacPlatformBucket(release, arch);
+    return bucket?.dmg ?? bucket?.zip ?? release.artifacts.dmg ?? release.artifacts.zip ?? null;
+  }
   if (flavor === 'nsis') {
     return release.artifacts.nsis ?? release.artifacts.portable_exe ?? release.artifacts.portable_zip ?? null;
   }
@@ -91,8 +117,16 @@ function pickFullArtifactForFlavor(
   if (flavor === 'portable_zip') {
     return release.artifacts.portable_zip ?? release.artifacts.portable_exe ?? release.artifacts.nsis ?? null;
   }
-  // dev mode: preview nsis or portable_exe
-  return release.artifacts.portable_exe ?? release.artifacts.nsis ?? release.artifacts.portable_zip ?? null;
+  // dev mode: preview platform artifact
+  const macBucket = resolveMacPlatformBucket(release, arch);
+  return (
+    release.artifacts.portable_exe ??
+    release.artifacts.nsis ??
+    release.artifacts.portable_zip ??
+    macBucket?.zip ??
+    macBucket?.dmg ??
+    null
+  );
 }
 
 function isDirWritable(dirPath: string): boolean {
@@ -107,18 +141,85 @@ function isDirWritable(dirPath: string): boolean {
   }
 }
 
-async function selectBestDeliveryForFlavor(
+export async function selectBestDeliveryForFlavor(
   release: UpdateChannelRelease,
   opts: {
     flavor: InstallFlavor;
     execPath: string;
     currentElectronVersion: string;
+    arch?: string;
+    isMacFormallySigned?: boolean;
   }
 ): Promise<{
   artifact: UpdateArtifact | null;
   updateMode: UpdateDeliveryMode;
   deltaSummary: UpdateStateSnapshot['deltaSummary'];
 }> {
+  const arch = opts.arch ?? process.arch;
+
+  // macOS dual-track ASAR-aware decision:
+  // 1) Ad-hoc community build + writable .app + matching electronVersion + matching asarSha256 + zero symlinks -> delta app_patch
+  // 2) Apple Developer formally signed/notarized build, OR app.asar/Electron changed, OR read-only -> full .zip / .dmg
+  if (opts.flavor === 'mac_app') {
+    const bucket = resolveMacPlatformBucket(release, arch);
+    const macPatch = bucket?.app_patch ?? release.artifacts.app_patch;
+    const appBundle = resolveMacAppBundlePath(opts.execPath);
+    if (macPatch && appBundle) {
+      const formallySigned =
+        opts.isMacFormallySigned !== undefined
+          ? opts.isMacFormallySigned
+          : (() => {
+              const sig = inspectMacAppCodesign(appBundle);
+              return Boolean(sig.signed && !sig.adHoc && sig.teamId);
+            })();
+      const electronMatches =
+        Boolean(opts.currentElectronVersion) && macPatch.electronVersion === opts.currentElectronVersion;
+      const resourcesDir = path.join(appBundle, 'Contents', 'Resources');
+      const writable = isDirWritable(resourcesDir) && isDirWritable(appBundle);
+      const hasSymlink = hasSymlinkInTargetPaths(
+        appBundle,
+        macPatch.files.map((f) => f.path)
+      );
+
+      let asarMatches = false;
+      if (macPatch.asarSha256) {
+        const localAsar = path.join(appBundle, 'Contents', 'Resources', 'app.asar');
+        const rawFs = getRawFs();
+        if (rawFs.existsSync(localAsar)) {
+          const res = await verifyFileSha256(localAsar, macPatch.asarSha256);
+          asarMatches = res.ok;
+        }
+      }
+
+      if (!formallySigned && electronMatches && asarMatches && writable && !hasSymlink) {
+        const plan = await computeAppPatchPlan(appBundle, macPatch);
+        return {
+          artifact: macPatch,
+          updateMode: 'delta_patch',
+          deltaSummary: {
+            totalFiles: plan.totalFiles,
+            changedFiles: plan.changedFiles.length,
+            unchangedFiles: plan.unchangedFiles.length,
+            obsoleteFiles: plan.obsoleteFiles.length,
+          },
+        };
+      }
+    }
+    return {
+      artifact: pickFullArtifactForFlavor(release, opts.flavor, arch),
+      updateMode: 'full_package',
+      deltaSummary: null,
+    };
+  }
+
+  if (opts.flavor === 'mac_readonly') {
+    return {
+      artifact: pickFullArtifactForFlavor(release, opts.flavor, arch),
+      updateMode: 'full_package',
+      deltaSummary: null,
+    };
+  }
+
   const patch = release.artifacts.app_patch;
   if (patch && (opts.flavor === 'nsis' || opts.flavor === 'portable_zip')) {
     const installDir = path.dirname(opts.execPath);
@@ -166,7 +267,7 @@ async function selectBestDeliveryForFlavor(
   }
 
   return {
-    artifact: pickFullArtifactForFlavor(release, opts.flavor),
+    artifact: pickFullArtifactForFlavor(release, opts.flavor, arch),
     updateMode: 'full_package',
     deltaSummary: null,
   };
@@ -409,6 +510,7 @@ export class MeloUpdaterController {
           flavor: this.opts.flavor,
           execPath: this.opts.execPath,
           currentElectronVersion: this.opts.currentElectronVersion ?? process.versions.electron ?? '',
+          arch: this.opts.arch ?? process.arch,
         });
         const artifact = selection.artifact;
         if (!artifact) {
@@ -496,8 +598,18 @@ export class MeloUpdaterController {
     }
 
     const run = async (): Promise<UpdateStateSnapshot> => {
+      // Physical safety gate: ensure >= 800 MB free disk space before downloading/extracting
+      const diskCheck = checkFreeDiskSpace(this.opts.updatesDir, MIN_UPDATE_FREE_DISK_BYTES);
+      if (!diskCheck.ok) {
+        const availMb = diskCheck.availableBytes !== null ? Math.round(diskCheck.availableBytes / (1024 * 1024)) : 0;
+        return this.setState({
+          status: 'error',
+          error: `磁盘剩余空间不足（当前约 ${availMb} MB，至少需要 800 MB 可用空间以确保安全原子更新）`,
+        });
+      }
+
       const verDir = path.join(this.opts.updatesDir, release.version);
-      fs.mkdirSync(verDir, { recursive: true });
+      fs.mkdirSync(verDir, { recursive: true, mode: 0o700 });
       const partPath = path.join(verDir, `${artifact.fileName}.part`);
       const finalPath = path.join(verDir, artifact.fileName);
 
@@ -673,7 +785,7 @@ export class MeloUpdaterController {
       if (!downloadCompleted) {
         // Automatic seamless fallback from delta_patch -> full_package per AGENTS.md Section 3.1
         if (this.state.updateMode === 'delta_patch') {
-          const fullFallback = pickFullArtifactForFlavor(release, this.opts.flavor);
+          const fullFallback = pickFullArtifactForFlavor(release, this.opts.flavor, this.opts.arch ?? process.arch);
           if (fullFallback && fullFallback.fileName !== artifact.fileName) {
             this.setState({
               status: 'available',
@@ -802,6 +914,105 @@ export class MeloUpdaterController {
     this.setState({ status: 'installing', error: null });
 
     try {
+      // macOS read-only fallback (no /Applications write permission, /Volumes/, or /AppTranslocation/):
+      // NEVER escalate privileges via sudo/osascript; reveal the SHA-256 verified .dmg/.zip in Finder!
+      if (flavor === 'mac_readonly') {
+        this.opts.onOpenDmgFallback?.(filePath);
+        this.setState({ status: 'ready_to_install', error: null });
+        return {
+          started: true,
+          mode: 'mac_readonly',
+          message: '当前安装目录无写权限或处于只读磁盘映像，已在访达中定位已验签的新版安装包，请双击拖入「应用程序」完成升级。',
+        };
+      }
+
+      // macOS installed .app bundle (delta app_patch OR full .zip atomic POSIX swap — ALL staged inside 0o700 updatesDir!)
+      if (flavor === 'mac_app') {
+        const targetAppPath = resolveMacAppBundlePath(this.opts.execPath);
+        if (!targetAppPath) {
+          this.setState({ status: 'error', error: '无法解析当前 Aurune.app 路径' });
+          return { started: false, mode: 'mac_app', message: '无法解析当前 Aurune.app 路径' };
+        }
+        const diskCheck = checkFreeDiskSpace(path.dirname(targetAppPath), MIN_UPDATE_FREE_DISK_BYTES);
+        if (!diskCheck.ok) {
+          const msg = '目标磁盘剩余空间不足 800 MB，已中止更新以防损坏应用包';
+          this.setState({ status: 'error', error: msg });
+          return { started: false, mode: 'mac_app', message: msg };
+        }
+
+        const bucket = this.state.availableRelease
+          ? resolveMacPlatformBucket(this.state.availableRelease, this.opts.arch ?? process.arch)
+          : null;
+        const macPatch = bucket?.app_patch ?? this.state.availableRelease?.artifacts.app_patch;
+        if (this.state.updateMode === 'delta_patch' && macPatch) {
+          const tempRoot = path.join(this.opts.updatesDir, `mac-patch-stage-${Date.now()}`);
+          const extractDir = path.join(tempRoot, 'extracted');
+          const backupDir = path.join(tempRoot, 'backup');
+          const extracted = await extractAndVerifyMacAppPatchZip(filePath, extractDir, macPatch);
+          if (!extracted.ok || !extracted.rootDir) {
+            getRawFs().rmSync(tempRoot, { recursive: true, force: true });
+            this.setState({ status: 'error', error: extracted.error || 'macOS 差异补丁校验失败' });
+            return { started: false, mode: 'mac_app', message: extracted.error || 'macOS 差异补丁校验失败' };
+          }
+          const plan = await computeAppPatchPlan(targetAppPath, macPatch);
+          const script = buildMacAppPatchSwapScript({
+            oldPid: process.pid,
+            targetAppPath,
+            stagedRootDir: extracted.rootDir,
+            backupDir,
+            changedFiles: plan.changedFiles,
+            obsoleteFiles: plan.obsoleteFiles,
+            oldVersion: oldVer,
+            cleanupTempDir: tempRoot,
+          });
+          await this.opts.onBeforeInstall?.();
+          launchDetachedPosixShellScript(script, this.opts.updatesDir, 'aurune-mac-delta');
+          this.opts.onQuitForInstall?.();
+          return {
+            started: true,
+            mode: 'mac_app',
+            message: `正在执行 macOS 文件级差异更新（仅替换 ${plan.changedFiles.length} 个变动文件）并重启…`,
+          };
+        }
+
+        // Full macOS .zip atomic swap (pre-verifies Zip-Slip, BundleID, codesign & Anti-Signature-Strip!)
+        if (filePath.toLowerCase().endsWith('.dmg')) {
+          this.opts.onOpenDmgFallback?.(filePath);
+          this.setState({ status: 'ready_to_install', error: null });
+          return {
+            started: true,
+            mode: 'mac_app',
+            message: '已在访达中打开已验签的 .dmg 安装映像，请拖入「应用程序」完成替换。',
+          };
+        }
+        const tempRoot = path.join(this.opts.updatesDir, `mac-zip-stage-${Date.now()}`);
+        const verifyDir = path.join(tempRoot, 'verify');
+        const verifiedBundle = await extractAndVerifyMacFullZip(filePath, verifyDir, targetAppPath);
+        if (!verifiedBundle.ok) {
+          getRawFs().rmSync(tempRoot, { recursive: true, force: true });
+          this.setState({ status: 'error', error: verifiedBundle.error || 'macOS 更新包安全校验失败' });
+          return { started: false, mode: 'mac_app', message: verifiedBundle.error || 'macOS 更新包安全校验失败' };
+        }
+        getRawFs().rmSync(verifyDir, { recursive: true, force: true });
+        const script = buildMacFullZipSwapScript({
+          oldPid: process.pid,
+          targetAppPath,
+          verifiedZipPath: filePath,
+          stagingDir: path.join(tempRoot, 'extract'),
+          bakAppPath: `${targetAppPath}.bak`,
+          oldVersion: oldVer,
+          cleanupTempDir: tempRoot,
+        });
+        await this.opts.onBeforeInstall?.();
+        launchDetachedPosixShellScript(script, this.opts.updatesDir, 'aurune-mac-swap');
+        this.opts.onQuitForInstall?.();
+        return {
+          started: true,
+          mode: 'mac_app',
+          message: '正在原子替换 Aurune.app 并自动重启…',
+        };
+      }
+
       // Fast-path: File-level delta patch (ONLY replaces changed files & prunes obsolete hashed assets;
       // untouched Electron runtime & user files remain completely untouched!)
       const appPatch = this.state.availableRelease?.artifacts.app_patch;

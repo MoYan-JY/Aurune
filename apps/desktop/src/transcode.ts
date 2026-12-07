@@ -10,13 +10,16 @@ import type { TranscodeFallbackResult } from '@meloharbor/shared';
 
 const execFileAsync = promisify(execFile);
 
-const DEFAULT_FFMPEG_CANDIDATES = [
-  'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
-  'ffmpeg',
-];
+const DEFAULT_FFMPEG_CANDIDATES =
+  process.platform === 'darwin'
+    ? ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg']
+    : [
+        'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
+        'ffmpeg',
+      ];
 
 const ALLOWED_FFMPEG_BASENAMES = new Set(['ffmpeg.exe', 'ffmpeg']);
 
@@ -26,7 +29,7 @@ function isSafeFfmpegBinaryPath(rawPath: string | null | undefined): boolean {
   if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
   if (trimmed === 'ffmpeg') return true;
   if (/^(\\\\|\/\/)/.test(trimmed)) return false;
-  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (process.platform === 'win32' && trimmed.indexOf(':', 2) !== -1) return false;
   if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
   if (!path.isAbsolute(trimmed)) return false;
   if (!ALLOWED_FFMPEG_BASENAMES.has(path.basename(trimmed).toLowerCase())) return false;

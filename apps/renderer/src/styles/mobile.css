@@ -153,10 +153,28 @@
     display: none !important;
   }
 
-  /* Hide collapsed right-edge song directory rail & floating cover-replace pill on portrait stage so centered lyrics are 100% unobstructed */
-  [data-testid="stage-directory-rail"],
+  /* Hide floating cover-replace pill on portrait stage, while keeping right-edge side song directory accessible! */
   .mh-stage-cover-replace-pill {
     display: none !important;
+  }
+
+  [data-testid="stage-directory-rail"] {
+    right: 2px !important;
+    width: 34px !important;
+    height: 110px !important;
+    top: calc(44% - 55px) !important;
+    z-index: 48 !important;
+  }
+
+  [data-testid="stage-song-directory"] {
+    right: 4px !important;
+    top: 4px !important;
+    height: calc(100% - 56px) !important;
+    width: min(84vw, 336px) !important;
+    z-index: 65 !important;
+    background: linear-gradient(160deg, rgba(20, 17, 14, 0.95), rgba(9, 10, 14, 0.97)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 
   /* Portrait Library (phones AND portrait tablets): top horizontal pill bar + full-width readable rows */
@@ -274,14 +292,14 @@
 @media (max-width: 768px) and (orientation: portrait) {
   .mh-app-shell {
     padding-top: calc(6px + var(--mh-safe-top)) !important;
-    padding-bottom: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom) + 8px) !important;
+    padding-bottom: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom) + 18px) !important;
     padding-left: calc(10px + var(--mh-safe-left)) !important;
     padding-right: calc(10px + var(--mh-safe-right)) !important;
   }
 
   :root[data-aurune-runtime="android"] .mh-app-shell {
     padding-top: calc(6px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px), 28px)) !important;
-    padding-bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 8px) !important;
+    padding-bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 18px) !important;
   }
 
   /* Move top page-nav & duplicate "我的" button into ergonomic thumb-zone bottom bar */
@@ -292,10 +310,28 @@
     display: none !important;
   }
 
-  /* Hide collapsed right-edge song directory rail & floating cover-replace pill on portrait stage so centered lyrics are 100% unobstructed */
-  [data-testid="stage-directory-rail"],
+  /* Hide floating cover-replace pill on portrait stage, while keeping right-edge side song directory accessible! */
   .mh-stage-cover-replace-pill {
     display: none !important;
+  }
+
+  [data-testid="stage-directory-rail"] {
+    right: 2px !important;
+    width: 34px !important;
+    height: 110px !important;
+    top: calc(44% - 55px) !important;
+    z-index: 48 !important;
+  }
+
+  [data-testid="stage-song-directory"] {
+    right: 4px !important;
+    top: 4px !important;
+    height: calc(100% - 56px) !important;
+    width: min(84vw, 336px) !important;
+    z-index: 65 !important;
+    background: linear-gradient(160deg, rgba(20, 17, 14, 0.95), rgba(9, 10, 14, 0.97)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 
   /* Keep Home 4-tab bar strictly single-line on 390px screens (zero 2-line text wrapping!) */
@@ -326,54 +362,140 @@
     padding: 3px 0 4px !important;
   }
 
+  /* Apple iPhone iOS 26 Liquid Glass Floating Bottom Player Dock (explicit Android specificity so Liquid Glass stays active!) */
+  [data-testid="player-bar"],
+  :root[data-aurune-runtime="android"] [data-testid="player-bar"].melo-glass {
+    border-radius: 26px !important;
+    padding: 8px 13px 10px !important;
+    background: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.05) 38%,
+      rgba(14, 14, 18, 0.46) 100%
+    ) !important;
+    backdrop-filter: blur(26px) saturate(185%) brightness(1.06) !important;
+    -webkit-backdrop-filter: blur(26px) saturate(185%) brightness(1.06) !important;
+    border: 1px solid rgba(255, 255, 255, 0.24) !important;
+    box-shadow:
+      inset 0 1px 1.5px rgba(255, 255, 255, 0.46),
+      inset 0 -1px 1px rgba(var(--mh-accent-rgb), 0.2),
+      0 14px 34px rgba(0, 0, 0, 0.44),
+      0 2px 8px rgba(0, 0, 0, 0.28) !important;
+  }
+
+  /* Apple iPhone iOS 26 Liquid Glass Floating Capsule Navigation Bar */
   .mh-mobile-bottom-nav {
     display: grid !important;
     grid-template-columns: repeat(4, minmax(0, 1fr));
     align-items: center;
     position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    left: calc(14px + max(var(--mh-safe-left), env(safe-area-inset-left, 0px)));
+    right: calc(14px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px)));
+    bottom: calc(max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 10px);
     z-index: 68;
-    height: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom));
-    padding: 4px calc(8px + var(--mh-safe-right)) calc(4px + var(--mh-safe-bottom)) calc(8px + var(--mh-safe-left));
-    background: linear-gradient(180deg, rgba(12, 13, 18, 0.86), rgba(7, 8, 11, 0.96));
-    backdrop-filter: blur(22px) saturate(140%);
-    -webkit-backdrop-filter: blur(22px) saturate(140%);
-    border-top: 1px solid rgba(var(--mh-accent-rgb), 0.24);
-    box-shadow: 0 -10px 28px rgba(0, 0, 0, 0.48);
+    height: 60px;
+    padding: 5px;
+    border-radius: 999px;
+    overflow: hidden;
+    background: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.17) 0%,
+      rgba(255, 255, 255, 0.06) 44%,
+      rgba(16, 16, 22, 0.46) 100%
+    );
+    backdrop-filter: blur(28px) saturate(200%) brightness(1.08);
+    -webkit-backdrop-filter: blur(28px) saturate(200%) brightness(1.08);
+    border: 1px solid rgba(255, 255, 255, 0.26);
+    box-shadow:
+      inset 0 1.5px 1.5px rgba(255, 255, 255, 0.5),
+      inset 0 -1px 1.5px rgba(var(--mh-accent-rgb), 0.22),
+      inset 1px 0 1px rgba(255, 255, 255, 0.16),
+      0 16px 38px rgba(0, 0, 0, 0.52),
+      0 3px 12px rgba(0, 0, 0, 0.34);
     pointer-events: auto;
+    box-sizing: border-box;
+    isolation: isolate;
+  }
+
+  /* Subtle curved upper optical specular highlight across the glass capsule */
+  .mh-mobile-bottom-nav::before {
+    content: '';
+    position: absolute;
+    left: 10%;
+    right: 10%;
+    top: 1px;
+    height: 44%;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.02) 100%);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Fluid-spring sliding Liquid Glass active lens pill */
+  .mh-mobile-nav-lens {
+    position: absolute;
+    top: 5px;
+    bottom: 5px;
+    left: 5px;
+    width: calc((100% - 10px) / 4);
+    border-radius: 999px;
+    background: linear-gradient(
+      160deg,
+      rgba(255, 255, 255, 0.28) 0%,
+      rgba(var(--mh-accent-rgb), 0.24) 55%,
+      rgba(255, 255, 255, 0.1) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.34);
+    box-shadow:
+      inset 0 1.5px 1.5px rgba(255, 255, 255, 0.58),
+      inset 0 -1px 2px rgba(var(--mh-accent-rgb), 0.26),
+      0 4px 16px rgba(0, 0, 0, 0.28);
+    transform: translate3d(calc(var(--mh-nav-idx, 0) * 100%), 0, 0);
+    transition: transform 380ms cubic-bezier(0.28, 1.16, 0.36, 1);
+    will-change: transform;
+    pointer-events: none;
+    z-index: 1;
     box-sizing: border-box;
   }
 
   .mh-mobile-nav-btn {
+    position: relative;
+    z-index: 2;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 3px;
+    gap: 2px;
+    height: 100%;
     min-height: 46px;
     min-width: 44px;
-    padding: 4px 2px;
+    padding: 3px 2px;
     border: 0;
-    border-radius: 12px;
+    border-radius: 999px;
     background: transparent;
-    color: rgba(235, 228, 214, 0.64);
-    font-size: 11px;
+    color: rgba(245, 240, 230, 0.72);
+    font-size: 10.5px;
     font-weight: 500;
+    letter-spacing: 0.2px;
     cursor: pointer;
-    transition: color 160ms ease, background 160ms ease, transform 120ms ease;
+    transition: color 200ms ease, transform 180ms cubic-bezier(0.25, 1.2, 0.4, 1);
     -webkit-tap-highlight-color: transparent;
   }
 
   .mh-mobile-nav-btn:active {
-    transform: scale(0.95);
+    transform: scale(0.9);
   }
 
   .mh-mobile-nav-btn.is-active {
-    color: var(--mh-accent-soft);
-    background: rgba(var(--mh-accent-rgb), 0.16);
+    color: #fffaf0;
+    background: transparent;
     font-weight: 600;
+    text-shadow: 0 1px 8px rgba(var(--mh-accent-rgb), 0.45);
+  }
+
+  .mh-mobile-nav-btn.is-active svg {
+    color: var(--mh-accent-soft);
+    filter: drop-shadow(0 0 6px rgba(var(--mh-accent-rgb), 0.45));
   }
 
   /* Guarantee >=44dp touch targets on primary transport controls */
@@ -421,18 +543,18 @@
   [data-testid="me-panel"] {
     z-index: 66 !important;
     top: auto !important;
-    bottom: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom)) !important;
+    bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 16px) !important;
     left: 0 !important;
     right: 0 !important;
     transform: none !important;
     width: 100vw !important;
     max-width: 100vw !important;
-    height: calc(100vh - var(--mh-mobile-nav-height) - var(--mh-safe-bottom) - 58px) !important;
-    height: calc(100dvh - var(--mh-mobile-nav-height) - var(--mh-safe-bottom) - 58px) !important;
-    max-height: calc(100vh - var(--mh-mobile-nav-height) - var(--mh-safe-bottom) - 58px) !important;
+    height: calc(100vh - var(--mh-mobile-nav-height) - max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) - 74px) !important;
+    height: calc(100dvh - var(--mh-mobile-nav-height) - max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) - 74px) !important;
+    max-height: calc(100vh - var(--mh-mobile-nav-height) - max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) - 74px) !important;
     display: flex !important;
     flex-direction: column !important;
-    border-radius: 22px 22px 0 0 !important;
+    border-radius: 24px !important;
     padding-bottom: 14px !important;
     box-sizing: border-box !important;
     backdrop-filter: none !important;
@@ -629,20 +751,21 @@
    - Automatically hides bottom nav & maximizes horizontal 16:9 stage canvas
    - Single-line uncluttered top bar (zero 2-line button wrapping!)
    ========================================================================== */
-@media (max-height: 480px) and (orientation: landscape) {
+@media (max-height: 520px) and (orientation: landscape) {
   .mh-mobile-bottom-nav {
     display: none !important;
   }
 
   .mh-app-shell {
-    grid-template-rows: 42px 1fr 66px !important;
-    padding: calc(4px + var(--mh-safe-top)) calc(12px + var(--mh-safe-right)) calc(4px + var(--mh-safe-bottom)) calc(12px + var(--mh-safe-left)) !important;
-    gap: 2px !important;
+    grid-template-rows: 38px minmax(0, 1fr) auto !important;
+    padding: calc(4px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) calc(4px + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left), env(safe-area-inset-left, 0px))) !important;
+    gap: 3px !important;
   }
 
   [data-testid="app-header-bar"] {
     flex-wrap: nowrap !important;
     gap: 6px !important;
+    min-height: 34px !important;
   }
 
   [data-testid="app-header-bar"] .mh-btn {
@@ -658,9 +781,9 @@
     display: none !important;
   }
 
-  /* Pure 16:9 Cinema Desk-Stand mode when on Stage in Landscape */
+  /* Crisp 16:9 Cinema Desk-Stand mode when on Stage in Landscape */
   .mh-app-shell[data-page="stage"] [data-testid="app-header-bar"] {
-    opacity: 0.35;
+    opacity: 0.9;
     transition: opacity 220ms ease;
   }
 
@@ -670,11 +793,90 @@
   }
 
   .mh-app-shell[data-page="stage"] [data-testid="stage-active-lyric"] {
-    font-size: clamp(22px, 5.2vh, 36px) !important;
+    font-size: clamp(20px, 5.4vh, 34px) !important;
   }
 
-  [data-testid="player-bar"] {
-    padding: 4px 12px 6px !important;
+  /* Prevent stage bottom pill toolbar from overflowing right edge in phone landscape */
+  .mh-stage-toolbar {
+    bottom: 2px !important;
+    left: 50% !important;
+    transform: translateX(-50%) !important;
+    max-width: calc(100vw - 24px - max(var(--mh-safe-left), env(safe-area-inset-left, 0px)) - max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+    overflow-x: auto !important;
+    padding: 3px 8px !important;
+    gap: 4px !important;
+    box-sizing: border-box !important;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mh-stage-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mh-stage-toolbar .mh-btn,
+  .mh-stage-toolbar > div {
+    flex-shrink: 0 !important;
+    white-space: nowrap !important;
+    height: 26px !important;
+    font-size: 11.5px !important;
+  }
+
+  /* Landscape Stage Song Directory: full usable height above PlayerBar + compact header/tabs so song rows always display cleanly! */
+  [data-testid="stage-directory-rail"] {
+    right: 4px !important;
+    width: 34px !important;
+    height: 96px !important;
+    top: calc(44% - 48px) !important;
+    z-index: 48 !important;
+  }
+
+  [data-testid="stage-song-directory"] {
+    position: fixed !important;
+    top: calc(42px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px))) !important;
+    bottom: calc(64px + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) !important;
+    height: auto !important;
+    right: calc(8px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+    width: clamp(276px, 40vw, 360px) !important;
+    z-index: 65 !important;
+    border-radius: 16px !important;
+    background: linear-gradient(160deg, rgba(20, 17, 14, 0.96), rgba(9, 10, 14, 0.98)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  [data-testid="stage-song-directory"] .mh-stage-dir-inner {
+    padding: 8px 10px 6px !important;
+    gap: 5px !important;
+  }
+
+  [data-testid="stage-song-directory"] .mh-stage-dir-tabs button {
+    padding: 3px 6px !important;
+    font-size: 11px !important;
+  }
+
+  [data-testid="stage-song-directory"] [data-testid="stage-directory-search"] {
+    padding: 4px 26px 4px 28px !important;
+    font-size: 11.5px !important;
+  }
+
+  [data-testid="player-bar"],
+  :root[data-aurune-runtime="android"] [data-testid="player-bar"].melo-glass {
+    border-radius: 24px !important;
+    padding: 4px 14px 6px !important;
+    background: linear-gradient(
+      155deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.05) 40%,
+      rgba(14, 14, 18, 0.46) 100%
+    ) !important;
+    backdrop-filter: blur(26px) saturate(185%) brightness(1.06) !important;
+    -webkit-backdrop-filter: blur(26px) saturate(185%) brightness(1.06) !important;
+    border: 1px solid rgba(255, 255, 255, 0.24) !important;
+    box-shadow:
+      inset 0 1px 1.5px rgba(255, 255, 255, 0.44),
+      inset 0 -1px 1px rgba(var(--mh-accent-rgb), 0.2),
+      0 12px 30px rgba(0, 0, 0, 0.44) !important;
   }
 
   .mh-playerbar-vol,

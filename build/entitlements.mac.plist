@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <!--
+    Aurune macOS Hardened Runtime Minimal Entitlements (v3.2)
+    Security invariants (SEC-MAC-1 / B9):
+    - ONLY retains JIT + unsigned executable memory (required by V8/Electron) and client/server networking (LAN Stage Gateway).
+    - EXPLICITLY OMITS `com.apple.security.cs.disable-library-validation` (zero native .node/.dylib addons on macOS -> blocks DYLD_INSERT_LIBRARIES injection!).
+    - EXPLICITLY OMITS `allow-dyld-environment-variables`, `get-task-allow`, microphone (`device.audio-input`, prevents AirPods 16kHz HFP drop), camera, and bluetooth.
+  -->
+  <dict>
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+    <key>com.apple.security.network.client</key>
+    <true/>
+    <key>com.apple.security.network.server</key>
+    <true/>
+  </dict>
+</plist>

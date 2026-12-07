@@ -13,11 +13,11 @@ import {
   createAndroidWebPatchZip,
 } from '../../scripts/build-android-manifest.mjs';
 
-describe('M16 Android Beta v1.2.2 One-Click & Incremental WebPatch Updater', () => {
-  it('exposes bumped independent Android Beta v1.2.2 constants', () => {
-    expect(ANDROID_APP_VERSION).toBe('Beta v1.2.2');
-    expect(ANDROID_APP_SEMVER).toBe('1.2.2-beta.0');
-    expect(ANDROID_VERSION_CODE).toBe(10202);
+describe('M16 Android Beta v1.2.3 One-Click & Incremental WebPatch Updater', () => {
+  it('exposes bumped independent Android Beta v1.2.3 constants', () => {
+    expect(ANDROID_APP_VERSION).toBe('Beta v1.2.3');
+    expect(ANDROID_APP_SEMVER).toBe('1.2.3-beta.0');
+    expect(ANDROID_VERSION_CODE).toBe(10203);
   });
 
   it('builds reproducible web-patch ZIP (excluding *.map) and Ed25519-signs manifest with both full APK and webPatch', () => {

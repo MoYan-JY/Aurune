@@ -1,3 +1,9 @@
+@property --mh-accent {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #e6c37a;
+}
+
 :root {
   --mh-bg: #000000;
   --mh-accent: #e6c37a;
@@ -11,10 +17,53 @@
   --mh-glass-blur: 4px;
   --mh-glass-sat: 155%;
   --mh-radius: 22px;
+
+  /* Apple 120Hz ProMotion Physical Spring Tokens (Chromium native linear() curves) */
+  --ease-spring-snappy: linear(
+    0, 0.009, 0.035 2.1%, 0.141, 0.281 6.7%, 0.723 12.9%, 0.938 16.7%,
+    1.017, 1.077, 1.121, 1.149 24.3%, 1.159, 1.163, 1.161, 1.154 29.9%,
+    1.129 32.8%, 1.051 39.6%, 1.017 43.1%, 0.991, 0.977 51%, 0.974 53.8%,
+    0.975 57.1%, 0.997 69.8%, 1.003 76.9%, 1.004 83.8%, 1
+  );
+  --ease-spring-fluid: linear(
+    0, 0.006, 0.025 2.8%, 0.101 6.1%, 0.539 18.9%, 0.721 25.3%, 0.849 31.5%,
+    0.937 38.1%, 0.968 41.8%, 0.991 45.7%, 1.006 50.1%, 1.015 55%,
+    1.017 63.9%, 1.001 85.9%, 1
+  );
+  --ease-spring-gentle: linear(
+    0, 0.004, 0.016, 0.035, 0.063 9.1%, 0.141, 0.25 18.8%, 0.568 37.8%,
+    0.729 48.2%, 0.855 59.1%, 0.938 70.1%, 0.985 82.1%, 1
+  );
+  --ease-exit-swift: cubic-bezier(0.32, 0, 0.67, 0);
+  transition: --mh-accent 420ms var(--ease-spring-gentle);
 }
 
 * {
   box-sizing: border-box;
+}
+
+*,
+*::before,
+*::after {
+  -webkit-tap-highlight-color: transparent;
+}
+
+html,
+body {
+  overscroll-behavior: none;
+}
+
+button:focus:not(:focus-visible),
+a:focus:not(:focus-visible),
+[role='button']:focus:not(:focus-visible),
+[tabindex]:focus:not(:focus-visible) {
+  outline: none;
+}
+
+html[data-aurune-platform='darwin'],
+html[data-aurune-platform='darwin'] body {
+  font-family: 'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
 body {
@@ -58,24 +107,39 @@ textarea {
   -webkit-app-region: no-drag;
 }
 
-/* Persistent Pure-Black 3D Spatial Backdrop */
+/* Persistent Pure-Black 3D Spatial Backdrop (120Hz ProMotion zero-filter-recalc compositor path) */
 .stage-backdrop-root {
   position: fixed;
   inset: 0;
   z-index: 0;
   overflow: hidden;
   background: radial-gradient(circle at 50% 42%, #0b0a08 0%, #040403 52%, #000000 100%);
-  transition: filter 340ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform, filter;
+  transition: transform 420ms var(--ease-spring-fluid);
+  will-change: transform;
+}
+
+.stage-backdrop-root::after {
+  content: '';
+  pointer-events: none;
+  position: absolute;
+  inset: 0;
+  background: rgba(4, 4, 6, 0.28);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  opacity: 0;
+  transition: opacity 320ms var(--ease-spring-fluid);
+  will-change: opacity;
 }
 
 .stage-backdrop-root.dof-active {
-  filter: blur(6px) brightness(0.86);
   transform: scale(1.012);
 }
 
-/* Apple Liquid Crystal Glass 3.0 — Ultra-High Transparency + Feather-Light Refraction + Fluid Cursor Caustics */
+.stage-backdrop-root.dof-active::after {
+  opacity: 1;
+}
+
+/* Apple Liquid Crystal Glass 3.0 — Ultra-High Transparency + 120Hz Compositor-Safe Transitions */
 .melo-glass {
   position: relative;
   overflow: hidden;
@@ -97,22 +161,14 @@ textarea {
     inset 1px 0 0 rgba(255, 255, 255, 0.14),
     inset -1px 0 0 rgba(255, 255, 255, 0.08);
   text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+  /* Never transition backdrop-filter or giant box-shadow per-frame (protects 120Hz ProMotion!) */
   transition:
-    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 260ms cubic-bezier(0.22, 1, 0.36, 1),
-    backdrop-filter 260ms ease,
-    background 260ms ease;
+    border-color 220ms var(--ease-spring-fluid),
+    transform 240ms var(--ease-spring-snappy);
 }
 
 .melo-glass:hover {
   border-color: rgba(var(--mh-accent-rgb), 0.42);
-  box-shadow:
-    0 20px 52px rgba(0, 0, 0, 0.38),
-    0 0 28px rgba(var(--mh-accent-rgb), 0.09),
-    inset 0 1px 0 rgba(255, 255, 255, 0.54),
-    inset 0 -1px 0 rgba(var(--mh-accent-rgb), 0.24),
-    inset 1px 0 0 rgba(255, 255, 255, 0.2),
-    inset -1px 0 0 rgba(var(--mh-accent-rgb), 0.14);
 }
 
 .melo-glass.glass-dispersion {
@@ -234,10 +290,9 @@ textarea {
   font-size: 13px;
   cursor: pointer;
   transition:
-    transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
-    background 200ms ease,
-    border-color 200ms ease,
-    box-shadow 220ms ease,
+    transform 240ms var(--ease-spring-snappy),
+    background 180ms ease,
+    border-color 180ms ease,
     opacity 150ms ease;
 }
 .mh-btn::before {
@@ -252,22 +307,18 @@ textarea {
     transparent 80%
   );
   transform: translateX(-130%);
-  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition: transform 520ms var(--ease-spring-fluid);
 }
 .mh-btn:hover {
   transform: translateY(-1.5px);
   background: linear-gradient(155deg, rgba(255, 255, 255, 0.14), rgba(var(--mh-accent-rgb), 0.12));
   border-color: rgba(var(--mh-accent-rgb), 0.62);
-  box-shadow:
-    0 8px 22px rgba(0, 0, 0, 0.32),
-    0 0 16px rgba(var(--mh-accent-rgb), 0.18),
-    inset 0 1px 0 rgba(255, 255, 255, 0.45);
 }
 .mh-btn:hover::before {
   transform: translateX(130%);
 }
 .mh-btn:active {
-  transform: translateY(0) scale(0.965);
+  transform: translateY(0) scale(0.91);
 }
 
 /* Luxury Black-Gold Primary CTA Button (dynamically adopts theme accent!) */
@@ -1283,5 +1334,201 @@ summary:focus-visible,
     border-bottom: 1px solid rgba(255, 255, 255, 0.1);
     padding-right: 0 !important;
     padding-bottom: 8px !important;
+  }
+}
+
+/* ============================================================================
+ * Apple 120Hz ProMotion Fluid Motion Primitives (v3.2)
+ * ============================================================================ */
+
+/* Shared-Element Spring Morph Pill (Header Nav) */
+.mh-nav-morph-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mh-nav-morph-pill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 12px;
+  pointer-events: none;
+  z-index: 0;
+  background: linear-gradient(145deg, rgba(var(--mh-accent-rgb), 0.24), rgba(255, 255, 255, 0.08));
+  border: 1px solid rgba(var(--mh-accent-rgb), 0.52);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+  transition:
+    transform 320ms var(--ease-spring-snappy),
+    width 320ms var(--ease-spring-snappy);
+  will-change: transform, width;
+}
+
+.mh-nav-tab-btn {
+  position: relative;
+  z-index: 1;
+}
+
+.mh-nav-tab-btn.mh-btn-active {
+  background: transparent;
+  border-color: transparent;
+}
+
+/* Play/Pause Cover Breathing Scale (1.0 <-> 0.92) */
+.mh-cover-breathing {
+  transition: transform 380ms var(--ease-spring-fluid), opacity 320ms ease;
+  transform: scale(0.92);
+  will-change: transform;
+}
+
+.mh-cover-breathing.is-playing {
+  transform: scale(1);
+}
+
+/* Track Change 320ms Cross-Dissolve */
+@keyframes mhTrackCrossDissolve {
+  0% {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.mh-track-crossfade {
+  animation: mhTrackCrossDissolve 320ms var(--ease-spring-fluid) both;
+}
+
+/* Magnetic Scrub Bar Hover Expansion */
+.mh-scrub-bar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 4px 0;
+}
+
+.mh-scrub-bar .mh-slider {
+  transition: transform 220ms var(--ease-spring-snappy);
+}
+
+.mh-scrub-bar:hover .mh-slider,
+.mh-scrub-bar:focus-within .mh-slider {
+  transform: scaleY(1.35);
+}
+
+/* Unified Two-Stage Presence Animations (Drawers / Modals / Popovers) */
+@keyframes mhPresenceDrawerIn {
+  from {
+    opacity: 0;
+    transform: translate3d(24px, 0, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mhPresenceDrawerOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0) scale(0.985);
+  }
+}
+
+@keyframes mhPresenceModalIn {
+  from {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes mhPresenceModalOut {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+}
+
+@keyframes mhPresencePopoverIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes mhPresencePopoverOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.96);
+  }
+}
+
+.mh-presence-drawer {
+  animation: mhPresenceDrawerIn 340ms var(--ease-spring-fluid) both;
+  will-change: transform, opacity;
+}
+.mh-presence-drawer.is-exiting {
+  animation: mhPresenceDrawerOut 180ms var(--ease-exit-swift) forwards;
+  pointer-events: none;
+}
+
+.mh-presence-modal {
+  animation: mhPresenceModalIn 280ms var(--ease-spring-snappy) both;
+  will-change: transform, opacity;
+}
+.mh-presence-modal.is-exiting {
+  animation: mhPresenceModalOut 170ms var(--ease-exit-swift) forwards;
+  pointer-events: none;
+}
+
+.mh-presence-popover {
+  animation: mhPresencePopoverIn 280ms var(--ease-spring-snappy) both;
+  will-change: transform, opacity;
+}
+.mh-presence-popover.is-exiting {
+  animation: mhPresencePopoverOut 170ms var(--ease-exit-swift) forwards;
+  pointer-events: none;
+}
+
+/* Respect macOS / OS Reduce Motion accessibility setting */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 120ms !important;
+    scroll-behavior: auto !important;
+  }
+  .mh-cover-breathing,
+  .mh-cover-breathing.is-playing,
+  .mh-btn:active,
+  .mh-btn:hover,
+  .stage-backdrop-root.dof-active {
+    transform: none !important;
   }
 }

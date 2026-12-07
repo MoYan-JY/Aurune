@@ -589,7 +589,7 @@ export const AcousticLabModal: React.FC = () => {
               color: '#f5dfa6',
             }}
           >
-            Hi-Fi WASAPI 独占模式已开启：AAE-2 声学引擎已自动零开销旁路，确保原码无损直出。
+            Hi-Fi {usePlayerStore.getState().capabilities.isMac ? 'CoreAudio' : 'WASAPI'} 独占模式已开启：AAE-2 声学引擎已自动零开销旁路，确保原码无损直出。
           </div>
         )}
 

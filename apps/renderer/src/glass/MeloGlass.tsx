@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import React, { useCallback, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 interface Ripple {
@@ -34,6 +34,69 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [ripples, setRipples] = useState<Ripple[]>([]);
   const nextRippleId = useRef(1);
+  const pointerStateRef = useRef<{
+    targetX: number;
+    targetY: number;
+    currX: number;
+    currY: number;
+    rectW: number;
+    rectH: number;
+    active: number;
+    glow: number;
+    initialized: boolean;
+    rafId: number | null;
+    lastTs: number;
+  }>({
+    targetX: -500,
+    targetY: -500,
+    currX: -500,
+    currY: -500,
+    rectW: 1,
+    rectH: 1,
+    active: 0,
+    glow: 0,
+    initialized: false,
+    rafId: null,
+    lastTs: 0,
+  });
+
+  useEffect(() => {
+    return () => {
+      if (pointerStateRef.current.rafId !== null) {
+        cancelAnimationFrame(pointerStateRef.current.rafId);
+        pointerStateRef.current.rafId = null;
+      }
+    };
+  }, []);
+
+  const stepPointerDamping = useCallback((now: number) => {
+    const st = pointerStateRef.current;
+    st.rafId = null;
+    const el = cardRef.current;
+    if (!el) return;
+
+    const dt = st.lastTs > 0 ? Math.min(0.05, Math.max(0.001, (now - st.lastTs) / 1000)) : 1 / 60;
+    st.lastTs = now;
+    // Frame-rate independent exponential damping (identical feel on 60Hz / 120Hz ProMotion / 144Hz)
+    const alpha = 1 - Math.exp(-18 * dt);
+    st.currX += (st.targetX - st.currX) * alpha;
+    st.currY += (st.targetY - st.currY) * alpha;
+
+    const px = st.rectW > 0 ? Math.max(0, Math.min(1, st.currX / st.rectW)) : 0.5;
+    const py = st.rectH > 0 ? Math.max(0, Math.min(1, st.currY / st.rectH)) : 0.5;
+    el.style.setProperty('--gx', `${st.currX.toFixed(1)}px`);
+    el.style.setProperty('--gy', `${st.currY.toFixed(1)}px`);
+    el.style.setProperty('--gx-pct', `${Math.round(px * 100)}%`);
+    el.style.setProperty('--gy-pct', `${Math.round(py * 100)}%`);
+    el.style.setProperty('--g-active', String(st.active));
+    el.style.setProperty('--g-glow', String(st.glow));
+
+    if (st.active > 0 && (Math.abs(st.targetX - st.currX) > 0.6 || Math.abs(st.targetY - st.currY) > 0.6)) {
+      st.rafId = requestAnimationFrame(stepPointerDamping);
+    } else {
+      st.lastTs = 0;
+    }
+  }, []);
 
   const qualityTier = usePlayerStore((s) => s.settings.visual.qualityTier);
   const glassDispersion = usePlayerStore((s) => s.settings.visual.glassDispersion);
@@ -53,21 +116,31 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
   const blurPx = qualityTier === 'still' ? Math.min(3, effectiveBlur) : effectiveBlur;
   const useDispersion = glassDispersion && qualityTier === 'ultra';
 
-  const setPointerVars = useCallback((clientX: number, clientY: number, active: number, glow: number) => {
-    const el = cardRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const lx = clientX - rect.left;
-    const ly = clientY - rect.top;
-    const px = rect.width > 0 ? Math.max(0, Math.min(1, lx / rect.width)) : 0.5;
-    const py = rect.height > 0 ? Math.max(0, Math.min(1, ly / rect.height)) : 0.5;
-    el.style.setProperty('--gx', `${lx}px`);
-    el.style.setProperty('--gy', `${ly}px`);
-    el.style.setProperty('--gx-pct', `${Math.round(px * 100)}%`);
-    el.style.setProperty('--gy-pct', `${Math.round(py * 100)}%`);
-    el.style.setProperty('--g-active', String(active));
-    el.style.setProperty('--g-glow', String(glow));
-  }, []);
+  const setPointerVars = useCallback(
+    (clientX: number, clientY: number, active: number, glow: number) => {
+      const el = cardRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const lx = clientX - rect.left;
+      const ly = clientY - rect.top;
+      const st = pointerStateRef.current;
+      st.rectW = Math.max(1, rect.width);
+      st.rectH = Math.max(1, rect.height);
+      st.targetX = lx;
+      st.targetY = ly;
+      st.active = active;
+      st.glow = glow;
+      if (!st.initialized) {
+        st.currX = lx;
+        st.currY = ly;
+        st.initialized = true;
+      }
+      if (st.rafId === null) {
+        st.rafId = requestAnimationFrame(stepPointerDamping);
+      }
+    },
+    [stepPointerDamping]
+  );
 
   const spawnRipple = useCallback(
     (clientX: number, clientY: number) => {

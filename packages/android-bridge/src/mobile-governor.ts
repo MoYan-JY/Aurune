@@ -86,8 +86,8 @@ export class MobileQualityGovernor {
 
   public computeMaxDpr(): number {
     if (this.visibility === 'background') return 1;
-    if (this.thermalStatus >= 2 || this.lowPowerMode || this.batteryPercent <= 20) return 1.25;
-    return 1.75;
+    if (this.thermalStatus >= 2 || this.lowPowerMode || this.batteryPercent <= 20) return 1.5;
+    return 2.25;
   }
 
   public getSnapshot(): MobileHealthSnapshot {

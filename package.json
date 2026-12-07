@@ -27,9 +27,11 @@
     "test:e2e": "node scripts/run-e2e.mjs",
     "typecheck": "pnpm -r typecheck",
     "pack:win": "node scripts/package-win.mjs",
+    "pack:mac": "node scripts/package-mac.mjs",
     "license:generate": "node scripts/generate-third-party-licenses.mjs",
     "release:keys": "node scripts/generate-update-keys.mjs",
     "release:manifest": "node scripts/build-update-manifest.mjs",
+    "release:manifest:mac": "node scripts/build-mac-manifest.mjs",
     "release:manifest:android": "node scripts/build-android-manifest.mjs"
   },
   "devDependencies": {

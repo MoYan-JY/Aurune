@@ -5,8 +5,10 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Activity,
+  ArrowLeft,
   BookOpen,
   Check,
+  ChevronRight,
   Copy,
   Disc,
   Edit3,
@@ -128,6 +130,20 @@ export const LibraryPage: React.FC = () => {
   const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 768px)').matches
+      : false
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 768px)');
+    const onChange = () => setIsCompactViewport(mq.matches);
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
 
   // Tag & Cover editor modal state
   const [editingTrack, setEditingTrack] = useState<Track | null>(null);
@@ -525,6 +541,11 @@ export const LibraryPage: React.FC = () => {
                   key={entry.key}
                   data-testid={`track-row-${vRow.index}`}
                   className="mh-track-row-glow"
+                  onClick={() => {
+                    if (isCompactViewport) {
+                      void playTrackFromList(orderedIds, t.trackId, origin, true);
+                    }
+                  }}
                   onDoubleClick={() =>
                     void playTrackFromList(orderedIds, t.trackId, origin, true)
                   }
@@ -544,12 +565,16 @@ export const LibraryPage: React.FC = () => {
                     background: isCurrent ? 'rgba(var(--mh-accent-rgb), 0.16)' : 'transparent',
                     opacity: isMissing ? 0.5 : 1,
                     fontSize: 13,
+                    cursor: isCompactViewport ? 'pointer' : 'default',
                   }}
                 >
                   <button
                     className="mh-btn mh-btn-ghost"
                     style={{ padding: 4 }}
-                    onClick={() => void playTrackFromList(orderedIds, t.trackId, origin, true)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void playTrackFromList(orderedIds, t.trackId, origin, true);
+                    }}
                     title="播放"
                   >
                     <Play size={13} color={isCurrent ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)'} />
@@ -558,11 +583,6 @@ export const LibraryPage: React.FC = () => {
                   {/* Song Title + Inline Platform Source LOGO Badges right after song name! */}
                   <div
                     className="mh-track-col-title"
-                    onClick={() => {
-                      if (typeof window !== 'undefined' && window.innerWidth <= 768) {
-                        void playTrackFromList(orderedIds, t.trackId, origin, true);
-                      }
-                    }}
                     style={{
                       display: 'flex',
                       flexDirection: 'column',
@@ -684,7 +704,11 @@ export const LibraryPage: React.FC = () => {
                     {formatDur(t.durationMs)}
                   </div>
 
-                  <div className="mh-track-col-actions" style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+                  <div
+                    className="mh-track-col-actions"
+                    onClick={(e) => e.stopPropagation()}
+                    style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}
+                  >
                     {(() => {
                       const qid = playNextQueueIds[t.trackId];
                       const isNext = Boolean(
@@ -1193,10 +1217,17 @@ export const LibraryPage: React.FC = () => {
             )}
             {tab === 'folders' && selectedFolder && renderTrackTable(displayedEntries)}
 
-            {/* Custom & Synced Playlists Tab */}
-            {tab === 'playlists' && (
-              <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '220px 1fr', gap: 14, minHeight: 0 }}>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto' }}>
+            {/* Custom & Synced Playlists Tab — Master-Detail on mobile phones, Dual-Pane on desktop/tablet */}
+            {tab === 'playlists' && (() => {
+              const activePlaylist = selectedPlaylistId
+                ? playlists.find((p) => p.playlistId === selectedPlaylistId) ?? null
+                : null;
+
+              const playlistListPane = (
+                <div
+                  data-testid="playlists-list-pane"
+                  style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', minHeight: 0, flex: isCompactViewport ? 1 : undefined }}
+                >
                   <div style={{ display: 'flex', gap: 6 }}>
                     <input
                       data-testid="new-playlist-input"
@@ -1206,46 +1237,51 @@ export const LibraryPage: React.FC = () => {
                       placeholder="新建歌单名称…"
                       style={{
                         flex: 1,
-                        padding: '6px 10px',
+                        padding: isCompactViewport ? '9px 12px' : '6px 10px',
                         borderRadius: 10,
                         border: '1px solid rgba(255,255,255,0.16)',
                         background: 'rgba(255,255,255,0.06)',
                         color: '#fff',
-                        fontSize: 12,
+                        fontSize: isCompactViewport ? 13 : 12,
                       }}
                     />
                     <button
                       data-testid="create-playlist-btn"
                       className="mh-btn mh-btn-gold"
-                      style={{ padding: '6px 10px' }}
+                      style={{ padding: isCompactViewport ? '8px 14px' : '6px 10px' }}
                       onClick={() => void handleCreatePlaylist()}
                     >
-                      <Plus size={14} />
+                      <Plus size={15} />
                     </button>
                   </div>
 
                   {playlists.map((pl) => (
                     <div
                       key={pl.playlistId}
+                      data-testid={`playlist-card-${pl.playlistId}`}
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: 6,
-                        padding: '8px 10px',
-                        borderRadius: 10,
+                        gap: 8,
+                        padding: isCompactViewport ? '11px 12px' : '8px 10px',
+                        borderRadius: 12,
                         background:
                           selectedPlaylistId === pl.playlistId
                             ? 'rgba(255, 255, 255, 0.16)'
-                            : 'rgba(255,255,255,0.04)',
+                            : 'rgba(255,255,255,0.05)',
+                        border:
+                          selectedPlaylistId === pl.playlistId
+                            ? '1px solid rgba(var(--mh-accent-rgb), 0.36)'
+                            : '1px solid rgba(255,255,255,0.06)',
                         cursor: 'pointer',
                       }}
                       onClick={() => setSelectedPlaylistId(pl.playlistId)}
                     >
                       <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        <div style={{ fontSize: isCompactViewport ? 14 : 13, fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {pl.name}
                         </div>
-                        <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                        <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', marginTop: 2 }}>
                           {pl.provider !== 'local' ? `${pl.provider.toUpperCase()} · ` : ''}
                           {pl.isPrivate ? '私密 · ' : ''}
                           {pl.trackCount} 首
@@ -1254,7 +1290,7 @@ export const LibraryPage: React.FC = () => {
                       <button
                         data-testid={`btn-delete-playlist-${pl.playlistId}`}
                         className="mh-btn mh-btn-ghost"
-                        style={{ padding: 4 }}
+                        style={{ padding: 6 }}
                         title="删除歌单（移入「已删除」）"
                         onClick={async (e) => {
                           e.stopPropagation();
@@ -1262,23 +1298,93 @@ export const LibraryPage: React.FC = () => {
                           await deletePlaylist(pl.playlistId, pl.name);
                         }}
                       >
-                        <Trash2 size={13} color="rgba(243, 164, 142, 0.85)" />
+                        <Trash2 size={14} color="rgba(243, 164, 142, 0.85)" />
                       </button>
+                      {isCompactViewport && (
+                        <ChevronRight size={15} color="rgba(255,255,255,0.42)" style={{ flexShrink: 0 }} />
+                      )}
                     </div>
                   ))}
                 </div>
+              );
 
-                <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-                  {selectedPlaylistId ? (
-                    renderTrackTable(displayedEntries, 'playlist')
-                  ) : (
-                    <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
-                      选择左侧歌单查看曲目，或在歌曲列表中点击「+」加入歌单
-                    </div>
-                  )}
+              if (isCompactViewport) {
+                return (
+                  <div
+                    data-testid="playlists-mobile-view"
+                    style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0, gap: 8 }}
+                  >
+                    {selectedPlaylistId ? (
+                      <>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: '6px 8px',
+                            borderRadius: 12,
+                            background: 'rgba(255,255,255,0.06)',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <button
+                            type="button"
+                            data-testid="playlists-mobile-back-btn"
+                            className="mh-btn mh-btn-ghost"
+                            style={{ padding: '5px 10px', fontSize: 12.5, flexShrink: 0 }}
+                            onClick={() => setSelectedPlaylistId(null)}
+                          >
+                            <ArrowLeft size={14} /> 返回歌单
+                          </button>
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {activePlaylist?.name || '歌单详情'}
+                            </div>
+                            <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                              {displayedEntries.length} 首曲目
+                            </div>
+                          </div>
+                          {displayedEntries.length > 0 && (
+                            <button
+                              type="button"
+                              className="mh-btn mh-btn-gold"
+                              style={{ padding: '5px 10px', fontSize: 12, flexShrink: 0 }}
+                              onClick={() => {
+                                const ids = displayedEntries.map((e) => e.primary.trackId);
+                                void playTrackFromList(ids, ids[0], 'manual', false);
+                              }}
+                            >
+                              <Play size={12} fill="currentColor" /> 播放全部
+                            </button>
+                          )}
+                        </div>
+                        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                          {renderTrackTable(displayedEntries, 'playlist')}
+                        </div>
+                      </>
+                    ) : (
+                      playlistListPane
+                    )}
+                  </div>
+                );
+              }
+
+              return (
+                <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '220px 1fr', gap: 14, minHeight: 0 }}>
+                  {playlistListPane}
+                  <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                    {selectedPlaylistId ? (
+                      renderTrackTable(displayedEntries, 'playlist')
+                    ) : (
+                      <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
+                        选择左侧歌单查看曲目，或在歌曲列表中点击「+」加入歌单
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Deleted / Trash Module (Soft-Deleted Tracks & Playlists + Sync Tombstone Recovery) */}
             {tab === 'trash' && (

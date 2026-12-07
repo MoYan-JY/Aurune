@@ -131,13 +131,42 @@ export class DpapiCredentialVault {
   }
 
   private writeDisk(data: VaultDiskFormat): void {
-    fs.mkdirSync(path.dirname(this.vaultPath), { recursive: true });
+    const parentDir = path.dirname(this.vaultPath);
+    fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(parentDir, 0o700);
+      } catch {
+        // non-fatal
+      }
+    }
     const tmp = `${this.vaultPath}.${process.pid}.tmp`;
     fs.writeFileSync(tmp, JSON.stringify({ ...data, version: 2 }, null, 2), {
       encoding: 'utf8',
       mode: 0o600,
     });
     fs.renameSync(tmp, this.vaultPath);
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(this.vaultPath, 0o600);
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
+  public clearAllCredentials(): void {
+    if (fs.existsSync(this.vaultPath)) {
+      try {
+        fs.unlinkSync(this.vaultPath);
+      } catch {
+        this.writeDisk({
+          version: 2,
+          dpapi: this.safeStorage.isEncryptionAvailable(),
+          providers: {},
+        });
+      }
+    }
   }
 
   public getProviderCredential(provider: ProviderId): StoredProviderCredential | null {

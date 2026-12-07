@@ -164,7 +164,11 @@ ${licenseText}
   return { outPath, count: index, bytes: Buffer.byteLength(content, 'utf8') };
 }
 
-if (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` || process.argv[1]?.endsWith('generate-third-party-licenses.mjs')) {
+if (
+  process.argv[1] &&
+  (import.meta.url === `file:///${process.argv[1].replace(/\\/g, '/')}` ||
+    process.argv[1].endsWith('generate-third-party-licenses.mjs'))
+) {
   const res = generateThirdPartyLicenses();
   console.log(`[licenses] Generated ${res.outPath} (${res.count} runtime components, ${(res.bytes / 1024).toFixed(1)} KB)`);
 }

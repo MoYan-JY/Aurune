@@ -381,8 +381,17 @@ function enqueueAcousticAnalysis(trackIds?: string[]): number {
   return queued;
 }
 
+function sanitizePrivacyString(input: string): string {
+  return String(input || '')
+    .replace(/\/Users\/[^/\s"'<>]+/g, '/Users/<user>')
+    .replace(/[A-Za-z]:\\Users\\[^\\\s"'<>]+/g, '<drive>\\Users\\<user>')
+    .replace(/(?:cookie|authorization|obsToken|pairingCode|passphrase|api[_-]?key|access[_-]?token)\s*[:=]\s*[^\s;,&"']+/gi, '[REDACTED]')
+    .replace(/([?&])(u|t|s|p|token|auth|password)=[^&\s]+/gi, '$1$2=[REDACTED]');
+}
+
 async function initCore(params: {
   userDataDir: string;
+  cacheDir?: string;
   builtinAssetsDir: string;
   skipV0Migration?: boolean;
   v0SessionPathOverride?: string;
@@ -391,14 +400,15 @@ async function initCore(params: {
   builtinAssetsDir = params.builtinAssetsDir;
 
   const dbPath = path.join(userDataDir, 'meloharbor.db');
-  const coverCacheDir = path.join(userDataDir, 'covers');
+  // Separate rebuildable cover cache into ~/Library/Caches/com.aurune.player/covers on macOS (excluded from Time Machine)
+  const coverCacheDir = params.cacheDir ? path.join(params.cacheDir, 'covers') : path.join(userDataDir, 'covers');
   const profileDir = path.join(userDataDir, 'profile');
-  fs.mkdirSync(profileDir, { recursive: true });
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   db = new LibraryDatabase(dbPath);
   scanner = new LibraryScanner(db, coverCacheDir);
   searchIndex = new LibrarySearchIndex();
 
-  await allowPathsInProtocol([coverCacheDir, profileDir, builtinAssetsDir], true);
+  await allowPathsInProtocol([coverCacheDir, path.join(userDataDir, 'covers'), profileDir, builtinAssetsDir], true);
 
   // Route provider HTTP calls through Electron Main net.fetch (honors Windows system proxy, HTTP/2, BoringSSL!)
   if (parentPort) {
@@ -522,8 +532,12 @@ async function initCore(params: {
     db.setKv('defaultLyricSize62Applied', true);
   }
 
-  // T0.4 Lossless READ-ONLY migration from legacy %LOCALAPPDATA%\NightListeningDesk\session.xml
-  if (!settings.migratedFromV0 && !params.skipV0Migration) {
+  // T0.4 Lossless READ-ONLY migration from legacy %LOCALAPPDATA%\NightListeningDesk\session.xml (Windows-only unless explicit override)
+  if (
+    !settings.migratedFromV0 &&
+    !params.skipV0Migration &&
+    (process.platform === 'win32' || Boolean(params.v0SessionPathOverride))
+  ) {
     const v0Path = params.v0SessionPathOverride || getDefaultV0SessionPath();
     const demoDir = path.join(builtinAssetsDir, 'media');
     const mig = parseV0SessionXml(v0Path, { fallbackDemoDir: demoDir });
@@ -659,8 +673,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'scene:export': {
-      const name = String(params.name || '我的 Aurune 氛围');
-      const description = params.description ? String(params.description) : undefined;
+      const name = sanitizePrivacyString(String(params.name || '我的 Aurune 氛围'));
+      const description = params.description ? sanitizePrivacyString(String(params.description)) : undefined;
       const settings = db.getSettings();
       // Strictly strip local private paths & account data — zero privacy leakage!
       const { backdropPath, ...safeVisual } = settings.visual;
@@ -674,7 +688,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           ...safeVisual,
           backdropType:
             safeVisual.backdropType === 'builtin_video' ? 'builtin_video' : 'builtin_harbor',
-          backdropHint: backdropPath ? path.basename(backdropPath) : undefined,
+          backdropHint: backdropPath ? sanitizePrivacyString(path.basename(backdropPath)) : undefined,
         },
         eqPreset: settings.audio.eqPreset,
         eqBands: settings.audio.eqBands,
@@ -2179,6 +2193,22 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       } finally {
         syncInFlight = false;
       }
+    }
+
+    case 'db:walCheckpoint': {
+      return { ok: db?.walCheckpointTruncate() ?? false };
+    }
+
+    case 'db:backupPreUpdate': {
+      const versionTag = String(params.versionTag || 'current');
+      const maxKeep = typeof params.maxKeep === 'number' ? params.maxKeep : 3;
+      return db?.createPreUpdateBackup(userDataDir, versionTag, maxKeep) ?? { ok: false, error: 'DB unavailable' };
+    }
+
+    case 'db:exportBackup': {
+      const destPath = String(params.destPath || '');
+      if (!destPath) return { ok: false, error: 'Missing destination path' };
+      return db?.exportBackupToFile(destPath) ?? { ok: false, error: 'DB unavailable' };
     }
 
     case 'shutdown': {

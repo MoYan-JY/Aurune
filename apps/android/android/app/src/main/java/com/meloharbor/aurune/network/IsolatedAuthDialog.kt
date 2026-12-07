@@ -6,13 +6,24 @@ package com.meloharbor.aurune.network
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Dialog
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.PixelCopy
 import android.view.ViewGroup
 import android.view.Window
 import android.view.WindowManager
@@ -182,6 +193,68 @@ class IsolatedAuthDialog(
         topBar.addView(cancelBtn)
         root.addView(topBar)
 
+        // Single-phone zero-screenshot quick bar:
+        // - For QQ Music: EXPLICIT separate buttons for QQ vs WeChat + Password login!
+        // - For NetEase / KuGou: One-tap crisp QR save + launch target App + Phone/SMS direct login!
+        val quickBar = LinearLayout(hostActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#10141C"))
+            setPadding(dp(10), dp(6), dp(10), dp(8))
+        }
+        if (provider == "qq") {
+            val qqBtn = makePillBtn("存码打开 QQ", "#1E2D45", "#9ED0FF").apply {
+                textSize = 11.5f
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(4)
+                }
+                setOnClickListener { switchQqTabAndSaveQr("qq") }
+            }
+            val wxBtn = makePillBtn("存码打开微信", "#173324", "#8EF2B8").apply {
+                textSize = 11.5f
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(4)
+                    marginEnd = dp(4)
+                }
+                setOnClickListener { switchQqTabAndSaveQr("wechat") }
+            }
+            val pwdBtn = makePillBtn("密码登录", "#232B3B", "#F5E6C4").apply {
+                textSize = 11.5f
+                setPadding(dp(8), dp(6), dp(8), dp(6))
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginStart = dp(4)
+                }
+                setOnClickListener { switchToPhoneOrPasswordLogin() }
+            }
+            quickBar.addView(qqBtn)
+            quickBar.addView(wxBtn)
+            quickBar.addView(pwdBtn)
+        } else {
+            val smsBtn = makePillBtn("免扫码 · 手机/密码登录", "#232B3B", "#F5E6C4").apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = dp(6)
+                }
+                setOnClickListener { switchToPhoneOrPasswordLogin() }
+            }
+            val targetAppLabel = when (provider) {
+                "netease" -> "网易云"
+                "kugou" -> "酷狗"
+                "qishui" -> "抖音"
+                else -> "官方 App"
+            }
+            val saveOpenBtn = makePillBtn("一键存码并打开$targetAppLabel", "#2B2416", "#E6C37A").apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(6)
+                }
+                setOnClickListener { saveWebViewQrAndLaunchApp(null) }
+            }
+            quickBar.addView(smsBtn)
+            quickBar.addView(saveOpenBtn)
+        }
+        root.addView(quickBar)
+
         val wv = WebView(hostActivity).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -253,13 +326,389 @@ class IsolatedAuthDialog(
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = false
             userAgentString = DESKTOP_CHROME_UA
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                isAlgorithmicDarkeningAllowed = false
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                @Suppress("DEPRECATION")
+                forceDark = WebSettings.FORCE_DARK_OFF
+            }
+        }
+    }
+
+    private fun handleAllowlistedAppJump(uri: Uri?): Boolean {
+        val scheme = uri?.scheme?.lowercase().orEmpty()
+        if (scheme == "https" || scheme == "http") return false
+        val allowedAuthSchemes = setOf(
+            "wtloginmqq", "mqqapi", "mqq", "weixin", "orpheus", "qqmusic", "kugou", "snssdk1128", "luna"
+        )
+        if (uri != null && allowedAuthSchemes.contains(scheme)) {
+            runCatching {
+                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                hostActivity.startActivity(intent)
+                statusView?.text = "已拉起官方 App 授权，确认后切回 Aurune 即可自动完成登录"
+            }
+        }
+        return true
+    }
+
+    private fun switchToPhoneOrPasswordLogin() {
+        val wv = webView ?: return
+        statusView?.text = "正在切换至手机号 / 密码直接登录，无需扫码…"
+        val js = when (provider) {
+            "netease" -> """
+                (function(){
+                  try {
+                    var els = Array.from(document.querySelectorAll('a, button, span, div'));
+                    for (var i = 0; i < els.length; i++) {
+                      var t = (els[i].innerText || '').trim();
+                      if (t === '选择其他登录模式' || t === '手机号登录' || t === '其他登录方式' || t === '短信登录') {
+                        els[i].click();
+                        return 'clicked:' + t;
+                      }
+                    }
+                  } catch(e) {}
+                  return 'none';
+                })();
+            """.trimIndent()
+            "qq" -> """
+                (function(){
+                  try {
+                    var clickByText = function(doc) {
+                      if (!doc) return false;
+                      var el = doc.querySelector('#switcher_plogin, a[id*="plogin"], a[href*="plogin"]');
+                      if (el) { el.click(); return true; }
+                      var els = Array.from(doc.querySelectorAll('a, button, span'));
+                      for (var i = 0; i < els.length; i++) {
+                        var t = (els[i].innerText || '').trim();
+                        if (t === '密码登录' || t === '帐号密码登录' || t === '账号密码登录' || t === 'QQ登录') {
+                          els[i].click();
+                          return true;
+                        }
+                      }
+                      return false;
+                    };
+                    if (clickByText(document)) return 'ok';
+                    var frames = document.querySelectorAll('iframe');
+                    for (var j = 0; j < frames.length; j++) {
+                      try { if (clickByText(frames[j].contentDocument)) return 'frame'; } catch(e) {}
+                    }
+                  } catch(e) {}
+                  return 'none';
+                })();
+            """.trimIndent()
+            else -> """
+                (function(){
+                  try {
+                    var els = Array.from(document.querySelectorAll('a, button, span'));
+                    for (var i = 0; i < els.length; i++) {
+                      var t = (els[i].innerText || '').trim();
+                      if (t.indexOf('手机号') >= 0 || t.indexOf('密码登录') >= 0 || t.indexOf('验证码') >= 0) {
+                        els[i].click();
+                        return 'ok';
+                      }
+                    }
+                  } catch(e) {}
+                  return 'none';
+                })();
+            """.trimIndent()
+        }
+        runCatching { wv.evaluateJavascript(js, null) }
+        for (pwv in popupWebViews) {
+            runCatching { pwv.evaluateJavascript(js, null) }
+        }
+    }
+
+    private fun switchQqTabAndSaveQr(target: String) {
+        val wv = webView ?: return
+        val tabText = if (target == "wechat") "微信登录" else "QQ登录"
+        statusView?.text = "正在切换至「$tabText」并提取高清二维码…"
+        val switchJs = """
+            (function(){
+              try {
+                var els = Array.from(document.querySelectorAll('a, button, li, div, span'));
+                for (var i = 0; i < els.length; i++) {
+                  var t = (els[i].innerText || '').trim();
+                  if (t === '$tabText' && els[i].children.length <= 1) {
+                    els[i].click();
+                    return 'clicked';
+                  }
+                }
+              } catch(e) {}
+              return 'noop';
+            })();
+        """.trimIndent()
+        runCatching { wv.evaluateJavascript(switchJs, null) }
+        val delayMs = if (target == "wechat") 1100L else 600L
+        mainHandler.postDelayed({
+            if (!settled && dialog?.isShowing == true) {
+                saveWebViewQrAndLaunchApp(target)
+            }
+        }, delayMs)
+    }
+
+    private fun savePngBytesToGallery(bytes: ByteArray, tag: String): Boolean {
+        return runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "Aurune-$tag-${System.currentTimeMillis()}.png")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Aurune")
+                }
+            }
+            val uri = hostActivity.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            hostActivity.contentResolver.openOutputStream(uri)?.use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun saveBitmapToGallery(bmp: Bitmap, tag: String): Boolean {
+        return runCatching {
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, "Aurune-$tag-${System.currentTimeMillis()}.png")
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.MediaColumns.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/Aurune")
+                }
+            }
+            val uri = hostActivity.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: return false
+            hostActivity.contentResolver.openOutputStream(uri)?.use { out ->
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.flush()
+            }
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun launchTargetAppForAuth(explicitTarget: String?, saved: Boolean) {
+        val packages = when {
+            explicitTarget == "qq" -> listOf("com.tencent.mobileqq", "com.tencent.qqmusic")
+            explicitTarget == "wechat" -> listOf("com.tencent.mm")
+            provider == "netease" -> listOf("com.netease.cloudmusic", "com.tencent.mm")
+            provider == "qq" -> listOf("com.tencent.mobileqq", "com.tencent.mm", "com.tencent.qqmusic")
+            provider == "kugou" -> listOf("com.kugou.android", "com.kugou.android.lite")
+            provider == "qishui" -> listOf("com.luna.music", "com.ss.android.ugc.aweme", "com.ss.android.ugc.aweme.lite")
+            else -> emptyList()
+        }
+        val label = when {
+            explicitTarget == "qq" -> "手机 QQ"
+            explicitTarget == "wechat" -> "微信"
+            provider == "netease" -> "网易云音乐"
+            provider == "kugou" -> "酷狗音乐"
+            provider == "qishui" -> "汽水 / 抖音"
+            else -> "官方 App"
+        }
+        var opened = false
+        val pm = hostActivity.packageManager
+        for (pkg in packages) {
+            val launch = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
+            if (launch != null) {
+                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                opened = runCatching { hostActivity.startActivity(launch); true }.getOrDefault(false)
+                if (opened) break
+            }
+        }
+
+        statusView?.text = when {
+            saved && opened -> "高清二维码已存至相册并打开$label，扫一扫选相册第一张图后切回即可"
+            saved -> "高清二维码已存至相册（Pictures/Aurune），未检测到$label，请手动打开扫码"
+            else -> "未能保存二维码，可直接点「免扫码 · 手机/密码登录」完成授权"
+        }
+    }
+
+    private fun frameQrBitmapWithWhiteQuietZone(raw: Bitmap): Bitmap {
+        val minTarget = 720
+        val pad = 48
+        val scale = if (raw.width < minTarget) minTarget.toFloat() / raw.width.toFloat() else 1f
+        val dstW = (raw.width * scale).toInt().coerceAtLeast(1)
+        val dstH = (raw.height * scale).toInt().coerceAtLeast(1)
+        val out = Bitmap.createBitmap(dstW + pad * 2, dstH + pad * 2, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        canvas.drawColor(Color.WHITE)
+        val srcRect = Rect(0, 0, raw.width, raw.height)
+        val dstRect = Rect(pad, pad, pad + dstW, pad + dstH)
+        canvas.drawBitmap(raw, srcRect, dstRect, null)
+        return out
+    }
+
+    private fun captureWebViewViaHardwarePixelCopy(
+        targetView: WebView,
+        explicitTarget: String?,
+        tag: String,
+        cropNormRect: FloatArray? = null
+    ) {
+        val dlgWindow = (popupDialogs.lastOrNull() ?: dialog)?.window
+        val w = targetView.width
+        val h = targetView.height
+        if (dlgWindow != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && w > 0 && h > 0) {
+            val loc = IntArray(2)
+            targetView.getLocationInWindow(loc)
+            var left = loc[0]
+            var top = loc[1]
+            var right = loc[0] + w
+            var bottom = loc[1] + h
+            if (cropNormRect != null && cropNormRect.size == 4) {
+                val cLeft = loc[0] + (w * cropNormRect[0]).toInt()
+                val cTop = loc[1] + (h * cropNormRect[1]).toInt()
+                val cRight = loc[0] + (w * cropNormRect[2]).toInt()
+                val cBottom = loc[1] + (h * cropNormRect[3]).toInt()
+                val clampedL = cLeft.coerceIn(loc[0], loc[0] + w - 1)
+                val clampedT = cTop.coerceIn(loc[1], loc[1] + h - 1)
+                val clampedR = cRight.coerceIn(clampedL + 1, loc[0] + w)
+                val clampedB = cBottom.coerceIn(clampedT + 1, loc[1] + h)
+                if (clampedR - clampedL >= 120 && clampedB - clampedT >= 120) {
+                    left = clampedL
+                    top = clampedT
+                    right = clampedR
+                    bottom = clampedB
+                }
+            }
+            val srcRect = Rect(left, top, right, bottom)
+            val bmp = Bitmap.createBitmap(srcRect.width(), srcRect.height(), Bitmap.Config.ARGB_8888)
+            try {
+                PixelCopy.request(dlgWindow, srcRect, bmp, { copyResult ->
+                    val saved = if (copyResult == PixelCopy.SUCCESS) {
+                        val framed = frameQrBitmapWithWhiteQuietZone(bmp)
+                        val ok = saveBitmapToGallery(framed, tag)
+                        framed.recycle()
+                        ok
+                    } else {
+                        false
+                    }
+                    bmp.recycle()
+                    launchTargetAppForAuth(explicitTarget, saved)
+                }, mainHandler)
+                return
+            } catch (_: Throwable) {
+                bmp.recycle()
+            }
+        }
+        // Last-resort software capture
+        var saved = false
+        runCatching {
+            val bmp = Bitmap.createBitmap(w.coerceAtLeast(1), h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            targetView.draw(canvas)
+            saved = saveBitmapToGallery(bmp, tag)
+            bmp.recycle()
+        }
+        launchTargetAppForAuth(explicitTarget, saved)
+    }
+
+    private fun saveWebViewQrAndLaunchApp(explicitTarget: String?) {
+        val targetView = popupWebViews.lastOrNull() ?: webView ?: return
+        val tag = explicitTarget?.let { "$provider-$it" } ?: provider
+        statusView?.text = "正在提取高清纯白边二维码…"
+
+        // Step 1: Extract pure QR <canvas> or <img> directly in JS onto a razor-sharp 640x640 padded white PNG!
+        // Step 1b: If QR lives inside a cross-origin iframe (QQ ptlogin2 / WeChat qrconnect), return its normalized
+        // viewport rect so Hardware PixelCopy tightly crops ONLY the QR iframe instead of the entire page!
+        val extractQrJs = """
+            (function(){
+              try {
+                var best = null;
+                var bestScore = 0;
+                var checkEl = function(el, isCanvas) {
+                  var r = el.getBoundingClientRect();
+                  var w = isCanvas ? el.width : (el.naturalWidth || r.width);
+                  var h = isCanvas ? el.height : (el.naturalHeight || r.height);
+                  if (!w || !h || w < 80 || h < 80) return;
+                  var ratio = w / h;
+                  if (ratio < 0.85 || ratio > 1.15) return;
+                  var cls = ((el.className || '') + ' ' + (el.id || '') + ' ' + (el.alt || '') + ' ' + (el.src || '')).toLowerCase();
+                  var pCls = el.parentElement ? ((el.parentElement.className || '') + ' ' + (el.parentElement.id || '')).toLowerCase() : '';
+                  var score = Math.min(w, h);
+                  if (/qr|code|scan|erweima|ptqr/.test(cls + ' ' + pCls)) score += 1000;
+                  if (isCanvas && w >= 120 && w <= 600) score += 500;
+                  if (r.width >= 60 && r.height >= 60) score += 300;
+                  if (score > bestScore) { bestScore = score; best = { el: el, isCanvas: isCanvas, w: w, h: h }; }
+                };
+                var canvases = document.querySelectorAll('canvas');
+                for (var i = 0; i < canvases.length; i++) checkEl(canvases[i], true);
+                var imgs = document.querySelectorAll('img');
+                for (var j = 0; j < imgs.length; j++) {
+                  if (imgs[j].complete && imgs[j].naturalWidth >= 80) checkEl(imgs[j], false);
+                }
+                if (best && bestScore >= 600) {
+                  var out = document.createElement('canvas');
+                  out.width = 640;
+                  out.height = 640;
+                  var ctx = out.getContext('2d');
+                  ctx.fillStyle = '#FFFFFF';
+                  ctx.fillRect(0, 0, 640, 640);
+                  ctx.imageSmoothingEnabled = false;
+                  var pad = 56;
+                  ctx.drawImage(best.el, pad, pad, 640 - pad * 2, 640 - pad * 2);
+                  return out.toDataURL('image/png');
+                }
+                // Cross-origin iframe crop box detection (e.g. QQ ptlogin2 / WeChat open.weixin)
+                var vw = window.innerWidth || document.documentElement.clientWidth || 1;
+                var vh = window.innerHeight || document.documentElement.clientHeight || 1;
+                var bestFrame = null;
+                var bestFrameScore = 0;
+                var frames = document.querySelectorAll('iframe');
+                for (var k = 0; k < frames.length; k++) {
+                  var fr = frames[k].getBoundingClientRect();
+                  if (fr.width < 140 || fr.height < 140) continue;
+                  if (fr.right <= 0 || fr.bottom <= 0 || fr.left >= vw || fr.top >= vh) continue;
+                  var fMeta = ((frames[k].src || '') + ' ' + (frames[k].id || '') + ' ' + (frames[k].name || '') + ' ' + (frames[k].className || '')).toLowerCase();
+                  var fScore = fr.width * fr.height;
+                  if (/ptlogin|weixin|qrconnect|login|auth|frame_tips/.test(fMeta)) fScore += 10000000;
+                  if (fScore > bestFrameScore) { bestFrameScore = fScore; bestFrame = fr; }
+                }
+                if (bestFrame) {
+                  return 'RECT:' + (bestFrame.left / vw).toFixed(4) + ',' + (bestFrame.top / vh).toFixed(4) + ',' + (bestFrame.right / vw).toFixed(4) + ',' + (bestFrame.bottom / vh).toFixed(4);
+                }
+                return '';
+              } catch(e) { return ''; }
+            })();
+        """.trimIndent()
+
+        runCatching {
+            targetView.evaluateJavascript(extractQrJs) { rawResult ->
+                val cleaned = rawResult
+                    ?.trim()
+                    ?.removePrefix("\"")
+                    ?.removeSuffix("\"")
+                    ?.replace("\\u003d", "=")
+                    ?.replace("\\/", "/")
+                    .orEmpty()
+                if (cleaned.startsWith("data:image/png;base64,")) {
+                    val b64 = cleaned.removePrefix("data:image/png;base64,")
+                    val bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull()
+                    if (bytes != null && bytes.size > 1000) {
+                        val saved = savePngBytesToGallery(bytes, tag)
+                        launchTargetAppForAuth(explicitTarget, saved)
+                        return@evaluateJavascript
+                    }
+                }
+                var cropNormRect: FloatArray? = null
+                if (cleaned.startsWith("RECT:")) {
+                    val parts = cleaned.removePrefix("RECT:").split(",")
+                    if (parts.size == 4) {
+                        val nums = parts.mapNotNull { it.toFloatOrNull() }
+                        if (nums.size == 4) {
+                            cropNormRect = floatArrayOf(nums[0], nums[1], nums[2], nums[3])
+                        }
+                    }
+                }
+                // Cross-origin iframe QR (e.g. QQ / WeChat ptlogin2): tightly cropped hardware GPU PixelCopy!
+                captureWebViewViaHardwarePixelCopy(targetView, explicitTarget, tag, cropNormRect)
+            }
+        }.onFailure {
+            captureWebViewViaHardwarePixelCopy(targetView, explicitTarget, tag, null)
         }
     }
 
     private fun createAuthWebViewClient(): WebViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            val scheme = request?.url?.scheme?.lowercase()
-            return scheme != "https" && scheme != "http"
+            return handleAllowlistedAppJump(request?.url)
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
@@ -298,8 +747,7 @@ class IsolatedAuthDialog(
                 configureWebViewSettings(this)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                        val scheme = req?.url?.scheme?.lowercase()
-                        return scheme != "https" && scheme != "http"
+                        return handleAllowlistedAppJump(req?.url)
                     }
 
                     override fun onPageFinished(v: WebView?, u: String?) {

@@ -5,6 +5,7 @@
 import { ArrowDown, ArrowUp, GripVertical, Sparkles, Trash2, X } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 import { PlatformLogoBadge } from './PlatformBadge';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 interface QueueDragState {
@@ -195,13 +196,15 @@ export const QueueDrawer: React.FC = () => {
     }
   };
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   return (
     <MeloGlass
       dense
       interactive={false}
       data-testid="queue-drawer"
+      className={`mh-presence-drawer ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         top: 66,

@@ -12,8 +12,11 @@ import type {
   DisplayTopologyInfo,
   HiFiRuntimeStatus,
   HostCapabilities,
+  InstallLocationNotice,
   ListeningLogSummary,
   LocalWeatherInfo,
+  MacMenuBarLyricsMode,
+  MasterFxPresetId,
   MeloModItem,
   NavidromeConnectionStatus,
   OnboardingGuideKey,
@@ -46,7 +49,12 @@ import type {
   WallpaperEngineItem,
   WallpaperRuntimeStatus,
 } from '@meloharbor/shared';
-import { BUILTIN_STAGE_MODE_IDS, DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import {
+  BUILTIN_STAGE_MODE_IDS,
+  DEFAULT_APP_SETTINGS,
+  DEFAULT_MASTER_FX_SETTINGS,
+  buildMasterFxFromPreset,
+} from '@meloharbor/shared';
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
 import { SOUNDSCAPE_RECIPES } from '../audio/SoundscapeMixer';
@@ -195,6 +203,9 @@ interface PlayerStoreState {
   updateActionPending: 'checking' | 'downloading' | 'installing' | null;
   updateModalOpen: boolean;
   updateBannerDismissed: boolean;
+  platform: string;
+  installLocationNotice: InstallLocationNotice | null;
+  dismissInstallLocationNotice: () => void;
   userAvatarUrl: string | null;
   resolvingTrack: {
     trackId: string;
@@ -393,6 +404,10 @@ interface ResolvedPlayableStream {
 
 let audioEngine: AudioCraftEngine | null = null;
 let lastSavedPosTs = 0;
+let lastSmtcTrackId = '';
+let lastSmtcDurationSec = 0;
+let lastSmtcSyncedPosSec = 0;
+let lastSmtcSyncedAt = 0;
 let currentPlayStartedAt = 0;
 let currentPlayedTrackId: string | null = null;
 let pendingPlayRequestSeq = 0;
@@ -608,6 +623,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   updateActionPending: null,
   updateModalOpen: false,
   updateBannerDismissed: false,
+  platform: typeof window !== 'undefined' ? window.meloharbor?.platform || '' : '',
+  installLocationNotice: null,
+  dismissInstallLocationNotice: () => set({ installLocationNotice: null }),
   userAvatarUrl: null,
   resolvingTrack: null,
   vipTrialPrompt: null,
@@ -917,14 +935,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       });
     }
 
-    // Subscribe ONCE to high-frequency playbackClock to update ONLY discrete lyric line & chorus state (~0.2Hz!)
+    // Sync foreground/background visibility with windowMinimized so WebGL2 3D rendering 100% suspends
+    // in Android background (eliminating background audio stuttering!) and resumes immediately on return.
     if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+      const syncVisibilityFlag = () => {
+        const hidden = Boolean(document.hidden);
+        if (get().windowMinimized !== hidden) {
+          set({ windowMinimized: hidden });
+        }
+      };
       const healMinimizedFlag = () => {
         if (!document.hidden && get().windowMinimized) {
           set({ windowMinimized: false });
         }
       };
-      document.addEventListener('visibilitychange', healMinimizedFlag);
+      document.addEventListener('visibilitychange', syncVisibilityFlag);
       window.addEventListener('focus', healMinimizedFlag);
     }
 
@@ -987,10 +1012,47 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         if (state.taskbarWidgetOpen && miniPayload) {
           window.meloharbor.broadcastTaskbarWidget(miniPayload);
         }
+        // Push live lyric line to macOS top menu bar (notch-safe width enforced in macos-native.ts)
+        if (state.capabilities.isMac && state.currentTrack && window.meloharbor.updateMacMenuBarLyric) {
+          window.meloharbor.updateMacMenuBarLyric({
+            text: lrcLine.current || state.currentTrack.title,
+            title: state.currentTrack.title,
+            artist: state.currentTrack.artist,
+            playing: state.playing,
+            preset: state.settings.audio.masterFx?.preset,
+          });
+        }
 
-        // Persist resume position gently every 5 seconds
+        // Sync Android Dynamic Island / MediaSession / SMTC whenever real duration loads (>0),
+        // track changes, seek drift occurs, or periodic drift correction is due.
         const now = Date.now();
-        if (now - lastSavedPosTs > 5000 && state.currentTrack) {
+        if (state.currentTrack) {
+          const trackChanged = state.currentTrack.trackId !== lastSmtcTrackId;
+          const durChanged = dur > 0 && Math.abs(dur - lastSmtcDurationSec) >= 1;
+          const expectedSmtcPos =
+            lastSmtcSyncedPosSec + (state.playing && lastSmtcSyncedAt > 0 ? (now - lastSmtcSyncedAt) / 1000 : 0);
+          const posDrift = Math.abs(pos - expectedSmtcPos) >= 2.5;
+          const periodicDue = state.playing && dur > 0 && now - lastSmtcSyncedAt >= 15000;
+          if (trackChanged || durChanged || posDrift || periodicDue) {
+            lastSmtcTrackId = state.currentTrack.trackId;
+            lastSmtcDurationSec = dur > 0 ? dur : 0;
+            lastSmtcSyncedPosSec = pos;
+            lastSmtcSyncedAt = now;
+            window.meloharbor.updateSmtc({
+              title: state.currentTrack.title,
+              artist: state.currentTrack.artist,
+              album: state.currentTrack.album,
+              coverPath: state.currentTrack.coverCacheKey,
+              playing: state.playing,
+              positionSec: pos,
+              durationSec: dur,
+            });
+          }
+        }
+
+        // Persist resume position gently (every 5s in foreground, 30s in background to avoid I/O contention with audio)
+        const saveIntervalMs = typeof document !== 'undefined' && document.hidden ? 30000 : 5000;
+        if (now - lastSavedPosTs > saveIntervalMs && state.currentTrack) {
           lastSavedPosTs = now;
           void window.meloharbor.updateSettings({
             playback: {
@@ -1243,7 +1305,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       stageGatewayStatus: gwSt,
       updaterState: updaterSt,
       userAvatarUrl: avatarUrl || null,
+      platform: boot.platform || window.meloharbor?.platform || '',
+      installLocationNotice: boot.installLocationNotice ?? null,
     });
+    if (typeof document !== 'undefined' && boot.platform) {
+      document.documentElement.dataset.aurunePlatform = boot.platform;
+    }
 
     // On Web / PWA: dismiss splash almost immediately once ready (no 3s desktop wait, no blocking on slow network!)
     if (resolvedCapabilities.runtime !== 'electron') {
@@ -1315,6 +1382,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         windowFullscreen: ws.fullscreen,
         windowMinimized: ws.minimized,
       });
+    });
+
+    // Android native lifecycle visibility bridge (MainActivity onPause/onResume -> MobileQualityGovernor):
+    // 100% suspends WebGL2 3D rendering in background so background audio never stutters!
+    window.meloharbor.onEvent('android:health', (p) => {
+      const snap = p as { suspended?: boolean; visibility?: string } | null;
+      if (!snap) return;
+      const bg = Boolean(snap.suspended || snap.visibility === 'background');
+      if (get().windowMinimized !== bg) {
+        set({ windowMinimized: bg });
+      }
     });
 
     window.meloharbor.onEvent('playback:command', (p) => {
@@ -1559,6 +1637,55 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     window.meloharbor.onEvent('hifi:ended', () => {
       if (get().settings.audio.hifi?.enabled) {
         void get().stepTrack(1);
+      }
+    });
+
+    // macOS native Application Menu / Tray / Dock / Deep Link / open-file events
+    window.meloharbor.onEvent('native:openSettings', () => {
+      get().openScenePanel('system');
+    });
+    window.meloharbor.onEvent('native:navigate', (p) => {
+      const payload = p as { page?: 'home' | 'library' | 'stage'; modeId?: string | null };
+      if (payload?.page) {
+        get().navigate(payload.page);
+      }
+      if (payload?.modeId) {
+        void get().updateVisualSettings({
+          scene: 'startide',
+          stageArchitecture: 'preset',
+          startidePreset: payload.modeId as VisualSettings['startidePreset'],
+        });
+      }
+    });
+    window.meloharbor.onEvent('native:selectMasterFxPreset', (p) => {
+      const payload = p as { preset?: MasterFxPresetId };
+      if (payload?.preset && payload.preset !== 'custom') {
+        const cur = {
+          ...DEFAULT_MASTER_FX_SETTINGS,
+          ...(get().settings.audio.masterFx ?? {}),
+        };
+        const next = buildMasterFxFromPreset(payload.preset, cur);
+        void get().updateAudioSettings({ masterFx: next });
+      }
+    });
+    window.meloharbor.onEvent('native:macMenuBarLyricsMode', (p) => {
+      const payload = p as { mode?: MacMenuBarLyricsMode };
+      if (payload?.mode) {
+        set((s) => ({
+          settings: {
+            ...s.settings,
+            desktop: { ...s.settings.desktop, macMenuBarLyricsMode: payload.mode },
+          },
+        }));
+      }
+    });
+    window.meloharbor.onEvent('library:externalOpened', (p) => {
+      const payload = p as { trackIds?: string[] };
+      const ids = Array.isArray(payload?.trackIds) ? payload.trackIds.filter(Boolean) : [];
+      if (ids.length > 0) {
+        void get()
+          .refreshLibrary()
+          .then(() => get().playTrackFromList(ids, ids[0], 'manual', false));
       }
     });
 
@@ -1853,14 +1980,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   importDroppedPaths: async (paths) => {
-    const res = await window.meloharbor.libraryImportPaths(paths);
+    const res = window.meloharbor.libraryImportDroppedPaths
+      ? await window.meloharbor.libraryImportDroppedPaths(paths)
+      : await window.meloharbor.libraryImportPaths(paths);
     await get().refreshLibrary();
     const activeImported = res.tracks.filter((t) => !t.deletedAt);
     const trashedCount = res.tracks.length - activeImported.length;
     const trashNote =
       trashedCount > 0 ? `（另有 ${trashedCount} 首曾删除曲目已自动归入「已删除」）` : '';
+    const rejectedCount = 'rejected' in res && typeof res.rejected === 'number' ? res.rejected : 0;
+    const rejectedNote =
+      rejectedCount > 0 && res.added === 0 && res.updated === 0
+        ? '（已拦截非音频或系统根目录路径）'
+        : '';
     get().pushToast(
-      `导入完成：新增 ${res.added} 首，更新 ${res.updated} 首${trashNote}`,
+      `导入完成：新增 ${res.added} 首，更新 ${res.updated} 首${trashNote}${rejectedNote}`,
       activeImported.length > 0 && res.added > 0 ? 'success' : 'info'
     );
     if (activeImported.length > 0 && get().queueItems.length === 0) {
@@ -1972,29 +2106,33 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       preResolved = resolved;
     }
 
-    const snap = await window.meloharbor.queueSetTracks(trackIds, startTrackId, origin);
-    const prevQueueItemId = get().currentQueueItemId;
-    const prevTrackId = get().currentTrack?.trackId ?? null;
-    set({
-      queueEpoch: snap.queueEpoch,
-      queueItems: snap.items,
-      playNextQueueIds: {},
-      currentQueueItemId: snap.currentQueueItemId,
-      aiProposal: null, // queueEpoch advanced -> stale proposal cleared
-    });
-    const targetItem =
-      snap.items.find((i) => i.queueItemId === snap.currentQueueItemId) ??
-      snap.items.find((i) => i.trackId === startTrackId) ??
-      snap.items[0];
-    if (targetItem) {
-      const started = await get().playQueueItem(targetItem.queueItemId, true, 0, { preResolved });
-      if (started) {
-        if (goToStage) set({ page: 'stage' });
-      } else if (prevTrackId) {
-        // Restore highlight to the still-playing previous track if target failed pre-flight
-        const matchingPrev = snap.items.find((i) => i.trackId === prevTrackId);
-        set({ currentQueueItemId: matchingPrev?.queueItemId ?? prevQueueItemId });
+    try {
+      const snap = await window.meloharbor.queueSetTracks(trackIds, startTrackId, origin);
+      const prevQueueItemId = get().currentQueueItemId;
+      const prevTrackId = get().currentTrack?.trackId ?? null;
+      set({
+        queueEpoch: snap.queueEpoch,
+        queueItems: snap.items,
+        playNextQueueIds: {},
+        currentQueueItemId: snap.currentQueueItemId,
+        aiProposal: null, // queueEpoch advanced -> stale proposal cleared
+      });
+      const targetItem =
+        snap.items.find((i) => i.queueItemId === snap.currentQueueItemId) ??
+        snap.items.find((i) => i.trackId === startTrackId) ??
+        snap.items[0];
+      if (targetItem) {
+        const started = await get().playQueueItem(targetItem.queueItemId, true, 0, { preResolved });
+        if (started) {
+          if (goToStage) set({ page: 'stage' });
+        } else if (prevTrackId) {
+          // Restore highlight to the still-playing previous track if target failed pre-flight
+          const matchingPrev = snap.items.find((i) => i.trackId === prevTrackId);
+          set({ currentQueueItemId: matchingPrev?.queueItemId ?? prevQueueItemId });
+        }
       }
+    } catch (err) {
+      get().pushToast(`切换曲目失败：${err instanceof Error ? err.message : String(err)}`, 'warn');
     }
   },
 
@@ -2395,10 +2533,22 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (st.playing) {
       audioEngine.pause();
     } else {
-      if (!audioEngine.getDuration() && st.currentQueueItemId) {
-        await st.playQueueItem(st.currentQueueItemId, true, st.positionSec);
-      } else {
-        await audioEngine.play();
+      const canResume = audioEngine.canResumeCurrentDeck(st.currentTrack.trackId);
+      let started = false;
+      if (canResume) {
+        started = await audioEngine.play();
+      }
+      if (!started) {
+        if (st.currentQueueItemId) {
+          await st.playQueueItem(st.currentQueueItemId, true, st.positionSec);
+        } else {
+          await st.playTrackFromList(
+            [st.currentTrack.trackId],
+            st.currentTrack.trackId,
+            'manual',
+            false
+          );
+        }
       }
       if (currentPlayStartedAt === 0) currentPlayStartedAt = Date.now();
     }
@@ -2433,6 +2583,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       activeLyricIndex: disc.activeLyricIndex,
       isChorusActive: disc.isChorusActive,
     });
+    if (st.currentTrack) {
+      lastSmtcTrackId = st.currentTrack.trackId;
+      lastSmtcDurationSec = st.durationSec;
+      lastSmtcSyncedPosSec = sec;
+      lastSmtcSyncedAt = Date.now();
+      window.meloharbor.updateSmtc({
+        title: st.currentTrack.title,
+        artist: st.currentTrack.artist,
+        album: st.currentTrack.album,
+        coverPath: st.currentTrack.coverCacheKey,
+        playing: st.playing,
+        positionSec: sec,
+        durationSec: st.durationSec,
+      });
+    }
   },
 
   replayCurrentLine: () => {

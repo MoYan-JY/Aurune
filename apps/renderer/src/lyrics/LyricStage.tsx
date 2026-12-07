@@ -2,6 +2,7 @@
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlignCenter,
   BookOpen,
@@ -18,6 +19,7 @@ import {
   Search,
   Sliders,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type { SpatialInteractionMode } from '@meloharbor/shared';
 import { STAGE_MODE_MANIFEST } from '@meloharbor/shared';
@@ -570,92 +572,21 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         >
           ✦ 混搭
         </button>
-        {/* 1. 11-Mode 3D Particle Formation Popover Picker + One-Click Particles Toggle */}
+        {/* 1. 11-Mode 3D Particle Formation Popover Picker */}
         {lyricsRenderedInWebGL3D && (
-          <>
-            <div style={{ position: 'relative' }}>
-              <button
-                data-testid="stage-preset-picker-btn"
-                className={`mh-btn ${presetMenuOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                style={{ padding: '4px 10px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
-                onClick={() => {
-                  setPresetMenuOpen(!presetMenuOpen);
-                  setImportMenuOpen(false);
-                }}
-              >
-                <Orbit size={13} color="var(--mh-accent)" /> {currentPresetMeta.name} <ChevronDown size={12} />
-              </button>
-
-              {presetMenuOpen && (
-                <div
-                  data-testid="stage-preset-popover"
-                  style={{
-                    position: 'absolute',
-                    bottom: 46,
-                    left: 0,
-                    width: 438,
-                    maxHeight: '62vh',
-                    overflowY: 'auto',
-                    padding: 10,
-                    borderRadius: 20,
-                    background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.68))',
-                    backdropFilter: 'blur(16px) saturate(140%)',
-                    WebkitBackdropFilter: 'blur(16px) saturate(140%)',
-                    border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
-                    boxShadow: '0 22px 54px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.24)',
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    gap: 6,
-                    zIndex: 80,
-                  }}
-                >
-                  {STAGE_MODE_MANIFEST.map((p) => (
-                    <button
-                      key={p.id}
-                      data-testid={`stage-preset-${p.id}`}
-                      className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                      style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 10px', gap: 2 }}
-                      onClick={() => {
-                        void updateVisualSettings({ startidePreset: p.id, particlesEnabled: true });
-                        setPresetMenuOpen(false);
-                      }}
-                    >
-                      <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        {p.name}
-                        {p.isNewInV15 && (
-                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
-                        )}
-                      </span>
-                      <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{p.sub}</span>
-                    </button>
-                  ))}
-                  {listRegisteredStageModes()
-                    .filter((entry) => entry.isDynamic)
-                    .map((entry) => (
-                      <button
-                        key={`${entry.meta.id}-${meloMods.length}`}
-                        data-testid={`stage-preset-${entry.meta.id}`}
-                        className={`mh-btn ${visual.startidePreset === entry.meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 10px', gap: 2 }}
-                        onClick={() => {
-                          void updateVisualSettings({
-                            startidePreset: entry.meta.id,
-                            particlesEnabled: true,
-                          });
-                          setPresetMenuOpen(false);
-                        }}
-                      >
-                        <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                          {entry.meta.name}
-                          <span style={{ fontSize: 9, color: '#8ef0b8', fontWeight: 700 }}>MOD</span>
-                        </span>
-                        <span style={{ fontSize: 10, color: 'var(--mh-mist)' }}>{entry.meta.sub}</span>
-                      </button>
-                    ))}
-                </div>
-              )}
-            </div>
-          </>
+          <button
+            type="button"
+            data-testid="stage-preset-picker-btn"
+            className={`mh-btn ${presetMenuOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+            style={{ padding: '4px 10px', fontSize: 12, color: 'var(--mh-accent-soft)', flexShrink: 0 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              setPresetMenuOpen((v) => !v);
+              setImportMenuOpen(false);
+            }}
+          >
+            <Orbit size={13} color="var(--mh-accent)" /> {currentPresetMeta.name} <ChevronDown size={12} />
+          </button>
         )}
 
         {/* 2. Separated Interaction Mode Toggle (Split / Linked / Lock Lyrics) */}
@@ -688,62 +619,19 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         </button>
 
         {/* 4. Direct Import Image Popover (Background Image OR Song Cover!) */}
-        <div style={{ position: 'relative' }}>
-          <button
-            data-testid="stage-import-image-btn"
-            className={`mh-btn ${importMenuOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-            style={{ padding: '4px 10px', fontSize: 12 }}
-            onClick={() => {
-              setImportMenuOpen(!importMenuOpen);
-              setPresetMenuOpen(false);
-            }}
-          >
-            <ImagePlus size={13} color="#e5e5ea" /> 自定义背景
-          </button>
-
-          {importMenuOpen && (
-            <div
-              style={{
-                position: 'absolute',
-                bottom: 46,
-                left: 0,
-                width: 214,
-                padding: 8,
-                borderRadius: 16,
-                background: 'linear-gradient(155deg, rgba(255,255,255,0.07), rgba(10,8,6,0.64))',
-                backdropFilter: 'blur(16px) saturate(140%)',
-                WebkitBackdropFilter: 'blur(16px) saturate(140%)',
-                border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
-                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 5,
-                zIndex: 80,
-              }}
-            >
-              <button
-                className="mh-btn mh-btn-ghost"
-                style={{ justifyContent: 'flex-start', fontSize: 12 }}
-                onClick={() => {
-                  setImportMenuOpen(false);
-                  void pickBackgroundImage();
-                }}
-              >
-                <ImageIcon size={13} color="#ffffff" /> 选择自定义背景图…
-              </button>
-              <button
-                className="mh-btn mh-btn-ghost"
-                style={{ justifyContent: 'flex-start', fontSize: 12 }}
-                onClick={() => {
-                  setImportMenuOpen(false);
-                  void pickCurrentTrackCover();
-                }}
-              >
-                <Disc3 size={13} color="#d1d1d6" /> 导入为当前歌曲封面…
-              </button>
-            </div>
-          )}
-        </div>
+        <button
+          type="button"
+          data-testid="stage-import-image-btn"
+          className={`mh-btn ${importMenuOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ padding: '4px 10px', fontSize: 12, flexShrink: 0 }}
+          onClick={(e) => {
+            e.stopPropagation();
+            setImportMenuOpen((v) => !v);
+            setPresetMenuOpen(false);
+          }}
+        >
+          <ImagePlus size={13} color="#e5e5ea" /> 自定义背景
+        </button>
 
         <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
@@ -838,6 +726,169 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         </button>
       </div>
       )}
+
+      {/* Portal-rendered Stage Mode Picker & Custom Background Menus (NEVER clipped by mobile overflow-x: auto toolbar!) */}
+      {presetMenuOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-stage-ui="true"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 140,
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'center',
+              padding: '16px 12px max(156px, calc(env(safe-area-inset-bottom) + 148px))',
+              background: 'rgba(4, 4, 6, 0.42)',
+            }}
+            onClick={() => setPresetMenuOpen(false)}
+          >
+            <div
+              data-testid="stage-preset-popover"
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: 'min(448px, calc(100vw - 24px))',
+                maxHeight: '62vh',
+                overflowY: 'auto',
+                padding: 12,
+                borderRadius: 20,
+                background: 'linear-gradient(155deg, rgba(24,22,18,0.94), rgba(10,9,8,0.96))',
+                backdropFilter: 'blur(20px) saturate(140%)',
+                WebkitBackdropFilter: 'blur(20px) saturate(140%)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.38)',
+                boxShadow: '0 22px 54px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+                <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--mh-accent-soft)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Orbit size={14} color="var(--mh-accent)" /> 选择 3D 舞台模式
+                </span>
+                <button
+                  type="button"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 4 }}
+                  aria-label="关闭舞台模式菜单"
+                  onClick={() => setPresetMenuOpen(false)}
+                >
+                  <X size={14} />
+                </button>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                {STAGE_MODE_MANIFEST.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    data-testid={`stage-preset-${p.id}`}
+                    className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                    style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '8px 10px', gap: 2, textAlign: 'left' }}
+                    onClick={() => {
+                      void updateVisualSettings({ startidePreset: p.id, particlesEnabled: true });
+                      setPresetMenuOpen(false);
+                    }}
+                  >
+                    <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      {p.name}
+                      {p.isNewInV15 && (
+                        <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
+                      )}
+                    </span>
+                    <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{p.sub}</span>
+                  </button>
+                ))}
+                {listRegisteredStageModes()
+                  .filter((entry) => entry.isDynamic)
+                  .map((entry) => (
+                    <button
+                      key={`${entry.meta.id}-${meloMods.length}`}
+                      type="button"
+                      data-testid={`stage-preset-${entry.meta.id}`}
+                      className={`mh-btn ${visual.startidePreset === entry.meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                      style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '8px 10px', gap: 2, textAlign: 'left' }}
+                      onClick={() => {
+                        void updateVisualSettings({
+                          startidePreset: entry.meta.id,
+                          particlesEnabled: true,
+                        });
+                        setPresetMenuOpen(false);
+                      }}
+                    >
+                      <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        {entry.meta.name}
+                        <span style={{ fontSize: 9, color: '#8ef0b8', fontWeight: 700 }}>MOD</span>
+                      </span>
+                      <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{entry.meta.sub}</span>
+                    </button>
+                  ))}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
+      {importMenuOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-stage-ui="true"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 140,
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'center',
+              padding: '16px 12px max(156px, calc(env(safe-area-inset-bottom) + 148px))',
+              background: 'rgba(4, 4, 6, 0.36)',
+            }}
+            onClick={() => setImportMenuOpen(false)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                width: 'min(260px, calc(100vw - 24px))',
+                padding: 10,
+                borderRadius: 18,
+                background: 'linear-gradient(155deg, rgba(24,22,18,0.94), rgba(10,9,8,0.96))',
+                backdropFilter: 'blur(20px) saturate(140%)',
+                WebkitBackdropFilter: 'blur(20px) saturate(140%)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                boxShadow: '0 18px 46px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ justifyContent: 'flex-start', fontSize: 12.5, padding: '8px 10px' }}
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  void pickBackgroundImage();
+                }}
+              >
+                <ImageIcon size={14} color="#ffffff" /> 选择自定义背景图…
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ justifyContent: 'flex-start', fontSize: 12.5, padding: '8px 10px' }}
+                onClick={() => {
+                  setImportMenuOpen(false);
+                  void pickCurrentTrackCover();
+                }}
+              >
+                <Disc3 size={14} color="#d1d1d6" /> 导入为当前歌曲封面…
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

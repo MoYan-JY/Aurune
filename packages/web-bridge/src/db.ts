@@ -124,6 +124,7 @@ function uid(prefix: string): string {
 export class WebDatabase {
   private readonly dbName: string;
   private idb: IDBDatabase | null = null;
+  private openIdbPromise: Promise<IDBDatabase | null> | null = null;
   private readyPromise: Promise<void> | null = null;
   private readonly mem = new Map<WebStoreName, Map<string, unknown>>();
   private queueEpoch = 1;
@@ -142,6 +143,13 @@ export class WebDatabase {
     for (const s of ALL_STORES) {
       this.mem.set(s.name, new Map());
     }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible' && this.readyPromise && !this.idb) {
+          void this.openIdbConnection();
+        }
+      });
+    }
   }
 
   public async init(): Promise<void> {
@@ -150,26 +158,92 @@ export class WebDatabase {
     return this.readyPromise;
   }
 
-  private async openAndHydrate(): Promise<void> {
-    if (typeof indexedDB !== 'undefined') {
+  private async openIdbConnection(): Promise<IDBDatabase | null> {
+    if (typeof indexedDB === 'undefined') return null;
+    if (this.idb) return this.idb;
+    if (this.openIdbPromise) return this.openIdbPromise;
+    this.openIdbPromise = new Promise<IDBDatabase | null>((resolve) => {
       try {
-        this.idb = await new Promise<IDBDatabase>((resolve, reject) => {
-          const req = indexedDB.open(this.dbName, 1);
-          req.onupgradeneeded = () => {
-            const db = req.result;
-            for (const s of ALL_STORES) {
-              if (!db.objectStoreNames.contains(s.name)) {
-                db.createObjectStore(s.name, { keyPath: s.keyPath });
-              }
+        const req = indexedDB.open(this.dbName, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          for (const s of ALL_STORES) {
+            if (!db.objectStoreNames.contains(s.name)) {
+              db.createObjectStore(s.name, { keyPath: s.keyPath });
             }
+          }
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          // Critical for Android Chromium WebView: switching to another app (e.g. NetEase/QQ/WeChat)
+          // frequently evicts/closes background IDBDatabase handles! Clear cached handle so next op auto-reopens.
+          db.onclose = () => {
+            if (this.idb === db) this.idb = null;
           };
-          req.onsuccess = () => resolve(req.result);
-          req.onerror = () => reject(req.error ?? new Error('Failed to open IndexedDB'));
-        });
+          db.onabort = () => {
+            if (this.idb === db) this.idb = null;
+          };
+          db.onversionchange = () => {
+            try {
+              db.close();
+            } catch {
+              // ignore
+            }
+            if (this.idb === db) this.idb = null;
+          };
+          this.idb = db;
+          resolve(db);
+        };
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
       } catch {
-        this.idb = null;
+        resolve(null);
+      }
+    }).finally(() => {
+      this.openIdbPromise = null;
+    });
+    return this.openIdbPromise;
+  }
+
+  private isIdbClosingError(err: unknown): boolean {
+    const name = err && typeof err === 'object' && 'name' in err ? String((err as { name?: unknown }).name || '') : '';
+    const msg = err instanceof Error ? err.message : String(err ?? '');
+    return (
+      name === 'InvalidStateError' ||
+      name === 'UnknownError' ||
+      /closing|closed|terminated|connection/i.test(msg)
+    );
+  }
+
+  private async withIdb<R>(op: (db: IDBDatabase) => Promise<R>, fallback: () => R): Promise<R> {
+    if (typeof indexedDB === 'undefined') return fallback();
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const db = this.idb ?? (await this.openIdbConnection());
+      if (!db) return fallback();
+      try {
+        return await op(db);
+      } catch (err) {
+        if (this.isIdbClosingError(err)) {
+          if (this.idb === db) {
+            try {
+              db.close();
+            } catch {
+              // ignore
+            }
+            this.idb = null;
+          }
+          if (attempt === 0) continue;
+          // Graceful resilience: keep app interactive via in-memory mirror rather than bricking playback/login!
+          return fallback();
+        }
+        throw err;
       }
     }
+    return fallback();
+  }
+
+  private async openAndHydrate(): Promise<void> {
+    await this.openIdbConnection();
 
     // Hydrate hot caches
     const [tracks, acoustics, beatGrids, queueItems, qMeta, tombstones] = await Promise.all([
@@ -229,59 +303,91 @@ export class WebDatabase {
     const keyPath = ALL_STORES.find((s) => s.name === store)!.keyPath;
     const key = String(value[keyPath]);
     this.mem.get(store)!.set(key, value);
-    if (!this.idb) return;
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.idb!.transaction(store, 'readwrite');
-      tx.objectStore(store).put(value);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error(`IDB put failed on ${store}`));
-    });
+    await this.withIdb(
+      (db) =>
+        new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(store, 'readwrite');
+          tx.objectStore(store).put(value);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error(`IDB put failed on ${store}`));
+          tx.onabort = () => reject(tx.error ?? new Error(`IDB put aborted on ${store}`));
+        }),
+      () => undefined
+    );
   }
 
   private async getRow<T>(store: WebStoreName, key: string): Promise<T | null> {
-    if (!this.idb) {
-      return (this.mem.get(store)!.get(key) as T | undefined) ?? null;
-    }
-    return new Promise<T | null>((resolve, reject) => {
-      const tx = this.idb!.transaction(store, 'readonly');
-      const req = tx.objectStore(store).get(key);
-      req.onsuccess = () => resolve((req.result as T | undefined) ?? null);
-      req.onerror = () => reject(req.error ?? new Error(`IDB get failed on ${store}`));
-    });
+    const memFallback = () => (this.mem.get(store)!.get(key) as T | undefined) ?? null;
+    return this.withIdb(
+      (db) =>
+        new Promise<T | null>((resolve, reject) => {
+          const tx = db.transaction(store, 'readonly');
+          const req = tx.objectStore(store).get(key);
+          req.onsuccess = () => {
+            const res = (req.result as T | undefined) ?? null;
+            if (res !== null) this.mem.get(store)!.set(key, res);
+            resolve(res);
+          };
+          req.onerror = () => reject(req.error ?? new Error(`IDB get failed on ${store}`));
+          tx.onabort = () => reject(tx.error ?? new Error(`IDB get aborted on ${store}`));
+        }),
+      memFallback
+    );
   }
 
   private async deleteRow(store: WebStoreName, key: string): Promise<void> {
     this.mem.get(store)!.delete(key);
-    if (!this.idb) return;
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.idb!.transaction(store, 'readwrite');
-      tx.objectStore(store).delete(key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error(`IDB delete failed on ${store}`));
-    });
+    await this.withIdb(
+      (db) =>
+        new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(store, 'readwrite');
+          tx.objectStore(store).delete(key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error(`IDB delete failed on ${store}`));
+          tx.onabort = () => reject(tx.error ?? new Error(`IDB delete aborted on ${store}`));
+        }),
+      () => undefined
+    );
   }
 
   private async clearStore(store: WebStoreName): Promise<void> {
     this.mem.get(store)!.clear();
-    if (!this.idb) return;
-    await new Promise<void>((resolve, reject) => {
-      const tx = this.idb!.transaction(store, 'readwrite');
-      tx.objectStore(store).clear();
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error ?? new Error(`IDB clear failed on ${store}`));
-    });
+    await this.withIdb(
+      (db) =>
+        new Promise<void>((resolve, reject) => {
+          const tx = db.transaction(store, 'readwrite');
+          tx.objectStore(store).clear();
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error ?? new Error(`IDB clear failed on ${store}`));
+          tx.onabort = () => reject(tx.error ?? new Error(`IDB clear aborted on ${store}`));
+        }),
+      () => undefined
+    );
   }
 
   private async getAll<T>(store: WebStoreName): Promise<T[]> {
-    if (!this.idb) {
-      return Array.from(this.mem.get(store)!.values()) as T[];
-    }
-    return new Promise<T[]>((resolve, reject) => {
-      const tx = this.idb!.transaction(store, 'readonly');
-      const req = tx.objectStore(store).getAll();
-      req.onsuccess = () => resolve((req.result as T[]) ?? []);
-      req.onerror = () => reject(req.error ?? new Error(`IDB getAll failed on ${store}`));
-    });
+    const memFallback = () => Array.from(this.mem.get(store)!.values()) as T[];
+    return this.withIdb(
+      (db) =>
+        new Promise<T[]>((resolve, reject) => {
+          const tx = db.transaction(store, 'readonly');
+          const req = tx.objectStore(store).getAll();
+          req.onsuccess = () => {
+            const rows = (req.result as T[]) ?? [];
+            const keyPath = ALL_STORES.find((s) => s.name === store)!.keyPath;
+            const bucket = this.mem.get(store)!;
+            for (const row of rows) {
+              if (row && typeof row === 'object' && keyPath in (row as Record<string, unknown>)) {
+                bucket.set(String((row as Record<string, unknown>)[keyPath]), row);
+              }
+            }
+            resolve(rows);
+          };
+          req.onerror = () => reject(req.error ?? new Error(`IDB getAll failed on ${store}`));
+          tx.onabort = () => reject(tx.error ?? new Error(`IDB getAll aborted on ${store}`));
+        }),
+      memFallback
+    );
   }
 
   // ---- KV Settings ----

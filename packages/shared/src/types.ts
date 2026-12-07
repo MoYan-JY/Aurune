@@ -498,6 +498,8 @@ export interface AudioSettings {
   hifi?: HiFiSettings;
 }
 
+export type MacMenuBarLyricsMode = 'off' | 'compact' | 'standard' | 'wide';
+
 export interface DesktopSettings {
   closeToTray: boolean;
   globalHotkeysEnabled: boolean;
@@ -518,6 +520,12 @@ export interface DesktopSettings {
   onboardingSeen?: Partial<Record<OnboardingGuideKey, boolean>>;
   sync?: SyncSettings;
   meloModSafeMode?: boolean;
+  /** macOS menu bar notch-safe lyrics mode */
+  macMenuBarLyricsMode?: MacMenuBarLyricsMode;
+  /** Auto-pause playback when wired/USB/Bluetooth headphones disconnect */
+  pauseOnAudioDeviceDisconnect?: boolean;
+  /** Start Aurune automatically at OS login (macOS SMAppService via app.setLoginItemSettings) */
+  launchAtLogin?: boolean;
   updater?: UpdateSettings;
 }
 
@@ -525,7 +533,7 @@ export interface DesktopSettings {
 
 export type UpdateChannel = 'stable' | 'beta';
 
-export type InstallFlavor = 'nsis' | 'portable_exe' | 'portable_zip' | 'dev';
+export type InstallFlavor = 'nsis' | 'portable_exe' | 'portable_zip' | 'mac_app' | 'mac_readonly' | 'dev';
 
 export type UpdateStatus =
   | 'idle'
@@ -567,6 +575,13 @@ export interface UpdateAppPatchArtifact extends UpdateArtifact {
 
 export type UpdateDeliveryMode = 'delta_patch' | 'full_package';
 
+export interface UpdatePlatformArtifacts {
+  dmg?: UpdateArtifact;
+  zip?: UpdateArtifact;
+  app_patch?: UpdateAppPatchArtifact;
+  [key: string]: UpdateArtifact | UpdateAppPatchArtifact | undefined;
+}
+
 export interface UpdateChannelRelease {
   version: string;
   displayVersion: string;
@@ -576,13 +591,16 @@ export interface UpdateChannelRelease {
   releaseNotesUrl?: string;
   highlights: string[];
   changelogMarkdown: string;
-  artifacts: Partial<Record<'nsis' | 'portable_exe' | 'portable_zip', UpdateArtifact>> & {
+  artifacts: Partial<Record<'nsis' | 'portable_exe' | 'portable_zip' | 'dmg' | 'zip', UpdateArtifact>> & {
     app_patch?: UpdateAppPatchArtifact;
   };
+  /** Multi-arch platform artifact map (e.g. 'darwin-arm64', 'darwin-x64') — forward compatible */
+  platforms?: Record<string, UpdatePlatformArtifacts>;
 }
 
 export interface UpdateManifest {
   schemaVersion: 1;
+  platform?: 'win32' | 'darwin' | string;
   generatedAt: string;
   channels: Partial<Record<UpdateChannel, UpdateChannelRelease>>;
 }
@@ -887,6 +905,8 @@ export interface VideoExportCapabilities {
   hasRawvideo: boolean;
   hasH264Nvenc: boolean;
   hasHevcNvenc: boolean;
+  hasH264VideoToolbox?: boolean;
+  hasHevcVideoToolbox?: boolean;
   hasLibx264: boolean;
   hasProresAlpha: boolean;
   hasVp9Alpha: boolean;
@@ -1326,9 +1346,12 @@ export interface HostCapabilities {
   runtime: 'electron' | 'web_static' | 'web_gateway' | 'android';
   isMobileViewport: boolean;
   isAndroid?: boolean;
+  isMac?: boolean;
   androidFlavor?: 'direct' | 'store';
   supportsWinWallpaper: boolean;
   supportsTaskbarWidget: boolean;
+  supportsMenuBarLyrics?: boolean;
+  supportsLoginItem?: boolean;
   supportsNativeLyricsWindow: boolean;
   supportsFloatingLyrics?: boolean;
   supportsMediaStoreScan?: boolean;
@@ -1340,6 +1363,11 @@ export interface HostCapabilities {
   supportsProviders: boolean;
   supportsDesktopUpdater: boolean;
   gatewayBaseUrl?: string | null;
+}
+
+export interface InstallLocationNotice {
+  kind: 'dmg_volume' | 'app_translocation' | 'read_only';
+  message: string;
 }
 
 export interface AndroidUpdateArtifact {

@@ -24,6 +24,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
@@ -80,6 +81,8 @@ class MediaPlaybackService : Service() {
     private var currentCoverBitmap: Bitmap? = null
     private var currentPositionMs: Long = 0L
     private var currentDurationMs: Long = 0L
+    private var isForegroundActive: Boolean = false
+    private var lastNotifSignature: String = ""
 
     private val releaseWakeLockRunnable = Runnable {
         releaseWakeLock()
@@ -96,20 +99,13 @@ class MediaPlaybackService : Service() {
         }
     }
 
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        when (change) {
-            AudioManager.AUDIOFOCUS_LOSS,
-            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                isActivelyPlaying = false
-                onMediaCommand?.invoke("pause", null)
-                updatePlaybackState(false, currentPositionMs)
-                postNotification()
-            }
-            AudioManager.AUDIOFOCUS_GAIN -> {
-                // User-initiated resume remains controlled by renderer state
-            }
-        }
-    }
+    // NOTE: AudioFocus is intentionally NOT requested by MediaPlaybackService!
+    // Actual audio decoding runs inside Android WebView's Chromium media engine, which already
+    // acquires & releases Android AudioFocus automatically for <audio> / AudioContext.
+    // Calling audioManager.requestAudioFocus(AUDIOFOCUS_GAIN) here steals AudioFocus AWAY from
+    // our own WebView <audio> 30ms after playback begins (causing a brief "click" pop and instant
+    // silent pause at 0:00!). MediaPlaybackService solely manages ForegroundService survival,
+    // MediaSessionCompat lockscreen/AVRCP controls, ACTION_AUDIO_BECOMING_NOISY, and WakeLock.
 
     override fun onCreate() {
         super.onCreate()
@@ -170,6 +166,8 @@ class MediaPlaybackService : Service() {
             when (intent.action) {
                 ACTION_STOP -> {
                     isActivelyPlaying = false
+                    isForegroundActive = false
+                    lastNotifSignature = ""
                     abandonAudioFocus()
                     releaseWakeLock()
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -180,17 +178,27 @@ class MediaPlaybackService : Service() {
                 ACTION_CMD_TOGGLE -> onMediaCommand?.invoke("toggle", null)
                 ACTION_CMD_NEXT -> onMediaCommand?.invoke("next", null)
                 ACTION_START_OR_UPDATE -> {
-                    currentTitle = intent.getStringExtra("title") ?: currentTitle
-                    currentArtist = intent.getStringExtra("artist") ?: currentArtist
-                    currentAlbum = intent.getStringExtra("album") ?: currentAlbum
+                    val nextTitle = intent.getStringExtra("title") ?: currentTitle
+                    val nextArtist = intent.getStringExtra("artist") ?: currentArtist
+                    val nextAlbum = intent.getStringExtra("album") ?: currentAlbum
+                    val trackChanged = nextTitle != currentTitle || nextArtist != currentArtist
+                    currentTitle = nextTitle
+                    currentArtist = nextArtist
+                    currentAlbum = nextAlbum
                     val nextCover = intent.getStringExtra("coverUrl")
                     val playing = intent.getBooleanExtra("playing", false)
-                    currentPositionMs = intent.getLongExtra("positionMs", currentPositionMs)
-                    currentDurationMs = intent.getLongExtra("durationMs", currentDurationMs)
+                    val incomingPosMs = intent.getLongExtra("positionMs", currentPositionMs).coerceAtLeast(0L)
+                    val incomingDurMs = intent.getLongExtra("durationMs", 0L).coerceAtLeast(0L)
+                    currentPositionMs = incomingPosMs
+                    if (incomingDurMs > 0L) {
+                        currentDurationMs = incomingDurMs
+                    } else if (trackChanged) {
+                        currentDurationMs = 0L
+                    }
                     isActivelyPlaying = playing
+                    mediaSession.isActive = true
 
                     if (playing) {
-                        requestAudioFocus()
                         acquireWakeLock()
                     } else {
                         scheduleWakeLockRelease()
@@ -198,7 +206,15 @@ class MediaPlaybackService : Service() {
 
                     updateMetadata()
                     updatePlaybackState(playing, currentPositionMs)
-                    promoteForeground()
+
+                    // Only re-promote foreground notification when visual metadata / play state changes
+                    // (pure position/duration updates go strictly to MediaSessionCompat with zero SystemUI churn!).
+                    val notifSig = "$currentTitle|$currentArtist|$currentAlbum|$playing|${nextCover.orEmpty()}"
+                    if (!isForegroundActive || notifSig != lastNotifSignature) {
+                        lastNotifSignature = notifSig
+                        promoteForeground()
+                        isForegroundActive = true
+                    }
 
                     if (!nextCover.isNullOrBlank() && nextCover != currentCoverUrl) {
                         currentCoverUrl = nextCover
@@ -208,19 +224,6 @@ class MediaPlaybackService : Service() {
             }
         }
         return START_STICKY
-    }
-
-    private fun requestAudioFocus() {
-        val attrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_MEDIA)
-            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-            .build()
-        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-            .setAudioAttributes(attrs)
-            .setOnAudioFocusChangeListener(audioFocusListener)
-            .build()
-        focusRequest = req
-        audioManager.requestAudioFocus(req)
     }
 
     private fun abandonAudioFocus() {
@@ -295,9 +298,10 @@ class MediaPlaybackService : Service() {
             PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS or
             PlaybackStateCompat.ACTION_SEEK_TO
         val state = if (playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED
+        val clampedPos = if (currentDurationMs > 0L) positionMs.coerceIn(0L, currentDurationMs) else positionMs.coerceAtLeast(0L)
         val pb = PlaybackStateCompat.Builder()
             .setActions(actions)
-            .setState(state, positionMs, if (playing) 1.0f else 0f)
+            .setState(state, clampedPos, if (playing) 1.0f else 0f, SystemClock.elapsedRealtime())
             .build()
         mediaSession.setPlaybackState(pb)
     }

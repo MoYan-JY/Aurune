@@ -214,6 +214,10 @@ export interface AuruneSystemPlugin {
     uri?: string;
     mimeType?: string;
   }): Promise<{ shared: boolean }>;
+  openExternalApp?(options: {
+    packageNames: string[];
+    deepLinkUrl?: string;
+  }): Promise<{ opened: boolean; packageName?: string; via?: string }>;
   addListener?(
     eventName: 'thermalChanged' | 'batteryChanged',
     listener: (data: Record<string, unknown>) => void

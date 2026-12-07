@@ -16,6 +16,7 @@ import {
 import type { StemGains, StemPresetId } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { MicroGuideCard } from './MicroGuideCard';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { STEM_PRESET_GAINS } from '../audio/StemMixerWorklet';
 
@@ -49,7 +50,8 @@ export const StemMixerPopover: React.FC = () => {
 
   const [renderingPitch, setRenderingPitch] = useState(false);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 170);
+  if (!shouldRender) return null;
 
   const stem = audio.stemMixer ?? {
     enabled: false,
@@ -95,6 +97,7 @@ export const StemMixerPopover: React.FC = () => {
       dense
       interactive={false}
       data-testid="stem-mixer-popover"
+      className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         right: 26,

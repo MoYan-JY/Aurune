@@ -18,6 +18,7 @@ import {
 import { pinyin } from 'pinyin-pro';
 import { MeloGlass } from '../glass/MeloGlass';
 import { PLATFORM_DISPLAY_NAME, PlatformLogoBadge } from '../components/PlatformBadge';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 export const CommandBar: React.FC = () => {
@@ -146,7 +147,8 @@ export const CommandBar: React.FC = () => {
     return quickActions.filter((a) => a.label.toLowerCase().includes(q));
   }, [query, quickActions]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 170);
+  if (!shouldRender) return null;
 
   const looksLikeAiRequest =
     query.trim().length >= 3 &&
@@ -172,6 +174,7 @@ export const CommandBar: React.FC = () => {
       <MeloGlass
         dense
         data-testid="command-bar"
+        className={`mh-presence-modal ${isExiting ? 'is-exiting' : ''}`}
         style={{ width: 620, maxWidth: '92vw', padding: 16 }}
         onClick={(e) => e.stopPropagation()}
       >

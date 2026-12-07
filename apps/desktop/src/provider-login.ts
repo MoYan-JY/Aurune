@@ -15,9 +15,23 @@ import {
   getProviderPartitionName,
   type StoredProviderCredential,
 } from './vault.js';
+import {
+  getPlatformChromeUserAgent,
+  isAllowedProviderLoginNavigation,
+  isAllowedSessionPermission,
+} from './macos-security.js';
 
-const CHROME_USER_AGENT =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36';
+export { getPlatformChromeUserAgent };
+
+const CHROME_USER_AGENT = getPlatformChromeUserAgent();
+
+const LOGIN_UI_FONT_FAMILY =
+  process.platform === 'darwin'
+    ? "'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif"
+    : "'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif";
+
+const KEYCHAIN_LABEL =
+  process.platform === 'darwin' ? 'macOS Keychain 钥匙串硬件加密' : 'Windows DPAPI 硬件加密';
 
 const KUGOU_APP_ID = '1005';
 const KUGOU_CLIENT_VER = '12569';
@@ -111,7 +125,7 @@ function buildKugouQrHtml(params: {
     margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
     background: radial-gradient(circle at 50% 24%, #1a1610 0%, #0a0907 58%, #040404 100%);
     color: #fffdf8;
-    font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif;
+    font-family: ${LOGIN_UI_FONT_FAMILY};
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     user-select: none;
   }
@@ -173,7 +187,7 @@ function buildKugouQrHtml(params: {
       <span class="badge">K</span>
       <span class="title">酷狗音乐 · 官方扫码授权</span>
     </div>
-    <div class="hint">直连酷狗云歌单协议 · Windows DPAPI 硬件加密</div>
+    <div class="hint">直连酷狗云歌单协议 · ${KEYCHAIN_LABEL}</div>
     ${imgBlock}
     <div class="status">${escapeHtmlText(params.statusText)}</div>
     <div class="sub">${escapeHtmlText(params.subText)}</div>
@@ -228,6 +242,10 @@ function openKugouAppQrLogin(
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
+        webviewTag: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        navigateOnDragDrop: false,
       },
     });
 
@@ -379,6 +397,8 @@ function openKugouAppQrLogin(
       if (url.startsWith('https://meloharbor.local/refresh-qr')) {
         ev.preventDefault();
         void fetchNewQr();
+      } else if (!isAllowedProviderLoginNavigation(url)) {
+        ev.preventDefault();
       }
     });
 
@@ -420,7 +440,7 @@ function buildQishuiQrHtml(params: {
     margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
     background: radial-gradient(circle at 50% 22%, #0e1f1a 0%, #090b0a 56%, #040405 100%);
     color: #fffdf8;
-    font-family: 'Segoe UI Variable Display', 'Microsoft YaHei UI', system-ui, sans-serif;
+    font-family: ${LOGIN_UI_FONT_FAMILY};
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     user-select: none;
   }
@@ -479,7 +499,7 @@ function buildQishuiQrHtml(params: {
       <span class="badge">汽</span>
       <span class="title">汽水音乐 · 官方抖音扫码授权</span>
     </div>
-    <div class="hint">直连汽水车机开放协议 · Windows DPAPI 硬件加密</div>
+    <div class="hint">直连汽水车机开放协议 · ${KEYCHAIN_LABEL}</div>
     ${imgBlock}
     <div class="status">${escapeHtmlText(params.statusText)}</div>
     <div class="sub">${escapeHtmlText(params.subText)}</div>
@@ -569,6 +589,10 @@ function openQishuiAppQrLogin(
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
+        webviewTag: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        navigateOnDragDrop: false,
       },
     });
 
@@ -684,6 +708,8 @@ function openQishuiAppQrLogin(
       if (url.startsWith('https://meloharbor.local/refresh-qr')) {
         ev.preventDefault();
         void fetchNewQr();
+      } else if (!isAllowedProviderLoginNavigation(url)) {
+        ev.preventDefault();
       }
     });
 
@@ -870,6 +896,11 @@ export function openIsolatedProviderLogin(
   const partition = getProviderPartitionName(provider);
   const ses = session.fromPartition(partition);
   ses.setUserAgent(CHROME_USER_AGENT);
+  // SEC-MAC-6: Deny-by-default permissions on isolated provider login partitions
+  ses.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(isAllowedSessionPermission(permission, false));
+  });
+  ses.setPermissionCheckHandler((_wc, permission) => isAllowedSessionPermission(permission, false));
 
   return new Promise<StoredProviderCredential | null>((resolve) => {
     let settled = false;
@@ -901,14 +932,23 @@ export function openIsolatedProviderLogin(
         nodeIntegration: false,
         contextIsolation: true,
         sandbox: true,
+        webviewTag: false,
+        webSecurity: true,
+        allowRunningInsecureContent: false,
+        navigateOnDragDrop: false,
       },
     });
 
     loginWin.webContents.setUserAgent(CHROME_USER_AGENT);
+    loginWin.webContents.on('will-navigate', (ev, targetUrl) => {
+      if (!isAllowedProviderLoginNavigation(targetUrl)) {
+        ev.preventDefault();
+      }
+    });
 
     // Keep QQ / WeChat / KuGou OAuth popups inside the SAME isolated Session Partition!
     loginWin.webContents.setWindowOpenHandler(({ url }) => {
-      if (/^https?:\/\//i.test(url)) {
+      if (isAllowedProviderLoginNavigation(url) && /^https:\/\//i.test(url)) {
         const popup = new BrowserWindow({
           width: 780,
           height: 660,
@@ -921,9 +961,18 @@ export function openIsolatedProviderLogin(
             nodeIntegration: false,
             contextIsolation: true,
             sandbox: true,
+            webviewTag: false,
+            webSecurity: true,
+            allowRunningInsecureContent: false,
+            navigateOnDragDrop: false,
           },
         });
         popup.webContents.setUserAgent(CHROME_USER_AGENT);
+        popup.webContents.on('will-navigate', (ev, targetUrl) => {
+          if (!isAllowedProviderLoginNavigation(targetUrl)) {
+            ev.preventDefault();
+          }
+        });
         childPopups.add(popup);
         popup.on('closed', () => childPopups.delete(popup));
         void popup.loadURL(url, { userAgent: CHROME_USER_AGENT });

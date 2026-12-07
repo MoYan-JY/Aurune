@@ -6,6 +6,7 @@ package com.meloharbor.aurune.system
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
@@ -171,5 +172,56 @@ class AuruneSystemPlugin : Plugin() {
         val chooser = Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val ok = runCatching { context.startActivity(chooser); true }.getOrDefault(false)
         call.resolve(JSObject().put("shared", ok))
+    }
+
+    @PluginMethod
+    fun openExternalApp(call: PluginCall) {
+        val allowedPackages = setOf(
+            "com.netease.cloudmusic",
+            "com.tencent.qqmusic",
+            "com.tencent.mobileqq",
+            "com.tencent.mm",
+            "com.kugou.android",
+            "com.kugou.android.lite",
+            "com.ss.android.ugc.aweme",
+            "com.ss.android.ugc.aweme.lite",
+            "com.luna.music"
+        )
+        val allowedSchemes = setOf("orpheus", "qqmusic", "kugou", "weixin", "snssdk1128", "luna", "wtloginmqq", "mqq")
+        val pkgs = call.getArray("packageNames")?.toList<String>().orEmpty()
+        val deepLinkUrl = call.getString("deepLinkUrl")?.trim().orEmpty()
+
+        // 1. Try explicit official deep link if provided and scheme is strictly allowlisted
+        if (deepLinkUrl.isNotEmpty()) {
+            val uri = runCatching { Uri.parse(deepLinkUrl) }.getOrNull()
+            val scheme = uri?.scheme?.lowercase().orEmpty()
+            if (uri != null && allowedSchemes.contains(scheme)) {
+                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                val launched = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+                if (launched) {
+                    call.resolve(JSObject().put("opened", true).put("via", "scheme"))
+                    return
+                }
+            }
+        }
+
+        // 2. Launch installed official app by package name
+        val pm = context.packageManager
+        for (pkg in pkgs) {
+            if (!allowedPackages.contains(pkg)) continue
+            val launchIntent = runCatching { pm.getLaunchIntentForPackage(pkg) }.getOrNull()
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                val launched = runCatching { context.startActivity(launchIntent); true }.getOrDefault(false)
+                if (launched) {
+                    call.resolve(JSObject().put("opened", true).put("packageName", pkg))
+                    return
+                }
+            }
+        }
+
+        call.resolve(JSObject().put("opened", false))
     }
 }

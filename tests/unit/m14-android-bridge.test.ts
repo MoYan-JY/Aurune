@@ -69,6 +69,10 @@ function createMockPlugins(flavor: 'direct' | 'store' = 'direct') {
     saved: true,
     uri: `content://media/external/images/media/${opts.fileName}`,
   }));
+  const openExternalApp = vi.fn(async (opts: { packageNames: string[] }) => ({
+    opened: true,
+    packageName: opts.packageNames[0],
+  }));
 
   const plugins: AuruneNativePluginsBundle = {
     AuruneMedia: {
@@ -203,7 +207,8 @@ function createMockPlugins(flavor: 'direct' | 'store' = 'direct') {
       setKeepScreenOn: vi.fn(async (opts: { enabled: boolean }) => ({ enabled: opts.enabled })),
       getDeviceHealth: vi.fn(async () => ({ batteryPercent: 86, lowPowerMode: false, thermalStatus: 0 })),
       saveToGallery,
-      shareContent: vi.fn(async () => ({ shared: true })),
+      shareMedia: vi.fn(async () => ({ shared: true })),
+      openExternalApp,
       addListener,
     },
   };
@@ -227,6 +232,7 @@ function createMockPlugins(flavor: 'direct' | 'store' = 'direct') {
       installVerifiedApk,
       openStorePage,
       saveToGallery,
+      openExternalApp,
     },
   };
 }
@@ -238,7 +244,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(bridge).toBeInstanceOf(AndroidBridge);
 
     const boot = await bridge.getBootstrap();
-    expect(boot.appVersion).toBe('Beta v1.2.2');
+    expect(boot.appVersion).toBe('Beta v1.2.3');
     expect(boot.platform).toBe('android');
     expect(boot.capabilities.runtime).toBe('android');
     expect(boot.capabilities.isAndroid).toBe(true);
@@ -307,19 +313,57 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     const unlocked = await bridge.setDesktopLyricsLocked(false);
     expect(unlocked).toBe(false);
 
-    // Plugin 6: Gallery save
+    // Plugin 6: Gallery save & One-tap save QR + open official music app (no manual screenshot!)
     const posterRes = await bridge.saveDataUrlPng('data:image/png;base64,iVBORw0KGgo=', 'poster.png');
     expect(posterRes.saved).toBe(true);
     expect(spies.saveToGallery).toHaveBeenCalledTimes(1);
+
+    const qrOpenRes = await bridge.androidSaveQrAndOpenApp('kugou', 'data:image/png;base64,iVBORw0KGgo=');
+    expect(qrOpenRes.saved).toBe(true);
+    expect(qrOpenRes.opened).toBe(true);
+    expect(spies.openExternalApp).toHaveBeenCalledWith(
+      expect.objectContaining({ packageNames: expect.arrayContaining(['com.kugou.android']) })
+    );
+
+    // Regression invariants for real-device Android bug fixes:
+    const repoRoot = path.resolve(__dirname, '../..');
+    // 1. MediaPlaybackService must NOT steal AudioFocus from WebView Chromium <audio>
+    const mediaSvcKt = fs
+      .readFileSync(
+        path.join(repoRoot, 'apps/android/android/app/src/main/java/com/meloharbor/aurune/playback/MediaPlaybackService.kt'),
+        'utf8'
+      )
+      .replace(/\/\/.*$/gm, '');
+    expect(mediaSvcKt).not.toMatch(/audioManager\.requestAudioFocus\s*\(/);
+    // 2. AndroidManifest declares <queries> for one-tap official music app launch on Android 11+
+    const manifestXml = fs.readFileSync(
+      path.join(repoRoot, 'apps/android/android/app/src/main/AndroidManifest.xml'),
+      'utf8'
+    );
+    expect(manifestXml).toContain('<queries>');
+    expect(manifestXml).toContain('com.netease.cloudmusic');
+    expect(manifestXml).toContain('com.kugou.android');
+    expect(manifestXml).toContain('com.ss.android.ugc.aweme');
+    // 3. Global CSS removes Android blue tap highlight box
+    const globalCss = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/styles/global.css'), 'utf8');
+    expect(globalCss).toContain('-webkit-tap-highlight-color: transparent');
+    // 4. LyricStage renders 3D preset popover via Portal so mobile overflow-x toolbar never clips it
+    const lyricStageTsx = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
+    expect(lyricStageTsx).toContain('createPortal');
+    expect(lyricStageTsx).toContain('data-testid="stage-preset-popover"');
+    // 5. LibraryPage provides compact mobile Master-Detail playlist back navigation
+    const libraryPageTsx = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/pages/LibraryPage.tsx'), 'utf8');
+    expect(libraryPageTsx).toContain('playlists-mobile-back-btn');
   });
 
   it('enforces MobileQualityGovernor 100% zero-GPU suspend in background and thermal/battery downgrade', () => {
     const gov = new MobileQualityGovernor('ultra');
 
-    // Foreground healthy -> capped DPR <= 1.75
+    // Foreground healthy -> Retina-sharp DPR <= 2.25
     const fg = gov.getSnapshot();
     expect(fg.gpuSuspended).toBe(false);
-    expect(fg.maxDpr).toBeLessThanOrEqual(1.75);
+    expect(fg.maxDpr).toBeGreaterThanOrEqual(2.0);
+    expect(fg.maxDpr).toBeLessThanOrEqual(2.25);
     expect(fg.effectiveTier).toBe('ultra');
 
     // Background -> 100% zero-GPU stop
@@ -337,10 +381,10 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     const lightWarm = gov.updateDeviceHealth({ thermalStatus: 1 });
     expect(lightWarm.effectiveTier).toBe('balanced');
 
-    // Moderate/Severe thermal (status 2..4) -> eco + DPR <= 1.25
+    // Moderate/Severe thermal (status 2..4) -> eco + DPR <= 1.5
     const warm = gov.updateDeviceHealth({ thermalStatus: 3 });
     expect(warm.effectiveTier).toBe('eco');
-    expect(warm.maxDpr).toBeLessThanOrEqual(1.25);
+    expect(warm.maxDpr).toBeLessThanOrEqual(1.5);
 
     // Cooled down + low battery (12%) -> eco
     const lowBat = gov.updateDeviceHealth({ thermalStatus: 0, batteryPercent: 12, lowPowerMode: false });
@@ -581,6 +625,103 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     // Static audit: all 4 GPL-3.0-only compliance notices bundled into Android assets
     for (const notice of ['LICENSE', 'THIRD-PARTY-LICENSES.txt', 'NOTICE', 'DISCLAIMER.md']) {
       expect(fs.existsSync(path.resolve('apps/android/android/app/src/main/assets/notices', notice))).toBe(true);
+    }
+
+    // Static audit: Beta v1.2.3 real-device regression guards (QR capture, QQ/WeChat selector, Qishui dual buttons, IDB recovery, mobile full-row play)
+    const isolatedDialog = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/network/IsolatedAuthDialog.kt'),
+      'utf8'
+    );
+    expect(isolatedDialog).toContain('存码打开 QQ');
+    expect(isolatedDialog).toContain('存码打开微信');
+    expect(isolatedDialog).toContain('switchQqTabAndSaveQr');
+    expect(isolatedDialog).toContain('PixelCopy.request');
+    expect(isolatedDialog).toContain('frameQrBitmapWithWhiteQuietZone');
+    expect(isolatedDialog).toContain('isAlgorithmicDarkeningAllowed = false');
+
+    const qrModal = fs.readFileSync(path.resolve('apps/renderer/src/components/ProviderQrLoginModal.tsx'), 'utf8');
+    expect(qrModal).toContain('buildCrispPaddedQrDataUrl');
+    expect(qrModal).toContain('allowWebFallback: false');
+    expect(qrModal).toContain('存码打开抖音');
+    expect(qrModal).toContain('存码打开汽水');
+    expect(qrModal).toContain('visibilitychange');
+
+    const libPage = fs.readFileSync(path.resolve('apps/renderer/src/pages/LibraryPage.tsx'), 'utf8');
+    expect(libPage).toContain('if (isCompactViewport) {');
+    expect(libPage).toContain('void playTrackFromList(orderedIds, t.trackId, origin, true)');
+  });
+
+  it('WebDatabase transparently recovers when Android WebView closes an IDBDatabase connection', async () => {
+    const { WebDatabase } = await import('../../packages/web-bridge/src/db.js');
+    const prevIdb = (globalThis as Record<string, unknown>).indexedDB;
+    let reopenCount = 0;
+    let recoveredWrites = 0;
+    const storeData = new Map<string, unknown>();
+    const fakeHealthyDb = {
+      objectStoreNames: { contains: () => true },
+      transaction: () => {
+        const tx: Record<string, unknown> = {
+          oncomplete: null as (() => void) | null,
+          onerror: null as (() => void) | null,
+          onabort: null as (() => void) | null,
+          objectStore: () => ({
+            put: (row: { key?: string }) => {
+              recoveredWrites += 1;
+              if (row && typeof row.key === 'string') storeData.set(row.key, row);
+              queueMicrotask(() => (tx.oncomplete as (() => void) | null)?.());
+            },
+            get: (key: string) => {
+              const req: Record<string, unknown> = { result: storeData.get(key), onsuccess: null, onerror: null };
+              queueMicrotask(() => (req.onsuccess as (() => void) | null)?.());
+              return req;
+            },
+          }),
+        };
+        return tx;
+      },
+      close: vi.fn(),
+    };
+    (globalThis as Record<string, unknown>).indexedDB = {
+      open: () => {
+        reopenCount += 1;
+        const req: Record<string, unknown> = { result: fakeHealthyDb, onsuccess: null, onerror: null };
+        queueMicrotask(() => (req.onsuccess as (() => void) | null)?.());
+        return req;
+      },
+    };
+    try {
+      const db = new WebDatabase('test-idb-closing-recovery');
+      // Simulate an Android WebView background suspension where IDBDatabase.transaction() throws
+      // "Failed to execute 'transaction' on 'IDBDatabase': The database connection is closing."
+      let closingTxCalls = 0;
+      const fakeClosingDb = {
+        transaction: () => {
+          closingTxCalls += 1;
+          const err = new Error("Failed to execute 'transaction' on 'IDBDatabase': The database connection is closing.");
+          err.name = 'InvalidStateError';
+          throw err;
+        },
+        close: vi.fn(),
+      };
+      (db as unknown as { idb: unknown }).idb = fakeClosingDb;
+
+      // Must NOT throw; must close stale handle, reopen a fresh IDBDatabase, and succeed!
+      const payload = new Uint8Array([1, 2, 3, 4]);
+      await expect(db.putBlob('recovery-key', payload, 'application/octet-stream')).resolves.toBeUndefined();
+      expect(closingTxCalls).toBe(1);
+      expect(fakeClosingDb.close).toHaveBeenCalledTimes(1);
+      expect(reopenCount).toBe(1);
+      expect(recoveredWrites).toBe(1);
+      const rec = await db.getBlob('recovery-key');
+      expect(rec?.key).toBe('recovery-key');
+      expect(rec?.mimeType).toBe('application/octet-stream');
+      expect(rec?.blob).toBeTruthy();
+    } finally {
+      if (prevIdb === undefined) {
+        delete (globalThis as Record<string, unknown>).indexedDB;
+      } else {
+        (globalThis as Record<string, unknown>).indexedDB = prevIdb;
+      }
     }
   });
 });

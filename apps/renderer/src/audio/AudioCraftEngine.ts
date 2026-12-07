@@ -161,7 +161,11 @@ export class AudioCraftEngine {
     if (this.ctx && this.decks) return;
 
     const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    const ctx = new AudioCtx({ latencyHint: 'playback' });
+    const isAndroid =
+      typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '') ||
+      (typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android');
+    // On Android, allocate a generous 140ms playback buffer so background CPU scheduling never underruns!
+    const ctx = new AudioCtx({ latencyHint: isAndroid ? 0.14 : 'playback' });
     this.ctx = ctx;
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
@@ -504,11 +508,14 @@ export class AudioCraftEngine {
       }
       const deck = this.getActiveDeck()!;
       this.prepareDeck(deck, params.track, params.url, epoch, params.startPositionSec ?? 0);
-      deck.gain.gain.setValueAtTime(1, ctx.currentTime);
       this.applyReplayGain(params.acousticProfile ?? null);
 
       if (params.autoPlay !== false) {
         try {
+          const now = ctx.currentTime;
+          deck.gain.gain.cancelScheduledValues(now);
+          deck.gain.gain.setValueAtTime(0.001, now);
+          deck.gain.gain.linearRampToValueAtTime(1, now + 0.014);
           await deck.audio.play();
           if (epoch !== this.playbackEpoch) {
             deck.audio.pause();
@@ -516,11 +523,17 @@ export class AudioCraftEngine {
           }
           this.soundscapeMixer?.setMusicPlaying(true);
           this.callbacks.onPlaybackStateChange(true);
-        } catch {
+        } catch (err) {
+          deck.gain.gain.setValueAtTime(0, ctx.currentTime);
           this.soundscapeMixer?.setMusicPlaying(false);
           this.callbacks.onPlaybackStateChange(false);
+          const name = err instanceof Error ? err.name : '';
+          if (name !== 'AbortError' && epoch === this.playbackEpoch) {
+            this.callbacks.onError('音频流暂时无法播放，请重试或切换下一首', epoch);
+          }
         }
       } else {
+        deck.gain.gain.setValueAtTime(1, ctx.currentTime);
         this.soundscapeMixer?.setMusicPlaying(false);
         this.callbacks.onPlaybackStateChange(false);
       }
@@ -760,18 +773,54 @@ export class AudioCraftEngine {
     });
   }
 
-  public async play(): Promise<void> {
+  /**
+   * Returns true ONLY when the active audio deck holds a healthy, error-free media source
+   * for the expected track and can resume directly without re-resolving a fresh stream URL.
+   */
+  public canResumeCurrentDeck(expectedTrackId?: string | null): boolean {
+    const deck = this.getActiveDeck();
+    if (!deck || !deck.url) return false;
+    if (expectedTrackId && deck.track?.trackId !== expectedTrackId) return false;
+    if (deck.audio.error) return false;
+    if (deck.audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) return false;
+    if (deck.audio.readyState < HTMLMediaElement.HAVE_METADATA) return false;
+    const dur = deck.audio.duration;
+    return Number.isFinite(dur) && dur > 0;
+  }
+
+  public async play(): Promise<boolean> {
     this.ensureContext();
     if (this.previewActive) this.stopPreview(false);
-    if (this.ctx!.state === 'suspended') await this.ctx!.resume().catch(() => {});
+    const ctx = this.ctx!;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
     const deck = this.getActiveDeck();
-    if (!deck?.url) return;
+    if (!deck?.url || deck.audio.error || deck.audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE) {
+      return false;
+    }
     if (deck.audio.ended) deck.audio.currentTime = 0;
-    await deck.audio.play();
-    this.soundscapeMixer?.setMusicPlaying(true);
-    playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), true);
-    this.callbacks.onPlaybackStateChange(true);
-    if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+
+    // Guarantee deck gain is restored cleanly (with 14ms anti-DC-pop ramp) even after interrupted crossfades/stops!
+    const now = ctx.currentTime;
+    deck.gain.gain.cancelScheduledValues(now);
+    const startGain = Math.max(0.001, Math.min(1, deck.gain.gain.value || 0.001));
+    deck.gain.gain.setValueAtTime(startGain, now);
+    deck.gain.gain.linearRampToValueAtTime(1, now + 0.014);
+
+    try {
+      await deck.audio.play();
+      if (deck.audio.paused) return false;
+      this.soundscapeMixer?.setMusicPlaying(true);
+      playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), true);
+      this.callbacks.onPlaybackStateChange(true);
+      if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
+      return true;
+    } catch {
+      this.soundscapeMixer?.setMusicPlaying(false);
+      this.callbacks.onPlaybackStateChange(false);
+      return false;
+    }
   }
 
   public pause(): void {
@@ -1151,7 +1200,7 @@ export class AudioCraftEngine {
   }
 
   public sampleRealtimeMetrics(): RealtimeAudioMetrics {
-    if (!this.analyserNode) {
+    if (!this.analyserNode || (typeof document !== 'undefined' && document.hidden)) {
       return { bass: 0, mid: 0, treble: 0, energy: 0, bins: this.freqBins };
     }
     this.analyserNode.getByteFrequencyData(this.freqBins);

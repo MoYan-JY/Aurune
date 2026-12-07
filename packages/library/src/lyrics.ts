@@ -36,9 +36,30 @@ export function loadLyricsFromFile(lyricPath: string): ParsedLyrics | null {
 
 export function findSidecarLyricFile(audioFilePath: string): string | null {
   const base = audioFilePath.replace(/\.[^.]+$/, '');
-  for (const ext of ['.ttml', '.yrc', '.krc', '.qrc', '.vtt', '.lrc']) {
+  const exts = ['.ttml', '.yrc', '.krc', '.qrc', '.vtt', '.lrc'];
+  // 1. Direct lookup (exact & NFC/NFD normalized variants for macOS APFS compatibility)
+  for (const ext of exts) {
     const candidate = `${base}${ext}`;
     if (fs.existsSync(candidate)) return candidate;
+    const nfcCandidate = candidate.normalize('NFC');
+    if (nfcCandidate !== candidate && fs.existsSync(nfcCandidate)) return nfcCandidate;
+    const nfdCandidate = candidate.normalize('NFD');
+    if (nfdCandidate !== candidate && fs.existsSync(nfdCandidate)) return nfdCandidate;
+  }
+  // 2. Directory NFC scan fallback (handles macOS Finder NFD vs NFC Chinese/Japanese/Korean filenames)
+  try {
+    const dir = path.dirname(audioFilePath);
+    const targetStemNfc = path.basename(base).normalize('NFC').toLowerCase();
+    const entries = fs.readdirSync(dir);
+    for (const ext of exts) {
+      const targetName = `${targetStemNfc}${ext}`;
+      const hit = entries.find((name) => name.normalize('NFC').toLowerCase() === targetName);
+      if (hit) {
+        return path.join(dir, hit);
+      }
+    }
+  } catch {
+    // Non-fatal if directory is unreadable
   }
   return null;
 }

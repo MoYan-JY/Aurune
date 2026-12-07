@@ -39,6 +39,7 @@ const MODE_LABEL: Record<PlayMode, string> = {
 
 export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const playing = usePlayerStore((s) => s.playing);
   const positionSec = usePlayerStore((s) => s.positionSec);
   const durationSec = usePlayerStore((s) => s.durationSec);
@@ -105,8 +106,8 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
       onTouchEnd={handleTouchEnd}
     >
       <MeloGlass data-testid="player-bar" style={{ padding: '8px 18px 10px' }}>
-        {/* Progress Slider with optional A-B Loop indicator */}
-        <div style={{ position: 'relative', display: 'flex', alignItems: 'center', marginBottom: 6 }}>
+        {/* Progress Slider with Magnetic Scrub Bar expansion & optional A-B Loop indicator */}
+        <div className="mh-scrub-bar" style={{ marginBottom: 4 }}>
           <input
             data-testid="seek-slider"
             className="mh-slider"
@@ -156,14 +157,32 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             gap: 10,
           }}
         >
-          {/* Left (1fr): Track Title & Clock */}
+          {/* Left (1fr): Breathing Album Cover + Cross-Dissolving Track Title & Clock */}
           <div
             className="mh-playerbar-info"
             style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, cursor: 'pointer' }}
             onClick={() => navigate('stage')}
           >
+            {currentCoverUrl && (
+              <img
+                key={`cover-${currentTrack?.trackId || 'none'}`}
+                src={currentCoverUrl}
+                alt={currentTrack?.title || '专辑封面'}
+                className={`mh-cover-breathing mh-track-crossfade ${playing ? 'is-playing' : ''}`}
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 8,
+                  objectFit: 'cover',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.35)',
+                  flexShrink: 0,
+                }}
+              />
+            )}
             <span
+              key={`title-${currentTrack?.trackId || 'no-track'}`}
               data-testid="player-bar-title"
+              className="mh-track-crossfade"
               style={{
                 fontSize: 'clamp(13.5px, 0.94vw, 16px)',
                 fontWeight: 500,
@@ -171,7 +190,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
                 whiteSpace: 'nowrap',
-                maxWidth: 'clamp(200px, 18vw, 320px)',
+                maxWidth: 'clamp(180px, 17vw, 310px)',
               }}
             >
               {currentTrack?.title || '未选择曲目'}

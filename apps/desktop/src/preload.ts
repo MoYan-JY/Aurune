@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
 
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { MeloHarborBridge } from '@meloharbor/shared';
 
 const eventListeners = new Map<string, Set<(payload: unknown) => void>>();
@@ -20,6 +20,24 @@ ipcRenderer.on('meloharbor:event', (_ev, msg: { channel?: string; payload?: unkn
 });
 
 const api: MeloHarborBridge = {
+  platform: process.platform,
+  arch: process.arch,
+  getPathForDroppedFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || '';
+    } catch {
+      return '';
+    }
+  },
+  libraryImportDroppedPaths: (paths) => ipcRenderer.invoke('library:importDroppedPaths', paths),
+  setWindowButtonVisibility: (visible) => ipcRenderer.invoke('window:setButtonVisibility', visible),
+  systemClearCache: () => ipcRenderer.invoke('system:clearCache'),
+  systemBackupDatabase: () => ipcRenderer.invoke('system:backupDatabase'),
+  systemLogoutAllAndClearCredentials: () => ipcRenderer.invoke('system:logoutAllAndClearCredentials'),
+  systemSetLaunchAtLogin: (enabled) => ipcRenderer.invoke('system:setLaunchAtLogin', enabled),
+  systemSetMacMenuBarLyricsMode: (mode) => ipcRenderer.invoke('system:setMacMenuBarLyricsMode', mode),
+  updateMacMenuBarLyric: (payload) => ipcRenderer.send('native:updateMacMenuBarLyric', payload),
+  pickExternalBinary: (tool) => ipcRenderer.invoke('dialog:pickExternalBinary', tool),
   getBootstrap: () => ipcRenderer.invoke('app:getBootstrap'),
   windowControl: (action) => ipcRenderer.invoke('window:control', action),
   getWindowState: () => ipcRenderer.invoke('window:getState'),

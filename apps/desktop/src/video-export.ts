@@ -225,13 +225,19 @@ function isResidualInSync(est: PvSyncAlignmentEstimate | null): boolean {
   return Math.abs(est.detectedDeltaMs) <= 150 || !est.shouldApply;
 }
 
-const DEFAULT_FFMPEG_CANDIDATES = [
-  'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\ffmpeg\\bin\\ffmpeg.exe',
-  'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
-  'ffmpeg',
-];
+export function getDefaultFfmpegCandidates(platform: NodeJS.Platform = process.platform): string[] {
+  return platform === 'darwin'
+    ? ['/opt/homebrew/bin/ffmpeg', '/usr/local/bin/ffmpeg', 'ffmpeg']
+    : [
+        'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\Tools\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\ffmpeg\\bin\\ffmpeg.exe',
+        'C:\\Program Files\\ffmpeg\\bin\\ffmpeg.exe',
+        'ffmpeg',
+      ];
+}
+
+const DEFAULT_FFMPEG_CANDIDATES = getDefaultFfmpegCandidates();
 
 let cachedCaps: { key: string; caps: VideoExportCapabilities } | null = null;
 
@@ -249,7 +255,7 @@ export function isSafeFfmpegBinaryPath(rawPath: string | null | undefined): bool
   if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
   if (trimmed === 'ffmpeg') return true;
   if (/^(\\\\|\/\/)/.test(trimmed)) return false;
-  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (process.platform === 'win32' && trimmed.indexOf(':', 2) !== -1) return false;
   if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
   if (!path.isAbsolute(trimmed)) return false;
   if (!ALLOWED_FFMPEG_BASENAMES.has(path.basename(trimmed).toLowerCase())) return false;
@@ -315,6 +321,8 @@ export function probeVideoExportCapabilities(
         hasRawvideo: /\brawvideo\b/i.test(demuxOut),
         hasH264Nvenc: /\bh264_nvenc\b/i.test(encOut),
         hasHevcNvenc: /\bhevc_nvenc\b/i.test(encOut),
+        hasH264VideoToolbox: /\bh264_videotoolbox\b/i.test(encOut),
+        hasHevcVideoToolbox: /\bhevc_videotoolbox\b/i.test(encOut),
         hasLibx264: /\blibx264\b/i.test(encOut),
         hasProresAlpha: /\bprores_ks\b/i.test(encOut),
         hasVp9Alpha: /\blibvpx-vp9\b/i.test(encOut),
@@ -333,6 +341,8 @@ export function probeVideoExportCapabilities(
     hasRawvideo: false,
     hasH264Nvenc: false,
     hasHevcNvenc: false,
+    hasH264VideoToolbox: false,
+    hasHevcVideoToolbox: false,
     hasLibx264: false,
     hasProresAlpha: false,
     hasVp9Alpha: false,
@@ -430,8 +440,20 @@ export function buildFfmpegVideoExportArgs(params: {
       '0'
     );
   } else {
-    // mp4_nvenc: prefer RTX hardware h264_nvenc, fallback cleanly to libx264
-    if (caps.hasH264Nvenc && !params.forceCpuH264) {
+    // mp4_nvenc: prefer Apple Silicon h264_videotoolbox on macOS or RTX h264_nvenc on Windows, fallback cleanly to libx264
+    if (caps.hasH264VideoToolbox && !params.forceCpuH264) {
+      encoderUsed = 'h264_videotoolbox';
+      args.push(
+        '-c:v',
+        'h264_videotoolbox',
+        '-q:v',
+        '68',
+        '-pix_fmt',
+        'yuv420p',
+        '-movflags',
+        '+faststart'
+      );
+    } else if (caps.hasH264Nvenc && !params.forceCpuH264) {
       encoderUsed = 'h264_nvenc';
       args.push(
         '-c:v',

@@ -46,6 +46,8 @@ import type {
   TranscodeFallbackResult,
   DisplayTopologyInfo,
   InstallFlavor,
+  InstallLocationNotice,
+  MacMenuBarLyricsMode,
   StageGatewaySettings,
   StageGatewayStatus,
   StageLiveStatePayload,
@@ -131,10 +133,35 @@ export interface MeloHarborBridge {
     };
     appVersion: string;
     platform: string;
+    arch?: string;
     userDataDir: string;
     gpuInfo: { adapter: string; isDiscrete: boolean; recommendedTier: AppSettings['visual']['qualityTier'] };
     capabilities?: HostCapabilities;
+    installLocationNotice?: InstallLocationNotice | null;
   }>;
+  /** Optional platform/arch readonly metadata (populated by Electron preload) */
+  platform?: string;
+  arch?: string;
+  /** Electron 45 webUtils.getPathForFile wrapper for drag-and-drop (validated strictly in main process) */
+  getPathForDroppedFile?: (file: File) => string;
+  /** Main-process validated import for drag-and-drop paths (enforces media allowlist & rejects system roots) */
+  libraryImportDroppedPaths?: (paths: string[]) => Promise<{ added: number; updated: number; tracks: Track[]; rejected?: number }>;
+  /** macOS traffic-light button visibility synced with 3D Stage auto-hide chrome */
+  setWindowButtonVisibility?: (visible: boolean) => Promise<void>;
+  /** Rebuildable cache cleanup (transcode WAV, Chromium cache, stale updates) */
+  systemClearCache?: () => Promise<{ ok: boolean; freedBytes: number; message: string }>;
+  /** Export a verified SQLite database backup after WAL checkpoint */
+  systemBackupDatabase?: () => Promise<{ ok: boolean; filePath?: string; message: string }>;
+  /** Logout all music providers & wipe all stored credentials from OS Keychain/DPAPI vault */
+  systemLogoutAllAndClearCredentials?: () => Promise<{ ok: boolean; clearedProviders: number; message: string }>;
+  /** macOS SMAppService login item toggle */
+  systemSetLaunchAtLogin?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
+  /** macOS menu bar notch-safe lyrics display mode */
+  systemSetMacMenuBarLyricsMode?: (mode: MacMenuBarLyricsMode) => Promise<{ ok: boolean; mode: MacMenuBarLyricsMode }>;
+  /** Push current lyric line to macOS menu bar */
+  updateMacMenuBarLyric?: (payload: { text: string; title?: string; artist?: string; playing?: boolean; preset?: string }) => void;
+  /** Main-process native binary picker (macOS opens with showHiddenFiles: true at /opt/homebrew/bin) */
+  pickExternalBinary?: (tool: 'ffmpeg' | 'mpv') => Promise<string | null>;
   /** Optional Web-only helpers (present on WebBridge, omitted on Electron) */
   webGetCapabilities?: () => HostCapabilities;
   webGetGatewayUrl?: () => string;

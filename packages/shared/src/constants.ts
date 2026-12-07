@@ -15,10 +15,23 @@ import type {
 export const APP_NAME = 'Aurune';
 export const APP_VERSION = 'Beta v2.5.2';
 export const APP_SEMVER = '2.5.2-beta.0';
-export const ANDROID_APP_VERSION = 'Beta v1.2.2';
-export const ANDROID_APP_SEMVER = '1.2.2-beta.0';
-export const ANDROID_VERSION_CODE = 10202;
+export const MAC_APP_VERSION = APP_VERSION;
+export const MAC_APP_SEMVER = APP_SEMVER;
+export const ANDROID_APP_VERSION = 'Beta v1.2.3';
+export const ANDROID_APP_SEMVER = '1.2.3-beta.0';
+export const ANDROID_VERSION_CODE = 10203;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
+
+/**
+ * 4-tier anti-404 macOS update manifest feeds (strictly independent of Windows/Android `/releases/latest/`).
+ * Uses Cloudflare Edge `/mac/manifest-mac.json` + GitHub rolling pointer tag `mac-latest`.
+ */
+export const DEFAULT_MAC_UPDATE_FEED_URLS: readonly string[] = [
+  'https://dl.moyan-aurune.workers.dev/mac/manifest-mac.json',
+  'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/download/mac-latest/manifest-mac.json',
+  'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/download/mac-latest/manifest-mac.json',
+  'https://github.com/MoYan-JY/Aurune/releases/download/mac-latest/manifest-mac.json',
+] as const;
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;
 
@@ -251,6 +264,9 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
     autoSyncOnStartup: false,
   },
   meloModSafeMode: false,
+  macMenuBarLyricsMode: 'off',
+  pauseOnAudioDeviceDisconnect: true,
+  launchAtLogin: false,
   updater: DEFAULT_UPDATE_SETTINGS,
 };
 

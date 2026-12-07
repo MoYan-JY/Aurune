@@ -4,6 +4,7 @@
 ﻿import React, { useState } from 'react';
 import { Check, Headphones, KeyRound, Play, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { PlatformLogoBadge } from './PlatformBadge';
 
@@ -34,7 +35,8 @@ export const AiCopilotDrawer: React.FC = () => {
 
   const [prompt, setPrompt] = useState('');
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   const isStale = Boolean(aiProposal && !aiProposal.applied && aiProposal.queueEpoch !== queueEpoch);
 
@@ -92,6 +94,7 @@ export const AiCopilotDrawer: React.FC = () => {
       dense
       interactive={false}
       data-testid="ai-copilot-drawer"
+      className={`mh-presence-drawer ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         top: 66,

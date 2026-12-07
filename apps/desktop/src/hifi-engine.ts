@@ -4,17 +4,29 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import type { HiFiRuntimeStatus } from '@meloharbor/shared';
 
-const DEFAULT_MPV_CANDIDATES = [
+const WINDOWS_MPV_CANDIDATES = [
   'D:\\Tools\\mpv\\mpv.exe',
   'C:\\Tools\\mpv\\mpv.exe',
   'C:\\Program Files\\mpv\\mpv.exe',
   'C:\\mpv\\mpv.exe',
   'mpv',
 ];
+
+const MACOS_MPV_CANDIDATES = [
+  '/opt/homebrew/bin/mpv',
+  '/usr/local/bin/mpv',
+  '/Applications/mpv.app/Contents/MacOS/mpv',
+  'mpv',
+];
+
+export function getDefaultMpvCandidates(platform: NodeJS.Platform = process.platform): string[] {
+  return platform === 'darwin' ? [...MACOS_MPV_CANDIDATES] : [...WINDOWS_MPV_CANDIDATES];
+}
 
 const ALLOWED_MPV_BASENAMES = new Set(['mpv.exe', 'mpv.com', 'mpv']);
 
@@ -28,7 +40,7 @@ export function isSafeMpvBinaryPath(rawPath: string | null | undefined): boolean
   if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
   if (trimmed === 'mpv') return true;
   if (/^(\\\\|\/\/)/.test(trimmed)) return false;
-  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (process.platform === 'win32' && trimmed.indexOf(':', 2) !== -1) return false;
   if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
   if (!path.isAbsolute(trimmed)) return false;
   if (!ALLOWED_MPV_BASENAMES.has(path.basename(trimmed).toLowerCase())) return false;
@@ -42,11 +54,7 @@ export function isSafeMpvBinaryPath(rawPath: string | null | undefined): boolean
   }
 }
 
-/**
- * Strictly sanitizes WASAPI device identifiers before passing to external mpv CLI
- * so command-line injection, flag smuggling (`--...`), or control characters are impossible.
- */
-export function sanitizeWasapiDeviceName(raw: string | undefined | null): string {
+function sanitizeAudioDeviceRaw(raw: string | undefined | null, prefix: 'wasapi/' | 'coreaudio/'): string {
   const input = String(raw ?? '').trim();
   if (!input || input.toLowerCase() === 'auto' || input.toLowerCase() === 'default') {
     return 'auto';
@@ -62,16 +70,82 @@ export function sanitizeWasapiDeviceName(raw: string | undefined | null): string
     .trim()
     .slice(0, 120);
   if (!cleaned) return 'auto';
-  if (cleaned.startsWith('wasapi/')) return cleaned;
-  return `wasapi/${cleaned}`;
+  if (cleaned.startsWith(prefix)) return cleaned;
+  // Strip mismatched platform prefix if any
+  const stripped = cleaned.replace(/^(wasapi|coreaudio)\//i, '');
+  if (!stripped) return 'auto';
+  return `${prefix}${stripped}`;
+}
+
+/**
+ * Strictly sanitizes WASAPI device identifiers before passing to external mpv CLI
+ * so command-line injection, flag smuggling (`--...`), or control characters are impossible.
+ */
+export function sanitizeWasapiDeviceName(raw: string | undefined | null): string {
+  return sanitizeAudioDeviceRaw(raw, 'wasapi/');
+}
+
+/**
+ * Strictly sanitizes macOS CoreAudio device identifiers (`coreaudio/...`) before passing to external mpv CLI.
+ */
+export function sanitizeCoreAudioDeviceName(raw: string | undefined | null): string {
+  return sanitizeAudioDeviceRaw(raw, 'coreaudio/');
+}
+
+/**
+ * Creates a secure, owner-only (`0o700`) IPC endpoint for external mpv:
+ * - Windows: Named Pipe `\\.\pipe\meloharbor-hifi-...`
+ * - macOS/POSIX: Unix Domain Socket inside a `0o700` `mkdtempSync` private directory
+ *   (NEVER places a bare socket in shared `/tmp` — prevents local processes from connecting and running mpv `run` commands,
+ *    and strictly guarantees `< 104` bytes for macOS `sun_path`!).
+ */
+export function createPrivateMpvIpcEndpoint(
+  platform: NodeJS.Platform = process.platform
+): { socketPath: string; cleanupDir: string | null } {
+  const nonce = crypto.randomBytes(6).toString('hex');
+  if (platform === 'win32') {
+    return {
+      socketPath: `\\\\.\\pipe\\meloharbor-hifi-${process.pid}-${nonce}`,
+      cleanupDir: null,
+    };
+  }
+
+  let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-hifi-'));
+  try {
+    fs.chmodSync(dir, 0o700);
+  } catch {
+    // non-fatal on virtual FS
+  }
+  let socketPath = path.join(dir, 's.sock');
+  // macOS sockaddr_un.sun_path hard limit is 104 bytes (including NUL terminator)
+  if (Buffer.byteLength(socketPath, 'utf8') >= 103 && fs.existsSync('/tmp')) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // ignore
+    }
+    dir = fs.mkdtempSync('/tmp/ah-');
+    try {
+      fs.chmodSync(dir, 0o700);
+    } catch {
+      // non-fatal
+    }
+    socketPath = path.join(dir, 's.sock');
+  }
+  return { socketPath, cleanupDir: dir };
 }
 
 export function buildMpvExclusiveArgs(params: {
   pipeName: string;
   exclusiveMode: boolean;
   audioDevice?: string | null;
+  platform?: NodeJS.Platform;
 }): string[] {
-  const safeDevice = sanitizeWasapiDeviceName(params.audioDevice);
+  const plat = params.platform ?? process.platform;
+  const isMac = plat === 'darwin';
+  const safeDevice = isMac
+    ? sanitizeCoreAudioDeviceName(params.audioDevice)
+    : sanitizeWasapiDeviceName(params.audioDevice);
   const args = [
     '--no-config',
     '--no-video',
@@ -80,8 +154,9 @@ export function buildMpvExclusiveArgs(params: {
     '--volume=100',
     '--idle=yes',
     '--keep-open=yes',
-    '--ao=wasapi',
+    isMac ? '--ao=coreaudio' : '--ao=wasapi',
     `--audio-exclusive=${params.exclusiveMode ? 'yes' : 'no'}`,
+    ...(isMac && params.exclusiveMode ? ['--coreaudio-change-physical-format=yes'] : []),
     `--input-ipc-server=${params.pipeName}`,
   ];
   if (safeDevice !== 'auto') {
@@ -100,7 +175,7 @@ export function probeMpvBinary(customPath?: string | null): {
   if (process.env.MELOHARBOR_MPV_PATH && isSafeMpvBinaryPath(process.env.MELOHARBOR_MPV_PATH)) {
     candidates.push(process.env.MELOHARBOR_MPV_PATH.trim());
   }
-  for (const c of DEFAULT_MPV_CANDIDATES) {
+  for (const c of getDefaultMpvCandidates()) {
     if (!candidates.includes(c)) candidates.push(c);
   }
 
@@ -150,6 +225,7 @@ export class HiFiMpvController {
   private child: ChildProcess | null = null;
   private socket: net.Socket | null = null;
   private pipeName = '';
+  private socketCleanupDir: string | null = null;
   private status: HiFiRuntimeStatus = {
     available: false,
     active: false,
@@ -183,7 +259,11 @@ export class HiFiMpvController {
       available: p.available,
       mpvPath: p.mpvPath,
       mpvVersion: p.mpvVersion,
-      lastError: p.available ? null : '未在本机探测到 mpv.exe（可在设置中手动指定路径；默认使用内置 WebAudio 引擎）',
+      lastError: p.available
+        ? null
+        : process.platform === 'darwin'
+          ? '未在本机探测到 mpv（可在终端运行 brew install mpv 或在设置中指定路径；默认使用内置 WebAudio 引擎）'
+          : '未在本机探测到 mpv.exe（可在设置中手动指定路径；默认使用内置 WebAudio 引擎）',
     };
     return { ...this.status };
   }
@@ -218,16 +298,19 @@ export class HiFiMpvController {
 
     this.stop();
 
-    const nonce = crypto.randomBytes(6).toString('hex');
-    this.pipeName = `\\\\.\\pipe\\meloharbor-hifi-${process.pid}-${nonce}`;
+    const ipcEndpoint = createPrivateMpvIpcEndpoint();
+    this.pipeName = ipcEndpoint.socketPath;
+    this.socketCleanupDir = ipcEndpoint.cleanupDir;
     const args = buildMpvExclusiveArgs({
       pipeName: this.pipeName,
       exclusiveMode: options.exclusiveMode,
       audioDevice: options.audioDevice,
     });
 
+    // Non-detached child with piped stdin so OS tears down mpv cleanly if parent crashes (no DAC deadlock!)
     const child = spawn(p.mpvPath, args, {
-      stdio: ['ignore', 'ignore', 'pipe'],
+      detached: false,
+      stdio: ['pipe', 'ignore', 'pipe'],
       windowsHide: true,
     });
     this.child = child;
@@ -236,6 +319,7 @@ export class HiFiMpvController {
       this.child = null;
       this.socket?.destroy();
       this.socket = null;
+      this.cleanupSocketDir();
       this.status = { ...this.status, active: false, exclusiveActive: false };
       this.onStatus({ ...this.status });
     });
@@ -262,7 +346,10 @@ export class HiFiMpvController {
           ...this.status,
           active: true,
           exclusiveActive: options.exclusiveMode,
-          deviceLabel: sanitizeWasapiDeviceName(options.audioDevice),
+          deviceLabel:
+            process.platform === 'darwin'
+              ? sanitizeCoreAudioDeviceName(options.audioDevice)
+              : sanitizeWasapiDeviceName(options.audioDevice),
           lastError: null,
         };
         this.onStatus({ ...this.status });
@@ -386,20 +473,50 @@ export class HiFiMpvController {
     return this.getStatus();
   }
 
+  private cleanupSocketDir(): void {
+    const dir = this.socketCleanupDir;
+    this.socketCleanupDir = null;
+    if (dir && fs.existsSync(dir)) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+
   public stop(): void {
     if (this.socket && !this.socket.destroyed) {
       this.sendIpc(['quit']);
       this.socket.destroy();
     }
     this.socket = null;
-    if (this.child && !this.child.killed) {
+    const proc = this.child;
+    this.child = null;
+    if (proc && !proc.killed) {
       try {
-        this.child.kill('SIGTERM');
+        proc.stdin?.end();
       } catch {
         // ignore
       }
+      try {
+        proc.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      // 800ms SIGKILL safety net so external mpv never orphans & holds CoreAudio/WASAPI Hog Mode!
+      const killTimer = setTimeout(() => {
+        if (!proc.killed && proc.exitCode === null) {
+          try {
+            proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }
+      }, 800);
+      killTimer.unref?.();
     }
-    this.child = null;
+    this.cleanupSocketDir();
     this.isPaused = true;
     this.status = {
       ...this.status,

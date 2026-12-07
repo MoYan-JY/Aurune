@@ -43,7 +43,7 @@ function collectAudioFiles(inputPaths: string[]): string[] {
     } else if (stat.isFile()) {
       const ext = path.extname(resolved).toLowerCase();
       if (SUPPORTED_AUDIO_EXTENSIONS.has(ext)) {
-        const key = resolved.toLowerCase();
+        const key = (process.platform === 'win32' ? resolved.toLowerCase() : resolved).normalize('NFC');
         if (!seen.has(key)) {
           seen.add(key);
           result.push(resolved);
@@ -59,9 +59,10 @@ function collectAudioFiles(inputPaths: string[]): string[] {
 }
 
 function stableLocalTrackId(fingerprint: string, filePath: string): string {
+  const norm = filePath.normalize('NFC');
   const hash = crypto
     .createHash('sha1')
-    .update(`${fingerprint}:${filePath.toLowerCase()}`)
+    .update(`${fingerprint}:${norm.toLowerCase()}`)
     .digest('hex')
     .slice(0, 16);
   return `loc_${hash}`;
@@ -128,6 +129,20 @@ export class LibraryScanner {
       if (fs.existsSync(candidate)) {
         return candidate;
       }
+      const nfcCand = candidate.normalize('NFC');
+      if (nfcCand !== candidate && fs.existsSync(nfcCand)) {
+        return nfcCand;
+      }
+    }
+    try {
+      const targetSet = new Set(candidates.map((c) => c.normalize('NFC').toLowerCase()));
+      for (const name of fs.readdirSync(dir)) {
+        if (targetSet.has(name.normalize('NFC').toLowerCase())) {
+          return path.join(dir, name);
+        }
+      }
+    } catch {
+      // non-fatal
     }
     return null;
   }
@@ -411,9 +426,9 @@ export class LibraryScanner {
     const fingerprint = computeFileFingerprint(resolved);
     const existingByFp = existingByPath ?? this.db.findTrackByFingerprint(fingerprint);
 
-    let title = path.basename(resolved, ext);
+    let title = path.basename(resolved, ext).normalize('NFC');
     let artist = '未知歌手';
-    let album = path.basename(path.dirname(resolved)) || '本地曲库';
+    let album = (path.basename(path.dirname(resolved)) || '本地曲库').normalize('NFC');
     let discNumber = 1;
     let trackNumber = 0;
     let durationMs = 0;

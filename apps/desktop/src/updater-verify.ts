@@ -11,6 +11,7 @@ import type {
   UpdateChannelRelease,
   UpdateManifest,
   UpdatePatchFileEntry,
+  UpdatePlatformArtifacts,
 } from '@meloharbor/shared';
 
 /**
@@ -194,20 +195,109 @@ const ALLOWED_PATCH_EXACT_PATHS = new Set([
   'DISCLAIMER.md',
   'resources/app.asar',
   'resources/LICENSE',
+  'Contents/Resources/LICENSE',
+  'Contents/Resources/THIRD-PARTY-LICENSES.txt',
+  'Contents/Resources/NOTICE',
+  'Contents/Resources/DISCLAIMER.md',
 ]);
 
-const ALLOWED_PATCH_PREFIXES = ['resources/core-service/', 'resources/renderer/'] as const;
-const ALLOWED_MANAGED_DIRS = new Set(['resources/renderer', 'resources/core-service']);
+const ALLOWED_PATCH_PREFIXES = [
+  'resources/core-service/',
+  'resources/renderer/',
+  'Contents/Resources/core-service/',
+  'Contents/Resources/renderer/',
+] as const;
+
+const ALLOWED_MANAGED_DIRS = new Set([
+  'resources/renderer',
+  'resources/core-service',
+  'Contents/Resources/renderer',
+  'Contents/Resources/core-service',
+]);
+
+/**
+ * Validates a list of ZIP archive entry paths BEFORE extraction to block Zip-Slip
+ * (`..`, leading `/`, backslashes, drive letters, NUL bytes).
+ */
+export function validateZipEntryNames(entryNames: string[]): { ok: boolean; badEntry?: string } {
+  for (const raw of entryNames) {
+    const entry = String(raw ?? '');
+    if (!entry) continue;
+    if (
+      entry.includes('\0') ||
+      entry.startsWith('/') ||
+      entry.startsWith('\\') ||
+      entry.includes('\\') ||
+      /^[A-Za-z]:/.test(entry) ||
+      /(^|\/)\.\.(\/|$)/.test(entry)
+    ) {
+      return { ok: false, badEntry: entry };
+    }
+  }
+  return { ok: true };
+}
+
+/**
+ * Parses `codesign -dvv <App.app>` output to distinguish formally signed Apple Developer Team ID
+ * builds from Ad-hoc (`Signature=adhoc` / `TeamIdentifier=not set`) builds.
+ */
+export function parseCodesignInfo(codesignStderrOrStdout: string): {
+  signed: boolean;
+  adHoc: boolean;
+  teamId: string | null;
+} {
+  const text = String(codesignStderrOrStdout ?? '');
+  if (!text.trim() || /code object is not signed at all/i.test(text)) {
+    return { signed: false, adHoc: false, teamId: null };
+  }
+  const isAdHoc = /Signature=adhoc/i.test(text);
+  const teamMatch = /^TeamIdentifier=([A-Z0-9]{6,20})$/im.exec(text);
+  const rawTeam = teamMatch?.[1] ?? null;
+  const teamId = rawTeam && rawTeam.toLowerCase() !== 'not' ? rawTeam : null;
+  const signed = /Identifier=/i.test(text) || /Authority=/i.test(text) || isAdHoc;
+  return {
+    signed,
+    adHoc: isAdHoc || (signed && !teamId),
+    teamId,
+  };
+}
+
+/**
+ * Anti-Signature-Strip Guard (SEC-MAC-3):
+ * If the currently installed macOS `.app` carries a formal Apple Developer Team ID,
+ * strictly refuses any candidate update that is unsigned, Ad-hoc, or signed by a different Team ID!
+ */
+export function verifyMacSignatureContinuity(params: {
+  current: { signed: boolean; adHoc: boolean; teamId: string | null };
+  candidate: { signed: boolean; adHoc: boolean; teamId: string | null };
+}): { ok: boolean; reason?: string } {
+  if (params.current.signed && !params.current.adHoc && params.current.teamId) {
+    if (!params.candidate.signed || params.candidate.adHoc || !params.candidate.teamId) {
+      return {
+        ok: false,
+        reason: '安全拦截：当前版本为 Apple Developer 正式签名版，禁止被未签名或 Ad-hoc 社区版覆盖（防签名剥离）',
+      };
+    }
+    if (params.candidate.teamId !== params.current.teamId) {
+      return {
+        ok: false,
+        reason: `安全拦截：更新包 Team ID (${params.candidate.teamId}) 与当前安装签名 (${params.current.teamId}) 不一致`,
+      };
+    }
+  }
+  return { ok: true };
+}
 
 /**
  * Strictly validates a POSIX relative path inside an `app_patch` delta archive.
- * ONLY permits app-layer code and legal/compliance files — NEVER native binaries, EXEs, DLLs, or path traversal.
+ * ONLY permits app-layer code and legal/compliance files — NEVER native binaries, EXEs, DLLs, macOS Mach-O binaries, or path traversal.
+ * Note: `Contents/Resources/app.asar` is intentionally NOT whitelisted on macOS due to Electron 45 ASAR Integrity Validation.
  */
 export function isSafePatchRelativePath(relPath: string): boolean {
   const s = String(relPath || '');
   if (!s || s.startsWith('/') || s.endsWith('/') || s.includes('\\') || s.includes(':')) return false;
   const segments = s.split('/');
-  if (segments.length === 0 || segments.length > 8) return false;
+  if (segments.length === 0 || segments.length > 10) return false;
   for (const seg of segments) {
     if (!isSafeSingleSegmentFileName(seg)) return false;
   }
@@ -235,6 +325,13 @@ function validateAppPatchArtifact(
     koffiSha256 = String(a.koffiSha256).trim().toUpperCase();
     if (!/^[A-F0-9]{64}$/.test(koffiSha256)) {
       throw new Error(`Invalid app_patch koffiSha256 (${label})`);
+    }
+  }
+  let asarSha256: string | undefined;
+  if (a.asarSha256 !== undefined && a.asarSha256 !== null && String(a.asarSha256).trim() !== '') {
+    asarSha256 = String(a.asarSha256).trim().toUpperCase();
+    if (!/^[A-F0-9]{64}$/.test(asarSha256)) {
+      throw new Error(`Invalid app_patch asarSha256 (${label})`);
     }
   }
   if (!Array.isArray(a.files) || a.files.length === 0 || a.files.length > 2000) {
@@ -277,6 +374,7 @@ function validateAppPatchArtifact(
     ...base,
     electronVersion,
     koffiSha256,
+    asarSha256,
     files,
     managedDirs,
   };
@@ -312,7 +410,7 @@ function validateChannelRelease(
 
   const rawArtifacts = (r.artifacts ?? {}) as Record<string, unknown>;
   const artifacts: UpdateChannelRelease['artifacts'] = {};
-  for (const kind of ['nsis', 'portable_exe', 'portable_zip'] as const) {
+  for (const kind of ['nsis', 'portable_exe', 'portable_zip', 'dmg', 'zip'] as const) {
     if (rawArtifacts[kind]) {
       artifacts[kind] = validateArtifact(rawArtifacts[kind], allowLoopbackHttp, `${channelName}.${kind}`);
     }
@@ -324,7 +422,37 @@ function validateChannelRelease(
       `${channelName}.app_patch`
     );
   }
-  if (Object.keys(artifacts).length === 0) {
+
+  // Forward-compatible multi-arch platforms map (e.g. 'darwin-arm64', 'darwin-x64')
+  let platforms: Record<string, UpdatePlatformArtifacts> | undefined;
+  if (r.platforms && typeof r.platforms === 'object' && !Array.isArray(r.platforms)) {
+    platforms = {};
+    for (const [platKey, rawPlat] of Object.entries(r.platforms as Record<string, unknown>)) {
+      if (!rawPlat || typeof rawPlat !== 'object') continue;
+      const pObj = rawPlat as Record<string, unknown>;
+      const platEntry: UpdatePlatformArtifacts = {};
+      for (const kind of ['dmg', 'zip'] as const) {
+        if (pObj[kind]) {
+          platEntry[kind] = validateArtifact(pObj[kind], allowLoopbackHttp, `${channelName}.platforms.${platKey}.${kind}`);
+        }
+      }
+      if (pObj.app_patch) {
+        platEntry.app_patch = validateAppPatchArtifact(
+          pObj.app_patch,
+          allowLoopbackHttp,
+          `${channelName}.platforms.${platKey}.app_patch`
+        );
+      }
+      if (Object.keys(platEntry).length > 0) {
+        platforms[platKey] = platEntry;
+      }
+    }
+    if (Object.keys(platforms).length === 0) {
+      platforms = undefined;
+    }
+  }
+
+  if (Object.keys(artifacts).length === 0 && !platforms) {
     throw new Error(`Channel ${channelName} has no valid artifacts`);
   }
 
@@ -338,11 +466,13 @@ function validateChannelRelease(
     highlights,
     changelogMarkdown,
     artifacts,
+    ...(platforms ? { platforms } : {}),
   };
 }
 
 /**
- * Parses and strictly validates an already signature-verified `update-manifest.json` buffer.
+ * Parses and strictly validates an already signature-verified `update-manifest.json` / `manifest-mac.json` buffer.
+ * Forward-compatible: safely ignores unknown top-level or platform extension fields.
  */
 export function parseAndValidateManifest(
   rawManifestBytes: Buffer,
@@ -365,6 +495,7 @@ export function parseAndValidateManifest(
   }
   return {
     schemaVersion: 1,
+    ...(typeof parsed.platform === 'string' ? { platform: parsed.platform } : {}),
     generatedAt: String(parsed.generatedAt ?? new Date().toISOString()),
     channels,
   };
