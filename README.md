@@ -9,7 +9,7 @@
 [![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.1.0-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
 [![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.1.0-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
 [![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.1.0-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
-[![Stages](https://img.shields.io/badge/Stages-61%20Presets%20%2B%2029%C3%978%20Mix-ec4899?style=flat-square)](#-一重磅升级true-sync-真逐字引擎--v29狂潮十幕与-v28单字极效)
+[![Stages](https://img.shields.io/badge/Stages-61%20Presets%20%2B%2029%C3%978%20Mix-ec4899?style=flat-square)](#-二沉浸式电影舞台与-true-sync-逐字引擎)
 [![Mod SDK v2](https://img.shields.io/badge/Mod%20Framework-v2.0%20SDK-7c3aed?style=flat-square)](./Aurune-Mod-SDK/README.md)
 [![Unit Tests](https://img.shields.io/badge/Vitest-283%20Passed-10b981?style=flat-square)](#-七开发者工程指南架构本地开发与测试)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
@@ -25,90 +25,34 @@
 
 <br />
 
-**Aurune** 是一款覆盖 **Windows 桌面端、Android 手机/平板端与 Web 端** 的**全平台沉浸式无损音乐播放器、True-Sync 逐字电影舞台引擎、AAE-2.1 旗舰声学实验室与开放式 Mod 扩展平台**。<br />
+**Aurune** 是一款覆盖 **Windows 桌面端、Android 手机/平板端与 Web 端** 的**全平台沉浸式无损音乐播放器、电影级逐字视觉舞台引擎、AAE-2.1 旗舰声学实验室与开放式 Mod 扩展平台**。<br />
 依据 **[GNU GPL v3.0](./LICENSE)** 协议完整开源，坚持本地优先、隐私授权可控与全链路 Ed25519 安全验签。
 
-[🎬 True-Sync & 狂潮十幕](#-一重磅升级true-sync-真逐字引擎--v29狂潮十幕与-v28单字极效) ·
-[✨ 核心亮点](#-二核心亮点全景) ·
+[✨ 产品全景](#-一产品全景与核心特性) ·
+[🎬 视觉舞台与 True-Sync](#-二沉浸式电影舞台与-true-sync-逐字引擎) ·
 [🎛️ AAE-2 声学与 AI 分轨](#-三aae-21-旗舰声学引擎与-aurunevocalnet-v2) ·
-[📱 三端矩阵](#-四windows--android--web-三端全平台矩阵) ·
-[🧩 Mod 框架 v2](#-五aurune-mod-framework-v2--开发者生态) ·
+[📱 全平台矩阵](#-四windows--android--web-三端全平台矩阵) ·
+[🧩 开放 Mod 生态](#-五aurune-mod-framework-v2--开发者生态) ·
 [📦 下载与更新](#-六下载安装与-ed25519-安全高速更新) ·
-[🛠️ 开发者工程指南](#-七开发者工程指南架构本地开发与测试) ·
+[🛠️ 开发者指南](#-七开发者工程指南架构本地开发与测试) ·
 [⚖️ 开源合规](#-八开源许可协议与合规声明)
 
 </div>
 
 ---
 
-## 🎬 一、重磅升级：True-Sync 真逐字引擎 · v2.9「狂潮十幕」与 v2.8「单字极效」
-
-> **Windows / Web `Beta v3.1.0` · Android `Beta v2.1.0`**：全面落地 **True-Sync Engine v1.0** 逐字音画同步底座，内置舞台暴增至 **61 套一体电影舞台 + 29×8 双层正交混搭（共 90 套独立舞台）**，配合 **全模式自动搭配导演引擎 v2**、**33 款歌词字体** 与 **暂停 0% GPU 零耗电冻结**，让每一首歌都拥有影院级 PV 视听体验。
-
-### 1.1 ⏱️ True-Sync Engine v1.0：全模式单字音画严丝合缝
-- **全平台真逐字词库解码 + 跨源自动互补**：净室实现酷狗 `KRC`、QQ `QRC`、网易云 `YRC`、汽水结构化逐字毫秒级解码；任意本地无损、Navidrome NAS 或普通 LRC 曲目自动按标题/歌手/时长并发检索真逐字词并持久化缓存，二次播放 `0ms` 秒开。
-- **5ms 免 CORS 音素级声学强制对齐**：桌面端通过主进程 / `core-service` 免 CORS 流式降采样读取本地与在线无损母带（彻底突破渲染层跨域与 65MB 体积限制），结合 Mid/Side 中置人声提纯、共振峰/声母高频谱通量与 `<145Hz` 底鼓抑制门限，将野生 LRC 精准对齐至单字级。
-- **硬件级入耳声学时钟 + 击拍校准**：实时扣除 `AudioContext.outputLatency` 与 DSP 群延迟，支持任意倍速零稳态滞后外推；舞台工具菜单内置 `±10ms / ±50ms / ±200ms` 精调与 **4 次击拍一键声画延迟校准器**。
-- **全端统一黄金时间轴**：全部 61 套一体舞台、29 套双层歌词层、Three.js 3D 空间歌词、120fps 桌面悬浮歌词与透明通道视频导出统一锁定 `CanonicalCharTimeline`，彻底告别抢跑与拖尾。
-
-### 1.2 🎭 全新 v2.9「狂潮十幕」+ v2.8「单字极效」+ 全模式自动搭配导演 v2
-- **v2.9「狂潮十幕 · Kinetic Unleashed」（10 套奔放电影排版舞台）**：**巨构狂想**（±90° 建筑迷宫甩镜 + RGB 色散）、**流金潮壁**（斜贴潮流海报墙 + 烫金撕边贴纸）、**星图测绘**（天文星盘 + 全屏追踪十字激光）、**暴走巨屏**（3 层 3.8x 霓虹滚屏幕带 + 涩谷快剪）、**重锤诗塔**（2D 刚体重力砸落二次弹跳 + 邻字撞歪）、**裂幕分镜**（斜切刀线跨格单字双极反色劈裂）、**穹壁飞镜**（360° 环形圆柱诗壁 + 单字沿法线扑向镜头）、**狂飙泼彩**（15 股飞白干刷 + 手绘流光大圆圈）、**暗金翻碑**（黑金 3D 立体翻板 180° 弹性甩翻）、**星芒万花幕**（48 道丝绒流光羽翼射线 + 16 瓣星辉花冠）。内置 **60 组合防重复编舞矩阵** 与 **长短音时长感知演绎**，一首歌唱完绝不审美疲劳。
-- **v2.8「单字极效 · Glyph-FX 十绝」（10 套单字本体奇观）**：**笔锋流火**（Zhang-Suen 真逐笔骨架流火书写）、**居合斩字**（8 片斜切裂片 + 新月冰白刀芒）、**雷弧跃字**（10 段分形高压闪电击穿）、**碎晶聚字**（14 块无裂缝晶碎螺旋磁吸）、**炽焰燃字**（笔画内部熔岩鎏金烧透）、**千镜叠字**（7 层 Z 轴透视级联炸亮）、**幻影疾字**（主角词 2.3x 分级 + 6 层彩色残影）、**光栅织字**（14 条拉链光栅激光扫穿咬合）、**星尘铸字**（笔画轮廓星云磁吸铸字 + 跨句星河飞渡）、**狂草炸墨**（飞白游丝 + 豪迈砸墨金箔）。
-- **全模式自动搭配导演引擎 v2**：100% 覆盖 **全部 61 套一体舞台 + 全部 29 套双层混搭舞台 + 全部 8 套动态背景材质（共 90 套独立舞台）**，支持 **48 首滑窗去重**、跨曲风漫游与歌中防二次闪切。
-- **120fps 性能与暂停零耗电**：热路径全线零 `ctx.shadowBlur`、28% 毛笔笔锋安全边距防裁切、33 款歌词字体（含内置毛笔书法字体）、暂停瞬间 **0% GPU 彻底冻结**、轻薄本无独显自动性能治理与 100% 确定性透明通道视频导出。
-
-<table>
-  <tr>
-    <td align="center" width="33.3%">
-      <img src="docs/assets/readme/36-v29-monolith-atlas.png" alt="v2.9 狂潮十幕 · 巨构狂想" width="100%" />
-      <br />
-      <sub><b>v2.9 狂潮十幕 · 巨构狂想</b><br />90° 建筑迷宫互锁 · RGB 色散 · 测绘 HUD</sub>
-    </td>
-    <td align="center" width="33.3%">
-      <img src="docs/assets/readme/37-v29-split-shutter.png" alt="v2.9 狂潮十幕 · 裂幕分镜" width="100%" />
-      <br />
-      <sub><b>v2.9 狂潮十幕 · 裂幕分镜</b><br />倾斜刀线分镜 · 跨格单字双极反色劈裂</sub>
-    </td>
-    <td align="center" width="33.3%">
-      <img src="docs/assets/readme/38-v29-kaleidoscope-prism.png" alt="v2.9 狂潮十幕 · 星芒万花幕" width="100%" />
-      <br />
-      <sub><b>v2.9 狂潮十幕 · 星芒万花幕</b><br />48 道丝绒流光射线 · 16 瓣星辉花冠</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="33.3%">
-      <img src="docs/assets/readme/39-v28-katana-slice.png" alt="v2.8 单字极效 · 居合斩字" width="100%" />
-      <br />
-      <sub><b>v2.8 单字极效 · 居合斩字</b><br />单字 8 片斜切裂片 · 冰白双刀芒斜劈</sub>
-    </td>
-    <td align="center" width="33.3%">
-      <img src="docs/assets/readme/40-v28-molten-burn.png" alt="v2.8 单字极效 · 炽焰燃字" width="100%" />
-      <br />
-      <sub><b>v2.8 单字极效 · 炽焰燃字</b><br />笔画内部动态熔岩烧透 · 螺旋升腾火星</sub>
-    </td>
-    <td align="center" width="33.3%">
-      <img src="docs/assets/readme/41-v28-stardust-forge.png" alt="v2.8 单字极效 · 星尘铸字" width="100%" />
-      <br />
-      <sub><b>v2.8 单字极效 · 星尘铸字</b><br />轮廓星云磁吸坍缩铸字 · 跨句星河飞渡</sub>
-    </td>
-  </tr>
-</table>
-
----
-
-## ✨ 二、核心亮点全景
+## ✨ 一、产品全景与核心特性
 
 | 能力模块 | 核心特性 |
 | --- | --- |
-| **⏱️ True-Sync Engine v1.0** | 全平台 KRC / QRC / YRC / 汽水真逐字词库解码 + 跨源真逐字自动互补缓存 + 5ms 免 CORS 声学强制对齐 + 硬件级入耳声学时钟与 4 次击拍延迟校准，全模式单字严丝合缝对齐人声。 |
-| **🎨 61 套一体舞台 + 29×8 双层混搭** | 包含 **v2.9「狂潮十幕」**、**v2.8「单字极效」**、v2.6/v2.7 艺术电影排版、3D 粒子宇宙、29 套双层歌词层 × 8 套动态材质背景、33 款歌词字体与 **全模式自动搭配导演引擎 v2**（90 舞台 48 首防重滑窗）。 |
+| **🪟 Liquid Glass 4.0 界面** | 全局统一液态玻璃光学材质与动态封面取色；加宽底部播放栏支持实时拖拽定位；常用舞台控制收拢至单一「工具」弹出菜单，桌面与移动端横屏均支持自动隐藏进入纯画沉浸态。 |
+| **⏱️ True-Sync 逐字同步引擎** | 支持全平台 KRC / QRC / YRC / 汽水真逐字词库解码、跨源真逐字自动互补缓存、5ms 音素级声学强制对齐、硬件级入耳声学时钟（扣除 `outputLatency`）与 4 次击拍延迟校准，全模式单字严格对齐人声。 |
+| **🎬 61 套一体舞台 + 29×8 双层混搭** | 涵盖「狂潮十幕」奔放电影排版、「单字极效」单字本体奇观、艺术电影排版、3D 粒子宇宙，以及 29 套歌词编排层 × 8 套动态材质背景；内置 **全模式智能自动搭配导演引擎**（90 舞台 48 首防重滑窗）、33 款歌词字体与暂停 0% GPU 零耗电冻结。 |
 | **🎛️ AAE-2.1 旗舰声学引擎** | 6 级母带声学引擎 + 6 大自研音效（穹顶全景 / 监听参考 / 巨场影院 X / 脉冲母带 / 极夜监听 / 澎湃外放）；桌面/Web 采用 64-bit AudioWorklet（4× 真峰值 `-1.0 dBTP` 零削波），Android 采用原生 C++ WebAudio 硬件加速链；支持实时双频谱、等响度 A/B、6 设备补偿、AutoEQ、`.aurunefx` 与外置 Mod 预设。 |
 | **🎙️ AuruneVocalNet-v2 AI 分轨** | 内置 106K Int8 轻量化神经网络人声分离权重（RTX CUDA 离线训练，纯本地零下载运行），一键切换原曲 / KTV 消人声 / 纯人声 / 鼓贝斯扒谱，支持 ±6 半音保调变速。 |
-| **🧩 开放 Mod 框架 v2** | 全端通用 `.aurunemod` / `.melomod.json` 插件沙箱，支持 6 大类别 Mod、Liquid Glass 4.0 声明式 UI、权限审核弹窗、安全模式一键熔断与独立 `Aurune-Mod-SDK` 开发者套件（含 5 个官方示例 Mod）。 |
-| **🪟 Liquid Glass 4.0 界面** | 全局统一液态玻璃光学材质与动态封面取色；加宽底部播放栏支持实时拖拽定位；常用舞台控制收拢至单一「工具」弹出菜单，桌面与 Android 横屏均支持自动隐藏进入纯画沉浸态。 |
-| **📱 三端独立迭代与同步** | **Windows x64 (`Beta v3.1.0`)**、**Android arm64 (`Beta v2.1.0`)** 与 **Web / PWA (`Beta v3.1.0`)**；四端按平台独立维护 Ed25519 签名更新清单，支持文件级差异补丁与全量包自动兜底。 |
-| **🌐 多源聚合与立体音乐大脑** | 原生支持本地无损曲库、Navidrome / OpenSubsonic 私有 NAS 与个人账号音乐服务对接；支持 4 档在线音质、3D 立体唱片架、Bento 唱词海报墙、全局 `Ctrl+K` 拼音瞬搜与 AI 副驾 3.0。 |
-| **🛡️ 纵深安全加固与隐私合规** | 正式打包版 Ed25519 公钥防环境变量劫持、Web 静态目录 CWE-22 边界防护、外链凭据剥离、Android 本地流媒体常量时间令牌校验；开源天气接口 Open-Meteo、位置默认关闭、零捆绑 FFmpeg / mpv。 |
+| **🧩 开放 Mod 框架 v2** | 全端通用 `.aurunemod` / `.melomod.json` 插件沙箱，支持 6 大类别 Mod、Liquid Glass 4.0 声明式 UI、权限审核弹窗、安全模式一键熔断与独立 `Aurune-Mod-SDK` 开发者套件。 |
+| **🌐 多源聚合与立体音乐大脑** | 原生支持本地无损曲库、Navidrome / OpenSubsonic 私有 NAS 与主流在线音乐服务个人账号对接；内置 3D 立体唱片架、Bento 唱词海报墙、全局 `Ctrl+K` 拼音瞬搜、纯本地听歌年鉴、私密时间戳笔记与 AI 副驾 3.0。 |
+| **🛡️ 安全架构与隐私合规** | 全链路 Ed25519 签名更新与 SHA-256 校验（正式包禁止环境变量覆写公钥）、Web 静态服务边界防穿越、Android 本地流媒体常量时间令牌校验与隐私同意门禁；开源天气接口 Open-Meteo、定位默认关闭、零捆绑 FFmpeg / mpv。 |
 
 <table>
   <tr>
@@ -127,60 +71,61 @@
 
 ---
 
-## 🎛️ 三、AAE-2.1 旗舰声学引擎与 AuruneVocalNet-v2
+## 🎬 二、沉浸式电影舞台与 True-Sync 逐字引擎
 
-Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套开源 PyTorch **可微 DSP（DDSP）离线训练与标定套件**（[`tools/aurune-acoustic-trainer/`](./tools/aurune-acoustic-trainer/)）以及轻量化人声分离训练脚本（[`scripts/train-vocal-net.py`](./scripts/train-vocal-net.py)），每款预设均通过 8 项硬性心理声学与防削波数值门禁。
+### 2.1 True-Sync Engine：全模式单字音画对齐底座
+- **全平台真逐字词库 + 跨源自动互补**：完整支持酷狗 `KRC`、QQ `QRC`、网易云 `YRC`、汽水结构化逐字毫秒级解析；当本地无损、Navidrome NAS 或普通 LRC 曲目缺少逐字时间戳时，自动按标题、歌手与时长跨源检索真逐字并持久化缓存，二次播放秒开。
+- **5ms 音素级声学强制对齐**：桌面端通过后台服务免 CORS 流式降采样分析本地与在线无损音频，结合中置人声提纯、共振峰/声母高频谱通量与低频底鼓抑制门限，将整行 LRC 精准校准至单字级时间轴。
+- **硬件级入耳声学时钟 + 击拍校准**：实时扣除 `AudioContext.outputLatency` 与 DSP 链路群延迟，支持任意倍速无滞后外推；工具菜单提供 `±10ms / ±50ms / ±200ms` 偏移精调与 **4 次击拍延迟校准器**。
+- **全端统一驱动**：全部 2D/3D 电影舞台、双层混搭舞台、120fps 桌面悬浮歌词、全景黑胶歌词与透明通道视频导出均由同一字符级黄金时间轴驱动。
 
-| 旗舰音效 | 听感定位 | 核心声学架构 | 客观指标 |
-| --- | --- | --- | --- |
-| **Aurune 穹顶全景** | 7.1.4 环绕包裹 | 14ms 零梳状扩散穹顶 BRIR + Mid 人声前景锁中 / Side 伴奏宽声场 | Side `+4.14 dB` · Sub 单声道 `+1.000` · TP `-1.50 dBTP` |
-| **Aurune 监听参考** | 工作室参考干声 | 零混响染色的工作室参考曲线标定 + 压缩高频谐波重建 + ISO 226 等响度 | ΔLU `0.011` · Corr `+0.71` · TP `-1.49 dBTP` |
-| **Aurune 巨场影院 X** | 强瞬态影院冲击 | Sub + Mid 双频段瞬态重击 + 11ms 5.1 外部化早反射 | 强瞬态起音 · Side `+4.04 dB` · TP `-1.27 dBTP` |
-| **Aurune 脉冲母带** | 澎湃低音 + 通透解析 | 次低音基频谐波激励 + 甲类偶次胆机染色 + 高频空气感 + 自定义卷积 | 强低频下潜 + 空气解析 · TP `-1.44 dBTP` |
-| **Aurune 极夜监听** | 深夜暖调久听不累 | 精密 BS2B 双耳交叉馈送 + 高频疲劳带柔化 + 低音量等响度 | Side `-4.22 dB` · Corr `+0.88` · TP `-1.53 dBTP` |
-| **Aurune 澎湃外放** | 移动设备小喇叭增强 | 2/3/4 次缺失基频谐波合成 + 人声聚焦 + 多段防破音限幅 | 外放响亮清澈零破音 · TP `-1.50 dBTP` |
+### 2.2 61 套一体电影舞台 + 29×8 双层正交混搭
+- **「狂潮十幕 · Kinetic Unleashed」电影排版系列（10 套）**：巨构狂想（90° 建筑迷宫甩镜 + RGB 色散）、流金潮壁（斜贴海报墙 + 烫金撕边贴纸）、星图测绘（天文星盘 + 全屏追踪十字激光）、暴走巨屏（3 层 3.8x 霓虹滚屏幕带）、重锤诗塔（2D 刚体重力砸落二次弹跳）、裂幕分镜（斜切刀线跨格单字双极反色劈裂）、穹壁飞镜（360° 环形圆柱诗壁）、狂飙泼彩（15 股飞白干刷 + 手绘流光圆圈）、暗金翻碑（黑金 3D 金属翻板 180° 弹性甩翻）、星芒万花幕（48 道丝绒流光羽翼射线 + 16 瓣星辉花冠），内置 60 组合防重复编舞矩阵与长短音感知演绎。
+- **「单字极效 · Glyph-FX 十绝」单字奇观系列（10 套）**：笔锋流火（Zhang-Suen 真逐笔骨架流火书写）、居合斩字（8 片斜切裂片 + 冰白双刀芒）、雷弧跃字（10 段分形高压闪电击穿）、碎晶聚字（14 块晶碎螺旋磁吸）、炽焰燃字（笔画内部动态熔岩烧透）、千镜叠字（7 层 Z 轴透视级联炸亮）、幻影疾字（主副词分级 + 6 层彩色残影）、光栅织字（14 条拉链光栅激光扫穿咬合）、星尘铸字（轮廓星云磁吸铸字 + 跨句星河飞渡）、狂草炸墨（飞白游丝 + 豪迈砸墨金箔）。
+- **艺术影院、3D 粒子宇宙与双层正交混搭**：包含点阵穹廊、巨幕诗墙、光刻诗痕、测绘诗图、黑洞吸积盘、三体星轨、丝绸黑胶等数十套一体舞台，以及 **29 套原创歌词编排层 × 8 套动态材质背景**自由组合；支持视觉调参实验台、33 款内置/自定义歌词字体、`.meloscene` 场景导出与透明通道视频导出。
+- **全模式智能自动搭配与 120fps 性能治理**：自动搭配导演引擎 100% 覆盖全部 **90 套独立舞台**（48 首滑窗防重 + 曲风跨界漫游）；热路径零 `ctx.shadowBlur`，支持暂停瞬间 **0% GPU 彻底冻结** 与无独显轻薄本自适应性能档位。
 
 <table>
   <tr>
-    <td align="center" width="54%">
-      <img src="docs/assets/readme/32-acoustic-lab-aae2.png" alt="Aurune 声学实验室 · AAE-2 旗舰声学引擎" width="100%" />
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/36-v29-monolith-atlas.png" alt="巨构狂想电影排版舞台" width="100%" />
       <br />
-      <sub><b>Aurune 声学实验室 · AAE-2 控制台</b><br />6 大旗舰预设 + 外置 Mod 预设 · 0–150% 总强度 · 实时双频谱 / 相位 / 真峰值电表</sub>
+      <sub><b>巨构狂想</b><br />90° 建筑迷宫互锁 · RGB 色散 · 测绘 HUD</sub>
     </td>
-    <td align="center" width="46%">
-      <img src="docs/assets/readme/33-acoustic-lab-devices.png" alt="6 种输出设备补偿与开源 AutoEQ 参量导入" width="100%" />
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/37-v29-split-shutter.png" alt="裂幕分镜电影排版舞台" width="100%" />
       <br />
-      <sub><b>6 种输出设备补偿 & AutoEQ 参量导入</b><br />入耳 / 头戴 / 笔记本 / 手机 / 桌面音箱 / 车载一键校正</sub>
+      <sub><b>裂幕分镜</b><br />倾斜刀线分镜 · 跨格单字双极反色劈裂</sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/38-v29-kaleidoscope-prism.png" alt="星芒万花幕舞台" width="100%" />
+      <br />
+      <sub><b>星芒万花幕</b><br />48 道丝绒流光射线 · 16 瓣星辉花冠</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/39-v28-katana-slice.png" alt="居合斩字单字极效舞台" width="100%" />
+      <br />
+      <sub><b>居合斩字</b><br />单字 8 片斜切裂片 · 冰白双刀芒斜劈</sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/40-v28-molten-burn.png" alt="炽焰燃字单字极效舞台" width="100%" />
+      <br />
+      <sub><b>炽焰燃字</b><br />笔画内部动态熔岩烧透 · 螺旋升腾火星</sub>
+    </td>
+    <td align="center" width="33.3%">
+      <img src="docs/assets/readme/41-v28-stardust-forge.png" alt="星尘铸字单字极效舞台" width="100%" />
+      <br />
+      <sub><b>星尘铸字</b><br />轮廓星云磁吸坍缩铸字 · 跨句星河飞渡</sub>
     </td>
   </tr>
 </table>
 
----
-
-## 📱 四、Windows / Android / Web 三端全平台矩阵
-
-| 平台 | 当前版本 | 技术栈 | 专属原生亮点 |
-| --- | --- | --- | --- |
-| **Windows 10/11 (x64)** | **`Beta v3.1.0`** | Electron 45 + React 19 + SQLite WAL + `koffi` FFI | 64-bit Worklet AAE-2.1、True-Sync v1.0 免 CORS 强制对齐、AuruneVocalNet-v2 AI 分轨、原生动态歌词桌面壁纸（全屏游戏自动归零 GPU）、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选 mpv WASAPI Hi-Fi、全 6 类 Mod 沙箱、6.67 MB 差异热更新 |
-| **Android (arm64-v8a)** | **`Beta v2.1.0`** | Capacitor 8 + Kotlin 原生插件 + 原生 C++ WebAudio | 原生 C++ 硬件加速声学链、True-Sync v1.0 逐字同步、1.0x 匀速流畅播放、61 套一体舞台 + 29×8 双层混搭、33 款歌词字体、横屏自动隐藏 UI 沉浸模式、竖屏防超屏自适应、首次启动隐私保护门禁、常量时间本地媒体流鉴权、`direct`（全 6 类沙箱 Mod + 5.92 MB 增量 WebPatch）与 `store`（商店合规纯声明式 Mod）双渠道 |
-| **Web / PWA** | **`Beta v3.1.0`** | React 19 + IndexedDB + WebAudio + PWA | **[GitHub Pages 在线直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-2.1、61 套一体舞台 + 29×8 双层混搭与全 6 类 Mod 沙箱导入 |
-
-<table>
-  <tr>
-    <td align="center" width="32%">
-      <img src="docs/assets/readme/34-android-home.png" alt="Aurune Android 手机竖屏主页" width="100%" />
-      <br />
-      <sub><b>Android 手机端 · 星海主页</b><br />底部极简导航 · 位置隐私开关 · 唱片画廊</sub>
-    </td>
-    <td align="center" width="68%">
-      <img src="docs/assets/readme/35-android-stage.png" alt="Aurune Android 横屏影院舞台" width="100%" />
-      <br />
-      <sub><b>Android 平板 / 横屏影院舞台</b><br />原生 C++ 硬件加速 AAE-2.1 · 横屏自动隐藏沉浸模式 · True-Sync 真逐字</sub>
-    </td>
-  </tr>
-</table>
-
-### 经典舞台、音乐大脑、AI 副驾与桌面融合
+### 2.3 双层创意混搭、立体音乐大脑、AI 副驾与桌面融合
+- **沉浸听音与声景白噪**：HRTF 四轨雷达排座、5 套物理声学沉浸舱、4 套 Spatial IR 混响、5 层程序化白噪与 10 段参量 EQ。
+- **立体音乐大脑 & AI 副驾 3.0**：3D 立体唱片架、Bento 原位唱词海报墙、全局命令搜索（`Ctrl + K`，拼音首字母瞬搜）、4 档在线音质与全平台封面自动同步；内置离线中文声学规则引擎并兼容自定义大模型 API。
+- **时光年鉴、歌词海报与桌面融合**：纯本地 SQLite 听歌年鉴、静态空间歌词海报卡、带时间戳私密歌曲笔记、Windows 原生动态歌词桌面壁纸（全屏游戏自动归零 GPU）、OBS 开放网关与可选自托管 Merkle 云同步。
 
 <table>
   <tr>
@@ -221,11 +166,66 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套�
 
 ---
 
+## 🎛️ 三、AAE-2.1 旗舰声学引擎与 AuruneVocalNet-v2
+
+Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套开源 PyTorch **可微 DSP（DDSP）离线训练与标定套件**（[`tools/aurune-acoustic-trainer/`](./tools/aurune-acoustic-trainer/)）以及轻量化人声分离训练脚本（[`scripts/train-vocal-net.py`](./scripts/train-vocal-net.py)），每款预设均通过 8 项硬性心理声学与防削波数值门禁。
+
+| 旗舰音效 | 听感定位 | 核心声学架构 | 客观指标 |
+| --- | --- | --- | --- |
+| **Aurune 穹顶全景** | 7.1.4 环绕包裹 | 14ms 零梳状扩散穹顶 BRIR + Mid 人声前景锁中 / Side 伴奏宽声场 | Side `+4.14 dB` · Sub 单声道 `+1.000` · TP `-1.50 dBTP` |
+| **Aurune 监听参考** | 工作室参考干声 | 零混响染色的工作室参考曲线标定 + 压缩高频谐波重建 + ISO 226 等响度 | ΔLU `0.011` · Corr `+0.71` · TP `-1.49 dBTP` |
+| **Aurune 巨场影院 X** | 强瞬态影院冲击 | Sub + Mid 双频段瞬态重击 + 11ms 5.1 外部化早反射 | 强瞬态起音 · Side `+4.04 dB` · TP `-1.27 dBTP` |
+| **Aurune 脉冲母带** | 澎湃低音 + 通透解析 | 次低音基频谐波激励 + 甲类偶次胆机染色 + 高频空气感 + 自定义卷积 | 强低频下潜 + 空气解析 · TP `-1.44 dBTP` |
+| **Aurune 极夜监听** | 深夜暖调久听不累 | 精密 BS2B 双耳交叉馈送 + 高频疲劳带柔化 + 低音量等响度 | Side `-4.22 dB` · Corr `+0.88` · TP `-1.53 dBTP` |
+| **Aurune 澎湃外放** | 移动设备小喇叭增强 | 2/3/4 次缺失基频谐波合成 + 人声聚焦 + 多段防破音限幅 | 外放响亮清澈零破音 · TP `-1.50 dBTP` |
+
+<table>
+  <tr>
+    <td align="center" width="54%">
+      <img src="docs/assets/readme/32-acoustic-lab-aae2.png" alt="Aurune 声学实验室 · AAE-2 旗舰声学引擎" width="100%" />
+      <br />
+      <sub><b>Aurune 声学实验室 · AAE-2 控制台</b><br />6 大旗舰预设 + 外置 Mod 预设 · 0–150% 总强度 · 实时双频谱 / 相位 / 真峰值电表</sub>
+    </td>
+    <td align="center" width="46%">
+      <img src="docs/assets/readme/33-acoustic-lab-devices.png" alt="6 种输出设备补偿与开源 AutoEQ 参量导入" width="100%" />
+      <br />
+      <sub><b>6 种输出设备补偿 & AutoEQ 参量导入</b><br />入耳 / 头戴 / 笔记本 / 手机 / 桌面音箱 / 车载一键校正</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 📱 四、Windows / Android / Web 三端全平台矩阵
+
+| 平台 | 当前版本 | 技术栈 | 专属原生能力 |
+| --- | --- | --- | --- |
+| **Windows 10/11 (x64)** | **`Beta v3.1.0`** | Electron 45 + React 19 + SQLite WAL + `koffi` FFI | 64-bit Worklet AAE-2.1、True-Sync 免 CORS 声学对齐、AuruneVocalNet-v2 AI 分轨、原生动态歌词桌面壁纸（全屏游戏自动归零 GPU）、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选 mpv WASAPI Hi-Fi、全 6 类 Mod 沙箱、文件级差异热更新 |
+| **Android (arm64-v8a)** | **`Beta v2.1.0`** | Capacitor 8 + Kotlin 原生插件 + 原生 C++ WebAudio | 原生 C++ 硬件加速声学链、True-Sync 逐字同步、61 套一体舞台 + 29×8 双层混搭、33 款歌词字体、横屏自动隐藏 UI 沉浸模式、竖屏防超屏自适应、系统媒体通知与悬浮歌词、隐私同意门禁、常量时间本地媒体流鉴权、`direct`（全 6 类 Mod + 增量 WebPatch）与 `store`（商店合规纯声明式 Mod）双渠道 |
+| **Web / PWA** | **`Beta v3.1.0`** | React 19 + IndexedDB + WebAudio + PWA | **[GitHub Pages 在线直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-2.1、61 套一体舞台 + 29×8 双层混搭与全 6 类 Mod 沙箱导入 |
+
+<table>
+  <tr>
+    <td align="center" width="32%">
+      <img src="docs/assets/readme/34-android-home.png" alt="Aurune Android 手机竖屏主页" width="100%" />
+      <br />
+      <sub><b>Android 手机端 · 星海主页</b><br />底部极简导航 · 位置隐私开关 · 唱片画廊</sub>
+    </td>
+    <td align="center" width="68%">
+      <img src="docs/assets/readme/35-android-stage.png" alt="Aurune Android 横屏影院舞台" width="100%" />
+      <br />
+      <sub><b>Android 平板 / 横屏影院舞台</b><br />原生 C++ 硬件加速 AAE-2.1 · 横屏自动隐藏沉浸模式 · True-Sync 真逐字</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## 🧩 五、Aurune Mod Framework v2 & 开发者生态
 
 > **写给第三方开发者与插件作者**：Aurune 内置 **Aurune Mod Framework v2（`schemaVersion: 2`）**，并在仓库根目录提供零依赖独立开发者套件 **[`Aurune-Mod-SDK/`](./Aurune-Mod-SDK/)**（MIT 协议）。5 分钟即可开发出 **Windows / Web / Android 全端通用、原生契合 Liquid Glass 4.0 界面** 的全类别 Mod。
 
-### 5.1 兼容全部 6 大类别 Mod（单文件 `.melomod.json` + 标准归档 `.aurunemod`）
+### 5.1 支持 6 大类别 Mod（单文件 `.melomod.json` + 标准归档 `.aurunemod`）
 
 | Mod 类别 (`categories`) | 能力说明 | UI 与宿主自动融合方式 |
 | --- | --- | --- |
@@ -240,7 +240,7 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套�
 - **7 大标准插槽（`AuruneModSlotId`）**：`home.widget`、`player.tools`、`track.context_menu`、`nav.page`、`lyric.tab`、`settings.section`、`stage.canvas`；提供 15 种声明式原语（`ui.*`）与 `settingsSchema` 自动配置表单。
 - **Web Worker 强隔离 + 纵深防线**：禁用直接网络/存储 API、零 DOM/Node.js/凭据接触；导入前强制两步权限审核弹窗；HTTPS 精确域名白名单防 SSRF、滑动窗口限流（RPC ≤ 80/s）、5 秒超时看门狗、3 次异常熔断与一键「安全模式」；Android `store` 渠道自动收敛为纯声明式 Mod。
 
-### 5.3 5 分钟快速开发与 5 个官方示例 Mod
+### 5.3 快速上手与 5 个官方示例 Mod
 
 ```bash
 cd Aurune-Mod-SDK
@@ -269,10 +269,10 @@ node bin/aurune-mod.mjs pack ./my-first-widget -o ./my-first-widget.aurunemod
 
 | 平台 | 分发形态 | 文件名 | 说明 |
 | --- | --- | --- | --- |
-| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.1.0.exe` | 126.75 MB · 白名单安全卸载，支持应用内 **6.67 MB 文件级差异热更新**（老版 `v2.6.0` 可直接热升级） |
+| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.1.0.exe` | 126.75 MB · 白名单安全卸载，支持应用内文件级差异热更新（`app-patch`） |
 | **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.1.0-Windows-Portable.zip` | 158.34 MB · 解压即用，目录可写时支持应用内差异热更新 |
 | **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.1.0-Portable.exe` | 115.78 MB · 单文件随身携带，支持应用内全量原子升级 |
-| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.1.0-direct-arm64-v8a.apk` | 9.61 MB · 完整支持全 6 类沙箱 Mod 与 **5.92 MB 应用内增量 WebPatch 热更新** |
+| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.1.0-direct-arm64-v8a.apk` | 9.61 MB · 完整支持全 6 类沙箱 Mod 与应用内增量 WebPatch 热更新 |
 | **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.1.0-store-arm64-v8a.apk` | 9.61 MB · 编译期剔除 APK 自安装权限，收敛为纯声明式 Mod |
 
 > **零信任更新保障**：所有平台的更新清单均须通过客户端内置 **Ed25519 公钥** 验签（正式打包态禁止环境变量覆写公钥），所有下载包执行全文件流式 **SHA-256** 校验，且严格遵循四端独立发版机制。
