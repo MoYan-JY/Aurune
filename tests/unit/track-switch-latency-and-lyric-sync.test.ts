@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ParsedLyrics } from '@meloharbor/shared';
 import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock';
@@ -241,5 +241,113 @@ describe('Track-Switch Zero-Stall & Lyric Sync Integrity', () => {
       const src = readRepoFile(rel);
       expect(src, `${rel} paused signature must observe lyrics hydration`).toContain('lyrics?.lines.length ?? 0');
     }
+  });
+
+  it('AudioCraftEngine pause fade-out reaches exact 0.0 silence without Watchdog gain-snap stutter and uses +0.2s extended fade durations', async () => {
+    const engineMod = await import('../../apps/renderer/src/audio/AudioCraftEngine');
+    expect(engineMod.PLAY_FADE_IN_SEC).toBeCloseTo(0.48, 3);
+    expect(engineMod.PAUSE_FADE_OUT_SEC).toBeCloseTo(0.46, 3);
+    expect(engineMod.TRACK_START_FADE_IN_SEC).toBeCloseTo(0.34, 3);
+    expect(engineMod.PAUSE_AUDIO_STOP_DELAY_MS).toBeGreaterThanOrEqual(Math.round(engineMod.PAUSE_FADE_OUT_SEC * 1000) + 25);
+
+    const engineSrc = readRepoFile('apps/renderer/src/audio/AudioCraftEngine.ts');
+    // 1. rAF tick MUST treat pausingFadeOut as not-playing so Watchdog never snaps gain back to 1.0 mid-fade-out
+    expect(engineSrc).toContain('const isPlayingNow = !deck.audio.paused && !deck.audio.ended && !this.pausingFadeOut;');
+    expect(engineSrc).toContain('wallNow - this.lastPlayStartWallMs > 1200');
+    // 2. Fade-out ramps cleanly down to exact 0.0 digital silence before deck.audio.pause() executes
+    expect(engineSrc).toContain('g.linearRampToValueAtTime(0.0, now + dur);');
+    expect(engineSrc).toContain('this.playPauseFadeGain.gain.setValueAtTime(0.0, endNow);');
+    // 3. PlaybackClock stays frozen during pausingFadeOut instead of creeping forward
+    expect(engineSrc).toContain('if (!this.pausingFadeOut) {');
+    // 4. Stale play() promise resolution cannot clobber a newer pause() sequence
+    expect(engineSrc).toContain('if (this.playPauseFadeSeq !== mySeq) return false;');
+  });
+
+  it('Custom background never occludes any of the 47 stage mode components and repaints immediately even when paused', () => {
+    const backdropSrc = readRepoFile('apps/renderer/src/stage/StageBackdrop.tsx');
+    expect(backdropSrc).toContain('data-testid="custom-backdrop-layer"');
+    expect(backdropSrc).toContain('data-testid="stage-host-layer"');
+    expect(backdropSrc).toContain('zIndex: 0');
+    expect(backdropSrc).toContain('zIndex: 4');
+
+    const walkTsx = (dir: string): string[] => {
+      const out: string[] = [];
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...walkTsx(full));
+        else if (entry.name.endsWith('.tsx')) out.push(full);
+      }
+      return out;
+    };
+    const modeFiles = walkTsx(join(REPO_ROOT, 'apps', 'renderer', 'src', 'stage', 'modes'));
+    expect(modeFiles.length).toBeGreaterThanOrEqual(47);
+    for (const file of modeFiles) {
+      const src = readFileSync(file, 'utf8');
+      expect(
+        /position:\s*['"](absolute|relative|fixed)['"]/.test(src),
+        `${basename(file)} must declare explicit CSS position so custom-backdrop-layer never covers it`
+      ).toBe(true);
+    }
+
+    const sharedCinema = readRepoFile('apps/renderer/src/stage/modes/cinema/cinemaStageShared.ts');
+    expect(sharedCinema).toContain('${st.settings.visual.scene}|${st.settings.visual.backdropType}|${st.settings.visual.backdropPath ? 1 : 0}');
+
+    const spatial3d = readRepoFile('apps/renderer/src/stage/SpatialParticleUniverse.tsx');
+    expect(spatial3d).toContain('blackholeUniforms.uTransparentBg.value = isTransBg ? 1 : 0;');
+    expect(spatial3d).toContain('${curProps.transparentBg ? 1 : 0}');
+
+    const riso = readRepoFile('apps/renderer/src/stage/modes/cinema/RisographZineMode.tsx');
+    expect(riso).toContain("const inkCol = p.transparentBg ? '#f7f6f2'");
+
+    const chroma = readRepoFile('apps/renderer/src/stage/modes/cinema/ChromaConstructMode.tsx');
+    expect(chroma).toContain("ctx.globalCompositeOperation = p.transparentBg ? 'source-over' : 'difference';");
+  });
+
+  it('Windows wallpaper tray show-window fix, audio output interface selector, and default close-to-tray behavior are wired end-to-end', async () => {
+    const shared = await import('@meloharbor/shared');
+    // 1. Default desktop close behavior = minimize to tray; default audio output = system default
+    expect(shared.DEFAULT_DESKTOP_SETTINGS.closeToTray).toBe(true);
+    expect(shared.DEFAULT_DESKTOP_SETTINGS.closeBehavior).toBe('tray');
+    expect(shared.DEFAULT_AUDIO_SETTINGS.outputDeviceId).toBe('default');
+
+    // 1b. Legacy pre-3.2 SQLite settings with `closeToTray: false` (no explicit `closeBehavior`) cleanly migrate to tray default,
+    //     while explicit user choice `closeBehavior: 'quit'` persists as direct quit!
+    const { LibraryDatabase } = await import('@meloharbor/library');
+    const db = new LibraryDatabase(':memory:');
+    db.setKv('settings', { desktop: { closeToTray: false } });
+    const migrated = db.getSettings();
+    expect(migrated.desktop.closeBehavior).toBe('tray');
+    expect(migrated.desktop.closeToTray).toBe(true);
+    const explicitQuit = db.updateSettings({ desktop: { ...migrated.desktop, closeToTray: false, closeBehavior: 'quit' } });
+    expect(explicitQuit.desktop.closeBehavior).toBe('quit');
+    expect(explicitQuit.desktop.closeToTray).toBe(false);
+    expect(db.getSettings().desktop.closeBehavior).toBe('quit');
+    db.close();
+
+    // 2. Tray "显示 Aurune 主窗口" detaches active Windows wallpaper mode & commits Win32 top-level style
+    const mainSrc = readRepoFile('apps/desktop/src/main.ts');
+    expect(mainSrc).toContain('let closeToTrayEnabled = true;');
+    expect(mainSrc).toContain('if (wallpaperCtrl?.getStatus().active)');
+    expect(mainSrc).toContain('wallpaperCtrl.disable(mainWindow)');
+    expect(mainSrc).toContain('mainWindow.moveTop();');
+
+    const wpSrc = readRepoFile('apps/desktop/src/wallpaper-mode.ts');
+    expect(wpSrc).toContain('SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW');
+    expect(wpSrc).toContain('targetWin.moveTop();');
+
+    // 3. Settings UI provides deduplicated audio output selector + refresh + explicit close-behavior options
+    const panelSrc = readRepoFile('apps/renderer/src/components/ScenePanel.tsx');
+    expect(panelSrc).toContain('data-testid="audio-output-device-select"');
+    expect(panelSrc).toContain('跟随系统默认（自动切换）');
+    expect(panelSrc).toContain('data-testid="refresh-audio-devices-btn"');
+    expect(panelSrc).toContain("addEventListener?.('devicechange'");
+    expect(panelSrc).toContain('data-testid="close-behavior-selector"');
+    expect(panelSrc).toContain('data-testid="close-behavior-tray"');
+    expect(panelSrc).toContain('data-testid="close-behavior-quit"');
+
+    // 4. AudioCraftEngine switches cleanly both to specific sink IDs and back to 'default'
+    const engineSrc = readRepoFile('apps/renderer/src/audio/AudioCraftEngine.ts');
+    expect(engineSrc).toContain("const nextDevice = next.outputDeviceId || 'default';");
+    expect(engineSrc).toContain("const targetId = !deviceId || deviceId === 'default' ? 'default' : deviceId;");
   });
 });

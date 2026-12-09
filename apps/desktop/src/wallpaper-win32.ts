@@ -69,10 +69,13 @@ export const WS_THICKFRAME = 0x00040000n;
 export const WS_EX_TOOLWINDOW = 0x00000080n;
 export const WS_EX_APPWINDOW = 0x00040000n;
 export const WS_EX_NOACTIVATE = 0x08000000n;
+export const SWP_NOSIZE = 0x0001;
+export const SWP_NOMOVE = 0x0002;
 export const SWP_NOZORDER = 0x0004;
 export const SWP_NOACTIVATE = 0x0010;
 export const SWP_FRAMECHANGED = 0x0020;
 export const SWP_SHOWWINDOW = 0x0040;
+export const HWND_TOP = 0n;
 export const HWND_BOTTOM = 1n;
 export const WM_SPAWN_WORKER = 0x052c;
 

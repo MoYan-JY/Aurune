@@ -621,34 +621,43 @@ export class LibraryDatabase {
           ...(audioStored.masterFx ?? {}),
         },
       },
-      desktop: {
-        ...DEFAULT_APP_SETTINGS.desktop,
-        ...(stored.desktop ?? {}),
-        wallpaper: {
-          ...DEFAULT_APP_SETTINGS.desktop.wallpaper!,
-          ...(stored.desktop?.wallpaper ?? {}),
-        },
-        stageGateway: {
-          ...DEFAULT_APP_SETTINGS.desktop.stageGateway!,
-          ...(stored.desktop?.stageGateway ?? {}),
-        },
-        lattice: {
-          ...DEFAULT_APP_SETTINGS.desktop.lattice!,
-          ...(stored.desktop?.lattice ?? {}),
-        },
-        onboardingSeen: {
-          ...(DEFAULT_APP_SETTINGS.desktop.onboardingSeen ?? {}),
-          ...(stored.desktop?.onboardingSeen ?? {}),
-        },
-        sync: {
-          ...DEFAULT_APP_SETTINGS.desktop.sync!,
-          ...(stored.desktop?.sync ?? {}),
-        },
-        updater: {
-          ...DEFAULT_APP_SETTINGS.desktop.updater!,
-          ...(stored.desktop?.updater ?? {}),
-        },
-      },
+      desktop: (() => {
+        const storedDesktop = stored.desktop ?? ({} as Partial<AppSettings['desktop']>);
+        // Legacy pre-3.2 databases stored `closeToTray: false` with no explicit `closeBehavior`;
+        // default them cleanly to minimize-to-tray (`'tray'`) unless the user explicitly selects `'quit'`.
+        const resolvedCloseBehavior: 'tray' | 'quit' =
+          storedDesktop.closeBehavior === 'quit' ? 'quit' : 'tray';
+        return {
+          ...DEFAULT_APP_SETTINGS.desktop,
+          ...storedDesktop,
+          closeBehavior: resolvedCloseBehavior,
+          closeToTray: resolvedCloseBehavior === 'tray',
+          wallpaper: {
+            ...DEFAULT_APP_SETTINGS.desktop.wallpaper!,
+            ...(storedDesktop.wallpaper ?? {}),
+          },
+          stageGateway: {
+            ...DEFAULT_APP_SETTINGS.desktop.stageGateway!,
+            ...(storedDesktop.stageGateway ?? {}),
+          },
+          lattice: {
+            ...DEFAULT_APP_SETTINGS.desktop.lattice!,
+            ...(storedDesktop.lattice ?? {}),
+          },
+          onboardingSeen: {
+            ...(DEFAULT_APP_SETTINGS.desktop.onboardingSeen ?? {}),
+            ...(storedDesktop.onboardingSeen ?? {}),
+          },
+          sync: {
+            ...DEFAULT_APP_SETTINGS.desktop.sync!,
+            ...(storedDesktop.sync ?? {}),
+          },
+          updater: {
+            ...DEFAULT_APP_SETTINGS.desktop.updater!,
+            ...(storedDesktop.updater ?? {}),
+          },
+        };
+      })(),
       ai: { ...DEFAULT_APP_SETTINGS.ai, ...(stored.ai ?? {}) },
       playback: { ...DEFAULT_APP_SETTINGS.playback, ...(stored.playback ?? {}) },
       profile: {
@@ -693,34 +702,48 @@ export class LibraryDatabase {
           ...(audioPatch.masterFx ?? {}),
         },
       },
-      desktop: {
-        ...current.desktop,
-        ...desktopPatch,
-        wallpaper: {
-          ...current.desktop.wallpaper!,
-          ...(desktopPatch.wallpaper ?? {}),
-        },
-        stageGateway: {
-          ...current.desktop.stageGateway!,
-          ...(desktopPatch.stageGateway ?? {}),
-        },
-        lattice: {
-          ...current.desktop.lattice!,
-          ...(desktopPatch.lattice ?? {}),
-        },
-        onboardingSeen: {
-          ...(current.desktop.onboardingSeen ?? {}),
-          ...(desktopPatch.onboardingSeen ?? {}),
-        },
-        sync: {
-          ...current.desktop.sync!,
-          ...(desktopPatch.sync ?? {}),
-        },
-        updater: {
-          ...current.desktop.updater!,
-          ...(desktopPatch.updater ?? {}),
-        },
-      },
+      desktop: (() => {
+        const nextCloseBehavior: 'tray' | 'quit' =
+          desktopPatch.closeBehavior !== undefined
+            ? desktopPatch.closeBehavior
+            : desktopPatch.closeToTray !== undefined
+              ? desktopPatch.closeToTray
+                ? 'tray'
+                : 'quit'
+              : current.desktop.closeBehavior === 'quit'
+                ? 'quit'
+                : 'tray';
+        return {
+          ...current.desktop,
+          ...desktopPatch,
+          closeBehavior: nextCloseBehavior,
+          closeToTray: nextCloseBehavior === 'tray',
+          wallpaper: {
+            ...current.desktop.wallpaper!,
+            ...(desktopPatch.wallpaper ?? {}),
+          },
+          stageGateway: {
+            ...current.desktop.stageGateway!,
+            ...(desktopPatch.stageGateway ?? {}),
+          },
+          lattice: {
+            ...current.desktop.lattice!,
+            ...(desktopPatch.lattice ?? {}),
+          },
+          onboardingSeen: {
+            ...(current.desktop.onboardingSeen ?? {}),
+            ...(desktopPatch.onboardingSeen ?? {}),
+          },
+          sync: {
+            ...current.desktop.sync!,
+            ...(desktopPatch.sync ?? {}),
+          },
+          updater: {
+            ...current.desktop.updater!,
+            ...(desktopPatch.updater ?? {}),
+          },
+        };
+      })(),
       ai: { ...current.ai, ...(patch.ai ?? {}) },
       playback: { ...current.playback, ...(patch.playback ?? {}) },
       profile: {

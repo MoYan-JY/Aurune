@@ -304,7 +304,7 @@ let taskbarTopTimer: ReturnType<typeof setInterval> | null = null;
 let lyricsWindow: BrowserWindow | null = null;
 let isQuitting = false;
 let quitShutdownDone = false;
-let closeToTrayEnabled = false;
+let closeToTrayEnabled = true;
 let desktopLyricsLocked = true;
 let crashRecoveryCount = 0;
 let windowMinimized = false;
@@ -1638,8 +1638,11 @@ function registerIpcHandlers(): void {
     if (patch.desktop?.globalHotkeysEnabled !== undefined) {
       nativeCtrl?.registerGlobalHotkeys(updated.desktop.globalHotkeysEnabled);
     }
-    if (patch.desktop?.closeToTray !== undefined) {
-      closeToTrayEnabled = Boolean(updated.desktop.closeToTray);
+    if (patch.desktop?.closeBehavior !== undefined || patch.desktop?.closeToTray !== undefined) {
+      closeToTrayEnabled =
+        updated.desktop.closeBehavior !== undefined
+          ? updated.desktop.closeBehavior === 'tray'
+          : Boolean(updated.desktop.closeToTray);
     }
     return updated;
   });
@@ -2697,8 +2700,22 @@ function showAndFocusMainWindow(): void {
     }
     return;
   }
+  // If Windows Dynamic Desktop Wallpaper mode is active, mainWindow is currently a WS_CHILDWINDOW
+  // parented inside WorkerW behind desktop icons (WS_EX_NOACTIVATE + skipTaskbar=true).
+  // Detach from WorkerW first so clicking "显示 Aurune 主窗口" in the tray reliably restores & surfaces it!
+  if (wallpaperCtrl?.getStatus().active) {
+    const st = wallpaperCtrl.disable(mainWindow);
+    nativeCtrl?.setWallpaperActiveState(st.active);
+  }
+  mainWindow.setSkipTaskbar(false);
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
+  mainWindow.moveTop();
+  if (process.platform === 'win32') {
+    // Brief topmost pulse ensures Explorer's tray context menu cannot steal foreground Z-order on Windows
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.setAlwaysOnTop(false);
+  }
   mainWindow.focus();
   windowMinimized = false;
   broadcastToMain('window:state', {
@@ -3238,7 +3255,7 @@ app.whenReady().then(async () => {
   }
 
   const settings = await callCore<AppSettings>('settings:get');
-  closeToTrayEnabled = Boolean(settings.desktop.closeToTray);
+  closeToTrayEnabled = settings.desktop.closeBehavior !== 'quit';
   nativeCtrl.registerGlobalHotkeys(settings.desktop.globalHotkeysEnabled);
   desktopLyricsLocked = settings.desktop.desktopLyricsLocked;
   if (macNativeCtrl && settings.desktop.macMenuBarLyricsMode) {

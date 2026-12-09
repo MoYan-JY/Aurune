@@ -1553,6 +1553,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       const mot = rawMot * speedScale * weatherSpeedBoost * (1 + chorusEnergy * 0.34);
 
       renderer.setClearColor(0x000000, isTransBg ? 0 : 1);
+      bgPoints.visible = !isTransBg;
+      blackholeUniforms.uTransparentBg.value = isTransBg ? 1 : 0;
+      if (isTransBg) {
+        if (scene.fog) scene.fog = null;
+      } else if (!scene.fog) {
+        scene.fog = new THREE.FogExp2(0x000000, 0.018);
+      }
 
       const storeState = usePlayerStore.getState();
       const curTitle = customTrack?.title || storeState.currentTrack?.title || 'Aurune';
@@ -2747,7 +2754,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         : '';
       const vpW = container.clientWidth || window.innerWidth;
       const vpH = container.clientHeight || window.innerHeight;
-      return `${stNow.currentTrack?.trackId ?? ''}|${Math.round((stNow.positionSec || 0) * 20)}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${revNow}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${curProps.preset}|${curProps.coverImageUrl}|${propsRef.current.themeAccent}|${curProps.showLyricsIn3D ? 1 : 0}|${curProps.particlesEnabled ? 1 : 0}|${pointerInteractionRev}|${draggingKey}|${vpW}x${vpH}`;
+      return `${stNow.currentTrack?.trackId ?? ''}|${Math.round((stNow.positionSec || 0) * 20)}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${revNow}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${curProps.preset}|${curProps.coverImageUrl}|${propsRef.current.themeAccent}|${curProps.showLyricsIn3D ? 1 : 0}|${curProps.particlesEnabled ? 1 : 0}|${curProps.transparentBg ? 1 : 0}|${pointerInteractionRev}|${draggingKey}|${vpW}x${vpH}`;
     };
 
     const animate = (now: number) => {

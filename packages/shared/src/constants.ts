@@ -28,8 +28,8 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v3.1.0';
-export const APP_SEMVER = '3.1.0-beta.0';
+export const APP_VERSION = 'Beta v3.2.0';
+export const APP_SEMVER = '3.2.0-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
 export const ANDROID_APP_VERSION = 'Beta v2.1.0';
@@ -811,7 +811,8 @@ export const DEFAULT_PROFILE_SETTINGS: UserProfileSettings = {
 };
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
-  closeToTray: false,
+  closeToTray: true,
+  closeBehavior: 'tray',
   globalHotkeysEnabled: true,
   desktopLyricsEnabled: false,
   desktopLyricsLocked: true,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Cloud,
   Copy,
@@ -239,6 +239,7 @@ export const ScenePanel: React.FC = () => {
   const [customTimerMinutes, setCustomTimerMinutes] = useState('45');
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [audioDevices, setAudioDevices] = useState<MediaDeviceInfo[]>([]);
+  const [defaultAudioDeviceLabel, setDefaultAudioDeviceLabel] = useState('');
   const [aiApiKeyInput, setAiApiKeyInput] = useState('');
   const [aiBaseUrl, setAiBaseUrl] = useState(settings.ai.baseUrl);
   const [aiModel, setAiModel] = useState(settings.ai.model);
@@ -260,6 +261,34 @@ export const ScenePanel: React.FC = () => {
   const aiGlowTimerRef = useRef<number | null>(null);
   const [highlightAiConfig, setHighlightAiConfig] = useState(false);
 
+  const refreshAudioOutputDevices = useCallback(async (showFeedback = false) => {
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    if (!md || typeof md.enumerateDevices !== 'function') return;
+    try {
+      const devs = await md.enumerateDevices();
+      const defaultEntry = devs.find((d) => d.kind === 'audiooutput' && d.deviceId === 'default');
+      const cleanedDefaultLabel = (defaultEntry?.label || '')
+        .replace(/^Default\s*-\s*/i, '')
+        .replace(/^默认\s*-\s*/i, '')
+        .trim();
+      setDefaultAudioDeviceLabel(cleanedDefaultLabel);
+      const seen = new Set<string>();
+      const cleaned = devs.filter((d) => {
+        if (d.kind !== 'audiooutput') return false;
+        if (!d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') return false;
+        if (seen.has(d.deviceId)) return false;
+        seen.add(d.deviceId);
+        return true;
+      });
+      setAudioDevices(cleaned);
+      if (showFeedback) {
+        pushToast(`已刷新音频输出接口（共检测到 ${cleaned.length} 个可用输出设备）`, 'info');
+      }
+    } catch {
+      // ignore permission/enumeration errors
+    }
+  }, [pushToast]);
+
   useEffect(() => {
     if (!open) return;
     setAiBaseUrl(settings.ai.baseUrl);
@@ -270,11 +299,7 @@ export const ScenePanel: React.FC = () => {
     void refreshStageGateway();
     void refreshSyncStatus();
     void refreshMeloMods();
-    if (navigator.mediaDevices?.enumerateDevices) {
-      void navigator.mediaDevices.enumerateDevices().then((devs) => {
-        setAudioDevices(devs.filter((d) => d.kind === 'audiooutput'));
-      });
-    }
+    void refreshAudioOutputDevices(false);
     void refreshAnalysisStatus();
     void window.meloharbor
       .getGpuAcceleration()
@@ -283,7 +308,15 @@ export const ScenePanel: React.FC = () => {
         setGpuAdapter(r.adapter);
       })
       .catch(() => {});
-  }, [open, settings.ai.baseUrl, settings.ai.model, settings.desktop.updater, refreshAnalysisStatus]);
+    const md = typeof navigator !== 'undefined' ? navigator.mediaDevices : undefined;
+    const onDeviceChange = () => {
+      void refreshAudioOutputDevices(false);
+    };
+    md?.addEventListener?.('devicechange', onDeviceChange);
+    return () => {
+      md?.removeEventListener?.('devicechange', onDeviceChange);
+    };
+  }, [open, settings.ai.baseUrl, settings.ai.model, settings.desktop.updater, refreshAnalysisStatus, refreshAudioOutputDevices]);
 
   useEffect(() => {
     return () => {
@@ -394,6 +427,7 @@ export const ScenePanel: React.FC = () => {
       scene: 'harbor',
       backdropType: kind,
       backdropPath: picked[0],
+      overlayParticlesOnCustom: true,
     });
     pushToast(kind === 'video' ? '已载入自定义静音循环视频背景' : '已切换自定义背景图片', 'success');
   };
@@ -1095,7 +1129,7 @@ export const ScenePanel: React.FC = () => {
                     <button
                       className="mh-btn mh-btn-ghost"
                       style={{ fontSize: 11.5, padding: '4px 10px', flexShrink: 0 }}
-                      onClick={() => void updateVisualSettings({ backdropPath: '', backdropType: 'builtin_video' })}
+                      onClick={() => void updateVisualSettings({ scene: 'startide', backdropPath: '' })}
                     >
                       恢复默认
                     </button>
@@ -2300,31 +2334,93 @@ export const ScenePanel: React.FC = () => {
                 />
               </label>
 
-              <div>
-                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 5 }}>
-                  <Volume2 size={12} style={{ verticalAlign: -1, marginRight: 4 }} />
-                  音频输出设备热切换
-                </div>
-                <select
-                  value={audio.outputDeviceId}
-                  onChange={(e) => void updateAudioSettings({ outputDeviceId: e.target.value })}
+              <div
+                data-testid="audio-output-device-card"
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 14,
+                  background: 'rgba(255, 255, 255, 0.045)',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                }}
+              >
+                <div
                   style={{
-                    width: '100%',
-                    padding: '7px 10px',
-                    borderRadius: 10,
-                    background: 'rgba(24,24,26,0.72)',
-                    color: '#f5f5f7',
-                    border: '1px solid rgba(255,255,255,0.16)',
-                    fontSize: 12,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    marginBottom: 6,
                   }}
                 >
-                  <option value="default">系统默认音频设备</option>
-                  {audioDevices.map((d) => (
-                    <option key={d.deviceId} value={d.deviceId}>
-                      {d.label || `音频设备 (${d.deviceId.slice(0, 8)})`}
-                    </option>
-                  ))}
-                </select>
+                  <div>
+                    <div style={{ fontSize: 13, fontWeight: 600, color: '#f5f5f7', display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <Volume2 size={13} color="var(--mh-accent)" />
+                      音频输出接口
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--mh-mist)', marginTop: 2 }}>
+                      默认跟随系统当前音频输出，也可手动指定声卡 / 耳机 / USB DAC 热切换
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="refresh-audio-devices-btn"
+                    className="mh-btn mh-btn-ghost"
+                    style={{ fontSize: 11, padding: '4px 9px', flexShrink: 0 }}
+                    onClick={() => void refreshAudioOutputDevices(true)}
+                  >
+                    刷新设备
+                  </button>
+                </div>
+                {(() => {
+                  const activeSinkId = audio.outputDeviceId || 'default';
+                  const selectedExists =
+                    activeSinkId === 'default' || audioDevices.some((d) => d.deviceId === activeSinkId);
+                  return (
+                    <select
+                      data-testid="audio-output-device-select"
+                      value={activeSinkId}
+                      onChange={(e) => {
+                        const nextId = e.target.value || 'default';
+                        void updateAudioSettings({ outputDeviceId: nextId });
+                        const matched = audioDevices.find((d) => d.deviceId === nextId);
+                        const label =
+                          nextId === 'default'
+                            ? '跟随系统默认'
+                            : nextId === 'communications'
+                              ? matched?.label || '系统通信默认设备'
+                              : matched?.label || `音频接口 (${nextId.slice(0, 8)})`;
+                        pushToast(`已切换音频输出接口：${label}`, 'success');
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        borderRadius: 10,
+                        background: 'rgba(18, 18, 22, 0.86)',
+                        color: '#f5f5f7',
+                        border: '1px solid rgba(255, 255, 255, 0.16)',
+                        fontSize: 12.5,
+                      }}
+                    >
+                      <option value="default">
+                        {defaultAudioDeviceLabel
+                          ? `跟随系统默认（当前：${defaultAudioDeviceLabel}）`
+                          : '跟随系统默认（自动切换）'}
+                      </option>
+                      {!selectedExists && (
+                        <option value={activeSinkId}>
+                          已选接口（当前离线 · 自动回退系统默认）
+                        </option>
+                      )}
+                      {audioDevices.map((d) => (
+                        <option key={d.deviceId} value={d.deviceId}>
+                          {d.deviceId === 'communications'
+                            ? d.label || '系统通信默认设备'
+                            : d.label || `音频接口 (${d.deviceId.slice(0, 8)})`}
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })()}
               </div>
 
               <div>
@@ -2845,12 +2941,62 @@ export const ScenePanel: React.FC = () => {
 
                 {!isWebRuntime && !isAndroidRuntime && (
                   <>
-                    <SwitchRow
-                      title={capabilities.isMac ? '关闭窗口常驻顶部菜单栏' : '最小化到托盘'}
-                      desc={capabilities.isMac ? '点击红色关闭按钮时隐藏窗口并继续在后台播放' : '关闭主窗口时继续在后台播放'}
-                      on={capabilities.isMac ? true : desktop.closeToTray}
-                      onToggle={() => void updateDesktopSettings({ closeToTray: !desktop.closeToTray })}
-                    />
+                    {capabilities.isMac ? (
+                      <SwitchRow
+                        title="关闭窗口常驻顶部菜单栏"
+                        desc="点击红色关闭按钮时隐藏窗口并继续在后台播放"
+                        on={true}
+                        onToggle={() => void updateDesktopSettings({ closeToTray: true })}
+                      />
+                    ) : (
+                      <div
+                        data-testid="close-behavior-selector"
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 12,
+                          background: 'rgba(255, 255, 255, 0.04)',
+                          border: '1px solid rgba(255, 255, 255, 0.09)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: 8,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontSize: 12.5, fontWeight: 600, color: '#f5f5f7' }}>
+                            关闭主窗口时
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--mh-mist)', marginTop: 2 }}>
+                            默认退出到系统托盘继续后台播放，可在托盘右键菜单彻底退出
+                          </div>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                          <button
+                            type="button"
+                            data-testid="close-behavior-tray"
+                            className={`mh-btn ${(desktop.closeBehavior ? desktop.closeBehavior === 'tray' : desktop.closeToTray !== false) ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                            style={{ fontSize: 12, padding: '7px 10px' }}
+                            onClick={() => {
+                              void updateDesktopSettings({ closeToTray: true, closeBehavior: 'tray' });
+                              pushToast('关闭窗口将退出到系统托盘（后台继续播放）', 'info');
+                            }}
+                          >
+                            退出到托盘（默认）
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="close-behavior-quit"
+                            className={`mh-btn ${(desktop.closeBehavior ? desktop.closeBehavior === 'quit' : desktop.closeToTray === false) ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                            style={{ fontSize: 12, padding: '7px 10px' }}
+                            onClick={() => {
+                              void updateDesktopSettings({ closeToTray: false, closeBehavior: 'quit' });
+                              pushToast('关闭窗口将直接退出程序', 'info');
+                            }}
+                          >
+                            直接退出程序
+                          </button>
+                        </div>
+                      </div>
+                    )}
                     {capabilities.supportsLoginItem && (
                       <SwitchRow
                         title="开机自动启动（系统登录项）"

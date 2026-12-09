@@ -6,8 +6,11 @@ import {
   GWL_EXSTYLE,
   GWL_STYLE,
   HWND_BOTTOM,
+  HWND_TOP,
   SWP_FRAMECHANGED,
   SWP_NOACTIVATE,
+  SWP_NOMOVE,
+  SWP_NOSIZE,
   SWP_SHOWWINDOW,
   WS_CAPTION,
   WS_CHILDWINDOW,
@@ -411,6 +414,16 @@ export class WallpaperModeController {
         if (this.savedExStyle !== null) {
           this.port.setWindowLongPtr(this.selfHwnd, GWL_EXSTYLE, this.savedExStyle);
         }
+        // Commit restored top-level style & remove WS_CHILDWINDOW/WS_EX_NOACTIVATE before Electron shows the window
+        this.port.setWindowPos(
+          this.selfHwnd,
+          HWND_TOP,
+          0,
+          0,
+          0,
+          0,
+          SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
+        );
         if (oldWorker !== 0n) {
           this.port.invalidateDesktop(oldWorker);
         }
@@ -423,11 +436,17 @@ export class WallpaperModeController {
     }
 
     if (targetWin && !targetWin.isDestroyed()) {
+      if (targetWin.isMinimized()) targetWin.restore();
       targetWin.setSkipTaskbar(false);
       if (this.savedBounds) {
         targetWin.setBounds(this.savedBounds);
       }
       targetWin.show();
+      targetWin.moveTop();
+      if (process.platform === 'win32') {
+        targetWin.setAlwaysOnTop(true);
+        targetWin.setAlwaysOnTop(false);
+      }
       targetWin.focus();
     }
 

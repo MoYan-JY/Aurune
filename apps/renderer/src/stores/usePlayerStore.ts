@@ -2454,10 +2454,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const lyricLayerMeta = matched.lyricLayerId
       ? BUILTIN_LYRIC_LAYERS.find((l) => l.id === matched.lyricLayerId)
       : undefined;
+    const latestVis = get().settings.visual;
+    const preserveCustomBackdrop =
+      latestVis.scene === 'harbor' &&
+      (latestVis.backdropType === 'builtin_video' || Boolean(latestVis.backdropPath && latestVis.backdropPath.trim()));
+    const targetScene = preserveCustomBackdrop ? 'harbor' : 'startide';
     const visualUpdate: Partial<VisualSettings> =
       matched.stageArchitecture === 'layered_mix' && matched.backgroundLayerId && matched.lyricLayerId
         ? {
-            scene: 'startide',
+            scene: targetScene,
             stageArchitecture: 'layered_mix',
             backgroundLayerId: matched.backgroundLayerId,
             lyricLayerId: matched.lyricLayerId,
@@ -2467,7 +2472,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             adaptiveCoverAccent: false,
           }
         : {
-            scene: 'startide',
+            scene: targetScene,
             stageArchitecture: 'preset',
             startidePreset: matched.startidePreset,
             themeAccent: matched.themeAccent,
@@ -2525,6 +2530,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       scene: 'harbor',
       backdropType: 'image',
       backdropPath: picked[0],
+      overlayParticlesOnCustom: true,
     });
     get().pushToast('已导入自定义背景图片（支持在背景图上叠加 3D 交互粒子）', 'success');
   },

@@ -284,6 +284,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
           style={{
             position: 'absolute',
             inset: 0,
+            zIndex: 0,
             pointerEvents: 'none',
             overflow: 'hidden',
             filter: filterStr || undefined,
@@ -363,6 +364,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
           style={{
             position: 'absolute',
             inset: 0,
+            zIndex: 2,
             background: '#000000',
             opacity: hasCustomMedia ? visual.dim : visual.dim * 0.35,
             pointerEvents: 'none',
@@ -371,34 +373,44 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
         />
       )}
 
-      {/* Layer 4: Unified 19-Mode + v2.1.0 Dual-Layer 8x11 StageHostCanvas */}
+      {/* Layer 4: Unified 61-Mode + Dual-Layer 29x8 StageHostCanvas (explicit positioned zIndex:4 ALWAYS above custom photo/video & dim veil!) */}
       {webglActive && (
-        <StageHostCanvas
-          surface="main"
-          modeId={visual.startidePreset}
-          stageArchitecture={visual.stageArchitecture || 'preset'}
-          backgroundLayerId={visual.backgroundLayerId || 'bg_porcelain_fold'}
-          lyricLayerId={visual.lyricLayerId || 'lyric_diorama_ribbon'}
-          active={!renderPaused && !stageWorkbenchOpen}
-          showLyrics={page === 'stage' || sceneLiveScrubbing}
-          particlesEnabled={visual.particlesEnabled !== false && !obsEcoActive}
-          interactionMode={visual.interactionMode || 'split'}
-          transparentBg={transparentParticleOverlay}
-          motion={effectiveStageMotion}
-          qualityTier={effectiveQualityTier}
-          coverImageUrl={currentCoverUrl || ''}
-          nextCoverImageUrl={nextCoverUrl}
-          themeAccent={effectiveAccent}
-          useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
-          chorusActive={chorusSignal}
-          weatherSignal={weatherSignal}
-          bpm={currentRhythmVerdict?.bpmUsed || currentBeatGrid?.bpm || 96}
-          camelotKey={currentBeatGrid?.camelotKey || null}
-          lyricSizePx={visual.lyricSize || 62}
-          tuning={activeTuning}
-          chromeVisible={chromeVisible}
-          zeroGpuBypass={softwareZeroGpu}
-        />
+        <div
+          data-testid="stage-host-layer"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 4,
+            overflow: 'hidden',
+          }}
+        >
+          <StageHostCanvas
+            surface="main"
+            modeId={visual.startidePreset}
+            stageArchitecture={visual.stageArchitecture || 'preset'}
+            backgroundLayerId={visual.backgroundLayerId || 'bg_porcelain_fold'}
+            lyricLayerId={visual.lyricLayerId || 'lyric_diorama_ribbon'}
+            active={!renderPaused && !stageWorkbenchOpen}
+            showLyrics={page === 'stage' || sceneLiveScrubbing}
+            particlesEnabled={visual.particlesEnabled !== false && !obsEcoActive}
+            interactionMode={visual.interactionMode || 'split'}
+            transparentBg={transparentParticleOverlay}
+            motion={effectiveStageMotion}
+            qualityTier={effectiveQualityTier}
+            coverImageUrl={currentCoverUrl || ''}
+            nextCoverImageUrl={nextCoverUrl}
+            themeAccent={effectiveAccent}
+            useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
+            chorusActive={chorusSignal}
+            weatherSignal={weatherSignal}
+            bpm={currentRhythmVerdict?.bpmUsed || currentBeatGrid?.bpm || 96}
+            camelotKey={currentBeatGrid?.camelotKey || null}
+            lyricSizePx={visual.lyricSize || 62}
+            tuning={activeTuning}
+            chromeVisible={chromeVisible}
+            zeroGpuBypass={softwareZeroGpu}
+          />
+        </div>
       )}
     </div>
   );

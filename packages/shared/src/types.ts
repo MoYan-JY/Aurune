@@ -618,6 +618,8 @@ export type MacMenuBarLyricsMode = 'off' | 'compact' | 'standard' | 'wide';
 
 export interface DesktopSettings {
   closeToTray: boolean;
+  /** Explicit close-button action (`'tray'` = minimize to tray, `'quit'` = exit immediately); defaults to `'tray'` including when upgrading from legacy configs. */
+  closeBehavior?: 'tray' | 'quit';
   globalHotkeysEnabled: boolean;
   desktopLyricsEnabled: boolean;
   desktopLyricsLocked: boolean;

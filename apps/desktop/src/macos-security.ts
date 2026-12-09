@@ -194,12 +194,18 @@ export function createOpenFileBatchQueue(
   return { push, flushNow, dispose };
 }
 
-const MAIN_APP_ALLOWED_PERMISSIONS = new Set<string>(['fullscreen', 'clipboard-sanitized-write']);
+const MAIN_APP_ALLOWED_PERMISSIONS = new Set<string>([
+  'fullscreen',
+  'clipboard-sanitized-write',
+  'speaker-selection',
+]);
 
 /**
  * SEC-MAC-6: Deny-by-default Chromium permission policy.
- * Explicitly blocks `media` (protects AirPods from dropping into 16kHz HFP!), `geolocation`,
- * `usb`, `hid`, `bluetooth`, `openExternal`, `midiSysex`, etc.
+ * Allows `speaker-selection` ONLY for the main app session so `enumerateDevices()` and
+ * `AudioContext.setSinkId()` can list and hot-switch hardware audio output interfaces without
+ * ever granting `media`/microphone capture (protects AirPods from dropping into 16kHz HFP!).
+ * Explicitly blocks `media`, `geolocation`, `usb`, `hid`, `bluetooth`, `openExternal`, `midiSysex`, etc.
  * Provider login partitions are denied ALL permissions.
  */
 export function isAllowedSessionPermission(permission: string, isMainSession: boolean): boolean {

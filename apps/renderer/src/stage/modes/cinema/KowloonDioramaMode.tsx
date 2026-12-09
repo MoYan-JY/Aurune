@@ -659,5 +659,5 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
     };
   }, [props.active, props.surface, props.clock]);
 
-  return <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />;
+  return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;
 };

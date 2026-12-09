@@ -276,6 +276,7 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
     it('deny-by-default Chromium session permissions protect AirPods HFP and isolate provider login partitions', () => {
       expect(isAllowedSessionPermission('fullscreen', true)).toBe(true);
       expect(isAllowedSessionPermission('clipboard-sanitized-write', true)).toBe(true);
+      expect(isAllowedSessionPermission('speaker-selection', true)).toBe(true);
       expect(isAllowedSessionPermission('media', true)).toBe(false);
       expect(isAllowedSessionPermission('geolocation', true)).toBe(false);
       expect(isAllowedSessionPermission('usb', true)).toBe(false);
@@ -286,6 +287,7 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       // Provider login partitions deny EVERYTHING
       expect(isAllowedSessionPermission('fullscreen', false)).toBe(false);
       expect(isAllowedSessionPermission('clipboard-sanitized-write', false)).toBe(false);
+      expect(isAllowedSessionPermission('speaker-selection', false)).toBe(false);
       expect(isAllowedSessionPermission('media', false)).toBe(false);
 
       // Provider login navigation allowlist

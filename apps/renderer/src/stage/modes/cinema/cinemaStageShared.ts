@@ -99,7 +99,7 @@ export function shouldSkipCinemaFrame(
     const tuningKey = tuningSnap
       ? `${tuningSnap.intensity ?? ''},${tuningSnap.density ?? ''},${tuningSnap.glow ?? ''},${tuningSnap.speed ?? ''},${tuningSnap.blur ?? ''},${tuningSnap.fontScale ?? ''}`
       : '';
-    const sig = `${Math.round((st.positionSec || 0) * 20)}|${st.currentTrack?.trackId || ''}|${st.lyrics?.lines.length ?? 0}|${st.activeLyricIndex}|${activeTimingRev}|${st.settings.visual.themeAccent}|${st.settings.visual.lyricSize}|${st.settings.visual.lyricFontFamily}|${getCustomFontRevision()}|${activePreset}|${tuningKey}|${vpW}x${vpH}`;
+    const sig = `${Math.round((st.positionSec || 0) * 20)}|${st.currentTrack?.trackId || ''}|${st.lyrics?.lines.length ?? 0}|${st.activeLyricIndex}|${activeTimingRev}|${st.settings.visual.themeAccent}|${st.settings.visual.lyricSize}|${st.settings.visual.lyricFontFamily}|${getCustomFontRevision()}|${activePreset}|${tuningKey}|${st.settings.visual.scene}|${st.settings.visual.backdropType}|${st.settings.visual.backdropPath ? 1 : 0}|${st.settings.visual.overlayParticlesOnCustom ? 1 : 0}|${st.page === 'stage' ? 1 : 0}|${vpW}x${vpH}`;
     const prevSig = pausedFrameSignatureMap.get(lastPaintedRef);
     if (lastPaintedRef.current > 0 && prevSig === sig) {
       return true;

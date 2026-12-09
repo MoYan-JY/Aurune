@@ -92,10 +92,14 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       const lyricState = sampleStageModeLyrics(p, timeSec);
 
       const lineIdx = Math.max(0, lyricState.activeIdx);
-      const invert = p.motion > 0.2 ? (lineIdx % 2 === 1) : false;
+      const invert = p.transparentBg ? true : (p.motion > 0.2 ? (lineIdx % 2 === 1) : false);
       const bgCol = invert ? '#121316' : '#d8d7d3';
-      const inkCol = invert ? '#ecebe7' : '#141518';
-      const draftCol = invert ? 'rgba(236, 235, 231, 0.28)' : 'rgba(20, 21, 24, 0.28)';
+      const inkCol = p.transparentBg ? '#f7f6f2' : invert ? '#ecebe7' : '#141518';
+      const draftCol = p.transparentBg
+        ? 'rgba(247, 246, 242, 0.42)'
+        : invert
+          ? 'rgba(236, 235, 231, 0.28)'
+          : 'rgba(20, 21, 24, 0.28)';
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -331,5 +335,5 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
     return () => cancelAnimationFrame(rafId);
   }, [props.active, props.surface, props.clock]);
 
-  return <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />;
+  return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;
 };

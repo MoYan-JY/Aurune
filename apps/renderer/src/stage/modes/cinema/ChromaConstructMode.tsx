@@ -263,15 +263,30 @@ export const ChromaConstructMode: React.FC<StageModeRendererProps> = (props) => 
 
           const ageMs = lyricState.effectiveMs - tok.startMs;
           const focusP = ageMs < -220 ? 0 : easeOutExpo(clamp01((ageMs + 160) / 260));
-          if (focusP <= 0.02) continue;
+          const isLit = focusP > 0.02;
 
           ctx.save();
           ctx.font = `900 ${sz}px ${lyricState.fontCss}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
 
+          if (!isLit) {
+            // Unsung architectural draft state (never leaves canvas blank before first syllable or when paused!)
+            ctx.globalCompositeOperation = 'source-over';
+            ctx.fillStyle = p.transparentBg ? 'rgba(0, 0, 0, 0.34)' : 'rgba(0, 0, 0, 0.16)';
+            ctx.fillText(tok.text, cx + 3, 3);
+            ctx.fillStyle = p.transparentBg
+              ? 'rgba(246, 248, 252, 0.44)'
+              : lightPaper
+                ? 'rgba(22, 24, 28, 0.34)'
+                : 'rgba(242, 244, 248, 0.30)';
+            ctx.fillText(tok.text, cx, 0);
+            ctx.restore();
+            continue;
+          }
+
           // Hard offset shadow (signature of `凝彩`)
-          ctx.fillStyle = lightPaper ? 'rgba(0, 0, 0, 0.18)' : 'rgba(0, 0, 0, 0.45)';
+          ctx.fillStyle = lightPaper && !p.transparentBg ? 'rgba(0, 0, 0, 0.18)' : 'rgba(0, 0, 0, 0.48)';
           ctx.globalAlpha = focusP;
           ctx.fillText(tok.text, cx + 5, 5);
 
@@ -286,10 +301,10 @@ export const ChromaConstructMode: React.FC<StageModeRendererProps> = (props) => 
             ctx.fillText(tok.text, cx, spread * 0.7);
           }
 
-          // Pixel-level Difference Inversion across blocks & optical pinstripe ribbon!
-          ctx.globalCompositeOperation = 'difference';
+          // Pixel-level Difference Inversion across blocks & optical pinstripe ribbon (crisp luminous fill on transparent custom backdrops!)
+          ctx.globalCompositeOperation = p.transparentBg ? 'source-over' : 'difference';
           ctx.globalAlpha = clamp01(focusP * 1.05);
-          ctx.fillStyle = '#f2f4f8';
+          ctx.fillStyle = p.transparentBg ? '#ffffff' : '#f2f4f8';
           ctx.fillText(tok.text, cx, 0);
           ctx.restore();
         }
@@ -310,5 +325,5 @@ export const ChromaConstructMode: React.FC<StageModeRendererProps> = (props) => 
     return () => cancelAnimationFrame(rafId);
   }, [props.active, props.surface, props.clock]);
 
-  return <canvas ref={canvasRef} style={{ width: '100%', height: '100%', display: 'block' }} />;
+  return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;
 };

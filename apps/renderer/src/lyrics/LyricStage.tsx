@@ -1151,8 +1151,8 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     style={{ justifyContent: 'flex-start', fontSize: 12, padding: '7px 10px', color: 'var(--mh-mist)' }}
                     onClick={() => {
                       setImportMenuOpen(false);
-                      void updateVisualSettings({ backdropPath: '', backdropType: 'builtin_video' });
-                      pushToast('已恢复默认内置背景', 'info');
+                      void updateVisualSettings({ scene: 'startide', backdropPath: '' });
+                      pushToast('已清除自定义背景，恢复舞台原生背景', 'info');
                     }}
                   >
                     <RotateCcw size={13} /> 清除自定义背景

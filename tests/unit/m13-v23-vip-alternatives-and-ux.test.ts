@@ -70,9 +70,10 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune Version Bump', () => {
-  it('exposes Aurune Beta v3.1.0 / 3.1.0-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v2.6.0', () => {
-    expect(APP_VERSION).toBe('Beta v3.1.0');
-    expect(APP_SEMVER).toBe('3.1.0-beta.0');
+  it('exposes Aurune Beta v3.2.0 / 3.2.0-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v3.1.0', () => {
+    expect(APP_VERSION).toBe('Beta v3.2.0');
+    expect(APP_SEMVER).toBe('3.2.0-beta.0');
+    expect(compareSemVer('3.1.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.1-beta.0', APP_SEMVER)).toBe(-1);
@@ -804,7 +805,11 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     const dirSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/StageSongDirectory.tsx'), 'utf8');
     expect(audioEngineSrc).toContain('playPauseFadeGain');
     expect(audioEngineSrc).toContain('pausingFadeOut');
-    expect(audioEngineSrc).toContain('linearRampToValueAtTime(1.0, now + 0.28)');
+    expect(audioEngineSrc).toContain('export const PLAY_FADE_IN_SEC = 0.48');
+    expect(audioEngineSrc).toContain('export const PAUSE_FADE_OUT_SEC = 0.46');
+    expect(audioEngineSrc).toContain('export const TRACK_START_FADE_IN_SEC = 0.34');
+    expect(audioEngineSrc).toContain('!deck.audio.paused && !deck.audio.ended && !this.pausingFadeOut');
+    expect(audioEngineSrc).toContain('!this.pausingFadeOut &&');
     expect(glassSrc).toContain('melo-glass-meniscus');
     expect(glassSrc).toContain('melo-glass-rim');
     expect(cssSrc).toContain('.melo-glass-meniscus');
