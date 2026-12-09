@@ -13,6 +13,7 @@ import {
   LogIn,
   LogOut,
   Music,
+  Pencil,
   RefreshCw,
   RotateCcw,
   SlidersHorizontal,
@@ -67,15 +68,19 @@ export const MeCenterDrawer: React.FC = () => {
 
   const [rescanningCovers, setRescanningCovers] = useState(false);
 
-  // User Profile inline edit & Avatar cropper state
+  // User Profile inline edit & Avatar cropper state (collapsed by default; click edit icon to open)
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const [editingProfile, setEditingProfile] = useState(false);
   const [nicknameInput, setNicknameInput] = useState(settings.profile?.nickname ?? '');
   const [signatureInput, setSignatureInput] = useState(settings.profile?.signature ?? '在星港聆听此刻');
   const [cropImageSrc, setCropImageSrc] = useState<string | null>(null);
   const [importingProviderProfile, setImportingProviderProfile] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setEditingProfile(false);
+      return;
+    }
     setNicknameInput(settings.profile?.nickname ?? '');
     setSignatureInput(settings.profile?.signature ?? '在星港聆听此刻');
   }, [open, settings.profile?.nickname, settings.profile?.signature]);
@@ -233,178 +238,279 @@ export const MeCenterDrawer: React.FC = () => {
                     reader.readAsDataURL(file);
                   }}
                 />
-                <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-                  <button
-                    type="button"
-                    data-testid="me-profile-avatar-btn"
-                    onClick={() => avatarFileInputRef.current?.click()}
-                    title="点击更换并裁剪个人头像"
-                    style={{
-                      position: 'relative',
-                      width: 58,
-                      height: 58,
-                      borderRadius: '50%',
-                      padding: 0,
-                      border: '2px solid rgba(var(--mh-accent-rgb), 0.65)',
-                      background: 'rgba(12, 10, 8, 0.72)',
-                      boxShadow: '0 0 20px rgba(var(--mh-accent-rgb), 0.24)',
-                      overflow: 'hidden',
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                    }}
-                  >
-                    {userAvatarUrl ? (
-                      <img
-                        data-testid="me-profile-avatar-img"
-                        src={userAvatarUrl}
-                        alt={settings.profile?.nickname || '用户头像'}
-                        style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
-                      />
-                    ) : (
-                      <User size={24} color="var(--mh-accent)" />
-                    )}
-                    <span
+                {!editingProfile ? (
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                    <div
                       style={{
-                        position: 'absolute',
-                        bottom: 0,
-                        left: 0,
-                        right: 0,
-                        height: 18,
-                        background: 'rgba(0, 0, 0, 0.62)',
+                        width: 52,
+                        height: 52,
+                        borderRadius: '50%',
+                        border: '2px solid rgba(var(--mh-accent-rgb), 0.62)',
+                        background: 'rgba(12, 10, 8, 0.72)',
+                        boxShadow: '0 0 16px rgba(var(--mh-accent-rgb), 0.2)',
+                        overflow: 'hidden',
+                        flexShrink: 0,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
                       }}
                     >
-                      <Camera size={11} color="#fffdf8" />
-                    </span>
-                  </button>
-
-                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <input
-                        data-testid="me-profile-nickname-input"
-                        type="text"
-                        inputMode="text"
-                        enterKeyHint="done"
-                        maxLength={24}
-                        value={nicknameInput}
-                        onFocus={(e) => {
-                          e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
-                        }}
-                        onChange={(e) => setNicknameInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            void updateUserProfile({ nickname: nicknameInput, signature: signatureInput });
-                          }
-                        }}
-                        placeholder="设置你的星港昵称（1–24 字）"
+                      {userAvatarUrl ? (
+                        <img
+                          data-testid="me-profile-avatar-img"
+                          src={userAvatarUrl}
+                          alt={settings.profile?.nickname || '用户头像'}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                        />
+                      ) : (
+                        <User size={22} color="var(--mh-accent)" />
+                      )}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
                         style={{
-                          flex: 1,
-                          minWidth: 0,
-                          padding: '6px 10px',
-                          borderRadius: 9,
-                          background: 'rgba(0,0,0,0.34)',
-                          border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                          fontSize: 15,
+                          fontWeight: 600,
                           color: '#fffdf8',
-                          fontSize: 13.5,
-                          fontWeight: 500,
-                          userSelect: 'text',
-                          WebkitUserSelect: 'text',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}
-                      />
-                      <span style={{ fontSize: 10, color: 'var(--mh-mist)', flexShrink: 0 }}>
-                        {Array.from(nicknameInput).length}/24
-                      </span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <input
-                        data-testid="me-profile-signature-input"
-                        type="text"
-                        inputMode="text"
-                        enterKeyHint="done"
-                        maxLength={48}
-                        value={signatureInput}
-                        onFocus={(e) => {
-                          e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
-                        }}
-                        onChange={(e) => setSignatureInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            void updateUserProfile({ nickname: nicknameInput, signature: signatureInput });
-                          }
-                        }}
-                        placeholder="写一句个性听歌签名…"
+                      >
+                        {settings.profile?.nickname || '未设置昵称'}
+                      </div>
+                      <div
                         style={{
-                          flex: 1,
-                          minWidth: 0,
-                          padding: '6px 10px',
-                          borderRadius: 9,
-                          background: 'rgba(0,0,0,0.28)',
-                          border: '1px solid rgba(255,255,255,0.14)',
-                          color: 'rgba(240,234,224,0.9)',
-                          fontSize: 13,
-                          userSelect: 'text',
-                          WebkitUserSelect: 'text',
+                          fontSize: 12,
+                          color: 'rgba(240,234,224,0.72)',
+                          marginTop: 2,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
                         }}
-                      />
+                      >
+                        {settings.profile?.signature || '在星港聆听此刻'}
+                      </div>
                     </div>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
                     <button
                       type="button"
+                      data-testid="me-profile-edit-btn"
                       className="mh-btn mh-btn-ghost"
-                      style={{ fontSize: 11, padding: '4px 8px' }}
-                      onClick={() => avatarFileInputRef.current?.click()}
+                      title="编辑个人名片"
+                      aria-label="编辑个人名片"
+                      style={{
+                        width: 34,
+                        height: 34,
+                        padding: 0,
+                        borderRadius: '50%',
+                        justifyContent: 'center',
+                        border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+                        color: 'var(--mh-accent-soft)',
+                        flexShrink: 0,
+                      }}
+                      onClick={() => {
+                        setNicknameInput(settings.profile?.nickname ?? '');
+                        setSignatureInput(settings.profile?.signature ?? '在星港聆听此刻');
+                        setEditingProfile(true);
+                      }}
                     >
-                      <Camera size={11} /> 换头像
+                      <Pencil size={14} />
                     </button>
-                    {userAvatarUrl && (
+                  </div>
+                ) : (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
                       <button
                         type="button"
-                        data-testid="me-profile-clear-avatar-btn"
-                        className="mh-btn mh-btn-ghost"
-                        style={{ fontSize: 11, padding: '4px 8px', color: 'var(--mh-mist)' }}
-                        onClick={() => void clearUserAvatar()}
+                        data-testid="me-profile-avatar-btn"
+                        onClick={() => avatarFileInputRef.current?.click()}
+                        title="点击更换并裁剪个人头像"
+                        style={{
+                          position: 'relative',
+                          width: 58,
+                          height: 58,
+                          borderRadius: '50%',
+                          padding: 0,
+                          border: '2px solid rgba(var(--mh-accent-rgb), 0.65)',
+                          background: 'rgba(12, 10, 8, 0.72)',
+                          boxShadow: '0 0 20px rgba(var(--mh-accent-rgb), 0.24)',
+                          overflow: 'hidden',
+                          cursor: 'pointer',
+                          flexShrink: 0,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
                       >
-                        <RotateCcw size={11} /> 恢复默认
+                        {userAvatarUrl ? (
+                          <img
+                            data-testid="me-profile-avatar-img"
+                            src={userAvatarUrl}
+                            alt={settings.profile?.nickname || '用户头像'}
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                        ) : (
+                          <User size={24} color="var(--mh-accent)" />
+                        )}
+                        <span
+                          style={{
+                            position: 'absolute',
+                            bottom: 0,
+                            left: 0,
+                            right: 0,
+                            height: 18,
+                            background: 'rgba(0, 0, 0, 0.62)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Camera size={11} color="#fffdf8" />
+                        </span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="me-profile-import-provider-btn"
-                      className="mh-btn mh-btn-ghost"
-                      style={{ fontSize: 11, padding: '4px 8px' }}
-                      disabled={importingProviderProfile}
-                      onClick={async () => {
-                        setImportingProviderProfile(true);
-                        try {
-                          await importProfileFromProvider();
-                        } finally {
-                          setImportingProviderProfile(false);
-                        }
-                      }}
-                      title="从当前已登录的网易云/酷狗/QQ/汽水音乐账号一键同步昵称与头像"
-                    >
-                      <Download size={11} /> {importingProviderProfile ? '导入中…' : '导入平台资料'}
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    data-testid="me-profile-save-btn"
-                    className="mh-btn mh-btn-gold"
-                    style={{ fontSize: 11.5, padding: '4px 12px' }}
-                    onClick={() => void updateUserProfile({ nickname: nicknameInput, signature: signatureInput })}
-                  >
-                    <Check size={12} /> 保存名片
-                  </button>
-                </div>
+
+                      <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input
+                            data-testid="me-profile-nickname-input"
+                            type="text"
+                            inputMode="text"
+                            enterKeyHint="done"
+                            maxLength={24}
+                            value={nicknameInput}
+                            onFocus={(e) => {
+                              e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                            }}
+                            onChange={(e) => setNicknameInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                void updateUserProfile({ nickname: nicknameInput, signature: signatureInput }).then(() =>
+                                  setEditingProfile(false)
+                                );
+                              }
+                            }}
+                            placeholder="设置你的星港昵称（1–24 字）"
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              padding: '6px 10px',
+                              borderRadius: 9,
+                              background: 'rgba(0,0,0,0.34)',
+                              border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                              color: '#fffdf8',
+                              fontSize: 13.5,
+                              fontWeight: 500,
+                              userSelect: 'text',
+                              WebkitUserSelect: 'text',
+                            }}
+                          />
+                          <span style={{ fontSize: 10, color: 'var(--mh-mist)', flexShrink: 0 }}>
+                            {Array.from(nicknameInput).length}/24
+                          </span>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                          <input
+                            data-testid="me-profile-signature-input"
+                            type="text"
+                            inputMode="text"
+                            enterKeyHint="done"
+                            maxLength={48}
+                            value={signatureInput}
+                            onFocus={(e) => {
+                              e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' });
+                            }}
+                            onChange={(e) => setSignatureInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                void updateUserProfile({ nickname: nicknameInput, signature: signatureInput }).then(() =>
+                                  setEditingProfile(false)
+                                );
+                              }
+                            }}
+                            placeholder="写一句个性听歌签名…"
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              padding: '6px 10px',
+                              borderRadius: 9,
+                              background: 'rgba(0,0,0,0.28)',
+                              border: '1px solid rgba(255,255,255,0.14)',
+                              color: 'rgba(240,234,224,0.9)',
+                              fontSize: 13,
+                              userSelect: 'text',
+                              WebkitUserSelect: 'text',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, flexWrap: 'wrap' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="mh-btn mh-btn-ghost"
+                          style={{ fontSize: 11, padding: '4px 8px' }}
+                          onClick={() => avatarFileInputRef.current?.click()}
+                        >
+                          <Camera size={11} /> 换头像
+                        </button>
+                        {userAvatarUrl && (
+                          <button
+                            type="button"
+                            data-testid="me-profile-clear-avatar-btn"
+                            className="mh-btn mh-btn-ghost"
+                            style={{ fontSize: 11, padding: '4px 8px', color: 'var(--mh-mist)' }}
+                            onClick={() => void clearUserAvatar()}
+                          >
+                            <RotateCcw size={11} /> 恢复默认
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          data-testid="me-profile-import-provider-btn"
+                          className="mh-btn mh-btn-ghost"
+                          style={{ fontSize: 11, padding: '4px 8px' }}
+                          disabled={importingProviderProfile}
+                          onClick={async () => {
+                            setImportingProviderProfile(true);
+                            try {
+                              await importProfileFromProvider();
+                            } finally {
+                              setImportingProviderProfile(false);
+                            }
+                          }}
+                          title="从当前已登录的网易云/酷狗/QQ/汽水音乐账号一键同步昵称与头像"
+                        >
+                          <Download size={11} /> {importingProviderProfile ? '导入中…' : '导入平台资料'}
+                        </button>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                        <button
+                          type="button"
+                          data-testid="me-profile-cancel-btn"
+                          className="mh-btn mh-btn-ghost"
+                          style={{ fontSize: 11, padding: '4px 9px' }}
+                          onClick={() => setEditingProfile(false)}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="me-profile-save-btn"
+                          className="mh-btn mh-btn-gold"
+                          style={{ fontSize: 11.5, padding: '4px 12px' }}
+                          onClick={async () => {
+                            await updateUserProfile({ nickname: nicknameInput, signature: signatureInput });
+                            setEditingProfile(false);
+                          }}
+                        >
+                          <Check size={12} /> 保存名片
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
               </div>
 
               <div

@@ -1,13 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import type {
-  ParsedLyrics,
-  PlayabilityState,
-  ProviderAccountStatus,
-  ProviderStreamResolution,
-  Track,
+import {
+  decodeQqQrcPayload,
+  type ParsedLyrics,
+  type PlayabilityState,
+  type ProviderAccountStatus,
+  type ProviderStreamResolution,
+  type Track,
 } from '@meloharbor/shared';
-import type { MusicProvider, ProviderCredential, ProviderPlaylistPayload } from './types.js';
+import { utf8ToBase64 } from './crypto-compat.js';
+import type {
+  LyricsFetchContext,
+  MusicProvider,
+  ProviderCredential,
+  ProviderPlaylistPayload,
+} from './types.js';
 import { providerFetchJson } from './http.js';
 
 const USER_AGENT =
@@ -330,38 +337,102 @@ export class QQMusicProvider implements MusicProvider {
       });
 
       const list = res.req?.data?.body?.song?.list ?? [];
-      return list.map((s) => {
-        const payPlay = Number(s.pay?.pay_play ?? 0) === 1;
-        const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
-        const albumMid = s.album?.mid;
-        return {
-          trackId: `qq:${s.mid}`,
-          source: 'qq',
-          nativeId: s.mid,
-          filePath: null,
-          contentFingerprint: null,
-          title: s.title || '未知曲目',
-          artist: (s.singer ?? []).map((x) => x.name).join(' / ') || '未知歌手',
-          album: s.album?.name || 'QQ 音乐',
-          discNumber: 1,
-          trackNumber: 0,
-          durationMs: Math.round(Number(s.interval ?? 0) * 1000),
-          audioSpec: {
-            codec: (s.file?.size_flac ?? 0) > 0 ? 'FLAC' : 'MP3',
-            lossless: (s.file?.size_flac ?? 0) > 0,
-          },
-          coverCacheKey: albumMid
-            ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
-            : null,
-          lyricRef: `provider:qq:${s.mid}`,
-          playability,
-          playabilityReason: payPlay ? '需 QQ 音乐豪华绿钻 / SVIP 权益' : null,
-          externalUrl: this.getExternalTrackUrl(s.mid),
-          isFavorite: false,
-          folderPath: null,
-          providerMeta: { songmid: s.mid, albumMid },
+      if (list.length > 0) {
+        return list.map((s) => {
+          const payPlay = Number(s.pay?.pay_play ?? 0) === 1;
+          const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
+          const albumMid = s.album?.mid;
+          const numericId = (s as { id?: number }).id;
+          return {
+            trackId: `qq:${s.mid}`,
+            source: 'qq',
+            nativeId: s.mid,
+            filePath: null,
+            contentFingerprint: null,
+            title: s.title || '未知曲目',
+            artist: (s.singer ?? []).map((x) => x.name).join(' / ') || '未知歌手',
+            album: s.album?.name || 'QQ 音乐',
+            discNumber: 1,
+            trackNumber: 0,
+            durationMs: Math.round(Number(s.interval ?? 0) * 1000),
+            audioSpec: {
+              codec: (s.file?.size_flac ?? 0) > 0 ? 'FLAC' : 'MP3',
+              lossless: (s.file?.size_flac ?? 0) > 0,
+            },
+            coverCacheKey: albumMid
+              ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+              : null,
+            lyricRef: `provider:qq:${s.mid}`,
+            playability,
+            playabilityReason: payPlay ? '需 QQ 音乐豪华绿钻 / SVIP 权益' : null,
+            externalUrl: this.getExternalTrackUrl(s.mid),
+            isFavorite: false,
+            folderPath: null,
+            providerMeta: { songmid: s.mid, songId: numericId, albumMid },
+          };
+        });
+      }
+
+      // Unauthenticated / anonymous fallback: official client_search_cp works 100% without QQ login
+      // and provides exact songmid, numeric songid, singer, album, and duration (interval).
+      const legacy = await fetchQqJson<{
+        code?: number;
+        data?: {
+          song?: {
+            list?: Array<{
+              songid?: number;
+              songmid?: string;
+              songname?: string;
+              singer?: Array<{ name?: string }>;
+              albumname?: string;
+              albummid?: string;
+              interval?: number;
+              pay?: { payplay?: number };
+              sizeflac?: number;
+            }>;
+          };
         };
-      });
+      }>(
+        `https://c.y.qq.com/soso/fcgi-bin/client_search_cp?p=1&n=${Math.max(1, Math.min(30, limit))}&w=${encodeURIComponent(query)}&format=json`,
+        cred,
+        { timeoutMs: 8000 }
+      );
+      const legacyList = legacy.data?.song?.list ?? [];
+      return legacyList
+        .filter((s) => Boolean(s.songmid))
+        .map((s) => {
+          const mid = String(s.songmid);
+          const payPlay = Number(s.pay?.payplay ?? 0) === 1;
+          const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
+          const albumMid = s.albummid;
+          return {
+            trackId: `qq:${mid}`,
+            source: 'qq',
+            nativeId: mid,
+            filePath: null,
+            contentFingerprint: null,
+            title: s.songname || '未知曲目',
+            artist: (s.singer ?? []).map((x) => x.name).filter(Boolean).join(' / ') || '未知歌手',
+            album: s.albumname || 'QQ 音乐',
+            discNumber: 1,
+            trackNumber: 0,
+            durationMs: Math.round(Number(s.interval ?? 0) * 1000),
+            audioSpec: {
+              codec: Number(s.sizeflac ?? 0) > 0 ? 'FLAC' : 'MP3',
+              lossless: Number(s.sizeflac ?? 0) > 0,
+            },
+            coverCacheKey: albumMid
+              ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+              : null,
+            lyricRef: `provider:qq:${mid}`,
+            playability,
+            playabilityReason: payPlay ? '需 QQ 音乐豪华绿钻 / SVIP 权益' : null,
+            externalUrl: this.getExternalTrackUrl(mid),
+            isFavorite: false,
+            folderPath: null,
+            providerMeta: { songmid: mid, songId: s.songid, albumMid },
+          };
+        });
     } catch {
       return [];
     }
@@ -488,8 +559,82 @@ export class QQMusicProvider implements MusicProvider {
 
   public async fetchLyrics(
     nativeId: string,
-    cred: ProviderCredential | null
+    cred: ProviderCredential | null,
+    context?: LyricsFetchContext
   ): Promise<ParsedLyrics | null> {
+    // 1. Primary: Official QQ Music verbatim QRC endpoint (`music.musichallSong.PlayLyricInfo.GetPlayLyricInfo`)
+    try {
+      const songNameB64 = context?.title ? utf8ToBase64(context.title.trim()) : '';
+      const singerNameB64 =
+        context?.artist && context.artist.trim() && context.artist.trim() !== '未知歌手'
+          ? utf8ToBase64(context.artist.trim())
+          : '';
+      const albumNameB64 = context?.album ? utf8ToBase64(context.album.trim()) : '';
+      const qrcRes = await fetchQqJson<{
+        req_0?: {
+          code?: number;
+          data?: {
+            lyric?: string;
+            trans?: string;
+            roma?: string;
+          };
+        };
+      }>('https://u.y.qq.com/cgi-bin/musicu.fcg', cred, {
+        method: 'POST',
+        jsonBody: {
+          comm: { ct: '19', cv: '1859', uin: '0' },
+          req_0: {
+            module: 'music.musichallSong.PlayLyricInfo',
+            method: 'GetPlayLyricInfo',
+            param: {
+              ...(typeof context?.meta?.songId === 'number' && context.meta.songId > 0
+                ? { songID: context.meta.songId }
+                : {}),
+              songMID: nativeId,
+              songName: songNameB64,
+              singerName: singerNameB64,
+              albumName: albumNameB64,
+              crypt: 1,
+              qrc: 1,
+              qrc_t: 0,
+              trans: 1,
+              trans_t: 0,
+              roma: 1,
+              roma_t: 0,
+              type: 0,
+              interval: context?.durationMs ? Math.round(context.durationMs / 1000) : 0,
+            },
+          },
+        },
+        timeoutMs: 8000,
+      });
+
+      const qrcData = qrcRes.req_0?.data;
+      if (qrcData?.lyric) {
+        const decodedPrimary = decodeQqQrcPayload(qrcData.lyric);
+        if (decodedPrimary && decodedPrimary.trim()) {
+          const isQrcVerbatim = /^\[\d+,\d+\].*?\(\d+,\d+\)/m.test(decodedPrimary);
+          const decodedTrans = qrcData.trans ? decodeQqQrcPayload(qrcData.trans) : null;
+          const decodedRoma = qrcData.roma ? decodeQqQrcPayload(qrcData.roma) : null;
+          return {
+            format: isQrcVerbatim ? 'qrc' : 'lrc',
+            offsetMs: 0,
+            lines: [],
+            sourceLabel: isQrcVerbatim ? 'QQ 音乐逐字歌词 (QRC)' : 'QQ 音乐歌词',
+            raw: JSON.stringify({
+              primary: decodedPrimary,
+              translation: decodedTrans || null,
+              romaji: decodedRoma || null,
+              hintFormat: isQrcVerbatim ? 'qrc' : 'lrc',
+            }),
+          };
+        }
+      }
+    } catch {
+      // Smoothly fall back to legacy line-level LRC endpoint
+    }
+
+    // 2. Fallback: Legacy line-level LRC endpoint
     try {
       const res = await fetchQqJson<{
         lyric?: string;

@@ -200,28 +200,57 @@ export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
     if (!canvas || !active) return;
 
     const gl = canvas.getContext('webgl', { alpha: false, antialias: false });
-    if (!gl) return;
+    if (!gl || gl.isContextLost()) return;
 
-    const compile = (type: number, src: string) => {
-      const sh = gl.createShader(type)!;
+    const compile = (type: number, src: string): WebGLShader | null => {
+      const sh = gl.createShader(type);
+      if (!sh) return null;
       gl.shaderSource(sh, src);
       gl.compileShader(sh);
+      if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+        gl.deleteShader(sh);
+        return null;
+      }
       return sh;
     };
 
     const vs = compile(gl.VERTEX_SHADER, VERT_SRC);
     const fs = compile(gl.FRAGMENT_SHADER, FRAG_SRC);
-    const prog = gl.createProgram()!;
+    const prog = vs && fs ? gl.createProgram() : null;
+    if (!vs || !fs || !prog) {
+      if (vs) gl.deleteShader(vs);
+      if (fs) gl.deleteShader(fs);
+      return;
+    }
     gl.attachShader(prog, vs);
     gl.attachShader(prog, fs);
     gl.linkProgram(prog);
+    if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return;
+    }
     gl.useProgram(prog);
 
     const buf = gl.createBuffer();
+    if (!buf) {
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return;
+    }
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 
     const loc = gl.getAttribLocation(prog, 'a_pos');
+    if (loc < 0) {
+      gl.deleteBuffer(buf);
+      gl.deleteProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      return;
+    }
     gl.enableVertexAttribArray(loc);
     gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
 
@@ -236,31 +265,50 @@ export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
 
     const curPalette = targetPaletteRef.current.map((c) => [...c]);
 
+    let rafId = 0;
+    let lastTs = 0;
+    let lastClockMs = performance.now();
+    let simTimeSec = 0;
+    let renderedVersion = -1;
+    let pausedPainted = false;
+    const minFrameMs = qualityTier === 'eco' ? 33.3 : 30;
+
     const resize = () => {
-      const scale = qualityTier === 'ultra' ? 0.65 : 0.42;
-      canvas.width = Math.max(320, Math.round(window.innerWidth * scale));
-      canvas.height = Math.max(180, Math.round(window.innerHeight * scale));
+      // Smooth fluid shader upscales cleanly via GPU bilinear filtering; capping internal buffer slashes GPU load
+      const scale = qualityTier === 'ultra' ? 0.45 : 0.32;
+      canvas.width = Math.max(256, Math.min(768, Math.round(window.innerWidth * scale)));
+      canvas.height = Math.max(144, Math.min(432, Math.round(window.innerHeight * scale)));
       gl.viewport(0, 0, canvas.width, canvas.height);
+      renderedVersion = -1;
+      pausedPainted = false;
     };
     resize();
     window.addEventListener('resize', resize);
 
-    let rafId = 0;
-    let lastTs = 0;
-    let renderedVersion = -1;
-    const minFrameMs = qualityTier === 'eco' ? 33.3 : 16;
-    const t0 = performance.now();
-
     const frame = (now: number) => {
       rafId = requestAnimationFrame(frame);
+      if (typeof document !== 'undefined' && document.hidden) return;
       const versionChanged = renderedVersion !== paletteVersionRef.current;
       if (qualityTier === 'still' && lastTs > 0 && !versionChanged) return;
-      if (!versionChanged && now - lastTs < minFrameMs) return;
+      const livePlaying = usePlayerStore.getState().playing;
+
+      // Complete pause-freeze: once the paused frame is painted (and palette hasn't changed), 0% GPU!
+      if (!livePlaying) {
+        lastClockMs = now;
+        if (pausedPainted && !versionChanged) return;
+        pausedPainted = true;
+      } else {
+        pausedPainted = false;
+        if (!versionChanged && now - lastTs < minFrameMs) return;
+        const dtSec = Math.min(0.05, Math.max(0.001, (now - lastClockMs) / 1000));
+        lastClockMs = now;
+        simTimeSec += dtSec * Math.max(0.15, motion);
+      }
       lastTs = now;
 
-      // Instant snap on still mode & responsive morphing on active playback when theme color changes
+      // Instant snap on still/paused mode & responsive morphing on active playback when theme color changes
       const target = targetPaletteRef.current;
-      const blend = qualityTier === 'still' ? 1.0 : versionChanged ? 0.45 : 0.12;
+      const blend = qualityTier === 'still' || !livePlaying ? 1.0 : versionChanged ? 0.45 : 0.12;
       renderedVersion = paletteVersionRef.current;
       for (let i = 0; i < 4; i++) {
         for (let k = 0; k < 3; k++) {
@@ -269,8 +317,8 @@ export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
         gl.uniform3fv(uC[i], curPalette[i]);
       }
 
-      const audio = sampleAudioMetrics();
-      gl.uniform1f(uTime, ((now - t0) / 1000) * Math.max(0.15, motion));
+      const audio = livePlaying ? sampleAudioMetrics() : { energy: 0.12, bass: 0, mid: 0, treble: 0 };
+      gl.uniform1f(uTime, simTimeSec);
       gl.uniform1f(uEnergy, audio.energy);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };

@@ -72,11 +72,13 @@ export const SoundscapePopover: React.FC = () => {
   };
 
   return (
-    <MeloGlass
-      dense
-      interactive={false}
-      data-testid="soundscape-popover"
-      className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
+    <>
+      <div className="mh-mobile-sheet-backdrop" onClick={() => setOpen(false)} />
+      <MeloGlass
+        dense
+        interactive={false}
+        data-testid="soundscape-popover"
+        className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         right: 26,
@@ -301,5 +303,6 @@ export const SoundscapePopover: React.FC = () => {
         </div>
       </div>
     </MeloGlass>
+    </>
   );
 };

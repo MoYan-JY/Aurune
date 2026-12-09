@@ -643,10 +643,30 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
     expect(sceneImportBlock).toContain('MAX_MELOSCENE_BYTES');
   });
 
-  it('SEC-10 (A11y): Global Spacebar handler yields to focused buttons/interactive controls instead of hijacking Tab+Space', () => {
+  it('SEC-10 (Playback UX): Global Spacebar strictly toggles Play/Pause in capture phase and yields only to text inputs / IME', () => {
     const appSrc = fs.readFileSync(path.resolve('apps/renderer/src/App.tsx'), 'utf8');
-    expect(appSrc).toContain('isInteractiveSpaceTarget');
-    expect(appSrc).toContain("window.addEventListener('keydown', onKeyDown);");
-    expect(appSrc).not.toContain("window.addEventListener('keyup', onKeyUp, true)");
+    expect(appSrc).toContain('isTextEditableElement');
+    expect(appSrc).toContain("window.addEventListener('keydown', onKeyDown, true);");
+    expect(appSrc).toContain("window.addEventListener('keyup', onKeyUp, true);");
+    expect(appSrc).toContain('void togglePlay();');
+  });
+
+  it('SEC-11 (Hardening Audit): Strict static-dir boundary check, packaged Ed25519 key pinning, web-bridge URL guard & constant-time Android token check', () => {
+    const webSrvSrc = fs.readFileSync(path.resolve('apps/web-server/src/server.ts'), 'utf8');
+    expect(webSrvSrc).toContain('targetFile !== rootDir && !targetFile.startsWith(rootDir + path.sep)');
+    expect(webSrvSrc).toContain("decodedPath.includes('\\0')");
+
+    const updaterVerifySrc = fs.readFileSync(path.resolve('apps/desktop/src/updater-verify.ts'), 'utf8');
+    expect(updaterVerifySrc).toContain('isPackagedAsarRuntime');
+    expect(updaterVerifySrc).toContain('if (!isPackagedAsarRuntime())');
+
+    const webBridgeSrc = fs.readFileSync(path.resolve('packages/web-bridge/src/web-bridge.ts'), 'utf8');
+    expect(webBridgeSrc).toContain('parsed.username || parsed.password');
+
+    const androidStreamSrc = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/library/LocalMediaStreamServer.kt'),
+      'utf8'
+    );
+    expect(androidStreamSrc).toContain('MessageDigest.isEqual');
   });
 });

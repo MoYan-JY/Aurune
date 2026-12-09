@@ -7,8 +7,11 @@ import type {
   AdaptiveMusicMotionProfile,
   AppSettings,
   AudioSettings,
+  BuiltinLyricFontFamily,
+  CustomLyricFont,
   DesktopSettings,
   EqPresetId,
+  LyricFontCategory,
   LyricFontFamily,
   MeloModCapabilityId,
   MeloModItem,
@@ -25,13 +28,13 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v2.6.0';
-export const APP_SEMVER = '2.6.0-beta.0';
+export const APP_VERSION = 'Beta v3.1.0';
+export const APP_SEMVER = '3.1.0-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
-export const ANDROID_APP_VERSION = 'Beta v2.0.0';
-export const ANDROID_APP_SEMVER = '2.0.0-beta.0';
-export const ANDROID_VERSION_CODE = 20000;
+export const ANDROID_APP_VERSION = 'Beta v2.1.0';
+export const ANDROID_APP_SEMVER = '2.1.0-beta.0';
+export const ANDROID_VERSION_CODE = 20100;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 /**
@@ -100,57 +103,271 @@ export const SUPPORTED_VIDEO_EXTENSIONS = new Set([
   '.webm',
 ]);
 
+export const LYRIC_FONT_CATEGORIES: ReadonlyArray<{
+  id: LyricFontCategory | 'all';
+  label: string;
+}> = [
+  { id: 'all', label: '全部' },
+  { id: 'handwriting', label: '手写书法' },
+  { id: 'serif', label: '典雅衬线' },
+  { id: 'sans', label: '现代无衬线' },
+  { id: 'display', label: '映画艺术' },
+  { id: 'mono', label: '复古等宽' },
+] as const;
+
 export const LYRIC_FONT_CATALOG: ReadonlyArray<{
-  id: LyricFontFamily;
+  id: BuiltinLyricFontFamily;
   name: string;
   sample: string;
+  category: LyricFontCategory;
   cssFamily: string;
 }> = [
+  // ---- 现代无衬线 ----
   {
     id: 'system_sans',
     name: '默认无衬线',
     sample: '清澈现代',
-    cssFamily: '"Segoe UI Variable Display", "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", sans-serif',
-  },
-  {
-    id: 'editorial_serif',
-    name: '典雅宋体',
-    sample: '杂志诗意',
-    cssFamily: '"STZhongsong", "Songti SC", "SimSun", "Noto Serif SC", Georgia, serif',
-  },
-  {
-    id: 'kaiti_calligraphy',
-    name: '书韵楷体',
-    sample: '手写风骨',
-    cssFamily: '"KaiTi", "STKaiti", "Kaiti SC", "BiauKai", Georgia, serif',
-  },
-  {
-    id: 'fangsong_poetic',
-    name: '诗词仿宋',
-    sample: '清雅修长',
-    cssFamily: '"FangSong", "STFangsong", "FangSong_GB2312", "Noto Serif SC", serif',
+    category: 'sans',
+    cssFamily: '"Segoe UI Variable Display", "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", "Source Han Sans SC", sans-serif',
   },
   {
     id: 'rounded_soft',
     name: '圆润柔黑',
     sample: '柔和亲切',
-    cssFamily: '"YouYuan", "STYuanti", "Yuanti SC", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+    category: 'sans',
+    cssFamily: '"YouYuan", "STYuanti", "Yuanti SC", "AuruneRounded", "PingFang SC", "Microsoft YaHei UI", sans-serif',
   },
+  {
+    id: 'dengxian_clean',
+    name: '清澈等线',
+    sample: '匀称极简',
+    category: 'sans',
+    cssFamily: '"DengXian", "等线", "PingFang SC", "Microsoft YaHei UI", sans-serif-condensed, sans-serif',
+  },
+  {
+    id: 'dengxian_light',
+    name: '纤细微风',
+    sample: '轻盈空灵',
+    category: 'sans',
+    cssFamily: '"DengXian Light", "STXihei", "华文细黑", "PingFang SC", sans-serif-light, sans-serif',
+  },
+  {
+    id: 'yahei_light',
+    name: '雅黑轻影',
+    sample: '都市通透',
+    category: 'sans',
+    cssFamily: '"Microsoft YaHei Light", "STXihei", "Helvetica Neue", "PingFang SC", sans-serif-thin, sans-serif-light, sans-serif',
+  },
+  {
+    id: 'century_avant',
+    name: '几何先锋',
+    sample: '摩登星轨',
+    category: 'sans',
+    cssFamily: '"Century Gothic", "Futura", "DengXian", "PingFang SC", sans-serif-condensed, sans-serif',
+  },
+  // ---- 手写书法 (11 款) ----
+  {
+    id: 'kaiti_calligraphy',
+    name: '书韵楷体',
+    sample: '手写风骨',
+    category: 'handwriting',
+    cssFamily: '"KaiTi", "STKaiti", "Kaiti SC", "BiauKai", "AuruneCalligraphy", Georgia, serif',
+  },
+  {
+    id: 'xingkai_brush',
+    name: '华文行楷',
+    sample: '行云流水',
+    category: 'handwriting',
+    cssFamily: '"STXingkai", "华文行楷", "Xingkai SC", "KaiTi", "AuruneCalligraphy", cursive, serif',
+  },
+  {
+    id: 'shuti_flowing',
+    name: '方正舒体',
+    sample: '温润笔意',
+    category: 'handwriting',
+    cssFamily: '"FZShuTi", "方正舒体", "HanziPen SC", "STKaiti", "AuruneCalligraphy", cursive, serif',
+  },
+  {
+    id: 'lishu_ancient',
+    name: '汉风隶书',
+    sample: '古雅苍劲',
+    category: 'handwriting',
+    cssFamily: '"LiSu", "隶书", "STLiti", "Baoli SC", "AuruneCalligraphy", serif',
+  },
+  {
+    id: 'huawen_kaiti',
+    name: '华文手楷',
+    sample: '清雅手抄',
+    category: 'handwriting',
+    cssFamily: '"STKaiti", "华文楷体", "Kaiti SC", "KaiTi", "AuruneCalligraphy", cursive, serif',
+  },
+  {
+    id: 'yaoti_brush',
+    name: '方正姚体',
+    sample: '瘦长墨韵',
+    category: 'handwriting',
+    cssFamily: '"FZYaoti", "方正姚体", "STXingkai", "KaiTi", "AuruneCalligraphy", serif',
+  },
+  {
+    id: 'ink_free_script',
+    name: '钢笔手写',
+    sample: '雨夜日记',
+    category: 'handwriting',
+    cssFamily: '"Ink Free", "Segoe Script", "STXingkai", "KaiTi", "AuruneCalligraphy", cursive, serif',
+  },
+  {
+    id: 'segoe_script_flow',
+    name: '羽毛花体',
+    sample: '优雅连笔',
+    category: 'handwriting',
+    cssFamily: '"Segoe Script", "Apple Chancery", "FZShuTi", "STKaiti", "AuruneCalligraphy", cursive, serif',
+  },
+  {
+    id: 'gabriola_poetic',
+    name: '浪漫手札',
+    sample: '古典情书',
+    category: 'handwriting',
+    cssFamily: '"Gabriola", "Snell Roundhand", "STKaiti", "KaiTi", "AuruneCalligraphy", cursive, serif',
+  },
+  {
+    id: 'bradley_notebook',
+    name: '随笔手帐',
+    sample: '治愈便签',
+    category: 'handwriting',
+    cssFamily: '"Bradley Hand", "Segoe Print", "YouYuan", "AuruneRounded", "KaiTi", cursive, serif',
+  },
+  {
+    id: 'mv_boli_casual',
+    name: '轻墨手绘',
+    sample: '涂鸦信笺',
+    category: 'handwriting',
+    cssFamily: '"MV Boli", "Segoe Print", "FZShuTi", "AuruneRounded", "YouYuan", cursive, serif',
+  },
+  // ---- 典雅衬线 (8 款) ----
+  {
+    id: 'editorial_serif',
+    name: '典雅宋体',
+    sample: '杂志诗意',
+    category: 'serif',
+    cssFamily: '"STZhongsong", "Songti SC", "SimSun", "Noto Serif CJK SC", "Noto Serif SC", Georgia, serif',
+  },
+  {
+    id: 'fangsong_poetic',
+    name: '诗词仿宋',
+    sample: '清雅修长',
+    category: 'serif',
+    cssFamily: '"FangSong", "STFangsong", "FangSong_GB2312", "Noto Serif CJK SC", "Noto Serif SC", serif',
+  },
+  {
+    id: 'xinwei_stele',
+    name: '华文新魏',
+    sample: '金石碑刻',
+    category: 'serif',
+    cssFamily: '"STXinwei", "华文新魏", "Weibei SC", "AuruneCalligraphy", "Noto Serif CJK SC", serif',
+  },
+  {
+    id: 'huawen_songti',
+    name: '华文雅宋',
+    sample: '书卷醇厚',
+    category: 'serif',
+    cssFamily: '"STSong", "华文宋体", "Songti SC", "SimSun", "Noto Serif CJK SC", serif',
+  },
+  {
+    id: 'nsimsun_classic',
+    name: '雕版新宋',
+    sample: '复古印本',
+    category: 'serif',
+    cssFamily: '"NSimSun", "新宋体", "SimSun", "Songti SC", "Noto Serif CJK SC", serif',
+  },
+  {
+    id: 'georgia_cinema',
+    name: '胶片衬线',
+    sample: '文艺影院',
+    category: 'serif',
+    cssFamily: '"Georgia", "STZhongsong", "Songti SC", "Noto Serif CJK SC", serif',
+  },
+  {
+    id: 'palatino_literary',
+    name: '书卷帕拉',
+    sample: '典藏诗集',
+    category: 'serif',
+    cssFamily: '"Palatino Linotype", "Book Antiqua", "Palatino", "STSong", "Noto Serif CJK SC", serif',
+  },
+  {
+    id: 'cambria_magazine',
+    name: '期刊锐宋',
+    sample: '高清社论',
+    category: 'serif',
+    cssFamily: '"Cambria", "Constantia", "STZhongsong", "Songti SC", "Noto Serif CJK SC", serif',
+  },
+  // ---- 映画艺术 (5 款) ----
   {
     id: 'heiti_bold',
     name: '映画黑体',
     sample: '巨幕张力',
-    cssFamily: '"SimHei", "STHeiti", "Heiti SC", "PingFang SC", "Microsoft YaHei UI", sans-serif',
+    category: 'display',
+    cssFamily: '"SimHei", "STHeiti", "Heiti SC", "PingFang SC", "Microsoft YaHei UI", sans-serif-black, sans-serif',
   },
+  {
+    id: 'hupo_vintage',
+    name: '华文琥珀',
+    sample: '复古海报',
+    category: 'display',
+    cssFamily: '"STHupo", "华文琥珀", "AuruneRounded", "SimHei", "PingFang SC", fantasy, serif',
+  },
+  {
+    id: 'caiyun_outline',
+    name: '华文彩云',
+    sample: '霓虹镂空',
+    category: 'display',
+    cssFamily: '"STCaiyun", "华文彩云", "STHupo", "AuruneRounded", "SimHei", fantasy, serif',
+  },
+  {
+    id: 'bahnschrift_poster',
+    name: '海报窄体',
+    sample: '建筑锋芒',
+    category: 'display',
+    cssFamily: '"Bahnschrift Condensed", "Bahnschrift", "SimHei", "PingFang SC", sans-serif-condensed, sans-serif',
+  },
+  {
+    id: 'impact_billboard',
+    name: '巨幕冲击',
+    sample: '高能燃向',
+    category: 'display',
+    cssFamily: '"Impact", "Haettenschweiler", "STHupo", "AuruneRounded", "SimHei", sans-serif-black, sans-serif',
+  },
+  // ---- 复古等宽 (3 款) ----
   {
     id: 'mono_studio',
     name: '录音室等宽',
     sample: '先锋律动',
-    cssFamily: '"JetBrains Mono", "Cascadia Mono", "SF Mono", "Consolas", "Microsoft YaHei UI", monospace',
+    category: 'mono',
+    cssFamily: '"JetBrains Mono", "Cascadia Mono", "SF Mono", "Consolas", "DroidSansMono", monospace, "Noto Serif CJK SC", serif',
+  },
+  {
+    id: 'cascadia_code',
+    name: '极客终端',
+    sample: '赛博讯号',
+    category: 'mono',
+    cssFamily: '"Cascadia Code", "Fira Code", "Consolas", "DroidSansMono", monospace, sans-serif',
+  },
+  {
+    id: 'courier_typewriter',
+    name: '打字机诗行',
+    sample: '纸带胶卷',
+    category: 'mono',
+    cssFamily: '"Courier New", "Courier", "CutiveMono", "FangSong", serif-monospace, monospace, "Noto Serif CJK SC", serif',
   },
 ] as const;
 
-export function resolveLyricFontCss(fontId?: LyricFontFamily | string | null): string {
+export function resolveLyricFontCss(
+  fontId?: LyricFontFamily | string | null,
+  customFonts?: readonly CustomLyricFont[] | null
+): string {
+  if (fontId && customFonts && customFonts.length > 0) {
+    const custom = customFonts.find((item) => item.id === fontId);
+    if (custom?.cssFamily) return custom.cssFamily;
+  }
   const matched = LYRIC_FONT_CATALOG.find((item) => item.id === fontId);
   return matched ? matched.cssFamily : LYRIC_FONT_CATALOG[0].cssFamily;
 }
@@ -465,6 +682,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   dim: 0.14,
   lyricSize: 62,
   lyricFontFamily: 'system_sans',
+  customFonts: [],
   editorialWatermarkStyle: 'contrast_outline',
   showNextLine: true,
   showTranslation: true,
@@ -479,6 +697,7 @@ export const DEFAULT_VISUAL_SETTINGS: VisualSettings = {
   rhythmEmotionMotionEnabled: true,
   beatFxMode: 'analyzed_only',
   randomModePerSong: false,
+  autoStageMatch: false,
   aiThemeEnabled: false,
   modeTunings: {},
   themeAccent: '#e6c37a',

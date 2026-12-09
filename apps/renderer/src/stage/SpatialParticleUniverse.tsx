@@ -12,8 +12,10 @@ import type {
   StartidePreset,
 } from '@meloharbor/shared';
 import { DEFAULT_STAGE_MODE_TUNING, STAGE_MODE_MANIFEST, resolveLyricFontCss } from '@meloharbor/shared';
+import { getCustomFontRevision } from '../utils/customFontLoader';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { beatClockPublisher, playbackClock, type PlaybackClock } from '../audio/playbackClock';
+import { resolveTargetFrameIntervalMs } from './stagePerfGovernor';
 
 export const PARTICLE_AUDIO_CALM_PROFILE = {
   bassGain: 0.88,
@@ -65,11 +67,15 @@ import {
   BLACKHOLE_CORE_VERT,
   BLACKHOLE_CORE_FRAG,
   BLACKHOLE_DISK_FRAG,
+  COVER_SILK_MESH_VERT,
+  COVER_SILK_MESH_FRAG,
   COVER_RELIEF_VERT,
   COVER_RELIEF_FRAG,
   SOLAR_STAR_FRAG,
   LYRIC_DISSOLVE_VERT,
   LYRIC_DISSOLVE_FRAG,
+  LYRIC_SLOT_KARAOKE_VERT,
+  LYRIC_SLOT_KARAOKE_FRAG,
 } from './spatial/shaders';
 import {
   type LyricPlaneSlot,
@@ -85,6 +91,7 @@ import {
   drawLyricSlotCanvas,
 } from './spatial/canvases';
 import { isInstrumentalLyrics } from '../lyrics/instrumental';
+import { computeLineTimingRev, evaluateCanonicalLine } from './core/lyricTokenEngine';
 
 /**
  * Exact closed-form analytical step for a 2nd-order critically damped spring:
@@ -168,12 +175,15 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const container = hostRef.current;
     if (!container || !active) return;
 
+    const isAndroidRuntime =
+      typeof document !== 'undefined' && document.documentElement.dataset.auruneRuntime === 'android';
+
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: qualityTier !== 'eco',
+        antialias: !isAndroidRuntime && qualityTier !== 'eco',
         alpha: true,
-        powerPreference: qualityTier === 'eco' ? 'low-power' : 'high-performance',
+        powerPreference: isAndroidRuntime || qualityTier === 'eco' ? 'low-power' : 'high-performance',
       });
     } catch {
       return;
@@ -181,9 +191,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     const computeStageDpr = () => {
       const raw = window.devicePixelRatio || 1;
+      if (isAndroidRuntime) {
+        return qualityTier === 'ultra' ? Math.min(raw, 1.25) : 1;
+      }
       if (qualityTier === 'ultra') return Math.min(raw, 1.75);
-      if (qualityTier === 'balanced') return Math.min(raw, 1.5);
-      return Math.min(raw, 1.25);
+      if (qualityTier === 'balanced') return Math.min(raw, 1.25);
+      return 1;
     };
     const dpr = computeStageDpr();
     renderer.setPixelRatio(dpr);
@@ -230,7 +243,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     };
 
     // 1. Quiet Distant Background Starfield (curated sparse anchor stars — never noisy clutter!)
-    const bgCount = qualityTier === 'ultra' ? 320 : qualityTier === 'balanced' ? 210 : 120;
+    const bgCount = isAndroidRuntime
+      ? (qualityTier === 'ultra' ? 180 : 100)
+      : (qualityTier === 'ultra' ? 320 : qualityTier === 'balanced' ? 210 : 120);
     const bgPos = new Float32Array(bgCount * 3);
     const bgCol = new Float32Array(bgCount * 3);
     const bgSize = new Float32Array(bgCount);
@@ -242,11 +257,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       bgPos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
       bgPos[i * 3 + 1] = r * Math.cos(phi);
       bgPos[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta) - 9;
-      const lum = 0.44 + Math.random() * 0.36;
+      const lum = 0.62 + Math.random() * 0.36;
       bgCol[i * 3] = lum;
       bgCol[i * 3 + 1] = lum * 0.96;
       bgCol[i * 3 + 2] = lum * 0.88;
-      bgSize[i] = 0.042 + Math.pow(Math.random(), 2.4) * 0.078;
+      bgSize[i] = 0.095 + Math.pow(Math.random(), 1.8) * 0.16;
       bgPhase[i] = Math.random() * Math.PI * 2;
     }
     const bgGeo = new THREE.BufferGeometry();
@@ -270,8 +285,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     scene.add(bgPoints);
     disposables.push(bgGeo, bgMat);
 
-    // 2. Primary 3D Architectural Particle Cloud (curated breathable gallery density — crisp, serene, never cluttered!)
-    const count = qualityTier === 'ultra' ? 2600 : qualityTier === 'balanced' ? 1750 : 950;
+    // 2. Primary 3D Architectural Particle Cloud (curated breathable gallery density — right-sized for mobile GPUs!)
+    const count = isAndroidRuntime
+      ? (qualityTier === 'ultra' ? 1100 : qualityTier === 'balanced' ? 680 : 420)
+      : (qualityTier === 'ultra' ? 2600 : qualityTier === 'balanced' ? 1750 : 950);
     const curPos = new Float32Array(count * 3);
     const velPos = new Float32Array(count * 3);
     const curCol = new Float32Array(count * 3);
@@ -291,11 +308,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     curCol.set(targetCol);
 
     for (let i = 0; i < count; i++) {
-      // Clear optical hierarchy: 86% delicate quiet stardust + 14% luminous jewel anchor stars
-      const isAnchorStar = i % 7 === 0;
+      // Rich optical hierarchy: vivid luminous particles clearly visible across every 3D formation!
+      const isAnchorStar = i % 6 === 0;
       pSizes[i] = isAnchorStar
-        ? 0.088 + Math.random() * 0.068
-        : 0.042 + Math.pow(Math.random(), 2.2) * 0.036;
+        ? 0.175 + Math.random() * 0.125
+        : 0.092 + Math.pow(Math.random(), 1.65) * 0.088;
       pPhases[i] = Math.random() * Math.PI * 2;
     }
 
@@ -316,10 +333,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     particleGroup.add(mainCloud);
     disposables.push(mainGeo, mainMat);
 
-    // 2A. Dedicated Ultra-HD 320x320 (102,400 micro-particles!) GPU 3D Album Cover Silk Wave Tapestry
+    // 2A. Dedicated HD 3D Waving Silk Album Cover + Shimmering Crest Micro-Particles (zero sandpaper holes!)
     const coverSide = qualityTier === 'ultra' ? 320 : qualityTier === 'balanced' ? 224 : 144;
     const coverCount = coverSide * coverSide;
-    const coverWorldSize = 7.6;
+    const coverWorldSize = 8.4;
     const coverBasePos = new Float32Array(coverCount * 3);
     const coverColors = new Float32Array(coverCount * 3);
     const coverLumas = new Float32Array(coverCount);
@@ -329,10 +346,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     for (let i = 0; i < coverCount; i++) {
       const cx = i % coverSide;
       const cy = Math.floor(i / coverSide);
-      // Airy sub-cell organic dispersion breaks grid lines and gives delicate tactile micro-particle breathing room
-      const jx = (Math.random() - 0.5) * cellStep * 0.56;
-      const jy = (Math.random() - 0.5) * cellStep * 0.56;
-      const jz = (Math.random() - 0.5) * 0.075;
+      const jx = (Math.random() - 0.5) * cellStep * 0.14;
+      const jy = (Math.random() - 0.5) * cellStep * 0.14;
+      const jz = (Math.random() - 0.5) * 0.03;
       coverBasePos[i * 3] = (cx / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize + jx;
       coverBasePos[i * 3 + 1] = -(cy / Math.max(1, coverSide - 1) - 0.5) * coverWorldSize + jy;
       coverBasePos[i * 3 + 2] = jz;
@@ -342,6 +358,15 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       coverLumas[i] = 0.4;
       coverSeeds[i] = Math.random();
     }
+
+    const coverSilkCanvas = document.createElement('canvas');
+    coverSilkCanvas.width = 1024;
+    coverSilkCanvas.height = 1024;
+    const coverSilkTexture = new THREE.CanvasTexture(coverSilkCanvas);
+    coverSilkTexture.colorSpace = THREE.SRGBColorSpace;
+    coverSilkTexture.minFilter = THREE.LinearFilter;
+    coverSilkTexture.magFilter = THREE.LinearFilter;
+    coverSilkTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy?.() || 1);
 
     const coverReliefUniforms = {
       uTime: sharedUniforms.uTime,
@@ -356,7 +381,24 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       uShockOrigin: sharedUniforms.uShockOrigin,
       uShockRadius: sharedUniforms.uShockRadius,
       uShockStrength: sharedUniforms.uShockStrength,
+      uCoverTex: { value: coverSilkTexture },
+      uHasCover: { value: 0 },
     };
+
+    const coverSilkGeo = new THREE.PlaneGeometry(coverWorldSize, coverWorldSize, 80, 80);
+    const coverSilkMat = new THREE.ShaderMaterial({
+      vertexShader: COVER_SILK_MESH_VERT,
+      fragmentShader: COVER_SILK_MESH_FRAG,
+      uniforms: coverReliefUniforms,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const coverSilkMesh = new THREE.Mesh(coverSilkGeo, coverSilkMat);
+    coverSilkMesh.renderOrder = 1;
+    coverSilkMesh.visible = propsRef.current.preset === 'cover_particles';
+    particleGroup.add(coverSilkMesh);
+    disposables.push(coverSilkTexture, coverSilkGeo, coverSilkMat);
 
     const coverReliefGeo = new THREE.BufferGeometry();
     coverReliefGeo.setAttribute('position', new THREE.BufferAttribute(coverBasePos, 3));
@@ -369,6 +411,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       uniforms: coverReliefUniforms,
       transparent: true,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
     const coverReliefCloud = new THREE.Points(coverReliefGeo, coverReliefMat);
     coverReliefCloud.renderOrder = 2;
@@ -496,6 +539,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       seedArr: Float32Array;
       glyphUvArr: Float32Array;
       colArr: Float32Array;
+      charIdxArr: Float32Array;
+      charCount: number;
       progress: number;
       mode: 'idle' | 'entering' | 'steady' | 'dissolving';
     }
@@ -506,12 +551,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       const seedArr = new Float32Array(dissolveMaxPts).fill(-1);
       const glyphUvArr = new Float32Array(dissolveMaxPts * 2);
       const colArr = new Float32Array(dissolveMaxPts * 3);
+      const charIdxArr = new Float32Array(dissolveMaxPts);
       const dGeo = new THREE.BufferGeometry();
       dGeo.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
       dGeo.setAttribute('aScatter', new THREE.BufferAttribute(scatterArr, 3));
       dGeo.setAttribute('aSeed', new THREE.BufferAttribute(seedArr, 1));
       dGeo.setAttribute('aGlyphUv', new THREE.BufferAttribute(glyphUvArr, 2));
       dGeo.setAttribute('aColor', new THREE.BufferAttribute(colArr, 3));
+      dGeo.setAttribute('aCharIndex', new THREE.BufferAttribute(charIdxArr, 1));
       const dMat = new THREE.ShaderMaterial({
         vertexShader: LYRIC_DISSOLVE_VERT,
         fragmentShader: LYRIC_DISSOLVE_FRAG,
@@ -525,6 +572,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           uPixelRatio: sharedUniforms.uPixelRatio,
           uViewportHeight: { value: container.clientHeight || window.innerHeight },
           uXShift: { value: 0 },
+          uActiveCharFloat: { value: 999 },
+          uCharCount: { value: 0 },
         },
         transparent: true,
         depthTest: false,
@@ -544,6 +593,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         seedArr,
         glyphUvArr,
         colArr,
+        charIdxArr,
+        charCount: 0,
         progress: 0,
         mode: 'idle',
       });
@@ -601,10 +652,22 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       texture.magFilter = THREE.LinearFilter;
       texture.anisotropy = Math.min(8, maxAniso);
 
-      const material = new THREE.MeshBasicMaterial({
-        map: texture,
+      const material = new THREE.ShaderMaterial({
+        vertexShader: LYRIC_SLOT_KARAOKE_VERT,
+        fragmentShader: LYRIC_SLOT_KARAOKE_FRAG,
+        uniforms: {
+          uMap: { value: texture },
+          uColor: { value: new THREE.Color(1, 1, 1) },
+          uOpacity: { value: 0 },
+          uSingActive: { value: 0 },
+          uRow1SplitUv: { value: 1 },
+          uRow2SplitUv: { value: 1 },
+          uRow1Band: { value: new THREE.Vector2(0, 1) },
+          uRow2Band: { value: new THREE.Vector2(0, 0) },
+          uAccentColor: { value: new THREE.Color(propsRef.current.themeAccent || '#e6c37a') },
+          uOnsetPulse: { value: 0 },
+        },
         transparent: true,
-        opacity: 0,
         depthTest: false,
         depthWrite: false,
         side: THREE.DoubleSide,
@@ -1086,7 +1149,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       const visibleSlotMeshes: THREE.Object3D[] = [];
       for (let i = 0; i < SLOT_COUNT; i++) {
         const slot = lyricSlots[i];
-        if (slot.mesh.visible && slot.material.opacity > 0.1) {
+        if (slot.mesh.visible && (slot.material.uniforms.uOpacity.value as number) > 0.1) {
           visibleSlotMeshes.push(slot.mesh);
         }
       }
@@ -1230,13 +1293,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       }
     };
 
+    let pointerInteractionRev = 0;
     const onDoubleClick = (e: MouseEvent) => {
       if (isInteractiveUiTarget(e.target)) return;
+      pointerInteractionRev += 1;
       reset3dView();
     };
 
     const onWheel = (e: WheelEvent) => {
       if (isInteractiveUiTarget(e.target) || !propsRef.current.showLyricsIn3D) return;
+      pointerInteractionRev += 1;
       updateNdc(e.clientX, e.clientY);
       const mode = propsRef.current.interactionMode;
       const delta = -e.deltaY * 0.0042;
@@ -1254,7 +1320,10 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       }
     };
 
-    const onResetEvent = () => reset3dView();
+    const onResetEvent = () => {
+      pointerInteractionRev += 1;
+      reset3dView();
+    };
     const onWallpaperMouse = (ev: Event) => {
       const detail = (ev as CustomEvent<{ type?: 'move' | 'click'; normX?: number; normY?: number }>).detail;
       if (!detail || typeof detail.normX !== 'number' || typeof detail.normY !== 'number') return;
@@ -1338,6 +1407,15 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         const sy = (sh - minSide) / 2;
         c2.drawImage(source, sx, sy, minSide, minSide, 0, 0, coverSide, coverSide);
         const data = c2.getImageData(0, 0, coverSide, coverSide).data;
+
+        // Paint crisp native 1024x1024 square-cropped album artwork directly into the 3D waving silk texture!
+        const silkCtx = coverSilkCanvas.getContext('2d');
+        if (silkCtx) {
+          silkCtx.clearRect(0, 0, 1024, 1024);
+          silkCtx.drawImage(source, sx, sy, minSide, minSide, 0, 0, 1024, 1024);
+          coverSilkTexture.needsUpdate = true;
+          coverReliefUniforms.uHasCover.value = 1;
+        }
 
         const colAttr = coverReliefGeo.getAttribute('aColor') as THREE.BufferAttribute;
         const lumaAttr = coverReliefGeo.getAttribute('aLuma') as THREE.BufferAttribute;
@@ -1443,9 +1521,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     let verdictSwayCur = 0.85;
     let rafId = 0;
     let lastRender = 0;
+    let simTimeSec = 0;
     // Unlock native 120Hz ProMotion / 144Hz VSync cadence for balanced & ultra tiers (zero skipped frames on MacBook Pro!)
     const minFrameMs = qualityTier === 'eco' ? 31.5 : 0;
-    const startTs = performance.now();
 
     const renderFrame = (t: number, dt: number) => {
       const {
@@ -1540,6 +1618,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       bgPoints.visible = !isTransBg && renderBgField;
       blackholeCoreGroup.visible = renderBgField && isBlackhole;
       threeBodyGroup.visible = renderBgField && isThreeBody;
+      coverSilkMesh.visible = renderBgField && isCoverRelief;
       coverReliefCloud.visible = renderBgField && isCoverRelief;
       mainCloud.visible = renderBgField && !isCoverRelief;
       ring1.visible =
@@ -1858,15 +1937,19 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       astrolabeGroup.visible = showAstrolabeStage;
       editorialGroup.visible = showEditorialStage;
       editorialFrameMesh.visible = showEditorialStage;
-      // Responsive viewport aspect fit: keeps 3D Vinyl, Astrolabe, Cover Relief & Lyrics 100% inside portrait screens!
+      // Responsive viewport aspect fit: keeps 3D Vinyl, Astrolabe, Cover Relief & Lyrics 100% inside portrait screens
+      // while ensuring 3D lyrics remain bold and comfortably readable on 1080x2340 portrait phones!
       const viewAspect = Math.max(0.36, camera.aspect || 1);
       const isPortraitView = viewAspect < 0.96;
       const portraitFit = viewAspect < 1.18 ? Math.max(0.46, Math.min(1.0, viewAspect / 1.18)) : 1.0;
+      const lyricPortraitFit = viewAspect < 1.18 ? Math.max(0.76, Math.min(1.0, (viewAspect / 1.18) * 1.65)) : 1.0;
 
       // Gently glide Cover Relief LEFT in Vinyl View so it never overlaps the right-side album cover!
       coverReliefUniforms.uVinylFade.value +=
         ((isVinylMode && !isPortraitView ? 1 : 0) - coverReliefUniforms.uVinylFade.value) * 0.14;
-      coverReliefCloud.scale.setScalar(isPortraitView ? Math.min(1.0, portraitFit * 1.16) : 1.0);
+      const coverScaleVal = isPortraitView ? Math.min(1.0, portraitFit * 1.16) : 1.0;
+      coverSilkMesh.scale.setScalar(coverScaleVal);
+      coverReliefCloud.scale.setScalar(coverScaleVal);
 
       if (isVinylMode) {
         if (isPortraitView) {
@@ -1927,14 +2010,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         const positionSec =
           customLyrics && !isVideoExport
             ? (t * 0.65) % Math.max(4, ((rawLines[rawLines.length - 1]?.endMs ?? 12000) + 1500) / 1000)
-            : activeClock.getTimeSec();
+            : isVideoExport
+              ? activeClock.getRawMediaTimeSec()
+              : activeClock.getAudibleTimeSec();
         const offsetTotal =
           (lyrics?.offsetMs ?? 0) +
           (customLyrics ? 0 : settings.visual.lyricOffsetMs + trackLyricOffsetMs);
         const effectiveMs = positionSec * 1000 - offsetTotal;
         const effectiveLyricSize = Math.round(settings.visual.lyricSize * fontScale);
         const lyricFontId = settings.visual.lyricFontFamily || 'system_sans';
-        const lyricFontCss = resolveLyricFontCss(lyricFontId);
+        const lyricFontCss = resolveLyricFontCss(lyricFontId, settings.visual.customFonts);
         const lines = rawLines;
 
         let activeIdx = -1;
@@ -2012,7 +2097,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5)) * distToActiveLyric * viewAspect;
 
         let xShift = 0;
-        let availLyricWorldW = halfVisW * 1.82;
+        let availLyricWorldW = halfVisW * (isPortraitView ? 1.72 : 1.82);
         if (!isPortraitView && isVinylMode) {
           const leftBound = -halfVisW * 0.93;
           const vinylLeftEdge = vinylGroup.position.x - 2.30; // sleeve left edge
@@ -2027,11 +2112,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           availLyricWorldW = Math.max(2.8, rightBound - leftBound);
         }
 
+        // Must match the EXACT rendered active slot scale (using lyricPortraitFit + chorus peak headroom!)
+        // so drawLyricSlotCanvas auto-fits font size strictly inside the real visible screen width on phones!
         const maxActiveSlotScale =
-          (isVinylMode || showAstrolabeStage ? 0.94 : 1.08) * lyricScaleBoost * portraitFit;
+          (isVinylMode || showAstrolabeStage ? 0.96 : 1.14) * lyricScaleBoost * lyricPortraitFit;
         const maxTextRatio =
           Math.round(
-            Math.max(0.32, Math.min(0.92, availLyricWorldW / (10.6 * Math.max(0.35, maxActiveSlotScale)))) *
+            Math.max(0.26, Math.min(0.92, availLyricWorldW / (10.6 * Math.max(0.35, maxActiveSlotScale)))) *
               50
           ) / 50;
 
@@ -2149,7 +2236,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             }
             lastEnterStyle = nextEnter;
             nextSlot.mat.uniforms.uEnterStyle.value = nextEnter;
-            sampleLyricTextToParticles(
+            nextSlot.charCount = sampleLyricTextToParticles(
               activeText,
               nextSlot.posArr,
               nextSlot.scatterArr,
@@ -2158,20 +2245,33 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               nextSlot.colArr,
               dissolveMaxPts,
               curAccent,
-              settings.visual.lyricSize
+              settings.visual.lyricSize,
+              nextSlot.charIdxArr
             );
             (nextSlot.geo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
             (nextSlot.geo.getAttribute('aScatter') as THREE.BufferAttribute).needsUpdate = true;
             (nextSlot.geo.getAttribute('aSeed') as THREE.BufferAttribute).needsUpdate = true;
             (nextSlot.geo.getAttribute('aGlyphUv') as THREE.BufferAttribute).needsUpdate = true;
             (nextSlot.geo.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
+            (nextSlot.geo.getAttribute('aCharIndex') as THREE.BufferAttribute).needsUpdate = true;
             nextSlot.mode = 'entering';
             nextSlot.progress = wasEmpty ? -0.32 : -0.95;
           }
 
-          for (const ds of dissolveSlots) {
+          const activeDissolveLine = activeIdx >= 0 ? lines[activeIdx] : null;
+          const activeDissolveCanon = evaluateCanonicalLine(activeDissolveLine, effectiveMs, activeText);
+
+          for (let dsIdx = 0; dsIdx < dissolveSlots.length; dsIdx++) {
+            const ds = dissolveSlots[dsIdx];
             ds.mat.uniforms.uXShift.value = xShift;
             ds.mat.uniforms.uMid.value = audio.mid;
+            if (dsIdx === activeDissolveSlot && activeDissolveLine && ds.charCount > 0) {
+              ds.mat.uniforms.uActiveCharFloat.value = activeDissolveCanon.activeCharFloat;
+              ds.mat.uniforms.uCharCount.value = ds.charCount;
+            } else {
+              ds.mat.uniforms.uActiveCharFloat.value = 999;
+              ds.mat.uniforms.uCharCount.value = 0;
+            }
             if (ds.mode === 'entering') {
               ds.progress = Math.min(0, ds.progress + dt * 1.75);
               if (ds.progress >= 0) {
@@ -2276,7 +2376,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
             if (slot.renderedKey !== key) {
               slot.renderedKey = key;
-              drawLyricSlotCanvas(slot.ctx, slot.canvas, {
+              slot.layoutMetrics = drawLyricSlotCanvas(slot.ctx, slot.canvas, {
                 line: lineObj,
                 fallbackTitle: currentTrack?.title || 'Aurune · 3D 空间声场',
                 fallbackSub: currentTrack
@@ -2294,6 +2394,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 maxTextRatio,
               });
               slot.texture.needsUpdate = true;
+              const lm = slot.layoutMetrics;
+              (slot.material.uniforms.uRow1Band.value as THREE.Vector2).set(lm.row1Band[0], lm.row1Band[1]);
+              (slot.material.uniforms.uRow2Band.value as THREE.Vector2).set(lm.row2Band[0], lm.row2Band[1]);
             }
 
             // Silky fade at the two outer ends of the 9-line window so entering/exiting lines never pop
@@ -2301,7 +2404,55 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
             // Smooth GPU color tint: warm mist silver (0.70) -> pure luminous white-gold (1.0)
             const tint = isHovered ? 1.0 : 0.70 + 0.30 * focusSmooth;
-            slot.material.color.setRGB(tint, tint * 0.99, tint * 0.97);
+            (slot.material.uniforms.uColor.value as THREE.Color).setRGB(tint, tint * 0.99, tint * 0.97);
+            (slot.material.uniforms.uAccentColor.value as THREE.Color).set(curAccent || '#e6c37a');
+
+            // Zero-redraw 120fps GPU Fragment Shader karaoke sweep driven by CanonicalCharTimeline!
+            const isActiveSlotLine = Boolean(lineObj) && lineIdx === activeIdx && focusSmooth > 0.35;
+            if (isActiveSlotLine && lineObj && slot.layoutMetrics && slot.layoutMetrics.charUvX.length > 0) {
+              const canon = evaluateCanonicalLine(lineObj, effectiveMs, lineObj.text);
+              const spans = slot.layoutMetrics.charUvX;
+              let row1Split = 0;
+              let row2Split = 0;
+              let peakOnset = 0;
+              let ci = 0;
+              for (let si = 0; si < spans.length; si++) {
+                const span = spans[si];
+                while (
+                  ci < canon.chars.length &&
+                  spans.length < canon.chars.length &&
+                  /^\s+$/.test(canon.chars[ci].char) &&
+                  si > 0 &&
+                  span.lineRow !== spans[si - 1].lineRow
+                ) {
+                  ci++;
+                }
+                const cs = canon.chars[Math.min(canon.chars.length - 1, ci)];
+                ci++;
+                if (!cs) continue;
+                if (cs.onsetPulse01 > peakOnset) peakOnset = cs.onsetPulse01;
+                if (cs.progress01 >= 0.999) {
+                  if (span.lineRow === 0) row1Split = span.rightUv;
+                  else row2Split = span.rightUv;
+                } else if (cs.progress01 > 0) {
+                  const uv = span.leftUv + (span.rightUv - span.leftUv) * cs.progress01;
+                  if (span.lineRow === 0) row1Split = uv;
+                  else row2Split = uv;
+                  break;
+                } else {
+                  break;
+                }
+              }
+              slot.material.uniforms.uSingActive.value = focusSmooth;
+              slot.material.uniforms.uRow1SplitUv.value = row1Split;
+              slot.material.uniforms.uRow2SplitUv.value = row2Split;
+              slot.material.uniforms.uOnsetPulse.value = peakOnset;
+            } else {
+              slot.material.uniforms.uSingActive.value = 0;
+              slot.material.uniforms.uRow1SplitUv.value = 1;
+              slot.material.uniforms.uRow2SplitUv.value = 1;
+              slot.material.uniforms.uOnsetPulse.value = 0;
+            }
 
             if (isOrbitRing) {
               const orbitAng = contDelta * 0.48 + orbitWave;
@@ -2317,7 +2468,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
               const inactiveScale = Math.max(0.46, 0.74 - absD * 0.085) * Math.min(1.18, lyricScaleBoost);
               const activeScale = (1.06 + chorusEnergy * 0.08) * lyricScaleBoost;
-              const smoothScale = (inactiveScale + (activeScale - inactiveScale) * focusSmooth) * portraitFit;
+              const smoothScale = (inactiveScale + (activeScale - inactiveScale) * focusSmooth) * lyricPortraitFit;
 
               const inactiveOpacity = Math.max(0.12, 0.56 - absD * 0.13);
               const smoothOpacity = (inactiveOpacity + (1.0 - inactiveOpacity) * focusSmooth) * edgeFade;
@@ -2334,7 +2485,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 -orbitAng * 0.055
               );
               slot.mesh.scale.setScalar(smoothScale);
-              slot.material.opacity = smoothOpacity;
+              slot.material.uniforms.uOpacity.value = smoothOpacity;
 
               if (focusSmooth > spotlightFocusPeak) {
                 const slotHasSub = Boolean(
@@ -2360,7 +2511,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
               const inactiveScale = Math.max(0.48, 0.72 - absD * 0.075) * Math.min(1.18, lyricScaleBoost);
               const activeScale = (isVinylMode || showAstrolabeStage ? 0.94 : 1.08) * lyricScaleBoost;
-              const smoothScale = (inactiveScale + (activeScale - inactiveScale) * focusSmooth) * portraitFit;
+              const smoothScale = (inactiveScale + (activeScale - inactiveScale) * focusSmooth) * lyricPortraitFit;
 
               const inactiveOpacity = Math.max(0.10, 0.54 - absD * 0.12);
               const smoothOpacity = (inactiveOpacity + (1.0 - inactiveOpacity) * focusSmooth) * edgeFade;
@@ -2377,7 +2528,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 0
               );
               slot.mesh.scale.setScalar(smoothScale);
-              slot.material.opacity = smoothOpacity;
+              slot.material.uniforms.uOpacity.value = smoothOpacity;
 
               if (focusSmooth > spotlightFocusPeak) {
                 const slotHasSub = Boolean(
@@ -2442,7 +2593,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           }
 
           slot.mesh.visible = true;
-          slot.material.color.setRGB(1, 1, 1);
+          (slot.material.uniforms.uColor.value as THREE.Color).setRGB(1, 1, 1);
+          slot.material.uniforms.uSingActive.value = 0;
           const lineObj = lines.length > 0 ? lines[lineIdx] : null;
           slot.lineIndex = lines.length > 0 ? lineIdx : -1;
           slot.startMs = lineObj?.startMs ?? 0;
@@ -2453,7 +2605,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           if (slot.renderedKey !== key) {
             slot.renderedKey = key;
-            drawLyricSlotCanvas(slot.ctx, slot.canvas, {
+            slot.layoutMetrics = drawLyricSlotCanvas(slot.ctx, slot.canvas, {
               line: lineObj,
               fallbackTitle: currentTrack?.title || 'Aurune · 3D 空间声场',
               fallbackSub: currentTrack
@@ -2469,6 +2621,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               maxTextRatio,
             });
             slot.texture.needsUpdate = true;
+            const lm = slot.layoutMetrics;
+            (slot.material.uniforms.uRow1Band.value as THREE.Vector2).set(lm.row1Band[0], lm.row1Band[1]);
+            (slot.material.uniforms.uRow2Band.value as THREE.Vector2).set(lm.row2Band[0], lm.row2Band[1]);
           }
 
           const absD = Math.abs(delta);
@@ -2513,7 +2668,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             0
           );
           slot.mesh.scale.setScalar(slot.currentScale);
-          slot.material.opacity = slot.currentOpacity;
+          slot.material.uniforms.uOpacity.value = slot.currentOpacity;
         }
         }
       } else {
@@ -2542,9 +2697,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       if (wasSuspended && !nextSuspended && !contextLost) {
         lastRender = 0;
         lastStillSig = '';
-        requestAnimationFrame((ts) => {
+        requestAnimationFrame(() => {
           if (!gpuSuspended && !contextLost) {
-            renderFrame((ts - startTs) / 1000, 0.016);
+            renderFrame(simTimeSec, 0.001);
           }
         });
       }
@@ -2555,9 +2710,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         if (!contextLost) {
           lastRender = 0;
           lastStillSig = '';
-          requestAnimationFrame((ts) => {
+          requestAnimationFrame(() => {
             if (!gpuSuspended && !contextLost) {
-              renderFrame((ts - startTs) / 1000, 0.016);
+              renderFrame(simTimeSec, 0.001);
             }
           });
         }
@@ -2573,8 +2728,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       lastRender = 0;
       lastStillSig = '';
       onResize();
-      requestAnimationFrame((ts) => {
-        renderFrame((ts - startTs) / 1000, 0.016);
+      requestAnimationFrame(() => {
+        renderFrame(simTimeSec, 0.001);
       });
     };
     window.addEventListener('aurune:gpuSuspend', onGpuSuspend);
@@ -2582,26 +2737,56 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     renderer.domElement.addEventListener('webglcontextlost', onContextLost, false);
     renderer.domElement.addEventListener('webglcontextrestored', onContextRestored, false);
 
+    const buildFrozenSig = (stNow: ReturnType<typeof usePlayerStore.getState>) => {
+      const revNow = computeLineTimingRev(
+        stNow.activeLyricIndex >= 0 ? stNow.lyrics?.lines[stNow.activeLyricIndex] : null
+      );
+      const curProps = propsRef.current;
+      const draggingKey = state.draggingTarget
+        ? `${state.draggingTarget}:${state.pTargetYaw.toFixed(3)},${state.pTargetPitch.toFixed(3)},${state.lTargetYaw.toFixed(3)},${state.lTargetPitch.toFixed(3)}`
+        : '';
+      const vpW = container.clientWidth || window.innerWidth;
+      const vpH = container.clientHeight || window.innerHeight;
+      return `${stNow.currentTrack?.trackId ?? ''}|${Math.round((stNow.positionSec || 0) * 20)}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${revNow}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${curProps.preset}|${curProps.coverImageUrl}|${propsRef.current.themeAccent}|${curProps.showLyricsIn3D ? 1 : 0}|${curProps.particlesEnabled ? 1 : 0}|${pointerInteractionRev}|${draggingKey}|${vpW}x${vpH}`;
+    };
+
     const animate = (now: number) => {
       rafId = requestAnimationFrame(animate);
       if (gpuSuspended || contextLost) return;
       if (propsRef.current.surface === 'video_export') return;
-      if (qualityTier === 'still' && lastRender > 0) {
-        const stNow = usePlayerStore.getState();
-        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}|${propsRef.current.themeAccent}`;
-        if (sig === lastStillSig) return;
+      const stLive = usePlayerStore.getState();
+      const workbenchSim =
+        propsRef.current.surface === 'workbench' && Boolean(propsRef.current.overrideLyrics);
+      const effectivePlaying = workbenchSim || (stLive.playing && propsRef.current.clock.isPlaying());
+      const dynamicMinFrameMs = Math.max(
+        minFrameMs,
+        resolveTargetFrameIntervalMs(qualityTier, {
+          playing: effectivePlaying,
+          hidden: typeof document !== 'undefined' ? Boolean(document.hidden) : false,
+          onBattery: Boolean(stLive.gpuInfo?.onBattery),
+          gpuClass: stLive.gpuInfo?.gpuClass,
+          surface: propsRef.current.surface,
+          freezeOnPause: true,
+        })
+      );
+
+      // Complete 0-FPS freeze when paused or in still tier (no 4 FPS stutter!), while still
+      // repainting instantaneously on seek, track/theme/preset/font change, resize, or 3D camera drag.
+      if (!Number.isFinite(dynamicMinFrameMs)) {
+        lastRender = now;
+        const sig = buildFrozenSig(stLive);
+        if (lastStillSig === sig && lastStillSig !== '') return;
         lastStillSig = sig;
-        renderFrame((now - startTs) / 1000, 0.016);
+        renderFrame(simTimeSec, 0.001);
         return;
       }
-      if (minFrameMs > 0 && now - lastRender < minFrameMs) return;
+
+      lastStillSig = '';
+      if (dynamicMinFrameMs > 0 && lastRender > 0 && now - lastRender < dynamicMinFrameMs) return;
       const dt = Math.min(0.05, Math.max(0.001, (now - (lastRender || now)) / 1000));
       lastRender = now;
-      if (qualityTier === 'still') {
-        const stNow = usePlayerStore.getState();
-        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${stNow.settings.visual.startidePreset}|${stNow.currentCoverUrl ?? ''}|${propsRef.current.themeAccent}`;
-      }
-      renderFrame((now - startTs) / 1000, dt);
+      simTimeSec += dt;
+      renderFrame(simTimeSec, dt);
     };
 
     const onExportRenderFrame = (ev: Event) => {

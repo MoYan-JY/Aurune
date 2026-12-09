@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { stepPhysicsSandboxBodies, type PhysicsWordBody } from '@meloharbor/shared';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 
 function splitSemanticChunks(text: string): string[] {
   const clean = (text || '').trim();
@@ -149,8 +149,8 @@ export const PhysicsSandboxLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.04, Math.max(0.008, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const beat = computeBeatPulse(t, p.bpm);
       const stems = p.sampleStemEnergies();
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
@@ -244,7 +244,7 @@ export const PhysicsSandboxLayer: React.FC<LyricLayerProps> = (props) => {
           ctx.stroke();
         }
 
-        ctx.font = `600 ${wordFontPx}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+        ctx.font = `600 ${wordFontPx}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = b.pinned ? '#fff7dc' : ink.primary;
@@ -252,28 +252,34 @@ export const PhysicsSandboxLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.restore();
       }
 
+      const isPortrait = width < height * 0.92;
       // Unified bilingual translation line right below the floating word constellation
       if (sampled.translation) {
-        ctx.font = `500 ${Math.round(Math.max(18, 22 * fsScale))}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+        ctx.font = `500 ${Math.round(Math.max(15, (isPortrait ? 17 : 22) * fsScale))}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = hexToRgba(ink.primary, 0.86);
-        ctx.fillText(sampled.translation, width * 0.5, height * 0.68, width * 0.78);
+        ctx.fillText(sampled.translation, width * 0.5, height * (isPortrait ? 0.59 : 0.68), width * 0.84);
       }
 
-      // Interactive hint caption
-      ctx.font = `400 12px "Noto Sans SC", sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.fillStyle = ink.secondary;
-      ctx.fillText('滑过词块拨动弹飞 · 长按 0.6s 钉星并写入歌曲笔记', width * 0.5, height * 0.84);
+      // Interactive hint caption (hidden on portrait mobile where PlayerBar occupies bottom zone)
+      if (!isPortrait) {
+        ctx.font = `400 12px "Noto Sans SC", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.fillStyle = ink.secondary;
+        ctx.fillText('滑过词块拨动弹飞 · 长按 0.6s 钉星并写入歌曲笔记', width * 0.5, height * 0.84);
+      }
 
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(canvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 

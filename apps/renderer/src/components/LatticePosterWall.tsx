@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Disc, Grid2X2, LayoutGrid, Lock, Play, Sparkles, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
 import type { Playlist, Track } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { KaraokeLineRenderer } from '../lyrics/KaraokeLineRenderer';
 
 interface LatticePosterWallProps {
   visible: boolean;
@@ -31,6 +32,8 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
   const playing = usePlayerStore((s) => s.playing);
   const lyrics = usePlayerStore((s) => s.lyrics);
   const activeLyricIndex = usePlayerStore((s) => s.activeLyricIndex);
+  const lyricOffsetMs = usePlayerStore((s) => s.settings.visual.lyricOffsetMs);
+  const trackLyricOffsetMs = usePlayerStore((s) => s.trackLyricOffsetMs);
   const positionSec = usePlayerStore((s) => s.positionSec);
   const durationSec = usePlayerStore((s) => s.durationSec);
   const latticeCfg = usePlayerStore((s) => s.settings.desktop.lattice);
@@ -302,12 +305,7 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
       ? lyrics.lines[activeLyricIndex + 1]
       : null;
 
-  const lineWordProgress = useMemo(() => {
-    if (!activeLine) return 0.5;
-    const posMs = positionSec * 1000;
-    const span = Math.max(400, activeLine.endMs - activeLine.startMs);
-    return Math.max(0.08, Math.min(1, (posMs - activeLine.startMs) / span));
-  }, [activeLine, positionSec]);
+  const totalLyricOffsetMs = (lyrics?.offsetMs ?? 0) + (lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0);
 
   const targetTile = Math.round(148 * Math.max(0.6, Math.min(2.0, zoom)));
   const gapPx = Math.max(8, Math.round(11 * zoom));
@@ -476,8 +474,6 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
             const showImg = Boolean(imgUrl && !failedCoverIds[tr.trackId]);
             const isHero = isBento && isCurrent && cols >= 2;
             const seqLabel = String(idx + 1).padStart(2, '0');
-            const heroChars = Array.from(activeLine?.text || tr.title);
-            const litCount = Math.max(1, Math.ceil(heroChars.length * lineWordProgress));
 
             return (
               <button
@@ -613,12 +609,19 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
                         textShadow: '0 2px 12px rgba(0,0,0,0.6)',
                       }}
                     >
-                      <span style={{ color: 'var(--mh-accent-soft)' }}>
-                        {heroChars.slice(0, litCount).join('')}
-                      </span>
-                      <span style={{ color: 'rgba(255,255,255,0.48)' }}>
-                        {heroChars.slice(litCount).join('')}
-                      </span>
+                      {activeLine ? (
+                        <KaraokeLineRenderer
+                          line={activeLine}
+                          fallbackText={tr.title}
+                          active={true}
+                          playing={playing}
+                          offsetMs={totalLyricOffsetMs}
+                          accentColor="var(--mh-accent-soft, #f3d284)"
+                          unsungColor="rgba(255,255,255,0.48)"
+                        />
+                      ) : (
+                        tr.title
+                      )}
                     </div>
                     {(activeLine?.translation || nextLine?.text) && (
                       <div

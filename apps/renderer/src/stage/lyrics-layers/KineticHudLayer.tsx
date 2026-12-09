@@ -1,9 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useRef } from 'react';
-import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
+import { resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
+import {
+  AudioEnvelopeFilter,
+  GlyphAtlasPool,
+  SpringCameraRig,
+  evaluateTokenStates,
+  fitCameraToBBox,
+  packLyricTokens,
+  tokenizeSampledLyricState,
+  type LyricToken,
+  type PackedLyricLayout,
+} from '../core';
 
 const POETIC_TAGLINES = [
   '光年之外 · 声波共振',
@@ -12,8 +23,16 @@ const POETIC_TAGLINES = [
   '频率校准 · 沉浸无界',
 ];
 
+const HUD_FONT_FAMILY = '"Noto Sans SC", "Microsoft YaHei", sans-serif';
+
 /**
- * lyric_kinetic_hud — 「高燃 HUD」2x~3.8x 字号落差 + 左右青品 RGB 色散 + ⌜⌝⌞⌟ 取景框 + 彗尾涟漪/线框花 HUD + 右上意境短句
+ * lyric_kinetic_hud — Aurune 「高燃星标 HUD」
+ * Powered by the Phase 0 Stage Core (`lyricTokenEngine`, `layoutPacker`, `springCameraRig`,
+ * `audioEnvelopeFilter`, `glyphAtlasPool`):
+ * - Zero 60Hz React setState, zero `ctx.shadowBlur`
+ * - Deterministic 90° H/V interlocking BBox packing + hollow giant-text echo + 1px HUD anchors
+ * - Per-token 200ms transient RGB chromatic aberration + 260ms anticipation pre-placement
+ * - Preserves lyric/camera/audio state across hot-swapped orthogonal backgrounds with zero flicker
  */
 export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -21,10 +40,21 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
   latestRef.current = props;
 
   useEffect(() => {
+    const audioFilter = new AudioEnvelopeFilter();
+    const cameraRig = new SpringCameraRig('smooth');
+    const glyphPool = new GlyphAtlasPool({ maxEntries: 64 });
+
     let rafId = 0;
     let simSec = 0;
     let hudAlpha = 1;
     let lastTs = performance.now();
+
+    let cachedLineKey = '';
+    let cachedTokens: LyricToken[] = [];
+    let cachedLayout: PackedLyricLayout | null = null;
+    let prevBeatImpulse = 0;
+    let lastViewportW = 0;
+    let lastViewportH = 0;
 
     const renderFrame = (forcedSec?: number) => {
       const canvas = canvasRef.current;
@@ -39,52 +69,66 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.clearRect(0, 0, width, height);
 
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const dt = forcedSec !== undefined ? 1 / 60 : Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
-      const beat = computeBeatPulse(t, p.bpm);
-      const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
 
+      const reducedMotion = p.qualityTier === 'still' || p.motion <= 0.2;
+      const motionFactor = p.qualityTier === 'still' ? 0 : Math.max(0.15, p.motion);
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * motionFactor : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
+
+      const stems = forcedSec !== undefined ? null : p.sampleStemEnergies();
+      const audio = audioFilter.update({
+        timeSec: t,
+        dtSec: dt,
+        bpm: p.bpm,
+        chorusEnergy: p.chorusEnergy,
+        stems,
+        deterministicSynthetic: forcedSec !== undefined || p.surface === 'video_export',
+      });
+
+      const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
       const cx = width * 0.5;
       const cy = height * 0.5;
 
-      // 1. Pooled geometric HUD ornaments: wireframe flower + hex radar + comet ripple
+      // 1. Pooled geometric HUD ornaments: wireframe flower + comet ripple driven by StageAudioFrame
       ctx.save();
       ctx.translate(cx, cy);
-      ctx.strokeStyle = hexToRgba(ink.accent, 0.24 + beat * 0.22);
-      ctx.lineWidth = 0.85;
-      const petalR = Math.min(width, height) * (0.22 + beat * 0.03 + p.chorusEnergy * 0.04);
-      for (let k = 0; k < 6; k++) {
+      ctx.strokeStyle = hexToRgba(ink.accent, 0.22 + audio.beatImpulse * 0.22);
+      ctx.lineWidth = 0.9;
+      const petalR = Math.min(width, height) * (0.22 + audio.subBass * 0.035 + audio.chorusEnergy * 0.045);
+      const petalCount = p.qualityTier === 'eco' ? 4 : 6;
+      for (let k = 0; k < petalCount; k++) {
         ctx.save();
-        ctx.rotate((k / 6) * Math.PI * 2 + t * 0.14);
+        ctx.rotate((k / petalCount) * Math.PI * 2 + t * (reducedMotion ? 0.03 : 0.14));
         ctx.beginPath();
         ctx.ellipse(petalR * 0.42, 0, petalR * 0.42, petalR * 0.16, 0, 0, Math.PI * 2);
         ctx.stroke();
         ctx.restore();
       }
 
-      // Comet ripple ring
-      const ripplePhase = (t * 0.85) % 1;
-      const rippleR = Math.min(width, height) * (0.14 + ripplePhase * 0.34);
-      ctx.strokeStyle = hexToRgba(ink.accent, (1 - ripplePhase) * 0.35);
+      // Beat-phase locked ripple ring
+      const rippleR = Math.min(width, height) * (0.14 + audio.beatPhase * 0.34);
+      ctx.strokeStyle = hexToRgba(ink.accent, (1 - audio.beatPhase) * 0.34);
       ctx.beginPath();
       ctx.arc(0, 0, rippleR, 0, Math.PI * 2);
       ctx.stroke();
 
       // Orbiting comet dot with tail
-      const cometAng = t * 1.4;
-      const cometR = Math.min(width, height) * 0.32;
-      for (let tail = 0; tail < 10; tail++) {
-        const a = cometAng - tail * 0.065;
-        ctx.fillStyle = hexToRgba(ink.accent, (1 - tail / 10) * 0.65);
-        ctx.beginPath();
-        ctx.arc(Math.cos(a) * cometR, Math.sin(a) * cometR * 0.62, 2.8 - tail * 0.22, 0, Math.PI * 2);
-        ctx.fill();
+      if (p.qualityTier !== 'eco') {
+        const cometAng = t * (reducedMotion ? 0.35 : 1.35);
+        const cometR = Math.min(width, height) * 0.32;
+        for (let tail = 0; tail < 10; tail++) {
+          const a = cometAng - tail * 0.065;
+          ctx.fillStyle = hexToRgba(ink.accent, (1 - tail / 10) * 0.62);
+          ctx.beginPath();
+          ctx.arc(Math.cos(a) * cometR, Math.sin(a) * cometR * 0.62, 2.6 - tail * 0.2, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
       ctx.restore();
 
-      // 2. Top-left poetic HUD tagline & telemetry readout (clears Cinema Dock & smoothly fades in 5s immersive mode)
+      // 2. Top-left poetic HUD tagline & telemetry readout (clears Cinema Dock & smoothly fades in immersive mode)
       const targetHudAlpha = p.chromeVisible === false ? 0 : 1;
       hudAlpha =
         forcedSec !== undefined
@@ -99,7 +143,13 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.fillStyle = hexToRgba(ink.primary, 0.74);
         ctx.fillText(`// ${tagline}`, 34, 80);
         ctx.fillStyle = hexToRgba(ink.accent, 0.84);
-        ctx.fillText(`BPM ${Math.round(p.bpm || 112)} · ENERGY ${Math.round((0.35 + p.chorusEnergy * 0.65) * 100)}%`, 34, 98);
+        ctx.fillText(
+          `BPM ${Math.round(audio.bpm)} · VOCAL ${Math.round(audio.vocal * 100)}% · ENERGY ${Math.round(
+            (0.32 + audio.chorusEnergy * 0.68) * 100
+          )}%`,
+          34,
+          98
+        );
         ctx.restore();
       }
 
@@ -108,90 +158,287 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
         return;
       }
 
-      // 3. Kinetic contrast typography (2x ~ 3.8x giant hero emphasis + RGB chromatic aberration)
+      // 3. Tokenize & deterministically pack active lyric line (cached per line & base hero font size)
       const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
-      const text = sampled.activeText;
-      const splitIdx = text.length > 4 ? Math.max(2, Math.floor(text.length * 0.55)) : text.length;
-      const leadPart = text.slice(0, splitIdx);
-      const climaxPart = text.slice(splitIdx);
-
       const fsScale = p.fontScale ?? 1;
-      const smallPx = Math.round(Math.min(36, Math.max(22, width * 0.026)) * fsScale);
-      const giantPx = Math.round(smallPx * (2.35 + p.chorusEnergy * 0.85 + beat * 0.25));
-      const rgbShift = 2.2 + beat * 4.5 + p.chorusEnergy * 3.8;
+      const baseHeroPx = Math.round(Math.min(138, Math.max(54, width * 0.078)) * fsScale);
+      const hudFont = sampled.fontCss || HUD_FONT_FAMILY;
+      const lineKey = `${sampled.activeIdx}|${sampled.activeText}|${baseHeroPx}|${sampled.timingRev}|${sampled.fontKey}`;
 
-      const drawChromatic = (str: string, x: number, y: number, font: string, maxW: number) => {
-        ctx.font = font;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        // Left Cyan channel
-        ctx.fillStyle = `rgba(38, 232, 255, ${(0.55 + beat * 0.25).toFixed(3)})`;
-        ctx.fillText(str, x - rgbShift, y, maxW);
-        // Right Magenta channel
-        ctx.fillStyle = `rgba(255, 58, 168, ${(0.55 + beat * 0.25).toFixed(3)})`;
-        ctx.fillText(str, x + rgbShift, y, maxW);
-        // Crisp Core channel
-        ctx.fillStyle = ink.primary;
-        ctx.fillText(str, x, y, maxW);
-      };
+      const lineChanged = lineKey !== cachedLineKey || !cachedLayout;
+      if (lineChanged) {
+        cachedLineKey = lineKey;
+        cachedTokens = tokenizeSampledLyricState(sampled, { chorusEnergy: audio.chorusEnergy });
+        cachedLayout = packLyricTokens(cachedTokens, {
+          lineIndex: Math.max(0, sampled.activeIdx),
+          lineText: sampled.activeText,
+          baseHeroFontPx: baseHeroPx,
+          fontFamily: hudFont,
+          allowVertical: true,
+        });
 
-      const hasTrans = Boolean(sampled.translation);
-      const heroShiftY = hasTrans ? -smallPx * 0.42 : 0;
-      if (climaxPart) {
-        ctx.font = `500 ${smallPx}px "Noto Sans SC", sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillStyle = ink.secondary;
-        ctx.fillText(leadPart, cx, cy + heroShiftY - giantPx * 0.62, width * 0.78);
-        drawChromatic(climaxPart, cx, cy + heroShiftY + 8, `900 ${giantPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`, width * 0.82);
-      } else {
-        drawChromatic(leadPart, cx, cy + heroShiftY, `900 ${giantPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`, width * 0.82);
+        const fit = fitCameraToBBox(cachedLayout.unionBBox, width, height, 0.68);
+        const dutchSign = (cachedLayout.seed & 1) === 0 ? 1 : -1;
+        const targetRollRad =
+          audio.chorusEnergy > 0.55 ? dutchSign * ((5.5 * Math.PI) / 180) : dutchSign * ((1.8 * Math.PI) / 180);
+
+        cameraRig.setTarget(
+          {
+            pos: fit.targetPos,
+            zoom: fit.targetZoom,
+            rollRad: targetRollRad,
+            mode: audio.chorusEnergy > 0.6 ? 'bouncy' : 'smooth',
+          },
+          { reducedMotion, motion: p.motion }
+        );
+        if (forcedSec !== undefined) {
+          cameraRig.snapToTarget();
+        }
+        lastViewportW = width;
+        lastViewportH = height;
+      } else if (cachedLayout && (width !== lastViewportW || height !== lastViewportH)) {
+        // Re-fit zoom only when viewport dimensions actually change
+        lastViewportW = width;
+        lastViewportH = height;
+        const fit = fitCameraToBBox(cachedLayout.unionBBox, width, height, 0.68);
+        cameraRig.setTarget(
+          { pos: fit.targetPos, zoom: fit.targetZoom },
+          { reducedMotion, motion: p.motion }
+        );
       }
 
-      const transPx = Math.max(16, Math.round(smallPx * 0.82));
+      // Trigger subtle spring zoom punch on fresh kick transient
+      if (audio.beatImpulse > 0.68 && prevBeatImpulse <= 0.68 && !reducedMotion) {
+        cameraRig.applyImpulse({ zoomVel: 0.42 + audio.chorusEnergy * 0.32 }, { reducedMotion, motion: p.motion });
+      }
+      prevBeatImpulse = audio.beatImpulse;
+
+      const cam = cameraRig.step(dt, { reducedMotion, motion: p.motion });
+      const layout = cachedLayout;
+      if (!layout || layout.boxes.length === 0) {
+        ctx.restore();
+        return;
+      }
+
+      const tokenStates = evaluateTokenStates(cachedTokens, sampled.effectiveMs, 260);
+      const hasTrans = Boolean(sampled.translation);
+      const transOffsetY = hasTrans ? -14 : 0;
+
+      // Apply 2.5D virtual camera transform
+      ctx.save();
+      ctx.translate(cx, cy + transOffsetY);
+      ctx.rotate(cam.rollRad);
+      ctx.scale(cam.zoom, cam.zoom);
+      ctx.translate(-cam.pos[0], -cam.pos[1]);
+
+      // 3a. Hollow giant-text echo behind primary hero (no shadowBlur!)
+      if (layout.echoAnchor && p.qualityTier !== 'eco') {
+        const echo = layout.echoAnchor;
+        ctx.save();
+        ctx.translate(echo.x, echo.y);
+        ctx.rotate(echo.rotationRad);
+        ctx.font = `900 ${Math.round(echo.fontSizePx * echo.scale * 0.56)}px ${hudFont}`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.strokeStyle = hexToRgba(ink.accent, 0.08 + audio.chorusEnergy * 0.06);
+        ctx.lineWidth = 1.4;
+        ctx.strokeText(echo.text, 0, 0);
+        ctx.restore();
+      }
+
+      // 3b. Render packed tokens from GlyphAtlasPool with 260ms anticipation & 200ms per-token transient RGB CA
+      const cyanColor = 'rgba(38, 232, 255, 0.72)';
+      const magentaColor = 'rgba(255, 58, 168, 0.72)';
+
+      for (let i = 0; i < layout.boxes.length; i++) {
+        const box = layout.boxes[i];
+        const st = tokenStates[i];
+        if (!st) continue;
+
+        const isActivated = st.isActive || st.isSung;
+        // 25%–38% anticipation visibility before startMs; crisp full alpha on activation
+        const alpha = isActivated
+          ? 1.0
+          : 0.24 + st.anticipationProgress * 0.16;
+
+        // Per-token punch-in scale & transient RGB chromatic aberration decaying exponentially in ~200ms
+        const sinceSec = st.sinceActivationMs >= 0 ? st.sinceActivationMs / 1000 : -1;
+        const transient = sinceSec >= 0 ? Math.exp(-sinceSec / 0.085) : 0;
+        const punchScale =
+          !reducedMotion && sinceSec >= 0 && sinceSec < 0.28
+            ? 1 + transient * (box.token.tier === 'hero' ? 0.14 : 0.08)
+            : 1;
+        const rgbShift =
+          !reducedMotion && transient > 0.03
+            ? transient * (box.token.tier === 'hero' ? 8.0 : 4.5) * (0.85 + audio.beatImpulse * 0.35)
+            : 0;
+
+        const weightNum = box.token.tier === 'hero' ? 900 : box.token.tier === 'secondary' ? 700 : 500;
+        const tokenColor = isActivated ? ink.primary : ink.secondary;
+
+        const primaryEntry = glyphPool.acquire({
+          text: box.token.text,
+          fontSizePx: box.fontSizePx,
+          fontWeight: weightNum,
+          fontFamily: hudFont,
+          color: tokenColor,
+          direction: box.direction,
+          dpr,
+        });
+
+        ctx.save();
+        ctx.translate(box.centerX, box.centerY);
+        if (punchScale !== 1) ctx.scale(punchScale, punchScale);
+        ctx.globalAlpha = alpha;
+
+        // Localized transient RGB split ONLY for freshly activated token (settled tokens stay razor sharp)
+        if (rgbShift > 0.45 && p.qualityTier !== 'eco') {
+          const cyanEntry = glyphPool.acquire({
+            text: box.token.text,
+            fontSizePx: box.fontSizePx,
+            fontWeight: weightNum,
+            fontFamily: hudFont,
+            color: cyanColor,
+            direction: box.direction,
+            dpr,
+          });
+          const magentaEntry = glyphPool.acquire({
+            text: box.token.text,
+            fontSizePx: box.fontSizePx,
+            fontWeight: weightNum,
+            fontFamily: hudFont,
+            color: magentaColor,
+            direction: box.direction,
+            dpr,
+          });
+
+          ctx.globalAlpha = alpha * Math.min(0.82, transient * 0.9);
+          ctx.drawImage(
+            cyanEntry.canvas as unknown as CanvasImageSource,
+            -cyanEntry.logicalWidth * 0.5 - rgbShift,
+            -cyanEntry.logicalHeight * 0.5,
+            cyanEntry.logicalWidth,
+            cyanEntry.logicalHeight
+          );
+          ctx.drawImage(
+            magentaEntry.canvas as unknown as CanvasImageSource,
+            -magentaEntry.logicalWidth * 0.5 + rgbShift,
+            -magentaEntry.logicalHeight * 0.5,
+            magentaEntry.logicalWidth,
+            magentaEntry.logicalHeight
+          );
+          ctx.globalAlpha = alpha;
+        }
+
+        ctx.drawImage(
+          primaryEntry.canvas as unknown as CanvasImageSource,
+          -primaryEntry.logicalWidth * 0.5,
+          -primaryEntry.logicalHeight * 0.5,
+          primaryEntry.logicalWidth,
+          primaryEntry.logicalHeight
+        );
+        ctx.restore();
+      }
+
+      // 4. 1px HUD ornament anchors (viewfinder brackets, ballistic leader dot, stair-step blocks, dimension line)
+      const arm = 18;
+      ctx.strokeStyle = hexToRgba(ink.accent, 0.82);
+      ctx.fillStyle = hexToRgba(ink.accent, 0.85);
+      ctx.lineWidth = 1.5;
+
+      for (const anchor of layout.hudAnchors) {
+        if (anchor.kind === 'bracket_tl') {
+          ctx.beginPath();
+          ctx.moveTo(anchor.x, anchor.y + arm);
+          ctx.lineTo(anchor.x, anchor.y);
+          ctx.lineTo(anchor.x + arm, anchor.y);
+          ctx.stroke();
+        } else if (anchor.kind === 'bracket_tr') {
+          ctx.beginPath();
+          ctx.moveTo(anchor.x, anchor.y + arm);
+          ctx.lineTo(anchor.x, anchor.y);
+          ctx.lineTo(anchor.x - arm, anchor.y);
+          ctx.stroke();
+        } else if (anchor.kind === 'bracket_bl') {
+          ctx.beginPath();
+          ctx.moveTo(anchor.x, anchor.y - arm);
+          ctx.lineTo(anchor.x, anchor.y);
+          ctx.lineTo(anchor.x + arm, anchor.y);
+          ctx.stroke();
+        } else if (anchor.kind === 'bracket_br') {
+          ctx.beginPath();
+          ctx.moveTo(anchor.x, anchor.y - arm);
+          ctx.lineTo(anchor.x, anchor.y);
+          ctx.lineTo(anchor.x - arm, anchor.y);
+          ctx.stroke();
+        } else if (anchor.kind === 'leader_dot' && anchor.x2 !== undefined && anchor.y2 !== undefined) {
+          ctx.save();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = hexToRgba(ink.primary, 0.5);
+          ctx.beginPath();
+          ctx.moveTo(anchor.x2, anchor.y2);
+          ctx.lineTo(anchor.x, anchor.y);
+          ctx.stroke();
+          ctx.fillStyle = ink.primary;
+          ctx.beginPath();
+          ctx.arc(anchor.x, anchor.y, 2.8, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        } else if (anchor.kind === 'step_bar' && p.qualityTier !== 'eco') {
+          ctx.save();
+          for (let s = 0; s < 4; s++) {
+            const sq = 5 - s * 0.9;
+            ctx.fillStyle = hexToRgba(ink.accent, 0.85 - s * 0.16);
+            ctx.fillRect(anchor.x, anchor.y + s * 6.5, sq, sq);
+          }
+          ctx.restore();
+        } else if (
+          anchor.kind === 'dimension_line' &&
+          anchor.x2 !== undefined &&
+          anchor.y2 !== undefined &&
+          anchor.label
+        ) {
+          ctx.save();
+          ctx.lineWidth = 0.8;
+          ctx.strokeStyle = hexToRgba(ink.primary, 0.28);
+          ctx.beginPath();
+          ctx.moveTo(anchor.x, anchor.y);
+          ctx.lineTo(anchor.x2, anchor.y2);
+          ctx.stroke();
+          ctx.font = '500 10px monospace';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'top';
+          ctx.fillStyle = hexToRgba(ink.primary, 0.48);
+          ctx.fillText(anchor.label, anchor.x2, anchor.y + 4);
+          ctx.restore();
+        }
+      }
+
+      ctx.restore(); // End camera transform
+
+      // Optional translation line anchored cleanly below viewfinder
       if (hasTrans) {
-        ctx.font = `500 ${transPx}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+        const transPx = Math.max(15, Math.round(Math.min(26, width * 0.02) * fsScale));
+        ctx.save();
+        ctx.font = `500 ${transPx}px ${hudFont}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = hexToRgba(ink.primary, 0.86);
-        ctx.fillText(sampled.translation, cx, cy + heroShiftY + giantPx * 0.64 + 10, width * 0.76);
-      }
-
-      // 4. Spring-animated viewfinder corner brackets ⌜ ⌝ ⌞ ⌟ around unified active lyric + translation block
-      const boxW = Math.min(width * 0.78, Math.max(260, (climaxPart || leadPart).length * giantPx * 0.92 + 90));
-      const boxH = giantPx * 1.65 + (climaxPart ? smallPx * 1.6 : 24) + (hasTrans ? transPx * 1.6 : 0);
-      const spring = 1 + beat * 0.045;
-      const bw = boxW * spring;
-      const bh = boxH * spring;
-      const x0 = cx - bw * 0.5;
-      const x1 = cx + bw * 0.5;
-      const y0 = cy - bh * 0.52;
-      const y1 = cy + bh * 0.48;
-      const arm = 20;
-
-      ctx.strokeStyle = hexToRgba(ink.accent, 0.86);
-      ctx.lineWidth = 2;
-      const brackets: Array<[number, number, number, number]> = [
-        [x0, y0, 1, 1],
-        [x1, y0, -1, 1],
-        [x0, y1, 1, -1],
-        [x1, y1, -1, -1],
-      ];
-      for (const [bx, by, dx, dy] of brackets) {
-        ctx.beginPath();
-        ctx.moveTo(bx, by + dy * arm);
-        ctx.lineTo(bx, by);
-        ctx.lineTo(bx + dx * arm, by);
-        ctx.stroke();
+        const transY = Math.min(height - 46, cy + layout.unionBBox.height * 0.5 * cam.zoom + 38);
+        ctx.fillText(sampled.translation, cx, transY, width * 0.78);
+        ctx.restore();
       }
 
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(canvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 
@@ -209,6 +456,7 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
     return () => {
       cancelAnimationFrame(rafId);
       window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+      glyphPool.dispose();
     };
   }, [props.active, props.surface]);
 

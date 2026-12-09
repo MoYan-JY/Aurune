@@ -148,8 +148,8 @@ export function buildAndSignAndroidManifest(options) {
     displayVersion,
     minAndroidSdk = 26,
     abi = 'arm64-v8a',
-    baseUrls = ['https://github.com/MoYan-JY/MeloHarbor/releases/latest/download'],
-    releaseNotesUrl = 'https://github.com/MoYan-JY/MeloHarbor/releases/latest',
+    baseUrls = ['https://github.com/MoYan-JY/Aurune/releases/latest/download'],
+    releaseNotesUrl = 'https://github.com/MoYan-JY/Aurune/releases/latest',
     storeUrls = {
       githubRelease: releaseNotesUrl,
     },

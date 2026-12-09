@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 /**
- * MeloHarbor v2.1.0 — Orthogonal Dual-Layer Stage Matrix & Creative DSP Pure Math (100% Clean-Room)
+ * Aurune — Orthogonal Dual-Layer Stage Matrix & Creative DSP Pure Math (100% Clean-Room)
  *
- * Decouples 8 independent Background Layers from 11 independent Lyric Choreography Layers
- * (8 × 11 = 88 live combinations), plus pure deterministic math kernels shared across
- * renderer stages, audio engines, and Vitest unit verification.
+ * Decouples 8 independent Background Layers from 29 independent Lyric Choreography Layers
+ * (8 × 29 = 232 live combinations across 6 aesthetic families), plus pure deterministic math
+ * kernels shared across renderer stages, audio engines, and Vitest unit verification.
  */
 
 export const BUILTIN_BACKGROUND_LAYER_IDS = [
@@ -33,9 +33,51 @@ export const BUILTIN_LYRIC_LAYER_IDS = [
   'lyric_acoustic_lathe',
   'lyric_physics_sandbox',
   'lyric_movable_sundial',
+  'lyric_prism_fracture',
+  'lyric_mobius_ribbon',
+  'lyric_origami_fold',
+  'lyric_split_flap',
+  'lyric_zine_collage',
+  'lyric_letterpress_matrix',
+  'lyric_raindrop_ink_pond',
+  'lyric_frost_etch',
+  'lyric_midnight_commuter',
+  'lyric_oscilloscope_vector',
+  'lyric_moire_kinetic',
+  'lyric_blueprint_cad',
+  'lyric_underwater_caustics',
+  'lyric_ferrofluid_pulse',
+  'lyric_darkroom_silver',
+  'lyric_celestial_armillary',
+  'lyric_retro_vhs_arcade',
+  'lyric_ukiyoe_screen',
 ] as const;
 
 export type LyricLayerId = (typeof BUILTIN_LYRIC_LAYER_IDS)[number];
+
+export type LyricLayerCategory =
+  | 'classic'
+  | 'editorial'
+  | 'optical'
+  | 'spatial3d'
+  | 'diorama'
+  | 'experimental';
+
+export interface LyricLayerCategoryMeta {
+  id: LyricLayerCategory;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const LYRIC_LAYER_CATEGORIES: readonly LyricLayerCategoryMeta[] = [
+  { id: 'classic', label: '经典舞台', shortLabel: '经典', description: 'Aurune 经典 11 套原创与典藏歌词编舞' },
+  { id: 'editorial', label: '先锋排版', shortLabel: '排版', description: '活字印局 · 碎镜折光 · 光栅视错 · 经纬蓝图' },
+  { id: 'optical', label: '物理光学', shortLabel: '光学', description: '雨漪砚池 · 冰霜刻痕 · 焦散潜影 · 磁流雕塑 · 暗房显影' },
+  { id: 'spatial3d', label: '3D 装置', shortLabel: '3D', description: '莫比乌斯星轨 · 浑天星仪 · 折纸建筑 · 机械翻牌' },
+  { id: 'diorama', label: '环境叙事', shortLabel: '叙事', description: '夜行电车 · 霓虹音像店 · 浮世折屏' },
+  { id: 'experimental', label: '实验波普', shortLabel: '实验', description: '剪报拼贴 · 声纹织锦' },
+] as const;
 
 export interface BackgroundLayerMeta {
   id: BackgroundLayerId;
@@ -53,42 +95,46 @@ export interface LyricLayerMeta {
   name: string;
   shortName: string;
   sub: string;
-  engine: 'canvas2d' | 'three_diorama' | 'dom_editorial';
+  engine: 'canvas2d' | 'three_diorama' | 'dom_editorial' | 'webgl2' | 'three_kinetic';
+  category?: LyricLayerCategory;
   isOriginal?: boolean;
   interactive?: boolean;
+  /** True when the lyric layer paints a bright surface (e.g., antique gold Byobu screen) requiring dark dock chrome. */
+  lightSurface?: boolean;
   recommendedBgId: BackgroundLayerId;
 }
 
 export const BUILTIN_BACKGROUND_LAYERS: readonly BackgroundLayerMeta[] = [
   {
     id: 'bg_halftone_paper',
-    name: '漫迹网点纸',
-    shortName: '漫迹',
-    sub: '半调网点封面量化 · 印刷纸纹渐溶',
-    engine: 'canvas2d',
+    name: '网点巡游纸',
+    shortName: '网纸',
+    sub: '封面动态巡航 · 8×8 Bayer 与 45° 半调漫画网点',
+    engine: 'webgl2',
     lightSurface: true,
     supportsTransparentExport: true,
   },
   {
     id: 'bg_ink_smoke',
-    name: '墨境水墨',
-    shortName: '墨境',
+    name: '松烟墨雾',
+    shortName: '松烟',
     sub: 'WebGL2 半调点彩流体水墨烟雾',
     engine: 'webgl2',
+    lightSurface: true,
     supportsTransparentExport: true,
   },
   {
     id: 'bg_porcelain_fold',
-    name: '液态瓷光',
-    shortName: '瓷光',
-    sub: '3D 折叠瓷面法线高光 · 曲尾预渐变',
+    name: '流釉丝绸',
+    shortName: '流釉',
+    sub: '伪 3D 液态丝绸 FBM 折痕高光 · 大理石暗纹 · 曲尾预渐变',
     engine: 'webgl2',
     supportsTransparentExport: true,
   },
   {
     id: 'bg_prism_planes',
-    name: '建筑折纸',
-    shortName: '折纸',
+    name: '素宣折光',
+    shortName: '素宣',
     sub: '莫兰迪倒 V 切窗 · 45° 暖纸面标尺',
     engine: 'canvas2d',
     lightSurface: true,
@@ -96,24 +142,24 @@ export const BUILTIN_BACKGROUND_LAYERS: readonly BackgroundLayerMeta[] = [
   },
   {
     id: 'bg_starfield_void',
-    name: '深空星野',
-    shortName: '星野',
+    name: '深穹星图',
+    shortName: '深穹',
     sub: '纯黑宇宙锐利微星 · 建筑星图线框',
     engine: 'canvas2d',
     supportsTransparentExport: true,
   },
   {
     id: 'bg_monet_canvas',
-    name: '炭灰画布',
-    shortName: '莫奈',
+    name: '雾灰油画',
+    shortName: '雾画',
     sub: '炭灰同心微点阵 · 对角白线水印',
     engine: 'canvas2d',
     supportsTransparentExport: true,
   },
   {
     id: 'bg_midnight_train',
-    name: '雨夜车窗',
-    shortName: '车窗',
+    name: '夜雨车窗',
+    shortName: '雨窗',
     sub: '【独创】BPM 流光 · 天气雨雪 · 鼠标擦雾',
     engine: 'canvas2d',
     isOriginal: true,
@@ -121,8 +167,8 @@ export const BUILTIN_BACKGROUND_LAYERS: readonly BackgroundLayerMeta[] = [
   },
   {
     id: 'bg_classic_media',
-    name: '经典封面 / 视频底',
-    shortName: '经典底',
+    name: '暗室封面底',
+    shortName: '封面底',
     sub: '兼容现有柔焦封面、视频与暗室背景',
     engine: 'classic_media',
     supportsTransparentExport: true,
@@ -132,58 +178,65 @@ export const BUILTIN_BACKGROUND_LAYERS: readonly BackgroundLayerMeta[] = [
 export const BUILTIN_LYRIC_LAYERS: readonly LyricLayerMeta[] = [
   {
     id: 'lyric_clockwork_astrolabe',
-    name: '时计机械星盘',
-    shortName: '时计',
+    name: '齿轮星轨盘',
+    shortName: '星轨盘',
     sub: '左缘啮合行星齿轮 · 3点指针径向柔焦词',
     engine: 'canvas2d',
+    category: 'classic',
     recommendedBgId: 'bg_halftone_paper',
   },
   {
     id: 'lyric_diorama_ribbon',
-    name: '3D 镜台点阵弧词',
-    shortName: '镜台',
+    name: '纵深霓虹廊',
+    shortName: '霓虹廊',
     sub: 'Three.js 景深点阵走廊 · 珊瑚光晕粗黑弧词',
     engine: 'three_diorama',
+    category: 'classic',
     recommendedBgId: 'bg_porcelain_fold',
   },
   {
     id: 'lyric_prism_editorial',
-    name: '阶梯折纸宋体',
-    shortName: '阶梯宋体',
+    name: '错落刊印宋',
+    shortName: '刊印宋',
     sub: '高对比宋体 · 1.0x~2.4x 词内阶梯反差',
     engine: 'canvas2d',
+    category: 'classic',
     recommendedBgId: 'bg_prism_planes',
   },
   {
     id: 'lyric_kinetic_hud',
-    name: '高燃星标 HUD',
-    shortName: '高燃 HUD',
+    name: '脉冲准星 HUD',
+    shortName: '脉冲 HUD',
     sub: 'RGB 色散 · ⌜⌝⌞⌟ 取景框 · 彗尾涟漪几何花',
     engine: 'canvas2d',
+    category: 'classic',
     recommendedBgId: 'bg_starfield_void',
   },
   {
     id: 'lyric_shadow_condense',
-    name: '凝影巨字散落',
-    shortName: '凝影',
+    name: '巨影回声落',
+    shortName: '巨影落',
     sub: '10% 倾斜巨幅底影 · 四角回声散落词',
     engine: 'canvas2d',
+    category: 'classic',
     recommendedBgId: 'bg_monet_canvas',
   },
   {
     id: 'lyric_poetic_drift',
-    name: '诗意浮影光环',
-    shortName: '浮影',
+    name: '冰青晕环词',
+    shortName: '晕环词',
     sub: '黄金分割漂浮单字 · 三重冰青残影呼吸环',
     engine: 'canvas2d',
+    category: 'classic',
     recommendedBgId: 'bg_ink_smoke',
   },
   {
     id: 'lyric_director_cut',
-    name: '导演一镜到底',
-    shortName: '导演切幕',
+    name: '分镜运镜幕',
+    shortName: '分镜幕',
     sub: '随乐段与副歌自动切幕 · 480ms 倒 V 转场',
     engine: 'canvas2d',
+    category: 'classic',
     recommendedBgId: 'bg_porcelain_fold',
   },
   {
@@ -192,6 +245,7 @@ export const BUILTIN_LYRIC_LAYERS: readonly LyricLayerMeta[] = [
     shortName: '四轨生态',
     sub: '【独创】人声/鼓/贝斯/伴奏 4 维共生视觉',
     engine: 'canvas2d',
+    category: 'classic',
     isOriginal: true,
     recommendedBgId: 'bg_ink_smoke',
   },
@@ -201,6 +255,7 @@ export const BUILTIN_LYRIC_LAYERS: readonly LyricLayerMeta[] = [
     shortName: '声纹年轮',
     sub: '【独创】阿基米德螺旋实时刻录 · 导出海报',
     engine: 'canvas2d',
+    category: 'classic',
     isOriginal: true,
     interactive: true,
     recommendedBgId: 'bg_starfield_void',
@@ -211,6 +266,7 @@ export const BUILTIN_LYRIC_LAYERS: readonly LyricLayerMeta[] = [
     shortName: '物理沙盒',
     sub: '【独创】鼓点弹散 · 鼠标拨飞 · 长按 0.6s 钉星',
     engine: 'canvas2d',
+    category: 'classic',
     isOriginal: true,
     interactive: true,
     recommendedBgId: 'bg_monet_canvas',
@@ -221,13 +277,206 @@ export const BUILTIN_LYRIC_LAYERS: readonly LyricLayerMeta[] = [
     shortName: '活字日晷',
     sub: '【独创】盲文压印浮雕 · 侧逆体积光动态长影',
     engine: 'canvas2d',
+    category: 'classic',
     isOriginal: true,
     recommendedBgId: 'bg_halftone_paper',
+  },
+  {
+    id: 'lyric_prism_fracture',
+    name: '碎镜折光 · Prism Fracture',
+    shortName: '碎镜折光',
+    sub: 'Voronoi 碎玻璃多面体折射 · 逐字三通道色散 · 棱边镜面扫光',
+    engine: 'webgl2',
+    category: 'editorial',
+    isOriginal: true,
+    recommendedBgId: 'bg_porcelain_fold',
+  },
+  {
+    id: 'lyric_mobius_ribbon',
+    name: '莫比乌斯星轨 · Möbius',
+    shortName: '莫比乌斯',
+    sub: 'Three.js 3D 单侧莫比乌斯扭转光带 · 光学读取门高光放大',
+    engine: 'three_kinetic',
+    category: 'spatial3d',
+    isOriginal: true,
+    recommendedBgId: 'bg_porcelain_fold',
+  },
+  {
+    id: 'lyric_origami_fold',
+    name: '折纸建筑 · Origami Fold',
+    shortName: '折纸建筑',
+    sub: 'Three.js 低面数立体折纸 180° 翻折 · 双面撞色 · 折痕解析 AO',
+    engine: 'three_kinetic',
+    category: 'spatial3d',
+    isOriginal: true,
+    recommendedBgId: 'bg_prism_planes',
+  },
+  {
+    id: 'lyric_split_flap',
+    name: '机械翻牌 · Split-Flap',
+    shortName: '机械翻牌',
+    sub: 'Solari 12×4 车站机械翻页矩阵 · 重力翻折 · 顶灯槽追字',
+    engine: 'canvas2d',
+    category: 'spatial3d',
+    isOriginal: true,
+    recommendedBgId: 'bg_monet_canvas',
+  },
+  {
+    id: 'lyric_zine_collage',
+    name: '剪报拼贴 · Dadaist Zine',
+    shortName: '剪报拼贴',
+    sub: '10fps 定格手工剪报 · 撕纸毛边 · 荧光笔划词 · 双色封面',
+    engine: 'canvas2d',
+    category: 'experimental',
+    isOriginal: true,
+    recommendedBgId: 'bg_halftone_paper',
+  },
+  {
+    id: 'lyric_letterpress_matrix',
+    name: '活字印局 · Letterpress',
+    shortName: '活字印局',
+    sub: '中式铅版压印回弹 · 宣纸毛细渗墨 · 副歌朱砂套印与飞纸翻页',
+    engine: 'webgl2',
+    category: 'editorial',
+    isOriginal: true,
+    recommendedBgId: 'bg_prism_planes',
+  },
+  {
+    id: 'lyric_raindrop_ink_pond',
+    name: '雨漪砚池 · Ink Pond',
+    shortName: '雨漪砚池',
+    sub: 'WebGL2 2D 浅水波 Ping-Pong 涟漪 · 宣墨晕染 · 月光菲涅尔折射',
+    engine: 'webgl2',
+    category: 'optical',
+    isOriginal: true,
+    recommendedBgId: 'bg_ink_smoke',
+  },
+  {
+    id: 'lyric_frost_etch',
+    name: '冰霜刻痕 · Frost Etch',
+    shortName: '冰霜刻痕',
+    sub: '分形冬窗冰晶 · 热力融冰双层弯月面光学 · 缓慢复冻与钻石星芒',
+    engine: 'webgl2',
+    category: 'optical',
+    isOriginal: true,
+    recommendedBgId: 'bg_midnight_train',
+  },
+  {
+    id: 'lyric_midnight_commuter',
+    name: '夜行电车 · Commuter',
+    shortName: '夜行电车',
+    sub: '深宵电车三栖叙事 · 物理阻尼吊环 · 5层视差 · 隧道出站闪光',
+    engine: 'canvas2d',
+    category: 'diorama',
+    isOriginal: true,
+    recommendedBgId: 'bg_midnight_train',
+  },
+  {
+    id: 'lyric_oscilloscope_vector',
+    name: '声纹织锦 · Oscilloscope',
+    shortName: '声纹织锦',
+    sub: '复古 CRT 向量示波器 · 立体声 XY 利萨茹曲线 · 磷光余晖 FBO',
+    engine: 'webgl2',
+    category: 'experimental',
+    isOriginal: true,
+    recommendedBgId: 'bg_starfield_void',
+  },
+  {
+    id: 'lyric_moire_kinetic',
+    name: '光栅视错 · Moiré Kinetic',
+    shortName: '光栅视错',
+    sub: 'WebGL2 欧普艺术双层摩尔干涉光栅 · fwidth 解析抗锯齿 · 反相显影',
+    engine: 'webgl2',
+    category: 'editorial',
+    isOriginal: true,
+    recommendedBgId: 'bg_halftone_paper',
+  },
+  {
+    id: 'lyric_blueprint_cad',
+    name: '经纬蓝图 · Blueprint CAD',
+    shortName: '经纬蓝图',
+    sub: '24px 工程坐标网 · 实时像素标尺 · 自动尺寸标注 · BPM/调性遥测',
+    engine: 'canvas2d',
+    category: 'editorial',
+    isOriginal: true,
+    recommendedBgId: 'bg_starfield_void',
+  },
+  {
+    id: 'lyric_underwater_caustics',
+    name: '焦散潜影 · Underwater Caustics',
+    shortName: '焦散潜影',
+    sub: 'WebGL2 5阶程序化焦散光网 · 深海丁达尔光柱 · 失重浮漂微气泡',
+    engine: 'webgl2',
+    category: 'optical',
+    isOriginal: true,
+    recommendedBgId: 'bg_porcelain_fold',
+  },
+  {
+    id: 'lyric_ferrofluid_pulse',
+    name: '脉冲音柱 · Voxel Wave',
+    shortName: '脉冲音柱',
+    sub: 'Three.js 3D 立体声波方柱涟漪阵列 · 中心光波扩散 · 飞升光粒与滚词',
+    engine: 'three_kinetic',
+    category: 'optical',
+    isOriginal: true,
+    recommendedBgId: 'bg_starfield_void',
+  },
+  {
+    id: 'lyric_darkroom_silver',
+    name: '暗房显影 · Darkroom Silver',
+    shortName: '暗房显影',
+    sub: '安全红灯显影盘 · FBM 化学波前 · Hurter-Driffield 感光曲线与齿孔边码',
+    engine: 'webgl2',
+    category: 'optical',
+    isOriginal: true,
+    recommendedBgId: 'bg_monet_canvas',
+  },
+  {
+    id: 'lyric_celestial_armillary',
+    name: '浑天星仪 · Celestial Armillary',
+    shortName: '浑天星仪',
+    sub: 'Three.js 正交嵌套拉丝黄铜星环 · 四元数陀螺换环 · 副歌行星连珠',
+    engine: 'three_kinetic',
+    category: 'spatial3d',
+    isOriginal: true,
+    recommendedBgId: 'bg_starfield_void',
+  },
+  {
+    id: 'lyric_retro_vhs_arcade',
+    name: '霓虹音像店 · Retro VHS Arcade',
+    shortName: '霓虹音像店',
+    sub: 'Three.js 16屏复古 CRT 电视墙 · 跨屏子 UV 拼接 · VHS 追踪撕裂',
+    engine: 'three_kinetic',
+    category: 'diorama',
+    isOriginal: true,
+    recommendedBgId: 'bg_starfield_void',
+  },
+  {
+    id: 'lyric_ukiyoe_screen',
+    name: '浮世折屏 · Ukiyo-e Screen',
+    shortName: '浮世折屏',
+    sub: 'Three.js 六扇金箔锯齿折屏 · 右向左竖排书法落墨 · 朱砂篆印与流金',
+    engine: 'three_kinetic',
+    category: 'diorama',
+    isOriginal: true,
+    lightSurface: true,
+    recommendedBgId: 'bg_ink_smoke',
   },
 ] as const;
 
 export const STAGE_LAYER_COMBINATION_COUNT =
-  BUILTIN_BACKGROUND_LAYERS.length * BUILTIN_LYRIC_LAYERS.length; // 8 * 11 = 88
+  BUILTIN_BACKGROUND_LAYERS.length * BUILTIN_LYRIC_LAYERS.length; // 8 * 29 = 232
+
+export function getLyricLayerCategory(meta: LyricLayerMeta): LyricLayerCategory {
+  return meta.category ?? 'classic';
+}
+
+export function getLyricLayersByCategory(
+  category: LyricLayerCategory | 'all'
+): readonly LyricLayerMeta[] {
+  if (category === 'all') return BUILTIN_LYRIC_LAYERS;
+  return BUILTIN_LYRIC_LAYERS.filter((l) => getLyricLayerCategory(l) === category);
+}
 
 export function isBackgroundLayerId(value: string): value is BackgroundLayerId {
   return (BUILTIN_BACKGROUND_LAYER_IDS as readonly string[]).includes(value);

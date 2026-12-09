@@ -7,6 +7,7 @@ import vm from 'node:vm';
 import { describe, expect, it, afterEach } from 'vitest';
 import {
   buildAuruneModArchive,
+  computeMasterFxDspParams,
   isAllowedModNetworkUrl,
   parseAuruneModArchive,
   sanitizeModUiNode,
@@ -14,6 +15,7 @@ import {
 } from '../../packages/shared/src/index.js';
 import {
   AuruneModRuntimeManager,
+  buildModWorkerBootstrapSource,
   type ModWorkerFactory,
   type ModWorkerLike,
 } from '../../packages/mod-runtime/src/index.js';
@@ -411,5 +413,222 @@ export default defineAuruneMod({
     expect(storeSnap.audioPresets.length).toBe(2);
     expect(storeSnap.slots['home.widget'].length).toBe(0);
     expect(storeSnap.statuses['multiline-flood-test']?.state).toBe('disabled');
+  });
+
+  it('runs script Mods with ZERO new Function/eval under strict CSP, fires onDeactivate, honors AAE-2 Mod voicing/spatialMode, guards storageGet & blocks SSRF streams', async () => {
+    // 1. P0 CSP Verification: bootstrap MUST contain zero `new Function` / `eval` AND run cleanly when Function/eval throw EvalError!
+    const testScript = `
+import { defineAuruneMod, ui } from '@aurune/mod-sdk';
+export default defineAuruneMod({
+  async onActivate(ctx) {
+    await ctx.ui.updateSlot('home.widget', ui.text('CSP Strict OK'));
+    await ctx.library.importTracks('Mod Playlist', [
+      { id: 's1', title: 'Test Song', artist: 'Mod Artist', streamUrl: 'https://cdn.example.com/song.mp3' }
+    ]);
+  },
+  async onDeactivate(ctx) {
+    await ctx.storage.set('cleanDeactivated', true);
+  },
+  sourceProvider: {
+    async searchTracks(_ctx, kw) {
+      return [{ id: 't-pub', title: kw, artist: 'A' }, { id: 't-ssrf', title: kw, artist: 'B' }];
+    },
+    async resolveStream(_ctx, id) {
+      if (id === 't-ssrf') return 'https://127.0.0.1/secret.mp3';
+      return 'https://cdn.example.com/audio/' + id + '.mp3';
+    }
+  }
+});
+`;
+    const bootstrap = buildModWorkerBootstrapSource('strict-csp-mod', testScript);
+    expect(bootstrap).not.toContain('new Function');
+    expect(bootstrap).not.toMatch(/\beval\s*\(/);
+
+    const mgr = new MeloModManager(makeTmpDir('aurune-mod-csp-'));
+    const pkg = buildAuruneModArchive({
+      'manifest.json': JSON.stringify({
+        schemaVersion: 2,
+        apiVersion: '2.0',
+        id: 'strict-csp-mod',
+        name: 'Strict CSP & Lifecycle Mod',
+        version: '1.0.0',
+        author: 'QA',
+        categories: ['ui_extension', 'source_provider'],
+        permissions: ['ui:render', 'storage:kv', 'library:import'],
+        entry: 'entry.js',
+        slots: [{ slot: 'home.widget', id: 'csp-home', title: 'CSP' }],
+      }),
+      'entry.js': testScript,
+    });
+    const pkgPath = path.join(makeTmpDir('aurune-mod-csp-pkg-'), 'strict-csp-mod.aurunemod');
+    fs.writeFileSync(pkgPath, pkg);
+    const imp = await mgr.importFromFileAsync(pkgPath);
+    expect(imp.ok).toBe(true);
+
+    // Build a strict-CSP VM factory where `eval` & `Function` throw EvalError (mirroring real Electron/Chrome CSP without unsafe-eval!)
+    const strictCspWorkerFactory: ModWorkerFactory = (_modId, src) => {
+      let terminated = false;
+      const proxy: ModWorkerLike = {
+        onmessage: null,
+        onerror: null,
+        postMessage(msg: unknown) {
+          if (terminated) return;
+          queueMicrotask(() => {
+            if (terminated) return;
+            if (typeof sandboxSelf.onmessage === 'function') {
+              sandboxSelf.onmessage({ data: structuredClone(msg) });
+            }
+          });
+        },
+        terminate() {
+          terminated = true;
+        },
+      };
+      const cspBlocked = () => {
+        throw new EvalError("Refused to evaluate a string as JavaScript because 'unsafe-eval' is not allowed");
+      };
+      const sandboxSelf: Record<string, unknown> = {
+        postMessage(msg: unknown) {
+          if (terminated) return;
+          queueMicrotask(() => {
+            if (terminated) return;
+            proxy.onmessage?.({ data: structuredClone(msg) });
+          });
+        },
+        Function: cspBlocked,
+        eval: cspBlocked,
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        Map,
+        Set,
+        Promise,
+        JSON,
+        Object,
+        Array,
+        Number,
+        String,
+        Boolean,
+        Math,
+        Date,
+        Error,
+      };
+      sandboxSelf.self = sandboxSelf;
+      const ctx = vm.createContext(sandboxSelf, { codeGeneration: { strings: false, wasm: false } });
+      queueMicrotask(() => {
+        if (terminated) return;
+        try {
+          vm.runInContext(src, ctx, { timeout: 2000 });
+        } catch (err) {
+          proxy.onerror?.({ message: (err as Error).message });
+        }
+      });
+      return proxy;
+    };
+
+    const importedPlaylists: Array<{ name: string; count: number }> = [];
+    const runtime = new AuruneModRuntimeManager(
+      {
+        getBundle: async (id) => mgr.getBundle(id),
+        getPlayerState: () => ({ isPlaying: false, currentTimeSec: 0, durationSec: 0, volume: 1, track: null }),
+        controlPlayer: () => undefined,
+        searchLibrary: async () => [],
+        getPlaylists: async () => [],
+        importExternalTracks: async (name, list) => {
+          importedPlaylists.push({ name, count: list.length });
+          return { imported: list.length };
+        },
+        showToast: () => undefined,
+        storageGet: async (id, k) => mgr.storageGet(id, k),
+        storageSet: async (id, k, v) => mgr.storageSet(id, k, v),
+        netFetch: async () => ({ ok: false, status: 403, bodyText: '' }),
+      },
+      { workerFactory: strictCspWorkerFactory, rpcTimeoutMs: 3000 }
+    );
+
+    await runtime.syncMods(mgr.list().mods, false);
+    expect(runtime.getSnapshot().statuses['strict-csp-mod']?.state).toBe('running');
+    expect(runtime.getSnapshot().slots['home.widget'].length).toBe(1);
+    expect(importedPlaylists).toEqual([{ name: 'Mod Playlist', count: 1 }]);
+
+    // 2. SSRF protection on sourceProvider.resolveStream
+    expect(await runtime.resolveSourceStream('strict-csp-mod', 't-pub')).toBe('https://cdn.example.com/audio/t-pub.mp3');
+    expect(await runtime.resolveSourceStream('strict-csp-mod', 't-ssrf')).toBeNull();
+
+    // 3. Graceful onDeactivate executes before termination on disable!
+    const disabledMods = mgr.setEnabled('strict-csp-mod', false).mods;
+    await runtime.syncMods(disabledMods, false);
+    expect(mgr.storageGet('strict-csp-mod', 'cleanDeactivated')).toBe(true);
+
+    // 3b. Concurrency race test: rapid overlapping re-enable -> disable -> re-enable stays cleanly running!
+    const reEnabledMods = mgr.setEnabled('strict-csp-mod', true).mods;
+    await Promise.all([
+      runtime.syncMods(reEnabledMods, false),
+      runtime.syncMods(disabledMods, false),
+      runtime.syncMods(reEnabledMods, false),
+    ]);
+    expect(runtime.getSnapshot().statuses['strict-csp-mod']?.state).toBe('running');
+    expect(runtime.getSnapshot().slots['home.widget'].length).toBe(1);
+    await runtime.syncMods(disabledMods, false);
+
+    // 4. storageGet defense-in-depth: Mod without storage:kv permission cannot read KV
+    const noKvRes = mgr.importFromObject({
+      schemaVersion: 2,
+      apiVersion: '2.0',
+      id: 'no-kv-mod',
+      name: 'No KV Mod',
+      version: '1.0.0',
+      author: 'QA',
+      categories: ['stage_theme'],
+      permissions: [],
+    });
+    expect(noKvRes.ok).toBe(true);
+    expect(mgr.storageGet('no-kv-mod', 'secret')).toBeNull();
+
+    // 5. AAE-2 Mod Audio Preset customSpatialMode & 5-band customVoicing honored accurately
+    const dsp = computeMasterFxDspParams({
+      preset: 'custom',
+      modPresetId: 'mod:warm-vinyl-audio-fx:warm-vinyl-master',
+      customSpatialMode: 'bs2b_nearfield',
+      customVoicing: {
+        lowShelfDb: 1.6,
+        mudCutDb: -0.8,
+        presenceDb: 0.9,
+        airShelfDb: 0.4,
+        fatigueCutDb: -1.2,
+      },
+      bassBoost: 0.36,
+      clarity: 0.28,
+      stereoWidth: 0.52,
+      tubeWarmth: 0.62,
+      crossfeed: 0.38,
+      surroundReverb: 0.14,
+      convolverEnabled: false,
+      convolverMix: 0,
+      effectIntensity: 1.0,
+    });
+    expect(dsp.isBypassed).toBe(false);
+    expect(dsp.spatialMode).toBe('bs2b_nearfield');
+    expect(dsp.lowShelfDb).toBeCloseTo(1.6, 2);
+    expect(dsp.mudCutDb).toBeCloseTo(-0.8, 2);
+    expect(dsp.presenceDb).toBeCloseTo(0.9, 2);
+    expect(dsp.airShelfDb).toBeCloseTo(0.4, 2);
+    expect(dsp.fatigueCutDb).toBeCloseTo(-1.2, 2);
+
+    // 6. Renderer wiring invariants (no theme CSS race, v2 non-theme stage filtering, source playback, canvas roundRect)
+    const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/App.tsx'), 'utf8');
+    expect(appSrc).toContain('Unified Theme Token Pipeline');
+    expect(appSrc).toContain('mod-nav-tab-');
+    const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    expect(storeSrc).toContain('playExternalModStream');
+    expect(storeSrc).toContain('importExternalModTracks');
+    expect(storeSrc).toContain("cats.includes('stage_theme')");
+    const sourcePanelSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/mods/ModSourceSearchPanel.tsx'), 'utf8');
+    expect(sourcePanelSrc).toContain('resolveSourceStream');
+    expect(sourcePanelSrc).toContain('playExternalModStream');
+    const uiRendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/mods/ModUiRenderer.tsx'), 'utf8');
+    expect(uiRendererSrc).toContain('traceRoundedRect');
+    expect(uiRendererSrc).toContain('resetKey');
   });
 });

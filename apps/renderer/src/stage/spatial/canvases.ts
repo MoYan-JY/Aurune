@@ -2,6 +2,23 @@
 
 import * as THREE from 'three';
 import type { LyricLine } from '@meloharbor/shared';
+import { splitGraphemes } from '../core/lyricTokenEngine';
+
+export interface CharUvSpan {
+  leftUv: number;
+  rightUv: number;
+  lineRow: 0 | 1;
+}
+
+export interface LyricSlotLayoutMetrics {
+  charUvX: CharUvSpan[];
+  rowCount: number;
+  /** WebGL vUv.y [bottom, top] band for main row 0 */
+  row1Band: [number, number];
+  /** WebGL vUv.y [bottom, top] band for main row 1 ([0, 0] if single row) */
+  row2Band: [number, number];
+}
+
 export function sampleLyricTextToParticles(
   text: string,
   posArr: Float32Array,
@@ -11,11 +28,13 @@ export function sampleLyricTextToParticles(
   colArr: Float32Array,
   maxCount: number,
   accentHex: string,
-  lyricSize: number
-): void {
+  lyricSize: number,
+  charIdxArr?: Float32Array
+): number {
   const clean = (text || '').trim();
   seedArr.fill(-1);
-  if (!clean) return;
+  if (charIdxArr) charIdxArr.fill(0);
+  if (!clean) return 0;
 
   const W = 1920;
   const H = 340;
@@ -23,7 +42,7 @@ export function sampleLyricTextToParticles(
   canvas.width = W;
   canvas.height = H;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) return 0;
 
   // Responsive typographic sizing that scales genuinely up to cinema-large lyricSize (28..140px)
   let fontSize = Math.max(46, Math.min(168, Math.round(lyricSize * 1.48)));
@@ -33,6 +52,17 @@ export function sampleLyricTextToParticles(
   while (ctx.measureText(clean).width > W - 100 && fontSize > 38) {
     fontSize -= 2;
     ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  }
+
+  // Measure per-grapheme horizontal pixel boundaries so every particle records its exact `aCharIndex`
+  const graphemes = splitGraphemes(clean);
+  const totalMeasuredW = Math.max(1, ctx.measureText(clean).width);
+  const textLeftX = W / 2 - totalMeasuredW / 2;
+  const charRightEdges: number[] = [];
+  let prefix = '';
+  for (let c = 0; c < graphemes.length; c++) {
+    prefix += graphemes[c];
+    charRightEdges.push(textLeftX + ctx.measureText(prefix).width);
   }
 
   ctx.clearRect(0, 0, W, H);
@@ -57,7 +87,7 @@ export function sampleLyricTextToParticles(
     }
   }
   const totalPixels = pixels.length / 2;
-  if (totalPixels === 0) return;
+  if (totalPixels === 0) return graphemes.length;
 
   const [ar, ag, ab] = parseHexToRgb(accentHex);
   const cr = ar / 255;
@@ -96,17 +126,30 @@ export function sampleLyricTextToParticles(
     glyphUvArr[i2] = gu;
     glyphUvArr[i2 + 1] = gv;
 
+    if (charIdxArr && charRightEdges.length > 0) {
+      // Binary search for exact grapheme index owning pixel X
+      let lo = 0;
+      let hi = charRightEdges.length - 1;
+      while (lo < hi) {
+        const mid = (lo + hi) >> 1;
+        if (px <= charRightEdges[mid]) hi = mid;
+        else lo = mid + 1;
+      }
+      charIdxArr[i] = lo;
+    }
+
     // Luminous warm-ivory to champagne-gold horizontal gradient
     const mixAmt = Math.min(1, Math.max(0, (gu - 0.12) * 1.12));
     colArr[i3] = 1.0 * (1 - mixAmt * 0.36) + Math.min(1, cr + 0.14) * (mixAmt * 0.36);
     colArr[i3 + 1] = 0.99 * (1 - mixAmt * 0.36) + Math.min(1, cg + 0.14) * (mixAmt * 0.36);
     colArr[i3 + 2] = 0.96 * (1 - mixAmt * 0.36) + Math.min(1, cb + 0.12) * (mixAmt * 0.36);
   }
+  return graphemes.length;
 }
 
 export interface LyricPlaneSlot {
   mesh: THREE.Mesh;
-  material: THREE.MeshBasicMaterial;
+  material: THREE.ShaderMaterial;
   canvas: HTMLCanvasElement;
   ctx: CanvasRenderingContext2D;
   texture: THREE.CanvasTexture;
@@ -120,6 +163,7 @@ export interface LyricPlaneSlot {
   springPos: number;
   springVel: number;
   springReady: boolean;
+  layoutMetrics?: LyricSlotLayoutMetrics;
 }
 
 export function renderSpotlightBeamCanvas(canvas: HTMLCanvasElement, accentHex: string): void {
@@ -698,7 +742,13 @@ export function drawLyricSlotCanvas(
     /** Exact fraction (0.32..0.94) of canvas width visible inside the camera frustum / non-vinyl safe corridor */
     maxTextRatio?: number;
   }
-): void {
+): LyricSlotLayoutMetrics {
+  const emptyMetrics: LyricSlotLayoutMetrics = {
+    charUvX: [],
+    rowCount: 0,
+    row1Band: [0, 1],
+    row2Band: [0, 0],
+  };
   const W = canvas.width;
   const H = canvas.height;
   const [ar, ag, ab] = parseHexToRgb(params.accentHex);
@@ -712,12 +762,12 @@ export function drawLyricSlotCanvas(
     : params.fallbackSub;
   const romaText = params.line && params.showRomaji && params.line.romaji ? params.line.romaji : '';
 
-  if (!mainText) return;
+  if (!mainText) return emptyMetrics;
 
   // Compute exact safe horizontal pixel budget so NO lyric EVER clips off screen or collides with 3D Vinyl/Astrolabe!
-  const safeRatio = Math.max(0.32, Math.min(0.94, params.maxTextRatio ?? 0.92));
-  const maxMainPx = Math.max(360, Math.round(W * safeRatio));
-  const maxSubPx = Math.max(340, maxMainPx - 24);
+  const safeRatio = Math.max(0.24, Math.min(0.94, params.maxTextRatio ?? 0.92));
+  const maxMainPx = Math.max(280, Math.round(W * safeRatio));
+  const maxSubPx = Math.max(260, maxMainPx - 20);
 
   const splitBalancedTwoLines = (text: string): [string, string] => {
     const clean = text.trim();
@@ -766,7 +816,8 @@ export function drawLyricSlotCanvas(
   };
   setMainFont(fontSize);
 
-  const minSingleLinePx = Math.max(28, Math.round(activePx * 0.48));
+  // Smoothly auto-fit font size down to a comfortable single-line floor before wrapping ultra-long lines
+  const minSingleLinePx = Math.max(26, Math.round(activePx * 0.42));
   while (ctx.measureText(mainText).width > maxMainPx && fontSize > minSingleLinePx) {
     fontSize -= 2;
     setMainFont(fontSize);
@@ -777,17 +828,20 @@ export function drawLyricSlotCanvas(
   if (ctx.measureText(mainText).width > maxMainPx && mainText.length >= 10) {
     const [l1, l2] = splitBalancedTwoLines(mainText);
     mainLines = [l1, l2];
-    fontSize = Math.min(fontSize, subText ? Math.round(activePx * 0.72) : Math.round(activePx * 0.80));
+    fontSize = Math.min(
+      Math.max(fontSize, Math.round(activePx * 0.58)),
+      subText ? Math.round(activePx * 0.68) : Math.round(activePx * 0.76)
+    );
     setMainFont(fontSize);
     while (
       Math.max(ctx.measureText(l1).width, ctx.measureText(l2).width) > maxMainPx &&
-      fontSize > 22
+      fontSize > 20
     ) {
       fontSize -= 2;
       setMainFont(fontSize);
     }
   } else {
-    while (ctx.measureText(mainText).width > maxMainPx && fontSize > 20) {
+    while (ctx.measureText(mainText).width > maxMainPx && fontSize > 18) {
       fontSize -= 2;
       setMainFont(fontSize);
     }
@@ -837,6 +891,38 @@ export function drawLyricSlotCanvas(
   }
 
   setMainFont(fontSize);
+
+  // Measure normalized horizontal UV bounds `charUvX[]` for zero-redraw 120fps GPU karaoke sweep!
+  const charUvX: CharUvSpan[] = [];
+  for (let rowIdx = 0; rowIdx < mainLines.length; rowIdx++) {
+    const rowStr = mainLines[rowIdx];
+    const rowGraphemes = splitGraphemes(rowStr);
+    const rawW = Math.max(1, ctx.measureText(rowStr).width);
+    const renderedW = Math.min(rawW, maxMainPx);
+    const scaleX = renderedW / rawW;
+    const leftEdgePx = W / 2 - renderedW / 2;
+    let prefix = '';
+    let prevRightPx = leftEdgePx;
+    for (let g = 0; g < rowGraphemes.length; g++) {
+      prefix += rowGraphemes[g];
+      const nextRightPx = leftEdgePx + ctx.measureText(prefix).width * scaleX;
+      charUvX.push({
+        leftUv: Math.max(0, Math.min(1, prevRightPx / W)),
+        rightUv: Math.max(0, Math.min(1, nextRightPx / W)),
+        lineRow: rowIdx === 0 ? 0 : 1,
+      });
+      prevRightPx = nextRightPx;
+    }
+  }
+  const halfBandPx = fontSize * 0.62;
+  const toUvBand = (centerY: number): [number, number] => {
+    const topPx = Math.max(0, centerY - halfBandPx);
+    const botPx = Math.min(H, centerY + halfBandPx);
+    // WebGL vUv.y = 1 at top (y=0), 0 at bottom (y=H)
+    return [Math.max(0, 1 - botPx / H), Math.min(1, 1 - topPx / H)];
+  };
+  const row1Band: [number, number] = toUvBand(mainLineYs[0]);
+  const row2Band: [number, number] = mainLines.length > 1 ? toUvBand(mainLineYs[1]) : [0, 0];
 
   const drawMainLines = () => {
     for (let i = 0; i < mainLines.length; i++) {
@@ -952,5 +1038,11 @@ export function drawLyricSlotCanvas(
   }
 
   ctx.restore();
+  return {
+    charUvX,
+    rowCount: mainLines.length,
+    row1Band,
+    row2Band,
+  };
 }
 

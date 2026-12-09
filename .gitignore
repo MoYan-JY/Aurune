@@ -17,8 +17,10 @@ build/installer-safe.nsh
 apps/android/www/
 apps/android/android/app/src/main/assets/public/
 apps/android/android/.gradle/
+apps/android/android/.kotlin/
 apps/android/android/build/
 apps/android/android/app/build/
+apps/android/android/capacitor-cordova-android-plugins/build/
 apps/android/android/local.properties
 tools/aurune-acoustic-trainer/dataset_cache/
 tools/aurune-acoustic-trainer/__pycache__/

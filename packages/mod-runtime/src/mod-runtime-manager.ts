@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import {
-  isAllowedModNetworkUrl,
+  isAllowedModFetchUrl,
+  isAllowedModStreamUrl,
   sanitizeModUiNode,
   type AuruneModAudioPreset,
   type AuruneModPermission,
@@ -47,7 +48,11 @@ export interface ModHostAdapter {
   controlPlayer: (command: string, value?: number) => Promise<void> | void;
   searchLibrary: (keyword: string) => Promise<Array<{ trackId: string; title: string; artist: string; album: string }>>;
   getPlaylists: () => Promise<Array<{ id: string; name: string; trackCount: number }>>;
-  importExternalTracks?: (playlistName: string, tracks: ModSourceTrackCandidate[]) => Promise<{ imported: number }>;
+  importExternalTracks?: (
+    playlistName: string,
+    tracks: ModSourceTrackCandidate[],
+    modId?: string
+  ) => Promise<{ imported: number }>;
   applyModAudioPreset?: (modId: string, preset: AuruneModAudioPreset) => Promise<void> | void;
   showToast: (message: string, tone: 'info' | 'success' | 'warn') => void;
   storageGet: (modId: string, key: string) => Promise<unknown>;
@@ -140,6 +145,7 @@ export class AuruneModRuntimeManager {
   private declarativeStatuses = new Map<string, ModRuntimeStatus>();
   private listeners = new Set<() => void>();
   private cachedSnapshot: ModRuntimeSnapshot | null = null;
+  private syncChain: Promise<void> = Promise.resolve();
 
   constructor(
     host: ModHostAdapter,
@@ -253,24 +259,31 @@ export class AuruneModRuntimeManager {
 
   /**
    * Synchronizes the runtime with the latest Mod registry list & Safe Mode flag.
-   * Immediately terminates all Workers and clears all registries if `safeMode` is true.
+   * Serialized via an internal promise queue so rapid disable/enable toggles never race.
+   * Immediately deactivates & terminates all Workers and clears all registries if `safeMode` is true.
    */
-  public async syncMods(mods: MeloModItem[], safeMode: boolean): Promise<void> {
+  public syncMods(mods: MeloModItem[], safeMode: boolean): Promise<void> {
+    const run = this.syncChain.then(() => this.syncModsInternal(mods, safeMode));
+    this.syncChain = run.catch(() => undefined);
+    return run;
+  }
+
+  private async syncModsInternal(mods: MeloModItem[], safeMode: boolean): Promise<void> {
     this.safeMode = safeMode;
     this.activeMods = mods;
 
     if (safeMode) {
-      this.terminateAll();
+      await this.terminateAllGracefully();
       this.notify();
       return;
     }
 
     const desiredIds = new Set(mods.filter((m) => m.enabled).map((m) => m.id));
 
-    // 1. Terminate disabled or removed Mods
+    // 1. Gracefully deactivate then terminate disabled or removed Mods
     for (const [id] of [...this.sessions.entries()]) {
       if (!desiredIds.has(id)) {
-        this.terminateMod(id);
+        await this.deactivateAndTerminateMod(id);
       }
     }
     for (const [key] of [...this.slotEntries.entries()]) {
@@ -432,7 +445,8 @@ export class AuruneModRuntimeManager {
 
     worker.onerror = (ev) => {
       const msg = ev?.message || 'Worker runtime error';
-      this.recordModError(session, msg);
+      clearTimeout(readyTimer);
+      this.recordModError(session, msg, session.state === 'idle');
       readyReject?.(new Error(msg));
     };
 
@@ -622,7 +636,7 @@ export class AuruneModRuntimeManager {
           }
           const playlistName = String(params.playlistName || session.mod.manifest.name).slice(0, 64);
           const rawTracks = Array.isArray(params.tracks) ? (params.tracks as ModSourceTrackCandidate[]).slice(0, 200) : [];
-          result = await this.host.importExternalTracks(playlistName, rawTracks);
+          result = await this.host.importExternalTracks(playlistName, rawTracks, session.mod.id);
           break;
         }
         case 'audioFx:registerPreset': {
@@ -665,13 +679,14 @@ export class AuruneModRuntimeManager {
           break;
         }
         case 'net:fetch': {
-          this.requirePermission(session, 'net:https');
-          const urlCheck = isAllowedModNetworkUrl(
+          const urlCheck = isAllowedModFetchUrl(
             String(params.url || ''),
-            session.mod.manifest.networkDomains
+            Array.from(session.permissions),
+            session.mod.manifest.networkDomains,
+            session.mod.manifest.localBridgePorts
           );
           if (!urlCheck.allowed || !urlCheck.normalizedUrl) {
-            throw new Error(urlCheck.reason || '域名不在白名单内');
+            throw new Error(urlCheck.reason || '权限或域名白名单拒绝');
           }
           const methodRaw = String(params.method || 'GET').toUpperCase();
           const httpMethod: ModNetFetchRequest['method'] =
@@ -684,7 +699,7 @@ export class AuruneModRuntimeManager {
                 ? (params.headers as Record<string, string>)
                 : undefined,
             body: typeof params.body === 'string' ? params.body.slice(0, 64 * 1024) : undefined,
-            timeoutMs: typeof params.timeoutMs === 'number' ? Math.min(10000, Math.max(1000, params.timeoutMs)) : 6000,
+            timeoutMs: typeof params.timeoutMs === 'number' ? Math.min(25000, Math.max(1000, params.timeoutMs)) : 8000,
           });
           break;
         }
@@ -702,17 +717,23 @@ export class AuruneModRuntimeManager {
     }
   }
 
-  private callModRpc<T = unknown>(session: ActiveWorkerSession, method: string, params: unknown): Promise<T> {
+  private callModRpc<T = unknown>(
+    session: ActiveWorkerSession,
+    method: string,
+    params: unknown,
+    timeoutMsOverride?: number
+  ): Promise<T> {
     if (session.state !== 'running') {
       return Promise.reject(new Error(`Mod "${session.mod.id}" 未处于运行状态`));
     }
+    const effectiveTimeout = timeoutMsOverride ?? this.rpcTimeoutMs;
     return new Promise<T>((resolve, reject) => {
       const id = session.rpcSeq++;
       const timer = setTimeout(() => {
         session.pending.delete(id);
-        this.recordModError(session, `执行超时 (${this.rpcTimeoutMs}ms): ${method}`);
+        this.recordModError(session, `执行超时 (${effectiveTimeout}ms): ${method}`);
         reject(new Error(`Mod RPC timeout: ${method}`));
-      }, this.rpcTimeoutMs);
+      }, effectiveTimeout);
 
       session.pending.set(id, {
         resolve: (v) => {
@@ -753,7 +774,9 @@ export class AuruneModRuntimeManager {
     if (this.safeMode) return;
     const sess = this.sessions.get(modId);
     if (!sess || sess.state !== 'running') return;
-    await this.callModRpc(sess, 'ui:action', { slotId, actionId, payload });
+    const hasNet = sess.permissions.has('net:https') || sess.permissions.has('net:loopback');
+    const timeout = hasNet ? Math.max(this.rpcTimeoutMs, 24000) : this.rpcTimeoutMs;
+    await this.callModRpc(sess, 'ui:action', { slotId, actionId, payload }, timeout);
   }
 
   public async queryModLyrics(query: ModLyricSearchQuery): Promise<ModLyricSearchResult | null> {
@@ -763,7 +786,12 @@ export class AuruneModRuntimeManager {
       if (!sess.permissions.has('lyrics:provide')) continue;
       if (!(sess.mod.manifest.categories ?? []).includes('lyric_extension')) continue;
       try {
-        const res = await this.callModRpc<ModLyricSearchResult | null>(sess, 'lyrics:search', query);
+        const res = await this.callModRpc<ModLyricSearchResult | null>(
+          sess,
+          'lyrics:search',
+          query,
+          Math.max(this.rpcTimeoutMs, 10000)
+        );
         if (res && typeof res.lrcText === 'string' && res.lrcText.trim()) {
           return {
             lrcText: res.lrcText,
@@ -783,7 +811,12 @@ export class AuruneModRuntimeManager {
     const sess = this.sessions.get(modId);
     if (!sess || sess.state !== 'running') return [];
     if (!(sess.mod.manifest.categories ?? []).includes('source_provider')) return [];
-    const res = await this.callModRpc<ModSourceTrackCandidate[]>(sess, 'source:searchTracks', { keyword });
+    const res = await this.callModRpc<ModSourceTrackCandidate[]>(
+      sess,
+      'source:searchTracks',
+      { keyword },
+      Math.max(this.rpcTimeoutMs, 22000)
+    );
     return Array.isArray(res) ? res.slice(0, 100) : [];
   }
 
@@ -791,9 +824,44 @@ export class AuruneModRuntimeManager {
     if (this.safeMode) return null;
     const sess = this.sessions.get(modId);
     if (!sess || sess.state !== 'running') return null;
-    const url = await this.callModRpc<string | null>(sess, 'source:resolveStream', { id: trackId });
-    if (typeof url !== 'string' || !url.startsWith('https://')) return null;
-    return url;
+    const url = await this.callModRpc<string | null>(
+      sess,
+      'source:resolveStream',
+      { id: trackId },
+      Math.max(this.rpcTimeoutMs, 15000)
+    );
+    if (typeof url !== 'string' || !url.trim()) return null;
+    const check = isAllowedModStreamUrl(
+      url.trim(),
+      Array.from(sess.permissions),
+      sess.mod.manifest.localBridgePorts
+    );
+    return check.allowed && check.normalizedUrl ? check.normalizedUrl : null;
+  }
+
+  private async deactivateAndTerminateMod(modId: string, graceMs = 350): Promise<void> {
+    const sess = this.sessions.get(modId);
+    if (sess && sess.state === 'running') {
+      try {
+        await Promise.race([
+          this.callModRpc(sess, 'lifecycle:deactivate', {}),
+          new Promise<void>((resolve) => setTimeout(resolve, graceMs)),
+        ]);
+      } catch {
+        // Ignore deactivate errors; always proceed to hard termination
+      }
+    }
+    if (this.sessions.get(modId) === sess) {
+      this.terminateMod(modId);
+    }
+  }
+
+  private async terminateAllGracefully(): Promise<void> {
+    const ids = [...this.sessions.keys()];
+    await Promise.all(ids.map((id) => this.deactivateAndTerminateMod(id)));
+    this.slotEntries.clear();
+    this.audioPresets.clear();
+    this.declarativeStatuses.clear();
   }
 
   public terminateMod(modId: string): void {

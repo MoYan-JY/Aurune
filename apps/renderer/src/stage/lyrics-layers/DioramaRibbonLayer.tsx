@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { applyPortraitSafeThreeCamera, getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 
 /**
  * lyric_diorama_ribbon — 「3D 镜台」Three.js 3D 景深点阵走廊 + 弧面粗黑体光晕歌词编舞层
@@ -99,8 +99,8 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const beat = computeBeatPulse(t, p.bpm);
 
       const { width, height, dpr } = resizeCanvasToParent(textCanvas, p.qualityTier, p.surface);
@@ -109,8 +109,7 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       if (renderer && scene && camera && corridorGroup && dotsMat) {
         renderer.setPixelRatio(dpr);
         renderer.setSize(width, height, false);
-        camera.aspect = width / Math.max(1, height);
-        camera.updateProjectionMatrix();
+        applyPortraitSafeThreeCamera(camera, width, height, 1.25);
 
         corridorGroup.position.z = (t * 1.45 * p.motion) % 4.4;
         corridorGroup.rotation.z = Math.sin(t * 0.24) * 0.09;
@@ -139,18 +138,18 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
       const coralGlow = p.palette.porcelainGlow.accentGlow || '#ff8d72';
       const activeText = sampled.activeText;
-      const chars = Array.from(activeText);
+      const charStates = sampled.charStates;
+      const chars = charStates.length > 0 ? charStates.map((c) => c.char) : Array.from(activeText);
       const prog = sampled.lineProgress;
 
-      // Faint receding background keyword echo
+      // Faint receding background keyword echo (zero ctx.filter software blur for silky mobile FPS!)
       if (sampled.prevText) {
         ctx.save();
-        ctx.font = `900 ${Math.round(Math.min(72, width * 0.056))}px "Noto Sans SC", "PingFang SC", sans-serif`;
+        ctx.font = `900 ${Math.round(Math.min(72, width * 0.056))}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillStyle = p.lightSurface ? 'rgba(24,22,20,0.08)' : 'rgba(255,255,255,0.08)';
-        ctx.filter = 'blur(4px)';
-        ctx.fillText(sampled.prevText, width * 0.5 - prog * 48, height * 0.36, width * 0.82);
+        ctx.fillStyle = p.lightSurface ? 'rgba(24,22,20,0.065)' : 'rgba(255,255,255,0.065)';
+        ctx.fillText(sampled.prevText, width * 0.5 - prog * 36, height * 0.34, width * 0.82);
         ctx.restore();
       }
 
@@ -178,21 +177,23 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
 
       for (let i = 0; i < chars.length; i++) {
         const u = chars.length <= 1 ? 0 : i / (chars.length - 1) - 0.5; // -0.5 .. 0.5
-        const charFrac = i / Math.max(1, chars.length);
-        const lit = charFrac <= prog + 0.08;
-        const activeHead = Math.abs(charFrac - prog) < 0.14;
+        const cs = charStates[i];
+        const charProg = cs ? cs.progress01 : 0;
+        const lit = cs ? cs.isSung || cs.isActive || charProg > 0.02 : false;
+        const activeHead = cs ? cs.isActive : false;
+        const onsetBounce = cs ? cs.onsetPulse01 * 5 : 0;
 
         const x = cx + u * totalSpan + exitRatio * 68 + stepX * 0.05;
         // Parabolic 3D cylinder curve displacement & perspective scale
-        const arcY = cy + u * u * 74 - (activeHead ? 6 + beat * 5 : 0);
-        const perspScale = 1 - Math.abs(u) * 0.18 + (activeHead ? 0.09 : 0);
+        const arcY = cy + u * u * 74 - (activeHead ? 6 + beat * 4 + onsetBounce : 0);
+        const perspScale = 1 - Math.abs(u) * 0.18 + (activeHead ? 0.09 + onsetBounce * 0.008 : 0);
         const rot = u * 0.24;
 
         ctx.save();
         ctx.translate(x, arcY);
         ctx.rotate(rot);
         ctx.scale(perspScale, perspScale);
-        ctx.font = `900 ${baseSize}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+        ctx.font = `900 ${baseSize}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
@@ -216,7 +217,7 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       // Translation / next line whisper underneath the curved ribbon
       const subText = sampled.translation || sampled.nextText;
       if (subText) {
-        ctx.font = `500 ${Math.round(Math.max(18, baseSize * 0.36))}px "Noto Sans SC", sans-serif`;
+        ctx.font = `500 ${Math.round(Math.max(18, baseSize * 0.36))}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = ink.secondary;
@@ -226,10 +227,13 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(textCanvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 

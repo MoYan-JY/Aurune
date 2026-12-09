@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { computeArchimedeanGroovePoint } from '@meloharbor/shared';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { drawVerbatimCenteredLine, getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 
 /**
  * lyric_acoustic_lathe — 【视觉独创 3】「声纹年轮」
@@ -78,8 +78,8 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       const playing = p.clock.isPlaying();
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : playing ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const durationSec = Math.max(60, p.clock.getDurationSec() || 210);
       const targetProgress = Math.max(0.18, Math.min(1, (t % durationSec) / durationSec));
       const rawBeat = computeBeatPulse(t, p.bpm);
@@ -110,10 +110,13 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
       const progress = smoothProgress;
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
 
+      const isPortrait = width < height * 0.92;
       const cx = width * 0.5;
-      const cy = height * 0.5;
-      const innerR = Math.min(width, height) * 0.085;
-      const outerR = Math.min(width, height) * 0.39;
+      const cy = isPortrait ? height * 0.31 : height * 0.5;
+      const innerR = Math.min(width, height) * (isPortrait ? 0.072 : 0.085);
+      const outerR = isPortrait
+        ? Math.min(width * 0.36, height * 0.19)
+        : Math.min(width, height) * 0.39;
 
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';
@@ -278,21 +281,26 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
       if (p.showLyrics) {
         const fsScale = p.fontScale ?? 1;
         const glowScale = p.glowScale ?? 1;
-        const fs = Math.round(Math.min(54, Math.max(30, width * 0.039)) * fsScale);
+        const fs = Math.round(Math.min(54, Math.max(isPortrait ? 22 : 30, width * (isPortrait ? 0.056 : 0.039))) * fsScale);
+        const lyricY = isPortrait ? height * 0.56 : height * 0.84;
+        const subY = isPortrait ? height * 0.615 : height * 0.91;
         ctx.save();
-        ctx.font = `600 ${fs}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+        ctx.font = `600 ${fs}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
-        ctx.shadowBlur = 18 * glowScale;
-        ctx.fillStyle = ink.primary;
-        ctx.fillText(sampled.activeText, cx, height * 0.84, width * 0.84);
+        drawVerbatimCenteredLine(ctx, sampled.charStates, sampled.activeText, cx, lyricY, width * 0.86, {
+          sungColor: ink.primary,
+          activeColor: ink.accent,
+          unsungColor: ink.secondary,
+          glowColor: hexToRgba(ink.accent, Math.min(1, 0.45 * glowScale)),
+          glowBlur: 18 * glowScale,
+        });
 
         if (sampled.translation || sampled.nextText) {
           ctx.shadowBlur = 0;
-          ctx.font = `400 ${Math.round(18 * fsScale)}px "Noto Sans SC", sans-serif`;
+          ctx.font = `400 ${Math.round((isPortrait ? 14 : 18) * fsScale)}px ${sampled.fontCss}`;
           ctx.fillStyle = ink.secondary;
-          ctx.fillText(sampled.translation || sampled.nextText, cx, height * 0.91, width * 0.78);
+          ctx.fillText(sampled.translation || sampled.nextText, cx, subY, width * 0.84);
         }
 
         // Subtle tangential echo near stylus tip
@@ -309,10 +317,13 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(canvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Activity,
@@ -18,6 +19,7 @@ import {
   LayoutGrid,
   ListMusic,
   ListPlus,
+  MoreHorizontal,
   Music,
   Play,
   Plus,
@@ -131,6 +133,11 @@ export const LibraryPage: React.FC = () => {
   const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
   const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
   const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [mobileTrackSheet, setMobileTrackSheet] = useState<{
+    track: Track;
+    variants: Track[];
+    canRemoveFromPlaylist: boolean;
+  } | null>(null);
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 768px)').matches
@@ -740,84 +747,108 @@ export const LibraryPage: React.FC = () => {
                     >
                       <Heart size={13} fill={t.isFavorite ? 'var(--mh-accent)' : 'none'} color={t.isFavorite ? 'var(--mh-accent)' : 'rgba(235,228,214,0.6)'} />
                     </button>
-                    <button
-                      className="mh-btn mh-btn-ghost"
-                      style={{ padding: 4 }}
-                      onClick={() => openSongNotesModal(t)}
-                      title="私密歌曲笔记"
-                    >
-                      <BookOpen size={13} color="var(--mh-accent-soft)" />
-                    </button>
-                    <button
-                      className="mh-btn mh-btn-ghost"
-                      style={{ padding: 4 }}
-                      onClick={() => setAddMenuTrackId(addMenuTrackId === t.trackId ? null : t.trackId)}
-                      title="加入歌单"
-                    >
-                      <Plus size={13} />
-                    </button>
-                    {t.source === 'local' && (
+                    {isCompactViewport ? (
                       <button
+                        data-testid={`btn-track-more-${vRow.index}`}
                         className="mh-btn mh-btn-ghost"
-                        style={{ padding: 4 }}
-                        onClick={() => {
-                          setEditingTrack(t);
-                          setEditTitle(t.title);
-                          setEditArtist(t.artist);
-                          setEditAlbum(t.album);
-                          setEditCoverPath(undefined);
-                        }}
-                        title="编辑标签与封面"
-                      >
-                        <Edit3 size={13} />
-                      </button>
-                    )}
-                    {t.externalUrl && (
-                      <button
-                        className="mh-btn mh-btn-ghost"
-                        style={{ padding: 4 }}
-                        onClick={() => void window.meloharbor.openExternalUrl(t.externalUrl!)}
-                        title="在平台官网打开"
-                      >
-                        <ExternalLink size={13} />
-                      </button>
-                    )}
-                    {tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom' && (
-                      <button
-                        data-testid={`btn-remove-from-playlist-${vRow.index}`}
-                        className="mh-btn mh-btn-ghost"
-                        style={{ padding: 4 }}
-                        onClick={async (e) => {
+                        style={{ padding: 6 }}
+                        onClick={(e) => {
                           e.stopPropagation();
-                          await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, t.trackId);
-                          const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
-                          setPlaylistTracks(nextTracks);
-                          await refreshLibrary();
-                          pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
+                          setMobileTrackSheet({
+                            track: t,
+                            variants: entry.variants,
+                            canRemoveFromPlaylist: Boolean(
+                              tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom'
+                            ),
+                          });
                         }}
-                        title="从当前歌单移出（保留在全部歌曲中）"
+                        title="更多操作"
+                        aria-label="更多操作"
                       >
-                        <X size={13} color="rgba(235,228,214,0.72)" />
+                        <MoreHorizontal size={15} color="rgba(235,228,214,0.8)" />
                       </button>
+                    ) : (
+                      <>
+                        <button
+                          className="mh-btn mh-btn-ghost"
+                          style={{ padding: 4 }}
+                          onClick={() => openSongNotesModal(t)}
+                          title="私密歌曲笔记"
+                        >
+                          <BookOpen size={13} color="var(--mh-accent-soft)" />
+                        </button>
+                        <button
+                          className="mh-btn mh-btn-ghost"
+                          style={{ padding: 4 }}
+                          onClick={() => setAddMenuTrackId(addMenuTrackId === t.trackId ? null : t.trackId)}
+                          title="加入歌单"
+                        >
+                          <Plus size={13} />
+                        </button>
+                        {t.source === 'local' && (
+                          <button
+                            className="mh-btn mh-btn-ghost"
+                            style={{ padding: 4 }}
+                            onClick={() => {
+                              setEditingTrack(t);
+                              setEditTitle(t.title);
+                              setEditArtist(t.artist);
+                              setEditAlbum(t.album);
+                              setEditCoverPath(undefined);
+                            }}
+                            title="编辑标签与封面"
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                        )}
+                        {t.externalUrl && (
+                          <button
+                            className="mh-btn mh-btn-ghost"
+                            style={{ padding: 4 }}
+                            onClick={() => void window.meloharbor.openExternalUrl(t.externalUrl!)}
+                            title="在平台官网打开"
+                          >
+                            <ExternalLink size={13} />
+                          </button>
+                        )}
+                        {tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom' && (
+                          <button
+                            data-testid={`btn-remove-from-playlist-${vRow.index}`}
+                            className="mh-btn mh-btn-ghost"
+                            style={{ padding: 4 }}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, t.trackId);
+                              const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
+                              setPlaylistTracks(nextTracks);
+                              await refreshLibrary();
+                              pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
+                            }}
+                            title="从当前歌单移出（保留在全部歌曲中）"
+                          >
+                            <X size={13} color="rgba(235,228,214,0.72)" />
+                          </button>
+                        )}
+                        <button
+                          data-testid={`btn-delete-track-${vRow.index}`}
+                          className="mh-btn mh-btn-ghost"
+                          style={{ padding: 4 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            const idsToDelete =
+                              tab === 'all' ? entry.variants.map((v) => v.trackId) : [t.trackId];
+                            void deleteTracks(idsToDelete, t.title);
+                          }}
+                          title={
+                            tab === 'all' && entry.variants.length > 1
+                              ? `删除歌曲（含 ${entry.variants.length} 个来源，移入「已删除」）`
+                              : '删除歌曲（移入「已删除」）'
+                          }
+                        >
+                          <Trash2 size={13} color="rgba(243, 164, 142, 0.85)" />
+                        </button>
+                      </>
                     )}
-                    <button
-                      data-testid={`btn-delete-track-${vRow.index}`}
-                      className="mh-btn mh-btn-ghost"
-                      style={{ padding: 4 }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        const idsToDelete =
-                          tab === 'all' ? entry.variants.map((v) => v.trackId) : [t.trackId];
-                        void deleteTracks(idsToDelete, t.title);
-                      }}
-                      title={
-                        tab === 'all' && entry.variants.length > 1
-                          ? `删除歌曲（含 ${entry.variants.length} 个来源，移入「已删除」）`
-                          : '删除歌曲（移入「已删除」）'
-                      }
-                    >
-                      <Trash2 size={13} color="rgba(243, 164, 142, 0.85)" />
-                    </button>
                   </div>
                 </div>
               );
@@ -1890,7 +1921,11 @@ export const LibraryPage: React.FC = () => {
                       type="password"
                       value={navPass}
                       onChange={(e) => setNavPass(e.target.value)}
-                      placeholder={navidromeStatus?.configured ? '已 DPAPI 加密（留空不变）' : '密码（DPAPI 加密）'}
+                      placeholder={
+                        navidromeStatus?.configured
+                          ? `已 ${runtime === 'android' ? 'Android Keystore' : 'DPAPI'} 加密（留空不变）`
+                          : `密码（${runtime === 'android' ? 'Android Keystore' : 'DPAPI'} 加密）`
+                      }
                       style={{
                         padding: '7px 10px',
                         borderRadius: 10,
@@ -2287,6 +2322,150 @@ export const LibraryPage: React.FC = () => {
           </MeloGlass>
         </div>
       )}
+
+      {/* Mobile Compact Track Overflow Action Sheet (portaled to body above Bottom Nav -> zero mis-taps!) */}
+      {mobileTrackSheet &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-testid="mobile-track-action-sheet"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 130,
+              background: 'rgba(0, 0, 0, 0.62)',
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'center',
+            }}
+            onClick={() => setMobileTrackSheet(null)}
+          >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100vw',
+              borderRadius: '22px 22px 0 0',
+              background: 'linear-gradient(160deg, rgba(22, 19, 16, 0.98), rgba(10, 10, 14, 0.99))',
+              borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+              padding: '14px 16px calc(18px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px)))',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 15, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {mobileTrackSheet.track.title}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--mh-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {mobileTrackSheet.track.artist} · {mobileTrackSheet.track.audioSpec.codec}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ width: 38, height: 38, padding: 0, justifyContent: 'center' }}
+                onClick={() => setMobileTrackSheet(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <button
+              type="button"
+              className="mh-btn"
+              style={{ justifyContent: 'flex-start', padding: '11px 14px', fontSize: 13.5 }}
+              onClick={() => {
+                const tr = mobileTrackSheet.track;
+                setMobileTrackSheet(null);
+                void enqueuePlayNext(tr.trackId, tr.title);
+              }}
+            >
+              <ListPlus size={15} color="var(--mh-accent)" /> 设为下一首播放
+            </button>
+            <button
+              type="button"
+              className="mh-btn"
+              style={{ justifyContent: 'flex-start', padding: '11px 14px', fontSize: 13.5 }}
+              onClick={() => {
+                const tr = mobileTrackSheet.track;
+                setMobileTrackSheet(null);
+                setAddMenuTrackId(tr.trackId);
+              }}
+            >
+              <Plus size={15} color="var(--mh-accent)" /> 加入自定义歌单
+            </button>
+            <button
+              type="button"
+              className="mh-btn"
+              style={{ justifyContent: 'flex-start', padding: '11px 14px', fontSize: 13.5 }}
+              onClick={() => {
+                const tr = mobileTrackSheet.track;
+                setMobileTrackSheet(null);
+                openSongNotesModal(tr);
+              }}
+            >
+              <BookOpen size={15} color="var(--mh-accent)" /> 私密歌曲笔记
+            </button>
+            {mobileTrackSheet.track.source === 'local' && (
+              <button
+                type="button"
+                className="mh-btn"
+                style={{ justifyContent: 'flex-start', padding: '11px 14px', fontSize: 13.5 }}
+                onClick={() => {
+                  const tr = mobileTrackSheet.track;
+                  setMobileTrackSheet(null);
+                  setEditingTrack(tr);
+                  setEditTitle(tr.title);
+                  setEditArtist(tr.artist);
+                  setEditAlbum(tr.album);
+                  setEditCoverPath(undefined);
+                }}
+              >
+                <Edit3 size={15} color="var(--mh-accent)" /> 编辑标签与封面
+              </button>
+            )}
+            {mobileTrackSheet.canRemoveFromPlaylist && selectedPlaylistId && selectedPlaylist && (
+              <button
+                type="button"
+                className="mh-btn"
+                style={{ justifyContent: 'flex-start', padding: '11px 14px', fontSize: 13.5 }}
+                onClick={async () => {
+                  const tr = mobileTrackSheet.track;
+                  setMobileTrackSheet(null);
+                  await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, tr.trackId);
+                  const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
+                  setPlaylistTracks(nextTracks);
+                  await refreshLibrary();
+                  pushToast(`已从歌单「${selectedPlaylist.name}」移出《${tr.title}》`, 'info');
+                }}
+              >
+                <X size={15} /> 从当前歌单移出
+              </button>
+            )}
+            <button
+              type="button"
+              className="mh-btn"
+              style={{
+                justifyContent: 'flex-start',
+                padding: '11px 14px',
+                fontSize: 13.5,
+                color: '#f5a58d',
+                borderColor: 'rgba(243, 164, 142, 0.35)',
+              }}
+              onClick={() => {
+                const { track: tr, variants } = mobileTrackSheet;
+                setMobileTrackSheet(null);
+                const idsToDelete = tab === 'all' ? variants.map((v) => v.trackId) : [tr.trackId];
+                void deleteTracks(idsToDelete, tr.title);
+              }}
+            >
+              <Trash2 size={15} color="#f5a58d" /> 删除歌曲（移入回收站）
+            </button>
+          </div>
+        </div>,
+          document.body
+        )}
     </div>
   );
 };

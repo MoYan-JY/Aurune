@@ -7,7 +7,11 @@ import { flipFuses, FuseState, FuseVersion, FuseV1Options, getCurrentFuseWire } 
 import { generateWindowsIcon } from './generate-icon.mjs';
 import { generateSafeNsisInclude } from './nsis-safe-generator.mjs';
 import { generateThirdPartyLicenses } from './generate-third-party-licenses.mjs';
-import { buildAppPatchZip } from './app-patch-builder.mjs';
+import {
+  buildAppPatchZip,
+  computeDesktopCodeSha256,
+  writeAppPatchVersionFile,
+} from './app-patch-builder.mjs';
 
 const require = createRequire(import.meta.url);
 const rootDir = process.cwd();
@@ -284,6 +288,24 @@ for (const [opt, want, label] of expectedFuses) {
 }
 console.log(
   '[pack] Hardened & verified Electron Fuses on Aurune.exe: EnableEmbeddedAsarIntegrityValidation=ON, OnlyLoadAppFromAsar=ON, RunAsNode=OFF, NodeOptions=OFF, NodeCliInspect=OFF, CookieEncryption=ON'
+);
+
+// 4b-3. Stamp resources/app-patch-version.json with desktop host code fingerprint (main.cjs + preload.cjs)
+// so cross-version file-level delta updates work whenever Electron + main/preload are unchanged,
+// and cleanly advance runtime version without ever modifying integrity-pinned app.asar!
+const desktopCodeSha256 = computeDesktopCodeSha256(
+  path.join(rootDir, 'apps/desktop/dist/main.cjs'),
+  path.join(rootDir, 'apps/desktop/dist/preload.cjs')
+);
+writeAppPatchVersionFile(unpackedDir, {
+  version: appVersion,
+  displayVersion,
+  electronVersion,
+  desktopCodeSha256,
+  platform: 'win32',
+});
+console.log(
+  `[pack] Wrote resources/renderer/app-patch-version.json (${appVersion}, desktopCodeSha256=${desktopCodeSha256.slice(0, 16)}...)`
 );
 
 // 4c. Generate Zero-Collateral-Damage NSIS safety include (exact manifest whitelist, ZERO RMDir /r)

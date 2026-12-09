@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { evaluateDirectorCutScene, type LyricLayerId } from '@meloharbor/shared';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 import { PrismEditorialLayer } from './PrismEditorialLayer';
 import { KineticHudLayer } from './KineticHudLayer';
 import { ShadowCondenseLayer } from './ShadowCondenseLayer';
@@ -36,8 +36,8 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const durationSec = Math.max(45, p.clock.getDurationSec() || 180);
       const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
       const energy = Math.max(p.chorusEnergy, sampled.isChorus ? 0.78 : 0.25);
@@ -105,16 +105,16 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
             ctx.textBaseline = 'middle';
             const actLabel =
               activeSceneRef.current === 'lyric_kinetic_hud'
-                ? 'ACT · 高燃 HUD'
+                ? 'ACT · 脉冲 HUD'
                 : activeSceneRef.current === 'lyric_diorama_ribbon'
-                  ? 'ACT · 3D 镜台'
+                  ? 'ACT · 霓虹走廊'
                   : activeSceneRef.current === 'lyric_clockwork_astrolabe'
-                    ? 'ACT · 时计星盘'
+                    ? 'ACT · 齿轮星轨'
                     : activeSceneRef.current === 'lyric_shadow_condense'
-                      ? 'ACT · 凝影回声'
+                      ? 'ACT · 巨影回声'
                       : activeSceneRef.current === 'lyric_poetic_drift'
-                        ? 'ACT · 诗意浮影'
-                        : 'ACT · 阶梯宋体';
+                        ? 'ACT · 冰青晕环'
+                        : 'ACT · 错落刊印';
             const badgeText = `DIRECTOR CUT · ${actLabel}`;
             const badgeY = 82 + beat * 0.4;
             const textW = ctx.measureText(badgeText).width;
@@ -135,10 +135,13 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
       }
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        tick();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(null, p, pauseGate)) return;
+        tick();
       }
     };
 

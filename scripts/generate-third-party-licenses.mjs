@@ -26,15 +26,49 @@ const RUNTIME_PACKAGES = [
   { name: 'qishui-music-api', displayName: 'qishui-music-api', purpose: '汽水音乐车机授权协议接口适配' },
 ];
 
+function compareSemverDesc(a, b) {
+  const pa = String(a || '0.0.0').split(/[-+]/)[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0').split(/[-+]/)[0].split('.').map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pb[i] || 0) !== (pa[i] || 0)) return (pb[i] || 0) - (pa[i] || 0);
+  }
+  return 0;
+}
+
 function findPackageDir(pkgName) {
-  if (!fs.existsSync(pnpmDir)) return null;
-  for (const entry of fs.readdirSync(pnpmDir)) {
-    const candidate = path.join(pnpmDir, entry, 'node_modules', pkgName);
-    if (fs.existsSync(path.join(candidate, 'package.json'))) {
-      return candidate;
+  // 1. Prefer the actively linked workspace package directory first (root, apps/*, packages/*)
+  const directRoots = [
+    rootDir,
+    ...['apps', 'packages'].flatMap((group) => {
+      const base = path.join(rootDir, group);
+      if (!fs.existsSync(base)) return [];
+      return fs.readdirSync(base).map((sub) => path.join(base, sub));
+    }),
+  ];
+  for (const base of directRoots) {
+    const direct = path.join(base, 'node_modules', pkgName);
+    if (fs.existsSync(path.join(direct, 'package.json'))) {
+      return fs.realpathSync(direct);
     }
   }
-  return null;
+  // 2. Fallback: scan node_modules/.pnpm and pick the highest installed version (never stale older dirs!)
+  if (!fs.existsSync(pnpmDir)) return null;
+  const matches = [];
+  for (const entry of fs.readdirSync(pnpmDir)) {
+    const candidate = path.join(pnpmDir, entry, 'node_modules', pkgName);
+    const pkgJson = path.join(candidate, 'package.json');
+    if (fs.existsSync(pkgJson)) {
+      try {
+        const meta = JSON.parse(fs.readFileSync(pkgJson, 'utf8'));
+        matches.push({ dir: candidate, version: meta.version || '0.0.0' });
+      } catch {
+        matches.push({ dir: candidate, version: '0.0.0' });
+      }
+    }
+  }
+  if (matches.length === 0) return null;
+  matches.sort((a, b) => compareSemverDesc(a.version, b.version));
+  return matches[0].dir;
 }
 
 function readLicenseText(pkgDir) {

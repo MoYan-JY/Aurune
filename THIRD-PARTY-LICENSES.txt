@@ -1,5 +1,5 @@
 ================================================================================
-Aurune (2.6.0-beta.0) — 第三方开源组件许可与版权原文清单
+Aurune (3.1.0-beta.0) — 第三方开源组件许可与版权原文清单
 THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 ================================================================================
 
@@ -47,7 +47,7 @@ FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS
 IN THE SOFTWARE.
 
 ================================================================================
-1. Electron (electron@36.9.5) — MIT
+1. Electron (electron@45.6.1) — MIT
 ================================================================================
 Homepage: https://github.com/electron/electron
 Purpose : 跨平台桌面应用运行时与 Chromium / Node 宿主

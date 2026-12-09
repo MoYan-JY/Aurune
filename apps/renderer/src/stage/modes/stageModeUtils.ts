@@ -12,6 +12,11 @@ import type {
 } from '@meloharbor/shared';
 import type { PlaybackClock } from '../../audio/playbackClock';
 import { isInstrumentalLyrics } from '../../lyrics/instrumental';
+import {
+  computeLineTimingRev,
+  evaluateCanonicalLine,
+  type EvaluatedCharState,
+} from '../core/lyricTokenEngine';
 
 export interface StageModeRendererProps {
   modeId: StartidePreset;
@@ -66,12 +71,24 @@ export function resolveLyricTimeline(params: {
   activeIdx: number;
   effectiveMs: number;
   lineProgress: number;
+  activeCharFloat: number;
+  charStates: EvaluatedCharState[];
+  timingRev: string;
   isChorus: boolean;
 } {
   const activeLyrics = params.overrideLyrics ?? params.lyrics;
   const lines = isInstrumentalLyrics(activeLyrics) ? [] : (activeLyrics?.lines ?? []);
   if (lines.length === 0) {
-    return { lines: [], activeIdx: -1, effectiveMs: 0, lineProgress: 0, isChorus: false };
+    return {
+      lines: [],
+      activeIdx: -1,
+      effectiveMs: 0,
+      lineProgress: 0,
+      activeCharFloat: 0,
+      charStates: [],
+      timingRev: 'empty',
+      isChorus: false,
+    };
   }
 
   let posSec: number;
@@ -81,7 +98,13 @@ export function resolveLyricTimeline(params: {
     const loopSec = Math.max(5, ((lines[lines.length - 1]?.endMs ?? 12000) + 1200) / 1000);
     posSec = (params.simElapsedSec * 0.85) % loopSec;
   } else {
-    posSec = params.clock.getTimeSec();
+    // True-Sync Acoustic Ear-Time Clock:
+    // Offline deterministic video export uses raw 0-latency media time;
+    // all live playback surfaces read ear-audible time (minus DAC/OS/Bluetooth/DSP latency).
+    posSec =
+      params.surface === 'video_export'
+        ? params.clock.getRawMediaTimeSec()
+        : params.clock.getAudibleTimeSec();
     if (!params.overrideLyrics) {
       offsetTotalMs += params.globalOffsetMs + params.trackOffsetMs;
     }
@@ -95,18 +118,25 @@ export function resolveLyricTimeline(params: {
   }
   if (useWorkbenchSim && activeIdx < 0) activeIdx = 0;
 
-  let lineProgress = 0;
-  if (activeIdx >= 0) {
-    const line = lines[activeIdx];
-    const span = Math.max(300, line.endMs - line.startMs);
-    lineProgress = Math.max(0, Math.min(1, (effectiveMs - line.startMs) / span));
-  }
+  const activeLine = activeIdx >= 0 ? lines[activeIdx] : null;
+  const canonical = activeLine
+    ? evaluateCanonicalLine(activeLine, effectiveMs, activeLine.text)
+    : {
+        chars: [] as EvaluatedCharState[],
+        activeCharFloat: 0,
+        lineProgress: 0,
+        timingRev: computeLineTimingRev(null),
+        hasVerbatimTiming: false,
+      };
 
   return {
     lines,
     activeIdx,
     effectiveMs,
-    lineProgress,
+    lineProgress: canonical.lineProgress,
+    activeCharFloat: canonical.activeCharFloat,
+    charStates: canonical.chars,
+    timingRev: canonical.timingRev,
     isChorus: activeIdx >= 0 ? Boolean(lines[activeIdx]?.isChorus) : false,
   };
 }
@@ -217,4 +247,36 @@ export function wrapPoeticLines(
   }
   if (cur.trim()) out.push(cur.trim());
   return out;
+}
+
+/**
+ * Resolves crisp Left <-> Right conversational bubble alignment for DuetDialogueMode.
+ * - Background vocal harmonies (`role === 'bg'`) stay centered.
+ * - Strictly guarantees alternating Left <-> Right dialogue cadence across consecutive
+ *   non-`bg` lines (even in solo songs, sparse-speaker LRCs like 《冬眠》, or long multi-line
+ *   verses by one duet singer) so no 5-line viewport ever collapses onto a single side.
+ */
+export function computeDuetLineAlignments(lines: ReadonlyArray<LyricLine>): Array<'left' | 'right' | 'center'> {
+  const result: Array<'left' | 'right' | 'center'> = [];
+  let lastSide: 'left' | 'right' | null = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.role === 'bg') {
+      result.push('center');
+      continue;
+    }
+    let nextSide: 'left' | 'right';
+    if (lastSide === null) {
+      nextSide = line.role === 'duet_b' ? 'right' : 'left';
+    } else {
+      // Honor explicit duet_a/duet_b when it switches sides; otherwise enforce Left <-> Right alternation
+      const preferred: 'left' | 'right' | null =
+        line.role === 'duet_a' ? 'left' : line.role === 'duet_b' ? 'right' : null;
+      nextSide = preferred && preferred !== lastSide ? preferred : lastSide === 'left' ? 'right' : 'left';
+    }
+    lastSide = nextSide;
+    result.push(nextSide);
+  }
+  return result;
 }

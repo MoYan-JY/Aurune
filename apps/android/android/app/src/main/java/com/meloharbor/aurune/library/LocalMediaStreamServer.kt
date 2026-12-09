@@ -2,15 +2,19 @@
 
 package com.meloharbor.aurune.library
 
+import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
 import java.io.BufferedReader
+import java.io.FileInputStream
 import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -59,15 +63,37 @@ class LocalMediaStreamServer(private val context: Context) {
 
     fun registerTrack(id: String, uri: Uri, mimeType: String, sizeBytes: Long): String {
         val activePort = start()
-        uriRegistry[id] = RegisteredEntry(uri, mimeType.ifBlank { "audio/mpeg" }, sizeBytes)
+        val normalizedMime = normalizeMimeType(mimeType, uri.toString())
+        uriRegistry[id] = RegisteredEntry(uri, normalizedMime, sizeBytes)
         return "http://127.0.0.1:$activePort/stream/$id?token=$sessionToken"
+    }
+
+    private fun normalizeMimeType(mimeType: String, hint: String): String {
+        val m = mimeType.trim().lowercase()
+        val h = hint.lowercase()
+        return when {
+            m == "audio/x-flac" || m == "application/x-flac" || h.endsWith(".flac") -> "audio/flac"
+            m == "audio/x-wav" || h.endsWith(".wav") -> "audio/wav"
+            m == "audio/x-m4a" || h.endsWith(".m4a") -> "audio/mp4"
+            h.endsWith(".mp3") -> "audio/mpeg"
+            h.endsWith(".ogg") -> "audio/ogg"
+            h.endsWith(".opus") -> "audio/opus"
+            m.startsWith("audio/") -> m
+            else -> "audio/mpeg"
+        }
     }
 
     private fun acceptLoop(sock: ServerSocket) {
         while (running && !sock.isClosed) {
             try {
                 val client = sock.accept()
-                executor.execute { handleClient(client) }
+                executor.execute {
+                    try {
+                        handleClient(client)
+                    } catch (_: Throwable) {
+                        // Client disconnected mid-stream (normal on Range probe / seek / track switch)
+                    }
+                }
             } catch (_: Throwable) {
                 if (!running) break
             }
@@ -76,58 +102,89 @@ class LocalMediaStreamServer(private val context: Context) {
 
     private fun handleClient(socket: Socket) {
         socket.use { s ->
-            s.soTimeout = 10_000
-            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-            val out = s.getOutputStream()
+            try {
+                s.soTimeout = 10_000
+                val reader = BufferedReader(InputStreamReader(s.getInputStream()))
+                val out = s.getOutputStream()
 
-            val requestLine = reader.readLine() ?: return
-            val parts = requestLine.split(" ")
-            if (parts.size < 2) return
-            val method = parts[0].uppercase()
-            val rawTarget = parts[1]
+                val requestLine = reader.readLine() ?: return
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) return
+                val method = parts[0].uppercase()
+                val rawTarget = parts[1]
 
-            var rangeHeader: String? = null
-            var headerToken: String? = null
-            while (true) {
-                val line = reader.readLine() ?: break
-                if (line.isEmpty()) break
-                val colon = line.indexOf(':')
-                if (colon > 0) {
-                    val key = line.substring(0, colon).trim().lowercase()
-                    val value = line.substring(colon + 1).trim()
-                    if (key == "range") rangeHeader = value
-                    if (key == "x-aurune-token") headerToken = value
+                var rangeHeader: String? = null
+                var headerToken: String? = null
+                while (true) {
+                    val line = reader.readLine() ?: break
+                    if (line.isEmpty()) break
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        val key = line.substring(0, colon).trim().lowercase()
+                        val value = line.substring(colon + 1).trim()
+                        if (key == "range") rangeHeader = value
+                        if (key == "x-aurune-token") headerToken = value
+                    }
                 }
+
+                if (method == "OPTIONS") {
+                    val headers = StringBuilder()
+                        .append("HTTP/1.1 204 No Content\r\n")
+                        .append("Access-Control-Allow-Origin: https://localhost\r\n")
+                        .append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
+                        .append("Access-Control-Allow-Headers: Range, X-Aurune-Token\r\n")
+                        .append("Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length, Content-Type\r\n")
+                        .append("Access-Control-Max-Age: 86400\r\n")
+                        .append("Connection: close\r\n\r\n")
+                    out.write(headers.toString().toByteArray())
+                    out.flush()
+                    return
+                }
+
+                if (method != "GET" && method != "HEAD") {
+                    writeError(out, 405, "Method Not Allowed")
+                    return
+                }
+
+                val qIdx = rawTarget.indexOf('?')
+                val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+                val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
+                val queryToken = parseQueryParam(query, "token")
+
+                val expectedBytes = sessionToken.toByteArray(Charsets.UTF_8)
+                val queryValid = queryToken != null && MessageDigest.isEqual(queryToken.toByteArray(Charsets.UTF_8), expectedBytes)
+                val headerValid = headerToken != null && MessageDigest.isEqual(headerToken.toByteArray(Charsets.UTF_8), expectedBytes)
+                if (!queryValid && !headerValid) {
+                    writeError(out, 403, "Forbidden")
+                    return
+                }
+
+                if (!path.startsWith("/stream/")) {
+                    writeError(out, 404, "Not Found")
+                    return
+                }
+
+                val id = URLDecoder.decode(path.removePrefix("/stream/"), "UTF-8")
+                var entry = uriRegistry[id]
+                if (entry == null) {
+                    // Lazy recovery for numeric MediaStore IDs after app restart
+                    val numericId = id.toLongOrNull()
+                    if (numericId != null && numericId > 0) {
+                        val uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, numericId)
+                        val mime = normalizeMimeType(context.contentResolver.getType(uri) ?: "audio/mpeg", uri.toString())
+                        entry = RegisteredEntry(uri, mime, -1L)
+                        uriRegistry[id] = entry
+                    }
+                }
+                if (entry == null) {
+                    writeError(out, 404, "Track Not Registered")
+                    return
+                }
+
+                streamEntry(entry, rangeHeader, method == "HEAD", out)
+            } catch (_: Throwable) {
+                // Normal on Chromium HTMLAudioElement Range-206 probe abort, seek, or track switch
             }
-
-            if (method != "GET" && method != "HEAD") {
-                writeError(out, 405, "Method Not Allowed")
-                return
-            }
-
-            val qIdx = rawTarget.indexOf('?')
-            val path = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
-            val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
-            val queryToken = parseQueryParam(query, "token")
-
-            if (queryToken != sessionToken && headerToken != sessionToken) {
-                writeError(out, 403, "Forbidden")
-                return
-            }
-
-            if (!path.startsWith("/stream/")) {
-                writeError(out, 404, "Not Found")
-                return
-            }
-
-            val id = URLDecoder.decode(path.removePrefix("/stream/"), "UTF-8")
-            val entry = uriRegistry[id]
-            if (entry == null) {
-                writeError(out, 404, "Track Not Registered")
-                return
-            }
-
-            streamEntry(entry, rangeHeader, method == "HEAD", out)
         }
     }
 
@@ -172,6 +229,7 @@ class LocalMediaStreamServer(private val context: Context) {
             .append("Content-Type: ").append(entry.mimeType).append("\r\n")
             .append("Accept-Ranges: bytes\r\n")
             .append("Access-Control-Allow-Origin: https://localhost\r\n")
+            .append("Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length, Content-Type\r\n")
             .append("Cache-Control: no-store\r\n")
             .append("Connection: close\r\n")
         if (contentLength >= 0) {
@@ -184,6 +242,36 @@ class LocalMediaStreamServer(private val context: Context) {
         out.write(sb.toString().toByteArray())
         out.flush()
         if (headOnly) return
+
+        // Use O(1) FileChannel seeking when backed by a real ParcelFileDescriptor (critical for 20-80MB FLAC files!)
+        val pfd = runCatching { resolver.openFileDescriptor(entry.uri, "r") }.getOrNull()
+        if (pfd != null) {
+            pfd.use { fd ->
+                FileInputStream(fd.fileDescriptor).use { fis ->
+                    if (start > 0) {
+                        runCatching { fis.channel.position(start) }.onFailure {
+                            var skipped = 0L
+                            while (skipped < start) {
+                                val step = fis.skip(start - skipped)
+                                if (step <= 0) break
+                                skipped += step
+                            }
+                        }
+                    }
+                    val buf = ByteArray(64 * 1024)
+                    var remaining = if (contentLength >= 0) contentLength else Long.MAX_VALUE
+                    while (remaining > 0) {
+                        val toRead = minOf(buf.size.toLong(), remaining).toInt()
+                        val read = fis.read(buf, 0, toRead)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        if (contentLength >= 0) remaining -= read
+                    }
+                    out.flush()
+                }
+            }
+            return
+        }
 
         resolver.openInputStream(entry.uri)?.use { input ->
             if (start > 0) {

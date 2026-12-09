@@ -16,11 +16,19 @@ import {
   BUILTIN_BACKGROUND_LAYERS,
   BUILTIN_LYRIC_LAYERS,
   DEFAULT_STAGE_MODE_TUNING,
+  LYRIC_LAYER_CATEGORIES,
+  STAGE_LAYER_COMBINATION_COUNT,
+  STAGE_MODE_CATEGORIES,
+  getBackgroundLayerMeta,
+  getLyricLayerMeta,
+  getLyricLayersByCategory,
   normalizeStageModeTuning,
   type BackgroundLayerId,
+  type LyricLayerCategory,
   type LyricLayerId,
   type ParsedLyrics,
   type StageArchitecture,
+  type StageModeCategory,
   type StageModeTuning,
   type StageWeatherSignal,
   type StartidePreset,
@@ -182,18 +190,28 @@ export const StageWorkbenchModal: React.FC = () => {
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const refreshTrackMoodTheme = usePlayerStore((s) => s.refreshTrackMoodTheme);
   const pushToast = usePlayerStore((s) => s.pushToast);
+  const meloMods = usePlayerStore((s) => s.meloMods);
+  const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
 
   const [scenario, setScenario] = useState<SimScenarioId>('current');
   const [weatherSim, setWeatherSim] = useState<SimWeatherChoice>('live');
+  const [lyricCatFilter, setLyricCatFilter] = useState<LyricLayerCategory | 'all'>('all');
+  const [presetCatFilter, setPresetCatFilter] = useState<StageModeCategory | 'all'>('all');
   const [snapshotA, setSnapshotA] = useState<StageModeTuning | null>(null);
   const [comparingA, setComparingA] = useState(false);
   const [generatingTheme, setGeneratingTheme] = useState(false);
 
-  const modes = useMemo(() => listRegisteredStageModes(), []);
+  const modes = useMemo(() => listRegisteredStageModes(), [meloMods, meloModSafeMode]);
   const activeArch: StageArchitecture = visual.stageArchitecture || 'preset';
   const activeModeId: StartidePreset = visual.startidePreset;
   const activeBgLayerId: BackgroundLayerId = visual.backgroundLayerId || 'bg_porcelain_fold';
   const activeLyricLayerId: LyricLayerId = visual.lyricLayerId || 'lyric_diorama_ribbon';
+  const activeLyricMeta = getLyricLayerMeta(activeLyricLayerId);
+  const recommendedBgMeta = getBackgroundLayerMeta(activeLyricMeta.recommendedBgId);
+  const filteredLyricLayers = useMemo(
+    () => getLyricLayersByCategory(lyricCatFilter),
+    [lyricCatFilter]
+  );
   const activeTuningKey = activeArch === 'layered_mix' ? `layered:${activeLyricLayerId}` : activeModeId;
   const savedTuning = useMemo(
     () => normalizeStageModeTuning(visual.modeTunings?.[activeTuningKey]),
@@ -471,7 +489,7 @@ export const StageWorkbenchModal: React.FC = () => {
                   void updateVisualSettings({ stageArchitecture: 'layered_mix' });
                 }}
               >
-                ✦ 双层混搭 (8×11=88)
+                ✦ 双层混搭 ({BUILTIN_BACKGROUND_LAYERS.length}×{BUILTIN_LYRIC_LAYERS.length}={STAGE_LAYER_COMBINATION_COUNT})
               </button>
               <button
                 type="button"
@@ -509,11 +527,62 @@ export const StageWorkbenchModal: React.FC = () => {
             {activeArch === 'layered_mix' ? (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div>
-                  <div style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600, marginBottom: 6 }}>
-                    歌词编舞层（11 套 · 含 4 套 Aurune 独创）
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 6,
+                      marginBottom: 6,
+                    }}
+                  >
+                    <span style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600 }}>
+                      歌词编舞层（{filteredLyricLayers.length}/{BUILTIN_LYRIC_LAYERS.length} 套 · 含{' '}
+                      {BUILTIN_LYRIC_LAYERS.filter((l) => l.isOriginal).length} 套 Aurune 独创）
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="workbench-pair-recommended-bg"
+                      className={`mh-btn mh-btn-ghost ${activeBgLayerId === activeLyricMeta.recommendedBgId ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10, padding: '2px 8px' }}
+                      onClick={() => {
+                        setComparingA(false);
+                        void updateVisualSettings({
+                          stageArchitecture: 'layered_mix',
+                          backgroundLayerId: activeLyricMeta.recommendedBgId,
+                        });
+                        pushToast(`已配对推荐背景「${recommendedBgMeta.name}」`, 'info');
+                      }}
+                    >
+                      ✦ 配对推荐景 · {recommendedBgMeta.shortName}
+                    </button>
+                  </div>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+                    <button
+                      type="button"
+                      data-testid="workbench-lyric-cat-all"
+                      className={`mh-btn mh-btn-ghost ${lyricCatFilter === 'all' ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10, padding: '2px 8px' }}
+                      onClick={() => setLyricCatFilter('all')}
+                    >
+                      全部 ({BUILTIN_LYRIC_LAYERS.length})
+                    </button>
+                    {LYRIC_LAYER_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        data-testid={`workbench-lyric-cat-${cat.id}`}
+                        className={`mh-btn mh-btn-ghost ${lyricCatFilter === cat.id ? 'mh-btn-active' : ''}`}
+                        style={{ fontSize: 10, padding: '2px 8px' }}
+                        onClick={() => setLyricCatFilter(cat.id)}
+                        title={cat.description}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
                   </div>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                    {BUILTIN_LYRIC_LAYERS.map((layer) => (
+                    {filteredLyricLayers.map((layer) => (
                       <button
                         key={layer.id}
                         type="button"
@@ -527,7 +596,7 @@ export const StageWorkbenchModal: React.FC = () => {
                             lyricLayerId: layer.id,
                           });
                         }}
-                        title={layer.sub}
+                        title={`${layer.name} · ${layer.sub}`}
                       >
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {layer.shortName}
@@ -573,31 +642,62 @@ export const StageWorkbenchModal: React.FC = () => {
                 </div>
               </div>
             ) : (
-              /* 19 Classic Stage Mode Buttons */
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                {modes.map(({ meta }) => (
+              /* 41 Integrated Stage Modes with Category Filter Pills */
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                   <button
-                    key={meta.id}
-                    data-testid={`workbench-mode-${meta.id}`}
-                    className={`mh-btn ${activeModeId === meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                    style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
-                    onClick={() => {
-                      setComparingA(false);
-                      void updateVisualSettings({
-                        stageArchitecture: 'preset',
-                        startidePreset: meta.id,
-                        particlesEnabled: true,
-                      });
-                    }}
+                    type="button"
+                    data-testid="workbench-mode-cat-all"
+                    className={`mh-btn mh-btn-ghost ${presetCatFilter === 'all' ? 'mh-btn-active' : ''}`}
+                    style={{ fontSize: 10, padding: '2px 8px' }}
+                    onClick={() => setPresetCatFilter('all')}
                   >
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {meta.name}
-                    </span>
-                    {meta.isNewInV15 && (
-                      <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
-                    )}
+                    全部 ({modes.length})
                   </button>
-                ))}
+                  {STAGE_MODE_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      data-testid={`workbench-mode-cat-${cat.id}`}
+                      className={`mh-btn mh-btn-ghost ${presetCatFilter === cat.id ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10, padding: '2px 8px' }}
+                      onClick={() => setPresetCatFilter(cat.id)}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
+                  {modes
+                    .filter(({ meta }) => presetCatFilter === 'all' || meta.category === presetCatFilter)
+                    .map(({ meta }) => (
+                      <button
+                        key={meta.id}
+                        type="button"
+                        data-testid={`workbench-mode-${meta.id}`}
+                        className={`mh-btn ${activeModeId === meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
+                        title={`${meta.name} · ${meta.sub}`}
+                        onClick={() => {
+                          setComparingA(false);
+                          void updateVisualSettings({
+                            stageArchitecture: 'preset',
+                            startidePreset: meta.id,
+                            particlesEnabled: true,
+                          });
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {meta.name}
+                        </span>
+                        {(meta.isNewInV29 || meta.isNewInV28 || meta.isNewInV27 || meta.isNewInV26 || meta.isNewInV15) && (
+                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>
+                            {meta.isNewInV29 ? 'V2.9' : meta.isNewInV28 ? 'V2.8' : meta.isNewInV27 ? 'V2.7' : meta.isNewInV26 ? 'V2.6' : 'V1.5'}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                </div>
               </div>
             )}
 

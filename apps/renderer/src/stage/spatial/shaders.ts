@@ -42,29 +42,29 @@ void main() {
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
-  float depthScale = 275.0 / max(1.6, -mvPosition.z);
+  float depthScale = 410.0 / max(1.6, -mvPosition.z);
   // Serene slow optical shimmer locked gently to song rhythm (never rapid noisy strobing)
   float twinkleSpeed = 0.36 + uEnergy * 0.20;
   float twinkle = mix(0.86 + (0.14 + uBass * 0.06) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
   float baseMul = mix(1.0 + (uBass * 0.28 + uEnergy * 0.12) * uSwayAmp, 1.55 + uBass * 0.06, uCoverMode);
   float size = aSize * (baseMul + sWave * 0.80) * twinkle;
 
-  // Energy-preserving sub-pixel anti-aliasing: smooth velvety orbs without pixelated speckling
+  // Vivid anti-aliased stardust orbs clearly visible across all 3D stage formations
   float rawPointPx = size * depthScale * uPixelRatio;
-  float minPointPx = max(2.6, 2.3 * uPixelRatio);
-  float finalPointPx = clamp(rawPointPx, minPointPx, 34.0);
-  float subpixelCoverage = clamp(rawPointPx / minPointPx, 0.38, 1.0);
-  float areaFade = mix(subpixelCoverage * subpixelCoverage, 1.0, uCoverMode);
+  float minPointPx = max(3.6, 3.0 * uPixelRatio);
+  float finalPointPx = clamp(rawPointPx, minPointPx, 42.0);
+  float subpixelCoverage = clamp(rawPointPx / minPointPx, 0.68, 1.0);
+  float areaFade = mix(subpixelCoverage, 1.0, uCoverMode);
 
   gl_PointSize = finalPointPx;
   gl_Position = projectionMatrix * mvPosition;
 
   float rhythmTint = clamp(sWave * 0.76 + (uBass * 0.22 + uEnergy * 0.12) * uSwayAmp, 0.0, 0.88);
   vColor = mix(aColor, vec3(1.0, 0.96, 0.88), mix(rhythmTint, clamp(sWave * 0.78, 0.0, 0.9), uCoverMode));
-  float depthFade = smoothstep(52.0, 4.8, -mvPosition.z);
-  float overlaySoftener = mix(1.0, 0.64, uOverlayDim);
+  float depthFade = smoothstep(68.0, 4.2, -mvPosition.z);
+  float overlaySoftener = mix(1.0, 0.78, uOverlayDim);
   vAlpha = mix(
-    clamp((0.40 + 0.42 * twinkle + uBass * 0.12) * depthFade * areaFade * overlaySoftener, 0.06, 0.86),
+    clamp((0.52 + 0.42 * twinkle + uBass * 0.14) * depthFade * areaFade * overlaySoftener, 0.28, 0.96),
     0.96,
     uCoverMode
   );
@@ -93,10 +93,10 @@ void main() {
   float body = mix(softDisk, halo, mix(largeFactor, 1.0, vCoverMode));
   float hotCore = pow(smoothstep(0.24, 0.0, d), 2.8) * largeFactor;
 
-  vec3 starCol = vColor * (0.90 + vGlow * 0.55) + vec3(1.0, 0.98, 0.94) * hotCore * 0.68;
+  vec3 starCol = vColor * (1.08 + vGlow * 0.62) + vec3(1.0, 0.98, 0.94) * hotCore * 0.78;
   vec3 coverCol = vColor * (1.02 + vGlow * 0.45);
   vec3 col = mix(starCol, coverCol, vCoverMode);
-  float alpha = clamp(body * 0.82 + hotCore * 0.42, 0.0, 1.0) * vAlpha;
+  float alpha = clamp(body * 0.95 + hotCore * 0.55, 0.0, 1.0) * vAlpha;
   gl_FragColor = vec4(col, alpha);
 }
 `;
@@ -195,7 +195,94 @@ void main() {
 }
 `;
 
-// Ultra-HD 320x320 GPU 3D Album Cover Flat Silk Acoustic Wave (airy micro-particles + smooth rhythmic music waves)
+// HD 3D Waving Silk Album Cover Base Mesh Shader (zero black sandpaper pinholes, razor-sharp album art!)
+export const COVER_SILK_MESH_VERT = `
+uniform float uTime;
+uniform float uMotion;
+uniform float uBass;
+uniform float uMid;
+uniform float uHalfSize;
+uniform float uVinylFade;
+uniform vec3 uShockOrigin;
+uniform float uShockRadius;
+uniform float uShockStrength;
+varying vec2 vUv;
+varying vec2 vPlaneUv;
+varying float vWaveZ;
+varying float vShock;
+
+void main() {
+  vUv = uv;
+  vec2 uvPlane = position.xy / max(0.001, uHalfSize);
+  vPlaneUv = uvPlane;
+
+  float distC = length(uvPlane);
+  float beatAmp = 0.08 + uBass * 0.40 + uMid * 0.14;
+  float waveA = sin(uvPlane.x * 3.1 - uTime * 1.55 * uMotion + uvPlane.y * 0.9) * beatAmp;
+  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.56);
+  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.032 + uBass * 0.18);
+  float waveZ = waveA + waveB + radialRipple;
+  vWaveZ = waveZ;
+
+  vec3 localPos = vec3(position.x, position.y + 0.34, position.z + waveZ);
+
+  float swayAng = sin(uTime * 0.26 * uMotion) * 0.05;
+  float ca = cos(swayAng);
+  float sa = sin(swayAng);
+  float vinylScale = mix(1.0, 0.70, uVinylFade);
+  vec3 pos = vec3(
+    (localPos.x * ca - localPos.z * sa) * vinylScale - uVinylFade * 3.15,
+    (localPos.y + sin(uTime * 0.48 * uMotion) * 0.035) * vinylScale,
+    localPos.x * sa + localPos.z * ca - 1.38 - uVinylFade * 1.15
+  );
+
+  float sDist = distance(pos, uShockOrigin);
+  float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.2, 2.0)) * uShockStrength;
+  vShock = sWave;
+  if (sWave > 0.001 && sDist > 0.001) {
+    vec3 dir = normalize(pos - uShockOrigin);
+    pos += dir * sWave * 0.36 + vec3(0.0, 0.0, sWave * 0.52);
+  }
+
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+}
+`;
+
+export const COVER_SILK_MESH_FRAG = `
+uniform sampler2D uCoverTex;
+uniform float uVinylFade;
+uniform float uHasCover;
+varying vec2 vUv;
+varying vec2 vPlaneUv;
+varying float vWaveZ;
+varying float vShock;
+
+void main() {
+  // Refined Apple-style rounded rectangle framing with soft anti-aliased edge
+  vec2 q = abs(vPlaneUv) - vec2(0.84, 0.84);
+  float boxDist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.14;
+  float frameAlpha = 1.0 - smoothstep(-0.015, 0.02, boxDist);
+  if (frameAlpha <= 0.01) discard;
+
+  vec3 texCol = uHasCover > 0.5
+    ? texture2D(uCoverTex, vUv).rgb
+    : mix(vec3(0.18, 0.14, 0.09), vec3(0.88, 0.74, 0.46), clamp(vUv.y * 0.7 + vUv.x * 0.3, 0.0, 1.0));
+
+  // Subtle 3D silk wave sheen + gentle particulate luminous weave (keeps album art 100% HD & recognizable!)
+  float sheen = clamp(vWaveZ * 0.22, -0.06, 0.14);
+  float microDot = 0.96 + 0.04 * sin(vUv.x * 260.0) * sin(vUv.y * 260.0);
+  vec3 col = texCol * (0.98 + sheen) * microDot + vec3(1.0, 0.97, 0.9) * clamp(vShock * 0.38, 0.0, 0.5);
+
+  // Delicate luminous glass rim bevel around the rounded album card
+  float rim = smoothstep(-0.045, -0.012, boxDist) * (1.0 - smoothstep(-0.012, 0.015, boxDist));
+  col += vec3(1.0, 0.96, 0.88) * rim * 0.22;
+
+  float baseOpacity = mix(0.95, 0.62, uVinylFade);
+  gl_FragColor = vec4(col, frameAlpha * baseOpacity);
+}
+`;
+
+// Ultra-HD 320x320 GPU 3D Album Cover Flat Silk Acoustic Wave (luminous crest shimmer micro-particles over HD silk mesh!)
 export const COVER_RELIEF_VERT = `
 attribute vec3 aColor;
 attribute float aLuma;
@@ -220,21 +307,21 @@ void main() {
   vec2 uvPlane = position.xy / max(0.001, uHalfSize); // -1..1 across square cover
   vPlaneUv = uvPlane;
 
-  // Smooth continuous flat-plane acoustic silk wave dancing to the music rhythm (NO luminance face warping!)
+  // Smooth continuous flat-plane acoustic silk wave matching the HD silk mesh beneath
   float distC = length(uvPlane);
-  float beatAmp = 0.08 + uBass * 0.42 + uMid * 0.15;
+  float beatAmp = 0.08 + uBass * 0.40 + uMid * 0.14;
   float waveA = sin(uvPlane.x * 3.1 - uTime * 1.55 * uMotion + uvPlane.y * 0.9) * beatAmp;
   float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.56);
-  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.032 + uBass * 0.20);
+  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.032 + uBass * 0.18);
   float waveZ = waveA + waveB + radialRipple;
 
-  // Delicate per-particle airy breathing drift so cover feels gently dispersed & particulate
-  float driftX = sin(uTime * 0.58 * uMotion + aSeed * 6.2831) * 0.009;
-  float driftY = cos(uTime * 0.50 * uMotion + aSeed * 6.2831) * 0.009;
-  float driftZ = sin(uTime * 0.72 * uMotion + aSeed * 12.566) * 0.025;
-  vec3 localPos = vec3(position.x + driftX, position.y + driftY, position.z + waveZ + driftZ);
+  // Delicate crest-lifted shimmering stardust motes drifting gracefully off the HD waving silk cover
+  float edgeMask = smoothstep(0.62, 1.02, max(abs(uvPlane.x), abs(uvPlane.y)));
+  float lift = (0.04 + edgeMask * 0.18 + clamp(waveZ * 0.35, 0.0, 0.24)) * (0.5 + aSeed * 0.7);
+  float driftX = sin(uTime * 0.62 * uMotion + aSeed * 6.2831) * (0.02 + edgeMask * 0.16);
+  float driftY = cos(uTime * 0.54 * uMotion + aSeed * 6.2831) * (0.02 + edgeMask * 0.16);
+  vec3 localPos = vec3(position.x + driftX, position.y + 0.34 + driftY, position.z + waveZ + lift);
 
-  // Subtle floating breath sway; in Vinyl View gracefully glide LEFT so Cover Relief never overlaps the right-side Vinyl!
   float swayAng = sin(uTime * 0.26 * uMotion) * 0.05;
   float ca = cos(swayAng);
   float sa = sin(swayAng);
@@ -242,30 +329,29 @@ void main() {
   vec3 pos = vec3(
     (localPos.x * ca - localPos.z * sa) * vinylScale - uVinylFade * 3.15,
     (localPos.y + sin(uTime * 0.48 * uMotion) * 0.035) * vinylScale,
-    localPos.x * sa + localPos.z * ca - 1.35 - uVinylFade * 1.15
+    localPos.x * sa + localPos.z * ca - 1.32 - uVinylFade * 1.15
   );
 
-  // Interactive single-click 3D liquid shockwave radiating across the silk particle sheet
   float sDist = distance(pos, uShockOrigin);
   float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.2, 2.0)) * uShockStrength;
   if (sWave > 0.001 && sDist > 0.001) {
     vec3 dir = normalize(pos - uShockOrigin);
-    pos += dir * sWave * 0.36 + vec3(0.0, 0.0, sWave * 0.52);
+    pos += dir * sWave * 0.48 + vec3(0.0, 0.0, sWave * 0.68);
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.4, -mvPosition.z);
-  // Crisp airy 320x320 micro-particles: slightly finer dot diameter with delicate spacing while keeping sharp legibility!
   float cellPx = (uCellWorld / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  float crestBoost = 1.0 + clamp(waveZ * 0.12, -0.04, 0.08);
-  float sizeScale = 1.12 * crestBoost + sWave * 0.32;
-  gl_PointSize = clamp(cellPx * sizeScale, 1.1, 14.0);
+  float crestBoost = 1.0 + clamp(waveZ * 0.14, -0.04, 0.12);
+  float sizeScale = 1.48 * crestBoost + sWave * 0.55;
+  // Thin delicate luminous sparks over the crisp HD cover (only ~18% crest/border particles sparkle brightly -> zero grain!)
+  float isSpark = step(0.82 - edgeMask * 0.35 - sWave * 0.4, aSeed);
+  gl_PointSize = isSpark > 0.5 ? clamp(cellPx * sizeScale, 1.8, 9.5) : 0.0;
   gl_Position = projectionMatrix * mvPosition;
 
-  // Subtle crest sheen light catches the rhythmic waves naturally like silk
-  float waveSheen = clamp(waveZ * 0.20, 0.0, 0.14);
-  vColor = mix(aColor * (1.0 + waveSheen), vec3(1.0, 0.97, 0.9), clamp(sWave * 0.58, 0.0, 0.72));
-  vSparkle = clamp(sWave + waveSheen + 0.04 * sin(uTime * 1.1 + aSeed * 6.283), 0.0, 1.0);
+  float waveSheen = clamp(waveZ * 0.22, 0.0, 0.18);
+  vColor = mix(aColor * 1.15, vec3(1.0, 0.97, 0.9), clamp(0.28 + sWave * 0.6, 0.0, 0.85));
+  vSparkle = isSpark * clamp(0.45 + sWave + waveSheen + 0.35 * sin(uTime * 1.6 + aSeed * 12.56), 0.0, 1.0);
 }
 `;
 
@@ -276,22 +362,13 @@ varying float vSparkle;
 varying vec2 vPlaneUv;
 
 void main() {
-  // Smooth rounded-rectangle framing so the floating cover tapestry has refined Apple-style corners
-  vec2 q = abs(vPlaneUv) - vec2(0.84, 0.84);
-  float boxDist = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - 0.14;
-  float frameAlpha = 1.0 - smoothstep(-0.02, 0.025, boxDist);
-  if (frameAlpha <= 0.01) discard;
-
-  // Finer circular luminous particle grain for an airy starry-silk texture
+  if (vSparkle <= 0.02) discard;
   vec2 uv = gl_PointCoord - vec2(0.5);
-  float dCircle = length(uv);
-  float dSquare = max(abs(uv.x), abs(uv.y));
-  float grain = mix(dCircle, dSquare, 0.22);
-  if (grain > 0.49) discard;
-  float edge = smoothstep(0.49, 0.19, grain);
-  vec3 col = vColor * (1.04 + vSparkle * 0.16);
-  float baseOpacity = mix(0.92, 0.56, uVinylFade);
-  gl_FragColor = vec4(col, edge * frameAlpha * baseOpacity);
+  float d = length(uv);
+  if (d > 0.50) discard;
+  float glow = exp(-d * d * 12.0) * smoothstep(0.50, 0.12, d);
+  float baseOpacity = mix(0.68, 0.42, uVinylFade);
+  gl_FragColor = vec4(vColor, glow * vSparkle * baseOpacity);
 }
 `;
 
@@ -325,12 +402,13 @@ void main() {
 }
 `;
 
-// Pure-Lyrics 3D Particle Dissolve & Coalesce Shader (musical alive singing motion + 6 varied dissolve styles + 4 varied enter styles!)
+// Pure-Lyrics 3D Particle Dissolve & Coalesce Shader (musical alive singing motion + per-char True-Sync ignition + 6 dissolve styles + 4 enter styles!)
 export const LYRIC_DISSOLVE_VERT = `
 attribute vec3 aScatter;
 attribute float aSeed;
 attribute vec2 aGlyphUv;
 attribute vec3 aColor;
+attribute float aCharIndex;
 uniform float uTime;
 uniform float uBass;
 uniform float uMid;
@@ -340,6 +418,8 @@ uniform float uEnterStyle;    // 0: L->R sweep, 1: R->L sweep, 2: radial coalesc
 uniform float uPixelRatio;
 uniform float uViewportHeight;
 uniform float uXShift;
+uniform float uActiveCharFloat;
+uniform float uCharCount;
 varying vec3 vColor;
 varying float vAlpha;
 varying float vKeep;
@@ -469,16 +549,22 @@ void main() {
     heat = clamp(p * 1.32, 0.0, 1.0);
     sizeMul = mix(1.0, 0.42, p) + sin(p * 3.14159) * 0.34;
   } else {
-    // Steady singing hold: razor-crisp legible characters with whisper-subtle stardust wisp (~3%) & traveling sheen
+    // Steady singing hold: True-Sync per-character condensation & golden ignition locked to uActiveCharFloat!
     float breath = sin(uTime * 1.6 + randNoise * 18.84);
     float isEdgeEmber = step(0.968, fract(aSeed * 23.17));
     float emberPhase = fract(uTime * 0.38 + randNoise * 7.13);
-    pos.x += breath * 0.002 + isEdgeEmber * emberPhase * aScatter.x * 0.42;
-    pos.y += cos(uTime * 1.4 + randNoise * 14.0) * 0.002 + isEdgeEmber * emberPhase * (0.38 + uBass * 0.18);
-    pos.z += isEdgeEmber * emberPhase * 0.20;
-    alpha = mix(0.97, (1.0 - emberPhase) * 0.68, isEdgeEmber);
-    heat = isEdgeEmber * emberPhase * 0.78 + glint * 0.28;
-    sizeMul = 1.0 + glint * 0.14;
+    float hasCharTiming = step(0.5, uCharCount);
+    float charProg = mix(1.0, clamp(uActiveCharFloat - aCharIndex, 0.0, 1.0), hasCharTiming);
+    float unsungDrift = (1.0 - charProg) * 0.065;
+    float charFlash = hasCharTiming * exp(-pow((aCharIndex + 0.5 - uActiveCharFloat) * 1.45, 2.0));
+
+    pos.x += breath * 0.002 + aScatter.x * unsungDrift + isEdgeEmber * emberPhase * aScatter.x * 0.42;
+    pos.y += cos(uTime * 1.4 + randNoise * 14.0) * 0.002 + aScatter.y * unsungDrift * 0.65 + charFlash * 0.025 + isEdgeEmber * emberPhase * (0.38 + uBass * 0.18);
+    pos.z += aScatter.z * unsungDrift * 0.8 + charFlash * 0.08 + isEdgeEmber * emberPhase * 0.20;
+    float baseSteadyAlpha = mix(0.42, 0.98, charProg);
+    alpha = mix(baseSteadyAlpha, (1.0 - emberPhase) * 0.68, isEdgeEmber);
+    heat = isEdgeEmber * emberPhase * 0.78 + glint * 0.18 + charFlash * 0.72;
+    sizeMul = mix(0.84, 1.04, charProg) + charFlash * 0.24 + glint * 0.10;
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
@@ -511,6 +597,59 @@ void main() {
   float hot = pow(smoothstep(0.28, 0.0, d), 2.0);
   vec3 col = vColor + vec3(1.0, 0.98, 0.92) * hot * (0.46 + vHeat * 0.36 + vGlint * 0.28);
   gl_FragColor = vec4(col, core * vAlpha);
+}
+`;
+
+// Zero-Redraw 120fps GPU Fragment Shader for 3D Spatial Lyric Corridor & Orbit-Ring Planes
+export const LYRIC_SLOT_KARAOKE_VERT = `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+export const LYRIC_SLOT_KARAOKE_FRAG = `
+uniform sampler2D uMap;
+uniform vec3 uColor;
+uniform float uOpacity;
+uniform float uSingActive;
+uniform float uRow1SplitUv;
+uniform float uRow2SplitUv;
+uniform vec2 uRow1Band; // (bottomUv, topUv) in WebGL vUv.y space
+uniform vec2 uRow2Band; // (bottomUv, topUv) in WebGL vUv.y space (0,0 when single row)
+uniform vec3 uAccentColor;
+uniform float uOnsetPulse;
+varying vec2 vUv;
+
+void main() {
+  vec4 tex = texture2D(uMap, vUv);
+  if (tex.a <= 0.004 || uOpacity <= 0.004) discard;
+
+  vec3 col = tex.rgb * uColor;
+  float alpha = tex.a * uOpacity;
+
+  if (uSingActive > 0.01) {
+    float inRow1 = step(uRow1Band.x, vUv.y) * step(vUv.y, uRow1Band.y);
+    float hasRow2 = step(0.001, uRow2Band.y - uRow2Band.x);
+    float inRow2 = hasRow2 * step(uRow2Band.x, vUv.y) * step(vUv.y, uRow2Band.y);
+    float inLyricBand = clamp(inRow1 + inRow2, 0.0, 1.0);
+
+    if (inLyricBand > 0.5) {
+      float splitUv = inRow2 > 0.5 ? uRow2SplitUv : uRow1SplitUv;
+      float feather = 0.012;
+      float sungMask = smoothstep(splitUv + feather, splitUv - feather, vUv.x);
+      float edgeGlow = exp(-pow((vUv.x - splitUv) * 32.0, 2.0)) * step(0.005, splitUv) * step(splitUv, 0.995);
+
+      // Unsung syllables stay cool mist; sung syllables ignite in warm luminous gold
+      vec3 unsungCol = col * 0.50;
+      vec3 sungCol = col * (1.06 + uAccentColor * 0.16) + uAccentColor * (edgeGlow * (0.34 + uOnsetPulse * 0.28));
+      col = mix(col, mix(unsungCol, sungCol, sungMask), uSingActive);
+      alpha *= mix(1.0, mix(0.68, 1.0, sungMask), uSingActive);
+    }
+  }
+
+  gl_FragColor = vec4(col, alpha);
 }
 `;
 

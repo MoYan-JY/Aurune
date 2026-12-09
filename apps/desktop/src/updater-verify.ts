@@ -3,6 +3,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import path from 'node:path';
 import type {
   UpdateAppPatchArtifact,
   UpdateArtifact,
@@ -23,11 +24,25 @@ export const MELOHARBOR_UPDATE_PUBLIC_KEY_PEM = [
   '-----END PUBLIC KEY-----',
 ].join('\n');
 
+function isPackagedAsarRuntime(): boolean {
+  try {
+    const execDir = typeof __dirname === 'string' ? __dirname.toLowerCase() : '';
+    const hasResources = Boolean((process as { resourcesPath?: string }).resourcesPath);
+    const isDefaultApp = Boolean((process as { defaultApp?: boolean }).defaultApp);
+    return hasResources && !isDefaultApp && execDir.includes('app.asar');
+  } catch {
+    return false;
+  }
+}
+
 export function getEffectiveUpdatePublicKeyPem(overridePem?: string): string {
   const fromOverride = overridePem?.trim();
   if (fromOverride) return fromOverride;
-  const fromEnv = process.env.MELOHARBOR_UPDATE_PUBLIC_KEY_OVERRIDE?.trim();
-  if (fromEnv) return fromEnv.replace(/\\n/g, '\n');
+  // Security hardening: NEVER allow environment-variable public key spoofing inside packaged production builds
+  if (!isPackagedAsarRuntime()) {
+    const fromEnv = process.env.MELOHARBOR_UPDATE_PUBLIC_KEY_OVERRIDE?.trim();
+    if (fromEnv) return fromEnv.replace(/\\n/g, '\n');
+  }
   return MELOHARBOR_UPDATE_PUBLIC_KEY_PEM;
 }
 
@@ -194,10 +209,12 @@ const ALLOWED_PATCH_EXACT_PATHS = new Set([
   'DISCLAIMER.md',
   'resources/app.asar',
   'resources/LICENSE',
+  'resources/app-patch-version.json',
   'Contents/Resources/LICENSE',
   'Contents/Resources/THIRD-PARTY-LICENSES.txt',
   'Contents/Resources/NOTICE',
   'Contents/Resources/DISCLAIMER.md',
+  'Contents/Resources/app-patch-version.json',
 ]);
 
 const ALLOWED_PATCH_PREFIXES = [
@@ -333,6 +350,17 @@ function validateAppPatchArtifact(
       throw new Error(`Invalid app_patch asarSha256 (${label})`);
     }
   }
+  let desktopCodeSha256: string | undefined;
+  if (
+    a.desktopCodeSha256 !== undefined &&
+    a.desktopCodeSha256 !== null &&
+    String(a.desktopCodeSha256).trim() !== ''
+  ) {
+    desktopCodeSha256 = String(a.desktopCodeSha256).trim().toUpperCase();
+    if (!/^[A-F0-9]{64}$/.test(desktopCodeSha256)) {
+      throw new Error(`Invalid app_patch desktopCodeSha256 (${label})`);
+    }
+  }
   if (!Array.isArray(a.files) || a.files.length === 0 || a.files.length > 2000) {
     throw new Error(`Invalid app_patch files list (${label})`);
   }
@@ -374,6 +402,7 @@ function validateAppPatchArtifact(
     electronVersion,
     koffiSha256,
     asarSha256,
+    ...(desktopCodeSha256 ? { desktopCodeSha256 } : {}),
     files,
     managedDirs,
   };
@@ -582,4 +611,67 @@ export async function verifyFileSha256(
   }
   const ok = crypto.timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expected, 'utf8'));
   return { ok, actual };
+}
+
+export interface LocalAppPatchVersion {
+  schemaVersion: 1;
+  version: string;
+  displayVersion: string;
+  electronVersion: string;
+  desktopCodeSha256?: string;
+}
+
+/**
+ * Safely reads `resources/renderer/app-patch-version.json` (Windows/Linux) or
+ * `Contents/Resources/renderer/app-patch-version.json` (macOS) from an installed build
+ * (with fallback to legacy `resources/app-patch-version.json`).
+ * Keeping the metadata under `renderer/` ensures 100% forward compatibility with ALL
+ * legacy v2.2.0~v2.6.0 clients' `isSafePatchRelativePath` allowlist!
+ */
+export function readLocalAppPatchVersion(
+  installRoot: string,
+  platform: NodeJS.Platform = process.platform
+): LocalAppPatchVersion | null {
+  try {
+    const rawFs = getRawFs();
+    const isMac = platform === 'darwin' || installRoot.endsWith('.app');
+    const candidates = isMac
+      ? [
+          path.join(installRoot, 'Contents', 'Resources', 'renderer', 'app-patch-version.json'),
+          path.join(installRoot, 'Contents', 'Resources', 'app-patch-version.json'),
+        ]
+      : [
+          path.join(installRoot, 'resources', 'renderer', 'app-patch-version.json'),
+          path.join(installRoot, 'resources', 'app-patch-version.json'),
+        ];
+    const metaPath = candidates.find((p) => rawFs.existsSync(p));
+    if (!metaPath) return null;
+    const parsed = JSON.parse(rawFs.readFileSync(metaPath, 'utf8')) as Record<string, unknown>;
+    if (!parsed || parsed.schemaVersion !== 1) return null;
+    const version = String(parsed.version ?? '').trim();
+    if (!parseSemVer(version)) return null;
+    const displayVersion = String(parsed.displayVersion ?? version).trim() || version;
+    const electronVersion = String(parsed.electronVersion ?? '').trim();
+    if (!parseSemVer(electronVersion)) return null;
+    let desktopCodeSha256: string | undefined;
+    if (
+      parsed.desktopCodeSha256 !== undefined &&
+      parsed.desktopCodeSha256 !== null &&
+      String(parsed.desktopCodeSha256).trim() !== ''
+    ) {
+      const clean = String(parsed.desktopCodeSha256).trim().toUpperCase();
+      if (/^[A-F0-9]{64}$/.test(clean)) {
+        desktopCodeSha256 = clean;
+      }
+    }
+    return {
+      schemaVersion: 1,
+      version,
+      displayVersion,
+      electronVersion,
+      ...(desktopCodeSha256 ? { desktopCodeSha256 } : {}),
+    };
+  } catch {
+    return null;
+  }
 }

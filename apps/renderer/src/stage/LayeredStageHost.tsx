@@ -175,12 +175,30 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
     store.pushToast('声纹年轮海报 PNG 已保存', 'info');
   }, []);
 
+  // Android Single-WebGL Optimization:
+  // Always mount StageBackgroundLayerHost so ALL 8 background materials render faithfully on Android,
+  // and only ask WebGL2 background shaders to fall back to their Canvas2D renderer when paired with
+  // a Three.js 3D lyric layer (guaranteeing at most ONE active WebGL2 context on Adreno GPUs).
+  const isAndroidRuntime =
+    typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android';
+  const isThreeJsLyricLayer =
+    lyricLayerId === 'lyric_diorama_ribbon' ||
+    lyricLayerId === 'lyric_mobius_ribbon' ||
+    lyricLayerId === 'lyric_origami_fold' ||
+    lyricLayerId === 'lyric_celestial_armillary' ||
+    lyricLayerId === 'lyric_ferrofluid_pulse' ||
+    lyricLayerId === 'lyric_retro_vhs_arcade' ||
+    lyricLayerId === 'lyric_ukiyoe_screen';
+  const useEcoCssBackdrop = qualityTier === 'eco' && surface !== 'video_export' && !isAndroidRuntime;
+  const preferCanvas2dBg = isAndroidRuntime && isThreeJsLyricLayer;
+
   return (
     <div
       data-testid="layered-stage-host"
       data-bg-layer={backgroundLayerId}
       data-lyric-layer={lyricLayerId}
       data-light-surface={lightSurface ? 'true' : 'false'}
+      data-eco-css-bg={useEcoCssBackdrop ? 'true' : 'false'}
       style={{
         position: 'absolute',
         inset: 0,
@@ -190,25 +208,43 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
         pointerEvents: 'none',
       }}
     >
-      <StageBackgroundLayerHost
-        layerId={backgroundLayerId}
-        active={active}
-        transparentBg={transparentBg}
-        motion={motion}
-        qualityTier={qualityTier}
-        coverImageUrl={coverImageUrl}
-        nextCoverImageUrl={nextCoverImageUrl}
-        remainingSec={remainingSec}
-        themeAccent={themeAccent}
-        palette={palette}
-        nextPalette={nextPalette}
-        clock={clock}
-        chorusEnergy={chorusEnergy}
-        weatherSignal={weatherSignal}
-        bpm={bpm}
-        surface={surface}
-        onFoley={handleFoley}
-      />
+      {useEcoCssBackdrop ? (
+        !transparentBg && (
+          <div
+            data-testid="eco-css-stage-backdrop"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: 'none',
+              background: lightSurface
+                ? `radial-gradient(ellipse 80% 70% at 50% 42%, #f4efe6 0%, #e4dccf 58%, #d2c7b6 100%)`
+                : `radial-gradient(ellipse 80% 70% at 50% 44%, ${palette.dominantHex || themeAccent}26 0%, ${palette.movableInk?.bg || '#0b0e14'} 68%, #050609 100%)`,
+            }}
+          />
+        )
+      ) : (
+        <StageBackgroundLayerHost
+          layerId={backgroundLayerId}
+          active={active}
+          transparentBg={transparentBg}
+          motion={motion}
+          qualityTier={qualityTier}
+          coverImageUrl={coverImageUrl}
+          nextCoverImageUrl={nextCoverImageUrl}
+          remainingSec={remainingSec}
+          themeAccent={themeAccent}
+          palette={palette}
+          nextPalette={nextPalette}
+          clock={clock}
+          chorusEnergy={chorusEnergy}
+          weatherSignal={weatherSignal}
+          bpm={bpm}
+          surface={surface}
+          sampleStemEnergies={sampleStemEnergies}
+          onFoley={handleFoley}
+          preferCanvas2d={preferCanvas2dBg}
+        />
+      )}
 
       <StageLyricLayerHost
         layerId={lyricLayerId}
@@ -220,6 +256,7 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
         qualityTier={qualityTier}
         themeAccent={themeAccent}
         palette={palette}
+        coverImageUrl={coverImageUrl}
         clock={clock}
         chorusEnergy={chorusEnergy}
         bpm={bpm}

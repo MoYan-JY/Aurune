@@ -214,15 +214,26 @@ class MainActivity : BridgeActivity() {
         pushSafeAreaInsetsToWebView()
     }
 
-    private fun toggleImmersiveFullscreen() {
-        immersiveFullscreen = !immersiveFullscreen
+    fun setImmersiveFullscreen(enabled: Boolean) {
+        immersiveFullscreen = enabled
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (immersiveFullscreen) {
+        if (enabled) {
             controller.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    private fun toggleImmersiveFullscreen() {
+        setImmersiveFullscreen(!immersiveFullscreen)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && immersiveFullscreen) {
+            setImmersiveFullscreen(true)
         }
     }
 

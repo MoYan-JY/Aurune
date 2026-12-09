@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_UPDATE_SETTINGS,
@@ -18,6 +19,7 @@ import {
   isSafePatchRelativePath,
   isSafeSingleSegmentFileName,
   parseAndValidateManifest,
+  readLocalAppPatchVersion,
   selectChannelRelease,
   verifyFileSha256,
   verifyManifestSignature,
@@ -30,9 +32,15 @@ import {
   computeAppPatchPlan,
   detectInstallFlavor,
   launchDetachedPowerShellScript,
+  launchDetachedPowerShellScriptVerified,
   parseUpdatedFromArgs,
 } from '../../apps/desktop/src/updater-install.js';
-import { MeloUpdaterController } from '../../apps/desktop/src/updater.js';
+import { MeloUpdaterController, selectBestDeliveryForFlavor } from '../../apps/desktop/src/updater.js';
+import {
+  collectAppPatchEntries,
+  computeDesktopCodeSha256,
+  writeAppPatchVersionFile,
+} from '../../scripts/app-patch-builder.mjs';
 import {
   clearManagedAvatars,
   getManagedProfileDir,
@@ -727,5 +735,256 @@ describe('M11 MeloUpdater Security, Failover, Resume & User Profile', () => {
     expect(fbPortable.status).toBe('available');
     expect(fbPortable.updateMode).toBe('full_package');
     expect(fbPortable.selectedArtifact?.fileName).toBe('MeloHarbor-v2.2.1-Portable.exe');
+  });
+
+  it('enables cross-version incremental app_patch via desktopCodeSha256 + app-patch-version.json, hardens NSIS/Portable scripts, and verifies detached PowerShell startup', async () => {
+    // 1. Cross-version delta update: asarSha256 changes on version bump (package.json inside app.asar),
+    //    but main.cjs + preload.cjs are unchanged -> desktopCodeSha256 matches -> delta_patch activates!
+    const hostCodeDir = makeTempDir('mh-host-code-');
+    const mainCjs = path.join(hostCodeDir, 'main.cjs');
+    const preloadCjs = path.join(hostCodeDir, 'preload.cjs');
+    fs.writeFileSync(mainCjs, '/* main v2.5.2 & v2.6.0 identical */', 'utf8');
+    fs.writeFileSync(preloadCjs, '/* preload v2.5.2 & v2.6.0 identical */', 'utf8');
+    const desktopCodeHash = computeDesktopCodeSha256(mainCjs, preloadCjs);
+    expect(desktopCodeHash).toMatch(/^[A-F0-9]{64}$/);
+
+    const installDir = makeTempDir('mh-xver-delta-');
+    fs.mkdirSync(path.join(installDir, 'resources', 'core-service'), { recursive: true });
+    fs.mkdirSync(path.join(installDir, 'resources', 'renderer', 'assets'), { recursive: true });
+    fs.mkdirSync(path.join(installDir, 'resources', 'koffi', 'win32_x64'), { recursive: true });
+    fs.writeFileSync(path.join(installDir, 'Aurune.exe'), 'EXE');
+    fs.writeFileSync(path.join(installDir, 'resources', 'app.asar'), 'ASAR_WITH_OLD_VERSION_252');
+    fs.writeFileSync(path.join(installDir, 'resources', 'core-service', 'index.mjs'), 'core-old');
+    fs.writeFileSync(path.join(installDir, 'resources', 'renderer', 'assets', 'index-252.js'), 'ui-old');
+    const koffiBytes = Buffer.from('KOFFI_BIN', 'utf8');
+    fs.writeFileSync(path.join(installDir, 'resources', 'koffi', 'win32_x64', 'koffi.node'), koffiBytes);
+
+    writeAppPatchVersionFile(installDir, {
+      version: '2.5.2-beta.0',
+      displayVersion: 'Beta v2.5.2',
+      electronVersion: '45.6.1',
+      desktopCodeSha256: desktopCodeHash,
+      platform: 'win32',
+    });
+
+    const localMeta = readLocalAppPatchVersion(installDir, 'win32');
+    expect(localMeta).toEqual({
+      schemaVersion: 1,
+      version: '2.5.2-beta.0',
+      displayVersion: 'Beta v2.5.2',
+      electronVersion: '45.6.1',
+      desktopCodeSha256: desktopCodeHash,
+    });
+
+    const collected = collectAppPatchEntries(installDir, { platform: 'win32' });
+    expect(collected.desktopCodeSha256).toBe(desktopCodeHash);
+    expect(collected.files.some((f) => f.path === 'resources/renderer/app-patch-version.json')).toBe(true);
+    // CRITICAL backwards-compatibility gate: EVERY file in app_patch MUST satisfy legacy v2.2.0~v2.6.0
+    // client path allowlist (exact legal files or resources/core-service/* or resources/renderer/*)!
+    const legacyV252Exact = new Set(['LICENSE', 'THIRD-PARTY-LICENSES.txt', 'NOTICE', 'DISCLAIMER.md', 'resources/app.asar', 'resources/LICENSE']);
+    for (const entry of collected.files) {
+      const legacyAllowed =
+        legacyV252Exact.has(entry.path) ||
+        entry.path.startsWith('resources/core-service/') ||
+        entry.path.startsWith('resources/renderer/');
+      expect(legacyAllowed, `Legacy v2.5.2 client would reject app_patch path: ${entry.path}`).toBe(true);
+    }
+    expect(isSafePatchRelativePath('resources/renderer/app-patch-version.json')).toBe(true);
+    expect(isSafePatchRelativePath('Contents/Resources/renderer/app-patch-version.json')).toBe(true);
+
+    const sha = (b: Buffer | string) => crypto.createHash('sha256').update(b).digest('hex').toUpperCase();
+    const releaseBase = {
+      version: '2.6.0-beta.0',
+      displayVersion: 'Beta v2.6.0',
+      pubDate: new Date().toISOString(),
+      highlights: ['Cross-version delta'],
+      changelogMarkdown: '## Beta v2.6.0',
+      artifacts: {
+        nsis: {
+          fileName: 'Aurune-Setup-Beta-v2.6.0.exe',
+          size: 120_000_000,
+          sha256: sha('NSIS_FULL_260'),
+          urls: ['https://example.com/Aurune-Setup-Beta-v2.6.0.exe'],
+        },
+        app_patch: {
+          fileName: 'Aurune-AppPatch-Beta-v2.6.0.zip',
+          size: 1_900_000,
+          sha256: sha('PATCH_ZIP_260'),
+          urls: ['https://example.com/Aurune-AppPatch-Beta-v2.6.0.zip'],
+          electronVersion: '45.6.1',
+          koffiSha256: sha(koffiBytes),
+          // Deliberately DIFFERENT asarSha256 (caused by package.json version 2.5.2 -> 2.6.0)
+          asarSha256: sha('ASAR_WITH_NEW_VERSION_260'),
+          // Identical desktopCodeSha256 (main.cjs + preload.cjs unchanged)
+          desktopCodeSha256: desktopCodeHash,
+          managedDirs: ['resources/renderer', 'resources/core-service'],
+          files: [
+            { path: 'resources/renderer/app-patch-version.json', size: 128, sha256: sha('META_260') },
+            { path: 'resources/core-service/index.mjs', size: 8, sha256: sha('core-old') },
+            { path: 'resources/renderer/assets/index-260.js', size: 6, sha256: sha('ui-new') },
+          ],
+        },
+      },
+    };
+
+    const deltaSel = await selectBestDeliveryForFlavor(releaseBase, {
+      flavor: 'nsis',
+      execPath: path.join(installDir, 'Aurune.exe'),
+      currentElectronVersion: '45.6.1',
+    });
+    expect(deltaSel.updateMode).toBe('delta_patch');
+    expect(deltaSel.artifact?.fileName).toBe('Aurune-AppPatch-Beta-v2.6.0.zip');
+    expect(deltaSel.deltaSummary).toEqual({
+      totalFiles: 3,
+      changedFiles: 2,
+      unchangedFiles: 1,
+      obsoleteFiles: 1,
+    });
+
+    // When main.cjs/preload.cjs DOES change (desktopCodeSha256 differs), MUST auto-fallback to full NSIS!
+    const changedHostSel = await selectBestDeliveryForFlavor(
+      {
+        ...releaseBase,
+        artifacts: {
+          ...releaseBase.artifacts,
+          app_patch: {
+            ...releaseBase.artifacts.app_patch,
+            desktopCodeSha256: sha('CHANGED_MAIN_CJS_260'),
+          },
+        },
+      },
+      {
+        flavor: 'nsis',
+        execPath: path.join(installDir, 'Aurune.exe'),
+        currentElectronVersion: '45.6.1',
+      }
+    );
+    expect(changedHostSel.updateMode).toBe('full_package');
+    expect(changedHostSel.artifact?.fileName).toBe('Aurune-Setup-Beta-v2.6.0.exe');
+
+    // 2. Hardened NSIS, Portable EXE, Portable ZIP & AppPatch scripts wait for child processes,
+    //    check exit codes / retry locks, and emit --update-failed tokens on failure
+    const nsisPs1 = buildNsisUpgradeWatchdogScript({
+      oldPid: 4242,
+      setupExePath: 'C:\\Temp\\Aurune-Setup-Beta-v2.6.0.exe',
+      installDir: 'C:\\Program Files\\Aurune',
+      launchExePath: 'C:\\Program Files\\Aurune\\Aurune.exe',
+      oldVersion: '2.5.2-beta.0',
+      silent: true,
+    });
+    expect(nsisPs1).toContain('Wait-AppDirIdle');
+    expect(nsisPs1).toContain('/S /D=$installDir');
+    expect(nsisPs1).toContain('$proc.ExitCode');
+    expect(nsisPs1).toContain('-Verb RunAs');
+    expect(nsisPs1).toContain('--update-failed=nsis_exit_$exitCode');
+
+    const portableExePs1 = buildPortableExeSwapScript({
+      oldPid: 4242,
+      targetExePath: 'D:\\Apps\\Aurune-Portable.exe',
+      stagedNewExePath: 'D:\\Apps\\.meloharbor-new.exe',
+      bakPath: 'D:\\Apps\\Aurune-Portable.exe.bak',
+      oldVersion: '2.5.2-beta.0',
+    });
+    expect(portableExePs1).toContain('Wait-AppDirIdle');
+    expect(portableExePs1).toContain('Move-WithRetry');
+    expect(portableExePs1).toContain('--update-failed=portable_swap_failed');
+
+    const portableZipPs1 = buildPortableZipSwapScript({
+      oldPid: 4242,
+      targetDir: 'D:\\Apps\\Aurune',
+      extractedRootDir: 'C:\\Temp\\ext',
+      exeName: 'Aurune.exe',
+      bakExePath: 'D:\\Apps\\Aurune\\Aurune.exe.bak',
+      oldVersion: '2.5.2-beta.0',
+      cleanupTempDir: 'C:\\Temp\\ext',
+    });
+    expect(portableZipPs1).toContain('Wait-AppDirIdle');
+    expect(portableZipPs1).toContain('--update-failed=zip_swap_failed');
+
+    const deltaSwapPs1 = buildAppPatchSwapScript({
+      oldPid: 4242,
+      targetDir: installDir,
+      stagedRootDir: 'C:\\Temp\\stage',
+      backupDir: 'C:\\Temp\\backup',
+      exePath: path.join(installDir, 'Aurune.exe'),
+      changedFiles: ['resources/renderer/app-patch-version.json', 'resources/renderer/assets/index-260.js'],
+      obsoleteFiles: ['resources/renderer/assets/index-252.js'],
+      oldVersion: '2.5.2-beta.0',
+      cleanupTempDir: 'C:\\Temp\\patch-root',
+    });
+    expect(deltaSwapPs1).toContain('Wait-AppDirIdle');
+    expect(deltaSwapPs1).toContain('--update-failed=delta_patch_failed');
+
+    // Parse all 4 generated PowerShell scripts with real Windows PowerShell 5.1 AST parser (0 syntax errors!)
+    if (process.platform === 'win32') {
+      const syntaxDir = makeTempDir('mh-ps-ast-');
+      const scriptsToCheck: Array<[string, string]> = [
+        ['nsis.ps1', nsisPs1],
+        ['portable-exe.ps1', portableExePs1],
+        ['portable-zip.ps1', portableZipPs1],
+        ['delta-patch.ps1', deltaSwapPs1],
+      ];
+      for (const [name, content] of scriptsToCheck) {
+        const p = path.join(syntaxDir, name);
+        fs.writeFileSync(p, `\uFEFF${content}`, 'utf8');
+        const astRes = spawnSync(
+          'powershell.exe',
+          [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            `$e = $null; $t = $null; [System.Management.Automation.Language.Parser]::ParseFile('${p.replace(/'/g, "''")}', [ref]$t, [ref]$e) | Out-Null; if ($e.Count -gt 0) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 }`,
+          ],
+          { encoding: 'utf8', windowsHide: true }
+        );
+        expect(astRes.status, `PowerShell syntax error in ${name}: ${astRes.stderr}`).toBe(0);
+      }
+    }
+
+    const parsedFail = parseUpdatedFromArgs(['Aurune.exe', '--update-failed=nsis_exit_2']);
+    expect(parsedFail.updateFailed).toBe('nsis_exit_2');
+    expect(parsedFail.updatedFrom).toBeNull();
+
+    // Controller surfaces startup failure notice cleanly without clearing it prematurely
+    const failedCtrl = new MeloUpdaterController({
+      currentVersion: '2.5.2-beta.0',
+      currentDisplayVersion: 'Beta v2.5.2',
+      flavor: 'nsis',
+      execPath: path.join(installDir, 'Aurune.exe'),
+      updatesDir: makeTempDir('mh-fail-notice-'),
+      updateFailedNotice: '上次重启安装未能完成（代码：nsis_exit_2）',
+      getSettings: async () => ({ ...DEFAULT_UPDATE_SETTINGS }),
+      saveSettings: async (p) => ({ ...DEFAULT_UPDATE_SETTINGS, ...p }),
+    });
+    expect(failedCtrl.getState().error).toContain('nsis_exit_2');
+    expect(failedCtrl.getState().updatedFromVersion).toBeNull();
+
+    // 3. Verified detached PowerShell launcher confirms execution & self-cleans .ps1/.vbs/.started
+    const tmpDir = makeTempDir('mh-verified-ps1-');
+    const outMarker = path.join(tmpDir, '中文路径-verified.txt');
+    const verifiedScript = [
+      "$ErrorActionPreference = 'Stop'",
+      `Set-Content -LiteralPath '${outMarker.replace(/'/g, "''")}' -Value 'VERIFIED_LAUNCH_OK' -Encoding UTF8`,
+      'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
+      'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
+      'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+    ].join('\r\n');
+    const launchedPs1 = await launchDetachedPowerShellScriptVerified(verifiedScript, 'mh-unit-verified');
+    const deadline = Date.now() + 6000;
+    while (Date.now() < deadline && !fs.existsSync(outMarker)) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(fs.existsSync(outMarker)).toBe(true);
+    expect(fs.readFileSync(outMarker, 'utf8').trim()).toBe('VERIFIED_LAUNCH_OK');
+    const cleanDeadline = Date.now() + 2500;
+    while (
+      Date.now() < cleanDeadline &&
+      (fs.existsSync(launchedPs1) || fs.existsSync(`${launchedPs1}.vbs`) || fs.existsSync(`${launchedPs1}.started`))
+    ) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    expect(fs.existsSync(launchedPs1)).toBe(false);
+    expect(fs.existsSync(`${launchedPs1}.vbs`)).toBe(false);
+    expect(fs.existsSync(`${launchedPs1}.started`)).toBe(false);
   });
 });

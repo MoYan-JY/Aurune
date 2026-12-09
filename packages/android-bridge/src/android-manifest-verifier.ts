@@ -184,7 +184,7 @@ export function resolveAndroidUpdateDecision(params: {
       params.release.storeUrls?.googlePlay?.trim() ||
       params.release.storeUrls?.githubRelease?.trim() ||
       params.release.releaseNotesUrl?.trim() ||
-      'https://github.com/MoYan-JY/MeloHarbor/releases/latest';
+      'https://github.com/MoYan-JY/Aurune/releases/latest';
     return {
       hasUpdate: true,
       action: 'open_store_page',

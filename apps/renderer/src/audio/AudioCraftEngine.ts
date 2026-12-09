@@ -9,7 +9,7 @@ import type {
   TrackBeatGrid,
 } from '@meloharbor/shared';
 import { DEFAULT_APP_SETTINGS, EQ_FREQUENCIES } from '@meloharbor/shared';
-import { playbackClock } from './playbackClock';
+import { computeAcousticOutputLatencySec, playbackClock } from './playbackClock';
 import { planAutomixTransition, type AutomixTransitionPlan } from './automixPlanner';
 import { NativeStemMixerBus } from './StemMixerWorklet';
 import { SoundscapeMixer } from './SoundscapeMixer';
@@ -39,7 +39,7 @@ export interface AudioDeckCallbacks {
   onPlaybackStateChange: (playing: boolean) => void;
   onError: (message: string, epoch: number) => void;
   onDecodeFallback?: (track: Track, mediaErrorCode: number, epoch: number) => Promise<string | null>;
-  onGaplessAdvanced: (nextTrack: Track) => void;
+  onGaplessAdvanced: (nextTrack: Track, epoch: number) => void;
   onPreviewStateChange?: (active: boolean, track: Track | null, remainingSec: number) => void;
 }
 
@@ -52,6 +52,7 @@ interface DeckNodes {
   track: Track | null;
   url: string | null;
   epoch: number;
+  pendingSeekSec: number | null;
 }
 
 function setPreservesPitch(audio: HTMLAudioElement, preserve: boolean): void {
@@ -104,6 +105,11 @@ export class AudioCraftEngine {
   private limiterNode: DynamicsCompressorNode | null = null;
   private analyserNode: AnalyserNode | null = null;
   private freqBins: Uint8Array<ArrayBuffer> = new Uint8Array(new ArrayBuffer(1024));
+  private stereoSplitter: ChannelSplitterNode | null = null;
+  private analyserLeft: AnalyserNode | null = null;
+  private analyserRight: AnalyserNode | null = null;
+  private waveLeftBuf: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(1024 * 4));
+  private waveRightBuf: Float32Array<ArrayBuffer> = new Float32Array(new ArrayBuffer(1024 * 4));
   private chorusEnergy = 0.2;
   private stageAngleHandler: ((ev: Event) => void) | null = null;
 
@@ -141,6 +147,17 @@ export class AudioCraftEngine {
   private lastMediaSessionPos = -1;
   private lastMediaSessionRate = -1;
   private lastMediaSessionPlaying: boolean | null = null;
+  private configuredLatencyHintSec = 0.08;
+  private activeDeviceLabel = '';
+  private cachedOutputLatencySec = 0.08;
+  private isAndroidRuntime = false;
+  private androidDryBypassActive = false;
+  private lastPlayStartWallMs = 0;
+  private lastCtxResumeAttemptMs = 0;
+  private lastWatchdogPosSec = -1;
+  private lastWatchdogMoveMs = 0;
+  private watchdogRetryEpoch = -1;
+  private watchdogRetryCount = 0;
 
   constructor(initialSettings: AudioSettings, callbacks: AudioDeckCallbacks) {
     this.settings = { ...initialSettings };
@@ -172,11 +189,18 @@ export class AudioCraftEngine {
     const isAndroid =
       typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '') ||
       (typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android');
-    // Allocate a jitter-proof playback buffer (140ms Android, 80ms Desktop/Web) so heavy 3D stage rendering
-    // or OS scheduling bursts never cause audio crackling, stuttering, or buffer underruns!
+    this.isAndroidRuntime = isAndroid;
+    // CRITICAL FOR ANDROID: Passing a numeric `latencyHint: 0.14` causes Android Chromium WebView
+    // to still open AAudio in `perfMode = 12` (`AUDIO_OUTPUT_FLAG_FAST`, tiny 5ms 240-frame callback!),
+    // causing `audio_hw_primary: out_write: underrun` and sudden silence when switching heavy stage modes!
+    // Using the W3C `'playback'` enum instructs Chromium to use deep hardware playback buffering.
+    const latencyHintSec = isAndroid ? 0.09 : 0.08;
+    this.configuredLatencyHintSec = latencyHintSec;
     let ctx: AudioContext;
     try {
-      ctx = new AudioCtx({ latencyHint: isAndroid ? 0.14 : 0.08 });
+      ctx = isAndroid
+        ? new AudioCtx({ latencyHint: 'playback' })
+        : new AudioCtx({ latencyHint: 0.08 });
     } catch {
       ctx = new AudioCtx({ latencyHint: 'playback' });
     }
@@ -225,7 +249,8 @@ export class AudioCraftEngine {
     this.limiterNode = limiter;
 
     const analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
+    // 512-point FFT on Android cuts real-time audio-thread FFT cost by 4x while keeping smooth bass/mid/high metering!
+    analyser.fftSize = isAndroid ? 512 : 2048;
     analyser.smoothingTimeConstant = 0.78;
     this.analyserNode = analyser;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
@@ -274,7 +299,9 @@ export class AudioCraftEngine {
     limiter.connect(analyser);
     analyser.connect(ctx.destination);
 
+    this.androidDryBypassActive = false;
     this.syncImmersiveEngines();
+    this.syncAndroidDryBypass();
 
     const makeDeck = (deckIndex: 0 | 1): DeckNodes => {
       const audio = new Audio();
@@ -298,7 +325,17 @@ export class AudioCraftEngine {
       highCut.connect(gain);
       gain.connect(replayGain);
 
-      const deck: DeckNodes = { audio, source, lowCut, highCut, gain, track: null, url: null, epoch: 0 };
+      const deck: DeckNodes = {
+        audio,
+        source,
+        lowCut,
+        highCut,
+        gain,
+        track: null,
+        url: null,
+        epoch: 0,
+        pendingSeekSec: null,
+      };
 
       let stallRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
       let lastStallRecoveryEpoch = -1;
@@ -488,8 +525,142 @@ export class AudioCraftEngine {
     return this.decks ? this.decks[this.activeDeckIdx === 0 ? 1 : 0] : null;
   }
 
+  /**
+   * Computes intrinsic DSP chain group delay (AudioWorklet quantum + DynamicsCompressor limiter lookahead).
+   */
+  public getDspChainLatencySec(): number {
+    const sr = this.ctx?.sampleRate || 48000;
+    const workletQuantumSec = 128 / sr; // ~2.67ms @ 48kHz
+    const limiterLookaheadSec = 0.002; // 2ms attack/lookahead
+    const masterFxTelemetry = this.masterEffectsDsp?.getLatestTelemetry?.();
+    const extraFxSec = masterFxTelemetry && masterFxTelemetry.active ? Math.min(0.015, (masterFxTelemetry.latencyMs || 0) / 1000) : 0;
+    return workletQuantumSec + limiterLookaheadSec + extraFxSec;
+  }
+
+  /**
+   * Resolves the active per-device latency trim (ms), prioritizing remembered `deviceLatencyMap`
+   * keyed by `outputDeviceId` or Bluetooth device label, falling back to `outputLatencyTrimMs`.
+   */
+  public getActiveDeviceLatencyTrimMs(): number {
+    const devMap = this.settings.deviceLatencyMap;
+    const sinkId = this.settings.outputDeviceId || 'default';
+    if (devMap) {
+      if (this.activeDeviceLabel && typeof devMap[this.activeDeviceLabel] === 'number') {
+        return devMap[this.activeDeviceLabel];
+      }
+      if (typeof devMap[sinkId] === 'number') {
+        return devMap[sinkId];
+      }
+    }
+    return Number.isFinite(this.settings.outputLatencyTrimMs) ? Number(this.settings.outputLatencyTrimMs) : 0;
+  }
+
+  /**
+   * Hardware-Level Acoustic Ear-Time Latency (`AudioContext.getOutputTimestamp()` + `baseLatency`
+   * + `outputLatency` + DSP chain group delay + per-device Bluetooth offset - 10ms display lead).
+   */
+  public computeOutputLatencySec(): number {
+    if (!this.ctx) {
+      return computeAcousticOutputLatencySec({
+        configuredLatencyHintSec: this.configuredLatencyHintSec,
+        deviceUserTrimMs: this.getActiveDeviceLatencyTrimMs(),
+      });
+    }
+    const ctx = this.ctx;
+    let measuredOutLat =
+      typeof ctx.outputLatency === 'number' && Number.isFinite(ctx.outputLatency) && ctx.outputLatency > 0
+        ? ctx.outputLatency
+        : 0;
+    // Anchor against live hardware DAC timestamp when supported by Chromium/WebKit
+    if (measuredOutLat <= 0 && typeof ctx.getOutputTimestamp === 'function') {
+      try {
+        const ts = ctx.getOutputTimestamp();
+        if (ts && typeof ts.contextTime === 'number' && ts.contextTime > 0 && ctx.currentTime > ts.contextTime) {
+          const delta = ctx.currentTime - ts.contextTime;
+          if (delta > 0.005 && delta < 0.6) {
+            measuredOutLat = delta;
+          }
+        }
+      } catch {
+        // ignore unsupported timestamp query
+      }
+    }
+    const baseLat =
+      typeof ctx.baseLatency === 'number' && Number.isFinite(ctx.baseLatency) && ctx.baseLatency >= 0
+        ? ctx.baseLatency
+        : 0.012;
+    // In Chromium / Android WebView, `ctx.baseLatency` ALREADY absorbs part or all of `latencyHint`.
+    // When `outputLatency` and `getOutputTimestamp()` are unavailable (0), NEVER double-count
+    // `configuredLatencyHintSec` on top of `baseLatency` (which previously added 140ms + 140ms = 280ms lag!).
+    const fallbackOutLat =
+      measuredOutLat > 0
+        ? measuredOutLat
+        : Math.max(0.018, Math.min(0.075, this.configuredLatencyHintSec) - baseLat);
+    const total = computeAcousticOutputLatencySec({
+      baseLatencySec: baseLat,
+      outputLatencySec: fallbackOutLat,
+      configuredLatencyHintSec: fallbackOutLat,
+      dspChainLatencySec: this.getDspChainLatencySec(),
+      deviceUserTrimMs: this.getActiveDeviceLatencyTrimMs(),
+      displayLeadSec: 0.01,
+    });
+    this.cachedOutputLatencySec = total;
+    return total;
+  }
+
+  public getCachedOutputLatencySec(): number {
+    return this.cachedOutputLatencySec;
+  }
+
+  public getActiveDeviceKey(): string {
+    return this.activeDeviceLabel || this.settings.outputDeviceId || 'default';
+  }
+
   public getPlaybackEpoch(): number {
     return this.playbackEpoch;
+  }
+
+  /**
+   * Synchronously prepares the engine for an incoming track switch BEFORE any async URL/metadata resolution:
+   * - Advances `playbackEpoch` monotonically to match the store (preventing epoch divergence / backwards rewind!).
+   * - Immediately stops the outgoing deck (unless crossfading) while preserving any pre-armed standby deck.
+   * - Hard-snaps `playbackClock` to `startSec` so old-song timestamps NEVER leak into the new song's lyrics!
+   */
+  public beginTrackSwitch(
+    targetEpoch: number,
+    startSec = 0,
+    durationSec = 0,
+    keepOldForCrossfade = false
+  ): number {
+    const nextEpoch = Math.max(this.playbackEpoch + 1, targetEpoch);
+    this.playbackEpoch = nextEpoch;
+    this.clearAbLoop();
+    if (this.pauseFadeTimer !== null) {
+      clearTimeout(this.pauseFadeTimer);
+      this.pauseFadeTimer = null;
+    }
+    this.playPauseFadeSeq += 1;
+    this.pausingFadeOut = false;
+
+    const active = this.getActiveDeck();
+    if (active && !keepOldForCrossfade) {
+      this.crossfadeInProgress = false;
+      active.audio.pause();
+      if (this.ctx) {
+        const now = this.ctx.currentTime;
+        active.gain.gain.cancelScheduledValues(now);
+        active.gain.gain.setValueAtTime(0, now);
+      }
+    }
+
+    const safeStart = Number.isFinite(startSec) && startSec >= 0 ? startSec : 0;
+    const safeDur = Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0;
+    playbackClock.update(safeStart, safeDur, false, true);
+    return nextEpoch;
+  }
+
+  public updateTrackMetadata(track: Track, coverUrl: string | null): void {
+    this.updateMediaSessionMetadata(track, coverUrl);
   }
 
   public async loadAndPlay(params: {
@@ -500,14 +671,40 @@ export class AudioCraftEngine {
     acousticProfile?: AcousticProfile | null;
     coverUrl?: string | null;
     useCrossfade?: boolean;
+    expectedEpoch?: number;
   }): Promise<number> {
     this.ensureContext();
     if (this.previewActive) {
       this.stopPreview(false);
     }
 
-    const epoch = ++this.playbackEpoch;
+    // Keep engine playbackEpoch strictly synchronized with store's monotonic epoch (never rewinds!)
+    if (typeof params.expectedEpoch === 'number' && params.expectedEpoch < this.playbackEpoch) {
+      return this.playbackEpoch;
+    }
+    const epoch =
+      typeof params.expectedEpoch === 'number'
+        ? Math.max(this.playbackEpoch, params.expectedEpoch)
+        : this.playbackEpoch + 1;
+    this.playbackEpoch = epoch;
     this.clearAbLoop();
+
+    const startPos = Math.max(0, params.startPositionSec ?? 0);
+    const estDur = params.track.durationMs > 0 ? params.track.durationMs / 1000 : 0;
+    playbackClock.update(startPos, estDur, false, true);
+
+    // Check if Standby Deck B ALREADY pre-buffered this exact track & URL (instant <5ms switch!)
+    const standby = this.getStandbyDeck();
+    const canReuseStandby = Boolean(
+      standby &&
+        this.gaplessArmed &&
+        standby.track?.trackId === params.track.trackId &&
+        standby.url === params.url &&
+        !standby.audio.error &&
+        standby.audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+        startPos <= 0.05
+    );
+
     this.preloadedGaplessTrack = null;
     this.preloadedGaplessUrl = null;
     this.gaplessArmed = false;
@@ -548,6 +745,27 @@ export class AudioCraftEngine {
     this.playPauseFadeSeq += 1;
     this.pausingFadeOut = false;
 
+    const activatePreloadedStandby = (deck: DeckNodes) => {
+      deck.track = params.track;
+      deck.url = params.url;
+      deck.epoch = epoch;
+      deck.pendingSeekSec = null;
+      this.pitchFallbackRatio = 1;
+      setPreservesPitch(deck.audio, true);
+      deck.audio.playbackRate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
+      try {
+        deck.audio.currentTime = 0;
+      } catch {
+        // ignore if already 0
+      }
+      const nowFilter = ctx.currentTime;
+      deck.lowCut.frequency.cancelScheduledValues(nowFilter);
+      deck.lowCut.frequency.setValueAtTime(20, nowFilter);
+      deck.highCut.frequency.cancelScheduledValues(nowFilter);
+      deck.highCut.frequency.setValueAtTime(20000, nowFilter);
+      this.bumpStemGeneration();
+    };
+
     if (shouldCrossfade) {
       if (this.playPauseFadeGain) {
         const nowFade = ctx.currentTime;
@@ -557,7 +775,11 @@ export class AudioCraftEngine {
       const nextIdx: 0 | 1 = this.activeDeckIdx === 0 ? 1 : 0;
       const newDeck = this.decks![nextIdx];
       this.activeDeckIdx = nextIdx;
-      this.prepareDeck(newDeck, params.track, params.url, epoch, params.startPositionSec ?? 0);
+      if (canReuseStandby && newDeck === standby) {
+        activatePreloadedStandby(newDeck);
+      } else {
+        this.prepareDeck(newDeck, params.track, params.url, epoch, startPos);
+      }
       this.applyReplayGain(params.acousticProfile ?? null);
 
       const now = ctx.currentTime;
@@ -584,22 +806,44 @@ export class AudioCraftEngine {
           newDeck.audio.pause();
           return epoch;
         }
+        const liveDur = Number.isFinite(newDeck.audio.duration) && newDeck.audio.duration > 0 ? newDeck.audio.duration : estDur;
+        playbackClock.update(newDeck.pendingSeekSec ?? (newDeck.audio.currentTime || startPos), liveDur, true, true);
         this.soundscapeMixer?.setMusicPlaying(true);
         this.callbacks.onPlaybackStateChange(true);
       } catch {
+        if (epoch !== this.playbackEpoch) return epoch;
         this.soundscapeMixer?.setMusicPlaying(false);
         this.callbacks.onPlaybackStateChange(false);
       }
     } else {
-      // Instant clean switch: immediately silence & stop BOTH decks before starting new epoch
-      for (const d of this.decks!) {
-        d.audio.pause();
-        d.audio.currentTime = 0;
-        d.gain.gain.cancelScheduledValues(ctx.currentTime);
-        d.gain.gain.setValueAtTime(0, ctx.currentTime);
+      let deck: DeckNodes;
+      if (canReuseStandby && standby) {
+        // Instant 0ms promotion of pre-buffered Standby Deck B!
+        oldDeck.audio.pause();
+        oldDeck.audio.currentTime = 0;
+        oldDeck.gain.gain.cancelScheduledValues(ctx.currentTime);
+        oldDeck.gain.gain.setValueAtTime(0, ctx.currentTime);
+        this.activeDeckIdx = this.activeDeckIdx === 0 ? 1 : 0;
+        deck = standby;
+        activatePreloadedStandby(deck);
+      } else {
+        // Clean switch: immediately silence & stop BOTH decks before starting new epoch
+        for (const d of this.decks!) {
+          d.audio.pause();
+          d.audio.currentTime = 0;
+          d.gain.gain.cancelScheduledValues(ctx.currentTime);
+          d.gain.gain.setValueAtTime(0, ctx.currentTime);
+          d.pendingSeekSec = null;
+        }
+        const unusedStandby = this.getStandbyDeck();
+        if (unusedStandby) {
+          unusedStandby.track = null;
+          unusedStandby.url = null;
+          unusedStandby.epoch = 0;
+        }
+        deck = this.getActiveDeck()!;
+        this.prepareDeck(deck, params.track, params.url, epoch, startPos);
       }
-      const deck = this.getActiveDeck()!;
-      this.prepareDeck(deck, params.track, params.url, epoch, params.startPositionSec ?? 0);
       this.applyReplayGain(params.acousticProfile ?? null);
 
       if (params.autoPlay !== false) {
@@ -607,13 +851,14 @@ export class AudioCraftEngine {
           if (ctx.state !== 'running') {
             await ctx.resume().catch(() => {});
           }
+          if (epoch !== this.playbackEpoch) return epoch;
           const now = ctx.currentTime;
           deck.gain.gain.cancelScheduledValues(now);
           deck.gain.gain.setValueAtTime(1, now);
           if (this.playPauseFadeGain) {
             this.playPauseFadeGain.gain.cancelScheduledValues(now);
             this.playPauseFadeGain.gain.setValueAtTime(0.001, now);
-            this.playPauseFadeGain.gain.linearRampToValueAtTime(1.0, now + 0.22);
+            this.playPauseFadeGain.gain.linearRampToValueAtTime(1.0, now + 0.14);
           }
           await deck.audio.play();
           if (epoch !== this.playbackEpoch) {
@@ -623,6 +868,7 @@ export class AudioCraftEngine {
           if (ctx.state !== 'running') {
             await ctx.resume().catch(() => {});
           }
+          if (epoch !== this.playbackEpoch) return epoch;
           // Smoothly finish musical fade-in & guarantee master gain is unmuted after play() resolves
           const postNow = ctx.currentTime;
           deck.gain.gain.cancelScheduledValues(postNow);
@@ -631,20 +877,25 @@ export class AudioCraftEngine {
             const curFade = Math.max(0.001, Math.min(1, this.playPauseFadeGain.gain.value || 0.001));
             this.playPauseFadeGain.gain.cancelScheduledValues(postNow);
             this.playPauseFadeGain.gain.setValueAtTime(curFade, postNow);
-            this.playPauseFadeGain.gain.setTargetAtTime(1.0, postNow, 0.06);
+            this.playPauseFadeGain.gain.setTargetAtTime(1.0, postNow, 0.045);
           }
           if (this.masterGainNode && !this.settings.muted && this.masterGainNode.gain.value < 0.001 && this.settings.volume > 0) {
             this.masterGainNode.gain.cancelScheduledValues(postNow);
             this.masterGainNode.gain.setTargetAtTime(Math.max(0, Math.min(1, this.settings.volume)), postNow, 0.015);
           }
+          const liveDur = Number.isFinite(deck.audio.duration) && deck.audio.duration > 0 ? deck.audio.duration : estDur;
+          playbackClock.update(deck.pendingSeekSec ?? (deck.audio.currentTime || startPos), liveDur, true, true);
           this.soundscapeMixer?.setMusicPlaying(true);
           this.callbacks.onPlaybackStateChange(true);
         } catch (err) {
+          // CRITICAL: If superseded by a newer track switch (`epoch !== this.playbackEpoch`),
+          // NEVER mute the deck or flip UI to paused — the newer epoch ALREADY owns this deck!
+          if (epoch !== this.playbackEpoch) return epoch;
           deck.gain.gain.setValueAtTime(0, ctx.currentTime);
           this.soundscapeMixer?.setMusicPlaying(false);
           this.callbacks.onPlaybackStateChange(false);
           const name = err instanceof Error ? err.name : '';
-          if (name !== 'AbortError' && epoch === this.playbackEpoch) {
+          if (name !== 'AbortError') {
             this.callbacks.onError('音频流暂时无法播放，请重试或切换下一首', epoch);
           }
         }
@@ -669,6 +920,7 @@ export class AudioCraftEngine {
     deck.track = track;
     deck.url = url;
     deck.epoch = epoch;
+    deck.pendingSeekSec = startPositionSec > 0.05 ? startPositionSec : null;
     this.pitchFallbackRatio = 1;
     setPreservesPitch(deck.audio, true);
     if (this.ctx) {
@@ -686,11 +938,13 @@ export class AudioCraftEngine {
       const seekOnce = () => {
         if (deck.epoch !== this.playbackEpoch) return;
         const dur = deck.audio.duration;
-        if (Number.isFinite(dur) && dur > 0) {
-          deck.audio.currentTime = Math.min(startPositionSec, Math.max(0, dur - 0.5));
-        } else {
-          deck.audio.currentTime = startPositionSec;
-        }
+        const target =
+          Number.isFinite(dur) && dur > 0
+            ? Math.min(startPositionSec, Math.max(0, dur - 0.5))
+            : startPositionSec;
+        deck.audio.currentTime = target;
+        deck.pendingSeekSec = null;
+        playbackClock.update(target, Number.isFinite(dur) ? dur : 0, !deck.audio.paused && !deck.audio.ended, true);
       };
       deck.audio.addEventListener('loadedmetadata', seekOnce, { once: true });
     }
@@ -713,7 +967,16 @@ export class AudioCraftEngine {
     this.gaplessArmed = false;
 
     const standby = this.getStandbyDeck();
-    if (!standby || !nextTrack || !nextUrl) return;
+    if (!standby) return;
+    if (!nextTrack || !nextUrl) {
+      if (!this.crossfadeInProgress) {
+        standby.track = null;
+        standby.url = null;
+        standby.epoch = 0;
+        standby.pendingSeekSec = null;
+      }
+      return;
+    }
     if (standby.url === nextUrl && standby.track?.trackId === nextTrack.trackId) {
       this.gaplessArmed = true;
       return;
@@ -748,6 +1011,7 @@ export class AudioCraftEngine {
     const nextBeatGrid = this.preloadedBeatGrid;
 
     this.crossfadeInProgress = true;
+    const oldEpochSnapshot = oldDeck.epoch;
     const newEpoch = ++this.playbackEpoch;
     this.activeDeckIdx = nextIdx;
     nextDeck.epoch = newEpoch;
@@ -770,9 +1034,13 @@ export class AudioCraftEngine {
       oldDeck.gain.gain.setValueAtTime(1.0, now);
       oldDeck.gain.gain.linearRampToValueAtTime(0.0001, now + 0.022);
       setTimeout(() => {
-        oldDeck.audio.pause();
-        oldDeck.audio.currentTime = 0;
-        this.crossfadeInProgress = false;
+        if (oldDeck.epoch === oldEpochSnapshot) {
+          oldDeck.audio.pause();
+          oldDeck.audio.currentTime = 0;
+        }
+        if (this.playbackEpoch === newEpoch) {
+          this.crossfadeInProgress = false;
+        }
       }, 60);
     } else if (plan && this.settings.autoMixEnabled) {
       this.lastAutomixPlan = plan;
@@ -849,13 +1117,17 @@ export class AudioCraftEngine {
       }
 
       setTimeout(() => {
-        oldDeck.audio.pause();
-        oldDeck.audio.currentTime = 0;
-        oldDeck.audio.playbackRate = baseRate;
-        if (this.ctx) {
-          oldDeck.lowCut.frequency.setValueAtTime(20, this.ctx.currentTime);
+        if (oldDeck.epoch === oldEpochSnapshot) {
+          oldDeck.audio.pause();
+          oldDeck.audio.currentTime = 0;
+          oldDeck.audio.playbackRate = baseRate;
+          if (this.ctx) {
+            oldDeck.lowCut.frequency.setValueAtTime(20, this.ctx.currentTime);
+          }
         }
-        this.crossfadeInProgress = false;
+        if (this.playbackEpoch === newEpoch) {
+          this.crossfadeInProgress = false;
+        }
       }, fadeSec * 1000 + 100);
     } else {
       const fadeSec = Math.max(1.0, Math.min(8, this.settings.crossfadeSec));
@@ -869,9 +1141,13 @@ export class AudioCraftEngine {
       oldDeck.gain.gain.setValueAtTime(oldDeck.gain.gain.value, now);
       oldDeck.gain.gain.linearRampToValueAtTime(0.0001, now + fadeSec);
       setTimeout(() => {
-        oldDeck.audio.pause();
-        oldDeck.audio.currentTime = 0;
-        this.crossfadeInProgress = false;
+        if (oldDeck.epoch === oldEpochSnapshot) {
+          oldDeck.audio.pause();
+          oldDeck.audio.currentTime = 0;
+        }
+        if (this.playbackEpoch === newEpoch) {
+          this.crossfadeInProgress = false;
+        }
       }, fadeSec * 1000 + 80);
     }
 
@@ -882,9 +1158,20 @@ export class AudioCraftEngine {
     this.preloadedBeatGrid = null;
     this.gaplessArmed = false;
 
+    const startOffset = plan ? Math.max(0, plan.entryOffsetSec) : 0;
+    const nextDur =
+      Number.isFinite(nextDeck.audio.duration) && nextDeck.audio.duration > 0
+        ? nextDeck.audio.duration
+        : nextTrack.durationMs / 1000;
+    playbackClock.update(startOffset, nextDur, true, true);
+
     void nextDeck.audio.play().then(() => {
+      if (newEpoch !== this.playbackEpoch) {
+        nextDeck.audio.pause();
+        return;
+      }
       this.soundscapeMixer?.setMusicPlaying(true);
-      this.callbacks.onGaplessAdvanced(nextTrack);
+      this.callbacks.onGaplessAdvanced(nextTrack, newEpoch);
       this.callbacks.onPlaybackStateChange(true);
     });
   }
@@ -1038,6 +1325,7 @@ export class AudioCraftEngine {
       Number.isFinite(dur) && dur > 0
         ? Math.max(0, Math.min(dur - 0.05, positionSec))
         : Math.max(0, positionSec);
+    deck.pendingSeekSec = null;
     deck.audio.currentTime = clamped;
     this.bumpStemGeneration();
     const safeDur = Number.isFinite(dur) ? dur : 0;
@@ -1108,6 +1396,7 @@ export class AudioCraftEngine {
     }
     this.soundscapeMixer?.applySettings(sc);
     this.syncImmersiveEngines();
+    this.syncAndroidDryBypass();
 
     this.applyReplayGain(this.currentProfile);
 
@@ -1242,6 +1531,12 @@ export class AudioCraftEngine {
     if (typeof sinkable.setSinkId !== 'function') return false;
     try {
       await sinkable.setSinkId(deviceId === 'default' ? '' : deviceId);
+      if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
+        const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const matched = devices.find((d) => d.kind === 'audiooutput' && d.deviceId === deviceId);
+        this.activeDeviceLabel = matched?.label?.trim() || '';
+      }
+      playbackClock.setOutputLatencySec(this.computeOutputLatencySec());
       return true;
     } catch {
       return false;
@@ -1319,6 +1614,63 @@ export class AudioCraftEngine {
       sleepBreath478Enabled: imm.ritual.breathingSleepEnabled,
       hifiBypass,
     });
+  }
+
+  /**
+   * Android Zero-Overhead Direct Dry Audio Path:
+   * When EQ / StemMixer / MasterFX / AcousticChamber / Binaural / Soundscape are all OFF,
+   * bypass all 20+ intermediate Biquad/Convolver/Worklet/Compressor nodes on Android WebView
+   * (`replayGain -> playPauseFadeGain -> masterGain -> analyser -> destination`) so the
+   * WebAudio real-time thread uses <15% CPU and NEVER starves/silences during heavy stage switches!
+   */
+  private syncAndroidDryBypass(): void {
+    if (!this.isAndroidRuntime || !this.ctx || !this.replayGainNode || !this.playPauseFadeGain || !this.masterGainNode || !this.analyserNode || !this.limiterNode || !this.nativeStemBus || !this.soundscapeMixer) {
+      return;
+    }
+    const imm = this.settings.immersive ?? DEFAULT_APP_SETTINGS.audio.immersive!;
+    const masterFx = this.settings.masterFx ?? DEFAULT_APP_SETTINGS.audio.masterFx!;
+    const sc = this.settings.soundscape ?? DEFAULT_APP_SETTINGS.audio.soundscape!;
+    const stemEnabled = Boolean(this.settings.stemMixer?.enabled);
+    const eqActive =
+      Boolean(this.settings.eqEnabled) &&
+      (this.settings.eqBands ?? []).some((b) => Math.abs(Number(b) || 0) > 0.05);
+    const masterFxActive =
+      masterFx.preset !== 'off' ||
+      masterFx.convolverEnabled ||
+      masterFx.bassBoost > 0.005 ||
+      masterFx.clarity > 0.005 ||
+      Math.abs(masterFx.stereoWidth - 0.5) > 0.005 ||
+      masterFx.tubeWarmth > 0.005 ||
+      masterFx.crossfeed > 0.005 ||
+      masterFx.surroundReverb > 0.005;
+    const hasAmbient = Object.values(sc.ambientMix ?? {}).some((v) => Number(v) > 0.01);
+    const anyDspActive =
+      eqActive ||
+      stemEnabled ||
+      masterFxActive ||
+      imm.binaural.enabled ||
+      imm.chamber.mode !== 'off' ||
+      imm.chorusExpander.enabled ||
+      imm.ritual.breathingSleepEnabled ||
+      hasAmbient;
+
+    const wantBypass = !anyDspActive;
+    if (wantBypass === this.androidDryBypassActive) return;
+
+    try {
+      this.replayGainNode.disconnect();
+      this.masterGainNode.disconnect();
+      if (wantBypass) {
+        this.replayGainNode.connect(this.playPauseFadeGain);
+        this.masterGainNode.connect(this.analyserNode);
+      } else {
+        this.replayGainNode.connect(this.nativeStemBus.input);
+        this.masterGainNode.connect(this.limiterNode);
+      }
+      this.androidDryBypassActive = wantBypass;
+    } catch {
+      // Keep previous safe graph if disconnect/connect threw on a torn-down context
+    }
   }
 
   public setChorusEnergy(energy: number): void {
@@ -1411,6 +1763,76 @@ export class AudioCraftEngine {
     const treble = trebleSum / (240 * 255);
     const energy = Math.min(1, bass * 0.48 + mid * 0.36 + treble * 0.16);
     return { bass, mid, treble, energy, bins: this.freqBins };
+  }
+
+  /**
+   * Samples 3-band vocal acoustic energies (320-3200Hz vowel core, 1800-6800Hz consonant flux,
+   * 45-145Hz kick drum gate) directly from the live WebAudio AnalyserNode for Web/Android
+   * CORS-blocked live bypass vocal alignment (zero extra DSP nodes).
+   */
+  public sampleVocalBandEnergies(): { vocal: number; consonant: number; kick: number } | null {
+    if (!this.analyserNode || !this.ctx || (typeof document !== 'undefined' && document.hidden)) {
+      return null;
+    }
+    this.analyserNode.getByteFrequencyData(this.freqBins);
+    const binHz = this.ctx.sampleRate / this.analyserNode.fftSize;
+    const len = this.freqBins.length;
+    if (!(binHz > 0) || len === 0) return null;
+
+    const avgBand = (loHz: number, hiHz: number): number => {
+      const i0 = Math.max(0, Math.min(len - 1, Math.floor(loHz / binHz)));
+      const i1 = Math.max(i0 + 1, Math.min(len, Math.ceil(hiHz / binHz)));
+      let sum = 0;
+      for (let i = i0; i < i1; i++) {
+        const v = this.freqBins[i] / 255;
+        sum += v * v;
+      }
+      return Math.sqrt(sum / Math.max(1, i1 - i0));
+    };
+
+    return {
+      kick: avgBand(45, 145),
+      vocal: avgBand(320, 3200),
+      consonant: avgBand(1800, 6800),
+    };
+  }
+
+  /**
+   * Lazily taps true L/R stereo time-domain waveforms from the post-limiter bus for
+   * zero-latency XY Lissajous oscilloscope visualizers (zero overhead unless called).
+   */
+  public sampleStereoWaveforms(): { left: Float32Array; right: Float32Array } | null {
+    if (!this.ctx || !this.limiterNode || (typeof document !== 'undefined' && document.hidden)) {
+      return null;
+    }
+    if (!this.stereoSplitter || !this.analyserLeft || !this.analyserRight) {
+      try {
+        const splitter = this.ctx.createChannelSplitter(2);
+        const aL = this.ctx.createAnalyser();
+        const aR = this.ctx.createAnalyser();
+        aL.fftSize = 1024;
+        aR.fftSize = 1024;
+        this.limiterNode.connect(splitter);
+        splitter.connect(aL, 0);
+        splitter.connect(aR, 1);
+        this.stereoSplitter = splitter;
+        this.analyserLeft = aL;
+        this.analyserRight = aR;
+      } catch {
+        return null;
+      }
+    }
+    this.analyserLeft.getFloatTimeDomainData(this.waveLeftBuf);
+    this.analyserRight.getFloatTimeDomainData(this.waveRightBuf);
+    let peak = 0;
+    for (let i = 0; i < this.waveLeftBuf.length; i += 8) {
+      const a = Math.abs(this.waveLeftBuf[i]);
+      const b = Math.abs(this.waveRightBuf[i]);
+      if (a > peak) peak = a;
+      if (b > peak) peak = b;
+    }
+    if (peak < 0.0005) return null;
+    return { left: this.waveLeftBuf, right: this.waveRightBuf };
   }
 
   private updateMediaSessionMetadata(track: Track, coverUrl: string | null): void {
@@ -1523,13 +1945,78 @@ export class AudioCraftEngine {
       this.ritualSynth?.tick(dtSec);
       const deck = this.getActiveDeck();
       if (!deck) return;
+      // CRITICAL: While a track switch is mid-flight (`beginTrackSwitch` already bumped playbackEpoch),
+      // NEVER leak the outgoing deck's stale timestamp (e.g. 185.4s of Song A) into playbackClock or lyrics!
+      if (deck.epoch !== this.playbackEpoch) return;
 
-      const cur = deck.audio.currentTime || 0;
-      const dur = Number.isFinite(deck.audio.duration) ? deck.audio.duration : 0;
+      const rawCur = deck.audio.currentTime || 0;
+      const cur = deck.pendingSeekSec !== null && rawCur < 0.05 ? deck.pendingSeekSec : rawCur;
+      const dur = Number.isFinite(deck.audio.duration) && deck.audio.duration > 0
+        ? deck.audio.duration
+        : (deck.track?.durationMs ? deck.track.durationMs / 1000 : 0);
       const isPlayingNow = !deck.audio.paused && !deck.audio.ended;
 
-      // Feed high-frequency monotonic playbackClock every frame (zero React re-renders!)
-      playbackClock.update(cur, dur, isPlayingNow);
+      // Self-Healing Audio Watchdog:
+      // 1. Auto-resume AudioContext if Android WebView momentarily suspended/interrupted it while playing.
+      // 2. Restore playPauseFadeGain if a rapid toggle left it stuck muted at <= 0.08 after fade-in window.
+      // 3. Detect silent audio freeze (>1.8s with zero currentTime progress while playing & buffered) and nudge recovery.
+      if (isPlayingNow) {
+        const wallNow = Date.now();
+        if (this.lastPlayStartWallMs === 0) {
+          this.lastPlayStartWallMs = wallNow;
+        }
+        if (this.ctx && this.ctx.state !== 'running' && wallNow - this.lastCtxResumeAttemptMs > 400) {
+          this.lastCtxResumeAttemptMs = wallNow;
+          void this.ctx.resume().catch(() => undefined);
+        }
+        if (
+          this.ctx &&
+          this.playPauseFadeGain &&
+          !this.crossfadeInProgress &&
+          wallNow - this.lastPlayStartWallMs > 480 &&
+          this.playPauseFadeGain.gain.value < 0.08
+        ) {
+          const ctxNow = this.ctx.currentTime;
+          this.playPauseFadeGain.gain.cancelScheduledValues(ctxNow);
+          this.playPauseFadeGain.gain.setValueAtTime(1.0, ctxNow);
+        }
+        if (this.watchdogRetryEpoch !== deck.epoch) {
+          this.watchdogRetryEpoch = deck.epoch;
+          this.watchdogRetryCount = 0;
+          this.lastWatchdogPosSec = cur;
+          this.lastWatchdogMoveMs = wallNow;
+        } else if (Math.abs(cur - this.lastWatchdogPosSec) > 0.03) {
+          this.lastWatchdogPosSec = cur;
+          this.lastWatchdogMoveMs = wallNow;
+        } else if (
+          this.isAndroidRuntime &&
+          deck.audio.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+          wallNow - this.lastWatchdogMoveMs > 1800 &&
+          this.watchdogRetryCount < 4
+        ) {
+          this.watchdogRetryCount += 1;
+          this.lastWatchdogMoveMs = wallNow;
+          if (this.ctx && this.ctx.state !== 'running') {
+            void this.ctx.resume().catch(() => undefined);
+          }
+          try {
+            deck.audio.currentTime = Math.max(0, cur + 0.01);
+            void deck.audio.play().catch(() => undefined);
+          } catch {
+            // ignore transient seek/play lock
+          }
+        }
+      } else {
+        this.lastPlayStartWallMs = 0;
+      }
+
+      // Feed high-frequency zero-lag Acoustic Ear-Time Clock every frame (zero React re-renders!)
+      const activeRate = Number.isFinite(deck.audio.playbackRate) && deck.audio.playbackRate > 0 ? deck.audio.playbackRate : 1;
+      const outLatencySec = this.computeOutputLatencySec();
+      playbackClock.update(cur, dur, isPlayingNow, false, {
+        playbackRate: activeRate,
+        outputLatencySec: outLatencySec,
+      });
 
       // A-B Loop enforcement
       if (
@@ -1611,6 +2098,16 @@ export class AudioCraftEngine {
     this.ritualSynth?.dispose();
     this.ritualSynth = null;
     this.nativeStemBus = null;
+    try {
+      this.stereoSplitter?.disconnect();
+    } catch {
+      // ignore disconnect errors during teardown
+    }
+    this.stereoSplitter = null;
+    this.analyserLeft = null;
+    this.analyserRight = null;
+    this.analyserNode = null;
+    this.limiterNode = null;
     if (activeEngineSingleton === this) {
       activeEngineSingleton = null;
     }

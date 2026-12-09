@@ -27,7 +27,8 @@ export type AuruneModPermission =
   | 'ui:render'
   | 'ui:toast'
   | 'storage:kv'
-  | 'net:https';
+  | 'net:https'
+  | 'net:loopback';
 
 export type ModIconName =
   | 'sparkles'
@@ -124,6 +125,7 @@ export interface AuruneModManifestV2 {
   categories: AuruneModCategory[];
   permissions: AuruneModPermission[];
   networkDomains?: string[];
+  localBridgePorts?: number[];
   entry?: string;
   slots?: Array<{
     slot: AuruneModSlotId;

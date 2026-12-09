@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   computeBeatPulse,
   drawCoverFit,
+  isAndroidBackgroundRuntime,
   resizeCanvasToParent,
   useCachedCoverImage,
   type BackgroundLayerProps,
@@ -56,6 +57,9 @@ export const PrismPlanesBg: React.FC<BackgroundLayerProps> = ({
     let rafId = 0;
     let simSec = 0;
     let lastTs = performance.now();
+    let pausedPaintedKey = '';
+    let blurredCoverCanvas: HTMLCanvasElement | null = null;
+    let blurredCoverKey = '';
 
     const renderFrame = (forcedSec?: number) => {
       const canvas = canvasRef.current;
@@ -64,7 +68,19 @@ export const PrismPlanesBg: React.FC<BackgroundLayerProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const now = performance.now();
+      const isPlaying = forcedSec !== undefined || p.clock.isPlaying();
       const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+
+      if (!isPlaying && forcedSec === undefined) {
+        const key = `${width}x${height}|${p.coverImageUrl}|${p.palette.morandiPaper.accent}|${p.transparentBg}`;
+        lastTs = now;
+        if (pausedPaintedKey === key) return;
+        pausedPaintedKey = key;
+      } else {
+        pausedPaintedKey = '';
+      }
+
       ctx.save();
       ctx.scale(dpr, dpr);
 
@@ -74,12 +90,11 @@ export const PrismPlanesBg: React.FC<BackgroundLayerProps> = ({
         return;
       }
 
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const dt = isPlaying ? Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000)) : 0;
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
-      const beat = computeBeatPulse(t, p.bpm);
+      simSec = forcedSec !== undefined ? forcedSec : isPlaying ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
+      const beat = isPlaying ? computeBeatPulse(t, p.bpm) : 0;
 
       const paper = p.palette.morandiPaper;
       const sway = Math.sin(t * 0.28) * 14 * p.motion;
@@ -109,10 +124,24 @@ export const PrismPlanesBg: React.FC<BackgroundLayerProps> = ({
 
       const img = useCachedCoverImage(p.coverImageUrl);
       if (img && img.complete && img.naturalWidth > 0) {
+        const coverKey = `${p.coverImageUrl}|${img.naturalWidth}x${img.naturalHeight}`;
+        if (coverKey !== blurredCoverKey || !blurredCoverCanvas) {
+          blurredCoverKey = coverKey;
+          if (!blurredCoverCanvas) {
+            blurredCoverCanvas = document.createElement('canvas');
+            blurredCoverCanvas.width = 96;
+            blurredCoverCanvas.height = 96;
+          }
+          const bctx = blurredCoverCanvas.getContext('2d');
+          if (bctx) {
+            bctx.clearRect(0, 0, 96, 96);
+            bctx.drawImage(img, 0, 0, 96, 96);
+          }
+        }
         ctx.save();
-        ctx.globalAlpha = 0.34 + p.chorusEnergy * 0.14;
-        ctx.filter = 'blur(8px) saturate(0.72)';
-        drawCoverFit(ctx, img, 0, 0, width, height);
+        ctx.globalAlpha = 0.34 + (isPlaying ? p.chorusEnergy * 0.14 : 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(blurredCoverCanvas, 0, 0, width, height);
         ctx.restore();
       } else {
         const fillG = ctx.createLinearGradient(leftX, apexY, rightX, baseY);
@@ -194,10 +223,14 @@ export const PrismPlanesBg: React.FC<BackgroundLayerProps> = ({
       ctx.restore();
     };
 
-    const loop = () => {
+    let lastPaintedMs = 0;
+    const isAndroid = isAndroidBackgroundRuntime();
+    const loop = (nowMs = performance.now()) => {
       if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
         rafId = requestAnimationFrame(loop);
+        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+        lastPaintedMs = nowMs;
+        renderFrame();
       }
     };
 

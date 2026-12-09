@@ -5,9 +5,12 @@ import type {
   QualityTier,
   StageSurfaceKind,
   StageWeatherSignal,
+  StemEnergySnapshot,
 } from '@meloharbor/shared';
 import type { PlaybackClock } from '../../audio/playbackClock';
 import type { EditorialPaletteBundle } from '../../utils/coverPalette';
+import { usePlayerStore } from '../../stores/usePlayerStore';
+import { resolveSmartDpr } from '../stagePerfGovernor';
 
 export interface BackgroundLayerProps {
   layerId: BackgroundLayerId;
@@ -26,7 +29,14 @@ export interface BackgroundLayerProps {
   weatherSignal: StageWeatherSignal | null;
   bpm?: number;
   surface: StageSurfaceKind;
+  sampleStemEnergies?: () => StemEnergySnapshot;
   onFoley?: (kind: 'fog_wipe' | 'pin_star' | 'cut_whoosh') => void;
+  /** When true (e.g., Android paired with a 3D WebGL lyric layer), prefer Canvas2D over a second WebGL2 context. */
+  preferCanvas2d?: boolean;
+}
+
+export function isAndroidBackgroundRuntime(): boolean {
+  return typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android';
 }
 
 const imageCache = new Map<string, HTMLImageElement>();
@@ -57,16 +67,10 @@ export function resizeCanvasToParent(
   surface: StageSurfaceKind
 ): { width: number; height: number; dpr: number } {
   const rawDpr = window.devicePixelRatio || 1;
-  const maxDpr =
-    surface === 'video_export'
-      ? 1.5
-      : qualityTier === 'eco'
-        ? Math.min(1.35, rawDpr)
-        : qualityTier === 'balanced'
-          ? Math.min(2.0, rawDpr)
-          : Math.min(2.5, rawDpr);
   const w = Math.max(320, Math.round(canvas.clientWidth || window.innerWidth || 1280));
   const h = Math.max(180, Math.round(canvas.clientHeight || window.innerHeight || 720));
+  const gpuClass = usePlayerStore.getState().gpuInfo?.gpuClass;
+  const maxDpr = resolveSmartDpr(qualityTier, w, rawDpr, surface, gpuClass);
   const pw = Math.round(w * maxDpr);
   const ph = Math.round(h * maxDpr);
   if (canvas.width !== pw || canvas.height !== ph) {

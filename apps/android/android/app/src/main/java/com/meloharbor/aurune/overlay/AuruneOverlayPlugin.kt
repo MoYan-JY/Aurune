@@ -6,6 +6,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.Plugin
@@ -110,6 +111,24 @@ class AuruneOverlayPlugin : Plugin() {
         }
         context.startService(intent)
         call.resolve(JSObject().put("ok", true))
+    }
+
+    @PluginMethod
+    fun setLightStatusBars(call: PluginCall) {
+        val light = call.getBoolean("light", false) ?: false
+        val act = activity
+        if (act == null) {
+            call.resolve(JSObject().put("ok", false))
+            return
+        }
+        act.runOnUiThread {
+            runCatching {
+                val controller = WindowCompat.getInsetsController(act.window, act.window.decorView)
+                controller.isAppearanceLightStatusBars = light
+                controller.isAppearanceLightNavigationBars = light
+            }
+            call.resolve(JSObject().put("ok", true).put("light", light))
+        }
     }
 
     @PluginMethod

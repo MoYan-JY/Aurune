@@ -121,6 +121,55 @@ export function escapePosixSingleQuoted(value: string): string {
   return `'${clean.replace(/'/g, "'\\''")}'`;
 }
 
+/**
+ * Generates a PowerShell helper function `Wait-AppDirIdle` that:
+ * 1. Waits up to 15s for the main Electron process (`$oldPid`) to exit cleanly.
+ * 2. Waits for ALL sibling Electron child processes (GPU, Renderer, Network, Utility, core-service)
+ *    running under `$watchDir` (or matching `$watchExe`, such as Portable.exe's outer NSIS stub)
+ *    to exit and release NTFS file handles before any NSIS upgrade or file swap begins.
+ * 3. Force-terminates hung child processes only after a generous grace period so upgrades never deadlock.
+ */
+function buildWaitAppDirIdlePs(opts?: { maxWaitSteps?: number; forceAfterStep?: number }): string[] {
+  const maxSteps = opts?.maxWaitSteps ?? 45;
+  const forceAfter = opts?.forceAfterStep ?? 15;
+  return [
+    'function Wait-AppDirIdle([int]$pidToWait, [string]$watchDir, [string]$watchExe) {',
+    '  for ($i = 0; $i -lt 75; $i++) {',
+    '    if (-not (Get-Process -Id $pidToWait -ErrorAction SilentlyContinue)) { break }',
+    '    Start-Sleep -Milliseconds 200',
+    '  }',
+    "  $dirPrefix = ''",
+    "  if ($watchDir) { $dirPrefix = ($watchDir.TrimEnd('\\', '/') + '\\').ToLowerInvariant() }",
+    "  $exeLower = ''",
+    '  if ($watchExe) { $exeLower = $watchExe.ToLowerInvariant() }',
+    `  for ($w = 0; $w -lt ${maxSteps}; $w++) {`,
+    '    $lingering = @()',
+    '    try {',
+    '      $procs = Get-CimInstance -ClassName Win32_Process -ErrorAction SilentlyContinue',
+    '      foreach ($p in $procs) {',
+    '        if ($p.ProcessId -eq $PID) { continue }',
+    '        if (-not $p.ExecutablePath) { continue }',
+    '        $pl = $p.ExecutablePath.ToLowerInvariant()',
+    '        if (($dirPrefix -and $pl.StartsWith($dirPrefix)) -or ($exeLower -and $pl -eq $exeLower)) {',
+    '          $lingering += $p',
+    '        }',
+    '      }',
+    '    } catch {',
+    '      break',
+    '    }',
+    '    if ($lingering.Count -eq 0) { break }',
+    `    if ($w -ge ${forceAfter}) {`,
+    '      foreach ($lp in $lingering) {',
+    '        Stop-Process -Id $lp.ProcessId -Force -ErrorAction SilentlyContinue',
+    '      }',
+    '    }',
+    '    Start-Sleep -Milliseconds 200',
+    '  }',
+    '  Start-Sleep -Milliseconds 350',
+    '}',
+  ];
+}
+
 export interface PortableExeSwapOptions {
   oldPid: number;
   targetExePath: string;
@@ -131,10 +180,10 @@ export interface PortableExeSwapOptions {
 
 /**
  * Builds a hidden-window PowerShell atomic swap script for single-file Portable EXE:
- * 1. Waits up to 15s for oldPid to exit cleanly.
- * 2. Atomically renames targetExe -> .bak, then stagedNewExe -> targetExe (desktop shortcuts stay valid!).
- * 3. On ANY failure, immediately rolls back .bak -> targetExe so the app can NEVER be bricked.
- * 4. Relaunches targetExe with --updated-from=<oldVersion> --cleanup-bak=<bakPath> and removes itself.
+ * 1. Waits for BOTH oldPid AND the outer NSIS Portable stub locking targetExe to exit cleanly.
+ * 2. Retries atomic rename targetExe -> .bak and stagedNewExe -> targetExe against brief AV/stub locks.
+ * 3. On ANY failure, rolls back .bak -> targetExe, removes stagedNewExe, and relaunches with --update-failed.
+ * 4. On success, relaunches targetExe with --updated-from=<oldVersion> --cleanup-bak=<bakPath> and removes itself.
  */
 export function buildPortableExeSwapScript(opts: PortableExeSwapOptions): string {
   if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
@@ -153,26 +202,40 @@ export function buildPortableExeSwapScript(opts: PortableExeSwapOptions): string
     `$bakExe = ${bakLit}`,
     `$oldVer = ${oldVerLit}`,
     '',
-    'for ($i = 0; $i -lt 75; $i++) {',
-    '  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }',
-    '  Start-Sleep -Milliseconds 200',
-    '}',
+    ...buildWaitAppDirIdlePs({ maxWaitSteps: 60, forceAfterStep: 45 }),
+    "Wait-AppDirIdle $oldPid '' $targetExe",
     '',
-    'Start-Sleep -Milliseconds 350',
+    'function Move-WithRetry([string]$from, [string]$to) {',
+    '  for ($r = 0; $r -lt 25; $r++) {',
+    '    try { Move-Item -LiteralPath $from -Destination $to -Force; return } catch {',
+    '      if ($r -eq 24) { throw }',
+    '      Start-Sleep -Milliseconds 250',
+    '    }',
+    '  }',
+    '}',
     '',
     'try {',
     '  if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }',
-    '  Move-Item -LiteralPath $targetExe -Destination $bakExe -Force',
-    '  Move-Item -LiteralPath $stagedExe -Destination $targetExe -Force',
+    '  Move-WithRetry $targetExe $bakExe',
+    '  Move-WithRetry $stagedExe $targetExe',
     '} catch {',
     '  if ((Test-Path -LiteralPath $bakExe) -and -not (Test-Path -LiteralPath $targetExe)) {',
     '    Move-Item -LiteralPath $bakExe -Destination $targetExe -Force -ErrorAction SilentlyContinue',
     '  }',
+    '  if (Test-Path -LiteralPath $stagedExe) { Remove-Item -LiteralPath $stagedExe -Force -ErrorAction SilentlyContinue }',
+    '  if (Test-Path -LiteralPath $targetExe) {',
+    '    Start-Process -FilePath $targetExe -ArgumentList @("--update-failed=portable_swap_failed")',
+    '  }',
+    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
+    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
+    '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '  exit 1',
     '}',
     '',
     '$argList = @("--updated-from=$oldVer", "`"--cleanup-bak=$bakExe`"")',
     'Start-Process -FilePath $targetExe -ArgumentList $argList',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '',
   ].join('\r\n');
@@ -190,8 +253,9 @@ export interface PortableZipSwapOptions {
 
 /**
  * Builds a hidden-window PowerShell swap script for green Portable ZIP installations:
+ * - Waits for ALL Electron/core-service processes under targetDir to release locks before copying.
  * - Strictly copies ONLY files from verified extractedRootDir into targetDir (NEVER deletes user's sibling files or Media/ folder!).
- * - Backs up MeloHarbor.exe to .bak and automatically restores on failure.
+ * - Backs up Aurune.exe to .bak and automatically restores + relaunches with --update-failed on failure.
  */
 export function buildPortableZipSwapScript(opts: PortableZipSwapOptions): string {
   if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
@@ -214,18 +278,14 @@ export function buildPortableZipSwapScript(opts: PortableZipSwapOptions): string
     `$oldVer = ${oldVerLit}`,
     `$tempDir = ${tempLit}`,
     '',
-    'for ($i = 0; $i -lt 75; $i++) {',
-    '  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }',
-    '  Start-Sleep -Milliseconds 200',
-    '}',
-    '',
-    'Start-Sleep -Milliseconds 350',
+    ...buildWaitAppDirIdlePs(),
+    "Wait-AppDirIdle $oldPid $targetDir ''",
     '',
     'function Copy-WithRetry([string]$from, [string]$to) {',
-    '  for ($r = 0; $r -lt 15; $r++) {',
+    '  for ($r = 0; $r -lt 20; $r++) {',
     '    try { Copy-Item -LiteralPath $from -Destination $to -Force; return } catch {',
-    '      if ($r -eq 14) { throw }',
-    '      Start-Sleep -Milliseconds 200',
+    '      if ($r -eq 19) { throw }',
+    '      Start-Sleep -Milliseconds 250',
     '    }',
     '  }',
     '}',
@@ -244,11 +304,20 @@ export function buildPortableZipSwapScript(opts: PortableZipSwapOptions): string
     '  if (Test-Path -LiteralPath $bakExe) {',
     '    Copy-Item -LiteralPath $bakExe -Destination $exePath -Force -ErrorAction SilentlyContinue',
     '  }',
+    '  if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }',
+    '  if (Test-Path -LiteralPath $exePath) {',
+    '    Start-Process -FilePath $exePath -ArgumentList @("--update-failed=zip_swap_failed")',
+    '  }',
+    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
+    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
+    '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '  exit 1',
     '}',
     '',
     '$argList = @("--updated-from=$oldVer", "`"--cleanup-bak=$bakExe`"", "`"--cleanup-temp=$tempDir`"")',
     'Start-Process -FilePath $exePath -ArgumentList $argList',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '',
   ].join('\r\n');
@@ -264,8 +333,13 @@ export interface NsisWatchdogOptions {
 }
 
 /**
- * Builds a PowerShell watchdog for NSIS Setup upgrade:
- * Waits for oldPid exit -> runs MeloHarbor-Setup-*.exe (/S /D=<installDir> when silent) -> waits for installer -> relaunches app with --updated-from!
+ * Builds a hardened PowerShell watchdog for NSIS Setup upgrade:
+ * 1. Waits for oldPid AND all sibling Electron/core-service processes under installDir to exit cleanly.
+ * 2. Probes installDir writeability; runs silent `/S /D=<installDir>` when silent & writable.
+ * 3. Strictly checks `$proc.ExitCode`: if silent install fails (e.g. ExitCode 2) OR installDir requires elevation
+ *    (e.g. `Program Files`), automatically falls back to interactive (elevated if needed) NSIS installer.
+ * 4. Relaunches with `--updated-from=<oldVersion>` ONLY when ExitCode == 0; otherwise passes `--update-failed=nsis_exit_<code>`
+ *    so the app displays an honest error and preserves the cached installer for retry.
  */
 export function buildNsisUpgradeWatchdogScript(opts: NsisWatchdogOptions): string {
   if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
@@ -276,11 +350,22 @@ export function buildNsisUpgradeWatchdogScript(opts: NsisWatchdogOptions): strin
   const launchLit = escapePsSingleQuoted(opts.launchExePath);
   const oldVerLit = escapePsSingleQuoted(opts.oldVersion);
 
-  // NSIS requires `/D=<path>` to be the LAST argument and UNQUOTED (even if path contains spaces).
-  // Passing a single raw argument string to Start-Process prevents PowerShell from quoting `/D=...`.
-  const argExpr = opts.silent
-    ? `"/S /D=$installDir"`
-    : `"/D=$installDir"`;
+  const runSilentBlock = opts.silent
+    ? [
+        'if ($canWrite) {',
+        '  $setupArgs = "/S /D=$installDir"',
+        '  Write-UpLog "Running silent NSIS upgrade: $setupExe $setupArgs"',
+        '  try {',
+        '    $proc = Start-Process -FilePath $setupExe -ArgumentList $setupArgs -PassThru',
+        '    if ($proc) { $proc.WaitForExit(); $exitCode = [int]$proc.ExitCode } else { $exitCode = -2 }',
+        '  } catch {',
+        '    Write-UpLog ("Silent NSIS launch error: " + $_.Exception.Message)',
+        '    $exitCode = -2',
+        '  }',
+        '  Write-UpLog "Silent NSIS exitCode=$exitCode"',
+        '}',
+      ]
+    : [];
 
   return [
     "$ErrorActionPreference = 'Stop'",
@@ -289,20 +374,56 @@ export function buildNsisUpgradeWatchdogScript(opts: NsisWatchdogOptions): strin
     `$installDir = ${installDirLit}`,
     `$launchExe = ${launchLit}`,
     `$oldVer = ${oldVerLit}`,
-    '',
-    'for ($i = 0; $i -lt 75; $i++) {',
-    '  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }',
-    '  Start-Sleep -Milliseconds 200',
+    "$logPath = Join-Path $env:TEMP 'aurune-updater-last.log'",
+    'function Write-UpLog([string]$msg) {',
+    "  try { Add-Content -LiteralPath $logPath -Value ('[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $msg) -Encoding UTF8 } catch {}",
     '}',
     '',
-    'Start-Sleep -Milliseconds 400',
+    ...buildWaitAppDirIdlePs(),
+    "Wait-AppDirIdle $oldPid $installDir ''",
     '',
-    `$setupArgs = ${argExpr}`,
-    '$proc = Start-Process -FilePath $setupExe -ArgumentList $setupArgs -PassThru',
-    '$proc.WaitForExit()',
-    'if (Test-Path -LiteralPath $launchExe) {',
-    '  Start-Process -FilePath $launchExe -ArgumentList @("--updated-from=$oldVer")',
+    '$canWrite = $false',
+    'try {',
+    '  $probe = Join-Path $installDir (".aurune-upd-probe-" + $PID + ".tmp")',
+    "  Set-Content -LiteralPath $probe -Value 'ok' -Encoding ASCII -Force",
+    '  Remove-Item -LiteralPath $probe -Force -ErrorAction SilentlyContinue',
+    '  $canWrite = $true',
+    '} catch {',
+    '  $canWrite = $false',
     '}',
+    '',
+    '$exitCode = -1',
+    ...runSilentBlock,
+    'if ($exitCode -ne 0) {',
+    '  $interactiveArgs = "/D=$installDir"',
+    '  Write-UpLog "Running interactive NSIS installer (canWrite=$canWrite, prevExit=$exitCode)"',
+    '  try {',
+    '    if (-not $canWrite) {',
+    '      $proc2 = Start-Process -FilePath $setupExe -ArgumentList $interactiveArgs -Verb RunAs -PassThru',
+    '    } else {',
+    '      $proc2 = Start-Process -FilePath $setupExe -ArgumentList $interactiveArgs -PassThru',
+    '    }',
+    '    if ($proc2) { $proc2.WaitForExit(); $exitCode = [int]$proc2.ExitCode } else { $exitCode = 1223 }',
+    '    Write-UpLog "Interactive NSIS exitCode=$exitCode"',
+    '  } catch {',
+    '    Write-UpLog ("Interactive NSIS launch failed: " + $_.Exception.Message)',
+    '    if ($exitCode -le 0) { $exitCode = 1223 }',
+    '  }',
+    '}',
+    '',
+    '$finalLaunch = $launchExe',
+    'if (-not (Test-Path -LiteralPath $finalLaunch)) {',
+    "  $altExe = Join-Path $installDir 'Aurune.exe'",
+    '  if (Test-Path -LiteralPath $altExe) { $finalLaunch = $altExe }',
+    '}',
+    'if (Test-Path -LiteralPath $finalLaunch) {',
+    '  if ($exitCode -eq 0) {',
+    '    Start-Process -FilePath $finalLaunch -ArgumentList @("--updated-from=$oldVer")',
+    '  } else {',
+    '    Start-Process -FilePath $finalLaunch -ArgumentList @("--update-failed=nsis_exit_$exitCode")',
+    '  }',
+    '}',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '',
@@ -544,26 +665,22 @@ export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
     `$changedFiles = ${changedLiteral}`,
     `$obsoleteFiles = ${obsoleteLiteral}`,
     '',
-    'for ($i = 0; $i -lt 75; $i++) {',
-    '  if (-not (Get-Process -Id $oldPid -ErrorAction SilentlyContinue)) { break }',
-    '  Start-Sleep -Milliseconds 200',
-    '}',
-    '',
-    'Start-Sleep -Milliseconds 350',
+    ...buildWaitAppDirIdlePs(),
+    "Wait-AppDirIdle $oldPid $targetDir ''",
     '',
     'function Copy-WithRetry([string]$from, [string]$to) {',
-    '  for ($r = 0; $r -lt 15; $r++) {',
+    '  for ($r = 0; $r -lt 20; $r++) {',
     '    try { Copy-Item -LiteralPath $from -Destination $to -Force; return } catch {',
-    '      if ($r -eq 14) { throw }',
-    '      Start-Sleep -Milliseconds 200',
+    '      if ($r -eq 19) { throw }',
+    '      Start-Sleep -Milliseconds 250',
     '    }',
     '  }',
     '}',
     'function Remove-WithRetry([string]$p) {',
-    '  for ($r = 0; $r -lt 15; $r++) {',
+    '  for ($r = 0; $r -lt 20; $r++) {',
     '    try { Remove-Item -LiteralPath $p -Force; return } catch {',
-    '      if ($r -eq 14) { throw }',
-    '      Start-Sleep -Milliseconds 200',
+    '      if ($r -eq 19) { throw }',
+    '      Start-Sleep -Milliseconds 250',
     '    }',
     '  }',
     '}',
@@ -611,7 +728,8 @@ export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
     '    if (Test-Path -LiteralPath $bak) { Copy-Item -LiteralPath $bak -Destination $dest -Force -ErrorAction SilentlyContinue }',
     '  }',
     '  if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }',
-    '  if (Test-Path -LiteralPath $exePath) { Start-Process -FilePath $exePath }',
+    '  if (Test-Path -LiteralPath $exePath) { Start-Process -FilePath $exePath -ArgumentList @("--update-failed=delta_patch_failed") }',
+    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
     '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
     '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '  exit 1',
@@ -619,6 +737,8 @@ export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
     '',
     '$argList = @("--updated-from=$oldVer", "`"--cleanup-temp=$tempDir`"")',
     'Start-Process -FilePath $exePath -ArgumentList $argList',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
+    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
     '',
   ].join('\r\n');
@@ -1162,14 +1282,163 @@ export function launchDetachedPowerShellScript(scriptContent: string, scriptPref
   return scriptPath;
 }
 
+/**
+ * Verified multi-strategy detached PowerShell launcher for Windows:
+ * Uses an atomic `CreateNew` start-marker mutex (`<script>.ps1.started`) to confirm the script
+ * ACTUALLY began executing before the Electron app exits, automatically defeating silent blocking
+ * of `wscript.exe`/`.vbs` by antivirus suites (360 / 火绒 / Defender ASR) or enterprise policies!
+ *
+ * Strategy order:
+ *   1) `wscript.exe //B //Nologo <vbs>` (zero console flash)
+ *   2) `cmd.exe /c start "" /min powershell.exe ... -File <ps1>` (zero `.vbs` dependency)
+ *   3) Direct `powershell.exe ... -File <ps1>` (last resort)
+ */
+export async function launchDetachedPowerShellScriptVerified(
+  scriptContent: string,
+  scriptPrefix: string
+): Promise<string> {
+  const rawFs = getRawFs();
+  const nonce = `${Date.now()}-${process.pid}-${Math.floor(Math.random() * 100000)}`;
+  const scriptPath = path.join(os.tmpdir(), `${scriptPrefix}-${nonce}.ps1`);
+  const vbsPath = `${scriptPath}.vbs`;
+  const markerPath = `${scriptPath}.started`;
+  const markerLit = escapePsSingleQuoted(markerPath);
+  const vbsLit = escapePsSingleQuoted(vbsPath);
+
+  // Atomic OS-level CreateNew guard guarantees at most ONE launcher strategy ever runs the body!
+  const instrumentedScript = [
+    'try {',
+    `  $__auruneLock = [System.IO.File]::Open(${markerLit}, [System.IO.FileMode]::CreateNew, [System.IO.FileAccess]::Write, [System.IO.FileShare]::Read)`,
+    '  $__auruneLock.Close()',
+    '} catch {',
+    '  exit 0',
+    '}',
+    scriptContent,
+    `Remove-Item -LiteralPath ${markerLit} -Force -ErrorAction SilentlyContinue`,
+    `Remove-Item -LiteralPath ${vbsLit} -Force -ErrorAction SilentlyContinue`,
+  ].join('\r\n');
+
+  rawFs.writeFileSync(scriptPath, `\uFEFF${instrumentedScript}`, 'utf8');
+
+  const waitForMarker = async (timeoutMs: number): Promise<boolean> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (rawFs.existsSync(markerPath)) return true;
+      await new Promise((r) => setTimeout(r, 75));
+    }
+    return rawFs.existsSync(markerPath);
+  };
+
+  // Strategy 1: wscript.exe hidden GUI host (zero black console flash)
+  const psCommand = `powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "${scriptPath.replace(/"/g, '""')}"`;
+  const vbsBody = `CreateObject("WScript.Shell").Run "${psCommand.replace(/"/g, '""')}", 0, False\r\n`;
+  rawFs.writeFileSync(vbsPath, Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(vbsBody, 'utf16le')]));
+
+  try {
+    const child = spawn('wscript.exe', ['//B', '//Nologo', vbsPath], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    child.unref();
+    if (await waitForMarker(1500)) {
+      return scriptPath;
+    }
+  } catch {
+    // Fall through to Strategy 2
+  }
+
+  try {
+    rawFs.rmSync(vbsPath, { force: true });
+  } catch {
+    // ignore
+  }
+
+  // Strategy 2: Direct cmd.exe start /min powershell.exe (ZERO .vbs / wscript.exe dependency!)
+  try {
+    const fallback = spawn(
+      'cmd.exe',
+      [
+        '/c',
+        'start',
+        '""',
+        '/min',
+        'powershell.exe',
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }
+    );
+    fallback.unref();
+    if (await waitForMarker(2000)) {
+      return scriptPath;
+    }
+  } catch {
+    // Fall through to Strategy 3
+  }
+
+  // Strategy 3: Direct cmd.exe /c powershell.exe (zero .vbs, zero `start`, empirically verified on Win10/11 with spaces & CJK!)
+  try {
+    const direct = spawn(
+      'cmd.exe',
+      [
+        '/c',
+        'powershell.exe',
+        '-NoProfile',
+        '-NonInteractive',
+        '-WindowStyle',
+        'Hidden',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-File',
+        scriptPath,
+      ],
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }
+    );
+    direct.unref();
+    if (await waitForMarker(2000)) {
+      return scriptPath;
+    }
+  } catch {
+    // Fall through to error
+  }
+
+  try {
+    rawFs.rmSync(scriptPath, { force: true });
+    rawFs.rmSync(vbsPath, { force: true });
+    rawFs.rmSync(markerPath, { force: true });
+  } catch {
+    // ignore
+  }
+  throw new Error(
+    'Windows 更新脚本启动器被安全软件或系统策略拦截，未能自动拉起安装程序；请暂时放行或手动运行已下载的安装包'
+  );
+}
+
 export interface UpdatedFromLaunchArgs {
   updatedFrom: string | null;
+  updateFailed: string | null;
   cleanupBak: string | null;
   cleanupTempDir: string | null;
 }
 
 export function parseUpdatedFromArgs(argv: string[]): UpdatedFromLaunchArgs {
   let updatedFrom: string | null = null;
+  let updateFailed: string | null = null;
   let cleanupBak: string | null = null;
   let cleanupTempDir: string | null = null;
 
@@ -1177,6 +1446,9 @@ export function parseUpdatedFromArgs(argv: string[]): UpdatedFromLaunchArgs {
     if (arg.startsWith('--updated-from=')) {
       const val = arg.slice('--updated-from='.length).trim();
       if (val && /^[0-9A-Za-z._-]{1,40}$/.test(val)) updatedFrom = val;
+    } else if (arg.startsWith('--update-failed=')) {
+      const val = arg.slice('--update-failed='.length).trim();
+      if (val && /^[0-9A-Za-z._-]{1,64}$/.test(val)) updateFailed = val;
     } else if (arg.startsWith('--cleanup-bak=')) {
       const val = arg.slice('--cleanup-bak='.length).trim();
       if (val && val.toLowerCase().endsWith('.bak')) cleanupBak = val;
@@ -1185,7 +1457,7 @@ export function parseUpdatedFromArgs(argv: string[]): UpdatedFromLaunchArgs {
       if (val) cleanupTempDir = val;
     }
   }
-  return { updatedFrom, cleanupBak, cleanupTempDir };
+  return { updatedFrom, updateFailed, cleanupBak, cleanupTempDir };
 }
 
 /**

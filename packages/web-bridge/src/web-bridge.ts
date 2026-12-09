@@ -72,7 +72,8 @@ import {
   APP_SEMVER,
   APP_VERSION,
   DEFAULT_UPDATE_SETTINGS,
-  isAllowedModNetworkUrl,
+  classifyGpuHardware,
+  isAllowedModFetchUrl,
   isZipMagic,
   MAX_AURUNEMOD_ARCHIVE_BYTES,
   MAX_MOD_KV_TOTAL_BYTES,
@@ -377,11 +378,51 @@ export class WebBridge implements MeloHarborBridge {
       appVersion: APP_VERSION,
       platform: 'web',
       userDataDir: 'indexeddb://aurune-web-db',
-      gpuInfo: {
-        adapter: 'WebGL2 Browser GPU',
-        isDiscrete: !caps.isMobileViewport,
-        recommendedTier: caps.isMobileViewport ? ('balanced' as const) : ('ultra' as const),
-      },
+      gpuInfo: (() => {
+        let adapter = '';
+        let hasWebgl = false;
+        if (typeof document !== 'undefined') {
+          try {
+            const testCanvas = document.createElement('canvas');
+            const gl =
+              (testCanvas.getContext('webgl2') as WebGL2RenderingContext | null) ||
+              (testCanvas.getContext('webgl') as WebGLRenderingContext | null);
+            if (gl) {
+              hasWebgl = true;
+              const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+              if (dbg) {
+                adapter = String(gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || '');
+              }
+              gl.getExtension('WEBGL_lose_context')?.loseContext();
+            }
+          } catch {
+            hasWebgl = false;
+          }
+        }
+        const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 8 : 8;
+        const mem =
+          typeof navigator !== 'undefined' && typeof (navigator as Navigator & { deviceMemory?: number }).deviceMemory === 'number'
+            ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+            : 8;
+        if (!hasWebgl) {
+          return {
+            adapter: 'No WebGL / Software Renderer',
+            isDiscrete: false,
+            recommendedTier: 'still' as const,
+            gpuClass: 'software' as const,
+            isSoftwareRenderer: true,
+            hardwareAcceleration: false,
+          };
+        }
+        const classified = classifyGpuHardware({
+          adapter: adapter || (caps.isMobileViewport ? 'Mobile Integrated GPU' : 'WebGL2 Integrated GPU'),
+          hardwareAcceleration: true,
+          onBattery: false,
+          cpuCores: cores,
+          deviceMemoryGb: mem,
+        });
+        return classified;
+      })(),
       capabilities: caps,
     };
   }
@@ -555,8 +596,15 @@ export class WebBridge implements MeloHarborBridge {
   }
 
   public async openExternalUrl(url: string): Promise<void> {
-    if (typeof window !== 'undefined' && /^https?:\/\//i.test(url)) {
-      window.open(url, '_blank', 'noopener,noreferrer');
+    if (typeof window === 'undefined' || typeof url !== 'string') return;
+    try {
+      const parsed = new URL(url.trim());
+      if ((parsed.protocol !== 'https:' && parsed.protocol !== 'http:') || parsed.username || parsed.password) {
+        return;
+      }
+      window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+    } catch {
+      // ignore invalid URLs
     }
   }
 
@@ -948,6 +996,8 @@ export class WebBridge implements MeloHarborBridge {
 
   public async lyricsLoadForTrack(trackId: string): Promise<ParsedLyrics | null> {
     await this.ensureReady();
+    const cachedVerbatim = await this.db.getKv<ParsedLyrics>(`verbatim_lyrics_v2:${trackId}`);
+    if (cachedVerbatim && cachedVerbatim.lines?.length > 0) return cachedVerbatim;
     const cached = await this.db.getCachedLyrics(trackId);
     if (cached) return cached;
     const track = await this.db.getTrackById(trackId);
@@ -961,6 +1011,13 @@ export class WebBridge implements MeloHarborBridge {
       await this.db.saveCachedLyrics(trackId, parsed);
       return parsed;
     }
+    return null;
+  }
+
+  public async lyricsUpgradeVerbatim(trackId: string): Promise<ParsedLyrics | null> {
+    await this.ensureReady();
+    const cached = await this.db.getKv<ParsedLyrics>(`verbatim_lyrics_v2:${trackId}`);
+    if (cached && cached.lines?.length > 0) return cached;
     return null;
   }
 
@@ -2277,12 +2334,14 @@ export class WebBridge implements MeloHarborBridge {
     const mod = mods.find((m) => m.id === modId && m.enabled);
     if (!mod) return { ok: false, status: 403, bodyText: '', error: 'Mod 不存在或未启用' };
     const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
-    if (!perms.includes('net:https')) {
-      return { ok: false, status: 403, bodyText: '', error: '该 Mod 未获批 net:https 权限' };
-    }
-    const urlCheck = isAllowedModNetworkUrl(String(req?.url || ''), mod.manifest.networkDomains);
+    const urlCheck = isAllowedModFetchUrl(
+      String(req?.url || ''),
+      perms,
+      mod.manifest.networkDomains,
+      mod.manifest.localBridgePorts
+    );
     if (!urlCheck.allowed || !urlCheck.normalizedUrl) {
-      return { ok: false, status: 403, bodyText: '', error: urlCheck.reason || '域名不在白名单内' };
+      return { ok: false, status: 403, bodyText: '', error: urlCheck.reason || '权限或白名单拒绝' };
     }
     const method = req?.method === 'POST' || req?.method === 'HEAD' ? req.method : 'GET';
     const safeHeaders: Record<string, string> = { Accept: 'application/json, text/plain, */*' };
@@ -2296,16 +2355,57 @@ export class WebBridge implements MeloHarborBridge {
       }
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.min(10000, Math.max(1000, Number(req?.timeoutMs) || 6000)));
+    const timer = setTimeout(() => controller.abort(), Math.min(25000, Math.max(1000, Number(req?.timeoutMs) || 8000)));
     try {
-      const resp = await fetch(urlCheck.normalizedUrl, {
-        method,
-        headers: safeHeaders,
-        body: method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined,
-        credentials: 'omit',
-        redirect: 'manual',
-        signal: controller.signal,
-      });
+      let currentUrl = urlCheck.normalizedUrl;
+      let currentMethod = method;
+      let currentBody =
+        method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined;
+      let resp: Response | null = null;
+      for (let hop = 0; hop <= 3; hop++) {
+        resp = await fetch(currentUrl, {
+          method: currentMethod,
+          headers: safeHeaders,
+          body: currentBody,
+          credentials: 'omit',
+          redirect: 'manual',
+          signal: controller.signal,
+        });
+        if (resp.status >= 300 && resp.status < 400) {
+          const loc = resp.headers.get('location');
+          if (!loc || hop === 3) break;
+          let nextUrl: string;
+          try {
+            nextUrl = new URL(loc, currentUrl).toString();
+          } catch {
+            return { ok: false, status: 403, bodyText: '', error: '安全策略拦截：非法重定向地址' };
+          }
+          const nextCheck = isAllowedModFetchUrl(
+            nextUrl,
+            perms,
+            mod.manifest.networkDomains,
+            mod.manifest.localBridgePorts
+          );
+          if (!nextCheck.allowed || !nextCheck.normalizedUrl) {
+            return {
+              ok: false,
+              status: 403,
+              bodyText: '',
+              error: nextCheck.reason || '安全策略拦截：重定向目标不在白名单域名内',
+            };
+          }
+          currentUrl = nextCheck.normalizedUrl;
+          if (resp.status === 301 || resp.status === 302 || resp.status === 303) {
+            currentMethod = 'GET';
+            currentBody = undefined;
+          }
+          continue;
+        }
+        break;
+      }
+      if (!resp) {
+        return { ok: false, status: 0, bodyText: '', error: '请求无响应' };
+      }
       const text = (await resp.text()).slice(0, 512 * 1024);
       return {
         ok: resp.ok,
@@ -2322,6 +2422,13 @@ export class WebBridge implements MeloHarborBridge {
 
   public async meloModStorageGet(modId: string, key: string): Promise<unknown> {
     await this.ensureReady();
+    if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(String(key || ''))) return null;
+    const { safeMode, mods } = await this.meloModList();
+    if (safeMode) return null;
+    const mod = mods.find((m) => m.id === modId);
+    if (!mod) return null;
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('storage:kv')) return null;
     const store = (await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {};
     return key in store ? store[key] : null;
   }

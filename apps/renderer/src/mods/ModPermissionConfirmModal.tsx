@@ -19,8 +19,12 @@ export const ModPermissionConfirmModal: React.FC<{
 
   const permissions = inspected.permissions ?? manifest.permissions ?? [];
   const domains = inspected.networkDomains ?? manifest.networkDomains ?? [];
+  const loopbackPorts = manifest.localBridgePorts ?? [];
   const categories = inspected.categories ?? manifest.categories ?? [];
-  const hasHighRisk = permissions.includes('net:https') || Boolean(inspected.hasScript);
+  const hasHighRisk =
+    permissions.includes('net:https') ||
+    permissions.includes('net:loopback') ||
+    Boolean(inspected.hasScript);
 
   return (
     <div
@@ -207,6 +211,30 @@ export const ModPermissionConfirmModal: React.FC<{
                     }}
                   >
                     https://{d}
+                  </code>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {loopbackPorts.length > 0 && (
+            <div style={{ marginTop: 2 }}>
+              <div style={{ fontSize: 11, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 5, color: '#f5be95' }}>
+                <Globe size={12} /> 仅限访问以下本机回环桥接端口（严禁局域网地址）：
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginTop: 5 }}>
+                {loopbackPorts.map((port) => (
+                  <code
+                    key={port}
+                    style={{
+                      fontSize: 10.5,
+                      padding: '2px 7px',
+                      borderRadius: 8,
+                      background: 'rgba(241, 165, 118, 0.14)',
+                      color: '#f5be95',
+                    }}
+                  >
+                    http://127.0.0.1:{port}
                   </code>
                 ))}
               </div>

@@ -3,7 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 
 /**
  * lyric_movable_sundial — 【视觉独创 5】「活字日晷」
@@ -36,15 +36,17 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const beat = computeBeatPulse(t, p.bpm);
 
       const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
       const inkPal = p.palette.movableInk;
 
-      // Sweeping sundial light azimuth from upper-left to upper-right across the verse
-      const beamX = width * (0.14 + sampled.lineProgress * 0.72);
+      // Sweeping sundial light azimuth strictly locked to CanonicalCharTimeline activeCharFloat
+      const totalCharStates = Math.max(1, sampled.charStates.length);
+      const exactFrac = Math.max(0, Math.min(1, sampled.activeCharFloat / totalCharStates));
+      const beamX = width * (0.14 + exactFrac * 0.72);
       const beamY = height * 0.16;
 
       // 1. Subtle architectural movable-type wooden case grid lines (tilted slightly for sculptural relief)
@@ -92,23 +94,35 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
         return;
       }
 
-      // 3. Movable-type blocks for active verse with dynamic long shadows & ink development
+      // 3. Movable-type blocks for active verse with dynamic long shadows & exact per-char ink development
       const fsScale = p.fontScale ?? 1;
-      const chars = Array.from(sampled.activeText.replace(/\s+/g, ' '));
-      const rawBlock = Math.min(72, Math.max(40, (width * 0.78) / Math.max(6, chars.length + 0.8))) * Math.min(1.42, fsScale);
-      const maxFitBlock = (width * 0.86) / Math.max(1, chars.length) - 8;
-      const blockSize = Math.max(26, Math.min(rawBlock, maxFitBlock));
-      const gap = 8;
-      const rowW = chars.length * (blockSize + gap) - gap;
-      const startX = (width - rowW) * 0.5;
-      const rowY = height * 0.49;
+      const charStates = sampled.charStates;
+      const chars = charStates.length > 0 ? charStates.map((c) => c.char) : Array.from(sampled.activeText.replace(/\s+/g, ' '));
+      const isNarrowPortrait = width < 560;
+      const maxPerRow = isNarrowPortrait && chars.length > 7 ? Math.ceil(chars.length / Math.ceil(chars.length / 7)) : chars.length;
+      const rowCount = Math.max(1, Math.ceil(chars.length / Math.max(1, maxPerRow)));
+      const gap = isNarrowPortrait ? 6 : 8;
+      const rawBlock = Math.min(72, Math.max(36, (width * 0.82) / Math.max(6, maxPerRow + 0.6))) * Math.min(1.42, fsScale);
+      const maxFitBlock = (width * 0.88) / Math.max(1, maxPerRow) - gap;
+      const blockSize = Math.max(24, Math.min(rawBlock, maxFitBlock));
+      const rowPitchY = blockSize + (isNarrowPortrait ? 14 : 18);
+      const baseRowY = height * 0.49 - ((rowCount - 1) * rowPitchY) * 0.5;
+      const bottomRowY = baseRowY + (rowCount - 1) * rowPitchY;
 
       chars.forEach((ch, idx) => {
-        const bx = startX + idx * (blockSize + gap) + blockSize * 0.5;
-        const frac = idx / Math.max(1, chars.length);
-        const lit = frac <= sampled.lineProgress + 0.06;
-        const activeHead = Math.abs(frac - sampled.lineProgress) < 0.14;
-        const elevation = activeHead ? 9 + beat * 7 : lit ? 4.5 : 1.2;
+        const rowIdx = Math.floor(idx / Math.max(1, maxPerRow));
+        const colIdx = idx % Math.max(1, maxPerRow);
+        const charsInThisRow = Math.min(maxPerRow, chars.length - rowIdx * maxPerRow);
+        const thisRowW = charsInThisRow * (blockSize + gap) - gap;
+        const rowStartX = (width - thisRowW) * 0.5;
+        const bx = rowStartX + colIdx * (blockSize + gap) + blockSize * 0.5;
+        const rowY = baseRowY + rowIdx * rowPitchY;
+        const cs = charStates[idx];
+        const charProg = cs ? cs.progress01 : 0;
+        const lit = cs ? cs.isSung || cs.isActive || charProg > 0.02 : false;
+        const activeHead = cs ? cs.isActive : false;
+        const onsetLift = cs ? cs.onsetPulse01 * 5 : 0;
+        const elevation = activeHead ? 9 + beat * 6 + onsetLift : lit ? 4.5 * charProg : 1.2;
 
         // Real-time directional long shadow cast opposite the sweeping sundial beam
         const shadowDx = ((bx - beamX) / Math.max(180, width * 0.4)) * 22 + 8;
@@ -149,7 +163,7 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.stroke();
 
         // Unsung -> subtle blind-debossed emboss; Swept by sundial -> developed rich ink color!
-        ctx.font = `700 ${Math.round(blockSize * 0.62)}px "Songti SC", "Noto Serif SC", "STSong", serif`;
+        ctx.font = `700 ${Math.round(blockSize * 0.62)}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         if (lit) {
@@ -164,22 +178,22 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
 
       // Unified translation directly underneath the carved movable-type row
       if (sampled.translation) {
-        ctx.font = `500 ${Math.round(Math.max(18, blockSize * 0.36))}px "Songti SC", "Noto Serif SC", "Microsoft YaHei", serif`;
+        ctx.font = `500 ${Math.round(Math.max(16, blockSize * 0.36))}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.fillStyle = p.lightSurface ? 'rgba(32, 26, 22, 0.82)' : 'rgba(248, 240, 224, 0.88)';
-        ctx.fillText(sampled.translation, width * 0.5, rowY + blockSize * 0.92, width * 0.78);
+        ctx.fillText(sampled.translation, width * 0.5, bottomRowY + blockSize * 0.92, width * 0.84);
       }
 
       // Next line preview as quiet blind-debossed letterpress row underneath
       if (sampled.nextText) {
-        ctx.font = `500 17px "Songti SC", "Noto Serif SC", serif`;
+        ctx.font = `500 16px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.fillStyle = p.lightSurface ? 'rgba(32, 26, 22, 0.36)' : 'rgba(236, 228, 214, 0.36)';
         ctx.fillText(
           sampled.nextText,
           width * 0.5,
-          rowY + blockSize * (sampled.translation ? 1.56 : 1.18),
-          width * 0.76
+          bottomRowY + blockSize * (sampled.translation ? 1.56 : 1.18),
+          width * 0.84
         );
       }
 
@@ -197,10 +211,13 @@ export const MovableSundialLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(canvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 

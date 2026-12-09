@@ -2,7 +2,8 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { Command, Download, FolderCheck, Home, Library, Loader2, Maximize2, Minimize2, Minus, Orbit, RefreshCw, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
-import { getBackgroundLayerMeta, resolveLyricFontCss } from '@meloharbor/shared';
+import { getBackgroundLayerMeta, getLyricLayerMeta, resolveLyricFontCss, resolveStageModeMeta } from '@meloharbor/shared';
+import { syncCustomFontsToDocument } from './utils/customFontLoader';
 import {
   applyPwaUpdate,
   canInstallPwa,
@@ -43,33 +44,6 @@ import { ModSlotHost } from './mods/ModSlotHost';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
-const INTERACTIVE_SPACE_SELECTOR = [
-  'button',
-  'a[href]',
-  'input',
-  'textarea',
-  'select',
-  'summary',
-  'label',
-  '[contenteditable=""]',
-  '[contenteditable="true"]',
-  '[contenteditable="plaintext-only"]',
-  '[role="button"]',
-  '[role="checkbox"]',
-  '[role="radio"]',
-  '[role="switch"]',
-  '[role="tab"]',
-  '[role="menuitem"]',
-  '[role="menuitemcheckbox"]',
-  '[role="menuitemradio"]',
-  '[role="option"]',
-  '[role="combobox"]',
-  '[role="listbox"]',
-  '[role="slider"]',
-  '[role="link"]',
-  '[role="treeitem"]',
-].join(',');
-
 function isTextEditableElement(el: EventTarget | null): boolean {
   if (!(el instanceof HTMLElement)) return false;
   if (el.isContentEditable) return true;
@@ -87,11 +61,6 @@ function isTextEditableElement(el: EventTarget | null): boolean {
     );
   }
   return false;
-}
-
-function isInteractiveSpaceTarget(el: EventTarget | null): boolean {
-  if (!(el instanceof Element)) return false;
-  return Boolean(el.closest(INTERACTIVE_SPACE_SELECTOR));
 }
 
 function isArrowNavControl(el: EventTarget | null): boolean {
@@ -163,53 +132,18 @@ export const App: React.FC = () => {
   const modCurrentTrack = usePlayerStore((s) => s.currentTrack);
   const modSnapshot = useModRuntimeSnapshot();
   const [modNavModalOpen, setModNavModalOpen] = useState(false);
+  const [activeModNavId, setActiveModNavId] = useState<string>('');
   const appliedModCssKeysRef = useRef<string[]>([]);
 
   useEffect(() => {
     void getModRuntime().syncMods(meloMods, meloModSafeMode);
   }, [meloMods, meloModSafeMode]);
 
-  // Apply active `stage_theme` Mod CSS variables (--mh-*) & accentColor to documentElement,
-  // and cleanly restore defaults whenever disabled or Safe Mode is enabled.
   useEffect(() => {
-    const rootStyle = document.documentElement.style;
-    for (const prevKey of appliedModCssKeysRef.current) {
-      rootStyle.removeProperty(prevKey);
+    if (modNavModalOpen && modSnapshot.navPages.length === 0) {
+      setModNavModalOpen(false);
     }
-    appliedModCssKeysRef.current = [];
-    if (meloModSafeMode) return;
-
-    const themeMods = meloMods.filter(
-      (m) =>
-        m.enabled &&
-        ((m.manifest.categories ?? []).includes('stage_theme') ||
-          m.manifest.kind === 'stage_theme' ||
-          Boolean(m.manifest.theme?.cssVariables || m.manifest.cssVariables))
-    );
-    const activeTheme = themeMods[0];
-    if (!activeTheme) return;
-
-    const nextKeys: string[] = [];
-    const accentHex = activeTheme.manifest.theme?.accentColor ?? activeTheme.manifest.accentColor;
-    if (accentHex && /^#[0-9a-fA-F]{6}$/.test(accentHex)) {
-      const r = parseInt(accentHex.slice(1, 3), 16);
-      const g = parseInt(accentHex.slice(3, 5), 16);
-      const b = parseInt(accentHex.slice(5, 7), 16);
-      rootStyle.setProperty('--mh-accent', accentHex);
-      rootStyle.setProperty('--mh-accent-rgb', `${r}, ${g}, ${b}`);
-      nextKeys.push('--mh-accent', '--mh-accent-rgb');
-    }
-    const vars = activeTheme.manifest.theme?.cssVariables ?? activeTheme.manifest.cssVariables;
-    if (vars) {
-      for (const [k, v] of Object.entries(vars)) {
-        if (k.startsWith('--mh-')) {
-          rootStyle.setProperty(k, v);
-          if (!nextKeys.includes(k)) nextKeys.push(k);
-        }
-      }
-    }
-    appliedModCssKeysRef.current = nextKeys;
-  }, [meloMods, meloModSafeMode]);
+  }, [modNavModalOpen, modSnapshot.navPages.length]);
 
   useEffect(() => {
     getModRuntime().broadcastEvent(
@@ -249,12 +183,50 @@ export const App: React.FC = () => {
   const wallpaperActive = usePlayerStore((s) => Boolean(s.wallpaperStatus?.active));
   const stageChromeStyle = usePlayerStore((s) => s.settings.visual.stageChromeStyle || 'classic_bar');
   const stageArchitecture = usePlayerStore((s) => s.settings.visual.stageArchitecture || 'preset');
+  const startidePreset = usePlayerStore((s) => s.settings.visual.startidePreset || 'nebula_vortex');
   const backgroundLayerId = usePlayerStore((s) => s.settings.visual.backgroundLayerId || 'bg_porcelain_fold');
+  const lyricLayerId = usePlayerStore((s) => s.settings.visual.lyricLayerId || 'lyric_diorama_ribbon');
+  const visualQualityTier = usePlayerStore((s) => s.settings.visual.qualityTier || 'balanced');
+  const autoQualityTier = usePlayerStore((s) => s.settings.visual.autoQualityTier !== false);
+  const gpuInfo = usePlayerStore((s) => s.gpuInfo);
   const backdropLuminance = usePlayerStore((s) => s.backdropLuminance);
-  const isLightStageSurface =
-    page === 'stage' &&
-    ((stageArchitecture === 'layered_mix' && Boolean(getBackgroundLayerMeta(backgroundLayerId).lightSurface)) ||
-      backdropLuminance > 0.52);
+
+  // Mirror active performance tier & hardware class onto <html> for zero-blur Ultrabook/No-GPU CSS optimizations
+  const effectivePerfTier =
+    gpuInfo?.isSoftwareRenderer && autoQualityTier
+      ? 'still'
+      : gpuInfo?.onBattery && autoQualityTier && (visualQualityTier === 'ultra' || visualQualityTier === 'balanced')
+        ? 'eco'
+        : visualQualityTier;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    root.dataset.perfTier = effectivePerfTier;
+    root.dataset.gpuClass = gpuInfo?.gpuClass || (gpuInfo?.isDiscrete ? 'discrete' : 'integrated');
+    root.dataset.onBattery = gpuInfo?.onBattery ? 'true' : 'false';
+  }, [effectivePerfTier, gpuInfo?.gpuClass, gpuInfo?.isDiscrete, gpuInfo?.onBattery]);
+  const isAnyLightBackdrop =
+    (stageArchitecture === 'layered_mix' &&
+      (Boolean(getBackgroundLayerMeta(backgroundLayerId).lightSurface) ||
+        Boolean(getLyricLayerMeta(lyricLayerId).lightSurface))) ||
+    (stageArchitecture !== 'layered_mix' && Boolean(resolveStageModeMeta(startidePreset).lightSurface)) ||
+    backdropLuminance > 0.52;
+  const isLightStageSurface = page === 'stage' && isAnyLightBackdrop;
+
+  // Sync light-stage state to CSS root & Android native status bar icons (dark ink on light paper!)
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.lightStage = isLightStageSurface ? 'true' : 'false';
+      document.documentElement.dataset.lightBackdrop = isLightStageSurface ? 'true' : 'false';
+    }
+    const overlayPlugin = (
+      window as unknown as {
+        Capacitor?: { Plugins?: { AuruneOverlay?: { setLightStatusBars?: (opts: { light: boolean }) => Promise<unknown> } } };
+      }
+    ).Capacitor?.Plugins?.AuruneOverlay;
+    void overlayPlugin?.setLightStatusBars?.({ light: isLightStageSurface })?.catch?.(() => undefined);
+  }, [isLightStageSurface]);
   const hideBottomPlayerBar = wallpaperActive || (page === 'stage' && stageChromeStyle !== 'classic_bar');
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
   const windowFullscreen = usePlayerStore((s) => s.windowFullscreen);
@@ -269,6 +241,7 @@ export const App: React.FC = () => {
   const glassOpacity = usePlayerStore((s) => s.settings.visual.glassOpacity);
   const glassBlur = usePlayerStore((s) => s.settings.visual.glassBlur);
   const lyricFontFamily = usePlayerStore((s) => s.settings.visual.lyricFontFamily);
+  const customFonts = usePlayerStore((s) => s.settings.visual.customFonts);
   const toasts = usePlayerStore((s) => s.toasts);
 
   const navigate = usePlayerStore((s) => s.navigate);
@@ -294,6 +267,8 @@ export const App: React.FC = () => {
   const dismissToast = usePlayerStore((s) => s.dismissToast);
 
   const [chromeVisible, setChromeVisible] = useState(true);
+  const chromeVisibleRef = useRef(true);
+  chromeVisibleRef.current = chromeVisible;
   const lastActivityRef = useRef(Date.now());
   const hoverHoldRef = useRef(false);
   const navTrackRef = useRef<HTMLDivElement | null>(null);
@@ -385,7 +360,8 @@ export const App: React.FC = () => {
   // Android native hardware Back button / edge swipe-back handler:
   // 1) Closes top-most open modal/drawer/popover first
   // 2) Navigates back to Home from Library or Stage
-  // 3) Returns false on clean Home so MainActivity moves app to background without killing playback
+  // 3) Requires double-back within 2000ms on clean Home before minimizing (keeps background playback alive)
+  const lastHomeBackAtRef = useRef<number>(0);
   useEffect(() => {
     const win = window as unknown as {
       __auruneHandleAndroidBack?: () => boolean;
@@ -412,7 +388,17 @@ export const App: React.FC = () => {
       if (st.soundscapePopoverOpen) { st.setSoundscapePopoverOpen(false); return true; }
       if (st.acousticLabOpen) { st.setAcousticLabOpen(false); return true; }
       if (st.immersivePopoverOpen) { st.setImmersivePopoverOpen(false); return true; }
-      if (st.page !== 'home') { st.navigate('home'); return true; }
+      if (st.page !== 'home') {
+        lastHomeBackAtRef.current = 0;
+        st.navigate('home');
+        return true;
+      }
+      const now = Date.now();
+      if (now - lastHomeBackAtRef.current > 2000) {
+        lastHomeBackAtRef.current = now;
+        st.pushToast('再按一次返回桌面（后台继续播放）', 'info');
+        return true;
+      }
       return false;
     };
     win.__auruneHandleAndroidForward = () => {
@@ -521,43 +507,199 @@ export const App: React.FC = () => {
     };
   }, [adaptiveCoverAccent, currentCoverUrl, setAdaptiveCoverHex]);
 
-  // Apply AI Mood Theme / Cover-Driven Adaptive / Black-Gold accent & Clear Transparent Glass CSS tokens live!
+  // Unified Theme Token Pipeline: merges Built-in / AI / Cover Accent with active `stage_theme` Mod
+  // in ONE deterministic effect (eliminating CSS variable overwrite races & restoring cleanly on disable/SafeMode).
   useEffect(() => {
+    const root = document.documentElement.style;
+    for (const prevKey of appliedModCssKeysRef.current) {
+      root.removeProperty(prevKey);
+    }
+    appliedModCssKeysRef.current = [];
+
+    const activeThemeMod = !meloModSafeMode
+      ? meloMods.find(
+          (m) =>
+            m.enabled &&
+            ((m.manifest.categories ?? []).includes('stage_theme') ||
+              m.manifest.kind === 'stage_theme' ||
+              Boolean(m.manifest.theme?.cssVariables || m.manifest.cssVariables))
+        )
+      : undefined;
+    const modAccentRaw = activeThemeMod?.manifest.theme?.accentColor ?? activeThemeMod?.manifest.accentColor;
+    const modAccentValid = modAccentRaw && /^#[0-9a-fA-F]{6}$/.test(modAccentRaw) ? modAccentRaw : null;
+
     const accent =
-      aiThemeEnabled && currentMoodTheme?.dark?.accent
-        ? currentMoodTheme.dark.accent
-        : adaptiveCoverAccent && adaptiveCoverHex
-          ? adaptiveCoverHex
-          : themeAccent || '#e6c37a';
+      modAccentValid
+        ? modAccentValid
+        : aiThemeEnabled && currentMoodTheme?.dark?.accent
+          ? currentMoodTheme.dark.accent
+          : adaptiveCoverAccent && adaptiveCoverHex
+            ? adaptiveCoverHex
+            : themeAccent || '#e6c37a';
     const [r, g, b] = hexToRgbTuple(accent);
     const sr = Math.min(255, Math.round(r + (255 - r) * 0.45));
     const sg = Math.min(255, Math.round(g + (255 - g) * 0.45));
     const sb = Math.min(255, Math.round(b + (255 - b) * 0.45));
-    const root = document.documentElement.style;
     root.setProperty('--mh-accent', accent);
     root.setProperty('--mh-accent-rgb', `${r}, ${g}, ${b}`);
     root.setProperty('--mh-accent-soft', `rgb(${sr}, ${sg}, ${sb})`);
     root.setProperty('--mh-smoke-alpha', String(typeof glassOpacity === 'number' ? glassOpacity : 0.02));
     root.setProperty('--mh-glass-blur', `${typeof glassBlur === 'number' ? glassBlur : 4}px`);
-    root.setProperty('--mh-lyric-font', resolveLyricFontCss(lyricFontFamily));
-  }, [themeAccent, adaptiveCoverAccent, adaptiveCoverHex, aiThemeEnabled, currentMoodTheme, glassOpacity, glassBlur, lyricFontFamily]);
+    const resolvedFontCss = resolveLyricFontCss(lyricFontFamily, customFonts);
+    root.setProperty('--mh-lyric-font', resolvedFontCss);
+    // Eagerly trigger bundled OFL @font-face decoding (AuruneCalligraphy / AuruneRounded) for Canvas2D/WebGL layers
+    if (typeof document !== 'undefined' && document.fonts && typeof document.fonts.load === 'function') {
+      const wantsBundled =
+        resolvedFontCss.includes('AuruneCalligraphy')
+          ? 'AuruneCalligraphy'
+          : resolvedFontCss.includes('AuruneRounded')
+            ? 'AuruneRounded'
+            : '';
+      if (wantsBundled) {
+        void document.fonts
+          .load(`600 32px "${wantsBundled}"`)
+          .then(() => {
+            void import('./utils/customFontLoader').then((m) => m.bumpCustomFontRevision());
+          })
+          .catch(() => {});
+      }
+    }
+
+    if (activeThemeMod) {
+      const vars = activeThemeMod.manifest.theme?.cssVariables ?? activeThemeMod.manifest.cssVariables;
+      const coreManaged = new Set([
+        '--mh-accent',
+        '--mh-accent-rgb',
+        '--mh-accent-soft',
+        '--mh-smoke-alpha',
+        '--mh-glass-blur',
+        '--mh-lyric-font',
+      ]);
+      const extraKeys: string[] = [];
+      if (vars) {
+        for (const [k, v] of Object.entries(vars)) {
+          if (k.startsWith('--mh-')) {
+            root.setProperty(k, v);
+            if (!coreManaged.has(k) && !extraKeys.includes(k)) {
+              extraKeys.push(k);
+            }
+          }
+        }
+      }
+      appliedModCssKeysRef.current = extraKeys;
+    }
+  }, [
+    themeAccent,
+    adaptiveCoverAccent,
+    adaptiveCoverHex,
+    aiThemeEnabled,
+    currentMoodTheme,
+    glassOpacity,
+    glassBlur,
+    lyricFontFamily,
+    customFonts,
+    meloMods,
+    meloModSafeMode,
+  ]);
+
+  // Synchronize user-imported custom fonts (.ttf/.otf/.woff/.woff2) from IndexedDB into document.fonts
+  useEffect(() => {
+    void syncCustomFontsToDocument(customFonts);
+  }, [customFonts]);
 
   useEffect(() => {
-    const wake = () => {
+    const isLandscapePhoneStage = () =>
+      page === 'stage' &&
+      typeof window !== 'undefined' &&
+      window.innerWidth > window.innerHeight &&
+      window.innerHeight <= 560;
+
+    let tapStart: { x: number; y: number; time: number; wasChromeVisible: boolean; onStageCanvas: boolean } | null = null;
+
+    const wake = (ev?: Event) => {
+      if (ev && 'pointerType' in ev && (ev as PointerEvent).pointerType !== 'mouse') {
+        hoverHoldRef.current = false;
+      }
       lastActivityRef.current = Date.now();
       setChromeVisible(true);
     };
-    window.addEventListener('mousemove', wake, { passive: true });
-    window.addEventListener('pointerdown', wake, { passive: true });
+
+    const onPointerDown = (ev: PointerEvent) => {
+      if (ev.pointerType !== 'mouse') {
+        hoverHoldRef.current = false;
+      }
+      const target = ev.target as HTMLElement | null;
+      const onUiChrome = Boolean(
+        target?.closest(
+          '[data-stage-ui="true"], [data-testid="app-header-bar"], [data-testid="player-bar"], [data-testid="mobile-bottom-nav"], button, input, select, textarea, a, .mh-liquid-popover, .mh-stage-picker-overlay'
+        )
+      );
+      if (isLandscapePhoneStage() && !onUiChrome) {
+        tapStart = {
+          x: ev.clientX,
+          y: ev.clientY,
+          time: Date.now(),
+          wasChromeVisible: chromeVisibleRef.current,
+          onStageCanvas: true,
+        };
+        if (!chromeVisibleRef.current) {
+          lastActivityRef.current = Date.now();
+          setChromeVisible(true);
+        }
+        return;
+      }
+      tapStart = null;
+      wake(ev);
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (!tapStart || !tapStart.onStageCanvas) return;
+      const dx = Math.abs(ev.clientX - tapStart.x);
+      const dy = Math.abs(ev.clientY - tapStart.y);
+      const dt = Date.now() - tapStart.time;
+      const wasVisible = tapStart.wasChromeVisible;
+      tapStart = null;
+      if (dx < 14 && dy < 14 && dt < 360) {
+        if (wasVisible) {
+          // Single tap on empty stage canvas in landscape immediately enters pure immersive cinema mode
+          lastActivityRef.current = 0;
+          setChromeVisible(false);
+        } else {
+          lastActivityRef.current = Date.now();
+          setChromeVisible(true);
+        }
+      }
+    };
+
+    const onMouseMove = (ev: MouseEvent) => {
+      // Ignore synthetic mousemove fired by touch taps on mobile WebViews
+      if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) {
+        return;
+      }
+      wake(ev);
+    };
+
+    window.addEventListener('mousemove', onMouseMove, { passive: true });
+    window.addEventListener('pointerdown', onPointerDown, { passive: true });
+    window.addEventListener('pointerup', onPointerUp, { passive: true });
     window.addEventListener('wheel', wake, { passive: true });
     window.addEventListener('keydown', wake);
 
     const timer = setInterval(() => {
       const isLayeredMixStage = page === 'stage' && stageArchitecture === 'layered_mix';
+      const landscapeStage = isLandscapePhoneStage();
+      const stagePopoverOpen =
+        typeof document !== 'undefined' &&
+        Boolean(
+          document.querySelector(
+            '[data-testid="stage-preset-popover"], [data-testid="stage-tools-popover"], .mh-stage-picker-overlay'
+          )
+        );
       const hold =
         page !== 'stage' ||
-        (!isLayeredMixStage && !playing) ||
-        (!isLayeredMixStage && hoverHoldRef.current) ||
+        (!isLayeredMixStage && !landscapeStage && !playing) ||
+        (!isLayeredMixStage && !landscapeStage && hoverHoldRef.current) ||
+        stagePopoverOpen ||
         scenePanelOpen ||
         mePanelOpen ||
         queueOpen ||
@@ -577,19 +719,54 @@ export const App: React.FC = () => {
         setChromeVisible(true);
       } else {
         const idleMs = Date.now() - lastActivityRef.current;
-        const hideThresholdMs = isLayeredMixStage ? 5000 : Math.max(1.5, autoHideSec || 3) * 1000;
+        const hideThresholdMs = landscapeStage
+          ? playing
+            ? Math.min(3000, Math.max(1.5, autoHideSec || 3) * 1000)
+            : 4500
+          : isLayeredMixStage
+            ? 5000
+            : Math.max(1.5, autoHideSec || 3) * 1000;
         setChromeVisible(idleMs < hideThresholdMs);
       }
     }, 250);
 
     return () => {
       clearInterval(timer);
-      window.removeEventListener('mousemove', wake);
-      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointerup', onPointerUp);
       window.removeEventListener('wheel', wake);
       window.removeEventListener('keydown', wake);
     };
   }, [page, stageArchitecture, playing, scenePanelOpen, mePanelOpen, queueOpen, stageDirectoryOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, vipTrialPromptOpen, autoHideSec]);
+
+  // Android Landscape Stage Native Immersive Fullscreen:
+  // Automatically hides Android status bar & navigation bar in landscape Stage (like YouTube/Bilibili fullscreen)
+  // and restores them cleanly when rotating back to portrait or navigating away from Stage.
+  useEffect(() => {
+    const syncAndroidImmersive = () => {
+      const isAndroid =
+        typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android';
+      if (!isAndroid) return;
+      const isLandscape =
+        typeof window !== 'undefined' && window.innerWidth > window.innerHeight && window.innerHeight <= 560;
+      const wantImmersive = page === 'stage' && isLandscape;
+      const cap = (
+        window as unknown as {
+          Capacitor?: { Plugins?: { AuruneSystem?: { setImmersiveMode?: (opts: { enabled: boolean }) => Promise<unknown> } } };
+        }
+      ).Capacitor;
+      void cap?.Plugins?.AuruneSystem?.setImmersiveMode?.({ enabled: wantImmersive }).catch(() => {});
+    };
+
+    syncAndroidImmersive();
+    window.addEventListener('resize', syncAndroidImmersive);
+    window.addEventListener('orientationchange', syncAndroidImmersive);
+    return () => {
+      window.removeEventListener('resize', syncAndroidImmersive);
+      window.removeEventListener('orientationchange', syncAndroidImmersive);
+    };
+  }, [page]);
 
   useEffect(() => {
     const isSpaceKey = (e: KeyboardEvent) =>
@@ -623,21 +800,15 @@ export const App: React.FC = () => {
         return;
       }
 
-      // Accessibility (WCAG 2.1.1) + IME Composition Guard (N6):
-      // 1) Never hijack Space during Chinese/Japanese/Korean IME candidate selection (`isComposing` / keyCode 229).
-      // 2) When a button/checkbox/switch/tab/link/slider/form control has focus, let Space activate it natively.
+      // Global Spacebar Play/Pause Lock:
+      // Unless actively typing inside a text input / textarea / IME composition, Spacebar
+      // strictly and exclusively toggles playback (never clicks focused buttons or toggles chips).
       if (isSpaceKey(e)) {
-        if (
-          e.isComposing ||
-          e.keyCode === 229 ||
-          e.defaultPrevented ||
-          inTextEditable ||
-          isInteractiveSpaceTarget(target) ||
-          isInteractiveSpaceTarget(document.activeElement)
-        ) {
+        if (e.isComposing || e.keyCode === 229 || inTextEditable) {
           return;
         }
         e.preventDefault();
+        e.stopPropagation();
         if (!e.repeat) {
           void togglePlay();
         }
@@ -817,9 +988,21 @@ export const App: React.FC = () => {
       }
     };
 
-    window.addEventListener('keydown', onKeyDown);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (!isSpaceKey(e)) return;
+      const target = e.target as HTMLElement | null;
+      const inTextEditable = isTextEditableElement(target) || isTextEditableElement(document.activeElement);
+      if (e.isComposing || e.keyCode === 229 || inTextEditable) return;
+      // Prevent native <button> activation on Space keyup
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
     };
   }, [
     commandBarOpen,
@@ -901,6 +1084,23 @@ export const App: React.FC = () => {
       {/* Persistent Shared 3D Spatial Particle Universe (NEVER unmounts!) */}
       <StageBackdrop chromeVisible={effectiveChromeVisible} />
 
+      {/* Dark Velvet Contrast Scrim on Home/Library when a Light Paper stage layer is active,
+          so white-gold Home & Library typography ALWAYS maintains >= 10:1 legibility! */}
+      {page !== 'stage' && isAnyLightBackdrop && (
+        <div
+          aria-hidden="true"
+          data-testid="light-backdrop-page-scrim"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 5,
+            background:
+              'radial-gradient(circle at 50% 25%, rgba(16, 15, 20, 0.72), rgba(8, 8, 12, 0.86))',
+            pointerEvents: 'none',
+          }}
+        />
+      )}
+
       {/* Main Foreground Chrome Shell (pointerEvents: none on shell so empty space reaches 3D canvas!) */}
       <div
         className="mh-app-shell"
@@ -920,18 +1120,18 @@ export const App: React.FC = () => {
         <header
           data-testid="app-header-bar"
           data-light-backdrop={isLightStageSurface ? 'true' : 'false'}
-          className={`app-drag mh-chrome-fade ${isLightStageSurface ? 'mh-liquid-surface' : ''} ${effectiveChromeVisible ? '' : 'mh-chrome-hidden'}`}
+          className={`app-drag mh-chrome-fade ${effectiveChromeVisible ? '' : 'mh-chrome-hidden'}`}
           onDoubleClick={(e) => {
             if (!isMac) return;
             const target = e.target as Element | null;
             if (target?.closest('.app-no-drag, button, input, a')) return;
             void window.meloharbor.windowControl('titlebarDoubleClick');
           }}
-          onMouseEnter={() => {
-            hoverHoldRef.current = true;
+          onPointerEnter={(e) => {
+            if (e.pointerType === 'mouse') hoverHoldRef.current = true;
           }}
-          onMouseLeave={() => {
-            hoverHoldRef.current = false;
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse') hoverHoldRef.current = false;
           }}
           style={{
             display: wallpaperActive ? 'none' : 'flex',
@@ -941,15 +1141,15 @@ export const App: React.FC = () => {
             borderRadius: isLightStageSurface ? 16 : 0,
             padding: isLightStageSurface ? '0 14px' : 0,
             background: isLightStageSurface
-              ? 'linear-gradient(180deg, rgba(46, 42, 52, 0.42) 0%, rgba(28, 25, 34, 0.34) 100%)'
+              ? 'linear-gradient(180deg, rgba(18, 17, 23, 0.84) 0%, rgba(12, 11, 16, 0.88) 100%)'
               : 'transparent',
-            backdropFilter: isLightStageSurface ? 'blur(28px) saturate(180%)' : 'none',
-            WebkitBackdropFilter: isLightStageSurface ? 'blur(28px) saturate(180%)' : 'none',
-            border: isLightStageSurface ? '1px solid rgba(255, 255, 255, 0.32)' : '1px solid transparent',
+            backdropFilter: isLightStageSurface ? 'blur(24px) saturate(150%)' : 'none',
+            WebkitBackdropFilter: isLightStageSurface ? 'blur(24px) saturate(150%)' : 'none',
+            border: isLightStageSurface ? '1px solid rgba(255, 255, 255, 0.20)' : '1px solid transparent',
             boxShadow: isLightStageSurface
-              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 10px 28px rgba(0, 0, 0, 0.14)'
+              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 10px 28px rgba(0, 0, 0, 0.28)'
               : 'none',
-            textShadow: isLightStageSurface ? '0 1px 6px rgba(0, 0, 0, 0.38)' : 'none',
+            textShadow: isLightStageSurface ? '0 1px 4px rgba(0, 0, 0, 0.45)' : 'none',
             transition:
               'opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), background 240ms ease, border-color 240ms ease, box-shadow 240ms ease, padding 240ms ease',
           }}
@@ -1270,11 +1470,11 @@ export const App: React.FC = () => {
 
         {/* Bottom Spatial Glass Playback Bar (auto-hidden in Windows Dynamic Wallpaper or Cinema Dock / Minimal Pill Stage) */}
         <footer
-          onMouseEnter={() => {
-            hoverHoldRef.current = true;
+          onPointerEnter={(e) => {
+            if (e.pointerType === 'mouse') hoverHoldRef.current = true;
           }}
-          onMouseLeave={() => {
-            hoverHoldRef.current = false;
+          onPointerLeave={(e) => {
+            if (e.pointerType === 'mouse') hoverHoldRef.current = false;
           }}
           style={{
             display: hideBottomPlayerBar ? 'none' : 'flex',
@@ -1507,7 +1707,7 @@ export const App: React.FC = () => {
       {/* Aurune Acoustic Engine v2 (AAE-2) Mastering Lab Modal */}
       <AcousticLabModal />
 
-      {/* Mod Framework v2 Floating Nav Page Launcher & Modal (zero footprint unless a nav.page Mod is enabled) */}
+      {/* Mod Framework v2 Floating Nav Page Launcher & Multi-Tab Modal (zero footprint unless a nav.page Mod is enabled) */}
       {!wallpaperActive && modSnapshot.navPages.length > 0 && !modNavModalOpen && (
         <button
           type="button"
@@ -1525,58 +1725,87 @@ export const App: React.FC = () => {
           }}
         >
           <Sparkles size={13} color="var(--mh-accent)" />
-          <span>{modSnapshot.navPages[0]?.title || 'Mod 扩展'}</span>
+          <span>
+            {modSnapshot.navPages.length > 1
+              ? `Mod 扩展 (${modSnapshot.navPages.length})`
+              : modSnapshot.navPages[0]?.title || 'Mod 扩展'}
+          </span>
         </button>
       )}
-      {modNavModalOpen && (
-        <div
-          data-testid="mod-nav-page-modal"
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 135,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 20,
-            background: 'rgba(6, 6, 8, 0.65)',
-            backdropFilter: 'blur(12px)',
-          }}
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setModNavModalOpen(false);
-          }}
-        >
+      {modNavModalOpen && modSnapshot.navPages.length > 0 && (() => {
+        const selectedNav =
+          modSnapshot.navPages.find((p) => p.modId === activeModNavId) ?? modSnapshot.navPages[0];
+        return (
           <div
-            className="mh-liquid-popover"
+            data-testid="mod-nav-page-modal"
             style={{
-              width: '100%',
-              maxWidth: 640,
-              maxHeight: '80vh',
-              overflowY: 'auto',
-              borderRadius: 22,
-              padding: 18,
+              position: 'fixed',
+              inset: 0,
+              zIndex: 135,
               display: 'flex',
-              flexDirection: 'column',
-              gap: 12,
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 20,
+              background: 'rgba(6, 6, 8, 0.65)',
+              backdropFilter: 'blur(12px)',
+            }}
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setModNavModalOpen(false);
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ fontSize: 15, fontWeight: 700, color: '#fffdf8' }}>
-                {modSnapshot.navPages[0]?.title || 'Mod 扩展页面'}
+            <div
+              className="mh-liquid-popover"
+              style={{
+                width: '100%',
+                maxWidth: 640,
+                maxHeight: '80vh',
+                overflow: 'hidden',
+                borderRadius: 22,
+                padding: 18,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+                <div style={{ fontSize: 15, fontWeight: 700, color: '#fffdf8' }}>
+                  {selectedNav?.title || 'Mod 扩展页面'}
+                </div>
+                <button
+                  type="button"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ padding: 4 }}
+                  onClick={() => setModNavModalOpen(false)}
+                >
+                  <X size={15} />
+                </button>
               </div>
-              <button
-                type="button"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: 4 }}
-                onClick={() => setModNavModalOpen(false)}
-              >
-                <X size={15} />
-              </button>
+              {modSnapshot.navPages.length > 1 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, flexShrink: 0 }}>
+                  {modSnapshot.navPages.map((pg) => {
+                    const isCur = pg.modId === selectedNav?.modId;
+                    return (
+                      <button
+                        key={`${pg.modId}:${pg.slotId}`}
+                        type="button"
+                        data-testid={`mod-nav-tab-${pg.modId}`}
+                        className={`mh-btn ${isCur ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ fontSize: 11.5, padding: '4px 11px', borderRadius: 999 }}
+                        onClick={() => setActiveModNavId(pg.modId)}
+                      >
+                        {pg.title || pg.modName}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
+                <ModSlotHost slot="nav.page" modIdFilter={selectedNav?.modId} />
+              </div>
             </div>
-            <ModSlotHost slot="nav.page" />
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Toast Notifications (Transparent Black-Gold Glass) */}
       <div
@@ -1596,7 +1825,7 @@ export const App: React.FC = () => {
         {toasts.map((t) => (
           <div
             key={t.id}
-            className="mh-liquid-surface"
+            className="mh-liquid-surface mh-toast-pill"
             onClick={() => dismissToast(t.id)}
             style={{
               position: 'relative',

@@ -2,6 +2,7 @@
 
 import { create } from 'zustand';
 import { isInstrumentalLyrics } from '../lyrics/instrumental';
+import { LiveBypassVocalAligner, alignLyricsWithAudioUrl } from '../lyrics/vocalOnsetAligner';
 import type {
   AcousticProfile,
   AiProposal,
@@ -17,6 +18,7 @@ import type {
   MacMenuBarLyricsMode,
   MasterFxPresetId,
   MeloModItem,
+  ModSourceTrackCandidate,
   NavidromeConnectionStatus,
   OnboardingGuideKey,
   ParsedLyrics,
@@ -50,15 +52,21 @@ import type {
   WallpaperRuntimeStatus,
 } from '@meloharbor/shared';
 import {
+  BUILTIN_LYRIC_LAYERS,
   BUILTIN_STAGE_MODE_IDS,
   DEFAULT_APP_SETTINGS,
   DEFAULT_MASTER_FX_SETTINGS,
+  STAGE_MODE_MANIFEST,
   analyzeTrackRhythmAndEmotion,
   buildMasterFxFromPreset,
   hasActiveMeloModCapability,
+  isAllowedModStreamUrl,
+  resolveLyricFontCss,
+  selectAutoStageForTrack,
 } from '@meloharbor/shared';
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
+import { computeLineTimingRev } from '../stage/core/lyricTokenEngine';
 import { SOUNDSCAPE_RECIPES } from '../audio/SoundscapeMixer';
 import {
   getStageModeEntry,
@@ -96,6 +104,10 @@ interface PlayerStoreState {
     adapter: string;
     isDiscrete: boolean;
     recommendedTier: AppSettings['visual']['qualityTier'];
+    gpuClass?: 'discrete' | 'integrated' | 'software';
+    isSoftwareRenderer?: boolean;
+    onBattery?: boolean;
+    hardwareAcceleration?: boolean;
   };
   capabilities: HostCapabilities;
   webPendingFolderCount: number;
@@ -176,6 +188,7 @@ interface PlayerStoreState {
   syncStatus: SyncStatus | null;
   meloMods: MeloModItem[];
   meloModSafeMode: boolean;
+  modImportedTracks: Array<{ modId?: string; playlistName: string; candidate: ModSourceTrackCandidate }>;
   currentTrackNotes: SongNote[];
   desktopLyricsOpen: boolean;
   desktopLyricsLocked: boolean;
@@ -266,6 +279,8 @@ interface PlayerStoreState {
   setAdaptiveCoverHex: (hex: string | null) => void;
   setLocalWeather: (weather: LocalWeatherInfo | null) => void;
   adjustTrackLyricOffset: (deltaMs: number) => Promise<void>;
+  getActiveOutputDeviceKey: () => string;
+  saveCalibratedDeviceLatencyMs: (latencyTrimMs: number) => Promise<void>;
   refreshTrackMoodTheme: (force?: boolean) => Promise<void>;
   setActiveVideoElementRef: (el: HTMLVideoElement | null) => void;
   pushToast: (message: string, tone?: ToastNotice['tone']) => void;
@@ -273,6 +288,7 @@ interface PlayerStoreState {
 
   // Settings & Visual
   updateVisualSettings: (patch: Partial<AppSettings['visual']>) => Promise<void>;
+  applyAutoStageForCurrentTrack: (options?: { silent?: boolean; onlyIfArchetypeChanged?: boolean }) => Promise<void>;
   updateAudioSettings: (patch: Partial<AppSettings['audio']>) => Promise<void>;
   updateDesktopSettings: (patch: Partial<AppSettings['desktop']>) => Promise<void>;
   pickBackgroundImage: () => Promise<void>;
@@ -356,6 +372,17 @@ interface PlayerStoreState {
   refreshNavidromeStatus: () => Promise<void>;
   refreshSyncStatus: () => Promise<void>;
   refreshMeloMods: () => Promise<void>;
+  playExternalModStream: (params: {
+    modId: string;
+    candidate: ModSourceTrackCandidate;
+    streamUrl: string;
+    goToStage?: boolean;
+  }) => Promise<boolean>;
+  importExternalModTracks: (
+    playlistName: string,
+    tracks: ModSourceTrackCandidate[],
+    modId?: string
+  ) => Promise<{ imported: number }>;
   runProviderDiagnostics: () => Promise<ProviderDiagnosticReport>;
   markOnboardingSeen: (key: OnboardingGuideKey) => Promise<void>;
   resetOnboardingGuides: () => Promise<void>;
@@ -417,6 +444,12 @@ let lastSmtcSyncedAt = 0;
 let currentPlayStartedAt = 0;
 let currentPlayedTrackId: string | null = null;
 let pendingPlayRequestSeq = 0;
+let pendingStepQueueItemId: string | null = null;
+const MAX_RECENT_AUTO_STAGE_KEYS = 48;
+const recentAutoStageKeys: string[] = [];
+let autoStageRotationNonce = 0;
+let lastAutoStageTrackId: string | null = null;
+let lastAutoStageArchetype: string | null = null;
 
 function computeDiscreteLyricState(
   lyrics: ParsedLyrics | null,
@@ -439,23 +472,113 @@ function computeDiscreteLyricState(
   };
 }
 
+function hasStudioVerbatimLyrics(lyrics: ParsedLyrics | null | undefined): boolean {
+  if (!lyrics || !Array.isArray(lyrics.lines) || lyrics.lines.length === 0) return false;
+  let nonEmpty = 0;
+  let verbatimLines = 0;
+  for (const line of lyrics.lines) {
+    if (!line.text || !line.text.trim()) continue;
+    nonEmpty++;
+    if (Array.isArray(line.words) && line.words.length >= 2) {
+      const first = line.words[0];
+      const last = line.words[line.words.length - 1];
+      if (last.endMs > first.startMs) verbatimLines++;
+    }
+  }
+  return nonEmpty > 0 && verbatimLines / nonEmpty >= 0.4;
+}
+
+function mergeVerbatimUpgrade(current: ParsedLyrics | null, upgraded: ParsedLyrics): ParsedLyrics {
+  if (!current || current.lines.length === 0) return upgraded;
+  // Preserve existing translations if upgraded lines lack them
+  const mergedLines = upgraded.lines.map((uLine) => {
+    if (uLine.translation) return uLine;
+    const matched = current.lines.find(
+      (c) => Math.abs(c.startMs - uLine.startMs) <= 1800 && c.translation
+    );
+    return matched?.translation ? { ...uLine, translation: matched.translation } : uLine;
+  });
+  return {
+    ...upgraded,
+    lines: mergedLines,
+  };
+}
+
 function getLyricLineAt(lyrics: ParsedLyrics | null, timeSec: number, offsetMs: number): {
   current: string;
   next: string;
   translation: string;
+  activeLine: ParsedLyrics['lines'][number] | null;
 } {
   if (!lyrics || lyrics.lines.length === 0) {
-    return { current: '', next: '', translation: '' };
+    return { current: '', next: '', translation: '', activeLine: null };
   }
   const { activeLyricIndex: idx } = computeDiscreteLyricState(lyrics, timeSec, offsetMs);
   if (idx < 0) {
-    return { current: '', next: lyrics.lines[0]?.text ?? '', translation: '' };
+    return { current: '', next: lyrics.lines[0]?.text ?? '', translation: '', activeLine: null };
   }
+  const activeLine = lyrics.lines[idx];
   return {
-    current: lyrics.lines[idx].text,
+    current: activeLine.text,
     next: lyrics.lines[idx + 1]?.text ?? '',
-    translation: lyrics.lines[idx].translation ?? '',
+    translation: activeLine.translation ?? '',
+    activeLine,
   };
+}
+
+function pushDesktopLyricAnchor(state: PlayerStoreState, audibleSec: number): void {
+  if (!state.desktopLyricsOpen || !state.currentTrack) return;
+  const totalOffset = state.settings.visual.lyricOffsetMs + state.trackLyricOffsetMs;
+  const instrumentalNow = isInstrumentalLyrics(state.lyrics);
+  const lrcLine = instrumentalNow
+    ? { current: '', next: '', translation: '', activeLine: null }
+    : getLyricLineAt(state.lyrics, audibleSec, totalOffset);
+  const effectiveAudibleMs = Math.max(0, audibleSec * 1000 - totalOffset - (state.lyrics?.offsetMs ?? 0));
+  window.meloharbor.broadcastDesktopLyrics({
+    text: lrcLine.current || state.currentTrack.title,
+    nextText: instrumentalNow ? state.currentTrack.artist : lrcLine.next,
+    translation: instrumentalNow ? '' : (state.settings.visual.showTranslation ? lrcLine.translation : ''),
+    title: state.currentTrack.title,
+    artist: state.currentTrack.artist,
+    playing: state.playing,
+    locked: state.desktopLyricsLocked,
+    fontSize: state.settings.desktop.desktopLyricsFontSize,
+    fontFamily: state.settings.visual.lyricFontFamily || 'system_sans',
+    fontCss: resolveLyricFontCss(
+      state.settings.visual.lyricFontFamily || 'system_sans',
+      state.settings.visual.customFonts
+    ),
+    lineStartMs: lrcLine.activeLine?.startMs,
+    lineEndMs: lrcLine.activeLine?.endMs,
+    words: lrcLine.activeLine?.words,
+    anchorAudibleMs: effectiveAudibleMs,
+    anchorEpochMs: Date.now(),
+    playbackRate: playbackClock.getPlaybackRate(),
+    timingRev: computeLineTimingRev(lrcLine.activeLine),
+  });
+}
+
+let activeVocalAlignAbort: AbortController | null = null;
+let activeVocalAlignTimer: ReturnType<typeof setTimeout> | null = null;
+let activeLiveBypassAligner: LiveBypassVocalAligner | null = null;
+
+function cancelPendingVocalAlignment(): void {
+  if (activeVocalAlignTimer !== null) {
+    clearTimeout(activeVocalAlignTimer);
+    activeVocalAlignTimer = null;
+  }
+  if (activeVocalAlignAbort) {
+    try {
+      activeVocalAlignAbort.abort();
+    } catch {
+      // ignore
+    }
+    activeVocalAlignAbort = null;
+  }
+  if (activeLiveBypassAligner) {
+    activeLiveBypassAligner.dispose();
+    activeLiveBypassAligner = null;
+  }
 }
 
 const PROVIDER_DISPLAY_LABEL: Record<string, string> = {
@@ -589,6 +712,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     adapter: 'Hardware GPU',
     isDiscrete: true,
     recommendedTier: 'ultra',
+    gpuClass: 'discrete',
+    isSoftwareRenderer: false,
+    onBattery: false,
+    hardwareAcceleration: true,
   },
   capabilities: {
     runtime: 'electron',
@@ -677,6 +804,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   syncStatus: null,
   meloMods: [],
   meloModSafeMode: false,
+  modImportedTracks: [],
   currentTrackNotes: [],
   desktopLyricsOpen: false,
   desktopLyricsLocked: true,
@@ -880,9 +1008,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const st = get();
     if (st.currentTrack) {
       const nextTrackOffset = Math.max(-15000, Math.min(15000, st.trackLyricOffsetMs + deltaMs));
+      const audibleSec = playbackClock.getAudibleTimeSec();
       const disc = computeDiscreteLyricState(
         st.lyrics,
-        playbackClock.getTimeSec(),
+        audibleSec,
         st.settings.visual.lyricOffsetMs + nextTrackOffset
       );
       set({
@@ -890,6 +1019,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         activeLyricIndex: disc.activeLyricIndex,
         isChorusActive: disc.isChorusActive,
       });
+      pushDesktopLyricAnchor(get(), audibleSec);
       try {
         await window.meloharbor.lyricsSaveTrackPrefs(st.currentTrack.trackId, {
           offsetMs: nextTrackOffset,
@@ -897,14 +1027,46 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       } catch {
         // non-fatal
       }
-      st.pushToast(
-        `《${st.currentTrack.title}》单曲歌词偏移：${nextTrackOffset >= 0 ? '+' : ''}${(nextTrackOffset / 1000).toFixed(1)}s`,
-        'info'
-      );
+      const label =
+        Math.abs(nextTrackOffset) >= 1000
+          ? `${nextTrackOffset >= 0 ? '+' : ''}${(nextTrackOffset / 1000).toFixed(2)}s`
+          : `${nextTrackOffset >= 0 ? '+' : ''}${nextTrackOffset}ms`;
+      st.pushToast(`《${st.currentTrack.title}》单曲歌词偏移：${label}`, 'info');
       return;
     }
     const nextGlobal = Math.max(-15000, Math.min(15000, st.settings.visual.lyricOffsetMs + deltaMs));
     await st.updateVisualSettings({ lyricOffsetMs: nextGlobal });
+    const label =
+      Math.abs(nextGlobal) >= 1000
+        ? `${nextGlobal >= 0 ? '+' : ''}${(nextGlobal / 1000).toFixed(2)}s`
+        : `${nextGlobal >= 0 ? '+' : ''}${nextGlobal}ms`;
+    st.pushToast(`全局歌词偏移：${label}`, 'info');
+  },
+
+  getActiveOutputDeviceKey: () => {
+    return audioEngine?.getActiveDeviceKey() || get().settings.audio.outputDeviceId || 'default';
+  },
+
+  saveCalibratedDeviceLatencyMs: async (latencyTrimMs) => {
+    const clamped = Math.max(-300, Math.min(600, Math.round(latencyTrimMs)));
+    const st = get();
+    const deviceKey = audioEngine?.getActiveDeviceKey() || st.settings.audio.outputDeviceId || 'default';
+    const nextMap = {
+      ...(st.settings.audio.deviceLatencyMap ?? {}),
+      [deviceKey]: clamped,
+    };
+    await st.updateAudioSettings({
+      outputLatencyTrimMs: clamped,
+      deviceLatencyMap: nextMap,
+    });
+    if (audioEngine) {
+      playbackClock.setOutputLatencySec(audioEngine.computeOutputLatencySec());
+    }
+    pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+    st.pushToast(
+      `已保存声画延迟校准（${clamped >= 0 ? '+' : ''}${clamped}ms · 设备：${deviceKey === 'default' ? '默认输出' : deviceKey}）`,
+      'success'
+    );
   },
 
   refreshTrackMoodTheme: async (force = false) => {
@@ -1019,6 +1181,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         visual: { ...settings.visual, qualityTier: boot.gpuInfo.recommendedTier },
       });
     }
+    // Always start a fresh app launch at 1.00x natural speed so an accidental speed-slider drag
+    // in a previous session NEVER traps users in permanent chipmunk/slow-mo playback!
+    if (Math.abs((settings.audio.playbackRate ?? 1) - 1) > 0.005) {
+      settings = await window.meloharbor.updateSettings({
+        audio: { ...settings.audio, playbackRate: 1 },
+      });
+    }
 
     // Sync foreground/background visibility with windowMinimized so WebGL2 3D rendering 100% suspends
     // in Android background (eliminating background audio stuttering!) and resumes immediately on return.
@@ -1047,13 +1216,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         return;
       }
       const totalOffset = st.settings.visual.lyricOffsetMs + st.trackLyricOffsetMs;
-      const next = computeDiscreteLyricState(st.lyrics, snap.positionSec, totalOffset);
+      const next = computeDiscreteLyricState(st.lyrics, snap.audiblePositionSec, totalOffset);
       if (next.activeLyricIndex !== st.activeLyricIndex || next.isChorusActive !== st.isChorusActive) {
         set({
           activeLyricIndex: next.activeLyricIndex,
           isChorusActive: next.isChorusActive,
         });
         audioEngine?.setChorusEnergy(next.isChorusActive ? 0.9 : 0.14);
+        pushDesktopLyricAnchor(get(), snap.audiblePositionSec);
       }
     });
 
@@ -1062,24 +1232,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         const state = get();
         set({ positionSec: pos, durationSec: dur });
 
-        // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays
+        // Broadcast to standalone Desktop Lyrics & Mini Capsule overlays using Acoustic Ear-Time
+        const audibleSec = playbackClock.getAudibleTimeSec();
         const totalOffset = state.settings.visual.lyricOffsetMs + state.trackLyricOffsetMs;
         const instrumentalNow = isInstrumentalLyrics(state.lyrics);
         const lrcLine = instrumentalNow
-          ? { current: '', next: '', translation: '' }
-          : getLyricLineAt(state.lyrics, pos, totalOffset);
+          ? { current: '', next: '', translation: '', activeLine: null }
+          : getLyricLineAt(state.lyrics, audibleSec, totalOffset);
         if (state.desktopLyricsOpen && state.currentTrack) {
-          window.meloharbor.broadcastDesktopLyrics({
-            text: lrcLine.current || state.currentTrack.title,
-            nextText: instrumentalNow ? state.currentTrack.artist : lrcLine.next,
-            translation: instrumentalNow ? '' : (state.settings.visual.showTranslation ? lrcLine.translation : ''),
-            title: state.currentTrack.title,
-            artist: state.currentTrack.artist,
-            playing: state.playing,
-            locked: state.desktopLyricsLocked,
-            fontSize: state.settings.desktop.desktopLyricsFontSize,
-            fontFamily: state.settings.visual.lyricFontFamily || 'system_sans',
-          });
+          pushDesktopLyricAnchor(state, audibleSec);
         }
         const miniPayload = state.currentTrack
           ? {
@@ -1222,52 +1383,172 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           set({ playing: false });
         }
       },
-      onGaplessAdvanced: async (nextTrack) => {
+      onGaplessAdvanced: async (nextTrack, handoffEpoch) => {
         const st = get();
         const matchingItem = st.queueItems.find((q) => q.trackId === nextTrack.trackId);
-        if (matchingItem) {
-          await window.meloharbor.queueSetCurrent(matchingItem.queueItemId);
-          const lrc = await window.meloharbor.lyricsLoadForTrack(nextTrack.trackId);
-          let trackWithCover = nextTrack;
-          if (!trackWithCover.coverCacheKey || /^https?:\/\//i.test(trackWithCover.coverCacheKey)) {
-            try {
-              const ensured = await window.meloharbor.libraryEnsureTrackCover(trackWithCover.trackId);
-              if (ensured?.coverCacheKey) trackWithCover = ensured;
-            } catch {
-              // Non-fatal fallback
+        if (!matchingItem) return;
+
+        // Immediately cancel any previous vocal-onset alignment, lock epoch, and clear old song's lyrics
+        // so Song A's lyrics NEVER linger or scramble during Song B's opening!
+        cancelPendingVocalAlignment();
+        const nextDurSec = nextTrack.durationMs > 0 ? nextTrack.durationMs / 1000 : 0;
+        const instantVerdict = analyzeTrackRhythmAndEmotion({
+          track: nextTrack,
+          lyrics: null,
+          acoustic: null,
+          beatGrid: null,
+          isChorus: false,
+          playing: true,
+        });
+        set({
+          playbackEpoch: handoffEpoch,
+          currentQueueItemId: matchingItem.queueItemId,
+          currentTrack: nextTrack,
+          lyrics: null,
+          translatingLyrics: false,
+          trackLyricOffsetMs: 0,
+          activeLyricIndex: -1,
+          isChorusActive: false,
+          positionSec: 0,
+          durationSec: nextDurSec,
+          currentRhythmVerdict: instantVerdict,
+          analyzingRhythmTrackId: null,
+        });
+        currentPlayedTrackId = nextTrack.trackId;
+        currentPlayStartedAt = Date.now();
+        void window.meloharbor.queueSetCurrent(matchingItem.queueItemId).catch(() => {});
+
+        const [lrc, lyricPrefs, acoustic, nextGrid, coverRes] = await Promise.all([
+          window.meloharbor.lyricsLoadForTrack(nextTrack.trackId).catch(() => null),
+          window.meloharbor.lyricsGetTrackPrefs(nextTrack.trackId).catch(() => null),
+          window.meloharbor.libraryGetAcousticProfile(nextTrack.trackId).catch(() => null),
+          window.meloharbor.analysisGetBeatGrid(nextTrack.trackId).catch(() => null),
+          (async () => {
+            let trackWithCover = nextTrack;
+            if (!trackWithCover.coverCacheKey || /^https?:\/\//i.test(trackWithCover.coverCacheKey)) {
+              try {
+                const ensured = await window.meloharbor.libraryEnsureTrackCover(trackWithCover.trackId);
+                if (ensured?.coverCacheKey) trackWithCover = ensured;
+              } catch {
+                // Non-fatal fallback
+              }
             }
-          }
-          const coverUrl = trackWithCover.coverCacheKey
-            ? await window.meloharbor.toLocalMediaUrl(trackWithCover.coverCacheKey)
-            : null;
-          const acoustic = await window.meloharbor.libraryGetAcousticProfile(nextTrack.trackId);
-          const nextGrid = await window.meloharbor.analysisGetBeatGrid(nextTrack.trackId).catch(() => null);
-          const nextVerdict = analyzeTrackRhythmAndEmotion({
-            track: trackWithCover,
-            lyrics: lrc,
-            acoustic,
-            beatGrid: nextGrid,
-            isChorus: false,
-            playing: true,
-          });
-          beatClockPublisher.setBeatGrid(nextGrid);
-          set({
-            currentQueueItemId: matchingItem.queueItemId,
-            currentTrack: trackWithCover,
-            currentCoverUrl: coverUrl,
-            currentAcoustic: acoustic,
-            currentBeatGrid: nextGrid,
-            currentRhythmVerdict: nextVerdict,
-            lyrics: lrc,
-            playbackEpoch: audioEngine?.getPlaybackEpoch() ?? st.playbackEpoch + 1,
-          });
-          currentPlayedTrackId = nextTrack.trackId;
-          currentPlayStartedAt = Date.now();
-          if (get().settings.visual.showTranslation && lrc && lrc.lines.length > 0) {
-            void get().translateCurrentTrackLyrics({ silent: true });
-          }
-          void preloadStandbyTrack();
+            const url = trackWithCover.coverCacheKey
+              ? await window.meloharbor.toLocalMediaUrl(trackWithCover.coverCacheKey)
+              : null;
+            return { coverUrl: url, trackWithCover };
+          })(),
+        ]);
+
+        // Strict epoch guard: if user manually switched tracks during gapless hydration, drop stale update!
+        if (get().playbackEpoch !== handoffEpoch) return;
+
+        const trackOffsetMs = lyricPrefs?.offsetMs ?? 0;
+        const livePos = playbackClock.getAudibleTimeSec();
+        const disc = computeDiscreteLyricState(
+          lrc,
+          livePos,
+          get().settings.visual.lyricOffsetMs + trackOffsetMs
+        );
+        const nextVerdict = analyzeTrackRhythmAndEmotion({
+          track: coverRes.trackWithCover,
+          lyrics: lrc,
+          acoustic,
+          beatGrid: nextGrid,
+          isChorus: disc.isChorusActive,
+          playing: true,
+        });
+        beatClockPublisher.setBeatGrid(nextGrid);
+        audioEngine?.applyReplayGain(acoustic);
+        audioEngine?.updateTrackMetadata(coverRes.trackWithCover, coverRes.coverUrl);
+        set({
+          currentTrack: coverRes.trackWithCover,
+          currentCoverUrl: coverRes.coverUrl,
+          currentAcoustic: acoustic,
+          currentBeatGrid: nextGrid,
+          currentRhythmVerdict: nextVerdict,
+          lyrics: lrc,
+          trackLyricOffsetMs: trackOffsetMs,
+          activeLyricIndex: disc.activeLyricIndex,
+          isChorusActive: disc.isChorusActive,
+        });
+        pushDesktopLyricAnchor(get(), livePos);
+        if (get().settings.visual.autoStageMatch) {
+          void get().applyAutoStageForCurrentTrack({ silent: true });
         }
+        if (get().settings.visual.showTranslation && lrc && lrc.lines.length > 0) {
+          void get().translateCurrentTrackLyrics({ silent: true });
+        }
+        // Cross-source verbatim complementation (KRC/YRC/QRC) + deferred 5ms acoustic fallback
+        const needsVerbatimUpgrade = !hasStudioVerbatimLyrics(lrc);
+        if (needsVerbatimUpgrade && window.meloharbor.lyricsUpgradeVerbatim) {
+          const targetTrackId = nextTrack.trackId;
+          void window.meloharbor
+            .lyricsUpgradeVerbatim(targetTrackId)
+            .then((upgraded) => {
+              if (!upgraded || !hasStudioVerbatimLyrics(upgraded)) return;
+              const latest = get();
+              if (latest.playbackEpoch !== handoffEpoch || latest.currentTrack?.trackId !== targetTrackId) {
+                return;
+              }
+              cancelPendingVocalAlignment();
+              const merged = mergeVerbatimUpgrade(latest.lyrics, upgraded);
+              const audibleNow = playbackClock.getAudibleTimeSec();
+              const nextDisc = computeDiscreteLyricState(
+                merged,
+                audibleNow,
+                latest.settings.visual.lyricOffsetMs + latest.trackLyricOffsetMs
+              );
+              set({
+                lyrics: merged,
+                activeLyricIndex: nextDisc.activeLyricIndex,
+                isChorusActive: nextDisc.isChorusActive,
+              });
+              pushDesktopLyricAnchor(get(), audibleNow);
+            })
+            .catch(() => {});
+        }
+        // Deferred & cancellable vocal-onset syllable alignment (runs 900ms after handoff so audio never stutters)
+        // Skip heavy full-file WebView decodeAudioData on Android to prevent 1-3s UI freezes on large FLACs!
+        const visualNow = get().settings.visual;
+        const cpuCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+        const skipHeavyDecode =
+          Boolean(get().capabilities.isAndroid) ||
+          (visualNow.qualityTier === 'still' && (Boolean(get().gpuInfo.isSoftwareRenderer) || cpuCores <= 2));
+        if (!skipHeavyDecode && needsVerbatimUpgrade && lrc && lrc.lines.length > 0) {
+          const targetTrackId = nextTrack.trackId;
+          const abortCtrl = new AbortController();
+          activeVocalAlignAbort = abortCtrl;
+          activeVocalAlignTimer = setTimeout(() => {
+            activeVocalAlignTimer = null;
+            if (abortCtrl.signal.aborted || get().playbackEpoch !== handoffEpoch) return;
+            if (hasStudioVerbatimLyrics(get().lyrics)) return;
+            void resolvePlayableUrl(nextTrack, handoffEpoch)
+              .then((resolvedStream) => {
+                if (!resolvedStream?.url || abortCtrl.signal.aborted || get().playbackEpoch !== handoffEpoch) return null;
+                return alignLyricsWithAudioUrl(resolvedStream.url, lrc, targetTrackId, abortCtrl.signal);
+              })
+              .then((aligned) => {
+                if (!aligned || abortCtrl.signal.aborted) return;
+                const latest = get();
+                if (latest.playbackEpoch !== handoffEpoch || latest.currentTrack?.trackId !== targetTrackId || !latest.lyrics) {
+                  return;
+                }
+                if (hasStudioVerbatimLyrics(latest.lyrics)) return;
+                const mergedLines = latest.lyrics.lines.map((curLine, idx) => {
+                  const al = aligned.lines[idx];
+                  if (al && al.text === curLine.text && al.words && al.words.length > 0 && (!curLine.words || curLine.words.length < 2)) {
+                    return { ...curLine, words: al.words };
+                  }
+                  return curLine;
+                });
+                set({ lyrics: { ...latest.lyrics, lines: mergedLines } });
+                pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+              })
+              .catch(() => {});
+          }, 900);
+        }
+        void preloadStandbyTrack();
       },
       onDecodeFallback: async (track, mediaErrorCode, epoch) => {
         if (epoch !== get().playbackEpoch) return null;
@@ -1431,6 +1712,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     if (updaterSt?.updatedFromVersion) {
       get().pushToast(`Aurune 已成功升级至 ${updaterSt.currentDisplayVersion}！`, 'success');
+    } else if (updaterSt?.error) {
+      get().pushToast(updaterSt.error, 'warn');
     }
 
     await Promise.all([
@@ -1706,6 +1989,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       get().pushToast('检测到显卡驱动重置，已无感重建沉浸舞台', 'info');
     });
 
+    window.meloharbor.onEvent('system:powerState', (raw) => {
+      const ev = raw as { onBattery?: boolean };
+      const nextBattery = Boolean(ev?.onBattery);
+      const prevBattery = Boolean(get().gpuInfo.onBattery);
+      set((s) => ({ gpuInfo: { ...s.gpuInfo, onBattery: nextBattery } }));
+      if (nextBattery !== prevBattery && get().settings.visual.autoQualityTier) {
+        get().pushToast(
+          nextBattery
+            ? '检测到笔记本电池供电，已自动启用轻薄本低功耗渲染'
+            : '已接入电源，画质档位自动恢复',
+          'info'
+        );
+      }
+    });
+
+    // Web / Chromium Battery Status API fallback for browser & PWA ultrabooks
+    if (
+      typeof navigator !== 'undefined' &&
+      typeof (navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean; addEventListener: (ev: string, fn: () => void) => void }> }).getBattery === 'function'
+    ) {
+      void (navigator as Navigator & { getBattery: () => Promise<{ charging: boolean; addEventListener: (ev: string, fn: () => void) => void }> })
+        .getBattery()
+        .then((bat) => {
+          const syncBat = () => {
+            const onBat = !bat.charging;
+            set((s) => (Boolean(s.gpuInfo.onBattery) === onBat ? s : { gpuInfo: { ...s.gpuInfo, onBattery: onBat } }));
+          };
+          syncBat();
+          bat.addEventListener('chargingchange', syncBat);
+        })
+        .catch(() => {});
+    }
+
     // Sprint 2 IPC events: beat grid updates & Hi-Fi MPV live playback clock
     window.meloharbor.onEvent('analysis:beatGridReady', (p) => {
       const grid = p as TrackBeatGrid;
@@ -1724,6 +2040,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           playing: st.playing,
         });
         set({ currentBeatGrid: grid, currentRhythmVerdict: upgradedVerdict });
+        if (st.settings.visual.autoStageMatch && Math.abs((st.currentRhythmVerdict?.bpmUsed ?? 96) - upgradedVerdict.bpmUsed) >= 12) {
+          void get().applyAutoStageForCurrentTrack({ silent: true, onlyIfArchetypeChanged: true });
+        }
       }
     });
 
@@ -1732,9 +2051,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     });
 
     window.meloharbor.onEvent('hifi:clock', (p) => {
-      const ev = p as { positionSec: number; durationSec: number; playing: boolean };
-      if (!get().settings.audio.hifi?.enabled) return;
-      playbackClock.update(ev.positionSec, ev.durationSec, ev.playing);
+      const ev = p as { positionSec: number; durationSec: number; playing: boolean; outputLatencySec?: number };
+      const st = get();
+      if (!st.settings.audio.hifi?.enabled) return;
+      const trimMs = audioEngine?.getActiveDeviceLatencyTrimMs() ?? (st.settings.audio.outputLatencyTrimMs ?? 0);
+      const outLatencySec = Math.max(0, (ev.outputLatencySec ?? 0.05) + trimMs / 1000);
+      playbackClock.update(ev.positionSec, ev.durationSec, ev.playing, false, {
+        outputLatencySec: outLatencySec,
+      });
       set({
         positionSec: ev.positionSec,
         durationSec: ev.durationSec,
@@ -1885,13 +2209,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const deletingCurrent = Boolean(curTrack && idSet.has(curTrack.trackId));
     await window.meloharbor.libraryDeleteTracks(unique);
     if (deletingCurrent) {
-      audioEngine?.pause();
+      cancelPendingVocalAlignment();
+      audioEngine?.pause(true);
+      playbackClock.reset();
       set({
         playing: false,
         currentTrack: null,
         currentCoverUrl: null,
         lyrics: null,
+        translatingLyrics: false,
+        trackLyricOffsetMs: 0,
         activeLyricIndex: -1,
+        isChorusActive: false,
         positionSec: 0,
         durationSec: 0,
       });
@@ -1936,11 +2265,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     await window.meloharbor.playlistDelete(playlistId);
     await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
     if (prevCurrentId && !get().currentTrack) {
-      audioEngine?.pause();
+      cancelPendingVocalAlignment();
+      audioEngine?.pause(true);
+      playbackClock.reset();
       set({
         playing: false,
         lyrics: null,
+        translatingLyrics: false,
+        trackLyricOffsetMs: 0,
         activeLyricIndex: -1,
+        isChorusActive: false,
         positionSec: 0,
         durationSec: 0,
       });
@@ -2048,12 +2382,109 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     pendingVisualPersist = nextVisual;
     pendingVisualSeq = seq;
     if (visualPersistTimer) clearTimeout(visualPersistTimer);
+    if (normalizedPatch.autoStageMatch === true && !cur.visual.autoStageMatch) {
+      queueMicrotask(() => {
+        void get().applyAutoStageForCurrentTrack({ silent: false });
+      });
+    }
     return new Promise<void>((resolve) => {
       visualPersistResolvers.push(resolve);
       visualPersistTimer = setTimeout(() => {
         flushPendingVisualPersist((updated) => set({ settings: updated }));
       }, SETTINGS_PERSIST_DEBOUNCE_MS);
     });
+  },
+
+  applyAutoStageForCurrentTrack: async (options) => {
+    const st = get();
+    const track = st.currentTrack;
+    if (!track) {
+      if (!options?.silent) {
+        get().pushToast('✨ 已开启自动搭配，开始播放歌曲后将自动匹配最契合的舞台与主题色', 'info');
+      }
+      return;
+    }
+    const verdict = st.currentRhythmVerdict;
+    const lyricsSample = (st.lyrics?.lines ?? [])
+      .slice(0, 12)
+      .map((l) => l.text)
+      .join(' ');
+    const curVis = st.settings.visual;
+    const previousStageKey =
+      curVis.stageArchitecture === 'layered_mix' && curVis.lyricLayerId
+        ? `layered:${curVis.lyricLayerId}`
+        : `preset:${curVis.startidePreset}`;
+    const isSameTrackRefinement = Boolean(options?.onlyIfArchetypeChanged && lastAutoStageTrackId === track.trackId);
+    const nextNonce = isSameTrackRefinement ? autoStageRotationNonce : autoStageRotationNonce + 1;
+    const matched = selectAutoStageForTrack({
+      trackId: track.trackId,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      lyricsSample,
+      bpm: verdict?.bpmUsed ?? st.currentBeatGrid?.bpm ?? st.currentAcoustic?.bpm,
+      energy: verdict?.energyUsed ?? st.currentAcoustic?.energy,
+      brightness: verdict?.brightnessUsed ?? st.currentAcoustic?.brightness,
+      vocalness: st.currentAcoustic?.vocalness,
+      moodTags: st.currentAcoustic?.moodTags,
+      emotionKind: verdict?.emotionKind,
+      emotionLabel: verdict?.emotionLabel ?? st.currentMoodTheme?.moodLabel,
+      previousPreset: curVis.startidePreset,
+      previousStageKey,
+      recentStageKeys: recentAutoStageKeys,
+      rotationNonce: nextNonce,
+      includeLayeredMix: true,
+      gpuClass: st.gpuInfo?.gpuClass,
+    });
+    if (isSameTrackRefinement && matched.archetype === lastAutoStageArchetype) {
+      return;
+    }
+    autoStageRotationNonce = nextNonce;
+    lastAutoStageTrackId = track.trackId;
+    lastAutoStageArchetype = matched.archetype;
+    if (matched.stageKey) {
+      const idx = recentAutoStageKeys.indexOf(matched.stageKey);
+      if (idx >= 0) recentAutoStageKeys.splice(idx, 1);
+      recentAutoStageKeys.push(matched.stageKey);
+      if (recentAutoStageKeys.length > MAX_RECENT_AUTO_STAGE_KEYS) {
+        recentAutoStageKeys.splice(0, recentAutoStageKeys.length - MAX_RECENT_AUTO_STAGE_KEYS);
+      }
+    }
+    const modeMeta = STAGE_MODE_MANIFEST.find((m) => m.id === matched.startidePreset);
+    const lyricLayerMeta = matched.lyricLayerId
+      ? BUILTIN_LYRIC_LAYERS.find((l) => l.id === matched.lyricLayerId)
+      : undefined;
+    const visualUpdate: Partial<VisualSettings> =
+      matched.stageArchitecture === 'layered_mix' && matched.backgroundLayerId && matched.lyricLayerId
+        ? {
+            scene: 'startide',
+            stageArchitecture: 'layered_mix',
+            backgroundLayerId: matched.backgroundLayerId,
+            lyricLayerId: matched.lyricLayerId,
+            startidePreset: matched.startidePreset,
+            themeAccent: matched.themeAccent,
+            aiThemeEnabled: false,
+            adaptiveCoverAccent: false,
+          }
+        : {
+            scene: 'startide',
+            stageArchitecture: 'preset',
+            startidePreset: matched.startidePreset,
+            themeAccent: matched.themeAccent,
+            aiThemeEnabled: false,
+            adaptiveCoverAccent: false,
+          };
+    await get().updateVisualSettings(visualUpdate);
+    if (!options?.silent) {
+      const pickedLabel =
+        matched.stageArchitecture === 'layered_mix'
+          ? lyricLayerMeta?.name || matched.lyricLayerId || modeMeta?.name || matched.startidePreset
+          : modeMeta?.name || matched.startidePreset;
+      get().pushToast(
+        `✨ 自动搭配已选定「${pickedLabel}」· ${matched.reasonLabel}`,
+        'info'
+      );
+    }
   },
 
   updateAudioSettings: async (patch) => {
@@ -2159,6 +2590,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   playTrackFromList: async (trackIds, startTrackId, origin = 'manual', goToStage = true) => {
     if (trackIds.length === 0) return;
+    const myRequestId = ++pendingPlayRequestSeq;
+    pendingStepQueueItemId = null;
     const st = get();
     const candidateTrack =
       st.tracks.find((t) => t.trackId === startTrackId) ??
@@ -2170,7 +2603,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // Phase 1 Zero-Corruption Pre-Flight: for online tracks, verify VIP/playability BEFORE
     // mutating queue, currentTrack, lyrics, cover, or active playback!
     if (candidateTrack && candidateTrack.source !== 'local') {
-      const myRequestId = ++pendingPlayRequestSeq;
       const vipFallbackModActive = hasActiveMeloModCapability(
         st.meloMods,
         st.meloModSafeMode,
@@ -2274,6 +2706,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     try {
       const snap = await window.meloharbor.queueSetTracks(trackIds, startTrackId, origin);
+      if (pendingPlayRequestSeq !== myRequestId) return;
       const prevQueueItemId = get().currentQueueItemId;
       const prevTrackId = get().currentTrack?.trackId ?? null;
       set({
@@ -2481,8 +2914,31 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     }
 
-    // Increment playbackEpoch immediately for strict anti-race protection
-    const myEpoch = curBeforeCommit.playbackEpoch + 1;
+    // Immediately cancel any previous song's deferred vocal alignment & allocate a single unified monotonic epoch!
+    cancelPendingVocalAlignment();
+    const useCrossfade = autoPlay && curBeforeCommit.playing && curBeforeCommit.settings.audio.crossfadeEnabled;
+    const estDurationSec = track.durationMs > 0 ? track.durationMs / 1000 : 0;
+    const myEpoch = audioEngine.beginTrackSwitch(
+      Math.max(curBeforeCommit.playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+      startSec,
+      estDurationSec,
+      useCrossfade
+    );
+
+    // Instant synchronous (<0.05ms) initial rhythm & emotion verdict so stage motion updates at t=0 with ZERO blocking!
+    const prePlayVerdict = analyzeTrackRhythmAndEmotion({
+      track,
+      lyrics: null,
+      acoustic: null,
+      beatGrid: null,
+      moodTheme: null,
+      isChorus: false,
+      playing: autoPlay,
+    });
+    beatClockPublisher.setBeatGrid(null);
+    audioEngine.setCurrentBeatGrid(null);
+
+    // Atomic state reset: clear outgoing song's lyrics, lyric index & offset immediately so old lyrics NEVER bleed!
     set((s) => {
       const nextMap = { ...s.playNextQueueIds };
       for (const [tid, qid] of Object.entries(nextMap)) {
@@ -2492,15 +2948,27 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         playbackEpoch: myEpoch,
         currentQueueItemId: queueItemId,
         currentTrack: track,
+        lyrics: null,
+        translatingLyrics: false,
+        trackLyricOffsetMs: 0,
+        activeLyricIndex: -1,
+        isChorusActive: false,
+        currentBeatGrid: null,
+        currentMoodTheme: null,
+        currentRhythmVerdict: prePlayVerdict,
+        analyzingRhythmTrackId: null,
         playNextQueueIds: nextMap,
         vipTrialPrompt: null,
         resolvingTrack: null,
         loopA: null,
         loopB: null,
         positionSec: startSec,
-        durationSec: track.durationMs / 1000,
+        durationSec: estDurationSec,
       };
     });
+
+    // Persist active queue pointer & fetch non-audio metadata/lyrics/cover/profile IN PARALLEL (NEVER blocks audio start!)
+    void window.meloharbor.queueSetCurrent(queueItemId).catch(() => {});
 
     const ensureCoverPromise = async (): Promise<{ coverUrl: string | null; trackWithCover: Track }> => {
       let targetTrack = track;
@@ -2521,155 +2989,260 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return { coverUrl: url, trackWithCover: targetTrack };
     };
 
-    // For online tracks with remote/missing cover, fetch cover in background so it NEVER delays playback!
-    const fastOnlineCoverDeferred =
-      track.source !== 'local' && (!track.coverCacheKey || /^https?:\/\//i.test(track.coverCacheKey));
+    // Start cover hydration immediately in parallel (updates UI + MediaSession as soon as ready)
+    let resolvedCoverUrl: string | null = null;
+    let effectiveTrack: Track = track;
+    void ensureCoverPromise().then((res) => {
+      if (get().playbackEpoch !== myEpoch) return;
+      resolvedCoverUrl = res.coverUrl;
+      effectiveTrack = res.trackWithCover;
+      set({ currentCoverUrl: res.coverUrl, currentTrack: res.trackWithCover });
+      audioEngine?.updateTrackMetadata(res.trackWithCover, res.coverUrl);
+    });
 
-    let deferredCoverUrl: string | null = null;
-    if (fastOnlineCoverDeferred) {
-      void ensureCoverPromise().then((res) => {
-        if (get().playbackEpoch === myEpoch) {
-          deferredCoverUrl = res.coverUrl;
-          if (res.coverUrl) {
-            set({ currentCoverUrl: res.coverUrl, currentTrack: res.trackWithCover });
+    // Start lyrics + track lyric prefs hydration immediately in parallel (strictly epoch-guarded!)
+    let hydratedLyrics: ParsedLyrics | null = null;
+    let resolvedAudioUrlForAlign: string | null = null;
+    const maybeScheduleVocalAlign = () => {
+      if (get().playbackEpoch !== myEpoch) return;
+      if (!hydratedLyrics || hydratedLyrics.lines.length === 0 || !resolvedAudioUrlForAlign) return;
+      if (hasStudioVerbatimLyrics(hydratedLyrics) || hasStudioVerbatimLyrics(get().lyrics)) return;
+      const visualNow = get().settings.visual;
+      const cpuCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+      const skipHeavyDecode =
+        Boolean(get().capabilities.isAndroid) ||
+        (visualNow.qualityTier === 'still' && (Boolean(get().gpuInfo.isSoftwareRenderer) || cpuCores <= 2));
+      if (skipHeavyDecode) return;
+
+      cancelPendingVocalAlignment();
+      const targetTrackId = track.trackId;
+      const targetUrl = resolvedAudioUrlForAlign;
+      const lyricsSnapshot = hydratedLyrics;
+      const abortCtrl = new AbortController();
+      activeVocalAlignAbort = abortCtrl;
+      // Defer heavy AudioContext decode by 900ms so <audio> buffers & starts with 0ms I/O/CPU contention!
+      activeVocalAlignTimer = setTimeout(() => {
+        activeVocalAlignTimer = null;
+        if (abortCtrl.signal.aborted || get().playbackEpoch !== myEpoch) return;
+        if (hasStudioVerbatimLyrics(get().lyrics)) return;
+        void alignLyricsWithAudioUrl(targetUrl, lyricsSnapshot, targetTrackId, abortCtrl.signal).then((aligned) => {
+          if (abortCtrl.signal.aborted) return;
+          const latest = get();
+          if (latest.playbackEpoch !== myEpoch || latest.currentTrack?.trackId !== targetTrackId || !latest.lyrics) {
+            return;
           }
-        }
-      });
-    }
+          if (hasStudioVerbatimLyrics(latest.lyrics)) return;
+          if (!aligned) {
+            // Web/Android CORS-blocked fallback: capture live 3-band vocal energies from AudioCraftEngine
+            if (audioEngine && !activeLiveBypassAligner) {
+              const liveEngine = audioEngine;
+              const sampler = new LiveBypassVocalAligner(
+                latest.lyrics,
+                () => playbackClock.getAudibleTimeSec() * 1000,
+                () => get().playing,
+                () => liveEngine.sampleVocalBandEnergies(),
+                (lineIdx, words) => {
+                  const cur = get();
+                  if (cur.playbackEpoch !== myEpoch || cur.currentTrack?.trackId !== targetTrackId || !cur.lyrics) {
+                    return;
+                  }
+                  const curLine = cur.lyrics.lines[lineIdx];
+                  if (!curLine || (curLine.words && curLine.words.length >= 2)) return;
+                  const nextLines = cur.lyrics.lines.slice();
+                  nextLines[lineIdx] = { ...curLine, words };
+                  set({ lyrics: { ...cur.lyrics, lines: nextLines } });
+                  pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+                }
+              );
+              activeLiveBypassAligner = sampler;
+              sampler.start();
+            }
+            return;
+          }
+          // Preserve any concurrently loaded translations while applying audio-aligned per-character `words`
+          const mergedLines = latest.lyrics.lines.map((curLine, idx) => {
+            const al = aligned.lines[idx];
+            if (al && al.text === curLine.text && al.words && al.words.length > 0 && (!curLine.words || curLine.words.length < 2)) {
+              return { ...curLine, words: al.words };
+            }
+            return curLine;
+          });
+          set({ lyrics: { ...latest.lyrics, lines: mergedLines } });
+          pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+        });
+      }, 900);
+    };
 
-    const [resolved, lyrics, acoustic, coverRes, lyricPrefs, cachedTheme, cachedBeatGrid] = await Promise.all([
-      preFlightResolved
-        ? Promise.resolve(preFlightResolved)
-        : resolvePlayableUrl(track, myEpoch, interactiveVipCheck ? { skipSilentFallback: true } : undefined),
-      window.meloharbor.lyricsLoadForTrack(track.trackId).then(async (loaded) => {
-        if (loaded && loaded.lines.length > 0) return loaded;
-        try {
-          const { resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
-          const modLrc = await resolveModLyricsFallback(track);
-          return modLrc ?? loaded;
-        } catch {
-          return loaded;
-        }
-      }),
-      window.meloharbor.libraryGetAcousticProfile(track.trackId),
-      fastOnlineCoverDeferred
-        ? Promise.resolve({ coverUrl: null as string | null, trackWithCover: track })
-        : ensureCoverPromise(),
+    const lyricsHydrationPromise = Promise.all([
+      window.meloharbor
+        .lyricsLoadForTrack(track.trackId)
+        .then(async (loaded) => {
+          if (loaded && loaded.lines.length > 0) return loaded;
+          if (get().playbackEpoch !== myEpoch) return loaded;
+          try {
+            const { resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
+            const modLrc = await resolveModLyricsFallback(track);
+            return modLrc ?? loaded;
+          } catch {
+            return loaded;
+          }
+        })
+        .catch(() => null),
       window.meloharbor.lyricsGetTrackPrefs(track.trackId).catch(() => null),
+    ]).then(([loadedLyrics, lyricPrefs]) => {
+      if (get().playbackEpoch !== myEpoch) return null;
+      hydratedLyrics = loadedLyrics;
+      const trackOffsetMs = lyricPrefs?.offsetMs ?? 0;
+      const livePosSec = playbackClock.getAudibleTimeSec();
+      const disc = computeDiscreteLyricState(
+        loadedLyrics,
+        livePosSec,
+        get().settings.visual.lyricOffsetMs + trackOffsetMs
+      );
+      set({
+        lyrics: loadedLyrics,
+        trackLyricOffsetMs: trackOffsetMs,
+        activeLyricIndex: disc.activeLyricIndex,
+        isChorusActive: disc.isChorusActive,
+      });
+      pushDesktopLyricAnchor(get(), livePosSec);
+      if (get().settings.visual.showTranslation && loadedLyrics && loadedLyrics.lines.length > 0) {
+        void get().translateCurrentTrackLyrics({ silent: true });
+      }
+      // Cross-source studio verbatim lyric complementation (KuGou KRC / NetEase YRC / QQ QRC)
+      if (!hasStudioVerbatimLyrics(loadedLyrics) && window.meloharbor.lyricsUpgradeVerbatim) {
+        const targetTrackId = track.trackId;
+        void window.meloharbor
+          .lyricsUpgradeVerbatim(targetTrackId)
+          .then((upgraded) => {
+            if (!upgraded || !hasStudioVerbatimLyrics(upgraded)) return;
+            const latest = get();
+            if (latest.playbackEpoch !== myEpoch || latest.currentTrack?.trackId !== targetTrackId) {
+              return;
+            }
+            cancelPendingVocalAlignment();
+            const merged = mergeVerbatimUpgrade(latest.lyrics, upgraded);
+            hydratedLyrics = merged;
+            const audibleNow = playbackClock.getAudibleTimeSec();
+            const nextDisc = computeDiscreteLyricState(
+              merged,
+              audibleNow,
+              latest.settings.visual.lyricOffsetMs + latest.trackLyricOffsetMs
+            );
+            set({
+              lyrics: merged,
+              activeLyricIndex: nextDisc.activeLyricIndex,
+              isChorusActive: nextDisc.isChorusActive,
+            });
+            pushDesktopLyricAnchor(get(), audibleNow);
+          })
+          .catch(() => {});
+      }
+      maybeScheduleVocalAlign();
+      return loadedLyrics;
+    });
+
+    // Start acoustic profile, cached beat grid & mood theme hydration in parallel (ZERO playback blocking!)
+    void Promise.all([
+      window.meloharbor.libraryGetAcousticProfile(track.trackId).catch(() => null),
       window.meloharbor.themeGetForTrack(track.trackId).catch(() => null),
       window.meloharbor.analysisGetBeatGrid(track.trackId).catch(() => null),
-    ]);
-    const coverUrl = coverRes.coverUrl;
-    const effectiveTrack = coverRes.trackWithCover;
+      lyricsHydrationPromise,
+    ]).then(([acoustic, cachedTheme, cachedBeatGrid, loadedLyrics]) => {
+      if (get().playbackEpoch !== myEpoch) return;
+      beatClockPublisher.setBeatGrid(cachedBeatGrid ?? null);
+      audioEngine?.setCurrentBeatGrid(cachedBeatGrid ?? null);
+      audioEngine?.applyReplayGain(acoustic ?? null);
 
-    // Anti-race playbackEpoch check: drop stale async resolution immediately!
-    if (get().playbackEpoch !== myEpoch) return false;
+      const refinedVerdict = analyzeTrackRhythmAndEmotion({
+        track: effectiveTrack,
+        lyrics: loadedLyrics ?? hydratedLyrics,
+        acoustic,
+        beatGrid: cachedBeatGrid ?? null,
+        moodTheme: cachedTheme ?? null,
+        isChorus: get().isChorusActive,
+        playing: get().playing,
+      });
+      set({
+        currentAcoustic: acoustic,
+        currentBeatGrid: cachedBeatGrid ?? null,
+        currentMoodTheme: cachedTheme ?? null,
+        currentRhythmVerdict: refinedVerdict,
+      });
 
-    if (!resolved.url) {
-      get().pushToast(resolved.reason || '该曲目当前不可播放', 'warn');
-      set({ playing: false });
-      return false;
-    }
-
-    beatClockPublisher.setBeatGrid(cachedBeatGrid ?? null);
-    audioEngine.setCurrentBeatGrid(cachedBeatGrid ?? null);
-
-    const trackOffsetMs = lyricPrefs?.offsetMs ?? 0;
-    const initialDiscrete = computeDiscreteLyricState(
-      lyrics,
-      startSec,
-      get().settings.visual.lyricOffsetMs + trackOffsetMs
-    );
-
-    const latestCoverUrl = coverUrl ?? deferredCoverUrl;
-    const curSettingsNow = get().settings;
-    const rhythmAdaptiveEnabled = curSettingsNow.visual.rhythmEmotionMotionEnabled !== false;
-
-    // Pre-Playback Rhythm & Emotion Analysis Stage:
-    // Analyze rhythm (BPM / beat grid / lyric cadence) & emotional profile BEFORE starting audio playback,
-    // then lock particle pace, dynamics & rhythm verdict immediately so the stage enters in sync with the song!
-    let effectiveBeatGrid: TrackBeatGrid | null = cachedBeatGrid ?? null;
-    if (rhythmAdaptiveEnabled) {
-      set({ analyzingRhythmTrackId: track.trackId });
-      if (!effectiveBeatGrid && track.source === 'local' && autoPlay) {
-        try {
-          const analysisPromise = window.meloharbor
-            .analysisRequestTrack(track.trackId, {
-              priority: 'on_screen',
-              playbackEpoch: myEpoch,
-            })
-            .catch(() => null);
-          const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500));
-          const analyzed = await Promise.race([analysisPromise, timeoutPromise]);
-          if (get().playbackEpoch !== myEpoch) return false;
-          if (analyzed) {
-            effectiveBeatGrid = analyzed;
-          }
-        } catch {
-          // non-fatal; falls back cleanly to lyric cadence + acoustic/metadata verdict
-        }
+      const visualNow = get().settings.visual;
+      const audioNow = get().settings.audio;
+      if (visualNow.autoStageMatch && autoPlay) {
+        void get().applyAutoStageForCurrentTrack({ silent: true });
       }
-    }
+      if (visualNow.aiThemeEnabled && !cachedTheme) {
+        void get().refreshTrackMoodTheme(false);
+      }
 
-    const prePlayVerdict = analyzeTrackRhythmAndEmotion({
-      track: effectiveTrack,
-      lyrics,
-      acoustic,
-      beatGrid: effectiveBeatGrid,
-      moodTheme: cachedTheme ?? null,
-      isChorus: initialDiscrete.isChorusActive,
-      playing: autoPlay,
+      // Non-blocking background beat-grid analysis (NEVER stalls audio start for 1500ms!)
+      const wantsBeatAnalysis =
+        !cachedBeatGrid &&
+        (visualNow.rhythmEmotionMotionEnabled !== false ||
+          visualNow.beatFxMode === 'auto_analyze' ||
+          audioNow.autoMixEnabled);
+      if (wantsBeatAnalysis) {
+        void window.meloharbor
+          .analysisRequestTrack(track.trackId, {
+            priority: 'on_screen',
+            playbackEpoch: myEpoch,
+          })
+          .then((analyzed) => {
+            if (!analyzed || get().playbackEpoch !== myEpoch) return;
+            beatClockPublisher.setBeatGrid(analyzed);
+            audioEngine?.setCurrentBeatGrid(analyzed);
+            const updatedVerdict = analyzeTrackRhythmAndEmotion({
+              track: effectiveTrack,
+              lyrics: get().lyrics,
+              acoustic,
+              beatGrid: analyzed,
+              moodTheme: get().currentMoodTheme,
+              isChorus: get().isChorusActive,
+              playing: get().playing,
+            });
+            set({ currentBeatGrid: analyzed, currentRhythmVerdict: updatedVerdict });
+          })
+          .catch(() => {});
+      }
     });
 
-    beatClockPublisher.setBeatGrid(effectiveBeatGrid);
-    audioEngine.setCurrentBeatGrid(effectiveBeatGrid);
-
-    set({
-      currentTrack: effectiveTrack,
-      lyrics,
-      trackLyricOffsetMs: trackOffsetMs,
-      activeLyricIndex: initialDiscrete.activeLyricIndex,
-      isChorusActive: initialDiscrete.isChorusActive,
-      currentMoodTheme: cachedTheme ?? null,
-      currentAcoustic: acoustic,
-      currentBeatGrid: effectiveBeatGrid,
-      currentRhythmVerdict: prePlayVerdict,
-      analyzingRhythmTrackId: null,
-      currentCoverUrl: latestCoverUrl,
-    });
-
-    // T2.1/T2.2: Request on-screen beat & key grid asynchronously if still pending
+    // Random stage mode per song when enabled (non-blocking)
+    const visualNowAtSwitch = get().settings.visual;
     if (
-      !effectiveBeatGrid &&
-      (curSettingsNow.visual.beatFxMode === 'auto_analyze' || curSettingsNow.audio.autoMixEnabled)
+      !visualNowAtSwitch.autoStageMatch &&
+      visualNowAtSwitch.randomModePerSong &&
+      autoPlay &&
+      curBeforeCommit.currentTrack &&
+      curBeforeCommit.currentTrack.trackId !== track.trackId
     ) {
-      void window.meloharbor
-        .analysisRequestTrack(track.trackId, {
-          priority: 'on_screen',
-          playbackEpoch: myEpoch,
-        })
-        .catch(() => {});
-    }
-
-    // E3: Random stage mode per song when enabled (skip on initial boot resume)
-    const visualNow = get().settings.visual;
-    if (visualNow.randomModePerSong && autoPlay && curBeforeCommit.currentTrack && curBeforeCommit.currentTrack.trackId !== track.trackId) {
-      const pool = BUILTIN_STAGE_MODE_IDS.filter((id) => id !== visualNow.startidePreset);
+      const pool = BUILTIN_STAGE_MODE_IDS.filter((id) => id !== visualNowAtSwitch.startidePreset);
       if (pool.length > 0) {
         const picked = pool[Math.floor(Math.random() * pool.length)];
         void get().updateVisualSettings({ startidePreset: picked });
       }
     }
 
-    // T1.4: Generate/hydrate AI dual-state mood theme asynchronously (never blocks playback!)
-    if (visualNow.aiThemeEnabled && !cachedTheme) {
-      void get().refreshTrackMoodTheme(false);
+    // FAST AUDIO CRITICAL PATH: ONLY resolve the playable URL (0ms if pre-flight already resolved, ~1ms for local!)
+    const resolved = preFlightResolved
+      ? preFlightResolved
+      : await resolvePlayableUrl(track, myEpoch, interactiveVipCheck ? { skipSilentFallback: true } : undefined);
+
+    // Anti-race playbackEpoch check: drop stale async resolution immediately!
+    if (get().playbackEpoch !== myEpoch) return false;
+
+    if (!resolved.url) {
+      audioEngine.pause(true);
+      get().pushToast(resolved.reason || '该曲目当前不可播放', 'warn');
+      set({ playing: false });
+      return false;
     }
 
-    // Bilingual lyric translation auto-enrichment (non-blocking, SQLite cached; handles pure foreign & mixed CN+foreign tracks)
-    if (visualNow.showTranslation && lyrics && lyrics.lines.length > 0) {
-      void get().translateCurrentTrackLyrics({ silent: true });
-    }
+    resolvedAudioUrlForAlign = resolved.url;
+    maybeScheduleVocalAlign();
 
     if (resolved.localRedirectTrack) {
       get().pushToast(
@@ -2682,14 +3255,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       get().pushToast(resolved.reason, 'success');
     }
 
-    await window.meloharbor.queueSetCurrent(queueItemId);
-    if (get().playbackEpoch !== myEpoch) return false;
-
     // Optional Hi-Fi WASAPI Exclusive Direct Path via external MPV
     const hifiCfg = get().settings.audio.hifi;
     if (hifiCfg?.enabled && get().hifiStatus?.available && autoPlay) {
-      audioEngine.pause();
+      audioEngine.pause(true);
       const hSt = await window.meloharbor.hifiLoadAndPlay(track.trackId, startSec);
+      if (get().playbackEpoch !== myEpoch) return false;
       set({ hifiStatus: hSt, playing: hSt.active });
       currentPlayedTrackId = track.trackId;
       currentPlayStartedAt = Date.now();
@@ -2701,27 +3272,32 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       url: resolved.url,
       startPositionSec: startSec,
       autoPlay,
-      acousticProfile: acoustic,
-      coverUrl,
-      useCrossfade: autoPlay && curBeforeCommit.playing && curBeforeCommit.settings.audio.crossfadeEnabled,
+      acousticProfile: get().currentAcoustic,
+      coverUrl: resolvedCoverUrl,
+      useCrossfade,
+      expectedEpoch: myEpoch,
     });
 
-    set({ playbackEpoch: engineEpoch });
+    // CRITICAL: NEVER rewind store.playbackEpoch to an older engineEpoch!
+    if (get().playbackEpoch !== myEpoch || engineEpoch !== myEpoch) return false;
     currentPlayedTrackId = track.trackId;
     currentPlayStartedAt = autoPlay ? Date.now() : 0;
 
-    // Pre-arm standby Deck B for true 0ms live-album Gapless or four-state AutoMix 2.0 transition
+    // Pre-arm standby Deck B for true 0ms manual Next Track & live-album Gapless / AutoMix transitions
     const idx = get().queueItems.findIndex((i) => i.queueItemId === queueItemId);
     const nextItem = idx >= 0 ? get().queueItems[idx + 1] : null;
     if (nextItem?.track?.source === 'local' && nextItem.track.filePath) {
-      const [nextUrl, nextProf, nextGrid] = await Promise.all([
+      void Promise.all([
         window.meloharbor.toLocalMediaUrl(nextItem.track.filePath),
-        window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId),
+        window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId).catch(() => null),
         window.meloharbor.analysisGetBeatGrid(nextItem.track.trackId).catch(() => null),
-      ]);
-      if (get().playbackEpoch === engineEpoch) {
-        audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextProf, nextGrid);
-      }
+      ])
+        .then(([nextUrl, nextProf, nextGrid]) => {
+          if (get().playbackEpoch === myEpoch) {
+            audioEngine?.preloadNextTrack(nextItem.track!, nextUrl, nextProf, nextGrid);
+          }
+        })
+        .catch(() => {});
     } else {
       audioEngine.preloadNextTrack(null, null, null, null);
     }
@@ -2788,12 +3364,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   stepTrack: async (delta) => {
     const st = get();
     if (st.queueItems.length === 0) return;
-    const idx = st.queueItems.findIndex((i) => i.queueItemId === st.currentQueueItemId);
+    const anchorId = pendingStepQueueItemId ?? st.currentQueueItemId;
+    const idx = st.queueItems.findIndex((i) => i.queueItemId === anchorId);
     const nextIdx =
       idx < 0
         ? 0
         : (idx + delta + st.queueItems.length) % st.queueItems.length;
-    await st.playQueueItem(st.queueItems[nextIdx].queueItemId, true, 0);
+    const targetQueueItemId = st.queueItems[nextIdx].queueItemId;
+    pendingStepQueueItemId = targetQueueItemId;
+    try {
+      await st.playQueueItem(targetQueueItemId, true, 0);
+    } finally {
+      if (pendingStepQueueItemId === targetQueueItemId) {
+        pendingStepQueueItemId = null;
+      }
+    }
   },
 
   seekTo: (sec) => {
@@ -2803,6 +3388,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       playbackClock.update(sec, st.durationSec, st.playing, true);
     } else {
       audioEngine?.seek(sec);
+      playbackClock.update(sec, st.durationSec, st.playing, true);
     }
     const disc = computeDiscreteLyricState(
       st.lyrics,
@@ -3236,14 +3822,24 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return;
     }
     const targetTrackId = track.trackId;
+    const targetEpoch = st.playbackEpoch;
     set({ translatingLyrics: true });
     try {
       const res = await window.meloharbor.lyricsTranslateTrack(targetTrackId, {
         force: options?.force,
       });
-      if (get().currentTrack?.trackId !== targetTrackId) return;
+      if (get().playbackEpoch !== targetEpoch || get().currentTrack?.trackId !== targetTrackId) return;
       if (res.translated && res.lyrics) {
-        set({ lyrics: res.lyrics });
+        // Preserve any real-audio vocal-onset `words` timestamps already aligned for this track
+        const latestLyrics = get().lyrics;
+        const mergedTranslatedLines = res.lyrics.lines.map((tLine, idx) => {
+          const existing = latestLyrics?.lines[idx];
+          if ((!tLine.words || tLine.words.length < 2) && existing && existing.text === tLine.text && existing.words && existing.words.length >= 2) {
+            return { ...tLine, words: existing.words };
+          }
+          return tLine;
+        });
+        set({ lyrics: { ...res.lyrics, lines: mergedTranslatedLines } });
         if (!options?.silent) {
           get().pushToast(res.message || '已加载中文歌词翻译', 'success');
         }
@@ -3255,7 +3851,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         get().pushToast('在线翻译请求失败，请检查网络连接', 'warn');
       }
     } finally {
-      if (get().currentTrack?.trackId === targetTrackId) {
+      if (get().playbackEpoch === targetEpoch && get().currentTrack?.trackId === targetTrackId) {
         set({ translatingLyrics: false });
       }
     }
@@ -3422,12 +4018,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     if (!res.safeMode) {
       for (const mod of res.mods) {
         if (!mod.enabled) continue;
-        // Feature-only external mods (e.g. vip_cross_source_fallback / lyric_pv_export) do not register as 3D stage presets!
+        // Only register genuine stage_theme Mods as dynamic 3D/cinema stage presets (never UI/Audio/Lyric v2 Mods!)
+        const cats = mod.manifest.categories ?? [];
         const isStageThemeMod =
-          mod.manifest.kind !== 'feature_mod' ||
-          Boolean(mod.manifest.capabilities?.includes('stage_theme'));
+          mod.manifest.schemaVersion === 2
+            ? cats.includes('stage_theme') || Boolean(mod.manifest.theme?.baseStageMode)
+            : mod.manifest.kind !== 'feature_mod' ||
+              Boolean(mod.manifest.capabilities?.includes('stage_theme'));
         if (!isStageThemeMod) continue;
-        const base = getStageModeEntry(mod.manifest.baseStageMode || 'nebula_vortex');
+        const baseModeId = mod.manifest.theme?.baseStageMode || mod.manifest.baseStageMode || 'nebula_vortex';
+        const base = getStageModeEntry(baseModeId);
+        const modTuning = mod.manifest.theme?.modeTuning ?? mod.manifest.modeTuning ?? {};
+        const modAccent = mod.manifest.theme?.accentColor ?? mod.manifest.accentColor;
         registerDynamicStageMode({
           meta: {
             ...base.meta,
@@ -3438,16 +4040,205 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             isNewInV15: true,
             defaultTuning: {
               ...base.meta.defaultTuning,
-              ...(mod.manifest.modeTuning ?? {}),
+              ...modTuning,
             },
           },
           component: base.component,
           basePresetId: base.meta.id,
-          accentOverride: mod.manifest.accentColor,
+          accentOverride: modAccent,
         });
       }
     }
     set({ meloMods: res.mods, meloModSafeMode: res.safeMode });
+  },
+
+  playExternalModStream: async ({ modId, candidate, streamUrl, goToStage = false }) => {
+    if (!audioEngine) {
+      get().pushToast('音频引擎尚未就绪，请稍后再试', 'warn');
+      return false;
+    }
+    const cleanUrl = (streamUrl || '').trim();
+    const matchedMod = get().meloMods.find((m) => m.id === modId && m.enabled);
+    const modPerms = matchedMod?.grantedPermissions ?? matchedMod?.manifest.permissions ?? [];
+    const streamCheck = isAllowedModStreamUrl(cleanUrl, modPerms, matchedMod?.manifest.localBridgePorts);
+    if (!streamCheck.allowed || !streamCheck.normalizedUrl) {
+      get().pushToast(
+        streamCheck.reason || '安全策略拦截：Mod 音源直链必须为合法 HTTPS 或经授权的本机回环代理地址',
+        'warn'
+      );
+      return false;
+    }
+    const safeStreamUrl = streamCheck.normalizedUrl;
+    const nowIso = new Date().toISOString();
+    const isLossless = Boolean(candidate.lossless);
+    const codecLabel = (candidate.codec || (isLossless ? 'FLAC' : 'STREAM')).toUpperCase();
+    const syntheticTrack: Track = {
+      trackId: `mod:${modId}:${candidate.id}`,
+      source: 'local',
+      nativeId: candidate.id,
+      filePath: null,
+      contentFingerprint: null,
+      dedupeKey: `mod:${modId}:${candidate.id}`,
+      title: (candidate.title || 'Mod 扩展曲目').trim(),
+      artist: (candidate.artist || 'Mod Source').trim(),
+      album: (candidate.album || `Mod · ${modId}`).trim(),
+      discNumber: 1,
+      trackNumber: 1,
+      durationMs: Math.max(0, Number(candidate.durationMs) || 0),
+      coverCacheKey: candidate.coverUrl || null,
+      lyricRef: null,
+      externalUrl: safeStreamUrl,
+      audioSpec: {
+        codec: codecLabel,
+        sampleRate: isLossless ? 44100 : 48000,
+        bitDepth: isLossless ? 16 : 16,
+        bitrate: isLossless ? 960000 : 320000,
+        channels: 2,
+        lossless: isLossless,
+      },
+      playability: 'playable',
+      isFavorite: false,
+      addedAt: nowIso,
+    };
+
+    cancelPendingVocalAlignment();
+    const estDurSec = syntheticTrack.durationMs / 1000;
+    const myEpoch = audioEngine.beginTrackSwitch(
+      Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+      0,
+      estDurSec,
+      false
+    );
+    const coverCheck = candidate.coverUrl
+      ? isAllowedModStreamUrl(candidate.coverUrl, modPerms, matchedMod?.manifest.localBridgePorts)
+      : { allowed: false };
+    const coverUrl = coverCheck.allowed && coverCheck.normalizedUrl ? coverCheck.normalizedUrl : null;
+    set({
+      playbackEpoch: myEpoch,
+      currentTrack: syntheticTrack,
+      currentCoverUrl: coverUrl,
+      lyrics: null,
+      translatingLyrics: false,
+      trackLyricOffsetMs: 0,
+      activeLyricIndex: -1,
+      isChorusActive: false,
+      positionSec: 0,
+      durationSec: estDurSec,
+      playing: true,
+      ...(goToStage ? { page: 'stage' as PageId } : {}),
+    });
+
+    // Resolve lyrics via active lyric-provider Mods asynchronously so 3D stage shows live lyrics too
+    void (async () => {
+      try {
+        const { resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
+        const modLrc = await resolveModLyricsFallback(syntheticTrack);
+        if (modLrc && get().playbackEpoch === myEpoch && get().currentTrack?.trackId === syntheticTrack.trackId) {
+          const disc = computeDiscreteLyricState(
+            modLrc,
+            playbackClock.getTimeSec(),
+            get().settings.visual.lyricOffsetMs
+          );
+          set({
+            lyrics: modLrc,
+            activeLyricIndex: disc.activeLyricIndex,
+            isChorusActive: disc.isChorusActive,
+          });
+        }
+      } catch {
+        // non-fatal
+      }
+    })();
+
+    try {
+      const engineEpoch = await audioEngine.loadAndPlay({
+        track: syntheticTrack,
+        url: safeStreamUrl,
+        startPositionSec: 0,
+        autoPlay: true,
+        acousticProfile: null,
+        coverUrl,
+        useCrossfade: false,
+        expectedEpoch: myEpoch,
+      });
+      if (get().playbackEpoch !== myEpoch || engineEpoch !== myEpoch) return false;
+      get().pushToast(`正在播放 Mod 音源《${syntheticTrack.title}》`, 'success');
+      return true;
+    } catch (err) {
+      if (get().playbackEpoch !== myEpoch) return false;
+      set({ playing: false });
+      get().pushToast(
+        `Mod 音源播放失败：${err instanceof Error ? err.message : String(err)}`,
+        'warn'
+      );
+      return false;
+    }
+  },
+
+  importExternalModTracks: async (playlistName, tracks, modId) => {
+    const cleanName = (playlistName || 'Mod 导入歌单').trim().slice(0, 64);
+    const list = Array.isArray(tracks) ? tracks.slice(0, 200) : [];
+    if (list.length === 0) return { imported: 0 };
+
+    // 1. Match candidates against existing library tracks & add matched IDs to a real user playlist
+    const libTracks = get().tracks;
+    const norm = (s?: string) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const matchedIds: string[] = [];
+    const stagedExternal: Array<{ modId?: string; playlistName: string; candidate: ModSourceTrackCandidate }> = [];
+
+    for (const item of list) {
+      if (!item || !item.title) continue;
+      const tNorm = norm(item.title);
+      const aNorm = norm(item.artist);
+      const hit = libTracks.find(
+        (lt) =>
+          norm(lt.title) === tNorm && (!aNorm || norm(lt.artist).includes(aNorm) || aNorm.includes(norm(lt.artist)))
+      );
+      if (hit) {
+        if (!matchedIds.includes(hit.trackId)) matchedIds.push(hit.trackId);
+      } else {
+        stagedExternal.push({ modId, playlistName: cleanName, candidate: item });
+      }
+    }
+
+    if (matchedIds.length > 0 && window.meloharbor?.playlistCreate && window.meloharbor?.playlistAddTracks) {
+      try {
+        const existingPl = get().playlists.find((p) => p.name === cleanName);
+        const pl = existingPl ?? (await window.meloharbor.playlistCreate(cleanName));
+        if (pl?.playlistId) {
+          await window.meloharbor.playlistAddTracks(pl.playlistId, matchedIds);
+          await get().refreshLibrary();
+        }
+      } catch {
+        // non-fatal
+      }
+    }
+
+    if (stagedExternal.length > 0) {
+      set((s) => {
+        const seen = new Set(s.modImportedTracks.map((x) => `${x.playlistName}::${x.candidate.id}`));
+        const next = [...s.modImportedTracks];
+        for (const entry of stagedExternal) {
+          const key = `${entry.playlistName}::${entry.candidate.id}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            next.unshift(entry);
+          }
+        }
+        return { modImportedTracks: next.slice(0, 200) };
+      });
+    }
+
+    const totalImported = matchedIds.length + stagedExternal.length;
+    if (totalImported > 0) {
+      get().pushToast(
+        matchedIds.length > 0
+          ? `已导入 ${totalImported} 首曲目至歌单「${cleanName}」（${matchedIds.length} 首已关联曲库）`
+          : `已暂存 ${totalImported} 首 Mod 外部曲目至「${cleanName}」，可在扩展数据源面板点击播放`,
+        'success'
+      );
+    }
+    return { imported: totalImported };
   },
 
   runProviderDiagnostics: async () => {

@@ -34,6 +34,43 @@ function sha256FileSync(filePath) {
 }
 
 /**
+ * Computes a deterministic SHA-256 fingerprint of the Electron desktop host bundles (`main.cjs` + `preload.cjs`).
+ * Unlike `app.asar` (whose hash changes on every version bump solely due to `package.json`), this hash stays
+ * stable whenever only renderer / core-service changed — enabling true cross-version incremental delta patches
+ * while still forcing a full package upgrade whenever main/preload IPC or native host code changed!
+ */
+export function computeDesktopCodeSha256(mainCjsPath, preloadCjsPath) {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(mainCjsPath));
+  hash.update('\n--AURUNE-PRELOAD-BOUNDARY--\n');
+  hash.update(fs.readFileSync(preloadCjsPath));
+  return hash.digest('hex').toUpperCase();
+}
+
+/**
+ * Writes `resources/renderer/app-patch-version.json` (or `Contents/Resources/renderer/app-patch-version.json` on macOS)
+ * into an unpacked build so incremental `app_patch` updates seamlessly advance the runtime version
+ * without ever modifying integrity-pinned `app.asar` — AND stays inside `resources/renderer/` so ALL legacy
+ * v2.2.0~v2.6.0 clients pass `isSafePatchRelativePath` with 100% forward compatibility!
+ */
+export function writeAppPatchVersionFile(unpackedDir, meta) {
+  const isMac = meta.platform === 'darwin' || unpackedDir.endsWith('.app');
+  const outPath = isMac
+    ? path.join(unpackedDir, 'Contents', 'Resources', 'renderer', 'app-patch-version.json')
+    : path.join(unpackedDir, 'resources', 'renderer', 'app-patch-version.json');
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const payload = {
+    schemaVersion: 1,
+    version: String(meta.version || '').trim(),
+    displayVersion: String(meta.displayVersion || meta.version || '').trim(),
+    electronVersion: String(meta.electronVersion || '').trim(),
+    ...(meta.desktopCodeSha256 ? { desktopCodeSha256: String(meta.desktopCodeSha256).trim().toUpperCase() } : {}),
+  };
+  fs.writeFileSync(outPath, `${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  return outPath;
+}
+
+/**
  * Collects all whitelisted app-layer files under `unpackedDir` (or `Aurune.app` when `platform === 'darwin'`)
  * along with exact byte sizes, SHA-256 digests, `asarSha256`, and (Windows-only) `koffiSha256`.
  * Strictly excludes `*.map` debug files and never hot-swaps `app.asar`.
@@ -94,11 +131,28 @@ export function collectAppPatchEntries(unpackedDir, options = {}) {
     : path.join(unpackedDir, 'resources', 'app.asar');
   const asarSha256 = fs.existsSync(asarPath) ? sha256FileSync(asarPath) : undefined;
 
+  let desktopCodeSha256;
+  const patchVerPath = isMac
+    ? path.join(unpackedDir, 'Contents', 'Resources', 'renderer', 'app-patch-version.json')
+    : path.join(unpackedDir, 'resources', 'renderer', 'app-patch-version.json');
+  if (fs.existsSync(patchVerPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(patchVerPath, 'utf8'));
+      const candidate = String(parsed?.desktopCodeSha256 || '').trim().toUpperCase();
+      if (/^[A-F0-9]{64}$/.test(candidate)) {
+        desktopCodeSha256 = candidate;
+      }
+    } catch {
+      // Ignore malformed optional metadata
+    }
+  }
+
   return {
     platform,
     files: entries,
     koffiSha256,
     asarSha256,
+    ...(desktopCodeSha256 ? { desktopCodeSha256 } : {}),
     managedDirs: [...managedList],
   };
 }

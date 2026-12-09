@@ -33,6 +33,7 @@ import type {
   BeatFxMode,
   EqPresetId,
   InstallFlavor,
+  LyricLayerCategory,
   ModInspectResult,
   QualityTier,
   SceneId,
@@ -41,6 +42,11 @@ import type {
 import {
   ANDROID_APP_VERSION,
   AURUNE_MOD_CATEGORY_LABELS,
+  BUILTIN_BACKGROUND_LAYERS,
+  formatGpuClassLabel,
+  BUILTIN_LYRIC_LAYERS,
+  LYRIC_LAYER_CATEGORIES,
+  STAGE_LAYER_COMBINATION_COUNT,
   buildMasterFxFromPreset,
   DEFAULT_APP_SETTINGS,
   DEFAULT_MASTER_FX_SETTINGS,
@@ -48,8 +54,10 @@ import {
   APP_VERSION,
   EQ_FREQUENCIES,
   EQ_PRESETS,
+  getLyricLayersByCategory,
   hasActiveMeloModCapability,
   LYRIC_FONT_CATALOG,
+  LYRIC_FONT_CATEGORIES,
   MASTER_FX_PRESETS,
   MELO_MOD_CAPABILITY_LABELS,
   STREAM_QUALITY_OPTIONS,
@@ -63,6 +71,12 @@ import { ModSlotHost } from '../mods/ModSlotHost';
 import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 import { canInstallPwa, subscribePwaState, triggerPwaInstall } from '../bridge/initBridge';
+import {
+  formatFontSizeLabel,
+  importCustomFontFile,
+  MAX_CUSTOM_FONT_COUNT,
+  removeCustomFontBinary,
+} from '../utils/customFontLoader';
 
 const FLAVOR_BADGE: Record<InstallFlavor, string> = {
   nsis: 'NSIS 安装版',
@@ -137,6 +151,7 @@ export const ScenePanel: React.FC = () => {
   const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
   const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
   const settings = usePlayerStore((s) => s.settings);
+  const gpuInfo = usePlayerStore((s) => s.gpuInfo);
   const capabilities = usePlayerStore((s) => s.capabilities);
   const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
   const webSetGatewayUrl = usePlayerStore((s) => s.webSetGatewayUrl);
@@ -206,6 +221,10 @@ export const ScenePanel: React.FC = () => {
   const skipAvailableUpdate = usePlayerStore((s) => s.skipAvailableUpdate);
   const updateUpdaterSettings = usePlayerStore((s) => s.updateUpdaterSettings);
   const setUpdateModalOpen = usePlayerStore((s) => s.setUpdateModalOpen);
+  const [panelLayeredCat, setPanelLayeredCat] = useState<LyricLayerCategory | 'all'>('all');
+  const [fontCategory, setFontCategory] = useState<'all' | 'custom' | 'handwriting' | 'serif' | 'sans' | 'display' | 'mono'>('all');
+  const customFontInputRef = useRef<HTMLInputElement | null>(null);
+  const [importingFont, setImportingFont] = useState(false);
 
   const [tab, setTab] = useState<PanelTab>('visual');
   const modSnapshot = useModRuntimeSnapshot();
@@ -490,7 +509,7 @@ export const ScenePanel: React.FC = () => {
               className={tab === 'system' ? 'is-active' : ''}
               onClick={() => setTab('system')}
             >
-              <Monitor size={15} /> 桌面与 AI
+              <Monitor size={15} /> {capabilities.isAndroid ? '系统与 AI' : '桌面与 AI'}
             </button>
             </div>
 
@@ -608,38 +627,299 @@ export const ScenePanel: React.FC = () => {
               </div>
 
               <div>
-                <div className="mh-scene-group-title">歌词字体</div>
-                <div className="mh-scene-group-desc">实时切换 3D 舞台、全景歌词与桌面悬浮歌词的显示字体</div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
-                  {LYRIC_FONT_CATALOG.map((f) => {
-                    const active = (visual.lyricFontFamily || 'system_sans') === f.id;
-                    return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        data-testid={`lyric-font-${f.id}`}
-                        className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
+                {(() => {
+                  const customFonts = visual.customFonts ?? [];
+                  const handleImportCustomFonts = async (files: FileList | null) => {
+                    if (!files || files.length === 0) return;
+                    const existing = usePlayerStore.getState().settings.visual.customFonts ?? [];
+                    const remainingSlots = Math.max(0, MAX_CUSTOM_FONT_COUNT - existing.length);
+                    if (remainingSlots <= 0) {
+                      pushToast(`最多支持导入 ${MAX_CUSTOM_FONT_COUNT} 款自定义字体，请先删除旧字体`, 'warn');
+                      return;
+                    }
+                    setImportingFont(true);
+                    const importedList = [...existing];
+                    let addedCount = 0;
+                    let latestId: (typeof existing)[number]['id'] | null = null;
+                    let lastError = '';
+                    try {
+                      const batch = Array.from(files).slice(0, remainingSlots);
+                      for (const file of batch) {
+                        try {
+                          const entry = await importCustomFontFile(file);
+                          importedList.unshift(entry);
+                          latestId = entry.id;
+                          addedCount += 1;
+                        } catch (err) {
+                          lastError = err instanceof Error ? err.message : '字体文件导入失败';
+                        }
+                      }
+                      if (addedCount > 0 && latestId) {
+                        await updateVisualSettings({
+                          customFonts: importedList,
+                          lyricFontFamily: latestId,
+                        });
+                        setFontCategory('custom');
+                        pushToast(
+                          addedCount === 1
+                            ? `已导入并应用自定义字体：${importedList[0].name}`
+                            : `已成功导入 ${addedCount} 款自定义字体并自动启用`,
+                          'success'
+                        );
+                      } else if (lastError) {
+                        pushToast(lastError, 'warn');
+                      }
+                    } finally {
+                      setImportingFont(false);
+                    }
+                  };
+
+                  const handleRemoveCustomFont = async (fontId: string, fontName: string) => {
+                    await removeCustomFontBinary(fontId);
+                    const curVisual = usePlayerStore.getState().settings.visual;
+                    const nextCustom = (curVisual.customFonts ?? []).filter((cf) => cf.id !== fontId);
+                    await updateVisualSettings({
+                      customFonts: nextCustom,
+                      ...(curVisual.lyricFontFamily === fontId ? { lyricFontFamily: 'system_sans' } : {}),
+                    });
+                    pushToast(`已移除自定义字体：${fontName}`, 'info');
+                  };
+
+                  return (
+                    <>
+                      <div
                         style={{
-                          flexDirection: 'column',
-                          alignItems: 'flex-start',
-                          gap: 2,
-                          padding: '8px 11px',
-                        }}
-                        onClick={() => {
-                          void updateVisualSettings({ lyricFontFamily: f.id });
-                          pushToast(`已切换歌词字体：${f.name}`, 'info');
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                          marginBottom: 4,
                         }}
                       >
-                        <span style={{ fontSize: 13.5, fontFamily: f.cssFamily, fontWeight: 600, color: '#fffdf8' }}>
-                          {f.name}
-                        </span>
-                        <span style={{ fontSize: 10.5, fontFamily: f.cssFamily, color: 'var(--mh-mist)' }}>
-                          {f.sample} · Abc
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                        <div className="mh-scene-group-title" style={{ marginBottom: 0 }}>
+                          歌词字体（{LYRIC_FONT_CATALOG.length + customFonts.length} 款 · 含手写书法 & 本地导入）
+                        </div>
+                        <button
+                          type="button"
+                          data-testid="lyric-font-import-btn"
+                          className="mh-btn mh-btn-active"
+                          disabled={importingFont}
+                          style={{ padding: '4px 10px', fontSize: 11.5, gap: 5, flexShrink: 0 }}
+                          onClick={() => customFontInputRef.current?.click()}
+                          title="支持导入电脑中的 .ttf / .otf / .woff / .woff2 字体文件，立即同步全部 3D 舞台与桌面歌词"
+                        >
+                          {importingFont ? <Loader2 size={12} className="mh-spin" /> : <Upload size={12} />}
+                          {importingFont ? '导入中...' : '+ 导入字体'}
+                        </button>
+                        <input
+                          ref={customFontInputRef}
+                          data-testid="lyric-font-file-input"
+                          type="file"
+                          accept=".ttf,.otf,.woff,.woff2,font/ttf,font/otf,font/woff,font/woff2"
+                          multiple
+                          style={{ display: 'none' }}
+                          onChange={(e) => {
+                            void handleImportCustomFonts(e.target.files);
+                            e.target.value = '';
+                          }}
+                        />
+                      </div>
+                      <div className="mh-scene-group-desc">
+                        实时切换 3D 舞台、全景歌词与桌面悬浮歌词字体；支持导入本地 .ttf / .otf / .woff / .woff2 字体文件
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+                        <button
+                          type="button"
+                          data-testid="lyric-font-cat-all"
+                          className={`mh-btn ${fontCategory === 'all' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{ padding: '4px 10px', fontSize: 11 }}
+                          onClick={() => setFontCategory('all')}
+                        >
+                          全部 ({LYRIC_FONT_CATALOG.length + customFonts.length})
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="lyric-font-cat-custom"
+                          className={`mh-btn ${fontCategory === 'custom' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{ padding: '4px 10px', fontSize: 11 }}
+                          onClick={() => setFontCategory('custom')}
+                        >
+                          自定义 ({customFonts.length})
+                        </button>
+                        {LYRIC_FONT_CATEGORIES.filter((c) => c.id !== 'all').map((cat) => {
+                          const count = LYRIC_FONT_CATALOG.filter((f) => f.category === cat.id).length;
+                          const activeCat = fontCategory === cat.id;
+                          return (
+                            <button
+                              key={cat.id}
+                              type="button"
+                              data-testid={`lyric-font-cat-${cat.id}`}
+                              className={`mh-btn ${activeCat ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                              style={{ padding: '4px 10px', fontSize: 11 }}
+                              onClick={() => setFontCategory(cat.id)}
+                            >
+                              {cat.label} ({count})
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div
+                        style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(3, 1fr)',
+                          gap: 8,
+                          maxHeight: 270,
+                          overflowY: 'auto',
+                          paddingRight: 4,
+                        }}
+                      >
+                        {(fontCategory === 'all' || fontCategory === 'custom') &&
+                          customFonts.map((cf) => {
+                            const active = (visual.lyricFontFamily || 'system_sans') === cf.id;
+                            return (
+                              <div
+                                key={cf.id}
+                                role="button"
+                                tabIndex={0}
+                                data-testid={`lyric-font-${cf.id}`}
+                                className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
+                                style={{
+                                  position: 'relative',
+                                  flexDirection: 'column',
+                                  alignItems: 'flex-start',
+                                  gap: 2,
+                                  padding: '8px 26px 8px 11px',
+                                  cursor: 'pointer',
+                                  textAlign: 'left',
+                                }}
+                                onClick={() => {
+                                  void updateVisualSettings({ lyricFontFamily: cf.id });
+                                  pushToast(`已切换自定义字体：${cf.name}`, 'info');
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    void updateVisualSettings({ lyricFontFamily: cf.id });
+                                    pushToast(`已切换自定义字体：${cf.name}`, 'info');
+                                  }
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    fontSize: 13.5,
+                                    fontFamily: cf.cssFamily,
+                                    fontWeight: 600,
+                                    color: '#fffdf8',
+                                    maxWidth: '100%',
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                  title={cf.name}
+                                >
+                                  {cf.name}
+                                </span>
+                                <span
+                                  style={{
+                                    fontSize: 10.5,
+                                    fontFamily: cf.cssFamily,
+                                    color: 'var(--mh-accent-soft)',
+                                  }}
+                                >
+                                  本地 · {(cf.format || 'font').toUpperCase()} · {formatFontSizeLabel(cf.sizeBytes)}
+                                </span>
+                                <button
+                                  type="button"
+                                  data-testid={`lyric-font-remove-${cf.id}`}
+                                  title={`移除自定义字体「${cf.name}」`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleRemoveCustomFont(cf.id, cf.name);
+                                  }}
+                                  style={{
+                                    position: 'absolute',
+                                    top: 6,
+                                    right: 6,
+                                    width: 18,
+                                    height: 18,
+                                    borderRadius: '50%',
+                                    border: 'none',
+                                    background: 'rgba(255,255,255,0.08)',
+                                    color: 'rgba(255,255,255,0.72)',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    cursor: 'pointer',
+                                    padding: 0,
+                                  }}
+                                >
+                                  <X size={11} />
+                                </button>
+                              </div>
+                            );
+                          })}
+
+                        {fontCategory === 'custom' && customFonts.length === 0 && (
+                          <button
+                            type="button"
+                            data-testid="lyric-font-custom-empty-import"
+                            className="mh-btn mh-btn-ghost"
+                            onClick={() => customFontInputRef.current?.click()}
+                            style={{
+                              gridColumn: '1 / -1',
+                              flexDirection: 'column',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              gap: 6,
+                              padding: '22px 14px',
+                              borderStyle: 'dashed',
+                              borderColor: 'rgba(var(--mh-accent-rgb), 0.35)',
+                              color: 'var(--mh-mist)',
+                            }}
+                          >
+                            <Upload size={18} style={{ color: 'var(--mh-accent-soft)' }} />
+                            <span style={{ fontSize: 12.5, color: '#fffdf8', fontWeight: 500 }}>
+                              点击导入电脑本地字体文件
+                            </span>
+                            <span style={{ fontSize: 11, opacity: 0.72 }}>
+                              支持 .ttf / .otf / .woff / .woff2（单文件最大 28 MB，导入后持久保存）
+                            </span>
+                          </button>
+                        )}
+
+                        {fontCategory !== 'custom' &&
+                          LYRIC_FONT_CATALOG.filter((f) => fontCategory === 'all' || f.category === fontCategory).map((f) => {
+                            const active = (visual.lyricFontFamily || 'system_sans') === f.id;
+                            return (
+                              <button
+                                key={f.id}
+                                type="button"
+                                data-testid={`lyric-font-${f.id}`}
+                                className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
+                                style={{
+                                  flexDirection: 'column',
+                                  alignItems: 'flex-start',
+                                  gap: 2,
+                                  padding: '8px 11px',
+                                }}
+                                onClick={() => {
+                                  void updateVisualSettings({ lyricFontFamily: f.id });
+                                  pushToast(`已切换歌词字体：${f.name}`, 'info');
+                                }}
+                              >
+                                <span style={{ fontSize: 13.5, fontFamily: f.cssFamily, fontWeight: 600, color: '#fffdf8' }}>
+                                  {f.name}
+                                </span>
+                                <span style={{ fontSize: 10.5, fontFamily: f.cssFamily, color: 'var(--mh-mist)' }}>
+                                  {f.sample} · Abc
+                                </span>
+                              </button>
+                            );
+                          })}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <div>
@@ -1084,9 +1364,110 @@ export const ScenePanel: React.FC = () => {
                       data-testid={`panel-scene-${id}`}
                       className={`mh-btn ${visual.scene === id ? 'mh-btn-active' : ''}`}
                       style={{ fontSize: 11, padding: '7px 4px' }}
-                      onClick={() => void updateVisualSettings({ scene: id })}
+                      onClick={() =>
+                        void updateVisualSettings(
+                          id === 'startide'
+                            ? { scene: id }
+                            : { scene: id, stageArchitecture: 'preset' }
+                        )
+                      }
                     >
                       {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* New Aurune Dual-Layer Kinetic Stage Picker (8 Backgrounds × 29 Lyric Engines = 232 Combos) */}
+              <div
+                style={{
+                  padding: 10,
+                  borderRadius: 12,
+                  background: 'rgba(var(--mh-accent-rgb), 0.06)',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
+                    ✦ 全新双层动态舞台（{BUILTIN_BACKGROUND_LAYERS.length}×{BUILTIN_LYRIC_LAYERS.length}={STAGE_LAYER_COMBINATION_COUNT}）
+                  </span>
+                  <button
+                    type="button"
+                    className={`mh-btn ${visual.stageArchitecture === 'layered_mix' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                    style={{ fontSize: 10.5, padding: '2px 8px' }}
+                    onClick={() =>
+                      void updateVisualSettings({
+                        stageArchitecture: 'layered_mix',
+                        stageChromeStyle: 'cinema_dock',
+                        dockCollapsed: false,
+                      })
+                    }
+                  >
+                    {visual.stageArchitecture === 'layered_mix' ? '已启用' : '一键启用'}
+                  </button>
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  {LYRIC_LAYER_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className={`mh-btn mh-btn-ghost ${panelLayeredCat === cat.id ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10, padding: '2px 7px' }}
+                      onClick={() => setPanelLayeredCat(panelLayeredCat === cat.id ? 'all' : cat.id)}
+                      title={cat.description}
+                    >
+                      {cat.shortLabel}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5, maxHeight: 170, overflowY: 'auto' }}>
+                  {getLyricLayersByCategory(panelLayeredCat).map((layer) => {
+                    const isAct = visual.stageArchitecture === 'layered_mix' && visual.lyricLayerId === layer.id;
+                    return (
+                      <button
+                        key={layer.id}
+                        type="button"
+                        data-testid={`panel-layered-${layer.id}`}
+                        className={`mh-btn ${isAct ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ fontSize: 10.5, padding: '5px 7px', justifyContent: 'space-between' }}
+                        onClick={() =>
+                          void updateVisualSettings({
+                            stageArchitecture: 'layered_mix',
+                            lyricLayerId: layer.id,
+                            backgroundLayerId: layer.recommendedBgId,
+                          })
+                        }
+                        title={`${layer.name} · ${layer.sub}`}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {layer.shortName}
+                        </span>
+                        {layer.category && layer.category !== 'classic' && (
+                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+                  {BUILTIN_BACKGROUND_LAYERS.map((bg) => (
+                    <button
+                      key={bg.id}
+                      type="button"
+                      className={`mh-btn ${visual.stageArchitecture === 'layered_mix' && visual.backgroundLayerId === bg.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                      style={{ fontSize: 10, padding: '4px 3px', justifyContent: 'center' }}
+                      onClick={() =>
+                        void updateVisualSettings({
+                          stageArchitecture: 'layered_mix',
+                          backgroundLayerId: bg.id,
+                        })
+                      }
+                      title={`${bg.name} · ${bg.sub}`}
+                    >
+                      {bg.shortName}
                     </button>
                   ))}
                 </div>
@@ -1097,7 +1478,7 @@ export const ScenePanel: React.FC = () => {
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
-                        空间舞台与词境引擎（共 {SPATIAL_PRESET_CATALOG.length} 套）
+                        经典 3D 粒子舞台（共 {SPATIAL_PRESET_CATALOG.length} 套）
                       </span>
                       <button
                         data-testid="panel-open-workbench-btn"
@@ -1116,9 +1497,15 @@ export const ScenePanel: React.FC = () => {
                         <button
                           key={p.id}
                           data-testid={`panel-preset-${p.id}`}
-                          className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : ''}`}
+                          className={`mh-btn ${visual.stageArchitecture !== 'layered_mix' && visual.startidePreset === p.id ? 'mh-btn-active' : ''}`}
                           style={{ fontSize: 11, padding: '6px 8px', justifyContent: 'space-between' }}
-                          onClick={() => void updateVisualSettings({ startidePreset: p.id, particlesEnabled: true })}
+                          onClick={() =>
+                            void updateVisualSettings({
+                              stageArchitecture: 'preset',
+                              startidePreset: p.id,
+                              particlesEnabled: true,
+                            })
+                          }
                         >
                           <span>{p.name}</span>
                           <span style={{ fontSize: 10, opacity: 0.68 }}>{p.sub.slice(0, 4)}</span>
@@ -1244,6 +1631,15 @@ export const ScenePanel: React.FC = () => {
               {/* Toggles */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: 9, fontSize: 12.5 }}>
                 <div className="mh-scene-group-title">背景与歌词显示</div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
+                  <input
+                    data-testid="settings-auto-stage-match-toggle"
+                    type="checkbox"
+                    checked={Boolean(visual.autoStageMatch)}
+                    onChange={(e) => void updateVisualSettings({ autoStageMatch: e.target.checked })}
+                  />
+                  智能自动搭配（根据每首歌的 BPM、节奏、情感与意境自动选择最佳舞台与主题色）
+                </label>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 9, cursor: 'pointer' }}>
                   <input
                     data-testid="settings-particles-toggle"
@@ -1434,16 +1830,53 @@ export const ScenePanel: React.FC = () => {
                 </div>
               </div>
 
-              {/* 4-Tier Performance Quality */}
-              <div>
-                <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>画质与能耗档位（四档）</div>
+              {/* 4-Tier Performance Quality + Ultrabook / No-GPU Smart Optimizer */}
+              <div
+                data-testid="ultrabook-perf-card"
+                style={{
+                  padding: 10,
+                  borderRadius: 12,
+                  background: 'rgba(255, 255, 255, 0.035)',
+                  border: '1px solid rgba(255, 255, 255, 0.1)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>画质与能耗档位（轻薄本 / 无GPU优化）</div>
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background:
+                        gpuInfo?.gpuClass === 'software'
+                          ? 'rgba(245, 158, 11, 0.22)'
+                          : gpuInfo?.onBattery
+                            ? 'rgba(52, 211, 153, 0.2)'
+                            : 'rgba(var(--mh-accent-rgb), 0.16)',
+                      color:
+                        gpuInfo?.gpuClass === 'software'
+                          ? '#fcd34d'
+                          : gpuInfo?.onBattery
+                            ? '#6ee7b7'
+                            : 'var(--mh-accent)',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {formatGpuClassLabel(gpuInfo?.gpuClass)}
+                    {gpuInfo?.onBattery ? ' · 电池续航' : ''}
+                  </span>
+                </div>
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
                   {(
                     [
                       ['ultra', '极致 60'],
                       ['balanced', '平衡 60'],
-                      ['eco', '省电 30'],
-                      ['still', '零动效'],
+                      ['eco', '轻薄省电 30'],
+                      ['still', '无GPU零动效'],
                     ] as Array<[QualityTier, string]>
                   ).map(([tier, label]) => (
                     <button
@@ -1455,6 +1888,69 @@ export const ScenePanel: React.FC = () => {
                       {label}
                     </button>
                   ))}
+                </div>
+
+                <SwitchRow
+                  testId="toggle-auto-quality-tier"
+                  title="智能适配核显、电池与掉帧自降载"
+                  desc="轻薄本离电自动降 30 FPS / 去毛玻璃；无GPU或软渲染自动启用零 WebGL 纯享舞台"
+                  on={visual.autoQualityTier !== false}
+                  onToggle={() => {
+                    const nextAuto = !(visual.autoQualityTier !== false);
+                    void updateVisualSettings({
+                      autoQualityTier: nextAuto,
+                      ...(nextAuto && gpuInfo?.recommendedTier ? { qualityTier: gpuInfo.recommendedTier } : {}),
+                    });
+                    pushToast(
+                      nextAuto
+                        ? `已开启智能硬件适配（当前推荐：${gpuInfo?.recommendedTier === 'still' ? '无GPU零动效' : gpuInfo?.recommendedTier === 'eco' ? '轻薄省电 30' : gpuInfo?.recommendedTier === 'balanced' ? '平衡 60' : '极致 60'}）`
+                        : '已关闭自动画质调控，保持当前手动档位',
+                      'info'
+                    );
+                  }}
+                />
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  <button
+                    type="button"
+                    data-testid="preset-ultrabook-eco"
+                    className={`mh-btn ${visual.qualityTier === 'eco' ? 'mh-btn-active' : ''}`}
+                    style={{ fontSize: 11, padding: '6px 8px' }}
+                    onClick={() => {
+                      void updateVisualSettings({
+                        qualityTier: 'eco',
+                        autoQualityTier: false,
+                        motion: Math.min(visual.motion, 0.78),
+                      });
+                      pushToast('已启用轻薄本静音省电（30 FPS · 单层背景 · 关闭实时毛玻璃）', 'success');
+                    }}
+                  >
+                    一键轻薄本静音省电
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="preset-zero-gpu-still"
+                    className={`mh-btn ${visual.qualityTier === 'still' ? 'mh-btn-active' : ''}`}
+                    style={{ fontSize: 11, padding: '6px 8px' }}
+                    onClick={() => {
+                      void updateVisualSettings({
+                        qualityTier: 'still',
+                        autoQualityTier: false,
+                        particlesEnabled: false,
+                      });
+                      pushToast('已启用无GPU极速纯享模式（0 WebGL · 0 实时模糊 · 极低 CPU）', 'success');
+                    }}
+                  >
+                    一键无GPU极速纯享
+                  </button>
+                </div>
+
+                <div style={{ fontSize: 10.5, color: 'var(--mh-text-muted)', lineHeight: 1.45 }}>
+                  {visual.qualityTier === 'still' || (gpuInfo?.isSoftwareRenderer && visual.autoQualityTier)
+                    ? '当前运行零 WebGL 纯 DOM 舞台：完全跳过显卡着色器与毛玻璃合成，无独显/核显电脑风扇静音无卡顿。'
+                    : visual.qualityTier === 'eco' || (gpuInfo?.onBattery && visual.autoQualityTier)
+                      ? '当前运行轻薄本低功耗策略：30 FPS 锁帧、高分屏 0.8x 智能缩放、关闭实时毛玻璃模糊、双层舞台降为单层渲染，暂停自动降 4 FPS。'
+                      : '暂停播放或切换后台时仍会自动降频休眠，兼顾流畅观感与笔记本散热。'}
                 </div>
               </div>
 
@@ -1592,18 +2088,47 @@ export const ScenePanel: React.FC = () => {
                         data-testid={`stream-quality-${q.id}`}
                         className={`mh-btn ${active ? 'mh-btn-active' : ''}`}
                         style={{
+                          position: 'relative',
                           flexDirection: 'column',
                           alignItems: 'flex-start',
-                          gap: 2,
-                          padding: '8px 11px',
+                          gap: 3,
+                          padding: '10px 12px',
+                          background: active
+                            ? 'linear-gradient(135deg, rgba(var(--mh-accent-rgb), 0.28), rgba(var(--mh-accent-rgb), 0.12))'
+                            : 'rgba(255, 255, 255, 0.035)',
+                          border: active
+                            ? '1.5px solid var(--mh-accent)'
+                            : '1px solid rgba(255, 255, 255, 0.10)',
+                          boxShadow: active
+                            ? '0 0 0 1px rgba(var(--mh-accent-rgb), 0.35), 0 8px 20px rgba(0, 0, 0, 0.35)'
+                            : 'none',
                         }}
                         onClick={() => {
                           void updateAudioSettings({ streamQuality: q.id });
                           pushToast(`在线播放音质已切换为「${q.label}」（下首或重新播放生效）`, 'info');
                         }}
                       >
-                        <span style={{ fontSize: 12.5, fontWeight: 600 }}>{q.label}</span>
-                        <span style={{ fontSize: 10, opacity: 0.72 }}>{q.desc}</span>
+                        <div style={{ width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                          <span style={{ fontSize: 12.5, fontWeight: active ? 700 : 600, color: active ? '#fffdf8' : 'rgba(244, 240, 232, 0.86)' }}>
+                            {q.label}
+                          </span>
+                          {active && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 700,
+                                padding: '1px 7px',
+                                borderRadius: 999,
+                                background: 'var(--mh-accent)',
+                                color: '#14110b',
+                                letterSpacing: '0.02em',
+                              }}
+                            >
+                              ✓ 当前
+                            </span>
+                          )}
+                        </div>
+                        <span style={{ fontSize: 10.5, opacity: active ? 0.92 : 0.68, color: active ? '#f6e7c6' : undefined }}>{q.desc}</span>
                       </button>
                     );
                   })}
@@ -2845,7 +3370,11 @@ export const ScenePanel: React.FC = () => {
                         type="password"
                         value={aiApiKeyInput}
                         onChange={(e) => setAiApiKeyInput(e.target.value)}
-                        placeholder={ai.hasApiKey ? '已安全加密存储至 DPAPI（留空保持不变）' : '输入 API Key（DPAPI 加密存储）'}
+                        placeholder={
+                          ai.hasApiKey
+                            ? `已安全加密存储至 ${capabilities.isAndroid ? 'Android Keystore' : 'DPAPI'}（留空保持不变）`
+                            : `输入 API Key（${capabilities.isAndroid ? 'Android Keystore' : 'DPAPI'} 加密存储）`
+                        }
                         style={{ padding: 7, borderRadius: 10, background: 'rgba(24,24,26,0.58)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
                       />
                     )}
@@ -2936,7 +3465,11 @@ export const ScenePanel: React.FC = () => {
                   type="password"
                   value={syncTokenInput}
                   onChange={(e) => setSyncTokenInput(e.target.value)}
-                  placeholder={syncStatus?.hasAuthToken ? 'Bearer Token 已加密存储（留空不变）' : '可选 Bearer Token（DPAPI 加密）'}
+                  placeholder={
+                    syncStatus?.hasAuthToken
+                      ? 'Bearer Token 已加密存储（留空不变）'
+                      : `可选 Bearer Token（${capabilities.isAndroid ? 'Android Keystore' : 'DPAPI'} 加密）`
+                  }
                   style={{
                     padding: 7,
                     borderRadius: 10,
@@ -3408,7 +3941,7 @@ export const ScenePanel: React.FC = () => {
                     </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-                    版权归属： · GPL-3.0
+                    版权归属：Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only
                   </div>
 
                   {/* Official Public Release Channel */}
@@ -3646,7 +4179,7 @@ export const ScenePanel: React.FC = () => {
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>Ed25519 验签 · 支持增量热更</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
-                    版权归属： · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
+                    版权归属：Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
                   </div>
 
                   {updaterState?.status === 'available' && updaterState.availableRelease && (
@@ -3802,7 +4335,7 @@ export const ScenePanel: React.FC = () => {
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>IndexedDB 本地持久化</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
-                    版权归属： · GPL-3.0-only。本地曲库、个人资料与视觉调参均仅存于您的浏览器本地 IndexedDB，绝不上传第三方服务器。
+                    版权归属：Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。本地曲库、个人资料与视觉调参均仅存于您的浏览器本地 IndexedDB，绝不上传第三方服务器。
                   </div>
 
                   <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>

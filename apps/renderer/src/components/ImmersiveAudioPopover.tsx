@@ -214,9 +214,11 @@ export const ImmersiveAudioPopover: React.FC = () => {
   };
 
   return (
-    <div
-      data-testid="immersive-audio-popover"
-      className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
+    <>
+      <div className="mh-mobile-sheet-backdrop" onClick={() => setOpen(false)} />
+      <div
+        data-testid="immersive-audio-popover"
+        className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         right: 'min(22px, 3vw)',
@@ -977,5 +979,6 @@ export const ImmersiveAudioPopover: React.FC = () => {
         </div>
       </MeloGlass>
     </div>
+    </>
   );
 };

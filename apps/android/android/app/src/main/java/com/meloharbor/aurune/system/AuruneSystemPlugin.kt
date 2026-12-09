@@ -99,6 +99,17 @@ class AuruneSystemPlugin : Plugin() {
     }
 
     @PluginMethod
+    fun setImmersiveMode(call: PluginCall) {
+        val enabled = call.getBoolean("enabled", false) ?: false
+        activity?.runOnUiThread {
+            runCatching {
+                (activity as? com.meloharbor.aurune.MainActivity)?.setImmersiveFullscreen(enabled)
+            }
+        }
+        call.resolve(JSObject().put("enabled", enabled))
+    }
+
+    @PluginMethod
     fun getDeviceHealth(call: PluginCall) {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager

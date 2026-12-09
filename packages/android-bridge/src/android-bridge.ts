@@ -3,6 +3,7 @@
 import {
   ANDROID_APP_SEMVER,
   ANDROID_APP_VERSION,
+  decodeKugouKrcBytes,
   isAllowedModNetworkUrl,
   type DesktopLyricBroadcast,
   type HostCapabilities,
@@ -19,11 +20,12 @@ import {
   type ProviderId,
   type ProviderStreamResolution,
   type Track,
+  type TranscodeFallbackResult,
   type UpdateChannel,
   type UpdateStateSnapshot,
   type VideoExportResult,
 } from '@meloharbor/shared';
-import { autoParseLyrics, buildDedupeKey } from '@meloharbor/library/browser';
+import { autoParseLyrics, buildDedupeKey, hasVerbatimWordLyrics } from '@meloharbor/library/browser';
 import {
   createProviderQrSession,
   ProviderGateway,
@@ -99,6 +101,18 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64.trim());
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function isUnknownMeta(v: string | null | undefined): boolean {
+  const t = (v ?? '').trim();
+  return !t || /^<?unknown>?$/i.test(t) || t === '未知歌手';
+}
+
 /**
  * AndroidBridge:
  * Inherits 100% of `WebBridge` (IndexedDB, pure TS DSP/Beat/Key, AI-DJ, Demo seed, Lyrics, Notes, Wrapped, Sync, MeloMod)
@@ -138,6 +152,8 @@ export class AndroidBridge extends WebBridge {
   private lastSmtcSentAt = 0;
   private readonly coverBlobCache = new Map<string, string>();
   private readonly coverInFlight = new Map<string, Promise<string>>();
+  private readonly resolvedLocalStreamCache = new Map<string, string>();
+  private readonly onlineLyricMissCache = new Set<string>();
   private pendingQrResolvers = new Map<
     string,
     (res: { credential?: ProviderCredential; fallbackToWeb?: boolean; cancelled?: boolean }) => void
@@ -453,16 +469,26 @@ export class AndroidBridge extends WebBridge {
     const extMatch = /\.([a-z0-9]+)$/i.exec(nt.relativePath || nt.title || '');
     const ext = (extMatch?.[1] || 'audio').toUpperCase();
     const lossless = ['FLAC', 'WAV', 'ALAC', 'APE', 'AIFF'].includes(ext);
+    let cleanTitle = (nt.title || '').trim() || '未知曲目';
+    let cleanArtist = isUnknownMeta(nt.artist) ? '' : (nt.artist || '').trim();
+    if (!cleanArtist) {
+      const dashMatch = /^(.{1,40}?)\s*[-–—]\s*(.{1,100})$/.exec(cleanTitle);
+      if (dashMatch && !/^\d{1,3}$/.test(dashMatch[1].trim())) {
+        cleanArtist = dashMatch[1].trim();
+        cleanTitle = dashMatch[2].trim();
+      }
+    }
+    const cleanAlbum = isUnknownMeta(nt.album) ? '手机本地曲库' : (nt.album || '').trim();
     return {
       trackId: `android_ms_${nt.mediaStoreId}`,
       source: 'local',
       nativeId: nt.mediaStoreId,
       filePath: nt.streamUrl || nt.contentUri,
       contentFingerprint: `ms_${nt.mediaStoreId}_${nt.sizeBytes}`,
-      dedupeKey: buildDedupeKey(nt.title, nt.artist, nt.durationMs),
-      title: nt.title || '未知曲目',
-      artist: nt.artist || '未知歌手',
-      album: nt.album || '手机本地曲库',
+      dedupeKey: buildDedupeKey(cleanTitle, cleanArtist || '未知歌手', nt.durationMs),
+      title: cleanTitle,
+      artist: cleanArtist || '未知歌手',
+      album: cleanAlbum,
       discNumber: 1,
       trackNumber: 1,
       durationMs: Math.max(0, nt.durationMs || 0),
@@ -477,6 +503,11 @@ export class AndroidBridge extends WebBridge {
       isFavorite: false,
       addedAt: new Date().toISOString(),
       folderPath: nt.relativePath || '手机本地音乐',
+      providerMeta: {
+        contentUri: nt.contentUri,
+        mediaStoreId: nt.mediaStoreId,
+        mimeType: nt.mimeType,
+      },
     };
   }
 
@@ -498,8 +529,10 @@ export class AndroidBridge extends WebBridge {
     let added = 0;
     let updated = 0;
     const importedTracks: Track[] = [];
+    const seenIds = new Set<string>();
     for (const nt of tracksFromNative) {
       const track = this.mapNativeTrack(nt);
+      seenIds.add(track.trackId);
       const existed = this.db.getTrackByIdSync(track.trackId);
       await this.db.upsertTrack(track);
       if (nt.lyricContent) {
@@ -509,6 +542,18 @@ export class AndroidBridge extends WebBridge {
       if (existed) updated += 1;
       else added += 1;
     }
+
+    // Prune stale MediaStore entries (e.g. removed files, DRM .kgm.flac, or filtered ringtones)
+    if (mode === 'mediastore' && seenIds.size > 0) {
+      const existingAll = this.db.getAllTracksSync();
+      for (const old of existingAll) {
+        if (old.source === 'local' && old.trackId.startsWith('android_ms_') && !seenIds.has(old.trackId)) {
+          await this.db.permanentlyDeleteTrack(old.trackId);
+        }
+      }
+    }
+
+    this.resolvedLocalStreamCache.clear();
     this.emit('library:changed', { added, updated, source: mode === 'saf' ? 'android_saf' : 'android_mediastore' });
     return { added, updated, total: this.db.getAllTracksSync().length, tracks: importedTracks };
   }
@@ -664,6 +709,31 @@ export class AndroidBridge extends WebBridge {
   public override async toLocalMediaUrl(filePath: string): Promise<string> {
     const raw = (filePath || '').trim();
     if (!raw) return '';
+
+    // Re-bind Android MediaStore / SAF local audio streams onto the CURRENT live ephemeral
+    // LocalMediaStreamServer port & capability token so playback works 100% across app restarts!
+    const resolveFn = this.plugins.AuruneLibrary?.resolveContentUriStream;
+    if (typeof resolveFn === 'function') {
+      const isContentUri = raw.startsWith('content://');
+      const loopbackStreamMatch = /^http:\/\/(?:127\.0\.0\.1|localhost):\d+\/stream\/([^/?#]+)/i.exec(raw);
+      if (isContentUri || loopbackStreamMatch) {
+        const cached = this.resolvedLocalStreamCache.get(raw);
+        if (cached) return cached;
+        try {
+          const mediaStoreId = loopbackStreamMatch?.[1] ? decodeURIComponent(loopbackStreamMatch[1]) : undefined;
+          const resolved = await resolveFn(
+            isContentUri ? { contentUri: raw } : { mediaStoreId }
+          );
+          if (resolved && resolved.ok !== false && resolved.streamUrl) {
+            this.resolvedLocalStreamCache.set(raw, resolved.streamUrl);
+            return resolved.streamUrl;
+          }
+        } catch {
+          // Fall through cleanly
+        }
+      }
+    }
+
     if (
       /^https?:\/\//i.test(raw) &&
       !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/)/i.test(raw)
@@ -839,55 +909,168 @@ export class AndroidBridge extends WebBridge {
     return res;
   }
 
+  private parseGatewayLyricPayload(fetched: ParsedLyrics, fallbackLabel: string): ParsedLyrics {
+    if (fetched.lines.length > 0 || !fetched.raw) return fetched;
+    try {
+      const payload = JSON.parse(fetched.raw) as {
+        primary?: string;
+        translation?: string;
+        romaji?: string;
+        hintFormat?: ParsedLyrics['format'];
+      };
+      if (payload.primary) {
+        const normalized = autoParseLyrics(payload.primary, {
+          translationRaw: payload.translation,
+          romajiRaw: payload.romaji,
+          hintFormat: payload.hintFormat,
+        });
+        normalized.sourceLabel = fetched.sourceLabel || fallbackLabel;
+        if (typeof fetched.offsetMs === 'number' && fetched.offsetMs !== 0) {
+          normalized.offsetMs = (normalized.offsetMs || 0) + fetched.offsetMs;
+        }
+        return normalized;
+      }
+    } catch {
+      const fallbackParsed = autoParseLyrics(fetched.raw);
+      fallbackParsed.sourceLabel = fetched.sourceLabel || fallbackLabel;
+      return fallbackParsed;
+    }
+    return fetched;
+  }
+
+  private isCachedLyricEditionMismatched(
+    track: Track | null | undefined,
+    lyrics: ParsedLyrics | null | undefined
+  ): boolean {
+    if (!track || !lyrics || !lyrics.lines?.length) return false;
+    // Never discard user-edited or local sibling file lyrics
+    if (lyrics.sourceLabel && /本地|手动|自定义|导入/.test(lyrics.sourceLabel)) {
+      return false;
+    }
+    const flavorChecks: Array<[string, RegExp]> = [
+      ['live', /\b(?:live|concert|unplugged|tour)\b|现场版?|演唱会|音乐会/i],
+      ['remix', /\b(?:remix|dj|mashup|sped\s*up|slowed|nightcore)\b|dj版|dj\s*版|djah|电音版?|加速版?|降调版?|慢速版?|蹦迪/i],
+      ['instrumental', /\b(?:instrumental|karaoke|off\s*vocal|inst\.?)\b|纯音乐|伴奏版?|无人声/i],
+      ['acoustic', /\b(?:acoustic|stripped)\b|弹唱版?|木吉他|不插电/i],
+      ['cover', /(?:\(|（|\[|【)\s*(?:cover|翻唱版?|原唱)\s*(?:\)|）|\]|】)|\bcover\b|翻唱版|原唱\s*[:：]/i],
+      ['variant', /合唱版|女生版|男生版|粤语版|英文版|日文版|国语版|戏腔版|唢呐版|钢琴版/i],
+    ];
+    const stripCopyright = (s: string) =>
+      s.replace(/(?:未经)?著作权人许可[^。\n]*|不得翻唱[^。\n]*|翻录或使用|版权所有[^。\n]*/g, ' ');
+    const getFlavors = (s: string) => {
+      const cleaned = stripCopyright(s);
+      return flavorChecks.filter(([, re]) => re.test(cleaned)).map(([k]) => k);
+    };
+    const targetFlavors = new Set(
+      getFlavors(`${track.title ?? ''} ${track.artist ?? ''} ${track.album ?? ''}`)
+    );
+    const headerSample = [
+      ...(lyrics.credits ?? []).slice(0, 6),
+      ...lyrics.lines.slice(0, 6).map((l) => l.text),
+    ].join(' ');
+    for (const f of getFlavors(headerSample)) {
+      if (!targetFlavors.has(f)) return true;
+    }
+    // Duration sanity guard: if track is >30s and the cached online lyric extends >18s past track end
+    // (e.g. a 230s studio lyric cached for a 172s acoustic edit), invalidate and re-match!
+    if (track.durationMs > 30_000) {
+      const lastLine = lyrics.lines[lyrics.lines.length - 1];
+      const lyricEndMs = lastLine?.endMs ?? lastLine?.startMs ?? 0;
+      if (lyricEndMs > track.durationMs + 18_000) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   public override async lyricsLoadForTrack(trackId: string): Promise<ParsedLyrics | null> {
     await this.ensureReady();
-    const cached = await super.lyricsLoadForTrack(trackId);
+    const track = await this.db.getTrackById(trackId);
+    const cachedVerbatim = await this.db.getKv<ParsedLyrics>(`verbatim_lyrics_v3:${trackId}`);
+    if (
+      cachedVerbatim &&
+      cachedVerbatim.lines?.length > 0 &&
+      hasVerbatimWordLyrics(cachedVerbatim) &&
+      !this.isCachedLyricEditionMismatched(track, cachedVerbatim)
+    ) {
+      return cachedVerbatim;
+    }
+    const cachedRaw = await super.lyricsLoadForTrack(trackId);
+    const cached =
+      cachedRaw && !this.isCachedLyricEditionMismatched(track, cachedRaw) ? cachedRaw : null;
     if (cached && cached.lines.length > 0) return cached;
 
-    // Check inline local lyrics captured from Android MediaStore sibling .lrc
+    // Check inline local lyrics captured from Android MediaStore sibling .krc/.qrc/.yrc/.lrc
     const rawLocal = await this.db.getKv<string>(`raw_lyric:${trackId}`);
     if (rawLocal && rawLocal.trim()) {
-      const parsed = autoParseLyrics(rawLocal, { hintFormat: 'lrc' });
-      parsed.sourceLabel = '手机本地歌词';
+      let text = rawLocal;
+      let hintFormat: ParsedLyrics['format'] | undefined;
+      if (rawLocal.startsWith('krc1-b64:')) {
+        try {
+          const decoded = decodeKugouKrcBytes(base64ToBytes(rawLocal.slice('krc1-b64:'.length)));
+          if (decoded) {
+            text = decoded;
+            hintFormat = 'krc';
+          }
+        } catch {
+          // fall through
+        }
+      }
+      const parsed = autoParseLyrics(text, hintFormat ? { hintFormat } : undefined);
+      parsed.sourceLabel = hasVerbatimWordLyrics(parsed) ? '手机本地逐字歌词' : '手机本地歌词';
+      if (hasVerbatimWordLyrics(parsed)) {
+        await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, parsed);
+      }
       await this.db.saveCachedLyrics(trackId, parsed);
       return parsed;
     }
 
-    const track = await this.db.getTrackById(trackId);
-    if (!track || track.source === 'local' || track.source === 'navidrome' || !this.providerGateway) {
+    if (!track || !this.providerGateway) {
+      return cached;
+    }
+
+    // For local / Navidrome tracks on Android without sibling lyrics, automatically match online
+    // (KuGou KRC / NetEase YRC / QQ QRC verbatim preferred, synced LRC fallback) via native OkHttp!
+    if (track.source === 'local' || track.source === 'navidrome') {
+      if (this.onlineLyricMissCache.has(trackId) || !track.title?.trim()) {
+        return cached;
+      }
+      try {
+        const matched = await this.providerGateway.findOnlineLyricsForTrack({
+          title: track.title,
+          artist: track.artist,
+          album: track.album,
+          durationMs: track.durationMs,
+        });
+        if (matched) {
+          const normalized = this.parseGatewayLyricPayload(matched, '在线联网匹配歌词');
+          if (normalized.lines.length > 0) {
+            const isVerbatim = hasVerbatimWordLyrics(normalized);
+            normalized.sourceLabel = isVerbatim
+              ? `真逐字 · ${matched.sourceLabel || '在线歌词'}`
+              : (matched.sourceLabel || '在线同步歌词');
+            if (isVerbatim) {
+              await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, normalized);
+            }
+            await this.db.saveCachedLyrics(trackId, normalized);
+            return normalized;
+          }
+        }
+        this.onlineLyricMissCache.add(trackId);
+      } catch {
+        // Non-fatal on offline / flaky network
+      }
       return cached;
     }
 
     try {
       const fetched = await this.providerGateway.fetchLyrics(trackId);
       if (!fetched) return cached;
-      let normalized = fetched;
-      if (fetched.lines.length === 0 && fetched.raw) {
-        try {
-          const payload = JSON.parse(fetched.raw) as {
-            primary?: string;
-            translation?: string;
-            romaji?: string;
-            hintFormat?: 'lrc' | 'qrc' | 'krc' | 'ttml';
-          };
-          if (payload.primary) {
-            normalized = autoParseLyrics(payload.primary, {
-              translationRaw: payload.translation,
-              romajiRaw: payload.romaji,
-              hintFormat: payload.hintFormat,
-            });
-            normalized.sourceLabel = fetched.sourceLabel || `${track.source} 在线歌词`;
-            if (typeof fetched.offsetMs === 'number' && fetched.offsetMs !== 0) {
-              normalized.offsetMs = (normalized.offsetMs || 0) + fetched.offsetMs;
-            }
-          }
-        } catch {
-          const fallbackParsed = autoParseLyrics(fetched.raw);
-          fallbackParsed.sourceLabel = fetched.sourceLabel || `${track.source} 在线歌词`;
-          normalized = fallbackParsed;
-        }
-      }
+      const normalized = this.parseGatewayLyricPayload(fetched, `${track.source} 在线歌词`);
       if (normalized.lines.length > 0) {
+        if (hasVerbatimWordLyrics(normalized)) {
+          await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, normalized);
+        }
         await this.db.saveCachedLyrics(trackId, normalized);
         return normalized;
       }
@@ -895,6 +1078,105 @@ export class AndroidBridge extends WebBridge {
       // Fall back cleanly if online lyrics are temporarily unreachable
     }
     return cached;
+  }
+
+  public override async lyricsSearchOnlineAndSave(trackId: string, query?: string) {
+    await this.ensureReady();
+    const track = await this.db.getTrackById(trackId);
+    if (!track) return { saved: false, lyrics: null, message: '未找到对应曲目' };
+    if (!this.providerGateway) return super.lyricsSearchOnlineAndSave(trackId, query);
+    this.onlineLyricMissCache.delete(trackId);
+    try {
+      const matched = await this.providerGateway.findOnlineLyricsForTrack({
+        title: (query || track.title || '').trim(),
+        artist: query ? undefined : track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
+      });
+      if (matched) {
+        const parsed = this.parseGatewayLyricPayload(matched, '在线联网匹配歌词');
+        if (parsed.lines.length > 0) {
+          const isVerbatim = hasVerbatimWordLyrics(parsed);
+          parsed.sourceLabel = isVerbatim
+            ? `真逐字 · ${matched.sourceLabel || '在线歌词'}`
+            : (matched.sourceLabel || '在线同步歌词');
+          if (isVerbatim) {
+            await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, parsed);
+          }
+          await this.db.saveCachedLyrics(trackId, parsed);
+          return {
+            saved: true,
+            lyrics: parsed,
+            message: isVerbatim ? `已联网匹配并缓存真逐字歌词（${parsed.sourceLabel}）` : `已联网匹配并缓存同步歌词（${parsed.sourceLabel}）`,
+          };
+        }
+      }
+    } catch {
+      // Fall through cleanly
+    }
+    return {
+      saved: false,
+      lyrics: await this.db.getCachedLyrics(trackId),
+      message: '暂未匹配到该曲目的在线歌词，可尝试点击编辑手动输入歌名重搜',
+    };
+  }
+
+  public override async audioTranscodeFallback(_trackId: string): Promise<TranscodeFallbackResult> {
+    return {
+      ok: false,
+      error: '该音频可能为平台 DRM 加密格式（如 .kgm/.qmc/.ncm）或已从本机移除，Android 端仅支持标准无加密 FLAC/MP3/WAV/M4A/OGG/OPUS 音频',
+    };
+  }
+
+  public override async lyricsUpgradeVerbatim(trackId: string): Promise<ParsedLyrics | null> {
+    await this.ensureReady();
+    const track = await this.db.getTrackById(trackId);
+    const cacheKey = `verbatim_lyrics_v3:${trackId}`;
+    const existing = await this.db.getKv<ParsedLyrics>(cacheKey);
+    if (
+      existing &&
+      existing.lines?.length > 0 &&
+      hasVerbatimWordLyrics(existing) &&
+      !this.isCachedLyricEditionMismatched(track, existing)
+    ) {
+      return existing;
+    }
+    if (!this.providerGateway) return null;
+    if (!track || !track.title?.trim()) return null;
+    try {
+      const crossRaw = await this.providerGateway.findVerbatimLyricsForTrack({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
+      });
+      if (!crossRaw?.raw) return null;
+      let parsed: ParsedLyrics;
+      try {
+        const payload = JSON.parse(crossRaw.raw) as {
+          primary?: string;
+          translation?: string;
+          romaji?: string;
+          hintFormat?: ParsedLyrics['format'];
+        };
+        parsed = autoParseLyrics(payload.primary || crossRaw.raw, {
+          translationRaw: payload.translation,
+          romajiRaw: payload.romaji,
+          hintFormat: payload.hintFormat,
+        });
+      } catch {
+        parsed = autoParseLyrics(crossRaw.raw);
+      }
+      if (!hasVerbatimWordLyrics(parsed)) return null;
+      parsed.sourceLabel = crossRaw.sourceLabel
+        ? `跨源真逐字 · ${crossRaw.sourceLabel}`
+        : '跨源真逐字歌词';
+      await this.db.setKv(cacheKey, parsed);
+      await this.db.saveCachedLyrics(trackId, parsed);
+      return parsed;
+    } catch {
+      return null;
+    }
   }
 
   public override async providerRunDiagnostics(): Promise<ProviderDiagnosticReport> {
@@ -1180,7 +1462,7 @@ export class AndroidBridge extends WebBridge {
 
     // Store flavor NEVER downloads APKs or patches — redirects strictly to app store page (AGENTS.md Section 3.2)
     if (this.androidFlavor === 'store') {
-      const storeUrl = st.availableRelease.releaseNotesUrl || 'https://github.com/MoYan-JY/MeloHarbor/releases/latest';
+      const storeUrl = st.availableRelease.releaseNotesUrl || 'https://github.com/MoYan-JY/Aurune/releases/latest';
       await this.plugins.AuruneUpdater.openStorePage({ url: storeUrl });
       return st;
     }
@@ -1311,7 +1593,7 @@ export class AndroidBridge extends WebBridge {
       return { started: false, mode: 'dev', message: 'Android 原生更新插件不可用' };
     }
     if (this.androidFlavor === 'store') {
-      const storeUrl = st.availableRelease?.releaseNotesUrl || 'https://github.com/MoYan-JY/MeloHarbor/releases/latest';
+      const storeUrl = st.availableRelease?.releaseNotesUrl || 'https://github.com/MoYan-JY/Aurune/releases/latest';
       const r = await this.plugins.AuruneUpdater.openStorePage({ url: storeUrl });
       return {
         started: r.ok,

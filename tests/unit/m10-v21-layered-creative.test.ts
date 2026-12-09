@@ -31,26 +31,28 @@ import {
 } from '../../apps/renderer/src/utils/coverPalette';
 
 describe('M10 v2.1.0 — Dual-Layer Stage Matrix, 5 Visual Originals & 4 Immersive Audio Engines', () => {
-  it('registers 8 independent background layers and 11 lyric choreography layers (8x11=88 combos)', () => {
+  it('registers 8 independent background layers and all builtin lyric choreography layers (8x29=232 combos)', () => {
     expect(BUILTIN_BACKGROUND_LAYERS).toHaveLength(8);
-    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(11);
-    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(88);
+    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(29);
+    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(232);
 
     const bgIds = new Set(BUILTIN_BACKGROUND_LAYERS.map((b) => b.id));
     const lyricIds = new Set(BUILTIN_LYRIC_LAYERS.map((l) => l.id));
     expect(bgIds.size).toBe(8);
-    expect(lyricIds.size).toBe(11);
+    expect(lyricIds.size).toBe(29);
 
     expect(isBackgroundLayerId('bg_midnight_train')).toBe(true);
     expect(isBackgroundLayerId('bg_unknown')).toBe(false);
     expect(isLyricLayerId('lyric_movable_sundial')).toBe(true);
+    expect(isLyricLayerId('lyric_zine_collage')).toBe(true);
     expect(isLyricLayerId('lyric_invalid')).toBe(false);
 
     // Cyclic wrap-around forward and backward
+    const lastLyricId = BUILTIN_LYRIC_LAYERS[BUILTIN_LYRIC_LAYERS.length - 1].id;
     expect(cycleBackgroundLayer('bg_classic_media', 1)).toBe('bg_halftone_paper');
     expect(cycleBackgroundLayer('bg_halftone_paper', -1)).toBe('bg_classic_media');
-    expect(cycleLyricLayer('lyric_movable_sundial', 1)).toBe('lyric_clockwork_astrolabe');
-    expect(cycleLyricLayer('lyric_clockwork_astrolabe', -1)).toBe('lyric_movable_sundial');
+    expect(cycleLyricLayer(lastLyricId, 1)).toBe('lyric_clockwork_astrolabe');
+    expect(cycleLyricLayer('lyric_clockwork_astrolabe', -1)).toBe(lastLyricId);
   });
 
   it('extracts Morandi Paper, Porcelain Glow & Movable Ink palettes with guaranteed WCAG AA >= 4.5:1', () => {

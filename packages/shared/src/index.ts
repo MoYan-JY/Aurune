@@ -14,3 +14,6 @@ export * from './master-fx.js';
 export * from './meloscene.js';
 export * from './aurunemod-archive.js';
 export * from './mod-validator.js';
+export * from './gpu-profile.js';
+export * from './auto-stage-director.js';
+export * from './verbatim-codec.js';

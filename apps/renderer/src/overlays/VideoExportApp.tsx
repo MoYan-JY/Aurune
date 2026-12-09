@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
   BackgroundLayerId,
+  LyricFontFamily,
   LyricLayerId,
   ParsedLyrics,
   StageArchitecture,
@@ -11,6 +12,7 @@ import type {
 } from '@meloharbor/shared';
 import { PlaybackClock } from '../audio/playbackClock';
 import { StageHostCanvas } from '../stage/StageHostCanvas';
+import { usePlayerStore } from '../stores/usePlayerStore';
 
 export interface VideoExportInitConfig {
   width: number;
@@ -25,6 +27,7 @@ export interface VideoExportInitConfig {
   transparentBg: boolean;
   showSafeGuides: boolean;
   themeAccent: string;
+  lyricFontFamily?: LyricFontFamily;
   track: {
     title: string;
     artist: string;
@@ -37,6 +40,7 @@ export interface VideoExportInitConfig {
       text: string;
       translation?: string;
       isChorus?: boolean;
+      words?: Array<{ startMs: number; endMs: number; text: string }>;
     }>;
   };
 }
@@ -71,7 +75,16 @@ export const VideoExportApp: React.FC = () => {
       const initMs = Number.isFinite(nextCfg.initialClockMs) && (nextCfg.initialClockMs ?? 0) >= 0
         ? Number(nextCfg.initialClockMs)
         : 0;
-      exportClockRef.current.update(initMs / 1000, 600, false);
+      exportClockRef.current.setOutputLatencySec(0);
+      exportClockRef.current.update(initMs / 1000, 600, false, true, { outputLatencySec: 0, playbackRate: 1 });
+      if (nextCfg.lyricFontFamily) {
+        usePlayerStore.setState((s) => ({
+          settings: {
+            ...s.settings,
+            visual: { ...s.settings.visual, lyricFontFamily: nextCfg.lyricFontFamily! },
+          },
+        }));
+      }
       setCfg(nextCfg);
       setExportClockMs(initMs);
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
@@ -86,7 +99,7 @@ export const VideoExportApp: React.FC = () => {
 
     window.__mhRenderExportFrame = async (clockMs, exportFps = 60) => {
       const safeMs = Number.isFinite(clockMs) && clockMs >= 0 ? clockMs : 0;
-      exportClockRef.current.update(safeMs / 1000, 600, false);
+      exportClockRef.current.update(safeMs / 1000, 600, false, true, { outputLatencySec: 0, playbackRate: 1 });
       setExportClockMs(safeMs);
       window.dispatchEvent(
         new CustomEvent('meloharbor:exportRenderFrame', {
@@ -106,7 +119,7 @@ export const VideoExportApp: React.FC = () => {
   const parsedLyrics: ParsedLyrics | null = useMemo(() => {
     if (!cfg) return null;
     return {
-      format: 'lrc',
+      format: cfg.track.lines.some((l) => l.words && l.words.length > 0) ? 'krc' : 'lrc',
       offsetMs: cfg.track.offsetMs ?? 0,
       lines: cfg.track.lines.map((line) => ({
         startMs: line.startMs,
@@ -114,6 +127,7 @@ export const VideoExportApp: React.FC = () => {
         text: line.text,
         translation: line.translation,
         isChorus: line.isChorus,
+        words: line.words,
       })),
     };
   }, [cfg]);
@@ -155,7 +169,10 @@ export const VideoExportApp: React.FC = () => {
       <StageHostCanvas
         surface="video_export"
         modeId={cfg.stageMode}
-        stageArchitecture={cfg.stageArchitecture || 'preset'}
+        stageArchitecture={
+          cfg.stageArchitecture ||
+          (cfg.lyricLayerId || cfg.backgroundLayerId ? 'layered_mix' : 'preset')
+        }
         backgroundLayerId={cfg.backgroundLayerId || 'bg_porcelain_fold'}
         lyricLayerId={cfg.lyricLayerId || 'lyric_diorama_ribbon'}
         active={true}

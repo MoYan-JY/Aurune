@@ -3,7 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 
 function chunkIntoPoeticPairs(text: string): string[] {
   const clean = (text || '').trim();
@@ -47,8 +47,8 @@ export const PoeticDriftLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const beat = computeBeatPulse(t, p.bpm);
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
 
@@ -79,15 +79,32 @@ export const PoeticDriftLayer: React.FC<LyricLayerProps> = (props) => {
       const fsScale = p.fontScale ?? 1;
       const baseSize = Math.round(Math.min(68, Math.max(38, width * 0.05)) * fsScale);
 
+      let charCursor = 0;
+      const nonSpaceStates = sampled.charStates.filter((c) => !/^\s+$/.test(c.char));
       chunks.forEach((chunk, idx) => {
+        const chunkLen = Math.max(1, Array.from(chunk).length);
+        let progSum = 0;
+        let isChunkActive = false;
+        let onset = 0;
+        for (let k = 0; k < chunkLen && charCursor + k < nonSpaceStates.length; k++) {
+          const cs = nonSpaceStates[charCursor + k];
+          progSum += cs.progress01;
+          if (cs.isActive) isChunkActive = true;
+          if (cs.onsetPulse01 > onset) onset = cs.onsetPulse01;
+        }
+        charCursor += chunkLen;
+        const chunkProg = progSum / chunkLen;
+
         const ratio = chunks.length <= 1 ? 0.5 : idx / (chunks.length - 1);
         const angle = idx * phi * Math.PI * 0.85 + Math.sin(t * 0.22 + idx) * 0.12;
         const radius = Math.min(width, height) * (0.08 + ratio * 0.21);
         const x = cx + Math.cos(angle) * radius * 1.42;
-        const y = cy + Math.sin(angle) * radius * 0.86 + Math.sin(t * 0.75 + idx * 1.1) * 8;
-        const fs = Math.round(baseSize * (idx === 0 ? 1.18 : 0.88 + (idx % 2) * 0.16));
+        const y = cy + Math.sin(angle) * radius * 0.86 + Math.sin(t * 0.75 + idx * 1.1) * 8 - onset * 6;
+        const fs = Math.round(baseSize * (idx === 0 ? 1.18 : 0.88 + (idx % 2) * 0.16) * (1 + onset * 0.06));
 
-        ctx.font = `300 ${fs}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+        ctx.save();
+        ctx.globalAlpha = 0.28 + 0.72 * chunkProg;
+        ctx.font = `300 ${fs}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
@@ -97,25 +114,30 @@ export const PoeticDriftLayer: React.FC<LyricLayerProps> = (props) => {
         // Ghost 2: ice cyan intermediate trail
         ctx.fillStyle = p.lightSurface ? 'rgba(30, 110, 140, 0.28)' : 'rgba(202, 245, 255, 0.42)';
         ctx.fillText(chunk, x + 6, y + 3);
-        // Core white / ink glyph
-        ctx.fillStyle = ink.primary;
+        // Core white / accent ink glyph
+        ctx.fillStyle = isChunkActive ? ink.accent : ink.primary;
         ctx.fillText(chunk, x, y);
+        ctx.restore();
       });
 
       if (sampled.translation) {
-        ctx.font = `300 14px "Noto Sans SC", sans-serif`;
+        ctx.font = `300 14px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.fillStyle = ink.secondary;
-        ctx.fillText(sampled.translation, cx, height * 0.84, width * 0.72);
+        const isPortrait = width < height * 0.92;
+        ctx.fillText(sampled.translation, cx, height * (isPortrait ? 0.62 : 0.84), width * 0.82);
       }
 
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(canvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 

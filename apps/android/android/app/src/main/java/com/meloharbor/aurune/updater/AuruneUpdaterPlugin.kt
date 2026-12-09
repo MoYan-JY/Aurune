@@ -380,8 +380,9 @@ class AuruneUpdaterPlugin : Plugin() {
             call.resolve(JSObject().put("ok", false).put("error", "非法增量补丁文件名"))
             return
         }
-        if (targetVersionCode <= BuildConfig.VERSION_CODE) {
-            call.resolve(JSObject().put("ok", false).put("error", "增量包版本号不高于当前原生版本"))
+        val (_, effectiveVersionCode, _) = getEffectiveVersionInfo()
+        if (targetVersionCode <= effectiveVersionCode) {
+            call.resolve(JSObject().put("ok", false).put("error", "增量包版本号不高于当前已激活版本"))
             return
         }
 
@@ -560,7 +561,7 @@ class AuruneUpdaterPlugin : Plugin() {
             .putInt(KEY_BASE_NATIVE_CODE, BuildConfig.VERSION_CODE)
             .putBoolean(KEY_PENDING_VERIFY, true)
             .putInt(KEY_BOOT_FAIL_COUNT, 0)
-            .apply()
+            .commit()
 
         activity?.runOnUiThread {
             runCatching {

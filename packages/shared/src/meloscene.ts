@@ -2,6 +2,7 @@
 
 import { BUILTIN_STAGE_MODE_IDS, type StageModeTuning } from './stage-modes.js';
 import { BUILTIN_BACKGROUND_LAYER_IDS, BUILTIN_LYRIC_LAYER_IDS } from './stage-layers.js';
+import { LYRIC_FONT_CATALOG } from './constants.js';
 import type {
   BackdropType,
   BeatFxMode,
@@ -94,6 +95,7 @@ const ALLOWED_VISUAL_KEYS = new Set([
   'rhythmEmotionMotionEnabled',
   'beatFxMode',
   'randomModePerSong',
+  'autoStageMatch',
   'aiThemeEnabled',
   'modeTunings',
   'themeAccent',
@@ -310,16 +312,10 @@ export function validateMeloScenePack(
   if (beatFxCheck.value !== undefined) visualPatch.beatFxMode = beatFxCheck.value;
 
   if (v.lyricFontFamily !== undefined) {
-    const allowedFonts = new Set([
-      'system_sans',
-      'editorial_serif',
-      'kaiti_calligraphy',
-      'fangsong_poetic',
-      'rounded_soft',
-      'heiti_bold',
-      'mono_studio',
-    ]);
-    if (typeof v.lyricFontFamily !== 'string' || !allowedFonts.has(v.lyricFontFamily)) {
+    const allowedFonts = new Set<string>(LYRIC_FONT_CATALOG.map((f) => f.id));
+    const isSafeCustomFontId =
+      typeof v.lyricFontFamily === 'string' && /^custom_[a-zA-Z0-9_-]{1,48}$/.test(v.lyricFontFamily);
+    if (typeof v.lyricFontFamily !== 'string' || (!allowedFonts.has(v.lyricFontFamily) && !isSafeCustomFontId)) {
       return { ok: false, error: '字段 visual.lyricFontFamily 不是有效的歌词字体标识' };
     }
     visualPatch.lyricFontFamily = v.lyricFontFamily as VisualSettings['lyricFontFamily'];
@@ -378,6 +374,7 @@ export function validateMeloScenePack(
     'chorusIgnitionEnabled',
     'rhythmEmotionMotionEnabled',
     'randomModePerSong',
+    'autoStageMatch',
     'aiThemeEnabled',
     'autoQualityTier',
     'recordShelf3D',
@@ -396,8 +393,8 @@ export function validateMeloScenePack(
       return { ok: false, error: '字段 visual.modeTunings 必须是对象' };
     }
     const entries = Object.entries(v.modeTunings);
-    if (entries.length > 40) {
-      return { ok: false, error: '字段 visual.modeTunings 最多允许 40 项配置' };
+    if (entries.length > 80) {
+      return { ok: false, error: '字段 visual.modeTunings 最多允许 80 项配置' };
     }
     const cleanTunings: Partial<Record<string, Partial<StageModeTuning>>> = {};
     const tuningBounds: Record<keyof StageModeTuning, [number, number]> = {

@@ -2,10 +2,11 @@
 
 /**
  * Generates the isolated Web Worker bootstrap source for an Aurune Mod v2 script.
- * Security guarantees inside the Worker:
+ * Security & CSP guarantees inside the Worker:
+ * - ZERO `eval` / ZERO `new Function` — 100% compatible with strict CSP (`script-src 'self' blob:`, NO `'unsafe-eval'`)
  * - Zero DOM, zero window/document, zero Node.js, zero localStorage, zero cookies
- * - Strips direct `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, `indexedDB`
- * - Forces all network, storage, UI, and player operations through structured JSON-RPC over `postMessage`
+ * - Strips direct `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, `indexedDB`, and raw `postMessage`
+ * - Separate lexical closure isolates internal RPC/postMessage internals from user Mod code
  * - Supports ESM-style `export default`, CommonJS `module.exports`, or `defineAuruneMod({...})`
  */
 export function buildModWorkerBootstrapSource(modId: string, scriptCode: string): string {
@@ -22,10 +23,10 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
   const MOD_ID = ${safeModId};
   const _post = self.postMessage.bind(self);
 
-  // Strip direct network / script-loading globals so Mod MUST use permission-gated ctx.net.fetch
+  // Strip direct network / script-loading / raw-message globals so Mod MUST use permission-gated ctx APIs
   const blockedApi = function (name) {
     return function () {
-      throw new Error("Aurune Mod Sandbox: direct " + name + " is blocked. Use ctx.net.fetch with declared networkDomains.");
+      throw new Error("Aurune Mod Sandbox: direct " + name + " is blocked. Use ctx APIs with declared permissions.");
     };
   };
   try { Object.defineProperty(self, "fetch", { value: blockedApi("fetch"), configurable: false, writable: false }); } catch (_) {}
@@ -34,6 +35,7 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
   try { Object.defineProperty(self, "EventSource", { value: blockedApi("EventSource"), configurable: false, writable: false }); } catch (_) {}
   try { Object.defineProperty(self, "importScripts", { value: blockedApi("importScripts"), configurable: false, writable: false }); } catch (_) {}
   try { Object.defineProperty(self, "indexedDB", { value: undefined, configurable: false, writable: false }); } catch (_) {}
+  try { Object.defineProperty(self, "postMessage", { value: blockedApi("postMessage"), configurable: false, writable: false }); } catch (_) {}
 
   let _rpcSeq = 1;
   const _pendingHostCalls = new Map();
@@ -45,10 +47,14 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
   function callHost(method, params) {
     return new Promise(function (resolve, reject) {
       const id = _rpcSeq++;
+      const reqTimeout =
+        method === "net:fetch" && params && typeof params.timeoutMs === "number"
+          ? Math.min(28000, Math.max(6000, params.timeoutMs + 2500))
+          : 6000;
       const timer = setTimeout(function () {
         _pendingHostCalls.delete(id);
         reject(new Error("Host RPC timeout: " + method));
-      }, 6000);
+      }, reqTimeout);
       _pendingHostCalls.set(id, {
         resolve: function (v) { clearTimeout(timer); resolve(v); },
         reject: function (e) { clearTimeout(timer); reject(e); }
@@ -138,21 +144,7 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
     }
   };
 
-  // Load user Mod code in isolated closure
-  try {
-    const module = { exports: {} };
-    const exports = module.exports;
-    const factory = new Function("module", "exports", "defineAuruneMod", "ui", ${JSON.stringify(normalizedUserCode)});
-    factory(module, exports, defineAuruneMod, uiHelpers);
-    _modDef = module.exports && typeof module.exports === "object"
-      ? (module.exports.default || module.exports)
-      : null;
-  } catch (err) {
-    _post({ kind: "mod:fatal", error: String(err && err.message ? err.message : err) });
-    return;
-  }
-
-  self.onmessage = async function (ev) {
+  const _hostMessageHandler = async function (ev) {
     const msg = ev && ev.data;
     if (!msg || typeof msg !== "object") return;
 
@@ -220,8 +212,41 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
       }
     }
   };
+  try {
+    Object.defineProperty(self, "onmessage", { value: _hostMessageHandler, configurable: false, writable: false });
+  } catch (_) {
+    self.onmessage = _hostMessageHandler;
+  }
 
-  _post({ kind: "mod:ready" });
+  // Single-use mount hook invoked by the separate user-code closure below (zero dynamic codegen, strict CSP safe)
+  let _mounted = false;
+  Object.defineProperty(self, "__auruneMountMod", {
+    configurable: true,
+    enumerable: false,
+    writable: false,
+    value: function (userFactory) {
+      if (_mounted) return;
+      _mounted = true;
+      try { delete self.__auruneMountMod; } catch (_) {}
+      try {
+        const module = { exports: {} };
+        const exports = module.exports;
+        userFactory(module, exports, defineAuruneMod, uiHelpers);
+        _modDef = module.exports && typeof module.exports === "object"
+          ? (module.exports.default || module.exports)
+          : null;
+      } catch (err) {
+        _post({ kind: "mod:fatal", error: String(err && err.message ? err.message : err) });
+        return;
+      }
+      _post({ kind: "mod:ready" });
+    }
+  });
 })();
+
+self.__auruneMountMod(function (module, exports, defineAuruneMod, ui) {
+"use strict";
+${normalizedUserCode}
+});
 `;
 }

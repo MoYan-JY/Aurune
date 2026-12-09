@@ -4,6 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import {
   computeBeatPulse,
   drawCoverFit,
+  isAndroidBackgroundRuntime,
   resizeCanvasToParent,
   useCachedCoverImage,
   type BackgroundLayerProps,
@@ -34,6 +35,10 @@ export const MonetCanvasBg: React.FC<BackgroundLayerProps> = ({
     let rafId = 0;
     let simSec = 0;
     let lastTs = performance.now();
+    let pausedPaintedKey = '';
+    // Pre-downscaled tiny offscreen cover cache eliminates 60fps fullscreen GPU blur overhead
+    let blurredCoverCanvas: HTMLCanvasElement | null = null;
+    let blurredCoverKey = '';
 
     const renderFrame = (forcedSec?: number) => {
       const canvas = canvasRef.current;
@@ -42,7 +47,19 @@ export const MonetCanvasBg: React.FC<BackgroundLayerProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const now = performance.now();
+      const isPlaying = forcedSec !== undefined || p.clock.isPlaying();
       const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+
+      if (!isPlaying && forcedSec === undefined) {
+        const key = `${width}x${height}|${p.coverImageUrl}|${p.themeAccent}|${p.transparentBg}`;
+        lastTs = now;
+        if (pausedPaintedKey === key) return;
+        pausedPaintedKey = key;
+      } else {
+        pausedPaintedKey = '';
+      }
+
       ctx.save();
       ctx.scale(dpr, dpr);
 
@@ -52,12 +69,11 @@ export const MonetCanvasBg: React.FC<BackgroundLayerProps> = ({
         return;
       }
 
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const dt = isPlaying ? Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000)) : 0;
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
-      const beat = computeBeatPulse(t, p.bpm);
+      simSec = forcedSec !== undefined ? forcedSec : isPlaying ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
+      const beat = isPlaying ? computeBeatPulse(t, p.bpm) : 0;
 
       // 1. Charcoal painterly radial wash
       const grad = ctx.createRadialGradient(
@@ -74,13 +90,27 @@ export const MonetCanvasBg: React.FC<BackgroundLayerProps> = ({
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
 
-      // 2. Soft impressionist cover watermark
+      // 2. Soft impressionist cover watermark (tiny cached low-res draw -> silky blur with ~0% GPU!)
       const img = useCachedCoverImage(p.coverImageUrl);
       if (img && img.complete && img.naturalWidth > 0) {
+        const coverKey = `${p.coverImageUrl}|${img.naturalWidth}x${img.naturalHeight}`;
+        if (coverKey !== blurredCoverKey || !blurredCoverCanvas) {
+          blurredCoverKey = coverKey;
+          if (!blurredCoverCanvas) {
+            blurredCoverCanvas = document.createElement('canvas');
+            blurredCoverCanvas.width = 48;
+            blurredCoverCanvas.height = 48;
+          }
+          const bctx = blurredCoverCanvas.getContext('2d');
+          if (bctx) {
+            bctx.clearRect(0, 0, 48, 48);
+            bctx.drawImage(img, 0, 0, 48, 48);
+          }
+        }
         ctx.save();
-        ctx.globalAlpha = 0.14 + p.chorusEnergy * 0.08;
-        ctx.filter = 'blur(26px) saturate(0.85)';
-        drawCoverFit(ctx, img, 0, 0, width, height);
+        ctx.globalAlpha = 0.14 + (isPlaying ? p.chorusEnergy * 0.08 : 0);
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(blurredCoverCanvas, 0, 0, width, height);
         ctx.restore();
       }
 
@@ -119,10 +149,14 @@ export const MonetCanvasBg: React.FC<BackgroundLayerProps> = ({
       ctx.restore();
     };
 
-    const loop = () => {
+    let lastPaintedMs = 0;
+    const isAndroid = isAndroidBackgroundRuntime();
+    const loop = (nowMs = performance.now()) => {
       if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
         rafId = requestAnimationFrame(loop);
+        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+        lastPaintedMs = nowMs;
+        renderFrame();
       }
     };
 

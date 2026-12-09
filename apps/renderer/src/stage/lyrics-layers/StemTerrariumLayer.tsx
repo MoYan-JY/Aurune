@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from 'react';
 import { computeStemTerrariumVisuals } from '@meloharbor/shared';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { drawVerbatimCenteredLine, getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 
 interface RippleRing {
@@ -47,8 +47,8 @@ export const StemTerrariumLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const beat = computeBeatPulse(t, p.bpm);
 
       // Sample real-time 4-stem energies & live StemMixer faders
@@ -155,18 +155,21 @@ export const StemTerrariumLayer: React.FC<LyricLayerProps> = (props) => {
 
         ctx.save();
         ctx.globalAlpha = vocalAlpha;
-        ctx.font = `600 ${mainSize}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+        ctx.font = `600 ${mainSize}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, (0.42 + visuals.inkDensity * 0.4) * glowScale));
-        ctx.shadowBlur = (14 + visuals.inkDensity * 22) * glowScale;
-        ctx.fillStyle = ink.primary;
-        ctx.fillText(sampled.activeText, width * 0.5, height * 0.48, width * 0.84);
+        drawVerbatimCenteredLine(ctx, sampled.charStates, sampled.activeText, width * 0.5, height * 0.48, width * 0.84, {
+          sungColor: ink.primary,
+          activeColor: ink.accent,
+          unsungColor: ink.secondary,
+          glowColor: hexToRgba(ink.accent, Math.min(1, (0.42 + visuals.inkDensity * 0.4) * glowScale)),
+          glowBlur: (14 + visuals.inkDensity * 22) * glowScale,
+        });
 
         if (sampled.translation || sampled.nextText) {
           ctx.shadowBlur = 0;
           ctx.textBaseline = 'middle';
-          ctx.font = `${sampled.translation ? 500 : 400} ${Math.round(sampled.translation ? Math.max(18, mainSize * 0.42) : 19 * fsScale)}px "Noto Sans SC", sans-serif`;
+          ctx.font = `${sampled.translation ? 500 : 400} ${Math.round(sampled.translation ? Math.max(18, mainSize * 0.42) : 19 * fsScale)}px ${sampled.fontCss}`;
           ctx.fillStyle = sampled.translation ? hexToRgba(ink.primary, 0.86) : ink.secondary;
           ctx.fillText(
             sampled.translation || sampled.nextText,
@@ -201,10 +204,13 @@ export const StemTerrariumLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(canvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 

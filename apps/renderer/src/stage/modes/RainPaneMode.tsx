@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { resolveLyricFontCss } from '@meloharbor/shared';
+import { getCustomFontRevision } from '../../utils/customFontLoader';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { beatClockPublisher } from '../../audio/playbackClock';
 import {
@@ -336,7 +337,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       const rainFontFamily =
         customFontId === 'system_sans'
           ? '"STKaiti", "Kaiti SC", "Songti SC", "PingFang SC", serif'
-          : resolveLyricFontCss(customFontId);
+          : resolveLyricFontCss(customFontId, st.settings.visual.customFonts);
       const mainFont = `600 ${baseFontPx}px ${rainFontFamily}`;
       const maxTextW = Math.min(vw * 0.86, 1320);
       const wrapped = wrapPoeticLines(mainText, maxTextW, mainFont, baseFontPx, 3);
@@ -413,25 +414,32 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
     };
 
     let lastStillSig = '';
+    let elapsedSim = 0;
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
       if (surface === 'video_export') return;
-      if (qualityTier === 'still' && lastTs > 0) {
-        const stNow = usePlayerStore.getState();
-        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
-        if (sig === lastStillSig) return;
+      const stNow = usePlayerStore.getState();
+      const frozen = qualityTier === 'still' || !stNow.playing;
+      if (frozen && lastTs > 0) {
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${Math.round((stNow.positionSec || 0) * 10)}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${propsRef.current.themeAccent}`;
+        if (sig === lastStillSig) {
+          lastTs = now;
+          return;
+        }
         lastStillSig = sig;
-        renderStep((now - startTs) / 1000, 0.016);
+        renderStep(elapsedSim, 0.001);
+        lastTs = now;
         return;
       }
       if (now - lastTs < minFrameMs) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
-      if (qualityTier === 'still') {
-        const stNow = usePlayerStore.getState();
-        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
+      if (!frozen) {
+        elapsedSim += dt;
+      } else {
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${Math.round((stNow.positionSec || 0) * 10)}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${propsRef.current.themeAccent}`;
       }
-      renderStep((now - startTs) / 1000, dt);
+      renderStep(elapsedSim, frozen ? 0.001 : dt);
     };
 
     const onExportFrame = (ev: Event) => {

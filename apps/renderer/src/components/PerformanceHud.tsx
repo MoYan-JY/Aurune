@@ -2,7 +2,7 @@
 
 ﻿import React, { useEffect, useState } from 'react';
 import { Activity, Trash2, X } from 'lucide-react';
-import type { PerformanceTelemetry } from '@meloharbor/shared';
+import { formatGpuClassLabel, type PerformanceTelemetry } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
@@ -81,6 +81,10 @@ export const PerformanceHud: React.FC = () => {
         </div>
         <div>画质档位</div>
         <div style={{ textAlign: 'right' }}>{tel?.gpuTier ?? gpuInfo.recommendedTier}</div>
+        <div>硬件分级</div>
+        <div style={{ textAlign: 'right' }}>{formatGpuClassLabel(gpuInfo.gpuClass)}</div>
+        <div>供电状态</div>
+        <div style={{ textAlign: 'right' }}>{gpuInfo.onBattery ? '电池续航省电' : '交流电源'}</div>
         <div>总工作集内存</div>
         <div style={{ textAlign: 'right' }}>{tel?.memoryRssMb ?? '--'} MB</div>
         <div>视频硬解活跃</div>

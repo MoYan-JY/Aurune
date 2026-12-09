@@ -3,7 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
-import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
 
 /**
  * lyric_shadow_condense — 「凝影」10% 巨幅倾斜底影 + 清晰主体句 + 四角散落回声编舞层
@@ -38,8 +38,8 @@ export const ShadowCondenseLayer: React.FC<LyricLayerProps> = (props) => {
       const now = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const beat = computeBeatPulse(t, p.bpm);
 
       const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
@@ -52,7 +52,7 @@ export const ShadowCondenseLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.translate(width * 0.5, height * 0.5);
       ctx.rotate(-0.11 + Math.sin(t * 0.22) * 0.025);
       const giantSize = Math.round(Math.min(220, Math.max(110, width * 0.165)) * (1 + beat * 0.025));
-      ctx.font = `900 ${giantSize}px "Songti SC", "Noto Serif SC", Georgia, serif`;
+      ctx.font = `900 ${giantSize}px ${sampled.fontCss}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       ctx.fillStyle = p.lightSurface ? 'rgba(20, 18, 16, 0.10)' : 'rgba(255, 255, 255, 0.10)';
@@ -72,7 +72,7 @@ export const ShadowCondenseLayer: React.FC<LyricLayerProps> = (props) => {
         [width * 0.18, height * 0.78, 0.06],
         [width * 0.82, height * 0.76, -0.06],
       ];
-      ctx.font = `400 15px "Songti SC", "Noto Serif SC", serif`;
+      ctx.font = `400 15px ${sampled.fontCss}`;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       for (let i = 0; i < corners.length; i++) {
@@ -85,24 +85,57 @@ export const ShadowCondenseLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.restore();
       }
 
-      // 3. Crisp centered foreground active phrase condensing into focus
+      // 3. Crisp centered foreground active phrase condensing character-by-character via CanonicalCharTimeline
       const fsScale = p.fontScale ?? 1;
       const glowScale = p.glowScale ?? 1;
-      const condense = Math.min(1, sampled.lineProgress * 2.4 + 0.25);
+      const charStates = sampled.charStates;
       const mainSize = Math.round(Math.min(66, Math.max(36, width * 0.048)) * fsScale);
       ctx.save();
-      ctx.font = `600 ${mainSize}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
-      ctx.textAlign = 'center';
+      ctx.font = `600 ${mainSize}px ${sampled.fontCss}`;
       ctx.textBaseline = 'middle';
-      ctx.letterSpacing = `${((1 - condense) * 14).toFixed(1)}px`;
-      ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
-      ctx.shadowBlur = 20 * glowScale;
-      ctx.fillStyle = ink.primary;
-      ctx.fillText(text, width * 0.5, height * 0.5, width * 0.84);
+
+      if (charStates.length > 0) {
+        const widths = charStates.map((c) => Math.max(mainSize * 0.34, ctx.measureText(c.char).width));
+        const rawTotalW = widths.reduce((a, b) => a + b, 0);
+        const fit = rawTotalW > width * 0.84 ? (width * 0.84) / rawTotalW : 1;
+        let xCursor = width * 0.5 - (rawTotalW * fit) * 0.5;
+        ctx.textAlign = 'center';
+        for (let i = 0; i < charStates.length; i++) {
+          const cs = charStates[i];
+          const cw = widths[i] * fit;
+          const cxChar = xCursor + cw * 0.5;
+          const prog = cs.progress01;
+          const spreadOffset = (i - (charStates.length - 1) * 0.5) * (1 - prog) * 3.5;
+          const yLift = -cs.onsetPulse01 * 5 - (cs.isActive ? 2 : 0);
+
+          ctx.save();
+          ctx.translate(cxChar + spreadOffset, height * 0.5 + yLift);
+          if (fit < 1) ctx.scale(fit, fit);
+          ctx.globalAlpha = 0.28 + 0.72 * prog;
+          if (cs.isActive || cs.isSung) {
+            ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, (cs.isActive ? 0.65 : 0.32) * glowScale));
+            ctx.shadowBlur = (cs.isActive ? 24 : 14) * glowScale;
+            ctx.fillStyle = cs.isActive ? ink.accent : ink.primary;
+          } else {
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = ink.secondary;
+          }
+          ctx.fillText(cs.char, 0, 0);
+          ctx.restore();
+
+          xCursor += cw;
+        }
+      } else {
+        ctx.textAlign = 'center';
+        ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.36 * glowScale));
+        ctx.shadowBlur = 20 * glowScale;
+        ctx.fillStyle = ink.primary;
+        ctx.fillText(text, width * 0.5, height * 0.5, width * 0.84);
+      }
       ctx.restore();
 
       if (sampled.translation) {
-        ctx.font = `500 ${Math.round(Math.max(18, mainSize * 0.42))}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+        ctx.font = `500 ${Math.round(Math.max(18, mainSize * 0.42))}px ${sampled.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillStyle = hexToRgba(ink.primary, 0.86);
@@ -112,10 +145,13 @@ export const ShadowCondenseLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.restore();
     };
 
+    const pauseGate = { painted: false, sig: '' };
     const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (shouldSkipPausedLyricLayerFrame(canvasRef.current, p, pauseGate)) return;
+        renderFrame();
       }
     };
 

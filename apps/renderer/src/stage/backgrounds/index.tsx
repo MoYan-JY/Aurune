@@ -38,8 +38,7 @@ export const StageBackgroundLayerHost: React.FC<BackgroundLayerProps> = (props) 
             position: 'absolute',
             inset: 0,
             pointerEvents: 'none',
-            background:
-              'radial-gradient(circle at 50% 42%, rgba(28, 22, 14, 0.72) 0%, rgba(10, 9, 8, 0.88) 58%, rgba(4, 4, 5, 0.96) 100%)',
+            background: `radial-gradient(ellipse 78% 64% at 50% 40%, ${props.themeAccent || '#d4a654'}36 0%, rgba(22, 18, 16, 0.90) 56%, rgba(6, 6, 9, 0.98) 100%)`,
           }}
         />
       );

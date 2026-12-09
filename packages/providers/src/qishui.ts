@@ -395,7 +395,7 @@ function mapQishuiCarTrack(
   };
 }
 
-function extractQishuiLyricsBundle(
+export function extractQishuiLyricsBundle(
   lyricInfo: Record<string, unknown>
 ): { primary: string; translation?: string | null; hintFormat: ParsedLyrics['format'] } | null {
   const lyricObj =
@@ -405,12 +405,111 @@ function extractQishuiLyricsBundle(
         ? (lyricInfo.lyric as Record<string, unknown>)
         : lyricInfo;
 
-  let primary =
+  // Priority 1: Explicit KRC verbatim lyrics (highest precision)
+  const rawKrc =
+    (typeof lyricObj.krc === 'string' && lyricObj.krc.trim()) ||
+    (typeof lyricInfo.krc === 'string' && lyricInfo.krc.trim()) ||
+    '';
+
+  // Priority 2: Structured Qishui car-API sentences[].words[] (preserve EVERY word's exact startMs & endMs as YRC!)
+  const sentencesSrc = Array.isArray(lyricInfo.sentences)
+    ? lyricInfo.sentences
+    : Array.isArray(lyricObj.sentences)
+      ? lyricObj.sentences
+      : null;
+  let structuredVerbatimYrc = '';
+  let structuredPlainLrc = '';
+  if (sentencesSrc && sentencesSrc.length > 0) {
+    const yrcLines: string[] = [];
+    const lrcLines: string[] = [];
+    let hasAnyVerbatimWords = false;
+    for (let si = 0; si < sentencesSrc.length; si++) {
+      const s = sentencesSrc[si] as Record<string, unknown>;
+      const text = String(s.text ?? '').trim();
+      const startMs = Math.max(0, Math.round(Number(s.startMs ?? s.start_ms ?? s.start ?? 0)));
+      const rawEnd = Number(s.endMs ?? s.end_ms ?? s.end ?? 0);
+      const rawDur = Number(s.durationMs ?? s.duration_ms ?? s.duration ?? 0);
+      const wordsArr = Array.isArray(s.words) ? (s.words as Array<Record<string, unknown>>) : [];
+      if (!text && wordsArr.length === 0) continue;
+
+      if (wordsArr.length > 0) {
+        hasAnyVerbatimWords = true;
+        const wordTokens: string[] = [];
+        let maxWordEnd = startMs + 100;
+        for (let wi = 0; wi < wordsArr.length; wi++) {
+          const w = wordsArr[wi];
+          const wText = String(w.text ?? '');
+          const wStart = Math.max(0, Math.round(Number(w.startMs ?? w.start_ms ?? w.start ?? startMs)));
+          const wRawEnd = Number(w.endMs ?? w.end_ms ?? w.end ?? 0);
+          const wRawDur = Number(w.durationMs ?? w.duration_ms ?? w.duration ?? 0);
+          const nextWStart =
+            wi + 1 < wordsArr.length
+              ? Number(wordsArr[wi + 1].startMs ?? wordsArr[wi + 1].start_ms ?? wordsArr[wi + 1].start ?? 0)
+              : 0;
+          const wEnd =
+            wRawEnd > wStart
+              ? Math.round(wRawEnd)
+              : wRawDur > 0
+                ? Math.round(wStart + wRawDur)
+                : nextWStart > wStart
+                  ? Math.round(nextWStart)
+                  : rawEnd > wStart
+                    ? Math.round(rawEnd)
+                    : wStart + 280;
+          const wDur = Math.max(10, wEnd - wStart);
+          if (wStart + wDur > maxWordEnd) maxWordEnd = wStart + wDur;
+          wordTokens.push(`(${wStart},${wDur},0)${wText}`);
+        }
+        const lineEnd =
+          rawEnd > startMs
+            ? Math.max(Math.round(rawEnd), maxWordEnd)
+            : rawDur > 0
+              ? Math.max(Math.round(startMs + rawDur), maxWordEnd)
+              : maxWordEnd;
+        const lineDur = Math.max(100, lineEnd - startMs);
+        yrcLines.push(`[${startMs},${lineDur}]${wordTokens.join('')}`);
+      } else if (text) {
+        lrcLines.push(`[${formatMsAsLrcStamp(startMs)}]${text}`);
+      }
+    }
+    if (hasAnyVerbatimWords && yrcLines.length > 0) {
+      structuredVerbatimYrc = yrcLines.join('\n');
+    } else if (lrcLines.length > 0) {
+      structuredPlainLrc = lrcLines.join('\n');
+    }
+  }
+
+  // Priority 3: content field (may itself be KRC / YRC / enhanced LRC `<mm:ss.xx>` or plain LRC)
+  const rawContent =
     (typeof lyricObj.content === 'string' && lyricObj.content.trim()) ||
     (typeof lyricInfo.content === 'string' && lyricInfo.content.trim()) ||
-    (typeof lyricObj.lrc === 'string' && lyricObj.lrc.trim()) ||
-    (typeof lyricObj.krc === 'string' && lyricObj.krc.trim()) ||
     '';
+
+  // Priority 4: plain lrc field
+  const rawLrc =
+    (typeof lyricObj.lrc === 'string' && lyricObj.lrc.trim()) ||
+    (typeof lyricInfo.lrc === 'string' && lyricInfo.lrc.trim()) ||
+    '';
+
+  const isVerbatimContent = (s: string) =>
+    /^\[\d+,\d+\]<\d+,\d+,\d+>/m.test(s) ||
+    /^\[\d+,\d+\]\(\d+,\d+,\d+\)/m.test(s) ||
+    /<\d{1,2}:\d{2}(?:[.:]\d{1,3})?>/.test(s);
+
+  let primary = '';
+  if (rawKrc) {
+    primary = rawKrc;
+  } else if (structuredVerbatimYrc) {
+    primary = structuredVerbatimYrc;
+  } else if (rawContent && isVerbatimContent(rawContent)) {
+    primary = rawContent;
+  } else if (rawContent) {
+    primary = rawContent;
+  } else if (rawLrc) {
+    primary = rawLrc;
+  } else if (structuredPlainLrc) {
+    primary = structuredPlainLrc;
+  }
 
   let translation: string | null = null;
   const transObj = lyricInfo.lang_translations ?? lyricInfo.translations ?? lyricObj.translations;
@@ -425,28 +524,6 @@ function extractQishuiLyricsBundle(
   }
   if (!translation && typeof lyricInfo.translated_lyric === 'string' && lyricInfo.translated_lyric.trim()) {
     translation = lyricInfo.translated_lyric.trim();
-  }
-
-  // Handle structured Qishui car-API sentences array if raw LRC content wasn't embedded
-  if (!primary && Array.isArray(lyricInfo.sentences)) {
-    const lrcLines: string[] = [];
-    for (const s of lyricInfo.sentences as Array<Record<string, unknown>>) {
-      const text = String(s.text ?? '').trim();
-      const startMs = Number(s.startMs ?? s.start_ms ?? s.start ?? 0);
-      if (!text) continue;
-      if (Array.isArray(s.words) && s.words.length > 0) {
-        const inline = (s.words as Array<Record<string, unknown>>)
-          .map((w) => {
-            const wStart = Number(w.startMs ?? w.start_ms ?? startMs);
-            return `<${formatMsAsLrcStamp(wStart)}>${String(w.text ?? '')}`;
-          })
-          .join('');
-        lrcLines.push(`[${formatMsAsLrcStamp(startMs)}]${inline}`);
-      } else {
-        lrcLines.push(`[${formatMsAsLrcStamp(startMs)}]${text}`);
-      }
-    }
-    primary = lrcLines.join('\n');
   }
 
   if (!primary) return null;

@@ -99,7 +99,14 @@ function buildStandaloneTools() {
 
 function collectFilesRecursively(baseDir, rel = '', acc = {}) {
   for (const entry of fs.readdirSync(path.join(baseDir, rel), { withFileTypes: true })) {
-    if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name.endsWith('.aurunemod')) continue;
+    if (
+      entry.name.startsWith('.') ||
+      entry.name === 'node_modules' ||
+      entry.name === '__pycache__' ||
+      entry.name.endsWith('.pyc') ||
+      entry.name.endsWith('.aurunemod')
+    )
+      continue;
     const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
     if (entry.isDirectory()) {
       collectFilesRecursively(baseDir, nextRel, acc);

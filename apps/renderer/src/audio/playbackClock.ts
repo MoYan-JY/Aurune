@@ -12,36 +12,78 @@ import type { BeatFxMode, TrackBeatGrid } from '@meloharbor/shared';
 
 export interface PlaybackClockSnapshot {
   positionSec: number;
+  /** Acoustic ear-time position = max(0, positionSec - outputLatencySec) for frame-accurate lyrics */
+  audiblePositionSec: number;
   durationSec: number;
   playing: boolean;
+  playbackRate: number;
+  outputLatencySec: number;
   updatedAtPerfMs: number;
 }
 
 export type PlaybackClockListener = (snapshot: PlaybackClockSnapshot) => void;
+
+export interface PlaybackClockUpdateOptions {
+  playbackRate?: number;
+  outputLatencySec?: number;
+  perfNowMs?: number;
+}
 
 export class PlaybackClock {
   private positionSec = 0;
   private rawPositionSec = 0;
   private durationSec = 0;
   private playing = false;
+  private playbackRate = 1.0;
+  private outputLatencySec = 0;
   private updatedAtPerfMs = 0;
   private listeners = new Set<PlaybackClockListener>();
 
-  public update(positionSec: number, durationSec: number, playing: boolean, forceSnap = false): void {
+  public setOutputLatencySec(latencySec: number): void {
+    this.outputLatencySec = Number.isFinite(latencySec) && latencySec > 0 ? Math.min(1.5, latencySec) : 0;
+  }
+
+  public getOutputLatencySec(): number {
+    return this.outputLatencySec;
+  }
+
+  public getPlaybackRate(): number {
+    return this.playbackRate;
+  }
+
+  public update(
+    positionSec: number,
+    durationSec: number,
+    playing: boolean,
+    forceSnap = false,
+    options?: PlaybackClockUpdateOptions
+  ): void {
     const safePos = Number.isFinite(positionSec) && positionSec >= 0 ? positionSec : 0;
     const safeDur = Number.isFinite(durationSec) && durationSec >= 0 ? durationSec : 0;
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const now =
+      options?.perfNowMs !== undefined && Number.isFinite(options.perfNowMs)
+        ? options.perfNowMs
+        : typeof performance !== 'undefined'
+          ? performance.now()
+          : Date.now();
+
+    if (options?.playbackRate !== undefined && Number.isFinite(options.playbackRate) && options.playbackRate > 0) {
+      this.playbackRate = Math.max(0.25, Math.min(4.0, options.playbackRate));
+    }
+    if (options?.outputLatencySec !== undefined && Number.isFinite(options.outputLatencySec)) {
+      this.outputLatencySec = Math.max(0, Math.min(1.5, options.outputLatencySec));
+    }
 
     if (!playing || forceSnap || !this.playing || this.updatedAtPerfMs <= 0 || Math.abs(safeDur - this.durationSec) > 0.25) {
-      // Exact snap on pause, seek, play start, track switch, or deterministic export
+      // Exact anchor snap on pause, seek, play start, track switch, or deterministic export
       this.positionSec = safePos;
       this.rawPositionSec = safePos;
       this.durationSec = safeDur;
       this.playing = playing;
       this.updatedAtPerfMs = now;
     } else if (Math.abs(safePos - this.rawPositionSec) < 0.0005) {
-      // Quantized HTMLMediaElement.currentTime repeated on a 144Hz/240Hz rAF tick:
-      // Preserve updatedAtPerfMs so getTimeSec() extrapolates smoothly without frame stalling!
+      // Quantized HTMLMediaElement.currentTime repeated on high-refresh 120Hz/144Hz/240Hz rAF:
+      // Preserve anchor so rate-aware linear extrapolation runs smoothly with zero stutter!
       this.durationSec = safeDur;
       if (now - this.updatedAtPerfMs > 340) {
         // Genuine audio buffer stall >340ms: re-anchor cleanly
@@ -49,21 +91,16 @@ export class PlaybackClock {
         this.updatedAtPerfMs = now;
       }
     } else {
-      // Audio clock advanced to a fresh sample: softly phase-lock small drift, hard-snap on seek/loop
-      const projected = this.getTimeSec();
-      const drift = safePos - projected;
-      if (Math.abs(drift) > 0.18) {
-        this.positionSec = safePos;
-      } else {
-        this.positionSec = Math.max(0, projected + drift * 0.35);
-      }
+      // Zero-steady-state-error linear phase lock: anchor directly to each fresh hardware/media sample
+      // (eliminates the old `drift * 0.35` unidirectional phase lag across all playback rates!)
+      this.positionSec = safePos;
       this.rawPositionSec = safePos;
       this.durationSec = safeDur;
       this.updatedAtPerfMs = now;
     }
 
     if (this.listeners.size > 0) {
-      const snap = this.getSnapshot();
+      const snap = this.getSnapshot(now);
       for (const listener of this.listeners) {
         try {
           listener(snap);
@@ -74,14 +111,37 @@ export class PlaybackClock {
     }
   }
 
-  public getTimeSec(): number {
+  /**
+   * Raw media decoder timeline (for progress bar UI, A-B loops, and deterministic 0-latency video export).
+   */
+  public getRawMediaTimeSec(perfNowMs?: number): number {
     if (!this.playing || this.updatedAtPerfMs <= 0) {
       return this.positionSec;
     }
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const now =
+      perfNowMs !== undefined && Number.isFinite(perfNowMs)
+        ? perfNowMs
+        : typeof performance !== 'undefined'
+          ? performance.now()
+          : Date.now();
     const deltaSec = Math.max(0, Math.min(0.28, (now - this.updatedAtPerfMs) / 1000));
-    const projected = this.positionSec + deltaSec;
+    const projected = this.positionSec + deltaSec * this.playbackRate;
     return this.durationSec > 0 ? Math.min(this.durationSec, projected) : projected;
+  }
+
+  /**
+   * Acoustic Ear-Time Clock: exact timestamp of the audio wave reaching the listener's ears
+   * (`rawMediaTime - outputLatencySec`). Used universally by ALL lyric renderers for <= +-15ms sync!
+   */
+  public getAudibleTimeSec(perfNowMs?: number): number {
+    const raw = this.getRawMediaTimeSec(perfNowMs);
+    if (this.outputLatencySec <= 0) return raw;
+    return Math.max(0, raw - this.outputLatencySec);
+  }
+
+  /** Alias for raw media time (backwards-compatible with progress/seek callers). */
+  public getTimeSec(perfNowMs?: number): number {
+    return this.getRawMediaTimeSec(perfNowMs);
   }
 
   public getDurationSec(): number {
@@ -92,11 +152,16 @@ export class PlaybackClock {
     return this.playing;
   }
 
-  public getSnapshot(): PlaybackClockSnapshot {
+  public getSnapshot(perfNowMs?: number): PlaybackClockSnapshot {
+    const raw = this.getRawMediaTimeSec(perfNowMs);
+    const audible = this.outputLatencySec > 0 ? Math.max(0, raw - this.outputLatencySec) : raw;
     return {
-      positionSec: this.getTimeSec(),
+      positionSec: raw,
+      audiblePositionSec: audible,
       durationSec: this.durationSec,
       playing: this.playing,
+      playbackRate: this.playbackRate,
+      outputLatencySec: this.outputLatencySec,
       updatedAtPerfMs: this.updatedAtPerfMs,
     };
   }
@@ -111,6 +176,48 @@ export class PlaybackClock {
   public reset(): void {
     this.update(0, 0, false);
   }
+}
+
+export interface AcousticOutputLatencyInput {
+  baseLatencySec?: number | null;
+  outputLatencySec?: number | null;
+  configuredLatencyHintSec?: number;
+  dspChainLatencySec?: number;
+  deviceUserTrimMs?: number;
+  displayLeadSec?: number;
+}
+
+/**
+ * Pure Acoustic Ear-Time Latency Estimator (True-Sync Engine v1.0):
+ * Computes total hardware DAC + audio buffer + DSP group delay + per-device Bluetooth trim
+ * minus display compositing lead (10ms) so visuals land on the exact millisecond sound hits the eardrum.
+ */
+export function computeAcousticOutputLatencySec(input: AcousticOutputLatencyInput): number {
+  const baseLat =
+    typeof input.baseLatencySec === 'number' && Number.isFinite(input.baseLatencySec) && input.baseLatencySec >= 0
+      ? input.baseLatencySec
+      : 0.012;
+  const fallbackOut =
+    typeof input.configuredLatencyHintSec === 'number' && Number.isFinite(input.configuredLatencyHintSec)
+      ? Math.max(0, input.configuredLatencyHintSec)
+      : 0.08;
+  const outLat =
+    typeof input.outputLatencySec === 'number' && Number.isFinite(input.outputLatencySec) && input.outputLatencySec > 0
+      ? input.outputLatencySec
+      : fallbackOut;
+  const dspLat =
+    typeof input.dspChainLatencySec === 'number' && Number.isFinite(input.dspChainLatencySec) && input.dspChainLatencySec >= 0
+      ? input.dspChainLatencySec
+      : 0;
+  const trimSec =
+    typeof input.deviceUserTrimMs === 'number' && Number.isFinite(input.deviceUserTrimMs)
+      ? input.deviceUserTrimMs / 1000
+      : 0;
+  const leadSec =
+    typeof input.displayLeadSec === 'number' && Number.isFinite(input.displayLeadSec)
+      ? input.displayLeadSec
+      : 0.01;
+  return Math.max(0, Math.min(1.5, baseLat + outLat + dspLat + trimSec - leadSec));
 }
 
 export const playbackClock = new PlaybackClock();

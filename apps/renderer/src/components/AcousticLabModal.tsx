@@ -396,7 +396,7 @@ export const AcousticLabModal: React.FC = () => {
         }}
       >
         {/* Header Bar */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'nowrap' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 0%', minWidth: 0 }}>
             <div
               style={{
@@ -691,31 +691,35 @@ export const AcousticLabModal: React.FC = () => {
                   外置 Mod 声学预设（{modSnapshot.audioPresets.length}）
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 8 }}>
-                  {modSnapshot.audioPresets.map((item) => (
-                    <button
-                      key={item.fullPresetId}
-                      type="button"
-                      className="mh-btn"
-                      onClick={() => applyModAudioPresetToHost(item.preset)}
-                      style={{
-                        textAlign: 'left',
-                        padding: '9px 11px',
-                        borderRadius: 12,
-                        display: 'flex',
-                        flexDirection: 'column',
-                        alignItems: 'flex-start',
-                        gap: 3,
-                      }}
-                    >
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', justifyContent: 'space-between' }}>
-                        <span style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8' }}>{item.preset.name}</span>
-                        <span style={{ fontSize: 9.5, color: 'var(--mh-accent-soft)' }}>{item.preset.badge || 'MOD'}</span>
-                      </div>
-                      <div style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
-                        {item.preset.subtitle || `来自 Mod · ${item.modName}`}
-                      </div>
-                    </button>
-                  ))}
+                  {modSnapshot.audioPresets.map((item) => {
+                    const isModActive = masterFx.preset === 'custom' && masterFx.modPresetId === item.fullPresetId;
+                    return (
+                      <button
+                        key={item.fullPresetId}
+                        type="button"
+                        data-testid={`acoustic-mod-preset-${item.preset.id}`}
+                        className={`mh-btn ${isModActive ? 'mh-btn-active' : ''}`}
+                        onClick={() => applyModAudioPresetToHost(item.preset, item.fullPresetId)}
+                        style={{
+                          textAlign: 'left',
+                          padding: '9px 11px',
+                          borderRadius: 12,
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'flex-start',
+                          gap: 3,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', justifyContent: 'space-between' }}>
+                          <span style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8' }}>{item.preset.name}</span>
+                          <span style={{ fontSize: 9.5, color: 'var(--mh-accent-soft)' }}>{item.preset.badge || 'MOD'}</span>
+                        </div>
+                        <div style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
+                          {item.preset.subtitle || `来自 Mod · ${item.modName}`}
+                        </div>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             )}

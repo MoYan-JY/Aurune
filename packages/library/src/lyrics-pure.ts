@@ -1,9 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { XMLParser } from 'fast-xml-parser';
-import type { LyricLine, LyricWord, ParsedLyrics } from '@meloharbor/shared';
+import {
+  decodeKugouKrcBytes,
+  extractKrcEmbeddedLanguages,
+  extractQrcLyricContentFromXml,
+  type LyricLine,
+  type LyricWord,
+  type ParsedLyrics,
+} from '@meloharbor/shared';
 
 export function decodeLyricBytes(buf: Uint8Array): string {
+  // Automatically decrypt local binary KuGou `.krc` files starting with magic `krc1`
+  if (buf.length >= 10 && buf[0] === 0x6b && buf[1] === 0x72 && buf[2] === 0x63 && buf[3] === 0x31) {
+    const krcText = decodeKugouKrcBytes(buf);
+    if (krcText) return krcText;
+  }
   const slice = buf.length >= 3 && buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf ? buf.subarray(3) : buf;
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(slice);
@@ -14,6 +26,32 @@ export function decodeLyricBytes(buf: Uint8Array): string {
       return new TextDecoder('utf-8').decode(slice);
     }
   }
+}
+
+/**
+ * Checks whether a parsed lyric track contains authentic millisecond word-by-word timings
+ * (YRC / KRC / QRC / TTML / Enhanced LRC) rather than line-only LRC timestamps.
+ */
+export function hasVerbatimWordLyrics(parsed: ParsedLyrics | null | undefined): boolean {
+  if (!parsed || !Array.isArray(parsed.lines) || parsed.lines.length === 0) return false;
+  let nonEmptyLines = 0;
+  let verbatimLines = 0;
+  for (const line of parsed.lines) {
+    if (!line?.text?.trim()) continue;
+    nonEmptyLines += 1;
+    if (!Array.isArray(line.words) || line.words.length < 2) continue;
+    let distinctStarts = 0;
+    let prevStart = -1;
+    for (const w of line.words) {
+      if (Number.isFinite(w.startMs) && w.startMs !== prevStart) {
+        distinctStarts += 1;
+        prevStart = w.startMs;
+      }
+    }
+    if (distinctStarts >= 2) verbatimLines += 1;
+  }
+  if (nonEmptyLines === 0) return false;
+  return verbatimLines >= 2 || verbatimLines / nonEmptyLines >= 0.35;
 }
 
 const BARE_SPEAKER_LABEL_RE = /^[^:：\n，。！？,!?()（）[\]【】]{1,18}[:：]$/;
@@ -667,10 +705,13 @@ export function parseYrc(raw: string): ParsedLyrics {
 /**
  * Parses KuGou KRC plaintext word-by-word format:
  * [lineStartMs,lineDurMs]<relWordStart,wordDur,0>Word...
+ * Automatically decodes embedded `[language:<base64>]` translation (type=1) & romaji (type=0).
  */
 export function parseKrc(raw: string): ParsedLyrics {
   const lines: LyricLine[] = [];
   const offsetMs = parseOffsetMs(raw);
+  const { translationLines, romajiLines } = extractKrcEmbeddedLanguages(raw);
+  let timedRowIdx = 0;
 
   for (const rawLine of raw.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
@@ -679,6 +720,9 @@ export function parseKrc(raw: string): ParsedLyrics {
     const lineStart = Number(header[1]);
     const lineDur = Number(header[2]);
     const body = header[3];
+    const rowTrans = translationLines?.[timedRowIdx]?.trim() || undefined;
+    const rowRoma = romajiLines?.[timedRowIdx]?.trim() || undefined;
+    timedRowIdx += 1;
 
     const words: LyricWord[] = [];
     const wordRegex = /<(\d+),(\d+),\d+>([^<]*)/g;
@@ -696,6 +740,8 @@ export function parseKrc(raw: string): ParsedLyrics {
       startMs: lineStart,
       endMs: lineStart + Math.max(100, lineDur),
       text,
+      ...(rowTrans ? { translation: rowTrans } : {}),
+      ...(rowRoma ? { romaji: rowRoma } : {}),
       words: words.length > 0 ? words : undefined,
     });
   }
@@ -705,14 +751,16 @@ export function parseKrc(raw: string): ParsedLyrics {
 }
 
 /**
- * Parses QQ Music QRC word-by-word format:
+ * Parses QQ Music QRC word-by-word format (both raw QRC lines and `<Lyric_1 LyricContent="..."/>` XML):
  * [lineStartMs,lineDurMs]Word(wordStartMs,wordDurMs)...
+ * Supports parentheses inside word text such as `(Yeah)(1200,300)` via non-greedy token matching.
  */
 export function parseQrc(raw: string): ParsedLyrics {
+  const unwrapped = extractQrcLyricContentFromXml(raw);
   const lines: LyricLine[] = [];
-  const offsetMs = parseOffsetMs(raw);
+  const offsetMs = parseOffsetMs(unwrapped);
 
-  for (const rawLine of raw.split(/\r?\n/)) {
+  for (const rawLine of unwrapped.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     const header = /^\[(\d+),(\d+)\](.*)$/.exec(trimmed);
     if (!header) continue;
@@ -721,12 +769,14 @@ export function parseQrc(raw: string): ParsedLyrics {
     const body = header[3];
 
     const words: LyricWord[] = [];
-    const wordRegex = /([^(]+)\((\d+),(\d+)\)/g;
+    // Non-greedy match up to `(startMs,durMs)` preserves literal parentheses inside word text like `(Yeah)(1200,300)`
+    const wordRegex = /([\s\S]*?)\((\d+),(\d+)\)/g;
     let wm: RegExpExecArray | null;
     while ((wm = wordRegex.exec(body)) !== null) {
       const text = wm[1];
       const startMs = Number(wm[2]);
       const durMs = Number(wm[3]);
+      if (!text && durMs === 0) continue;
       words.push({ startMs, endMs: startMs + durMs, text });
     }
 
@@ -949,11 +999,17 @@ export function autoParseLyrics(
     if (options?.romajiRaw) attachSecondaryTrack(res.lines, parseLrc(options.romajiRaw).lines, 'romaji');
     return res;
   }
-  if (options?.hintFormat === 'qrc' || /^\[\d+,\d+\][^(]+\(\d+,\d+\)/m.test(trimmed)) {
+  if (
+    options?.hintFormat === 'qrc' ||
+    /<Lyric_1\b|LyricContent\s*=/i.test(trimmed) ||
+    /^\[\d+,\d+\].*?\(\d+,\d+\)/m.test(trimmed)
+  ) {
     const res = parseQrc(trimmed);
-    if (options?.translationRaw) attachSecondaryTrack(res.lines, parseLrc(options.translationRaw).lines, 'translation');
-    if (options?.romajiRaw) attachSecondaryTrack(res.lines, parseLrc(options.romajiRaw).lines, 'romaji');
-    return res;
+    if (res.lines.length > 0) {
+      if (options?.translationRaw) attachSecondaryTrack(res.lines, parseLrc(options.translationRaw).lines, 'translation');
+      if (options?.romajiRaw) attachSecondaryTrack(res.lines, parseLrc(options.romajiRaw).lines, 'romaji');
+      return res;
+    }
   }
 
   const lrc = parseLrc(trimmed, options);

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-﻿import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, Unlock } from 'lucide-react';
 import { resolveLyricFontCss, type DesktopLyricBroadcast } from '@meloharbor/shared';
+import { ensureCustomFontLoadedById } from '../utils/customFontLoader';
+import { KaraokeLineRenderer } from '../lyrics/KaraokeLineRenderer';
+import type { TokenizableLyricLine } from '../stage/core/lyricTokenEngine';
 
 /**
  * Standalone Transparent Click-Through Desktop Floating Lyrics Window (#desktop-lyrics):
@@ -21,9 +24,30 @@ export const DesktopLyricsApp: React.FC = () => {
     fontSize: 30,
   });
 
+  const anchorRef = useRef<{ audibleMs: number; epochPerfMs: number; rate: number; playing: boolean }>({
+    audibleMs: 0,
+    epochPerfMs: performance.now(),
+    rate: 1,
+    playing: false,
+  });
+
   useEffect(() => {
     const off1 = window.meloharbor.onEvent('overlay:lyricsData', (p) => {
-      setData(p as DesktopLyricBroadcast);
+      const next = p as DesktopLyricBroadcast;
+      if (typeof next.anchorAudibleMs === 'number' && Number.isFinite(next.anchorAudibleMs)) {
+        const ipcAgeMs =
+          typeof next.anchorEpochMs === 'number' && Number.isFinite(next.anchorEpochMs)
+            ? Math.max(0, Math.min(250, Date.now() - next.anchorEpochMs))
+            : 0;
+        const rate = typeof next.playbackRate === 'number' && next.playbackRate > 0 ? next.playbackRate : 1;
+        anchorRef.current = {
+          audibleMs: next.anchorAudibleMs + (next.playing ? ipcAgeMs * rate : 0),
+          epochPerfMs: performance.now(),
+          rate,
+          playing: Boolean(next.playing),
+        };
+      }
+      setData(next);
     });
     const off2 = window.meloharbor.onEvent('overlay:lyricsLockChanged', (p) => {
       const locked = Boolean((p as { locked?: boolean })?.locked);
@@ -34,6 +58,29 @@ export const DesktopLyricsApp: React.FC = () => {
       off2();
     };
   }, []);
+
+  const lineObj = useMemo<TokenizableLyricLine | null>(() => {
+    if (!data.text) return null;
+    if (typeof data.lineStartMs !== 'number' || typeof data.lineEndMs !== 'number') return null;
+    return {
+      startMs: data.lineStartMs,
+      endMs: data.lineEndMs,
+      text: data.text,
+      translation: data.translation,
+      words: data.words,
+    };
+  }, [data.lineEndMs, data.lineStartMs, data.text, data.translation, data.words]);
+
+  const getLocalAudibleMs = useCallback(() => {
+    const a = anchorRef.current;
+    if (!a.playing) return a.audibleMs;
+    const elapsed = Math.max(0, performance.now() - a.epochPerfMs);
+    return a.audibleMs + elapsed * a.rate;
+  }, []);
+
+  useEffect(() => {
+    void ensureCustomFontLoadedById(data.fontFamily);
+  }, [data.fontFamily]);
 
   return (
     <div
@@ -82,7 +129,7 @@ export const DesktopLyricsApp: React.FC = () => {
       <div
         className="mh-lyric-core"
         style={{
-          fontFamily: resolveLyricFontCss(data.fontFamily),
+          fontFamily: data.fontCss || resolveLyricFontCss(data.fontFamily),
           fontSize: data.fontSize || 30,
           lineHeight: 1.28,
           fontWeight: 600,
@@ -90,13 +137,26 @@ export const DesktopLyricsApp: React.FC = () => {
             '0 2px 12px rgba(0,0,0,0.92), 0 0 22px rgba(0,0,0,0.72), 0 0 3px rgba(0,0,0,0.95)',
         }}
       >
-        {data.text}
+        {lineObj ? (
+          <KaraokeLineRenderer
+            line={lineObj}
+            fallbackText={data.text}
+            active={true}
+            playing={Boolean(data.playing)}
+            getEffectiveMs={getLocalAudibleMs}
+            accentColor="#f3d284"
+            sungColor="#fffbf0"
+            unsungColor="rgba(238, 240, 246, 0.46)"
+          />
+        ) : (
+          data.text
+        )}
       </div>
       {(data.translation || data.nextText) && (
         <div
           className="mh-lyric-sub"
           style={{
-            fontFamily: resolveLyricFontCss(data.fontFamily),
+            fontFamily: data.fontCss || resolveLyricFontCss(data.fontFamily),
             fontSize: Math.max(14, Math.round((data.fontSize || 30) * 0.46)),
             marginTop: 4,
             opacity: 0.88,

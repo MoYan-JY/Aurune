@@ -57,6 +57,10 @@ export interface AuruneLibraryPlugin {
   }>;
   pickSafAudioFiles(): Promise<{ tracks: NativeMediaStoreTrack[] }>;
   readSiblingLyric(options: { contentUri: string }): Promise<{ found: boolean; text?: string }>;
+  resolveContentUriStream?(options: {
+    contentUri?: string;
+    mediaStoreId?: string;
+  }): Promise<{ ok: boolean; streamUrl?: string; mediaStoreId?: string; mimeType?: string }>;
 }
 
 export interface NativeFetchRequest {
@@ -113,6 +117,7 @@ export interface AuruneOverlayPlugin {
     lyric: string;
     playing: boolean;
   }): Promise<void>;
+  setLightStatusBars?(options: { light: boolean }): Promise<{ ok: boolean; light?: boolean }>;
 }
 
 export interface AuruneUpdaterPlugin {

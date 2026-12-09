@@ -70,9 +70,9 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune Version Bump', () => {
-  it('exposes Aurune Beta v2.6.0 / 2.6.0-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v2.5.3', () => {
-    expect(APP_VERSION).toBe('Beta v2.6.0');
-    expect(APP_SEMVER).toBe('2.6.0-beta.0');
+  it('exposes Aurune Beta v3.1.0 / 3.1.0-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v2.6.0', () => {
+    expect(APP_VERSION).toBe('Beta v3.1.0');
+    expect(APP_SEMVER).toBe('3.1.0-beta.0');
     expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.3.1-beta.0', APP_SEMVER)).toBe(-1);
@@ -82,6 +82,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(compareSemVer('2.5.1-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.5.2-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.5.3-beta.0', APP_SEMVER)).toBe(-1);
+    expect(compareSemVer('2.6.0-beta.0', APP_SEMVER)).toBe(-1);
   });
 
   it('uses balanced moderate audio reactivity bounds for musical yet non-chaotic background particles', () => {
@@ -594,8 +595,10 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(panelSrc).toContain('LYRIC_FONT_CATALOG');
     expect(panelSrc).toContain('lyric-font-');
 
-    // Audio stutter & silence safeguards: 80ms jitter buffer, stall watchdog, AudioWorklet fail-safe, universal media CORS
-    expect(audioSrc).toContain('latencyHint: isAndroid ? 0.14 : 0.08');
+    // Audio stutter & silence safeguards: Android deep-buffer 'playback' hint + dry bypass + 80ms desktop buffer + stall watchdog, AudioWorklet fail-safe, universal media CORS
+    expect(audioSrc).toContain("latencyHint: 'playback'");
+    expect(audioSrc).toContain('latencyHint: 0.08');
+    expect(audioSrc).toContain('syncAndroidDryBypass');
     expect(audioSrc).toContain('scheduleStallRecovery');
     expect(audioSrc).toContain('ctx.onstatechange');
     expect(masterFxSrc).toContain('node.onprocessorerror');

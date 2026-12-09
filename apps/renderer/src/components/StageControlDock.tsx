@@ -25,10 +25,15 @@ import {
 import {
   BUILTIN_BACKGROUND_LAYERS,
   BUILTIN_LYRIC_LAYERS,
+  LYRIC_LAYER_CATEGORIES,
+  STAGE_LAYER_COMBINATION_COUNT,
   cycleBackgroundLayer,
   cycleLyricLayer,
   getBackgroundLayerMeta,
+  getLyricLayerCategory,
   getLyricLayerMeta,
+  getLyricLayersByCategory,
+  type LyricLayerCategory,
   type PlayMode,
 } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -80,15 +85,35 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [mixDrawerOpen, setMixDrawerOpen] = useState(false);
+  const [lyricCatFilter, setLyricCatFilter] = useState<LyricLayerCategory | 'all'>('all');
   const [forceUpNextPreview, setForceUpNextPreview] = useState(false);
   const [nextCoverUrl, setNextCoverUrl] = useState<string>('');
+  const [isMobilePortrait, setIsMobilePortrait] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth <= 768 && window.innerHeight > window.innerWidth : false
+  );
+  const [mobileDockExpanded, setMobileDockExpanded] = useState<boolean>(false);
+
+  useEffect(() => {
+    const onResize = () => {
+      const next = window.innerWidth <= 768 && window.innerHeight > window.innerWidth;
+      setIsMobilePortrait(next);
+    };
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
 
   const chromeStyle = visual.stageChromeStyle || 'classic_bar';
-  const dockCollapsed = Boolean(visual.dockCollapsed);
+  const dockCollapsed = isMobilePortrait ? !mobileDockExpanded : Boolean(visual.dockCollapsed);
   const bgLayerId = visual.backgroundLayerId || 'bg_porcelain_fold';
   const lyricLayerId = visual.lyricLayerId || 'lyric_diorama_ribbon';
   const bgMeta = getBackgroundLayerMeta(bgLayerId);
   const lyricMeta = getLyricLayerMeta(lyricLayerId);
+  const isLightDockSurface = Boolean(bgMeta.lightSurface || lyricMeta.lightSurface);
+  const recommendedBgMeta = getBackgroundLayerMeta(lyricMeta.recommendedBgId);
+  const filteredLyricLayers = useMemo(
+    () => getLyricLayersByCategory(lyricCatFilter),
+    [lyricCatFilter]
+  );
 
   // Keyboard shortcut `F` toggles dock collapse when in cinema_dock mode
   useEffect(() => {
@@ -268,17 +293,28 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
             data-stage-ui="true"
             data-collapsed={dockCollapsed ? 'true' : 'false'}
             aria-hidden={dockCollapsed}
-            className="mh-liquid-surface"
+            className={isLightDockSurface ? undefined : 'mh-liquid-surface'}
             style={{
               position: 'fixed',
               right: 20,
               top: 'calc(50% + 22px)',
-              width: 288,
+              width: 344,
+              maxWidth: 'calc(100vw - 32px)',
               maxHeight: 'calc(100vh - 96px)',
               overflowY: 'auto',
-              padding: 14,
+              padding: 16,
               borderRadius: 22,
-              textShadow: bgMeta.lightSurface ? '0 1px 6px rgba(0, 0, 0, 0.34)' : 'none',
+              background: isLightDockSurface
+                ? 'linear-gradient(155deg, rgba(16, 16, 22, 0.90), rgba(10, 10, 14, 0.94))'
+                : undefined,
+              backdropFilter: isLightDockSurface ? 'blur(24px) saturate(150%)' : undefined,
+              WebkitBackdropFilter: isLightDockSurface ? 'blur(24px) saturate(150%)' : undefined,
+              border: isLightDockSurface ? '1px solid rgba(255, 255, 255, 0.24)' : undefined,
+              boxShadow: isLightDockSurface
+                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 18px 42px rgba(0, 0, 0, 0.42)'
+                : undefined,
+              color: '#fffdf8',
+              textShadow: isLightDockSurface ? '0 1px 4px rgba(0, 0, 0, 0.45)' : 'none',
               transformOrigin: 'calc(100% - 14px) calc(100% + 36px)',
               transform: dockCollapsed
                 ? 'translateY(calc(50vh - 58px)) scale(0.36, 0.09) translate3d(16px, 0, 0)'
@@ -293,7 +329,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               zIndex: 75,
               display: 'flex',
               flexDirection: 'column',
-              gap: 9,
+              gap: 11,
             }}
           >
             {/* Header Row 1: High-contrast mode label + current layer pair */}
@@ -307,7 +343,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                   whiteSpace: 'nowrap',
                 }}
               >
-                双层混搭 · 88种
+                双层混搭 · {STAGE_LAYER_COMBINATION_COUNT}种
               </span>
               <span
                 style={{
@@ -349,6 +385,29 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               </button>
               <button
                 type="button"
+                data-testid="dock-auto-match-btn"
+                className={`mh-btn ${visual.autoStageMatch ? 'mh-btn-active' : ''}`}
+                style={{
+                  padding: '6px 9px',
+                  borderRadius: 10,
+                  fontSize: 12,
+                  fontWeight: 600,
+                  whiteSpace: 'nowrap',
+                  background: visual.autoStageMatch
+                    ? 'rgba(var(--mh-accent-rgb), 0.24)'
+                    : 'rgba(255, 255, 255, 0.08)',
+                  borderColor: visual.autoStageMatch
+                    ? 'rgba(var(--mh-accent-rgb), 0.72)'
+                    : 'rgba(255, 255, 255, 0.2)',
+                  color: visual.autoStageMatch ? 'var(--mh-accent-soft)' : '#fffdf8',
+                }}
+                onClick={() => void updateVisualSettings({ autoStageMatch: !visual.autoStageMatch })}
+                title="根据歌曲速度、节奏与情感自动搭配最合适的舞台与主题色"
+              >
+                自动搭配
+              </button>
+              <button
+                type="button"
                 data-testid="dock-switch-classic-btn"
                 className="mh-btn"
                 style={{
@@ -383,7 +442,13 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                   borderColor: 'rgba(255, 255, 255, 0.24)',
                   color: '#fffdf8',
                 }}
-                onClick={() => void updateVisualSettings({ dockCollapsed: true })}
+                onClick={() => {
+                  if (isMobilePortrait) {
+                    setMobileDockExpanded(false);
+                  } else {
+                    void updateVisualSettings({ dockCollapsed: true });
+                  }
+                }}
                 title="收起至右下角胶囊 (快捷键 F)"
               >
                 <Minimize2 size={13} />
@@ -393,6 +458,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
 
             {/* Album Cover Art (compact 1:1 so full dock + seek bar fits comfortably without scroll) */}
             <div
+              className="mh-dock-cover-art"
               style={{
                 width: 192,
                 height: 192,
@@ -711,38 +777,107 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 </button>
               </div>
 
-              {/* Expandable quick selector chips for all 11 lyric layers & 8 background layers */}
+              {/* Expandable categorized quick selector for all 29 lyric layers & 2×4 background grid */}
               {mixDrawerOpen && (
-                <div style={{ marginTop: 4, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.68)' }}>11 套歌词编舞层</div>
+                <div
+                  data-testid="dock-mix-drawer"
+                  style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 8 }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: 'rgba(244,238,224,0.86)' }}>
+                      歌词编舞（{filteredLyricLayers.length}/{BUILTIN_LYRIC_LAYERS.length}）
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="dock-pair-recommended-bg"
+                      className={`mh-btn mh-btn-ghost ${bgLayerId === lyricMeta.recommendedBgId ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      onClick={() => {
+                        void updateVisualSettings({
+                          stageArchitecture: 'layered_mix',
+                          backgroundLayerId: lyricMeta.recommendedBgId,
+                        });
+                        pushToast(`已配对推荐背景「${recommendedBgMeta.name}」`, 'info');
+                      }}
+                      title={`一键切换至当前歌词层的推荐背景：${recommendedBgMeta.name}`}
+                    >
+                      ✦ 配对·{recommendedBgMeta.shortName}
+                    </button>
+                  </div>
+
+                  {/* 6-Group Category Filter Tabs */}
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    {BUILTIN_LYRIC_LAYERS.map((item) => (
+                    <button
+                      type="button"
+                      data-testid="dock-lyric-cat-all"
+                      className={`mh-btn mh-btn-ghost ${lyricCatFilter === 'all' ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10.5, padding: '4px 8px' }}
+                      onClick={() => setLyricCatFilter('all')}
+                    >
+                      全部
+                    </button>
+                    {LYRIC_LAYER_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        data-testid={`dock-lyric-cat-${cat.id}`}
+                        className={`mh-btn mh-btn-ghost ${lyricCatFilter === cat.id ? 'mh-btn-active' : ''}`}
+                        style={{ fontSize: 10.5, padding: '4px 8px' }}
+                        onClick={() => setLyricCatFilter(cat.id)}
+                        title={cat.description}
+                      >
+                        {cat.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(2, 1fr)',
+                      gap: 6,
+                      maxHeight: 224,
+                      overflowY: 'auto',
+                      paddingRight: 4,
+                    }}
+                  >
+                    {filteredLyricLayers.map((item) => (
                       <button
                         key={item.id}
                         type="button"
                         data-testid={`pick-lyric-${item.id}`}
                         className={`mh-btn mh-btn-ghost ${lyricLayerId === item.id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 10.5, padding: '3px 7px' }}
+                        style={{ fontSize: 11.5, padding: '6px 9px', justifyContent: 'flex-start' }}
                         onClick={() =>
                           void updateVisualSettings({ stageArchitecture: 'layered_mix', lyricLayerId: item.id })
                         }
+                        title={`${item.name} · ${item.sub}`}
                       >
                         {item.shortName}
                       </button>
                     ))}
                   </div>
-                  <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.68)' }}>8 套背景材质层</div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
+                    <span style={{ fontSize: 11.5, fontWeight: 600, color: 'rgba(244,238,224,0.86)' }}>
+                      {BUILTIN_BACKGROUND_LAYERS.length} 套背景材质（2×4 热切）
+                    </span>
+                    <span style={{ fontSize: 10.5, color: 'rgba(235,228,214,0.62)' }}>
+                      {LYRIC_LAYER_CATEGORIES.find((c) => c.id === getLyricLayerCategory(lyricMeta))?.label}
+                    </span>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
                     {BUILTIN_BACKGROUND_LAYERS.map((item) => (
                       <button
                         key={item.id}
                         type="button"
                         data-testid={`pick-bg-${item.id}`}
                         className={`mh-btn mh-btn-ghost ${bgLayerId === item.id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 10.5, padding: '3px 7px' }}
+                        style={{ fontSize: 11, padding: '6px 4px', justifyContent: 'center' }}
                         onClick={() =>
                           void updateVisualSettings({ stageArchitecture: 'layered_mix', backgroundLayerId: item.id })
                         }
+                        title={`${item.name} · ${item.sub}`}
                       >
                         {item.shortName}
                       </button>
@@ -795,56 +930,158 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
             </div>
           </aside>
 
-          {/* Collapsed Bottom-Right Micro-Pill (coordinated spring morph with Cinema Dock) */}
-          <button
-            type="button"
-            data-testid="dock-collapsed-pill"
-            data-expanded={dockCollapsed ? 'false' : 'true'}
-            aria-hidden={!dockCollapsed}
-            onClick={() => void updateVisualSettings({ dockCollapsed: false })}
-            style={{
-              position: 'fixed',
-              right: 22,
-              bottom: 24,
-              display: 'flex',
-              alignItems: 'center',
-              gap: 8,
-              padding: '8px 15px',
-              borderRadius: 999,
-              background: bgMeta.lightSurface
-                ? 'linear-gradient(155deg, rgba(46, 42, 52, 0.46), rgba(26, 24, 32, 0.40))'
-                : 'linear-gradient(155deg, rgba(255, 255, 255, 0.10), rgba(18, 17, 23, 0.52))',
-              backdropFilter: 'blur(24px) saturate(175%)',
-              WebkitBackdropFilter: 'blur(24px) saturate(175%)',
-              border: bgMeta.lightSurface
-                ? '1px solid rgba(255, 255, 255, 0.34)'
-                : '1px solid rgba(var(--mh-accent-rgb), 0.46)',
-              boxShadow: bgMeta.lightSurface
-                ? 'inset 0 1px 0 rgba(255, 255, 255, 0.38), 0 12px 32px rgba(0, 0, 0, 0.18)'
-                : 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 14px 36px rgba(0, 0, 0, 0.40)',
-              color: '#fffdf8',
-              fontSize: 12,
-              fontWeight: 600,
-              transformOrigin: '100% 50%',
-              transform: dockCollapsed
-                ? 'translate3d(0, 0, 0) scale(1)'
-                : 'translate3d(0, -24px, 0) scale(0.76)',
-              opacity: dockCollapsed && chromeVisible ? 1 : 0,
-              visibility: dockCollapsed ? 'visible' : 'hidden',
-              pointerEvents: dockCollapsed && chromeVisible ? 'auto' : 'none',
-              transition: dockCollapsed
-                ? 'transform 360ms cubic-bezier(0.22, 1, 0.36, 1) 80ms, opacity 280ms ease-out 80ms, visibility 0ms linear 0ms'
-                : 'transform 240ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms ease-in, visibility 0ms linear 240ms',
-              willChange: 'transform, opacity',
-              cursor: 'pointer',
-              zIndex: 75,
-            }}
-          >
-            <Maximize2 size={13} color="var(--mh-accent)" />
-            <span>
-              {lyricMeta.shortName} × {bgMeta.shortName} (F 展开)
-            </span>
-          </button>
+          {/* Mobile Portrait Click-Outside Scrim when Cinema Dock is expanded */}
+          {isMobilePortrait && !dockCollapsed && (
+            <div
+              className="mh-mobile-sheet-backdrop"
+              style={{ zIndex: 73 }}
+              onClick={() => setMobileDockExpanded(false)}
+            />
+          )}
+
+          {/* Collapsed Bottom-Right Micro-Pill (Desktop) / Compact Floating Mini-Bar above Bottom Nav (Mobile Portrait) */}
+          {isMobilePortrait ? (
+            <div
+              data-testid="dock-collapsed-pill"
+              data-expanded={dockCollapsed ? 'false' : 'true'}
+              aria-hidden={!dockCollapsed}
+              className="mh-mobile-dock-minibar"
+              style={{
+                position: 'fixed',
+                left: 14,
+                right: 14,
+                bottom: 'calc(var(--mh-mobile-nav-height, 60px) + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px)) + 20px)',
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '6px 10px',
+                borderRadius: 999,
+                background: 'linear-gradient(155deg, rgba(18, 17, 22, 0.92), rgba(10, 10, 14, 0.96))',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
+                boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.16), 0 12px 28px rgba(0, 0, 0, 0.45)',
+                color: '#fffdf8',
+                opacity: dockCollapsed && chromeVisible ? 1 : 0,
+                visibility: dockCollapsed ? 'visible' : 'hidden',
+                pointerEvents: dockCollapsed && chromeVisible ? 'auto' : 'none',
+                transition: 'opacity 220ms ease, transform 240ms ease',
+                zIndex: 74,
+              }}
+            >
+              <button
+                type="button"
+                className="mh-btn mh-btn-gold"
+                style={{ width: 34, height: 34, padding: 0, borderRadius: '50%', justifyContent: 'center', flexShrink: 0 }}
+                onClick={() => void togglePlay()}
+                aria-label={playing ? '暂停' : '播放'}
+              >
+                {playing ? <Pause size={14} /> : <Play size={14} />}
+              </button>
+              <button
+                type="button"
+                onClick={() => setMobileDockExpanded(true)}
+                style={{
+                  flex: 1,
+                  minWidth: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  background: 'transparent',
+                  border: 'none',
+                  color: '#fffdf8',
+                  fontSize: 12.5,
+                  fontWeight: 600,
+                  textAlign: 'left',
+                  padding: '4px 2px',
+                  cursor: 'pointer',
+                }}
+              >
+                <Maximize2 size={13} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {lyricMeta.shortName} × {bgMeta.shortName}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  fontSize: 11.5,
+                  color: 'var(--mh-accent-soft)',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.35)',
+                  flexShrink: 0,
+                }}
+                onClick={() => setMobileDockExpanded(true)}
+              >
+                控台
+              </button>
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{
+                  padding: '5px 10px',
+                  borderRadius: 999,
+                  fontSize: 11.5,
+                  color: '#fffdf8',
+                  border: '1px solid rgba(255, 255, 255, 0.22)',
+                  flexShrink: 0,
+                }}
+                onClick={() => void updateVisualSettings({ stageChromeStyle: 'classic_bar', stageArchitecture: 'preset' })}
+              >
+                经典
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              data-testid="dock-collapsed-pill"
+              data-expanded={dockCollapsed ? 'false' : 'true'}
+              aria-hidden={!dockCollapsed}
+              onClick={() => void updateVisualSettings({ dockCollapsed: false })}
+              style={{
+                position: 'fixed',
+                right: 22,
+                bottom: 24,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 15px',
+                borderRadius: 999,
+                background: isLightDockSurface
+                  ? 'linear-gradient(155deg, rgba(16, 16, 22, 0.90), rgba(10, 10, 14, 0.94))'
+                  : 'linear-gradient(155deg, rgba(255, 255, 255, 0.10), rgba(18, 17, 23, 0.52))',
+                backdropFilter: 'blur(24px) saturate(175%)',
+                WebkitBackdropFilter: 'blur(24px) saturate(175%)',
+                border: isLightDockSurface
+                  ? '1px solid rgba(255, 255, 255, 0.26)'
+                  : '1px solid rgba(var(--mh-accent-rgb), 0.46)',
+                boxShadow: isLightDockSurface
+                  ? 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 12px 32px rgba(0, 0, 0, 0.36)'
+                  : 'inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 14px 36px rgba(0, 0, 0, 0.40)',
+                color: '#fffdf8',
+                fontSize: 12,
+                fontWeight: 600,
+                transformOrigin: '100% 50%',
+                transform: dockCollapsed
+                  ? 'translate3d(0, 0, 0) scale(1)'
+                  : 'translate3d(0, -24px, 0) scale(0.76)',
+                opacity: dockCollapsed && chromeVisible ? 1 : 0,
+                visibility: dockCollapsed ? 'visible' : 'hidden',
+                pointerEvents: dockCollapsed && chromeVisible ? 'auto' : 'none',
+                transition: dockCollapsed
+                  ? 'transform 360ms cubic-bezier(0.22, 1, 0.36, 1) 80ms, opacity 280ms ease-out 80ms, visibility 0ms linear 0ms'
+                  : 'transform 240ms cubic-bezier(0.4, 0, 0.2, 1), opacity 180ms ease-in, visibility 0ms linear 240ms',
+                willChange: 'transform, opacity',
+                cursor: 'pointer',
+                zIndex: 75,
+              }}
+            >
+              <Maximize2 size={13} color="var(--mh-accent)" />
+              <span>
+                {lyricMeta.shortName} × {bgMeta.shortName} (F 展开)
+              </span>
+            </button>
+          )}
         </>
       )}
 
@@ -853,7 +1090,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
         <>
           <div
             data-testid="stage-minimal-pill"
-            className={`mh-liquid-surface mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+            className={`${isLightDockSurface ? '' : 'mh-liquid-surface'} mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
             style={{
               position: 'fixed',
               left: '50%',
@@ -862,6 +1099,13 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               width: 'min(540px, 84vw)',
               padding: '12px 22px 10px',
               borderRadius: 24,
+              background: isLightDockSurface
+                ? 'linear-gradient(155deg, rgba(16, 16, 22, 0.90), rgba(10, 10, 14, 0.94))'
+                : undefined,
+              backdropFilter: isLightDockSurface ? 'blur(24px) saturate(150%)' : undefined,
+              WebkitBackdropFilter: isLightDockSurface ? 'blur(24px) saturate(150%)' : undefined,
+              border: isLightDockSurface ? '1px solid rgba(255, 255, 255, 0.24)' : undefined,
+              boxShadow: isLightDockSurface ? '0 14px 36px rgba(0, 0, 0, 0.40)' : undefined,
               overflow: 'hidden',
               textAlign: 'center',
               pointerEvents: 'auto',

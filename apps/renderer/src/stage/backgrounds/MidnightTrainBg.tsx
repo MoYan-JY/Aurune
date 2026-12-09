@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useRef } from 'react';
-import { computeBeatPulse, resizeCanvasToParent, type BackgroundLayerProps } from './bgLayerTypes';
+import { computeBeatPulse, isAndroidBackgroundRuntime, resizeCanvasToParent, type BackgroundLayerProps } from './bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
 
 interface LightRibbon {
@@ -98,6 +98,7 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
     let rafId = 0;
     let simSec = 0;
     let lastTs = performance.now();
+    let pausedPaintedKey = '';
 
     // Global passive pointer listener so user can wipe window fog even when lyric overlays sit above canvas!
     const handlePointerMove = (e: PointerEvent) => {
@@ -136,7 +137,17 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      const now = performance.now();
+      const isPlaying = forcedSec !== undefined || p.clock.isPlaying();
       const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      if (!isPlaying && forcedSec === undefined) {
+        const key = `${width}x${height}|${p.transparentBg}|${wipesRef.current.length}`;
+        lastTs = now;
+        if (pausedPaintedKey === key) return;
+        pausedPaintedKey = key;
+      } else {
+        pausedPaintedKey = '';
+      }
       ctx.save();
       ctx.scale(dpr, dpr);
 
@@ -146,13 +157,12 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
         return;
       }
 
-      const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const dt = isPlaying ? Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000)) : 0;
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.3, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
+      simSec = forcedSec !== undefined ? forcedSec : isPlaying ? simSec + dt * Math.max(0.3, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const bpmRatio = Math.max(0.55, Math.min(2.0, (p.bpm || 112) / 110));
-      const beat = computeBeatPulse(t, p.bpm);
+      const beat = isPlaying ? computeBeatPulse(t, p.bpm) : 0;
 
       // 1. Midnight harbor sky & wet reflection horizon outside train glass
       const sky = ctx.createLinearGradient(0, 0, 0, height);
@@ -308,10 +318,14 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
       ctx.restore();
     };
 
-    const loop = () => {
+    let lastPaintedMs = 0;
+    const isAndroid = isAndroidBackgroundRuntime();
+    const loop = (nowMs = performance.now()) => {
       if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
         rafId = requestAnimationFrame(loop);
+        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+        lastPaintedMs = nowMs;
+        renderFrame();
       }
     };
 

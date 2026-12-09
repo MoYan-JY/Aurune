@@ -43,6 +43,65 @@ class AuruneLibraryPlugin : Plugin() {
 
     private lateinit var streamServer: LocalMediaStreamServer
     private val supportedExtensions = setOf("flac", "wav", "mp3", "m4a", "ogg", "opus", "aac", "alac")
+    private val encryptedSuffixes = listOf(
+        ".kgm.flac", ".kgm", ".kgma", ".vpr",
+        ".qmcflac", ".qmc0", ".qmc3", ".qmcogg", ".mflac", ".mgg", ".mflac0", ".mgg1",
+        ".ncm", ".kwm", ".bkcflac", ".tm0", ".tm3"
+    )
+    private val ignoredPathKeywords = listOf(
+        "/ringtone", "/ringtones", "/kugouring", "/notifications", "/alarms",
+        "/callrecord", "/recordings", "/soundrecorder", "/voice", "铃声多多"
+    )
+
+    private fun isEncryptedDrmFile(displayName: String): Boolean {
+        val lower = displayName.trim().lowercase()
+        return encryptedSuffixes.any { lower.endsWith(it) }
+    }
+
+    private fun isIgnoredNonMusicPath(pathHint: String, displayName: String, durationMs: Long): Boolean {
+        val lowerPath = "${pathHint}/${displayName}".lowercase()
+        if (ignoredPathKeywords.any { lowerPath.contains(it) }) return true
+        // Skip ultra-short notification/ringtone clips (< 45s) unless clearly inside a real music folder and >= 25s
+        if (durationMs in 1..24_999L) return true
+        if (durationMs in 1..44_999L && (lowerPath.contains("ring") || lowerPath.contains("notif") || lowerPath.contains("alarm"))) {
+            return true
+        }
+        return false
+    }
+
+    private fun sanitizeMetaTag(raw: String?, fallback: String): String {
+        val trimmed = raw?.trim() ?: ""
+        if (trimmed.isEmpty() || trimmed.equals("<unknown>", ignoreCase = true) || trimmed.equals("unknown", ignoreCase = true)) {
+            return fallback
+        }
+        return trimmed
+    }
+
+    private fun parseTitleArtistFromFileName(rawTitle: String, rawArtist: String, displayName: String): Pair<String, String> {
+        val cleanArtist = sanitizeMetaTag(rawArtist, "")
+        val baseName = displayName.substringBeforeLast('.').trim()
+        val cleanTitle = sanitizeMetaTag(rawTitle, baseName.ifEmpty { "未知曲目" })
+        if (cleanArtist.isNotEmpty()) {
+            return Pair(cleanTitle, cleanArtist)
+        }
+        // Parse common "Artist - Title" or "Artist-Title" Chinese filename conventions when ID3 artist is <unknown>
+        val source = if (cleanTitle.contains(" - ") || cleanTitle.contains("-")) cleanTitle else baseName
+        val sep = when {
+            source.contains(" - ") -> " - "
+            source.contains(" -- ") -> " -- "
+            source.contains("-") && source.indexOf('-') in 1 until (source.length - 1) -> "-"
+            else -> null
+        }
+        if (sep != null) {
+            val idx = source.indexOf(sep)
+            val left = source.substring(0, idx).trim()
+            val right = source.substring(idx + sep.length).trim()
+            if (left.isNotEmpty() && right.isNotEmpty() && left.length <= 28) {
+                return Pair(right, left)
+            }
+        }
+        return Pair(cleanTitle, "未知歌手")
+    }
 
     override fun load() {
         super.load()
@@ -137,30 +196,49 @@ class AuruneLibraryPlugin : Plugin() {
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idIdx)
                 val displayName = cursor.getString(nameIdx) ?: ""
+                if (isEncryptedDrmFile(displayName)) continue
                 val ext = displayName.substringAfterLast('.', "").lowercase()
                 if (ext.isNotEmpty() && ext !in supportedExtensions) continue
 
                 val durationMs = cursor.getLong(durIdx)
                 val sizeBytes = cursor.getLong(sizeIdx)
-                val mime = cursor.getString(mimeIdx) ?: "audio/mpeg"
+                val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
+                val relPath = if (relIdx >= 0) (cursor.getString(relIdx) ?: "") else ""
+                if (isIgnoredNonMusicPath(dataPath ?: relPath, displayName, durationMs)) continue
+
+                val rawMime = cursor.getString(mimeIdx) ?: ""
+                val mime = when {
+                    ext == "flac" -> "audio/flac"
+                    ext == "wav" -> "audio/wav"
+                    ext == "m4a" -> "audio/mp4"
+                    ext == "mp3" -> "audio/mpeg"
+                    ext == "ogg" -> "audio/ogg"
+                    ext == "opus" -> "audio/opus"
+                    rawMime.startsWith("audio/") -> rawMime
+                    else -> "audio/mpeg"
+                }
                 val contentUri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id)
                 val streamUrl = streamServer.registerTrack(id.toString(), contentUri, mime, sizeBytes)
 
-                val dataPath = if (dataIdx >= 0) cursor.getString(dataIdx) else null
-                val relPath = if (relIdx >= 0) cursor.getString(relIdx) else ""
                 val siblingLyric = findSiblingLyric(dataPath)
+                val (parsedTitle, parsedArtist) = parseTitleArtistFromFileName(
+                    cursor.getString(titleIdx) ?: "",
+                    cursor.getString(artistIdx) ?: "",
+                    displayName
+                )
+                val cleanAlbum = sanitizeMetaTag(cursor.getString(albumIdx), "手机本地曲库")
 
                 val obj = JSObject()
                     .put("mediaStoreId", id.toString())
-                    .put("title", cursor.getString(titleIdx) ?: displayName.substringBeforeLast('.'))
-                    .put("artist", cursor.getString(artistIdx) ?: "未知歌手")
-                    .put("album", cursor.getString(albumIdx) ?: "手机本地曲库")
+                    .put("title", parsedTitle)
+                    .put("artist", parsedArtist)
+                    .put("album", cleanAlbum)
                     .put("durationMs", durationMs)
                     .put("mimeType", mime)
                     .put("sizeBytes", sizeBytes)
                     .put("contentUri", contentUri.toString())
                     .put("streamUrl", streamUrl)
-                    .put("relativePath", if (!relPath.isNullOrBlank()) "$relPath$displayName" else displayName)
+                    .put("relativePath", if (relPath.isNotBlank()) "$relPath$displayName" else displayName)
                 if (siblingLyric != null) {
                     obj.put("lyricContent", siblingLyric)
                 }
@@ -176,10 +254,22 @@ class AuruneLibraryPlugin : Plugin() {
         val audioFile = File(audioPath)
         val parent = audioFile.parentFile ?: return null
         val base = audioFile.nameWithoutExtension
-        for (ext in listOf("lrc", "ttml", "vtt")) {
+        for (ext in listOf("krc", "qrc", "yrc", "lrc", "ttml", "vtt")) {
             val candidate = File(parent, "$base.$ext")
             if (candidate.exists() && candidate.isFile && candidate.canRead() && candidate.length() <= 512 * 1024) {
-                return runCatching { candidate.readText(Charsets.UTF_8) }.getOrNull()
+                return runCatching {
+                    if (ext == "krc") {
+                        // Preserve binary krc1 bytes as base64 data prefix or UTF-8 if plain text
+                        val bytes = candidate.readBytes()
+                        if (bytes.size >= 4 && bytes[0] == 'k'.code.toByte() && bytes[1] == 'r'.code.toByte() && bytes[2] == 'c'.code.toByte() && bytes[3] == '1'.code.toByte()) {
+                            "krc1-b64:" + android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                        } else {
+                            String(bytes, Charsets.UTF_8)
+                        }
+                    } else {
+                        candidate.readText(Charsets.UTF_8)
+                    }
+                }.getOrNull()
             }
         }
         return null
@@ -252,6 +342,34 @@ class AuruneLibraryPlugin : Plugin() {
         }
         val mime = context.contentResolver.getType(uri) ?: "audio/mpeg"
         return SafMeta(name, size, mime)
+    }
+
+    @PluginMethod
+    fun resolveContentUriStream(call: PluginCall) {
+        val rawUri = call.getString("contentUri")?.trim() ?: ""
+        val mediaStoreId = call.getString("mediaStoreId")?.trim() ?: ""
+        val uri: Uri = when {
+            rawUri.startsWith("content://") -> Uri.parse(rawUri)
+            mediaStoreId.toLongOrNull() != null ->
+                ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, mediaStoreId.toLong())
+            else -> {
+                call.reject("Missing contentUri or numeric mediaStoreId")
+                return
+            }
+        }
+        val idKey = if (mediaStoreId.isNotEmpty()) mediaStoreId else "uri_${uri.toString().hashCode().toUInt()}"
+        val meta = querySafMeta(uri)
+        val hintMime = call.getString("mimeType")?.trim().takeIf { !it.isNullOrEmpty() } ?: meta.mime
+        val hintSize = call.getLong("sizeBytes") ?: meta.size
+        val streamUrl = streamServer.registerTrack(idKey, uri, hintMime, hintSize)
+        call.resolve(
+            JSObject()
+                .put("ok", true)
+                .put("streamUrl", streamUrl)
+                .put("mediaStoreId", idKey)
+                .put("mimeType", hintMime)
+                .put("sizeBytes", hintSize)
+        )
     }
 
     @PluginMethod

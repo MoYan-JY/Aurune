@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 2,
+  "apiVersion": "2.0",
+  "id": "musicdl-source-bridge",
+  "name": "Musicdl 全网多平台音源桥接",
+  "version": "1.0.0",
+  "author": "Aurune Community (Powered by CharlesPikachu/musicdl)",
+  "description": "基于开源项目 CharlesPikachu/musicdl（纯 Python 多平台无损音源引擎）的本地回环音源 Mod，支持网易云、QQ音乐、酷狗、酷我、咪咕、汽水、Bilibili、千千、喜马拉雅、YouTube、SoundCloud、Qobuz 等数十个平台的聚合搜索、音频流播放与同步歌词获取。",
+  "homepage": "https://github.com/CharlesPikachu/musicdl",
+  "license": "Apache-2.0",
+  "badgeText": "多平台音源",
+  "categories": ["source_provider", "lyric_extension", "ui_extension"],
+  "permissions": [
+    "player:read",
+    "library:import",
+    "lyrics:provide",
+    "ui:render",
+    "ui:toast",
+    "storage:kv",
+    "net:loopback"
+  ],
+  "localBridgePorts": [28419],
+  "entry": "entry.js",
+  "slots": [
+    {
+      "slot": "nav.page",
+      "id": "musicdl-explorer",
+      "title": "Musicdl 音源",
+      "icon": "radio",
+      "order": 12
+    }
+  ],
+  "settingsSchema": [
+    {
+      "key": "port",
+      "label": "本地桥接端口",
+      "description": "musicdl_bridge.py 监听的本机 127.0.0.1 端口（须在 localBridgePorts 白名单内）",
+      "type": "number",
+      "defaultValue": 28419,
+      "min": 1024,
+      "max": 65535,
+      "step": 1
+    },
+    {
+      "key": "enabledSources",
+      "label": "默认启用平台（逗号分隔）",
+      "description": "musicdl 音源客户端类名列表，例如 NeteaseMusicClient,QQMusicClient,KugouMusicClient,KuwoMusicClient,MiguMusicClient,BilibiliMusicClient",
+      "type": "string",
+      "defaultValue": "NeteaseMusicClient,QQMusicClient,KugouMusicClient,KuwoMusicClient,MiguMusicClient,BilibiliMusicClient"
+    },
+    {
+      "key": "searchLimitPerSource",
+      "label": "单平台返回条数上限",
+      "description": "每个音乐平台最多返回的候选曲目数量（1–15）",
+      "type": "number",
+      "defaultValue": 5,
+      "min": 1,
+      "max": 15,
+      "step": 1
+    },
+    {
+      "key": "preferProxyStream",
+      "label": "优先使用本机 Range 代理流（推荐）",
+      "description": "通过本机桥接透明转发 Referer/User-Agent 与 HTTP Range 拖动请求，避免跨站防盗链导致的无法播放",
+      "type": "boolean",
+      "defaultValue": true
+    }
+  ],
+  "config": {
+    "port": 28419,
+    "enabledSources": "NeteaseMusicClient,QQMusicClient,KugouMusicClient,KuwoMusicClient,MiguMusicClient,BilibiliMusicClient",
+    "searchLimitPerSource": 5,
+    "preferProxyStream": true
+  }
+}

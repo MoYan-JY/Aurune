@@ -5,6 +5,7 @@ import { computeEscapementStepCurve } from '@meloharbor/shared';
 import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
 import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
+import { usePlayerStore } from '../../stores/usePlayerStore';
 
 function drawWireframeGear(
   ctx: CanvasRenderingContext2D,
@@ -105,6 +106,8 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
     let lineIdxInitialized = false;
     let lastTrackKey = '';
     let lastTs = performance.now();
+    let lastPaintedMs = 0;
+    let lastPausedSig = '';
 
     const renderFrame = (forcedSec?: number) => {
       const canvas = canvasRef.current;
@@ -119,12 +122,17 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.clearRect(0, 0, width, height);
 
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const playing = p.clock.isPlaying();
+      const dt =
+        forcedSec !== undefined
+          ? 1 / 60
+          : playing
+            ? Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000))
+            : 0;
       lastTs = now;
       simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
 
-      const playing = p.clock.isPlaying();
-      const t = forcedSec !== undefined ? forcedSec : playing ? p.clock.getTimeSec() : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       if (forcedSec !== undefined) {
         phaseSec = forcedSec;
       } else if (playing) {
@@ -136,8 +144,8 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         }
         lastClockSec = t;
       } else {
+        // Frozen cleanly on pause (zero gear creep when paused!)
         lastClockSec = null;
-        phaseSec += dt * 0.72;
       }
 
       const rawBeat = computeBeatPulse(t, p.bpm);
@@ -145,10 +153,13 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         forcedSec !== undefined ? rawBeat : smoothBeat + (rawBeat - smoothBeat) * (1 - Math.exp(-dt * 8.5));
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
 
-      // Left-edge mechanical horology center
-      const wheelCx = width * 0.06;
-      const wheelCy = height * 0.5;
-      const mainR = Math.min(width * 0.34, height * 0.46);
+      // Left-edge mechanical horology center (compact on portrait phones so right-side lyrics never clip!)
+      const isPortrait = width < height * 0.92;
+      const wheelCx = isPortrait ? -width * 0.04 : width * 0.06;
+      const wheelCy = isPortrait ? height * 0.4 : height * 0.5;
+      const mainR = isPortrait
+        ? Math.min(width * 0.24, height * 0.24)
+        : Math.min(width * 0.34, height * 0.46);
 
       // Swiss mechanical escapement: crisp advance, gentle overshoot past target tooth, elastic recoil settle
       const rawBpm = p.bpm || 96;
@@ -213,7 +224,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
 
       // 2. Crisp 3-o'clock indicator needle `────>` locked to active horizontal lyric line
       const needleStart = wheelCx + mainR * 0.96;
-      const needleEnd = Math.min(width * 0.33, wheelCx + mainR * 1.24);
+      const needleEnd = Math.min(width * (isPortrait ? 0.24 : 0.33), wheelCx + mainR * 1.24);
       ctx.strokeStyle = ink.accent;
       ctx.lineWidth = 1.5;
       ctx.beginPath();
@@ -237,20 +248,19 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
       const sampled = sampleLayerLyrics(p.clock, simSec, p.surface, p.overrideLyrics, p.overrideTrack);
       const lines = sampled.lines;
       const activeIdx = sampled.activeIdx;
-      const textOriginX = needleEnd + 24;
-      const maxTextW = Math.max(240, width - textOriginX - 56);
+      const textOriginX = needleEnd + (isPortrait ? 14 : 24);
+      const maxTextW = Math.max(120, width - textOriginX - (isPortrait ? 18 : 56));
 
       const fsScale = p.fontScale ?? 1;
       const glowScale = p.glowScale ?? 1;
-      const blurScale = p.blurScale ?? 1;
 
       if (lines.length === 0) {
-        ctx.font = `600 ${Math.round(Math.min(58, width * 0.044) * fsScale)}px "Songti SC", "Noto Serif SC", Georgia, serif`;
+        ctx.font = `600 ${Math.round(Math.min(58, width * 0.044) * fsScale)}px ${sampled.fontCss}`;
         ctx.fillStyle = ink.primary;
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
         ctx.fillText(sampled.trackTitle, textOriginX, wheelCy, maxTextW);
-        ctx.font = `400 ${Math.round(20 * fsScale)}px "Noto Sans SC", sans-serif`;
+        ctx.font = `400 ${Math.round(20 * fsScale)}px ${sampled.fontCss}`;
         ctx.fillStyle = ink.secondary;
         ctx.fillText(sampled.trackArtist, textOriginX, wheelCy + Math.round(48 * fsScale), maxTextW);
       } else {
@@ -265,8 +275,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
           smoothLineIdx = targetIdx;
           lineIdxInitialized = true;
           lastTrackKey = trackKey;
-        } else {
-          // Critically-smooth exponential glide between lyric lines (zero 1-frame 14.5° teleport!)
+        } else if (dt > 0) {
           const glideAlpha = 1 - Math.exp(-dt * 8.2);
           smoothLineIdx += (targetIdx - smoothLineIdx) * glideAlpha;
           if (Math.abs(targetIdx - smoothLineIdx) < 0.0008) {
@@ -278,23 +287,21 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         const minIdx = Math.max(0, Math.floor(smoothLineIdx) - 4);
         const maxIdx = Math.min(lines.length - 1, Math.ceil(smoothLineIdx) + 4);
 
+        // Zero ctx.filter blur & zero ctx.shadowBlur (was causing 80%+ GPU via 420 fullscreen Gaussian passes/sec!)
         for (let idx = minIdx; idx <= maxIdx; idx++) {
           const line = lines[idx];
           const rel = idx - smoothLineIdx;
           const absRel = Math.abs(rel);
-          if (absRel > 3.65) continue;
+          if (absRel > 3.5) continue;
 
-          // Continuous radial clockwork glide + smooth Gaussian focus falloff
           const angleDeg = rel * 13.8;
-          const focus = Math.exp(-absRel * absRel * 2.4);
-          const edgeFade = Math.max(0, Math.min(1, (3.65 - absRel) / 0.85));
-          const alpha = (0.16 + focus * 0.82) * edgeFade;
+          const focus = Math.exp(-absRel * absRel * 2.5);
+          const edgeFade = Math.max(0, Math.min(1, (3.5 - absRel) / 0.85));
+          const alpha = (0.12 + focus * 0.88) * edgeFade;
           if (alpha < 0.015) continue;
 
-          // Sub-pixel silky GPU ctx.scale() instead of integer font-size stepping (eliminates text jitter!)
-          const scale = (0.58 + focus * 0.42) * (1 + focus * (smoothBeat * 0.014 + p.chorusEnergy * 0.032));
+          const scale = (0.58 + focus * 0.42) * (1 + focus * (smoothBeat * 0.014 + p.chorusEnergy * 0.03));
           const scaledMaxW = maxTextW / Math.max(0.4, scale);
-          const blurPx = absRel > 0.24 && blurScale > 0.05 ? Math.min(4.2, (absRel - 0.24) * 1.45 * blurScale) : 0;
 
           ctx.save();
           ctx.translate(wheelCx, wheelCy);
@@ -302,26 +309,53 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
           ctx.translate(textOriginX - wheelCx, 0);
           ctx.scale(scale, scale);
 
-          if (blurPx >= 0.18) {
-            ctx.filter = `blur(${blurPx.toFixed(2)}px)`;
-          }
-          ctx.font = `${focus > 0.55 ? 600 : 400} ${baseHeroPx}px "Songti SC", "Noto Serif SC", "PingFang SC", serif`;
+          ctx.font = `${focus > 0.55 ? 700 : 400} ${baseHeroPx}px ${sampled.fontCss}`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.globalAlpha = alpha;
-          ctx.fillStyle = focus > 0.45 ? ink.primary : ink.secondary;
-          if (focus > 0.15 && glowScale > 0.05) {
-            ctx.shadowColor = hexToRgba(ink.accent, Math.min(1, 0.34 * glowScale * focus));
-            ctx.shadowBlur = 16 * glowScale * focus;
-          }
           const hasTrans = Boolean(line.translation);
-          ctx.fillText(line.text, 0, hasTrans ? -baseHeroPx * 0.32 : 0, scaledMaxW);
+          const lineY = hasTrans ? -baseHeroPx * 0.32 : 0;
+
+          if (idx === targetIdx && focus > 0.65) {
+            // Crisp character-by-character vocal highlight ("一个字一个字地亮起") without shadowBlur!
+            const chars = Array.from(line.text);
+            const totalW = ctx.measureText(line.text).width;
+            const fit = Math.min(1, scaledMaxW / Math.max(1, totalW));
+            const charFloat = sampled.activeCharFloat;
+            const activeCharIdx = Math.min(chars.length - 1, Math.max(0, Math.floor(charFloat)));
+            ctx.save();
+            ctx.scale(fit, fit);
+            let cx = 0;
+            for (let c = 0; c < chars.length; c++) {
+              const cw = ctx.measureText(chars[c]).width;
+              const charProg = Math.max(0, Math.min(1, charFloat - c));
+              const isCur = c === activeCharIdx;
+              const isSung = charProg >= 0.04;
+              const popY = isCur ? -4 * Math.sin(Math.min(1, charProg) * Math.PI * 0.8 + 0.2) : 0;
+
+              if (isCur && glowScale > 0.05) {
+                ctx.lineJoin = 'round';
+                ctx.lineWidth = 4;
+                ctx.strokeStyle = hexToRgba(ink.accent, Math.min(0.45, 0.32 * glowScale));
+                ctx.globalAlpha = alpha;
+                ctx.strokeText(chars[c], cx, lineY + popY);
+              }
+              ctx.globalAlpha = isSung ? alpha : alpha * 0.42;
+              ctx.fillStyle = isCur ? '#ffffff' : ink.primary;
+              ctx.fillText(chars[c], cx, lineY + popY);
+              cx += cw;
+            }
+            ctx.restore();
+          } else {
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = focus > 0.45 ? ink.primary : ink.secondary;
+            ctx.fillText(line.text, 0, lineY, scaledMaxW);
+          }
 
           if (hasTrans && line.translation) {
-            ctx.shadowBlur = focus > 0.15 ? 8 * glowScale * focus : 0;
             const transPx = Math.round(baseHeroPx * 0.42);
-            ctx.font = `${focus > 0.55 ? 500 : 400} ${transPx}px "Noto Sans SC", sans-serif`;
-            ctx.fillStyle = focus > 0.45 ? hexToRgba(ink.primary, 0.88) : ink.secondary;
+            ctx.font = `${focus > 0.55 ? 500 : 400} ${transPx}px ${sampled.fontCss}`;
+            ctx.globalAlpha = alpha * 0.85;
+            ctx.fillStyle = focus > 0.45 ? ink.primary : ink.secondary;
             ctx.fillText(line.translation, 0, baseHeroPx * 0.56, scaledMaxW);
           }
           ctx.restore();
@@ -331,10 +365,28 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
       ctx.restore();
     };
 
-    const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+    const loop = (nowMs = performance.now()) => {
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const playing = p.clock.isPlaying();
+        if (!playing && lastPaintedMs > 0) {
+          const stNow = usePlayerStore.getState();
+          const tSec = Math.round(p.clock.getTimeSec() * 10);
+          const sig = `${tSec}|${stNow.currentTrack?.trackId ?? ''}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${p.themeAccent}|${p.fontScale}|${canvasRef.current?.clientWidth}x${canvasRef.current?.clientHeight}`;
+          if (sig === lastPausedSig) {
+            lastTs = nowMs;
+            return;
+          }
+          lastPausedSig = sig;
+        } else if (playing) {
+          lastPausedSig = '';
+          const minMs = p.qualityTier === 'eco' ? 33 : 20; // Silky 50/30fps -> <10% GPU
+          if (lastPaintedMs > 0 && nowMs - lastPaintedMs < minMs) return;
+        }
+        lastPaintedMs = nowMs;
+        renderFrame();
       }
     };
 

@@ -92,13 +92,20 @@ function isStoreBuildRestricted(): boolean {
   return false;
 }
 
-export function applyModAudioPresetToHost(preset: AuruneModAudioPreset): void {
+export function applyModAudioPresetToHost(
+  preset: AuruneModAudioPreset,
+  fullPresetId?: string
+): void {
   const st = usePlayerStore.getState();
   const curFx = st.settings.audio.masterFx ?? DEFAULT_MASTER_FX_SETTINGS;
   const nextFx = {
     ...DEFAULT_MASTER_FX_SETTINGS,
     ...curFx,
-    preset: 'aurune_harman_lab' as const,
+    preset: 'custom' as const,
+    modPresetId: fullPresetId ?? `mod:custom:${preset.id}`,
+    customSpatialMode: preset.spatialMode,
+    customVoicing: preset.voicing ? { ...preset.voicing } : undefined,
+    abBypass: false,
     bassBoost: preset.params.bassBoost,
     clarity: preset.params.clarity,
     stereoWidth: preset.params.stereoWidth,
@@ -187,8 +194,11 @@ export function getModRuntime(): AuruneModRuntimeManager {
         trackCount: p.trackCount ?? 0,
       }));
     },
-    applyModAudioPreset: (_modId, preset) => {
-      applyModAudioPresetToHost(preset);
+    importExternalTracks: async (playlistName, tracks, modId) => {
+      return usePlayerStore.getState().importExternalModTracks(playlistName, tracks, modId);
+    },
+    applyModAudioPreset: (modId, preset) => {
+      applyModAudioPresetToHost(preset, `mod:${modId}:${preset.id}`);
     },
     showToast: (message, tone) => {
       usePlayerStore.getState().pushToast(message, tone);

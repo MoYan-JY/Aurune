@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { resolveLyricFontCss } from '@meloharbor/shared';
+import { getCustomFontRevision } from '../../utils/customFontLoader';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { beatClockPublisher } from '../../audio/playbackClock';
 import {
@@ -192,7 +193,10 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
         const scale = 0.72 + focus * 0.34 + (focus > 0.7 ? chorusEnergy * 0.05 : 0);
         const alpha = Math.max(0.12, Math.pow(1 - Math.min(1, absDist / 4.2), 1.55));
         const fontPx = Math.round(baseFontPx * scale);
-        const echoFontFamily = resolveLyricFontCss(st.settings.visual.lyricFontFamily);
+        const echoFontFamily = resolveLyricFontCss(
+          st.settings.visual.lyricFontFamily,
+          st.settings.visual.customFonts
+        );
         const font = `${focus > 0.5 ? 700 : 500} ${fontPx}px ${echoFontFamily}`;
         const wrapped = wrapPoeticLines(line.text, Math.min(vw * 0.78, 960), font, fontPx, 2);
 
@@ -252,25 +256,32 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
     };
 
     let lastStillSig = '';
+    let elapsedSim = 0;
     const render = (now: number) => {
       rafId = requestAnimationFrame(render);
       if (surface === 'video_export') return;
-      if (qualityTier === 'still' && lastTs > 0) {
-        const stNow = usePlayerStore.getState();
-        const sig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
-        if (sig === lastStillSig) return;
+      const stNow = usePlayerStore.getState();
+      const frozen = qualityTier === 'still' || !stNow.playing;
+      if (frozen && lastTs > 0) {
+        const sig = `${stNow.currentTrack?.trackId ?? ''}|${Math.round((stNow.positionSec || 0) * 10)}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${propsRef.current.themeAccent}`;
+        if (sig === lastStillSig) {
+          lastTs = now;
+          return;
+        }
         lastStillSig = sig;
-        renderStep((now - startTs) / 1000, 0.016);
+        renderStep(elapsedSim, 0.001);
+        lastTs = now;
         return;
       }
       if (now - lastTs < minFrameMs) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
-      if (qualityTier === 'still') {
-        const stNow = usePlayerStore.getState();
-        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${propsRef.current.themeAccent}`;
+      if (!frozen) {
+        elapsedSim += dt;
+      } else {
+        lastStillSig = `${stNow.currentTrack?.trackId ?? ''}|${Math.round((stNow.positionSec || 0) * 10)}|${stNow.activeLyricIndex}|${stNow.settings.visual.showTranslation}|${stNow.settings.visual.lyricSize}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${propsRef.current.themeAccent}`;
       }
-      renderStep((now - startTs) / 1000, dt);
+      renderStep(elapsedSim, frozen ? 0.001 : dt);
     };
 
     const onExportFrame = (ev: Event) => {

@@ -209,6 +209,8 @@ export interface HiFiClockEvent {
   positionSec: number;
   durationSec: number;
   playing: boolean;
+  /** Estimated external mpv WASAPI/CoreAudio buffer + IPC pipeline latency in seconds */
+  outputLatencySec?: number;
   sampleRate?: number;
   bitDepth?: number;
   codec?: string;
@@ -417,10 +419,13 @@ export class HiFiMpvController {
   }
 
   private emitClock(): void {
+    // WASAPI/CoreAudio exclusive buffer (~32ms) or shared buffer (~55ms) + ~8ms IPC latency
+    const estimatedLatencySec = this.status.exclusiveActive ? 0.04 : 0.063;
     this.onClock({
       positionSec: this.lastPosSec,
       durationSec: this.lastDurSec,
       playing: !this.isPaused,
+      outputLatencySec: estimatedLatencySec,
       sampleRate: this.status.sampleRate,
       bitDepth: this.status.bitDepth,
       codec: this.status.codec,

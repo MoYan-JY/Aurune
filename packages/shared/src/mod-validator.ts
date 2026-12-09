@@ -106,6 +106,11 @@ export const AURUNE_MOD_PERMISSION_META: Record<
     description: '仅可访问白名单内的公开 HTTPS 域名（零 Cookie、拦截内网地址）',
     risk: 'high',
   },
+  'net:loopback': {
+    label: '连接本机回环桥接服务 (127.0.0.1)',
+    description: '仅允许访问声明端口上的本机回环服务（如本地 Python/musicdl 音源桥接，严禁局域网及公网非白名单地址）',
+    risk: 'high',
+  },
 };
 
 const VALID_CAPABILITIES = new Set<MeloModCapabilityId>([
@@ -248,6 +253,109 @@ export function isAllowedModNetworkUrl(
     return { allowed: false, reason: `安全策略拦截：域名 ${host} 不在 Mod 声明的 networkDomains 白名单内` };
   }
   return { allowed: true, normalizedUrl: parsed.toString() };
+}
+
+/**
+ * Strictly verifies a Mod loopback URL against explicit user-consented localBridgePorts.
+ * Only permits `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...` (ports 1024..65535).
+ * Never permits LAN/RFC1918/link-local/metadata IPs.
+ */
+export function isAllowedModLoopbackUrl(
+  rawUrl: string,
+  allowedPorts: readonly number[] | undefined
+): { allowed: boolean; normalizedUrl?: string; reason?: string } {
+  if (!allowedPorts || allowedPorts.length === 0) {
+    return { allowed: false, reason: '该 Mod 未声明任何 localBridgePorts 回环端口' };
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { allowed: false, reason: 'URL 格式非法' };
+  }
+  if (parsed.protocol !== 'http:') {
+    return { allowed: false, reason: '安全策略拦截：回环桥接仅允许本机 HTTP 协议' };
+  }
+  if (parsed.username || parsed.password) {
+    return { allowed: false, reason: '安全策略拦截：禁止在 URL 中嵌入认证信息' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (host !== '127.0.0.1' && host !== 'localhost') {
+    return { allowed: false, reason: `安全策略拦截：net:loopback 仅允许 127.0.0.1 或 localhost，禁止访问 ${host}` };
+  }
+  const port = Number(parsed.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+    return { allowed: false, reason: '安全策略拦截：回环桥接必须显式指定 1024–65535 范围内的端口' };
+  }
+  if (!allowedPorts.includes(port)) {
+    return { allowed: false, reason: `安全策略拦截：端口 ${port} 不在 Mod 声明的 localBridgePorts 白名单内` };
+  }
+  return { allowed: true, normalizedUrl: parsed.toString() };
+}
+
+/**
+ * Unified Mod network fetch gate supporting both `net:https` (public HTTPS whitelist)
+ * and explicit opt-in `net:loopback` (127.0.0.1:<port> local companion bridge).
+ */
+export function isAllowedModFetchUrl(
+  rawUrl: string,
+  permissions: readonly AuruneModPermission[] | undefined,
+  allowedDomains: readonly string[] | undefined,
+  allowedPorts: readonly number[] | undefined
+): { allowed: boolean; normalizedUrl?: string; reason?: string } {
+  const perms = permissions ?? [];
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { allowed: false, reason: 'URL 格式非法' };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')) {
+    if (!perms.includes('net:loopback')) {
+      return { allowed: false, reason: '该 Mod 未获批 net:loopback 本机回环权限' };
+    }
+    return isAllowedModLoopbackUrl(rawUrl, allowedPorts);
+  }
+  if (!perms.includes('net:https')) {
+    return { allowed: false, reason: '该 Mod 未获批 net:https 权限' };
+  }
+  return isAllowedModNetworkUrl(rawUrl, allowedDomains);
+}
+
+/**
+ * Verifies a Mod-resolved audio stream or cover URL.
+ * Allows any valid public `https://` URL, or an explicit `http://127.0.0.1:<port>/...` loopback
+ * proxy stream ONLY when the Mod holds `net:loopback` permission for that port.
+ */
+export function isAllowedModStreamUrl(
+  rawUrl: string,
+  permissions: readonly AuruneModPermission[] | undefined,
+  allowedPorts: readonly number[] | undefined
+): { allowed: boolean; normalizedUrl?: string; reason?: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return { allowed: false, reason: '流媒体 URL 格式非法' };
+  }
+  if (parsed.username || parsed.password) {
+    return { allowed: false, reason: '安全策略拦截：禁止在音频流 URL 中嵌入认证信息' };
+  }
+  if (parsed.protocol === 'https:') {
+    if (isPrivateOrInternalHost(parsed.hostname)) {
+      return { allowed: false, reason: `安全策略拦截（SSRF）：禁止指向内网地址 ${parsed.hostname}` };
+    }
+    return { allowed: true, normalizedUrl: parsed.toString() };
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === 'http:' && (host === '127.0.0.1' || host === 'localhost')) {
+    if (!(permissions ?? []).includes('net:loopback')) {
+      return { allowed: false, reason: '该 Mod 未获批 net:loopback 权限，禁止使用本机回环音频代理' };
+    }
+    return isAllowedModLoopbackUrl(rawUrl, allowedPorts);
+  }
+  return { allowed: false, reason: '安全策略拦截：Mod 音源直链仅允许 HTTPS 或经授权的本机回环代理' };
 }
 
 function clampNum(v: unknown, min: number, max: number): number | undefined {
@@ -632,6 +740,29 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
     return { valid: false, error: '声明 net:https 权限时必须在 networkDomains 中明确列出 HTTPS 域名白名单' };
   }
 
+  const localBridgePorts: number[] = [];
+  if (Array.isArray(obj.localBridgePorts)) {
+    if (obj.localBridgePorts.length > 4) {
+      return { valid: false, error: 'localBridgePorts 最多允许声明 4 个本机回环端口' };
+    }
+    for (const rawPort of obj.localBridgePorts) {
+      const port = Number(rawPort);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+        return {
+          valid: false,
+          error: `安全拦截：localBridgePorts 端口 "${String(rawPort)}" 必须为 1024–65535 整数`,
+        };
+      }
+      if (!localBridgePorts.includes(port)) localBridgePorts.push(port);
+    }
+  }
+  if (permissions.includes('net:loopback') && localBridgePorts.length === 0) {
+    return {
+      valid: false,
+      error: '声明 net:loopback 权限时必须在 localBridgePorts 中明确列出允许访问的本机端口（如 [28419]）',
+    };
+  }
+
   let entry: string | undefined;
   if (obj.entry !== undefined && String(obj.entry).trim() !== '') {
     const e = String(obj.entry).trim();
@@ -712,6 +843,7 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
       capabilities,
       permissions,
       networkDomains: networkDomains.length > 0 ? networkDomains : undefined,
+      localBridgePorts: localBridgePorts.length > 0 ? localBridgePorts : undefined,
       entry,
       inlineScript: rawInlineScript,
       slots: slots.length > 0 ? slots : undefined,

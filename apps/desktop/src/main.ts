@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   BrowserWindow,
@@ -12,6 +14,7 @@ import {
   ipcMain,
   nativeImage,
   net,
+  powerMonitor,
   protocol,
   safeStorage,
   screen,
@@ -21,27 +24,29 @@ import {
   utilityProcess,
   type UtilityProcess,
 } from 'electron';
-import type {
-  AppSettings,
-  CoreRpcRequest,
-  CoreRpcResponse,
-  DesktopLyricBroadcast,
-  MeloScenePack,
-  MacMenuBarLyricsMode,
-  MasterFxPresetId,
-  MiniCapsuleState,
-  PerformanceTelemetry,
-  ProviderAccountStatus,
-  ProviderId,
-  QualityTier,
-  SleepTimerState,
-  SmtcTrackPayload,
-  StageGatewaySettings,
-  StageLiveStatePayload,
-  UpdateChannel,
-  UpdateSettings,
-  UserProfileSettings,
-  VideoExportRequest,
+import {
+  classifyGpuHardware,
+  type AppSettings,
+  type CoreRpcRequest,
+  type CoreRpcResponse,
+  type DesktopLyricBroadcast,
+  type GpuInfo,
+  type MeloScenePack,
+  type MacMenuBarLyricsMode,
+  type MasterFxPresetId,
+  type MiniCapsuleState,
+  type PerformanceTelemetry,
+  type ProviderAccountStatus,
+  type ProviderId,
+  type QualityTier,
+  type SleepTimerState,
+  type SmtcTrackPayload,
+  type StageGatewaySettings,
+  type StageLiveStatePayload,
+  type UpdateChannel,
+  type UpdateSettings,
+  type UserProfileSettings,
+  type VideoExportRequest,
 } from '@meloharbor/shared';
 import {
   APP_SEMVER,
@@ -91,7 +96,9 @@ import {
   cleanupPostUpdateArtifacts,
   detectInstallFlavor,
   parseUpdatedFromArgs,
+  resolveMacAppBundlePath,
 } from './updater-install.js';
+import { compareSemVer, readLocalAppPatchVersion } from './updater-verify.js';
 import {
   MAX_AVATAR_BYTES,
   clearManagedAvatars,
@@ -302,10 +309,14 @@ let desktopLyricsLocked = true;
 let crashRecoveryCount = 0;
 let windowMinimized = false;
 let minimizeTrimTimer: ReturnType<typeof setTimeout> | null = null;
-let lastGpuInfo: { adapter: string; isDiscrete: boolean; recommendedTier: QualityTier } = {
+let lastGpuInfo: GpuInfo = {
   adapter: 'Hardware GPU',
   isDiscrete: true,
   recommendedTier: 'ultra',
+  gpuClass: 'discrete',
+  isSoftwareRenderer: false,
+  onBattery: false,
+  hardwareAcceleration: true,
 };
 
 let sleepTimerState: SleepTimerState = {
@@ -533,27 +544,41 @@ async function initCoreService(): Promise<void> {
 }
 
 async function detectGpuCapabilities(): Promise<void> {
+  const hwAccelEnabled = readGpuAccelerationPref();
+  let onBattery = false;
+  try {
+    onBattery = Boolean(powerMonitor.isOnBatteryPower());
+  } catch {
+    onBattery = false;
+  }
+  const cpuCores = os.cpus()?.length || 8;
+  const deviceMemoryGb = Math.round(os.totalmem() / (1024 * 1024 * 1024));
+
   try {
     const info = (await app.getGPUInfo('basic')) as {
       gpuDevice?: Array<{ vendorId?: number; deviceId?: number; description?: string }>;
     };
     const devices = info.gpuDevice ?? [];
     const desc = devices.map((d) => d.description || '').filter(Boolean).join(' + ');
-    const isDiscrete =
-      /nvidia|geforce|rtx|gtx|radeon rx|arc a\d/i.test(desc) ||
-      devices.some((d) => d.vendorId === 0x10de || d.vendorId === 0x1002);
-    const recommendedTier: QualityTier = isDiscrete ? 'ultra' : 'balanced';
-    lastGpuInfo = {
-      adapter: desc || 'Integrated Graphics',
-      isDiscrete,
-      recommendedTier,
-    };
+    const vendorIds = devices
+      .map((d) => d.vendorId)
+      .filter((v): v is number => typeof v === 'number' && v > 0);
+    lastGpuInfo = classifyGpuHardware({
+      adapter: desc,
+      vendorIds,
+      hardwareAcceleration: hwAccelEnabled,
+      onBattery,
+      cpuCores,
+      deviceMemoryGb,
+    });
   } catch {
-    lastGpuInfo = {
-      adapter: 'Hardware GPU',
-      isDiscrete: false,
-      recommendedTier: 'balanced',
-    };
+    lastGpuInfo = classifyGpuHardware({
+      adapter: hwAccelEnabled ? 'Integrated Graphics' : '',
+      hardwareAcceleration: hwAccelEnabled,
+      onBattery,
+      cpuCores,
+      deviceMemoryGb,
+    });
   }
 }
 
@@ -700,6 +725,7 @@ function createMainWindow(): BrowserWindow {
   });
   win.on('enter-full-screen', () => {
     windowMinimized = false;
+    syncTaskbarWidgetVisibility();
     broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: true, minimized: false });
   });
   win.on('leave-full-screen', () => {
@@ -711,6 +737,7 @@ function createMainWindow(): BrowserWindow {
         // non-fatal
       }
     }
+    syncTaskbarWidgetVisibility();
     broadcastToMain('window:state', { maximized: win.isMaximized(), fullscreen: false, minimized: false });
   });
 
@@ -827,8 +854,52 @@ function toggleMiniCapsuleWindow(forceOpen?: boolean): boolean {
   return true;
 }
 
+let taskbarWidgetCustomX: number | null = null;
+let taskbarWidgetDesiredOpen = false;
+let desktopFullscreenOccluded = false;
+
+function computeTaskbarGeometry() {
+  const primary = screen.getPrimaryDisplay();
+  const bounds = primary.bounds;
+  const work = primary.workArea;
+  const barH = Math.max(40, bounds.height - work.height);
+  const widgetW = 356;
+  const widgetH = Math.min(44, Math.max(36, barH - 4));
+  const minX = bounds.x + 4;
+  const maxX = Math.max(minX, bounds.x + bounds.width - widgetW - 4);
+  const defaultX = bounds.x + 14;
+  const posX =
+    taskbarWidgetCustomX !== null
+      ? Math.max(minX, Math.min(maxX, Math.round(taskbarWidgetCustomX)))
+      : defaultX;
+  const posY = bounds.y + bounds.height - widgetH - Math.max(2, Math.floor((barH - widgetH) / 2));
+  return { posX, posY, widgetW, widgetH, minX, maxX };
+}
+
+function isAnyFullscreenOccludingTaskbar(): boolean {
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()) {
+    return true;
+  }
+  return desktopFullscreenOccluded;
+}
+
+function syncTaskbarWidgetVisibility(): void {
+  if (!taskbarWindow || taskbarWindow.isDestroyed() || !taskbarWidgetDesiredOpen) return;
+  if (isAnyFullscreenOccludingTaskbar()) {
+    if (taskbarWindow.isVisible()) {
+      taskbarWindow.hide();
+    }
+  } else {
+    if (!taskbarWindow.isVisible()) {
+      taskbarWindow.showInactive();
+    }
+    taskbarWindow.setAlwaysOnTop(true, 'pop-up-menu');
+  }
+}
+
 function toggleTaskbarWidgetWindow(forceOpen?: boolean): boolean {
   const shouldOpen = forceOpen !== undefined ? forceOpen : !(taskbarWindow && !taskbarWindow.isDestroyed());
+  taskbarWidgetDesiredOpen = shouldOpen;
   if (!shouldOpen) {
     if (taskbarTopTimer) {
       clearInterval(taskbarTopTimer);
@@ -840,19 +911,11 @@ function toggleTaskbarWidgetWindow(forceOpen?: boolean): boolean {
   }
 
   if (taskbarWindow && !taskbarWindow.isDestroyed()) {
-    taskbarWindow.showInactive();
-    taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+    syncTaskbarWidgetVisibility();
     return true;
   }
 
-  const primary = screen.getPrimaryDisplay();
-  const bounds = primary.bounds;
-  const work = primary.workArea;
-  const barH = Math.max(40, bounds.height - work.height);
-  const widgetW = 356;
-  const widgetH = Math.min(44, Math.max(36, barH - 4));
-  const posX = bounds.x + 14;
-  const posY = bounds.y + bounds.height - widgetH - Math.max(2, Math.floor((barH - widgetH) / 2));
+  const { posX, posY, widgetW, widgetH } = computeTaskbarGeometry();
 
   taskbarWindow = new BrowserWindow({
     width: widgetW,
@@ -864,19 +927,46 @@ function toggleTaskbarWidgetWindow(forceOpen?: boolean): boolean {
     backgroundColor: '#00000000',
     alwaysOnTop: true,
     resizable: false,
+    movable: true,
     skipTaskbar: true,
     focusable: false,
     hasShadow: false,
     show: false,
     webPreferences: getHardenedWebPreferences(),
   });
-  taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+  taskbarWindow.setAlwaysOnTop(true, 'pop-up-menu');
   taskbarWindow.once('ready-to-show', () => {
-    if (taskbarWindow && !taskbarWindow.isDestroyed()) {
-      taskbarWindow.showInactive();
-      taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
+    syncTaskbarWidgetVisibility();
+  });
+
+  // Lock vertical position onto Windows taskbar while allowing free horizontal drag repositioning
+  const clampTaskbarHorizontalPos = () => {
+    if (!taskbarWindow || taskbarWindow.isDestroyed()) return;
+    const geom = computeTaskbarGeometry();
+    const cur = taskbarWindow.getBounds();
+    const clampedX = Math.max(geom.minX, Math.min(geom.maxX, cur.x));
+    taskbarWidgetCustomX = clampedX;
+    if (cur.x !== clampedX || cur.y !== geom.posY || cur.width !== geom.widgetW || cur.height !== geom.widgetH) {
+      taskbarWindow.setBounds(
+        { x: clampedX, y: geom.posY, width: geom.widgetW, height: geom.widgetH },
+        false
+      );
+    }
+  };
+  taskbarWindow.on('will-move', (ev, newBounds) => {
+    const geom = computeTaskbarGeometry();
+    const clampedX = Math.max(geom.minX, Math.min(geom.maxX, newBounds.x));
+    taskbarWidgetCustomX = clampedX;
+    if (newBounds.y !== geom.posY || newBounds.x !== clampedX) {
+      ev.preventDefault();
+      taskbarWindow?.setBounds(
+        { x: clampedX, y: geom.posY, width: geom.widgetW, height: geom.widgetH },
+        false
+      );
     }
   });
+  taskbarWindow.on('moved', clampTaskbarHorizontalPos);
+
   taskbarWindow.on('closed', () => {
     if (taskbarTopTimer) {
       clearInterval(taskbarTopTimer);
@@ -885,13 +975,11 @@ function toggleTaskbarWidgetWindow(forceOpen?: boolean): boolean {
     taskbarWindow = null;
   });
 
-  // Gently keep floating above Windows taskbar even after user clicks the taskbar
+  // Sync visibility with fullscreen occlusion & gently keep docked on taskbar when not occluded
   if (taskbarTopTimer) clearInterval(taskbarTopTimer);
   taskbarTopTimer = setInterval(() => {
-    if (taskbarWindow && !taskbarWindow.isDestroyed() && taskbarWindow.isVisible()) {
-      taskbarWindow.setAlwaysOnTop(true, 'screen-saver');
-    }
-  }, 3000);
+    syncTaskbarWidgetVisibility();
+  }, 1000);
 
   void taskbarWindow.loadURL(getOverlayUrl('taskbar-widget'));
   return true;
@@ -1002,10 +1090,41 @@ function configureSleepTimer(config: {
   return sleepTimerState;
 }
 
+function resolveEffectiveDesktopVersion(): { semVer: string; displayVersion: string } {
+  const fallbackSemVer = process.platform === 'darwin' ? MAC_APP_SEMVER : APP_SEMVER;
+  const fallbackDisplayVersion = process.platform === 'darwin' ? MAC_APP_VERSION : APP_VERSION;
+  const baseSemVer =
+    app.isPackaged && /^\d+\.\d+\.\d+/.test(app.getVersion())
+      ? app.getVersion()
+      : fallbackSemVer;
+  if (!app.isPackaged) {
+    return { semVer: baseSemVer, displayVersion: fallbackDisplayVersion };
+  }
+  const installRoot =
+    process.platform === 'darwin'
+      ? resolveMacAppBundlePath(process.execPath) ?? path.dirname(process.execPath)
+      : path.dirname(process.execPath);
+  const localPatchVer = readLocalAppPatchVersion(installRoot, process.platform);
+  if (localPatchVer && localPatchVer.electronVersion === process.versions.electron) {
+    try {
+      if (compareSemVer(localPatchVer.version, baseSemVer) >= 0) {
+        return {
+          semVer: localPatchVer.version,
+          displayVersion: localPatchVer.displayVersion || fallbackDisplayVersion,
+        };
+      }
+    } catch {
+      // Ignore malformed SemVer comparison
+    }
+  }
+  return { semVer: baseSemVer, displayVersion: fallbackDisplayVersion };
+}
+
 function registerIpcHandlers(): void {
   ipcMain.handle('app:getBootstrap', async () => {
     const settings = await callCore<AppSettings>('settings:get');
     const demoDir = path.join(builtinAssetsDir, 'media');
+    const effVer = resolveEffectiveDesktopVersion();
     return {
       settings,
       // Never expose raw capability token directly to renderer; main process validates & signs each URL.
@@ -1016,7 +1135,7 @@ function registerIpcHandlers(): void {
         harborVideo: buildLocalMediaUrl(path.join(builtinAssetsDir, 'media/港湾环游.mp4'), protocolPolicy.capabilityToken),
         demoTracksDir: demoDir,
       },
-      appVersion: app.getVersion() || '1.0.0',
+      appVersion: effVer.semVer || app.getVersion() || '1.0.0',
       platform: process.platform,
       arch: process.arch,
       userDataDir: app.getPath('userData'),
@@ -1702,6 +1821,117 @@ function registerIpcHandlers(): void {
   proxy('queue:setCurrent', 'queue:setCurrent', (queueItemId) => ({ queueItemId }));
 
   proxy('lyrics:loadForTrack', 'lyrics:loadForTrack', (trackId) => ({ trackId }));
+  proxy('lyrics:upgradeVerbatim', 'lyrics:upgradeVerbatim', (trackId) => ({ trackId }));
+  ipcMain.handle(
+    'audio:fetchForVocalAlign',
+    async (_ev, params: { trackId?: string; url?: string }) => {
+      try {
+        const rawUrl = String(params?.url || '').trim();
+        let localFilePath: string | null = null;
+        if (params?.trackId) {
+          const info = await callCore<{ filePath: string | null }>('track:getLocalFilePath', {
+            trackId: String(params.trackId),
+          }).catch(() => null);
+          if (info?.filePath && fs.existsSync(info.filePath)) {
+            localFilePath = info.filePath;
+          }
+        }
+        // 1. Local file path: if user-installed FFmpeg is available, stream-downsample to 16kHz stereo Float32 PCM
+        //    (handles >65MB 24-bit/192kHz lossless masters with minimal RAM and zero bundling!)
+        if (localFilePath) {
+          const analysisSt = await callCore<{ ffmpegPath?: string | null }>('analysis:getStatus').catch(() => null);
+          const ffmpegBin = analysisSt?.ffmpegPath;
+          if (ffmpegBin && fs.existsSync(ffmpegBin)) {
+            const pcmResult = await new Promise<{ left: Float32Array; right: Float32Array } | null>((resolve) => {
+              const chunks: Buffer[] = [];
+              let totalBytes = 0;
+              // Cap at 12 minutes of 16kHz stereo float32 (~92 MB max)
+              const MAX_PCM_BYTES = 12 * 60 * 16000 * 2 * 4;
+              const child = spawn(
+                ffmpegBin,
+                ['-v', 'error', '-i', localFilePath!, '-vn', '-ac', '2', '-ar', '16000', '-f', 'f32le', 'pipe:1'],
+                { windowsHide: true }
+              );
+              const timer = setTimeout(() => {
+                try { child.kill(); } catch { /* ignore */ }
+                resolve(null);
+              }, 14_000);
+              child.stdout.on('data', (chunk: Buffer) => {
+                if (totalBytes + chunk.length <= MAX_PCM_BYTES) {
+                  chunks.push(chunk);
+                  totalBytes += chunk.length;
+                } else {
+                  try { child.kill(); } catch { /* ignore */ }
+                }
+              });
+              child.on('error', () => {
+                clearTimeout(timer);
+                resolve(null);
+              });
+              child.on('close', (code) => {
+                clearTimeout(timer);
+                if (code !== 0 && totalBytes < 16000 * 8) {
+                  resolve(null);
+                  return;
+                }
+                const merged = Buffer.concat(chunks, totalBytes);
+                const frames = Math.floor(merged.byteLength / 8);
+                if (frames < 1600) {
+                  resolve(null);
+                  return;
+                }
+                const view = new DataView(merged.buffer, merged.byteOffset, frames * 8);
+                const left = new Float32Array(frames);
+                const right = new Float32Array(frames);
+                for (let i = 0; i < frames; i++) {
+                  left[i] = view.getFloat32(i * 8, true);
+                  right[i] = view.getFloat32(i * 8 + 4, true);
+                }
+                resolve({ left, right });
+              });
+            });
+            if (pcmResult) {
+              return {
+                ok: true,
+                pcmLeft: pcmResult.left,
+                pcmRight: pcmResult.right,
+                sampleRate: 16000,
+              };
+            }
+          }
+          // Without external FFmpeg, read bounded local file bytes directly
+          const stat = fs.statSync(localFilePath);
+          if (stat.size > 0 && stat.size <= 65 * 1024 * 1024) {
+            const buf = fs.readFileSync(localFilePath);
+            return { ok: true, encodedBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+          }
+          return { ok: false, error: '本地无损母带体积超过 65MB 且未安装外部 FFmpeg，跳过离线解码' };
+        }
+
+        // 2. Online HTTPS stream: CORS-free fetch via Electron main-process net.fetch (never blocked by CDN CORS!)
+        if (/^https:\/\//i.test(rawUrl)) {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 12_000);
+          try {
+            const resp = await net.fetch(rawUrl, { signal: ctrl.signal });
+            if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
+            const cl = Number(resp.headers.get('content-length') || 0);
+            if (cl > 65 * 1024 * 1024) return { ok: false, error: '在线流体积超限' };
+            const ab = await resp.arrayBuffer();
+            if (ab.byteLength === 0 || ab.byteLength > 65 * 1024 * 1024) {
+              return { ok: false, error: '在线流为空或超限' };
+            }
+            return { ok: true, encodedBytes: new Uint8Array(ab) };
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        return { ok: false, error: '不支持的音频对齐源地址' };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+  );
   proxy('lyrics:searchOnlineAndSave', 'lyrics:searchOnlineAndSave', (trackId, query) => ({
     trackId,
     query,
@@ -2235,17 +2465,53 @@ function registerIpcHandlers(): void {
         }
       }
       const controller = new AbortController();
-      const timeout = Math.min(10000, Math.max(1000, Number(req?.timeoutMs) || 6000));
+      const timeout = Math.min(25000, Math.max(1000, Number(req?.timeoutMs) || 8000));
       const timer = setTimeout(() => controller.abort(), timeout);
       try {
-        const resp = await fetch(check.normalizedUrl, {
-          method,
-          headers: safeHeaders,
-          body: method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined,
-          credentials: 'omit',
-          redirect: 'manual',
-          signal: controller.signal,
-        });
+        let currentUrl = check.normalizedUrl;
+        let currentMethod = method;
+        let currentBody =
+          method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined;
+        let resp: Response | null = null;
+        for (let hop = 0; hop <= 3; hop++) {
+          resp = await fetch(currentUrl, {
+            method: currentMethod,
+            headers: safeHeaders,
+            body: currentBody,
+            credentials: 'omit',
+            redirect: 'manual',
+            signal: controller.signal,
+          });
+          if (resp.status >= 300 && resp.status < 400) {
+            const loc = resp.headers.get('location');
+            if (!loc || hop === 3) break;
+            let nextUrl: string;
+            try {
+              nextUrl = new URL(loc, currentUrl).toString();
+            } catch {
+              return { ok: false, status: 403, bodyText: '', error: '安全策略拦截：非法重定向地址' };
+            }
+            const nextCheck = meloModMgr.validateNetFetch(modId, nextUrl);
+            if (!nextCheck.allowed || !nextCheck.normalizedUrl) {
+              return {
+                ok: false,
+                status: 403,
+                bodyText: '',
+                error: nextCheck.reason || '安全策略拦截：重定向目标不在白名单域名内',
+              };
+            }
+            currentUrl = nextCheck.normalizedUrl;
+            if (resp.status === 301 || resp.status === 302 || resp.status === 303) {
+              currentMethod = 'GET';
+              currentBody = undefined;
+            }
+            continue;
+          }
+          break;
+        }
+        if (!resp) {
+          return { ok: false, status: 0, bodyText: '', error: '请求无响应' };
+        }
         const text = (await resp.text()).slice(0, 512 * 1024);
         return {
           ok: resp.ok,
@@ -2799,6 +3065,8 @@ app.whenReady().then(async () => {
       broadcastToMain('wallpaper:status', st);
     },
     onOccludedChange: (occluded) => {
+      desktopFullscreenOccluded = Boolean(occluded);
+      syncTaskbarWidgetVisibility();
       broadcastToMain('wallpaper:occluded', { occluded });
     },
     onDesktopMouse: (ev) => {
@@ -2844,12 +3112,25 @@ app.whenReady().then(async () => {
   await spawnCoreService();
   await initCoreService();
 
-  const fallbackSemVer = process.platform === 'darwin' ? MAC_APP_SEMVER : APP_SEMVER;
-  const fallbackDisplayVersion = process.platform === 'darwin' ? MAC_APP_VERSION : APP_VERSION;
-  const currentSemVer =
-    app.isPackaged && /^\d+\.\d+\.\d+/.test(app.getVersion())
-      ? app.getVersion()
-      : fallbackSemVer;
+  const effectiveVersion = resolveEffectiveDesktopVersion();
+  const currentSemVer = effectiveVersion.semVer;
+  const currentDisplayVersion = effectiveVersion.displayVersion;
+  let updateActuallySucceeded = false;
+  if (updateLaunchArgs.updatedFrom) {
+    try {
+      updateActuallySucceeded = compareSemVer(currentSemVer, updateLaunchArgs.updatedFrom) > 0;
+    } catch {
+      updateActuallySucceeded = false;
+    }
+  }
+  const updateDidNotTakeEffect =
+    Boolean(updateLaunchArgs.updateFailed) ||
+    (Boolean(updateLaunchArgs.updatedFrom) && !updateActuallySucceeded);
+  const updateFailedNotice = updateDidNotTakeEffect
+    ? updateLaunchArgs.updateFailed
+      ? `上次重启安装未能完成（代码：${updateLaunchArgs.updateFailed}），当前仍为 ${currentDisplayVersion}。已保留下载好的安装包，请重新点击「检查更新」重试安装。`
+      : `上次更新重启后版本未发生变化（仍为 ${currentDisplayVersion}），可能是安装程序被拦截或旧进程尚未完全释放。已保留安装包，请重试安装。`
+    : null;
   const currentFlavor = detectInstallFlavor({
     isPackaged: app.isPackaged,
     execPath: process.execPath,
@@ -2869,13 +3150,14 @@ app.whenReady().then(async () => {
 
   updaterCtrl = new MeloUpdaterController({
     currentVersion: currentSemVer,
-    currentDisplayVersion: fallbackDisplayVersion,
+    currentDisplayVersion,
     flavor: currentFlavor,
     execPath: process.execPath,
     portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
     updatesDir: updatesCacheDir,
     defaultFeedUrls: process.platform === 'darwin' ? [...DEFAULT_MAC_UPDATE_FEED_URLS] : undefined,
-    updatedFromVersion: updateLaunchArgs.updatedFrom,
+    updatedFromVersion: updateActuallySucceeded ? updateLaunchArgs.updatedFrom : null,
+    updateFailedNotice,
     fetchImpl: (input, init) => net.fetch(input, init),
     getSettings: async () => {
       const s = await callCore<AppSettings>('settings:get');
@@ -2941,6 +3223,19 @@ app.whenReady().then(async () => {
   mainWindow = createMainWindow();
   nativeCtrl.setupTray();
   nativeCtrl.attachPowerMonitor();
+  // Ultrabook battery optimization: notify renderer immediately on AC <-> Battery switch
+  try {
+    powerMonitor.on('on-battery', () => {
+      lastGpuInfo = { ...lastGpuInfo, onBattery: true };
+      broadcastToMain('system:powerState', { onBattery: true });
+    });
+    powerMonitor.on('on-ac', () => {
+      lastGpuInfo = { ...lastGpuInfo, onBattery: false };
+      broadcastToMain('system:powerState', { onBattery: false });
+    });
+  } catch {
+    // Non-fatal on headless Linux
+  }
 
   const settings = await callCore<AppSettings>('settings:get');
   closeToTrayEnabled = Boolean(settings.desktop.closeToTray);
@@ -2971,11 +3266,12 @@ app.whenReady().then(async () => {
     }
   });
 
-  // Post-update welcome cleanup (.bak + stale updates cache) after 3 seconds of healthy startup
-  if (updateLaunchArgs.updatedFrom || updateLaunchArgs.cleanupBak || updateLaunchArgs.cleanupTempDir) {
+  // Post-update welcome cleanup (.bak + stale updates cache) after 3 seconds of healthy startup.
+  // CRITICAL: Only delete downloaded installers inside updatesCacheDir when the version ACTUALLY advanced!
+  if (updateActuallySucceeded || updateLaunchArgs.cleanupBak || updateLaunchArgs.cleanupTempDir) {
     setTimeout(() => {
       cleanupPostUpdateArtifacts({
-        updatesCacheDir: updateLaunchArgs.updatedFrom ? updatesCacheDir : null,
+        updatesCacheDir: updateActuallySucceeded ? updatesCacheDir : null,
         cleanupBak: updateLaunchArgs.cleanupBak,
         cleanupTempDir: updateLaunchArgs.cleanupTempDir,
       });

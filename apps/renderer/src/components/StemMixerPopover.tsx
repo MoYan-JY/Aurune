@@ -41,6 +41,7 @@ export const StemMixerPopover: React.FC = () => {
   const loopA = usePlayerStore((s) => s.loopA);
   const loopB = usePlayerStore((s) => s.loopB);
   const analysisStatus = usePlayerStore((s) => s.analysisStatus);
+  const isAndroid = usePlayerStore((s) => Boolean(s.capabilities.isAndroid));
 
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const applyPitchSemitones = usePlayerStore((s) => s.applyPitchSemitones);
@@ -92,11 +93,13 @@ export const StemMixerPopover: React.FC = () => {
   );
 
   return (
-    <MeloGlass
-      dense
-      interactive={false}
-      data-testid="stem-mixer-popover"
-      className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
+    <>
+      <div className="mh-mobile-sheet-backdrop" onClick={() => setOpen(false)} />
+      <MeloGlass
+        dense
+        interactive={false}
+        data-testid="stem-mixer-popover"
+        className={`mh-presence-popover ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         right: 26,
@@ -263,9 +266,22 @@ export const StemMixerPopover: React.FC = () => {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
               <span>保调变速（不跑调）</span>
-              <span style={{ color: '#fffdf8', fontVariantNumeric: 'tabular-nums' }}>
-                {(audio.playbackRate || 1).toFixed(2)}x
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <span style={{ color: '#fffdf8', fontVariantNumeric: 'tabular-nums' }}>
+                  {(audio.playbackRate || 1).toFixed(2)}x
+                </span>
+                {Math.abs((audio.playbackRate || 1) - 1) > 0.01 && (
+                  <button
+                    type="button"
+                    data-testid="stem-speed-reset-btn"
+                    className="mh-btn mh-btn-gold"
+                    style={{ fontSize: 10.5, padding: '2px 8px', borderRadius: 999 }}
+                    onClick={() => void updateAudioSettings({ playbackRate: 1 })}
+                  >
+                    恢复 1.0x
+                  </button>
+                )}
+              </div>
             </div>
             <input
               data-testid="stem-speed-slider"
@@ -287,7 +303,7 @@ export const StemMixerPopover: React.FC = () => {
               disabled={!currentTrack}
               onClick={replayCurrentLine}
             >
-              <RotateCcw size={12} /> 单句重听 (R)
+              <RotateCcw size={12} /> {isAndroid ? '单句重听' : '单句重听 (R)'}
             </button>
             <button
               className={`mh-btn ${loopA !== null ? 'mh-btn-active' : 'mh-btn-ghost'}`}
@@ -311,5 +327,6 @@ export const StemMixerPopover: React.FC = () => {
         </div>
       </div>
     </MeloGlass>
+    </>
   );
 };

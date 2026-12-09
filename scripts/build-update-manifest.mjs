@@ -163,6 +163,7 @@ async function main() {
         electronVersion,
         koffiSha256: patchMeta.koffiSha256,
         asarSha256: patchMeta.asarSha256,
+        ...(patchMeta.desktopCodeSha256 ? { desktopCodeSha256: patchMeta.desktopCodeSha256 } : {}),
         files: patchMeta.files,
         managedDirs: patchMeta.managedDirs,
       };

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { base64ToUtf8, md5Hex, utf8ToBase64 } from './crypto-compat.js';
-import type {
-  ParsedLyrics,
-  PlayabilityState,
-  ProviderAccountStatus,
-  ProviderStreamResolution,
-  Track,
+import {
+  base64ToBytes,
+  decodeKugouKrcBytes,
+  type ParsedLyrics,
+  type PlayabilityState,
+  type ProviderAccountStatus,
+  type ProviderStreamResolution,
+  type Track,
 } from '@meloharbor/shared';
 import type {
   LyricsFetchContext,
@@ -1088,34 +1090,200 @@ export class KugouMusicProvider implements MusicProvider {
     );
 
     const cleanTitle = (context?.title ?? '').trim();
+    const rawArtistStr = (context?.artist ?? '').trim();
     const cleanArtist =
-      context?.artist && context.artist.trim() && context.artist.trim() !== '未知歌手'
-        ? context.artist.trim()
+      rawArtistStr && rawArtistStr !== '未知歌手' && !/^<?unknown>?$/i.test(rawArtistStr)
+        ? rawArtistStr
         : '';
-    const durationParam =
-      context?.durationMs && context.durationMs > 1000
-        ? `&duration=${Math.round(context.durationMs)}`
-        : '';
+    const targetDurMs =
+      context?.durationMs && context.durationMs > 1000 ? Math.round(context.durationMs) : 0;
+    const durationParam = targetDurMs > 0 ? `&duration=${targetDurMs}` : '';
 
-    const downloadFromSearchUrl = async (searchUrl: string): Promise<ParsedLyrics | null> => {
+    const flavorChecks: Array<[string, RegExp]> = [
+      ['live', /\b(?:live|concert|unplugged|tour)\b|现场版?|演唱会|音乐会/i],
+      ['remix', /\b(?:remix|dj|mashup|sped\s*up|slowed|nightcore)\b|dj版|dj\s*版|djah|电音版?|加速版?|降调版?|慢速版?|蹦迪/i],
+      ['instrumental', /\b(?:instrumental|karaoke|off\s*vocal|inst\.?)\b|纯音乐|伴奏版?|无人声/i],
+      ['acoustic', /\b(?:acoustic|stripped)\b|弹唱版?|木吉他|不插电/i],
+      ['cover', /(?:\(|（|\[|【)\s*(?:cover|翻唱版?|原唱)\s*(?:\)|）|\]|】)|\bcover\b|翻唱版|原唱\s*[:：]/i],
+      ['variant', /合唱版|女生版|男生版|粤语版|英文版|日文版|国语版|戏腔版|唢呐版|钢琴版/i],
+    ];
+    const stripCopyrightBoilerplate = (s: string) =>
+      s.replace(/(?:未经)?著作权人许可[^。\n]*|不得翻唱[^。\n]*|翻录或使用|版权所有[^。\n]*/g, ' ');
+    const normMeta = (s: string) =>
+      (s || '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/\([^)]*\)|\[[^\]]*\]|（[^）]*）|【[^】]*】/g, ' ')
+        .replace(/[\s\-_.,!?;:'"`~·•/\\|《》<>]+/g, '')
+        .trim();
+    const getFlavorSig = (s: string) => {
+      const cleaned = stripCopyrightBoilerplate(s);
+      return flavorChecks
+        .filter(([, re]) => re.test(cleaned))
+        .map(([k]) => k)
+        .join(',');
+    };
+    const targetFlavor = cleanTitle ? getFlavorSig(`${cleanTitle} ${context?.album ?? ''}`) : '';
+    const targetHeaderFlavorParts = new Set(
+      (cleanTitle ? getFlavorSig(`${cleanTitle} ${cleanArtist} ${context?.album ?? ''}`) : '')
+        .split(',')
+        .filter(Boolean)
+    );
+    const targetArtistNorm = cleanArtist ? normMeta(cleanArtist) : '';
+    const targetPrimaryArtistNorm = cleanArtist
+      ? normMeta(cleanArtist.split(/[/,&、，]|feat\.?/i)[0] || cleanArtist)
+      : '';
+    const isSingerCompatible = (candSinger?: string): boolean => {
+      if (!targetArtistNorm || !candSinger || !candSinger.trim()) return true;
+      const cNorm = normMeta(candSinger);
+      if (!cNorm) return true;
+      return (
+        cNorm === targetArtistNorm ||
+        cNorm.includes(targetPrimaryArtistNorm) ||
+        targetArtistNorm.includes(cNorm)
+      );
+    };
+    const hasHeaderFlavorConflict = (rawLyric: string): boolean => {
+      if (!cleanTitle) return false;
+      const headerLines = rawLyric
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line && !/^\[(?:id|ar|ti|al|by|hash|sign|qq|total|offset|language|kuwo|ver):/i.test(line))
+        .slice(0, 6)
+        .map((line) =>
+          line
+            .replace(/^\[\d+,\d+\]/, '')
+            .replace(/^\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/, '')
+            .replace(/<\d+,\d+,\d+>/g, '')
+            .trim()
+        )
+        .filter(Boolean);
+      const headerSample = stripCopyrightBoilerplate(headerLines.join(' '));
+      if (!headerSample.trim()) return false;
+      const lyricFlavor = getFlavorSig(headerSample);
+      if (lyricFlavor) {
+        for (const f of lyricFlavor.split(',')) {
+          if (!targetHeaderFlavorParts.has(f)) return true;
+        }
+      }
+      // Reject cover-edition headers like "陈心蕊 - 刚好遇见你" or "张新航- 堕 （原唱）Zyboy忠宇"
+      // when we know the exact target artist!
+      if (targetArtistNorm && headerLines[0]) {
+        const firstLine = headerLines[0];
+        if (/(?:（|\()原唱(?:）|\))/.test(firstLine) && !/(?:（|\()原唱(?:）|\))/.test(cleanTitle)) {
+          return true;
+        }
+        const splitMatch = /^(.{1,40}?)\s*[-–—]\s*(.{1,60})$/.exec(firstLine);
+        if (splitMatch) {
+          const leftNorm = normMeta(splitMatch[1]);
+          const rightNorm = normMeta(splitMatch[2]);
+          const titleNorm = normMeta(cleanTitle);
+          const otherSide =
+            leftNorm === titleNorm || leftNorm.includes(titleNorm)
+              ? rightNorm
+              : rightNorm === titleNorm || rightNorm.includes(titleNorm)
+                ? leftNorm
+                : '';
+          if (
+            otherSide &&
+            otherSide.length >= 2 &&
+            otherSide !== targetArtistNorm &&
+            !otherSide.includes(targetPrimaryArtistNorm) &&
+            !targetArtistNorm.includes(otherSide)
+          ) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const downloadFromSearchUrl = async (
+      searchUrl: string,
+      strictDurationGate: boolean
+    ): Promise<ParsedLyrics | null> => {
       try {
         const searchRes = await fetchKugouJson<{
-          candidates?: Array<{ id?: string; accesskey?: string; score?: number }>;
+          candidates?: Array<{
+            id?: string;
+            accesskey?: string;
+            score?: number;
+            duration?: number;
+            song?: string;
+            singer?: string;
+          }>;
         }>(searchUrl, cred);
-        const candidates = searchRes.candidates ?? [];
-        if (candidates.length === 0) return null;
+        const rawCandidates = searchRes.candidates ?? [];
+        if (rawCandidates.length === 0) return null;
 
-        // Try top 3 candidates in descending order in case the first is empty
-        for (const cand of candidates.slice(0, 3)) {
+        // Enforce strict duration, singer & version-flavor filtering so studio originals NEVER match
+        // DJ/Remix/Live/Cover edits (e.g. "妈妈的话(DJ 版)", or cover singer "陈心蕊" for "李玉刚").
+        const filtered = rawCandidates.filter((cand) => {
+          if (!cand?.id || !cand?.accesskey) return false;
+          if (strictDurationGate && targetDurMs > 1000 && typeof cand.duration === 'number' && cand.duration > 1000) {
+            if (Math.abs(cand.duration - targetDurMs) > 2200) return false;
+          }
+          if (strictDurationGate && !isSingerCompatible(cand.singer)) {
+            return false;
+          }
+          if (cleanTitle && cand.song) {
+            const candFlavor = getFlavorSig(cand.song);
+            if (candFlavor && candFlavor !== targetFlavor) return false;
+          }
+          return true;
+        });
+        if (filtered.length === 0) return null;
+
+        // Prefer closest duration match first, then highest KuGou confidence score
+        if (targetDurMs > 1000) {
+          filtered.sort((a, b) => {
+            const da = typeof a.duration === 'number' && a.duration > 1000 ? Math.abs(a.duration - targetDurMs) : 999999;
+            const db = typeof b.duration === 'number' && b.duration > 1000 ? Math.abs(b.duration - targetDurMs) : 999999;
+            if (Math.abs(da - db) > 400) return da - db;
+            return (b.score ?? 0) - (a.score ?? 0);
+          });
+        }
+
+        // Try top 3 verified candidates; ALWAYS prefer millisecond verbatim `fmt=krc` first,
+        // and gracefully fall back to `fmt=lrc` only when KRC is unavailable!
+        for (const cand of filtered.slice(0, 3)) {
           if (!cand?.id || !cand?.accesskey) continue;
+          const idParam = encodeURIComponent(cand.id);
+          const keyParam = encodeURIComponent(cand.accesskey);
+          try {
+            const krcRes = await fetchKugouJson<{ content?: string; fmt?: string }>(
+              `https://lyrics.kugou.com/download?ver=1&client=pc&id=${idParam}&accesskey=${keyParam}&fmt=krc&charset=utf8`,
+              cred
+            );
+            if (krcRes.content) {
+              const rawBytes = base64ToBytes(krcRes.content);
+              const decodedKrc = decodeKugouKrcBytes(rawBytes) ?? base64ToUtf8(krcRes.content).replace(/^\uFEFF/, '');
+              if (
+                decodedKrc.trim() &&
+                /^\[\d+,\d+\]<\d+,\d+,\d+>/m.test(decodedKrc) &&
+                (!strictDurationGate || !hasHeaderFlavorConflict(decodedKrc))
+              ) {
+                return {
+                  format: 'krc',
+                  offsetMs: 0,
+                  lines: [],
+                  sourceLabel: '酷狗音乐逐字歌词 (KRC)',
+                  raw: JSON.stringify({ primary: decodedKrc, hintFormat: 'krc' }),
+                };
+              }
+            }
+          } catch {
+            // Fall through to LRC fallback for this candidate
+          }
+
           try {
             const dlRes = await fetchKugouJson<{ content?: string }>(
-              `https://lyrics.kugou.com/download?ver=1&client=pc&id=${encodeURIComponent(cand.id)}&accesskey=${encodeURIComponent(cand.accesskey)}&fmt=lrc&charset=utf8`,
+              `https://lyrics.kugou.com/download?ver=1&client=pc&id=${idParam}&accesskey=${keyParam}&fmt=lrc&charset=utf8`,
               cred
             );
             if (dlRes.content) {
               const decoded = base64ToUtf8(dlRes.content).replace(/^\uFEFF/, '');
-              if (decoded.trim()) {
+              if (decoded.trim() && (!strictDurationGate || !hasHeaderFlavorConflict(decoded))) {
                 return {
                   format: 'lrc',
                   offsetMs: 0,
@@ -1141,12 +1309,13 @@ export class KugouMusicProvider implements MusicProvider {
       : '';
     for (const hash of candidateHashes) {
       const hit = await downloadFromSearchUrl(
-        `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${encodeURIComponent(hash)}${durationParam}${keywordHint}`
+        `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&hash=${encodeURIComponent(hash)}${durationParam}${keywordHint}`,
+        false
       );
       if (hit) return hit;
     }
 
-    // 2. Fallback: search KuGou Lyrics API by "artist - title" (essential when nativeId is numeric mixsongid or hash isn't indexed)
+    // 2. Fallback: search KuGou Lyrics API by "artist - title" (strictly enforce duration & version-flavor gate!)
     if (cleanTitle) {
       const queries = Array.from(
         new Set(
@@ -1158,7 +1327,8 @@ export class KugouMusicProvider implements MusicProvider {
       );
       for (const q of queries) {
         const hit = await downloadFromSearchUrl(
-          `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(q)}${durationParam}`
+          `https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword=${encodeURIComponent(q)}${durationParam}`,
+          true
         );
         if (hit) return hit;
       }
@@ -1166,6 +1336,7 @@ export class KugouMusicProvider implements MusicProvider {
 
     // 3. Final fallback: wwwapi play/getdata with real hash
     const fallbackHash = candidateHashes[0] || nativeId;
+    if (!fallbackHash) return null;
     try {
       const auth = parseKugouAuth(cred);
       const mid = auth?.mid || md5Hex('meloharbor-kg');

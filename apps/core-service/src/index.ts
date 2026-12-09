@@ -55,6 +55,7 @@ import {
   computeLyricsFingerprint,
   findSidecarLyricFile,
   getDefaultV0SessionPath,
+  hasVerbatimWordLyrics,
   loadLyricsFromFile,
   needsChineseTranslation,
   parseV0SessionXml,
@@ -1107,7 +1108,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       return snap;
     }
 
-    // ---- Lyrics 2.0 ----
+    // ---- Lyrics 2.0 + True-Sync Engine v1.0 Verbatim Complementation ----
     case 'lyrics:loadForTrack': {
       const track = db.getTrackById(String(params.trackId));
       if (!track) return null;
@@ -1122,6 +1123,40 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         return parsed;
       };
 
+      const parseProviderLyricPayload = (provLrc: ParsedLyrics | null): ParsedLyrics | null => {
+        if (!provLrc?.raw) return provLrc && provLrc.lines.length > 0 ? provLrc : null;
+        try {
+          const bundle = JSON.parse(provLrc.raw) as {
+            primary: string;
+            translation?: string | null;
+            romaji?: string | null;
+            hintFormat?: ParsedLyrics['format'];
+          };
+          const parsed = autoParseLyrics(bundle.primary, {
+            translationRaw: bundle.translation,
+            romajiRaw: bundle.romaji,
+            hintFormat: bundle.hintFormat,
+          });
+          if (parsed.lines.length > 0) {
+            parsed.sourceLabel = provLrc.sourceLabel;
+            return parsed;
+          }
+        } catch {
+          const parsed = autoParseLyrics(provLrc.raw);
+          if (parsed.lines.length > 0) {
+            parsed.sourceLabel = provLrc.sourceLabel;
+            return parsed;
+          }
+        }
+        return null;
+      };
+
+      // 0. Instant 0ms hit from persistent cross-source verbatim cache (`verbatim_lyrics_v2:<trackId>`)
+      const cachedVerbatim = db.getKv<ParsedLyrics>(`verbatim_lyrics_v2:${track.trackId}`);
+      if (cachedVerbatim && cachedVerbatim.lines?.length > 0 && hasVerbatimWordLyrics(cachedVerbatim)) {
+        return hydrateCached(cachedVerbatim);
+      }
+
       if (track.lyricRef && !track.lyricRef.startsWith('provider:') && fs.existsSync(track.lyricRef)) {
         return hydrateCached(loadLyricsFromFile(track.lyricRef));
       }
@@ -1133,32 +1168,39 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         }
       }
 
-      // Provider online lyrics
+      // Provider online lyrics (KuGou KRC / NetEase YRC / QQ QRC / Qishui KRC+Words preferred!)
       if (track.source !== 'local') {
         const provLrc = await gateway.fetchLyrics(track.trackId);
-        if (provLrc?.raw) {
-          try {
-            const bundle = JSON.parse(provLrc.raw) as {
-              primary: string;
-              translation?: string | null;
-              romaji?: string | null;
-              hintFormat?: ParsedLyrics['format'];
-            };
-            const parsed = autoParseLyrics(bundle.primary, {
-              translationRaw: bundle.translation,
-              romajiRaw: bundle.romaji,
-              hintFormat: bundle.hintFormat,
-            });
-            if (parsed.lines.length > 0) {
-              parsed.sourceLabel = provLrc.sourceLabel;
-              return hydrateCached(parsed);
-            }
-          } catch {
-            const parsed = autoParseLyrics(provLrc.raw);
-            if (parsed.lines.length > 0) return hydrateCached(parsed);
+        const parsedPrimary = parseProviderLyricPayload(provLrc);
+        if (parsedPrimary && parsedPrimary.lines.length > 0) {
+          if (hasVerbatimWordLyrics(parsedPrimary)) {
+            db.setKv(`verbatim_lyrics_v2:${track.trackId}`, parsedPrimary);
           }
+          return hydrateCached(parsedPrimary);
         }
-        // Fallback: auto-match synced lyrics via LRCLIB / public NetEase lyrics when provider returns empty
+
+        // Cross-source verbatim complementation before falling back to line-only LRCLIB
+        try {
+          const crossRaw = await gateway.findVerbatimLyricsForTrack({
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            durationMs: track.durationMs,
+            excludeProvider: track.source as ProviderId,
+          });
+          const crossParsed = parseProviderLyricPayload(crossRaw);
+          if (crossParsed && hasVerbatimWordLyrics(crossParsed)) {
+            crossParsed.sourceLabel = crossRaw?.sourceLabel
+              ? `跨源真逐字 · ${crossRaw.sourceLabel}`
+              : '跨源真逐字歌词';
+            db.setKv(`verbatim_lyrics_v2:${track.trackId}`, crossParsed);
+            return hydrateCached(crossParsed);
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+
+        // Fallback: auto-match synced lyrics via LRCLIB when providers return empty
         try {
           const fallback = await searchOnlineLyrics(
             track.title,
@@ -1177,6 +1219,51 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         }
       }
       return null;
+    }
+
+    case 'lyrics:upgradeVerbatim': {
+      const track = db.getTrackById(String(params.trackId));
+      if (!track || !track.title?.trim()) return null;
+
+      const cacheKey = `verbatim_lyrics_v2:${track.trackId}`;
+      const existing = db.getKv<ParsedLyrics>(cacheKey);
+      if (existing && existing.lines?.length > 0 && hasVerbatimWordLyrics(existing)) {
+        return existing;
+      }
+
+      const crossRaw = await gateway.findVerbatimLyricsForTrack({
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        durationMs: track.durationMs,
+      });
+      if (!crossRaw?.raw) return null;
+
+      let parsed: ParsedLyrics | null = null;
+      try {
+        const bundle = JSON.parse(crossRaw.raw) as {
+          primary: string;
+          translation?: string | null;
+          romaji?: string | null;
+          hintFormat?: ParsedLyrics['format'];
+        };
+        parsed = autoParseLyrics(bundle.primary, {
+          translationRaw: bundle.translation,
+          romajiRaw: bundle.romaji,
+          hintFormat: bundle.hintFormat,
+        });
+      } catch {
+        parsed = autoParseLyrics(crossRaw.raw);
+      }
+
+      if (!parsed || !hasVerbatimWordLyrics(parsed)) return null;
+      parsed.sourceLabel = crossRaw.sourceLabel
+        ? `跨源真逐字 · ${crossRaw.sourceLabel}`
+        : '跨源真逐字歌词';
+      db.setKv(cacheKey, parsed);
+      const fp = computeLyricsFingerprint(parsed.lines);
+      const cachedTrans = db.getKv<{ map?: Record<string, string> }>(`lyric_trans_v2:${track.trackId}:${fp}`);
+      return cachedTrans?.map ? applyTranslationMap(parsed, cachedTrans.map) : parsed;
     }
 
     case 'lyrics:translateTrack': {

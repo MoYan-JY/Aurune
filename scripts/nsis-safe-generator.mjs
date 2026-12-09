@@ -65,6 +65,7 @@ export function generateSafeNsisInclude(unpackedDir, outFilePath) {
   const deleteSet = new Set(files.map((f) => escapeNsisPath(f)));
   // Also include electron-builder NSIS-injected runtime artifacts (added during Phase 2 NSIS packaging)
   deleteSet.add('resources\\elevate.exe');
+  deleteSet.add('resources\\renderer\\app-patch-version.json');
   deleteSet.add('uninstallerIcon.ico');
   const deleteLines = Array.from(deleteSet).map((f) => `  Delete "$INSTDIR\\${f}"`);
   // Scoped cleanup for future AppPatch delta-updated Vite renderer chunks (strictly app-private JS/CSS inside renderer\assets, ZERO RMDir /r)
@@ -132,6 +133,13 @@ export function generateSafeNsisInclude(unpackedDir, outFilePath) {
     ; Case-insensitive exact leaf comparison (D:\\Aurune-Songs -> appends \\Aurune! Legacy \\MeloHarbor accepted for in-place upgrade!)
     StrCmp $R3 "\${APP_FILENAME}" _melo_sanitize_done_\${_MELO_UID}
     StrCmp $R3 "MeloHarbor" _melo_sanitize_done_\${_MELO_UID}
+    ; Allow in-place upgrade of any existing verified Aurune/MeloHarbor custom folder (e.g. D:\\Apps\\Aurune-2.5.2)
+    ; while strictly blocking drive roots (len <= 3) and unrelated user folders (D:\\Software, D:\\Aurune-Songs)
+    IntCmp $R1 3 _melo_append_leaf_\${_MELO_UID} _melo_append_leaf_\${_MELO_UID} 0
+    IfFileExists "$INSTDIR\\\${APP_FILENAME}.exe" _melo_sanitize_done_\${_MELO_UID} 0
+    IfFileExists "$INSTDIR\\MeloHarbor.exe" _melo_sanitize_done_\${_MELO_UID} 0
+    IfFileExists "$INSTDIR\\resources\\core-service\\index.mjs" _melo_sanitize_done_\${_MELO_UID} 0
+  _melo_append_leaf_\${_MELO_UID}:
     StrCpy $INSTDIR "$INSTDIR\\\${APP_FILENAME}"
 
   _melo_sanitize_done_\${_MELO_UID}:
@@ -157,6 +165,47 @@ export function generateSafeNsisInclude(unpackedDir, outFilePath) {
 
 !macro customPageAfterChangeDir
   Page custom meloEnsureSafeDirPre
+!macroend
+
+; ---------------------------------------------------------------------------
+; Resilient upgrade uninstall check:
+; If a previous uninstaller returned non-zero ONLY because its legacy registry InstallLocation
+; was already moved/deleted (no Aurune.exe / MeloHarbor.exe exists there), continue installing
+; instead of silently aborting with ErrorLevel 2! If the old binary still exists (e.g. locked),
+; propagate ErrorLevel 2 so the updater watchdog can trigger interactive/elevated recovery.
+; ---------------------------------------------------------------------------
+!macro meloUnInstallCheckBody
+  !define _MELO_UC_UID \${__LINE__}
+  IfErrors 0 +3
+    DetailPrint "Previous uninstaller could not be launched; proceeding with clean overwrite install."
+    Goto _melo_ucheck_done_\${_MELO_UC_UID}
+  \${if} $R0 != 0
+    Push $R1
+    !insertmacro readReg $R1 "$rootKey_uninstallResult" "\${INSTALL_REGISTRY_KEY}" InstallLocation
+    StrCmp $R1 "" _melo_ucheck_stale_\${_MELO_UC_UID} 0
+    IfFileExists "$R1\\\${APP_FILENAME}.exe" _melo_ucheck_fail_\${_MELO_UC_UID} 0
+    IfFileExists "$R1\\MeloHarbor.exe" _melo_ucheck_fail_\${_MELO_UC_UID} 0
+    _melo_ucheck_stale_\${_MELO_UC_UID}:
+      DetailPrint "Previous install directory no longer contains Aurune ($R1); ignoring stale uninstaller error $R0."
+      Pop $R1
+      Goto _melo_ucheck_done_\${_MELO_UC_UID}
+    _melo_ucheck_fail_\${_MELO_UC_UID}:
+      Pop $R1
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+      DetailPrint "Uninstall was not successful. Uninstaller error code: $R0."
+      SetErrorLevel 2
+      Quit
+  \${endif}
+  _melo_ucheck_done_\${_MELO_UC_UID}:
+  !undef _MELO_UC_UID
+!macroend
+
+!macro customUnInstallCheck
+  !insertmacro meloUnInstallCheckBody
+!macroend
+
+!macro customUnInstallCheckCurrentUser
+  !insertmacro meloUnInstallCheckBody
 !macroend
 
 ; ---------------------------------------------------------------------------

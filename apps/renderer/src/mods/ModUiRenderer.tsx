@@ -98,6 +98,25 @@ const ModCanvas2DView: React.FC<{ width?: number; height: number; commands: ModC
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
+    const traceRoundedRect = (x: number, y: number, w: number, h: number, rRaw?: number) => {
+      const r = Math.max(0, Math.min(rRaw ?? 0, w * 0.5, h * 0.5));
+      ctx.beginPath();
+      if (r <= 0.1) {
+        ctx.rect(x, y, w, h);
+        return;
+      }
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(x, y, w, h, r);
+      } else {
+        ctx.moveTo(x + r, y);
+        ctx.arcTo(x + w, y, x + w, y + h, r);
+        ctx.arcTo(x + w, y + h, x, y + h, r);
+        ctx.arcTo(x, y + h, x, y, r);
+        ctx.arcTo(x, y, x + w, y, r);
+        ctx.closePath();
+      }
+    };
+
     for (const cmd of commands) {
       ctx.save();
       if ('alpha' in cmd && typeof cmd.alpha === 'number') {
@@ -106,13 +125,14 @@ const ModCanvas2DView: React.FC<{ width?: number; height: number; commands: ModC
       if (cmd.op === 'clear') {
         ctx.clearRect(0, 0, width, height);
       } else if (cmd.op === 'rect') {
+        traceRoundedRect(cmd.x, cmd.y, cmd.w, cmd.h, cmd.r);
         if (cmd.fill) {
           ctx.fillStyle = resolveColor(cmd.fill);
-          ctx.fillRect(cmd.x, cmd.y, cmd.w, cmd.h);
+          ctx.fill();
         }
         if (cmd.stroke) {
           ctx.strokeStyle = resolveColor(cmd.stroke);
-          ctx.strokeRect(cmd.x, cmd.y, cmd.w, cmd.h);
+          ctx.stroke();
         }
       } else if (cmd.op === 'circle') {
         ctx.beginPath();
@@ -145,7 +165,8 @@ const ModCanvas2DView: React.FC<{ width?: number; height: number; commands: ModC
         for (let i = 0; i < n; i++) {
           const v = Math.max(0, Math.min(1, cmd.values[i] ?? 0));
           const bh = Math.max(2, v * cmd.h);
-          ctx.fillRect(cmd.x + i * (barW + gap), cmd.y + (cmd.h - bh), barW, bh);
+          traceRoundedRect(cmd.x + i * (barW + gap), cmd.y + (cmd.h - bh), barW, bh, cmd.radius);
+          ctx.fill();
         }
       }
       ctx.restore();
@@ -167,15 +188,20 @@ const ModCanvas2DView: React.FC<{ width?: number; height: number; commands: ModC
 };
 
 class ModUiErrorBoundary extends React.Component<
-  { modId: string; children: React.ReactNode },
+  { modId: string; resetKey: unknown; children: React.ReactNode },
   { hasError: boolean }
 > {
-  constructor(props: { modId: string; children: React.ReactNode }) {
+  constructor(props: { modId: string; resetKey: unknown; children: React.ReactNode }) {
     super(props);
     this.state = { hasError: false };
   }
   static getDerivedStateFromError(): { hasError: boolean } {
     return { hasError: true };
+  }
+  componentDidUpdate(prevProps: { modId: string; resetKey: unknown }): void {
+    if (this.state.hasError && (prevProps.resetKey !== this.props.resetKey || prevProps.modId !== this.props.modId)) {
+      this.setState({ hasError: false });
+    }
   }
   render(): React.ReactNode {
     if (this.state.hasError) {
@@ -632,7 +658,7 @@ const RenderNode: React.FC<{ node: ModUiNode; onAction: (actionId: string, paylo
 
 export const ModUiRenderer: React.FC<ModUiRendererProps> = ({ modId, node, onAction }) => {
   return (
-    <ModUiErrorBoundary modId={modId}>
+    <ModUiErrorBoundary modId={modId} resetKey={node}>
       <RenderNode node={node} onAction={onAction} />
     </ModUiErrorBoundary>
   );

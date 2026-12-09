@@ -209,6 +209,30 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             >
               {formatTime(positionSec)} / {formatTime(durationSec)}
             </span>
+            {Math.abs((audio.playbackRate || 1) - 1) > 0.01 && (
+              <button
+                type="button"
+                data-testid="player-bar-speed-reset"
+                onClick={() => {
+                  void updateAudioSettings({ playbackRate: 1 });
+                }}
+                title="当前为倍速播放，点击一键恢复 1.00x 原速"
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                  padding: '2px 7px',
+                  borderRadius: 999,
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.68)',
+                  background: 'rgba(var(--mh-accent-rgb), 0.22)',
+                  color: 'var(--mh-accent-soft)',
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+              >
+                {(audio.playbackRate || 1).toFixed(2)}x ✕
+              </button>
+            )}
           </div>
 
           {/* Center (auto, mathematically dead-center!): [Mode] [<] [Icon-Only Gold Circle Play/Pause] [>] [译] */}
@@ -427,13 +451,17 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                       bottom: 'calc(100% + 14px)',
                       width: 300,
                       maxHeight: '52vh',
-                      overflowY: 'auto',
+                      overflow: 'hidden',
                       padding: 12,
                       borderRadius: 18,
                       zIndex: 90,
+                      display: 'flex',
+                      flexDirection: 'column',
                     }}
                   >
-                    <ModSlotHost slot="player.tools" />
+                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                      <ModSlotHost slot="player.tools" />
+                    </div>
                   </div>
                 )}
               </div>

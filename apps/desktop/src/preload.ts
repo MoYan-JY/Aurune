@@ -116,6 +116,8 @@ const api: MeloHarborBridge = {
   queueSetCurrent: (queueItemId) => ipcRenderer.invoke('queue:setCurrent', queueItemId),
 
   lyricsLoadForTrack: (trackId) => ipcRenderer.invoke('lyrics:loadForTrack', trackId),
+  lyricsUpgradeVerbatim: (trackId) => ipcRenderer.invoke('lyrics:upgradeVerbatim', trackId),
+  audioFetchForVocalAlign: (params) => ipcRenderer.invoke('audio:fetchForVocalAlign', params),
   lyricsSearchOnlineAndSave: (trackId, query) => ipcRenderer.invoke('lyrics:searchOnlineAndSave', trackId, query),
   lyricsTranslateTrack: (trackId, options) => ipcRenderer.invoke('lyrics:translateTrack', trackId, options),
   lyricsGetTrackPrefs: (trackId) => ipcRenderer.invoke('lyrics:getTrackPrefs', trackId),

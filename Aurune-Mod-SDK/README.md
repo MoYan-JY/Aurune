@@ -39,7 +39,7 @@ node bin/aurune-mod.mjs pack ./my-first-mod -o ./dist/my-first-mod.aurunemod
 
 ---
 
-## 三、内置 4 个官方示例 Mod
+## 三、内置 5 个官方示例 Mod
 
 位于 `examples/` 目录（均已通过校验，可直接打包导入 Aurune）：
 
@@ -47,12 +47,14 @@ node bin/aurune-mod.mjs pack ./my-first-mod -o ./dist/my-first-mod.aurunemod
 2. `02-focus-pomodoro-widget/` — **界面小组件 + 播放联动自动化**（主页 + 底栏工具双插槽番茄钟）
 3. `03-warm-vinyl-audio-fx/warm-vinyl-fx.melomod.json` — **AAE-2 声学预设包**（黑胶暖韵母带 + 深夜书房近场）
 4. `04-custom-lyric-source-provider/` — **歌词扩展 + 独立导航页 + HTTPS 域名白名单示例**
+5. `05-musicdl-source-bridge/` — **Musicdl 全网多平台音源桥接**（封装 `CharlesPikachu/musicdl`：聚合搜索 + Range 代理直连播放 + 同步歌词 + 独立扩展页）
 
 ---
 
 ## 四、安全沙箱与权限红线
 
 - **Web Worker 强隔离**：脚本无法访问 DOM、`window`、`localStorage`、Node.js 或任何音乐平台账号 Cookie / Keystore 凭据。
-- **HTTPS 域名白名单**：调用 `ctx.net.fetch` 必须同时声明 `permissions: ["net:https"]` 与精确的 `networkDomains: ["api.example.com"]`（禁止通配符 `*`、禁止明文 `http://`、禁止内网/回环 IP 防 SSRF，且宿主自动剥离 Cookie/Authorization）。
+- **HTTPS 域名白名单**：调用 `ctx.net.fetch` 访问公网时必须同时声明 `permissions: ["net:https"]` 与精确的 `networkDomains: ["api.example.com"]`（禁止通配符 `*`、禁止明文 `http://`、禁止内网/回环 IP 防 SSRF，且宿主自动剥离 Cookie/Authorization）。
+- **显式授权本机回环桥接 (`net:loopback`)**：本地伴生服务型 Mod（如 Python `musicdl` 桥接）必须显式声明 `permissions: ["net:loopback"]` 与 `localBridgePorts: [28419]`（1024–65535），经用户在安装确认弹窗信任后仅可访问 `http://127.0.0.1:<port>`，严禁任何局域网或云元数据 IP。
 - **隔离 KV 存储**：`ctx.storage` 严格隔离于本 Mod 命名空间（上限 2 MB），用户移除 Mod 时自动彻底清除。
 - **详细 UI 组件协议**：请参阅 [DOCS-UI-SCHEMA.md](./DOCS-UI-SCHEMA.md)。

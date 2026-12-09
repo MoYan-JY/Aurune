@@ -112,11 +112,14 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
 
   const rawBlur = typeof userGlassBlur === 'number' ? userGlassBlur : 4;
   const effectiveBlur = dense ? Math.min(28, rawBlur + 2) : rawBlur;
-  const blurPx = qualityTier === 'still' ? Math.min(3, effectiveBlur) : effectiveBlur;
+  // Ultrabook Eco & Zero-GPU Still tiers disable live blur & pointer RAF damping to slash compositor load
+  const isLowPowerTier = qualityTier === 'eco' || qualityTier === 'still';
+  const blurPx = isLowPowerTier ? 0 : effectiveBlur;
   const useDispersion = glassDispersion && qualityTier === 'ultra';
 
   const setPointerVars = useCallback(
     (clientX: number, clientY: number, active: number, glow: number) => {
+      if (isLowPowerTier) return;
       const el = cardRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
@@ -138,13 +141,13 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
         st.rafId = requestAnimationFrame(stepPointerDamping);
       }
     },
-    [stepPointerDamping]
+    [isLowPowerTier, stepPointerDamping]
   );
 
   const spawnRipple = useCallback(
     (clientX: number, clientY: number) => {
       const el = cardRef.current;
-      if (!el || qualityTier === 'still') return;
+      if (!el || isLowPowerTier) return;
       const rect = el.getBoundingClientRect();
       const id = nextRippleId.current++;
       setRipples((prev) => [...prev.slice(-3), { id, x: clientX - rect.left, y: clientY - rect.top }]);
@@ -152,7 +155,7 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
         setRipples((prev) => prev.filter((r) => r.id !== id));
       }, 460);
     },
-    [qualityTier]
+    [isLowPowerTier]
   );
 
   const isRangeInput = (target: EventTarget | null) =>

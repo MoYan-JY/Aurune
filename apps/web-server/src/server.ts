@@ -324,15 +324,29 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
 
       // Optional static hosting of dist-web/ when STATIC_DIR is configured
       if (config.staticDir && (req.method === 'GET' || req.method === 'HEAD')) {
-        const safeRel = path.normalize(decodeURIComponent(pathname)).replace(/^(\.\.[/\\])+/, '');
-        let targetFile = path.join(config.staticDir, safeRel === '/' || safeRel === '\\' ? 'index.html' : safeRel);
-        if (!targetFile.startsWith(config.staticDir)) {
+        let decodedPath: string;
+        try {
+          decodedPath = decodeURIComponent(pathname);
+        } catch {
+          res.writeHead(400);
+          res.end('Bad Request');
+          return;
+        }
+        if (decodedPath.includes('\0') || decodedPath.includes('\\')) {
+          res.writeHead(403);
+          res.end('Forbidden');
+          return;
+        }
+        const rootDir = path.resolve(config.staticDir);
+        const relPath = decodedPath === '/' ? 'index.html' : decodedPath.replace(/^\/+/, '');
+        let targetFile = path.resolve(rootDir, relPath);
+        if (targetFile !== rootDir && !targetFile.startsWith(rootDir + path.sep)) {
           res.writeHead(403);
           res.end('Forbidden');
           return;
         }
         if (!fs.existsSync(targetFile) || fs.statSync(targetFile).isDirectory()) {
-          targetFile = path.join(config.staticDir, 'index.html');
+          targetFile = path.resolve(rootDir, 'index.html');
         }
         if (fs.existsSync(targetFile)) {
           const ext = path.extname(targetFile).toLowerCase();

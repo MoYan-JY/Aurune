@@ -173,6 +173,7 @@ async function main() {
             urls: baseUrls.map((base) => `${base}/${encodeURIComponent(appPatchZip.name)}`),
             electronVersion,
             asarSha256: patchMeta.asarSha256,
+            ...(patchMeta.desktopCodeSha256 ? { desktopCodeSha256: patchMeta.desktopCodeSha256 } : {}),
             files: patchMeta.files,
             managedDirs: patchMeta.managedDirs,
           };

@@ -109,6 +109,7 @@ export const InkSmokeBg: React.FC<BackgroundLayerProps> = ({
   chorusEnergy,
   bpm = 112,
   surface,
+  preferCanvas2d = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const latestRef = useRef({ active, transparentBg, motion, qualityTier, palette, clock, chorusEnergy, bpm, surface });
@@ -124,58 +125,111 @@ export const InkSmokeBg: React.FC<BackgroundLayerProps> = ({
     let vbo: WebGLBuffer | null = null;
     let ctx2d: CanvasRenderingContext2D | null = null;
 
-    try {
-      gl = canvas.getContext('webgl2', { alpha: true, antialias: false, preserveDrawingBuffer: true });
-      if (gl) {
-        const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
-        const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
-        if (vs && fs) {
-          program = gl.createProgram();
-          if (program) {
-            gl.attachShader(program, vs);
-            gl.attachShader(program, fs);
-            gl.linkProgram(program);
-            if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-              gl.deleteProgram(program);
-              program = null;
+    if (!preferCanvas2d) {
+      try {
+        gl = canvas.getContext('webgl2', { alpha: true, antialias: false, preserveDrawingBuffer: true });
+        if (gl) {
+          const vs = compileShader(gl, gl.VERTEX_SHADER, VERT_SRC);
+          const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAG_SRC);
+          if (vs && fs) {
+            program = gl.createProgram();
+            if (program) {
+              gl.attachShader(program, vs);
+              gl.attachShader(program, fs);
+              gl.linkProgram(program);
+              if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+                gl.deleteProgram(program);
+                program = null;
+              }
             }
+            gl.deleteShader(vs);
+            gl.deleteShader(fs);
           }
-          gl.deleteShader(vs);
-          gl.deleteShader(fs);
+          if (program) {
+            vao = gl.createVertexArray();
+            vbo = gl.createBuffer();
+            gl.bindVertexArray(vao);
+            gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+            gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+            const loc = gl.getAttribLocation(program, 'a_pos');
+            gl.enableVertexAttribArray(loc);
+            gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+          }
         }
-        if (program) {
-          vao = gl.createVertexArray();
-          vbo = gl.createBuffer();
-          gl.bindVertexArray(vao);
-          gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
-          const loc = gl.getAttribLocation(program, 'a_pos');
-          gl.enableVertexAttribArray(loc);
-          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-        }
+      } catch {
+        gl = null;
+        program = null;
       }
-    } catch {
-      gl = null;
-      program = null;
     }
 
     if (!gl || !program) {
       ctx2d = canvas.getContext('2d');
     }
 
+    const uniforms =
+      gl && program
+        ? {
+            res: gl.getUniformLocation(program, 'u_res'),
+            time: gl.getUniformLocation(program, 'u_time'),
+            beat: gl.getUniformLocation(program, 'u_beat'),
+            chorus: gl.getUniformLocation(program, 'u_chorus'),
+            accent: gl.getUniformLocation(program, 'u_accent'),
+            paper: gl.getUniformLocation(program, 'u_paper'),
+          }
+        : null;
+
     let rafId = 0;
     let simSec = 0;
     let lastTs = performance.now();
+    let lastPaintedMs = 0;
+    let pausedPaintedKey = '';
 
     const renderFrame = (forcedSec?: number) => {
       const p = latestRef.current;
-      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const isPlaying = forcedSec !== undefined || p.clock.isPlaying();
+
+      const cssW = Math.max(320, Math.round(canvas.clientWidth || window.innerWidth || 1280));
+      const cssH = Math.max(180, Math.round(canvas.clientHeight || window.innerHeight || 720));
+
+      if (!isPlaying && forcedSec === undefined) {
+        const key = `${cssW}x${cssH}|${p.palette.movableInk.accent}|${p.palette.movableInk.bg}|${p.transparentBg}`;
+        lastTs = now;
+        if (pausedPaintedKey === key) return;
+        pausedPaintedKey = key;
+      } else {
+        pausedPaintedKey = '';
+        if (forcedSec === undefined && lastPaintedMs > 0 && now - lastPaintedMs < 32) {
+          return;
+        }
+        lastPaintedMs = now;
+      }
+
+      let width = cssW;
+      let height = cssH;
+      let dpr = 1;
+      if (gl && program) {
+        // Low-res internal fluid render + hardware bilinear upscale slashes GPU cost by ~10x
+        const capW = p.qualityTier === 'ultra' ? 768 : 560;
+        const scale = Math.min(0.5, capW / cssW);
+        const pw = Math.max(256, Math.round(cssW * scale));
+        const ph = Math.max(144, Math.round(cssH * scale));
+        if (canvas.width !== pw || canvas.height !== ph) {
+          canvas.width = pw;
+          canvas.height = ph;
+        }
+      } else {
+        const sized = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+        width = sized.width;
+        height = sized.height;
+        dpr = sized.dpr;
+      }
+
+      const dt = isPlaying ? Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000)) : 0;
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
-      const beat = computeBeatPulse(t, p.bpm);
+      simSec = forcedSec !== undefined ? forcedSec : isPlaying ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
+      const beat = isPlaying ? computeBeatPulse(t, p.bpm) : 0;
 
       if (p.transparentBg) {
         if (gl) {
@@ -191,16 +245,16 @@ export const InkSmokeBg: React.FC<BackgroundLayerProps> = ({
       const [ar, ag, ab] = hexToRgb(p.palette.movableInk.accent);
       const [pr, pg, pb] = hexToRgb(p.palette.movableInk.bg);
 
-      if (gl && program && vao) {
+      if (gl && program && vao && uniforms) {
         gl.viewport(0, 0, canvas.width, canvas.height);
         gl.useProgram(program);
         gl.bindVertexArray(vao);
-        gl.uniform2f(gl.getUniformLocation(program, 'u_res'), canvas.width, canvas.height);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_time'), t);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_beat'), beat);
-        gl.uniform1f(gl.getUniformLocation(program, 'u_chorus'), p.chorusEnergy);
-        gl.uniform3f(gl.getUniformLocation(program, 'u_accent'), ar / 255, ag / 255, ab / 255);
-        gl.uniform3f(gl.getUniformLocation(program, 'u_paper'), pr / 255, pg / 255, pb / 255);
+        gl.uniform2f(uniforms.res, canvas.width, canvas.height);
+        gl.uniform1f(uniforms.time, t);
+        gl.uniform1f(uniforms.beat, beat);
+        gl.uniform1f(uniforms.chorus, isPlaying ? p.chorusEnergy : 0);
+        gl.uniform3f(uniforms.accent, ar / 255, ag / 255, ab / 255);
+        gl.uniform3f(uniforms.paper, pr / 255, pg / 255, pb / 255);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       } else if (ctx2d) {
         ctx2d.save();
@@ -250,10 +304,11 @@ export const InkSmokeBg: React.FC<BackgroundLayerProps> = ({
         if (program) gl.deleteProgram(program);
       }
     };
-  }, [active, surface]);
+  }, [active, surface, preferCanvas2d]);
 
   return (
     <canvas
+      key={preferCanvas2d ? 'c2d' : 'gl2'}
       ref={canvasRef}
       data-testid="bg-layer-ink-smoke"
       style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block', pointerEvents: 'none' }}

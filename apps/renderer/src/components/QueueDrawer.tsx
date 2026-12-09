@@ -199,11 +199,13 @@ export const QueueDrawer: React.FC = () => {
   if (!shouldRender) return null;
 
   return (
-    <MeloGlass
-      dense
-      interactive={false}
-      data-testid="queue-drawer"
-      className={`mh-presence-drawer ${isExiting ? 'is-exiting' : ''}`}
+    <>
+      <div className="mh-mobile-sheet-backdrop" onClick={() => setOpen(false)} />
+      <MeloGlass
+        dense
+        interactive={false}
+        data-testid="queue-drawer"
+        className={`mh-presence-drawer ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         top: 66,
@@ -405,5 +407,6 @@ export const QueueDrawer: React.FC = () => {
         </div>
       </div>
     </MeloGlass>
+    </>
   );
 };

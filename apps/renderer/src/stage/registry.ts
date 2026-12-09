@@ -13,6 +13,7 @@ import { TideEditorialMode } from './modes/TideEditorialMode';
 import { EchoScrollMode } from './modes/EchoScrollMode';
 import { DuetDialogueMode } from './modes/DuetDialogueMode';
 import { MinimalStillMode } from './modes/MinimalStillMode';
+import { CINEMA_STAGE_MODE_COMPONENTS } from './modes/cinema';
 
 export interface RegisteredStageMode {
   meta: StageModeMeta;
@@ -51,9 +52,10 @@ const DEDICATED_COMPONENTS: Partial<Record<BuiltinStageModeId, React.FC<StageMod
   echo_scroll: EchoScrollMode,
   duet_dialogue: DuetDialogueMode,
   minimal_still: MinimalStillMode,
+  ...CINEMA_STAGE_MODE_COMPONENTS,
 };
 
-// Register all 19 built-in modes declaratively from the shared manifest
+// Register all 61 built-in modes declaratively from the shared manifest
 for (const meta of STAGE_MODE_MANIFEST) {
   defineStageMode({
     meta,

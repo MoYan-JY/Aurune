@@ -19,6 +19,7 @@ import {
   getRawFs,
   isAllowedUpdateUrl,
   parseAndValidateManifest,
+  readLocalAppPatchVersion,
   selectChannelRelease,
   verifyFileSha256,
   verifyManifestSignature,
@@ -38,7 +39,7 @@ import {
   hasSymlinkInTargetPaths,
   inspectMacAppCodesign,
   launchDetachedPosixShellScript,
-  launchDetachedPowerShellScript,
+  launchDetachedPowerShellScriptVerified,
   resolveMacAppBundlePath,
 } from './updater-install.js';
 import { checkFreeDiskSpace, MIN_UPDATE_FREE_DISK_BYTES } from './macos-security.js';
@@ -67,6 +68,7 @@ export interface MeloUpdaterOptions {
   publicKeyPem?: string;
   defaultFeedUrls?: string[];
   updatedFromVersion?: string | null;
+  updateFailedNotice?: string | null;
   requestTimeoutMs?: number;
   allowLoopbackHttp?: boolean;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
@@ -180,17 +182,20 @@ export async function selectBestDeliveryForFlavor(
         macPatch.files.map((f) => f.path)
       );
 
-      let asarMatches = false;
-      if (macPatch.asarSha256) {
+      const localPatchVer = readLocalAppPatchVersion(appBundle, 'darwin');
+      let hostCodeMatches = false;
+      if (macPatch.desktopCodeSha256 && localPatchVer?.desktopCodeSha256) {
+        hostCodeMatches = localPatchVer.desktopCodeSha256 === macPatch.desktopCodeSha256;
+      } else if (macPatch.asarSha256) {
         const localAsar = path.join(appBundle, 'Contents', 'Resources', 'app.asar');
         const rawFs = getRawFs();
         if (rawFs.existsSync(localAsar)) {
           const res = await verifyFileSha256(localAsar, macPatch.asarSha256);
-          asarMatches = res.ok;
+          hostCodeMatches = res.ok;
         }
       }
 
-      if (!formallySigned && electronMatches && asarMatches && writable && !hasSymlink) {
+      if (!formallySigned && electronMatches && hostCodeMatches && writable && !hasSymlink) {
         const plan = await computeAppPatchPlan(appBundle, macPatch);
         return {
           artifact: macPatch,
@@ -238,19 +243,22 @@ export async function selectBestDeliveryForFlavor(
       }
     }
 
-    let asarMatches = true;
-    if (patch.asarSha256) {
+    const localPatchVer = readLocalAppPatchVersion(installDir, 'win32');
+    let hostCodeMatches = true;
+    if (patch.desktopCodeSha256 && localPatchVer?.desktopCodeSha256) {
+      hostCodeMatches = localPatchVer.desktopCodeSha256 === patch.desktopCodeSha256;
+    } else if (patch.asarSha256) {
       const localAsar = path.join(installDir, 'resources', 'app.asar');
       const rawFs = getRawFs();
       if (!rawFs.existsSync(localAsar)) {
-        asarMatches = false;
+        hostCodeMatches = false;
       } else {
         const res = await verifyFileSha256(localAsar, patch.asarSha256);
-        asarMatches = res.ok;
+        hostCodeMatches = res.ok;
       }
     }
 
-    if (electronMatches && koffiMatches && asarMatches && writable) {
+    if (electronMatches && koffiMatches && hostCodeMatches && writable) {
       const plan = await computeAppPatchPlan(installDir, patch);
       return {
         artifact: patch,
@@ -294,7 +302,7 @@ export class MeloUpdaterController {
       deltaSummary: null,
       downloadedFilePath: null,
       progress: null,
-      error: null,
+      error: opts.updateFailedNotice ?? null,
       updatedFromVersion: opts.updatedFromVersion ?? null,
     };
   }
@@ -1040,8 +1048,8 @@ export class MeloUpdaterController {
           oldVersion: oldVer,
           cleanupTempDir: tempRoot,
         });
+        await launchDetachedPowerShellScriptVerified(script, 'meloharbor-delta-patch');
         await this.opts.onBeforeInstall?.();
-        launchDetachedPowerShellScript(script, 'meloharbor-delta-patch');
         this.opts.onQuitForInstall?.();
         return {
           started: true,
@@ -1060,8 +1068,8 @@ export class MeloUpdaterController {
           oldVersion: oldVer,
           silent: cfg.silentInstall !== false,
         });
+        await launchDetachedPowerShellScriptVerified(script, 'meloharbor-nsis-upgrade');
         await this.opts.onBeforeInstall?.();
-        launchDetachedPowerShellScript(script, 'meloharbor-nsis-upgrade');
         this.opts.onQuitForInstall?.();
         return { started: true, mode: 'nsis', message: '正在启动安装程序并重启 Aurune…' };
       }
@@ -1080,8 +1088,8 @@ export class MeloUpdaterController {
           bakPath,
           oldVersion: oldVer,
         });
+        await launchDetachedPowerShellScriptVerified(script, 'meloharbor-portable-swap');
         await this.opts.onBeforeInstall?.();
-        launchDetachedPowerShellScript(script, 'meloharbor-portable-swap');
         this.opts.onQuitForInstall?.();
         return { started: true, mode: 'portable_exe', message: '正在原地原子替换便携版并重启…' };
       }
@@ -1105,8 +1113,8 @@ export class MeloUpdaterController {
         oldVersion: oldVer,
         cleanupTempDir: extractTempDir,
       });
+      await launchDetachedPowerShellScriptVerified(script, 'meloharbor-zip-swap');
       await this.opts.onBeforeInstall?.();
-      launchDetachedPowerShellScript(script, 'meloharbor-zip-swap');
       this.opts.onQuitForInstall?.();
       return { started: true, mode: 'portable_zip', message: '正在覆盖更新程序文件并重启（保留全部个人文件）…' };
     } catch (err) {

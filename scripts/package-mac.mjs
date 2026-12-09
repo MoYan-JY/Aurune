@@ -9,7 +9,11 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { flipFuses, FuseState, FuseVersion, FuseV1Options, getCurrentFuseWire } from '@electron/fuses';
 import { generateThirdPartyLicenses } from './generate-third-party-licenses.mjs';
-import { buildAppPatchZip } from './app-patch-builder.mjs';
+import {
+  buildAppPatchZip,
+  computeDesktopCodeSha256,
+  writeAppPatchVersionFile,
+} from './app-patch-builder.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -572,6 +576,19 @@ async function main() {
 
     // Write zh_CN.lproj / zh_TW.lproj / en.lproj
     writeLocalizedLprojDirs(appBundlePath);
+
+    // Stamp Contents/Resources/app-patch-version.json before codesign so macOS delta patches advance runtime version cleanly
+    const desktopCodeSha256 = computeDesktopCodeSha256(
+      path.join(rootDir, 'apps/desktop/dist/main.cjs'),
+      path.join(rootDir, 'apps/desktop/dist/preload.cjs')
+    );
+    writeAppPatchVersionFile(appBundlePath, {
+      version: appVersion,
+      displayVersion,
+      electronVersion,
+      desktopCodeSha256,
+      platform: 'darwin',
+    });
 
     // Gate check: 0 koffi.node, 0 *.map, 0 ffmpeg/mpv, 4 compliance files present
     verifyMacBundleGates(appBundlePath);

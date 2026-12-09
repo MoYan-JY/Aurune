@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { collectUnpackedManifest } from '../../scripts/nsis-safe-generator.mjs';
+import { collectUnpackedManifest, generateSafeNsisInclude } from '../../scripts/nsis-safe-generator.mjs';
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 const SAFE_NSH_PATH = path.join(ROOT_DIR, 'build', 'installer-safe.nsh');
@@ -119,7 +119,7 @@ class VirtualWindowsFS {
  * 3) Isolate exact leaf segment after final backslash
  * 4) Case-insensitive exact comparison against APP_FILENAME (NOT substring!)
  */
-function runMeloSanitizeInstDir(rawInstDir: string): string {
+function runMeloSanitizeInstDir(rawInstDir: string, env?: VirtualWindowsFS): string {
   let instDir = rawInstDir;
   if (instDir === '') {
     return `C:\\Users\\Alice\\AppData\\Local\\Programs\\${APP_FILENAME}`;
@@ -129,7 +129,17 @@ function runMeloSanitizeInstDir(rawInstDir: string): string {
   }
   const lastSlash = instDir.lastIndexOf('\\');
   const leaf = lastSlash >= 0 ? instDir.slice(lastSlash + 1) : instDir;
-  if (leaf.toLowerCase() !== APP_FILENAME.toLowerCase() && leaf.toLowerCase() !== 'meloharbor') {
+  const isExactAppLeaf =
+    leaf.toLowerCase() === APP_FILENAME.toLowerCase() || leaf.toLowerCase() === 'meloharbor';
+  const isExistingVerifiedAppDir =
+    instDir.length > 3 &&
+    Boolean(
+      env &&
+        (env.existsFile(`${instDir}\\${APP_EXECUTABLE_FILENAME}`) ||
+          env.existsFile(`${instDir}\\MeloHarbor.exe`) ||
+          env.existsFile(`${instDir}\\resources\\core-service\\index.mjs`))
+    );
+  if (!isExactAppLeaf && !isExistingVerifiedAppDir) {
     instDir = `${instDir}\\${APP_FILENAME}`;
   }
   return instDir;
@@ -439,5 +449,31 @@ describe('M11 — NSIS Zero-Collateral-Damage Installer & Uninstaller Safety Ver
       cliD: 'C:\\Users\\Alice\\AppData\\Local\\Programs\\MeloHarbor',
     });
     expect(r15.finalInstDir).toBe('C:\\Users\\Alice\\AppData\\Local\\Programs\\MeloHarbor');
+
+    // 16. Custom existing Aurune install folder (e.g. D:\Apps\Aurune-2.5.2) upgrades in-place without nesting \Aurune,
+    //     while non-Aurune folders (D:\Aurune-Songs, D:\Software, D:\) STILL strictly append \Aurune!
+    const existingEnv = new VirtualWindowsFS();
+    existingEnv.writeFile('D:\\Apps\\Aurune-2.5.2\\Aurune.exe');
+    existingEnv.writeFile('D:\\Apps\\Aurune-2.5.2\\resources\\core-service\\index.mjs');
+    existingEnv.writeFile('D:\\Aurune-Songs\\珍藏.flac');
+    expect(runMeloSanitizeInstDir('D:\\Apps\\Aurune-2.5.2', existingEnv)).toBe('D:\\Apps\\Aurune-2.5.2');
+    expect(runMeloSanitizeInstDir('D:\\Aurune-Songs', existingEnv)).toBe('D:\\Aurune-Songs\\Aurune');
+    expect(runMeloSanitizeInstDir('D:\\', existingEnv)).toBe('D:\\Aurune');
+
+    // Verify generator emits custom-folder in-place upgrade guard, resilient customUnInstallCheck, & app-patch-version.json cleanup
+    if (fs.existsSync(UNPACKED_DIR)) {
+      const tmpNsh = path.join(ROOT_DIR, 'build', '.tmp-test-installer-safe.nsh');
+      try {
+        generateSafeNsisInclude(UNPACKED_DIR, tmpNsh);
+        const generated = fs.readFileSync(tmpNsh, 'utf8');
+        expect(generated).toContain('!macro customUnInstallCheck');
+        expect(generated).toContain('!macro customUnInstallCheckCurrentUser');
+        expect(generated).toContain('!insertmacro readReg $R1 "$rootKey_uninstallResult"');
+        expect(generated).toContain('Delete "$INSTDIR\\resources\\renderer\\app-patch-version.json"');
+        expect(generated).toContain('IfFileExists "$INSTDIR\\${APP_FILENAME}.exe" _melo_sanitize_done_');
+      } finally {
+        fs.rmSync(tmpNsh, { force: true });
+      }
+    }
   });
 });

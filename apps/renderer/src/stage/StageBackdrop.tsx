@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { computeAdaptiveMusicMotion, type VisualSettings } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { DualVideoWallpaper } from './DualVideoWallpaper';
 import { StageHostCanvas, mapLocalWeatherToStageSignal } from './StageHostCanvas';
 import { AmbientSilkShader } from './AmbientSilkShader';
+import { StageFrameWatchdog, formatQualityTierLabel } from './stagePerfGovernor';
 
 /**
  * SINGLE SOURCE OF TRUTH shared between StageBackdrop and LyricStage!
@@ -44,21 +45,43 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
   const windowMinimized = usePlayerStore((s) => s.windowMinimized);
   const wallpaperOccluded = usePlayerStore((s) => s.wallpaperOccluded);
   const stageGatewayStatus = usePlayerStore((s) => s.stageGatewayStatus);
+  const gpuInfo = usePlayerStore((s) => s.gpuInfo);
   const autoEcoOnObs = usePlayerStore(
     (s) => s.settings.desktop.stageGateway?.autoEcoOnObsConnect !== false
   );
   const obsEcoActive = Boolean(
     autoEcoOnObs && stageGatewayStatus?.running && (stageGatewayStatus.obsClientCount ?? 0) > 0
   );
-  const renderPaused = windowMinimized || wallpaperOccluded;
-  const effectiveQualityTier = obsEcoActive ? 'eco' : visual.qualityTier;
+  const softwareZeroGpu = Boolean(gpuInfo?.isSoftwareRenderer && visual.autoQualityTier);
+  const batteryEcoActive = Boolean(
+    gpuInfo?.onBattery &&
+      visual.autoQualityTier &&
+      (visual.qualityTier === 'ultra' || visual.qualityTier === 'balanced')
+  );
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
   const sceneLiveScrubbing = usePlayerStore((s) => s.sceneLiveScrubbing);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
   const queueOpen = usePlayerStore((s) => s.queueOpen);
   const commandBarOpen = usePlayerStore((s) => s.commandBarOpen);
   const aiDrawerOpen = usePlayerStore((s) => s.aiDrawerOpen);
+  const acousticLabOpen = usePlayerStore((s) => s.acousticLabOpen);
   const stageWorkbenchOpen = usePlayerStore((s) => s.stageWorkbenchOpen);
+  const isAndroidRuntime = usePlayerStore((s) => Boolean(s.capabilities.isAndroid));
+  const androidCoveredByUi =
+    isAndroidRuntime &&
+    (page === 'library' ||
+      (scenePanelOpen && !sceneLiveScrubbing) ||
+      mePanelOpen ||
+      queueOpen ||
+      acousticLabOpen ||
+      aiDrawerOpen);
+  const renderPaused = windowMinimized || wallpaperOccluded || androidCoveredByUi;
+  const effectiveQualityTier = softwareZeroGpu
+    ? 'still'
+    : obsEcoActive || batteryEcoActive
+      ? 'eco'
+      : visual.qualityTier;
+  const watchdogRef = useRef<StageFrameWatchdog | null>(null);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const setBackdropLuminance = usePlayerStore((s) => s.setBackdropLuminance);
   const pushToast = usePlayerStore((s) => s.pushToast);
@@ -171,6 +194,51 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
     }
   }, [hasCustomMedia, setBackdropLuminance]);
 
+  // Ultrabook / Thermal Lag Auto-Downgrade Watchdog:
+  // If frame rate drops below ~22 FPS continuously while playing on stage with autoQualityTier enabled,
+  // gracefully step down 1 tier (ultra -> balanced -> eco -> still) to eliminate stutter & fan noise.
+  useEffect(() => {
+    if (
+      page !== 'stage' ||
+      !playing ||
+      renderPaused ||
+      !visual.autoQualityTier ||
+      effectiveQualityTier === 'still'
+    ) {
+      watchdogRef.current?.reset();
+      return;
+    }
+    if (!watchdogRef.current) {
+      watchdogRef.current = new StageFrameWatchdog();
+    }
+    const wd = watchdogRef.current;
+    wd.reset();
+    let rafId = 0;
+    let prevTs = 0;
+    const sampleTick = (now: number) => {
+      rafId = requestAnimationFrame(sampleTick);
+      if (typeof document !== 'undefined' && document.hidden) {
+        prevTs = 0;
+        wd.reset();
+        return;
+      }
+      if (prevTs > 0) {
+        const dtMs = now - prevTs;
+        const nextTier = wd.recordFrame(now, dtMs, effectiveQualityTier);
+        if (nextTier) {
+          void updateVisualSettings({ qualityTier: nextTier });
+          pushToast(
+            `检测到画面帧率吃紧，已自动降载至「${formatQualityTierLabel(nextTier)}」以保持轻薄本流畅低温`,
+            'info'
+          );
+        }
+      }
+      prevTs = now;
+    };
+    rafId = requestAnimationFrame(sampleTick);
+    return () => cancelAnimationFrame(rafId);
+  }, [effectiveQualityTier, page, playing, pushToast, renderPaused, updateVisualSettings, visual.autoQualityTier]);
+
   const isVideoBackdrop =
     hasCustomMedia &&
     (visual.backdropType === 'builtin_video' ||
@@ -227,7 +295,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
           {isVideoBackdrop ? (
             <DualVideoWallpaper
               videoUrl={resolvedMediaUrl}
-              active={!renderPaused && !obsEcoActive}
+              active={!renderPaused && !obsEcoActive && playing}
               focusX={visual.backdropFocusX}
               focusY={visual.backdropFocusY}
               portraitBlurFill={visual.portraitBlurFill}
@@ -258,17 +326,28 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
         );
       })()}
 
-      {/* Layer 2: Cosmic Silk GPU Fluid Shader */}
-      {isSilkScene && (
-        <AmbientSilkShader
-          active={!renderPaused && !obsEcoActive}
-          coverUrl={currentCoverUrl || ''}
-          themeAccent={effectiveAccent}
-          useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
-          motion={effectiveStageMotion}
-          qualityTier={effectiveQualityTier}
-        />
-      )}
+      {/* Layer 2: Cosmic Silk GPU Fluid Shader (bypassed to pure zero-GPU CSS gradient in Still/No-GPU mode) */}
+      {isSilkScene &&
+        (effectiveQualityTier === 'still' || softwareZeroGpu ? (
+          <div
+            data-testid="silk-zero-gpu-backdrop"
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: 'none',
+              background: `radial-gradient(ellipse 80% 70% at 50% 42%, ${effectiveAccent}2b 0%, #0d1018 58%, #05060a 100%)`,
+            }}
+          />
+        ) : (
+          <AmbientSilkShader
+            active={!renderPaused && !obsEcoActive}
+            coverUrl={currentCoverUrl || ''}
+            themeAccent={effectiveAccent}
+            useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
+            motion={effectiveStageMotion}
+            qualityTier={effectiveQualityTier}
+          />
+        ))}
 
       {/* Layer 3: OLED Darkroom */}
       {isDarkroomScene && (
@@ -318,6 +397,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
           lyricSizePx={visual.lyricSize || 62}
           tuning={activeTuning}
           chromeVisible={chromeVisible}
+          zeroGpuBypass={softwareZeroGpu}
         />
       )}
     </div>

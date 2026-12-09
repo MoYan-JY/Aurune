@@ -303,6 +303,9 @@ export function buildMasterFxFromPreset(
   const def = MASTER_FX_PRESETS.find((p) => p.id === normalized) ?? MASTER_FX_PRESETS[0];
   return {
     preset: def.id,
+    modPresetId: null,
+    customSpatialMode: undefined,
+    customVoicing: undefined,
     outputDevice: prev?.outputDevice ?? DEFAULT_MASTER_FX_SETTINGS.outputDevice,
     effectIntensity: clampRange(prev?.effectIntensity ?? 1.0, 0, 1.5),
     strictLoudnessLock: Boolean(prev?.strictLoudnessLock),
@@ -512,6 +515,13 @@ export function computeMasterFxDspParams(
     presenceDb = presetDef.voicing.presenceDb * effectIntensity;
     airShelfDb = (presetDef.voicing.airShelfDb + isoAirBoostDb) * effectIntensity;
     fatigueCutDb = presetDef.voicing.fatigueCutDb * effectIntensity;
+  } else if (s.customVoicing) {
+    const cv = s.customVoicing;
+    lowShelfDb = ((cv.lowShelfDb ?? bass * 5.6 + tube * 1.4) + isoLowBoostDb) * effectIntensity;
+    mudCutDb = (cv.mudCutDb ?? -(bass * 1.8)) * effectIntensity;
+    presenceDb = (cv.presenceDb ?? clarity * 2.2 + tube * 0.3) * effectIntensity;
+    airShelfDb = ((cv.airShelfDb ?? clarity * 3.8 - tube * 0.6) + isoAirBoostDb) * effectIntensity;
+    fatigueCutDb = (cv.fatigueCutDb ?? -(tube * 0.8)) * effectIntensity;
   } else {
     lowShelfDb = (bass * 5.6 + tube * 1.4 + isoLowBoostDb) * effectIntensity;
     mudCutDb = -(bass * 1.8) * effectIntensity;
@@ -615,7 +625,10 @@ export function computeMasterFxDspParams(
   return {
     isBypassed: false,
     resolvedPreset,
-    spatialMode: presetDef?.spatialMode ?? (crossfeed > 0.4 ? 'bs2b_nearfield' : surround > 0.2 ? 'stage_51_ooh' : 'off'),
+    spatialMode:
+      presetDef?.spatialMode ??
+      s.customSpatialMode ??
+      (crossfeed > 0.4 ? 'bs2b_nearfield' : surround > 0.2 ? 'stage_51_ooh' : 'off'),
     outputDevice,
     effectIntensity: Number(effectIntensity.toFixed(2)),
     strictLoudnessLock,

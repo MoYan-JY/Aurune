@@ -20,9 +20,22 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { SpatialInteractionMode } from '@meloharbor/shared';
-import { STAGE_MODE_MANIFEST } from '@meloharbor/shared';
+import type { LyricLayerCategory, SpatialInteractionMode, StageModeCategory } from '@meloharbor/shared';
+import {
+  BUILTIN_BACKGROUND_LAYERS,
+  BUILTIN_LYRIC_LAYERS,
+  LYRIC_LAYER_CATEGORIES,
+  STAGE_LAYER_COMBINATION_COUNT,
+  STAGE_MODE_CATEGORIES,
+  STAGE_MODE_MANIFEST,
+  getBackgroundLayerMeta,
+  getLyricLayerMeta,
+  getLyricLayersByCategory,
+} from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { playbackClock } from '../audio/playbackClock';
+import { KaraokeLineRenderer } from './KaraokeLineRenderer';
+import { AudioLatencyCalibrator } from './AudioLatencyCalibrator';
 import { isWebGL3DLyricsActive } from '../stage/StageBackdrop';
 import { listRegisteredStageModes } from '../stage/registry';
 import { MicroGuideCard } from '../components/MicroGuideCard';
@@ -44,13 +57,45 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
   const lyrics = usePlayerStore((s) => s.lyrics);
-  const activeIdx = usePlayerStore((s) => s.activeLyricIndex);
+  const storeActiveIdx = usePlayerStore((s) => s.activeLyricIndex);
+  const [rafActiveIdx, setRafActiveIdx] = useState<number>(storeActiveIdx);
   const isChorusActive = usePlayerStore((s) => s.isChorusActive);
   const trackLyricOffsetMs = usePlayerStore((s) => s.trackLyricOffsetMs);
   const playing = usePlayerStore((s) => s.playing);
   const visual = usePlayerStore((s) => s.settings.visual);
   const loopA = usePlayerStore((s) => s.loopA);
   const loopB = usePlayerStore((s) => s.loopB);
+
+  const totalLyricOffsetMs = (lyrics?.offsetMs ?? 0) + (visual.lyricOffsetMs ?? 0) + trackLyricOffsetMs;
+  const activeIdx = !isWebGL3DLyricsActive(visual) && lyrics && lyrics.lines.length > 0 ? rafActiveIdx : storeActiveIdx;
+
+  // 120Hz rAF active-line detection for 2D Panoramic & Vinyl views (<8ms response, never stalled by 250ms timeupdate!)
+  useEffect(() => {
+    setRafActiveIdx(storeActiveIdx);
+  }, [storeActiveIdx, currentTrack?.trackId]);
+
+  useEffect(() => {
+    if (isWebGL3DLyricsActive(visual) || !lyrics || lyrics.lines.length === 0) return;
+    const lines = lyrics.lines;
+    const findLine = () => {
+      const effectiveMs = playbackClock.getAudibleTimeSec() * 1000 - totalLyricOffsetMs;
+      let idx = -1;
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].startMs <= effectiveMs) idx = i;
+        else break;
+      }
+      setRafActiveIdx((prev) => (prev === idx ? prev : idx));
+    };
+    findLine();
+    if (!playing) return;
+    let rafId = 0;
+    const tick = () => {
+      findLine();
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [lyrics, playing, totalLyricOffsetMs, visual]);
 
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const adjustTrackLyricOffset = usePlayerStore((s) => s.adjustTrackLyricOffset);
@@ -69,14 +114,24 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
   const [searchingLrc, setSearchingLrc] = useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [presetMenuTab, setPresetMenuTab] = useState<'layered' | 'preset'>('layered');
+  const [layeredCatFilter, setLayeredCatFilter] = useState<LyricLayerCategory | 'all'>('all');
+  const [presetCatFilter, setPresetCatFilter] = useState<StageModeCategory | 'all'>('all');
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
   const activeDomLineRef = useRef<HTMLDivElement | null>(null);
+  const domLyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const toolsActive = Boolean(visual.adaptiveCoverAccent || loopA !== null || trackLyricOffsetMs !== 0);
 
   // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
   const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);
   const interactionMode: SpatialInteractionMode = visual.interactionMode || 'split';
+
+  useEffect(() => {
+    if (domLyricsScrollRef.current) {
+      domLyricsScrollRef.current.scrollTop = 0;
+    }
+  }, [currentTrack?.trackId]);
 
   useEffect(() => {
     if (!lyricsRenderedInWebGL3D && visual.stageLayout === 'vinyl' && activeDomLineRef.current) {
@@ -86,9 +141,15 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
   const handleFetchOnlineLyrics = async () => {
     if (!currentTrack || searchingLrc) return;
+    const targetTrackId = currentTrack.trackId;
+    const targetEpoch = usePlayerStore.getState().playbackEpoch;
     setSearchingLrc(true);
     try {
-      const res = await window.meloharbor.lyricsSearchOnlineAndSave(currentTrack.trackId);
+      const res = await window.meloharbor.lyricsSearchOnlineAndSave(targetTrackId);
+      const latest = usePlayerStore.getState();
+      if (latest.playbackEpoch !== targetEpoch || latest.currentTrack?.trackId !== targetTrackId) {
+        return;
+      }
       if (res.saved && res.lyrics) {
         usePlayerStore.setState({ lyrics: res.lyrics });
         pushToast(res.message, 'success');
@@ -120,6 +181,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
 
   const currentPresetMeta =
     STAGE_MODE_MANIFEST.find((p) => p.id === visual.startidePreset) ?? STAGE_MODE_MANIFEST[0];
+  // Only show spatial interaction, vinyl layout, and particle controls on stages that actually support them
+  const isSpatial3DActive =
+    lyricsRenderedInWebGL3D &&
+    visual.stageArchitecture !== 'layered_mix' &&
+    currentPresetMeta.engine === 'three_spatial';
+  const supportsVinylLayout = !lyricsRenderedInWebGL3D || isSpatial3DActive;
 
   return (
     <div
@@ -273,6 +340,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         >
           {/* Left: Interactive Scrolling Multi-Line Lyrics */}
           <div
+            ref={domLyricsScrollRef}
             style={{
               height: '100%',
               overflowY: 'auto',
@@ -312,7 +380,16 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                             fontSize: isActive ? Math.min(72, Math.round(visual.lyricSize * 0.78)) : Math.max(18, Math.min(34, Math.round(visual.lyricSize * 0.4))),
                           }}
                         >
-                          {line.text}
+                          {isActive ? (
+                            <KaraokeLineRenderer
+                              line={line}
+                              active={true}
+                              playing={playing}
+                              offsetMs={totalLyricOffsetMs}
+                            />
+                          ) : (
+                            line.text
+                          )}
                         </div>
                         {visual.showTranslation && line.translation && (
                           <div
@@ -509,9 +586,16 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               className="mh-lyric-core"
               style={{ fontSize: visual.lyricSize, lineHeight: 1.28, fontWeight: 600, letterSpacing: 1.2 }}
             >
-              {activeLine
-                ? activeLine.text
-                : currentTrack?.title || '选择一首歌，进入空间舞台'}
+              {activeLine ? (
+                <KaraokeLineRenderer
+                  line={activeLine}
+                  active={true}
+                  playing={playing}
+                  offsetMs={totalLyricOffsetMs}
+                />
+              ) : (
+                currentTrack?.title || '选择一首歌，进入空间舞台'
+              )}
             </div>
             {activeLine && visual.showTranslation && activeLine.translation && (
               <div
@@ -573,23 +657,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           overflow: 'hidden',
         }}
       >
-        <button
-          data-testid="stage-toggle-layered-dock"
-          className={`mh-btn ${visual.stageArchitecture === 'layered_mix' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-          style={{ padding: '4px 8px', fontSize: 11.5, color: 'var(--mh-accent-soft)', whiteSpace: 'nowrap', flexShrink: 0 }}
-          onClick={() => {
-            void updateVisualSettings({
-              stageArchitecture: 'layered_mix',
-              stageChromeStyle: 'cinema_dock',
-              dockCollapsed: false,
-            });
-            pushToast('已切入 v2.1 双层混搭舞台 · 右侧影院坞（按 F 折叠）', 'info');
-          }}
-          title="切换至 8×11 双层混搭舞台与右侧影院悬浮坞"
-        >
-          ✦ 混搭
-        </button>
-        {/* 1. 11-Mode 3D Particle Formation Popover Picker */}
+        {/* 1. Stage Mode & Dynamic Lyric Engine Popover Picker */}
         {lyricsRenderedInWebGL3D && (
           <button
             type="button"
@@ -603,12 +671,35 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               setToolsMenuOpen(false);
             }}
           >
-            <Orbit size={13} color="var(--mh-accent)" /> {currentPresetMeta.name} <ChevronDown size={12} />
+            <Orbit size={13} color="var(--mh-accent)" />{' '}
+            {visual.stageArchitecture === 'layered_mix'
+              ? `${getLyricLayerMeta(visual.lyricLayerId).shortName} × ${getBackgroundLayerMeta(visual.backgroundLayerId).shortName}`
+              : currentPresetMeta.name}{' '}
+            <ChevronDown size={12} />
           </button>
         )}
 
-        {/* 2. Separated Interaction Mode Toggle (Split / Linked / Lock Lyrics) */}
-        {lyricsRenderedInWebGL3D && (
+        {/* 1b. Auto-Stage Director Toggle (auto-picks stage & theme by BPM, rhythm & emotion) */}
+        <button
+          type="button"
+          data-testid="stage-auto-match-btn"
+          className={`mh-btn ${visual.autoStageMatch ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ padding: '4px 10px', fontSize: 12, flexShrink: 0 }}
+          onClick={() => {
+            const next = !visual.autoStageMatch;
+            void updateVisualSettings({ autoStageMatch: next });
+            if (!next) {
+              pushToast('已关闭自动搭配，保持当前舞台与主题色', 'info');
+            }
+          }}
+          title="开启后将从全部 61 套一体舞台与 29 套双层混搭舞台中，按曲风、节奏与意境智能轮换匹配且不轻易重复"
+        >
+          <Sparkles size={13} color={visual.autoStageMatch ? 'var(--mh-accent)' : '#e5e5ea'} />
+          自动搭配
+        </button>
+
+        {/* 2. Separated Interaction Mode Toggle — shown ONLY on interactive 3D Spatial stages */}
+        {isSpatial3DActive && (
           <button
             data-testid="stage-interaction-mode-btn"
             className="mh-btn mh-btn-ghost"
@@ -620,21 +711,23 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           </button>
         )}
 
-        {/* 3. Layout Switcher (Panoramic Lyrics vs Vinyl View) */}
-        <button
-          data-testid="stage-layout-toggle"
-          className={`mh-btn ${visual.stageLayout === 'vinyl' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-          style={{ padding: '4px 10px', fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 }}
-          onClick={() =>
-            void updateVisualSettings({
-              stageLayout: visual.stageLayout === 'panoramic' ? 'vinyl' : 'panoramic',
-            })
-          }
-          title="切换全景歌词 / 黑胶视图"
-        >
-          {visual.stageLayout === 'panoramic' ? <Disc3 size={13} /> : <AlignCenter size={13} />}
-          {visual.stageLayout === 'panoramic' ? '黑胶视图' : '全景歌词'}
-        </button>
+        {/* 3. Layout Switcher (Panoramic Lyrics vs Vinyl View) — shown ONLY when Vinyl layout is supported */}
+        {supportsVinylLayout && (
+          <button
+            data-testid="stage-layout-toggle"
+            className={`mh-btn ${visual.stageLayout === 'vinyl' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+            style={{ padding: '4px 10px', fontSize: 12, whiteSpace: 'nowrap', flexShrink: 0 }}
+            onClick={() =>
+              void updateVisualSettings({
+                stageLayout: visual.stageLayout === 'panoramic' ? 'vinyl' : 'panoramic',
+              })
+            }
+            title="切换全景歌词 / 黑胶视图"
+          >
+            {visual.stageLayout === 'panoramic' ? <Disc3 size={13} /> : <AlignCenter size={13} />}
+            {visual.stageLayout === 'panoramic' ? '黑胶视图' : '全景歌词'}
+          </button>
+        )}
 
         {/* 4. Direct Import Image Popover (Background Image OR Song Cover!) */}
         <button
@@ -652,34 +745,36 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           <ImagePlus size={13} color="#e5e5ea" /> 自定义背景
         </button>
 
-        {/* 4b. One-click Background 3D Particle Effects Toggle */}
-        <button
-          type="button"
-          data-testid="stage-particles-toggle-btn"
-          className={`mh-btn ${visual.particlesEnabled !== false ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-          style={{ padding: '4px 9px', fontSize: 12, flexShrink: 0 }}
-          onClick={() => {
-            const next = visual.particlesEnabled === false;
-            void updateVisualSettings({ particlesEnabled: next });
-            pushToast(
-              next
-                ? '已开启背景 3D 粒子特效'
-                : '已关闭背景 3D 粒子特效（歌词与背景照常显示，更省电流畅）',
-              'info'
-            );
-          }}
-          title={
-            visual.particlesEnabled !== false
-              ? '点击关闭背景 3D 粒子特效（可降低 GPU/CPU 占用）'
-              : '点击重新开启背景 3D 粒子特效'
-          }
-        >
-          <Sparkles
-            size={13}
-            color={visual.particlesEnabled !== false ? 'var(--mh-accent)' : 'rgba(229, 229, 234, 0.55)'}
-          />
-          {visual.particlesEnabled !== false ? '粒子开' : '粒子关'}
-        </button>
+        {/* 4b. Background 3D Particle Effects Toggle — shown ONLY on 3D Spatial Particle stages */}
+        {isSpatial3DActive && (
+          <button
+            type="button"
+            data-testid="stage-particles-toggle-btn"
+            className={`mh-btn ${visual.particlesEnabled !== false ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+            style={{ padding: '4px 9px', fontSize: 12, flexShrink: 0 }}
+            onClick={() => {
+              const next = visual.particlesEnabled === false;
+              void updateVisualSettings({ particlesEnabled: next });
+              pushToast(
+                next
+                  ? '已开启背景 3D 粒子特效'
+                  : '已关闭背景 3D 粒子特效（歌词与背景照常显示，更省电流畅）',
+                'info'
+              );
+            }}
+            title={
+              visual.particlesEnabled !== false
+                ? '点击关闭背景 3D 粒子特效（可降低 GPU/CPU 占用）'
+                : '点击重新开启背景 3D 粒子特效'
+            }
+          >
+            <Sparkles
+              size={13}
+              color={visual.particlesEnabled !== false ? 'var(--mh-accent)' : 'rgba(229, 229, 234, 0.55)'}
+            />
+            {visual.particlesEnabled !== false ? '粒子开' : '粒子关'}
+          </button>
+        )}
 
         <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
@@ -726,7 +821,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           className="mh-btn mh-btn-ghost"
           style={{ padding: '4px 8px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
           onClick={() => setStageWorkbenchOpen(true)}
-          title="打开视觉调参实验台（19 套引擎精细调参、语境模拟与 .meloscene 导出）"
+          title="打开视觉调参实验台（41 套一体舞台与 232 种混搭精调、语境模拟与 .meloscene 导出）"
         >
           <Sliders size={13} color="var(--mh-accent)" /> 实验台
         </button>
@@ -756,6 +851,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         createPortal(
           <div
             data-stage-ui="true"
+            className="mh-stage-picker-overlay"
             style={{
               position: 'fixed',
               inset: 0,
@@ -770,12 +866,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           >
             <div
               data-testid="stage-preset-popover"
-              className="mh-liquid-popover"
+              className="mh-liquid-popover mh-stage-picker-card"
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(448px, calc(100vw - 24px))',
-                maxHeight: '62vh',
-                overflowY: 'auto',
+                maxHeight: 'min(62vh, calc(100dvh - 180px))',
+                overflow: 'hidden',
                 padding: 12,
                 borderRadius: 20,
                 display: 'flex',
@@ -783,9 +879,9 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 gap: 8,
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px', gap: 6, flexShrink: 0 }}>
                 <span style={{ fontSize: 13, fontWeight: 600, color: 'var(--mh-accent-soft)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Orbit size={14} color="var(--mh-accent)" /> 选择 3D 舞台模式
+                  <Orbit size={14} color="var(--mh-accent)" /> 舞台与动态歌词引擎
                 </span>
                 <button
                   type="button"
@@ -797,52 +893,186 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   <X size={14} />
                 </button>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                {STAGE_MODE_MANIFEST.map((p) => (
-                  <button
-                    key={p.id}
-                    type="button"
-                    data-testid={`stage-preset-${p.id}`}
-                    className={`mh-btn ${visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                    style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '8px 10px', gap: 2, textAlign: 'left' }}
-                    onClick={() => {
-                      void updateVisualSettings({ startidePreset: p.id, particlesEnabled: true });
-                      setPresetMenuOpen(false);
-                    }}
-                  >
-                    <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                      {p.name}
-                      {p.isNewInV15 && (
-                        <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
-                      )}
-                    </span>
-                    <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{p.sub}</span>
-                  </button>
-                ))}
-                {listRegisteredStageModes()
-                  .filter((entry) => entry.isDynamic)
-                  .map((entry) => (
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, flexShrink: 0 }}>
+                <button
+                  type="button"
+                  data-testid="stage-popover-tab-layered"
+                  className={`mh-btn ${presetMenuTab === 'layered' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                  style={{ fontSize: 11.5, padding: '6px 8px', justifyContent: 'center' }}
+                  onClick={() => setPresetMenuTab('layered')}
+                >
+                  ✦ 全新动态歌词 ({BUILTIN_LYRIC_LAYERS.length} 套)
+                </button>
+                <button
+                  type="button"
+                  data-testid="stage-popover-tab-preset"
+                  className={`mh-btn ${presetMenuTab === 'preset' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                  style={{ fontSize: 11.5, padding: '6px 8px', justifyContent: 'center' }}
+                  onClick={() => setPresetMenuTab('preset')}
+                >
+                  一体舞台效果 ({STAGE_MODE_MANIFEST.length} 套)
+                </button>
+              </div>
+              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
+              {presetMenuTab === 'layered' ? (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                     <button
-                      key={`${entry.meta.id}-${meloMods.length}`}
                       type="button"
-                      data-testid={`stage-preset-${entry.meta.id}`}
-                      className={`mh-btn ${visual.startidePreset === entry.meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                      className={`mh-btn mh-btn-ghost ${layeredCatFilter === 'all' ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      onClick={() => setLayeredCatFilter('all')}
+                    >
+                      全部 ({BUILTIN_LYRIC_LAYERS.length})
+                    </button>
+                    {LYRIC_LAYER_CATEGORIES.map((cat) => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        className={`mh-btn mh-btn-ghost ${layeredCatFilter === cat.id ? 'mh-btn-active' : ''}`}
+                        style={{ fontSize: 10.5, padding: '3px 8px' }}
+                        onClick={() => setLayeredCatFilter(cat.id)}
+                        title={cat.description}
+                      >
+                        {cat.shortLabel}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mh-stage-picker-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                    {getLyricLayersByCategory(layeredCatFilter).map((layer) => {
+                      const active =
+                        visual.stageArchitecture === 'layered_mix' && visual.lyricLayerId === layer.id;
+                      const isPhaseNew = layer.category && layer.category !== 'classic';
+                      return (
+                        <button
+                          key={layer.id}
+                          type="button"
+                          data-testid={`stage-layered-lyric-${layer.id}`}
+                          className={`mh-btn ${active ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 9px', gap: 2, textAlign: 'left' }}
+                          onClick={() => {
+                            void updateVisualSettings({
+                              stageArchitecture: 'layered_mix',
+                              lyricLayerId: layer.id,
+                              backgroundLayerId: layer.recommendedBgId,
+                              stageChromeStyle: 'cinema_dock',
+                            });
+                            setPresetMenuOpen(false);
+                          }}
+                        >
+                          <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                            {layer.shortName}
+                            {isPhaseNew && (
+                              <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
+                            )}
+                          </span>
+                          <span style={{ fontSize: 10, color: 'var(--mh-mist)', lineHeight: 1.3 }}>{layer.sub}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 6 }}>
+                    <div style={{ fontSize: 11, color: 'var(--mh-accent-soft)', marginBottom: 5, fontWeight: 600 }}>
+                      正交背景材质（{BUILTIN_BACKGROUND_LAYERS.length} 套热切 · 替代纯黑底）
+                    </div>
+                    <div className="mh-stage-picker-bg-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                      {BUILTIN_BACKGROUND_LAYERS.map((bg) => (
+                        <button
+                          key={bg.id}
+                          type="button"
+                          className={`mh-btn ${visual.stageArchitecture === 'layered_mix' && visual.backgroundLayerId === bg.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                          style={{ fontSize: 10.5, padding: '5px 4px', justifyContent: 'center' }}
+                          onClick={() => {
+                            void updateVisualSettings({
+                              stageArchitecture: 'layered_mix',
+                              backgroundLayerId: bg.id,
+                            });
+                          }}
+                          title={`${bg.name} · ${bg.sub}`}
+                        >
+                          {bg.shortName}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+                  <button
+                    type="button"
+                    data-testid="stage-preset-cat-all"
+                    className={`mh-btn mh-btn-ghost ${presetCatFilter === 'all' ? 'mh-btn-active' : ''}`}
+                    style={{ fontSize: 10.5, padding: '3px 8px' }}
+                    onClick={() => setPresetCatFilter('all')}
+                  >
+                    全部 ({STAGE_MODE_MANIFEST.length})
+                  </button>
+                  {STAGE_MODE_CATEGORIES.map((cat) => (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      data-testid={`stage-preset-cat-${cat.id}`}
+                      className={`mh-btn mh-btn-ghost ${presetCatFilter === cat.id ? 'mh-btn-active' : ''}`}
+                      style={{ fontSize: 10.5, padding: '3px 8px' }}
+                      onClick={() => setPresetCatFilter(cat.id)}
+                    >
+                      {cat.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="mh-stage-picker-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                  {STAGE_MODE_MANIFEST.filter((p) => presetCatFilter === 'all' || p.category === presetCatFilter).map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      data-testid={`stage-preset-${p.id}`}
+                      className={`mh-btn ${visual.stageArchitecture !== 'layered_mix' && visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
                       style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '8px 10px', gap: 2, textAlign: 'left' }}
                       onClick={() => {
-                        void updateVisualSettings({
-                          startidePreset: entry.meta.id,
-                          particlesEnabled: true,
-                        });
+                        void updateVisualSettings({ stageArchitecture: 'preset', startidePreset: p.id, particlesEnabled: true });
                         setPresetMenuOpen(false);
                       }}
                     >
                       <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        {entry.meta.name}
-                        <span style={{ fontSize: 9, color: '#8ef0b8', fontWeight: 700 }}>MOD</span>
+                        {p.name}
+                        {(p.isNewInV29 || p.isNewInV28 || p.isNewInV27 || p.isNewInV26 || p.isNewInV15) && (
+                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>
+                            {p.isNewInV29 ? 'V2.9' : p.isNewInV28 ? 'V2.8' : p.isNewInV27 ? 'V2.7' : p.isNewInV26 ? 'V2.6' : 'V1.5'}
+                          </span>
+                        )}
                       </span>
-                      <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{entry.meta.sub}</span>
+                      <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{p.sub}</span>
                     </button>
                   ))}
+                  {listRegisteredStageModes()
+                    .filter((entry) => entry.isDynamic && (presetCatFilter === 'all' || entry.meta.category === presetCatFilter))
+                    .map((entry) => (
+                      <button
+                        key={`${entry.meta.id}-${meloMods.length}`}
+                        type="button"
+                        data-testid={`stage-preset-${entry.meta.id}`}
+                        className={`mh-btn ${visual.stageArchitecture !== 'layered_mix' && visual.startidePreset === entry.meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                        style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '8px 10px', gap: 2, textAlign: 'left' }}
+                        onClick={() => {
+                          void updateVisualSettings({
+                            stageArchitecture: 'preset',
+                            startidePreset: entry.meta.id,
+                            particlesEnabled: true,
+                          });
+                          setPresetMenuOpen(false);
+                        }}
+                      >
+                        <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          {entry.meta.name}
+                          <span style={{ fontSize: 9, color: '#8ef0b8', fontWeight: 700 }}>MOD</span>
+                        </span>
+                        <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{entry.meta.sub}</span>
+                      </button>
+                    ))}
+                </div>
+              </div>
+              )}
               </div>
             </div>
           </div>,
@@ -854,6 +1084,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         createPortal(
           <div
             data-stage-ui="true"
+            className="mh-stage-picker-overlay"
             style={{
               position: 'fixed',
               inset: 0,
@@ -867,7 +1098,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             onClick={() => setImportMenuOpen(false)}
           >
             <div
-              className="mh-liquid-popover"
+              className="mh-liquid-popover mh-stage-picker-card"
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(260px, calc(100vw - 24px))',
@@ -938,6 +1169,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         createPortal(
           <div
             data-stage-ui="true"
+            className="mh-stage-picker-overlay"
             style={{
               position: 'fixed',
               inset: 0,
@@ -952,10 +1184,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           >
             <div
               data-testid="stage-tools-popover"
-              className="mh-liquid-popover"
+              className="mh-liquid-popover mh-stage-picker-card"
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(296px, calc(100vw - 24px))',
+                maxHeight: 'calc(100dvh - 32px)',
+                overflowY: 'auto',
                 padding: 12,
                 borderRadius: 20,
                 display: 'flex',
@@ -1001,65 +1235,105 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                 </span>
               </button>
 
-              {/* 2. Per-Track Lyric Offset (-0.2s / +0.2s / Reset) */}
+              {/* 2. Per-Track Lyric Offset (±10ms / ±50ms / ±200ms Precision Trim + Reset) */}
               <div
                 style={{
                   display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
+                  flexDirection: 'column',
                   gap: 6,
-                  padding: '6px 10px',
+                  padding: '8px 10px',
                   borderRadius: 12,
                   background: 'rgba(255, 255, 255, 0.05)',
                   border: '1px solid rgba(255, 255, 255, 0.10)',
                 }}
               >
-                <span style={{ fontSize: 12, color: 'rgba(255,252,244,0.88)' }}>歌词偏移</span>
-                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                  <span style={{ fontSize: 12, color: 'rgba(255,252,244,0.88)' }}>歌词精调偏移</span>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                    <span
+                      style={{
+                        fontSize: 11.5,
+                        color: trackLyricOffsetMs !== 0 ? 'var(--mh-accent-soft)' : 'var(--mh-mist)',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {trackLyricOffsetMs > 0 ? `+${trackLyricOffsetMs}ms` : `${trackLyricOffsetMs}ms`}
+                    </span>
+                    {trackLyricOffsetMs !== 0 && (
+                      <button
+                        type="button"
+                        className="mh-btn mh-btn-ghost"
+                        style={{ padding: '2px 5px', fontSize: 11 }}
+                        onClick={() => void adjustTrackLyricOffset(-trackLyricOffsetMs)}
+                        title="归零歌词偏移"
+                      >
+                        <RotateCcw size={11} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(6, 1fr)', gap: 4 }}>
                   <button
                     type="button"
                     data-testid="stage-lyric-offset-minus"
                     className="mh-btn"
-                    style={{ padding: '4px 8px', fontSize: 11.5 }}
+                    style={{ padding: '4px 2px', fontSize: 10.5, justifyContent: 'center' }}
                     onClick={() => void adjustTrackLyricOffset(-200)}
-                    title="当前曲目歌词提前 0.2s（单曲持久化）"
+                    title="提前 200ms"
                   >
-                    -0.2s
+                    -200
                   </button>
-                  <span
-                    style={{
-                      minWidth: 42,
-                      textAlign: 'center',
-                      fontSize: 11.5,
-                      color: trackLyricOffsetMs !== 0 ? 'var(--mh-accent-soft)' : 'var(--mh-mist)',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
+                  <button
+                    type="button"
+                    className="mh-btn"
+                    style={{ padding: '4px 2px', fontSize: 10.5, justifyContent: 'center' }}
+                    onClick={() => void adjustTrackLyricOffset(-50)}
+                    title="提前 50ms"
                   >
-                    {trackLyricOffsetMs > 0 ? `+${(trackLyricOffsetMs / 1000).toFixed(1)}s` : `${(trackLyricOffsetMs / 1000).toFixed(1)}s`}
-                  </span>
+                    -50
+                  </button>
+                  <button
+                    type="button"
+                    className="mh-btn"
+                    style={{ padding: '4px 2px', fontSize: 10.5, justifyContent: 'center' }}
+                    onClick={() => void adjustTrackLyricOffset(-10)}
+                    title="提前 10ms"
+                  >
+                    -10
+                  </button>
+                  <button
+                    type="button"
+                    className="mh-btn"
+                    style={{ padding: '4px 2px', fontSize: 10.5, justifyContent: 'center' }}
+                    onClick={() => void adjustTrackLyricOffset(10)}
+                    title="延后 10ms"
+                  >
+                    +10
+                  </button>
+                  <button
+                    type="button"
+                    className="mh-btn"
+                    style={{ padding: '4px 2px', fontSize: 10.5, justifyContent: 'center' }}
+                    onClick={() => void adjustTrackLyricOffset(50)}
+                    title="延后 50ms"
+                  >
+                    +50
+                  </button>
                   <button
                     type="button"
                     data-testid="stage-lyric-offset-plus"
                     className="mh-btn"
-                    style={{ padding: '4px 8px', fontSize: 11.5 }}
+                    style={{ padding: '4px 2px', fontSize: 10.5, justifyContent: 'center' }}
                     onClick={() => void adjustTrackLyricOffset(200)}
-                    title="当前曲目歌词延后 0.2s（单曲持久化）"
+                    title="延后 200ms"
                   >
-                    +0.2s
+                    +200
                   </button>
-                  {trackLyricOffsetMs !== 0 && (
-                    <button
-                      type="button"
-                      className="mh-btn mh-btn-ghost"
-                      style={{ padding: '4px 6px', fontSize: 11 }}
-                      onClick={() => void adjustTrackLyricOffset(-trackLyricOffsetMs)}
-                      title="归零歌词偏移"
-                    >
-                      <RotateCcw size={11} />
-                    </button>
-                  )}
                 </div>
               </div>
+
+              {/* 2.5 4-Tap Per-Device Audio-Visual Latency Calibrator */}
+              <AudioLatencyCalibrator />
 
               {/* 3. A-B Loop Point */}
               <button

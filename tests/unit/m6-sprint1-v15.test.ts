@@ -27,9 +27,9 @@ import {
 } from '@meloharbor/ai-dj';
 
 describe('Sprint 1 (v1.5): Lyrics 3.0, CJK Alignment, SQLite Prefs, AI WCAG Themes & 19-Mode Manifest', () => {
-  it('verifies 19-mode shared stage manifest (13 legacy + 6 new v1.5 modes) and tuning normalization', () => {
-    expect(BUILTIN_STAGE_MODE_IDS.length).toBe(19);
-    expect(BUILTIN_STAGE_MODE_META.length).toBe(19);
+  it('verifies 61-mode shared stage manifest (13 legacy + 6 v1.5 + 12 v2.6 + 10 v2.7 + 10 v2.8 + 10 v2.9 modes) and tuning normalization', () => {
+    expect(BUILTIN_STAGE_MODE_IDS.length).toBe(61);
+    expect(BUILTIN_STAGE_MODE_META.length).toBe(61);
     for (const newId of NEW_V15_STAGE_MODE_IDS) {
       expect(BUILTIN_STAGE_MODE_IDS).toContain(newId);
       const meta = BUILTIN_STAGE_MODE_META.find((m) => m.id === newId);

@@ -18,6 +18,7 @@ import {
 import { playbackClock, type PlaybackClock } from '../audio/playbackClock';
 import { SpatialParticleUniverse } from './SpatialParticleUniverse';
 import { LayeredStageHost } from './LayeredStageHost';
+import { MinimalStillMode } from './modes/MinimalStillMode';
 import { getStageModeEntry } from './registry';
 
 export interface StageHostCanvasProps {
@@ -47,6 +48,8 @@ export interface StageHostCanvasProps {
   overrideLyrics?: ParsedLyrics | null;
   overrideTrack?: { title: string; artist: string; album?: string } | null;
   chromeVisible?: boolean;
+  /** True on GPU-less / software-rendering PCs to bypass WebGL/Three.js completely */
+  zeroGpuBypass?: boolean;
 }
 
 export function mapLocalWeatherToStageSignal(
@@ -101,7 +104,33 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   overrideLyrics = null,
   overrideTrack = null,
   chromeVisible = true,
+  zeroGpuBypass = false,
 }) => {
+  // Zero-GPU / Still-Mode Bypass: never create WebGL/Three.js contexts or 60fps canvas loops on GPU-less machines!
+  if ((qualityTier === 'still' || zeroGpuBypass) && surface !== 'video_export') {
+    const stillTuning = normalizeStageModeTuning(tuning ?? {});
+    return (
+      <MinimalStillMode
+        modeId="minimal_still"
+        active={active}
+        showLyrics={showLyrics}
+        particlesEnabled={false}
+        transparentBg={transparentBg}
+        motion={0}
+        qualityTier="still"
+        coverImageUrl={coverImageUrl}
+        themeAccent={themeAccent}
+        surface={surface}
+        clock={clock}
+        chorusActive={chorusActive}
+        weatherSignal={weatherSignal}
+        tuning={stillTuning}
+        overrideLyrics={overrideLyrics}
+        overrideTrack={overrideTrack}
+      />
+    );
+  }
+
   if (stageArchitecture === 'layered_mix') {
     const layeredTuning = normalizeStageModeTuning(tuning ?? {});
     return (

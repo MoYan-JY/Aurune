@@ -259,14 +259,64 @@ export interface ImmersiveAudioSettings {
   };
 }
 
-export type LyricFontFamily =
+export type LyricFontCategory = 'handwriting' | 'serif' | 'sans' | 'display' | 'mono';
+
+export interface CustomLyricFont {
+  /** Unique custom font identifier prefixed with `custom_` */
+  id: `custom_${string}`;
+  /** User-facing font display name (typically filename without extension) */
+  name: string;
+  /** Registered CSS FontFace family token (e.g. `AuruneCustom_xxx`) */
+  familyName: string;
+  /** Full CSS font-family stack with graceful CJK/Latin fallbacks */
+  cssFamily: string;
+  /** Lowercase file format: ttf | otf | woff | woff2 */
+  format?: string;
+  /** File byte size for UI display */
+  sizeBytes?: number;
+  /** Optional inline Data URL fallback when IndexedDB is unavailable */
+  dataUrl?: string;
+  /** Epoch ms timestamp when imported */
+  addedAt: number;
+}
+
+export type BuiltinLyricFontFamily =
   | 'system_sans'
   | 'editorial_serif'
   | 'kaiti_calligraphy'
   | 'fangsong_poetic'
   | 'rounded_soft'
   | 'heiti_bold'
-  | 'mono_studio';
+  | 'mono_studio'
+  // 26 newly added curated fonts (incl. 10 handwriting / calligraphy styles)
+  | 'xingkai_brush'
+  | 'shuti_flowing'
+  | 'lishu_ancient'
+  | 'huawen_kaiti'
+  | 'yaoti_brush'
+  | 'ink_free_script'
+  | 'segoe_script_flow'
+  | 'gabriola_poetic'
+  | 'bradley_notebook'
+  | 'mv_boli_casual'
+  | 'xinwei_stele'
+  | 'huawen_songti'
+  | 'nsimsun_classic'
+  | 'georgia_cinema'
+  | 'palatino_literary'
+  | 'cambria_magazine'
+  | 'dengxian_clean'
+  | 'dengxian_light'
+  | 'yahei_light'
+  | 'century_avant'
+  | 'hupo_vintage'
+  | 'caiyun_outline'
+  | 'bahnschrift_poster'
+  | 'impact_billboard'
+  | 'cascadia_code'
+  | 'courier_typewriter';
+
+export type LyricFontFamily = BuiltinLyricFontFamily | `custom_${string}`;
 
 export type EditorialWatermarkStyle = 'contrast_outline' | 'classic_subtle' | 'hidden';
 
@@ -323,6 +373,8 @@ export interface VisualSettings {
   dim: number; // 0.05..0.85
   lyricSize: number; // 28..140
   lyricFontFamily?: LyricFontFamily;
+  /** User-imported custom fonts (.ttf/.otf/.woff/.woff2); binaries persisted in IndexedDB. */
+  customFonts?: CustomLyricFont[];
   editorialWatermarkStyle?: EditorialWatermarkStyle;
   showNextLine: boolean;
   showTranslation: boolean;
@@ -337,6 +389,8 @@ export interface VisualSettings {
   rhythmEmotionMotionEnabled?: boolean; // Default true: auto-adapt particle & stage animation pace to music rhythm & emotion
   beatFxMode?: BeatFxMode;
   randomModePerSong?: boolean;
+  /** Auto-select matching stage mode & theme accent per song based on BPM, rhythm, energy & emotion. */
+  autoStageMatch?: boolean;
   aiThemeEnabled?: boolean;
   modeTunings?: Partial<Record<string, Partial<StageModeTuning>>>;
   themeAccent: string; // Default Black-Gold '#e6c37a', customizable by user
@@ -437,6 +491,18 @@ export interface MasterFxAdvancedParams {
 
 export interface MasterAudioFxSettings {
   preset: MasterFxPresetId;
+  /** Optional active Mod acoustic preset ID (`mod:<modId>:<presetId>`) */
+  modPresetId?: string | null;
+  /** Explicit spatial engine override for custom / Mod AAE-2 presets */
+  customSpatialMode?: SpatialEngineMode;
+  /** Explicit 5-band voicing curve override for custom / Mod AAE-2 presets */
+  customVoicing?: {
+    lowShelfDb?: number;
+    mudCutDb?: number;
+    presenceDb?: number;
+    airShelfDb?: number;
+    fatigueCutDb?: number;
+  };
   /** Output playback hardware compensation target (DDC) */
   outputDevice?: OutputDeviceProfileId;
   /** Global acoustic intensity scale (0.0..1.5, default 1.0 = 100% flagship recommended) */
@@ -536,6 +602,10 @@ export interface AudioSettings {
   autoMixEnabled: boolean;
   playbackRate: number; // 0.5..2.0
   outputDeviceId: string; // 'default' or sinkId
+  /** Active output latency compensation trim in milliseconds (e.g. +140ms for Bluetooth TWS) */
+  outputLatencyTrimMs?: number;
+  /** Per-device remembered audio output latency offset (ms) keyed by sinkId or device label */
+  deviceLatencyMap?: Record<string, number>;
   ffmpegPath?: string;
   stemMixer?: StemMixerSettings;
   soundscape?: SoundscapeSettings;
@@ -613,8 +683,10 @@ export interface UpdateAppPatchArtifact extends UpdateArtifact {
   electronVersion: string;
   /** Optional SHA-256 of resources/koffi/win32_x64/koffi.node; mismatch forces full upgrade */
   koffiSha256?: string;
-  /** Optional SHA-256 of resources/app.asar; mismatch forces full upgrade so embedded ASAR integrity validation stays intact */
+  /** Optional SHA-256 of resources/app.asar; mismatch forces full upgrade when desktopCodeSha256 is unavailable */
   asarSha256?: string;
+  /** Optional SHA-256 of desktop main.cjs + preload.cjs; allows true cross-version delta patching when Electron host code is unchanged */
+  desktopCodeSha256?: string;
   /** Complete list of app-layer files included in this patch archive */
   files: UpdatePatchFileEntry[];
   /** Relative directories managed by the patch where obsolete hashed assets should be pruned */
@@ -925,7 +997,8 @@ export type AuruneModPermission =
   | 'ui:render'
   | 'ui:toast'
   | 'storage:kv'
-  | 'net:https';
+  | 'net:https'
+  | 'net:loopback';
 
 export type ModIconName =
   | 'sparkles'
@@ -1102,6 +1175,7 @@ export interface MeloModManifest {
   capabilities?: MeloModCapabilityId[];
   permissions?: AuruneModPermission[];
   networkDomains?: string[];
+  localBridgePorts?: number[];
   entry?: string;
   inlineScript?: string;
   slots?: AuruneModSlotDeclaration[];

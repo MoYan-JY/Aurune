@@ -719,6 +719,423 @@ export class ProviderGateway {
   }
 
   /**
+   * Cross-Source Verbatim Auto-Complementation Engine (True-Sync Engine v1.0):
+   * Read-only concurrent lookup across KuGou KRC, NetEase YRC, and QQ QRC for ANY track
+   * (local lossless, Navidrome NAS, or online track lacking verbatim word timings).
+   * Enforces strict anti-mismatch gating:
+   * - Normalized title match & primary artist overlap (or exact title when artist unknown)
+   * - Zero version-flavor mismatch (Live / Remix / Instrumental / Acoustic / Cover)
+   * - Strict duration delta `|candidateDurationMs - targetDurationMs| <= 2200ms`
+   * - Verified verbatim word-timing payload (`krc` / `yrc` / `qrc`)
+   */
+  public async findVerbatimLyricsForTrack(target: {
+    title: string;
+    artist?: string;
+    album?: string;
+    durationMs?: number;
+    excludeProvider?: ProviderId;
+  }): Promise<ParsedLyrics | null> {
+    let rawTitle = (target.title || '').trim();
+    if (!rawTitle) return null;
+    let rawArtist = (target.artist || '').trim();
+    const isUnknownArtist = (a: string) => !a || a === '未知歌手' || /^<?unknown>?$/i.test(a);
+    if (isUnknownArtist(rawArtist)) {
+      // Split common "Artist - Title" or "Artist-Title" local filenames when ID3 artist is missing/<unknown>
+      const dashMatch = /^(.{1,40}?)\s*[-–—]\s*(.{1,100})$/.exec(rawTitle);
+      if (dashMatch && !/^\d{1,3}$/.test(dashMatch[1].trim())) {
+        rawArtist = dashMatch[1].trim();
+        rawTitle = dashMatch[2].trim();
+      } else {
+        rawArtist = '';
+      }
+    }
+    const hasKnownArtist = !isUnknownArtist(rawArtist);
+    const targetDurMs = Number.isFinite(target.durationMs) && (target.durationMs ?? 0) > 1000 ? target.durationMs! : 0;
+
+    const norm = (s: string) =>
+      (s || '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/\([^)]*\)|\[[^\]]*\]|（[^）]*）|【[^】]*】/g, ' ')
+        .replace(/[\s\-_.,!?;:'"`~·•/\\|《》<>]+/g, '')
+        .trim();
+
+    const flavorRe = {
+      live: /\b(?:live|concert|unplugged|tour)\b|现场版?|演唱会|音乐会/i,
+      remix: /\b(?:remix|dj|mashup|sped\s*up|slowed|nightcore)\b|dj版|dj\s*版|djah|电音版?|加速版?|降调版?|慢速版?|蹦迪/i,
+      instrumental: /\b(?:instrumental|karaoke|off\s*vocal|inst\.?)\b|纯音乐|伴奏版?|无人声/i,
+      acoustic: /\b(?:acoustic|stripped)\b|弹唱版?|木吉他|不插电/i,
+      cover: /(?:\(|（|\[|【)\s*(?:cover|翻唱版?|原唱)\s*(?:\)|）|\]|】)|\bcover\b|翻唱版|原唱\s*[:：]/i,
+      variant: /合唱版|女生版|男生版|粤语版|英文版|日文版|国语版|戏腔版|唢呐版|钢琴版/i,
+    };
+    const stripCopyright = (s: string) =>
+      s.replace(/(?:未经)?著作权人许可[^。\n]*|不得翻唱[^。\n]*|翻录或使用|版权所有[^。\n]*/g, ' ');
+    const flavorSig = (s: string) => {
+      const cleaned = stripCopyright(s);
+      return (Object.keys(flavorRe) as Array<keyof typeof flavorRe>)
+        .filter((k) => flavorRe[k].test(cleaned))
+        .join(',');
+    };
+
+    const targetTitleNorm = norm(rawTitle);
+    const targetArtistNorm = hasKnownArtist ? norm(rawArtist) : '';
+    const targetPrimaryArtist = hasKnownArtist
+      ? norm(rawArtist.split(/[/,&、，]|feat\.?/i)[0] || rawArtist)
+      : '';
+    const targetFlavor = flavorSig(`${rawTitle} ${target.album ?? ''}`);
+    // Include artist when validating decoded lyric headers (so e.g. "DJ Snake" isn't misread as Remix!)
+    const targetHeaderFlavorParts = new Set(
+      flavorSig(`${rawTitle} ${hasKnownArtist ? rawArtist : ''} ${target.album ?? ''}`)
+        .split(',')
+        .filter(Boolean)
+    );
+    if (!targetTitleNorm) return null;
+
+    const hasDecodedHeaderFlavorConflict = (res: ParsedLyrics | null): boolean => {
+      if (!res?.raw) return false;
+      let rawText = res.raw;
+      try {
+        const b = JSON.parse(res.raw) as { primary?: string };
+        if (typeof b.primary === 'string') rawText = b.primary;
+      } catch {
+        // plain string
+      }
+      const headerSample = stripCopyright(
+        rawText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line && !/^\[(?:id|ar|ti|al|by|hash|sign|qq|total|offset|language|kuwo|ver):/i.test(line))
+          .slice(0, 6)
+          .map((line) =>
+            line
+              .replace(/^\[\d+,\d+\]/, '')
+              .replace(/^\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/, '')
+              .replace(/<\d+,\d+,\d+>/g, '')
+              .replace(/\(\d+,\d+(?:,\d+)?\)/g, '')
+              .trim()
+          )
+          .filter(Boolean)
+          .join(' ')
+      );
+      if (!headerSample.trim()) return false;
+      const lyricFlavor = flavorSig(headerSample);
+      if (!lyricFlavor) return false;
+      for (const f of lyricFlavor.split(',')) {
+        if (!targetHeaderFlavorParts.has(f)) return true;
+      }
+      return false;
+    };
+
+    const isStrictMatch = (cand: { title?: string; artist?: string; album?: string; durationMs?: number }): boolean => {
+      const cTitleNorm = norm(cand.title || '');
+      if (!cTitleNorm) return false;
+      const titleExact = cTitleNorm === targetTitleNorm;
+      const titleContains =
+        !titleExact &&
+        Math.min(cTitleNorm.length, targetTitleNorm.length) >= 2 &&
+        (cTitleNorm.includes(targetTitleNorm) || targetTitleNorm.includes(cTitleNorm));
+      if (!titleExact && !titleContains) return false;
+
+      // Reject version flavor mismatch (e.g. Live vs Studio, Remix vs Original, 弹唱版 vs Studio)
+      if (flavorSig(`${cand.title ?? ''} ${cand.album ?? ''}`) !== targetFlavor) {
+        return false;
+      }
+
+      // Duration gate: strict |Δduration| <= 2200ms whenever both durations are known
+      const cDur = Number(cand.durationMs) || 0;
+      if (targetDurMs > 1000 && cDur > 1000 && Math.abs(cDur - targetDurMs) > 2200) {
+        return false;
+      }
+
+      if (hasKnownArtist) {
+        const cArtistNorm = norm(cand.artist || '');
+        if (!cArtistNorm) return false;
+        const artistOk =
+          cArtistNorm === targetArtistNorm ||
+          cArtistNorm.includes(targetPrimaryArtist) ||
+          targetArtistNorm.includes(cArtistNorm);
+        if (!artistOk) return false;
+      } else if (!titleExact) {
+        return false;
+      }
+
+      return true;
+    };
+
+    const hasRawVerbatimPayload = (res: ParsedLyrics | null): boolean => {
+      if (!res?.raw) return false;
+      try {
+        const b = JSON.parse(res.raw) as { primary?: string; hintFormat?: string };
+        const p = String(b.primary || '');
+        if (b.hintFormat === 'krc' || /^\[\d+,\d+\]<\d+,\d+,\d+>/m.test(p)) return true;
+        if (b.hintFormat === 'yrc' || /^\[\d+,\d+\]\(\d+,\d+,\d+\)/m.test(p)) return true;
+        if (b.hintFormat === 'qrc' || /^\[\d+,\d+\].*?\(\d+,\d+\)/m.test(p)) return true;
+        return false;
+      } catch {
+        return false;
+      }
+    };
+
+    const query = hasKnownArtist ? `${rawTitle} ${rawArtist}` : rawTitle;
+    const sources: ProviderId[] = (['kugou', 'netease', 'qq'] as ProviderId[]).filter(
+      (pid) => this.providers.has(pid) && pid !== target.excludeProvider
+    );
+
+    const searchOneProvider = async (pid: ProviderId): Promise<{ priority: number; result: ParsedLyrics } | null> => {
+      if (!this.cooldowns.canRunRequest(pid, 'background').allowed) return null;
+      const provider = this.getProvider(pid);
+      const cred = await this.vault.getCredential(pid);
+
+      // 1-hop direct KuGou official lyrics.kugou.com KRC search (strictly passes durationMs & album for flavor gate!)
+      const directKugouPromise: Promise<{ priority: number; result: ParsedLyrics } | null> =
+        pid === 'kugou'
+          ? (async () => {
+              try {
+                const direct = await provider.fetchLyrics('', cred, {
+                  title: rawTitle,
+                  artist: hasKnownArtist ? rawArtist : undefined,
+                  album: target.album,
+                  durationMs: targetDurMs,
+                });
+                if (direct && hasRawVerbatimPayload(direct) && !hasDecodedHeaderFlavorConflict(direct)) {
+                  this.cooldowns.recordSuccess(pid);
+                  return { priority: 2.5, result: direct };
+                }
+              } catch {
+                // Non-fatal; searchTracks path still runs
+              }
+              return null;
+            })()
+          : Promise.resolve(null);
+
+      // Primary path: search tracks first so we strictly verify durationMs <= 2200ms & flavor!
+      const strictSearchPromise: Promise<{ priority: number; result: ParsedLyrics } | null> = (async () => {
+        try {
+          const candidates = await provider.searchTracks(query, cred, 8);
+          for (const cand of candidates) {
+            if (!isStrictMatch(cand)) continue;
+            const fetched = await provider.fetchLyrics(cand.nativeId, cred, {
+              title: cand.title,
+              artist: cand.artist,
+              album: cand.album,
+              durationMs: cand.durationMs || targetDurMs,
+              meta: cand.providerMeta,
+            });
+            if (fetched && hasRawVerbatimPayload(fetched) && !hasDecodedHeaderFlavorConflict(fetched)) {
+              this.cooldowns.recordSuccess(pid);
+              const priority = pid === 'kugou' ? 3 : pid === 'netease' ? 2 : 1;
+              return { priority, result: fetched };
+            }
+          }
+        } catch (err) {
+          this.cooldowns.recordError(pid, err);
+        }
+        return null;
+      })();
+
+      const [strictHit, directHit] = await Promise.all([strictSearchPromise, directKugouPromise]);
+      return strictHit ?? directHit;
+    };
+
+    // Bounded concurrent cross-source search (5.5s budget so mobile LTE/Wi-Fi completes reliably)
+    const settled = await Promise.race([
+      Promise.all(sources.map((pid) => searchOneProvider(pid))),
+      new Promise<Array<{ priority: number; result: ParsedLyrics } | null>>((resolve) =>
+        setTimeout(() => resolve([]), 5500)
+      ),
+    ]);
+
+    const hits = settled
+      .filter((x): x is { priority: number; result: ParsedLyrics } => Boolean(x))
+      .sort((a, b) => b.priority - a.priority);
+
+    return hits[0]?.result ?? null;
+  }
+
+  /**
+   * General online lyrics matcher (verbatim KRC/YRC/QRC preferred, synced LRC fallback)
+   * used by Android local tracks & manual "联网匹配歌词" action.
+   * Enforces strict duration & version-flavor gating so studio tracks NEVER match DJ/Remix/Live editions.
+   */
+  public async findOnlineLyricsForTrack(target: {
+    title: string;
+    artist?: string;
+    album?: string;
+    durationMs?: number;
+  }): Promise<ParsedLyrics | null> {
+    const verbatim = await this.findVerbatimLyricsForTrack(target);
+    if (verbatim) return verbatim;
+
+    let rawTitle = (target.title || '').trim();
+    if (!rawTitle) return null;
+    let rawArtist = (target.artist || '').trim();
+    if (!rawArtist || rawArtist === '未知歌手' || /^<?unknown>?$/i.test(rawArtist)) {
+      const dashMatch = /^(.{1,40}?)\s*[-–—]\s*(.{1,100})$/.exec(rawTitle);
+      if (dashMatch && !/^\d{1,3}$/.test(dashMatch[1].trim())) {
+        rawArtist = dashMatch[1].trim();
+        rawTitle = dashMatch[2].trim();
+      } else {
+        rawArtist = '';
+      }
+    }
+    const targetDurMs = Number.isFinite(target.durationMs) && (target.durationMs ?? 0) > 1000 ? target.durationMs! : 0;
+
+    const norm = (s: string) =>
+      (s || '')
+        .normalize('NFKC')
+        .toLowerCase()
+        .replace(/\([^)]*\)|\[[^\]]*\]|（[^）]*）|【[^】]*】/g, ' ')
+        .replace(/[\s\-_.,!?;:'"`~·•/\\|《》<>]+/g, '')
+        .trim();
+    const flavorRe = {
+      live: /\b(?:live|concert|unplugged|tour)\b|现场版?|演唱会|音乐会/i,
+      remix: /\b(?:remix|dj|mashup|sped\s*up|slowed|nightcore)\b|dj版|dj\s*版|djah|电音版?|加速版?|降调版?|慢速版?|蹦迪/i,
+      instrumental: /\b(?:instrumental|karaoke|off\s*vocal|inst\.?)\b|纯音乐|伴奏版?|无人声/i,
+      acoustic: /\b(?:acoustic|stripped)\b|弹唱版?|木吉他|不插电/i,
+      cover: /(?:\(|（|\[|【)\s*(?:cover|翻唱版?|原唱)\s*(?:\)|）|\]|】)|\bcover\b|翻唱版|原唱\s*[:：]/i,
+      variant: /合唱版|女生版|男生版|粤语版|英文版|日文版|国语版|戏腔版|唢呐版|钢琴版/i,
+    };
+    const stripCopyright = (s: string) =>
+      s.replace(/(?:未经)?著作权人许可[^。\n]*|不得翻唱[^。\n]*|翻录或使用|版权所有[^。\n]*/g, ' ');
+    const flavorSig = (s: string) => {
+      const cleaned = stripCopyright(s);
+      return (Object.keys(flavorRe) as Array<keyof typeof flavorRe>)
+        .filter((k) => flavorRe[k].test(cleaned))
+        .join(',');
+    };
+
+    const targetTitleNorm = norm(rawTitle);
+    const targetArtistNorm = rawArtist ? norm(rawArtist) : '';
+    const targetPrimaryArtist = rawArtist
+      ? norm(rawArtist.split(/[/,&、，]|feat\.?/i)[0] || rawArtist)
+      : '';
+    const targetFlavor = flavorSig(`${rawTitle} ${target.album ?? ''}`);
+    const targetHeaderFlavorParts = new Set(
+      flavorSig(`${rawTitle} ${rawArtist} ${target.album ?? ''}`)
+        .split(',')
+        .filter(Boolean)
+    );
+
+    const hasHeaderFlavorConflict = (res: ParsedLyrics | null): boolean => {
+      if (!res?.raw) return false;
+      let rawText = res.raw;
+      try {
+        const b = JSON.parse(res.raw) as { primary?: string };
+        if (typeof b.primary === 'string') rawText = b.primary;
+      } catch {
+        // plain string
+      }
+      const headerSample = stripCopyright(
+        rawText
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line && !/^\[(?:id|ar|ti|al|by|hash|sign|qq|total|offset|language|kuwo|ver):/i.test(line))
+          .slice(0, 6)
+          .map((line) =>
+            line
+              .replace(/^\[\d+,\d+\]/, '')
+              .replace(/^\[\d{1,2}:\d{2}(?:\.\d{1,3})?\]/, '')
+              .replace(/<\d+,\d+,\d+>/g, '')
+              .replace(/\(\d+,\d+(?:,\d+)?\)/g, '')
+              .trim()
+          )
+          .filter(Boolean)
+          .join(' ')
+      );
+      if (!headerSample.trim()) return false;
+      const lyricFlavor = flavorSig(headerSample);
+      if (!lyricFlavor) return false;
+      for (const f of lyricFlavor.split(',')) {
+        if (!targetHeaderFlavorParts.has(f)) return true;
+      }
+      return false;
+    };
+
+    // 1. Direct KuGou lyrics API (strictly passes album + durationMs so wrong DJ/Remix versions are rejected!)
+    if (this.providers.has('kugou') && this.cooldowns.canRunRequest('kugou', 'background').allowed) {
+      try {
+        const provider = this.getProvider('kugou');
+        const cred = await this.vault.getCredential('kugou');
+        const fetched = await provider.fetchLyrics('', cred, {
+          title: rawTitle,
+          artist: rawArtist || undefined,
+          album: target.album,
+          durationMs: targetDurMs,
+        });
+        if (fetched?.raw && !hasHeaderFlavorConflict(fetched)) {
+          this.cooldowns.recordSuccess('kugou');
+          return fetched;
+        }
+      } catch (err) {
+        this.cooldowns.recordError('kugou', err);
+      }
+    }
+
+    // 2. QQ Music & NetEase search fallback — strictly match version flavor & duration (closest |Δdur| <= 2500ms first)
+    const strippedTitle = rawTitle.replace(/\([^)]*\)|\[[^\]]*\]|（[^）]*）|【[^】]*】/g, ' ').replace(/\s+/g, ' ').trim();
+    const query = rawArtist
+      ? `${strippedTitle || rawTitle} ${rawArtist}`
+      : rawTitle;
+    const providerOrder: ProviderId[] = ['qq', 'netease'];
+    let bestHit: { deltaMs: number; result: ParsedLyrics } | null = null;
+
+    for (const pid of providerOrder) {
+      if (!this.providers.has(pid) || !this.cooldowns.canRunRequest(pid, 'background').allowed) continue;
+      try {
+        const provider = this.getProvider(pid);
+        const cred = await this.vault.getCredential(pid);
+        const candidates = await provider.searchTracks(query, cred, 8);
+        const scored = candidates
+          .map((c) => {
+            const cTitleNorm = norm(c.title || '');
+            if (!cTitleNorm) return null;
+            const titleOk =
+              cTitleNorm === targetTitleNorm ||
+              (Math.min(cTitleNorm.length, targetTitleNorm.length) >= 2 &&
+                (cTitleNorm.includes(targetTitleNorm) || targetTitleNorm.includes(cTitleNorm)));
+            if (!titleOk) return null;
+            if (flavorSig(`${c.title ?? ''} ${c.album ?? ''}`) !== targetFlavor) return null;
+            if (targetArtistNorm) {
+              const cArtistNorm = norm(c.artist || '');
+              const artistOk =
+                cArtistNorm === targetArtistNorm ||
+                cArtistNorm.includes(targetPrimaryArtist) ||
+                targetArtistNorm.includes(cArtistNorm);
+              if (!artistOk) return null;
+            }
+            const cDur = Number(c.durationMs) || 0;
+            const deltaMs = targetDurMs > 1000 && cDur > 1000 ? Math.abs(cDur - targetDurMs) : 1500;
+            if (targetDurMs > 1000 && cDur > 1000 && deltaMs > 3200) return null;
+            return { cand: c, deltaMs };
+          })
+          .filter((x): x is { cand: (typeof candidates)[number]; deltaMs: number } => Boolean(x))
+          .sort((a, b) => a.deltaMs - b.deltaMs);
+
+        for (const item of scored.slice(0, 2)) {
+          const fetched = await provider.fetchLyrics(item.cand.nativeId, cred, {
+            title: item.cand.title,
+            artist: item.cand.artist,
+            album: item.cand.album,
+            durationMs: item.cand.durationMs || targetDurMs,
+            meta: item.cand.providerMeta,
+          });
+          if (fetched?.raw && !hasHeaderFlavorConflict(fetched)) {
+            this.cooldowns.recordSuccess(pid);
+            if (!bestHit || item.deltaMs < bestHit.deltaMs) {
+              bestHit = { deltaMs: item.deltaMs, result: fetched };
+            }
+            if (item.deltaMs <= 1200) return fetched;
+            break;
+          }
+        }
+      } catch (err) {
+        this.cooldowns.recordError(pid, err);
+      }
+    }
+    return bestHit?.result ?? null;
+  }
+
+  /**
    * Zero-residue logout:
    * 1. Bumps accountEpoch (aborts all in-flight sync/stream callbacks)
    * 2. Deletes DPAPI encrypted credential

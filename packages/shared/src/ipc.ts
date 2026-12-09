@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+import type { GpuInfo } from './gpu-profile.js';
 import type {
   AcousticProfile,
   AiProposal,
@@ -15,6 +16,7 @@ import type {
   ListeningLogSummary,
   LocalWeatherInfo,
   LyricFontFamily,
+  LyricWord,
   MeloModItem,
   ModBundlePayload,
   ModInspectResult,
@@ -97,12 +99,26 @@ export interface DesktopLyricBroadcast {
   nextText: string;
   translation?: string;
   wordProgress?: number;
+  /** Active line timing metadata for 120fps zero-IPC local karaoke gold sweep */
+  lineStartMs?: number;
+  lineEndMs?: number;
+  words?: LyricWord[];
+  /** Audible ear-time ms at the instant this broadcast was anchored */
+  anchorAudibleMs?: number;
+  /** Wall-clock Date.now() ms when anchorAudibleMs was sampled */
+  anchorEpochMs?: number;
+  /** Active playback speed multiplier (default 1.0) */
+  playbackRate?: number;
+  /** Lightweight timing revision key for instant hot-refresh when verbatim/aligned words arrive */
+  timingRev?: string;
   title: string;
   artist: string;
   playing: boolean;
   locked: boolean;
   fontSize: number;
   fontFamily?: LyricFontFamily;
+  /** Resolved CSS font-family stack (supports user-imported custom fonts across overlay windows). */
+  fontCss?: string;
 }
 
 export interface MiniCapsuleState {
@@ -140,7 +156,7 @@ export interface MeloHarborBridge {
     platform: string;
     arch?: string;
     userDataDir: string;
-    gpuInfo: { adapter: string; isDiscrete: boolean; recommendedTier: AppSettings['visual']['qualityTier'] };
+    gpuInfo: GpuInfo;
     capabilities?: HostCapabilities;
     installLocationNotice?: InstallLocationNotice | null;
   }>;
@@ -254,6 +270,21 @@ export interface MeloHarborBridge {
 
   // Lyrics & Per-Track Prefs
   lyricsLoadForTrack: (trackId: string) => Promise<ParsedLyrics | null>;
+  /** Cross-source verbatim word-by-word lyrics auto-complementation (KRC/YRC/QRC with strict duration gate & KV cache) */
+  lyricsUpgradeVerbatim?: (trackId: string) => Promise<ParsedLyrics | null>;
+  /** CORS-free desktop audio fetcher/16kHz downsampler for vocal onset forced alignment */
+  audioFetchForVocalAlign?: (params: {
+    trackId?: string;
+    url?: string;
+  }) => Promise<{
+    ok: boolean;
+    /** Optional raw audio bytes (encoded) when FFmpeg is absent, or raw 16kHz Float32 PCM */
+    encodedBytes?: Uint8Array;
+    pcmLeft?: Float32Array;
+    pcmRight?: Float32Array | null;
+    sampleRate?: number;
+    error?: string;
+  }>;
   lyricsSearchOnlineAndSave: (trackId: string, query?: string) => Promise<{ saved: boolean; lyrics: ParsedLyrics | null; savedPath?: string; message: string }>;
   lyricsTranslateTrack: (
     trackId: string,

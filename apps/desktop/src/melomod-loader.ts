@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  isAllowedModNetworkUrl,
+  isAllowedModFetchUrl,
   isZipMagic,
   MAX_AURUNEMOD_ARCHIVE_BYTES,
   MAX_MOD_KV_TOTAL_BYTES,
@@ -359,10 +359,7 @@ export class MeloModManager {
     const mod = reg.mods.find((m) => m.id === modId && m.enabled);
     if (!mod) return { allowed: false, reason: 'Mod 不存在或未启用' };
     const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
-    if (!perms.includes('net:https')) {
-      return { allowed: false, reason: '该 Mod 未获批 net:https 权限' };
-    }
-    return isAllowedModNetworkUrl(url, mod.manifest.networkDomains);
+    return isAllowedModFetchUrl(url, perms, mod.manifest.networkDomains, mod.manifest.localBridgePorts);
   }
 
   private getKvPath(modId: string): string {
@@ -371,6 +368,13 @@ export class MeloModManager {
 
   public storageGet(modId: string, key: string): unknown {
     if (!isSafeModId(modId)) return null;
+    if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(String(key || ''))) return null;
+    const reg = this.readRegistry();
+    if (reg.safeMode) return null;
+    const mod = reg.mods.find((m) => m.id === modId);
+    if (!mod) return null;
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('storage:kv')) return null;
     const kvPath = this.getKvPath(modId);
     if (!fs.existsSync(kvPath)) return null;
     try {

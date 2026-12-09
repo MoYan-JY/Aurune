@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useRef } from 'react';
-import { computeBeatPulse, resizeCanvasToParent, type BackgroundLayerProps } from './bgLayerTypes';
+import { computeBeatPulse, isAndroidBackgroundRuntime, resizeCanvasToParent, type BackgroundLayerProps } from './bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
 
 interface StarPoint {
@@ -76,11 +76,12 @@ export const StarfieldVoidBg: React.FC<BackgroundLayerProps> = ({
       }
 
       const now = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const isPlaying = forcedSec !== undefined || p.clock.isPlaying();
+      const dt = isPlaying ? Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000)) : 0;
       lastTs = now;
-      simSec = forcedSec !== undefined ? forcedSec : simSec + dt * Math.max(0.25, p.motion);
-      const t = forcedSec !== undefined ? forcedSec : p.clock.isPlaying() ? p.clock.getTimeSec() : simSec;
-      const beat = computeBeatPulse(t, p.bpm);
+      simSec = forcedSec !== undefined ? forcedSec : isPlaying ? simSec + dt * Math.max(0.25, p.motion) : simSec;
+      const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
+      const beat = isPlaying ? computeBeatPulse(t, p.bpm) : 0;
 
       // 1. Pure obsidian cosmos with ultra-subtle deep indigo nebula core
       ctx.fillStyle = '#000000';
@@ -152,10 +153,29 @@ export const StarfieldVoidBg: React.FC<BackgroundLayerProps> = ({
       ctx.restore();
     };
 
-    const loop = () => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
-        renderFrame();
+    let lastPaintedMs = 0;
+    let lastPausedSig = '';
+    const isAndroid = isAndroidBackgroundRuntime();
+    const loop = (nowMs = performance.now()) => {
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
+        if (typeof document !== 'undefined' && document.hidden) return;
+        const playing = p.clock.isPlaying();
+        if (!playing && lastPaintedMs > 0) {
+          const canvas = canvasRef.current;
+          const sig = `${p.themeAccent}|${p.transparentBg ? 1 : 0}|${canvas?.clientWidth ?? 0}x${canvas?.clientHeight ?? 0}`;
+          if (sig === lastPausedSig) {
+            lastTs = nowMs;
+            return;
+          }
+          lastPausedSig = sig;
+        } else if (playing) {
+          lastPausedSig = '';
+          if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+        }
+        lastPaintedMs = nowMs;
+        renderFrame();
       }
     };
 

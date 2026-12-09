@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 import { defineAuruneMod, ui } from '@aurune/mod-sdk';
 
 let running = false;
