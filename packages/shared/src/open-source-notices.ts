@@ -39,7 +39,7 @@ export const OPEN_SOURCE_NOTICES: readonly OpenSourceNoticeItem[] = [
 
 export const PROJECT_LICENSE_ID = 'GPL-3.0-only';
 export const PROJECT_LICENSE_NAME = 'GNU General Public License v3.0 (GPL-3.0)';
-export const PROJECT_COPYRIGHT_NOTICE = '';
+export const PROJECT_COPYRIGHT_NOTICE = 'Copyright © 2026 · 作者：MoYan';
 export const PROJECT_REPOSITORY_URL = 'https://github.com/MoYan-JY/Aurune';
 
 export const OPEN_SOURCE_COMPLIANCE_SUMMARY =

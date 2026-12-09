@@ -173,7 +173,7 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套�
 | 旗舰音效 | 听感定位 | 核心声学架构 | 客观指标 |
 | --- | --- | --- | --- |
 | **Aurune 穹顶全景** | 7.1.4 环绕包裹 | 14ms 零梳状扩散穹顶 BRIR + Mid 人声前景锁中 / Side 伴奏宽声场 | Side `+4.14 dB` · Sub 单声道 `+1.000` · TP `-1.50 dBTP` |
-| **Aurune 监听参考** | 工作室参考干声 | 零混响染色的工作室参考曲线标定 + 压缩高频谐波重建 + ISO 226 等响度 | ΔLU `0.011` · Corr `+0.71` · TP `-1.49 dBTP` |
+| **Aurune 监听参考** | 录音棚参考干声 | 零混响染色的专业监听参考曲线标定 + 压缩高频谐波重建 + ISO 226 等响度 | ΔLU `0.011` · Corr `+0.71` · TP `-1.49 dBTP` |
 | **Aurune 巨场影院 X** | 强瞬态影院冲击 | Sub + Mid 双频段瞬态重击 + 11ms 5.1 外部化早反射 | 强瞬态起音 · Side `+4.04 dB` · TP `-1.27 dBTP` |
 | **Aurune 脉冲母带** | 澎湃低音 + 通透解析 | 次低音基频谐波激励 + 甲类偶次胆机染色 + 高频空气感 + 自定义卷积 | 强低频下潜 + 空气解析 · TP `-1.44 dBTP` |
 | **Aurune 极夜监听** | 深夜暖调久听不累 | 精密 BS2B 双耳交叉馈送 + 高频疲劳带柔化 + 低音量等响度 | Side `-4.22 dB` · Corr `+0.88` · TP `-1.53 dBTP` |
@@ -382,7 +382,7 @@ python scripts/train-vocal-net.py
 
 ## ⚖️ 八、开源许可协议与合规声明
 
-本项目依据 **[GNU General Public License v3.0 (GPL-3.0-only)](./LICENSE)** 开源发布。
+本项目依据 **[GNU General Public License v3.0 (GPL-3.0-only)](./LICENSE)** 开源发布（Copyright © 2026 · 作者：**MoYan**）。
 
 - **Copyleft 条款**：您可以依据 GPL-3.0 协议自由使用、学习、修改与再分发本项目；任何修改或衍生分发均须保留本协议、标注修改说明，并以相同的 **GPL-3.0** 协议公开对应源代码（详阅 [NOTICE](./NOTICE)）。
 - **第三方依赖许可**：全部运行时第三方依赖（MIT / Apache-2.0 / ISC 等 GPL-3.0 兼容协议）的完整许可原文汇总于 **[THIRD-PARTY-LICENSES.txt](./THIRD-PARTY-LICENSES.txt)** 并随安装包分发；`Aurune-Mod-SDK` 采用宽松 **MIT** 协议，方便社区开发者自由编写与分发自己的 Mod。
@@ -392,5 +392,5 @@ python scripts/train-vocal-net.py
 ---
 
 <div align="center">
-  <sub>欢迎开发者基于 <b>Aurune-Mod-SDK</b> 共建插件生态，如果 <b>Aurune</b> 帮到了你，欢迎点亮右上角的 ⭐ <b>Star</b>！</sub>
+  <sub>Copyright © 2026 · 作者：<b>MoYan</b> · GPL-3.0-only<br />欢迎开发者基于 <b>Aurune-Mod-SDK</b> 共建插件生态，如果 <b>Aurune</b> 帮到了你，欢迎点亮右上角的 ⭐ <b>Star</b>！</sub>
 </div>
