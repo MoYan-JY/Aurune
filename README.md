@@ -7,7 +7,7 @@
 
 [![Latest Release](https://img.shields.io/github/v/release/MoYan-JY/Aurune?include_prereleases&label=Latest%20Release&color=e6c37a&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.2.0-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.1.0-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.2.0-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
 [![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.2.0-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
 [![Stages](https://img.shields.io/badge/Stages-61%20Presets%20%2B%2029%C3%978%20Mix-ec4899?style=flat-square)](#-二沉浸式电影舞台与-true-sync-逐字引擎)
 [![Mod SDK v2](https://img.shields.io/badge/Mod%20Framework-v2.0%20SDK-7c3aed?style=flat-square)](./Aurune-Mod-SDK/README.md)
@@ -201,7 +201,7 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套�
 | 平台 | 当前版本 | 技术栈 | 专属原生能力 |
 | --- | --- | --- | --- |
 | **Windows 10/11 (x64)** | **`Beta v3.2.0`** | Electron 45 + React 19 + SQLite WAL + `koffi` FFI | 64-bit Worklet AAE-2.1、True-Sync 免 CORS 声学对齐、AuruneVocalNet-v2 AI 分轨、原生动态歌词桌面壁纸（全屏游戏自动归零 GPU）、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选 mpv WASAPI Hi-Fi、全 6 类 Mod 沙箱、文件级差异热更新 |
-| **Android (arm64-v8a)** | **`Beta v2.1.0`** | Capacitor 8 + Kotlin 原生插件 + 原生 C++ WebAudio | 原生 C++ 硬件加速声学链、True-Sync 逐字同步、61 套一体舞台 + 29×8 双层混搭、33 款歌词字体、横屏自动隐藏 UI 沉浸模式、竖屏防超屏自适应、系统媒体通知与悬浮歌词、隐私同意门禁、常量时间本地媒体流鉴权、`direct`（全 6 类 Mod + 增量 WebPatch）与 `store`（商店合规纯声明式 Mod）双渠道 |
+| **Android (arm64-v8a)** | **`Beta v2.2.0`** | Capacitor 8 + Kotlin 原生插件 + 原生 C++ WebAudio | 原生 C++ 硬件加速声学链、True-Sync 逐字同步、61 套一体舞台 + 29×8 双层混搭、33 款歌词字体、横屏自动隐藏 UI 沉浸模式、竖屏防超屏自适应、系统媒体通知与悬浮歌词、隐私同意门禁、常量时间本地媒体流鉴权、`direct`（全 6 类 Mod + 增量 WebPatch）与 `store`（商店合规纯声明式 Mod）双渠道 |
 | **Web / PWA** | **`Beta v3.2.0`** | React 19 + IndexedDB + WebAudio + PWA | **[GitHub Pages 在线直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-2.1、61 套一体舞台 + 29×8 双层混搭与全 6 类 Mod 沙箱导入 |
 
 <table>
@@ -272,8 +272,8 @@ node bin/aurune-mod.mjs pack ./my-first-widget -o ./my-first-widget.aurunemod
 | **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.2.0.exe` | 126.75 MB · 白名单安全卸载，支持应用内文件级差异热更新（`app-patch`） |
 | **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.2.0-Windows-Portable.zip` | 158.34 MB · 解压即用，目录可写时支持应用内差异热更新 |
 | **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.2.0-Portable.exe` | 115.78 MB · 单文件随身携带，支持应用内全量原子升级 |
-| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.1.0-direct-arm64-v8a.apk` | 9.61 MB · 完整支持全 6 类沙箱 Mod 与应用内增量 WebPatch 热更新 |
-| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.1.0-store-arm64-v8a.apk` | 9.61 MB · 编译期剔除 APK 自安装权限，收敛为纯声明式 Mod |
+| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.2.0-direct-arm64-v8a.apk` | 15.09 MB · 完整支持全 6 类沙箱 Mod 与应用内增量 WebPatch 热更新 |
+| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.2.0-store-arm64-v8a.apk` | 15.08 MB · 编译期剔除 APK 自安装权限，收敛为纯声明式 Mod |
 
 > **零信任更新保障**：所有平台的更新清单均须通过客户端内置 **Ed25519 公钥** 验签（正式打包态禁止环境变量覆写公钥），所有下载包执行全文件流式 **SHA-256** 校验，且严格遵循四端独立发版机制。
 
