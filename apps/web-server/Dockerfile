@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-only
-# Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+# Copyright (C) 2026 MoYan
 # Optional Self-Hosted Companion Gateway + Static Web Edition Image
 
 FROM node:22-alpine AS builder

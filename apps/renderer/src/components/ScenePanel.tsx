@@ -4087,7 +4087,7 @@ export const ScenePanel: React.FC = () => {
                     </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-                    版权归属：Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only
+                    版权归属：Copyright © 2026 · 作者：MoYan · GPL-3.0-only
                   </div>
 
                   {/* Official Public Release Channel */}
@@ -4325,7 +4325,7 @@ export const ScenePanel: React.FC = () => {
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>Ed25519 验签 · 支持增量热更</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
-                    版权归属：Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
+                    版权归属：Copyright © 2026 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
                   </div>
 
                   {updaterState?.status === 'available' && updaterState.availableRelease && (
@@ -4481,7 +4481,7 @@ export const ScenePanel: React.FC = () => {
                     <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>IndexedDB 本地持久化</span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
-                    版权归属：Copyright © 2026 青岛萬视工坊传媒工作室 · 作者：MoYan · GPL-3.0-only。本地曲库、个人资料与视觉调参均仅存于您的浏览器本地 IndexedDB，绝不上传第三方服务器。
+                    版权归属：Copyright © 2026 · 作者：MoYan · GPL-3.0-only。本地曲库、个人资料与视觉调参均仅存于您的浏览器本地 IndexedDB，绝不上传第三方服务器。
                   </div>
 
                   <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>

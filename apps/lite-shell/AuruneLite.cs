@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Copyright (C) 2026 青岛萬视工坊传媒工作室 · 作者：MoYan
+// Copyright (C) 2026 MoYan
 // Aurune Lite: Ultra-Compact Single-HTML + Minimal SHA-256 Atomic Updater Windows Shell
 
 using System;

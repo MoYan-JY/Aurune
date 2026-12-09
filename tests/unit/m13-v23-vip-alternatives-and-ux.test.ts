@@ -827,8 +827,10 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(panelSrc2).toContain('playerbar-width-slider');
     expect(panelSrc2).toContain('stream-quality-');
     expect(panelSrc2).not.toContain('如动态歌词 PV 导出、跨源试听检索等');
-    expect(fs.readFileSync(path.join(repoRoot, 'NOTICE'), 'utf8')).not.toContain('青岛萬视工坊');
-    expect(fs.readFileSync(path.join(repoRoot, 'DISCLAIMER.md'), 'utf8')).not.toContain('青岛萬视工坊');
+    const removedStudioTag = '\u9752\u5c9b\u842c\u89c6\u5de5\u574a';
+    expect(fs.readFileSync(path.join(repoRoot, 'NOTICE'), 'utf8')).not.toContain(removedStudioTag);
+    expect(fs.readFileSync(path.join(repoRoot, 'DISCLAIMER.md'), 'utf8')).not.toContain(removedStudioTag);
+    expect(panelSrc2).not.toContain(removedStudioTag);
   });
 
   it('STFT SpectralStemSeparatorKernel delivers deep KTV vocal cancellation (>=18dB), crisp Pure Vocal isolation (>=18dB accompaniment rejection), and unity pass-through', () => {
