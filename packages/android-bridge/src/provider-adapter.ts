@@ -108,24 +108,26 @@ export function createAndroidCredentialVault(netVault: AuruneNetVaultPlugin): Cr
 export class AndroidProviderLibraryStore implements ProviderLibraryStore {
   private readonly db: WebDatabase;
   private readonly epochs = new Map<ProviderId, number>();
-  private readonly pendingWrites = new Set<Promise<unknown>>();
+  private writeChain: Promise<void> = Promise.resolve();
+  private pendingCount = 0;
 
   constructor(db: WebDatabase) {
     this.db = db;
   }
 
-  private trackWrite(p: Promise<unknown>): void {
-    const tracked = p.catch(() => undefined);
-    this.pendingWrites.add(tracked);
-    void tracked.finally(() => {
-      this.pendingWrites.delete(tracked);
-    });
+  private enqueueWrite(fn: () => Promise<unknown>): void {
+    this.pendingCount += 1;
+    this.writeChain = this.writeChain
+      .then(() => fn())
+      .catch(() => undefined)
+      .then(() => {
+        this.pendingCount = Math.max(0, this.pendingCount - 1);
+      });
   }
 
   public async flush(): Promise<void> {
-    while (this.pendingWrites.size > 0) {
-      const batch = Array.from(this.pendingWrites);
-      await Promise.all(batch);
+    while (this.pendingCount > 0) {
+      await this.writeChain;
     }
   }
 
@@ -136,7 +138,7 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
   public bumpAccountEpoch(provider: ProviderId): number {
     const next = (this.epochs.get(provider) ?? 0) + 1;
     this.epochs.set(provider, next);
-    this.trackWrite(this.db.setKv(`provider_epoch:${provider}`, next));
+    this.enqueueWrite(() => this.db.setKv(`provider_epoch:${provider}`, next));
     return next;
   }
 
@@ -158,17 +160,21 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
     return { tracks: list, total: list.length };
   }
 
-  public upsertTrack(raw: Omit<Track, 'addedAt' | 'dedupeKey'>): Track {
+  public upsertTrack(
+    raw: Omit<Track, 'addedAt' | 'dedupeKey'>,
+    options?: { inLibrary?: boolean }
+  ): Track {
+    const isLibraryInsert = options?.inLibrary !== false;
     const existing = this.db.getTrackByIdSync(raw.trackId);
     const full: Track = {
       ...raw,
       isFavorite: existing?.isFavorite ?? raw.isFavorite ?? false,
       addedAt: existing?.addedAt ?? new Date().toISOString(),
-      deletedAt: existing?.deletedAt ?? raw.deletedAt ?? null,
+      deletedAt: existing?.deletedAt ?? (isLibraryInsert ? raw.deletedAt ?? null : null),
       dedupeKey: buildDedupeKey(raw.title, raw.artist, raw.durationMs),
     };
-    const saved = this.db.upsertTrackSync(full);
-    this.trackWrite(this.db.upsertTrack(saved));
+    const saved = this.db.upsertTrackSync(full, options);
+    this.enqueueWrite(() => this.db.upsertTrack(saved, options));
     return saved;
   }
 
@@ -202,7 +208,7 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
       updatedAt: now,
       deletedAt: tombstoneAt ?? null,
     };
-    this.trackWrite(
+    this.enqueueWrite(() =>
       this.db.createPlaylist(pl.name, pl.coverOverride ?? null, {
         playlistId: pl.playlistId,
         kind: pl.kind,
@@ -216,14 +222,14 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
   }
 
   public replacePlaylistTracks(playlistId: string, trackIds: string[]): void {
-    this.trackWrite(this.db.replacePlaylistTracks(playlistId, trackIds));
+    this.enqueueWrite(() => this.db.replacePlaylistTracks(playlistId, trackIds));
   }
 
   public pruneRemovedProviderPlaylists(
     provider: ProviderId,
     activePlaylistIds: readonly string[]
   ): { removedPlaylists: number; removedOrphanTracks: number } {
-    this.trackWrite(this.db.pruneRemovedProviderPlaylists(provider, activePlaylistIds));
+    this.enqueueWrite(() => this.db.pruneRemovedProviderPlaylists(provider, activePlaylistIds));
     return { removedPlaylists: 0, removedOrphanTracks: 0 };
   }
 
@@ -234,7 +240,7 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
   } {
     const accountEpoch = this.bumpAccountEpoch(provider);
     const matchingTracks = this.db.getAllTracksSync().filter((t) => t.source === provider).length;
-    this.trackWrite(this.db.purgeTracksBySource(provider));
+    this.enqueueWrite(() => this.db.purgeTracksBySource(provider));
     return {
       accountEpoch,
       purgedPlaylists: 0,

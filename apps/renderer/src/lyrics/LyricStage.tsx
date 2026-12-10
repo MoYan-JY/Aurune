@@ -123,6 +123,23 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const domLyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const toolsActive = Boolean(visual.adaptiveCoverAccent || loopA !== null || trackLyricOffsetMs !== 0);
 
+  // Android Hardware Back hook for portaled Stage toolbar popovers
+  useEffect(() => {
+    const win = window as unknown as { __auruneCloseStagePopovers?: () => boolean };
+    win.__auruneCloseStagePopovers = () => {
+      if (presetMenuOpen || importMenuOpen || toolsMenuOpen) {
+        setPresetMenuOpen(false);
+        setImportMenuOpen(false);
+        setToolsMenuOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__auruneCloseStagePopovers;
+    };
+  }, [presetMenuOpen, importMenuOpen, toolsMenuOpen]);
+
   // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
   const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);
   const interactionMode: SpatialInteractionMode = visual.interactionMode || 'split';

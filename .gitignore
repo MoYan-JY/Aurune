@@ -24,5 +24,7 @@ apps/android/android/capacitor-cordova-android-plugins/build/
 apps/android/android/local.properties
 tools/aurune-acoustic-trainer/dataset_cache/
 tools/aurune-acoustic-trainer/__pycache__/
+**/__pycache__/
+*.pyc
 .DS_Store
 Thumbs.db

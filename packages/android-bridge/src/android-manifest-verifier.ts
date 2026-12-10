@@ -17,6 +17,7 @@ export const AURUNE_UNIFIED_ED25519_PUBLIC_KEY_PEM = [
 ].join('\n');
 
 const SAFE_APK_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk$/i;
+const SAFE_ZIP_FILENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.zip$/i;
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
 
 function decodeBase64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
@@ -91,10 +92,25 @@ export function isSafeApkFileName(fileName: string): boolean {
   return SAFE_APK_FILENAME_RE.test(s) && !s.includes('..') && !s.includes('/') && !s.includes('\\');
 }
 
+export function isSafeZipFileName(fileName: string): boolean {
+  const s = (fileName || '').trim();
+  return SAFE_ZIP_FILENAME_RE.test(s) && !s.includes('..') && !s.includes('/') && !s.includes('\\');
+}
+
+export interface ParsedAndroidWebPatch {
+  fileName: string;
+  size: number;
+  sha256: string;
+  nativeMinVersionCode: number;
+  fileCount: number;
+  urls: string[];
+}
+
 export interface ParsedAndroidStableRelease {
   ok: boolean;
   release?: AndroidUpdateChannelRelease;
   artifact?: AndroidUpdateArtifact;
+  webPatch?: ParsedAndroidWebPatch | null;
   error?: string;
 }
 
@@ -145,17 +161,41 @@ export function parseAndroidManifestForwardCompat(
   if (!isValidSha256Hex(art.sha256)) {
     return { ok: false, error: 'APK SHA-256 摘要格式非法' };
   }
-  const allowLoopback = options?.allowLoopbackHttp ?? true;
+  const allowLoopback = options?.allowLoopbackHttp ?? false;
   if (!Array.isArray(art.urls) || art.urls.length === 0 || !art.urls.every((u) => isAllowedAndroidUpdateUrl(u, allowLoopback))) {
     return { ok: false, error: 'APK 下载地址未通过 HTTPS 安全白名单校验' };
   }
 
-  return { ok: true, release: stable, artifact: art };
+  // Optional forward-compatible incremental webPatch
+  let webPatch: ParsedAndroidWebPatch | null = null;
+  const rawPatch = (stable as unknown as { webPatch?: Record<string, unknown> }).webPatch;
+  if (rawPatch && typeof rawPatch === 'object') {
+    const pName = String(rawPatch.fileName || '').trim();
+    const pSize = Number(rawPatch.size || 0);
+    const pSha = String(rawPatch.sha256 || '').trim().toLowerCase();
+    const pMinNative = Number(rawPatch.nativeMinVersionCode ?? stable.versionCode);
+    const pFileCount = Math.max(0, Number(rawPatch.fileCount || 0));
+    const pUrls = Array.isArray(rawPatch.urls)
+      ? rawPatch.urls.map((u) => String(u || '').trim()).filter((u) => isAllowedAndroidUpdateUrl(u, allowLoopback))
+      : [];
+    if (isSafeZipFileName(pName) && pSize > 0 && isValidSha256Hex(pSha) && pUrls.length > 0) {
+      webPatch = {
+        fileName: pName,
+        size: pSize,
+        sha256: pSha,
+        nativeMinVersionCode: Number.isFinite(pMinNative) ? pMinNative : stable.versionCode,
+        fileCount: Number.isFinite(pFileCount) ? pFileCount : 0,
+        urls: pUrls,
+      };
+    }
+  }
+
+  return { ok: true, release: stable, artifact: art, webPatch };
 }
 
 export interface AndroidUpdateActionDecision {
   hasUpdate: boolean;
-  action: 'none' | 'download_and_fileprovider_install' | 'open_store_page';
+  action: 'none' | 'delta_patch' | 'download_and_fileprovider_install' | 'open_store_page';
   targetUrl?: string;
   fileName?: string;
   sha256?: string;
@@ -167,13 +207,15 @@ export interface AndroidUpdateActionDecision {
 }
 
 /**
- * Decides update action strictly separating `direct` (APK + FileProvider) and `store` (redirect only) flavors.
+ * Decides update action strictly separating `direct` (delta_patch or APK + FileProvider) and `store` (redirect only) flavors.
  */
 export function resolveAndroidUpdateDecision(params: {
   flavor: 'direct' | 'store';
   currentVersionCode: number;
+  currentNativeVersionCode?: number;
   release: AndroidUpdateChannelRelease;
   artifact: AndroidUpdateArtifact;
+  webPatch?: ParsedAndroidWebPatch | null;
 }): AndroidUpdateActionDecision {
   if (params.release.versionCode <= params.currentVersionCode) {
     return { hasUpdate: false, action: 'none' };
@@ -189,6 +231,22 @@ export function resolveAndroidUpdateDecision(params: {
       hasUpdate: true,
       action: 'open_store_page',
       targetUrl: storeUrl,
+      version: params.release.version,
+      displayVersion: params.release.displayVersion,
+      highlights: params.release.highlights ?? [],
+      forceUpdate: Boolean(params.release.forceUpdate),
+    };
+  }
+
+  const nativeCode = params.currentNativeVersionCode ?? params.currentVersionCode;
+  if (params.webPatch && nativeCode >= params.webPatch.nativeMinVersionCode) {
+    return {
+      hasUpdate: true,
+      action: 'delta_patch',
+      targetUrl: params.webPatch.urls[0],
+      fileName: params.webPatch.fileName,
+      sha256: params.webPatch.sha256,
+      size: params.webPatch.size,
       version: params.release.version,
       displayVersion: params.release.displayVersion,
       highlights: params.release.highlights ?? [],

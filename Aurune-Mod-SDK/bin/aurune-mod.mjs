@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: MIT
 
 /**
- * Aurune Mod Framework v2 — Zero-Dependency Developer CLI
+ * Aurune Mod Framework v2.1 — Zero-Dependency Developer CLI
  * Usage:
- *   node bin/aurune-mod.mjs init <mod-id> [--category ui_extension] [--dir ./my-mod]
- *   node bin/aurune-mod.mjs validate <mod-dir-or-file>
+ *   node bin/aurune-mod.mjs init <mod-id> [--category ui_extension] [--with-companion] [--dir ./my-mod]
+ *   node bin/aurune-mod.mjs validate <mod-dir-or-file-or-aurunemod>
  *   node bin/aurune-mod.mjs pack <mod-dir> [-o ./dist/my-mod.aurunemod]
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -51,6 +52,8 @@ function buildStandaloneTools() {
   const writeU32 = (b, o, v) => {
     b[o] = v & 0xff; b[o + 1] = (v >>> 8) & 0xff; b[o + 2] = (v >>> 16) & 0xff; b[o + 3] = (v >>> 24) & 0xff;
   };
+  const readU16 = (b, o) => b[o] | (b[o + 1] << 8);
+  const readU32 = (b, o) => (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
 
   function validateAuruneModManifest(raw) {
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { valid: false, error: 'manifest 必须是 JSON 对象' };
@@ -94,17 +97,64 @@ function buildStandaloneTools() {
     return out;
   }
 
-  return { validateAuruneModManifest, buildAuruneModArchive, parseAuruneModArchive: null };
+  function parseAuruneModArchive(bytes) {
+    const dec = new TextDecoder();
+    let eocdPos = -1;
+    for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+      if (readU32(bytes, i) === 0x06054b50) { eocdPos = i; break; }
+    }
+    if (eocdPos < 0) throw new Error('无效的 .aurunemod ZIP 压缩包');
+    const total = readU16(bytes, eocdPos + 10);
+    const cdOff = readU32(bytes, eocdPos + 16);
+    const files = {};
+    let pos = cdOff;
+    let totalUncomp = 0;
+    for (let i = 0; i < total; i++) {
+      if (readU32(bytes, pos) !== 0x02014b50) throw new Error('中央目录损坏');
+      const method = readU16(bytes, pos + 10);
+      const compSize = readU32(bytes, pos + 20);
+      const uncompSize = readU32(bytes, pos + 24);
+      const nameLen = readU16(bytes, pos + 28);
+      const extraLen = readU16(bytes, pos + 30);
+      const commentLen = readU16(bytes, pos + 32);
+      const localOff = readU32(bytes, pos + 42);
+      const name = dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+      pos += 46 + nameLen + extraLen + commentLen;
+      if (name.endsWith('/')) continue;
+      if (Object.prototype.hasOwnProperty.call(files, name)) throw new Error(`重复文件路径: ${name}`);
+      const lhNameLen = readU16(bytes, localOff + 26);
+      const lhExtraLen = readU16(bytes, localOff + 28);
+      const dataStart = localOff + 30 + lhNameLen + lhExtraLen;
+      const raw = bytes.subarray(dataStart, dataStart + compSize);
+      const content = method === 0 ? raw : method === 8 ? new Uint8Array(zlib.inflateRawSync(raw)) : (() => { throw new Error('不支持的压缩方式'); })();
+      if (content.byteLength !== uncompSize) throw new Error(`解压大小不一致: ${name}`);
+      totalUncomp += content.byteLength;
+      if (totalUncomp > 4 * 1024 * 1024) throw new Error('压缩包解压总大小超过 4 MB 上限');
+      files[name] = content;
+    }
+    if (!files['manifest.json']) throw new Error('压缩包缺少 manifest.json');
+    const manifestRaw = JSON.parse(dec.decode(files['manifest.json']));
+    return { manifestRaw, files };
+  }
+
+  return { validateAuruneModManifest, buildAuruneModArchive, parseAuruneModArchive };
 }
+
+const FORBIDDEN_PACK_EXTS = new Set([
+  '.exe', '.dll', '.bat', '.cmd', '.sh', '.ps1', '.msi', '.so', '.dylib', '.com', '.vbs',
+]);
 
 function collectFilesRecursively(baseDir, rel = '', acc = {}) {
   for (const entry of fs.readdirSync(path.join(baseDir, rel), { withFileTypes: true })) {
+    const lower = entry.name.toLowerCase();
+    const ext = path.extname(lower);
     if (
       entry.name.startsWith('.') ||
       entry.name === 'node_modules' ||
       entry.name === '__pycache__' ||
-      entry.name.endsWith('.pyc') ||
-      entry.name.endsWith('.aurunemod')
+      lower.endsWith('.pyc') ||
+      lower.endsWith('.aurunemod') ||
+      FORBIDDEN_PACK_EXTS.has(ext)
     )
       continue;
     const nextRel = rel ? `${rel}/${entry.name}` : entry.name;
@@ -123,32 +173,122 @@ async function cmdInit(args) {
     throw new Error('请提供合法的 Mod ID（2-40位小写字母/数字/连字符），例如：aurune-mod init my-cool-widget');
   }
   const catIdx = args.indexOf('--category');
-  const category = catIdx >= 0 && args[catIdx + 1] ? args[catIdx + 1] : 'ui_extension';
+  const withCompanion = args.includes('--with-companion');
+  const category = catIdx >= 0 && args[catIdx + 1]
+    ? args[catIdx + 1]
+    : withCompanion
+      ? 'source_provider'
+      : 'ui_extension';
   const dirIdx = args.indexOf('--dir');
   const targetDir = path.resolve(dirIdx >= 0 && args[dirIdx + 1] ? args[dirIdx + 1] : id);
 
   fs.mkdirSync(targetDir, { recursive: true });
   const manifest = {
     schemaVersion: 2,
-    apiVersion: '2.0',
+    apiVersion: '2.1',
     id,
     name: `Aurune Mod · ${id}`,
     version: '1.0.0',
     author: 'Community Developer',
-    description: '基于 Aurune Mod Framework v2 构建的自定义扩展插件',
+    description: withCompanion
+      ? '基于 Aurune Mod Framework v2.1 与本地 Python 伴生服务构建的扩展插件'
+      : '基于 Aurune Mod Framework v2.1 构建的自定义扩展插件',
     license: 'MIT',
-    badgeText: 'MOD',
-    categories: [category],
-    permissions: ['player:read', 'ui:render', 'ui:toast', 'storage:kv'],
+    badgeText: withCompanion ? '伴生服务' : 'MOD',
+    categories: withCompanion ? [category, 'ui_extension'] : [category],
+    permissions: withCompanion
+      ? ['player:read', 'ui:render', 'ui:toast', 'storage:kv', 'net:loopback']
+      : ['player:read', 'ui:render', 'ui:toast', 'storage:kv'],
+    ...(withCompanion
+      ? {
+          localBridgePorts: [28430, 28431],
+          companionBridge: {
+            runtime: 'python',
+            script: 'bridge/bridge.py',
+            port: 28430,
+            healthPath: '/api/health',
+            pipPackages: [],
+            autoInstallDeps: false,
+            displayName: `${id} 本地伴生服务`,
+          },
+        }
+      : {}),
     entry: 'entry.js',
     slots: [
-      { slot: 'home.widget', id: `${id}-card`, title: `Mod · ${id}`, icon: 'sparkles' }
+      {
+        slot: withCompanion ? 'nav.page' : 'home.widget',
+        id: `${id}-card`,
+        title: `Mod · ${id}`,
+        icon: withCompanion ? 'radio' : 'sparkles',
+      },
     ],
     settingsSchema: [
-      { key: 'showTrackHint', label: '显示当前曲目提示', type: 'boolean', defaultValue: true }
-    ]
+      { key: 'showTrackHint', label: '显示当前曲目提示', type: 'boolean', defaultValue: true },
+    ],
   };
-  const entryJs = `import { defineAuruneMod, ui } from '@aurune/mod-sdk';
+
+  const entryJs = withCompanion
+    ? `import { defineAuruneMod, ui } from '@aurune/mod-sdk';
+
+let activePort = 28430;
+let bridgeOnline = false;
+let hostPlatform = 'desktop';
+
+async function checkHealth(ctx) {
+  try {
+    const resp = await ctx.net.fetch('http://127.0.0.1:' + activePort + '/api/health', { timeoutMs: 3000 });
+    bridgeOnline = Boolean(resp.ok);
+  } catch {
+    bridgeOnline = false;
+  }
+}
+
+async function render(ctx) {
+  const hint =
+    hostPlatform === 'desktop'
+      ? '桌面端启用 Mod 后由 Aurune 自动托管启动/停止'
+      : 'Web / 移动端请在本机运行 python bridge/bridge.py --port ' + activePort;
+  await ctx.ui.updateSlot(
+    'nav.page',
+    ui.card(
+      {
+        title: ctx.manifest.name,
+        subtitle: '127.0.0.1:' + activePort + ' · ' + hint,
+        badge: bridgeOnline ? '伴生在线' : '等待启动',
+      },
+      [
+        ui.row([
+          ui.badge(bridgeOnline ? '健康检查通过' : '未连接', bridgeOnline ? 'success' : 'warn'),
+          ui.button('重新检测', 'check', { variant: 'gold', icon: 'refresh', size: 'sm' }),
+        ]),
+      ]
+    ),
+    ctx.manifest.name
+  );
+}
+
+export default defineAuruneMod({
+  async onActivate(ctx) {
+    const info = await ctx.host.getInfo();
+    hostPlatform = info.platform || 'desktop';
+    ctx.events.on('companion:status', async (st) => {
+      if (st && Number.isInteger(st.port)) activePort = st.port;
+      bridgeOnline = Boolean(st && st.state === 'running');
+      await render(ctx);
+    });
+    await render(ctx);
+    void checkHealth(ctx).then(() => render(ctx));
+  },
+  async onAction(ctx, { actionId }) {
+    if (actionId === 'check') {
+      await checkHealth(ctx);
+      await ctx.ui.toast(bridgeOnline ? '伴生服务在线' : '伴生服务未响应', bridgeOnline ? 'success' : 'warn');
+      await render(ctx);
+    }
+  },
+});
+`
+    : `import { defineAuruneMod, ui } from '@aurune/mod-sdk';
 
 export default defineAuruneMod({
   async onActivate(ctx) {
@@ -188,9 +328,51 @@ async function render(ctx, clicks, track) {
   );
 }
 `;
+
   fs.writeFileSync(path.join(targetDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
   fs.writeFileSync(path.join(targetDir, 'entry.js'), entryJs, 'utf8');
-  console.log(`[aurune-mod] Initialized template at: ${targetDir}`);
+
+  if (withCompanion) {
+    const bridgeDir = path.join(targetDir, 'bridge');
+    fs.mkdirSync(bridgeDir, { recursive: true });
+    const bridgePy = `#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+import argparse
+import json
+import os
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.startswith("/api/health"):
+            payload = json.dumps({"ok": True, "modId": os.environ.get("AURUNE_MOD_ID", "${id}")}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+            return
+        self.send_response(404)
+        self.end_headers()
+
+    def log_message(self, format, *args):
+        return
+
+def main():
+    default_port = int(os.environ.get("AURUNE_BRIDGE_PORT", "28430"))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=default_port)
+    args = parser.parse_args()
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
+    server.serve_forever()
+
+if __name__ == "__main__":
+    main()
+`;
+    fs.writeFileSync(path.join(bridgeDir, 'bridge.py'), bridgePy, 'utf8');
+  }
+
+  console.log(`[aurune-mod] Initialized ${withCompanion ? 'companion ' : ''}template at: ${targetDir}`);
 }
 
 async function cmdValidate(targetPath, tools) {
@@ -200,11 +382,28 @@ async function cmdValidate(targetPath, tools) {
 
   let manifestRaw;
   let baseDir = null;
+  let archiveFiles = null;
+
   if (stat.isDirectory()) {
     baseDir = abs;
     const mPath = path.join(abs, 'manifest.json');
     if (!fs.existsSync(mPath)) throw new Error(`目录缺少 manifest.json: ${abs}`);
     manifestRaw = JSON.parse(fs.readFileSync(mPath, 'utf8'));
+  } else if (abs.toLowerCase().endsWith('.aurunemod') || abs.toLowerCase().endsWith('.zip')) {
+    if (!tools.parseAuruneModArchive) {
+      throw new Error('当前环境不支持直接解析 .aurunemod 压缩包');
+    }
+    const rawBytes = new Uint8Array(fs.readFileSync(abs));
+    const parsed = await tools.parseAuruneModArchive(rawBytes);
+    if (!parsed || parsed.ok === false || !parsed.files) {
+      throw new Error(`解析 .aurunemod 失败: ${parsed?.error || '未知错误'}`);
+    }
+    const manifestBytes = parsed.files['manifest.json'];
+    if (!manifestBytes) {
+      throw new Error('压缩包缺少 manifest.json');
+    }
+    manifestRaw = JSON.parse(new TextDecoder().decode(manifestBytes));
+    archiveFiles = parsed.files;
   } else {
     manifestRaw = JSON.parse(fs.readFileSync(abs, 'utf8'));
   }
@@ -213,16 +412,38 @@ async function cmdValidate(targetPath, tools) {
   if (!res.valid || !res.manifest) {
     throw new Error(`校验未通过: ${res.error}`);
   }
-  if (baseDir && res.manifest.entry) {
-    const entryPath = path.join(baseDir, res.manifest.entry);
-    if (!fs.existsSync(entryPath)) {
-      throw new Error(`找不到 manifest.entry 声明的脚本文件: ${entryPath}`);
+
+  const checkRelFile = (relPath, label, maxBytes) => {
+    const cleanRel = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (baseDir) {
+      const full = path.join(baseDir, cleanRel);
+      if (!fs.existsSync(full)) {
+        throw new Error(`找不到 ${label} 声明的文件: ${full}`);
+      }
+      const size = fs.statSync(full).size;
+      if (maxBytes && size > maxBytes) {
+        throw new Error(`${label} 文件超过 ${Math.round(maxBytes / 1024)} KB 上限 (${size} bytes)`);
+      }
+    } else if (archiveFiles) {
+      const bytes = archiveFiles[cleanRel];
+      if (!bytes) {
+        throw new Error(`压缩包中找不到 ${label} 声明的文件: ${cleanRel}`);
+      }
+      if (maxBytes && bytes.byteLength > maxBytes) {
+        throw new Error(`${label} 文件超过 ${Math.round(maxBytes / 1024)} KB 上限 (${bytes.byteLength} bytes)`);
+      }
     }
-    const size = fs.statSync(entryPath).size;
-    if (size > 512 * 1024) throw new Error(`脚本文件超过 512 KB 上限 (${size} bytes)`);
+  };
+
+  if (res.manifest.entry) {
+    checkRelFile(res.manifest.entry, 'manifest.entry', 512 * 1024);
   }
+  if (res.manifest.companionBridge && res.manifest.companionBridge.script) {
+    checkRelFile(res.manifest.companionBridge.script, 'companionBridge.script', 1024 * 1024);
+  }
+
   console.log(
-    `[aurune-mod] VALID (${res.manifest.schemaVersion === 2 ? 'v2' : 'v1'}): ${res.manifest.id} · ${res.manifest.name} v${res.manifest.version}`
+    `[aurune-mod] VALID (${res.manifest.schemaVersion === 2 ? `v${res.manifest.apiVersion || '2.0'}` : 'v1'}): ${res.manifest.id} · ${res.manifest.name} v${res.manifest.version}`
   );
   return res.manifest;
 }
@@ -249,15 +470,15 @@ async function main() {
   if (cmd === 'init') {
     await cmdInit(rest);
   } else if (cmd === 'validate') {
-    if (!rest[0]) throw new Error('用法: aurune-mod validate <dir-or-file>');
+    if (!rest[0]) throw new Error('用法: aurune-mod validate <dir-or-file-or-aurunemod>');
     await cmdValidate(rest[0], tools);
   } else if (cmd === 'pack') {
     if (!rest[0]) throw new Error('用法: aurune-mod pack <dir> [-o <out.aurunemod>]');
     await cmdPack(rest, tools);
   } else {
-    console.log('Aurune Mod Framework v2 CLI');
-    console.log('  init <mod-id> [--category ui_extension] [--dir <path>]');
-    console.log('  validate <mod-dir-or-melomod.json>');
+    console.log('Aurune Mod Framework v2.1 CLI');
+    console.log('  init <mod-id> [--category ui_extension] [--with-companion] [--dir <path>]');
+    console.log('  validate <mod-dir | manifest.json | package.aurunemod>');
     console.log('  pack <mod-dir> [-o <output.aurunemod>]');
   }
 }

@@ -286,6 +286,7 @@ export class LibraryDatabase {
         is_favorite INTEGER NOT NULL DEFAULT 0,
         added_at TEXT NOT NULL,
         deleted_at TEXT,
+        in_library INTEGER NOT NULL DEFAULT 1,
         folder_path TEXT,
         provider_meta TEXT
       );
@@ -433,6 +434,9 @@ export class LibraryDatabase {
     if (!trackCols.includes('deleted_at')) {
       this.db.exec('ALTER TABLE tracks ADD COLUMN deleted_at TEXT');
     }
+    if (!trackCols.includes('in_library')) {
+      this.db.exec('ALTER TABLE tracks ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1');
+    }
     const playlistCols = (
       this.db.prepare('PRAGMA table_info(playlists)').all() as Array<{ name: string }>
     ).map((c) => c.name);
@@ -441,6 +445,7 @@ export class LibraryDatabase {
     }
     this.db.exec(`
       CREATE INDEX IF NOT EXISTS idx_tracks_deleted ON tracks(deleted_at);
+      CREATE INDEX IF NOT EXISTS idx_tracks_in_library ON tracks(in_library);
       CREATE INDEX IF NOT EXISTS idx_playlists_deleted ON playlists(deleted_at);
     `);
   }
@@ -901,20 +906,27 @@ export class LibraryDatabase {
     return map;
   }
 
-  public upsertTrack(track: Omit<Track, 'addedAt' | 'dedupeKey'> & { addedAt?: string; dedupeKey?: string }): Track {
+  public upsertTrack(
+    track: Omit<Track, 'addedAt' | 'dedupeKey'> & { addedAt?: string; dedupeKey?: string },
+    options?: { inLibrary?: boolean }
+  ): Track {
     const now = track.addedAt ?? new Date().toISOString();
     const dedupeKey = track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs);
     const folderPath = track.filePath ? path.dirname(track.filePath) : track.folderPath ?? null;
-    const tombstoneAt = this.findTombstoneDeletedAt(
-      'track',
-      this.buildTrackTombstoneKeys({
-        trackId: track.trackId,
-        source: track.source,
-        nativeId: track.nativeId,
-        filePath: track.filePath,
-        contentFingerprint: track.contentFingerprint,
-      })
-    );
+    const inLibrary = options?.inLibrary === false ? 0 : 1;
+    const tombstoneAt =
+      inLibrary === 1
+        ? this.findTombstoneDeletedAt(
+            'track',
+            this.buildTrackTombstoneKeys({
+              trackId: track.trackId,
+              source: track.source,
+              nativeId: track.nativeId,
+              filePath: track.filePath,
+              contentFingerprint: track.contentFingerprint,
+            })
+          )
+        : null;
     const resolvedDeletedAt = track.deletedAt ?? tombstoneAt ?? null;
 
     this.db
@@ -923,12 +935,12 @@ export class LibraryDatabase {
           track_id, source, native_id, file_path, content_fingerprint, dedupe_key,
           title, artist, album, disc_number, track_number, duration_ms,
           audio_spec, cover_cache_key, lyric_ref, playability, playability_reason,
-          external_url, is_favorite, added_at, deleted_at, folder_path, provider_meta
+          external_url, is_favorite, added_at, deleted_at, in_library, folder_path, provider_meta
         ) VALUES (
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?, ?,
           ?, ?, ?, ?, ?,
-          ?, ?, ?, ?, ?, ?
+          ?, ?, ?, ?, ?, ?, ?
         )
         ON CONFLICT(track_id) DO UPDATE SET
           file_path = excluded.file_path,
@@ -947,6 +959,7 @@ export class LibraryDatabase {
           playability_reason = excluded.playability_reason,
           external_url = COALESCE(excluded.external_url, tracks.external_url),
           deleted_at = COALESCE(tracks.deleted_at, excluded.deleted_at),
+          in_library = MAX(tracks.in_library, excluded.in_library),
           folder_path = excluded.folder_path,
           provider_meta = COALESCE(excluded.provider_meta, tracks.provider_meta)`
       )
@@ -972,6 +985,7 @@ export class LibraryDatabase {
         track.isFavorite ? 1 : 0,
         now,
         resolvedDeletedAt,
+        inLibrary,
         folderPath,
         track.providerMeta ? JSON.stringify(track.providerMeta) : null
       );
@@ -1012,7 +1026,7 @@ export class LibraryDatabase {
     limit?: number;
     offset?: number;
   }): { tracks: Track[]; total: number } {
-    const clauses: string[] = ['deleted_at IS NULL'];
+    const clauses: string[] = ['deleted_at IS NULL', 'in_library = 1'];
     const args: Array<string | number> = [];
 
     if (filters?.source && filters.source !== 'all') {
@@ -1057,7 +1071,7 @@ export class LibraryDatabase {
 
   public listDeletedTracks(): Track[] {
     const rows = this.db
-      .prepare('SELECT * FROM tracks WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, added_at DESC')
+      .prepare('SELECT * FROM tracks WHERE deleted_at IS NOT NULL AND in_library = 1 ORDER BY deleted_at DESC, added_at DESC')
       .all() as unknown as TrackRow[];
     return rows.map((r) => this.mapTrackRow(r));
   }
@@ -1153,7 +1167,11 @@ export class LibraryDatabase {
     const existing = this.getTrackById(trackId);
     if (!existing) return null;
     const next = existing.isFavorite ? 0 : 1;
-    this.db.prepare('UPDATE tracks SET is_favorite = ? WHERE track_id = ?').run(next, trackId);
+    this.db
+      .prepare(
+        'UPDATE tracks SET is_favorite = ?, in_library = CASE WHEN ? = 1 THEN 1 ELSE in_library END WHERE track_id = ?'
+      )
+      .run(next, next, trackId);
     return this.getTrackById(trackId);
   }
 
@@ -1595,11 +1613,15 @@ export class LibraryDatabase {
   }
 
   public addTracksToPlaylist(playlistId: string, trackIds: string[]): void {
+    const hasPl = this.db.prepare('SELECT 1 FROM playlists WHERE playlist_id = ? LIMIT 1').get(playlistId);
+    if (!hasPl) return;
     const maxRow = this.db
       .prepare('SELECT COALESCE(MAX(position), -1) AS maxPos FROM playlist_items WHERE playlist_id = ?')
       .get(playlistId) as { maxPos: number };
     let pos = Number(maxRow.maxPos ?? -1) + 1;
     const now = new Date().toISOString();
+    const existsTrack = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? LIMIT 1');
+    const promoteLibrary = this.db.prepare('UPDATE tracks SET in_library = 1 WHERE track_id = ?');
     const stmt = this.db.prepare(
       `INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at)
        VALUES (?, ?, ?, ?)`
@@ -1607,6 +1629,8 @@ export class LibraryDatabase {
     this.db.exec('BEGIN');
     try {
       for (const tid of trackIds) {
+        if (!tid || !existsTrack.get(tid)) continue;
+        promoteLibrary.run(tid);
         const res = stmt.run(playlistId, tid, pos, now);
         if (res.changes > 0) pos += 1;
       }
@@ -1619,7 +1643,11 @@ export class LibraryDatabase {
   }
 
   public replacePlaylistTracks(playlistId: string, trackIds: string[]): void {
+    const hasPl = this.db.prepare('SELECT 1 FROM playlists WHERE playlist_id = ? LIMIT 1').get(playlistId);
+    if (!hasPl) return;
     const now = new Date().toISOString();
+    const existsTrack = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? LIMIT 1');
+    const promoteLibrary = this.db.prepare('UPDATE tracks SET in_library = 1 WHERE track_id = ?');
     this.db.exec('BEGIN');
     try {
       this.db.prepare('DELETE FROM playlist_items WHERE playlist_id = ?').run(playlistId);
@@ -1627,7 +1655,12 @@ export class LibraryDatabase {
         `INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at)
          VALUES (?, ?, ?, ?)`
       );
-      trackIds.forEach((tid, idx) => stmt.run(playlistId, tid, idx, now));
+      let pos = 0;
+      for (const tid of trackIds) {
+        if (!tid || !existsTrack.get(tid)) continue;
+        promoteLibrary.run(tid);
+        stmt.run(playlistId, tid, pos++, now);
+      }
       this.db.prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?').run(now, playlistId);
       this.db.exec('COMMIT');
     } catch (err) {
@@ -1691,17 +1724,20 @@ export class LibraryDatabase {
     let startQueueItemId: string | null = null;
     try {
       this.db.prepare('DELETE FROM queue_items').run();
+      const existsStmt = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? LIMIT 1');
       const stmt = this.db.prepare(
         `INSERT INTO queue_items (queue_item_id, track_id, position, origin, ai_proposal_id)
          VALUES (?, ?, ?, ?, NULL)`
       );
-      trackIds.forEach((tid, idx) => {
+      let pos = 0;
+      for (const tid of trackIds) {
+        if (!tid || !existsStmt.get(tid)) continue;
         const qid = `qi_${crypto.randomUUID()}`;
-        stmt.run(qid, tid, idx, origin);
+        stmt.run(qid, tid, pos++, origin);
         if (startTrackId && tid === startTrackId && !startQueueItemId) {
           startQueueItemId = qid;
         }
-      });
+      }
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -1730,12 +1766,15 @@ export class LibraryDatabase {
       insertPos = 0;
     }
 
-    const newEntries = trackIds.map((tid) => ({
-      queueItemId: `qi_${crypto.randomUUID()}`,
-      trackId: tid,
-      origin,
-      aiProposalId,
-    }));
+    const existsStmt = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? LIMIT 1');
+    const newEntries = trackIds
+      .filter((tid) => Boolean(tid && existsStmt.get(tid)))
+      .map((tid) => ({
+        queueItemId: `qi_${crypto.randomUUID()}`,
+        trackId: tid,
+        origin,
+        aiProposalId,
+      }));
 
     const combined = [
       ...existing.slice(0, insertPos).map((e) => ({
@@ -1841,6 +1880,7 @@ export class LibraryDatabase {
   // ---- Acoustic Profiles ----
 
   public upsertAcousticProfile(profile: AcousticProfile): void {
+    if (!this.getTrackById(profile.trackId)) return;
     this.db
       .prepare(
         `INSERT INTO acoustic_profiles (
@@ -2093,6 +2133,15 @@ export class LibraryDatabase {
     const preferredSource =
       patch.preferredSource !== undefined ? patch.preferredSource : (existing?.preferredSource ?? null);
 
+    if (!this.getTrackById(trackId)) {
+      return {
+        trackId,
+        offsetMs: clampedOffset,
+        preferredSource,
+        updatedAt: now,
+      };
+    }
+
     this.db
       .prepare(
         `INSERT INTO track_lyric_prefs (track_id, offset_ms, preferred_source, updated_at)
@@ -2149,6 +2198,7 @@ export class LibraryDatabase {
   }
 
   public saveTrackTheme(theme: TrackMoodTheme): TrackMoodTheme {
+    if (!this.getTrackById(theme.trackId)) return theme;
     this.db
       .prepare(
         `INSERT INTO track_themes (
@@ -2183,6 +2233,7 @@ export class LibraryDatabase {
   // ---- Per-Track Beat & Musical Key Grids (Sprint 2 T2.1) ----
 
   public upsertTrackBeatGrid(grid: TrackBeatGrid): TrackBeatGrid {
+    if (!this.getTrackById(grid.trackId)) return grid;
     this.db
       .prepare(
         `INSERT INTO track_beat_grids (
@@ -2366,6 +2417,11 @@ export class LibraryDatabase {
     const ts = Math.max(0, Number(params.timestampSec) || 0);
     const excerpt = String(params.lyricExcerpt || '').trim().slice(0, 280);
     const moodTag = params.moodTag ? String(params.moodTag).trim().slice(0, 32) : null;
+
+    const existingTrack = this.getTrackById(params.trackId);
+    if (!existingTrack) {
+      throw new Error('该扩展音源曲目暂不支持保存本地歌曲笔记');
+    }
 
     this.db
       .prepare(

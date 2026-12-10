@@ -88,6 +88,15 @@ export const QueueDrawer: React.FC = () => {
       const deltaY = ev.clientY - ctx.startY;
       if (!ctx.activated) {
         if (Math.abs(deltaY) < 7) return;
+        if (ev.pointerType === 'touch') {
+          // On touch screens, vertical finger movement before long-press activates means user is scrolling!
+          if (ctx.timer) {
+            clearTimeout(ctx.timer);
+            ctx.timer = null;
+          }
+          activeDragRef.current = null;
+          return;
+        }
         if (ctx.timer) {
           clearTimeout(ctx.timer);
           ctx.timer = null;

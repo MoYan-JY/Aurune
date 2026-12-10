@@ -1,19 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 /**
- * Generates the isolated Web Worker bootstrap source for an Aurune Mod v2 script.
+ * Generates the isolated Web Worker bootstrap source for an Aurune Mod v2.x script.
  * Security & CSP guarantees inside the Worker:
  * - ZERO `eval` / ZERO `new Function` — 100% compatible with strict CSP (`script-src 'self' blob:`, NO `'unsafe-eval'`)
  * - Zero DOM, zero window/document, zero Node.js, zero localStorage, zero cookies
- * - Strips direct `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, `indexedDB`, and raw `postMessage`
+ * - Unconfigurably blocks `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, `indexedDB`,
+ *   `postMessage`, `Worker`, `SharedWorker`, `BroadcastChannel`, `caches`, `WebTransport`, `FileReaderSync`,
+ *   `navigator.sendBeacon`, and `navigator.storage`
  * - Separate lexical closure isolates internal RPC/postMessage internals from user Mod code
- * - Supports ESM-style `export default`, CommonJS `module.exports`, or `defineAuruneMod({...})`
+ * - Supports ESM-style `export default`, `export { X as default }`, CommonJS `module.exports`, or `defineAuruneMod({...})`
  */
 export function buildModWorkerBootstrapSource(modId: string, scriptCode: string): string {
-  // Rewrite single-line AND multi-line `import ... from '@aurune/mod-sdk'` + `export default`
+  // Line-anchored import stripping (never strips code after a comment containing the word "import")
   const normalizedUserCode = scriptCode
-    .replace(/import\s+[\s\S]*?from\s+['"]@aurune\/mod-sdk['"];?/g, '')
-    .replace(/\bexport\s+default\s+/g, 'module.exports = ');
+    .replace(/^[ \t]*import\s+[^;\n]*?from\s+['"]@aurune\/mod-sdk['"];?[ \t]*$/gm, '')
+    .replace(/^[ \t]*import\s*\{[\s\S]*?\}\s*from\s+['"]@aurune\/mod-sdk['"];?[ \t]*$/gm, '')
+    .replace(
+      /^[ \t]*export\s*\{\s*([A-Za-z_$][A-Za-z0-9_$]*)\s+as\s+default\s*\};?[ \t]*$/gm,
+      'module.exports = $1;'
+    )
+    .replace(/(^|[;\n])[ \t]*export\s+default\s+/g, '$1module.exports = ');
 
   const safeModId = JSON.stringify(modId);
 
@@ -23,19 +30,76 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
   const MOD_ID = ${safeModId};
   const _post = self.postMessage.bind(self);
 
-  // Strip direct network / script-loading / raw-message globals so Mod MUST use permission-gated ctx APIs
+  // Strip direct network / worker-spawning / storage / raw-message globals so Mod MUST use permission-gated ctx APIs
   const blockedApi = function (name) {
     return function () {
       throw new Error("Aurune Mod Sandbox: direct " + name + " is blocked. Use ctx APIs with declared permissions.");
     };
   };
-  try { Object.defineProperty(self, "fetch", { value: blockedApi("fetch"), configurable: false, writable: false }); } catch (_) {}
-  try { Object.defineProperty(self, "XMLHttpRequest", { value: blockedApi("XMLHttpRequest"), configurable: false, writable: false }); } catch (_) {}
-  try { Object.defineProperty(self, "WebSocket", { value: blockedApi("WebSocket"), configurable: false, writable: false }); } catch (_) {}
-  try { Object.defineProperty(self, "EventSource", { value: blockedApi("EventSource"), configurable: false, writable: false }); } catch (_) {}
-  try { Object.defineProperty(self, "importScripts", { value: blockedApi("importScripts"), configurable: false, writable: false }); } catch (_) {}
-  try { Object.defineProperty(self, "indexedDB", { value: undefined, configurable: false, writable: false }); } catch (_) {}
-  try { Object.defineProperty(self, "postMessage", { value: blockedApi("postMessage"), configurable: false, writable: false }); } catch (_) {}
+  const blockedCtors = [
+    "fetch",
+    "XMLHttpRequest",
+    "WebSocket",
+    "EventSource",
+    "importScripts",
+    "postMessage",
+    "Worker",
+    "SharedWorker",
+    "BroadcastChannel",
+    "WebTransport",
+    "FileReaderSync"
+  ];
+  for (let i = 0; i < blockedCtors.length; i++) {
+    const name = blockedCtors[i];
+    try { Object.defineProperty(self, name, { value: blockedApi(name), configurable: false, writable: false }); } catch (_) {}
+  }
+  const blockedValues = ["indexedDB", "caches"];
+  for (let i = 0; i < blockedValues.length; i++) {
+    const name = blockedValues[i];
+    try { Object.defineProperty(self, name, { value: undefined, configurable: false, writable: false }); } catch (_) {}
+  }
+  try {
+    if (typeof self.navigator === "object" && self.navigator) {
+      if ("sendBeacon" in self.navigator) {
+        try { Object.defineProperty(self.navigator, "sendBeacon", { value: blockedApi("navigator.sendBeacon"), configurable: false, writable: false }); } catch (_) {}
+      }
+      if ("storage" in self.navigator) {
+        try { Object.defineProperty(self.navigator, "storage", { value: undefined, configurable: false, writable: false }); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+
+  // Throttled console log capture for diagnostics drawer
+  let _logWindowStart = Date.now();
+  let _logWindowCount = 0;
+  function formatLogArg(arg) {
+    if (typeof arg === "string") return arg;
+    if (arg instanceof Error) return arg.message || String(arg);
+    try { return JSON.stringify(arg); } catch (_) { return String(arg); }
+  }
+  function emitLog(level, args) {
+    const now = Date.now();
+    if (now - _logWindowStart >= 1000) {
+      _logWindowStart = now;
+      _logWindowCount = 0;
+    }
+    if (_logWindowCount >= 12) return;
+    _logWindowCount += 1;
+    const parts = [];
+    for (let i = 0; i < args.length; i++) parts.push(formatLogArg(args[i]));
+    const message = parts.join(" ").slice(0, 400);
+    if (message) {
+      try { _post({ kind: "mod:log", level: level, message: message, ts: now }); } catch (_) {}
+    }
+  }
+  try {
+    const origLog = console.log ? console.log.bind(console) : null;
+    const origWarn = console.warn ? console.warn.bind(console) : null;
+    const origError = console.error ? console.error.bind(console) : null;
+    console.log = function () { emitLog("log", arguments); if (origLog) origLog.apply(console, arguments); };
+    console.warn = function () { emitLog("warn", arguments); if (origWarn) origWarn.apply(console, arguments); };
+    console.error = function () { emitLog("error", arguments); if (origError) origError.apply(console, arguments); };
+  } catch (_) {}
 
   let _rpcSeq = 1;
   const _pendingHostCalls = new Map();
@@ -79,6 +143,9 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
     input: function (value, actionId, opts) { return Object.assign({ type: "input", value: String(value || ""), actionId: String(actionId || "") }, opts || {}); },
     progress: function (value, max, label) { return { type: "progress", value: Number(value) || 0, max: Number(max) || 100, label: label }; },
     list: function (items, emptyText) { return { type: "list", items: items || [], emptyText: emptyText }; },
+    image: function (src, opts) { return Object.assign({ type: "image", src: String(src || "") }, opts || {}); },
+    link: function (label, url, variant) { return { type: "link", label: String(label || ""), url: String(url || ""), variant: variant || "accent" }; },
+    tabs: function (tabs, activeId, actionId) { return { type: "tabs", tabs: tabs || [], activeId: String(activeId || ""), actionId: String(actionId || "") }; },
     divider: function () { return { type: "divider" }; },
     canvas2d: function (height, commands, width) { return { type: "canvas_2d", height: Number(height) || 100, width: width, commands: commands || [] }; }
   };
@@ -91,6 +158,9 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
     get modId() { return MOD_ID; },
     get manifest() { return _manifest; },
     get config() { return _config; },
+    host: {
+      getInfo: function () { return callHost("host:getInfo", {}); }
+    },
     ui: Object.assign({
       updateSlot: function (slotId, node, title) {
         return callHost("ui:updateSlot", { slotId: slotId, node: node, title: title });
@@ -100,16 +170,24 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
       },
       toast: function (message, tone) {
         return callHost("ui:toast", { message: String(message || ""), tone: tone || "info" });
+      },
+      copyText: function (text) {
+        return callHost("ui:copyText", { text: String(text == null ? "" : text) });
       }
     }, uiHelpers),
     player: {
       getState: function () { return callHost("player:getState", {}); },
+      getLyrics: function () { return callHost("player:getLyrics", {}); },
+      getQueue: function () { return callHost("player:getQueue", {}); },
       play: function () { return callHost("player:control", { command: "play" }); },
       pause: function () { return callHost("player:control", { command: "pause" }); },
       toggle: function () { return callHost("player:control", { command: "toggle" }); },
       next: function () { return callHost("player:control", { command: "next" }); },
       prev: function () { return callHost("player:control", { command: "prev" }); },
-      seek: function (sec) { return callHost("player:control", { command: "seek", value: Number(sec) || 0 }); }
+      seek: function (sec) { return callHost("player:control", { command: "seek", value: Number(sec) || 0 }); },
+      playTrack: function (candidate, opts) { return callHost("player:playTrack", { candidate: candidate, opts: opts || {} }); },
+      playQueue: function (candidates, startIndex) { return callHost("player:playQueue", { candidates: candidates || [], startIndex: Number(startIndex) || 0 }); },
+      enqueue: function (candidate) { return callHost("player:enqueue", { candidate: candidate }); }
     },
     library: {
       search: function (keyword) { return callHost("library:search", { keyword: String(keyword || "") }); },
@@ -124,7 +202,9 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
     },
     storage: {
       get: function (key) { return callHost("storage:get", { key: String(key || "") }); },
-      set: function (key, value) { return callHost("storage:set", { key: String(key || ""), value: value }); }
+      set: function (key, value) { return callHost("storage:set", { key: String(key || ""), value: value }); },
+      remove: function (key) { return callHost("storage:remove", { key: String(key || "") }); },
+      keys: function () { return callHost("storage:keys", {}); }
     },
     net: {
       fetch: function (url, opts) {
@@ -161,6 +241,11 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
     if (msg.kind === "host:event") {
       if (msg.event === "config:changed" && msg.payload && typeof msg.payload === "object") {
         _config = msg.payload;
+        if (_modDef && typeof _modDef.onConfigChanged === "function") {
+          try { await _modDef.onConfigChanged(ctx, _config); } catch (e) {
+            _post({ kind: "mod:error", error: String(e && e.message ? e.message : e) });
+          }
+        }
       }
       const handlers = _eventListeners.get(msg.event);
       if (handlers) {
@@ -177,7 +262,9 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
       const id = msg.id;
       try {
         let result = null;
-        if (msg.method === "lifecycle:activate") {
+        if (msg.method === "lifecycle:ping") {
+          result = { pong: true, ts: Date.now() };
+        } else if (msg.method === "lifecycle:activate") {
           _manifest = msg.params && msg.params.manifest ? msg.params.manifest : null;
           _config = msg.params && msg.params.config ? msg.params.config : {};
           if (_modDef && typeof _modDef.onActivate === "function") {
@@ -191,6 +278,16 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
           if (_modDef && typeof _modDef.onAction === "function") {
             result = await _modDef.onAction(ctx, msg.params || {});
           }
+        } else if (msg.method === "command:run") {
+          if (_modDef && typeof _modDef.onCommand === "function") {
+            result = await _modDef.onCommand(ctx, msg.params || {});
+          } else if (_modDef && typeof _modDef.onAction === "function") {
+            result = await _modDef.onAction(ctx, {
+              slotId: "command",
+              actionId: msg.params && msg.params.commandId ? msg.params.commandId : "",
+              payload: msg.params || {}
+            });
+          }
         } else if (msg.method === "lyrics:search") {
           if (_modDef && _modDef.lyricsProvider && typeof _modDef.lyricsProvider.search === "function") {
             result = await _modDef.lyricsProvider.search(ctx, msg.params || {});
@@ -201,7 +298,11 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
           }
         } else if (msg.method === "source:resolveStream") {
           if (_modDef && _modDef.sourceProvider && typeof _modDef.sourceProvider.resolveStream === "function") {
-            result = await _modDef.sourceProvider.resolveStream(ctx, msg.params && msg.params.id ? msg.params.id : "");
+            result = await _modDef.sourceProvider.resolveStream(
+              ctx,
+              msg.params && msg.params.id ? msg.params.id : "",
+              msg.params ? msg.params.candidate : undefined
+            );
           }
         } else {
           throw new Error("Unknown mod RPC method: " + msg.method);
@@ -212,10 +313,24 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
       }
     }
   };
-  try {
-    Object.defineProperty(self, "onmessage", { value: _hostMessageHandler, configurable: false, writable: false });
-  } catch (_) {
-    self.onmessage = _hostMessageHandler;
+  // Register message handler using addEventListener in real browser/Electron Web Workers!
+  // CRITICAL: Never use Object.defineProperty(self, "onmessage", { value }) in DedicatedWorkerGlobalScope,
+  // because that shadows the prototype setter without invoking it, silently dropping ALL host messages!
+  if (typeof self.addEventListener === "function") {
+    self.addEventListener("message", _hostMessageHandler);
+    try {
+      Object.defineProperty(self, "onmessage", {
+        get: function () { return undefined; },
+        set: function () {},
+        configurable: false
+      });
+    } catch (_) {}
+  } else {
+    try {
+      Object.defineProperty(self, "onmessage", { value: _hostMessageHandler, configurable: false, writable: false });
+    } catch (_) {
+      self.onmessage = _hostMessageHandler;
+    }
   }
 
   // Single-use mount hook invoked by the separate user-code closure below (zero dynamic codegen, strict CSP safe)

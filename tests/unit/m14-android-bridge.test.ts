@@ -243,7 +243,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(bridge).toBeInstanceOf(AndroidBridge);
 
     const boot = await bridge.getBootstrap();
-    expect(boot.appVersion).toBe('Beta v2.2.0');
+    expect(boot.appVersion).toBe('Beta v2.3.0');
     expect(boot.platform).toBe('android');
     expect(boot.capabilities.runtime).toBe('android');
     expect(boot.capabilities.isAndroid).toBe(true);
@@ -601,9 +601,9 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(proguard).toContain('@com.getcapacitor.annotation.PermissionCallback');
     expect(proguard).toContain('@com.getcapacitor.annotation.ActivityCallback');
 
-    // Static audit: IsolatedAuthActivity fixes tablet 25%-squeeze bug, enables popup windows & auto-polls QQ/NetEase cookies
+    // Static audit: IsolatedAuthDialog fixes tablet 25%-squeeze bug, enables popup windows & auto-polls QQ/NetEase cookies
     const isolatedAuth = fs.readFileSync(
-      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/network/IsolatedAuthActivity.kt'),
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/network/IsolatedAuthDialog.kt'),
       'utf8'
     );
     expect(isolatedAuth).toContain('loadWithOverviewMode = !isWideTablet');
@@ -722,5 +722,296 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
         (globalThis as Record<string, unknown>).indexedDB = prevIdb;
       }
     }
+  });
+
+  it('isolates Android online search results from 全部歌曲/已删除, auto-promotes on favorite/playlist, guards virtual mod:* IDs, and keeps mobile search/weather accessible', async () => {
+    const { WebDatabase } = await import('../../packages/web-bridge/src/db.js');
+    const { AndroidProviderLibraryStore } = await import('../../packages/android-bridge/src/provider-adapter.js');
+
+    const db = new WebDatabase(`test-android-search-iso-${Date.now()}`);
+    await db.init();
+    const store = new AndroidProviderLibraryStore(db);
+
+    // 1. Existing library track stays in 全部歌曲
+    store.upsertTrack({
+      trackId: 'netease:lib1',
+      source: 'netease',
+      nativeId: 'lib1',
+      filePath: null,
+      contentFingerprint: null,
+      title: '已在库曲目',
+      artist: 'Aurune',
+      album: 'Library',
+      discNumber: 1,
+      trackNumber: 1,
+      durationMs: 210_000,
+      audioSpec: { codec: 'FLAC', lossless: true },
+      coverCacheKey: null,
+      lyricRef: null,
+      playability: 'playable',
+      isFavorite: false,
+    });
+
+    // 2. Ephemeral online search hits (inLibrary: false) MUST NOT pollute 全部歌曲 or 已删除
+    store.upsertTrack(
+      {
+        trackId: 'netease:search1',
+        source: 'netease',
+        nativeId: 'search1',
+        filePath: null,
+        contentFingerprint: null,
+        title: '全网搜试听曲A',
+        artist: '歌手A',
+        album: '专辑A',
+        discNumber: 1,
+        trackNumber: 1,
+        durationMs: 200_000,
+        audioSpec: { codec: 'MP3', lossless: false },
+        coverCacheKey: null,
+        lyricRef: null,
+        playability: 'playable',
+        isFavorite: false,
+      },
+      { inLibrary: false }
+    );
+    store.upsertTrack(
+      {
+        trackId: 'qq:search2',
+        source: 'qq',
+        nativeId: 'search2',
+        filePath: null,
+        contentFingerprint: null,
+        title: '全网搜试听曲B',
+        artist: '歌手B',
+        album: '专辑B',
+        discNumber: 1,
+        trackNumber: 1,
+        durationMs: 205_000,
+        audioSpec: { codec: 'MP3', lossless: false },
+        coverCacheKey: null,
+        lyricRef: null,
+        playability: 'playable',
+        isFavorite: false,
+      },
+      { inLibrary: false }
+    );
+    // Re-searching an existing library track MUST NOT downgrade it out of 全部歌曲
+    store.upsertTrack(
+      {
+        trackId: 'netease:lib1',
+        source: 'netease',
+        nativeId: 'lib1',
+        filePath: null,
+        contentFingerprint: null,
+        title: '已在库曲目',
+        artist: 'Aurune',
+        album: 'Library',
+        discNumber: 1,
+        trackNumber: 1,
+        durationMs: 210_000,
+        audioSpec: { codec: 'FLAC', lossless: true },
+        coverCacheKey: null,
+        lyricRef: null,
+        playability: 'playable',
+        isFavorite: false,
+      },
+      { inLibrary: false }
+    );
+    await store.flush();
+
+    expect((await db.listTracks()).tracks.map((t) => t.trackId)).toEqual(['netease:lib1']);
+    expect(db.listDeletedTracks()).toEqual([]);
+    // Still directly retrievable & queueable for playback
+    expect(db.getTrackByIdSync('netease:search1')?.title).toBe('全网搜试听曲A');
+    const q = await db.setQueueTracks(['netease:search1', 'mod:demo:999'], 'netease:search1', 'manual');
+    expect(q.items.map((i) => i.trackId)).toEqual(['netease:search1']);
+
+    // 3. Favoriting search1 auto-promotes it into 全部歌曲 & 我喜欢的
+    const fav = await db.toggleFavorite('netease:search1');
+    expect(fav?.isFavorite).toBe(true);
+    expect((await db.listTracks()).tracks.map((t) => t.trackId).sort()).toEqual(['netease:lib1', 'netease:search1']);
+
+    // 4. Adding search2 to a playlist auto-promotes it into 全部歌曲 while skipping virtual mod:* IDs
+    const pl = await db.createPlaylist('安卓新歌单');
+    await db.addTracksToPlaylist(pl.playlistId, ['qq:search2', 'mod:demo:999']);
+    await db.addTracksToPlaylist('modpl:virtual', ['qq:search2']);
+    expect((await db.getPlaylistTracks(pl.playlistId)).map((t) => t.trackId)).toEqual(['qq:search2']);
+    expect((await db.listTracks()).tracks.map((t) => t.trackId).sort()).toEqual([
+      'netease:lib1',
+      'netease:search1',
+      'qq:search2',
+    ]);
+    expect(await db.toggleFavorite('mod:demo:999')).toBeNull();
+
+    // 5. Explicit empty provider list returns [] cleanly on AndroidBridge
+    const { plugins } = createMockPlugins('direct');
+    const bridge = createAndroidBridge({ plugins, flavor: 'direct', skipDemoSeed: true, dbName: `test-android-empty-search-${Date.now()}` });
+    await bridge.getBootstrap();
+    expect(await bridge.providerSearch('稻香', [])).toEqual([]);
+
+    // 6. Static regression guards for mobile search, weather forecast clamping, and Android Back integration
+    const headerQuickSearchTsx = fs.readFileSync(
+      path.resolve('apps/renderer/src/components/HeaderQuickSearch.tsx'),
+      'utf8'
+    );
+    expect(headerQuickSearchTsx).not.toContain('mh-mobile-hide');
+    expect(headerQuickSearchTsx).toContain('__auruneCloseQuickSearch');
+    expect(headerQuickSearchTsx).toContain('mh-quick-search-mobile-sheet');
+
+    const weatherWidgetTsx = fs.readFileSync(
+      path.resolve('apps/renderer/src/components/LocalTimeWeatherWidget.tsx'),
+      'utf8'
+    );
+    expect(weatherWidgetTsx).toContain('__auruneCloseWeatherPopover');
+    expect(weatherWidgetTsx).toContain('mh-weather-forecast-popover');
+
+    const appTsx = fs.readFileSync(path.resolve('apps/renderer/src/App.tsx'), 'utf8');
+    expect(appTsx).toContain('__auruneCloseQuickSearch');
+    expect(appTsx).toContain('__auruneCloseWeatherPopover');
+
+    const mobileCss = fs.readFileSync(path.resolve('apps/renderer/src/styles/mobile.css'), 'utf8');
+    expect(mobileCss).toContain('.mh-weather-forecast-popover');
+    expect(mobileCss).toContain('.mh-quick-search-mobile-sheet');
+  });
+
+  it('Audit Hardening Regression: scoped logout, native Ed25519 trust anchor, SSRF guard, store script-Mod ban, updaterSkipVersion, and AGENTS.md compliance', async () => {
+    // 1. Native Kotlin P0 security & stability static invariants
+    const netVaultKt = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/network/AuruneNetVaultPlugin.kt'),
+      'utf8'
+    );
+    expect(netVaultKt).not.toContain('deleteAllData()');
+    expect(netVaultKt).not.toContain('removeAllCookies(');
+    expect(netVaultKt).toContain('deleteOrigin(');
+    expect(netVaultKt).toContain('SafeNetworkGuard.PUBLIC_ONLY_DNS');
+    expect(netVaultKt).toContain('executeWithSafeRedirects');
+
+    const proxyKt = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/network/LocalAudioProxyServer.kt'),
+      'utf8'
+    );
+    expect(proxyKt).toContain('SafeNetworkGuard.PUBLIC_ONLY_DNS');
+    expect(proxyKt).toContain('MessageDigest.isEqual');
+    expect(proxyKt).toContain('headersSent');
+    expect(proxyKt).not.toContain('Access-Control-Allow-Origin: *');
+
+    const updaterKt = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/updater/AuruneUpdaterPlugin.kt'),
+      'utf8'
+    );
+    expect(updaterKt).toContain('lastVerifiedRelease');
+    expect(updaterKt).toContain('lastVerifiedApkSha256');
+    expect(updaterKt).toContain('KEY_BACKUP_VERSION_CODE');
+    expect(updaterKt).not.toContain('MoYan-JY/MeloHarbor');
+
+    const verifierKt = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/updater/Ed25519ManifestVerifier.kt'),
+      'utf8'
+    );
+    expect(verifierKt).not.toContain('MoYan-JY/MeloHarbor');
+
+    const widgetKt = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/overlay/AuruneAppWidgetProvider.kt'),
+      'utf8'
+    );
+    expect(widgetKt).not.toContain('MediaPlaybackService.onMediaCommand');
+
+    const manifestXml = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/AndroidManifest.xml'),
+      'utf8'
+    );
+    expect(manifestXml).not.toContain('IsolatedAuthActivity');
+
+    // 2. AndroidBridge updaterSkipVersion stays in Android channel & never leaks Web Beta v3.3.0
+    const { plugins } = createMockPlugins('direct');
+    const bridge = createAndroidBridge({
+      plugins,
+      flavor: 'direct',
+      skipDemoSeed: true,
+      dbName: `test-android-audit-${Date.now()}`,
+    });
+    const boot = await bridge.getBootstrap();
+    expect(boot.userDataDir).toBe('indexeddb://aurune-android-db');
+    const skipped = await bridge.updaterSkipVersion('2.4.0-beta.0');
+    expect(skipped.status).toBe('up_to_date');
+    expect(skipped.currentDisplayVersion).toContain('Android direct');
+    expect(skipped.currentDisplayVersion).not.toContain('(Web)');
+
+    // 3. Android manifest verifier parses webPatch & resolves delta_patch when nativeMinVersionCode <= current
+    const parsedPatch = parseAndroidManifestForwardCompat(
+      JSON.stringify({
+        schemaVersion: 1,
+        platform: 'android',
+        channels: {
+          stable: {
+            version: '2.3.0-beta.0',
+            versionCode: 20300,
+            displayVersion: 'Beta v2.3.0',
+            pubDate: '2026-12-11T00:00:00Z',
+            webPatch: {
+              fileName: 'Aurune-Android-Beta-v2.3.0-web-patch.zip',
+              size: 1200000,
+              sha256: 'a'.repeat(64),
+              nativeMinVersionCode: 20200,
+              fileCount: 12,
+              urls: ['https://dl.moyan-aurune.workers.dev/latest/Aurune-Android-Beta-v2.3.0-web-patch.zip'],
+            },
+            artifacts: {
+              'arm64-v8a': {
+                fileName: 'Aurune-Android-Beta-v2.3.0-direct-arm64-v8a.apk',
+                size: 15800000,
+                sha256: 'b'.repeat(64),
+                urls: ['https://dl.moyan-aurune.workers.dev/latest/Aurune-Android-Beta-v2.3.0-direct-arm64-v8a.apk'],
+              },
+            },
+          },
+        },
+      })
+    );
+    expect(parsedPatch.ok).toBe(true);
+    expect(parsedPatch.webPatch?.fileCount).toBe(12);
+    const deltaDec = resolveAndroidUpdateDecision({
+      flavor: 'direct',
+      currentVersionCode: 20200,
+      currentNativeVersionCode: 20200,
+      release: parsedPatch.release!,
+      artifact: parsedPatch.artifact!,
+      webPatch: parsedPatch.webPatch,
+    });
+    expect(deltaDec.action).toBe('delta_patch');
+    const storeDec = resolveAndroidUpdateDecision({
+      flavor: 'store',
+      currentVersionCode: 20200,
+      currentNativeVersionCode: 20200,
+      release: parsedPatch.release!,
+      artifact: parsedPatch.artifact!,
+      webPatch: parsedPatch.webPatch,
+    });
+    expect(storeDec.action).toBe('open_store_page');
+
+    // 4. Android NOTICE & copyright compliance
+    const androidNotice = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/assets/notices/NOTICE'),
+      'utf8'
+    );
+    expect(androidNotice).toContain('Copyright © 2026 · 作者：MoYan');
+    expect(androidNotice).not.toContain('Setup.exe');
+    expect(androidNotice).not.toContain('LICENSE.electron.txt');
+
+    const androidThirdParty = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/assets/notices/THIRD-PARTY-LICENSES.txt'),
+      'utf8'
+    );
+    expect(androidThirdParty).toContain('@capacitor/android');
+    expect(androidThirdParty).toContain('OkHttp');
+    expect(androidThirdParty).toContain('BouncyCastle');
+    expect(androidThirdParty).not.toContain('electron@');
+
+    // 5. Dynamic store script-Mod ban & touch scroll fix
+    const modBridgeTs = fs.readFileSync(path.resolve('apps/renderer/src/mods/modRuntimeBridge.ts'), 'utf8');
+    expect(modBridgeTs).toContain('allowScriptMods: () => !isStoreBuildRestricted()');
+
+    const queueDrawerTsx = fs.readFileSync(path.resolve('apps/renderer/src/components/QueueDrawer.tsx'), 'utf8');
+    expect(queueDrawerTsx).toContain("ev.pointerType === 'touch'");
   });
 });

@@ -29,7 +29,7 @@ export interface ProviderLibraryStore {
   bumpAccountEpoch(provider: ProviderId): number;
   getTrackById(trackId: string): Track | null;
   listTracks?(filter?: { search?: string }): { tracks: Track[]; total: number };
-  upsertTrack(track: Omit<Track, 'addedAt' | 'dedupeKey'>): Track;
+  upsertTrack(track: Omit<Track, 'addedAt' | 'dedupeKey'>, options?: { inLibrary?: boolean }): Track;
   createPlaylist(params: {
     playlistId?: string;
     name: string;
@@ -361,33 +361,67 @@ export class ProviderGateway {
     targetProviders?: ProviderId[],
     requestKind: ProviderRequestKind = 'explicit'
   ): Promise<Track[]> {
-    const list =
-      targetProviders && targetProviders.length > 0
-        ? targetProviders.filter((id) => this.providers.has(id))
-        : this.priorityOrder;
-    const all: Track[] = [];
+    const cleanQuery = query.trim();
+    if (!cleanQuery) return [];
+    const list = Array.isArray(targetProviders)
+      ? targetProviders.filter((id) => this.providers.has(id))
+      : this.priorityOrder;
+    if (list.length === 0) return [];
+
+    const PER_PROVIDER_TIMEOUT_MS = 12_000;
+    const perProvider = new Map<ProviderId, Track[]>();
+
     await Promise.all(
       list.map(async (pid) => {
         if (!this.cooldowns.canRunRequest(pid, requestKind).allowed) {
           return;
         }
+        let timer: ReturnType<typeof setTimeout> | null = null;
         try {
           const provider = this.getProvider(pid);
           const cred = await this.vault.getCredential(pid);
           if (pid === 'navidrome' && !cred) return;
-          const items = await provider.searchTracks(query, cred, 15);
-          this.cooldowns.recordSuccess(pid);
-          for (const raw of items) {
-            const saved = this.store.upsertTrack(raw);
-            all.push(saved);
+          const items = await Promise.race([
+            provider.searchTracks(cleanQuery, cred, 15),
+            new Promise<Array<Omit<Track, 'addedAt' | 'dedupeKey'>>>((resolve) => {
+              timer = setTimeout(() => resolve([]), PER_PROVIDER_TIMEOUT_MS);
+            }),
+          ]);
+          if (items.length > 0) {
+            this.cooldowns.recordSuccess(pid);
           }
+          const savedList: Track[] = [];
+          for (const raw of items) {
+            if (!raw?.trackId || !raw?.title) continue;
+            // Cache online search candidates with inLibrary=false so they can be played,
+            // queued, or favorited immediately without polluting the user's "全部歌曲" library.
+            const saved = this.store.upsertTrack(raw, { inLibrary: false });
+            savedList.push(saved);
+          }
+          perProvider.set(pid, savedList);
         } catch (err) {
           this.cooldowns.recordError(pid, err);
           // Single source outage never breaks aggregated search
+        } finally {
+          if (timer) clearTimeout(timer);
         }
       })
     );
-    return all;
+
+    // Round-robin interleave across active providers so top rows showcase all logged-in platforms evenly.
+    const interleaved: Track[] = [];
+    const seen = new Set<string>();
+    const maxLen = Math.max(0, ...list.map((pid) => perProvider.get(pid)?.length ?? 0));
+    for (let idx = 0; idx < maxLen; idx += 1) {
+      for (const pid of list) {
+        const item = perProvider.get(pid)?.[idx];
+        if (item && !seen.has(item.trackId)) {
+          seen.add(item.trackId);
+          interleaved.push(item);
+        }
+      }
+    }
+    return interleaved;
   }
 
   /**
@@ -416,7 +450,7 @@ export class ProviderGateway {
     const targetArtist = rawArtist && rawArtist !== '未知歌手' ? norm(rawArtist) : '';
 
     const preferredOrder: ProviderId[] = [];
-    if (track.source !== 'local' && this.providers.has(track.source)) {
+    if (track.source !== 'local' && track.source !== 'mod' && this.providers.has(track.source)) {
       preferredOrder.push(track.source);
     }
     for (const pid of this.priorityOrder) {
@@ -600,12 +634,16 @@ export class ProviderGateway {
       !transientReason &&
       (res.playability !== track.playability || res.reason !== track.playabilityReason)
     ) {
-      this.store.upsertTrack({
-        ...track,
-        playability: res.playability,
-        playabilityReason: res.reason ?? null,
-        externalUrl: res.externalUrl ?? track.externalUrl,
-      });
+      const existingInLibrary = (track as Track & { inLibrary?: boolean }).inLibrary;
+      this.store.upsertTrack(
+        {
+          ...track,
+          playability: res.playability,
+          playabilityReason: res.reason ?? null,
+          externalUrl: res.externalUrl ?? track.externalUrl,
+        },
+        existingInLibrary === false ? { inLibrary: false } : undefined
+      );
     }
 
     // T4.1 Cross-Source Counterpart Fallback:
@@ -688,7 +726,7 @@ export class ProviderGateway {
       vault: this.vault,
       cooldowns: this.cooldowns,
       listLibraryTracks: this.store.listTracks ? (f) => this.store.listTracks!(f) : undefined,
-      upsertTrack: (raw) => this.store.upsertTrack(raw),
+      upsertTrack: (raw) => this.store.upsertTrack(raw, { inLibrary: false }),
       isVipProvider: (id) => Boolean(this.accountCache.get(id)?.isVip),
       priorityOrder: this.priorityOrder,
     });

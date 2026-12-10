@@ -19,6 +19,7 @@ import type {
   LyricWord,
   MeloModItem,
   ModBundlePayload,
+  ModCompanionBridgeStatus,
   ModInspectResult,
   ModNetFetchRequest,
   ModNetFetchResponse,
@@ -430,6 +431,13 @@ export interface MeloHarborBridge {
   meloModNetFetch?: (modId: string, req: ModNetFetchRequest) => Promise<ModNetFetchResponse>;
   meloModStorageGet?: (modId: string, key: string) => Promise<unknown>;
   meloModStorageSet?: (modId: string, key: string, value: unknown) => Promise<{ ok: boolean; error?: string }>;
+  meloModStorageRemove?: (modId: string, key: string) => Promise<{ ok: boolean; error?: string }>;
+  meloModStorageKeys?: (modId: string) => Promise<string[]>;
+  meloModGetBridgeStatuses?: () => Promise<ModCompanionBridgeStatus[]>;
+  meloModRestartBridge?: (modId: string) => Promise<{ ok: boolean; error?: string }>;
+  meloModGetBridgeLogs?: (modId: string) => Promise<string[]>;
+  onMeloModBridgeStatus?: (cb: (status: ModCompanionBridgeStatus) => void) => () => void;
+  onMeloModOpenFile?: (cb: (filePath: string) => void) => () => void;
 
   // MeloUpdater (v2.2.0): Unified Online Check & One-Click Update
   updaterGetState: () => Promise<UpdateStateSnapshot>;

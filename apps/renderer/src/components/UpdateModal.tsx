@@ -94,10 +94,10 @@ export const UpdateModal: React.FC = () => {
     >
       <MeloGlass
         dense
-        style={{ width: 'min(560px, 94vw)', maxHeight: '86vh', padding: 24 }}
+        style={{ width: 'min(560px, 94vw)', maxHeight: '86dvh', padding: 24, display: 'flex', flexDirection: 'column' }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0, overflowY: 'auto' }}>
           {/* Header */}
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>

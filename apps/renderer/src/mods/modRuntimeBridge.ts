@@ -6,9 +6,11 @@ import {
   type ModRuntimeSnapshot,
 } from '@meloharbor/mod-runtime';
 import {
+  APP_VERSION,
   DEFAULT_MASTER_FX_ADVANCED,
   DEFAULT_MASTER_FX_SETTINGS,
   type AuruneModAudioPreset,
+  type ModHostInfo,
   type ParsedLyrics,
   type Track,
 } from '@meloharbor/shared';
@@ -16,24 +18,45 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 
 let singleton: AuruneModRuntimeManager | null = null;
 
-function parseSimpleLrcToParsedLyrics(
+/**
+ * Parses standard & multi-timestamp LRC text (e.g. `[00:25.10][01:42.30]副歌`)
+ * with optional translated LRC and romaji/transliteration LRC.
+ */
+export function parseSimpleLrcToParsedLyrics(
   lrcText: string,
   translatedLrcText?: string,
-  sourceLabel = 'Mod 扩展歌词'
+  sourceLabel = 'Mod 扩展歌词',
+  romajiLrcText?: string
 ): ParsedLyrics | null {
-  const lineRe = /^\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\](.*)$/;
+  const tagRe = /\[(\d{1,3}):(\d{2})(?:\.(\d{1,3}))?\]/g;
   const parseLines = (raw: string) => {
     const out: Array<{ timeMs: number; text: string }> = [];
     for (const rawLine of raw.split(/\r?\n/)) {
-      const m = rawLine.trim().match(lineRe);
-      if (!m) continue;
-      const min = Number(m[1]);
-      const sec = Number(m[2]);
-      const fracRaw = m[3] || '0';
-      const ms = fracRaw.length === 2 ? Number(fracRaw) * 10 : fracRaw.length === 1 ? Number(fracRaw) * 100 : Number(fracRaw);
-      const text = (m[4] || '').trim();
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const times: number[] = [];
+      let match: RegExpExecArray | null;
+      tagRe.lastIndex = 0;
+      let lastTagEnd = 0;
+      while ((match = tagRe.exec(trimmed)) !== null) {
+        const min = Number(match[1]);
+        const sec = Number(match[2]);
+        const fracRaw = match[3] || '0';
+        const ms =
+          fracRaw.length === 2
+            ? Number(fracRaw) * 10
+            : fracRaw.length === 1
+              ? Number(fracRaw) * 100
+              : Number(fracRaw);
+        times.push((min * 60 + sec) * 1000 + ms);
+        lastTagEnd = match.index + match[0].length;
+      }
+      if (times.length === 0) continue;
+      const text = trimmed.slice(lastTagEnd).replace(tagRe, '').trim();
       if (!text) continue;
-      out.push({ timeMs: (min * 60 + sec) * 1000 + ms, text });
+      for (const timeMs of times) {
+        out.push({ timeMs, text });
+      }
     }
     return out.sort((a, b) => a.timeMs - b.timeMs);
   };
@@ -48,6 +71,13 @@ function parseSimpleLrcToParsedLyrics(
     }
   }
 
+  const romajiMap = new Map<number, string>();
+  if (romajiLrcText) {
+    for (const rl of parseLines(romajiLrcText)) {
+      romajiMap.set(Math.round(rl.timeMs / 250), rl.text);
+    }
+  }
+
   return {
     format: 'lrc',
     offsetMs: 0,
@@ -58,6 +88,7 @@ function parseSimpleLrcToParsedLyrics(
       endMs: idx + 1 < mainLines.length ? mainLines[idx + 1].timeMs : l.timeMs + 5000,
       text: l.text,
       translation: transMap.get(Math.round(l.timeMs / 250)) || undefined,
+      romaji: romajiMap.get(Math.round(l.timeMs / 250)) || undefined,
     })),
   };
 }
@@ -71,9 +102,16 @@ export async function resolveModLyricsFallback(track: Track): Promise<ParsedLyri
       artist: track.artist,
       album: track.album,
       durationMs: track.durationMs,
+      trackId: track.trackId,
+      source: track.source,
     });
     if (!res?.lrcText) return null;
-    return parseSimpleLrcToParsedLyrics(res.lrcText, res.translatedLrcText, res.sourceLabel);
+    return parseSimpleLrcToParsedLyrics(
+      res.lrcText,
+      res.translatedLrcText,
+      res.sourceLabel,
+      res.romajiLrcText
+    );
   } catch {
     return null;
   }
@@ -84,12 +122,25 @@ function isStoreBuildRestricted(): boolean {
     const st = usePlayerStore.getState();
     const disp = st.updaterState?.currentDisplayVersion || '';
     if (/android\s+store/i.test(disp)) return true;
-    const cap = st.capabilities as { runtime?: string; storeChannel?: boolean } | undefined;
-    if (cap?.storeChannel === true) return true;
+    const cap = st.capabilities as { runtime?: string; storeChannel?: boolean; androidFlavor?: string } | undefined;
+    if (cap?.storeChannel === true || cap?.androidFlavor === 'store') return true;
   } catch {
     // ignore
   }
   return false;
+}
+
+function resolveHostPlatform(): ModHostInfo['platform'] {
+  try {
+    const st = usePlayerStore.getState();
+    if (st.capabilities?.isAndroid || st.capabilities?.runtime === 'android') return 'android';
+    if (st.capabilities?.runtime !== 'electron') return 'web';
+    const plat = window.meloharbor?.platform;
+    if (plat === 'win32' || plat === 'darwin' || plat === 'linux') return plat;
+  } catch {
+    // ignore
+  }
+  return 'web';
 }
 
 export function applyModAudioPresetToHost(
@@ -126,12 +177,22 @@ export function getModRuntime(): AuruneModRuntimeManager {
   if (singleton) return singleton;
 
   singleton = new AuruneModRuntimeManager({
-    allowScriptMods: !isStoreBuildRestricted(),
+    allowScriptMods: () => !isStoreBuildRestricted(),
     getBundle: async (modId) => {
       if (!window.meloharbor?.meloModGetBundle) {
         return { ok: false, error: '当前宿主桥接不支持脚本加载' };
       }
       return window.meloharbor.meloModGetBundle(modId);
+    },
+    getHostInfo: (): ModHostInfo => {
+      const st = usePlayerStore.getState();
+      return {
+        appVersion: APP_VERSION,
+        apiVersion: '2.1',
+        platform: resolveHostPlatform(),
+        locale: (typeof navigator !== 'undefined' && navigator.language) || 'zh-CN',
+        accentHex: st.adaptiveCoverHex || st.settings.visual.themeAccent || '#e6c37a',
+      };
     },
     getPlayerState: () => {
       const st = usePlayerStore.getState();
@@ -149,9 +210,54 @@ export function getModRuntime(): AuruneModRuntimeManager {
               album: t.album,
               source: t.source,
               durationMs: t.durationMs,
+              audioSpec: t.audioSpec
+                ? {
+                    codec: t.audioSpec.codec,
+                    sampleRate: t.audioSpec.sampleRate,
+                    bitDepth: t.audioSpec.bitDepth,
+                    bitrateKbps: t.audioSpec.bitrate ? Math.round(t.audioSpec.bitrate / 1000) : undefined,
+                    lossless: t.audioSpec.lossless,
+                  }
+                : undefined,
             }
           : null,
       };
+    },
+    getLyrics: () => {
+      const lrc = usePlayerStore.getState().lyrics;
+      if (!lrc) return null;
+      return {
+        format: lrc.format,
+        sourceLabel: lrc.sourceLabel,
+        lines: lrc.lines.slice(0, 400).map((l, idx) => ({
+          index: idx,
+          startMs: l.startMs,
+          endMs: l.endMs,
+          text: l.text,
+          translation: l.translation,
+        })),
+      };
+    },
+    getQueue: () => {
+      const st = usePlayerStore.getState();
+      if (st.currentTrack?.trackId.startsWith('mod:') && st.modPlaybackQueue.length > 0) {
+        return st.modPlaybackQueue.slice(0, 100).map((item) => ({
+          trackId: `mod:${item.modId}:${item.candidate.id}`,
+          title: item.candidate.title,
+          artist: item.candidate.artist,
+          album: item.candidate.album || `Mod · ${item.modId}`,
+          source: 'mod',
+          durationMs: item.candidate.durationMs ?? 0,
+        }));
+      }
+      return st.queueItems.slice(0, 100).map((q) => ({
+        trackId: q.track?.trackId || q.trackId,
+        title: q.track?.title || '',
+        artist: q.track?.artist || '',
+        album: q.track?.album || '',
+        source: q.track?.source || 'local',
+        durationMs: q.track?.durationMs ?? 0,
+      }));
     },
     controlPlayer: async (command, value) => {
       const st = usePlayerStore.getState();
@@ -168,6 +274,15 @@ export function getModRuntime(): AuruneModRuntimeManager {
       } else if (command === 'seek' && typeof value === 'number') {
         st.seekTo(value);
       }
+    },
+    playTrack: async (modId, candidate, opts) => {
+      await usePlayerStore.getState().playModTrackCandidate(modId, candidate, opts);
+    },
+    playQueue: async (modId, candidates, startIndex) => {
+      await usePlayerStore.getState().playModQueue(modId, candidates, startIndex ?? 0);
+    },
+    enqueueTrack: async (modId, candidate) => {
+      usePlayerStore.getState().enqueueModTrack(modId, candidate);
     },
     searchLibrary: async (keyword) => {
       const q = keyword.trim().toLowerCase();
@@ -203,6 +318,32 @@ export function getModRuntime(): AuruneModRuntimeManager {
     showToast: (message, tone) => {
       usePlayerStore.getState().pushToast(message, tone);
     },
+    copyText: async (text) => {
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {
+        // fallback below
+      }
+      try {
+        if (typeof document !== 'undefined') {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          return ok;
+        }
+      } catch {
+        // ignore
+      }
+      return false;
+    },
     storageGet: async (modId, key) => {
       if (!window.meloharbor?.meloModStorageGet) return null;
       return window.meloharbor.meloModStorageGet(modId, key);
@@ -212,6 +353,19 @@ export function getModRuntime(): AuruneModRuntimeManager {
         return { ok: false, error: '当前宿主不支持 Mod 存储' };
       }
       return window.meloharbor.meloModStorageSet(modId, key, value);
+    },
+    storageRemove: async (modId, key) => {
+      if (window.meloharbor?.meloModStorageRemove) {
+        return window.meloharbor.meloModStorageRemove(modId, key);
+      }
+      if (window.meloharbor?.meloModStorageSet) {
+        return window.meloharbor.meloModStorageSet(modId, key, null);
+      }
+      return { ok: false, error: '当前宿主不支持 Mod 存储' };
+    },
+    storageKeys: async (modId) => {
+      if (!window.meloharbor?.meloModStorageKeys) return [];
+      return window.meloharbor.meloModStorageKeys(modId);
     },
     netFetch: async (modId, req) => {
       if (!window.meloharbor?.meloModNetFetch) {

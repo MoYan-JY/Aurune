@@ -532,37 +532,56 @@ export class WebDatabase {
 
   // ---- Tracks ----
 
+  private isTrackInLibrary(track: Track | null | undefined): boolean {
+    if (!track) return false;
+    return (track as Track & { inLibrary?: boolean }).inLibrary !== false;
+  }
+
+  private normalizeStoredTrack(
+    track: Track,
+    existing: Track | undefined,
+    options?: { inLibrary?: boolean }
+  ): Track {
+    const incomingInLib = options?.inLibrary !== false;
+    const existingInLib = existing ? this.isTrackInLibrary(existing) : false;
+    const resolvedInLib = existingInLib || incomingInLib;
+    const tombstoneAt = resolvedInLib ? this.findTrackTombstoneSync(track) : null;
+    const resolvedDeletedAt =
+      existing?.deletedAt ?? (resolvedInLib ? track.deletedAt ?? tombstoneAt : null) ?? null;
+    const normalized: Track & { inLibrary?: boolean } = {
+      ...track,
+      deletedAt: resolvedDeletedAt,
+      dedupeKey: track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs),
+    };
+    if (resolvedInLib) {
+      delete normalized.inLibrary;
+    } else {
+      normalized.inLibrary = false;
+    }
+    return normalized;
+  }
+
   public getAllTracksSync(): Track[] {
-    return Array.from(this.tracksCache.values()).filter((t) => !t.deletedAt);
+    return Array.from(this.tracksCache.values()).filter(
+      (t) => !t.deletedAt && this.isTrackInLibrary(t)
+    );
   }
 
   public getTrackByIdSync(trackId: string): Track | null {
     return this.tracksCache.get(trackId) ?? null;
   }
 
-  public upsertTrackSync(track: Track): Track {
+  public upsertTrackSync(track: Track, options?: { inLibrary?: boolean }): Track {
     const existing = this.tracksCache.get(track.trackId);
-    const tombstoneAt = this.findTrackTombstoneSync(track);
-    const resolvedDeletedAt = existing?.deletedAt ?? track.deletedAt ?? tombstoneAt ?? null;
-    const normalized: Track = {
-      ...track,
-      deletedAt: resolvedDeletedAt,
-      dedupeKey: track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs),
-    };
+    const normalized = this.normalizeStoredTrack(track, existing, options);
     this.tracksCache.set(normalized.trackId, normalized);
     void this.putRow('tracks', normalized as unknown as Record<string, unknown>);
     return normalized;
   }
 
-  public async upsertTrack(track: Track): Promise<Track> {
+  public async upsertTrack(track: Track, options?: { inLibrary?: boolean }): Promise<Track> {
     const existing = this.tracksCache.get(track.trackId);
-    const tombstoneAt = this.findTrackTombstoneSync(track);
-    const resolvedDeletedAt = existing?.deletedAt ?? track.deletedAt ?? tombstoneAt ?? null;
-    const normalized: Track = {
-      ...track,
-      deletedAt: resolvedDeletedAt,
-      dedupeKey: track.dedupeKey || buildDedupeKey(track.title, track.artist, track.durationMs),
-    };
+    const normalized = this.normalizeStoredTrack(track, existing, options);
     this.tracksCache.set(normalized.trackId, normalized);
     await this.putRow('tracks', normalized as unknown as Record<string, unknown>);
     return normalized;
@@ -616,7 +635,7 @@ export class WebDatabase {
 
   public listDeletedTracks(): Track[] {
     return Array.from(this.tracksCache.values())
-      .filter((t) => Boolean(t.deletedAt))
+      .filter((t) => Boolean(t.deletedAt) && this.isTrackInLibrary(t))
       .sort((a, b) => (b.deletedAt || '').localeCompare(a.deletedAt || ''));
   }
 
@@ -629,6 +648,11 @@ export class WebDatabase {
     for (const tid of uniqueIds) {
       const existing = await this.getTrackById(tid);
       if (!existing) continue;
+      if (!this.isTrackInLibrary(existing)) {
+        // Ephemeral search candidate: remove cleanly without polluting deleted tombstones
+        await this.deleteTrack(tid);
+        continue;
+      }
       const deletedAt = existing.deletedAt || now;
       const next: Track = { ...existing, deletedAt };
       this.tracksCache.set(tid, next);
@@ -654,7 +678,8 @@ export class WebDatabase {
   public async restoreTrack(trackId: string): Promise<Track | null> {
     const existing = await this.getTrackById(trackId);
     if (!existing) return null;
-    const next: Track = { ...existing, deletedAt: null };
+    const next: Track & { inLibrary?: boolean } = { ...existing, deletedAt: null };
+    delete next.inLibrary;
     this.tracksCache.set(trackId, next);
     await this.putRow('tracks', next as unknown as Record<string, unknown>);
     for (const k of this.buildTrackTombstoneKeys(next)) {
@@ -708,11 +733,13 @@ export class WebDatabase {
   }
 
   public async toggleFavorite(trackId: string): Promise<Track | null> {
+    if (!trackId || trackId.startsWith('mod:')) return null;
     const t = await this.getTrackById(trackId);
     if (!t) return null;
-    const next: Track = { ...t, isFavorite: !t.isFavorite };
-    await this.upsertTrack(next);
-    return next;
+    const nextFav = !t.isFavorite;
+    const next: Track = { ...t, isFavorite: nextFav };
+    // Favoriting an ephemeral online search track promotes it into the user's library (matching SQLite LibraryDatabase)
+    return this.upsertTrack(next, { inLibrary: nextFav ? true : this.isTrackInLibrary(t) });
   }
 
   public async updateTrackMeta(
@@ -730,7 +757,7 @@ export class WebDatabase {
       lyricRef: patch.lyricRef !== undefined ? patch.lyricRef : t.lyricRef,
     };
     next.dedupeKey = buildDedupeKey(next.title, next.artist, next.durationMs);
-    await this.upsertTrack(next);
+    await this.upsertTrack(next, { inLibrary: this.isTrackInLibrary(t) });
     return next;
   }
 
@@ -874,7 +901,8 @@ export class WebDatabase {
     for (const item of items) {
       const tr = this.tracksCache.get(item.trackId);
       if (tr && tr.deletedAt) {
-        const restoredTrack: Track = { ...tr, deletedAt: null };
+        const restoredTrack: Track & { inLibrary?: boolean } = { ...tr, deletedAt: null };
+        delete restoredTrack.inLibrary;
         this.tracksCache.set(tr.trackId, restoredTrack);
         await this.putRow('tracks', restoredTrack as unknown as Record<string, unknown>);
         for (const k of this.buildTrackTombstoneKeys(restoredTrack)) {
@@ -913,7 +941,8 @@ export class WebDatabase {
     const deletedTracks = this.listDeletedTracks();
     const deletedPlaylists = await this.listDeletedPlaylists();
     for (const tr of deletedTracks) {
-      const next: Track = { ...tr, deletedAt: null };
+      const next: Track & { inLibrary?: boolean } = { ...tr, deletedAt: null };
+      delete next.inLibrary;
       this.tracksCache.set(tr.trackId, next);
       await this.putRow('tracks', next as unknown as Record<string, unknown>);
       for (const k of this.buildTrackTombstoneKeys(next)) {
@@ -980,10 +1009,17 @@ export class WebDatabase {
   }
 
   public async addTracksToPlaylist(playlistId: string, trackIds: string[]): Promise<void> {
+    if (!playlistId || playlistId.startsWith('modpl:')) return;
     const existing = (await this.getAll<PlaylistItemRow>('playlist_items')).filter((i) => i.playlistId === playlistId);
     let maxPos = existing.reduce((m, x) => Math.max(m, x.position), -1);
     const existingSet = new Set(existing.map((x) => x.trackId));
     for (const tid of trackIds) {
+      if (!tid || tid.startsWith('mod:')) continue;
+      // Promote ephemeral online search track into user library when explicitly added to a playlist
+      const cachedTrack = this.tracksCache.get(tid);
+      if (cachedTrack && !this.isTrackInLibrary(cachedTrack)) {
+        await this.upsertTrack(cachedTrack, { inLibrary: true });
+      }
       if (existingSet.has(tid)) continue;
       maxPos += 1;
       await this.putRow('playlist_items', {
@@ -1024,6 +1060,7 @@ export class WebDatabase {
   }
 
   public async replacePlaylistTracks(playlistId: string, orderedTrackIds: string[]): Promise<void> {
+    if (!playlistId || playlistId.startsWith('modpl:')) return;
     const existing = (await this.getAll<PlaylistItemRow>('playlist_items')).filter(
       (i) => i.playlistId === playlistId
     );
@@ -1034,8 +1071,12 @@ export class WebDatabase {
     const seen = new Set<string>();
     let pos = 0;
     for (const tid of orderedTrackIds) {
-      if (!tid || seen.has(tid)) continue;
+      if (!tid || tid.startsWith('mod:') || seen.has(tid)) continue;
       seen.add(tid);
+      const cachedTrack = this.tracksCache.get(tid);
+      if (cachedTrack && !this.isTrackInLibrary(cachedTrack)) {
+        await this.upsertTrack(cachedTrack, { inLibrary: true });
+      }
       await this.putRow('playlist_items', {
         id: `${playlistId}:${tid}`,
         playlistId,
@@ -1106,7 +1147,8 @@ export class WebDatabase {
     startTrackId?: string | null,
     origin: QueueOrigin = 'manual'
   ): Promise<QueueSnapshot> {
-    const items: QueueItem[] = trackIds.map((tid, idx) => ({
+    const safeIds = trackIds.filter((tid) => Boolean(tid) && !tid.startsWith('mod:'));
+    const items: QueueItem[] = safeIds.map((tid, idx) => ({
       queueItemId: uid('q'),
       trackId: tid,
       position: idx,
@@ -1125,7 +1167,9 @@ export class WebDatabase {
     aiProposalId: string | null = null,
     options?: { skipEpochBump?: boolean }
   ): Promise<QueueSnapshot> {
-    const newItems: QueueItem[] = trackIds.map((tid) => ({
+    const safeIds = trackIds.filter((tid) => Boolean(tid) && !tid.startsWith('mod:'));
+    if (safeIds.length === 0) return this.getQueueSnapshotSync();
+    const newItems: QueueItem[] = safeIds.map((tid) => ({
       queueItemId: uid('q'),
       trackId: tid,
       position: 0,
@@ -1153,7 +1197,9 @@ export class WebDatabase {
     aiProposalId: string | null,
     options?: { skipEpochBump?: boolean }
   ): QueueSnapshot {
-    const newItems: QueueItem[] = trackIds.map((tid) => ({
+    const safeIds = trackIds.filter((tid) => Boolean(tid) && !tid.startsWith('mod:'));
+    if (safeIds.length === 0) return this.getQueueSnapshotSync();
+    const newItems: QueueItem[] = safeIds.map((tid) => ({
       queueItemId: uid('q'),
       trackId: tid,
       position: 0,

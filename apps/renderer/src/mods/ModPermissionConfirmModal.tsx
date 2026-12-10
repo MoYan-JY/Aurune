@@ -1,29 +1,59 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { AlertTriangle, Globe, Puzzle, ShieldCheck, X } from 'lucide-react';
 import {
   AURUNE_MOD_CATEGORY_LABELS,
   AURUNE_MOD_PERMISSION_META,
+  type MeloModItem,
   type ModInspectResult,
 } from '@meloharbor/shared';
 
 export const ModPermissionConfirmModal: React.FC<{
   inspected: ModInspectResult;
+  existingMod?: MeloModItem | null;
   installing?: boolean;
   onConfirm: () => void;
   onCancel: () => void;
-}> = ({ inspected, installing = false, onConfirm, onCancel }) => {
+}> = ({ inspected, existingMod = null, installing = false, onConfirm, onCancel }) => {
   const manifest = inspected.manifest;
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !installing) {
+        e.preventDefault();
+        e.stopPropagation();
+        onCancel();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [installing, onCancel]);
+
   if (!manifest) return null;
 
   const permissions = inspected.permissions ?? manifest.permissions ?? [];
   const domains = inspected.networkDomains ?? manifest.networkDomains ?? [];
   const loopbackPorts = manifest.localBridgePorts ?? [];
+  const companionBridge = manifest.companionBridge;
   const categories = inspected.categories ?? manifest.categories ?? [];
+
+  const prevPermissions = new Set(
+    existingMod ? existingMod.grantedPermissions ?? existingMod.manifest.permissions ?? [] : []
+  );
+  const newlyAddedPerms = existingMod ? permissions.filter((p) => !prevPermissions.has(p)) : [];
+  const newlyAddedCompanion = Boolean(
+    existingMod && companionBridge && !existingMod.manifest.companionBridge
+  );
+  const hasPermissionInflation = newlyAddedPerms.length > 0 || newlyAddedCompanion;
+  const supportsAutoBridge =
+    typeof window !== 'undefined' && typeof window.meloharbor?.meloModGetBridgeStatuses === 'function';
+
   const hasHighRisk =
+    hasPermissionInflation ||
     permissions.includes('net:https') ||
     permissions.includes('net:loopback') ||
+    Boolean(companionBridge) ||
     Boolean(inspected.hasScript);
 
   return (
@@ -31,6 +61,9 @@ export const ModPermissionConfirmModal: React.FC<{
       data-testid="mod-permission-confirm-modal"
       role="dialog"
       aria-modal="true"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !installing) onCancel();
+      }}
       style={{
         position: 'fixed',
         inset: 0,
@@ -48,7 +81,7 @@ export const ModPermissionConfirmModal: React.FC<{
         className="mh-liquid-popover"
         style={{
           width: '100%',
-          maxWidth: 460,
+          maxWidth: 480,
           borderRadius: 22,
           padding: '20px 22px 18px',
           display: 'flex',
@@ -77,11 +110,11 @@ export const ModPermissionConfirmModal: React.FC<{
             </div>
             <div>
               <div style={{ fontSize: 15, fontWeight: 700 }}>
-                导入权限审核 · {manifest.name}
+                {existingMod ? '覆盖升级权限审核' : '导入权限审核'} · {manifest.name}
               </div>
               <div style={{ fontSize: 11, color: 'var(--mh-mist)', marginTop: 2 }}>
-                v{manifest.version} · 作者 {manifest.author} ·{' '}
-                {inspected.hasScript ? 'Web Worker 沙箱脚本 Mod' : '纯声明式配置 Mod'}
+                {existingMod ? `v${existingMod.manifest.version} → v${manifest.version}` : `v${manifest.version}`} · 作者{' '}
+                {manifest.author} · {inspected.hasScript ? 'Web Worker 沙箱脚本 Mod' : '纯声明式配置 Mod'}
               </div>
             </div>
           </div>
@@ -90,11 +123,35 @@ export const ModPermissionConfirmModal: React.FC<{
             className="mh-btn mh-btn-ghost"
             style={{ padding: 4 }}
             onClick={onCancel}
+            disabled={installing}
             aria-label="关闭"
           >
             <X size={14} />
           </button>
         </div>
+
+        {existingMod && (
+          <div
+            data-testid="mod-upgrade-banner"
+            style={{
+              padding: '7px 10px',
+              borderRadius: 12,
+              fontSize: 11,
+              lineHeight: 1.45,
+              background: hasPermissionInflation
+                ? 'rgba(249, 115, 22, 0.16)'
+                : 'rgba(var(--mh-accent-rgb), 0.12)',
+              border: hasPermissionInflation
+                ? '1px solid rgba(251, 146, 60, 0.45)'
+                : '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+              color: hasPermissionInflation ? '#fdba74' : 'var(--mh-accent-soft)',
+            }}
+          >
+            {hasPermissionInflation
+              ? `注意：新版 Mod 新增申请了 ${newlyAddedPerms.length + (newlyAddedCompanion ? 1 : 0)} 项权限/能力（已用橙色徽标标出），请仔细核验后再确认升级。覆盖安装将保留您现有的用户配置与加密密钥。`
+              : '检测到同 ID 已安装 Mod：本次升级未新增敏感权限，覆盖安装将自动保留您的自定义配置与启用状态，并热重载生效。'}
+          </div>
+        )}
 
         {manifest.description && (
           <div style={{ fontSize: 12, color: 'rgba(255, 252, 244, 0.84)', lineHeight: 1.5 }}>
@@ -150,6 +207,7 @@ export const ModPermissionConfirmModal: React.FC<{
           ) : (
             permissions.map((perm) => {
               const meta = AURUNE_MOD_PERMISSION_META[perm];
+              const isNewPerm = newlyAddedPerms.includes(perm);
               return (
                 <div
                   key={perm}
@@ -161,8 +219,26 @@ export const ModPermissionConfirmModal: React.FC<{
                     borderBottom: '1px solid rgba(255, 255, 255, 0.06)',
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                    <span style={{ fontSize: 12, fontWeight: 600 }}>{meta?.label || perm}</span>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                    <span style={{ fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
+                      {meta?.label || perm}
+                      {isNewPerm && (
+                        <span
+                          data-testid={`mod-new-perm-badge-${perm}`}
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: 700,
+                            padding: '1px 6px',
+                            borderRadius: 999,
+                            background: 'rgba(249, 115, 22, 0.28)',
+                            border: '1px solid rgba(251, 146, 60, 0.65)',
+                            color: '#fed7aa',
+                          }}
+                        >
+                          新增权限
+                        </span>
+                      )}
+                    </span>
                     <span
                       style={{
                         fontSize: 9.5,
@@ -241,8 +317,66 @@ export const ModPermissionConfirmModal: React.FC<{
             </div>
           )}
 
+          {companionBridge && (
+            <div
+              style={{
+                marginTop: 4,
+                padding: '8px 10px',
+                borderRadius: 10,
+                background: 'rgba(241, 165, 118, 0.12)',
+                border: '1px solid rgba(241, 165, 118, 0.34)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div style={{ fontSize: 11, fontWeight: 700, color: '#f5be95', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <AlertTriangle size={12} />
+                <span>{supportsAutoBridge ? '自动托管本机 Python 后台伴生服务' : '需手动启动本机伴生桥接服务（Web / 移动端）'}</span>
+                {newlyAddedCompanion && (
+                  <span
+                    data-testid="mod-new-companion-badge"
+                    style={{
+                      fontSize: 9.5,
+                      fontWeight: 700,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: 'rgba(249, 115, 22, 0.3)',
+                      border: '1px solid rgba(251, 146, 60, 0.7)',
+                      color: '#fed7aa',
+                    }}
+                  >
+                    新增权限
+                  </span>
+                )}
+              </div>
+              <div style={{ fontSize: 10.5, color: 'rgba(255, 250, 240, 0.88)', lineHeight: 1.5 }}>
+                {supportsAutoBridge ? (
+                  <>
+                    启用该 Mod 后，Aurune 桌面端将自动调用本机 Python 3 在后台静默运行内嵌脚本{' '}
+                    <code>{companionBridge.script}</code>（优先监听 <code>127.0.0.1:{companionBridge.port}</code>）。
+                    {companionBridge.pipPackages &&
+                      companionBridge.pipPackages.length > 0 &&
+                      companionBridge.autoInstallDeps !== false && (
+                        <>
+                          {' '}若缺少依赖，将在插件专属隔离目录中安装{' '}
+                          <code>{companionBridge.pipPackages.join(', ')}</code>（零污染您的系统 Python 环境）。
+                        </>
+                      )}
+                    禁用、移除 Mod、开启安全模式或退出软件时将自动关闭该后台进程。
+                  </>
+                ) : (
+                  <>
+                    当前运行于 Web / 移动端环境，浏览器安全沙箱无法自动拉起本机 Python 进程。请在本机手动运行{' '}
+                    <code>{companionBridge.script}</code> 并监听 <code>127.0.0.1:{companionBridge.port}</code> 后即可连接使用。
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
           <div style={{ fontSize: 10.5, color: 'var(--mh-mist)', lineHeight: 1.45, marginTop: 2 }}>
-            安全保障：Aurune 沙箱严格禁止 Mod 访问本地文件系统、DOM 或您的任何音乐平台账号 Cookie/凭据，随时可在「安全模式」一键熔断。
+            安全保障：Aurune 沙箱严格禁止 Mod 访问本地文件系统、DOM 或您的任何音乐平台账号 Cookie/凭据，随时可在「安全模式」一键熔断。按 Esc 可取消。
           </div>
         </div>
 
@@ -265,7 +399,7 @@ export const ModPermissionConfirmModal: React.FC<{
             onClick={onConfirm}
             disabled={installing}
           >
-            {installing ? '正在安全安装…' : '信任并安装'}
+            {installing ? '正在安全安装…' : existingMod ? '确认升级并重载' : '信任并安装'}
           </button>
         </div>
       </div>

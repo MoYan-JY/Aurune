@@ -733,6 +733,12 @@ summary:focus-visible,
   box-shadow: 0 0 0 4px rgba(var(--mh-accent-rgb), 0.24);
 }
 
+/* Bare inputs nested inside styled rounded search/city pills delegate focus visuals to their pill wrapper */
+input.mh-bare-input:focus-visible {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
 /* Genuine 3D Perspective Vinyl Record Shelf (立体唱片架) vs Flat Square Grid (平面网格) */
 .mh-record-shelf {
   perspective: 1200px;
@@ -1445,6 +1451,17 @@ summary:focus-visible,
     max-width: 100% !important;
     padding: 2px 0 4px !important;
     gap: 8px !important;
+  }
+
+  .mh-home-top-bar {
+    grid-template-columns: 1fr !important;
+    justify-items: center !important;
+    gap: 6px !important;
+    padding-top: 4px !important;
+  }
+
+  .mh-home-top-bar > div {
+    justify-self: center !important;
   }
 
   .mh-home-hero {

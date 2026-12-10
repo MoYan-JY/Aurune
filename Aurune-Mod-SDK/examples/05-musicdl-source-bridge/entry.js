@@ -5,45 +5,47 @@ const SOURCE_PRESETS = {
   cn_mainstream: {
     label: '华语主流',
     sources: [
+      'KuwoMusicClient',
+      'BodianMusicClient',
+      'MiguMusicClient',
+      'BilibiliMusicClient',
       'NeteaseMusicClient',
       'QQMusicClient',
       'KugouMusicClient',
-      'KuwoMusicClient',
-      'MiguMusicClient',
-      'BilibiliMusicClient',
     ],
   },
   cn_extended: {
     label: '华语全量',
     sources: [
+      'KuwoMusicClient',
+      'BodianMusicClient',
+      'MiguMusicClient',
+      'BilibiliMusicClient',
       'NeteaseMusicClient',
       'QQMusicClient',
       'KugouMusicClient',
-      'KuwoMusicClient',
-      'MiguMusicClient',
       'QianqianMusicClient',
-      'QishuiMusicClient',
-      'BilibiliMusicClient',
+      'SodaMusicClient',
       'StreetVoiceMusicClient',
     ],
   },
   global_hifi: {
-    label: '海外流媒/无损',
+    label: '海外/无损',
     sources: [
       'YouTubeMusicClient',
       'SoundCloudMusicClient',
       'QobuzMusicClient',
-      'TidalMusicClient',
+      'TIDALMusicClient',
       'AppleMusicClient',
       'SpotifyMusicClient',
       'JooxMusicClient',
     ],
   },
   audiobooks: {
-    label: '有声书/电台',
+    label: '有声电台',
     sources: [
       'XimalayaMusicClient',
-      'LanrenMusicClient',
+      'LRTSMusicClient',
       'LizhiMusicClient',
       'QingtingMusicClient',
     ],
@@ -51,20 +53,24 @@ const SOURCE_PRESETS = {
 };
 
 const SOURCE_LABELS = {
+  KuwoMusicClient: '酷我',
+  BodianMusicClient: '波点',
+  MiguMusicClient: '咪咕',
+  BilibiliMusicClient: 'Bilibili',
   NeteaseMusicClient: '网易云',
   QQMusicClient: 'QQ音乐',
   KugouMusicClient: '酷狗',
-  KuwoMusicClient: '酷我',
-  MiguMusicClient: '咪咕',
   QianqianMusicClient: '千千静听',
+  SodaMusicClient: '汽水音乐',
   QishuiMusicClient: '汽水音乐',
-  BilibiliMusicClient: 'Bilibili',
   StreetVoiceMusicClient: '街声',
   XimalayaMusicClient: '喜马拉雅',
+  LRTSMusicClient: '懒人听书',
   LanrenMusicClient: '懒人听书',
   LizhiMusicClient: '荔枝FM',
   QingtingMusicClient: '蜻蜓FM',
   JooxMusicClient: 'JOOX',
+  TIDALMusicClient: 'TIDAL',
   TidalMusicClient: 'TIDAL',
   YouTubeMusicClient: 'YouTube',
   AppleMusicClient: 'Apple Music',
@@ -74,6 +80,7 @@ const SOURCE_LABELS = {
 };
 
 let queryText = '';
+let activePresetKey = 'cn_mainstream';
 let selectedSources = SOURCE_PRESETS.cn_mainstream.sources.slice();
 let searchResults = [];
 let loading = false;
@@ -81,11 +88,30 @@ let bridgeOnline = false;
 let bridgeVersion = '未连接';
 let availableCount = 0;
 let lastError = '';
+let activeBridgePort = null;
+let hostPlatform = 'desktop';
+
+function getAllowedPorts(ctx) {
+  const ports = ctx && ctx.manifest && Array.isArray(ctx.manifest.localBridgePorts)
+    ? ctx.manifest.localBridgePorts.filter((p) => Number.isInteger(p) && p >= 1024 && p <= 65535)
+    : [28419];
+  return ports.length > 0 ? ports : [28419];
+}
+
+function getBridgePort(ctx) {
+  const allowed = getAllowedPorts(ctx);
+  if (Number.isInteger(activeBridgePort) && allowed.includes(activeBridgePort)) {
+    return activeBridgePort;
+  }
+  const cfgPort = Number(ctx && ctx.config && ctx.config.port);
+  if (Number.isInteger(cfgPort) && allowed.includes(cfgPort)) {
+    return cfgPort;
+  }
+  return allowed[0];
+}
 
 function getBridgeBase(ctx) {
-  const cfgPort = Number(ctx && ctx.config && ctx.config.port);
-  const port = Number.isInteger(cfgPort) && cfgPort >= 1024 && cfgPort <= 65535 ? cfgPort : 28419;
-  return 'http://127.0.0.1:' + port;
+  return 'http://127.0.0.1:' + getBridgePort(ctx);
 }
 
 function getLimitPerSource(ctx) {
@@ -112,6 +138,56 @@ function formatSourceSummary(sources) {
   return sources.map((id) => SOURCE_LABELS[id] || id.replace(/MusicClient$/, '')).join(' · ');
 }
 
+function cleanArtistName(raw) {
+  return String(raw || '')
+    .replace(/\s*\[[^\]]+\]\s*$/, '')
+    .trim();
+}
+
+function extractSourceHint(candidate) {
+  if (!candidate || typeof candidate !== 'object') return '';
+  if (typeof candidate.sourceLabel === 'string' && candidate.sourceLabel.trim()) {
+    return candidate.sourceLabel.trim();
+  }
+  const artistRaw = typeof candidate.artist === 'string' ? candidate.artist : '';
+  const m = artistRaw.match(/\s*\[([^\]]+)\]\s*$/);
+  return m && m[1] ? m[1].trim() : '';
+}
+
+async function waitForBridgeReady(ctx, maxWaitMs) {
+  if (bridgeOnline) return true;
+  const deadline = Date.now() + Math.max(500, Number(maxWaitMs) || 3000);
+  const allowedPorts = getAllowedPorts(ctx);
+  while (Date.now() < deadline) {
+    if (await checkBridgeHealth(ctx)) return true;
+    // Probe fallback declared localBridgePorts in case companion supervisor auto-healed to a backup port
+    for (const p of allowedPorts) {
+      if (p === getBridgePort(ctx)) continue;
+      if (Date.now() >= deadline) break;
+      try {
+        const resp = await ctx.net.fetch('http://127.0.0.1:' + p + '/api/health', { timeoutMs: 1200 });
+        if (resp.ok) {
+          const data = JSON.parse(resp.bodyText);
+          if (data && data.ok) {
+            activeBridgePort = p;
+            bridgeOnline = true;
+            bridgeVersion = data.musicdlVersion ? 'musicdl v' + data.musicdlVersion : '已就绪';
+            availableCount = Array.isArray(data.availableSources) ? data.availableSources.length : 0;
+            lastError = '';
+            return true;
+          }
+        }
+      } catch {
+        // try next port
+      }
+    }
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(350, left)));
+  }
+  return false;
+}
+
 function normalizeCandidate(item, baseUrl, preferProxy) {
   const id = String(item.id || '');
   const sourceLabel = item.sourceLabel || SOURCE_LABELS[item.source] || item.source || 'musicdl';
@@ -122,10 +198,10 @@ function normalizeCandidate(item, baseUrl, preferProxy) {
     typeof item.directUrl === 'string' && item.directUrl.startsWith('https://') ? item.directUrl : '';
   const streamUrl = preferProxy ? proxyUrl : directHttps || proxyUrl;
   const coverUrl =
-    typeof item.coverProxyUrl === 'string' && item.coverProxyUrl
-      ? item.coverProxyUrl
-      : typeof item.coverUrl === 'string' && item.coverUrl.startsWith('https://')
-        ? item.coverUrl
+    typeof item.coverUrl === 'string' && item.coverUrl.startsWith('https://')
+      ? item.coverUrl
+      : typeof item.coverProxyUrl === 'string' && item.coverProxyUrl
+        ? item.coverProxyUrl
         : undefined;
 
   return {
@@ -138,6 +214,10 @@ function normalizeCandidate(item, baseUrl, preferProxy) {
     streamUrl,
     lossless,
     codec: ext,
+    sourceLabel,
+    modName: 'Musicdl',
+    modBadge: 'Musicdl · ' + sourceLabel,
+    favorite: true,
   };
 }
 
@@ -165,12 +245,15 @@ async function checkBridgeHealth(ctx) {
   }
 }
 
-async function runBridgeSearch(ctx, keyword) {
+async function runBridgeSearch(ctx, keyword, limitOverride, budgetOverride) {
   const q = String(keyword || '').trim();
   if (!q) return [];
   const base = getBridgeBase(ctx);
   const activeSources = selectedSources.length > 0 ? selectedSources : SOURCE_PRESETS.cn_mainstream.sources;
-  const limit = getLimitPerSource(ctx);
+  const limit = Number.isFinite(limitOverride) ? limitOverride : getLimitPerSource(ctx);
+  const budgetParam = Number.isFinite(budgetOverride)
+    ? '&budget=' + encodeURIComponent(String(budgetOverride))
+    : '';
   const url =
     base +
     '/api/search?q=' +
@@ -178,9 +261,13 @@ async function runBridgeSearch(ctx, keyword) {
     '&sources=' +
     encodeURIComponent(activeSources.join(',')) +
     '&limit=' +
-    encodeURIComponent(String(limit));
+    encodeURIComponent(String(limit)) +
+    budgetParam;
 
-  const resp = await ctx.net.fetch(url, { timeoutMs: 22000 });
+  const fetchTimeout = Number.isFinite(budgetOverride)
+    ? Math.max(8000, Math.min(20000, Math.round(budgetOverride * 1000) + 3500))
+    : 22000;
+  const resp = await ctx.net.fetch(url, { timeoutMs: fetchTimeout });
   if (!resp.ok) {
     throw new Error(resp.error || '桥接服务未启动或检索失败（HTTP ' + resp.status + '）');
   }
@@ -194,20 +281,34 @@ async function runBridgeSearch(ctx, keyword) {
 }
 
 async function renderPage(ctx) {
+  const port = getBridgePort(ctx);
   const base = getBridgeBase(ctx);
   const listItems = searchResults.map((item) => ({
     id: item.id,
     title: item.title,
     subtitle: item.artist + (item.album ? ' · ' + item.album : ''),
     badge: (item.lossless ? '无损 ' : '') + (item.codec || 'STREAM'),
-    actionId: 'import-one',
-    payload: item.id,
+    thumbnailUrl: item.coverUrl,
+    actions: [
+      { label: '播放', actionId: 'play-one', payload: item.id, variant: 'gold', icon: 'play' },
+      { label: '下一首', actionId: 'enqueue-one', payload: item.id, variant: 'ghost' },
+      { label: '收藏', actionId: 'import-one', payload: item.id, variant: 'default', icon: 'heart' },
+    ],
   }));
 
   const statusTone = bridgeOnline ? 'success' : 'warn';
+  const offlineHint =
+    hostPlatform === 'desktop'
+      ? '桥接未就绪（桌面端启用 Mod 后由 Aurune 自动在后台启动；若未安装 Python 3 请先安装）'
+      : '桥接未就绪（Web / 移动端请在本机运行 python bridge/musicdl_bridge.py --port ' + port + '）';
   const statusText = bridgeOnline
     ? '桥接在线 · ' + bridgeVersion + (availableCount > 0 ? '（' + availableCount + ' 个平台可用）' : '')
-    : '桥接未连接（请先运行 bridge/start-bridge.bat 或 python musicdl_bridge.py）';
+    : offlineHint;
+
+  const tabItems = Object.keys(SOURCE_PRESETS).map((key) => ({
+    id: key,
+    label: SOURCE_PRESETS[key].label,
+  }));
 
   await ctx.ui.updateSlot(
     'nav.page',
@@ -215,31 +316,33 @@ async function renderPage(ctx) {
       {
         title: 'Musicdl 多平台聚合音源中心',
         subtitle: '驱动引擎：CharlesPikachu/musicdl · 本机回环隔离代理 ' + base,
-        badge: loading ? '聚合检索中…' : bridgeOnline ? '在线' : '待启动',
+        badge: loading ? '聚合检索中…' : bridgeOnline ? '在线 :' + port : '待启动',
       },
       [
         ui.row([
           ui.badge(statusText, statusTone),
           ui.button('检测桥接状态', 'check-health', { variant: 'ghost', icon: 'refresh', size: 'sm' }),
         ]),
-        lastError ? ui.text('诊断信息：' + lastError, 'muted') : ui.text('当前已选平台：' + formatSourceSummary(selectedSources), 'muted'),
-        ui.row([
-          ui.button('华语主流', 'preset-cn_mainstream', { variant: 'default', size: 'sm' }),
-          ui.button('华语全量', 'preset-cn_extended', { variant: 'default', size: 'sm' }),
-          ui.button('海外/无损', 'preset-global_hifi', { variant: 'default', size: 'sm' }),
-          ui.button('有声电台', 'preset-audiobooks', { variant: 'default', size: 'sm' }),
-        ]),
+        lastError
+          ? ui.text('诊断信息：' + lastError, 'muted')
+          : ui.text('当前已选平台：' + formatSourceSummary(selectedSources), 'muted'),
+        ui.tabs(tabItems, activePresetKey, 'select-preset'),
         ui.divider(),
         ui.input(queryText, 'update-query', {
-          label: '聚合搜索全网曲目（同步生效于曲库页「扩展 Mod 数据源」搜索与播放）',
+          label: '聚合搜索全网曲目（支持直点播放、加入下一首或一键导入）',
           placeholder: '输入歌名、歌手或专辑名，例如：许嵩 宿敌',
           submitActionId: 'run-search',
         }),
         ui.row([
           ui.button('全网聚合搜索', 'run-search', { variant: 'gold', icon: 'search', disabled: loading }),
           ui.button('使用当前播放曲名', 'fill-current', { variant: 'ghost', icon: 'music' }),
-          ui.button('全部导入歌单', 'import-all', {
+          ui.button('播放全部', 'play-all', {
             variant: 'active',
+            icon: 'play',
+            disabled: searchResults.length === 0,
+          }),
+          ui.button('全部导入歌单', 'import-all', {
+            variant: 'default',
             icon: 'sparkles',
             disabled: searchResults.length === 0,
           }),
@@ -247,7 +350,7 @@ async function renderPage(ctx) {
         ui.divider(),
         ui.list(
           listItems,
-          '在曲库页右侧「扩展 Mod 数据源」选择本 Mod 可直接搜索并点击播放；在此处点击条目可一键导入至「Musicdl 聚合」歌单。'
+          '输入歌名并点击「全网聚合搜索」，可直接在每首曲目右侧点击 [▶ 播放] / [下一首] / [+ 导入]。'
         ),
       ]
     ),
@@ -255,8 +358,38 @@ async function renderPage(ctx) {
   );
 }
 
+async function executeSearch(ctx, q) {
+  loading = true;
+  lastError = '';
+  await renderPage(ctx);
+  try {
+    searchResults = await runBridgeSearch(ctx, q);
+    await ctx.ui.toast(
+      'Musicdl 返回 ' + searchResults.length + ' 首候选曲目',
+      searchResults.length > 0 ? 'success' : 'info'
+    );
+  } catch (err) {
+    lastError = String(err instanceof Error ? err.message : err);
+    await ctx.ui.toast('检索失败：' + lastError, 'warn');
+  } finally {
+    loading = false;
+    await renderPage(ctx);
+  }
+}
+
 export default defineAuruneMod({
   async onActivate(ctx) {
+    try {
+      const info = await ctx.host.getInfo();
+      if (info && info.platform) hostPlatform = info.platform;
+    } catch {
+      hostPlatform = 'desktop';
+    }
+
+    const savedPreset = await ctx.storage.get('activePresetKey');
+    if (typeof savedPreset === 'string' && SOURCE_PRESETS[savedPreset]) {
+      activePresetKey = savedPreset;
+    }
     const saved = await ctx.storage.get('selectedSources');
     if (Array.isArray(saved) && saved.length > 0) {
       selectedSources = saved.map(String);
@@ -264,6 +397,21 @@ export default defineAuruneMod({
       const parsed = parseSourcesCsv(ctx.config.enabledSources);
       if (parsed.length > 0) selectedSources = parsed;
     }
+
+    ctx.events.on('companion:status', async (st) => {
+      if (!st || typeof st !== 'object') return;
+      if (Number.isInteger(st.port)) {
+        activeBridgePort = st.port;
+      }
+      if (st.state === 'running') {
+        await checkBridgeHealth(ctx);
+      } else if (st.state === 'stopped' || st.state === 'error') {
+        bridgeOnline = false;
+        if (st.message) lastError = String(st.message);
+      }
+      await renderPage(ctx);
+    });
+
     ctx.events.on('config:changed', async () => {
       if (ctx.config && ctx.config.enabledSources) {
         const parsed = parseSourcesCsv(ctx.config.enabledSources);
@@ -275,8 +423,11 @@ export default defineAuruneMod({
       await checkBridgeHealth(ctx);
       await renderPage(ctx);
     });
-    await checkBridgeHealth(ctx);
+
     await renderPage(ctx);
+    void checkBridgeHealth(ctx)
+      .then(() => renderPage(ctx))
+      .catch(() => {});
   },
 
   async onConfigChanged(ctx) {
@@ -287,8 +438,23 @@ export default defineAuruneMod({
         await ctx.storage.set('selectedSources', selectedSources);
       }
     }
-    await checkBridgeHealth(ctx);
     await renderPage(ctx);
+    void checkBridgeHealth(ctx)
+      .then(() => renderPage(ctx))
+      .catch(() => {});
+  },
+
+  async onCommand(ctx, cmd) {
+    const commandId = typeof cmd === 'string' ? cmd : cmd && cmd.commandId;
+    if (commandId === 'search-current') {
+      const ps = await ctx.player.getState();
+      if (!ps || !ps.track) {
+        await ctx.ui.toast('当前没有正在播放的曲目', 'warn');
+        return;
+      }
+      queryText = ps.track.title + (ps.track.artist ? ' ' + cleanArtistName(ps.track.artist) : '');
+      await executeSearch(ctx, queryText.trim());
+    }
   },
 
   async onAction(ctx, { actionId, payload }) {
@@ -301,18 +467,24 @@ export default defineAuruneMod({
     if (actionId === 'check-health') {
       const ok = await checkBridgeHealth(ctx);
       await ctx.ui.toast(
-        ok ? 'Musicdl 本地桥接连接正常（' + bridgeVersion + '）' : '未检测到本地桥接，请先启动 musicdl_bridge.py',
+        ok
+          ? 'Musicdl 本地桥接连接正常（' + bridgeVersion + ' · :' + getBridgePort(ctx) + '）'
+          : hostPlatform === 'desktop'
+            ? '未检测到本地桥接，可在设置中点击「重启后台」恢复'
+            : '未检测到本地桥接，请先启动 musicdl_bridge.py',
         ok ? 'success' : 'warn'
       );
       await renderPage(ctx);
       return;
     }
 
-    if (actionId.startsWith('preset-')) {
-      const key = actionId.slice('preset-'.length);
+    if (actionId === 'select-preset' || actionId.startsWith('preset-')) {
+      const key = actionId === 'select-preset' ? String(payload || '') : actionId.slice('preset-'.length);
       const preset = SOURCE_PRESETS[key];
       if (preset) {
+        activePresetKey = key;
         selectedSources = preset.sources.slice();
+        await ctx.storage.set('activePresetKey', activePresetKey);
         await ctx.storage.set('selectedSources', selectedSources);
         await ctx.ui.toast('已切换音源组：' + preset.label + '（' + selectedSources.length + ' 个平台）', 'info');
         await renderPage(ctx);
@@ -323,7 +495,7 @@ export default defineAuruneMod({
     if (actionId === 'fill-current') {
       const ps = await ctx.player.getState();
       if (ps && ps.track) {
-        queryText = ps.track.title + (ps.track.artist ? ' ' + ps.track.artist : '');
+        queryText = ps.track.title + (ps.track.artist ? ' ' + cleanArtistName(ps.track.artist) : '');
         await renderPage(ctx);
       } else {
         await ctx.ui.toast('当前没有正在播放的曲目', 'warn');
@@ -337,33 +509,46 @@ export default defineAuruneMod({
         await ctx.ui.toast('请先输入搜索关键词', 'warn');
         return;
       }
-      loading = true;
-      lastError = '';
-      await renderPage(ctx);
-      try {
-        searchResults = await runBridgeSearch(ctx, q);
-        await ctx.ui.toast('Musicdl 返回 ' + searchResults.length + ' 首候选曲目', searchResults.length > 0 ? 'success' : 'info');
-      } catch (err) {
-        lastError = String(err instanceof Error ? err.message : err);
-        await ctx.ui.toast('检索失败：' + lastError, 'warn');
-      } finally {
-        loading = false;
-        await renderPage(ctx);
+      await executeSearch(ctx, q);
+      return;
+    }
+
+    if (actionId === 'play-one') {
+      const hit = searchResults.find((x) => x.id === String(payload || ''));
+      if (!hit) return;
+      const res = await ctx.player.playTrack(hit, { goToStage: false });
+      if (res && res.ok) {
+        await ctx.ui.toast('正在播放《' + hit.title + '》', 'success');
       }
+      return;
+    }
+
+    if (actionId === 'enqueue-one') {
+      const hit = searchResults.find((x) => x.id === String(payload || ''));
+      if (!hit) return;
+      await ctx.player.enqueue(hit);
+      await ctx.ui.toast('已加入下一首：《' + hit.title + '》', 'info');
+      return;
+    }
+
+    if (actionId === 'play-all' && searchResults.length > 0) {
+      await ctx.player.playQueue(searchResults, 0);
+      await ctx.ui.toast('已开始连续播放 ' + searchResults.length + ' 首 Musicdl 曲目', 'success');
       return;
     }
 
     if (actionId === 'import-one') {
       const hit = searchResults.find((x) => x.id === String(payload || ''));
       if (!hit) return;
-      const res = await ctx.library.importTracks('Musicdl 聚合', [hit]);
-      await ctx.ui.toast('已导入《' + hit.title + '》（共 ' + (res && res.imported ? res.imported : 1) + ' 首），可在曲库页直接播放', 'success');
+      const res = await ctx.library.importTracks('Musicdl 聚合', [{ ...hit, favorite: true }]);
+      await ctx.ui.toast('已收藏《' + hit.title + '》至「我喜欢的」与歌单（共 ' + (res && res.imported ? res.imported : 1) + ' 首）', 'success');
       return;
     }
 
     if (actionId === 'import-all' && searchResults.length > 0) {
-      const res = await ctx.library.importTracks('Musicdl 聚合', searchResults);
-      await ctx.ui.toast('已批量导入 ' + (res && res.imported ? res.imported : searchResults.length) + ' 首曲目至「Musicdl 聚合」', 'success');
+      const tagged = searchResults.map((x) => ({ ...x, favorite: true }));
+      const res = await ctx.library.importTracks('Musicdl 聚合', tagged);
+      await ctx.ui.toast('已批量收藏 ' + (res && res.imported ? res.imported : searchResults.length) + ' 首曲目至「我喜欢的」与「Musicdl 聚合」歌单', 'success');
     }
   },
 
@@ -374,36 +559,79 @@ export default defineAuruneMod({
       return list;
     },
 
-    async resolveStream(ctx, trackId) {
+    async resolveStream(ctx, trackId, candidate) {
       const id = String(trackId || '').trim();
-      if (!id) return null;
-      const base = getBridgeBase(ctx);
       const preferProxy = shouldPreferProxy(ctx);
-      const url =
-        base +
-        '/api/resolve?id=' +
-        encodeURIComponent(id) +
-        '&proxy=' +
-        (preferProxy ? '1' : '0');
-      const resp = await ctx.net.fetch(url, { timeoutMs: 12000 });
-      if (!resp.ok) return null;
-      const data = JSON.parse(resp.bodyText);
-      if (preferProxy && data && typeof data.proxyUrl === 'string' && data.proxyUrl) {
-        return data.proxyUrl;
+      const title = candidate && typeof candidate.title === 'string' ? candidate.title.trim() : '';
+      const artist = candidate && typeof candidate.artist === 'string' ? cleanArtistName(candidate.artist) : '';
+      const sourceHint = extractSourceHint(candidate);
+
+      // If the Mod was just re-enabled, wait briefly for companion bridge to finish booting
+      if (!bridgeOnline) {
+        await waitForBridgeReady(ctx, 3000);
       }
-      if (data && typeof data.streamUrl === 'string' && data.streamUrl) {
-        return data.streamUrl;
+
+      const freshBase = getBridgeBase(ctx);
+      if (id || title) {
+        try {
+          let url =
+            freshBase +
+            '/api/resolve?id=' +
+            encodeURIComponent(id) +
+            '&proxy=' +
+            (preferProxy ? '1' : '0') +
+            '&force=1';
+          if (title) url += '&t=' + encodeURIComponent(title);
+          if (artist) url += '&a=' + encodeURIComponent(artist);
+          if (sourceHint) url += '&s=' + encodeURIComponent(sourceHint);
+
+          const resp = await ctx.net.fetch(url, { timeoutMs: 13500 });
+          if (resp.ok) {
+            const data = JSON.parse(resp.bodyText);
+            if (preferProxy && data && typeof data.proxyUrl === 'string' && data.proxyUrl) {
+              return data.proxyUrl;
+            }
+            if (data && typeof data.streamUrl === 'string' && data.streamUrl) {
+              return data.streamUrl;
+            }
+          } else if (resp.bodyText) {
+            try {
+              const errData = JSON.parse(resp.bodyText);
+              // Bridge already ran full single+multi-source resurrection and found no match -> avoid redundant search
+              if (errData && errData.resurrected === true) {
+                return null;
+              }
+            } catch {
+              // fall through
+            }
+          }
+        } catch {
+          // Fall through to metadata re-search resurrection below
+        }
       }
-      return null;
+
+      // Auto-resurrect expired / post-restart stream URL using candidate metadata
+      if (!title) return null;
+      const query = artist ? title + ' ' + artist : title;
+      try {
+        const fresh = await runBridgeSearch(ctx, query, 3, 6.5);
+        if (!Array.isArray(fresh) || fresh.length === 0) return null;
+        const lowerTitle = title.toLowerCase();
+        const best =
+          fresh.find((x) => x.id === id) ||
+          fresh.find((x) => String(x.title || '').toLowerCase() === lowerTitle) ||
+          fresh[0];
+        return best && best.streamUrl ? best.streamUrl : null;
+      } catch {
+        return null;
+      }
     },
   },
 
   lyricsProvider: {
     async search(ctx, query) {
       const title = String((query && query.title) || '').trim();
-      const artist = String((query && query.artist) || '')
-        .replace(/\s*\[[^\]]+\]\s*$/, '')
-        .trim();
+      const artist = cleanArtistName(query && query.artist);
       if (!title) return null;
       const base = getBridgeBase(ctx);
       const url =

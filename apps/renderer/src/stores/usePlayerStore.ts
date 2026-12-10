@@ -18,6 +18,7 @@ import type {
   MacMenuBarLyricsMode,
   MasterFxPresetId,
   MeloModItem,
+  ModInspectResult,
   ModSourceTrackCandidate,
   NavidromeConnectionStatus,
   OnboardingGuideKey,
@@ -77,6 +78,13 @@ import {
 
 export type PageId = 'home' | 'library' | 'stage';
 export type MeCenterTabId = 'profile' | 'theme' | 'audio' | 'system';
+
+export interface LibraryNavigationTarget {
+  tab: 'all' | 'playlists' | 'providers' | 'mod_sources';
+  searchKeyword?: string;
+  modId?: string;
+  nonce: number;
+}
 
 export interface MeCenterTarget {
   tab: MeCenterTabId;
@@ -188,7 +196,19 @@ interface PlayerStoreState {
   syncStatus: SyncStatus | null;
   meloMods: MeloModItem[];
   meloModSafeMode: boolean;
-  modImportedTracks: Array<{ modId?: string; playlistName: string; candidate: ModSourceTrackCandidate }>;
+  pendingModInspect: ModInspectResult | null;
+  modImportedTracks: Array<{
+    modId?: string;
+    playlistName: string;
+    isFavorite?: boolean;
+    addedAt?: string;
+    candidate: ModSourceTrackCandidate;
+  }>;
+  modPlaybackQueue: Array<{ modId: string; candidate: ModSourceTrackCandidate }>;
+  modQueueIndex: number;
+  modSearchPrefillKeyword: string;
+  modSearchPrefillModId: string;
+  libraryNavigationTarget: LibraryNavigationTarget | null;
   currentTrackNotes: SongNote[];
   desktopLyricsOpen: boolean;
   desktopLyricsLocked: boolean;
@@ -310,7 +330,13 @@ interface PlayerStoreState {
   permanentlyDeletePlaylist: (playlistId: string) => Promise<void>;
   restoreAllDeleted: () => Promise<void>;
   emptyDeletedTrash: () => Promise<void>;
-  playTrackFromList: (trackIds: string[], startTrackId: string, origin?: QueueOrigin, goToStage?: boolean) => Promise<void>;
+  playTrackFromList: (
+    trackIds: string[],
+    startTrackId: string,
+    origin?: QueueOrigin,
+    goToStage?: boolean,
+    trackHints?: Track[]
+  ) => Promise<void>;
   enqueuePlayNext: (trackId: string, title?: string) => Promise<void>;
   playQueueItem: (
     queueItemId: string,
@@ -372,17 +398,38 @@ interface PlayerStoreState {
   refreshNavidromeStatus: () => Promise<void>;
   refreshSyncStatus: () => Promise<void>;
   refreshMeloMods: () => Promise<void>;
+  setPendingModInspect: (inspected: ModInspectResult | null) => void;
+  inspectAndPromptModFile: (filePath?: string) => Promise<void>;
+  setModSearchPrefillKeyword: (keyword: string) => void;
+  setModSearchPrefill: (keyword: string, modId?: string) => void;
+  navigateToLibraryTab: (target: Omit<LibraryNavigationTarget, 'nonce'>) => void;
+  clearLibraryNavigationTarget: () => void;
   playExternalModStream: (params: {
     modId: string;
     candidate: ModSourceTrackCandidate;
     streamUrl: string;
     goToStage?: boolean;
+    preserveModQueue?: boolean;
+    startPositionSec?: number;
   }) => Promise<boolean>;
+  playModTrackCandidate: (
+    modId: string,
+    candidate: ModSourceTrackCandidate,
+    opts?: { goToStage?: boolean; preserveModQueue?: boolean; startPositionSec?: number }
+  ) => Promise<boolean>;
+  playModQueue: (
+    modId: string,
+    candidates: ModSourceTrackCandidate[],
+    startIndex?: number
+  ) => Promise<boolean>;
+  enqueueModTrack: (modId: string, candidate: ModSourceTrackCandidate) => void;
   importExternalModTracks: (
     playlistName: string,
     tracks: ModSourceTrackCandidate[],
     modId?: string
   ) => Promise<{ imported: number }>;
+  removeExternalModTrack: (playlistName: string, candidateId: string) => void;
+  clearExternalModTracks: () => void;
   runProviderDiagnostics: () => Promise<ProviderDiagnosticReport>;
   markOnboardingSeen: (key: OnboardingGuideKey) => Promise<void>;
   resetOnboardingGuides: () => Promise<void>;
@@ -698,6 +745,207 @@ function flushPendingAudioPersist(setSettings: (updated: AppSettings) => void): 
     });
 }
 
+const MOD_IMPORTED_STORAGE_KEY = 'aurune:mod-imported-tracks:v1';
+
+interface ModImportedTrackEntry {
+  modId?: string;
+  playlistName: string;
+  isFavorite?: boolean;
+  addedAt?: string;
+  candidate: ModSourceTrackCandidate;
+}
+
+function loadPersistedModImportedTracks(): ModImportedTrackEntry[] {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(MOD_IMPORTED_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (x): x is ModImportedTrackEntry =>
+          Boolean(
+            x &&
+              typeof x === 'object' &&
+              x.candidate &&
+              typeof x.candidate.id === 'string' &&
+              typeof x.candidate.title === 'string'
+          )
+      )
+      .slice(0, 200);
+  } catch {
+    return [];
+  }
+}
+
+function savePersistedModImportedTracks(items: ModImportedTrackEntry[]): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(MOD_IMPORTED_STORAGE_KEY, JSON.stringify(items.slice(0, 200)));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function extractTrailingSourceLabel(artist?: string): string | undefined {
+  const m = String(artist || '').match(/\[([^\]]{1,24})\]\s*$/);
+  return m?.[1]?.trim() || undefined;
+}
+
+function resolveModTrackOrigin(
+  modId: string | undefined,
+  candidate: ModSourceTrackCandidate,
+  meloMods: MeloModItem[]
+): { modId: string; modName: string; sourceLabel?: string; modBadge: string } {
+  const cleanModId = (modId || 'external').trim() || 'external';
+  const matchedMod = meloMods.find((m) => m.id === cleanModId);
+  const manifestShort = matchedMod?.manifest.badgeText?.trim() || matchedMod?.manifest.name?.trim() || '';
+  const modName =
+    (candidate.modName && candidate.modName.trim()) ||
+    manifestShort ||
+    (cleanModId !== 'external' ? cleanModId : '扩展 Mod');
+  const sourceLabel =
+    (candidate.sourceLabel && candidate.sourceLabel.trim()) ||
+    extractTrailingSourceLabel(candidate.artist);
+  const modBadge =
+    (candidate.modBadge && candidate.modBadge.trim()) ||
+    (sourceLabel && !modName.includes(sourceLabel) ? `${modName} · ${sourceLabel}` : modName);
+  return { modId: cleanModId, modName, sourceLabel, modBadge };
+}
+
+function buildProjectedModTrack(
+  entry: ModImportedTrackEntry,
+  playlistNames: string[],
+  isFavorite: boolean,
+  meloMods: MeloModItem[]
+): Track {
+  const origin = resolveModTrackOrigin(entry.modId, entry.candidate, meloMods);
+  const cand = entry.candidate;
+  const isLossless = Boolean(cand.lossless);
+  const codec = (cand.codec || (isLossless ? 'FLAC' : 'STREAM')).toUpperCase();
+  const trackId = `mod:${origin.modId}:${cand.id}`;
+  return {
+    trackId,
+    source: 'mod',
+    nativeId: cand.id,
+    filePath: null,
+    contentFingerprint: null,
+    dedupeKey: trackId,
+    title: (cand.title || 'Mod 扩展曲目').trim(),
+    artist: (cand.artist || 'Mod Source').trim(),
+    album: (cand.album || origin.modBadge).trim(),
+    discNumber: 1,
+    trackNumber: 1,
+    durationMs: Math.max(0, Number(cand.durationMs) || 0),
+    coverCacheKey: cand.coverUrl || null,
+    lyricRef: null,
+    externalUrl: cand.streamUrl || null,
+    audioSpec: {
+      codec,
+      sampleRate: isLossless ? 44100 : 48000,
+      bitDepth: 16,
+      bitrate: isLossless ? 960000 : 320000,
+      channels: 2,
+      lossless: isLossless,
+    },
+    playability: 'playable',
+    isFavorite,
+    addedAt: entry.addedAt || new Date().toISOString(),
+    providerMeta: {
+      modId: origin.modId,
+      modName: origin.modName,
+      modBadge: origin.modBadge,
+      sourceLabel: origin.sourceLabel ?? null,
+      playlistName: entry.playlistName,
+      playlistNames,
+      candidate: cand,
+    },
+  };
+}
+
+/**
+ * Projects any Mod's liked/collected tracks generically into Aurune's unified `tracks`
+ * (全部歌曲 / 我喜欢的) and `playlists` (歌单) with zero hardcoded Mod IDs.
+ */
+function mergeWithModLibrary(
+  rawTracks: Track[],
+  rawPlaylists: Playlist[],
+  modImportedTracks: ModImportedTrackEntry[],
+  meloMods: MeloModItem[]
+): { tracks: Track[]; playlists: Playlist[] } {
+  const nativeTracks = rawTracks.filter((t) => t.source !== 'mod');
+  const nativePlaylists = rawPlaylists.filter((p) => !p.playlistId.startsWith('modpl:'));
+
+  if (!modImportedTracks.length) {
+    return { tracks: nativeTracks, playlists: nativePlaylists };
+  }
+
+  const byTrackId = new Map<
+    string,
+    { entry: ModImportedTrackEntry; playlistNames: Set<string>; isFavorite: boolean }
+  >();
+  const byPlaylist = new Map<string, Set<string>>();
+
+  for (const entry of modImportedTracks) {
+    if (!entry?.candidate?.id || !entry?.candidate?.title) continue;
+    const modId = (entry.modId || 'external').trim() || 'external';
+    const tid = `mod:${modId}:${entry.candidate.id}`;
+    const plName = (entry.playlistName || 'Mod 收藏').trim() || 'Mod 收藏';
+    const fav = entry.isFavorite !== false;
+
+    const existing = byTrackId.get(tid);
+    if (!existing) {
+      byTrackId.set(tid, {
+        entry,
+        playlistNames: new Set([plName]),
+        isFavorite: fav,
+      });
+    } else {
+      existing.playlistNames.add(plName);
+      if (fav) existing.isFavorite = true;
+    }
+
+    let plSet = byPlaylist.get(plName);
+    if (!plSet) {
+      plSet = new Set();
+      byPlaylist.set(plName, plSet);
+    }
+    plSet.add(tid);
+  }
+
+  const projectedTracks: Track[] = [];
+  for (const { entry, playlistNames, isFavorite } of byTrackId.values()) {
+    projectedTracks.push(
+      buildProjectedModTrack(entry, Array.from(playlistNames), isFavorite, meloMods)
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const projectedPlaylists: Playlist[] = [];
+  for (const [plName, tidSet] of byPlaylist.entries()) {
+    const pid = `modpl:${encodeURIComponent(plName)}`;
+    projectedPlaylists.push({
+      playlistId: pid,
+      name: plName,
+      kind: 'custom',
+      provider: 'mod',
+      providerPlaylistId: null,
+      coverOverride: null,
+      isPrivate: false,
+      trackCount: tidSet.size,
+      updatedAt: nowIso,
+    });
+  }
+
+  return {
+    tracks: [...projectedTracks, ...nativeTracks],
+    playlists: [...projectedPlaylists, ...nativePlaylists],
+  };
+}
+
+let lastModLyricEventTs = 0;
+
 export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   ready: false,
   page: 'home',
@@ -804,7 +1052,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   syncStatus: null,
   meloMods: [],
   meloModSafeMode: false,
-  modImportedTracks: [],
+  pendingModInspect: null,
+  modImportedTracks: loadPersistedModImportedTracks(),
+  modPlaybackQueue: [],
+  modQueueIndex: -1,
+  modSearchPrefillKeyword: '',
+  modSearchPrefillModId: '',
+  libraryNavigationTarget: null,
   currentTrackNotes: [],
   desktopLyricsOpen: false,
   desktopLyricsLocked: true,
@@ -1218,12 +1472,35 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const totalOffset = st.settings.visual.lyricOffsetMs + st.trackLyricOffsetMs;
       const next = computeDiscreteLyricState(st.lyrics, snap.audiblePositionSec, totalOffset);
       if (next.activeLyricIndex !== st.activeLyricIndex || next.isChorusActive !== st.isChorusActive) {
+        const lineChanged = next.activeLyricIndex !== st.activeLyricIndex;
         set({
           activeLyricIndex: next.activeLyricIndex,
           isChorusActive: next.isChorusActive,
         });
         audioEngine?.setChorusEnergy(next.isChorusActive ? 0.9 : 0.14);
         pushDesktopLyricAnchor(get(), snap.audiblePositionSec);
+        if (lineChanged) {
+          const nowMs = Date.now();
+          if (nowMs - lastModLyricEventTs >= 180) {
+            lastModLyricEventTs = nowMs;
+            const curLine = next.activeLyricIndex >= 0 ? st.lyrics.lines[next.activeLyricIndex] ?? null : null;
+            void import('../mods/modRuntimeBridge').then(({ getModRuntime }) => {
+              getModRuntime().broadcastEvent('lyrics:line', {
+                trackId: st.currentTrack?.trackId ?? null,
+                index: next.activeLyricIndex,
+                line: curLine
+                  ? {
+                      startMs: curLine.startMs,
+                      endMs: curLine.endMs,
+                      text: curLine.text,
+                      translation: curLine.translation,
+                      romaji: curLine.romaji,
+                    }
+                  : null,
+              });
+            });
+          }
+        }
       }
     });
 
@@ -1349,8 +1626,55 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         }
 
         const mode = st.settings.audio.playMode;
+        // Dedicated continuous playback loop for external Mod tracks (repeat_one / shuffle / sequence / repeat_all)
+        if (st.currentTrack?.trackId.startsWith('mod:')) {
+          if (mode === 'repeat_one') {
+            const curEntry =
+              st.modQueueIndex >= 0 && st.modQueueIndex < st.modPlaybackQueue.length
+                ? st.modPlaybackQueue[st.modQueueIndex]
+                : null;
+            if (curEntry) {
+              await st.playModTrackCandidate(curEntry.modId, curEntry.candidate, { preserveModQueue: true });
+            } else {
+              audioEngine?.seek(0);
+              void audioEngine?.play();
+            }
+            return;
+          }
+          if (st.modPlaybackQueue.length > 0) {
+            const curIdx = st.modQueueIndex >= 0 ? st.modQueueIndex : 0;
+            let nextIdx = -1;
+            if (mode === 'shuffle' && st.modPlaybackQueue.length > 1) {
+              nextIdx = curIdx;
+              while (nextIdx === curIdx) {
+                nextIdx = Math.floor(Math.random() * st.modPlaybackQueue.length);
+              }
+            } else if (curIdx + 1 < st.modPlaybackQueue.length) {
+              nextIdx = curIdx + 1;
+            } else if (mode === 'repeat_all') {
+              nextIdx = 0;
+            }
+            if (nextIdx >= 0) {
+              const target = st.modPlaybackQueue[nextIdx];
+              set({ modQueueIndex: nextIdx });
+              await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
+              return;
+            }
+          }
+          set({ playing: false });
+          return;
+        }
+
         if (mode === 'repeat_one' && st.currentQueueItemId) {
           await st.playQueueItem(st.currentQueueItemId, true, 0);
+          return;
+        }
+
+        // Seamless Play-Next handoff if user enqueued a Mod track while listening to a regular track
+        if (st.modQueueIndex === -1 && st.modPlaybackQueue.length > 0) {
+          const target = st.modPlaybackQueue[0];
+          set({ modQueueIndex: 0 });
+          await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
           return;
         }
 
@@ -1768,9 +2092,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // Android native lifecycle visibility bridge (MainActivity onPause/onResume -> MobileQualityGovernor):
     // 100% suspends WebGL2 3D rendering in background so background audio never stutters!
     window.meloharbor.onEvent('android:health', (p) => {
-      const snap = p as { suspended?: boolean; visibility?: string } | null;
+      const snap = p as {
+        suspended?: boolean;
+        gpuSuspended?: boolean;
+        visibility?: string;
+      } | null;
       if (!snap) return;
-      const bg = Boolean(snap.suspended || snap.visibility === 'background');
+      const bg = Boolean(snap.gpuSuspended || snap.suspended || snap.visibility === 'background');
       if (get().windowMinimized !== bg) {
         set({ windowMinimized: bg });
       }
@@ -2189,9 +2517,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         updatedCoverUrl = null;
       }
     }
+    const merged = mergeWithModLibrary(libRes.tracks, playlists, st.modImportedTracks, st.meloMods);
+    if (st.currentTrack?.source === 'mod') {
+      const freshMod = merged.tracks.find((t) => t.trackId === st.currentTrack!.trackId);
+      if (freshMod) {
+        updatedCurrent = { ...st.currentTrack, isFavorite: freshMod.isFavorite, providerMeta: freshMod.providerMeta };
+      }
+    }
     set({
-      tracks: libRes.tracks,
-      playlists,
+      tracks: merged.tracks,
+      playlists: merged.playlists,
       deletedTracks,
       deletedPlaylists,
       recentTracks: recent,
@@ -2205,9 +2540,31 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const unique = Array.from(new Set(trackIds.map((id) => String(id || '').trim()).filter(Boolean)));
     if (unique.length === 0) return;
     const idSet = new Set(unique);
+    const modTrackIds = unique.filter((id) => id.startsWith('mod:'));
+    const nativeTrackIds = unique.filter((id) => !id.startsWith('mod:'));
     const curTrack = get().currentTrack;
     const deletingCurrent = Boolean(curTrack && idSet.has(curTrack.trackId));
-    await window.meloharbor.libraryDeleteTracks(unique);
+
+    if (modTrackIds.length > 0) {
+      const modIdSet = new Set(modTrackIds);
+      set((s) => {
+        const nextModImported = s.modImportedTracks.filter((x) => {
+          const tid = `mod:${(x.modId || 'external').trim() || 'external'}:${x.candidate.id}`;
+          return !modIdSet.has(tid);
+        });
+        savePersistedModImportedTracks(nextModImported);
+        const merged = mergeWithModLibrary(s.tracks, s.playlists, nextModImported, s.meloMods);
+        return {
+          modImportedTracks: nextModImported,
+          tracks: merged.tracks,
+          playlists: merged.playlists,
+        };
+      });
+    }
+
+    if (nativeTrackIds.length > 0) {
+      await window.meloharbor.libraryDeleteTracks(nativeTrackIds);
+    }
     if (deletingCurrent) {
       cancelPendingVocalAlignment();
       audioEngine?.pause(true);
@@ -2233,10 +2590,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return { playNextQueueIds: nextMap };
     });
     await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
+    const allWereMod = nativeTrackIds.length === 0 && modTrackIds.length > 0;
     get().pushToast(
-      label
-        ? `已将《${label}》移入「已删除」（可随时恢复）`
-        : `已将 ${unique.length} 首歌曲移入「已删除」（可随时恢复）`,
+      allWereMod
+        ? label
+          ? `已从扩展 Mod 收藏中移除《${label}》`
+          : `已从扩展 Mod 收藏中移除 ${modTrackIds.length} 首歌曲`
+        : label
+          ? `已将《${label}》移入「已删除」（可随时恢复）`
+          : `已将 ${unique.length} 首歌曲移入「已删除」（可随时恢复）`,
       'info'
     );
   },
@@ -2260,6 +2622,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   deletePlaylist: async (playlistId, name) => {
+    if (playlistId.startsWith('modpl:')) {
+      const plName = decodeURIComponent(playlistId.slice('modpl:'.length));
+      set((s) => {
+        const nextMod = s.modImportedTracks.filter((x) => x.playlistName !== plName);
+        savePersistedModImportedTracks(nextMod);
+        const merged = mergeWithModLibrary(s.tracks, s.playlists, nextMod, s.meloMods);
+        return {
+          modImportedTracks: nextMod,
+          tracks: merged.tracks,
+          playlists: merged.playlists,
+        };
+      });
+      get().pushToast(`已删除 Mod 歌单「${name || plName}」`, 'info');
+      return;
+    }
     const target = get().playlists.find((p) => p.playlistId === playlistId);
     const prevCurrentId = get().currentTrack?.trackId ?? null;
     await window.meloharbor.playlistDelete(playlistId);
@@ -2594,7 +2971,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
-  playTrackFromList: async (trackIds, startTrackId, origin = 'manual', goToStage = true) => {
+  playTrackFromList: async (trackIds, startTrackId, origin = 'manual', goToStage = true, trackHints) => {
     if (trackIds.length === 0) return;
     const myRequestId = ++pendingPlayRequestSeq;
     pendingStepQueueItemId = null;
@@ -2602,7 +2979,64 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const candidateTrack =
       st.tracks.find((t) => t.trackId === startTrackId) ??
       st.queueItems.find((q) => q.trackId === startTrackId)?.track ??
+      trackHints?.find((t) => t.trackId === startTrackId) ??
       null;
+
+    // Seamless Mod track playback from 全部歌曲 / 我喜欢的 / 歌单 / 主页 / 搜索栏!
+    if (startTrackId.startsWith('mod:') || candidateTrack?.source === 'mod') {
+      const extractModEntry = (tid: string): { modId: string; candidate: ModSourceTrackCandidate } | null => {
+        const tr = st.tracks.find((x) => x.trackId === tid);
+        const meta = (tr?.providerMeta ?? {}) as Record<string, unknown>;
+        if (meta.candidate && typeof meta.candidate === 'object') {
+          const mId = typeof meta.modId === 'string' && meta.modId ? meta.modId : 'external';
+          return { modId: mId, candidate: meta.candidate as ModSourceTrackCandidate };
+        }
+        const parts = tid.split(':');
+        const mId = parts[1] || 'external';
+        const cId = parts.slice(2).join(':');
+        const hit = st.modImportedTracks.find((x) => x.candidate.id === cId);
+        if (hit) return { modId: hit.modId || mId, candidate: hit.candidate };
+        if (tr) {
+          return {
+            modId: mId,
+            candidate: {
+              id: cId || tr.nativeId,
+              title: tr.title,
+              artist: tr.artist,
+              album: tr.album,
+              durationMs: tr.durationMs,
+              coverUrl: tr.coverCacheKey || undefined,
+              streamUrl: tr.externalUrl || undefined,
+              lossless: tr.audioSpec?.lossless,
+              codec: tr.audioSpec?.codec,
+            },
+          };
+        }
+        return null;
+      };
+
+      const startEntry = extractModEntry(startTrackId);
+      if (startEntry) {
+        const modListEntries = trackIds
+          .filter((id) => id.startsWith('mod:'))
+          .map((id) => ({ id, item: extractModEntry(id) }))
+          .filter((x): x is { id: string; item: { modId: string; candidate: ModSourceTrackCandidate } } => Boolean(x.item));
+        const startIdx = modListEntries.findIndex((x) => x.id === startTrackId);
+        if (modListEntries.length > 1 && startIdx >= 0) {
+          set({
+            modPlaybackQueue: modListEntries.map((x) => x.item),
+            modQueueIndex: startIdx,
+          });
+          await get().playModTrackCandidate(startEntry.modId, startEntry.candidate, {
+            goToStage,
+            preserveModQueue: true,
+          });
+        } else {
+          await get().playModTrackCandidate(startEntry.modId, startEntry.candidate, { goToStage });
+        }
+        return;
+      }
+    }
 
     let preResolved: ResolvedPlayableStream | undefined;
 
@@ -2710,8 +3144,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       preResolved = resolved;
     }
 
+    const nativeTrackIds = trackIds.filter((id) => !id.startsWith('mod:'));
+    if (nativeTrackIds.length === 0) return;
+
     try {
-      const snap = await window.meloharbor.queueSetTracks(trackIds, startTrackId, origin);
+      const snap = await window.meloharbor.queueSetTracks(nativeTrackIds, startTrackId, origin);
       if (pendingPlayRequestSeq !== myRequestId) return;
       const prevQueueItemId = get().currentQueueItemId;
       const prevTrackId = get().currentTrack?.trackId ?? null;
@@ -2743,6 +3180,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   enqueuePlayNext: async (trackId, title) => {
     const st = get();
+    if (trackId.startsWith('mod:')) {
+      const tr = st.tracks.find((t) => t.trackId === trackId);
+      const meta = (tr?.providerMeta ?? {}) as Record<string, unknown>;
+      const parts = trackId.split(':');
+      const modId = (typeof meta.modId === 'string' && meta.modId) || parts[1] || 'external';
+      const candId = parts.slice(2).join(':');
+      const cand =
+        (meta.candidate as ModSourceTrackCandidate | undefined) ||
+        st.modImportedTracks.find((x) => x.candidate.id === candId)?.candidate;
+      if (cand) {
+        get().enqueueModTrack(modId, cand);
+        return;
+      }
+    }
     const resolvedTitle =
       title ||
       st.tracks.find((t) => t.trackId === trackId)?.title ||
@@ -2953,6 +3404,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return {
         playbackEpoch: myEpoch,
         currentQueueItemId: queueItemId,
+        modPlaybackQueue: [],
+        modQueueIndex: -1,
         currentTrack: track,
         lyrics: null,
         translatingLyrics: false,
@@ -3327,7 +3780,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return;
     }
 
-    if (st.settings.audio.hifi?.enabled && st.hifiStatus?.available) {
+    const isModTrack = st.currentTrack.trackId.startsWith('mod:');
+    if (!isModTrack && st.settings.audio.hifi?.enabled && st.hifiStatus?.available) {
       if (st.playing) {
         const nextSt = await window.meloharbor.hifiCommand('pause');
         set({ hifiStatus: nextSt, playing: false });
@@ -3352,6 +3806,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         started = await audioEngine.play();
       }
       if (!started) {
+        if (isModTrack) {
+          const curEntry =
+            st.modQueueIndex >= 0 && st.modQueueIndex < st.modPlaybackQueue.length
+              ? st.modPlaybackQueue[st.modQueueIndex]
+              : null;
+          if (curEntry) {
+            await st.playModTrackCandidate(curEntry.modId, curEntry.candidate, {
+              preserveModQueue: true,
+              startPositionSec: st.positionSec,
+            });
+          } else {
+            const parts = st.currentTrack.trackId.split(':');
+            const modId = parts[1] || 'external';
+            const candId = parts.slice(2).join(':') || st.currentTrack.nativeId;
+            await st.playModTrackCandidate(
+              modId,
+              {
+                id: candId,
+                title: st.currentTrack.title,
+                artist: st.currentTrack.artist,
+                album: st.currentTrack.album,
+                durationMs: st.currentTrack.durationMs,
+                coverUrl: st.currentCoverUrl || undefined,
+                streamUrl: st.currentTrack.externalUrl || undefined,
+              },
+              { preserveModQueue: true, startPositionSec: st.positionSec }
+            );
+          }
+          return;
+        }
         if (st.currentQueueItemId) {
           await st.playQueueItem(st.currentQueueItemId, true, st.positionSec);
         } else {
@@ -3363,12 +3847,34 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           );
         }
       }
-      if (currentPlayStartedAt === 0) currentPlayStartedAt = Date.now();
+      if (currentPlayStartedAt === 0 && !isModTrack) currentPlayStartedAt = Date.now();
     }
   },
 
   stepTrack: async (delta) => {
     const st = get();
+    if (st.currentTrack?.trackId.startsWith('mod:') && st.modPlaybackQueue.length > 0) {
+      const len = st.modPlaybackQueue.length;
+      const curIdx = st.modQueueIndex >= 0 ? st.modQueueIndex : 0;
+      const nextIdx =
+        st.settings.audio.playMode === 'shuffle' && len > 1
+          ? (() => {
+              let r = curIdx;
+              while (r === curIdx) r = Math.floor(Math.random() * len);
+              return r;
+            })()
+          : (curIdx + delta + len) % len;
+      const target = st.modPlaybackQueue[nextIdx];
+      set({ modQueueIndex: nextIdx });
+      await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
+      return;
+    }
+    if (delta === 1 && st.modQueueIndex === -1 && st.modPlaybackQueue.length > 0) {
+      const target = st.modPlaybackQueue[0];
+      set({ modQueueIndex: 0 });
+      await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
+      return;
+    }
     if (st.queueItems.length === 0) return;
     const anchorId = pendingStepQueueItemId ?? st.currentQueueItemId;
     const idx = st.queueItems.findIndex((i) => i.queueItemId === anchorId);
@@ -3389,7 +3895,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   seekTo: (sec) => {
     const st = get();
-    if (st.settings.audio.hifi?.enabled && st.hifiStatus?.active) {
+    const isModTrack = Boolean(st.currentTrack?.trackId.startsWith('mod:'));
+    if (!isModTrack && st.settings.audio.hifi?.enabled && st.hifiStatus?.active) {
       void window.meloharbor.hifiCommand('seek', sec);
       playbackClock.update(sec, st.durationSec, st.playing, true);
     } else {
@@ -3505,10 +4012,108 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   toggleFavorite: async (trackId) => {
+    if (trackId.startsWith('mod:')) {
+      const st = get();
+      const cur =
+        st.currentTrack?.trackId === trackId
+          ? st.currentTrack
+          : st.tracks.find((t) => t.trackId === trackId) ?? null;
+      const parts = trackId.split(':');
+      const modId = parts[1] || 'external';
+      const candId = parts.slice(2).join(':') || cur?.nativeId || trackId;
+      const isSameModEntry = (x: ModImportedTrackEntry) =>
+        ((x.modId || 'external').trim() || 'external') === modId && x.candidate.id === candId;
+      const existingEntries = st.modImportedTracks.filter(isSameModEntry);
+      const alreadyFav = existingEntries.some((x) => x.isFavorite !== false);
+      const nextFav = !alreadyFav;
+
+      if (nextFav && cur) {
+        const meta = (cur.providerMeta ?? {}) as Record<string, unknown>;
+        const existingCand = (meta.candidate as ModSourceTrackCandidate | undefined) ?? existingEntries[0]?.candidate;
+        const candidate: ModSourceTrackCandidate = {
+          ...(existingCand ?? {}),
+          id: candId,
+          title: cur.title,
+          artist: cur.artist,
+          album: cur.album,
+          durationMs: cur.durationMs,
+          coverUrl:
+            existingCand?.coverUrl ||
+            (st.currentTrack?.trackId === trackId ? st.currentCoverUrl : null) ||
+            cur.coverCacheKey ||
+            undefined,
+          streamUrl: existingCand?.streamUrl || cur.externalUrl || undefined,
+          lossless: cur.audioSpec?.lossless,
+          codec: cur.audioSpec?.codec,
+          sourceLabel:
+            existingCand?.sourceLabel ||
+            (typeof meta.sourceLabel === 'string' ? meta.sourceLabel : undefined),
+          modName:
+            existingCand?.modName ||
+            (typeof meta.modName === 'string' ? meta.modName : undefined),
+          modBadge:
+            existingCand?.modBadge ||
+            (typeof meta.modBadge === 'string' ? meta.modBadge : undefined),
+          favorite: true,
+        };
+        const origin = resolveModTrackOrigin(modId, candidate, st.meloMods);
+        const defaultPlaylist =
+          existingEntries[0]?.playlistName || `${origin.modName} 收藏`;
+        const entry: ModImportedTrackEntry = {
+          modId,
+          playlistName: defaultPlaylist,
+          isFavorite: true,
+          addedAt: existingEntries[0]?.addedAt || new Date().toISOString(),
+          candidate: {
+            ...candidate,
+            modName: origin.modName,
+            modBadge: origin.modBadge,
+            sourceLabel: origin.sourceLabel,
+          },
+        };
+        const nextList = [
+          entry,
+          ...st.modImportedTracks.filter((x) => !isSameModEntry(x)),
+        ].slice(0, 200);
+        savePersistedModImportedTracks(nextList);
+        const merged = mergeWithModLibrary(st.tracks, st.playlists, nextList, st.meloMods);
+        set({
+          modImportedTracks: nextList,
+          tracks: merged.tracks,
+          playlists: merged.playlists,
+          currentTrack:
+            st.currentTrack?.trackId === trackId ? { ...st.currentTrack, isFavorite: true } : st.currentTrack,
+        });
+        st.pushToast(`已喜欢《${cur.title}》（${origin.modBadge}），已同步至「我喜欢的」「全部歌曲」与歌单`, 'success');
+      } else {
+        const nextList = st.modImportedTracks
+          .map((x) => (isSameModEntry(x) ? { ...x, isFavorite: false } : x))
+          .filter((x) => {
+            if (!isSameModEntry(x)) return true;
+            // If it was ONLY created for favorite-only list, remove cleanly; keep explicit custom playlists as non-fav
+            return x.playlistName !== '我的喜欢 · Mod' && !x.playlistName.endsWith(' 收藏');
+          });
+        savePersistedModImportedTracks(nextList);
+        const merged = mergeWithModLibrary(st.tracks, st.playlists, nextList, st.meloMods);
+        set({
+          modImportedTracks: nextList,
+          tracks: merged.tracks,
+          playlists: merged.playlists,
+          currentTrack:
+            st.currentTrack?.trackId === trackId ? { ...st.currentTrack, isFavorite: false } : st.currentTrack,
+        });
+        if (cur) st.pushToast(`已取消喜欢《${cur.title}》`, 'info');
+      }
+      return;
+    }
     const updated = await window.meloharbor.libraryToggleFavorite(trackId);
     if (!updated) return;
     set((s) => ({
-      tracks: s.tracks.map((t) => (t.trackId === trackId ? updated : t)),
+      tracks: s.tracks.some((t) => t.trackId === trackId)
+        ? s.tracks.map((t) => (t.trackId === trackId ? updated : t))
+        : updated.isFavorite
+          ? [updated, ...s.tracks]
+          : s.tracks,
       currentTrack: s.currentTrack?.trackId === trackId ? updated : s.currentTrack,
     }));
   },
@@ -4055,16 +4660,88 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         });
       }
     }
-    set({ meloMods: res.mods, meloModSafeMode: res.safeMode });
+    set((s) => {
+      const merged = mergeWithModLibrary(s.tracks, s.playlists, s.modImportedTracks, res.mods);
+      return {
+        meloMods: res.mods,
+        meloModSafeMode: res.safeMode,
+        tracks: merged.tracks,
+        playlists: merged.playlists,
+      };
+    });
   },
 
-  playExternalModStream: async ({ modId, candidate, streamUrl, goToStage = false }) => {
+  setPendingModInspect: (inspected) => set({ pendingModInspect: inspected }),
+
+  inspectAndPromptModFile: async (filePath) => {
+    if (!window.meloharbor?.meloModInspect) {
+      const res = await window.meloharbor.meloModImport(filePath);
+      if (res.ok) {
+        await get().refreshMeloMods();
+        get().pushToast(`已导入 Mod「${res.mod?.manifest.name ?? '插件'}」`, 'success');
+      } else if (res.error && res.error !== '已取消导入') {
+        get().pushToast(res.error, 'warn');
+      }
+      return;
+    }
+    const inspected = await window.meloharbor.meloModInspect(filePath);
+    if (!inspected.ok || !inspected.manifest) {
+      if (inspected.error && inspected.error !== '已取消导入') {
+        get().pushToast(inspected.error, 'warn');
+      }
+      return;
+    }
+    set({ pendingModInspect: inspected });
+  },
+
+  setModSearchPrefillKeyword: (keyword) => set({ modSearchPrefillKeyword: keyword }),
+  setModSearchPrefill: (keyword, modId = '') =>
+    set({
+      modSearchPrefillKeyword: keyword,
+      modSearchPrefillModId: modId,
+    }),
+  navigateToLibraryTab: (target) =>
+    set({
+      page: 'library',
+      ...(target.tab === 'mod_sources'
+        ? {
+            modSearchPrefillKeyword: target.searchKeyword ?? '',
+            modSearchPrefillModId: target.modId ?? '',
+          }
+        : {}),
+      libraryNavigationTarget: {
+        ...target,
+        nonce: Date.now() + Math.random(),
+      },
+    }),
+  clearLibraryNavigationTarget: () => set({ libraryNavigationTarget: null }),
+
+  playExternalModStream: async ({
+    modId,
+    candidate,
+    streamUrl,
+    goToStage = false,
+    preserveModQueue = false,
+    startPositionSec = 0,
+  }) => {
     if (!audioEngine) {
       get().pushToast('音频引擎尚未就绪，请稍后再试', 'warn');
       return false;
     }
     const cleanUrl = (streamUrl || '').trim();
-    const matchedMod = get().meloMods.find((m) => m.id === modId && m.enabled);
+    const stBefore = get();
+    const disabledMod =
+      modId && modId !== 'external'
+        ? stBefore.meloMods.find((m) => m.id === modId && !m.enabled)
+        : undefined;
+    if (disabledMod) {
+      get().pushToast(
+        `该曲目所属扩展 Mod「${disabledMod.manifest.name}」当前已禁用，请先在设置中重新启用后再播放`,
+        'warn'
+      );
+      return false;
+    }
+    const matchedMod = stBefore.meloMods.find((m) => m.id === modId && m.enabled);
     const modPerms = matchedMod?.grantedPermissions ?? matchedMod?.manifest.permissions ?? [];
     const streamCheck = isAllowedModStreamUrl(cleanUrl, modPerms, matchedMod?.manifest.localBridgePorts);
     if (!streamCheck.allowed || !streamCheck.normalizedUrl) {
@@ -4075,19 +4752,34 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return false;
     }
     const safeStreamUrl = streamCheck.normalizedUrl;
+
+    // Pause Hi-Fi mpv engine before playing Mod audio stream to prevent dual-audio overlap!
+    if (stBefore.hifiStatus?.active && window.meloharbor?.hifiCommand) {
+      try {
+        const nextHifi = await window.meloharbor.hifiCommand('pause');
+        set({ hifiStatus: nextHifi });
+      } catch {
+        // ignore
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const isLossless = Boolean(candidate.lossless);
     const codecLabel = (candidate.codec || (isLossless ? 'FLAC' : 'STREAM')).toUpperCase();
+    const isFavSaved = stBefore.modImportedTracks.some(
+      (x) => x.candidate.id === candidate.id && x.isFavorite !== false
+    );
+    const modOrigin = resolveModTrackOrigin(modId, candidate, stBefore.meloMods);
     const syntheticTrack: Track = {
       trackId: `mod:${modId}:${candidate.id}`,
-      source: 'local',
+      source: 'mod',
       nativeId: candidate.id,
       filePath: null,
       contentFingerprint: null,
       dedupeKey: `mod:${modId}:${candidate.id}`,
       title: (candidate.title || 'Mod 扩展曲目').trim(),
       artist: (candidate.artist || 'Mod Source').trim(),
-      album: (candidate.album || `Mod · ${modId}`).trim(),
+      album: (candidate.album || modOrigin.modBadge).trim(),
       discNumber: 1,
       trackNumber: 1,
       durationMs: Math.max(0, Number(candidate.durationMs) || 0),
@@ -4097,17 +4789,32 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       audioSpec: {
         codec: codecLabel,
         sampleRate: isLossless ? 44100 : 48000,
-        bitDepth: isLossless ? 16 : 16,
+        bitDepth: 16,
         bitrate: isLossless ? 960000 : 320000,
         channels: 2,
         lossless: isLossless,
       },
       playability: 'playable',
-      isFavorite: false,
+      isFavorite: isFavSaved,
       addedAt: nowIso,
+      providerMeta: {
+        modId: modOrigin.modId,
+        modName: modOrigin.modName,
+        modBadge: modOrigin.modBadge,
+        sourceLabel: modOrigin.sourceLabel ?? null,
+        candidate: {
+          ...candidate,
+          modName: modOrigin.modName,
+          modBadge: modOrigin.modBadge,
+          sourceLabel: modOrigin.sourceLabel,
+        },
+      },
     };
 
     cancelPendingVocalAlignment();
+    currentPlayedTrackId = null;
+    currentPlayStartedAt = 0;
+
     const estDurSec = syntheticTrack.durationMs / 1000;
     const myEpoch = audioEngine.beginTrackSwitch(
       Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
@@ -4118,9 +4825,24 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const coverCheck = candidate.coverUrl
       ? isAllowedModStreamUrl(candidate.coverUrl, modPerms, matchedMod?.manifest.localBridgePorts)
       : { allowed: false };
-    const coverUrl = coverCheck.allowed && coverCheck.normalizedUrl ? coverCheck.normalizedUrl : null;
+    const rawCoverUrl = coverCheck.allowed && coverCheck.normalizedUrl ? coverCheck.normalizedUrl : null;
+    const coverUrl =
+      rawCoverUrl && get().capabilities.isAndroid && /^https?:\/\//i.test(rawCoverUrl)
+        ? (await window.meloharbor.toLocalMediaUrl(rawCoverUrl).catch(() => rawCoverUrl)) || rawCoverUrl
+        : rawCoverUrl;
+    if (audioEngine.getPlaybackEpoch() !== myEpoch) return false;
+
+    const nextModQueuePatch = preserveModQueue
+      ? {}
+      : {
+          modPlaybackQueue: [{ modId, candidate }],
+          modQueueIndex: 0,
+        };
+
     set({
       playbackEpoch: myEpoch,
+      currentQueueItemId: null,
+      currentMoodTheme: null,
       currentTrack: syntheticTrack,
       currentCoverUrl: coverUrl,
       lyrics: null,
@@ -4131,13 +4853,49 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       positionSec: 0,
       durationSec: estDurSec,
       playing: true,
+      ...nextModQueuePatch,
       ...(goToStage ? { page: 'stage' as PageId } : {}),
     });
 
-    // Resolve lyrics via active lyric-provider Mods asynchronously so 3D stage shows live lyrics too
+    // Immediately sync Desktop Lyrics / Mini Capsule / Taskbar Widget / SMTC for the incoming Mod track
+    const afterSet = get();
+    pushDesktopLyricAnchor(afterSet, 0);
+    const initialMiniPayload = {
+      title: syntheticTrack.title,
+      artist: syntheticTrack.artist,
+      coverUrl,
+      playing: true,
+      positionSec: 0,
+      durationSec: estDurSec,
+      currentLyric: syntheticTrack.artist,
+    };
+    if (afterSet.miniCapsuleOpen) window.meloharbor.broadcastMiniCapsule(initialMiniPayload);
+    if (afterSet.taskbarWidgetOpen) window.meloharbor.broadcastTaskbarWidget(initialMiniPayload);
+    lastSmtcTrackId = syntheticTrack.trackId;
+    lastSmtcDurationSec = estDurSec;
+    lastSmtcSyncedPosSec = 0;
+    lastSmtcSyncedAt = Date.now();
+    window.meloharbor.updateSmtc({
+      title: syntheticTrack.title,
+      artist: syntheticTrack.artist,
+      album: syntheticTrack.album,
+      coverPath: coverUrl,
+      playing: true,
+      positionSec: 0,
+      durationSec: estDurSec,
+    });
+
+    // Broadcast track:changed to running Mods + resolve lyrics asynchronously (preferring owning Mod)
     void (async () => {
       try {
-        const { resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
+        const { getModRuntime, resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
+        getModRuntime().broadcastEvent('track:changed', {
+          trackId: syntheticTrack.trackId,
+          title: syntheticTrack.title,
+          artist: syntheticTrack.artist,
+          album: syntheticTrack.album,
+          durationMs: syntheticTrack.durationMs,
+        });
         const modLrc = await resolveModLyricsFallback(syntheticTrack);
         if (modLrc && get().playbackEpoch === myEpoch && get().currentTrack?.trackId === syntheticTrack.trackId) {
           const disc = computeDiscreteLyricState(
@@ -4150,35 +4908,171 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             activeLyricIndex: disc.activeLyricIndex,
             isChorusActive: disc.isChorusActive,
           });
+          pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
         }
       } catch {
         // non-fatal
       }
     })();
 
-    try {
-      const engineEpoch = await audioEngine.loadAndPlay({
+    const resumePosSec = Number.isFinite(startPositionSec) && startPositionSec > 0.25 ? startPositionSec : 0;
+    const canSelfHeal = Boolean(modId && modId !== 'external');
+
+    const attemptLoad = async (urlToPlay: string, rethrowOnPlayError: boolean) => {
+      let resolvedUrl = urlToPlay;
+      if (
+        get().capabilities.isAndroid &&
+        /^https?:\/\//i.test(urlToPlay) &&
+        !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/)/i.test(urlToPlay)
+      ) {
+        const proxied = await window.meloharbor
+          .toLocalMediaUrl(`aurune-audio-proxy:${urlToPlay}`)
+          .catch(() => urlToPlay);
+        if (proxied) resolvedUrl = proxied;
+      }
+      return audioEngine!.loadAndPlay({
         track: syntheticTrack,
-        url: safeStreamUrl,
-        startPositionSec: 0,
+        url: resolvedUrl,
+        startPositionSec: resumePosSec,
         autoPlay: true,
         acousticProfile: null,
         coverUrl,
         useCrossfade: false,
         expectedEpoch: myEpoch,
+        rethrowOnPlayError,
       });
+    };
+
+    try {
+      const engineEpoch = await attemptLoad(safeStreamUrl, canSelfHeal);
       if (get().playbackEpoch !== myEpoch || engineEpoch !== myEpoch) return false;
       get().pushToast(`正在播放 Mod 音源《${syntheticTrack.title}》`, 'success');
       return true;
-    } catch (err) {
+    } catch (firstErr) {
+      if (get().playbackEpoch !== myEpoch) return false;
+      // Expired or post-restart stream URL self-healing: retry ONCE by re-resolving fresh URL via owning Mod
+      if (canSelfHeal) {
+        try {
+          get().pushToast(`正在自动刷新《${syntheticTrack.title}》的 Mod 音源直链…`, 'info');
+          const { getModRuntime } = await import('../mods/modRuntimeBridge');
+          const freshRaw = await getModRuntime().resolveSourceStream(modId, candidate.id, candidate);
+          if (freshRaw && get().playbackEpoch === myEpoch) {
+            const freshCheck = isAllowedModStreamUrl(freshRaw, modPerms, matchedMod?.manifest.localBridgePorts);
+            const isLoopbackFresh = Boolean(
+              freshCheck.normalizedUrl && /^http:\/\/127\.0\.0\.1:\d+\//.test(freshCheck.normalizedUrl)
+            );
+            if (
+              freshCheck.allowed &&
+              freshCheck.normalizedUrl &&
+              (freshCheck.normalizedUrl !== safeStreamUrl || isLoopbackFresh)
+            ) {
+              // Bust browser HTTP cache if retrying the exact same loopback proxy URL after bridge restart
+              const retryPlayUrl =
+                freshCheck.normalizedUrl === safeStreamUrl
+                  ? `${freshCheck.normalizedUrl}${freshCheck.normalizedUrl.includes('?') ? '&' : '?'}_r=${Date.now()}`
+                  : freshCheck.normalizedUrl;
+              const retryEpoch = await attemptLoad(retryPlayUrl, true);
+              if (get().playbackEpoch !== myEpoch || retryEpoch !== myEpoch) return false;
+              set((s) => {
+                let updatedImports = false;
+                const nextImports = s.modImportedTracks.map((entry) => {
+                  if (entry.candidate.id === candidate.id && (!entry.modId || entry.modId === modId)) {
+                    updatedImports = true;
+                    return {
+                      ...entry,
+                      candidate: { ...entry.candidate, streamUrl: freshCheck.normalizedUrl! },
+                    };
+                  }
+                  return entry;
+                });
+                if (updatedImports) {
+                  savePersistedModImportedTracks(nextImports);
+                }
+                const merged = updatedImports
+                  ? mergeWithModLibrary(s.tracks, s.playlists, nextImports, s.meloMods)
+                  : null;
+                return {
+                  ...(merged
+                    ? {
+                        modImportedTracks: nextImports,
+                        tracks: merged.tracks,
+                        playlists: merged.playlists,
+                      }
+                    : {}),
+                  currentTrack:
+                    s.currentTrack?.trackId === syntheticTrack.trackId
+                      ? { ...s.currentTrack, externalUrl: freshCheck.normalizedUrl! }
+                      : s.currentTrack,
+                };
+              });
+              get().pushToast(`直链已自动刷新并播放《${syntheticTrack.title}》`, 'success');
+              return true;
+            }
+          }
+        } catch {
+          // fall through to failure toast
+        }
+      }
       if (get().playbackEpoch !== myEpoch) return false;
       set({ playing: false });
       get().pushToast(
-        `Mod 音源播放失败：${err instanceof Error ? err.message : String(err)}`,
+        `Mod 音源播放失败：请确认扩展 Mod 与本地桥接已就绪，或稍后重试（${firstErr instanceof Error ? firstErr.message : String(firstErr)}）`,
         'warn'
       );
       return false;
     }
+  },
+
+  playModTrackCandidate: async (modId, candidate, opts = {}) => {
+    let streamUrl: string | null =
+      candidate.streamUrl &&
+      (candidate.streamUrl.startsWith('https://') ||
+        candidate.streamUrl.startsWith('http://127.0.0.1:') ||
+        candidate.streamUrl.startsWith('http://localhost:'))
+        ? candidate.streamUrl
+        : null;
+    if (!streamUrl && modId && modId !== 'external') {
+      try {
+        const { getModRuntime } = await import('../mods/modRuntimeBridge');
+        streamUrl = await getModRuntime().resolveSourceStream(modId, candidate.id, candidate);
+      } catch {
+        streamUrl = null;
+      }
+    }
+    if (!streamUrl) {
+      get().pushToast(`未能解析《${candidate.title}》的可播放音频直链`, 'warn');
+      return false;
+    }
+    return get().playExternalModStream({
+      modId,
+      candidate,
+      streamUrl,
+      goToStage: opts.goToStage ?? false,
+      preserveModQueue: opts.preserveModQueue ?? false,
+      startPositionSec: opts.startPositionSec ?? 0,
+    });
+  },
+
+  playModQueue: async (modId, candidates, startIndex = 0) => {
+    const clean = (candidates || []).filter((c) => Boolean(c && c.id && c.title)).slice(0, 100);
+    if (clean.length === 0) return false;
+    const idx = Math.max(0, Math.min(clean.length - 1, Math.floor(startIndex)));
+    set({
+      modPlaybackQueue: clean.map((c) => ({ modId, candidate: c })),
+      modQueueIndex: idx,
+    });
+    return get().playModTrackCandidate(modId, clean[idx], { preserveModQueue: true });
+  },
+
+  enqueueModTrack: (modId, candidate) => {
+    if (!candidate?.id || !candidate?.title) return;
+    set((s) => {
+      const next = [...s.modPlaybackQueue];
+      const insertAt = s.modQueueIndex >= 0 ? Math.min(next.length, s.modQueueIndex + 1) : next.length;
+      next.splice(insertAt, 0, { modId, candidate });
+      return { modPlaybackQueue: next.slice(0, 100) };
+    });
+    get().pushToast(`已将《${candidate.title}》加入 Mod 下一首播放`, 'success');
   },
 
   importExternalModTracks: async (playlistName, tracks, modId) => {
@@ -4186,38 +5080,27 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const list = Array.isArray(tracks) ? tracks.slice(0, 200) : [];
     if (list.length === 0) return { imported: 0 };
 
-    // 1. Match candidates against existing library tracks & add matched IDs to a real user playlist
-    const libTracks = get().tracks;
-    const norm = (s?: string) => (s || '').trim().toLowerCase().replace(/\s+/g, ' ');
-    const matchedIds: string[] = [];
-    const stagedExternal: Array<{ modId?: string; playlistName: string; candidate: ModSourceTrackCandidate }> = [];
+    const stNow = get();
+    const nowIso = new Date().toISOString();
+    const stagedExternal: ModImportedTrackEntry[] = [];
 
+    // Always preserve each Mod track with its explicit Mod source origin so it joins
+    // 全部歌曲 / 我喜欢的 / 歌单 while clearly distinguishable from built-in sources!
     for (const item of list) {
-      if (!item || !item.title) continue;
-      const tNorm = norm(item.title);
-      const aNorm = norm(item.artist);
-      const hit = libTracks.find(
-        (lt) =>
-          norm(lt.title) === tNorm && (!aNorm || norm(lt.artist).includes(aNorm) || aNorm.includes(norm(lt.artist)))
-      );
-      if (hit) {
-        if (!matchedIds.includes(hit.trackId)) matchedIds.push(hit.trackId);
-      } else {
-        stagedExternal.push({ modId, playlistName: cleanName, candidate: item });
-      }
-    }
-
-    if (matchedIds.length > 0 && window.meloharbor?.playlistCreate && window.meloharbor?.playlistAddTracks) {
-      try {
-        const existingPl = get().playlists.find((p) => p.name === cleanName);
-        const pl = existingPl ?? (await window.meloharbor.playlistCreate(cleanName));
-        if (pl?.playlistId) {
-          await window.meloharbor.playlistAddTracks(pl.playlistId, matchedIds);
-          await get().refreshLibrary();
-        }
-      } catch {
-        // non-fatal
-      }
+      if (!item || !item.title || !item.id) continue;
+      const origin = resolveModTrackOrigin(modId, item, stNow.meloMods);
+      stagedExternal.push({
+        modId: origin.modId,
+        playlistName: cleanName,
+        isFavorite: item.favorite !== false,
+        addedAt: nowIso,
+        candidate: {
+          ...item,
+          modName: origin.modName,
+          modBadge: origin.modBadge,
+          sourceLabel: origin.sourceLabel,
+        },
+      });
     }
 
     if (stagedExternal.length > 0) {
@@ -4229,22 +5112,63 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           if (!seen.has(key)) {
             seen.add(key);
             next.unshift(entry);
+          } else {
+            const idx = next.findIndex((x) => `${x.playlistName}::${x.candidate.id}` === key);
+            if (idx >= 0) next[idx] = { ...next[idx], ...entry };
           }
         }
-        return { modImportedTracks: next.slice(0, 200) };
+        const capped = next.slice(0, 200);
+        savePersistedModImportedTracks(capped);
+        const merged = mergeWithModLibrary(s.tracks, s.playlists, capped, s.meloMods);
+        const curUpdated =
+          s.currentTrack?.source === 'mod' &&
+          stagedExternal.some((e) => `mod:${e.modId}:${e.candidate.id}` === s.currentTrack!.trackId && e.isFavorite !== false)
+            ? { ...s.currentTrack, isFavorite: true }
+            : s.currentTrack;
+        return {
+          modImportedTracks: capped,
+          tracks: merged.tracks,
+          playlists: merged.playlists,
+          currentTrack: curUpdated,
+        };
       });
     }
 
-    const totalImported = matchedIds.length + stagedExternal.length;
+    const totalImported = stagedExternal.length;
     if (totalImported > 0) {
       get().pushToast(
-        matchedIds.length > 0
-          ? `已导入 ${totalImported} 首曲目至歌单「${cleanName}」（${matchedIds.length} 首已关联曲库）`
-          : `已暂存 ${totalImported} 首 Mod 外部曲目至「${cleanName}」，可在扩展数据源面板点击播放`,
+        `已收藏 ${totalImported} 首 Mod 音源曲目至「我喜欢的」「全部歌曲」与歌单「${cleanName}」`,
         'success'
       );
     }
     return { imported: totalImported };
+  },
+
+  removeExternalModTrack: (playlistName, candidateId) => {
+    set((s) => {
+      const next = s.modImportedTracks.filter(
+        (x) => !(x.playlistName === playlistName && x.candidate.id === candidateId)
+      );
+      savePersistedModImportedTracks(next);
+      const merged = mergeWithModLibrary(s.tracks, s.playlists, next, s.meloMods);
+      return {
+        modImportedTracks: next,
+        tracks: merged.tracks,
+        playlists: merged.playlists,
+      };
+    });
+  },
+
+  clearExternalModTracks: () => {
+    savePersistedModImportedTracks([]);
+    set((s) => {
+      const merged = mergeWithModLibrary(s.tracks, s.playlists, [], s.meloMods);
+      return {
+        modImportedTracks: [],
+        tracks: merged.tracks,
+        playlists: merged.playlists,
+      };
+    });
   },
 
   runProviderDiagnostics: async () => {
@@ -4492,7 +5416,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     set({ vipTrialPrompt: null, resolvingTrack: null });
     if (prompt.pendingListPlay) {
       const { trackIds, startTrackId, origin, goToStage } = prompt.pendingListPlay;
-      const snap = await window.meloharbor.queueSetTracks(trackIds, startTrackId, origin);
+      const nativeTrackIds = trackIds.filter((id) => !id.startsWith('mod:'));
+      if (nativeTrackIds.length === 0) return;
+      const snap = await window.meloharbor.queueSetTracks(nativeTrackIds, startTrackId, origin);
       set({
         queueEpoch: snap.queueEpoch,
         queueItems: snap.items,

@@ -82,18 +82,25 @@ class AuruneOverlayPlugin : Plugin() {
             action = if (open) FloatingLyricsService.ACTION_SHOW else FloatingLyricsService.ACTION_HIDE
             putExtra("locked", locked)
         }
-        context.startService(intent)
-        call.resolve(JSObject().put("open", open).put("locked", locked))
+        val started = if (open) {
+            runCatching { context.startService(intent); true }.getOrDefault(false)
+        } else {
+            runCatching { context.stopService(intent) }
+            true
+        }
+        call.resolve(JSObject().put("open", open && started).put("locked", locked))
     }
 
     @PluginMethod
     fun setFloatingLyricsLocked(call: PluginCall) {
         val locked = call.getBoolean("locked", true) ?: true
-        val intent = Intent(context, FloatingLyricsService::class.java).apply {
-            action = FloatingLyricsService.ACTION_SET_LOCK
-            putExtra("locked", locked)
+        if (!FloatingLyricsService.setLockedInProcess(locked) && FloatingLyricsService.isShowing) {
+            val intent = Intent(context, FloatingLyricsService::class.java).apply {
+                action = FloatingLyricsService.ACTION_SET_LOCK
+                putExtra("locked", locked)
+            }
+            runCatching { context.startService(intent) }
         }
-        context.startService(intent)
         call.resolve(JSObject().put("locked", locked))
     }
 
@@ -103,14 +110,11 @@ class AuruneOverlayPlugin : Plugin() {
             call.resolve(JSObject().put("ok", false))
             return
         }
-        val intent = Intent(context, FloatingLyricsService::class.java).apply {
-            action = FloatingLyricsService.ACTION_UPDATE
-            putExtra("currentLine", call.getString("currentLine").orEmpty())
-            putExtra("translation", call.getString("translation").orEmpty())
-            putExtra("nextLine", call.getString("nextLine").orEmpty())
-        }
-        context.startService(intent)
-        call.resolve(JSObject().put("ok", true))
+        val main = call.getString("currentLine").orEmpty()
+        val trans = call.getString("translation").orEmpty()
+        val next = call.getString("nextLine").orEmpty()
+        val updated = FloatingLyricsService.updateLinesInProcess(main, trans, next)
+        call.resolve(JSObject().put("ok", updated))
     }
 
     @PluginMethod

@@ -711,6 +711,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
               border: '1px solid rgba(255, 255, 255, 0.1)',
               overflow: 'hidden',
               userSelect: 'none',
+              touchAction: 'none',
             }}
           >
             {[28, 52, 76].map((r) => (

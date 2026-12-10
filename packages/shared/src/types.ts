@@ -10,7 +10,7 @@ import type {
   SpatialStemKey,
 } from './stage-layers.js';
 
-export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq' | 'qishui' | 'navidrome';
+export type TrackSource = 'local' | 'netease' | 'kugou' | 'qq' | 'qishui' | 'navidrome' | 'mod';
 export type ProviderId = 'netease' | 'kugou' | 'qq' | 'qishui' | 'navidrome';
 
 export type PlayabilityState =
@@ -1030,11 +1030,18 @@ export interface AuruneModSlotDeclaration {
   order?: number;
 }
 
+export interface AuruneModCommandDeclaration {
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon?: ModIconName;
+}
+
 export interface ModSettingField {
   key: string;
   label: string;
   description?: string;
-  type: 'boolean' | 'number' | 'string' | 'select';
+  type: 'boolean' | 'number' | 'string' | 'select' | 'password';
   defaultValue: boolean | number | string;
   min?: number;
   max?: number;
@@ -1147,9 +1154,39 @@ export type ModUiNode =
         title: string;
         subtitle?: string;
         badge?: string;
+        thumbnailUrl?: string;
         actionId?: string;
         payload?: unknown;
+        actions?: Array<{
+          id?: string;
+          label: string;
+          actionId: string;
+          payload?: unknown;
+          variant?: 'gold' | 'active' | 'ghost' | 'default';
+          icon?: ModIconName;
+        }>;
       }>;
+    }
+  | {
+      type: 'image';
+      src: string;
+      alt?: string;
+      width?: number;
+      height?: number;
+      radius?: number;
+      fit?: 'cover' | 'contain';
+    }
+  | {
+      type: 'link';
+      label: string;
+      url: string;
+      variant?: 'default' | 'accent' | 'muted';
+    }
+  | {
+      type: 'tabs';
+      activeId: string;
+      actionId: string;
+      tabs: Array<{ id: string; label: string; badge?: string }>;
     }
   | { type: 'divider' }
   | { type: 'canvas_2d'; width?: number; height: number; commands: ModCanvasCommand[] };
@@ -1162,9 +1199,31 @@ export interface AuruneModThemeSpec {
   modeTuning?: Partial<StageModeTuning>;
 }
 
+export interface AuruneModCompanionBridgeSpec {
+  runtime: 'python';
+  script: string;
+  port: number;
+  healthPath?: string;
+  pipPackages?: string[];
+  importCheckModule?: string;
+  autoInstallDeps?: boolean;
+  displayName?: string;
+}
+
+export interface ModCompanionBridgeStatus {
+  modId: string;
+  displayName: string;
+  state: 'idle' | 'installing' | 'starting' | 'running' | 'stopped' | 'error';
+  port: number;
+  pid?: number | null;
+  message: string;
+  updatedAt: number;
+}
+
 export interface MeloModManifest {
   schemaVersion: 1 | 2;
-  apiVersion?: '2.0';
+  apiVersion?: string;
+  minHostVersion?: string;
   id: string;
   name: string;
   version: string;
@@ -1178,9 +1237,11 @@ export interface MeloModManifest {
   permissions?: AuruneModPermission[];
   networkDomains?: string[];
   localBridgePorts?: number[];
+  companionBridge?: AuruneModCompanionBridgeSpec;
   entry?: string;
   inlineScript?: string;
   slots?: AuruneModSlotDeclaration[];
+  commands?: AuruneModCommandDeclaration[];
   theme?: AuruneModThemeSpec;
   audioPresets?: AuruneModAudioPreset[];
   settingsSchema?: ModSettingField[];
@@ -1195,7 +1256,7 @@ export interface MeloModManifest {
 
 export interface AuruneModManifestV2 extends MeloModManifest {
   schemaVersion: 2;
-  apiVersion: '2.0';
+  apiVersion: string;
   categories: AuruneModCategory[];
   permissions: AuruneModPermission[];
 }
@@ -1211,6 +1272,7 @@ export interface MeloModItem {
   runtimeFormat?: 'json_v1' | 'json_v2' | 'archive_v2';
   hasScript?: boolean;
   grantedPermissions?: AuruneModPermission[];
+  secretKeysSet?: string[];
   runtimeState?: 'idle' | 'running' | 'error' | 'disabled';
   runtimeError?: string | null;
 }
@@ -1233,12 +1295,13 @@ export interface ModBundlePayload {
   modId: string;
   manifest?: MeloModManifest;
   scriptCode?: string | null;
+  resolvedConfig?: Record<string, string | number | boolean>;
   error?: string;
 }
 
 export interface ModNetFetchRequest {
   url: string;
-  method?: 'GET' | 'POST' | 'HEAD';
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'HEAD';
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
@@ -1257,11 +1320,14 @@ export interface ModLyricSearchQuery {
   artist: string;
   album?: string;
   durationMs?: number;
+  trackId?: string;
+  source?: string;
 }
 
 export interface ModLyricSearchResult {
   lrcText?: string;
   translatedLrcText?: string;
+  romajiLrcText?: string;
   sourceLabel?: string;
 }
 
@@ -1275,6 +1341,38 @@ export interface ModSourceTrackCandidate {
   streamUrl?: string;
   lossless?: boolean;
   codec?: string;
+  /** Optional sub-source label provided by the Mod (e.g. "酷我", "QQ音乐", "SoundCloud") */
+  sourceLabel?: string;
+  /** Optional owning Mod display name (auto-filled by Mod host when omitted) */
+  modName?: string;
+  /** Optional short badge pill text distinguishing this Mod's audio source (e.g. "Musicdl · 酷我") */
+  modBadge?: string;
+  /** When imported/collected via Mod, defaults to favorite=true unless explicitly false */
+  favorite?: boolean;
+}
+
+export interface ModLogEntry {
+  ts: number;
+  level: 'log' | 'warn' | 'error';
+  message: string;
+  source: 'worker' | 'bridge';
+}
+
+export interface ModHostInfo {
+  appVersion: string;
+  apiVersion: string;
+  platform: 'win32' | 'darwin' | 'linux' | 'web' | 'android';
+  locale: string;
+  accentHex: string;
+}
+
+export interface ModAudioTelemetry {
+  bass: number;
+  mid: number;
+  high: number;
+  rms: number;
+  beat: number;
+  timeSec: number;
 }
 
 export interface ModRuntimeStatus {
@@ -1739,6 +1837,19 @@ export type WeatherIconKind =
   | 'storm'
   | 'snow';
 
+export interface DailyWeatherForecastItem {
+  /** ISO date YYYY-MM-DD */
+  date: string;
+  /** Localized short day label (今天 / 明天 / 后天 / 周X) */
+  dayLabel: string;
+  weatherCode: number;
+  conditionText: string;
+  icon: WeatherIconKind;
+  tempMinC: number;
+  tempMaxC: number;
+  precipitationProbabilityMax?: number;
+}
+
 export interface LocalWeatherInfo {
   city: string;
   region: string;
@@ -1755,6 +1866,8 @@ export interface LocalWeatherInfo {
   updatedAt: number;
   isCustomCity: boolean;
   source: string;
+  /** Multi-day forecast (today + upcoming days) returned from Open-Meteo daily series */
+  dailyForecast?: DailyWeatherForecastItem[];
 }
 
 export interface EpochSnapshot {

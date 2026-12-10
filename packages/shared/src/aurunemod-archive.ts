@@ -153,8 +153,9 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
   }
 
   const decoder = new TextDecoder('utf-8', { fatal: false });
-  const files: Record<string, Uint8Array> = {};
-  let totalUncompressed = 0;
+  const files: Record<string, Uint8Array> = Object.create(null);
+  let declaredTotalUncompressed = 0;
+  let actualTotalUncompressed = 0;
   let ptr = cdOffset;
 
   for (let i = 0; i < totalEntries; i++) {
@@ -180,8 +181,12 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
       return { ok: false, error: `安全拦截（Zip Slip）：非法压缩包路径 "${rawName}"` };
     }
 
-    totalUncompressed += uncompSize;
-    if (totalUncompressed > MAX_AURUNEMOD_UNCOMPRESSED_BYTES) {
+    if (Object.prototype.hasOwnProperty.call(files, rawName)) {
+      return { ok: false, error: `安全拦截：压缩包包含重复文件路径 "${rawName}"` };
+    }
+
+    declaredTotalUncompressed += uncompSize;
+    if (declaredTotalUncompressed > MAX_AURUNEMOD_UNCOMPRESSED_BYTES) {
       return { ok: false, error: '安全拦截（Zip Bomb）：解压后总大小超过 4 MB 上限' };
     }
 
@@ -197,17 +202,33 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
     }
 
     const slice = bytes.subarray(dataStart, dataEnd);
+    const remainingBudget = MAX_AURUNEMOD_UNCOMPRESSED_BYTES - actualTotalUncompressed;
     let content: Uint8Array;
     if (method === 0) {
+      if (slice.byteLength > remainingBudget) {
+        return { ok: false, error: '安全拦截（Zip Bomb）：实际解压总大小超过 4 MB 上限' };
+      }
       content = new Uint8Array(slice);
     } else if (method === 8) {
       try {
-        content = await inflateRawBytes(slice, MAX_AURUNEMOD_UNCOMPRESSED_BYTES - (totalUncompressed - uncompSize));
+        content = await inflateRawBytes(slice, remainingBudget);
       } catch (err) {
         return { ok: false, error: `解压条目 "${rawName}" 失败：${(err as Error).message}` };
       }
     } else {
       return { ok: false, error: `不支持的 ZIP 压缩算法 (${method})：${rawName}` };
+    }
+
+    actualTotalUncompressed += content.byteLength;
+    if (actualTotalUncompressed > MAX_AURUNEMOD_UNCOMPRESSED_BYTES) {
+      return { ok: false, error: '安全拦截（Zip Bomb）：实际解压总大小超过 4 MB 上限' };
+    }
+
+    if (content.byteLength !== uncompSize) {
+      return {
+        ok: false,
+        error: `安全拦截（Zip Bomb）：条目 "${rawName}" 实际解压大小 (${content.byteLength}) 与目录声明 (${uncompSize}) 不一致`,
+      };
     }
 
     if (crc32(content) !== expectedCrc) {
@@ -217,7 +238,7 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
     files[rawName] = content;
   }
 
-  return { ok: true, files };
+  return { ok: true, files: { ...files } };
 }
 
 /**

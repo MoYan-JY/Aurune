@@ -53,10 +53,12 @@ import {
   APP_VERSION,
   DEFAULT_MAC_UPDATE_FEED_URLS,
   DEFAULT_UPDATE_SETTINGS,
+  executeSafeModNetFetch,
   LOCAL_PROTOCOL_SCHEME,
   MAC_APP_SEMVER,
   MAC_APP_VERSION,
   MAX_MELOSCENE_BYTES,
+  type ModNetFetchRequest,
   validateMeloScenePack,
 } from '@meloharbor/shared';
 import {
@@ -79,6 +81,7 @@ import { WallpaperModeController } from './wallpaper-mode.js';
 import { VideoExportController, isSafeFfmpegBinaryPath, saveFastMp4WithDurationFix } from './video-export.js';
 import { AudioTranscodeCache } from './transcode.js';
 import { MeloModManager } from './melomod-loader.js';
+import { ModCompanionBridgeSupervisor } from './mod-bridge-supervisor.js';
 import { MeloUpdaterController } from './updater.js';
 import {
   buildLocalFileUrl,
@@ -287,9 +290,27 @@ let wallpaperCtrl: WallpaperModeController;
 let videoExportCtrl: VideoExportController;
 let transcodeCache: AudioTranscodeCache;
 let meloModMgr: MeloModManager;
+let modBridgeSupervisor: ModCompanionBridgeSupervisor;
 let updaterCtrl: MeloUpdaterController;
 let appBootstrapReady = false;
 const pendingOpenFilePaths: string[] = [];
+const pendingOpenModPaths: string[] = [];
+
+function isModPackageFilePath(rawPath: string): boolean {
+  const lower = String(rawPath || '').trim().toLowerCase();
+  return lower.endsWith('.aurunemod') || lower.endsWith('.melomod.json');
+}
+
+function dispatchOpenModFile(rawPath: string): void {
+  const p = String(rawPath || '').trim();
+  if (!p || !isModPackageFilePath(p) || !fs.existsSync(p)) return;
+  if (appBootstrapReady && mainWindow && !mainWindow.isDestroyed()) {
+    showAndFocusMainWindow();
+    broadcastToMain('melomod:openFile', p);
+  } else if (pendingOpenModPaths.length < 16) {
+    pendingOpenModPaths.push(p);
+  }
+}
 const pendingDeepLinks: string[] = [];
 const deepLinkRateLimiter = createDeepLinkRateLimiter(6, 2000);
 let approvedExternalFfmpegPath: string | null = null;
@@ -2406,7 +2427,7 @@ function registerIpcHandlers(): void {
       targetPath = r.filePaths[0];
     }
     const res = await meloModMgr.inspectFile(targetPath);
-    const { scriptCode: _omit, ...safeInspect } = res;
+    const { scriptCode: _omit, companionFiles: _omitBridge, ...safeInspect } = res;
     return safeInspect;
   });
   ipcMain.handle('melomod:import', async (_ev, filePath?: string) => {
@@ -2426,7 +2447,17 @@ function registerIpcHandlers(): void {
       targetPath = r.filePaths[0];
     }
     try {
-      return await meloModMgr.importFromFileAsync(targetPath);
+      // Stop existing companion bridge before overwriting files so Windows file locks are released cleanly
+      const preInspect = await meloModMgr.inspectFile(targetPath);
+      if (preInspect.ok && preInspect.manifest?.id) {
+        modBridgeSupervisor?.stopModBridge(preInspect.manifest.id, { silent: true });
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const res = await meloModMgr.importFromFileAsync(targetPath);
+      if (res.ok) {
+        void modBridgeSupervisor?.syncAll();
+      }
+      return res;
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -2434,99 +2465,25 @@ function registerIpcHandlers(): void {
   ipcMain.handle('melomod:getBundle', (_ev, modId: string) => meloModMgr.getBundle(modId));
   ipcMain.handle(
     'melomod:updateConfig',
-    (_ev, modId: string, patch: Record<string, string | number | boolean>) =>
-      meloModMgr.updateConfig(modId, patch)
+    (_ev, modId: string, patch: Record<string, string | number | boolean>) => {
+      const res = meloModMgr.updateConfig(modId, patch);
+      if (res.ok) {
+        void modBridgeSupervisor?.syncAll();
+      }
+      return res;
+    }
   );
   ipcMain.handle(
     'melomod:netFetch',
-    async (
-      _ev,
-      modId: string,
-      req: {
-        url: string;
-        method?: 'GET' | 'POST' | 'HEAD';
-        headers?: Record<string, string>;
-        body?: string;
-        timeoutMs?: number;
-      }
-    ) => {
-      const check = meloModMgr.validateNetFetch(modId, String(req?.url || ''));
-      if (!check.allowed || !check.normalizedUrl) {
-        return { ok: false, status: 403, bodyText: '', error: check.reason || '权限或域名白名单拒绝' };
-      }
-      const method = req?.method === 'POST' || req?.method === 'HEAD' ? req.method : 'GET';
-      const safeHeaders: Record<string, string> = {
-        Accept: 'application/json, text/plain, */*',
-      };
-      if (req?.headers && typeof req.headers === 'object') {
-        for (const [k, v] of Object.entries(req.headers)) {
-          const lk = k.toLowerCase();
-          if (lk === 'cookie' || lk === 'authorization' || lk === 'host' || lk === 'origin' || lk === 'referer') {
-            continue;
-          }
-          safeHeaders[k] = String(v ?? '').slice(0, 300);
-        }
-      }
-      const controller = new AbortController();
-      const timeout = Math.min(25000, Math.max(1000, Number(req?.timeoutMs) || 8000));
-      const timer = setTimeout(() => controller.abort(), timeout);
-      try {
-        let currentUrl = check.normalizedUrl;
-        let currentMethod = method;
-        let currentBody =
-          method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined;
-        let resp: Response | null = null;
-        for (let hop = 0; hop <= 3; hop++) {
-          resp = await fetch(currentUrl, {
-            method: currentMethod,
-            headers: safeHeaders,
-            body: currentBody,
-            credentials: 'omit',
-            redirect: 'manual',
-            signal: controller.signal,
-          });
-          if (resp.status >= 300 && resp.status < 400) {
-            const loc = resp.headers.get('location');
-            if (!loc || hop === 3) break;
-            let nextUrl: string;
-            try {
-              nextUrl = new URL(loc, currentUrl).toString();
-            } catch {
-              return { ok: false, status: 403, bodyText: '', error: '安全策略拦截：非法重定向地址' };
-            }
-            const nextCheck = meloModMgr.validateNetFetch(modId, nextUrl);
-            if (!nextCheck.allowed || !nextCheck.normalizedUrl) {
-              return {
-                ok: false,
-                status: 403,
-                bodyText: '',
-                error: nextCheck.reason || '安全策略拦截：重定向目标不在白名单域名内',
-              };
-            }
-            currentUrl = nextCheck.normalizedUrl;
-            if (resp.status === 301 || resp.status === 302 || resp.status === 303) {
-              currentMethod = 'GET';
-              currentBody = undefined;
-            }
-            continue;
-          }
-          break;
-        }
-        if (!resp) {
-          return { ok: false, status: 0, bodyText: '', error: '请求无响应' };
-        }
-        const text = (await resp.text()).slice(0, 512 * 1024);
-        return {
-          ok: resp.ok,
-          status: resp.status,
-          contentType: resp.headers.get('content-type') || undefined,
-          bodyText: text,
-        };
-      } catch (err) {
-        return { ok: false, status: 0, bodyText: '', error: err instanceof Error ? err.message : String(err) };
-      } finally {
-        clearTimeout(timer);
-      }
+    async (_ev, modId: string, req: ModNetFetchRequest) => {
+      return executeSafeModNetFetch({
+        req,
+        validateUrl: (url) => meloModMgr.validateNetFetch(modId, url),
+        // External HTTPS uses Electron net.fetch (inherits system proxy & OS root CAs)
+        httpsFetch: (input, init) => net.fetch(input, init),
+        // Loopback 127.0.0.1 uses Node native fetch directly (prevents proxy hijacking)
+        loopbackFetch: (input, init) => fetch(input, init),
+      });
     }
   );
   ipcMain.handle('melomod:storageGet', (_ev, modId: string, key: string) =>
@@ -2535,12 +2492,33 @@ function registerIpcHandlers(): void {
   ipcMain.handle('melomod:storageSet', (_ev, modId: string, key: string, value: unknown) =>
     meloModMgr.storageSet(modId, key, value)
   );
-  ipcMain.handle('melomod:setEnabled', (_ev, modId: string, enabled: boolean) =>
-    meloModMgr.setEnabled(modId, enabled)
+  ipcMain.handle('melomod:storageRemove', (_ev, modId: string, key: string) =>
+    meloModMgr.storageRemove(modId, key)
   );
-  ipcMain.handle('melomod:remove', (_ev, modId: string) => meloModMgr.remove(modId));
+  ipcMain.handle('melomod:storageKeys', (_ev, modId: string) =>
+    meloModMgr.storageKeys(modId)
+  );
+  ipcMain.handle('melomod:setEnabled', (_ev, modId: string, enabled: boolean) => {
+    const res = meloModMgr.setEnabled(modId, enabled);
+    void modBridgeSupervisor?.syncAll();
+    return res;
+  });
+  ipcMain.handle('melomod:remove', (_ev, modId: string) => {
+    modBridgeSupervisor?.stopModBridge(modId);
+    return meloModMgr.remove(modId);
+  });
+  ipcMain.handle('melomod:getBridgeStatuses', () => modBridgeSupervisor?.getStatuses() ?? []);
+  ipcMain.handle('melomod:restartBridge', (_ev, modId: string) =>
+    modBridgeSupervisor
+      ? modBridgeSupervisor.restartModBridge(modId)
+      : { ok: false, error: '后台伴生管理器未就绪' }
+  );
+  ipcMain.handle('melomod:getBridgeLogs', (_ev, modId: string) =>
+    modBridgeSupervisor?.getBridgeLogs(modId) ?? []
+  );
   ipcMain.handle('melomod:setSafeMode', async (_ev, safeMode: boolean) => {
     const res = meloModMgr.setSafeMode(safeMode);
+    void modBridgeSupervisor?.syncAll();
     try {
       const cur = await callCore<AppSettings>('settings:get');
       await callCore('settings:update', {
@@ -2816,11 +2794,15 @@ app.on('activate', () => {
   }
 });
 
-// macOS Finder double-click / Dock drag-and-drop audio files (150ms coalescing + 200 file cap)
+// macOS Finder double-click / Dock drag-and-drop audio or Mod files
 app.on('open-file', (ev, filePath) => {
   ev.preventDefault();
   if (filePath) {
-    openFileBatchQueue.push(filePath);
+    if (isModPackageFilePath(filePath)) {
+      dispatchOpenModFile(filePath);
+    } else {
+      openFileBatchQueue.push(filePath);
+    }
   }
 });
 
@@ -2832,8 +2814,15 @@ app.on('open-url', (ev, rawUrl) => {
   }
 });
 
-app.on('second-instance', () => {
+app.on('second-instance', (_ev, argv) => {
   showAndFocusMainWindow();
+  if (Array.isArray(argv)) {
+    for (const arg of argv.slice(1)) {
+      if (typeof arg === 'string' && !arg.startsWith('-') && isModPackageFilePath(arg)) {
+        dispatchOpenModFile(arg);
+      }
+    }
+  }
 });
 
 app.on('child-process-gone', (_ev, details) => {
@@ -2863,7 +2852,17 @@ app.whenReady().then(async () => {
     cacheDir: path.join(rebuildableCacheRoot, 'transcode-cache'),
     maxCacheBytes: 512 * 1024 * 1024,
   });
-  meloModMgr = new MeloModManager(userDataDir);
+  meloModMgr = new MeloModManager(userDataDir, { secretVault: safeStorage });
+  modBridgeSupervisor = new ModCompanionBridgeSupervisor(meloModMgr, (status) => {
+    broadcastToMain('melomod:bridgeStatus', status);
+  });
+  process.on('exit', () => {
+    try {
+      modBridgeSupervisor?.stopAll(true);
+    } catch {
+      // ignore
+    }
+  });
 
   // SEC-MAC-6: Deny-by-default permissions on main session AND every provider partition
   // (Blocks media/mic to prevent AirPods HFP 16kHz drop, plus geo/usb/hid/bluetooth/openExternal)
@@ -3232,6 +3231,7 @@ app.whenReady().then(async () => {
     onQuitForInstall: () => {
       isQuitting = true;
       quitShutdownDone = true;
+      modBridgeSupervisor?.stopAll(true);
       app.exit(0);
     },
   });
@@ -3249,6 +3249,11 @@ app.whenReady().then(async () => {
     powerMonitor.on('on-ac', () => {
       lastGpuInfo = { ...lastGpuInfo, onBattery: false };
       broadcastToMain('system:powerState', { onBattery: false });
+    });
+    powerMonitor.on('resume', () => {
+      if (!isQuitting) {
+        void modBridgeSupervisor?.recheckOnResume();
+      }
     });
   } catch {
     // Non-fatal on headless Linux
@@ -3273,6 +3278,16 @@ app.whenReady().then(async () => {
       const queued = pendingOpenFilePaths.splice(0, 200);
       void importAndPlayExternalFiles(queued);
     }
+    // Cold-start .aurunemod / .melomod.json CLI argument handling + queued open-file flush
+    for (const arg of process.argv.slice(1)) {
+      if (typeof arg === 'string' && !arg.startsWith('-') && isModPackageFilePath(arg) && fs.existsSync(arg)) {
+        if (!pendingOpenModPaths.includes(arg)) pendingOpenModPaths.push(arg);
+      }
+    }
+    if (pendingOpenModPaths.length > 0) {
+      const queuedMods = pendingOpenModPaths.splice(0, 16);
+      for (const mp of queuedMods) dispatchOpenModFile(mp);
+    }
     if (pendingDeepLinks.length > 0) {
       const links = pendingDeepLinks.splice(0, 8);
       for (const link of links) dispatchDeepLinkUrl(link);
@@ -3280,6 +3295,10 @@ app.whenReady().then(async () => {
     // Open bottom Windows Taskbar Widget only when explicitly enabled by user (Windows-only, defaults OFF)
     if (process.platform === 'win32' && settings.desktop.taskbarWidgetEnabled === true && !isQuitting) {
       toggleTaskbarWidgetWindow(true);
+    }
+    // Auto-start companion bridge services for enabled Mods (silently in background + toast status)
+    if (!isQuitting) {
+      void modBridgeSupervisor?.syncAll();
     }
   });
 
@@ -3320,6 +3339,7 @@ app.on('before-quit', (e) => {
   videoExportCtrl?.cancel();
   wallpaperCtrl?.dispose();
   hifiCtrl?.stop();
+  modBridgeSupervisor?.stopAll(true);
   // Destroy Tray icon SYNCHRONOUSLY before any async teardown so ZERO ghost icons ever remain!
   nativeCtrl?.dispose();
 
@@ -3343,6 +3363,7 @@ app.on('before-quit', (e) => {
 });
 
 app.on('will-quit', () => {
+  modBridgeSupervisor?.stopAll(true);
   nativeCtrl?.dispose();
 });
 

@@ -8,6 +8,8 @@ import {
 import type {
   AuruneModAudioPreset,
   AuruneModCategory,
+  AuruneModCommandDeclaration,
+  AuruneModCompanionBridgeSpec,
   AuruneModPermission,
   AuruneModSlotDeclaration,
   AuruneModSlotId,
@@ -17,6 +19,8 @@ import type {
   MeloModManifest,
   ModCanvasCommand,
   ModIconName,
+  ModNetFetchRequest,
+  ModNetFetchResponse,
   ModSettingField,
   ModUiNode,
   SpatialEngineMode,
@@ -173,6 +177,12 @@ const SAFE_CSS_VALUE_RE = /^(#[0-9a-fA-F]{3,8}|[0-9.]+(px|rem|em|%|s|ms)?|rgba?\
 export const MAX_MOD_MANIFEST_JSON_BYTES = 128 * 1024;
 export const MAX_MOD_SCRIPT_BYTES = 512 * 1024;
 export const MAX_MOD_KV_TOTAL_BYTES = 2 * 1024 * 1024;
+export const MAX_MOD_CONFIG_STRING_LEN = 512;
+export const MAX_MOD_NET_RESPONSE_BYTES = 512 * 1024;
+export const MOD_SECRET_MASK_SENTINEL = '••••••••';
+
+const RASTER_DATA_IMAGE_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_MOD_DATA_IMAGE_LEN = 256 * 1024;
 
 export interface AuruneModValidationResult {
   valid: boolean;
@@ -358,6 +368,256 @@ export function isAllowedModStreamUrl(
   return { allowed: false, reason: '安全策略拦截：Mod 音源直链仅允许 HTTPS 或经授权的本机回环代理' };
 }
 
+/**
+ * Strictly validates a Mod UI image / thumbnail URL.
+ * Allows:
+ * - Public `https://` URLs (non-private/internal hosts, no credentials)
+ * - Loopback `http://127.0.0.1:<port>/...` or `http://localhost:<port>/...` ONLY if `net:loopback` & port allowed
+ * - Raster data URLs `data:image/(png|jpeg|webp);base64,...` (<= 256 KB; strictly rejects SVG & javascript:)
+ */
+export function isAllowedModImageUrl(
+  rawUrl: string,
+  permissions?: readonly AuruneModPermission[],
+  allowedPorts?: readonly number[]
+): { allowed: boolean; normalizedUrl?: string; reason?: string } {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return { allowed: false, reason: '图片地址为空' };
+  if (trimmed.startsWith('data:')) {
+    if (trimmed.length > MAX_MOD_DATA_IMAGE_LEN) {
+      return { allowed: false, reason: '安全策略拦截：内联图片超过 256 KB 上限' };
+    }
+    if (!RASTER_DATA_IMAGE_RE.test(trimmed)) {
+      return { allowed: false, reason: '安全策略拦截：内联图片仅允许 PNG/JPEG/WebP Base64（禁止 SVG）' };
+    }
+    return { allowed: true, normalizedUrl: trimmed };
+  }
+  if (trimmed.length > 2048) {
+    return { allowed: false, reason: '图片 URL 过长' };
+  }
+  return isAllowedModStreamUrl(trimmed, permissions, allowedPorts);
+}
+
+/**
+ * Strictly validates a Mod UI external link URL (`https://` only, no credentials, no private hosts).
+ */
+export function isAllowedModLinkUrl(rawUrl: string): { allowed: boolean; normalizedUrl?: string; reason?: string } {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed || trimmed.length > 512) return { allowed: false, reason: '链接地址非法或过长' };
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return { allowed: false, reason: '链接 URL 格式非法' };
+  }
+  if (parsed.protocol !== 'https:') {
+    return { allowed: false, reason: '安全策略拦截：Mod 外部链接仅允许 HTTPS 协议' };
+  }
+  if (parsed.username || parsed.password) {
+    return { allowed: false, reason: '安全策略拦截：链接禁止包含认证信息' };
+  }
+  if (isPrivateOrInternalHost(parsed.hostname)) {
+    return { allowed: false, reason: '安全策略拦截：链接禁止指向内网地址' };
+  }
+  return { allowed: true, normalizedUrl: parsed.toString() };
+}
+
+/**
+ * Reads a Fetch Response body stream with a strict byte ceiling (`maxBytes`, default 512 KB),
+ * cancelling the underlying ReadableStream immediately upon hitting the limit to prevent OOM.
+ */
+export async function readResponseTextWithByteLimit(
+  resp: Response,
+  maxBytes = MAX_MOD_NET_RESPONSE_BYTES
+): Promise<string> {
+  if (!resp.body || typeof resp.body.getReader !== 'function') {
+    const fallback = await resp.text();
+    return fallback.slice(0, maxBytes);
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - total;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        total += remaining;
+        try {
+          await reader.cancel('Mod response byte limit reached');
+        } catch {
+          // ignore cancel errors
+        }
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore
+    }
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8', { fatal: false }).decode(merged);
+}
+
+function isLoopbackTargetUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    return u.protocol === 'http:' && (h === '127.0.0.1' || h === 'localhost');
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shared hardened Mod network proxy execution across Desktop & Web:
+ * - Supports GET / POST / PUT / DELETE / HEAD
+ * - Enforces credentials: 'omit' and strips cookie / host / origin / referer
+ * - Permits explicit Mod `Authorization` header, but STRIPS it on any cross-origin redirect hop
+ * - Re-validates every redirect target against the Mod's whitelist (up to 3 hops)
+ * - Routes loopback (`127.0.0.1`) via `loopbackFetch` (bypassing system proxy) and external HTTPS via `httpsFetch`
+ * - Streams response with a hard 512 KB OOM cap (`reader.cancel()`)
+ */
+export async function executeSafeModNetFetch(options: {
+  req: ModNetFetchRequest;
+  validateUrl: (url: string) => { allowed: boolean; normalizedUrl?: string; reason?: string };
+  httpsFetch: (input: string, init?: RequestInit) => Promise<Response>;
+  loopbackFetch?: (input: string, init?: RequestInit) => Promise<Response>;
+  maxResponseBytes?: number;
+}): Promise<ModNetFetchResponse> {
+  const { req, validateUrl, httpsFetch, loopbackFetch, maxResponseBytes = MAX_MOD_NET_RESPONSE_BYTES } = options;
+  const check = validateUrl(String(req?.url || ''));
+  if (!check.allowed || !check.normalizedUrl) {
+    return { ok: false, status: 403, bodyText: '', error: check.reason || '权限或域名白名单拒绝' };
+  }
+
+  const rawMethod = String(req?.method || 'GET').toUpperCase();
+  const method: NonNullable<ModNetFetchRequest['method']> =
+    rawMethod === 'POST' || rawMethod === 'PUT' || rawMethod === 'DELETE' || rawMethod === 'HEAD'
+      ? rawMethod
+      : 'GET';
+
+  const currentHeaders: Record<string, string> = {
+    Accept: 'application/json, text/plain, */*',
+  };
+  if (req?.headers && typeof req.headers === 'object') {
+    for (const [k, v] of Object.entries(req.headers)) {
+      const lk = k.toLowerCase();
+      if (lk === 'cookie' || lk === 'host' || lk === 'origin' || lk === 'referer') {
+        continue;
+      }
+      const maxValLen = lk === 'authorization' ? 1024 : 300;
+      currentHeaders[k] = String(v ?? '').slice(0, maxValLen);
+    }
+  }
+
+  const controller = new AbortController();
+  const timeout = Math.min(25000, Math.max(1000, Number(req?.timeoutMs) || 8000));
+  const timer = setTimeout(() => controller.abort(), timeout);
+
+  try {
+    let currentUrl = check.normalizedUrl;
+    let currentMethod = method;
+    let currentBody =
+      (method === 'POST' || method === 'PUT' || method === 'DELETE') && typeof req?.body === 'string'
+        ? req.body.slice(0, 64 * 1024)
+        : undefined;
+    let resp: Response | null = null;
+
+    for (let hop = 0; hop <= 3; hop++) {
+      const fetchFn = isLoopbackTargetUrl(currentUrl) && loopbackFetch ? loopbackFetch : httpsFetch;
+      resp = await fetchFn(currentUrl, {
+        method: currentMethod,
+        headers: { ...currentHeaders },
+        body: currentBody,
+        credentials: 'omit',
+        redirect: 'manual',
+        signal: controller.signal,
+      });
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get('location');
+        if (!loc || hop === 3) break;
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(loc, currentUrl).toString();
+        } catch {
+          return { ok: false, status: 403, bodyText: '', error: '安全策略拦截：非法重定向地址' };
+        }
+        const nextCheck = validateUrl(nextUrl);
+        if (!nextCheck.allowed || !nextCheck.normalizedUrl) {
+          return {
+            ok: false,
+            status: 403,
+            bodyText: '',
+            error: nextCheck.reason || '安全策略拦截：重定向目标不在白名单内',
+          };
+        }
+
+        // Strip Authorization header whenever redirect crosses origins!
+        try {
+          const prevOrigin = new URL(currentUrl).origin;
+          const nextOrigin = new URL(nextCheck.normalizedUrl).origin;
+          if (prevOrigin !== nextOrigin) {
+            for (const key of Object.keys(currentHeaders)) {
+              if (key.toLowerCase() === 'authorization') {
+                delete currentHeaders[key];
+              }
+            }
+          }
+        } catch {
+          for (const key of Object.keys(currentHeaders)) {
+            if (key.toLowerCase() === 'authorization') {
+              delete currentHeaders[key];
+            }
+          }
+        }
+
+        currentUrl = nextCheck.normalizedUrl;
+        if (resp.status === 301 || resp.status === 302 || resp.status === 303) {
+          currentMethod = 'GET';
+          currentBody = undefined;
+        }
+        continue;
+      }
+      break;
+    }
+
+    if (!resp) {
+      return { ok: false, status: 0, bodyText: '', error: '请求无响应' };
+    }
+    const bodyText =
+      currentMethod === 'HEAD' ? '' : await readResponseTextWithByteLimit(resp, maxResponseBytes);
+    return {
+      ok: resp.ok,
+      status: resp.status,
+      contentType: resp.headers.get('content-type') || undefined,
+      bodyText,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      bodyText: '',
+      error: err instanceof Error ? err.message : String(err),
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function clampNum(v: unknown, min: number, max: number): number | undefined {
   if (typeof v !== 'number' || !Number.isFinite(v)) return undefined;
   return Math.max(min, Math.min(max, v));
@@ -522,13 +782,14 @@ function sanitizeSettingsSchema(
     }
     const label = String(o.label || key).trim().slice(0, 48);
     const type = o.type;
-    if (type !== 'boolean' && type !== 'number' && type !== 'string' && type !== 'select') {
+    if (type !== 'boolean' && type !== 'number' && type !== 'string' && type !== 'select' && type !== 'password') {
       return { ok: false, error: `settingsSchema "${key}" 类型不受支持：${String(type)}` };
     }
     let defaultValue: boolean | number | string = '';
     if (type === 'boolean') defaultValue = Boolean(o.defaultValue);
     else if (type === 'number') defaultValue = typeof o.defaultValue === 'number' && Number.isFinite(o.defaultValue) ? o.defaultValue : 0;
-    else defaultValue = String(o.defaultValue ?? '').slice(0, 120);
+    else if (type === 'password') defaultValue = '';
+    else defaultValue = String(o.defaultValue ?? '').slice(0, MAX_MOD_CONFIG_STRING_LEN);
 
     const options =
       type === 'select' && Array.isArray(o.options)
@@ -632,8 +893,8 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
       }
       if (typeof cv === 'boolean') config[ck] = cv;
       else if (typeof cv === 'number' && Number.isFinite(cv)) config[ck] = cv;
-      else if (typeof cv === 'string' && cv.length <= 160) config[ck] = cv;
-      else return { valid: false, error: `config "${ck}" 仅允许布尔/数值/短字符串` };
+      else if (typeof cv === 'string' && cv.length <= MAX_MOD_CONFIG_STRING_LEN) config[ck] = cv;
+      else return { valid: false, error: `config "${ck}" 仅允许布尔/数值/最长 ${MAX_MOD_CONFIG_STRING_LEN} 字符字符串` };
     }
   }
 
@@ -690,9 +951,19 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
   }
 
   // ---- Schema v2 Validation ----
-  const apiVersion = obj.apiVersion === undefined || obj.apiVersion === '2.0' ? '2.0' : null;
-  if (!apiVersion) {
-    return { valid: false, error: `不支持的 apiVersion：${String(obj.apiVersion)}（当前支持 "2.0"）` };
+  const rawApiVersion = obj.apiVersion === undefined ? '2.0' : String(obj.apiVersion).trim();
+  if (!/^2\.\d+$/.test(rawApiVersion)) {
+    return { valid: false, error: `不支持的 apiVersion：${String(obj.apiVersion)}（当前支持 2.x，如 "2.0" / "2.1"）` };
+  }
+  const apiVersion = rawApiVersion;
+
+  let minHostVersion: string | undefined;
+  if (obj.minHostVersion !== undefined && String(obj.minHostVersion).trim() !== '') {
+    const mv = String(obj.minHostVersion).trim();
+    if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(mv) || mv.length > 32) {
+      return { valid: false, error: `minHostVersion 格式非法：${mv}` };
+    }
+    minHostVersion = mv;
   }
 
   const categories: AuruneModCategory[] = [];
@@ -763,6 +1034,74 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
     };
   }
 
+  let companionBridge: AuruneModCompanionBridgeSpec | undefined;
+  if (obj.companionBridge !== undefined && obj.companionBridge !== null) {
+    if (typeof obj.companionBridge !== 'object' || Array.isArray(obj.companionBridge)) {
+      return { valid: false, error: 'companionBridge 必须为对象' };
+    }
+    const cb = obj.companionBridge as Record<string, unknown>;
+    if (!permissions.includes('net:loopback')) {
+      return { valid: false, error: '声明 companionBridge 时必须同时声明 net:loopback 权限与 localBridgePorts' };
+    }
+    if (cb.runtime !== 'python') {
+      return { valid: false, error: '安全拦截：companionBridge.runtime 目前仅允许受控的 "python" 运行时' };
+    }
+    const script = String(cb.script || '').trim();
+    if (!/^[a-zA-Z0-9_./-]{1,80}\.py$/.test(script) || script.startsWith('/') || script.includes('..')) {
+      return { valid: false, error: `安全拦截：companionBridge.script 必须为归档内合法 .py 相对路径：${script}` };
+    }
+    const port = Number(cb.port);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || !localBridgePorts.includes(port)) {
+      return {
+        valid: false,
+        error: `安全拦截：companionBridge.port (${String(cb.port)}) 必须包含在 localBridgePorts 白名单内`,
+      };
+    }
+    let healthPath = '/api/health';
+    if (cb.healthPath !== undefined && String(cb.healthPath).trim() !== '') {
+      const hp = String(cb.healthPath).trim();
+      if (!/^\/[a-zA-Z0-9_./-]{0,64}$/.test(hp) || hp.includes('..')) {
+        return { valid: false, error: `companionBridge.healthPath 非法：${hp}` };
+      }
+      healthPath = hp;
+    }
+    const pipPackages: string[] = [];
+    if (Array.isArray(cb.pipPackages)) {
+      if (cb.pipPackages.length > 4) {
+        return { valid: false, error: 'companionBridge.pipPackages 最多允许声明 4 个依赖包' };
+      }
+      for (const rawPkg of cb.pipPackages) {
+        const pkg = String(rawPkg || '').trim();
+        if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,48}$/.test(pkg)) {
+          return { valid: false, error: `安全拦截：非法 pip 包名 "${pkg}"` };
+        }
+        if (!pipPackages.includes(pkg)) pipPackages.push(pkg);
+      }
+    }
+    let importCheckModule: string | undefined;
+    if (cb.importCheckModule !== undefined && String(cb.importCheckModule).trim() !== '') {
+      const modName = String(cb.importCheckModule).trim();
+      if (!/^[a-zA-Z_][a-zA-Z0-9_.]{0,48}$/.test(modName)) {
+        return { valid: false, error: `安全拦截：非法 importCheckModule "${modName}"` };
+      }
+      importCheckModule = modName;
+    }
+    const displayName =
+      cb.displayName !== undefined && String(cb.displayName).trim()
+        ? String(cb.displayName).trim().slice(0, 64)
+        : undefined;
+    companionBridge = {
+      runtime: 'python',
+      script,
+      port,
+      healthPath,
+      pipPackages: pipPackages.length > 0 ? pipPackages : undefined,
+      importCheckModule,
+      autoInstallDeps: cb.autoInstallDeps !== false,
+      displayName,
+    };
+  }
+
   let entry: string | undefined;
   if (obj.entry !== undefined && String(obj.entry).trim() !== '') {
     const e = String(obj.entry).trim();
@@ -803,6 +1142,31 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
     }
   }
 
+  const commands: AuruneModCommandDeclaration[] = [];
+  if (Array.isArray(obj.commands)) {
+    if (obj.commands.length > 12) {
+      return { valid: false, error: '单个 Mod 最多声明 12 个命令面板动作' };
+    }
+    for (const rawCmd of obj.commands) {
+      if (!rawCmd || typeof rawCmd !== 'object' || Array.isArray(rawCmd)) {
+        return { valid: false, error: 'commands 条目必须为对象' };
+      }
+      const co = rawCmd as Record<string, unknown>;
+      const cid = String(co.id || '').trim();
+      if (!/^[a-zA-Z0-9_.:-]{1,48}$/.test(cid)) {
+        return { valid: false, error: `commands 动作 id 非法：${cid}` };
+      }
+      const title = String(co.title || '').trim().slice(0, 48);
+      if (!title) {
+        return { valid: false, error: `commands "${cid}" 缺少标题` };
+      }
+      const subtitle = co.subtitle ? String(co.subtitle).trim().slice(0, 80) : undefined;
+      const iconRaw = co.icon ? (String(co.icon).trim() as ModIconName) : undefined;
+      const icon = iconRaw && VALID_ICONS.has(iconRaw) ? iconRaw : 'puzzle';
+      commands.push({ id: cid, title, subtitle, icon });
+    }
+  }
+
   const fxRes = sanitizeAudioPresets(obj.audioPresets);
   if (!fxRes.ok) return { valid: false, error: fxRes.error };
 
@@ -830,7 +1194,8 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
     valid: true,
     manifest: {
       schemaVersion: 2,
-      apiVersion: '2.0',
+      apiVersion,
+      minHostVersion,
       id,
       name,
       version,
@@ -844,9 +1209,11 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
       permissions,
       networkDomains: networkDomains.length > 0 ? networkDomains : undefined,
       localBridgePorts: localBridgePorts.length > 0 ? localBridgePorts : undefined,
+      companionBridge,
       entry,
       inlineScript: rawInlineScript,
       slots: slots.length > 0 ? slots : undefined,
+      commands: commands.length > 0 ? commands : undefined,
       theme: themeRes.theme,
       audioPresets: fxRes.presets.length > 0 ? fxRes.presets : undefined,
       settingsSchema: settingsRes.fields.length > 0 ? settingsRes.fields : undefined,
@@ -861,11 +1228,21 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
   };
 }
 
+export interface ModUiSanitizeContext {
+  permissions?: readonly AuruneModPermission[];
+  localBridgePorts?: readonly number[];
+}
+
 /**
  * Recursively sanitizes a ModUiNode tree coming from a sandboxed Worker before React renders it.
  * Enforces max depth (8), max total nodes (160), safe strings, and whitelisted node types.
  */
-export function sanitizeModUiNode(raw: unknown, depth = 0, counter = { count: 0 }): ModUiNode | null {
+export function sanitizeModUiNode(
+  raw: unknown,
+  depth = 0,
+  counter = { count: 0 },
+  uiContext?: ModUiSanitizeContext
+): ModUiNode | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (depth > 8 || counter.count >= 160) return null;
   counter.count += 1;
@@ -880,7 +1257,7 @@ export function sanitizeModUiNode(raw: unknown, depth = 0, counter = { count: 0 
     if (!Array.isArray(arr)) return [];
     const out: ModUiNode[] = [];
     for (const c of arr.slice(0, 40)) {
-      const clean = sanitizeModUiNode(c, depth + 1, counter);
+      const clean = sanitizeModUiNode(c, depth + 1, counter, uiContext);
       if (clean) out.push(clean);
     }
     return out;
@@ -931,7 +1308,7 @@ export function sanitizeModUiNode(raw: unknown, depth = 0, counter = { count: 0 
     case 'badge':
       return {
         type: 'badge',
-        label: str(o.label, 32),
+        label: str(o.label, 64),
         tone: o.tone === 'success' || o.tone === 'warn' || o.tone === 'neutral' ? o.tone : 'accent',
       };
     case 'stat':
@@ -1031,13 +1408,46 @@ export function sanitizeModUiNode(raw: unknown, depth = 0, counter = { count: 0 
       const items = Array.isArray(o.items)
         ? o.items.slice(0, 50).map((it, idx) => {
             const io = it && typeof it === 'object' ? (it as Record<string, unknown>) : {};
+            let thumbnailUrl: string | undefined;
+            if (typeof io.thumbnailUrl === 'string' && io.thumbnailUrl.trim()) {
+              const imgCheck = isAllowedModImageUrl(
+                io.thumbnailUrl,
+                uiContext?.permissions,
+                uiContext?.localBridgePorts
+              );
+              if (imgCheck.allowed && imgCheck.normalizedUrl) {
+                thumbnailUrl = imgCheck.normalizedUrl;
+              }
+            }
+            const rawActions = Array.isArray(io.actions) ? io.actions.slice(0, 3) : [];
+            const actions = rawActions
+              .map((act, aIdx) => {
+                const ao = act && typeof act === 'object' ? (act as Record<string, unknown>) : {};
+                const actId = str(ao.actionId, 64).trim();
+                if (!actId) return null;
+                const iconRaw = optStr(ao.icon, 24) as ModIconName | undefined;
+                return {
+                  id: optStr(ao.id, 48) ?? `act_${aIdx}`,
+                  label: str(ao.label, 28),
+                  actionId: actId,
+                  payload: ao.payload,
+                  variant: (ao.variant === 'gold' || ao.variant === 'active' || ao.variant === 'ghost'
+                    ? ao.variant
+                    : 'default') as 'gold' | 'active' | 'ghost' | 'default',
+                  icon: iconRaw && VALID_ICONS.has(iconRaw) ? iconRaw : undefined,
+                };
+              })
+              .filter((a): a is NonNullable<typeof a> => a !== null);
+
             return {
               id: str(io.id || `item_${idx}`, 64),
               title: str(io.title, 80),
               subtitle: optStr(io.subtitle, 100),
-              badge: optStr(io.badge, 24),
+              badge: optStr(io.badge, 32),
+              thumbnailUrl,
               actionId: optStr(io.actionId, 64),
               payload: io.payload,
+              actions: actions.length > 0 ? actions : undefined,
             };
           })
         : [];
@@ -1045,6 +1455,63 @@ export function sanitizeModUiNode(raw: unknown, depth = 0, counter = { count: 0 
         type: 'list',
         emptyText: optStr(o.emptyText, 80),
         items,
+      };
+    }
+    case 'image': {
+      const imgCheck = isAllowedModImageUrl(
+        String(o.src || ''),
+        uiContext?.permissions,
+        uiContext?.localBridgePorts
+      );
+      if (!imgCheck.allowed || !imgCheck.normalizedUrl) return null;
+      return {
+        type: 'image',
+        src: imgCheck.normalizedUrl,
+        alt: optStr(o.alt, 80),
+        width: clampNum(o.width, 16, 1200),
+        height: clampNum(o.height, 16, 800),
+        radius: clampNum(o.radius, 0, 999),
+        fit: o.fit === 'contain' ? 'contain' : 'cover',
+      };
+    }
+    case 'link': {
+      const linkCheck = isAllowedModLinkUrl(String(o.url || ''));
+      if (!linkCheck.allowed || !linkCheck.normalizedUrl) return null;
+      const label = str(o.label, 80).trim();
+      if (!label) return null;
+      return {
+        type: 'link',
+        label,
+        url: linkCheck.normalizedUrl,
+        variant: o.variant === 'accent' || o.variant === 'muted' ? o.variant : 'default',
+      };
+    }
+    case 'tabs': {
+      const actionId = str(o.actionId, 64).trim();
+      if (!actionId) return null;
+      const tabs = Array.isArray(o.tabs)
+        ? o.tabs
+            .slice(0, 12)
+            .map((tb) => {
+              const to = tb && typeof tb === 'object' ? (tb as Record<string, unknown>) : {};
+              const tid = str(to.id, 48).trim();
+              const label = str(to.label, 32).trim();
+              if (!tid || !label) return null;
+              return {
+                id: tid,
+                label,
+                badge: optStr(to.badge, 16),
+              };
+            })
+            .filter((t): t is NonNullable<typeof t> => t !== null)
+        : [];
+      if (tabs.length === 0) return null;
+      const activeId = str(o.activeId, 48).trim() || tabs[0].id;
+      return {
+        type: 'tabs',
+        activeId,
+        actionId,
+        tabs,
       };
     }
     case 'divider':

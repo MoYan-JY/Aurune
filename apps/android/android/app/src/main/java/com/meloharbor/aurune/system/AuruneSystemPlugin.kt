@@ -2,9 +2,11 @@
 
 package com.meloharbor.aurune.system
 
+import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -21,18 +23,24 @@ import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
+import java.util.concurrent.Executors
 
 /**
  * AuruneSystemPlugin:
  * - Tactile Haptics (VibrationEffect)
  * - Screen WakeLock (FLAG_KEEP_SCREEN_ON) for desk-stand / lyrics stage mode
- * - Thermal & Battery health monitoring for MobileQualityGovernor auto-downgrade
+ * - Thermal & Battery / PowerSave health monitoring for MobileQualityGovernor auto-downgrade
  * - Save lyric posters & exported videos directly to system MediaStore Gallery + native share sheet
+ * - Native HTTPS external URL launcher (`openExternalUrl`) & allowlisted official music app launcher
  */
 @CapacitorPlugin(name = "AuruneSystem")
 class AuruneSystemPlugin : Plugin() {
 
+    private val ioExecutor = Executors.newSingleThreadExecutor()
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
+    private var batteryReceiver: BroadcastReceiver? = null
+    private var lastReportedBatteryPct: Int = -1
+    private var lastReportedLowPower: Boolean? = null
 
     override fun load() {
         super.load()
@@ -44,6 +52,35 @@ class AuruneSystemPlugin : Plugin() {
             thermalListener = listener
             runCatching { pm.addThermalStatusListener(listener) }
         }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+                val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
+                val low = pm.isPowerSaveMode
+                if (pct != lastReportedBatteryPct || low != lastReportedLowPower) {
+                    lastReportedBatteryPct = pct
+                    lastReportedLowPower = low
+                    notifyListeners(
+                        "batteryChanged",
+                        JSObject().put("batteryPercent", pct).put("lowPowerMode", low)
+                    )
+                }
+            }
+        }
+        batteryReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                @Suppress("DEPRECATION")
+                context.registerReceiver(receiver, filter)
+            }
+        }
     }
 
     override fun handleOnDestroy() {
@@ -54,6 +91,9 @@ class AuruneSystemPlugin : Plugin() {
             }
         }
         thermalListener = null
+        batteryReceiver?.let { r -> runCatching { context.unregisterReceiver(r) } }
+        batteryReceiver = null
+        ioExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 
@@ -134,39 +174,65 @@ class AuruneSystemPlugin : Plugin() {
             call.resolve(JSObject().put("saved", false))
             return
         }
-        try {
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
-            val isVideo = mime.startsWith("video/")
-            val collection = if (isVideo) {
-                MediaStore.Video.Media.EXTERNAL_CONTENT_URI
-            } else {
-                MediaStore.Images.Media.EXTERNAL_CONTENT_URI
-            }
-            val relativeDir = if (isVideo) {
-                "${Environment.DIRECTORY_MOVIES}/Aurune"
-            } else {
-                "${Environment.DIRECTORY_PICTURES}/Aurune"
-            }
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, mime)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+        ioExecutor.execute {
+            var insertedUri: Uri? = null
+            try {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                val isVideo = mime.startsWith("video/")
+                val collection = if (isVideo) {
+                    MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                } else {
+                    MediaStore.Images.Media.EXTERNAL_CONTENT_URI
                 }
-            }
-            val uri = context.contentResolver.insert(collection, values)
-            if (uri != null) {
-                context.contentResolver.openOutputStream(uri)?.use { out ->
-                    out.write(bytes)
-                    out.flush()
+                val relativeDir = if (isVideo) {
+                    "${Environment.DIRECTORY_MOVIES}/Aurune"
+                } else {
+                    "${Environment.DIRECTORY_PICTURES}/Aurune"
                 }
-                call.resolve(JSObject().put("saved", true).put("uri", uri.toString()))
-            } else {
+                val values = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                    put(MediaStore.MediaColumns.MIME_TYPE, mime)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, relativeDir)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                }
+                val uri = context.contentResolver.insert(collection, values)
+                insertedUri = uri
+                if (uri != null) {
+                    val outStream = context.contentResolver.openOutputStream(uri)
+                        ?: throw java.io.IOException("Failed to open MediaStore output stream")
+                    outStream.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val done = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
+                        context.contentResolver.update(uri, done, null, null)
+                    }
+                    call.resolve(JSObject().put("saved", true).put("uri", uri.toString()))
+                } else {
+                    call.resolve(JSObject().put("saved", false))
+                }
+            } catch (_: Throwable) {
+                insertedUri?.let { orphan -> runCatching { context.contentResolver.delete(orphan, null, null) } }
                 call.resolve(JSObject().put("saved", false))
             }
-        } catch (_: Throwable) {
-            call.resolve(JSObject().put("saved", false))
         }
+    }
+
+    @PluginMethod
+    fun openExternalUrl(call: PluginCall) {
+        val rawUrl = call.getString("url")?.trim().orEmpty()
+        val uri = runCatching { Uri.parse(rawUrl) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase().orEmpty()
+        if (uri == null || scheme != "https" || uri.host.isNullOrBlank()) {
+            call.resolve(JSObject().put("ok", false))
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        call.resolve(JSObject().put("ok", ok))
     }
 
     @PluginMethod

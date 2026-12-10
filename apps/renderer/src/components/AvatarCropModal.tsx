@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, RotateCcw, X, ZoomIn } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 
@@ -167,14 +168,28 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     }
   };
 
-  return (
+  useEffect(() => {
+    if (!imageSrc) return;
+    const win = window as unknown as { __auruneCloseAvatarCrop?: () => boolean };
+    win.__auruneCloseAvatarCrop = () => {
+      onCancel();
+      return true;
+    };
+    return () => {
+      delete win.__auruneCloseAvatarCrop;
+    };
+  }, [imageSrc, onCancel]);
+
+  if (!imageSrc || typeof document === 'undefined') return null;
+
+  return createPortal(
     <div
       data-testid="avatar-crop-modal"
       style={{
         position: 'fixed',
         inset: 0,
-        zIndex: 98,
-        background: 'rgba(3, 5, 8, 0.74)',
+        zIndex: 135,
+        background: 'rgba(3, 5, 8, 0.78)',
         backdropFilter: 'blur(12px)',
         display: 'flex',
         alignItems: 'center',
@@ -185,7 +200,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     >
       <MeloGlass
         dense
-        style={{ width: 340, padding: 20 }}
+        style={{ width: 340, maxWidth: '100%', padding: 20 }}
         onClick={(e) => e.stopPropagation()}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14, alignItems: 'center' }}>
@@ -281,6 +296,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
           </div>
         </div>
       </MeloGlass>
-    </div>
+    </div>,
+    document.body
   );
 };

@@ -34,7 +34,9 @@ import type {
   EqPresetId,
   InstallFlavor,
   LyricLayerCategory,
-  ModInspectResult,
+  ModCompanionBridgeStatus,
+  ModLogEntry,
+  ModSettingField,
   QualityTier,
   SceneId,
   SpatialInteractionMode,
@@ -66,9 +68,8 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
-import { ModPermissionConfirmModal } from '../mods/ModPermissionConfirmModal';
 import { ModSlotHost } from '../mods/ModSlotHost';
-import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
+import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
 import { canInstallPwa, subscribePwaState, triggerPwaInstall } from '../bridge/initBridge';
 import {
@@ -142,6 +143,211 @@ const formatCountdown = (ms: number) => {
   const mm = String(m).padStart(2, '0');
   const ss = String(s).padStart(2, '0');
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+const ModSettingFieldRow: React.FC<{
+  modId: string;
+  field: ModSettingField;
+  value: unknown;
+  secretSet: boolean;
+  onCommit: (patch: Record<string, string | number | boolean>) => Promise<void>;
+}> = ({ modId, field, value, secretSet, onCommit }) => {
+  const [draft, setDraft] = useState<string>(() =>
+    field.type === 'password' ? '' : String(value ?? field.defaultValue ?? '')
+  );
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (field.type !== 'password') {
+      setDraft(String(value ?? field.defaultValue ?? ''));
+    }
+  }, [field.type, field.defaultValue, value]);
+
+  const commitDraft = async () => {
+    if (saving) return;
+    if (field.type === 'number') {
+      const n = Number(draft);
+      if (!Number.isFinite(n)) {
+        setDraft(String(value ?? field.defaultValue ?? 0));
+        return;
+      }
+      if (n === Number(value ?? field.defaultValue)) return;
+      setSaving(true);
+      try {
+        await onCommit({ [field.key]: n });
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (field.type === 'password') {
+      const trimmed = draft.trim();
+      if (!trimmed) return;
+      setSaving(true);
+      try {
+        await onCommit({ [field.key]: trimmed });
+        setDraft('');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+    if (draft === String(value ?? field.defaultValue ?? '')) return;
+    setSaving(true);
+    try {
+      await onCommit({ [field.key]: draft });
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      data-testid={`mod-setting-${modId}-${field.key}`}
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 10,
+        fontSize: 11,
+      }}
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, flex: 1 }}>
+        <span style={{ color: '#f7f4ee', fontWeight: 500 }}>{field.label}</span>
+        {field.description && (
+          <span style={{ fontSize: 10, color: 'var(--mh-mist)', lineHeight: 1.35 }}>
+            {field.description}
+          </span>
+        )}
+      </div>
+      {field.type === 'boolean' ? (
+        <button
+          type="button"
+          className={`mh-btn ${value ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+          style={{ fontSize: 10, padding: '2px 10px', flexShrink: 0 }}
+          onClick={() => void onCommit({ [field.key]: !value })}
+        >
+          {value ? '开' : '关'}
+        </button>
+      ) : field.type === 'select' && field.options ? (
+        <select
+          value={String(value ?? field.defaultValue ?? '')}
+          onChange={(e) => void onCommit({ [field.key]: e.target.value })}
+          style={{
+            minWidth: 140,
+            maxWidth: 210,
+            padding: '4px 8px',
+            borderRadius: 8,
+            background: 'rgba(18,16,14,0.75)',
+            border: '1px solid rgba(255,255,255,0.14)',
+            color: '#fffdf8',
+            fontSize: 11,
+            flexShrink: 0,
+          }}
+        >
+          {field.options.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      ) : field.type === 'password' ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          <input
+            type="password"
+            value={draft}
+            disabled={saving}
+            placeholder={secretSet ? '已加密保存（输入新值替换）' : '输入密钥（回车保存）…'}
+            onChange={(e) => setDraft(e.target.value)}
+            onBlur={() => void commitDraft()}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.currentTarget.blur();
+              }
+            }}
+            style={{
+              width: 176,
+              padding: '4px 8px',
+              borderRadius: 8,
+              background: 'rgba(255,255,255,0.07)',
+              border: '1px solid rgba(255,255,255,0.14)',
+              color: '#fffdf8',
+              fontSize: 11,
+            }}
+          />
+          {secretSet && (
+            <button
+              type="button"
+              className="mh-btn mh-btn-ghost"
+              style={{ fontSize: 10, padding: '3px 6px', color: '#f3a48e' }}
+              title="清除已保存的加密密钥"
+              onClick={async () => {
+                setSaving(true);
+                try {
+                  await onCommit({ [field.key]: '' });
+                  setDraft('');
+                } finally {
+                  setSaving(false);
+                }
+              }}
+            >
+              清除
+            </button>
+          )}
+        </div>
+      ) : field.type === 'number' ? (
+        <input
+          type="number"
+          min={field.min}
+          max={field.max}
+          step={field.step ?? 1}
+          value={draft}
+          disabled={saving}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => void commitDraft()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur();
+            }
+          }}
+          style={{
+            width: 112,
+            padding: '4px 8px',
+            borderRadius: 8,
+            background: 'rgba(255,255,255,0.07)',
+            border: '1px solid rgba(255,255,255,0.14)',
+            color: '#fffdf8',
+            fontSize: 11,
+            flexShrink: 0,
+          }}
+        />
+      ) : (
+        <input
+          type="text"
+          value={draft}
+          disabled={saving}
+          placeholder="回车或失焦保存"
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => void commitDraft()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.currentTarget.blur();
+            }
+          }}
+          style={{
+            width: 196,
+            padding: '4px 8px',
+            borderRadius: 8,
+            background: 'rgba(255,255,255,0.07)',
+            border: '1px solid rgba(255,255,255,0.14)',
+            color: '#fffdf8',
+            fontSize: 11,
+            flexShrink: 0,
+          }}
+        />
+      )}
+    </div>
+  );
 };
 
 export const ScenePanel: React.FC = () => {
@@ -228,8 +434,40 @@ export const ScenePanel: React.FC = () => {
 
   const [tab, setTab] = useState<PanelTab>('visual');
   const modSnapshot = useModRuntimeSnapshot();
-  const [pendingModInspect, setPendingModInspect] = useState<ModInspectResult | null>(null);
-  const [modInstalling, setModInstalling] = useState(false);
+  const inspectAndPromptModFile = usePlayerStore((s) => s.inspectAndPromptModFile);
+  const [bridgeStatuses, setBridgeStatuses] = useState<Record<string, ModCompanionBridgeStatus>>({});
+  const [expandedDiagModIds, setExpandedDiagModIds] = useState<Record<string, boolean>>({});
+  const [bridgeLogsByMod, setBridgeLogsByMod] = useState<Record<string, string[]>>({});
+  const [diagRefreshTick, setDiagRefreshTick] = useState(0);
+
+  const loadBridgeLogsForMod = useCallback(async (modId: string) => {
+    try {
+      const lines = (await window.meloharbor?.meloModGetBridgeLogs?.(modId)) ?? [];
+      setBridgeLogsByMod((prev) => ({ ...prev, [modId]: Array.isArray(lines) ? lines : [] }));
+      setDiagRefreshTick((t) => t + 1);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    let active = true;
+    void window.meloharbor?.meloModGetBridgeStatuses?.().then((list) => {
+      if (!active || !Array.isArray(list)) return;
+      const map: Record<string, ModCompanionBridgeStatus> = {};
+      for (const st of list) map[st.modId] = st;
+      setBridgeStatuses(map);
+    }).catch(() => {});
+    const unsub = window.meloharbor?.onMeloModBridgeStatus?.((status) => {
+      if (!active) return;
+      setBridgeStatuses((prev) => ({ ...prev, [status.modId]: status }));
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [open]);
   const [rendered, setRendered] = useState(open);
   const [closing, setClosing] = useState(false);
   const [activeScrubKey, setActiveScrubKey] = useState<string | null>(null);
@@ -1743,7 +1981,7 @@ export const ScenePanel: React.FC = () => {
               {/* Import Own Images / Custom Video / Wallpaper Engine */}
               <div style={{ borderTop: '1px solid rgba(255,255,255,0.12)', paddingTop: 10 }}>
                 <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginBottom: 6 }}>
-                  导入自己的图片 / 静音视频 / Wallpaper Engine
+                  {capabilities.isAndroid ? '导入自己的图片 / 静音视频' : '导入自己的图片 / 静音视频 / Wallpaper Engine'}
                 </div>
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                   <button className="mh-btn mh-btn-gold" style={{ fontSize: 12 }} onClick={() => void pickBackgroundImage()}>
@@ -1794,6 +2032,7 @@ export const ScenePanel: React.FC = () => {
                   <Sparkles size={12} /> 回到纯黑 3D 粒子宇宙
                 </button>
 
+                {!capabilities.isAndroid && capabilities.supportsWinWallpaper && (
                 <div style={{ marginTop: 8 }}>
                   <div style={{ display: 'flex', gap: 6 }}>
                     <button
@@ -1862,6 +2101,7 @@ export const ScenePanel: React.FC = () => {
                     </div>
                   )}
                 </div>
+                )}
               </div>
 
               {/* 4-Tier Performance Quality + Ultrabook / No-GPU Smart Optimizer */}
@@ -1878,7 +2118,9 @@ export const ScenePanel: React.FC = () => {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>画质与能耗档位（轻薄本 / 无GPU优化）</div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>
+                    {capabilities.isAndroid ? '画质与能耗档位（移动端续航与温控优化）' : '画质与能耗档位（轻薄本 / 无GPU优化）'}
+                  </div>
                   <span
                     style={{
                       fontSize: 10,
@@ -3741,38 +3983,7 @@ export const ScenePanel: React.FC = () => {
                     className="mh-btn mh-btn-gold"
                     style={{ flex: 1, fontSize: 11.5 }}
                     onClick={async () => {
-                      if (window.meloharbor.meloModInspect) {
-                        const inspected = await window.meloharbor.meloModInspect();
-                        if (!inspected.ok || !inspected.manifest) {
-                          if (inspected.error && inspected.error !== '已取消导入') {
-                            pushToast(inspected.error, 'warn');
-                          }
-                          return;
-                        }
-                        const needsReview =
-                          inspected.hasScript ||
-                          (inspected.permissions?.length ?? 0) > 0 ||
-                          inspected.manifest.schemaVersion === 2;
-                        if (needsReview) {
-                          setPendingModInspect(inspected);
-                          return;
-                        }
-                        const res = await window.meloharbor.meloModImport(inspected.filePath);
-                        if (res.ok && res.mod) {
-                          await refreshMeloMods();
-                          pushToast(`已安全导入扩展 Mod「${res.mod.manifest.name}」`, 'success');
-                        } else if (res.error && res.error !== '已取消导入') {
-                          pushToast(res.error, 'warn');
-                        }
-                        return;
-                      }
-                      const res = await window.meloharbor.meloModImport();
-                      if (res.ok && res.mod) {
-                        await refreshMeloMods();
-                        pushToast(`已安全导入扩展 Mod「${res.mod.manifest.name}」`, 'success');
-                      } else if (res.error && res.error !== '已取消导入') {
-                        pushToast(res.error, 'warn');
-                      }
+                      await inspectAndPromptModFile();
                     }}
                   >
                     <Upload size={12} /> 导入 Mod (.aurunemod / .melomod.json)
@@ -3801,6 +4012,7 @@ export const ScenePanel: React.FC = () => {
                       const isFeature = mod.manifest.kind === 'feature_mod';
                       const isUniversal = mod.manifest.schemaVersion === 2;
                       const rt = modSnapshot.statuses[mod.id];
+                      const bridgeSt = bridgeStatuses[mod.id];
                       const catTags =
                         mod.manifest.categories && mod.manifest.categories.length > 0
                           ? mod.manifest.categories.map((c) => AURUNE_MOD_CATEGORY_LABELS[c] || c)
@@ -3862,34 +4074,194 @@ export const ScenePanel: React.FC = () => {
                             <div style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
                               作者 {mod.manifest.author} · {catTags.join(' / ')}
                             </div>
+                            {mod.manifest.companionBridge && (
+                              <div
+                                style={{
+                                  fontSize: 10,
+                                  marginTop: 2,
+                                  color:
+                                    bridgeSt?.state === 'running'
+                                      ? '#8ef0b8'
+                                      : bridgeSt?.state === 'error'
+                                        ? '#f5be95'
+                                        : bridgeSt?.state === 'installing' || bridgeSt?.state === 'starting'
+                                          ? 'var(--mh-accent-soft)'
+                                          : 'var(--mh-mist)',
+                                }}
+                              >
+                                {capabilities.isAndroid
+                                  ? '○ 移动端暂不支持自动拉起桌面伴生进程（仅支持纯脚本或远程桥接）'
+                                  : bridgeSt
+                                    ? bridgeSt.state === 'running'
+                                      ? `● 后台伴生服务运行中（127.0.0.1:${bridgeSt.port}）`
+                                      : bridgeSt.state === 'installing'
+                                        ? `◐ ${bridgeSt.message}`
+                                        : bridgeSt.state === 'starting'
+                                          ? `◐ 正在后台启动伴生服务（:${bridgeSt.port}）…`
+                                          : bridgeSt.state === 'error'
+                                            ? `▲ ${bridgeSt.message}`
+                                            : '○ 后台伴生服务已关闭'
+                                    : mod.enabled && !meloModSafeMode
+                                      ? `○ 后台伴生服务托管中（:${mod.manifest.companionBridge.port}）`
+                                      : '○ 后台伴生服务未运行（启用 Mod 后自动启动）'}
+                              </div>
+                            )}
                             {rt?.lastError && (
                               <div style={{ fontSize: 10, color: '#f5be95', marginTop: 2 }}>
                                 {rt.lastError}
                               </div>
                             )}
                           </div>
-                          <button
-                            className={`mh-btn ${mod.enabled ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                            style={{ fontSize: 10.5, padding: '3px 7px' }}
-                            onClick={async () => {
-                              await window.meloharbor.meloModSetEnabled(mod.id, !mod.enabled);
-                              await refreshMeloMods();
-                            }}
-                          >
-                            {mod.enabled ? '已启用' : '已禁用'}
-                          </button>
-                          <button
-                            className="mh-btn mh-btn-ghost"
-                            style={{ padding: 4, color: '#f3a48e' }}
-                            onClick={async () => {
-                              await window.meloharbor.meloModRemove(mod.id);
-                              await refreshMeloMods();
-                            }}
-                            title="移除 Mod 插件"
-                          >
-                            <Trash2 size={12} />
-                          </button>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                            {mod.enabled && !meloModSafeMode && mod.hasScript && (
+                              <button
+                                type="button"
+                                data-testid={`mod-reload-${mod.id}`}
+                                className="mh-btn mh-btn-ghost"
+                                style={{ fontSize: 10, padding: '3px 6px' }}
+                                title="热重载该 Mod 的沙箱 Worker"
+                                onClick={async () => {
+                                  await getModRuntime().reloadMod(mod.id);
+                                  pushToast(`已重载 Mod「${mod.manifest.name}」`, 'info');
+                                }}
+                              >
+                                重载
+                              </button>
+                            )}
+                            {mod.enabled &&
+                              !meloModSafeMode &&
+                              mod.manifest.companionBridge &&
+                              window.meloharbor.meloModRestartBridge && (
+                                <button
+                                  type="button"
+                                  data-testid={`mod-restart-bridge-${mod.id}`}
+                                  className="mh-btn mh-btn-ghost"
+                                  style={{ fontSize: 10, padding: '3px 6px' }}
+                                  title="强制重启该 Mod 的本地后台伴生服务"
+                                  onClick={async () => {
+                                    const res = await window.meloharbor.meloModRestartBridge?.(mod.id);
+                                    if (res && !res.ok && res.error) {
+                                      pushToast(`重启后台失败：${res.error}`, 'warn');
+                                      return;
+                                    }
+                                    pushToast(`正在重启「${mod.manifest.name}」后台服务…`, 'info');
+                                  }}
+                                >
+                                  重启后台
+                                </button>
+                              )}
+                            {(mod.hasScript || mod.manifest.companionBridge) && (
+                              <button
+                                type="button"
+                                data-testid={`mod-diag-toggle-${mod.id}`}
+                                className={`mh-btn ${expandedDiagModIds[mod.id] ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                                style={{ fontSize: 10, padding: '3px 6px' }}
+                                title="查看 JS 沙箱与伴生后台诊断日志"
+                                onClick={() => {
+                                  const next = !expandedDiagModIds[mod.id];
+                                  setExpandedDiagModIds((prev) => ({ ...prev, [mod.id]: next }));
+                                  if (next) void loadBridgeLogsForMod(mod.id);
+                                }}
+                              >
+                                日志
+                              </button>
+                            )}
+                            <button
+                              className={`mh-btn ${mod.enabled ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                              style={{ fontSize: 10.5, padding: '3px 7px' }}
+                              onClick={async () => {
+                                await window.meloharbor.meloModSetEnabled(mod.id, !mod.enabled);
+                                await refreshMeloMods();
+                              }}
+                            >
+                              {mod.enabled ? '已启用' : '已禁用'}
+                            </button>
+                            <button
+                              className="mh-btn mh-btn-ghost"
+                              style={{ padding: 4, color: '#f3a48e' }}
+                              onClick={async () => {
+                                await window.meloharbor.meloModRemove(mod.id);
+                                await refreshMeloMods();
+                              }}
+                              title="移除 Mod 插件"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
                         </div>
+                        {expandedDiagModIds[mod.id] && (() => {
+                          const jsLogs: ModLogEntry[] = getModRuntime().getModLogs(mod.id);
+                          const bridgeLines = bridgeLogsByMod[mod.id] ?? [];
+                          void diagRefreshTick;
+                          return (
+                            <div
+                              data-testid={`mod-diag-panel-${mod.id}`}
+                              style={{
+                                padding: '8px 10px',
+                                borderRadius: 10,
+                                background: 'rgba(0,0,0,0.38)',
+                                border: '1px solid rgba(255,255,255,0.1)',
+                                display: 'flex',
+                                flexDirection: 'column',
+                                gap: 5,
+                                fontSize: 10.5,
+                              }}
+                            >
+                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <span style={{ color: 'var(--mh-accent-soft)', fontWeight: 600 }}>
+                                  诊断日志（沙箱 {jsLogs.length} 条 · 伴生 {bridgeLines.length} 行）
+                                </span>
+                                <button
+                                  type="button"
+                                  className="mh-btn mh-btn-ghost"
+                                  style={{ fontSize: 10, padding: '2px 6px' }}
+                                  onClick={() => void loadBridgeLogsForMod(mod.id)}
+                                >
+                                  <RefreshCw size={10} /> 刷新
+                                </button>
+                              </div>
+                              <div
+                                style={{
+                                  maxHeight: 130,
+                                  overflowY: 'auto',
+                                  fontFamily: 'ui-monospace, Consolas, monospace',
+                                  fontSize: 10,
+                                  lineHeight: 1.45,
+                                  color: 'rgba(245, 240, 232, 0.85)',
+                                  whiteSpace: 'pre-wrap',
+                                  wordBreak: 'break-all',
+                                }}
+                              >
+                                {jsLogs.length === 0 && bridgeLines.length === 0 ? (
+                                  <div style={{ color: 'var(--mh-mist)' }}>暂无运行日志</div>
+                                ) : (
+                                  <>
+                                    {jsLogs.map((l, i) => (
+                                      <div
+                                        key={`js-${i}`}
+                                        style={{
+                                          color:
+                                            l.level === 'error'
+                                              ? '#f5be95'
+                                              : l.level === 'warn'
+                                                ? '#f2d388'
+                                                : 'rgba(235,230,222,0.85)',
+                                        }}
+                                      >
+                                        [JS/{l.level}] {l.message}
+                                      </div>
+                                    ))}
+                                    {bridgeLines.map((line, i) => (
+                                      <div key={`br-${i}`} style={{ color: 'rgba(142, 240, 184, 0.85)' }}>
+                                        [BRIDGE] {line}
+                                      </div>
+                                    ))}
+                                  </>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })()}
                         {mod.enabled && !meloModSafeMode && settingsFields.length > 0 && window.meloharbor.meloModUpdateConfig && (
                           <div
                             style={{
@@ -3897,94 +4269,24 @@ export const ScenePanel: React.FC = () => {
                               borderTop: '1px solid rgba(255,255,255,0.08)',
                               display: 'flex',
                               flexDirection: 'column',
-                              gap: 5,
+                              gap: 7,
                             }}
                           >
                             {settingsFields.map((field) => {
                               const curVal = mod.manifest.config?.[field.key] ?? field.defaultValue;
+                              const isSecretSet = Boolean(mod.secretKeysSet?.includes(field.key));
                               return (
-                                <div
+                                <ModSettingFieldRow
                                   key={field.key}
-                                  style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, fontSize: 11 }}
-                                >
-                                  <span style={{ color: 'var(--mh-mist)' }}>{field.label}</span>
-                                  {field.type === 'boolean' ? (
-                                    <button
-                                      type="button"
-                                      className={`mh-btn ${curVal ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                                      style={{ fontSize: 10, padding: '2px 8px' }}
-                                      onClick={async () => {
-                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: !curVal });
-                                        await refreshMeloMods();
-                                      }}
-                                    >
-                                      {curVal ? '开' : '关'}
-                                    </button>
-                                  ) : field.type === 'number' ? (
-                                    <input
-                                      type="number"
-                                      min={field.min}
-                                      max={field.max}
-                                      step={field.step ?? 1}
-                                      value={Number(curVal)}
-                                      onChange={async (e) => {
-                                        const n = Number(e.target.value);
-                                        if (!Number.isFinite(n)) return;
-                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: n });
-                                        await refreshMeloMods();
-                                      }}
-                                      style={{
-                                        width: 66,
-                                        padding: '2px 6px',
-                                        borderRadius: 8,
-                                        background: 'rgba(255,255,255,0.07)',
-                                        border: '1px solid rgba(255,255,255,0.14)',
-                                        color: '#fffdf8',
-                                        fontSize: 11,
-                                      }}
-                                    />
-                                  ) : field.type === 'select' && field.options ? (
-                                    <select
-                                      value={String(curVal)}
-                                      onChange={async (e) => {
-                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: e.target.value });
-                                        await refreshMeloMods();
-                                      }}
-                                      style={{
-                                        padding: '2px 6px',
-                                        borderRadius: 8,
-                                        background: 'rgba(18,16,14,0.75)',
-                                        border: '1px solid rgba(255,255,255,0.14)',
-                                        color: '#fffdf8',
-                                        fontSize: 11,
-                                      }}
-                                    >
-                                      {field.options.map((opt) => (
-                                        <option key={opt.value} value={opt.value}>
-                                          {opt.label}
-                                        </option>
-                                      ))}
-                                    </select>
-                                  ) : (
-                                    <input
-                                      type="text"
-                                      value={String(curVal)}
-                                      onChange={async (e) => {
-                                        await window.meloharbor.meloModUpdateConfig?.(mod.id, { [field.key]: e.target.value });
-                                        await refreshMeloMods();
-                                      }}
-                                      style={{
-                                        width: 120,
-                                        padding: '2px 6px',
-                                        borderRadius: 8,
-                                        background: 'rgba(255,255,255,0.07)',
-                                        border: '1px solid rgba(255,255,255,0.14)',
-                                        color: '#fffdf8',
-                                        fontSize: 11,
-                                      }}
-                                    />
-                                  )}
-                                </div>
+                                  modId={mod.id}
+                                  field={field}
+                                  value={curVal}
+                                  secretSet={isSecretSet}
+                                  onCommit={async (patch) => {
+                                    await window.meloharbor.meloModUpdateConfig?.(mod.id, patch);
+                                    await refreshMeloMods();
+                                  }}
+                                />
                               );
                             })}
                           </div>
@@ -3995,28 +4297,6 @@ export const ScenePanel: React.FC = () => {
                   </div>
                 )}
                 <ModSlotHost slot="settings.section" />
-                {pendingModInspect && (
-                  <ModPermissionConfirmModal
-                    inspected={pendingModInspect}
-                    installing={modInstalling}
-                    onCancel={() => setPendingModInspect(null)}
-                    onConfirm={async () => {
-                      setModInstalling(true);
-                      try {
-                        const res = await window.meloharbor.meloModImport(pendingModInspect.filePath);
-                        if (res.ok && res.mod) {
-                          await refreshMeloMods();
-                          pushToast(`已授权并安全安装 Mod「${res.mod.manifest.name}」`, 'success');
-                          setPendingModInspect(null);
-                        } else if (res.error) {
-                          pushToast(res.error, 'warn');
-                        }
-                      } finally {
-                        setModInstalling(false);
-                      }
-                    }}
-                  />
-                )}
               </div>
 
               {/* Contextual Micro-Guides Reset */}
@@ -4322,10 +4602,14 @@ export const ScenePanel: React.FC = () => {
                     <span style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
                       Aurune {updaterState?.currentDisplayVersion?.split(' (')[0] || ANDROID_APP_VERSION} · Android (arm64-v8a)
                     </span>
-                    <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>Ed25519 验签 · 支持增量热更</span>
+                    <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                      {capabilities.androidFlavor === 'store' ? 'Ed25519 验签 · 应用商店渠道' : 'Ed25519 验签 · 支持增量热更'}
+                    </span>
                   </div>
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', lineHeight: 1.5 }}>
-                    版权归属：Copyright © 2026 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。
+                    {capabilities.androidFlavor === 'store'
+                      ? '版权归属：Copyright © 2026 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；商店版仅校验新版并跳转应用商店升级。'
+                      : '版权归属：Copyright © 2026 · 作者：MoYan · GPL-3.0-only。零捆绑 FFmpeg/mpv；直装版优先文件级增量热更，原生大版本自动回退全量 APK 校验安装。'}
                   </div>
 
                   {updaterState?.status === 'available' && updaterState.availableRelease && (
@@ -4345,7 +4629,11 @@ export const ScenePanel: React.FC = () => {
                     >
                       <span style={{ fontSize: 11.5, color: '#fff8e8' }}>
                         发现新版 {updaterState.availableRelease.displayVersion}
-                        {updaterState.updateMode === 'delta_patch' ? '（支持增量差异热更）' : '（全量 APK）'}
+                        {capabilities.androidFlavor === 'store'
+                          ? '（请前往应用商店升级）'
+                          : updaterState.updateMode === 'delta_patch'
+                            ? '（支持增量差异热更）'
+                            : '（全量 APK）'}
                       </span>
                       <button
                         type="button"

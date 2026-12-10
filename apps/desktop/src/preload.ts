@@ -221,6 +221,43 @@ const api: MeloHarborBridge = {
   meloModNetFetch: (modId, req) => ipcRenderer.invoke('melomod:netFetch', modId, req),
   meloModStorageGet: (modId, key) => ipcRenderer.invoke('melomod:storageGet', modId, key),
   meloModStorageSet: (modId, key, value) => ipcRenderer.invoke('melomod:storageSet', modId, key, value),
+  meloModStorageRemove: (modId, key) => ipcRenderer.invoke('melomod:storageRemove', modId, key),
+  meloModStorageKeys: (modId) => ipcRenderer.invoke('melomod:storageKeys', modId),
+  meloModGetBridgeStatuses: () => ipcRenderer.invoke('melomod:getBridgeStatuses'),
+  meloModRestartBridge: (modId) => ipcRenderer.invoke('melomod:restartBridge', modId),
+  meloModGetBridgeLogs: (modId) => ipcRenderer.invoke('melomod:getBridgeLogs', modId),
+  onMeloModBridgeStatus: (listener) => {
+    let set = eventListeners.get('melomod:bridgeStatus');
+    if (!set) {
+      set = new Set();
+      eventListeners.set('melomod:bridgeStatus', set);
+    }
+    const wrapped = (payload: unknown) => {
+      if (payload && typeof payload === 'object') {
+        listener(payload as Parameters<typeof listener>[0]);
+      }
+    };
+    set.add(wrapped);
+    return () => {
+      set?.delete(wrapped);
+    };
+  },
+  onMeloModOpenFile: (listener) => {
+    let set = eventListeners.get('melomod:openFile');
+    if (!set) {
+      set = new Set();
+      eventListeners.set('melomod:openFile', set);
+    }
+    const wrapped = (payload: unknown) => {
+      if (typeof payload === 'string' && payload.trim()) {
+        listener(payload);
+      }
+    };
+    set.add(wrapped);
+    return () => {
+      set?.delete(wrapped);
+    };
+  },
 
   // MeloUpdater (v2.2.0)
   updaterGetState: () => ipcRenderer.invoke('updater:getState'),

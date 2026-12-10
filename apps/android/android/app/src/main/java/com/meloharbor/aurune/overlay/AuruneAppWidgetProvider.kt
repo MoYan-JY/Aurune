@@ -11,10 +11,10 @@ import android.content.Intent
 import android.widget.RemoteViews
 import com.meloharbor.aurune.MainActivity
 import com.meloharbor.aurune.R
-import com.meloharbor.aurune.playback.MediaPlaybackService
 
 /**
  * 4x1 Home Screen AppWidgetProvider for Aurune.
+ * Playback button intents are strictly dispatched to non-exported `AuruneWidgetActionReceiver`.
  */
 class AuruneAppWidgetProvider : AppWidgetProvider() {
 
@@ -22,8 +22,16 @@ class AuruneAppWidgetProvider : AppWidgetProvider() {
         const val ACTION_TOGGLE = "com.meloharbor.aurune.WIDGET_TOGGLE"
         const val ACTION_NEXT = "com.meloharbor.aurune.WIDGET_NEXT"
         const val ACTION_PREV = "com.meloharbor.aurune.WIDGET_PREV"
+        private const val PREFS_WIDGET = "aurune_widget_state"
 
         fun pushState(context: Context, title: String, subtitle: String, playing: Boolean) {
+            runCatching {
+                context.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE).edit()
+                    .putString("title", title)
+                    .putString("subtitle", subtitle)
+                    .putBoolean("playing", playing)
+                    .apply()
+            }
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(ComponentName(context, AuruneAppWidgetProvider::class.java))
             if (ids.isEmpty()) return
@@ -62,17 +70,12 @@ class AuruneAppWidgetProvider : AppWidgetProvider() {
     }
 
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
+        val prefs = context.getSharedPreferences(PREFS_WIDGET, Context.MODE_PRIVATE)
+        val title = prefs.getString("title", "Aurune") ?: "Aurune"
+        val subtitle = prefs.getString("subtitle", "轻触开启沉浸式音乐舞台") ?: "轻触开启沉浸式音乐舞台"
+        val playing = prefs.getBoolean("playing", false)
         for (id in appWidgetIds) {
-            appWidgetManager.updateAppWidget(id, buildViews(context, "Aurune", "轻触开启沉浸式音乐舞台", false))
-        }
-    }
-
-    override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        when (intent.action) {
-            ACTION_TOGGLE -> MediaPlaybackService.onMediaCommand?.invoke("toggle", null)
-            ACTION_NEXT -> MediaPlaybackService.onMediaCommand?.invoke("next", null)
-            ACTION_PREV -> MediaPlaybackService.onMediaCommand?.invoke("prev", null)
+            appWidgetManager.updateAppWidget(id, buildViews(context, title, subtitle, playing))
         }
     }
 }

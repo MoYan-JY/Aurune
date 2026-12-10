@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import type { LocalWeatherInfo, WeatherIconKind } from '@meloharbor/shared';
+import type { DailyWeatherForecastItem, LocalWeatherInfo, WeatherIconKind } from '@meloharbor/shared';
+
+function formatWebForecastDayLabel(dateIso: string, idx: number): string {
+  if (idx === 0) return '今天';
+  if (idx === 1) return '明天';
+  if (idx === 2) return '后天';
+  const dt = new Date(`${dateIso}T12:00:00`);
+  if (Number.isNaN(dt.getTime())) return dateIso.slice(5);
+  const names = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return names[dt.getDay()] || dateIso.slice(5);
+}
 
 interface WeatherCacheEntry {
   key: string;
@@ -23,6 +33,8 @@ function mapWmoWeather(code: number, isDay: boolean): { text: string; icon: Weat
   return { text: '晴', icon: isDay ? 'sun' : 'moon' };
 }
 
+export type WeatherJsonFetcher = <T>(url: string, timeoutMs?: number) => Promise<T | null>;
+
 async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T | null> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -37,8 +49,12 @@ async function fetchJsonTimeout<T>(url: string, timeoutMs = 5500): Promise<T | n
   }
 }
 
-async function reverseGeocodeZh(lat: number, lon: number): Promise<{ city: string; region: string } | null> {
-  const data = await fetchJsonTimeout<{
+async function reverseGeocodeZh(
+  lat: number,
+  lon: number,
+  getJson: WeatherJsonFetcher
+): Promise<{ city: string; region: string } | null> {
+  const data = await getJson<{
     city?: string;
     locality?: string;
     principalSubdivision?: string;
@@ -53,16 +69,18 @@ async function reverseGeocodeZh(lat: number, lon: number): Promise<{ city: strin
   return { city: rawCity || rawRegion, region: rawRegion };
 }
 
-async function detectLocationByIp(): Promise<{ lat: number; lon: number; city: string; region: string } | null> {
+async function detectLocationByIp(
+  getJson: WeatherJsonFetcher
+): Promise<{ lat: number; lon: number; city: string; region: string } | null> {
   // 1. api.ip.sb (Cloudflare-backed, fast in China, CORS *)
-  const ipsb = await fetchJsonTimeout<{
+  const ipsb = await getJson<{
     latitude?: number;
     longitude?: number;
     city?: string;
     region?: string;
   }>('https://api.ip.sb/geoip', 3500);
   if (ipsb && typeof ipsb.latitude === 'number' && typeof ipsb.longitude === 'number') {
-    const zh = await reverseGeocodeZh(ipsb.latitude, ipsb.longitude);
+    const zh = await reverseGeocodeZh(ipsb.latitude, ipsb.longitude, getJson);
     return {
       lat: ipsb.latitude,
       lon: ipsb.longitude,
@@ -72,7 +90,7 @@ async function detectLocationByIp(): Promise<{ lat: number; lon: number; city: s
   }
 
   // 2. geojs.io (Global Anycast CDN, CORS *)
-  const geojs = await fetchJsonTimeout<{
+  const geojs = await getJson<{
     latitude?: string | number;
     longitude?: string | number;
     city?: string;
@@ -82,7 +100,7 @@ async function detectLocationByIp(): Promise<{ lat: number; lon: number; city: s
     const lat = Number(geojs.latitude);
     const lon = Number(geojs.longitude);
     if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      const zh = await reverseGeocodeZh(lat, lon);
+      const zh = await reverseGeocodeZh(lat, lon, getJson);
       return {
         lat,
         lon,
@@ -93,7 +111,7 @@ async function detectLocationByIp(): Promise<{ lat: number; lon: number; city: s
   }
 
   // 3. ipwho.is fallback (CORS *)
-  const ipwho = await fetchJsonTimeout<{
+  const ipwho = await getJson<{
     success?: boolean;
     latitude?: number;
     longitude?: number;
@@ -101,7 +119,7 @@ async function detectLocationByIp(): Promise<{ lat: number; lon: number; city: s
     region?: string;
   }>('https://ipwho.is/', 3500);
   if (ipwho?.success && typeof ipwho.latitude === 'number' && typeof ipwho.longitude === 'number') {
-    const zh = await reverseGeocodeZh(ipwho.latitude, ipwho.longitude);
+    const zh = await reverseGeocodeZh(ipwho.latitude, ipwho.longitude, getJson);
     return {
       lat: ipwho.latitude,
       lon: ipwho.longitude,
@@ -122,7 +140,9 @@ export async function fetchWebWeather(options?: {
   customCity?: string;
   forceRefresh?: boolean;
   gatewayBaseUrl?: string | null;
+  customFetchJson?: WeatherJsonFetcher;
 }): Promise<LocalWeatherInfo | null> {
+  const getJson: WeatherJsonFetcher = options?.customFetchJson ?? fetchJsonTimeout;
   const cityQuery = (options?.customCity ?? '').trim();
   const cacheKey = `${cityQuery.toLowerCase()}|${options?.gatewayBaseUrl ?? ''}`;
 
@@ -138,7 +158,7 @@ export async function fetchWebWeather(options?: {
   // Optional companion gateway first (supports domestic Tencent weather)
   if (options?.gatewayBaseUrl) {
     const gwUrl = `${options.gatewayBaseUrl.replace(/\/+$/, '')}/api/weather${cityQuery ? `?city=${encodeURIComponent(cityQuery)}` : ''}`;
-    const gwData = await fetchJsonTimeout<LocalWeatherInfo>(gwUrl, 4500);
+    const gwData = await getJson<LocalWeatherInfo>(gwUrl, 4500);
     if (gwData && typeof gwData.temperatureC === 'number') {
       cachedWeather = { key: cacheKey, fetchedAt: Date.now(), info: gwData };
       return gwData;
@@ -152,7 +172,7 @@ export async function fetchWebWeather(options?: {
   let isCustomCity = false;
 
   if (cityQuery) {
-    const geo = await fetchJsonTimeout<{
+    const geo = await getJson<{
       results?: Array<{ name: string; admin1?: string; latitude: number; longitude: number }>;
     }>(
       `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(cityQuery)}&count=1&language=zh&format=json`,
@@ -182,7 +202,7 @@ export async function fetchWebWeather(options?: {
           if (pos) {
             lat = pos.coords.latitude;
             lon = pos.coords.longitude;
-            const zh = await reverseGeocodeZh(lat, lon);
+            const zh = await reverseGeocodeZh(lat, lon, getJson);
             city = zh?.city || '当前位置';
             region = zh?.region || '';
           }
@@ -194,7 +214,7 @@ export async function fetchWebWeather(options?: {
 
     // 2. Non-intrusive multi-source IP geolocation (auto-detects Sichuan / Beijing / Shanghai / etc.)
     if (lat === null || lon === null) {
-      const ipLoc = await detectLocationByIp();
+      const ipLoc = await detectLocationByIp(getJson);
       if (ipLoc) {
         lat = ipLoc.lat;
         lon = ipLoc.lon;
@@ -206,10 +226,13 @@ export async function fetchWebWeather(options?: {
 
   // If offline or all geo lookups failed, do NOT fake another user's city
   if (lat === null || lon === null) {
+    if (cityQuery && cachedWeather && !cachedWeather.info.city.includes(cityQuery)) {
+      return null;
+    }
     return cachedWeather?.info ?? null;
   }
 
-  const meteo = await fetchJsonTimeout<{
+  const meteo = await getJson<{
     current?: {
       temperature_2m?: number;
       apparent_temperature?: number;
@@ -219,15 +242,21 @@ export async function fetchWebWeather(options?: {
       is_day?: number;
     };
     daily?: {
+      time?: string[];
+      weather_code?: number[];
       temperature_2m_min?: number[];
       temperature_2m_max?: number[];
+      precipitation_probability_max?: number[];
     };
   }>(
-    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&daily=temperature_2m_min,temperature_2m_max&timezone=auto&forecast_days=1`,
+    `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,weather_code,is_day&daily=weather_code,temperature_2m_min,temperature_2m_max,precipitation_probability_max&timezone=auto&forecast_days=6`,
     5500
   );
 
   if (!meteo?.current) {
+    if (cityQuery && cachedWeather && !cachedWeather.info.city.includes(cityQuery)) {
+      return null;
+    }
     return cachedWeather?.info ?? null;
   }
 
@@ -236,6 +265,26 @@ export async function fetchWebWeather(options?: {
   const code = Number(c.weather_code ?? 0);
   const mapped = mapWmoWeather(code, isDay);
   const temp = Math.round(Number(c.temperature_2m ?? 18));
+
+  const dailyForecast: DailyWeatherForecastItem[] = [];
+  const dTimes = meteo.daily?.time ?? [];
+  for (let i = 0; i < Math.min(6, dTimes.length); i += 1) {
+    const dateStr = String(dTimes[i] || '');
+    if (!dateStr) continue;
+    const dCode = Number(meteo.daily?.weather_code?.[i] ?? code);
+    const dMapped = mapWmoWeather(dCode, true);
+    const dPrecip = meteo.daily?.precipitation_probability_max?.[i];
+    dailyForecast.push({
+      date: dateStr,
+      dayLabel: formatWebForecastDayLabel(dateStr, i),
+      weatherCode: dCode,
+      conditionText: dMapped.text,
+      icon: dMapped.icon,
+      tempMinC: Math.round(Number(meteo.daily?.temperature_2m_min?.[i] ?? temp - 3)),
+      tempMaxC: Math.round(Number(meteo.daily?.temperature_2m_max?.[i] ?? temp + 3)),
+      precipitationProbabilityMax: typeof dPrecip === 'number' ? Math.round(dPrecip) : undefined,
+    });
+  }
 
   const info: LocalWeatherInfo = {
     city,
@@ -253,6 +302,7 @@ export async function fetchWebWeather(options?: {
     updatedAt: Date.now(),
     isCustomCity,
     source: 'Open-Meteo',
+    dailyForecast: dailyForecast.length > 0 ? dailyForecast : undefined,
   };
 
   cachedWeather = { key: cacheKey, fetchedAt: Date.now(), info };

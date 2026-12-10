@@ -15,10 +15,12 @@ import {
   ExternalLink,
   FolderOpen,
   FolderSearch,
+  Globe,
   Heart,
   LayoutGrid,
   ListMusic,
   ListPlus,
+  Loader2,
   MoreHorizontal,
   Music,
   Play,
@@ -28,6 +30,7 @@ import {
   Search,
   Server,
   ShieldCheck,
+  Sparkles,
   Trash2,
   User,
   LogOut,
@@ -49,13 +52,18 @@ import {
   type Track,
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
-import { PlatformLogoBadge, PLATFORM_DISPLAY_NAME } from '../components/PlatformBadge';
+import { PlatformLogoBadge, PLATFORM_DISPLAY_NAME, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { LatticePosterWall } from '../components/LatticePosterWall';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { ModSourceSearchPanel } from '../mods/ModSourceSearchPanel';
+import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
+import {
+  formatLoggedInFourPlatformsLabel,
+  getLoggedInFourProviders,
+} from '../utils/fourPlatformSearch';
 
-type LibraryTab = 'all' | 'lattice' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'trash' | 'providers';
+type LibraryTab = 'all' | 'lattice' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'trash' | 'providers' | 'mod_sources';
 type TrashFilter = 'all' | 'tracks' | 'playlists';
 
 function formatDur(ms: number): string {
@@ -90,6 +98,7 @@ export const LibraryPage: React.FC = () => {
   const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const providerAccounts = usePlayerStore((s) => s.providerAccounts);
   const settings = usePlayerStore((s) => s.settings);
+  const capabilities = usePlayerStore((s) => s.capabilities);
   const scanProgress = usePlayerStore((s) => s.scanProgress);
 
   const importAudioFiles = usePlayerStore((s) => s.importAudioFiles);
@@ -98,6 +107,7 @@ export const LibraryPage: React.FC = () => {
   const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
   const refreshLibrary = usePlayerStore((s) => s.refreshLibrary);
+  const removeExternalModTrack = usePlayerStore((s) => s.removeExternalModTrack);
   const deleteTracks = usePlayerStore((s) => s.deleteTracks);
   const restoreTrack = usePlayerStore((s) => s.restoreTrack);
   const permanentlyDeleteTrack = usePlayerStore((s) => s.permanentlyDeleteTrack);
@@ -118,8 +128,46 @@ export const LibraryPage: React.FC = () => {
   const providerDiagnostics = usePlayerStore((s) => s.providerDiagnostics);
   const runProviderDiagnostics = usePlayerStore((s) => s.runProviderDiagnostics);
   const pushToast = usePlayerStore((s) => s.pushToast);
+  const modImportedTracks = usePlayerStore((s) => s.modImportedTracks);
+  const modSearchPrefillKeyword = usePlayerStore((s) => s.modSearchPrefillKeyword);
+  const modSearchPrefillModId = usePlayerStore((s) => s.modSearchPrefillModId);
+  const setModSearchPrefill = usePlayerStore((s) => s.setModSearchPrefill);
+  const libraryNavigationTarget = usePlayerStore((s) => s.libraryNavigationTarget);
+  const clearLibraryNavigationTarget = usePlayerStore((s) => s.clearLibraryNavigationTarget);
+  const modSnapshot = useModRuntimeSnapshot();
+  const hasModSourcePanel =
+    !modSnapshot.safeMode && (modSnapshot.sourceProviders.length > 0 || modImportedTracks.length > 0);
+  const loggedInFourProviders = useMemo(
+    () => getLoggedInFourProviders(providerAccounts),
+    [providerAccounts]
+  );
 
   const [tab, setTab] = useState<LibraryTab>('all');
+
+  useEffect(() => {
+    if ((modSearchPrefillKeyword || modSearchPrefillModId) && hasModSourcePanel) {
+      setTab('mod_sources');
+    }
+  }, [modSearchPrefillKeyword, modSearchPrefillModId, hasModSourcePanel]);
+
+  useEffect(() => {
+    if (!libraryNavigationTarget) return;
+    const targetTab: LibraryTab =
+      libraryNavigationTarget.tab === 'mod_sources' && !hasModSourcePanel
+        ? 'all'
+        : libraryNavigationTarget.tab;
+    setTab(targetTab);
+    setSelectedAlbum(null);
+    setSelectedArtist(null);
+    setSelectedFolder(null);
+    if (targetTab !== 'playlists') {
+      setSelectedPlaylistId(null);
+    }
+    if (typeof libraryNavigationTarget.searchKeyword === 'string' && targetTab !== 'mod_sources') {
+      setSearch(libraryNavigationTarget.searchKeyword);
+    }
+    clearLibraryNavigationTarget();
+  }, [libraryNavigationTarget, hasModSourcePanel, clearLibraryNavigationTarget]);
   const [diagBusy, setDiagBusy] = useState(false);
   const [navUrl, setNavUrl] = useState(navidromeStatus?.serverUrl || '');
   const [navUser, setNavUser] = useState(navidromeStatus?.username || '');
@@ -172,13 +220,85 @@ export const LibraryPage: React.FC = () => {
     | null
   >(null);
 
-  // Aggregated online search (M3)
+  // Aggregated online search (M3) + inline zero-hit four-platform search fallback
   const [onlineQuery, setOnlineQuery] = useState('');
   const [onlineResults, setOnlineResults] = useState<Track[]>([]);
   const [onlineSearching, setOnlineSearching] = useState(false);
   const [syncingCovers, setSyncingCovers] = useState(false);
+  const [inlineWebSearchQuery, setInlineWebSearchQuery] = useState('');
+  const [inlineWebSearchResults, setInlineWebSearchResults] = useState<Track[]>([]);
+  const [inlineWebSearchLoading, setInlineWebSearchLoading] = useState(false);
+  const [inlineWebSearchDone, setInlineWebSearchDone] = useState(false);
+  const inlineWebSearchSeqRef = useRef(0);
+
+  useEffect(() => {
+    inlineWebSearchSeqRef.current += 1;
+    setInlineWebSearchLoading(false);
+    setInlineWebSearchDone(false);
+    setInlineWebSearchQuery('');
+    setInlineWebSearchResults([]);
+  }, [search, tab, selectedPlaylistId]);
 
   const listParentRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const win = window as unknown as { __auruneCloseLibraryOverlay?: () => boolean };
+    win.__auruneCloseLibraryOverlay = () => {
+      if (mobileTrackSheet) {
+        setMobileTrackSheet(null);
+        return true;
+      }
+      if (addMenuTrackId) {
+        setAddMenuTrackId(null);
+        return true;
+      }
+      if (confirmPurge) {
+        setConfirmPurge(null);
+        return true;
+      }
+      if (editingTrack) {
+        setEditingTrack(null);
+        return true;
+      }
+      if (inlineWebSearchDone) {
+        setInlineWebSearchDone(false);
+        setInlineWebSearchResults([]);
+        return true;
+      }
+      if (isCompactViewport && tab === 'playlists' && selectedPlaylistId) {
+        setSelectedPlaylistId(null);
+        return true;
+      }
+      if (tab === 'albums' && selectedAlbum) {
+        setSelectedAlbum(null);
+        return true;
+      }
+      if (tab === 'artists' && selectedArtist) {
+        setSelectedArtist(null);
+        return true;
+      }
+      if (tab === 'folders' && selectedFolder) {
+        setSelectedFolder(null);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__auruneCloseLibraryOverlay;
+    };
+  }, [
+    mobileTrackSheet,
+    addMenuTrackId,
+    confirmPurge,
+    editingTrack,
+    inlineWebSearchDone,
+    isCompactViewport,
+    tab,
+    selectedPlaylistId,
+    selectedAlbum,
+    selectedArtist,
+    selectedFolder,
+  ]);
 
   useEffect(() => {
     if (!confirmPurge && !editingTrack && !addMenuTrackId) return;
@@ -199,9 +319,20 @@ export const LibraryPage: React.FC = () => {
       return;
     }
     if (tab === 'playlists' && selectedPlaylistId) {
-      void window.meloharbor.playlistGetTracks(selectedPlaylistId).then(setPlaylistTracks);
+      if (selectedPlaylistId.startsWith('modpl:')) {
+        const plName = decodeURIComponent(selectedPlaylistId.slice('modpl:'.length));
+        const modList = tracks.filter((t) => {
+          if (t.source !== 'mod') return false;
+          const meta = (t.providerMeta ?? {}) as Record<string, unknown>;
+          const names = Array.isArray(meta.playlistNames) ? (meta.playlistNames as string[]) : [];
+          return names.includes(plName) || meta.playlistName === plName;
+        });
+        setPlaylistTracks(modList);
+      } else {
+        void window.meloharbor.playlistGetTracks(selectedPlaylistId).then(setPlaylistTracks);
+      }
     }
-  }, [tab, selectedPlaylistId, playlists]);
+  }, [tab, selectedPlaylistId, playlists, tracks]);
 
   // Deduplicate & merge identical songs across Local / NetEase / KuGou / QQ in "全部歌曲"
   const mergedAllEntries = useMemo(() => mergeTracksBySong(tracks), [tracks]);
@@ -209,7 +340,7 @@ export const LibraryPage: React.FC = () => {
   // Fast client-side multi-field + Chinese pinyin/initials search (returns MergedTrackEntry[] uniformly)
   const displayedEntries = useMemo<MergedTrackEntry[]>(() => {
     let base: MergedTrackEntry[];
-    if (tab === 'all') {
+    if (tab === 'all' || (tab === 'playlists' && !selectedPlaylistId)) {
       base = mergedAllEntries;
     } else {
       let list: Track[] = tracks;
@@ -449,13 +580,56 @@ export const LibraryPage: React.FC = () => {
   const handleOnlineSearch = async () => {
     const q = onlineQuery.trim();
     if (!q || onlineSearching) return;
+    if (loggedInFourProviders.length === 0) {
+      pushToast('请先在上方登录至少一个音乐平台账号（网易云 / 酷狗 / QQ / 汽水）后再进行全网聚合搜歌', 'info');
+      return;
+    }
     setOnlineSearching(true);
     try {
-      const res = await window.meloharbor.providerSearch(q);
+      const res = await window.meloharbor.providerSearch(q, loggedInFourProviders);
       setOnlineResults(res);
-      if (res.length === 0) pushToast('三平台聚合搜索未返回结果，请检查网络或已授权账号', 'info');
+      if (res.length === 0) {
+        pushToast(
+          `已登录平台（${formatLoggedInFourPlatformsLabel(loggedInFourProviders)}）未返回结果，请检查网络或账号状态`,
+          'info'
+        );
+      }
     } finally {
       setOnlineSearching(false);
+    }
+  };
+
+  const runInlineFourPlatformSearch = async (keywordRaw: string) => {
+    const q = keywordRaw.trim();
+    if (!q) return;
+    if (loggedInFourProviders.length === 0) {
+      pushToast('尚未登录四大音乐平台，请先前往「多平台与 NAS」登录账号', 'info');
+      setTab('providers');
+      return;
+    }
+    const seq = ++inlineWebSearchSeqRef.current;
+    setInlineWebSearchLoading(true);
+    setInlineWebSearchQuery(q);
+    try {
+      const res = await window.meloharbor.providerSearch(q, loggedInFourProviders);
+      if (seq !== inlineWebSearchSeqRef.current) return;
+      setInlineWebSearchResults(res);
+      setInlineWebSearchDone(true);
+      if (res.length === 0) {
+        pushToast(
+          `已登录平台（${formatLoggedInFourPlatformsLabel(loggedInFourProviders)}）暂未返回「${q}」的结果`,
+          'info'
+        );
+      }
+    } catch (err) {
+      if (seq !== inlineWebSearchSeqRef.current) return;
+      setInlineWebSearchResults([]);
+      setInlineWebSearchDone(true);
+      pushToast(`全网搜歌失败：${err instanceof Error ? err.message : String(err)}`, 'warn');
+    } finally {
+      if (seq === inlineWebSearchSeqRef.current) {
+        setInlineWebSearchLoading(false);
+      }
     }
   };
 
@@ -517,20 +691,475 @@ export const LibraryPage: React.FC = () => {
     { id: 'recent', label: '最近播放', icon: <Clock size={14} /> },
     { id: 'trash', label: deletedTotalCount > 0 ? `已删除 (${deletedTotalCount})` : '已删除', icon: <Trash2 size={14} /> },
     { id: 'providers', label: '多平台与 NAS', icon: <ShieldCheck size={14} /> },
+    ...(hasModSourcePanel
+      ? [{ id: 'mod_sources' as LibraryTab, label: '扩展 Mod 音源', icon: <Sparkles size={14} /> }]
+      : []),
   ];
 
   const renderTrackTable = (entries: MergedTrackEntry[], origin: 'manual' | 'playlist' = 'manual') => {
     const orderedIds = entries.map((e) => e.primary.trackId);
+    const trimmedSearchNow = search.trim();
+    const showInlineWebPanel =
+      Boolean(trimmedSearchNow) &&
+      (inlineWebSearchLoading ||
+        (inlineWebSearchDone && inlineWebSearchQuery === trimmedSearchNow));
     return (
       <div
         ref={listParentRef}
         data-testid="virtual-track-list"
         style={{ flex: 1, overflowY: 'auto', position: 'relative', marginTop: 8 }}
       >
-        {entries.length === 0 ? (
-          <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
-            暂无曲目，可点击左下角导入本地音频或登录多平台同步歌单
-          </div>
+        {entries.length === 0 || showInlineWebPanel ? (
+          (() => {
+            const trimmedSearch = trimmedSearchNow;
+            if (!trimmedSearch) {
+              return (
+                <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
+                  暂无曲目，可点击左下角导入本地音频或登录多平台同步歌单
+                </div>
+              );
+            }
+
+            const scopeLabel =
+              tab === 'all'
+                ? '「全部歌曲」'
+                : tab === 'playlists' && selectedPlaylist
+                  ? `歌单「${selectedPlaylist.name}」`
+                  : tab === 'playlists'
+                    ? '「全部歌单」'
+                    : tab === 'favorites'
+                      ? '「我喜欢的」'
+                      : tab === 'recent'
+                        ? '「最近播放」'
+                        : '当前列表';
+
+            const activeModProviders = !modSnapshot.safeMode ? modSnapshot.sourceProviders : [];
+
+            if (inlineWebSearchLoading) {
+              return (
+                <div
+                  data-testid="library-inline-web-search-loading"
+                  style={{
+                    padding: '44px 24px',
+                    textAlign: 'center',
+                    color: 'var(--mh-mist)',
+                    fontSize: 13,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 12,
+                  }}
+                >
+                  <Loader2 size={22} className="mh-spin" color="var(--mh-accent-soft)" />
+                  <div>
+                    正在通过已登录平台（{formatLoggedInFourPlatformsLabel(loggedInFourProviders)}）全网搜「{trimmedSearch}」…
+                  </div>
+                </div>
+              );
+            }
+
+            if (inlineWebSearchDone && inlineWebSearchQuery === trimmedSearch) {
+              return (
+                <div
+                  data-testid="library-inline-web-search-results"
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 10,
+                    padding: '8px 4px 16px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap',
+                      padding: '8px 12px',
+                      borderRadius: 12,
+                      background: 'rgba(var(--mh-accent-rgb), 0.1)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12.5 }}>
+                      <Globe size={14} color="var(--mh-accent-soft)" />
+                      <span style={{ fontWeight: 600, color: '#fffdf8' }}>
+                        全网搜「{trimmedSearch}」
+                      </span>
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        {loggedInFourProviders.map((pid) => (
+                          <PlatformLogoBadge key={pid} source={pid} size={14} />
+                        ))}
+                      </span>
+                      <span style={{ color: 'var(--mh-mist)', fontSize: 11.5 }}>
+                        共 {inlineWebSearchResults.length} 首
+                        {entries.length > 0 ? `（${scopeLabel}已有 ${entries.length} 首）` : `（${scopeLabel}内未命中）`}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      {entries.length > 0 && (
+                        <button
+                          type="button"
+                          className="mh-btn"
+                          style={{ fontSize: 11.5, padding: '4px 10px' }}
+                          onClick={() => {
+                            setInlineWebSearchDone(false);
+                            setInlineWebSearchQuery('');
+                            setInlineWebSearchResults([]);
+                          }}
+                        >
+                          <ArrowLeft size={12} /> 返回曲库 ({entries.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="mh-btn"
+                        style={{ fontSize: 11.5, padding: '4px 10px' }}
+                        onClick={() => void runInlineFourPlatformSearch(trimmedSearch)}
+                      >
+                        <RefreshCw size={12} /> 重新全网搜
+                      </button>
+                      {activeModProviders.map((sp) => (
+                        <button
+                          key={sp.modId}
+                          type="button"
+                          className="mh-btn mh-btn-ghost"
+                          style={{ fontSize: 11.5, padding: '4px 10px' }}
+                          onClick={() => {
+                            setModSearchPrefill(trimmedSearch, sp.modId);
+                            setTab('mod_sources');
+                          }}
+                        >
+                          <Sparkles size={12} /> 用「{sp.modName}」搜
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {inlineWebSearchResults.length === 0 ? (
+                    <div
+                      style={{
+                        padding: '28px 18px',
+                        textAlign: 'center',
+                        color: 'var(--mh-text-muted)',
+                        fontSize: 13,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        gap: 10,
+                      }}
+                    >
+                      <div>
+                        已登录平台（{formatLoggedInFourPlatformsLabel(loggedInFourProviders)}）暂未搜到「{trimmedSearch}」
+                      </div>
+                      {activeModProviders.length > 0 && (
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                          {activeModProviders.map((sp) => (
+                            <button
+                              key={sp.modId}
+                              type="button"
+                              data-testid="library-search-mod-fallback-btn"
+                              className="mh-btn mh-btn-gold"
+                              style={{ fontSize: 12, padding: '6px 14px' }}
+                              onClick={() => {
+                                setModSearchPrefill(trimmedSearch, sp.modId);
+                                setTab('mod_sources');
+                              }}
+                            >
+                              <Sparkles size={13} /> 去「{sp.modName}」搜索「{trimmedSearch}」
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      {inlineWebSearchResults.map((t, idx) => {
+                        const libMatch = tracks.find((lt) => lt.trackId === t.trackId);
+                        const isFav = Boolean(libMatch ? libMatch.isFavorite : t.isFavorite);
+                        const isCurrent = currentTrack?.trackId === t.trackId;
+                        const qid = playNextQueueIds[t.trackId];
+                        const isNext = Boolean(
+                          qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
+                        );
+                        const isRestricted =
+                          t.playability === 'trial_only' ||
+                          t.playability === 'vip_required' ||
+                          t.playability === 'unavailable';
+                        return (
+                          <div
+                            key={`${t.trackId}-${idx}`}
+                            data-testid={`library-inline-web-row-${idx}`}
+                            className="mh-track-row-glow"
+                            onClick={() => {
+                              if (isCompactViewport) {
+                                void playTrackFromList(
+                                  inlineWebSearchResults.map((x) => x.trackId),
+                                  t.trackId,
+                                  'manual',
+                                  true,
+                                  inlineWebSearchResults
+                                );
+                              }
+                            }}
+                            onDoubleClick={() =>
+                              void playTrackFromList(
+                                inlineWebSearchResults.map((x) => x.trackId),
+                                t.trackId,
+                                'manual',
+                                true,
+                                inlineWebSearchResults
+                              )
+                            }
+                            style={{
+                              display: 'grid',
+                              gridTemplateColumns: isCompactViewport
+                                ? '30px 1fr auto'
+                                : '34px 2.2fr 1.1fr 1.1fr 78px 54px 136px',
+                              alignItems: 'center',
+                              gap: 8,
+                              padding: '7px 12px',
+                              borderRadius: 10,
+                              background: isCurrent
+                                ? 'rgba(var(--mh-accent-rgb), 0.16)'
+                                : 'rgba(255, 255, 255, 0.035)',
+                              border: '1px solid rgba(255, 255, 255, 0.06)',
+                              fontSize: 13,
+                              cursor: isCompactViewport ? 'pointer' : 'default',
+                            }}
+                          >
+                            <button
+                              type="button"
+                              className="mh-btn mh-btn-ghost"
+                              style={{ padding: 4 }}
+                              title="播放"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void playTrackFromList(
+                                  inlineWebSearchResults.map((x) => x.trackId),
+                                  t.trackId,
+                                  'manual',
+                                  true,
+                                  inlineWebSearchResults
+                                );
+                              }}
+                            >
+                              <Play size={13} />
+                            </button>
+                            <div style={{ display: 'flex', flexDirection: isCompactViewport ? 'column' : 'row', alignItems: isCompactViewport ? 'flex-start' : 'center', gap: isCompactViewport ? 2 : 6, minWidth: 0 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, maxWidth: '100%' }}>
+                                <span
+                                  style={{
+                                    color: '#ffffff',
+                                    fontWeight: isCurrent ? 600 : 400,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                  }}
+                                >
+                                  {t.title}
+                                </span>
+                                <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={15} />
+                                {t.localLosslessMatchId && (
+                                  <span
+                                    style={{
+                                      fontSize: 10,
+                                      padding: '1px 6px',
+                                      borderRadius: 99,
+                                      background: 'rgba(var(--mh-accent-rgb), 0.2)',
+                                      color: 'var(--mh-accent-soft)',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    本地无损
+                                  </span>
+                                )}
+                                {isRestricted && (
+                                  <span
+                                    style={{
+                                      fontSize: 10,
+                                      padding: '1px 6px',
+                                      borderRadius: 99,
+                                      background: 'rgba(241, 165, 118, 0.18)',
+                                      color: '#f5be95',
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {t.playability === 'unavailable' ? '无版权' : '需会员'}
+                                  </span>
+                                )}
+                              </div>
+                              {isCompactViewport && (
+                                <span style={{ color: 'var(--mh-mist)', fontSize: 11, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' }}>
+                                  {t.artist}{t.album ? ` · ${t.album}` : ''}
+                                </span>
+                              )}
+                            </div>
+                            {!isCompactViewport && (
+                              <>
+                                <span style={{ color: 'var(--mh-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12.5 }}>
+                                  {t.artist}
+                                </span>
+                                <span style={{ color: 'var(--mh-text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12 }}>
+                                  {t.album}
+                                </span>
+                                <span style={{ color: 'var(--mh-mist)', fontSize: 11.5 }}>
+                                  {t.audioSpec?.codec || 'ONLINE'}
+                                </span>
+                                <span style={{ color: 'var(--mh-text-muted)', fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>
+                                  {formatDur(t.durationMs)}
+                                </span>
+                              </>
+                            )}
+                            <div style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4 }}>
+                              <button
+                                type="button"
+                                className={`mh-btn ${isNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                                style={{ padding: 5 }}
+                                title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void enqueuePlayNext(t.trackId, t.title);
+                                }}
+                              >
+                                {isNext ? <Check size={13} color="var(--mh-accent)" /> : <ListPlus size={13} />}
+                              </button>
+                              <button
+                                type="button"
+                                className="mh-btn mh-btn-ghost"
+                                style={{ padding: 5 }}
+                                title={isFav ? '取消喜欢' : '喜欢并加入我的曲库'}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void toggleFavorite(t.trackId);
+                                }}
+                              >
+                                <Heart
+                                  size={13}
+                                  fill={isFav ? 'var(--mh-accent)' : 'none'}
+                                  color={isFav ? 'var(--mh-accent)' : 'currentColor'}
+                                />
+                              </button>
+                              <button
+                                type="button"
+                                className="mh-btn mh-btn-ghost"
+                                style={{ padding: 5 }}
+                                title="加入自建歌单"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setAddMenuTrackId(t.trackId);
+                                }}
+                              >
+                                <Plus size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            return (
+              <div
+                style={{
+                  padding: '38px 24px',
+                  textAlign: 'center',
+                  color: 'var(--mh-text-muted)',
+                  fontSize: 13,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  gap: 12,
+                }}
+              >
+                <div style={{ color: '#f7f4ee', fontSize: 13.5 }}>
+                  {scopeLabel}中未找到与「{trimmedSearch}」匹配的歌曲
+                </div>
+
+                {loggedInFourProviders.length > 0 ? (
+                  <>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        flexWrap: 'wrap',
+                        justifyContent: 'center',
+                        fontSize: 12,
+                        color: 'var(--mh-mist)',
+                      }}
+                    >
+                      <span>可切换全网搜（已登录平台：</span>
+                      {loggedInFourProviders.map((pid) => (
+                        <PlatformLogoBadge key={pid} source={pid} size={14} />
+                      ))}
+                      <span>{formatLoggedInFourPlatformsLabel(loggedInFourProviders)}）</span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="library-search-web-fallback-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 12.5, padding: '7px 16px' }}
+                      onClick={() => void runInlineFourPlatformSearch(trimmedSearch)}
+                    >
+                      <Globe size={14} /> 全网搜「{trimmedSearch}」
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
+                      尚未登录四大音乐平台（网易云 / 酷狗 / QQ 音乐 / 汽水），登录后即可一键全网搜歌
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="library-search-login-providers-btn"
+                      className="mh-btn mh-btn-gold"
+                      style={{ fontSize: 12.5, padding: '7px 16px' }}
+                      onClick={() => setTab('providers')}
+                    >
+                      <LogIn size={13} /> 前往「多平台与 NAS」登录四大平台
+                    </button>
+                  </>
+                )}
+
+                {activeModProviders.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 4,
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      flexWrap: 'wrap',
+                      justifyContent: 'center',
+                      fontSize: 11.5,
+                      color: 'var(--mh-mist)',
+                    }}
+                  >
+                    <span>其他搜索途径：</span>
+                    {activeModProviders.map((sp, i) => (
+                      <button
+                        key={sp.modId}
+                        type="button"
+                        data-testid={i === 0 ? 'library-search-mod-fallback-btn' : `library-search-mod-fallback-btn-${sp.modId}`}
+                        className="mh-btn mh-btn-ghost"
+                        style={{ fontSize: 11.5, padding: '4px 10px' }}
+                        onClick={() => {
+                          setModSearchPrefill(trimmedSearch, sp.modId);
+                          setTab('mod_sources');
+                        }}
+                      >
+                        <Sparkles size={12} /> {sp.modName}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()
         ) : (
           <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
             {rowVirtualizer.getVirtualItems().map((vRow) => {
@@ -550,9 +1179,27 @@ export const LibraryPage: React.FC = () => {
                   data-testid={`track-row-${vRow.index}`}
                   className="mh-track-row-glow"
                   onClick={() => {
+                    getModRuntime().broadcastEvent('track:selected', {
+                      trackId: t.trackId,
+                      title: t.title,
+                      artist: t.artist,
+                      album: t.album,
+                      source: t.source,
+                      durationMs: t.durationMs,
+                    });
                     if (isCompactViewport) {
                       void playTrackFromList(orderedIds, t.trackId, origin, true);
                     }
+                  }}
+                  onContextMenu={() => {
+                    getModRuntime().broadcastEvent('track:selected', {
+                      trackId: t.trackId,
+                      title: t.title,
+                      artist: t.artist,
+                      album: t.album,
+                      source: t.source,
+                      durationMs: t.durationMs,
+                    });
                   }}
                   onDoubleClick={() =>
                     void playTrackFromList(orderedIds, t.trackId, origin, true)
@@ -626,12 +1273,15 @@ export const LibraryPage: React.FC = () => {
                       >
                         {entry.sources.map((src) => {
                           const variant = entry.variants.find((v) => v.source === src) ?? t;
+                          const modBadge = getTrackModBadgeLabel(variant);
+                          const srcLabel = modBadge ? `Mod 音源：${modBadge}` : `来源：${PLATFORM_DISPLAY_NAME[src]}`;
                           return (
                             <PlatformLogoBadge
                               key={src}
                               source={src}
+                              badgeLabel={modBadge}
                               size={15}
-                              title={`来源：${PLATFORM_DISPLAY_NAME[src]}${entry.variants.length > 1 ? '（点击使用此源播放）' : ''}`}
+                              title={`${srcLabel}${entry.variants.length > 1 ? '（点击使用此源播放）' : ''}`}
                               onClick={(e) => {
                                 e.stopPropagation();
                                 const listForVariant = orderedIds.map((id) =>
@@ -742,7 +1392,16 @@ export const LibraryPage: React.FC = () => {
                     <button
                       className="mh-btn mh-btn-ghost"
                       style={{ padding: 4 }}
-                      onClick={() => void toggleFavorite(t.trackId)}
+                      onClick={async () => {
+                        if (tab === 'all' && entry.variants.length > 1 && t.isFavorite) {
+                          const favVariants = entry.variants.filter((v) => v.isFavorite);
+                          for (const v of favVariants) {
+                            await toggleFavorite(v.trackId);
+                          }
+                          return;
+                        }
+                        await toggleFavorite(t.trackId);
+                      }}
                       title="收藏/取消收藏"
                     >
                       <Heart size={13} fill={t.isFavorite ? 'var(--mh-accent)' : 'none'} color={t.isFavorite ? 'var(--mh-accent)' : 'rgba(235,228,214,0.6)'} />
@@ -769,14 +1428,16 @@ export const LibraryPage: React.FC = () => {
                       </button>
                     ) : (
                       <>
-                        <button
-                          className="mh-btn mh-btn-ghost"
-                          style={{ padding: 4 }}
-                          onClick={() => openSongNotesModal(t)}
-                          title="私密歌曲笔记"
-                        >
-                          <BookOpen size={13} color="var(--mh-accent-soft)" />
-                        </button>
+                        {t.source !== 'mod' && (
+                          <button
+                            className="mh-btn mh-btn-ghost"
+                            style={{ padding: 4 }}
+                            onClick={() => openSongNotesModal(t)}
+                            title="私密歌曲笔记"
+                          >
+                            <BookOpen size={13} color="var(--mh-accent-soft)" />
+                          </button>
+                        )}
                         <button
                           className="mh-btn mh-btn-ghost"
                           style={{ padding: 4 }}
@@ -801,7 +1462,7 @@ export const LibraryPage: React.FC = () => {
                             <Edit3 size={13} />
                           </button>
                         )}
-                        {t.externalUrl && (
+                        {t.externalUrl && t.source !== 'mod' && (
                           <button
                             className="mh-btn mh-btn-ghost"
                             style={{ padding: 4 }}
@@ -818,6 +1479,12 @@ export const LibraryPage: React.FC = () => {
                             style={{ padding: 4 }}
                             onClick={async (e) => {
                               e.stopPropagation();
+                              if (selectedPlaylistId.startsWith('modpl:')) {
+                                const plName = decodeURIComponent(selectedPlaylistId.slice('modpl:'.length));
+                                removeExternalModTrack(plName, t.nativeId);
+                                pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
+                                return;
+                              }
                               await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, t.trackId);
                               const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
                               setPlaylistTracks(nextTracks);
@@ -873,7 +1540,7 @@ export const LibraryPage: React.FC = () => {
       <MeloGlass dense style={{ height: '100%', padding: 18 }}>
         <div className="mh-library-shell" style={{ display: 'grid', gridTemplateColumns: '204px 1fr', gap: 18, height: '100%' }}>
           {/* Left Library Sidebar */}
-          <div className="mh-library-sidebar" style={{ display: 'flex', flexDirection: 'column', gap: 6, borderRight: '1px solid rgba(255,255,255,0.1)', paddingRight: 12 }}>
+          <div className="mh-library-sidebar" style={{ display: 'flex', flexDirection: 'column', gap: 6, minHeight: 0, overflowY: 'auto', borderRight: '1px solid rgba(255,255,255,0.1)', paddingRight: 12 }}>
             <div className="mh-library-title" style={{ fontSize: 18, fontWeight: 600, color: '#ffffff', marginBottom: 6 }}>音乐大脑</div>
             <div className="mh-library-nav-list" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {navItems.map((item) => (
@@ -927,7 +1594,6 @@ export const LibraryPage: React.FC = () => {
                   <FolderSearch size={14} /> 定位缺失 ({missingCount})
                 </button>
               )}
-              <ModSourceSearchPanel />
               <ModSlotHost slot="track.context_menu" style={{ marginTop: 8 }} />
             </div>
           </div>
@@ -935,7 +1601,7 @@ export const LibraryPage: React.FC = () => {
           {/* Right Workspace */}
           <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, overflow: 'hidden' }}>
             {/* Top Search & Action Bar */}
-            {tab !== 'providers' && tab !== 'lattice' && (
+            {tab !== 'providers' && tab !== 'lattice' && tab !== 'mod_sources' && (
               <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 8 }}>
                 <div style={{ position: 'relative', flex: 1 }}>
                   <Search size={14} style={{ position: 'absolute', left: 12, top: 11, opacity: 0.6 }} />
@@ -946,11 +1612,19 @@ export const LibraryPage: React.FC = () => {
                     placeholder={
                       tab === 'trash'
                         ? '搜索已删除的歌曲或歌单（支持拼音首字母）…'
-                        : '瞬时搜索歌名 / 歌手 / 专辑 / 拼音首字母（如 sjhs）…'
+                        : tab === 'all'
+                          ? '在「全部歌曲」内搜索歌名 / 歌手 / 专辑 / 拼音首字母…'
+                          : tab === 'playlists' && selectedPlaylist
+                            ? `在歌单「${selectedPlaylist.name}」内搜索歌曲…`
+                            : tab === 'playlists'
+                              ? '在全部歌曲歌单内搜索歌名 / 歌手 / 专辑…'
+                              : tab === 'favorites'
+                                ? '在「我喜欢的」内搜索歌曲…'
+                                : '瞬时搜索歌名 / 歌手 / 专辑 / 拼音首字母（如 sjhs）…'
                     }
                     style={{
                       width: '100%',
-                      padding: '8px 12px 8px 34px',
+                      padding: search ? '8px 34px 8px 34px' : '8px 12px 8px 34px',
                       borderRadius: 12,
                       border: '1px solid rgba(255, 255, 255, 0.16)',
                       background: 'rgba(255, 255, 255, 0.06)',
@@ -959,6 +1633,28 @@ export const LibraryPage: React.FC = () => {
                       outline: 'none',
                     }}
                   />
+                  {search && (
+                    <button
+                      type="button"
+                      aria-label="清空搜索"
+                      onClick={() => setSearch('')}
+                      style={{
+                        position: 'absolute',
+                        right: 9,
+                        top: 8,
+                        border: 'none',
+                        background: 'transparent',
+                        color: 'var(--mh-mist)',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: 3,
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
                 </div>
                 {tab === 'albums' && !selectedAlbum && (
                   <div
@@ -1200,14 +1896,18 @@ export const LibraryPage: React.FC = () => {
 
             {tab === 'folders' && !selectedFolder && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
-                    已索引文件夹（支持增量监控与指纹重定位）
+                    {capabilities.isAndroid ? '本机已扫描音频目录（MediaStore / SAF）' : '已索引文件夹（支持增量监控与指纹重定位）'}
                   </span>
                   <button
                     className="mh-btn"
                     style={{ fontSize: 12 }}
                     onClick={async () => {
+                      if (capabilities.isAndroid) {
+                        await importAudioFolder();
+                        return;
+                      }
                       const picked = await window.meloharbor.pickFiles('folder');
                       if (picked[0]) {
                         await window.meloharbor.libraryAddWatchedFolder(picked[0]);
@@ -1216,7 +1916,7 @@ export const LibraryPage: React.FC = () => {
                       }
                     }}
                   >
-                    <Plus size={13} /> 添加监控文件夹
+                    <Plus size={13} /> {capabilities.isAndroid ? '扫描本机音频库' : '添加监控文件夹'}
                   </button>
                 </div>
                 {folders.map((f) => (
@@ -1383,6 +2083,10 @@ export const LibraryPage: React.FC = () => {
                           {renderTrackTable(displayedEntries, 'playlist')}
                         </div>
                       </>
+                    ) : search.trim() ? (
+                      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                        {renderTrackTable(displayedEntries, 'manual')}
+                      </div>
                     ) : (
                       playlistListPane
                     )}
@@ -1396,6 +2100,8 @@ export const LibraryPage: React.FC = () => {
                   <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
                     {selectedPlaylistId ? (
                       renderTrackTable(displayedEntries, 'playlist')
+                    ) : search.trim() ? (
+                      renderTrackTable(displayedEntries, 'manual')
                     ) : (
                       <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
                         选择左侧歌单查看曲目，或在歌曲列表中点击「+」加入歌单
@@ -1656,9 +2362,17 @@ export const LibraryPage: React.FC = () => {
               </div>
             )}
 
+            {/* Dedicated External Mod Source Provider Workspace */}
+            {tab === 'mod_sources' && (
+              <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', gap: 12 }}>
+                <ModSourceSearchPanel fullHeight />
+              </div>
+            )}
+
             {/* M3 Multi-Platform Accounts, T4.1 Diagnostics & T4.2 Navidrome NAS */}
             {tab === 'providers' && (
               <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14 }}>
+                <ModSourceSearchPanel />
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                   <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6, flex: 1, minWidth: 260 }}>
                     合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐及私有 Navidrome NAS 同步授权；所有凭据走 {runtime === 'android' ? 'Android Keystore 硬件' : 'Windows DPAPI '}加密与会话隔离，绝不绕过 DRM。
@@ -1740,7 +2454,7 @@ export const LibraryPage: React.FC = () => {
                   </div>
                 )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(240px, 1fr))', gap: 12 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(240px, 100%), 1fr))', gap: 12 }}>
                   {(['netease', 'kugou', 'qq', 'qishui'] as ProviderId[]).map((pid) => {
                     const acc = providerAccounts.find((a) => a.provider === pid);
                     const nameMap: Record<ProviderId, string> = {
@@ -2096,7 +2810,7 @@ export const LibraryPage: React.FC = () => {
                         >
                           <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                             <span style={{ color: '#ffffff' }}>{t.title}</span>
-                            <PlatformLogoBadge source={t.source} size={15} />
+                            <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={15} />
                             <span style={{ color: 'var(--mh-text-muted)', marginLeft: 4 }}>{t.artist}</span>
                             {t.localLosslessMatchId && (
                               <span style={{ fontSize: 10, color: '#f5f5f7', marginLeft: 4 }}>本地有无损</span>
@@ -2132,7 +2846,8 @@ export const LibraryPage: React.FC = () => {
                                   onlineResults.map((x) => x.trackId),
                                   t.trackId,
                                   'manual',
-                                  true
+                                  true,
+                                  onlineResults
                                 )
                               }
                             >
@@ -2150,36 +2865,54 @@ export const LibraryPage: React.FC = () => {
         </div>
       </MeloGlass>
 
-      {/* Quick Add-to-Playlist Popover */}
-      {addMenuTrackId && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 80,
-            background: 'rgba(4,9,14,0.45)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          onClick={() => setAddMenuTrackId(null)}
-        >
-          <MeloGlass dense style={{ width: 320, padding: 18 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>加入自建歌单</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
-              {playlists.filter((p) => p.kind === 'custom').length === 0 ? (
-                <div style={{ fontSize: 12, color: 'var(--mh-text-muted)' }}>
-                  暂无自建歌单，请先在「自建歌单」标签页新建。
-                </div>
-              ) : (
-                playlists
-                  .filter((p) => p.kind === 'custom')
-                  .map((pl) => (
+      {/* Quick Add-to-Playlist Popover (portaled to body above Mobile Bottom Nav) */}
+      {addMenuTrackId &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 125,
+              background: 'rgba(4,9,14,0.52)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 12,
+            }}
+            onClick={() => setAddMenuTrackId(null)}
+          >
+            <MeloGlass dense style={{ width: 320, maxWidth: '100%', padding: 18 }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>加入自建歌单</div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
+                {(() => {
+                  const eligiblePlaylists = playlists.filter(
+                    (p) => p.kind === 'custom' && (addMenuTrackId.startsWith('mod:') || !p.playlistId.startsWith('modpl:'))
+                  );
+                  if (eligiblePlaylists.length === 0) {
+                    return (
+                      <div style={{ fontSize: 12, color: 'var(--mh-text-muted)' }}>
+                        暂无自建歌单，请先在「歌单」标签页新建。
+                      </div>
+                    );
+                  }
+                  return eligiblePlaylists.map((pl) => (
                     <button
                       key={pl.playlistId}
                       className="mh-btn"
                       style={{ justifyContent: 'space-between' }}
                       onClick={async () => {
+                        if (addMenuTrackId.startsWith('mod:')) {
+                          const targetTrack = tracks.find((x) => x.trackId === addMenuTrackId);
+                          const meta = (targetTrack?.providerMeta ?? {}) as Record<string, unknown>;
+                          const cand = meta.candidate as import('@meloharbor/shared').ModSourceTrackCandidate | undefined;
+                          const mId = typeof meta.modId === 'string' ? meta.modId : undefined;
+                          if (cand) {
+                            await usePlayerStore.getState().importExternalModTracks(pl.name, [cand], mId);
+                          }
+                          setAddMenuTrackId(null);
+                          return;
+                        }
                         await window.meloharbor.playlistAddTracks(pl.playlistId, [addMenuTrackId]);
                         setAddMenuTrackId(null);
                         await refreshLibrary();
@@ -2189,22 +2922,25 @@ export const LibraryPage: React.FC = () => {
                       <span>{pl.name}</span>
                       <span style={{ fontSize: 11, color: 'var(--mh-mist)' }}>{pl.trackCount} 首</span>
                     </button>
-                  ))
-              )}
-            </div>
-          </MeloGlass>
-        </div>
-      )}
+                  ));
+                })()}
+              </div>
+            </MeloGlass>
+          </div>,
+          document.body
+        )}
 
-      {/* In-App Permanent Delete Confirmation Modal */}
-      {confirmPurge && (
+      {/* In-App Permanent Delete Confirmation Modal (portaled to body above Bottom Nav) */}
+      {confirmPurge &&
+        typeof document !== 'undefined' &&
+        createPortal(
         <div
           data-testid="confirm-purge-modal"
           style={{
             position: 'fixed',
             inset: 0,
-            zIndex: 90,
-            background: 'rgba(4,9,14,0.62)',
+            zIndex: 132,
+            background: 'rgba(4,9,14,0.68)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -2252,24 +2988,27 @@ export const LibraryPage: React.FC = () => {
               </button>
             </div>
           </MeloGlass>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {/* In-App Track Tag & Cover Editor Modal (T1.2) */}
-      {editingTrack && (
+      {/* In-App Track Tag & Cover Editor Modal (portaled to body above Bottom Nav) */}
+      {editingTrack &&
+        typeof document !== 'undefined' &&
+        createPortal(
         <div
           style={{
             position: 'fixed',
             inset: 0,
-            zIndex: 85,
-            background: 'rgba(4,9,14,0.6)',
+            zIndex: 132,
+            background: 'rgba(4,9,14,0.68)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
           }}
           onClick={() => setEditingTrack(null)}
         >
-          <MeloGlass dense style={{ width: 420, padding: 22 }} onClick={(e) => e.stopPropagation()}>
+          <MeloGlass dense style={{ width: 420, maxWidth: '92vw', maxHeight: '86dvh', overflowY: 'auto', padding: 22 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 14, color: '#ffffff' }}>
               编辑标签与封面
             </div>
@@ -2320,7 +3059,8 @@ export const LibraryPage: React.FC = () => {
               </div>
             </div>
           </MeloGlass>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Mobile Compact Track Overflow Action Sheet (portaled to body above Bottom Nav -> zero mis-taps!) */}
@@ -2433,6 +3173,12 @@ export const LibraryPage: React.FC = () => {
                 onClick={async () => {
                   const tr = mobileTrackSheet.track;
                   setMobileTrackSheet(null);
+                  if (selectedPlaylistId.startsWith('modpl:')) {
+                    const plName = decodeURIComponent(selectedPlaylistId.slice('modpl:'.length));
+                    removeExternalModTrack(plName, tr.nativeId);
+                    pushToast(`已从歌单「${selectedPlaylist.name}」移出《${tr.title}》`, 'info');
+                    return;
+                  }
                   await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, tr.trackId);
                   const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
                   setPlaylistTracks(nextTracks);

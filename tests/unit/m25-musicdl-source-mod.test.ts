@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it } from 'vitest';
 import {
+  buildAuruneModArchive,
   isAllowedModFetchUrl,
   isAllowedModLoopbackUrl,
   isAllowedModStreamUrl,
   parseAuruneModArchive,
   validateAuruneModManifest,
   type MeloModItem,
+  type ModCompanionBridgeStatus,
   type ModNetFetchRequest,
 } from '@meloharbor/shared';
 import {
@@ -20,6 +23,8 @@ import {
   type ModWorkerLike,
 } from '../../packages/mod-runtime/src/index';
 import { MeloModManager } from '../../apps/desktop/src/melomod-loader';
+import { ModCompanionBridgeSupervisor } from '../../apps/desktop/src/mod-bridge-supervisor';
+import { LibraryDatabase } from '@meloharbor/library';
 
 const SDK_ROOT = path.resolve(process.cwd(), 'Aurune-Mod-SDK');
 const MOD_DIR = path.join(SDK_ROOT, 'examples', '05-musicdl-source-bridge');
@@ -165,7 +170,7 @@ describe('M25: Forward & Reverse Cross-Verification for CharlesPikachu/musicdl A
       const inspected = await mgr.inspectFile(PACKED_ARCHIVE);
       expect(inspected.ok).toBe(true);
       expect(inspected.manifest?.id).toBe('musicdl-source-bridge');
-      expect(inspected.manifest?.localBridgePorts).toEqual([28419]);
+      expect(inspected.manifest?.localBridgePorts).toEqual([28419, 28420, 28421]);
       expect(inspected.permissions).toContain('net:loopback');
 
       const installed = await mgr.importFromFileAsync(PACKED_ARCHIVE);
@@ -173,8 +178,9 @@ describe('M25: Forward & Reverse Cross-Verification for CharlesPikachu/musicdl A
 
       // Forward: allowed loopback port passes
       expect(mgr.validateNetFetch('musicdl-source-bridge', 'http://127.0.0.1:28419/api/search?q=test').allowed).toBe(true);
+      expect(mgr.validateNetFetch('musicdl-source-bridge', 'http://127.0.0.1:28420/api/search?q=test').allowed).toBe(true);
       // Reverse: unapproved port, LAN IP, and undeclared HTTPS domain all blocked
-      expect(mgr.validateNetFetch('musicdl-source-bridge', 'http://127.0.0.1:28420/api/search?q=test').allowed).toBe(false);
+      expect(mgr.validateNetFetch('musicdl-source-bridge', 'http://127.0.0.1:28499/api/search?q=test').allowed).toBe(false);
       expect(mgr.validateNetFetch('musicdl-source-bridge', 'http://192.168.1.5:28419/api/health').allowed).toBe(false);
       expect(mgr.validateNetFetch('musicdl-source-bridge', 'https://evil.example.com/steal').allowed).toBe(false);
 
@@ -319,6 +325,10 @@ describe('M25: Forward & Reverse Cross-Verification for CharlesPikachu/musicdl A
     expect(candidates[0].lossless).toBe(true);
     expect(candidates[0].codec).toBe('FLAC');
     expect(candidates[0].streamUrl).toBe('http://127.0.0.1:28419/api/stream?id=trk_flac_01');
+    expect(candidates[0].sourceLabel).toBe('网易云');
+    expect(candidates[0].modName).toBe('Musicdl');
+    expect(candidates[0].modBadge).toBe('Musicdl · 网易云');
+    expect(candidates[0].favorite).toBe(true);
 
     // 2. Resolve playable stream URL
     const resolvedStream = await runtime.resolveSourceStream('musicdl-source-bridge', 'trk_flac_01');
@@ -427,5 +437,453 @@ describe('M25: Forward & Reverse Cross-Verification for CharlesPikachu/musicdl A
     expect(forgedStream).toBeNull();
 
     runtime.terminateAll();
+  });
+
+  it('FORWARD + REVERSE: validates companionBridge security rules, extracts .py on install, and supervises real start/stop lifecycle', async () => {
+    const baseManifest = {
+      schemaVersion: 2,
+      apiVersion: '2.0',
+      id: 'companion-test-mod',
+      name: 'Companion Test Mod',
+      version: '1.0.0',
+      author: 'Test',
+      categories: ['source_provider'],
+      permissions: ['net:loopback'],
+      localBridgePorts: [29451],
+      entry: 'entry.js',
+    };
+
+    // REVERSE: reject non-python runtime (.bat/shell), path traversal, undeclared port, shell metacharacters in pipPackages, missing net:loopback
+    expect(
+      validateAuruneModManifest({
+        ...baseManifest,
+        companionBridge: { runtime: 'bat', script: 'bridge/run.bat', port: 29451 },
+      }).valid
+    ).toBe(false);
+    expect(
+      validateAuruneModManifest({
+        ...baseManifest,
+        companionBridge: { runtime: 'python', script: '../evil.py', port: 29451 },
+      }).valid
+    ).toBe(false);
+    expect(
+      validateAuruneModManifest({
+        ...baseManifest,
+        companionBridge: { runtime: 'python', script: 'bridge/app.py', port: 29999 },
+      }).valid
+    ).toBe(false);
+    expect(
+      validateAuruneModManifest({
+        ...baseManifest,
+        companionBridge: {
+          runtime: 'python',
+          script: 'bridge/app.py',
+          port: 29451,
+          pipPackages: ['musicdl; rm -rf /'],
+        },
+      }).valid
+    ).toBe(false);
+    expect(
+      validateAuruneModManifest({
+        ...baseManifest,
+        permissions: ['ui:render'],
+        companionBridge: { runtime: 'python', script: 'bridge/app.py', port: 29451 },
+      }).valid
+    ).toBe(false);
+
+    // FORWARD: build a minimal .aurunemod with a tiny stdlib Python loopback HTTP server (zero pip dependency needed for fast deterministic test)
+    const validManifest = {
+      ...baseManifest,
+      companionBridge: {
+        runtime: 'python',
+        script: 'bridge/tiny_server.py',
+        port: 29451,
+        healthPath: '/api/health',
+        autoInstallDeps: false,
+        displayName: '测试伴生桥接服务',
+      },
+    };
+    expect(validateAuruneModManifest(validManifest).valid).toBe(true);
+
+    const tinyPy = [
+      'import argparse, json',
+      'from http.server import BaseHTTPRequestHandler, HTTPServer',
+      'class H(BaseHTTPRequestHandler):',
+      '    def do_GET(self):',
+      '        body = json.dumps({"ok": True}).encode("utf-8")',
+      '        self.send_response(200)',
+      '        self.send_header("Content-Type", "application/json")',
+      '        self.send_header("Content-Length", str(len(body)))',
+      '        self.end_headers()',
+      '        self.wfile.write(body)',
+      '    def log_message(self, *args): pass',
+      'p = argparse.ArgumentParser()',
+      'p.add_argument("--port", type=int, default=29451)',
+      'a = p.parse_args()',
+      'HTTPServer(("127.0.0.1", a.port), H).serve_forever()',
+    ].join('\n');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-m25-sup-'));
+    const archivePath = path.join(tmpDir, 'companion-test.aurunemod');
+    const statuses: ModCompanionBridgeStatus[] = [];
+    const mgr = new MeloModManager(tmpDir);
+    const supervisor = new ModCompanionBridgeSupervisor(mgr, (st) => statuses.push(st));
+
+    try {
+      const archiveBytes = buildAuruneModArchive({
+        'manifest.json': JSON.stringify(validManifest),
+        'entry.js': 'export default { onActivate() {} };',
+        'bridge/tiny_server.py': tinyPy,
+      });
+      fs.writeFileSync(archivePath, archiveBytes);
+
+      const installed = await mgr.importFromFileAsync(archivePath);
+      expect(installed.ok).toBe(true);
+      const extractedPy = mgr.getCompanionBridgeScriptPath('companion-test-mod');
+      expect(extractedPy).toBeTruthy();
+      expect(fs.existsSync(extractedPy!)).toBe(true);
+
+      // Start companion bridge automatically when enabled
+      await supervisor.syncAll();
+      expect(statuses.some((s) => s.state === 'starting')).toBe(true);
+      expect(statuses.some((s) => s.state === 'running' && s.port === 29451)).toBe(true);
+
+      // Verify live loopback health responds HTTP 200
+      const liveOk = await new Promise<boolean>((resolve) => {
+        const req = http.get('http://127.0.0.1:29451/api/health', (res) => {
+          res.resume();
+          resolve(res.statusCode === 200);
+        });
+        req.on('error', () => resolve(false));
+      });
+      expect(liveOk).toBe(true);
+
+      // Disabling Mod stops background bridge and emits stopped status toast
+      mgr.setEnabled('companion-test-mod', false);
+      await supervisor.syncAll();
+      expect(statuses.some((s) => s.state === 'stopped')).toBe(true);
+
+      // Removing Mod cleans up extracted bridge directory
+      mgr.remove('companion-test-mod');
+      expect(fs.existsSync(extractedPy!)).toBe(false);
+    } finally {
+      supervisor.stopAll(true);
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }, 25000);
+
+  it('REGRESSION: real Chromium DedicatedWorkerGlobalScope prototype onmessage setter + addEventListener delivers lifecycle:activate', async () => {
+    const manifestRaw = JSON.parse(fs.readFileSync(path.join(MOD_DIR, 'manifest.json'), 'utf8'));
+    const validated = validateAuruneModManifest(manifestRaw);
+    expect(validated.valid && validated.manifest).toBeTruthy();
+    const entryCode = fs.readFileSync(path.join(MOD_DIR, 'entry.js'), 'utf8');
+
+    // Faithfully mimics Chromium DedicatedWorkerGlobalScope:
+    // - `onmessage` is a prototype accessor setter (shadowing via Object.defineProperty does NOT invoke setter!)
+    // - `addEventListener('message', fn)` registers real message listeners
+    const chromiumWorkerFactory: ModWorkerFactory = (_modId, bootstrapSource) => {
+      let terminated = false;
+      const listeners = new Set<(ev: { data: unknown }) => void>();
+      let setterListener: ((ev: { data: unknown }) => void) | null = null;
+
+      const proto = {
+        addEventListener(type: string, fn: (ev: { data: unknown }) => void) {
+          if (type === 'message' && typeof fn === 'function') listeners.add(fn);
+        },
+        removeEventListener(type: string, fn: (ev: { data: unknown }) => void) {
+          if (type === 'message') listeners.delete(fn);
+        },
+      };
+      Object.defineProperty(proto, 'onmessage', {
+        get() {
+          return setterListener;
+        },
+        set(fn: ((ev: { data: unknown }) => void) | null) {
+          setterListener = typeof fn === 'function' ? fn : null;
+        },
+        configurable: true,
+        enumerable: true,
+      });
+
+      const handle: ModWorkerLike = {
+        onmessage: null,
+        onerror: null,
+        postMessage(data: unknown) {
+          if (terminated) return;
+          queueMicrotask(() => {
+            if (terminated) return;
+            for (const fn of listeners) fn({ data });
+            if (setterListener) setterListener({ data });
+          });
+        },
+        terminate() {
+          terminated = true;
+          listeners.clear();
+          setterListener = null;
+        },
+      };
+
+      const sandboxSelf = Object.create(proto) as Record<string, unknown>;
+      Object.assign(sandboxSelf, {
+        postMessage(data: unknown) {
+          if (terminated) return;
+          queueMicrotask(() => {
+            if (!terminated && handle.onmessage) handle.onmessage({ data });
+          });
+        },
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        URL,
+        URLSearchParams,
+        Map,
+        Set,
+        Promise,
+        JSON,
+        Math,
+        Date,
+        Array,
+        Object,
+        String,
+        Number,
+        Boolean,
+        RegExp,
+        Error,
+        encodeURIComponent,
+        decodeURIComponent,
+        console,
+      });
+      sandboxSelf.self = sandboxSelf;
+      sandboxSelf.globalThis = sandboxSelf;
+
+      const ctx = vm.createContext(sandboxSelf);
+      vm.runInContext(bootstrapSource, ctx);
+      return handle;
+    };
+
+    const runtime = new AuruneModRuntimeManager(
+      {
+        allowScriptMods: true,
+        getBundle: async () => ({ ok: true, scriptCode: entryCode }),
+        getPlayerState: () => ({ isPlaying: false, currentTimeSec: 0, durationSec: 0, volume: 1, track: null }),
+        controlPlayer: () => {},
+        searchLibrary: async () => [],
+        getPlaylists: async () => [],
+        showToast: () => {},
+        storageGet: async () => null,
+        storageSet: async () => ({ ok: true }),
+        netFetch: async () => ({ ok: false, status: 503, bodyText: '', error: 'offline' }),
+      },
+      { workerFactory: chromiumWorkerFactory, rpcTimeoutMs: 3000 }
+    );
+
+    await runtime.syncMods(
+      [
+        {
+          id: 'musicdl-source-bridge',
+          manifest: validated.manifest!,
+          enabled: true,
+          installedAt: new Date().toISOString(),
+          sourceFileName: 'musicdl-source-bridge.aurunemod',
+          stageModeId: 'mod:musicdl-source-bridge',
+          runtimeFormat: 'archive_v2',
+          hasScript: true,
+          grantedPermissions: validated.manifest!.permissions,
+        },
+      ],
+      false
+    );
+
+    const snap = runtime.getSnapshot();
+    expect(snap.statuses['musicdl-source-bridge']?.state).toBe('running');
+    expect(snap.statuses['musicdl-source-bridge']?.lastError).toBeNull();
+    expect(snap.slots['nav.page'].some((s) => s.modId === 'musicdl-source-bridge')).toBe(true);
+    runtime.terminateAll();
+  });
+
+  it('REGRESSION: SQLite setQueueTracks & enqueueTracks safely skip virtual mod:* track IDs without FOREIGN KEY failure', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-m25-fk-'));
+    const db = new LibraryDatabase(path.join(tmpDir, 'lib.db'));
+    try {
+      const nativeTrack = db.upsertTrack({
+        trackId: 'netease:12345',
+        source: 'netease',
+        nativeId: '12345',
+        filePath: null,
+        contentFingerprint: null,
+        title: '测试歌曲',
+        artist: '测试歌手',
+        album: '测试专辑',
+        discNumber: 1,
+        trackNumber: 1,
+        durationMs: 210000,
+        audioSpec: { codec: 'FLAC', lossless: true },
+        coverCacheKey: null,
+        lyricRef: null,
+        playability: 'playable',
+        isFavorite: false,
+      });
+
+      const snap = db.setQueueTracks(
+        ['mod:musicdl-source-bridge:virtual_01', nativeTrack.trackId, 'mod:other:virtual_02'],
+        nativeTrack.trackId,
+        'manual'
+      );
+      expect(snap.items).toHaveLength(1);
+      expect(snap.items[0].trackId).toBe(nativeTrack.trackId);
+      expect(snap.currentQueueItemId).toBe(snap.items[0].queueItemId);
+
+      const snap2 = db.enqueueTracks(['mod:musicdl-source-bridge:virtual_99'], 'next', 'manual');
+      expect(snap2.items).toHaveLength(1);
+
+      // Verify ALL other SQLite FK writers safely guard virtual mod:* & modpl:* IDs
+      const realPl = db.createPlaylist({ name: '测试自建歌单' });
+      db.addTracksToPlaylist('modpl:Musicdl', [nativeTrack.trackId]);
+      db.addTracksToPlaylist(realPl.playlistId, ['mod:musicdl-source-bridge:virtual_01', nativeTrack.trackId]);
+      expect(db.getPlaylistTracks(realPl.playlistId)).toHaveLength(1);
+
+      const pref = db.saveTrackLyricPrefs('mod:musicdl-source-bridge:virtual_01', { offsetMs: 250 });
+      expect(pref.offsetMs).toBe(250);
+      db.recordPlayHistory('mod:musicdl-source-bridge:virtual_01', 'startide', 5000);
+      expect(() =>
+        db.addSongNote({
+          trackId: 'mod:musicdl-source-bridge:virtual_01',
+          timestampSec: 10,
+          lyricExcerpt: '',
+          content: 'test',
+        })
+      ).toThrow(/扩展音源曲目/);
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // ignore transient Windows SQLite WAL handle
+      }
+    }
+  });
+
+  it('REGRESSION: musicdl_bridge.py persists TrackCache across disable/re-enable restarts, resurrects legacy IDs, and host self-healing rethrows play errors cleanly', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-m25-persist-'));
+    const cacheFile = path.join(tmpDir, 'track-cache-v1.json');
+    const stubPkgDir = path.join(tmpDir, 'stub_py');
+    fs.mkdirSync(path.join(stubPkgDir, 'musicdl', 'modules'), { recursive: true });
+    fs.writeFileSync(path.join(stubPkgDir, 'musicdl', '__init__.py'), '__version__ = "2.14.2-stub"\n', 'utf8');
+    fs.writeFileSync(
+      path.join(stubPkgDir, 'musicdl', 'modules', '__init__.py'),
+      '',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(stubPkgDir, 'musicdl', 'modules', 'sources.py'),
+      `
+class _FakeSong:
+    def __init__(self, identifier, song_name, singers, download_url, ext="flac", lyric="[00:01.00]test"):
+        self.identifier = identifier
+        self.song_name = song_name
+        self.singers = singers
+        self.album = "StubAlbum"
+        self.download_url = download_url
+        self.ext = ext
+        self.cover_url = "https://cdn.example.com/cover.jpg"
+        self.lyric = lyric
+        self.duration_s = 215
+        self.source = "KuwoMusicClient"
+
+class KuwoMusicClient:
+    default_headers = {"Referer": "https://kuwo.cn/"}
+    def __init__(self, **kwargs):
+        pass
+    def _constructsearchurls(self, keyword, rule, request_overrides):
+        return ["https://api.example.com/search"]
+    def _search(self, keyword, url, rule, items, prog):
+        items.append(_FakeSong("kw_001", "稻香", "周杰伦", "https://cdn.example.com/daoxiang_fresh.flac"))
+
+class MusicClientBuilder:
+    REGISTERED_MODULES = {"KuwoMusicClient": KuwoMusicClient}
+`,
+      'utf8'
+    );
+
+    const bridgeDir = path.join(MOD_DIR, 'bridge');
+    const { execFileSync } = await import('node:child_process');
+    const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+    const pyEnv = {
+      ...process.env,
+      PYTHONUTF8: '1',
+      AURUNE_MUSICDL_CACHE_PATH: cacheFile,
+    };
+    const pySetup = `import json, sys; sys.path.insert(0, ${JSON.stringify(bridgeDir)}); sys.path.insert(0, ${JSON.stringify(stubPkgDir)}); import musicdl_bridge as mb`;
+
+    try {
+      // Process #1 (before Mod disable): search populates CACHE and flushes track-cache-v1.json to disk
+      const out1 = execFileSync(
+        pyBin,
+        [
+          '-c',
+          `${pySetup}; trs, _ = mb.search_all_sources("稻香", ["KuwoMusicClient"], 2, "http://127.0.0.1:28419"); print(json.dumps({"id": trs[0]["id"], "count": len(trs)}))`,
+        ],
+        { env: pyEnv, encoding: 'utf8', timeout: 15000 }
+      ).trim();
+      const parsed1 = JSON.parse(out1.split(/\r?\n/).pop() || '{}') as { id?: string; count?: number };
+      expect(parsed1.count).toBe(1);
+      expect(parsed1.id).toBeTruthy();
+      expect(fs.existsSync(cacheFile)).toBe(true);
+
+      // Process #2 (fresh process after Mod disable -> re-enable): reloads disk cache immediately + resurrects unknown legacy ID!
+      const out2 = execFileSync(
+        pyBin,
+        [
+          '-c',
+          `${pySetup}
+hit = mb.CACHE.get(${JSON.stringify(parsed1.id)})
+lrc = mb.CACHE.find_lyric("稻香", "周杰伦")
+res = mb._resurrect_track("legacy_old_id_888", "稻香", "周杰伦 [酷我]", "", "http://127.0.0.1:28419")
+aliased = mb.CACHE.get("legacy_old_id_888")
+print(json.dumps({
+  "hitUrl": hit["directUrl"] if hit else None,
+  "hasLyric": bool(lrc and lrc[0]),
+  "resId": res["id"] if res else None,
+  "aliasedUrl": aliased["directUrl"] if aliased else None,
+}))`,
+        ],
+        { env: pyEnv, encoding: 'utf8', timeout: 15000 }
+      ).trim();
+      const parsed2 = JSON.parse(out2.split(/\r?\n/).pop() || '{}') as {
+        hitUrl?: string | null;
+        hasLyric?: boolean;
+        resId?: string | null;
+        aliasedUrl?: string | null;
+      };
+      expect(parsed2.hitUrl).toBe('https://cdn.example.com/daoxiang_fresh.flac');
+      expect(parsed2.hasLyric).toBe(true);
+      expect(parsed2.resId).toBe('legacy_old_id_888');
+      expect(parsed2.aliasedUrl).toBe('https://cdn.example.com/daoxiang_fresh.flac');
+
+      // Verify generic host self-healing wiring (AudioCraftEngine rethrows on healable probe; store persists healed streamUrl)
+      const engineSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'apps', 'renderer', 'src', 'audio', 'AudioCraftEngine.ts'),
+        'utf8'
+      );
+      const storeSrc = fs.readFileSync(
+        path.resolve(process.cwd(), 'apps', 'renderer', 'src', 'stores', 'usePlayerStore.ts'),
+        'utf8'
+      );
+      expect(engineSrc).toContain('rethrowOnPlayError');
+      expect(engineSrc).toContain('suppressErrorToast');
+      expect(storeSrc).toContain('rethrowOnPlayError');
+      expect(storeSrc).toContain('当前已禁用，请先在设置中重新启用后再播放');
+    } finally {
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+      } catch {
+        // ignore
+      }
+    }
   });
 });

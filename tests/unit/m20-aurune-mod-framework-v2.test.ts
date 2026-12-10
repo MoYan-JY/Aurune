@@ -427,6 +427,7 @@ export default defineAuruneMod({
     ]);
   },
   async onDeactivate(ctx) {
+    await ctx.ui.toast('clean-deactivated', 'info');
     await ctx.storage.set('cleanDeactivated', true);
   },
   sourceProvider: {
@@ -454,7 +455,7 @@ export default defineAuruneMod({
         version: '1.0.0',
         author: 'QA',
         categories: ['ui_extension', 'source_provider'],
-        permissions: ['ui:render', 'storage:kv', 'library:import'],
+        permissions: ['ui:render', 'ui:toast', 'storage:kv', 'library:import'],
         entry: 'entry.js',
         slots: [{ slot: 'home.widget', id: 'csp-home', title: 'CSP' }],
       }),
@@ -528,6 +529,7 @@ export default defineAuruneMod({
     };
 
     const importedPlaylists: Array<{ name: string; count: number }> = [];
+    const toasts: string[] = [];
     const runtime = new AuruneModRuntimeManager(
       {
         getBundle: async (id) => mgr.getBundle(id),
@@ -539,7 +541,9 @@ export default defineAuruneMod({
           importedPlaylists.push({ name, count: list.length });
           return { imported: list.length };
         },
-        showToast: () => undefined,
+        showToast: (msg) => {
+          toasts.push(msg);
+        },
         storageGet: async (id, k) => mgr.storageGet(id, k),
         storageSet: async (id, k, v) => mgr.storageSet(id, k, v),
         netFetch: async () => ({ ok: false, status: 403, bodyText: '' }),
@@ -556,10 +560,11 @@ export default defineAuruneMod({
     expect(await runtime.resolveSourceStream('strict-csp-mod', 't-pub')).toBe('https://cdn.example.com/audio/t-pub.mp3');
     expect(await runtime.resolveSourceStream('strict-csp-mod', 't-ssrf')).toBeNull();
 
-    // 3. Graceful onDeactivate executes before termination on disable!
+    // 3. Graceful onDeactivate executes before termination on disable, AND v2.1 blocks storage access once disabled!
     const disabledMods = mgr.setEnabled('strict-csp-mod', false).mods;
     await runtime.syncMods(disabledMods, false);
-    expect(mgr.storageGet('strict-csp-mod', 'cleanDeactivated')).toBe(true);
+    expect(toasts.some((t) => t.includes('clean-deactivated'))).toBe(true);
+    expect(mgr.storageGet('strict-csp-mod', 'cleanDeactivated')).toBeNull();
 
     // 3b. Concurrency race test: rapid overlapping re-enable -> disable -> re-enable stays cleanly running!
     const reEnabledMods = mgr.setEnabled('strict-csp-mod', true).mods;
@@ -625,8 +630,9 @@ export default defineAuruneMod({
     expect(storeSrc).toContain('importExternalModTracks');
     expect(storeSrc).toContain("cats.includes('stage_theme')");
     const sourcePanelSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/mods/ModSourceSearchPanel.tsx'), 'utf8');
-    expect(sourcePanelSrc).toContain('resolveSourceStream');
-    expect(sourcePanelSrc).toContain('playExternalModStream');
+    expect(sourcePanelSrc).toContain('playModTrackCandidate');
+    expect(storeSrc).toContain('resolveSourceStream');
+    expect(storeSrc).toContain('playExternalModStream');
     const uiRendererSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/mods/ModUiRenderer.tsx'), 'utf8');
     expect(uiRendererSrc).toContain('traceRoundedRect');
     expect(uiRendererSrc).toContain('resetKey');

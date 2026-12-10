@@ -3,6 +3,9 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronUp, ShieldCheck } from 'lucide-react';
 import {
+  ANDROID_APP_VERSION,
+  ANDROID_DISTRIBUTED_LICENSE_FILES,
+  ANDROID_OPEN_SOURCE_NOTICES,
   APP_VERSION,
   OPEN_SOURCE_COMPLIANCE_SUMMARY,
   OPEN_SOURCE_NOTICES,
@@ -13,18 +16,24 @@ import {
   PROJECT_THIRD_PARTY_DISCLAIMER,
   PROJECT_WARRANTY_DISCLAIMER,
 } from '@meloharbor/shared';
+import { usePlayerStore } from '../stores/usePlayerStore';
 
 /**
  * OpenSourceNoticesCard:
  * Displayed at the very bottom of Settings drawers (`ScenePanel` & `MeCenterDrawer`),
- * listing every open-source runtime & tooling library, GPL-3.0 §6/§15-16 clauses,
- * and third-party disclaimers used in MeloHarbor.
+ * listing platform-accurate open-source runtime & tooling libraries, GPL-3.0 §6/§15-16 clauses,
+ * and third-party disclaimers used in Aurune.
  */
 export const OpenSourceNoticesCard: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
+  const isAndroid = usePlayerStore((s) => Boolean(s.capabilities.isAndroid));
 
-  const runtimeItems = OPEN_SOURCE_NOTICES.filter((i) => i.category === 'runtime');
-  const toolingItems = OPEN_SOURCE_NOTICES.filter((i) => i.category === 'tooling');
+  const noticesList = isAndroid ? ANDROID_OPEN_SOURCE_NOTICES : OPEN_SOURCE_NOTICES;
+  const displayVer = isAndroid ? ANDROID_APP_VERSION : APP_VERSION;
+  const distributedFiles = isAndroid ? ANDROID_DISTRIBUTED_LICENSE_FILES : PROJECT_DISTRIBUTED_LICENSE_FILES;
+
+  const runtimeItems = noticesList.filter((i) => i.category === 'runtime');
+  const toolingItems = noticesList.filter((i) => i.category === 'tooling');
 
   return (
     <div
@@ -44,7 +53,7 @@ export const OpenSourceNoticesCard: React.FC = () => {
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <ShieldCheck size={14} color="var(--mh-accent)" />
           <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mh-accent-soft)' }}>
-            开源组件与许可协议声明 ({APP_VERSION})
+            开源组件与许可协议声明 ({displayVer})
           </span>
         </div>
         <button
@@ -60,7 +69,7 @@ export const OpenSourceNoticesCard: React.FC = () => {
             </>
           ) : (
             <>
-              展开全部 ({OPEN_SOURCE_NOTICES.length} 项) <ChevronDown size={12} />
+              展开全部 ({noticesList.length} 项) <ChevronDown size={12} />
             </>
           )}
         </button>
@@ -116,7 +125,7 @@ export const OpenSourceNoticesCard: React.FC = () => {
             border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
           }}
         >
-          MIT × {OPEN_SOURCE_NOTICES.filter((i) => i.license === 'MIT').length}
+          MIT × {noticesList.filter((i) => i.license === 'MIT').length}
         </span>
         <span
           style={{
@@ -128,7 +137,7 @@ export const OpenSourceNoticesCard: React.FC = () => {
             border: '1px solid rgba(112, 184, 255, 0.26)',
           }}
         >
-          Apache-2.0 × {OPEN_SOURCE_NOTICES.filter((i) => i.license === 'Apache-2.0').length}
+          Apache-2.0 × {noticesList.filter((i) => i.license === 'Apache-2.0').length}
         </span>
         <span
           style={{
@@ -140,7 +149,7 @@ export const OpenSourceNoticesCard: React.FC = () => {
             border: '1px solid rgba(162, 240, 193, 0.26)',
           }}
         >
-          ISC × {OPEN_SOURCE_NOTICES.filter((i) => i.license === 'ISC').length}
+          ISC × {noticesList.filter((i) => i.license === 'ISC').length}
         </span>
       </div>
 
@@ -192,42 +201,46 @@ export const OpenSourceNoticesCard: React.FC = () => {
             ))}
           </div>
 
-          <div style={{ fontSize: 11, fontWeight: 600, color: '#fffdf8', marginTop: 4 }}>
-            二、开发构建与测试工具链（{toolingItems.length} 项 · 仅研发期使用）
-          </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-            {toolingItems.map((item) => (
-              <div
-                key={item.name}
-                style={{
-                  display: 'flex',
-                  alignItems: 'baseline',
-                  justifyContent: 'space-between',
-                  gap: 8,
-                  fontSize: 10.5,
-                  padding: '4px 6px',
-                  borderRadius: 7,
-                  background: 'rgba(255, 255, 255, 0.02)',
-                }}
-              >
-                <div style={{ minWidth: 0 }}>
-                  <span style={{ fontWeight: 600, color: '#fffdf8' }}>{item.name}</span>{' '}
-                  <span style={{ color: 'rgba(235,228,214,0.52)' }}>v{item.version}</span>
-                  <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.64)' }}>{item.purpose}</div>
-                </div>
-                <span
-                  style={{
-                    flexShrink: 0,
-                    fontSize: 10,
-                    fontWeight: 600,
-                    color: 'rgba(235,228,214,0.78)',
-                  }}
-                >
-                  {item.license}
-                </span>
+          {toolingItems.length > 0 && (
+            <>
+              <div style={{ fontSize: 11, fontWeight: 600, color: '#fffdf8', marginTop: 4 }}>
+                二、开发构建与测试工具链（{toolingItems.length} 项 · 仅研发期使用）
               </div>
-            ))}
-          </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                {toolingItems.map((item) => (
+                  <div
+                    key={item.name}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'baseline',
+                      justifyContent: 'space-between',
+                      gap: 8,
+                      fontSize: 10.5,
+                      padding: '4px 6px',
+                      borderRadius: 7,
+                      background: 'rgba(255, 255, 255, 0.02)',
+                    }}
+                  >
+                    <div style={{ minWidth: 0 }}>
+                      <span style={{ fontWeight: 600, color: '#fffdf8' }}>{item.name}</span>{' '}
+                      <span style={{ color: 'rgba(235,228,214,0.52)' }}>v{item.version}</span>
+                      <div style={{ fontSize: 10, color: 'rgba(235,228,214,0.64)' }}>{item.purpose}</div>
+                    </div>
+                    <span
+                      style={{
+                        flexShrink: 0,
+                        fontSize: 10,
+                        fontWeight: 600,
+                        color: 'rgba(235,228,214,0.78)',
+                      }}
+                    >
+                      {item.license}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
 
           <div
             data-testid="gpl-compliance-disclosures"
@@ -248,10 +261,10 @@ export const OpenSourceNoticesCard: React.FC = () => {
             <div>{PROJECT_WARRANTY_DISCLAIMER}</div>
             <div>{PROJECT_THIRD_PARTY_DISCLAIMER}</div>
             <div>
-              可选外部工具：FFmpeg (LGPL/GPL) 与 mpv (LGPL/GPL) 未随本软件打包或分发，仅在您本机已自行安装时通过外部进程按需探测调用。
+              外部工具零捆绑：FFmpeg (LGPL/GPL) 与 mpv (LGPL/GPL) 未随本软件打包或分发。
             </div>
             <div style={{ color: 'rgba(235, 228, 214, 0.56)' }}>
-              随安装目录分发的完整法律与许可原文：{PROJECT_DISTRIBUTED_LICENSE_FILES.join(' · ')}
+              随安装包分发的完整法律与许可原文：{distributedFiles.join(' · ')}
             </div>
           </div>
         </div>

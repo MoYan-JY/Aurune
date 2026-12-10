@@ -54,14 +54,14 @@ object Ed25519ManifestVerifier {
         val webPatch: VerifiedWebPatch? = null
     )
 
-    fun isAllowedUrl(rawUrl: String, allowLoopbackHttp: Boolean = true): Boolean {
+    fun isAllowedUrl(rawUrl: String, allowLoopbackHttp: Boolean = false): Boolean {
         return try {
             val u = URI(rawUrl)
             if (!u.userInfo.isNullOrEmpty()) return false
             val scheme = u.scheme?.lowercase() ?: return false
             val host = u.host?.lowercase() ?: return false
             if (scheme == "https") return true
-            allowLoopbackHttp && scheme == "http" && (host == "127.0.0.1" || host == "localhost")
+            allowLoopbackHttp && scheme == "http" && host == "127.0.0.1"
         } catch (_: Throwable) {
             false
         }
@@ -114,7 +114,7 @@ object Ed25519ManifestVerifier {
     fun parseStableReleaseForwardCompat(
         manifestJson: String,
         abi: String = "arm64-v8a",
-        allowLoopbackHttp: Boolean = true
+        allowLoopbackHttp: Boolean = false
     ): Result<VerifiedStableRelease> {
         return runCatching {
             val root = JSONObject(manifestJson)
@@ -151,7 +151,7 @@ object Ed25519ManifestVerifier {
             val storeUrl = storeUrls?.optString("googlePlay", "")?.takeIf { it.isNotBlank() }
                 ?: storeUrls?.optString("githubRelease", "")?.takeIf { it.isNotBlank() }
                 ?: stable.optString("releaseNotesUrl", "").takeIf { it.isNotBlank() }
-                ?: "https://github.com/MoYan-JY/MeloHarbor/releases/latest"
+                ?: "https://github.com/MoYan-JY/Aurune/releases/latest"
 
             val artifacts = stable.optJSONObject("artifacts")
                 ?: error("channels.stable 缺少 artifacts 定义")

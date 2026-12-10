@@ -9,7 +9,7 @@ export interface MergedTrackEntry {
   variants: Track[];
 }
 
-const SOURCE_ORDER: TrackSource[] = ['local', 'navidrome', 'netease', 'kugou', 'qq', 'qishui'];
+const SOURCE_ORDER: TrackSource[] = ['local', 'navidrome', 'netease', 'kugou', 'qq', 'qishui', 'mod'];
 
 function normalizeTextToken(s: string): string {
   return (s || '')

@@ -10,8 +10,11 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.input.InputManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -22,8 +25,9 @@ import android.widget.TextView
 /**
  * FloatingLyricsService:
  * - Renders Obsidian Black-Gold frameless floating lyrics via SYSTEM_ALERT_WINDOW.
- * - Locked mode (default): sets FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE for 100% touch-through.
- * - Unlocked mode: allows user drag-repositioning vertically across screen.
+ * - Locked mode (default): sets FLAG_NOT_TOUCHABLE | FLAG_NOT_FOCUSABLE AND caps WindowManager.LayoutParams.alpha
+ *   to `<= InputManager.maximumObscuringOpacityForTouch` on Android 12-15 so touches truly pass through!
+ * - In-process Handler updates avoid calling `startService()` in background on Android 12-15.
  */
 class FloatingLyricsService : Service() {
 
@@ -40,9 +44,26 @@ class FloatingLyricsService : Service() {
         @Volatile
         var isLocked: Boolean = true
             private set
+
+        @Volatile
+        private var activeInstance: FloatingLyricsService? = null
+
+        fun updateLinesInProcess(main: String, trans: String, next: String): Boolean {
+            val svc = activeInstance ?: return false
+            svc.mainHandler.post { svc.applyLines(main, trans, next) }
+            return true
+        }
+
+        fun setLockedInProcess(locked: Boolean): Boolean {
+            isLocked = locked
+            val svc = activeInstance ?: return false
+            svc.mainHandler.post { svc.applyLockMode(locked) }
+            return true
+        }
     }
 
     private lateinit var windowManager: WindowManager
+    private val mainHandler = Handler(Looper.getMainLooper())
     private var containerView: LinearLayout? = null
     private var mainLineView: TextView? = null
     private var subLineView: TextView? = null
@@ -51,10 +72,15 @@ class FloatingLyricsService : Service() {
     override fun onCreate() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        activeInstance = this
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_SHOW -> {
                 isLocked = intent.getBooleanExtra("locked", true)
                 ensureOverlayView()
@@ -70,16 +96,30 @@ class FloatingLyricsService : Service() {
                 applyLockMode(isLocked)
             }
             ACTION_UPDATE -> {
-                val main = intent.getStringExtra("currentLine").orEmpty()
-                val trans = intent.getStringExtra("translation").orEmpty()
-                val next = intent.getStringExtra("nextLine").orEmpty()
-                mainLineView?.text = main.ifBlank { "Aurune · 沉浸听觉舞台" }
-                val sub = trans.ifBlank { next }
-                subLineView?.text = sub
-                subLineView?.visibility = if (sub.isBlank()) TextView.GONE else TextView.VISIBLE
+                applyLines(
+                    intent.getStringExtra("currentLine").orEmpty(),
+                    intent.getStringExtra("translation").orEmpty(),
+                    intent.getStringExtra("nextLine").orEmpty()
+                )
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
+    }
+
+    private fun applyLines(main: String, trans: String, next: String) {
+        mainLineView?.text = main.ifBlank { "Aurune · 沉浸听觉舞台" }
+        val sub = trans.ifBlank { next }
+        subLineView?.text = sub
+        subLineView?.visibility = if (sub.isBlank()) TextView.GONE else TextView.VISIBLE
+    }
+
+    private fun computeLockedWindowAlpha(): Float {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val im = getSystemService(Context.INPUT_SERVICE) as? InputManager
+            val maxAllowed = runCatching { im?.maximumObscuringOpacityForTouch ?: 0.8f }.getOrDefault(0.8f)
+            return minOf(0.8f, maxAllowed).coerceIn(0.5f, 0.8f)
+        }
+        return 1.0f
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -196,14 +236,21 @@ class FloatingLyricsService : Service() {
             }
         }
 
-        containerView = root
-        mainLineView = mainTv
-        subLineView = subTv
-        layoutParams = params
+        params.alpha = if (isLocked) computeLockedWindowAlpha() else 1.0f
 
         runCatching {
             windowManager.addView(root, params)
+            containerView = root
+            mainLineView = mainTv
+            subLineView = subTv
+            layoutParams = params
             isShowing = true
+        }.onFailure {
+            containerView = null
+            mainLineView = null
+            subLineView = null
+            layoutParams = null
+            isShowing = false
         }
     }
 
@@ -215,6 +262,7 @@ class FloatingLyricsService : Service() {
         } else {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         }
+        params.alpha = if (locked) computeLockedWindowAlpha() else 1.0f
         runCatching { windowManager.updateViewLayout(root, params) }
     }
 
@@ -232,6 +280,8 @@ class FloatingLyricsService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
+        if (activeInstance === this) activeInstance = null
         removeOverlayView()
         super.onDestroy()
     }

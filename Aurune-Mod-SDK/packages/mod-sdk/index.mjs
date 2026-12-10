@@ -46,6 +46,14 @@ export const ui = {
   input: (value, actionId, opts = {}) => ({ type: 'input', value: String(value ?? ''), actionId: String(actionId), ...opts }),
   progress: (value, max = 100, label) => ({ type: 'progress', value: Number(value) || 0, max: Number(max) || 100, label }),
   list: (items = [], emptyText) => ({ type: 'list', items, emptyText }),
+  image: (src, opts = {}) => ({ type: 'image', src: String(src ?? ''), ...opts }),
+  link: (label, url, variant = 'accent') => ({ type: 'link', label: String(label ?? ''), url: String(url ?? ''), variant }),
+  tabs: (tabs = [], activeId, actionId) => ({
+    type: 'tabs',
+    tabs,
+    activeId: String(activeId ?? ''),
+    actionId: String(actionId ?? ''),
+  }),
   divider: () => ({ type: 'divider' }),
   canvas2d: (height, commands = [], width) => ({ type: 'canvas_2d', height: Number(height) || 100, width, commands }),
 };

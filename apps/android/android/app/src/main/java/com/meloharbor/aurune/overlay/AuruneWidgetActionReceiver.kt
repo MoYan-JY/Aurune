@@ -5,6 +5,7 @@ package com.meloharbor.aurune.overlay
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.meloharbor.aurune.MainActivity
 import com.meloharbor.aurune.playback.MediaPlaybackService
 
 /**
@@ -13,10 +14,20 @@ import com.meloharbor.aurune.playback.MediaPlaybackService
  */
 class AuruneWidgetActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        when (intent.action) {
-            AuruneAppWidgetProvider.ACTION_TOGGLE -> MediaPlaybackService.onMediaCommand?.invoke("toggle", null)
-            AuruneAppWidgetProvider.ACTION_NEXT -> MediaPlaybackService.onMediaCommand?.invoke("next", null)
-            AuruneAppWidgetProvider.ACTION_PREV -> MediaPlaybackService.onMediaCommand?.invoke("prev", null)
+        val cmd = when (intent.action) {
+            AuruneAppWidgetProvider.ACTION_TOGGLE -> "toggle"
+            AuruneAppWidgetProvider.ACTION_NEXT -> "next"
+            AuruneAppWidgetProvider.ACTION_PREV -> "prev"
+            else -> return
+        }
+        val handler = MediaPlaybackService.onMediaCommand
+        if (handler != null) {
+            handler.invoke(cmd, null)
+        } else {
+            val launch = Intent(context, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            }
+            runCatching { context.startActivity(launch) }
         }
     }
 }

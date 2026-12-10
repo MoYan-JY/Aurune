@@ -322,8 +322,9 @@ class IsolatedAuthDialog(
             displayZoomControls = false
             javaScriptCanOpenWindowsAutomatically = true
             setSupportMultipleWindows(true)
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             allowFileAccess = false
+            allowContentAccess = false
             userAgentString = DESKTOP_CHROME_UA
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 isAlgorithmicDarkeningAllowed = false
@@ -334,9 +335,17 @@ class IsolatedAuthDialog(
         }
     }
 
-    private fun handleAllowlistedAppJump(uri: Uri?): Boolean {
+    private fun handleAllowlistedAppJump(uri: Uri?, isMainFrame: Boolean = true): Boolean {
         val scheme = uri?.scheme?.lowercase().orEmpty()
-        if (scheme == "https" || scheme == "http") return false
+        if (scheme == "https") {
+            val host = uri?.host.orEmpty()
+            return !SafeNetworkGuard.isAllowedAuthHost(host)
+        }
+        if (scheme == "http") {
+            // Block cleartext HTTP navigations (including 127.0.0.1) inside auth WebView
+            return true
+        }
+        if (!isMainFrame) return true
         val allowedAuthSchemes = setOf(
             "wtloginmqq", "mqqapi", "mqq", "weixin", "orpheus", "qqmusic", "kugou", "snssdk1128", "luna"
         )
@@ -707,7 +716,7 @@ class IsolatedAuthDialog(
 
     private fun createAuthWebViewClient(): WebViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-            return handleAllowlistedAppJump(request?.url)
+            return handleAllowlistedAppJump(request?.url, request?.isForMainFrame ?: true)
         }
 
         override fun onPageFinished(view: WebView?, url: String?) {
@@ -737,7 +746,8 @@ class IsolatedAuthDialog(
             isUserGesture: Boolean,
             resultMsg: Message?
         ): Boolean {
-            if (hostActivity.isFinishing || settled) return false
+            if (hostActivity.isFinishing || settled || popupDialogs.size >= 2) return false
+            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
             val popupWv = WebView(hostActivity).apply {
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -746,7 +756,7 @@ class IsolatedAuthDialog(
                 configureWebViewSettings(this)
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView?, req: WebResourceRequest?): Boolean {
-                        return handleAllowlistedAppJump(req?.url)
+                        return handleAllowlistedAppJump(req?.url, req?.isForMainFrame ?: true)
                     }
 
                     override fun onPageFinished(v: WebView?, u: String?) {
@@ -785,7 +795,6 @@ class IsolatedAuthDialog(
             popupWebViews.add(popupWv)
             dlg.show()
 
-            val transport = resultMsg?.obj as? WebView.WebViewTransport ?: return false
             transport.webView = popupWv
             resultMsg.sendToTarget()
             return true

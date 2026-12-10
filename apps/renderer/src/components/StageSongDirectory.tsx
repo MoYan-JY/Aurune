@@ -17,7 +17,7 @@ import {
 import { pinyin } from 'pinyin-pro';
 import { mergeTracksBySong, type Track } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
-import { PlatformLogoBadge } from './PlatformBadge';
+import { PlatformLogoBadge, getTrackModBadgeLabel } from './PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 // Lazily cached pinyin initials so searching 1,000+ songs never blocks the main thread!
@@ -76,6 +76,15 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
       const dy = ev.clientY - ctx.startY;
       if (!ctx.activated) {
         if (Math.abs(dy) < 7) return;
+        if (ev.pointerType === 'touch') {
+          // On touch screens, moving before long-press activates means vertical scrolling!
+          if (ctx.timer) {
+            clearTimeout(ctx.timer);
+            ctx.timer = null;
+          }
+          dragCtxRef.current = null;
+          return;
+        }
         if (ctx.timer) {
           clearTimeout(ctx.timer);
           ctx.timer = null;
@@ -554,7 +563,12 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
                             </span>
                             <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
                               {row.sources.map((src) => (
-                                <PlatformLogoBadge key={src} source={src} size={13} />
+                                <PlatformLogoBadge
+                                  key={src}
+                                  source={src}
+                                  badgeLabel={src === 'mod' ? getTrackModBadgeLabel(t) : undefined}
+                                  size={13}
+                                />
                               ))}
                             </span>
                           </div>

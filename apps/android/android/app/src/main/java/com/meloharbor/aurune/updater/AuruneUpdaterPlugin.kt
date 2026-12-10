@@ -15,6 +15,7 @@ import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.meloharbor.aurune.BuildConfig
+import com.meloharbor.aurune.network.SafeNetworkGuard
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,18 +34,13 @@ import java.util.zip.ZipFile
  * AuruneUpdaterPlugin:
  * - Strictly follows AGENTS.md:
  *   - Independent `manifest-android.json` + `manifest-android.sig`
- *   - Official release repo first (`https://github.com/MoYan-JY/MeloHarbor`)
+ *   - Official release repo (`https://github.com/MoYan-JY/Aurune`) + Cloudflare/verified mirrors
  *   - Single `channels.stable` formal channel only
- *   - Mandatory Ed25519 SPKI verification before parsing or presenting any update
- *   - HTTPS-only (loopback 127.0.0.1 permitted for automated testing)
+ *   - Mandatory Ed25519 SPKI verification before parsing or presenting any update;
+ *     every download/stage/apply/install step is bound to the native-verified release object!
+ *   - HTTPS-only in release builds (loopback 127.0.0.1 permitted strictly when BuildConfig.DEBUG)
  *   - Streaming SHA-256 verification deleting `.part` immediately on mismatch
- *   - `direct` flavor supports:
- *       1) File-level Incremental Business-Layer Web Patch (`webPatch`) when native ABI/Kotlin versionCode matches:
- *          downloads compact signed ZIP, verifies SHA-256, compares per-file SHA-256 against current bundle
- *          (reusing unchanged files, stripping obsolete hashed files, atomic staging + crash rollback),
- *          and hot-reloads via Capacitor `bridge.setServerBasePath` in ~1 second!
- *       2) Full APK Automatic Fallback (`full_apk`): multi-mirror failover, live progress events,
- *          streaming SHA-256 verification, and Android `FileProvider` system installer launch.
+ *   - `direct` flavor supports incremental `webPatch` + full APK fallback with atomic rollback
  *   - `store` flavor strictly redirects to app store page (zero APK/patch downloads).
  */
 @CapacitorPlugin(name = "AuruneUpdater")
@@ -57,9 +53,16 @@ class AuruneUpdaterPlugin : Plugin() {
         const val KEY_ACTIVE_VERSION = "active_version"
         const val KEY_ACTIVE_VERSION_CODE = "active_version_code"
         const val KEY_ACTIVE_DISPLAY_VERSION = "active_display_version"
+        const val KEY_BACKUP_VERSION = "backup_version"
+        const val KEY_BACKUP_VERSION_CODE = "backup_version_code"
+        const val KEY_BACKUP_DISPLAY_VERSION = "backup_display_version"
         const val KEY_BASE_NATIVE_CODE = "base_native_version_code"
         const val KEY_PENDING_VERIFY = "pending_boot_verify"
         const val KEY_BOOT_FAIL_COUNT = "boot_fail_count"
+
+        private const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+        private const val MAX_ZIP_ENTRIES = 2000
+        private const val MAX_ZIP_UNCOMPRESSED_BYTES = 150L * 1024L * 1024L
 
         val DEFAULT_MANIFEST_URLS = listOf(
             // Layer 1: Aurune Official Cloudflare Edge Mirror
@@ -68,14 +71,14 @@ class AuruneUpdaterPlugin : Plugin() {
             "https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
             "https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
             // Layer 4: Official GitHub Releases Direct Fallback
-            "https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
-            "https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/manifest-android.json"
+            "https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json"
         )
 
         /**
          * Resolves the verified active incremental web bundle path on startup (called by MainActivity.onCreate).
-         * - Automatically clears stale bundles when a newer native APK (`BuildConfig.VERSION_CODE > baseNativeCode`) is installed.
-         * - Automatically rolls back to backup or built-in APK assets if a previous hot-patched bundle failed to confirm healthy boot!
+         * - Automatically clears stale bundles when a newer native APK (`BuildConfig.VERSION_CODE != baseNativeCode`) is installed.
+         * - Automatically rolls back to backup (restoring version metadata!) or built-in APK assets if a previous hot-patched
+         *   bundle failed to confirm healthy boot. Uses synchronous `.commit()` so fast crashes never bypass the counter.
          */
         fun resolveActiveBundleForStartup(context: Context): String? {
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -84,7 +87,7 @@ class AuruneUpdaterPlugin : Plugin() {
 
             // Native APK was upgraded -> drop older web patch so fresh APK assets take over cleanly
             if (baseNativeCode != BuildConfig.VERSION_CODE) {
-                prefs.edit().clear().apply()
+                prefs.edit().clear().commit()
                 runCatching { File(context.filesDir, "web-bundles").deleteRecursively() }
                 return null
             }
@@ -95,7 +98,7 @@ class AuruneUpdaterPlugin : Plugin() {
                 File(activeDir, "index.html").isFile
 
             if (!indexOk) {
-                prefs.edit().clear().apply()
+                prefs.edit().clear().commit()
                 return null
             }
 
@@ -104,42 +107,67 @@ class AuruneUpdaterPlugin : Plugin() {
             if (pendingVerify) {
                 val failCount = prefs.getInt(KEY_BOOT_FAIL_COUNT, 0) + 1
                 if (failCount >= 2) {
-                    // Roll back to previous verified backup bundle or built-in APK assets
+                    // Roll back to previous verified backup bundle (including version metadata!) or built-in APK assets
                     val backupPath = prefs.getString(KEY_BACKUP_PATH, null)
                     val backupDir = backupPath?.let { File(it).canonicalFile }
                     val backupValid = backupDir != null &&
                         backupDir.path.startsWith(bundlesRoot.path + File.separator) &&
                         File(backupDir, "index.html").isFile
-                    if (backupValid && backupDir != null) {
+                    val backupVer = prefs.getString(KEY_BACKUP_VERSION, null)
+                    val backupCode = prefs.getInt(KEY_BACKUP_VERSION_CODE, 0)
+                    val backupDisplay = prefs.getString(KEY_BACKUP_DISPLAY_VERSION, null)
+                    if (backupValid && backupDir != null && backupCode > BuildConfig.VERSION_CODE && !backupVer.isNullOrBlank()) {
                         prefs.edit()
                             .putString(KEY_ACTIVE_PATH, backupDir.absolutePath)
+                            .putString(KEY_ACTIVE_VERSION, backupVer)
+                            .putInt(KEY_ACTIVE_VERSION_CODE, backupCode)
+                            .putString(KEY_ACTIVE_DISPLAY_VERSION, backupDisplay ?: backupVer)
                             .remove(KEY_BACKUP_PATH)
+                            .remove(KEY_BACKUP_VERSION)
+                            .remove(KEY_BACKUP_VERSION_CODE)
+                            .remove(KEY_BACKUP_DISPLAY_VERSION)
                             .putBoolean(KEY_PENDING_VERIFY, false)
                             .putInt(KEY_BOOT_FAIL_COUNT, 0)
-                            .apply()
+                            .commit()
                         return backupDir.absolutePath
                     } else {
-                        prefs.edit().clear().apply()
+                        prefs.edit().clear().commit()
                         return null
                     }
                 } else {
-                    prefs.edit().putInt(KEY_BOOT_FAIL_COUNT, failCount).apply()
+                    prefs.edit().putInt(KEY_BOOT_FAIL_COUNT, failCount).commit()
                 }
             }
             return activeDir.absolutePath
         }
     }
 
+    private val allowLoopbackHttp: Boolean
+        get() = BuildConfig.DEBUG
+
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(false)
         .build()
 
     @Volatile
     private var activeHttpCall: Call? = null
     private val cancelRequested = AtomicBoolean(false)
+
+    // Native trust anchors: download/stage/apply/install MUST match the Ed25519-verified manifest!
+    @Volatile
+    private var lastVerifiedRelease: Ed25519ManifestVerifier.VerifiedStableRelease? = null
+    @Volatile
+    private var lastStagedPatchPath: String? = null
+    @Volatile
+    private var lastStagedVersionCode: Int = 0
+    @Volatile
+    private var lastVerifiedApkPath: String? = null
+    @Volatile
+    private var lastVerifiedApkSha256: String? = null
 
     private fun getEffectiveVersionInfo(): Triple<String, Int, String?> {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -179,11 +207,20 @@ class AuruneUpdaterPlugin : Plugin() {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val backupPath = prefs.getString(KEY_BACKUP_PATH, null)
         val activePath = prefs.getString(KEY_ACTIVE_PATH, null)
+        // Guard against built-in `public` assets firing confirmWebPatchHealthy before setServerBasePath completes
+        val currentServerPath = bridge?.serverBasePath
+        if (!activePath.isNullOrBlank() && currentServerPath != activePath) {
+            call.resolve(JSObject().put("ok", false).put("deferred", true))
+            return
+        }
         prefs.edit()
             .putBoolean(KEY_PENDING_VERIFY, false)
             .putInt(KEY_BOOT_FAIL_COUNT, 0)
             .remove(KEY_BACKUP_PATH)
-            .apply()
+            .remove(KEY_BACKUP_VERSION)
+            .remove(KEY_BACKUP_VERSION_CODE)
+            .remove(KEY_BACKUP_DISPLAY_VERSION)
+            .commit()
         if (!backupPath.isNullOrBlank() && backupPath != activePath) {
             runCatching {
                 val bundlesRoot = File(context.filesDir, "web-bundles").canonicalFile
@@ -221,7 +258,7 @@ class AuruneUpdaterPlugin : Plugin() {
 
         val (effVer, effCode, _) = getEffectiveVersionInfo()
 
-        if (candidateUrls.any { !Ed25519ManifestVerifier.isAllowedUrl(it) }) {
+        if (candidateUrls.any { !Ed25519ManifestVerifier.isAllowedUrl(it, allowLoopbackHttp) }) {
             call.resolve(
                 JSObject()
                     .put("status", "error")
@@ -236,6 +273,7 @@ class AuruneUpdaterPlugin : Plugin() {
         ioExecutor.execute {
             try {
                 var verifiedBytes: ByteArray? = null
+                var sigError: String? = null
                 var lastErr = "所有更新镜像均不可达"
                 for (manifestUrl in candidateUrls) {
                     val sigUrl = if (manifestUrl.endsWith(".json")) {
@@ -247,7 +285,8 @@ class AuruneUpdaterPlugin : Plugin() {
                         val manifestBytes = fetchBytes(manifestUrl)
                         val sigText = String(fetchBytes(sigUrl), Charsets.UTF_8).trim()
                         if (!Ed25519ManifestVerifier.verifyEd25519Signature(manifestBytes, sigText)) {
-                            lastErr = "manifest-android.json Ed25519 签名校验失败，已拒绝本次更新"
+                            sigError = "manifest-android.json Ed25519 签名校验失败，已拒绝本次更新"
+                            lastErr = sigError
                             continue
                         }
                         verifiedBytes = manifestBytes
@@ -258,22 +297,25 @@ class AuruneUpdaterPlugin : Plugin() {
                 }
 
                 val manifestBytes = verifiedBytes ?: run {
+                    lastVerifiedRelease = null
                     call.resolve(
                         JSObject()
                             .put("status", "error")
                             .put("currentVersion", effVer)
                             .put("currentVersionCode", effCode)
                             .put("flavor", BuildConfig.AURUNE_FLAVOR)
-                            .put("error", lastErr)
+                            .put("error", sigError ?: lastErr)
                     )
                     return@execute
                 }
 
                 val parsed = Ed25519ManifestVerifier.parseStableReleaseForwardCompat(
                     String(manifestBytes, Charsets.UTF_8),
-                    abi = "arm64-v8a"
+                    abi = "arm64-v8a",
+                    allowLoopbackHttp = allowLoopbackHttp
                 )
                 val rel = parsed.getOrElse { err ->
+                    lastVerifiedRelease = null
                     call.resolve(
                         JSObject()
                             .put("status", "error")
@@ -286,6 +328,7 @@ class AuruneUpdaterPlugin : Plugin() {
                 }
 
                 if (rel.versionCode <= effCode) {
+                    lastVerifiedRelease = null
                     call.resolve(
                         JSObject()
                             .put("status", "up_to_date")
@@ -295,6 +338,13 @@ class AuruneUpdaterPlugin : Plugin() {
                     )
                     return@execute
                 }
+
+                // Store native Ed25519-verified trust anchor for subsequent download/stage/apply/install calls
+                lastVerifiedRelease = rel
+                lastStagedPatchPath = null
+                lastStagedVersionCode = 0
+                lastVerifiedApkPath = null
+                lastVerifiedApkSha256 = null
 
                 val hlArr = JSArray()
                 rel.highlights.forEach { hlArr.put(it) }
@@ -363,12 +413,36 @@ class AuruneUpdaterPlugin : Plugin() {
             return
         }
 
-        val urls = extractUrlList(call)
+        val verifiedRel = lastVerifiedRelease
+        val verifiedPatch = verifiedRel?.webPatch
+        if (verifiedRel == null || verifiedPatch == null) {
+            call.resolve(JSObject().put("ok", false).put("error", "未检测到已通过 Ed25519 验签的增量更新清单，请先检查更新"))
+            return
+        }
+        if (BuildConfig.VERSION_CODE < verifiedPatch.nativeMinVersionCode) {
+            call.resolve(JSObject().put("ok", false).put("error", "当前原生底包版本低于增量补丁要求，请使用全量 APK 更新"))
+            return
+        }
+
+        val requestedUrls = extractUrlList(call)
         val expectedSha256 = call.getString("sha256")?.trim()?.lowercase().orEmpty()
         val fileName = call.getString("fileName")?.trim().orEmpty()
         val targetVersionCode = call.getInt("versionCode", 0) ?: 0
 
-        if (urls.isEmpty() || urls.any { !Ed25519ManifestVerifier.isAllowedUrl(it) }) {
+        // Bind strictly to native Ed25519-verified manifest fields (rejects forged JS parameters!)
+        val urls = if (requestedUrls.isNotEmpty() && requestedUrls.all { it in verifiedPatch.urls }) {
+            requestedUrls
+        } else {
+            verifiedPatch.urls
+        }
+        if (expectedSha256 != verifiedPatch.sha256 ||
+            fileName != verifiedPatch.fileName ||
+            targetVersionCode != verifiedRel.versionCode
+        ) {
+            call.resolve(JSObject().put("ok", false).put("error", "增量补丁参数与 Ed25519 已验签清单不一致，已拦截"))
+            return
+        }
+        if (urls.isEmpty() || urls.any { !Ed25519ManifestVerifier.isAllowedUrl(it, allowLoopbackHttp) }) {
             call.resolve(JSObject().put("ok", false).put("error", "增量包下载地址必须为 HTTPS"))
             return
         }
@@ -396,10 +470,11 @@ class AuruneUpdaterPlugin : Plugin() {
                 return@execute
             }
 
-            // File-level incremental staging: compare against active bundle, reuse unchanged files, verify changed files
+            // File-level incremental staging: unique timestamped final dir guarantees atomic pointer switch!
             val bundlesRoot = File(context.filesDir, "web-bundles").apply { mkdirs() }
-            val stageDir = File(bundlesRoot, "v${targetVersionCode}_staging_${System.currentTimeMillis()}")
-            val finalDir = File(bundlesRoot, "v${targetVersionCode}")
+            val ts = System.currentTimeMillis()
+            val stageDir = File(bundlesRoot, "v${targetVersionCode}_staging_$ts")
+            val finalDir = File(bundlesRoot, "v${targetVersionCode}_$ts")
             try {
                 if (stageDir.exists()) stageDir.deleteRecursively()
                 stageDir.mkdirs()
@@ -411,16 +486,20 @@ class AuruneUpdaterPlugin : Plugin() {
 
                 var changedFiles = 0
                 var unchangedFiles = 0
+                var entryCount = 0
+                var totalExtractedBytes = 0L
                 val keptPaths = mutableSetOf<String>()
                 val expectedEntryHashes = mutableMapOf<String, String>()
                 val inheritStaticDirs = mutableListOf<String>()
 
                 ZipFile(zipFile).use { zf ->
-                    // Read optional patch-manifest.json for per-file SHA-256 integrity checks & inherited static dirs
+                    // Read optional patch-manifest.json (bounded <= 2MB) for per-file SHA-256 integrity checks
                     val manifestEntry = zf.getEntry("patch-manifest.json")
                     if (manifestEntry != null) {
-                        val txt = zf.getInputStream(manifestEntry).bufferedReader(Charsets.UTF_8).use { it.readText() }
-                        val root = JSONObject(txt)
+                        val txtBytes = zf.getInputStream(manifestEntry).use {
+                            SafeNetworkGuard.readBoundedBytes(it, MAX_MANIFEST_BYTES)
+                        } ?: throw SecurityException("patch-manifest.json 超过体积上限")
+                        val root = JSONObject(String(txtBytes, Charsets.UTF_8))
                         val inheritArr = root.optJSONArray("inheritStaticDirs")
                         if (inheritArr != null) {
                             for (i in 0 until inheritArr.length()) {
@@ -446,6 +525,9 @@ class AuruneUpdaterPlugin : Plugin() {
                     val entries = zf.entries()
                     while (entries.hasMoreElements()) {
                         val entry = entries.nextElement()
+                        if (++entryCount > MAX_ZIP_ENTRIES) {
+                            throw SecurityException("增量包文件条目数超限")
+                        }
                         val relPath = entry.name.replace('\\', '/').trimStart('/')
                         if (entry.isDirectory || relPath.isEmpty() || relPath == "patch-manifest.json") continue
                         if (relPath.endsWith(".map", ignoreCase = true)) continue
@@ -474,19 +556,21 @@ class AuruneUpdaterPlugin : Plugin() {
                                     while (true) {
                                         val n = input.read(buf)
                                         if (n <= 0) break
+                                        totalExtractedBytes += n
+                                        if (totalExtractedBytes > MAX_ZIP_UNCOMPRESSED_BYTES) {
+                                            throw SecurityException("增量包解压体积超限（Zip-Bomb 拦截）")
+                                        }
                                         digest.update(buf, 0, n)
                                         output.write(buf, 0, n)
                                     }
                                     output.flush()
                                 }
                             }
-                            if (expectedFileSha != null) {
-                                val actualFileSha = digest.digest().joinToString("") { "%02x".format(it) }
-                                if (actualFileSha != expectedFileSha) {
-                                    throw SecurityException("增量包内文件 SHA-256 校验失败: $relPath")
-                                }
+                            val actualFileSha = digest.digest().joinToString("") { "%02x".format(it) }
+                            if (expectedFileSha != null && actualFileSha != expectedFileSha) {
+                                throw SecurityException("增量包内文件 SHA-256 校验失败: $relPath")
                             }
-                            if (existingHash == null || existingHash != expectedFileSha) {
+                            if (existingHash == null || existingHash != actualFileSha) {
                                 changedFiles++
                             } else {
                                 unchangedFiles++
@@ -496,7 +580,7 @@ class AuruneUpdaterPlugin : Plugin() {
                 }
 
                 // Inherit static media dirs (`demo/`, `icons/`) directly from built-in APK assets so
-                // incremental patches stay compact (~850 KB) without re-downloading static WAV/PNG files!
+                // incremental patches stay compact without re-downloading static WAV/PNG files!
                 for (staticDir in inheritStaticDirs) {
                     val copiedCount = copyStaticDirFromBase(staticDir, existingActiveDir, stageDir, keptPaths)
                     unchangedFiles += copiedCount
@@ -508,11 +592,12 @@ class AuruneUpdaterPlugin : Plugin() {
 
                 val removedFiles = existingFileHashes.keys.count { it !in keptPaths }
 
-                if (finalDir.exists()) finalDir.deleteRecursively()
                 if (!stageDir.renameTo(finalDir)) {
                     throw IllegalStateException("无法原子切换增量包目录")
                 }
                 zipFile.delete()
+                lastStagedPatchPath = finalDir.absolutePath
+                lastStagedVersionCode = targetVersionCode
 
                 call.resolve(
                     JSObject()
@@ -538,9 +623,14 @@ class AuruneUpdaterPlugin : Plugin() {
         }
 
         val stagedPath = call.getString("stagedPath")?.trim().orEmpty()
-        val version = call.getString("version")?.trim().orEmpty()
         val versionCode = call.getInt("versionCode", 0) ?: 0
-        val displayVersion = call.getString("displayVersion")?.trim().orEmpty().ifBlank { version }
+        val verifiedRel = lastVerifiedRelease
+        if (verifiedRel == null || stagedPath != lastStagedPatchPath || versionCode != lastStagedVersionCode) {
+            call.resolve(JSObject().put("ok", false).put("error", "增量包未通过本机 Ed25519 校验链路，已拒绝应用"))
+            return
+        }
+        val version = verifiedRel.version
+        val displayVersion = verifiedRel.displayVersion
 
         val bundlesRoot = File(context.filesDir, "web-bundles").canonicalFile
         val targetDir = File(stagedPath).canonicalFile
@@ -551,8 +641,11 @@ class AuruneUpdaterPlugin : Plugin() {
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val previousActive = prefs.getString(KEY_ACTIVE_PATH, null)
+        val prevVer = prefs.getString(KEY_ACTIVE_VERSION, null)
+        val prevCode = prefs.getInt(KEY_ACTIVE_VERSION_CODE, 0)
+        val prevDisplay = prefs.getString(KEY_ACTIVE_DISPLAY_VERSION, null)
 
-        prefs.edit()
+        val editor = prefs.edit()
             .putString(KEY_BACKUP_PATH, previousActive)
             .putString(KEY_ACTIVE_PATH, targetDir.absolutePath)
             .putString(KEY_ACTIVE_VERSION, version)
@@ -561,7 +654,16 @@ class AuruneUpdaterPlugin : Plugin() {
             .putInt(KEY_BASE_NATIVE_CODE, BuildConfig.VERSION_CODE)
             .putBoolean(KEY_PENDING_VERIFY, true)
             .putInt(KEY_BOOT_FAIL_COUNT, 0)
-            .commit()
+        if (!prevVer.isNullOrBlank() && prevCode > BuildConfig.VERSION_CODE) {
+            editor.putString(KEY_BACKUP_VERSION, prevVer)
+                .putInt(KEY_BACKUP_VERSION_CODE, prevCode)
+                .putString(KEY_BACKUP_DISPLAY_VERSION, prevDisplay ?: prevVer)
+        } else {
+            editor.remove(KEY_BACKUP_VERSION)
+                .remove(KEY_BACKUP_VERSION_CODE)
+                .remove(KEY_BACKUP_DISPLAY_VERSION)
+        }
+        editor.commit()
 
         activity?.runOnUiThread {
             runCatching {
@@ -589,11 +691,26 @@ class AuruneUpdaterPlugin : Plugin() {
             return
         }
 
-        val urls = extractUrlList(call)
+        val verifiedRel = lastVerifiedRelease
+        if (verifiedRel == null) {
+            call.resolve(JSObject().put("ok", false).put("error", "未检测到已通过 Ed25519 验签的更新清单，请先检查更新"))
+            return
+        }
+
+        val requestedUrls = extractUrlList(call)
         val expectedSha256 = call.getString("sha256")?.trim()?.lowercase().orEmpty()
         val fileName = call.getString("fileName")?.trim().orEmpty()
 
-        if (urls.isEmpty() || urls.any { !Ed25519ManifestVerifier.isAllowedUrl(it) }) {
+        val urls = if (requestedUrls.isNotEmpty() && requestedUrls.all { it in verifiedRel.apkUrls }) {
+            requestedUrls
+        } else {
+            verifiedRel.apkUrls
+        }
+        if (expectedSha256 != verifiedRel.apkSha256 || fileName != verifiedRel.apkFileName) {
+            call.resolve(JSObject().put("ok", false).put("error", "APK 参数与 Ed25519 已验签清单不一致，已拦截"))
+            return
+        }
+        if (urls.isEmpty() || urls.any { !Ed25519ManifestVerifier.isAllowedUrl(it, allowLoopbackHttp) }) {
             call.resolve(JSObject().put("ok", false).put("error", "APK 下载地址必须为 HTTPS"))
             return
         }
@@ -612,6 +729,8 @@ class AuruneUpdaterPlugin : Plugin() {
             val finalFile = File(updatesDir, fileName)
             val result = streamDownloadWithSha256(urls, expectedSha256, finalFile)
             if (result.first) {
+                lastVerifiedApkPath = finalFile.canonicalPath
+                lastVerifiedApkSha256 = expectedSha256
                 call.resolve(
                     JSObject()
                         .put("ok", true)
@@ -637,8 +756,24 @@ class AuruneUpdaterPlugin : Plugin() {
         val filePath = call.getString("filePath")?.trim().orEmpty()
         val updatesDir = File(context.cacheDir, "updates").canonicalFile
         val apkFile = File(filePath).canonicalFile
-        if (!apkFile.exists() || !apkFile.path.startsWith(updatesDir.path + File.separator)) {
-            call.resolve(JSObject().put("ok", false).put("error", "APK 路径不在受控更新缓存目录中"))
+        val verifiedPath = lastVerifiedApkPath
+        val verifiedSha = lastVerifiedApkSha256
+        if (!apkFile.exists() ||
+            !apkFile.path.startsWith(updatesDir.path + File.separator) ||
+            verifiedPath == null ||
+            verifiedSha == null ||
+            apkFile.canonicalPath != verifiedPath
+        ) {
+            call.resolve(JSObject().put("ok", false).put("error", "APK 路径未通过本机校验链路或不在受控更新缓存目录中"))
+            return
+        }
+
+        val recheckSha = runCatching { sha256File(apkFile) }.getOrNull()
+        if (recheckSha != verifiedSha) {
+            runCatching { apkFile.delete() }
+            lastVerifiedApkPath = null
+            lastVerifiedApkSha256 = null
+            call.resolve(JSObject().put("ok", false).put("error", "APK 安装前 SHA-256 复核失败，已删除文件"))
             return
         }
 
@@ -929,7 +1064,9 @@ class AuruneUpdaterPlugin : Plugin() {
         val req = Request.Builder().url(url).get().build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
-            return resp.body?.bytes() ?: error("Empty response body")
+            val stream = resp.body?.byteStream() ?: error("Empty response body")
+            return SafeNetworkGuard.readBoundedBytes(stream, MAX_MANIFEST_BYTES)
+                ?: error("Manifest response exceeds 2MB limit")
         }
     }
 

@@ -105,12 +105,16 @@ export const StemMixerPopover: React.FC = () => {
         right: 26,
         bottom: 98,
         width: 392,
+        maxWidth: 'calc(100vw - 24px)',
+        maxHeight: 'min(78dvh, calc(100dvh - 110px))',
         zIndex: 75,
         padding: 16,
         background: 'rgba(10, 9, 8, 0.84)',
+        display: 'flex',
+        flexDirection: 'column',
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0, overflowY: 'auto' }}>
         <MicroGuideCard guideKey="stem_mixer" compact />
         {/* Header */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>

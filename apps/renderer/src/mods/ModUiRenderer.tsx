@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  ExternalLink,
   FileText,
   Globe,
   Headphones,
@@ -606,7 +607,11 @@ const RenderNode: React.FC<{ node: ModUiNode; onAction: (actionId: string, paylo
           {node.items.map((item) => (
             <div
               key={item.id}
-              onClick={item.actionId ? () => onAction(item.actionId!, item.payload ?? item.id) : undefined}
+              onClick={
+                item.actionId && (!item.actions || item.actions.length === 0)
+                  ? () => onAction(item.actionId!, item.payload ?? item.id)
+                  : undefined
+              }
               style={{
                 padding: '7px 10px',
                 borderRadius: 12,
@@ -616,35 +621,203 @@ const RenderNode: React.FC<{ node: ModUiNode; onAction: (actionId: string, paylo
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 8,
-                cursor: item.actionId ? 'pointer' : 'default',
+                cursor: item.actionId && (!item.actions || item.actions.length === 0) ? 'pointer' : 'default',
               }}
             >
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 12, fontWeight: 500, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {item.title}
-                </div>
-                {item.subtitle && (
-                  <div style={{ fontSize: 10.5, color: 'var(--mh-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {item.subtitle}
-                  </div>
+              <div
+                onClick={item.actionId && item.actions && item.actions.length > 0 ? () => onAction(item.actionId!, item.payload ?? item.id) : undefined}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 9,
+                  minWidth: 0,
+                  flex: 1,
+                  cursor: item.actionId ? 'pointer' : 'default',
+                }}
+              >
+                {item.thumbnailUrl && (
+                  <img
+                    src={item.thumbnailUrl}
+                    alt={item.title}
+                    loading="lazy"
+                    referrerPolicy="no-referrer"
+                    style={{
+                      width: 36,
+                      height: 36,
+                      borderRadius: 8,
+                      objectFit: 'cover',
+                      flexShrink: 0,
+                      background: 'rgba(255, 255, 255, 0.06)',
+                    }}
+                  />
                 )}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div style={{ fontSize: 12, fontWeight: 500, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    {item.title}
+                  </div>
+                  {item.subtitle && (
+                    <div style={{ fontSize: 10.5, color: 'var(--mh-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.subtitle}
+                    </div>
+                  )}
+                </div>
               </div>
-              {item.badge && (
-                <span
-                  style={{
-                    fontSize: 10,
-                    padding: '2px 7px',
-                    borderRadius: 999,
-                    background: 'rgba(var(--mh-accent-rgb), 0.16)',
-                    color: 'var(--mh-accent-soft)',
-                    flexShrink: 0,
-                  }}
-                >
-                  {item.badge}
-                </span>
-              )}
+              <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+                {item.badge && (
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(var(--mh-accent-rgb), 0.16)',
+                      color: 'var(--mh-accent-soft)',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {item.badge}
+                  </span>
+                )}
+                {item.actions &&
+                  item.actions.map((act, idx) => {
+                    const cls =
+                      act.variant === 'gold'
+                        ? 'mh-btn mh-btn-gold'
+                        : act.variant === 'active'
+                          ? 'mh-btn mh-btn-active'
+                          : act.variant === 'ghost'
+                            ? 'mh-btn mh-btn-ghost'
+                            : 'mh-btn';
+                    return (
+                      <button
+                        key={act.id || `${act.actionId}_${idx}`}
+                        type="button"
+                        className={cls}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onAction(act.actionId, act.payload ?? item.payload ?? item.id);
+                        }}
+                        style={{
+                          fontSize: 10.5,
+                          padding: '3px 8px',
+                          borderRadius: 999,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          minHeight: 24,
+                        }}
+                      >
+                        {act.icon && renderModIcon(act.icon, 11)}
+                        <span>{act.label}</span>
+                      </button>
+                    );
+                  })}
+              </div>
             </div>
           ))}
+        </div>
+      );
+    case 'image':
+      return (
+        <img
+          src={node.src}
+          alt={node.alt || ''}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          style={{
+            display: 'block',
+            width: node.width ? `${node.width}px` : '100%',
+            maxWidth: '100%',
+            height: node.height ? `${node.height}px` : 'auto',
+            borderRadius: node.radius ?? 12,
+            objectFit: node.fit ?? 'cover',
+            background: 'rgba(255, 255, 255, 0.05)',
+          }}
+        />
+      );
+    case 'link': {
+      const colorMap = {
+        accent: 'var(--mh-accent-soft)',
+        muted: 'var(--mh-mist)',
+        default: '#fffdf8',
+      } as const;
+      return (
+        <button
+          type="button"
+          className="mh-btn mh-btn-ghost"
+          onClick={() => {
+            if (window.meloharbor?.openExternalUrl) {
+              void window.meloharbor.openExternalUrl(node.url);
+            } else {
+              window.open(node.url, '_blank', 'noopener,noreferrer');
+            }
+          }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 5,
+            padding: '3px 8px',
+            borderRadius: 8,
+            fontSize: 11.5,
+            color: colorMap[node.variant ?? 'accent'],
+            textDecoration: 'underline',
+            textUnderlineOffset: 3,
+          }}
+        >
+          <span>{node.label}</span>
+          <ExternalLink size={11} />
+        </button>
+      );
+    }
+    case 'tabs':
+      return (
+        <div
+          role="tablist"
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: 6,
+            padding: 4,
+            borderRadius: 14,
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+          }}
+        >
+          {node.tabs.map((tab) => {
+            const active = tab.id === node.activeId;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                className={active ? 'mh-btn mh-btn-active' : 'mh-btn mh-btn-ghost'}
+                onClick={() => onAction(node.actionId, tab.id)}
+                style={{
+                  fontSize: 11.5,
+                  padding: '5px 11px',
+                  borderRadius: 999,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontWeight: active ? 600 : 400,
+                }}
+              >
+                <span>{tab.label}</span>
+                {tab.badge && (
+                  <span
+                    style={{
+                      fontSize: 9.5,
+                      padding: '1px 5px',
+                      borderRadius: 999,
+                      background: 'rgba(255, 255, 255, 0.12)',
+                    }}
+                  >
+                    {tab.badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       );
     case 'divider':

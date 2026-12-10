@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React from 'react';
-import type { TrackSource } from '@meloharbor/shared';
+import type { Track, TrackSource } from '@meloharbor/shared';
 
 export const PLATFORM_DISPLAY_NAME: Record<TrackSource, string> = {
   local: '本地曲库',
@@ -10,12 +10,34 @@ export const PLATFORM_DISPLAY_NAME: Record<TrackSource, string> = {
   kugou: '酷狗音乐',
   qq: 'QQ 音乐',
   qishui: '汽水音乐',
+  mod: '扩展 Mod 音源',
 };
+
+/**
+ * Extracts the concise dynamic Mod source badge from any Mod-sourced Track's `providerMeta`,
+ * keeping Aurune 100% Mod-agnostic (zero hardcoded Mod IDs).
+ */
+export function getTrackModBadgeLabel(track?: Track | null): string | undefined {
+  if (!track || track.source !== 'mod') return undefined;
+  const meta = (track.providerMeta ?? {}) as Record<string, unknown>;
+  const badge = typeof meta.modBadge === 'string' && meta.modBadge.trim() ? meta.modBadge.trim() : '';
+  if (badge) return badge;
+  const modName = typeof meta.modName === 'string' && meta.modName.trim() ? meta.modName.trim() : '';
+  const sourceLabel =
+    typeof meta.sourceLabel === 'string' && meta.sourceLabel.trim() ? meta.sourceLabel.trim() : '';
+  if (modName && sourceLabel) return `${modName} · ${sourceLabel}`;
+  if (modName) return modName;
+  const modId = typeof meta.modId === 'string' && meta.modId.trim() ? meta.modId.trim() : '';
+  if (modId) return `Mod · ${modId}`;
+  return 'Mod';
+}
 
 interface PlatformLogoBadgeProps {
   source: TrackSource;
   size?: number;
   title?: string;
+  /** Optional dynamic pill label (used when source === 'mod' to identify the exact Mod / sub-source) */
+  badgeLabel?: string;
   onClick?: (e: React.MouseEvent) => void;
 }
 
@@ -30,11 +52,30 @@ export const PlatformLogoBadge: React.FC<PlatformLogoBadgeProps> = ({
   source,
   size = 16,
   title,
+  badgeLabel,
   onClick,
 }) => {
-  const label = title || `来源：${PLATFORM_DISPLAY_NAME[source]}`;
+  const label = title || (source === 'mod' && badgeLabel ? `Mod 音源：${badgeLabel}` : `来源：${PLATFORM_DISPLAY_NAME[source]}`);
 
   const renderSvg = () => {
+    if (source === 'mod') {
+      return (
+        <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="mh-mod-src-grad" x1="1" y1="1" x2="19" y2="19" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#9D7CFF" />
+              <stop offset="100%" stopColor="#5B3FD8" />
+            </linearGradient>
+          </defs>
+          <rect x="0.8" y="0.8" width="18.4" height="18.4" rx="5.4" fill="url(#mh-mod-src-grad)" />
+          <path
+            d="M10 4.2L11.55 8.45L15.8 10L11.55 11.55L10 15.8L8.45 11.55L4.2 10L8.45 8.45L10 4.2Z"
+            fill="#FFF7E2"
+          />
+        </svg>
+      );
+    }
+
     if (source === 'netease') {
       return (
         <svg width={size} height={size} viewBox="0 0 20 20" fill="none" aria-hidden="true">
@@ -122,6 +163,40 @@ export const PlatformLogoBadge: React.FC<PlatformLogoBadgeProps> = ({
       </svg>
     );
   };
+
+  if (source === 'mod' && badgeLabel) {
+    return (
+      <span
+        data-testid="platform-logo-mod"
+        data-source="mod"
+        title={label}
+        onClick={onClick}
+        role={onClick ? 'button' : undefined}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+          padding: '1px 6px 1px 2px',
+          borderRadius: 999,
+          background: 'rgba(134, 98, 240, 0.22)',
+          border: '1px solid rgba(176, 146, 255, 0.42)',
+          color: '#ece2ff',
+          fontSize: Math.max(9.5, Math.min(11, size - 4)),
+          fontWeight: 500,
+          lineHeight: 1.2,
+          flexShrink: 0,
+          verticalAlign: 'middle',
+          whiteSpace: 'nowrap',
+          cursor: onClick ? 'pointer' : 'default',
+          filter: 'drop-shadow(0 1px 3px rgba(0,0,0,0.45))',
+          transition: 'transform 140ms ease, filter 140ms ease',
+        }}
+      >
+        {renderSvg()}
+        <span>{badgeLabel}</span>
+      </span>
+    );
+  }
 
   return (
     <span

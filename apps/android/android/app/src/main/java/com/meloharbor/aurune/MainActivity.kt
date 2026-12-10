@@ -106,11 +106,25 @@ class MainActivity : BridgeActivity() {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        runCatching {
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+        }
         // Load verified incremental web bundle if present (with automatic native-upgrade & crash-loop rollback!)
         val activeBundlePath = AuruneUpdaterPlugin.resolveActiveBundleForStartup(this)
         if (!activeBundlePath.isNullOrBlank()) {
             bridge?.setServerBasePath(activeBundlePath)
         }
+        // Re-inject safe-area CSS vars on every page load (guarantees fresh cold-start & web-patch reload!)
+        bridge?.addWebViewListener(object : com.getcapacitor.WebViewListener() {
+            override fun onPageLoaded(webView: WebView?) {
+                pushSafeAreaInsetsToWebView()
+            }
+        })
         bridge?.webView?.apply {
             isFocusable = true
             isFocusableInTouchMode = true
@@ -126,7 +140,7 @@ class MainActivity : BridgeActivity() {
                 databaseEnabled = true
                 allowFileAccess = false
                 allowContentAccess = true
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             }
         }
 
@@ -135,21 +149,27 @@ class MainActivity : BridgeActivity() {
         runCatching { inputManager?.registerInputDeviceListener(inputDeviceListener, null) }
         refreshPeripheralCapabilities()
 
-        // Continuously observe live system bar & display cutout insets (portrait + landscape, phones + tablets!)
-        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { _, insets ->
+        // Continuously observe live system bar, display cutout, AND IME keyboard insets (Android 11-15 Edge-to-Edge!)
+        val contentRoot = findViewById<android.view.View>(android.R.id.content) ?: window.decorView
+        ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { v, insets ->
             val sysBars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             latestSafeTopPx = sysBars.top
             latestSafeTopDp = ceil(sysBars.top / density).toInt()
             latestSafeBottomDp = ceil(sysBars.bottom / density).toInt()
             latestSafeLeftDp = ceil(sysBars.left / density).toInt()
             latestSafeRightDp = ceil(sysBars.right / density).toInt()
+            // Apply bottom padding ONLY while soft keyboard is visible so Edge-to-Edge stays full-bleed otherwise
+            if (v.paddingBottom != imeInsets.bottom) {
+                v.setPadding(0, 0, 0, imeInsets.bottom)
+            }
             pushSafeAreaInsetsToWebView()
-            insets
+            ViewCompat.onApplyWindowInsets(v, insets)
         }
-        ViewCompat.requestApplyInsets(window.decorView)
+        ViewCompat.requestApplyInsets(contentRoot)
 
         // Daily Android user habit: swipe-back closes active Bottom Sheet/Modal -> returns Home ->
         // moves app smoothly to background (keeping foreground audio playing instead of killing Activity!).
@@ -159,11 +179,11 @@ class MainActivity : BridgeActivity() {
                 val triggeredByEscape = (SystemClock.uptimeMillis() - lastEscapeKeyEventMs) < 180L
                 val wv = bridge?.webView
                 if (wv == null) {
-                    if (!triggeredByEscape) moveTaskToBack(true)
+                    if (!triggeredByEscape && !isFinishing && !isDestroyed) moveTaskToBack(true)
                     return
                 }
                 wv.evaluateJavascript("(function(){return Boolean(window.__auruneHandleAndroidBack && window.__auruneHandleAndroidBack());})()") { res ->
-                    if (res?.trim() != "true" && !triggeredByEscape) {
+                    if (res?.trim() != "true" && !triggeredByEscape && !isFinishing && !isDestroyed) {
                         moveTaskToBack(true)
                     }
                 }

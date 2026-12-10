@@ -59,6 +59,7 @@ interface DeckNodes {
   url: string | null;
   epoch: number;
   pendingSeekSec: number | null;
+  suppressErrorToast?: boolean;
 }
 
 function setPreservesPitch(audio: HTMLAudioElement, preserve: boolean): void {
@@ -405,6 +406,7 @@ export class AudioCraftEngine {
       audio.addEventListener('error', () => {
         if (deckIndex !== this.activeDeckIdx) return;
         if (deck.epoch !== this.playbackEpoch) return;
+        if (deck.suppressErrorToast) return;
         const code = audio.error?.code ?? 0;
         const canFallback =
           (code === 3 || code === 4) &&
@@ -678,6 +680,7 @@ export class AudioCraftEngine {
     coverUrl?: string | null;
     useCrossfade?: boolean;
     expectedEpoch?: number;
+    rethrowOnPlayError?: boolean;
   }): Promise<number> {
     this.ensureContext();
     if (this.previewActive) {
@@ -848,7 +851,7 @@ export class AudioCraftEngine {
           unusedStandby.epoch = 0;
         }
         deck = this.getActiveDeck()!;
-        this.prepareDeck(deck, params.track, params.url, epoch, startPos);
+        this.prepareDeck(deck, params.track, params.url, epoch, startPos, Boolean(params.rethrowOnPlayError));
       }
       this.applyReplayGain(params.acousticProfile ?? null);
 
@@ -864,6 +867,7 @@ export class AudioCraftEngine {
           deck.gain.gain.setValueAtTime(1, now);
           this.scheduleFadeIn(now, 0.0, TRACK_START_FADE_IN_SEC);
           await deck.audio.play();
+          deck.suppressErrorToast = false;
           if (epoch !== this.playbackEpoch) {
             deck.audio.pause();
             return epoch;
@@ -890,6 +894,7 @@ export class AudioCraftEngine {
           this.soundscapeMixer?.setMusicPlaying(true);
           this.callbacks.onPlaybackStateChange(true);
         } catch (err) {
+          deck.suppressErrorToast = false;
           // CRITICAL: If superseded by a newer track switch (`epoch !== this.playbackEpoch`),
           // NEVER mute the deck or flip UI to paused — the newer epoch ALREADY owns this deck!
           if (epoch !== this.playbackEpoch) return epoch;
@@ -897,6 +902,9 @@ export class AudioCraftEngine {
           this.soundscapeMixer?.setMusicPlaying(false);
           this.callbacks.onPlaybackStateChange(false);
           const name = err instanceof Error ? err.name : '';
+          if (params.rethrowOnPlayError && name !== 'AbortError') {
+            throw err;
+          }
           if (name !== 'AbortError') {
             this.callbacks.onError('音频流暂时无法播放，请重试或切换下一首', epoch);
           }
@@ -917,12 +925,14 @@ export class AudioCraftEngine {
     track: Track,
     url: string,
     epoch: number,
-    startPositionSec: number
+    startPositionSec: number,
+    suppressErrorToast = false
   ): void {
     deck.track = track;
     deck.url = url;
     deck.epoch = epoch;
     deck.pendingSeekSec = startPositionSec > 0.05 ? startPositionSec : null;
+    deck.suppressErrorToast = suppressErrorToast;
     this.pitchFallbackRatio = 1;
     setPreservesPitch(deck.audio, true);
     if (this.ctx) {

@@ -365,6 +365,21 @@ async function runCli() {
     });
     webPatchPath = builtPatch.zipPath;
     webPatchFileCount = builtPatch.fileCount;
+  } else if (webPatchPath && fs.existsSync(webPatchPath) && process.platform === 'win32') {
+    try {
+      const out = execFileSync(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-Command',
+          `Add-Type -AssemblyName System.IO.Compression.FileSystem; $z=[System.IO.Compression.ZipFile]::OpenRead('${webPatchPath.replace(/'/g, "''")}'); try { ($z.Entries | Where-Object { $_.Name -and $_.FullName -ne 'patch-manifest.json' }).Count } finally { $z.Dispose() }`,
+        ],
+        { encoding: 'utf8' }
+      );
+      webPatchFileCount = Math.max(0, Number.parseInt(out.trim(), 10) || 0);
+    } catch {
+      webPatchFileCount = 0;
+    }
   }
 
   const result = buildAndSignAndroidManifest({

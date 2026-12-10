@@ -3,8 +3,8 @@
 apply plugin: 'com.android.application'
 apply plugin: 'org.jetbrains.kotlin.android'
 
-def auruneVersionCodeProp = project.findProperty('auruneVersionCode') ?: System.getenv('AURUNE_ANDROID_VERSION_CODE') ?: '20200'
-def auruneVersionNameProp = project.findProperty('auruneVersionName') ?: System.getenv('AURUNE_ANDROID_VERSION_NAME') ?: '2.2.0-beta.0'
+def auruneVersionCodeProp = project.findProperty('auruneVersionCode') ?: System.getenv('AURUNE_ANDROID_VERSION_CODE') ?: '20300'
+def auruneVersionNameProp = project.findProperty('auruneVersionName') ?: System.getenv('AURUNE_ANDROID_VERSION_NAME') ?: '2.3.0-beta.0'
 def releaseStoreFile = System.getenv('AURUNE_ANDROID_KEYSTORE_PATH')
 def releaseStorePassword = System.getenv('AURUNE_ANDROID_KEYSTORE_PASSWORD')
 def releaseKeyAlias = System.getenv('AURUNE_ANDROID_KEY_ALIAS')
@@ -84,6 +84,8 @@ android {
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseKeystore) {
                 signingConfig signingConfigs.release
+            } else if (System.getenv('CI') == 'true' && !project.hasProperty('auruneAllowDebugSignRelease')) {
+                throw new GradleException('CI release build requires AURUNE_ANDROID_KEYSTORE_* environment variables!')
             } else {
                 signingConfig signingConfigs.debug
             }

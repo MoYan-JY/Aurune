@@ -69,6 +69,8 @@ export interface NativeFetchRequest {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  followRedirects?: boolean;
+  maxBodyBytes?: number;
 }
 
 export interface NativeFetchResponse {
@@ -218,6 +220,11 @@ export interface AuruneSystemPlugin {
     uri?: string;
     mimeType?: string;
   }): Promise<{ shared: boolean }>;
+  shareContent?(options: {
+    title: string;
+    text?: string;
+  }): Promise<{ shared: boolean }>;
+  openExternalUrl?(options: { url: string }): Promise<{ ok: boolean }>;
   openExternalApp?(options: {
     packageNames: string[];
     deepLinkUrl?: string;

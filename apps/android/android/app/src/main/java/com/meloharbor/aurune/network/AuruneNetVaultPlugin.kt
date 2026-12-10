@@ -21,22 +21,28 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
+import java.io.IOException
+import java.security.GeneralSecurityException
+import java.security.KeyStore
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
  * AuruneNetVaultPlugin:
- * - Zero-CORS native OkHttp transport for @meloharbor/providers (NetEase/KuGou/QQ/Qishui).
+ * - Zero-CORS native OkHttp transport for @meloharbor/providers (NetEase/KuGou/QQ/Qishui)
+ *   hardened with SafePublicDns (anti-SSRF/DNS-rebinding), manual redirect credential stripping,
+ *   and bounded streaming body caps (anti-OOM).
  * - Zero-CORS cached native image fetcher (`fetchImageBase64`) so remote album covers render cleanly in
  *   WebGL2 3D Stage (Vinyl, Astrolabe, Cover Relief, Monet/Prism/Silk backgrounds) and 2D Canvas posters!
  * - In-Activity `IsolatedAuthDialog` (NEVER pauses MainActivity -> ZERO black screen on tablets & phones!).
- * - Android Keystore AES-256-GCM + EncryptedSharedPreferences credential vault.
- * - 3-layer zero-residue logout (EncryptedSharedPreferences + CookieManager + WebStorage).
+ * - Android Keystore AES-256-GCM + EncryptedSharedPreferences credential vault with corruption self-recovery.
+ * - Scoped per-provider logout (clears ONLY that provider's Keystore entry, cookies, and WebStorage origins —
+ *   NEVER wipes `https://localhost` IndexedDB `aurune-android-db` or other providers!).
  */
 @CapacitorPlugin(name = "AuruneNetVault")
 class AuruneNetVaultPlugin : Plugin() {
 
-    private val ioExecutor = Executors.newCachedThreadPool()
+    private val ioExecutor = Executors.newFixedThreadPool(8)
     private val audioProxyServer by lazy { LocalAudioProxyServer(context.cacheDir) }
     @Volatile
     private var audioProxyStarted = false
@@ -45,27 +51,51 @@ class AuruneNetVaultPlugin : Plugin() {
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(SafeNetworkGuard.PUBLIC_ONLY_DNS)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(18, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
     private val imageHttpClient: OkHttpClient by lazy {
         val cacheDir = File(context.cacheDir, "aurune_img_cache")
         OkHttpClient.Builder()
+            .dns(SafeNetworkGuard.PUBLIC_ONLY_DNS)
             .cache(Cache(cacheDir, 24L * 1024L * 1024L))
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(14, TimeUnit.SECONDS)
-            .followRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
-    private val securePrefs: SharedPreferences by lazy {
+    @Volatile
+    private var cachedSecurePrefs: SharedPreferences? = null
+    private val vaultLock = Any()
+
+    private fun getSecurePrefs(): SharedPreferences {
+        cachedSecurePrefs?.let { return it }
+        synchronized(vaultLock) {
+            cachedSecurePrefs?.let { return it }
+            return try {
+                createEncryptedVault().also { cachedSecurePrefs = it }
+            } catch (_: GeneralSecurityException) {
+                resetCorruptedVault()
+                createEncryptedVault().also { cachedSecurePrefs = it }
+            } catch (_: IOException) {
+                resetCorruptedVault()
+                createEncryptedVault().also { cachedSecurePrefs = it }
+            }
+        }
+    }
+
+    private fun createEncryptedVault(): SharedPreferences {
         val masterKey = MasterKey.Builder(context)
             .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
             .build()
-        EncryptedSharedPreferences.create(
+        return EncryptedSharedPreferences.create(
             context,
             "aurune_keystore_vault_v1",
             masterKey,
@@ -74,11 +104,23 @@ class AuruneNetVaultPlugin : Plugin() {
         )
     }
 
+    private fun resetCorruptedVault() {
+        runCatching {
+            context.deleteSharedPreferences("aurune_keystore_vault_v1")
+        }
+        runCatching {
+            val ks = KeyStore.getInstance("AndroidKeyStore")
+            ks.load(null)
+            if (ks.containsAlias(MasterKey.DEFAULT_MASTER_KEY_ALIAS)) {
+                ks.deleteEntry(MasterKey.DEFAULT_MASTER_KEY_ALIAS)
+            }
+        }
+        cachedSecurePrefs = null
+    }
+
     private fun isAllowedUrl(rawUrl: String): Boolean {
         val u = rawUrl.toHttpUrlOrNull() ?: return false
-        val scheme = u.scheme.lowercase()
-        val host = u.host.lowercase()
-        return scheme == "https" || (scheme == "http" && (host == "127.0.0.1" || host == "localhost"))
+        return SafeNetworkGuard.isPublicHttpsOrHttpUrl(u, requireHttps = true)
     }
 
     private fun refererForCoverHost(host: String): String? {
@@ -118,6 +160,8 @@ class AuruneNetVaultPlugin : Plugin() {
         val headersObj = call.getObject("headers")
         val bodyStr = call.getString("body")
         val timeoutMs = (call.getInt("timeoutMs") ?: 15000).coerceIn(1000, 60000).toLong()
+        val followRedirects = call.getBoolean("followRedirects", true) ?: true
+        val maxBodyBytes = (call.getInt("maxBodyBytes") ?: (4 * 1024 * 1024)).coerceIn(4096, 8 * 1024 * 1024)
 
         ioExecutor.execute {
             try {
@@ -131,7 +175,7 @@ class AuruneNetVaultPlugin : Plugin() {
                     val keys = headersObj.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        val v = headersObj.optString(k, "")
+                        val v = SafeNetworkGuard.sanitizeHeaderValue(headersObj.optString(k, ""))
                         if (k.equals("Content-Type", ignoreCase = true) && v.isNotBlank()) {
                             contentType = v
                         }
@@ -153,10 +197,18 @@ class AuruneNetVaultPlugin : Plugin() {
                             reqBuilder.delete()
                         }
                     }
+                    "HEAD" -> reqBuilder.head()
                     else -> reqBuilder.get()
                 }
 
-                client.newCall(reqBuilder.build()).execute().use { resp ->
+                SafeNetworkGuard.executeWithSafeRedirects(
+                    client = client,
+                    initialRequest = reqBuilder.build(),
+                    maxRedirects = 5,
+                    followRedirects = followRedirects,
+                    stripCredentialsOnHostChange = true,
+                    allowHttpsToHttpDowngrade = false
+                ).use { resp ->
                     val respHeaders = JSObject()
                     for (name in resp.headers.names()) {
                         respHeaders.put(name.lowercase(), resp.headers(name).joinToString(", "))
@@ -165,7 +217,18 @@ class AuruneNetVaultPlugin : Plugin() {
                     for (sc in resp.headers("Set-Cookie")) {
                         setCookiesArr.put(sc)
                     }
-                    val respBody = resp.body?.string().orEmpty()
+                    val respBody = if (method == "HEAD") {
+                        ""
+                    } else {
+                        val stream = resp.body?.byteStream()
+                        if (stream == null) {
+                            ""
+                        } else {
+                            val bounded = SafeNetworkGuard.readBoundedBytes(stream, maxBodyBytes)
+                                ?: throw IOException("Response body exceeds limit ($maxBodyBytes bytes)")
+                            String(bounded, Charsets.UTF_8)
+                        }
+                    }
                     call.resolve(
                         JSObject()
                             .put("status", resp.code)
@@ -190,11 +253,11 @@ class AuruneNetVaultPlugin : Plugin() {
     fun fetchImageBase64(call: PluginCall) {
         val rawUrl = call.getString("url")?.trim().orEmpty()
         val parsed = rawUrl.toHttpUrlOrNull()
-        if (parsed == null || (parsed.scheme != "https" && parsed.scheme != "http")) {
+        if (parsed == null || (parsed.scheme != "https" && parsed.scheme != "http") || SafeNetworkGuard.isBlockedHostLiteral(parsed.host)) {
             call.resolve(JSObject().put("ok", false).put("error", "Invalid image URL"))
             return
         }
-        val safeUrl = if (parsed.scheme == "http" && parsed.host != "127.0.0.1" && parsed.host != "localhost") {
+        val safeUrl = if (parsed.scheme == "http") {
             parsed.newBuilder().scheme("https").build()
         } else {
             parsed
@@ -213,17 +276,24 @@ class AuruneNetVaultPlugin : Plugin() {
                     reqBuilder.header("Referer", ref)
                 }
 
-                imageHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                SafeNetworkGuard.executeWithSafeRedirects(
+                    client = imageHttpClient,
+                    initialRequest = reqBuilder.build(),
+                    maxRedirects = 5,
+                    followRedirects = true,
+                    stripCredentialsOnHostChange = true,
+                    allowHttpsToHttpDowngrade = false
+                ).use { resp ->
                     if (!resp.isSuccessful) {
                         call.resolve(JSObject().put("ok", false).put("status", resp.code))
                         return@execute
                     }
-                    val body = resp.body ?: run {
+                    val bodyStream = resp.body?.byteStream() ?: run {
                         call.resolve(JSObject().put("ok", false))
                         return@execute
                     }
-                    val bytes = body.bytes()
-                    if (bytes.isEmpty() || bytes.size > 4 * 1024 * 1024) {
+                    val bytes = SafeNetworkGuard.readBoundedBytes(bodyStream, 4 * 1024 * 1024)
+                    if (bytes == null || bytes.isEmpty()) {
                         call.resolve(JSObject().put("ok", false).put("error", "Image empty or exceeds 4MB"))
                         return@execute
                     }
@@ -256,9 +326,16 @@ class AuruneNetVaultPlugin : Plugin() {
                 if (d.isNotEmpty()) cookieDomains.add(d)
             }
         }
-        if (!loginUrl.startsWith("https://")) {
-            call.reject("Login URL must be HTTPS")
+        val parsedLogin = loginUrl.toHttpUrlOrNull()
+        if (parsedLogin == null || !parsedLogin.isHttps || !SafeNetworkGuard.isAllowedAuthHost(parsedLogin.host)) {
+            call.reject("Login URL must be an allowlisted HTTPS platform domain")
             return
+        }
+        val safeFallback = if (fallbackUrl.isNotBlank()) {
+            val parsedFb = fallbackUrl.toHttpUrlOrNull()
+            if (parsedFb != null && parsedFb.isHttps && SafeNetworkGuard.isAllowedAuthHost(parsedFb.host)) fallbackUrl else ""
+        } else {
+            ""
         }
         val act = activity
         if (act == null || act.isFinishing) {
@@ -273,7 +350,7 @@ class AuruneNetVaultPlugin : Plugin() {
                     hostActivity = act,
                     provider = provider,
                     loginUrl = loginUrl,
-                    fallbackUrl = fallbackUrl,
+                    fallbackUrl = safeFallback,
                     cookieDomain = cookieDomain,
                     cookieDomains = cookieDomains
                 ) { loggedIn, cancelled, cookieHeader, userId ->
@@ -301,56 +378,95 @@ class AuruneNetVaultPlugin : Plugin() {
         val provider = call.getString("provider") ?: return call.reject("Missing provider")
         val cookieHeader = call.getString("cookieHeader") ?: ""
         val metaJson = call.getString("metaJson") ?: "{}"
-        securePrefs.edit()
-            .putString("cred_cookie_$provider", cookieHeader)
-            .putString("cred_meta_$provider", metaJson)
-            .apply()
-        call.resolve(JSObject().put("saved", true).put("ok", true))
+        try {
+            getSecurePrefs().edit()
+                .putString("cred_cookie_$provider", cookieHeader)
+                .putString("cred_meta_$provider", metaJson)
+                .apply()
+            call.resolve(JSObject().put("saved", true).put("ok", true))
+        } catch (e: Throwable) {
+            call.reject("Unable to save credential securely: ${e.message}")
+        }
     }
 
     @PluginMethod
     fun getCredential(call: PluginCall) {
         val provider = call.getString("provider") ?: return call.reject("Missing provider")
-        val cookie = securePrefs.getString("cred_cookie_$provider", null)
-        val meta = securePrefs.getString("cred_meta_$provider", null)
-        val hasMetaToken = !meta.isNullOrBlank() && meta.trim() != "{}"
-        call.resolve(
-            JSObject()
-                .put("exists", !cookie.isNullOrBlank() || hasMetaToken)
-                .put("cookieHeader", cookie ?: "")
-                .put("metaJson", meta ?: "")
-        )
+        try {
+            val prefs = getSecurePrefs()
+            val cookie = prefs.getString("cred_cookie_$provider", null)
+            val meta = prefs.getString("cred_meta_$provider", null)
+            val hasMetaToken = !meta.isNullOrBlank() && meta.trim() != "{}"
+            call.resolve(
+                JSObject()
+                    .put("exists", !cookie.isNullOrBlank() || hasMetaToken)
+                    .put("cookieHeader", cookie ?: "")
+                    .put("metaJson", meta ?: "")
+            )
+        } catch (_: Throwable) {
+            call.resolve(JSObject().put("exists", false).put("cookieHeader", "").put("metaJson", ""))
+        }
     }
 
     /**
-     * 3-Layer Zero-Residue Logout:
-     * 1. Remove encrypted credential & metadata from Android Keystore EncryptedSharedPreferences
-     * 2. Clear WebView CookieManager session & persistent cookies
-     * 3. Clear WebStorage origins
+     * Scoped 3-Layer Zero-Residue Provider Logout:
+     * 1. Remove ONLY this provider's encrypted credential & metadata from Android Keystore vault
+     * 2. Expire ONLY this provider's WebView cookies (preserving other providers' login sessions)
+     * 3. Delete ONLY this provider's WebStorage origins (CRITICAL: NEVER trigger a global WebStorage wipe,
+     *    which would destroy Capacitor's `https://localhost` IndexedDB `aurune-android-db` and local library!)
      */
     @PluginMethod
     fun clearCredential(call: PluginCall) {
         val provider = call.getString("provider") ?: return call.reject("Missing provider")
-        securePrefs.edit()
-            .remove("cred_cookie_$provider")
-            .remove("cred_meta_$provider")
-            .apply()
+        runCatching {
+            getSecurePrefs().edit()
+                .remove("cred_cookie_$provider")
+                .remove("cred_meta_$provider")
+                .apply()
+        }
+        val providerCookieUrls = SafeNetworkGuard.cookieUrlsForProvider(provider)
+        val providerOrigins = SafeNetworkGuard.webOriginsForProvider(provider)
         activity?.runOnUiThread {
             runCatching {
                 val cm = CookieManager.getInstance()
-                cm.removeAllCookies(null)
+                for (u in providerCookieUrls) {
+                    val existing = cm.getCookie(u) ?: continue
+                    val host = u.toHttpUrlOrNull()?.host ?: continue
+                    for (pair in existing.split(';')) {
+                        val eq = pair.indexOf('=')
+                        val name = (if (eq > 0) pair.substring(0, eq) else pair).trim()
+                        if (name.isEmpty()) continue
+                        cm.setCookie(u, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/")
+                        cm.setCookie(u, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=$host; Path=/")
+                        val parts = host.split('.')
+                        if (parts.size >= 2) {
+                            val rootDomain = "." + parts.takeLast(2).joinToString(".")
+                            cm.setCookie(u, "$name=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=$rootDomain; Path=/")
+                        }
+                    }
+                }
                 cm.flush()
             }
             runCatching {
-                WebStorage.getInstance().deleteAllData()
+                val ws = WebStorage.getInstance()
+                for (origin in providerOrigins) {
+                    ws.deleteOrigin(origin)
+                }
             }
         }
         call.resolve(JSObject().put("cleared", true))
     }
 
     override fun handleOnDestroy() {
-        activity?.runOnUiThread { activeAuthDialog?.dismissIfShowing() }
+        val dlg = activeAuthDialog
         activeAuthDialog = null
+        if (dlg != null) {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                runCatching { dlg.dismissIfShowing() }
+            } else {
+                activity?.runOnUiThread { runCatching { dlg.dismissIfShowing() } }
+            }
+        }
         if (audioProxyStarted) {
             runCatching { audioProxyServer.stop() }
             audioProxyStarted = false

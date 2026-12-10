@@ -64,7 +64,11 @@ class AuruneMediaPlugin : Plugin() {
             putExtra("positionMs", (call.getDouble("positionMs") ?: 0.0).toLong())
             putExtra("durationMs", (call.getDouble("durationMs") ?: 0.0).toLong())
         }
-        ContextCompat.startForegroundService(context, intent)
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }.onFailure {
+            runCatching { context.startService(intent) }
+        }
     }
 
     @PluginMethod
@@ -81,10 +85,8 @@ class AuruneMediaPlugin : Plugin() {
 
     @PluginMethod
     fun stopForegroundPlayback(call: PluginCall) {
-        val intent = Intent(context, MediaPlaybackService::class.java).apply {
-            action = MediaPlaybackService.ACTION_STOP
-        }
-        context.startService(intent)
+        val intent = Intent(context, MediaPlaybackService::class.java)
+        runCatching { context.stopService(intent) }
         call.resolve(JSObject().put("ok", true))
     }
 }

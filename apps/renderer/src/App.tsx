@@ -16,6 +16,7 @@ import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { StagePage } from './pages/StagePage';
 import { PlayerBar } from './components/PlayerBar';
+import { HeaderQuickSearch } from './components/HeaderQuickSearch';
 import { ScenePanel } from './components/ScenePanel';
 import { MeCenterDrawer } from './components/MeCenterDrawer';
 import { QueueDrawer } from './components/QueueDrawer';
@@ -40,7 +41,10 @@ import {
   hasAndroidPrivacyConsent,
 } from './components/AndroidPrivacyConsentModal';
 import { getModRuntime, useModRuntimeSnapshot } from './mods/modRuntimeBridge';
+import { ModPermissionConfirmModal } from './mods/ModPermissionConfirmModal';
 import { ModSlotHost } from './mods/ModSlotHost';
+import { getAudioCraftEngine } from './audio/AudioCraftEngine';
+import { beatClockPublisher, playbackClock } from './audio/playbackClock';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
@@ -128,16 +132,56 @@ export const App: React.FC = () => {
   );
   const meloMods = usePlayerStore((s) => s.meloMods);
   const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
+  const pendingModInspect = usePlayerStore((s) => s.pendingModInspect);
+  const setPendingModInspect = usePlayerStore((s) => s.setPendingModInspect);
+  const inspectAndPromptModFile = usePlayerStore((s) => s.inspectAndPromptModFile);
+  const refreshMeloMods = usePlayerStore((s) => s.refreshMeloMods);
+  const pushToast = usePlayerStore((s) => s.pushToast);
   const playingForMods = usePlayerStore((s) => s.playing);
   const modCurrentTrack = usePlayerStore((s) => s.currentTrack);
   const modSnapshot = useModRuntimeSnapshot();
   const [modNavModalOpen, setModNavModalOpen] = useState(false);
   const [activeModNavId, setActiveModNavId] = useState<string>('');
+  const [modInstalling, setModInstalling] = useState(false);
+  const modNavModalOpenRef = useRef(false);
+  modNavModalOpenRef.current = modNavModalOpen;
   const appliedModCssKeysRef = useRef<string[]>([]);
 
   useEffect(() => {
-    void getModRuntime().syncMods(meloMods, meloModSafeMode);
+    void getModRuntime()
+      .syncMods(meloMods, meloModSafeMode)
+      .then(async () => {
+        const statuses = await window.meloharbor?.meloModGetBridgeStatuses?.().catch(() => []);
+        if (Array.isArray(statuses)) {
+          for (const st of statuses) {
+            getModRuntime().pushCompanionStatus(st);
+          }
+        }
+      });
   }, [meloMods, meloModSafeMode]);
+
+  useEffect(() => {
+    const unsub = window.meloharbor?.onMeloModOpenFile?.((filePath) => {
+      if (filePath) void inspectAndPromptModFile(filePath);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [inspectAndPromptModFile]);
+
+  useEffect(() => {
+    const onOpenModNav = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ modId?: string }>).detail;
+      if (detail?.modId) {
+        setActiveModNavId(detail.modId);
+      }
+      setModNavModalOpen(true);
+    };
+    window.addEventListener('aurune:open-mod-nav', onOpenModNav);
+    return () => {
+      window.removeEventListener('aurune:open-mod-nav', onOpenModNav);
+    };
+  }, []);
 
   useEffect(() => {
     if (modNavModalOpen && modSnapshot.navPages.length === 0) {
@@ -156,6 +200,7 @@ export const App: React.FC = () => {
             album: modCurrentTrack.album,
             source: modCurrentTrack.source,
             durationMs: modCurrentTrack.durationMs,
+            audioSpec: modCurrentTrack.audioSpec,
           }
         : null
     );
@@ -167,6 +212,42 @@ export const App: React.FC = () => {
       trackId: modCurrentTrack?.trackId ?? null,
     });
   }, [playingForMods, modCurrentTrack?.trackId]);
+
+  // Conditional ~15Hz audio:telemetry broadcast — zero overhead unless a running stage.canvas Mod exists
+  const hasStageCanvasMod =
+    !modSnapshot.safeMode &&
+    ((modSnapshot.slots['stage.canvas']?.length ?? 0) > 0 ||
+      meloMods.some(
+        (m) => m.enabled && m.manifest.slots?.some((s) => s.slot === 'stage.canvas')
+      ));
+  useEffect(() => {
+    if (!playingForMods || !hasStageCanvasMod) return;
+    const runtime = getModRuntime();
+    if (!runtime.hasActiveStageCanvasMod()) return;
+    const timer = window.setInterval(() => {
+      if (!runtime.hasActiveStageCanvasMod()) return;
+      const engine = getAudioCraftEngine();
+      const m = engine?.sampleRealtimeMetrics();
+      const beatSample = beatClockPublisher.sample();
+      const timeSec = playbackClock.getAudibleTimeSec();
+      const bass = m ? m.bass : 0;
+      const mid = m ? m.mid : 0;
+      const high = m ? m.treble : 0;
+      const rms = m ? m.energy : 0;
+      const beat = beatSample.active ? beatSample.beatPulse : Math.min(1, bass * 1.1);
+      runtime.broadcastEvent('audio:telemetry', {
+        bass: Number(bass.toFixed(4)),
+        mid: Number(mid.toFixed(4)),
+        high: Number(high.toFixed(4)),
+        rms: Number(rms.toFixed(4)),
+        beat: Number(beat.toFixed(4)),
+        timeSec: Number(timeSec.toFixed(3)),
+      });
+    }, 66);
+    return () => {
+      window.clearInterval(timer);
+    };
+  }, [playingForMods, hasStageCanvasMod]);
   const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
   const [pwaUpdateReady, setPwaUpdateReady] = useState(() => hasPwaUpdateReady());
 
@@ -287,6 +368,27 @@ export const App: React.FC = () => {
     void bootstrap();
   }, [bootstrap]);
 
+  // Subscribe to Mod companion bridge lifecycle events (auto-start / auto-stop / pip install / error)
+  // and surface immediate in-app toast popups + refresh Mod runtime status pills.
+  useEffect(() => {
+    const unsub = window.meloharbor?.onMeloModBridgeStatus?.((status) => {
+      getModRuntime().pushCompanionStatus(status);
+      const tone =
+        status.state === 'running'
+          ? 'success'
+          : status.state === 'error'
+            ? 'warn'
+            : 'info';
+      usePlayerStore.getState().pushToast(status.message, tone);
+      if (status.state === 'running' || status.state === 'stopped') {
+        void usePlayerStore.getState().refreshMeloMods();
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, []);
+
   // Shared-Element Morph Pill measurement for top navigation (Home / Library / 3D Stage)
   useEffect(() => {
     const updatePill = () => {
@@ -367,27 +469,52 @@ export const App: React.FC = () => {
       __auruneHandleAndroidBack?: () => boolean;
       __auruneHandleAndroidForward?: () => boolean;
       __auruneCloseQrModal?: () => boolean;
+      __auruneCloseQuickSearch?: () => boolean;
+      __auruneCloseWeatherPopover?: () => boolean;
+      __auruneCloseStagePopovers?: () => boolean;
+      __auruneCloseLibraryOverlay?: () => boolean;
+      __auruneCloseAvatarCrop?: () => boolean;
+      __auruneCloseStageDock?: () => boolean;
+      __auruneClosePlayerBarPopover?: () => boolean;
     };
     win.__auruneHandleAndroidBack = () => {
-      if (win.__auruneCloseQrModal?.()) return true;
+      // Mandatory first-launch privacy consent modal (z-index 9999): consume Back strictly
+      if (document.querySelector('[data-testid="android-privacy-consent-modal"]')) return true;
       const st = usePlayerStore.getState();
+      // Mandatory force-update modal: consume Back without dismissing or falling through
+      if (st.updateModalOpen) {
+        if (!st.updaterState?.availableRelease?.forceUpdate) {
+          st.setUpdateModalOpen(false);
+        }
+        return true;
+      }
+      if (win.__auruneCloseQrModal?.()) return true;
+      if (win.__auruneCloseQuickSearch?.()) return true;
+      if (win.__auruneCloseWeatherPopover?.()) return true;
+      if (win.__auruneCloseStagePopovers?.()) return true;
+      if (win.__auruneCloseLibraryOverlay?.()) return true;
+      if (win.__auruneCloseAvatarCrop?.()) return true;
+      if (win.__auruneClosePlayerBarPopover?.()) return true;
+      if (st.pendingModInspect) { st.setPendingModInspect(null); return true; }
+      if (modNavModalOpenRef.current) { setModNavModalOpen(false); return true; }
       if (st.vipTrialPrompt?.open) { st.closeVipTrialPrompt(); return true; }
-      if (st.updateModalOpen && !st.updaterState?.availableRelease?.forceUpdate) { st.setUpdateModalOpen(false); return true; }
       if (st.commandBarOpen) { st.setCommandBarOpen(false); return true; }
       if (st.lyricPosterOpen) { st.setLyricPosterOpen(false); return true; }
       if (st.stageWorkbenchOpen) { st.setStageWorkbenchOpen(false); return true; }
       if (st.songNotesModalOpen) { st.closeSongNotesModal(); return true; }
       if (st.wrappedModalOpen) { st.setWrappedModalOpen(false); return true; }
       if (st.batchEnrichModalOpen) { st.setBatchEnrichModalOpen(false); return true; }
+      // Respect visual z-index stack: AcousticLab(98) > ScenePanel(95) > Drawers/Popovers(90) > StageDock/Dir(72) > MePanel(66)
+      if (st.acousticLabOpen) { st.setAcousticLabOpen(false); return true; }
       if (st.scenePanelOpen) { st.setScenePanelOpen(false); return true; }
-      if (st.mePanelOpen) { st.setMePanelOpen(false); return true; }
       if (st.queueOpen) { st.setQueueOpen(false); return true; }
       if (st.aiDrawerOpen) { st.setAiDrawerOpen(false); return true; }
-      if (st.stageDirectoryOpen) { st.setStageDirectoryOpen(false); return true; }
       if (st.stemPopoverOpen) { st.setStemPopoverOpen(false); return true; }
       if (st.soundscapePopoverOpen) { st.setSoundscapePopoverOpen(false); return true; }
-      if (st.acousticLabOpen) { st.setAcousticLabOpen(false); return true; }
       if (st.immersivePopoverOpen) { st.setImmersivePopoverOpen(false); return true; }
+      if (win.__auruneCloseStageDock?.()) return true;
+      if (st.stageDirectoryOpen) { st.setStageDirectoryOpen(false); return true; }
+      if (st.mePanelOpen) { st.setMePanelOpen(false); return true; }
       if (st.page !== 'home') {
         lastHomeBackAtRef.current = 0;
         st.navigate('home');
@@ -840,7 +967,9 @@ export const App: React.FC = () => {
         }
         if (e.key.toLowerCase() === 'w') {
           e.preventDefault();
-          if (commandBarOpen) setCommandBarOpen(false);
+          if (pendingModInspect) setPendingModInspect(null);
+          else if (modNavModalOpen) setModNavModalOpen(false);
+          else if (commandBarOpen) setCommandBarOpen(false);
           else if (acousticLabOpen) setAcousticLabOpen(false);
           else if (vipTrialPromptOpen) closeVipTrialPrompt();
           else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
@@ -890,8 +1019,21 @@ export const App: React.FC = () => {
       }
 
       if (e.key === 'Escape') {
+        if (
+          target?.closest?.('[data-testid="header-quick-search"]') ||
+          (document.activeElement as HTMLElement | null)?.closest?.('[data-testid="header-quick-search"]')
+        ) {
+          return;
+        }
+        if (inTextEditable) {
+          e.preventDefault();
+          (document.activeElement as HTMLElement | null)?.blur?.();
+          return;
+        }
         e.preventDefault();
-        if (commandBarOpen) setCommandBarOpen(false);
+        if (pendingModInspect) setPendingModInspect(null);
+        else if (modNavModalOpen) setModNavModalOpen(false);
+        else if (commandBarOpen) setCommandBarOpen(false);
         else if (acousticLabOpen) setAcousticLabOpen(false);
         else if (vipTrialPromptOpen) closeVipTrialPrompt();
         else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
@@ -918,6 +1060,8 @@ export const App: React.FC = () => {
       const inArrowControl =
         isArrowNavControl(target) || isArrowNavControl(document.activeElement);
       const anyOverlayOpen =
+        Boolean(pendingModInspect) ||
+        modNavModalOpen ||
         commandBarOpen ||
         acousticLabOpen ||
         scenePanelOpen ||
@@ -1006,6 +1150,9 @@ export const App: React.FC = () => {
     };
   }, [
     commandBarOpen,
+    modNavModalOpen,
+    pendingModInspect,
+    setPendingModInspect,
     acousticLabOpen,
     updateModalOpen,
     updaterState,
@@ -1052,11 +1199,23 @@ export const App: React.FC = () => {
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     const files = Array.from(e.dataTransfer.files);
-    const paths = files
-      .map((f) => window.meloharbor.getPathForDroppedFile?.(f) || (f as File & { path?: string }).path || '')
-      .filter((p): p is string => Boolean(p));
-    if (paths.length > 0) {
-      void importDroppedPaths(paths);
+    const modPaths: string[] = [];
+    const audioPaths: string[] = [];
+    for (const f of files) {
+      const p = window.meloharbor.getPathForDroppedFile?.(f) || (f as File & { path?: string }).path || '';
+      if (!p) continue;
+      const lower = (f.name || p).toLowerCase();
+      if (lower.endsWith('.aurunemod') || lower.endsWith('.melomod.json')) {
+        modPaths.push(p);
+      } else {
+        audioPaths.push(p);
+      }
+    }
+    if (modPaths.length > 0) {
+      void inspectAndPromptModFile(modPaths[0]);
+    }
+    if (audioPaths.length > 0) {
+      void importDroppedPaths(audioPaths);
     }
   };
 
@@ -1074,7 +1233,7 @@ export const App: React.FC = () => {
       style={{
         position: 'relative',
         width: '100vw',
-        height: '100vh',
+        height: '100dvh',
         overflow: 'hidden',
         cursor: page === 'stage' && !effectiveChromeVisible ? 'none' : 'default',
       }}
@@ -1134,6 +1293,8 @@ export const App: React.FC = () => {
             if (e.pointerType === 'mouse') hoverHoldRef.current = false;
           }}
           style={{
+            position: 'relative',
+            zIndex: 70,
             display: wallpaperActive ? 'none' : 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
@@ -1252,6 +1413,8 @@ export const App: React.FC = () => {
                 3D 舞台
               </button>
             </div>
+
+            <HeaderQuickSearch />
           </div>
 
           <div className="app-no-drag mh-header-right" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1707,8 +1870,8 @@ export const App: React.FC = () => {
       {/* Aurune Acoustic Engine v2 (AAE-2) Mastering Lab Modal */}
       <AcousticLabModal />
 
-      {/* Mod Framework v2 Floating Nav Page Launcher & Multi-Tab Modal (zero footprint unless a nav.page Mod is enabled) */}
-      {!wallpaperActive && modSnapshot.navPages.length > 0 && !modNavModalOpen && (
+      {/* Mod Framework v2.1 Floating Nav Page Launcher & Multi-Tab Modal (synced with 3D Stage auto-hide chrome) */}
+      {!wallpaperActive && effectiveChromeVisible && modSnapshot.navPages.length > 0 && !modNavModalOpen && (
         <button
           type="button"
           data-testid="mod-nav-page-launcher"
@@ -1731,6 +1894,31 @@ export const App: React.FC = () => {
               : modSnapshot.navPages[0]?.title || 'Mod 扩展'}
           </span>
         </button>
+      )}
+      {pendingModInspect && (
+        <ModPermissionConfirmModal
+          inspected={pendingModInspect}
+          existingMod={
+            meloMods.find((m) => m.id === pendingModInspect.manifest?.id) ?? null
+          }
+          installing={modInstalling}
+          onCancel={() => setPendingModInspect(null)}
+          onConfirm={async () => {
+            setModInstalling(true);
+            try {
+              const res = await window.meloharbor.meloModImport(pendingModInspect.filePath);
+              if (res.ok && res.mod) {
+                await refreshMeloMods();
+                pushToast(`已授权并安全安装 Mod「${res.mod.manifest.name}」`, 'success');
+                setPendingModInspect(null);
+              } else if (res.error) {
+                pushToast(res.error, 'warn');
+              }
+            } finally {
+              setModInstalling(false);
+            }
+          }}
+        />
       )}
       {modNavModalOpen && modSnapshot.navPages.length > 0 && (() => {
         const selectedNav =

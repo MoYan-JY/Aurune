@@ -4,7 +4,7 @@ import {
   ANDROID_APP_SEMVER,
   ANDROID_APP_VERSION,
   decodeKugouKrcBytes,
-  isAllowedModNetworkUrl,
+  isAllowedModFetchUrl,
   type DesktopLyricBroadcast,
   type HostCapabilities,
   type InstallFlavor,
@@ -34,7 +34,7 @@ import {
   type ProviderQrSession,
   type QrAuthProviderId,
 } from '@meloharbor/providers';
-import { WebBridge, type CreateWebBridgeOptions } from '@meloharbor/web-bridge';
+import { fetchWebWeather, WebBridge, type CreateWebBridgeOptions } from '@meloharbor/web-bridge';
 import {
   resolveNativePlugins,
   type AuruneNativePluginsBundle,
@@ -397,13 +397,14 @@ export class AndroidBridge extends WebBridge {
     const effectiveTier = this.governor.computeEffectiveTier();
     return {
       ...base,
+      userDataDir: 'indexeddb://aurune-android-db',
       appVersion: this.androidDisplayVersion || ANDROID_APP_VERSION,
       platform: 'android',
       capabilities: this.webGetCapabilities(),
       gpuInfo: {
         adapter: 'Android WebGL2 Mobile GPU',
         isDiscrete: false,
-        recommendedTier: (effectiveTier === 'ultra' ? 'ultra' : 'balanced') as 'ultra' | 'balanced',
+        recommendedTier: effectiveTier,
       },
     };
   }
@@ -438,11 +439,24 @@ export class AndroidBridge extends WebBridge {
     this.lastSmtcPosSec = posSec;
     this.lastSmtcSentAt = now;
 
+    let resolvedCoverForSmtc = payload.coverPath;
+    if (
+      resolvedCoverForSmtc &&
+      /^https?:\/\//i.test(resolvedCoverForSmtc) &&
+      !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/)/i.test(resolvedCoverForSmtc) &&
+      this.audioProxyConfig
+    ) {
+      const safeCoverUrl = resolvedCoverForSmtc.replace(/^http:\/\//i, 'https://');
+      resolvedCoverForSmtc = `${this.audioProxyConfig.baseUrl}/proxy-image?token=${encodeURIComponent(this.audioProxyConfig.token)}&url=${encodeURIComponent(safeCoverUrl)}`;
+    } else if (resolvedCoverForSmtc && /^(?:web-demo|web-blob|blob):/i.test(resolvedCoverForSmtc)) {
+      resolvedCoverForSmtc = null;
+    }
+
     const meta = {
       title: payload.title,
       artist: payload.artist,
       album: payload.album,
-      coverUrl: payload.coverPath,
+      coverUrl: resolvedCoverForSmtc,
       playing: payload.playing,
       positionMs: Math.round(posSec * 1000),
       durationMs: Math.round(durSec * 1000),
@@ -483,7 +497,10 @@ export class AndroidBridge extends WebBridge {
       trackId: `android_ms_${nt.mediaStoreId}`,
       source: 'local',
       nativeId: nt.mediaStoreId,
-      filePath: nt.streamUrl || nt.contentUri,
+      // Persist durable contentUri for SAF tracks so playback survives app restarts (ephemeral streamUrl ports change!)
+      filePath: nt.mediaStoreId.startsWith('saf_')
+        ? (nt.contentUri || nt.streamUrl)
+        : (nt.streamUrl || nt.contentUri),
       contentFingerprint: `ms_${nt.mediaStoreId}_${nt.sizeBytes}`,
       dedupeKey: buildDedupeKey(cleanTitle, cleanArtist || '未知歌手', nt.durationMs),
       title: cleanTitle,
@@ -663,7 +680,8 @@ export class AndroidBridge extends WebBridge {
         const remoteCover = await this.providerGateway.findCoverUrlForTrack(track);
         if (remoteCover) {
           const updated: Track = { ...track, coverCacheKey: remoteCover };
-          await this.db.upsertTrack(updated);
+          const existingInLib = (track as Track & { inLibrary?: boolean }).inLibrary;
+          await this.db.upsertTrack(updated, existingInLib === false ? { inLibrary: false } : undefined);
           return updated;
         }
       } catch {
@@ -721,8 +739,16 @@ export class AndroidBridge extends WebBridge {
         if (cached) return cached;
         try {
           const mediaStoreId = loopbackStreamMatch?.[1] ? decodeURIComponent(loopbackStreamMatch[1]) : undefined;
+          let resolvedContentUri: string | undefined = isContentUri ? raw : undefined;
+          if (!resolvedContentUri && mediaStoreId && !/^\d+$/.test(mediaStoreId)) {
+            const storedTrack = this.db.getTrackByIdSync(`android_ms_${mediaStoreId}`);
+            const metaUri = (storedTrack?.providerMeta as { contentUri?: string } | undefined)?.contentUri;
+            if (typeof metaUri === 'string' && metaUri.startsWith('content://')) {
+              resolvedContentUri = metaUri;
+            }
+          }
           const resolved = await resolveFn(
-            isContentUri ? { contentUri: raw } : { mediaStoreId }
+            resolvedContentUri ? { contentUri: resolvedContentUri, mediaStoreId } : { mediaStoreId }
           );
           if (resolved && resolved.ok !== false && resolved.streamUrl) {
             this.resolvedLocalStreamCache.set(raw, resolved.streamUrl);
@@ -732,6 +758,18 @@ export class AndroidBridge extends WebBridge {
           // Fall through cleanly
         }
       }
+    }
+
+    if (raw.startsWith('aurune-audio-proxy:')) {
+      const inner = raw.slice('aurune-audio-proxy:'.length).trim();
+      if (/^https?:\/\//i.test(inner) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/)/i.test(inner)) {
+        const safeAudioUrl = inner.replace(/^http:\/\//i, 'https://');
+        const proxyCfg = await this.ensureAudioProxyConfig();
+        if (proxyCfg) {
+          return `${proxyCfg.baseUrl}/proxy-audio?token=${encodeURIComponent(proxyCfg.token)}&url=${encodeURIComponent(safeAudioUrl)}`;
+        }
+      }
+      return inner;
     }
 
     if (
@@ -833,10 +871,10 @@ export class AndroidBridge extends WebBridge {
       return super.providerSearch(query, providers);
     }
     await this.ensureReady();
-    const targets =
-      providers && providers.length > 0
-        ? providers.filter((p) => p !== 'navidrome')
-        : (['netease', 'kugou', 'qq', 'qishui'] as ProviderId[]);
+    const targets = Array.isArray(providers)
+      ? providers.filter((p) => p !== 'navidrome')
+      : (['netease', 'kugou', 'qq', 'qishui'] as ProviderId[]);
+    if (targets.length === 0) return [];
     const results = await this.providerGateway.search(query, targets, 'explicit');
     await this.providerStore.flush();
     return results;
@@ -1214,6 +1252,7 @@ export class AndroidBridge extends WebBridge {
   }
 
   public override async getLocalWeather(customCity?: string, forceRefresh?: boolean): Promise<LocalWeatherInfo | null> {
+    await this.ensureReady();
     const targetCity = (customCity ?? '').trim();
     if (!targetCity) {
       const currentSettings = await this.getSettings();
@@ -1221,23 +1260,38 @@ export class AndroidBridge extends WebBridge {
         return null;
       }
     }
-    if (this.plugins.AuruneNetVault && !targetCity) {
-      try {
-        const ipRes = await this.plugins.AuruneNetVault.nativeFetch({
-          url: 'https://ipwho.is/',
-          method: 'GET',
-          timeoutMs: 3500,
-        });
-        if (ipRes.ok) {
-          const ipData = JSON.parse(ipRes.bodyText) as { success?: boolean; city?: string; region?: string };
-          const city = (ipData.success !== false ? (ipData.city || ipData.region || '') : '').trim();
-          if (city) {
-            return super.getLocalWeather(city, forceRefresh);
+    const netVault = this.plugins.AuruneNetVault;
+    if (netVault) {
+      const nativeFetchJson = async <T>(url: string, timeoutMs = 5500): Promise<T | null> => {
+        try {
+          const res = await netVault.nativeFetch({ url, method: 'GET', timeoutMs });
+          if (res.ok && res.bodyText) {
+            return JSON.parse(res.bodyText) as T;
           }
+        } catch {
+          // fall back to WebView fetch below
         }
-      } catch {
-        // fallback to WebBridge weather
-      }
+        try {
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+          try {
+            const r = await fetch(url, { signal: ctrl.signal });
+            if (!r.ok) return null;
+            return (await r.json()) as T;
+          } finally {
+            clearTimeout(timer);
+          }
+        } catch {
+          return null;
+        }
+      };
+
+      const weather = await fetchWebWeather({
+        customCity: targetCity || undefined,
+        forceRefresh,
+        customFetchJson: nativeFetchJson,
+      });
+      if (weather) return weather;
     }
     return super.getLocalWeather(targetCity || undefined, forceRefresh);
   }
@@ -1334,6 +1388,9 @@ export class AndroidBridge extends WebBridge {
     const res = await this.plugins.AuruneUpdater.checkUpdate(
       customUrls && customUrls.length > 0 ? { manifestUrls: customUrls } : undefined
     );
+    if (res.flavor === 'store' || res.flavor === 'direct') {
+      this.androidFlavor = res.flavor;
+    }
     const now = new Date().toISOString();
     if (res.status === 'available' && res.availableVersion) {
       const apkUrls =
@@ -1440,6 +1497,58 @@ export class AndroidBridge extends WebBridge {
     const finalSnap = this.latestAndroidUpdate!;
     this.emit('updater:state', finalSnap);
     return finalSnap;
+  }
+
+  public override async updaterSkipVersion(version: string | null): Promise<UpdateStateSnapshot> {
+    const trimmed = String(version || '').trim();
+    if (typeof localStorage !== 'undefined') {
+      try {
+        if (trimmed) {
+          localStorage.setItem('aurune_android_skipped_version', trimmed);
+        } else {
+          localStorage.removeItem('aurune_android_skipped_version');
+        }
+      } catch {
+        // ignore storage quota errors
+      }
+    }
+    this.pendingAndroidUpdateMeta = null;
+    const skippedSnap: UpdateStateSnapshot = {
+      ...this.buildDefaultAndroidUpdateState(),
+      status: 'up_to_date',
+      availableRelease: null,
+      selectedArtifact: null,
+      updateMode: undefined,
+      deltaSummary: null,
+      downloadedFilePath: null,
+      progress: null,
+      error: null,
+    };
+    this.latestAndroidUpdate = skippedSnap;
+    this.emit('updater:state', skippedSnap);
+    return skippedSnap;
+  }
+
+  public override async openExternalUrl(url: string): Promise<void> {
+    const clean = String(url || '').trim();
+    if (!/^https:\/\//i.test(clean)) return;
+    if (typeof this.plugins.AuruneSystem?.openExternalUrl === 'function') {
+      try {
+        const res = await this.plugins.AuruneSystem.openExternalUrl({ url: clean });
+        if (res?.ok) return;
+      } catch {
+        // fallback below
+      }
+    }
+    if (typeof this.plugins.AuruneUpdater?.openStorePage === 'function') {
+      try {
+        const res = await this.plugins.AuruneUpdater.openStorePage({ url: clean });
+        if (res?.ok) return;
+      } catch {
+        // fallback below
+      }
+    }
+    await super.openExternalUrl(clean);
   }
 
   public override async updaterCancelDownload(): Promise<UpdateStateSnapshot> {
@@ -1705,37 +1814,101 @@ export class AndroidBridge extends WebBridge {
     const mod = mods.find((m) => m.id === modId && m.enabled);
     if (!mod) return { ok: false, status: 403, bodyText: '', error: 'Mod 不存在或未启用' };
     const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
-    if (!perms.includes('net:https')) {
-      return { ok: false, status: 403, bodyText: '', error: '该 Mod 未获批 net:https 权限' };
-    }
-    const urlCheck = isAllowedModNetworkUrl(String(req?.url || ''), mod.manifest.networkDomains);
+    const urlCheck = isAllowedModFetchUrl(
+      String(req?.url || ''),
+      perms,
+      mod.manifest.networkDomains,
+      mod.manifest.localBridgePorts
+    );
     if (!urlCheck.allowed || !urlCheck.normalizedUrl) {
-      return { ok: false, status: 403, bodyText: '', error: urlCheck.reason || '域名不在白名单内' };
+      return { ok: false, status: 403, bodyText: '', error: urlCheck.reason || '权限或白名单拒绝' };
     }
-    const method = req?.method === 'POST' || req?.method === 'HEAD' ? req.method : 'GET';
+    const rawMethod = String(req?.method || 'GET').toUpperCase();
+    const method: NonNullable<ModNetFetchRequest['method']> =
+      rawMethod === 'POST' || rawMethod === 'PUT' || rawMethod === 'DELETE' || rawMethod === 'HEAD'
+        ? rawMethod
+        : 'GET';
     const safeHeaders: Record<string, string> = { Accept: 'application/json, text/plain, */*' };
     if (req?.headers && typeof req.headers === 'object') {
       for (const [k, v] of Object.entries(req.headers)) {
         const lk = k.toLowerCase();
-        if (lk === 'cookie' || lk === 'authorization' || lk === 'host' || lk === 'origin' || lk === 'referer') {
+        if (lk === 'cookie' || lk === 'host' || lk === 'origin' || lk === 'referer') {
           continue;
         }
-        safeHeaders[k] = String(v ?? '').slice(0, 300);
+        const maxValLen = lk === 'authorization' ? 1024 : 300;
+        safeHeaders[k] = String(v ?? '').slice(0, maxValLen);
       }
     }
     try {
-      const res = await this.plugins.AuruneNetVault.nativeFetch({
-        url: urlCheck.normalizedUrl,
-        method,
-        headers: safeHeaders,
-        body: method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined,
-        timeoutMs: Math.min(10000, Math.max(1000, Number(req?.timeoutMs) || 6000)),
-      });
-      return {
-        ok: Boolean(res.ok),
-        status: Number(res.status || 0),
-        bodyText: String(res.bodyText || '').slice(0, 512 * 1024),
-      };
+      let currentUrl = urlCheck.normalizedUrl;
+      let currentMethod = method;
+      let currentHeaders: Record<string, string> = { ...safeHeaders };
+      let currentBody =
+        (method === 'POST' || method === 'PUT' || method === 'DELETE') && typeof req?.body === 'string'
+          ? req.body.slice(0, 64 * 1024)
+          : undefined;
+      const timeoutMs = Math.min(25000, Math.max(1000, Number(req?.timeoutMs) || 8000));
+
+      for (let hop = 0; hop <= 5; hop += 1) {
+        const res = await this.plugins.AuruneNetVault.nativeFetch({
+          url: currentUrl,
+          method: currentMethod,
+          headers: currentHeaders,
+          body: currentBody,
+          timeoutMs,
+          followRedirects: false,
+          maxBodyBytes: 512 * 1024,
+        });
+        const status = Number(res.status || 0);
+        const loc = res.headers?.location || res.headers?.Location;
+        if (status >= 300 && status < 400 && loc) {
+          if (hop >= 5) {
+            return { ok: false, status, bodyText: '', error: '重定向次数超过上限' };
+          }
+          let nextUrlStr: string;
+          try {
+            nextUrlStr = new URL(loc, currentUrl).toString();
+          } catch {
+            return { ok: false, status: 403, bodyText: '', error: '非法重定向目标地址' };
+          }
+          const hopCheck = isAllowedModFetchUrl(
+            nextUrlStr,
+            perms,
+            mod.manifest.networkDomains,
+            mod.manifest.localBridgePorts
+          );
+          if (!hopCheck.allowed || !hopCheck.normalizedUrl) {
+            return {
+              ok: false,
+              status: 403,
+              bodyText: '',
+              error: hopCheck.reason || '安全策略拦截：重定向目标未在白名单内',
+            };
+          }
+          const prevOrigin = new URL(currentUrl).origin;
+          const nextOrigin = new URL(hopCheck.normalizedUrl).origin;
+          if (prevOrigin !== nextOrigin) {
+            const stripped: Record<string, string> = {};
+            for (const [k, v] of Object.entries(currentHeaders)) {
+              if (k.toLowerCase() !== 'authorization') stripped[k] = v;
+            }
+            currentHeaders = stripped;
+          }
+          if (status === 303 || ((status === 301 || status === 302) && currentMethod === 'POST')) {
+            currentMethod = 'GET';
+            currentBody = undefined;
+          }
+          currentUrl = hopCheck.normalizedUrl;
+          continue;
+        }
+        return {
+          ok: Boolean(res.ok),
+          status,
+          contentType: res.headers?.['content-type'] || undefined,
+          bodyText: String(res.bodyText || '').slice(0, 512 * 1024),
+        };
+      }
+      return { ok: false, status: 0, bodyText: '', error: '重定向次数超过上限' };
     } catch (err) {
       return { ok: false, status: 0, bodyText: '', error: err instanceof Error ? err.message : String(err) };
     }

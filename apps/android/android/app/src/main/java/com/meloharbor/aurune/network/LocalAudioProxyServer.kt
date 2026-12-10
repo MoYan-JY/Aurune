@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -21,36 +22,40 @@ import java.util.concurrent.TimeUnit
 /**
  * Capability-Token Protected Loopback (127.0.0.1) OkHttp Streaming Proxy (Audio Range-206 + Disk-Cached Covers):
  * - Binds strictly to 127.0.0.1 on an ephemeral port (zero LAN exposure).
- * - Requires random 256-bit per-session capability token (?token= or X-Aurune-Token).
- * - `/proxy-audio`: Eliminates Android WebView `Origin: https://localhost` / `Referer: https://localhost/` hotlink 403s
- *   and streams directly in 32KB chunks with 1:1 HTTP 206 Range forwarding & `Access-Control-Allow-Origin: *`.
- * - `/proxy-image`: 48MB disk-cached zero-CORS binary cover proxy so 1,100+ album/poster wall covers AND
- *   3D Stage WebGL2 textures render at 60fps with zero Base64 overhead and zero blob revocation!
+ * - Requires random 256-bit per-session capability token (?token= or X-Aurune-Token), checked in constant time.
+ * - Uses `SafeNetworkGuard.PUBLIC_ONLY_DNS` + manual redirect validation (anti-SSRF / anti-DNS-rebinding).
+ * - Restricts CORS strictly to Capacitor origin `https://localhost`.
  */
 class LocalAudioProxyServer(private val cacheDir: File? = null) {
 
     val sessionToken: String = generateToken()
-    private val executor = Executors.newCachedThreadPool()
+    private val executor = Executors.newFixedThreadPool(16)
     private var serverSocket: ServerSocket? = null
+    @Volatile
+    private var imageCache: Cache? = null
 
     private val streamClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
+            .dns(SafeNetworkGuard.PUBLIC_ONLY_DNS)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .build()
     }
 
     private val imageClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
+            .dns(SafeNetworkGuard.PUBLIC_ONLY_DNS)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(16, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .followRedirects(false)
+            .followSslRedirects(false)
         if (cacheDir != null) {
             runCatching {
-                builder.cache(Cache(File(cacheDir, "aurune_proxy_img_cache_v2"), 48L * 1024L * 1024L))
+                val c = Cache(File(cacheDir, "aurune_proxy_img_cache_v2"), 48L * 1024L * 1024L)
+                imageCache = c
+                builder.cache(c)
             }
         }
         builder.build()
@@ -67,22 +72,14 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
         private const val CHROME_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
         private const val QISHUI_UA = "LunaOpenSDK/1.0.10"
+        private const val ALLOWED_CORS_ORIGIN = "https://localhost"
+        private const val MAX_HEADERS = 64
+        private const val MAX_IMAGE_BYTES = 10L * 1024L * 1024L
 
         private fun generateToken(): String {
             val bytes = ByteArray(32)
             SecureRandom().nextBytes(bytes)
             return bytes.joinToString("") { "%02x".format(it) }
-        }
-
-        private fun isPrivateOrLoopbackHost(host: String): Boolean {
-            val h = host.lowercase().trim()
-            if (h == "localhost" || h == "127.0.0.1" || h == "::1" || h == "0.0.0.0") return true
-            if (h.startsWith("10.") || h.startsWith("192.168.") || h.startsWith("169.254.")) return true
-            if (h.startsWith("172.")) {
-                val second = h.removePrefix("172.").substringBefore('.').toIntOrNull()
-                if (second != null && second in 16..31) return true
-            }
-            return false
         }
     }
 
@@ -121,6 +118,10 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
                 val out = s.getOutputStream()
 
                 val requestLine = reader.readLine() ?: return
+                if (requestLine.length > 8192) {
+                    writeError(out, 414, "URI Too Long")
+                    return
+                }
                 val parts = requestLine.split(" ")
                 if (parts.size < 2) return
                 val method = parts[0].uppercase()
@@ -128,9 +129,14 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
 
                 var rangeHeader: String? = null
                 var headerToken: String? = null
+                var headerCount = 0
                 while (true) {
                     val line = reader.readLine() ?: break
                     if (line.isEmpty()) break
+                    if (++headerCount > MAX_HEADERS || line.length > 8192) {
+                        writeError(out, 431, "Request Header Fields Too Large")
+                        return
+                    }
                     val colon = line.indexOf(':')
                     if (colon > 0) {
                         val key = line.substring(0, colon).trim().lowercase()
@@ -143,7 +149,7 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
                 if (method == "OPTIONS") {
                     val preflight = StringBuilder()
                         .append("HTTP/1.1 204 No Content\r\n")
-                        .append("Access-Control-Allow-Origin: *\r\n")
+                        .append("Access-Control-Allow-Origin: ").append(ALLOWED_CORS_ORIGIN).append("\r\n")
                         .append("Access-Control-Allow-Methods: GET, HEAD, OPTIONS\r\n")
                         .append("Access-Control-Allow-Headers: Range, Content-Type, X-Aurune-Token\r\n")
                         .append("Access-Control-Max-Age: 86400\r\n")
@@ -163,7 +169,12 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
                 val query = if (qIdx >= 0) rawTarget.substring(qIdx + 1) else ""
                 val queryToken = parseQueryParam(query, "token")
 
-                if (queryToken != sessionToken && headerToken != sessionToken) {
+                val expectedBytes = sessionToken.toByteArray(Charsets.UTF_8)
+                val queryValid = queryToken != null &&
+                    MessageDigest.isEqual(queryToken.toByteArray(Charsets.UTF_8), expectedBytes)
+                val headerValid = headerToken != null &&
+                    MessageDigest.isEqual(headerToken.toByteArray(Charsets.UTF_8), expectedBytes)
+                if (!queryValid && !headerValid) {
                     writeError(out, 403, "Forbidden")
                     return
                 }
@@ -176,7 +187,7 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
                 val rawUrl = parseQueryParam(query, "url")?.trim().orEmpty()
                 val provider = parseQueryParam(query, "provider")?.trim()?.lowercase().orEmpty()
                 val parsed = rawUrl.toHttpUrlOrNull()
-                if (parsed == null || (parsed.scheme != "https" && parsed.scheme != "http") || isPrivateOrLoopbackHost(parsed.host)) {
+                if (parsed == null || !SafeNetworkGuard.isPublicHttpsOrHttpUrl(parsed, requireHttps = false)) {
                     writeError(out, 400, "Invalid Target URL")
                     return
                 }
@@ -219,48 +230,74 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
         if (ref != null) reqBuilder.header("Referer", ref)
         if (headOnly) reqBuilder.head() else reqBuilder.get()
 
+        var headersSent = false
         try {
-            var resp = imageClient.newCall(reqBuilder.build()).execute()
+            var resp = SafeNetworkGuard.executeWithSafeRedirects(
+                client = imageClient,
+                initialRequest = reqBuilder.build(),
+                maxRedirects = 5,
+                followRedirects = true,
+                stripCredentialsOnHostChange = true,
+                allowHttpsToHttpDowngrade = false
+            )
             if (resp.code == 403 && ref != null) {
                 resp.close()
-                resp = imageClient.newCall(reqBuilder.removeHeader("Referer").build()).execute()
+                resp = SafeNetworkGuard.executeWithSafeRedirects(
+                    client = imageClient,
+                    initialRequest = reqBuilder.removeHeader("Referer").build(),
+                    maxRedirects = 5,
+                    followRedirects = true,
+                    stripCredentialsOnHostChange = true,
+                    allowHttpsToHttpDowngrade = false
+                )
             }
             resp.use { r ->
                 if (!r.isSuccessful) {
                     writeError(out, r.code, "Image Upstream Error")
                     return
                 }
-                val rawCt = r.header("Content-Type")?.substringBefore(';')?.trim().orEmpty()
+                val contentLengthLong = r.header("Content-Length")?.trim()?.toLongOrNull()
+                if (contentLengthLong != null && contentLengthLong > MAX_IMAGE_BYTES) {
+                    writeError(out, 413, "Image Too Large")
+                    return
+                }
+                val rawCt = SafeNetworkGuard.sanitizeHeaderValue(r.header("Content-Type")?.substringBefore(';').orEmpty())
                 val contentType = if (rawCt.startsWith("image/")) rawCt else "image/jpeg"
-                val contentLength = r.header("Content-Length")
+                val statusMsg = SafeNetworkGuard.sanitizeHeaderValue(r.message.ifBlank { "OK" })
 
                 val sb = StringBuilder()
-                    .append("HTTP/1.1 200 OK\r\n")
+                    .append("HTTP/1.1 ").append(r.code).append(' ').append(statusMsg).append("\r\n")
                     .append("Content-Type: ").append(contentType).append("\r\n")
-                    .append("Access-Control-Allow-Origin: *\r\n")
+                    .append("Access-Control-Allow-Origin: ").append(ALLOWED_CORS_ORIGIN).append("\r\n")
                     .append("Cache-Control: public, max-age=86400\r\n")
                     .append("Connection: close\r\n")
-                if (!contentLength.isNullOrBlank()) {
-                    sb.append("Content-Length: ").append(contentLength).append("\r\n")
+                if (contentLengthLong != null && contentLengthLong >= 0) {
+                    sb.append("Content-Length: ").append(contentLengthLong).append("\r\n")
                 }
                 sb.append("\r\n")
                 out.write(sb.toString().toByteArray())
                 out.flush()
+                headersSent = true
 
-                if (headOnly) return
+                if (headOnly || r.code == 204) return
                 val bodyStream = r.body?.byteStream() ?: return
                 val buf = ByteArray(32 * 1024)
+                var streamed = 0L
                 bodyStream.use { input ->
                     while (running) {
                         val read = input.read(buf)
                         if (read <= 0) break
+                        streamed += read
+                        if (streamed > MAX_IMAGE_BYTES) break
                         out.write(buf, 0, read)
                     }
                     out.flush()
                 }
             }
         } catch (_: Throwable) {
-            runCatching { writeError(out, 502, "Image Proxy Error") }
+            if (!headersSent) {
+                runCatching { writeError(out, 502, "Image Proxy Error") }
+            }
         }
     }
 
@@ -293,7 +330,7 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
         }
 
         if (!rangeHeader.isNullOrBlank()) {
-            reqBuilder.header("Range", rangeHeader)
+            reqBuilder.header("Range", SafeNetworkGuard.sanitizeHeaderValue(rangeHeader))
         }
         if (headOnly) {
             reqBuilder.head()
@@ -301,34 +338,51 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
             reqBuilder.get()
         }
 
+        var headersSent = false
         try {
-            var resp = streamClient.newCall(reqBuilder.build()).execute()
+            var resp = SafeNetworkGuard.executeWithSafeRedirects(
+                client = streamClient,
+                initialRequest = reqBuilder.build(),
+                maxRedirects = 5,
+                followRedirects = true,
+                stripCredentialsOnHostChange = true,
+                allowHttpsToHttpDowngrade = false
+            )
             // If an upstream CDN rejects Referer with 403, retry once cleanly without Referer
             if (resp.code == 403 && !isQishui) {
                 resp.close()
                 val retryReq = reqBuilder.removeHeader("Referer").build()
-                resp = streamClient.newCall(retryReq).execute()
+                resp = SafeNetworkGuard.executeWithSafeRedirects(
+                    client = streamClient,
+                    initialRequest = retryReq,
+                    maxRedirects = 5,
+                    followRedirects = true,
+                    stripCredentialsOnHostChange = true,
+                    allowHttpsToHttpDowngrade = false
+                )
             }
             resp.use { r ->
                 val code = r.code
-                val msg = r.message.ifBlank { if (code == 206) "Partial Content" else "OK" }
-                val rawCt = r.header("Content-Type")?.substringBefore(';')?.trim().orEmpty()
+                val msg = SafeNetworkGuard.sanitizeHeaderValue(
+                    r.message.ifBlank { if (code == 206) "Partial Content" else "OK" }
+                )
+                val rawCt = SafeNetworkGuard.sanitizeHeaderValue(r.header("Content-Type")?.substringBefore(';').orEmpty())
                 val contentType = when {
-                    rawCt.startsWith("audio/") || rawCt == "application/ogg" -> rawCt
+                    rawCt.startsWith("audio/") || rawCt == "application/ogg" || rawCt == "application/octet-stream" -> rawCt
                     isQishui -> "audio/mp4"
                     url.contains(".flac", ignoreCase = true) -> "audio/flac"
                     url.contains(".m4a", ignoreCase = true) -> "audio/mp4"
-                    else -> rawCt.ifBlank { "audio/mpeg" }
+                    else -> "audio/mpeg"
                 }
-                val contentLength = r.header("Content-Length")
-                val contentRange = r.header("Content-Range")
-                val acceptRanges = r.header("Accept-Ranges") ?: "bytes"
+                val contentLength = r.header("Content-Length")?.let { SafeNetworkGuard.sanitizeHeaderValue(it) }
+                val contentRange = r.header("Content-Range")?.let { SafeNetworkGuard.sanitizeHeaderValue(it) }
+                val acceptRanges = SafeNetworkGuard.sanitizeHeaderValue(r.header("Accept-Ranges") ?: "bytes")
 
                 val sb = StringBuilder()
                     .append("HTTP/1.1 ").append(code).append(' ').append(msg).append("\r\n")
                     .append("Content-Type: ").append(contentType).append("\r\n")
                     .append("Accept-Ranges: ").append(acceptRanges).append("\r\n")
-                    .append("Access-Control-Allow-Origin: *\r\n")
+                    .append("Access-Control-Allow-Origin: ").append(ALLOWED_CORS_ORIGIN).append("\r\n")
                     .append("Access-Control-Expose-Headers: Content-Length, Content-Range, Accept-Ranges, Content-Type\r\n")
                     .append("Cache-Control: no-store\r\n")
                     .append("Connection: close\r\n")
@@ -341,6 +395,7 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
                 sb.append("\r\n")
                 out.write(sb.toString().toByteArray())
                 out.flush()
+                headersSent = true
 
                 if (headOnly || !r.isSuccessful) return
 
@@ -356,7 +411,9 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
                 }
             }
         } catch (_: Throwable) {
-            runCatching { writeError(out, 502, "Upstream Stream Error") }
+            if (!headersSent) {
+                runCatching { writeError(out, 502, "Upstream Stream Error") }
+            }
         }
     }
 
@@ -371,7 +428,8 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
     }
 
     private fun writeError(out: OutputStream, code: Int, reason: String) {
-        val msg = "HTTP/1.1 $code $reason\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        val safeReason = SafeNetworkGuard.sanitizeHeaderValue(reason)
+        val msg = "HTTP/1.1 $code $safeReason\r\nAccess-Control-Allow-Origin: $ALLOWED_CORS_ORIGIN\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         out.write(msg.toByteArray())
         out.flush()
     }
@@ -383,6 +441,8 @@ class LocalAudioProxyServer(private val cacheDir: File? = null) {
         } catch (_: Throwable) {
         }
         serverSocket = null
+        runCatching { imageCache?.close() }
+        imageCache = null
         executor.shutdownNow()
     }
 }

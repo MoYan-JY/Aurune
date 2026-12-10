@@ -123,6 +123,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                     }}
                   >
                     <div
+                      className="mh-duet-bubble"
                       style={{
                         maxWidth: isCenter ? '74%' : '64%',
                         textAlign: isCenter ? 'center' : isRight ? 'right' : 'left',

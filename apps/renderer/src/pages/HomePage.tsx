@@ -19,7 +19,7 @@ import {
 import type { StartidePreset, Track } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { LocalTimeWeatherWidget } from '../components/LocalTimeWeatherWidget';
-import { PlatformLogoBadge } from '../components/PlatformBadge';
+import { PlatformLogoBadge, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
@@ -77,6 +77,7 @@ export const HomePage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<HomeGalleryTab>('recent');
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
+  const [brokenCoverUrls, setBrokenCoverUrls] = useState<Record<string, boolean>>({});
 
   const enterListening = async () => {
     if (!currentTrack && tracks.length === 0) {
@@ -242,7 +243,79 @@ export const HomePage: React.FC = () => {
         pointerEvents: 'none',
       }}
     >
-      {/* Upper Zone: Elevated Centered Hero so the 3D Blackhole / Nebula shines unobstructed in the center! */}
+      {/* Top 3-Column Status Band: Left Greeting (enlarged) · Center Live Clock (enlarged) · Right Weather + Multi-Day Forecast */}
+      <div
+        className="mh-home-top-bar"
+        style={{
+          width: '100%',
+          display: 'grid',
+          gridTemplateColumns: '1fr auto 1fr',
+          alignItems: 'center',
+          gap: 'clamp(10px, 1.2vw, 20px)',
+          paddingTop: 'clamp(30px, 4.8vh, 66px)',
+          flexShrink: 0,
+          pointerEvents: 'none',
+          zIndex: 20,
+        }}
+      >
+        {/* Top-Left: Enlarged Personal Greeting Badge */}
+        <div style={{ justifySelf: 'start', minWidth: 0, maxWidth: '100%', pointerEvents: 'auto' }}>
+          <div
+            data-testid="home-profile-greeting"
+            className="mh-home-status-pill"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 'clamp(9px, 0.8vw, 13px)',
+              padding: 'clamp(7px, 0.55vw, 10px) clamp(16px, 1.3vw, 24px) clamp(7px, 0.55vw, 10px) clamp(10px, 0.8vw, 14px)',
+              borderRadius: 999,
+              background: 'rgba(10, 9, 13, 0.36)',
+              backdropFilter: 'blur(14px)',
+              WebkitBackdropFilter: 'blur(14px)',
+              border: '1px solid rgba(255, 255, 255, 0.11)',
+              boxShadow: '0 10px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.1)',
+              color: 'rgba(255, 250, 240, 0.96)',
+              fontSize: 'clamp(15.5px, 1.2vw, 22px)',
+              fontWeight: 500,
+              letterSpacing: 0.3,
+              textShadow: '0 2px 14px rgba(0, 0, 0, 0.72)',
+              maxWidth: '100%',
+            }}
+          >
+            {userAvatarUrl && (
+              <img
+                src={userAvatarUrl}
+                alt={profile?.nickname || '头像'}
+                style={{
+                  width: 'clamp(26px, 1.9vw, 36px)',
+                  height: 'clamp(26px, 1.9vw, 36px)',
+                  borderRadius: '50%',
+                  objectFit: 'cover',
+                  display: 'block',
+                  flexShrink: 0,
+                  border: '1.5px solid rgba(var(--mh-accent-rgb), 0.45)',
+                }}
+              />
+            )}
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {getTimeOfDayGreeting()}，{profile?.nickname || '星港旅人'}
+              {profile?.signature ? ` · ${profile.signature}` : ''}
+            </span>
+          </div>
+        </div>
+
+        {/* Top-Center: Centered Slightly Larger Live Clock */}
+        <div style={{ justifySelf: 'center', pointerEvents: 'auto' }}>
+          <LocalTimeWeatherWidget variant="clock" />
+        </div>
+
+        {/* Top-Right: Enlarged Weather Capsule + Collapsible Multi-Day Forecast */}
+        <div style={{ justifySelf: 'end', pointerEvents: 'auto' }}>
+          <LocalTimeWeatherWidget variant="weather" />
+        </div>
+      </div>
+
+      {/* Middle Zone: Gracefully Centered Hero with Balanced Breathing Room */}
       <div
         className="mh-home-hero"
         style={{
@@ -251,83 +324,34 @@ export const HomePage: React.FC = () => {
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
-          justifyContent: 'flex-start',
+          justifyContent: 'center',
           textAlign: 'center',
-          paddingTop: 'clamp(12px, 3.6vh, 52px)',
-          paddingBottom: 10,
+          paddingTop: 'clamp(10px, 1.6vh, 24px)',
+          paddingBottom: 'clamp(16px, 2.8vh, 38px)',
           pointerEvents: 'none',
         }}
       >
         <div
+          className="mh-home-hero-inner"
           style={{
             display: 'flex',
             flexDirection: 'column',
             alignItems: 'center',
-            maxWidth: 'min(960px, 90vw)',
+            maxWidth: 'min(980px, 90vw)',
             pointerEvents: 'auto',
           }}
         >
-          {/* Single Unified Centered Status Line: Greeting · Live Clock · Live Weather */}
-          <div
-            className="mh-home-status-pill"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexWrap: 'wrap',
-              gap: 'clamp(7px, 0.6vw, 11px)',
-              padding: 'clamp(4px, 0.35vw, 7px) clamp(14px, 1.1vw, 20px)',
-              borderRadius: 999,
-              background: 'rgba(10, 9, 12, 0.30)',
-              backdropFilter: 'blur(10px)',
-              WebkitBackdropFilter: 'blur(10px)',
-              fontSize: 'clamp(13px, 0.92vw, 17px)',
-              color: 'rgba(248, 242, 230, 0.9)',
-              textShadow: '0 2px 14px rgba(0, 0, 0, 0.72)',
-            }}
-          >
-            <span
-              data-testid="home-profile-greeting"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                color: 'rgba(255, 250, 240, 0.94)',
-              }}
-            >
-              {userAvatarUrl && (
-                <img
-                  src={userAvatarUrl}
-                  alt={profile?.nickname || '头像'}
-                  style={{
-                    width: 'clamp(17px, 1.25vw, 23px)',
-                    height: 'clamp(17px, 1.25vw, 23px)',
-                    borderRadius: '50%',
-                    objectFit: 'cover',
-                    display: 'block',
-                  }}
-                />
-              )}
-              <span>
-                {getTimeOfDayGreeting()}，{profile?.nickname || '星港旅人'}
-                {profile?.signature ? ` · ${profile.signature}` : ''}
-              </span>
-            </span>
-            <span style={{ opacity: 0.36 }}>·</span>
-            <LocalTimeWeatherWidget variant="inline" />
-          </div>
-
           {/* Iconic Centered Brand Hero Headline (scales proportionally from 1280p to 2K/4K!) */}
           <h1
             data-testid="home-hero-title"
             style={{
-              margin: 'clamp(12px, 1.2vh, 20px) 0 clamp(6px, 0.7vh, 12px)',
-              fontSize: 'clamp(48px, 4.4vw, 90px)',
+              margin: '0 0 clamp(14px, 1.7vh, 22px)',
+              fontSize: 'clamp(52px, 4.7vw, 94px)',
               fontWeight: 600,
-              lineHeight: 1.1,
-              letterSpacing: '0.08em',
+              lineHeight: 1.08,
+              letterSpacing: '0.09em',
               color: '#fffdf8',
-              textShadow: '0 8px 36px rgba(0, 0, 0, 0.78), 0 0 28px rgba(var(--mh-accent-rgb), 0.18)',
+              textShadow: '0 10px 40px rgba(0, 0, 0, 0.8), 0 0 32px rgba(var(--mh-accent-rgb), 0.2)',
               whiteSpace: 'nowrap',
             }}
           >
@@ -336,13 +360,15 @@ export const HomePage: React.FC = () => {
 
           {/* Clean Active Track / Soundstage Subtitle */}
           <div
+            className="mh-home-hero-subtitle"
             style={{
-              fontSize: 'clamp(14px, 1.02vw, 19px)',
-              color: 'rgba(232, 224, 210, 0.86)',
-              letterSpacing: 0.4,
+              fontSize: 'clamp(14.5px, 1.06vw, 20px)',
+              lineHeight: 1.48,
+              color: 'rgba(236, 228, 214, 0.88)',
+              letterSpacing: 0.45,
               textShadow: '0 2px 14px rgba(0, 0, 0, 0.78)',
-              marginBottom: 'clamp(18px, 1.8vh, 28px)',
-              maxWidth: 'min(720px, 84vw)',
+              marginBottom: 'clamp(26px, 3.0vh, 40px)',
+              maxWidth: 'min(780px, 84vw)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
@@ -352,18 +378,18 @@ export const HomePage: React.FC = () => {
           </div>
 
           {/* Symmetrical 3-Action Pill Row: 背景图 · [进入 3D 空间舞台] · 年鉴 */}
-          <div className="mh-home-actions" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 'clamp(10px, 1vw, 18px)' }}>
+          <div className="mh-home-actions" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 'clamp(14px, 1.45vw, 24px)' }}>
             <button
               type="button"
               data-testid="home-import-bg-btn"
               className="mh-btn"
               style={{
-                padding: 'clamp(9px, 0.72vw, 13px) clamp(16px, 1.3vw, 24px)',
-                fontSize: 'clamp(12.5px, 0.9vw, 16px)',
+                padding: 'clamp(10px, 0.8vw, 14px) clamp(18px, 1.45vw, 26px)',
+                fontSize: 'clamp(13px, 0.94vw, 16.5px)',
                 borderRadius: 999,
-                background: 'rgba(18, 16, 20, 0.56)',
+                background: 'rgba(18, 16, 20, 0.58)',
                 border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
-                color: 'rgba(248, 242, 232, 0.9)',
+                color: 'rgba(248, 242, 232, 0.92)',
               }}
               onClick={() => void pickBackgroundImage()}
               title="导入自己的图片或视频作为空间背景"
@@ -376,11 +402,11 @@ export const HomePage: React.FC = () => {
               data-testid="home-enter-stage-btn"
               className="mh-btn mh-btn-gold"
               style={{
-                padding: 'clamp(10px, 0.78vw, 14px) clamp(26px, 2.0vw, 38px)',
-                fontSize: 'clamp(14px, 1.0vw, 18px)',
+                padding: 'clamp(11px, 0.86vw, 15px) clamp(28px, 2.2vw, 42px)',
+                fontSize: 'clamp(14.5px, 1.04vw, 18.5px)',
                 fontWeight: 600,
                 borderRadius: 999,
-                boxShadow: '0 8px 28px rgba(var(--mh-accent-rgb), 0.28)',
+                boxShadow: '0 8px 28px rgba(var(--mh-accent-rgb), 0.30)',
               }}
               onClick={() => void enterListening()}
             >
@@ -392,12 +418,12 @@ export const HomePage: React.FC = () => {
               data-testid="open-wrapped-btn"
               className="mh-btn"
               style={{
-                padding: 'clamp(9px, 0.72vw, 13px) clamp(16px, 1.3vw, 24px)',
-                fontSize: 'clamp(12.5px, 0.9vw, 16px)',
+                padding: 'clamp(10px, 0.8vw, 14px) clamp(18px, 1.45vw, 26px)',
+                fontSize: 'clamp(13px, 0.94vw, 16.5px)',
                 borderRadius: 999,
-                background: 'rgba(18, 16, 20, 0.56)',
+                background: 'rgba(18, 16, 20, 0.58)',
                 border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
-                color: 'rgba(248, 242, 232, 0.9)',
+                color: 'rgba(248, 242, 232, 0.92)',
               }}
               onClick={() => setWrappedModalOpen(true)}
               title="打开港湾时光年鉴"
@@ -405,7 +431,7 @@ export const HomePage: React.FC = () => {
               <Clock size={15} color="var(--mh-accent)" /> 年鉴
             </button>
           </div>
-          <ModSlotHost slot="home.widget" style={{ marginTop: 14, maxWidth: 420, pointerEvents: 'auto' }} />
+          <ModSlotHost slot="home.widget" style={{ marginTop: 18, maxWidth: 420, pointerEvents: 'auto' }} />
         </div>
       </div>
 
@@ -540,6 +566,7 @@ export const HomePage: React.FC = () => {
                 minHeight: 0,
                 display: 'grid',
                 gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
+                gridTemplateRows: 'minmax(0, 1fr)',
                 gap: 'clamp(12px, 1.5vw, 20px)',
               }}
             >
@@ -550,8 +577,9 @@ export const HomePage: React.FC = () => {
                 const isNext = Boolean(
                   qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
                 );
-                const coverSrc =
+                const rawCoverSrc =
                   (isCurrent && currentCoverUrl) || coverUrls[t.trackId] || null;
+                const coverSrc = rawCoverSrc && !brokenCoverUrls[rawCoverSrc] ? rawCoverSrc : null;
                 return (
                   <div
                     key={t.trackId}
@@ -612,6 +640,12 @@ export const HomePage: React.FC = () => {
                         <img
                           src={coverSrc}
                           alt={t.title}
+                          referrerPolicy="no-referrer"
+                          onError={() =>
+                            setBrokenCoverUrls((prev) =>
+                              prev[coverSrc] ? prev : { ...prev, [coverSrc]: true }
+                            )
+                          }
                           style={{
                             width: '100%',
                             height: '100%',
@@ -683,6 +717,7 @@ export const HomePage: React.FC = () => {
                           justifyContent: 'center',
                           cursor: 'pointer',
                           opacity: isNext || isHovered ? 1 : 0,
+                          pointerEvents: isNext || isHovered ? 'auto' : 'none',
                           transition: 'opacity 160ms ease',
                         }}
                       >
@@ -709,7 +744,7 @@ export const HomePage: React.FC = () => {
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                         {t.title}
                       </span>
-                      <PlatformLogoBadge source={t.source} size={13} />
+                      <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={13} />
                     </div>
                     <div
                       style={{

@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import type { LocalWeatherInfo, WeatherIconKind } from '@meloharbor/shared';
+import type { DailyWeatherForecastItem, LocalWeatherInfo, WeatherIconKind } from '@meloharbor/shared';
+
+function formatForecastDayLabel(dateIso: string, idx: number): string {
+  if (idx === 0) return '今天';
+  if (idx === 1) return '明天';
+  if (idx === 2) return '后天';
+  const dt = new Date(`${dateIso}T12:00:00`);
+  if (Number.isNaN(dt.getTime())) return dateIso.slice(5);
+  const names = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return names[dt.getDay()] || dateIso.slice(5);
+}
 
 export interface GeoCandidate {
   id?: number;
@@ -305,7 +315,7 @@ export async function fetchLocalWeather(
     const forecastUrl =
       `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
       `&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,is_day` +
-      `&daily=temperature_2m_max,temperature_2m_min&timezone=auto&forecast_days=1`;
+      `&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=6`;
     const resp = await fetchWithTimeout(fetchImpl, forecastUrl, 5000);
     if (!resp.ok) return null;
     const data = (await resp.json()) as {
@@ -318,8 +328,11 @@ export async function fetchLocalWeather(
         is_day?: number;
       };
       daily?: {
+        time?: string[];
+        weather_code?: number[];
         temperature_2m_max?: number[];
         temperature_2m_min?: number[];
+        precipitation_probability_max?: number[];
       };
     };
     const cur = data.current;
@@ -332,6 +345,28 @@ export async function fetchLocalWeather(
     const apparent = Math.round(cur.apparent_temperature ?? cur.temperature_2m);
     const maxVal = data.daily?.temperature_2m_max?.[0];
     const minVal = data.daily?.temperature_2m_min?.[0];
+
+    const dailyForecast: DailyWeatherForecastItem[] = [];
+    const dailyTimes = data.daily?.time ?? [];
+    for (let i = 0; i < Math.min(6, dailyTimes.length); i += 1) {
+      const dateStr = String(dailyTimes[i] || '');
+      if (!dateStr) continue;
+      const dCode = typeof data.daily?.weather_code?.[i] === 'number' ? data.daily.weather_code[i] : weatherCode;
+      const dMapped = mapWmoWeatherCode(dCode, true);
+      const dMin = data.daily?.temperature_2m_min?.[i];
+      const dMax = data.daily?.temperature_2m_max?.[i];
+      const dPrecip = data.daily?.precipitation_probability_max?.[i];
+      dailyForecast.push({
+        date: dateStr,
+        dayLabel: formatForecastDayLabel(dateStr, i),
+        weatherCode: dCode,
+        conditionText: dMapped.conditionText,
+        icon: dMapped.icon,
+        tempMinC: typeof dMin === 'number' ? Math.round(dMin) : tempNow - 3,
+        tempMaxC: typeof dMax === 'number' ? Math.round(dMax) : tempNow + 3,
+        precipitationProbabilityMax: typeof dPrecip === 'number' ? Math.round(dPrecip) : undefined,
+      });
+    }
 
     const info: LocalWeatherInfo = {
       city,
@@ -349,6 +384,7 @@ export async function fetchLocalWeather(
       updatedAt: Date.now(),
       isCustomCity: Boolean(trimmedCustom),
       source,
+      dailyForecast: dailyForecast.length > 0 ? dailyForecast : undefined,
     };
 
     weatherCache.set(cacheKey, {

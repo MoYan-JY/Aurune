@@ -16,8 +16,9 @@ import {
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
 import { MeloGlass } from '../glass/MeloGlass';
-import { PLATFORM_DISPLAY_NAME, PlatformLogoBadge } from '../components/PlatformBadge';
+import { PLATFORM_DISPLAY_NAME, PlatformLogoBadge, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 export const CommandBar: React.FC = () => {
@@ -38,6 +39,7 @@ export const CommandBar: React.FC = () => {
   const toggleMiniCapsule = usePlayerStore((s) => s.toggleMiniCapsule);
   const setPerfHudOpen = usePlayerStore((s) => s.setPerfHudOpen);
   const perfHudOpen = usePlayerStore((s) => s.perfHudOpen);
+  const modSnapshot = useModRuntimeSnapshot();
 
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -74,6 +76,7 @@ export const CommandBar: React.FC = () => {
       .slice(0, 6);
   }, [query, tracks]);
 
+  const capabilities = usePlayerStore((s) => s.capabilities);
   const quickActions = useMemo(
     () => [
       {
@@ -120,25 +123,76 @@ export const CommandBar: React.FC = () => {
       },
       {
         id: 'overlay-lyrics',
-        label: '开关独立桌面悬浮歌词窗',
+        label: capabilities.isAndroid ? '开关系统级悬浮穿透歌词' : '开关独立桌面悬浮歌词窗',
         icon: <Monitor size={14} color="#e5e5ea" />,
         run: () => toggleDesktopLyrics(),
       },
-      {
-        id: 'overlay-mini',
-        label: '开关迷你悬浮胶囊窗',
-        icon: <Monitor size={14} color="#e5e5ea" />,
-        run: () => toggleMiniCapsule(),
-      },
+      ...(!capabilities.isAndroid
+        ? [
+            {
+              id: 'overlay-mini',
+              label: '开关迷你悬浮胶囊窗',
+              icon: <Monitor size={14} color="#e5e5ea" />,
+              run: () => toggleMiniCapsule(),
+            },
+          ]
+        : []),
       {
         id: 'perf-hud',
-        label: '开关实时性能诊断浮层 (Ctrl+Shift+P)',
+        label: capabilities.isAndroid ? '开关实时性能诊断浮层' : '开关实时性能诊断浮层 (Ctrl+Shift+P)',
         icon: <Activity size={14} color="#e5e5ea" />,
         run: () => setPerfHudOpen(!perfHudOpen),
       },
     ],
-    [updateVisualSettings, navigate, setSleepTimer, toggleDesktopLyrics, toggleMiniCapsule, setPerfHudOpen, perfHudOpen]
+    [
+      capabilities.isAndroid,
+      updateVisualSettings,
+      navigate,
+      setSleepTimer,
+      toggleDesktopLyrics,
+      toggleMiniCapsule,
+      setPerfHudOpen,
+      perfHudOpen,
+    ]
   );
+
+  const modActions = useMemo(() => {
+    if (modSnapshot.safeMode) return [];
+    const items: Array<{ id: string; label: string; subtitle?: string; icon: React.ReactNode; run: () => void }> = [];
+    for (const pg of modSnapshot.navPages) {
+      items.push({
+        id: `mod-nav-${pg.modId}-${pg.slotId}`,
+        label: `打开 Mod 扩展页：${pg.title || pg.modName}`,
+        subtitle: pg.modName,
+        icon: <Sparkles size={14} color="var(--mh-accent)" />,
+        run: () => {
+          window.dispatchEvent(new CustomEvent('aurune:open-mod-nav', { detail: { modId: pg.modId } }));
+        },
+      });
+    }
+    for (const cmd of modSnapshot.commands ?? []) {
+      items.push({
+        id: `mod-cmd-${cmd.modId}-${cmd.commandId}`,
+        label: `${cmd.title}${cmd.subtitle ? ` — ${cmd.subtitle}` : ''}`,
+        subtitle: cmd.modName,
+        icon: <Command size={14} color="var(--mh-accent)" />,
+        run: () => {
+          getModRuntime().dispatchCommand(cmd.modId, cmd.commandId);
+        },
+      });
+    }
+    return items;
+  }, [modSnapshot.safeMode, modSnapshot.navPages, modSnapshot.commands]);
+
+  const filteredModActions = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return modActions.slice(0, 6);
+    return modActions.filter(
+      (a) =>
+        a.label.toLowerCase().includes(q) ||
+        (a.subtitle ? a.subtitle.toLowerCase().includes(q) : false)
+    );
+  }, [query, modActions]);
 
   const filteredActions = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -299,7 +353,7 @@ export const CommandBar: React.FC = () => {
                           flexShrink: 0,
                         }}
                       >
-                        {t.artist} · {PLATFORM_DISPLAY_NAME[t.source]} · {t.audioSpec.codec}
+                        {t.artist} · {getTrackModBadgeLabel(t) || PLATFORM_DISPLAY_NAME[t.source]} · {t.audioSpec.codec}
                       </span>
                     </button>
                     <button
@@ -321,6 +375,40 @@ export const CommandBar: React.FC = () => {
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Mod Nav Pages & Commands */}
+          {filteredModActions.length > 0 && (
+            <div data-testid="command-bar-mod-section">
+              <div style={{ fontSize: 11, color: 'var(--mh-mist)', padding: '4px 6px' }}>
+                <Sparkles size={11} style={{ verticalAlign: -1, marginRight: 4 }} />
+                Mod 扩展与命令
+              </div>
+              {filteredModActions.map((act) => (
+                <button
+                  key={act.id}
+                  data-testid={`command-bar-${act.id}`}
+                  className="mh-btn mh-btn-ghost"
+                  style={{ width: '100%', justifyContent: 'space-between', padding: '8px 10px' }}
+                  onClick={() => {
+                    act.run();
+                    setOpen(false);
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                    {act.icon}
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {act.label}
+                    </span>
+                  </span>
+                  {act.subtitle && (
+                    <span style={{ fontSize: 10.5, color: 'var(--mh-text-muted)', flexShrink: 0 }}>
+                      {act.subtitle}
+                    </span>
+                  )}
+                </button>
+              ))}
             </div>
           )}
 

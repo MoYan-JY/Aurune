@@ -185,4 +185,42 @@ describe('M5 Local Time & Weather Engine', () => {
     expect(wx?.isCustomCity).toBe(true);
     expect(wx?.source).toBe('open-meteo-city');
   });
+
+  it('parses multi-day dailyForecast series from Open-Meteo response', async () => {
+    const mockMultiDay = async (url: string): Promise<Response> => {
+      if (url.includes('geocoding-api.open-meteo.com')) {
+        return new Response(
+          JSON.stringify({
+            results: [
+              { id: 1797929, name: '青岛市', latitude: 36.06488, longitude: 120.38042, feature_code: 'PPLA2', country_code: 'CN', admin1: '山东', population: 7172451 },
+            ],
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('api.open-meteo.com/v1/forecast')) {
+        expect(url).toContain('forecast_days=6');
+        return new Response(
+          JSON.stringify({
+            current: { temperature_2m: 2.4, relative_humidity_2m: 48, apparent_temperature: -0.5, weather_code: 1, wind_speed_10m: 11, is_day: 1 },
+            daily: {
+              time: ['2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14', '2026-12-15'],
+              weather_code: [1, 0, 61, 2, 3],
+              temperature_2m_min: [-2.1, -1.0, 0.4, -3.2, -2.5],
+              temperature_2m_max: [6.2, 7.8, 5.1, 4.0, 6.5],
+              precipitation_probability_max: [5, 0, 72, 10, 20],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const wx = await fetchLocalWeather('青岛', true, mockMultiDay);
+    expect(wx?.dailyForecast).toHaveLength(5);
+    expect(wx?.dailyForecast?.[0]).toMatchObject({ date: '2026-12-11', dayLabel: '今天', tempMinC: -2, tempMaxC: 6 });
+    expect(wx?.dailyForecast?.[1]).toMatchObject({ date: '2026-12-12', dayLabel: '明天', conditionText: '晴' });
+    expect(wx?.dailyForecast?.[2]).toMatchObject({ date: '2026-12-13', dayLabel: '后天', icon: 'rain', precipitationProbabilityMax: 72 });
+  });
 });

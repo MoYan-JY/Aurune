@@ -66,12 +66,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".network.IsolatedAuthActivity"
-            android:exported="false"
-            android:label="@string/title_isolated_auth"
-            android:theme="@style/AppTheme.NoActionBar" />
-
         <service
             android:name=".playback.MediaPlaybackService"
             android:enabled="true"

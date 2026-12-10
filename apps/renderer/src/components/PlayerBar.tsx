@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ChevronLeft,
   ChevronRight,
@@ -75,6 +76,19 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const navigate = usePlayerStore((s) => s.navigate);
   const modSnapshot = useModRuntimeSnapshot();
   const [modToolsOpen, setModToolsOpen] = useState(false);
+  useEffect(() => {
+    const win = window as unknown as { __auruneClosePlayerBarPopover?: () => boolean };
+    win.__auruneClosePlayerBarPopover = () => {
+      if (modToolsOpen) {
+        setModToolsOpen(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__auruneClosePlayerBarPopover;
+    };
+  }, [modToolsOpen]);
   const hasPlayerModTools = !modSnapshot.safeMode && modSnapshot.slots['player.tools'].length > 0;
 
   const touchStartRef = React.useRef<{ x: number; y: number; ignored: boolean } | null>(null);
@@ -442,28 +456,36 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 >
                   <Puzzle size={15} />
                 </button>
-                {modToolsOpen && (
-                  <div
-                    className="mh-liquid-popover"
-                    style={{
-                      position: 'absolute',
-                      right: 0,
-                      bottom: 'calc(100% + 14px)',
-                      width: 300,
-                      maxHeight: '52vh',
-                      overflow: 'hidden',
-                      padding: 12,
-                      borderRadius: 18,
-                      zIndex: 90,
-                      display: 'flex',
-                      flexDirection: 'column',
-                    }}
-                  >
-                    <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-                      <ModSlotHost slot="player.tools" />
-                    </div>
-                  </div>
-                )}
+                {modToolsOpen &&
+                  typeof document !== 'undefined' &&
+                  createPortal(
+                    <div
+                      style={{ position: 'fixed', inset: 0, zIndex: 120 }}
+                      onClick={() => setModToolsOpen(false)}
+                    >
+                      <div
+                        className="mh-liquid-popover"
+                        onClick={(e) => e.stopPropagation()}
+                        style={{
+                          position: 'fixed',
+                          right: 16,
+                          bottom: 'calc(var(--mh-mobile-nav-height, 0px) + var(--mh-safe-bottom, 0px) + 104px)',
+                          width: 'min(300px, calc(100vw - 24px))',
+                          maxHeight: '52dvh',
+                          overflow: 'hidden',
+                          padding: 12,
+                          borderRadius: 18,
+                          display: 'flex',
+                          flexDirection: 'column',
+                        }}
+                      >
+                        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                          <ModSlotHost slot="player.tools" />
+                        </div>
+                      </div>
+                    </div>,
+                    document.body
+                  )}
               </div>
             )}
             <button

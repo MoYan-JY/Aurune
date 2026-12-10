@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { Award, Clock, Copy, Download, Moon, Music, Sparkles, X } from 'lucide-react';
-import { APP_VERSION, type HarborWrappedSummary, type SceneId, type WrappedPeriod } from '@meloharbor/shared';
+import { ANDROID_APP_VERSION, APP_VERSION, type HarborWrappedSummary, type SceneId, type WrappedPeriod } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
@@ -86,9 +86,13 @@ async function renderWrappedLongCardDataUrl(
     headerTextX = 140;
   }
 
+  const verLabel =
+    typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android'
+      ? ANDROID_APP_VERSION
+      : APP_VERSION;
   ctx.fillStyle = accentHex || '#e6c37a';
   ctx.font = '600 20px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(`AURUNE ${APP_VERSION} · ${displayNick} 的时光年鉴`, headerTextX, 96);
+  ctx.fillText(`AURUNE ${verLabel} · ${displayNick} 的时光年鉴`, headerTextX, 96);
 
   ctx.fillStyle = '#fffdf8';
   ctx.font = '700 48px "Segoe UI", "Microsoft YaHei UI", sans-serif';
@@ -206,7 +210,7 @@ async function renderWrappedLongCardDataUrl(
   // Footer copyright (Zero PII!)
   ctx.fillStyle = 'rgba(230, 195, 122, 0.58)';
   ctx.font = '400 15px "Segoe UI", "Microsoft YaHei UI", sans-serif';
-  ctx.fillText(`Aurune ${APP_VERSION} · 纯本地离线生成 · 零隐私外泄 · `, 68, h - 60);
+  ctx.fillText(`Aurune ${verLabel} · 纯本地离线生成 · 零隐私外泄`, 68, h - 60);
 
   return canvas.toDataURL('image/png');
 }

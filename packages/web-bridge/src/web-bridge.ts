@@ -73,11 +73,14 @@ import {
   APP_VERSION,
   DEFAULT_UPDATE_SETTINGS,
   classifyGpuHardware,
+  executeSafeModNetFetch,
   isAllowedModFetchUrl,
   isZipMagic,
   MAX_AURUNEMOD_ARCHIVE_BYTES,
+  MAX_MOD_CONFIG_STRING_LEN,
   MAX_MOD_KV_TOTAL_BYTES,
   MAX_MOD_SCRIPT_BYTES,
+  MOD_SECRET_MASK_SENTINEL,
   parseAuruneModArchive,
   patchMp4Duration,
   validateAuruneModManifest,
@@ -1244,6 +1247,9 @@ export class WebBridge implements MeloHarborBridge {
 
   public async providerSearch(query: string, providers?: ProviderId[]): Promise<Track[]> {
     await this.ensureReady();
+    if (Array.isArray(providers) && providers.length === 0) {
+      return [];
+    }
     if (this.gatewayBaseUrl) {
       try {
         const qs = new URLSearchParams({ q: query });
@@ -1253,6 +1259,11 @@ export class WebBridge implements MeloHarborBridge {
       } catch {
         // fallback to local + navidrome search
       }
+    }
+    if (Array.isArray(providers)) {
+      const wantSet = new Set(providers);
+      const local = await this.db.listTracks({ search: query, limit: 40 });
+      return local.tracks.filter((t) => wantSet.has(t.source as ProviderId));
     }
     const local = await this.db.listTracks({ search: query, limit: 40 });
     return local.tracks;
@@ -1267,7 +1278,8 @@ export class WebBridge implements MeloHarborBridge {
     if (!track) {
       return { trackId, provider: 'navidrome', url: null, playability: 'unavailable', isTrial: false, reason: '曲目不存在' };
     }
-    const provider: ProviderId = track.source === 'local' ? 'navidrome' : track.source;
+    const provider: ProviderId =
+      track.source === 'local' || track.source === 'mod' ? 'navidrome' : track.source;
     if (track.source === 'navidrome') {
       const cfg = await this.db.getNavidromeConfig();
       if (cfg && cfg.serverUrl && cfg.username && cfg.password) {
@@ -1275,7 +1287,7 @@ export class WebBridge implements MeloHarborBridge {
         return { trackId, provider: 'navidrome', url, playability: 'playable', isTrial: false };
       }
     }
-    if (this.gatewayBaseUrl && track.source !== 'local') {
+    if (this.gatewayBaseUrl && track.source !== 'local' && track.source !== 'mod') {
       const url = `${this.gatewayBaseUrl}/api/providers/stream?provider=${encodeURIComponent(track.source)}&id=${encodeURIComponent(track.nativeId)}`;
       return { trackId, provider, url, playability: 'playable', isTrial: false };
     }
@@ -2224,10 +2236,45 @@ export class WebBridge implements MeloHarborBridge {
     };
   }
 
+  public getPathForDroppedFile(file: File): string {
+    if (!file) return '';
+    return this.media.stageExternalFile(file);
+  }
+
+  private getModPasswordKeys(manifest: MeloModManifest): Set<string> {
+    const keys = new Set<string>();
+    for (const f of manifest.settingsSchema ?? []) {
+      if (f.type === 'password') keys.add(f.key);
+    }
+    return keys;
+  }
+
+  private async maskModItemForList(mod: MeloModItem): Promise<MeloModItem> {
+    const pwKeys = this.getModPasswordKeys(mod.manifest);
+    if (pwKeys.size === 0) return mod;
+    const secrets = (await this.db.getKv<Record<string, string>>(`mod_secrets:${mod.id}`)) ?? {};
+    const secretKeysSet: string[] = [];
+    const maskedConfig: Record<string, string | number | boolean> = { ...(mod.manifest.config ?? {}) };
+    for (const k of pwKeys) {
+      if (secrets[k]) {
+        secretKeysSet.push(k);
+        maskedConfig[k] = MOD_SECRET_MASK_SENTINEL;
+      } else {
+        maskedConfig[k] = '';
+      }
+    }
+    return {
+      ...mod,
+      secretKeysSet,
+      manifest: { ...mod.manifest, config: maskedConfig },
+    };
+  }
+
   public async meloModList() {
     await this.ensureReady();
     const [settings, mods] = await Promise.all([this.db.getSettings(), this.db.getMeloMods()]);
-    return { safeMode: Boolean(settings.desktop.meloModSafeMode), mods };
+    const masked = await Promise.all(mods.map((m) => this.maskModItemForList(m)));
+    return { safeMode: Boolean(settings.desktop.meloModSafeMode), mods: masked };
   }
 
   public async meloModInspect(filePath?: string): Promise<ModInspectResult> {
@@ -2265,13 +2312,49 @@ export class WebBridge implements MeloHarborBridge {
         return { ok: false, error: parsed.error || '无效的 Mod 插件包' };
       }
       const settings = await this.db.getSettings();
-      const manifestForStore: MeloModManifest = parsed.scriptCode
-        ? { ...parsed.manifest, inlineScript: undefined }
-        : parsed.manifest;
+      const existingMods = await this.db.getMeloMods();
+      const prevMod = existingMods.find((m) => m.id === parsed.manifest!.id);
+
+      // Preserve user's customized config & enabled state on upgrade/reinstall
+      const pwKeys = this.getModPasswordKeys(parsed.manifest);
+      const schemaByKey = new Map((parsed.manifest.settingsSchema ?? []).map((f) => [f.key, f]));
+      const mergedConfig: Record<string, string | number | boolean> = {
+        ...(parsed.manifest.config ?? {}),
+      };
+      if (prevMod?.manifest.config) {
+        for (const [k, oldVal] of Object.entries(prevMod.manifest.config)) {
+          if (pwKeys.has(k)) continue;
+          const field = schemaByKey.get(k);
+          if (field) {
+            if (field.type === 'boolean' && typeof oldVal === 'boolean') mergedConfig[k] = oldVal;
+            else if (field.type === 'number' && typeof oldVal === 'number' && Number.isFinite(oldVal)) {
+              let clamped = oldVal;
+              if (typeof field.min === 'number') clamped = Math.max(field.min, clamped);
+              if (typeof field.max === 'number') clamped = Math.min(field.max, clamped);
+              mergedConfig[k] = clamped;
+            } else if (field.type === 'string' && typeof oldVal === 'string') {
+              mergedConfig[k] = oldVal.slice(0, MAX_MOD_CONFIG_STRING_LEN);
+            } else if (field.type === 'select' && typeof oldVal === 'string') {
+              const validOpts = (field.options ?? []).map((o) => o.value);
+              if (validOpts.length === 0 || validOpts.includes(oldVal)) mergedConfig[k] = oldVal;
+            }
+          } else if (k in mergedConfig && typeof oldVal === typeof mergedConfig[k]) {
+            mergedConfig[k] =
+              typeof oldVal === 'string' ? oldVal.slice(0, MAX_MOD_CONFIG_STRING_LEN) : oldVal;
+          }
+        }
+      }
+      for (const k of pwKeys) mergedConfig[k] = '';
+
+      const manifestForStore: MeloModManifest = {
+        ...parsed.manifest,
+        inlineScript: parsed.scriptCode ? undefined : parsed.manifest.inlineScript,
+        config: Object.keys(mergedConfig).length > 0 ? mergedConfig : undefined,
+      };
       const modItem: MeloModItem = {
         id: manifestForStore.id,
         manifest: manifestForStore,
-        enabled: !settings.desktop.meloModSafeMode,
+        enabled: prevMod ? prevMod.enabled : !settings.desktop.meloModSafeMode,
         installedAt: new Date().toISOString(),
         sourceFileName: parsed.fileName || `${manifestForStore.id}.melomod.json`,
         stageModeId: `mod:${manifestForStore.id}`,
@@ -2285,10 +2368,13 @@ export class WebBridge implements MeloHarborBridge {
       } else {
         await this.db.setKv(`mod_script:${modItem.id}`, null);
       }
-      const mods = (await this.db.getMeloMods()).filter((m) => m.id !== modItem.id);
+      if (pwKeys.size === 0) {
+        await this.db.setKv(`mod_secrets:${modItem.id}`, null);
+      }
+      const mods = existingMods.filter((m) => m.id !== modItem.id);
       mods.unshift(modItem);
       await this.db.saveMeloMods(mods);
-      return { ok: true, mod: modItem };
+      return { ok: true, mod: await this.maskModItemForList(modItem) };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -2302,7 +2388,16 @@ export class WebBridge implements MeloHarborBridge {
     if (!mod) return { ok: false, modId, error: 'Mod 不存在或未启用' };
     const scriptCode =
       mod.manifest.inlineScript ?? (await this.db.getKv<string | null>(`mod_script:${modId}`)) ?? null;
-    return { ok: true, modId, manifest: mod.manifest, scriptCode };
+    const pwKeys = this.getModPasswordKeys(mod.manifest);
+    const secrets =
+      pwKeys.size > 0 ? ((await this.db.getKv<Record<string, string>>(`mod_secrets:${modId}`)) ?? {}) : {};
+    const resolvedConfig: Record<string, string | number | boolean> = {
+      ...(mod.manifest.config ?? {}),
+    };
+    for (const k of pwKeys) {
+      resolvedConfig[k] = secrets[k] ?? '';
+    }
+    return { ok: true, modId, manifest: mod.manifest, scriptCode, resolvedConfig };
   }
 
   public async meloModUpdateConfig(
@@ -2311,20 +2406,47 @@ export class WebBridge implements MeloHarborBridge {
   ): Promise<{ ok: boolean; mod?: MeloModItem; error?: string }> {
     await this.ensureReady();
     let updatedMod: MeloModItem | undefined;
-    const mods = (await this.db.getMeloMods()).map((m) => {
-      if (m.id !== modId) return m;
+    const rawMods = await this.db.getMeloMods();
+    const mods: MeloModItem[] = [];
+    for (const m of rawMods) {
+      if (m.id !== modId) {
+        mods.push(m);
+        continue;
+      }
+      const pwKeys = this.getModPasswordKeys(m.manifest);
+      const secrets =
+        pwKeys.size > 0 ? { ...((await this.db.getKv<Record<string, string>>(`mod_secrets:${modId}`)) ?? {}) } : {};
+      let secretsChanged = false;
       const merged: Record<string, string | number | boolean> = { ...(m.manifest.config ?? {}) };
       for (const [k, v] of Object.entries(patch || {})) {
         if (!/^[a-zA-Z0-9_.-]{1,40}$/.test(k)) continue;
+        if (pwKeys.has(k)) {
+          if (typeof v !== 'string' || v === MOD_SECRET_MASK_SENTINEL) continue;
+          if (v === '') {
+            delete secrets[k];
+            secretsChanged = true;
+          } else {
+            secrets[k] = v.slice(0, MAX_MOD_CONFIG_STRING_LEN);
+            secretsChanged = true;
+          }
+          merged[k] = '';
+          continue;
+        }
         if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) merged[k] = v;
-        else if (typeof v === 'string') merged[k] = v.slice(0, 160);
+        else if (typeof v === 'string') merged[k] = v.slice(0, MAX_MOD_CONFIG_STRING_LEN);
+      }
+      if (secretsChanged) {
+        await this.db.setKv(
+          `mod_secrets:${modId}`,
+          Object.keys(secrets).length > 0 ? secrets : null
+        );
       }
       updatedMod = { ...m, manifest: { ...m.manifest, config: merged } };
-      return updatedMod;
-    });
+      mods.push(updatedMod);
+    }
     if (!updatedMod) return { ok: false, error: '找不到指定的 Mod' };
     await this.db.saveMeloMods(mods);
-    return { ok: true, mod: updatedMod };
+    return { ok: true, mod: await this.maskModItemForList(updatedMod) };
   }
 
   public async meloModNetFetch(modId: string, req: ModNetFetchRequest): Promise<ModNetFetchResponse> {
@@ -2334,122 +2456,58 @@ export class WebBridge implements MeloHarborBridge {
     const mod = mods.find((m) => m.id === modId && m.enabled);
     if (!mod) return { ok: false, status: 403, bodyText: '', error: 'Mod 不存在或未启用' };
     const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
-    const urlCheck = isAllowedModFetchUrl(
-      String(req?.url || ''),
-      perms,
-      mod.manifest.networkDomains,
-      mod.manifest.localBridgePorts
-    );
-    if (!urlCheck.allowed || !urlCheck.normalizedUrl) {
-      return { ok: false, status: 403, bodyText: '', error: urlCheck.reason || '权限或白名单拒绝' };
-    }
-    const method = req?.method === 'POST' || req?.method === 'HEAD' ? req.method : 'GET';
-    const safeHeaders: Record<string, string> = { Accept: 'application/json, text/plain, */*' };
-    if (req?.headers && typeof req.headers === 'object') {
-      for (const [k, v] of Object.entries(req.headers)) {
-        const lk = k.toLowerCase();
-        if (lk === 'cookie' || lk === 'authorization' || lk === 'host' || lk === 'origin' || lk === 'referer') {
-          continue;
-        }
-        safeHeaders[k] = String(v ?? '').slice(0, 300);
-      }
-    }
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), Math.min(25000, Math.max(1000, Number(req?.timeoutMs) || 8000)));
-    try {
-      let currentUrl = urlCheck.normalizedUrl;
-      let currentMethod = method;
-      let currentBody =
-        method === 'POST' && typeof req?.body === 'string' ? req.body.slice(0, 64 * 1024) : undefined;
-      let resp: Response | null = null;
-      for (let hop = 0; hop <= 3; hop++) {
-        resp = await fetch(currentUrl, {
-          method: currentMethod,
-          headers: safeHeaders,
-          body: currentBody,
-          credentials: 'omit',
-          redirect: 'manual',
-          signal: controller.signal,
-        });
-        if (resp.status >= 300 && resp.status < 400) {
-          const loc = resp.headers.get('location');
-          if (!loc || hop === 3) break;
-          let nextUrl: string;
-          try {
-            nextUrl = new URL(loc, currentUrl).toString();
-          } catch {
-            return { ok: false, status: 403, bodyText: '', error: '安全策略拦截：非法重定向地址' };
-          }
-          const nextCheck = isAllowedModFetchUrl(
-            nextUrl,
-            perms,
-            mod.manifest.networkDomains,
-            mod.manifest.localBridgePorts
-          );
-          if (!nextCheck.allowed || !nextCheck.normalizedUrl) {
-            return {
-              ok: false,
-              status: 403,
-              bodyText: '',
-              error: nextCheck.reason || '安全策略拦截：重定向目标不在白名单域名内',
-            };
-          }
-          currentUrl = nextCheck.normalizedUrl;
-          if (resp.status === 301 || resp.status === 302 || resp.status === 303) {
-            currentMethod = 'GET';
-            currentBody = undefined;
-          }
-          continue;
-        }
-        break;
-      }
-      if (!resp) {
-        return { ok: false, status: 0, bodyText: '', error: '请求无响应' };
-      }
-      const text = (await resp.text()).slice(0, 512 * 1024);
-      return {
-        ok: resp.ok,
-        status: resp.status,
-        contentType: resp.headers.get('content-type') || undefined,
-        bodyText: text,
-      };
-    } catch (err) {
-      return { ok: false, status: 0, bodyText: '', error: err instanceof Error ? err.message : String(err) };
-    } finally {
-      clearTimeout(timer);
-    }
+    return executeSafeModNetFetch({
+      req,
+      validateUrl: (url) =>
+        isAllowedModFetchUrl(url, perms, mod.manifest.networkDomains, mod.manifest.localBridgePorts),
+      httpsFetch: (input, init) => fetch(input, init),
+    });
+  }
+
+  private async checkWebModStorageAccess(modId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+    const { safeMode, mods } = await this.meloModList();
+    if (safeMode) return { ok: false, error: '安全模式已启用，已拒绝 Mod 存储访问' };
+    const mod = mods.find((m) => m.id === modId);
+    if (!mod) return { ok: false, error: 'Mod 不存在' };
+    if (!mod.enabled) return { ok: false, error: 'Mod 未启用，已拒绝存储访问' };
+    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
+    if (!perms.includes('storage:kv')) return { ok: false, error: '该 Mod 未获批 storage:kv 权限' };
+    return { ok: true };
   }
 
   public async meloModStorageGet(modId: string, key: string): Promise<unknown> {
     await this.ensureReady();
     if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(String(key || ''))) return null;
-    const { safeMode, mods } = await this.meloModList();
-    if (safeMode) return null;
-    const mod = mods.find((m) => m.id === modId);
-    if (!mod) return null;
-    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
-    if (!perms.includes('storage:kv')) return null;
+    if (!(await this.checkWebModStorageAccess(modId)).ok) return null;
     const store = (await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {};
     return key in store ? store[key] : null;
   }
 
   public async meloModStorageSet(modId: string, key: string, value: unknown): Promise<{ ok: boolean; error?: string }> {
     await this.ensureReady();
-    const { mods } = await this.meloModList();
-    const mod = mods.find((m) => m.id === modId);
-    if (!mod) return { ok: false, error: 'Mod 不存在' };
-    const perms = mod.grantedPermissions ?? mod.manifest.permissions ?? [];
-    if (!perms.includes('storage:kv')) return { ok: false, error: '该 Mod 未获批 storage:kv 权限' };
+    const access = await this.checkWebModStorageAccess(modId);
+    if (!access.ok) return access;
     if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(key)) return { ok: false, error: 'KV 键名格式非法' };
     const store = (await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {};
     if (value === undefined || value === null) delete store[key];
     else store[key] = value;
     const serialized = JSON.stringify(store);
-    if (serialized.length > MAX_MOD_KV_TOTAL_BYTES) {
+    if (new TextEncoder().encode(serialized).byteLength > MAX_MOD_KV_TOTAL_BYTES) {
       return { ok: false, error: 'Mod 隔离存储超过 2 MB 安全上限' };
     }
     await this.db.setKv(`mod_kv:${modId}`, store);
     return { ok: true };
+  }
+
+  public async meloModStorageRemove(modId: string, key: string): Promise<{ ok: boolean; error?: string }> {
+    return this.meloModStorageSet(modId, key, null);
+  }
+
+  public async meloModStorageKeys(modId: string): Promise<string[]> {
+    await this.ensureReady();
+    if (!(await this.checkWebModStorageAccess(modId)).ok) return [];
+    const store = (await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {};
+    return Object.keys(store);
   }
 
   public async meloModSetEnabled(modId: string, enabled: boolean) {
@@ -2465,6 +2523,7 @@ export class WebBridge implements MeloHarborBridge {
     await this.db.saveMeloMods(mods);
     await this.db.setKv(`mod_script:${modId}`, null);
     await this.db.setKv(`mod_kv:${modId}`, null);
+    await this.db.setKv(`mod_secrets:${modId}`, null);
     return this.meloModList();
   }
 

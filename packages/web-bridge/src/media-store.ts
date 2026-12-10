@@ -457,7 +457,17 @@ export class WebMediaStore {
     }
 
     if (kind === 'meloscene' || kind === 'melomod') {
-      const accept = kind === 'meloscene' ? '.meloscene,.json' : '.aurunemod,.json,.melomod';
+      const isAndroidWebView =
+        typeof document !== 'undefined' &&
+        (document.documentElement?.dataset?.auruneRuntime === 'android' ||
+          /Android/i.test(typeof navigator !== 'undefined' ? navigator.userAgent : ''));
+      // Android SAF maps custom extensions via MimeTypeMap; `.aurunemod` has no registered MIME so
+      // passing it in `accept` greys out files! Use `*/*` on Android and validate extension in JS.
+      const accept = isAndroidWebView
+        ? '*/*'
+        : kind === 'meloscene'
+          ? '.meloscene,.json'
+          : '.aurunemod,.json,.melomod';
       const files = await this.openBrowserFileInput(accept, false, false);
       if (!files[0]) return [];
       return this.stagePickedFiles(files);
@@ -467,6 +477,13 @@ export class WebMediaStore {
   }
 
   private stagePickedFiles(files: File[]): string[] {
+    // Evict oldest staged files if user repeatedly opens & cancels pickers
+    if (this.pendingPickedFiles.size > 24) {
+      const keys = Array.from(this.pendingPickedFiles.keys());
+      for (let i = 0; i < keys.length - 16; i += 1) {
+        this.pendingPickedFiles.delete(keys[i]);
+      }
+    }
     const refs: string[] = [];
     for (const f of files) {
       const token = `web-picked://${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}/${f.name}`;
@@ -474,6 +491,10 @@ export class WebMediaStore {
       refs.push(token);
     }
     return refs;
+  }
+
+  public stageExternalFile(file: File): string {
+    return this.stagePickedFiles([file])[0];
   }
 
   public peekPickedFile(ref: string): File | null {
@@ -499,9 +520,14 @@ export class WebMediaStore {
       document.body.appendChild(input);
 
       let settled = false;
+      let focusTimer: ReturnType<typeof setTimeout> | null = null;
       const done = (files: File[]) => {
         if (settled) return;
         settled = true;
+        if (focusTimer) {
+          clearTimeout(focusTimer);
+          focusTimer = null;
+        }
         input.remove();
         resolve(files);
       };
@@ -510,13 +536,15 @@ export class WebMediaStore {
         done(Array.from(input.files ?? []));
       });
       input.addEventListener('cancel', () => done([]));
-      // Fallback in case browser does not emit cancel event
+      // Fallback in case browser does not emit cancel event (longer window on Android SAF URI handoff)
+      const focusDelayMs =
+        typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent) ? 2500 : 600;
       window.addEventListener(
         'focus',
         () => {
-          setTimeout(() => {
+          focusTimer = setTimeout(() => {
             if (!settled && (!input.files || input.files.length === 0)) done([]);
-          }, 600);
+          }, focusDelayMs);
         },
         { once: true }
       );

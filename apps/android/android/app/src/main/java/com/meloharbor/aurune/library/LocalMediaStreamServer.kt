@@ -14,6 +14,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URLDecoder
+import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
@@ -30,7 +31,7 @@ class LocalMediaStreamServer(private val context: Context) {
 
     val sessionToken: String = generateToken()
     private val uriRegistry = ConcurrentHashMap<String, RegisteredEntry>()
-    private val executor = Executors.newCachedThreadPool()
+    private val executor = Executors.newFixedThreadPool(12)
     private var serverSocket: ServerSocket? = null
 
     @Volatile
@@ -43,6 +44,9 @@ class LocalMediaStreamServer(private val context: Context) {
     private data class RegisteredEntry(val uri: Uri, val mimeType: String, val sizeBytes: Long)
 
     companion object {
+        private const val MAX_HEADERS = 64
+        private val SAFE_AUDIO_MIME_RE = Regex("^audio/[a-z0-9.+_-]{1,64}$")
+
         private fun generateToken(): String {
             val bytes = ByteArray(32)
             SecureRandom().nextBytes(bytes)
@@ -65,11 +69,12 @@ class LocalMediaStreamServer(private val context: Context) {
         val activePort = start()
         val normalizedMime = normalizeMimeType(mimeType, uri.toString())
         uriRegistry[id] = RegisteredEntry(uri, normalizedMime, sizeBytes)
-        return "http://127.0.0.1:$activePort/stream/$id?token=$sessionToken"
+        val encodedId = URLEncoder.encode(id, "UTF-8")
+        return "http://127.0.0.1:$activePort/stream/$encodedId?token=$sessionToken"
     }
 
     private fun normalizeMimeType(mimeType: String, hint: String): String {
-        val m = mimeType.trim().lowercase()
+        val m = mimeType.replace("\r", "").replace("\n", "").substringBefore(';').trim().lowercase()
         val h = hint.lowercase()
         return when {
             m == "audio/x-flac" || m == "application/x-flac" || h.endsWith(".flac") -> "audio/flac"
@@ -78,7 +83,7 @@ class LocalMediaStreamServer(private val context: Context) {
             h.endsWith(".mp3") -> "audio/mpeg"
             h.endsWith(".ogg") -> "audio/ogg"
             h.endsWith(".opus") -> "audio/opus"
-            m.startsWith("audio/") -> m
+            SAFE_AUDIO_MIME_RE.matches(m) -> m
             else -> "audio/mpeg"
         }
     }
@@ -108,6 +113,10 @@ class LocalMediaStreamServer(private val context: Context) {
                 val out = s.getOutputStream()
 
                 val requestLine = reader.readLine() ?: return
+                if (requestLine.length > 8192) {
+                    writeError(out, 414, "URI Too Long")
+                    return
+                }
                 val parts = requestLine.split(" ")
                 if (parts.size < 2) return
                 val method = parts[0].uppercase()
@@ -115,9 +124,14 @@ class LocalMediaStreamServer(private val context: Context) {
 
                 var rangeHeader: String? = null
                 var headerToken: String? = null
+                var headerCount = 0
                 while (true) {
                     val line = reader.readLine() ?: break
                     if (line.isEmpty()) break
+                    if (++headerCount > MAX_HEADERS || line.length > 8192) {
+                        writeError(out, 431, "Request Header Fields Too Large")
+                        return
+                    }
                     val colon = line.indexOf(':')
                     if (colon > 0) {
                         val key = line.substring(0, colon).trim().lowercase()
@@ -190,9 +204,20 @@ class LocalMediaStreamServer(private val context: Context) {
 
     private fun streamEntry(entry: RegisteredEntry, rangeHeader: String?, headOnly: Boolean, out: OutputStream) {
         val resolver = context.contentResolver
-        val afd = resolver.openAssetFileDescriptor(entry.uri, "r")
+        val afd = try {
+            resolver.openAssetFileDescriptor(entry.uri, "r")
+        } catch (_: SecurityException) {
+            writeError(out, 403, "Permission Denied")
+            return
+        } catch (_: java.io.FileNotFoundException) {
+            writeError(out, 404, "File Not Found")
+            return
+        } catch (_: Throwable) {
+            writeError(out, 404, "Cannot Open Media")
+            return
+        }
         val totalSize = if (afd != null && afd.length > 0) afd.length else entry.sizeBytes
-        afd?.close()
+        val useAfdStream = afd != null
 
         var start = 0L
         var end = if (totalSize > 0) totalSize - 1 else -1L
@@ -204,21 +229,36 @@ class LocalMediaStreamServer(private val context: Context) {
             if (dash >= 0) {
                 val sStr = spec.substring(0, dash).trim()
                 val eStr = spec.substring(dash + 1).trim()
+                var validRange = false
                 if (sStr.isNotEmpty()) {
-                    start = sStr.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
-                    end = eStr.toLongOrNull()?.coerceAtMost(totalSize - 1) ?: (totalSize - 1)
+                    val parsedStart = sStr.toLongOrNull()
+                    if (parsedStart != null && parsedStart >= 0L) {
+                        start = parsedStart
+                        end = if (eStr.isEmpty()) {
+                            totalSize - 1
+                        } else {
+                            eStr.toLongOrNull()?.coerceAtMost(totalSize - 1) ?: -1L
+                        }
+                        validRange = end >= 0L
+                    }
                 } else if (eStr.isNotEmpty()) {
-                    val suffix = eStr.toLongOrNull() ?: 0L
-                    start = (totalSize - suffix).coerceAtLeast(0L)
-                    end = totalSize - 1
+                    val suffix = eStr.toLongOrNull()
+                    if (suffix != null && suffix > 0L) {
+                        start = (totalSize - suffix).coerceAtLeast(0L)
+                        end = totalSize - 1
+                        validRange = true
+                    }
                 }
-                if (start > end || start >= totalSize) {
-                    val headers = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$totalSize\r\nConnection: close\r\n\r\n"
-                    out.write(headers.toByteArray())
-                    out.flush()
-                    return
+                if (validRange) {
+                    if (start > end || start >= totalSize) {
+                        afd?.close()
+                        val headers = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */$totalSize\r\nConnection: close\r\n\r\n"
+                        out.write(headers.toByteArray())
+                        out.flush()
+                        return
+                    }
+                    partial = true
                 }
-                partial = true
             }
         }
 
@@ -227,7 +267,7 @@ class LocalMediaStreamServer(private val context: Context) {
         val sb = StringBuilder()
             .append(statusLine).append("\r\n")
             .append("Content-Type: ").append(entry.mimeType).append("\r\n")
-            .append("Accept-Ranges: bytes\r\n")
+            .append("Accept-Ranges: ").append(if (totalSize > 0) "bytes" else "none").append("\r\n")
             .append("Access-Control-Allow-Origin: https://localhost\r\n")
             .append("Access-Control-Expose-Headers: Content-Range, Accept-Ranges, Content-Length, Content-Type\r\n")
             .append("Cache-Control: no-store\r\n")
@@ -241,18 +281,22 @@ class LocalMediaStreamServer(private val context: Context) {
         sb.append("\r\n")
         out.write(sb.toString().toByteArray())
         out.flush()
-        if (headOnly) return
+        if (headOnly) {
+            afd?.close()
+            return
+        }
 
-        // Use O(1) FileChannel seeking when backed by a real ParcelFileDescriptor (critical for 20-80MB FLAC files!)
-        val pfd = runCatching { resolver.openFileDescriptor(entry.uri, "r") }.getOrNull()
-        if (pfd != null) {
-            pfd.use { fd ->
+        // Reuse the already-opened AssetFileDescriptor with O(1) FileChannel seeking (zero double-open!)
+        if (useAfdStream && afd != null) {
+            afd.use { fd ->
                 FileInputStream(fd.fileDescriptor).use { fis ->
-                    if (start > 0) {
-                        runCatching { fis.channel.position(start) }.onFailure {
+                    val baseOffset = fd.startOffset.coerceAtLeast(0L)
+                    val targetPos = baseOffset + start
+                    if (targetPos > 0) {
+                        runCatching { fis.channel.position(targetPos) }.onFailure {
                             var skipped = 0L
-                            while (skipped < start) {
-                                val step = fis.skip(start - skipped)
+                            while (skipped < targetPos) {
+                                val step = fis.skip(targetPos - skipped)
                                 if (step <= 0) break
                                 skipped += step
                             }

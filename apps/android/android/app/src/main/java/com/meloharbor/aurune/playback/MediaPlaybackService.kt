@@ -76,8 +76,12 @@ class MediaPlaybackService : Service() {
     private var currentTitle: String = "Aurune"
     private var currentArtist: String = ""
     private var currentAlbum: String = ""
+    @Volatile
     private var currentCoverUrl: String? = null
+    @Volatile
     private var currentCoverBitmap: Bitmap? = null
+    @Volatile
+    private var isDestroyedFlag: Boolean = false
     private var currentPositionMs: Long = 0L
     private var currentDurationMs: Long = 0L
     private var isForegroundActive: Boolean = false
@@ -160,69 +164,76 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent != null) {
-            MediaButtonReceiver.handleIntent(mediaSession, intent)
-            when (intent.action) {
-                ACTION_STOP -> {
-                    isActivelyPlaying = false
-                    isForegroundActive = false
-                    lastNotifSignature = ""
-                    abandonAudioFocus()
-                    releaseWakeLock()
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
-                    return START_NOT_STICKY
+        if (intent == null) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        MediaButtonReceiver.handleIntent(mediaSession, intent)
+        when (intent.action) {
+            ACTION_STOP -> {
+                isActivelyPlaying = false
+                isForegroundActive = false
+                lastNotifSignature = ""
+                abandonAudioFocus()
+                releaseWakeLock()
+                runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_CMD_PREV -> onMediaCommand?.invoke("prev", null)
+            ACTION_CMD_TOGGLE -> onMediaCommand?.invoke("toggle", null)
+            ACTION_CMD_NEXT -> onMediaCommand?.invoke("next", null)
+            ACTION_START_OR_UPDATE -> {
+                val nextTitle = intent.getStringExtra("title") ?: currentTitle
+                val nextArtist = intent.getStringExtra("artist") ?: currentArtist
+                val nextAlbum = intent.getStringExtra("album") ?: currentAlbum
+                val trackChanged = nextTitle != currentTitle || nextArtist != currentArtist
+                currentTitle = nextTitle
+                currentArtist = nextArtist
+                currentAlbum = nextAlbum
+                val nextCover = intent.getStringExtra("coverUrl")
+                val playing = intent.getBooleanExtra("playing", false)
+                val incomingPosMs = intent.getLongExtra("positionMs", currentPositionMs).coerceAtLeast(0L)
+                val incomingDurMs = intent.getLongExtra("durationMs", 0L).coerceAtLeast(0L)
+                currentPositionMs = incomingPosMs
+                if (incomingDurMs > 0L) {
+                    currentDurationMs = incomingDurMs
+                } else if (trackChanged) {
+                    currentDurationMs = 0L
                 }
-                ACTION_CMD_PREV -> onMediaCommand?.invoke("prev", null)
-                ACTION_CMD_TOGGLE -> onMediaCommand?.invoke("toggle", null)
-                ACTION_CMD_NEXT -> onMediaCommand?.invoke("next", null)
-                ACTION_START_OR_UPDATE -> {
-                    val nextTitle = intent.getStringExtra("title") ?: currentTitle
-                    val nextArtist = intent.getStringExtra("artist") ?: currentArtist
-                    val nextAlbum = intent.getStringExtra("album") ?: currentAlbum
-                    val trackChanged = nextTitle != currentTitle || nextArtist != currentArtist
-                    currentTitle = nextTitle
-                    currentArtist = nextArtist
-                    currentAlbum = nextAlbum
-                    val nextCover = intent.getStringExtra("coverUrl")
-                    val playing = intent.getBooleanExtra("playing", false)
-                    val incomingPosMs = intent.getLongExtra("positionMs", currentPositionMs).coerceAtLeast(0L)
-                    val incomingDurMs = intent.getLongExtra("durationMs", 0L).coerceAtLeast(0L)
-                    currentPositionMs = incomingPosMs
-                    if (incomingDurMs > 0L) {
-                        currentDurationMs = incomingDurMs
-                    } else if (trackChanged) {
-                        currentDurationMs = 0L
-                    }
-                    isActivelyPlaying = playing
-                    mediaSession.isActive = true
+                if (trackChanged && nextCover.isNullOrBlank()) {
+                    currentCoverUrl = null
+                    currentCoverBitmap = null
+                }
+                isActivelyPlaying = playing
+                mediaSession.isActive = true
 
-                    if (playing) {
-                        acquireWakeLock()
-                    } else {
-                        scheduleWakeLockRelease()
-                    }
+                if (playing) {
+                    acquireWakeLock()
+                } else {
+                    scheduleWakeLockRelease()
+                }
 
-                    updateMetadata()
-                    updatePlaybackState(playing, currentPositionMs)
+                updateMetadata()
+                updatePlaybackState(playing, currentPositionMs)
 
-                    // Only re-promote foreground notification when visual metadata / play state changes
-                    // (pure position/duration updates go strictly to MediaSessionCompat with zero SystemUI churn!).
-                    val notifSig = "$currentTitle|$currentArtist|$currentAlbum|$playing|${nextCover.orEmpty()}"
-                    if (!isForegroundActive || notifSig != lastNotifSignature) {
-                        lastNotifSignature = notifSig
-                        promoteForeground()
+                // Only re-promote foreground notification when visual metadata / play state changes
+                // (pure position/duration updates go strictly to MediaSessionCompat with zero SystemUI churn!).
+                val notifSig = "$currentTitle|$currentArtist|$currentAlbum|$playing|${nextCover.orEmpty()}"
+                if (!isForegroundActive || notifSig != lastNotifSignature) {
+                    lastNotifSignature = notifSig
+                    if (promoteForeground()) {
                         isForegroundActive = true
                     }
+                }
 
-                    if (!nextCover.isNullOrBlank() && nextCover != currentCoverUrl) {
-                        currentCoverUrl = nextCover
-                        fetchCoverAsync(nextCover)
-                    }
+                if (!nextCover.isNullOrBlank() && nextCover != currentCoverUrl) {
+                    currentCoverUrl = nextCover
+                    fetchCoverAsync(nextCover)
                 }
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun abandonAudioFocus() {
@@ -324,7 +335,7 @@ class MediaPlaybackService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(currentTitle)
             .setContentText(currentArtist.ifBlank { currentAlbum })
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_aurune_music)
             .setLargeIcon(currentCoverBitmap)
             .setContentIntent(contentPending)
             .setOngoing(isActivelyPlaying)
@@ -340,33 +351,54 @@ class MediaPlaybackService : Service() {
             .build()
     }
 
-    private fun promoteForeground() {
+    private fun promoteForeground(): Boolean {
         val notif = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        } else {
-            startForeground(NOTIFICATION_ID, notif)
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            } else {
+                startForeground(NOTIFICATION_ID, notif)
+            }
+            true
+        }.getOrElse {
+            runCatching { postNotification() }
+            false
         }
     }
 
     private fun postNotification() {
+        if (isDestroyedFlag) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        runCatching { manager.notify(NOTIFICATION_ID, buildNotification()) }
     }
 
     private fun fetchCoverAsync(urlStr: String) {
         if (!urlStr.startsWith("https://") && !urlStr.startsWith("http://127.0.0.1")) return
         coverExecutor.execute {
+            var conn: HttpURLConnection? = null
             try {
-                val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000
                     readTimeout = 4000
+                    instanceFollowRedirects = false
                 }
-                conn.inputStream.use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream)
-                    if (bmp != null) {
-                        currentCoverBitmap = bmp
-                        mainHandler.post {
+                val bytes = conn.inputStream.use { stream ->
+                    com.meloharbor.aurune.network.SafeNetworkGuard.readBoundedBytes(stream, 3 * 1024 * 1024)
+                } ?: return@execute
+                // Decode bounds first & downsample to <= 512px to avoid OOM / Binder TransactionTooLargeException
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+                while (maxDim > 0 && (maxDim / sample) > 512) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                if (bmp != null && !isDestroyedFlag && currentCoverUrl == urlStr) {
+                    currentCoverBitmap = bmp
+                    mainHandler.post {
+                        if (!isDestroyedFlag && currentCoverUrl == urlStr) {
                             updateMetadata()
                             postNotification()
                         }
@@ -374,6 +406,8 @@ class MediaPlaybackService : Service() {
                 }
             } catch (_: Throwable) {
                 // Keep default artwork
+            } finally {
+                runCatching { conn?.disconnect() }
             }
         }
     }
@@ -381,11 +415,14 @@ class MediaPlaybackService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        isDestroyedFlag = true
+        mainHandler.removeCallbacksAndMessages(null)
         try {
             unregisterReceiver(noisyReceiver)
         } catch (_: Throwable) {
         }
         isActivelyPlaying = false
+        isForegroundActive = false
         abandonAudioFocus()
         releaseWakeLock()
         mediaSession.isActive = false

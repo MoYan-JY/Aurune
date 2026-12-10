@@ -102,6 +102,25 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
     return () => window.removeEventListener('resize', onResize);
   }, []);
 
+  // Android Hardware Back hook: collapse mix drawer / expanded portrait Stage sheet before leaving Stage
+  useEffect(() => {
+    const win = window as unknown as { __auruneCloseStageDock?: () => boolean };
+    win.__auruneCloseStageDock = () => {
+      if (mixDrawerOpen) {
+        setMixDrawerOpen(false);
+        return true;
+      }
+      if (mobileDockExpanded) {
+        setMobileDockExpanded(false);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      delete win.__auruneCloseStageDock;
+    };
+  }, [mixDrawerOpen, mobileDockExpanded]);
+
   const chromeStyle = visual.stageChromeStyle || 'classic_bar';
   const dockCollapsed = isMobilePortrait ? !mobileDockExpanded : Boolean(visual.dockCollapsed);
   const bgLayerId = visual.backgroundLayerId || 'bg_porcelain_fold';
