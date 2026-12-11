@@ -491,7 +491,7 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
 
   it('Legacy Windows userData resolver selects legacy MeloHarbor profile only when Aurune profile has no DB/vault and respects --user-data-dir', () => {
     const existing = new Set<string>([
-      path.join('C:\\Users\\Test\\AppData\\Roaming', 'MeloHarbor', 'meloharbor.db').toLowerCase(),
+      path.win32.join('C:\\Users\\Test\\AppData\\Roaming', 'MeloHarbor', 'meloharbor.db').toLowerCase(),
     ]);
     const existsSync = (p: string) => existing.has(p.toLowerCase());
 
@@ -513,10 +513,10 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
         argv: ['Aurune.exe'],
         existsSync,
       })
-    ).toBe(path.join('C:\\Users\\Test\\AppData\\Roaming', 'MeloHarbor'));
+    ).toBe(path.win32.join('C:\\Users\\Test\\AppData\\Roaming', 'MeloHarbor'));
 
     // Keeps Aurune when Aurune already has meloharbor.db
-    existing.add(path.join('C:\\Users\\Test\\AppData\\Roaming', 'Aurune', 'meloharbor.db').toLowerCase());
+    existing.add(path.win32.join('C:\\Users\\Test\\AppData\\Roaming', 'Aurune', 'meloharbor.db').toLowerCase());
     expect(
       resolveWindowsUserDataDir({
         appDataDir: 'C:\\Users\\Test\\AppData\\Roaming',

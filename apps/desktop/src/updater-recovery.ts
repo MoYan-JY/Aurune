@@ -86,17 +86,19 @@ export function resolveWindowsUserDataDir(opts: {
     return opts.currentUserData;
   }
   const exists = opts.existsSync ?? fs.existsSync;
+  const joinPath = (base: string, ...segs: string[]) =>
+    base.includes('\\') ? path.win32.join(base, ...segs) : path.join(base, ...segs);
   const hasProfileFiles = (dir: string) =>
-    exists(path.join(dir, 'meloharbor.db')) || exists(path.join(dir, 'vault.bin'));
+    exists(joinPath(dir, 'meloharbor.db')) || exists(joinPath(dir, 'vault.bin'));
 
   if (hasProfileFiles(opts.currentUserData)) {
     return opts.currentUserData;
   }
 
   const legacyCandidates = [
-    path.join(opts.appDataDir, '音栈 MeloHarbor'),
-    path.join(opts.appDataDir, 'MeloHarbor'),
-    path.join(opts.appDataDir, 'meloharbor'),
+    joinPath(opts.appDataDir, '音栈 MeloHarbor'),
+    joinPath(opts.appDataDir, 'MeloHarbor'),
+    joinPath(opts.appDataDir, 'meloharbor'),
   ];
   const existingLegacy = legacyCandidates.find(
     (dir) => dir.toLowerCase() !== opts.currentUserData.toLowerCase() && hasProfileFiles(dir)

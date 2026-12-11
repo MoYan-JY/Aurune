@@ -417,7 +417,9 @@ describe('M11 MeloUpdater Security, Failover, Resume & User Profile', () => {
     expect(parsedArgs.cleanupBak).toBe('D:\\MeloHarbor.exe.bak');
   });
 
-  it('launches detached hidden PowerShell scripts reliably on Windows via wscript host and cleans up .ps1/.vbs', async () => {
+  it.runIf(process.platform === 'win32')(
+    'launches detached hidden PowerShell scripts reliably on Windows via wscript host and cleans up .ps1/.vbs',
+    async () => {
     const tmpDir = makeTempDir('mh-detached-win-');
     const markerPath = path.join(tmpDir, '音栈测试-marker.txt');
     const script = [
@@ -960,32 +962,34 @@ describe('M11 MeloUpdater Security, Failover, Resume & User Profile', () => {
     expect(failedCtrl.getState().error).toContain('nsis_exit_2');
     expect(failedCtrl.getState().updatedFromVersion).toBeNull();
 
-    // 3. Verified detached PowerShell launcher confirms execution & self-cleans .ps1/.vbs/.started
-    const tmpDir = makeTempDir('mh-verified-ps1-');
-    const outMarker = path.join(tmpDir, '中文路径-verified.txt');
-    const verifiedScript = [
-      "$ErrorActionPreference = 'Stop'",
-      `Set-Content -LiteralPath '${outMarker.replace(/'/g, "''")}' -Value 'VERIFIED_LAUNCH_OK' -Encoding UTF8`,
-      'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
-      'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
-      'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-    ].join('\r\n');
-    const launchedPs1 = await launchDetachedPowerShellScriptVerified(verifiedScript, 'mh-unit-verified');
-    const deadline = Date.now() + 6000;
-    while (Date.now() < deadline && !fs.existsSync(outMarker)) {
-      await new Promise((r) => setTimeout(r, 100));
+    // 3. Verified detached PowerShell launcher confirms execution & self-cleans .ps1/.vbs/.started (Windows-only)
+    if (process.platform === 'win32') {
+      const tmpDir = makeTempDir('mh-verified-ps1-');
+      const outMarker = path.join(tmpDir, '中文路径-verified.txt');
+      const verifiedScript = [
+        "$ErrorActionPreference = 'Stop'",
+        `Set-Content -LiteralPath '${outMarker.replace(/'/g, "''")}' -Value 'VERIFIED_LAUNCH_OK' -Encoding UTF8`,
+        'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
+        'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
+        'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+      ].join('\r\n');
+      const launchedPs1 = await launchDetachedPowerShellScriptVerified(verifiedScript, 'mh-unit-verified');
+      const deadline = Date.now() + 6000;
+      while (Date.now() < deadline && !fs.existsSync(outMarker)) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(fs.existsSync(outMarker)).toBe(true);
+      expect(fs.readFileSync(outMarker, 'utf8').trim()).toBe('VERIFIED_LAUNCH_OK');
+      const cleanDeadline = Date.now() + 2500;
+      while (
+        Date.now() < cleanDeadline &&
+        (fs.existsSync(launchedPs1) || fs.existsSync(`${launchedPs1}.vbs`) || fs.existsSync(`${launchedPs1}.started`))
+      ) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      expect(fs.existsSync(launchedPs1)).toBe(false);
+      expect(fs.existsSync(`${launchedPs1}.vbs`)).toBe(false);
+      expect(fs.existsSync(`${launchedPs1}.started`)).toBe(false);
     }
-    expect(fs.existsSync(outMarker)).toBe(true);
-    expect(fs.readFileSync(outMarker, 'utf8').trim()).toBe('VERIFIED_LAUNCH_OK');
-    const cleanDeadline = Date.now() + 2500;
-    while (
-      Date.now() < cleanDeadline &&
-      (fs.existsSync(launchedPs1) || fs.existsSync(`${launchedPs1}.vbs`) || fs.existsSync(`${launchedPs1}.started`))
-    ) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-    expect(fs.existsSync(launchedPs1)).toBe(false);
-    expect(fs.existsSync(`${launchedPs1}.vbs`)).toBe(false);
-    expect(fs.existsSync(`${launchedPs1}.started`)).toBe(false);
   });
 });

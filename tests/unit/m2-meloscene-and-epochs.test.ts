@@ -33,7 +33,7 @@ describe('M2 & M5: .meloscene zero-privacy export/import & epoch persistence', (
         visual: {
           ...safeVisual,
           backdropType: 'builtin_harbor',
-          backdropHint: path.basename(backdropPath),
+          backdropHint: path.win32.basename(backdropPath),
         },
         eqPreset: settings.audio.eqPreset,
         eqBands: settings.audio.eqBands,

@@ -303,7 +303,13 @@ describe('M8 Sprint 3 (v1.9.0) — T3.1 Wallpaper, T3.2 Dual-Channel Video Expor
   });
 
   it('probes local FFmpeg 9.0.2 & exports real 1080p MP4 (with audio) + transparent Alpha MOV & WebM verified by ffprobe', async () => {
-    const caps = probeVideoExportCapabilities('D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe', true);
+    const caps = probeVideoExportCapabilities(
+      process.platform === 'win32' ? 'D:\\Tools\\ffmpeg\\bin\\ffmpeg.exe' : 'ffmpeg',
+      true
+    );
+    if (process.platform !== 'win32' && !caps.ffmpegAvailable) {
+      return;
+    }
     expect(caps.ffmpegAvailable).toBe(true);
     expect(caps.hasRawvideo).toBe(true);
     expect(caps.hasH264Nvenc).toBe(true);

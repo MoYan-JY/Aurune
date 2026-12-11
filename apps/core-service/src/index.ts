@@ -701,7 +701,9 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           ...safeVisual,
           backdropType:
             safeVisual.backdropType === 'builtin_video' ? 'builtin_video' : 'builtin_harbor',
-          backdropHint: backdropPath ? sanitizePrivacyString(path.basename(backdropPath)) : undefined,
+          backdropHint: backdropPath
+            ? sanitizePrivacyString(backdropPath.split(/[\\/]/).filter(Boolean).pop() || '')
+            : undefined,
         },
         eqPreset: settings.audio.eqPreset,
         eqBands: settings.audio.eqBands,
