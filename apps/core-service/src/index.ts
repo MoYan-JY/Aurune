@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import crypto from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -42,11 +43,14 @@ import {
   type SyncRecord,
 } from '@meloharbor/sync-protocol';
 import {
+  APP_SEMVER,
   buildCrossPlatformMergeKey,
   DEFAULT_APP_SETTINGS,
   validateMeloScenePack,
 } from '@meloharbor/shared';
 import {
+  DB_APP_VERSION_KV_KEY,
+  ensurePreUpgradeDbSnapshot,
   LibraryDatabase,
   LibraryScanner,
   LibrarySearchIndex,
@@ -404,7 +408,16 @@ async function initCore(params: {
   const coverCacheDir = params.cacheDir ? path.join(params.cacheDir, 'covers') : path.join(userDataDir, 'covers');
   const profileDir = path.join(userDataDir, 'profile');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+  // Older installers may skip their backup. Take a verified one-time snapshot before opening
+  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.3.2 installs).
+  ensurePreUpgradeDbSnapshot({
+    userDataDir,
+    dbPath,
+    currentSemVer: APP_SEMVER,
+    snapshotFileName: 'aurune-before-3.3.2.db',
+  });
   db = new LibraryDatabase(dbPath);
+  db.setKv(DB_APP_VERSION_KV_KEY, APP_SEMVER);
   scanner = new LibraryScanner(db, coverCacheDir);
   searchIndex = new LibrarySearchIndex();
 
@@ -2296,6 +2309,18 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
     case 'db:walCheckpoint': {
       return { ok: db?.walCheckpointTruncate() ?? false };
+    }
+
+    case 'db:healthCheck': {
+      return (
+        db?.checkIntegrityHealth() ?? {
+          ok: false,
+          quickCheck: 'db_unavailable',
+          trackCount: 0,
+          playlistCount: 0,
+          recordedAppVersion: null,
+        }
+      );
     }
 
     case 'db:backupPreUpdate': {

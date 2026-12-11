@@ -16,10 +16,62 @@ import {
   type StartidePreset,
 } from '@meloharbor/shared';
 import { playbackClock, type PlaybackClock } from '../audio/playbackClock';
-import { SpatialParticleUniverse } from './SpatialParticleUniverse';
-import { LayeredStageHost } from './LayeredStageHost';
-import { MinimalStillMode } from './modes/MinimalStillMode';
-import { getStageModeEntry } from './registry';
+import { getStageModeEntry, resolveStageModeComponent } from './registry';
+
+const loadSpatialParticleUniverse = () =>
+  import('./SpatialParticleUniverse').then((m) => ({ default: m.SpatialParticleUniverse }));
+const loadLayeredStageHost = () =>
+  import('./LayeredStageHost').then((m) => ({ default: m.LayeredStageHost }));
+
+const SpatialParticleUniverse = React.lazy(loadSpatialParticleUniverse);
+const LayeredStageHost = React.lazy(loadLayeredStageHost);
+
+/**
+ * Preloads the lazy chunk(s) required for a given stage configuration before rendering.
+ * Used by deterministic frame-driven video export (`VideoExportApp`) so Frame 0 never hits Suspense fallback.
+ */
+export async function preloadStageSurface(
+  stageArchitecture: StageArchitecture | undefined,
+  modeId: StartidePreset
+): Promise<void> {
+  if (stageArchitecture === 'layered_mix') {
+    await loadLayeredStageHost();
+    return;
+  }
+  const entry = getStageModeEntry(modeId);
+  if (entry.component) {
+    await resolveStageModeComponent(entry.meta.id);
+    return;
+  }
+  await loadSpatialParticleUniverse();
+}
+
+class StageLazyBoundary extends React.Component<
+  { fallback: React.ReactNode; resetKey: string; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  constructor(props: { fallback: React.ReactNode; resetKey: string; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}
 
 export interface StageHostCanvasProps {
   surface?: StageSurfaceKind;
@@ -109,55 +161,93 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   // Zero-GPU / Still-Mode Bypass: never create WebGL/Three.js contexts or 60fps canvas loops on GPU-less machines!
   if ((qualityTier === 'still' || zeroGpuBypass) && surface !== 'video_export') {
     const stillTuning = normalizeStageModeTuning(tuning ?? {});
+    const MinimalStillMode = getStageModeEntry('minimal_still').component;
+    if (!MinimalStillMode) return null;
     return (
-      <MinimalStillMode
-        modeId="minimal_still"
-        active={active}
-        showLyrics={showLyrics}
-        particlesEnabled={false}
-        transparentBg={transparentBg}
-        motion={0}
-        qualityTier="still"
-        coverImageUrl={coverImageUrl}
-        themeAccent={themeAccent}
-        surface={surface}
-        clock={clock}
-        chorusActive={chorusActive}
-        weatherSignal={weatherSignal}
-        tuning={stillTuning}
-        overrideLyrics={overrideLyrics}
-        overrideTrack={overrideTrack}
-      />
+      <React.Suspense fallback={null}>
+        <MinimalStillMode
+          modeId="minimal_still"
+          active={active}
+          showLyrics={showLyrics}
+          particlesEnabled={false}
+          transparentBg={transparentBg}
+          motion={0}
+          qualityTier="still"
+          coverImageUrl={coverImageUrl}
+          themeAccent={themeAccent}
+          surface={surface}
+          clock={clock}
+          chorusActive={chorusActive}
+          weatherSignal={weatherSignal}
+          tuning={stillTuning}
+          overrideLyrics={overrideLyrics}
+          overrideTrack={overrideTrack}
+        />
+      </React.Suspense>
     );
   }
+
+  const renderStillFallback = (fallbackAccent: string, fallbackTuning: StageModeTuning) => {
+    const MinimalStillMode = getStageModeEntry('minimal_still').component;
+    if (!MinimalStillMode) return null;
+    return (
+      <React.Suspense fallback={null}>
+        <MinimalStillMode
+          modeId="minimal_still"
+          active={active}
+          showLyrics={showLyrics}
+          particlesEnabled={false}
+          transparentBg={transparentBg}
+          motion={0}
+          qualityTier="still"
+          coverImageUrl={coverImageUrl}
+          themeAccent={fallbackAccent}
+          surface={surface}
+          clock={clock}
+          chorusActive={chorusActive}
+          weatherSignal={weatherSignal}
+          tuning={fallbackTuning}
+          overrideLyrics={overrideLyrics}
+          overrideTrack={overrideTrack}
+        />
+      </React.Suspense>
+    );
+  };
 
   if (stageArchitecture === 'layered_mix') {
     const layeredTuning = normalizeStageModeTuning(tuning ?? {});
     return (
-      <LayeredStageHost
-        surface={surface}
-        backgroundLayerId={backgroundLayerId}
-        lyricLayerId={lyricLayerId}
-        active={active}
-        showLyrics={showLyrics}
-        transparentBg={transparentBg}
-        motion={motion * layeredTuning.speed}
-        qualityTier={qualityTier}
-        coverImageUrl={coverImageUrl}
-        nextCoverImageUrl={nextCoverImageUrl}
-        themeAccent={themeAccent}
-        useCoverPalette={useCoverPalette}
-        clock={clock}
-        chorusActive={chorusActive}
-        weatherSignal={weatherSignal}
-        bpm={bpm}
-        camelotKey={camelotKey}
-        lyricSizePx={lyricSizePx}
-        tuning={layeredTuning}
-        overrideLyrics={overrideLyrics}
-        overrideTrack={overrideTrack}
-        chromeVisible={chromeVisible}
-      />
+      <StageLazyBoundary
+        resetKey={`${backgroundLayerId}:${lyricLayerId}`}
+        fallback={renderStillFallback(themeAccent, layeredTuning)}
+      >
+        <React.Suspense fallback={null}>
+          <LayeredStageHost
+            surface={surface}
+            backgroundLayerId={backgroundLayerId}
+            lyricLayerId={lyricLayerId}
+            active={active}
+            showLyrics={showLyrics}
+            transparentBg={transparentBg}
+            motion={motion * layeredTuning.speed}
+            qualityTier={qualityTier}
+            coverImageUrl={coverImageUrl}
+            nextCoverImageUrl={nextCoverImageUrl}
+            themeAccent={themeAccent}
+            useCoverPalette={useCoverPalette}
+            clock={clock}
+            chorusActive={chorusActive}
+            weatherSignal={weatherSignal}
+            bpm={bpm}
+            camelotKey={camelotKey}
+            lyricSizePx={lyricSizePx}
+            tuning={layeredTuning}
+            overrideLyrics={overrideLyrics}
+            overrideTrack={overrideTrack}
+            chromeVisible={chromeVisible}
+          />
+        </React.Suspense>
+      </StageLazyBoundary>
     );
   }
 
@@ -172,46 +262,60 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   if (entry.component) {
     const DedicatedMode = entry.component;
     return (
-      <DedicatedMode
-        modeId={effectivePresetId}
-        active={active}
-        showLyrics={showLyrics}
-        particlesEnabled={particlesEnabled}
-        transparentBg={transparentBg}
-        motion={motion}
-        qualityTier={qualityTier}
-        coverImageUrl={coverImageUrl}
-        themeAccent={effectiveAccent}
-        surface={surface}
-        clock={clock}
-        chorusActive={chorusActive}
-        weatherSignal={weatherSignal}
-        tuning={resolvedTuning}
-        overrideLyrics={overrideLyrics}
-        overrideTrack={overrideTrack}
-      />
+      <StageLazyBoundary
+        resetKey={effectivePresetId}
+        fallback={renderStillFallback(effectiveAccent, resolvedTuning)}
+      >
+        <React.Suspense fallback={null}>
+          <DedicatedMode
+            modeId={effectivePresetId}
+            active={active}
+            showLyrics={showLyrics}
+            particlesEnabled={particlesEnabled}
+            transparentBg={transparentBg}
+            motion={motion}
+            qualityTier={qualityTier}
+            coverImageUrl={coverImageUrl}
+            themeAccent={effectiveAccent}
+            surface={surface}
+            clock={clock}
+            chorusActive={chorusActive}
+            weatherSignal={weatherSignal}
+            tuning={resolvedTuning}
+            overrideLyrics={overrideLyrics}
+            overrideTrack={overrideTrack}
+          />
+        </React.Suspense>
+      </StageLazyBoundary>
     );
   }
 
   return (
-    <SpatialParticleUniverse
-      preset={effectivePresetId}
-      active={active}
-      showLyricsIn3D={showLyrics}
-      particlesEnabled={particlesEnabled}
-      interactionMode={interactionMode}
-      transparentBg={transparentBg}
-      motion={motion}
-      qualityTier={qualityTier}
-      coverImageUrl={coverImageUrl}
-      themeAccent={effectiveAccent}
-      surface={surface}
-      clock={clock}
-      chorusActive={chorusActive}
-      weatherSignal={weatherSignal}
-      tuning={resolvedTuning}
-      overrideLyrics={overrideLyrics}
-      overrideTrack={overrideTrack}
-    />
+    <StageLazyBoundary
+      resetKey={effectivePresetId}
+      fallback={renderStillFallback(effectiveAccent, resolvedTuning)}
+    >
+      <React.Suspense fallback={null}>
+        <SpatialParticleUniverse
+          preset={effectivePresetId}
+          active={active}
+          showLyricsIn3D={showLyrics}
+          particlesEnabled={particlesEnabled}
+          interactionMode={interactionMode}
+          transparentBg={transparentBg}
+          motion={motion}
+          qualityTier={qualityTier}
+          coverImageUrl={coverImageUrl}
+          themeAccent={effectiveAccent}
+          surface={surface}
+          clock={clock}
+          chorusActive={chorusActive}
+          weatherSignal={weatherSignal}
+          tuning={resolvedTuning}
+          overrideLyrics={overrideLyrics}
+          overrideTrack={overrideTrack}
+        />
+      </React.Suspense>
+    </StageLazyBoundary>
   );
 };

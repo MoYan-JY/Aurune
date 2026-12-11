@@ -20,7 +20,8 @@ export default defineConfig({
     target: 'es2022',
     sourcemap: false,
     cssCodeSplit: false,
-    assetsInlineLimit: 1024 * 1024,
+    // Keep tiny icons inlined (<= 32 KB) without base64-bloating large CJK WOFF2 fonts into aurune.html
+    assetsInlineLimit: 32 * 1024,
     rollupOptions: {
       output: {
         inlineDynamicImports: true,

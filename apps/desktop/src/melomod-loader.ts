@@ -12,13 +12,16 @@ import {
   MAX_MOD_SCRIPT_BYTES,
   MOD_SECRET_MASK_SENTINEL,
   parseAuruneModArchive,
+  resolveModTrustTier,
   validateAuruneModManifest,
   type AuruneModValidationResult,
   type MeloModCapabilityId,
   type MeloModItem,
   type MeloModManifest,
   type ModBundlePayload,
+  type ModImportOptions,
   type ModInspectResult,
+  type ModNativeCompanionApproval,
 } from '@meloharbor/shared';
 
 export type MeloModValidationResult = AuruneModValidationResult;
@@ -48,6 +51,79 @@ const FORBIDDEN_COMPANION_EXTS = new Set([
 ]);
 const MAX_COMPANION_FILES = 64;
 const MAX_COMPANION_TOTAL_BYTES = 2 * 1024 * 1024;
+const TICKET_TTL_MS = 10 * 60 * 1000;
+const MAX_PENDING_TICKETS = 16;
+
+function sha256Hex(data: Buffer | Uint8Array | string): string {
+  return crypto.createHash('sha256').update(data).digest('hex');
+}
+
+/**
+ * Deterministic content hash binding all native companion files + execution spec
+ * (`script`, `pipPackages`, `importCheckModule`, `pythonVersionRange`, `dependencyLockSha256`).
+ */
+export function computeCompanionContentSha256(
+  manifest: Pick<MeloModManifest, 'companionBridge'>,
+  companionFiles: Record<string, Uint8Array> | null | undefined
+): string | null {
+  const spec = manifest.companionBridge;
+  if (!spec) return null;
+  const h = crypto.createHash('sha256');
+  h.update(
+    JSON.stringify({
+      runtime: spec.runtime,
+      script: spec.script,
+      pipPackages: [...(spec.pipPackages ?? [])].sort(),
+      importCheckModule: spec.importCheckModule ?? '',
+      autoInstallDeps: spec.autoInstallDeps !== false,
+      pythonVersionRange: spec.pythonVersionRange ?? '',
+      dependencyLockSha256: spec.dependencyLockSha256 ?? '',
+    })
+  );
+  h.update('\0');
+  const keys = Object.keys(companionFiles ?? {}).sort((a, b) => a.localeCompare(b));
+  for (const k of keys) {
+    h.update(k);
+    h.update('\0');
+    h.update(companionFiles![k]);
+    h.update('\0');
+  }
+  return h.digest('hex');
+}
+
+function renameSyncWithRetry(src: string, dest: string): void {
+  let lastErr: unknown = null;
+  for (let attempt = 0; attempt < 6; attempt++) {
+    try {
+      fs.renameSync(src, dest);
+      return;
+    } catch (err) {
+      lastErr = err;
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') {
+        throw err;
+      }
+      const end = Date.now() + 20 * (attempt + 1);
+      while (Date.now() < end) {
+        // brief backoff for Windows transient handle release
+      }
+    }
+  }
+  throw lastErr;
+}
+
+function copyDirRecursiveSync(src: string, dest: string): void {
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursiveSync(s, d);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(s, d);
+    }
+  }
+}
 
 function isSafeModId(modId: string): boolean {
   return typeof modId === 'string' && SAFE_MOD_ID_RE.test(modId);
@@ -132,11 +208,42 @@ interface StoredSecretsEnvelope {
   data: string;
 }
 
+interface PendingInspectTicket {
+  ticket: string;
+  createdAt: number;
+  filePath: string;
+  fileName: string;
+  packageSha256: string;
+  companionContentSha256: string | null;
+  manifest: MeloModManifest;
+  runtimeFormat: 'json_v1' | 'json_v2' | 'archive_v2';
+  scriptCode: string | null;
+  companionFiles: Record<string, Uint8Array> | null;
+}
+
+interface PendingInstallTxJournal {
+  txId: string;
+  modId: string;
+  backupDir: string;
+  stagingDir: string;
+  hadCompanionDir: boolean;
+  hadManifestFile: boolean;
+  hadScriptFile: boolean;
+  hadSecretsFile: boolean;
+  committedRegistry: boolean;
+  createdAt: number;
+}
+
+export interface ModCommitFaultInjection {
+  failAt?: 'stage' | 'companion_swap' | 'manifest_write' | 'registry_write';
+}
+
 export class MeloModManager {
   private readonly modsDir: string;
   private readonly registryPath: string;
   private readonly envForcedSafeMode: boolean;
   private readonly secretVault?: ModSecretVault;
+  private readonly pendingTickets = new Map<string, PendingInspectTicket>();
 
   constructor(
     userDataDir: string,
@@ -150,6 +257,175 @@ export class MeloModManager {
     this.envForcedSafeMode =
       options?.envForcedSafeMode ?? process.env.MELOHARBOR_SAFE_MODE === '1';
     this.secretVault = options?.secretVault;
+    this.recoverPendingTransactions();
+  }
+
+  /**
+   * Startup transactional crash recovery (A06):
+   * If a previous install/overwrite crashed mid-commit before updating `registry.json`,
+   * restore backed-up live files cleanly and sweep residual staging directories.
+   */
+  public recoverPendingTransactions(): number {
+    if (!fs.existsSync(this.modsDir)) return 0;
+    let recovered = 0;
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(this.modsDir);
+    } catch {
+      return 0;
+    }
+    for (const name of entries) {
+      if (!name.startsWith('.tx-pending-') || !name.endsWith('.json')) continue;
+      const journalPath = path.join(this.modsDir, name);
+      try {
+        const journal = JSON.parse(fs.readFileSync(journalPath, 'utf8')) as PendingInstallTxJournal;
+        if (journal && isSafeModId(journal.modId) && !journal.committedRegistry) {
+          this.restoreFromTxBackup(journal);
+          recovered += 1;
+        }
+        if (journal?.stagingDir && fs.existsSync(journal.stagingDir)) {
+          fs.rmSync(journal.stagingDir, { recursive: true, force: true });
+        }
+        if (journal?.backupDir && fs.existsSync(journal.backupDir)) {
+          fs.rmSync(journal.backupDir, { recursive: true, force: true });
+        }
+      } catch {
+        // best-effort cleanup
+      } finally {
+        try {
+          if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    // Clean any orphaned staging directories with no journal
+    for (const name of entries) {
+      if (name.startsWith('.staging-')) {
+        try {
+          fs.rmSync(path.join(this.modsDir, name), { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return recovered;
+  }
+
+  private restoreFromTxBackup(journal: PendingInstallTxJournal): void {
+    const modId = journal.modId;
+    const companionRoot = path.resolve(this.modsDir, modId);
+    const manifestFile = path.join(this.modsDir, `${modId}.melomod.json`);
+    const scriptFile = path.join(this.modsDir, `${modId}.entry.js`);
+    const secretsFile = this.getSecretsPath(modId);
+
+    const restoreSingleFile = (backupName: string, livePath: string, existed: boolean) => {
+      const bak = path.join(journal.backupDir, backupName);
+      if (existed && fs.existsSync(bak)) {
+        writeFileAtomicWithRetry(livePath, fs.readFileSync(bak));
+      } else if (!existed && fs.existsSync(livePath)) {
+        try {
+          fs.unlinkSync(livePath);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const compBak = path.join(journal.backupDir, 'companion');
+    if (journal.hadCompanionDir && fs.existsSync(compBak)) {
+      if (fs.existsSync(companionRoot)) {
+        fs.rmSync(companionRoot, { recursive: true, force: true });
+      }
+      try {
+        renameSyncWithRetry(compBak, companionRoot);
+      } catch {
+        copyDirRecursiveSync(compBak, companionRoot);
+      }
+    } else if (!journal.hadCompanionDir && fs.existsSync(companionRoot)) {
+      try {
+        fs.rmSync(companionRoot, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+
+    restoreSingleFile('manifest.json', manifestFile, journal.hadManifestFile);
+    restoreSingleFile('entry.js', scriptFile, journal.hadScriptFile);
+    restoreSingleFile('secrets.enc', secretsFile, journal.hadSecretsFile);
+  }
+
+  /**
+   * Computes the live on-disk SHA-256 of an installed Mod's companion files + spec so
+   * `ModCompanionBridgeSupervisor` can verify disk content matches the approved hash before execution.
+   */
+  public computeInstalledCompanionContentSha256(modId: string): string | null {
+    if (!isSafeModId(modId)) return null;
+    const reg = this.readRegistryRaw();
+    const mod = reg.mods.find((m) => m.id === modId);
+    if (!mod?.manifest.companionBridge) return null;
+    const companionRoot = path.resolve(this.modsDir, modId);
+    if (!fs.existsSync(companionRoot)) return null;
+
+    const files: Record<string, Uint8Array> = {};
+    const walk = (dir: string, relPrefix: string) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (entry.name === '__pycache__' || entry.name.endsWith('.pyc')) continue;
+        const full = path.join(dir, entry.name);
+        const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+        if (entry.isDirectory()) {
+          walk(full, rel);
+        } else if (entry.isFile()) {
+          const ext = path.posix.extname(rel).toLowerCase();
+          if (ALLOWED_COMPANION_EXTS.has(ext)) {
+            const buf = fs.readFileSync(full);
+            files[rel] = new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+          }
+        }
+      }
+    };
+    try {
+      walk(companionRoot, '');
+    } catch {
+      return null;
+    }
+    return computeCompanionContentSha256(mod.manifest, files);
+  }
+
+  public hasValidNativeCompanionApproval(mod: MeloModItem): boolean {
+    if (!mod.manifest.companionBridge) return false;
+    const approval = mod.nativeCompanionApproval;
+    if (!approval || !approval.approved || !approval.contentSha256) return false;
+    const liveHash = this.computeInstalledCompanionContentSha256(mod.id);
+    if (!liveHash) return false;
+    return liveHash === approval.contentSha256;
+  }
+
+  public setNativeCompanionApproval(
+    modId: string,
+    approved: boolean
+  ): { ok: boolean; mod?: MeloModItem; error?: string } {
+    if (!isSafeModId(modId)) return { ok: false, error: '非法的 Mod ID' };
+    const reg = this.readRegistryRaw();
+    let updated: MeloModItem | undefined;
+    const nextMods = reg.mods.map((m) => {
+      if (m.id !== modId) return m;
+      if (!m.manifest.companionBridge) return m;
+      const liveHash = this.computeInstalledCompanionContentSha256(modId) || m.companionContentSha256 || '';
+      const nextApproval: ModNativeCompanionApproval | null =
+        approved && liveHash
+          ? { approved: true, contentSha256: liveHash, approvedAt: new Date().toISOString() }
+          : null;
+      updated = {
+        ...m,
+        companionContentSha256: liveHash || m.companionContentSha256 || null,
+        nativeCompanionApproval: nextApproval,
+      };
+      return updated;
+    });
+    if (!updated) return { ok: false, error: '找不到指定的原生伴生 Mod' };
+    this.writeRegistry({ safeMode: reg.safeMode, mods: nextMods });
+    return { ok: true, mod: this.maskModForPublicView(updated) };
   }
 
   public getModsDir(): string {
@@ -298,6 +574,21 @@ export class MeloModManager {
                   : 'json_v2'
                 : 'json_v1'),
             hasScript,
+            trustTier: item.trustTier ?? resolveModTrustTier(check.manifest, hasScript),
+            packageSha256: typeof item.packageSha256 === 'string' ? item.packageSha256 : undefined,
+            companionContentSha256:
+              typeof item.companionContentSha256 === 'string' ? item.companionContentSha256 : null,
+            nativeCompanionApproval:
+              item.nativeCompanionApproval &&
+              typeof item.nativeCompanionApproval === 'object' &&
+              typeof item.nativeCompanionApproval.approved === 'boolean' &&
+              typeof item.nativeCompanionApproval.contentSha256 === 'string'
+                ? {
+                    approved: item.nativeCompanionApproval.approved,
+                    contentSha256: item.nativeCompanionApproval.contentSha256,
+                    approvedAt: String(item.nativeCompanionApproval.approvedAt || ''),
+                  }
+                : null,
             grantedPermissions: item.grantedPermissions ?? check.manifest.permissions ?? [],
           });
         }
@@ -406,9 +697,34 @@ export class MeloModManager {
     return { ok: true, companionFiles };
   }
 
+  private pruneExpiredTickets(): void {
+    const now = Date.now();
+    for (const [k, rec] of Array.from(this.pendingTickets.entries())) {
+      if (now - rec.createdAt > TICKET_TTL_MS) {
+        this.pendingTickets.delete(k);
+      }
+    }
+    while (this.pendingTickets.size >= MAX_PENDING_TICKETS) {
+      const oldest = this.pendingTickets.keys().next().value;
+      if (!oldest) break;
+      this.pendingTickets.delete(oldest);
+    }
+  }
+
+  private issueInspectTicket(payload: Omit<PendingInspectTicket, 'ticket' | 'createdAt'>): string {
+    this.pruneExpiredTickets();
+    const ticket = crypto.randomBytes(24).toString('hex');
+    this.pendingTickets.set(ticket, {
+      ...payload,
+      ticket,
+      createdAt: Date.now(),
+    });
+    return ticket;
+  }
+
   /**
    * Parses and validates a `.melomod.json` OR `.aurunemod` archive file without installing it,
-   * returning manifest + permissions + domain whitelist for user consent confirmation.
+   * returning manifest + permissions + domain whitelist + content hashes + one-time TOCTOU approval ticket.
    */
   public async inspectFile(filePath: string): Promise<
     ModInspectResult & {
@@ -425,6 +741,7 @@ export class MeloModManager {
     }
     const rawBuf = fs.readFileSync(filePath);
     const bytes = new Uint8Array(rawBuf.buffer, rawBuf.byteOffset, rawBuf.byteLength);
+    const packageSha256 = sha256Hex(rawBuf);
     const fileName = path.basename(filePath);
 
     if (isZipMagic(bytes) || fileName.toLowerCase().endsWith('.aurunemod')) {
@@ -467,13 +784,31 @@ export class MeloModManager {
         companionFiles = compRes.companionFiles;
       }
 
+      const companionContentSha256 = computeCompanionContentSha256(check.manifest, companionFiles);
+      const hasScript = Boolean(scriptCode);
+      const trustTier = resolveModTrustTier(check.manifest, hasScript);
+      const approvalTicket = this.issueInspectTicket({
+        filePath,
+        fileName,
+        packageSha256,
+        companionContentSha256,
+        manifest: check.manifest,
+        runtimeFormat: 'archive_v2',
+        scriptCode,
+        companionFiles,
+      });
+
       return {
         ok: true,
         filePath,
         fileName,
         manifest: check.manifest,
         runtimeFormat: 'archive_v2',
-        hasScript: Boolean(scriptCode),
+        hasScript,
+        trustTier,
+        packageSha256,
+        companionContentSha256,
+        approvalTicket,
         permissions: check.manifest.permissions ?? [],
         networkDomains: check.manifest.networkDomains ?? [],
         categories: check.manifest.categories ?? [],
@@ -500,13 +835,31 @@ export class MeloModManager {
       };
     }
     const scriptCode = check.manifest.inlineScript ?? null;
+    const runtimeFormat = check.manifest.schemaVersion === 2 ? 'json_v2' : 'json_v1';
+    const hasScript = Boolean(scriptCode);
+    const trustTier = resolveModTrustTier(check.manifest, hasScript);
+    const approvalTicket = this.issueInspectTicket({
+      filePath,
+      fileName,
+      packageSha256,
+      companionContentSha256: null,
+      manifest: check.manifest,
+      runtimeFormat,
+      scriptCode,
+      companionFiles: null,
+    });
+
     return {
       ok: true,
       filePath,
       fileName,
       manifest: check.manifest,
-      runtimeFormat: check.manifest.schemaVersion === 2 ? 'json_v2' : 'json_v1',
-      hasScript: Boolean(scriptCode),
+      runtimeFormat,
+      hasScript,
+      trustTier,
+      packageSha256,
+      companionContentSha256: null,
+      approvalTicket,
       permissions: check.manifest.permissions ?? [],
       networkDomains: check.manifest.networkDomains ?? [],
       categories: check.manifest.categories ?? [],
@@ -515,17 +868,78 @@ export class MeloModManager {
     };
   }
 
-  public async importFromFileAsync(filePath: string): Promise<{ ok: boolean; mod?: MeloModItem; error?: string }> {
+  public peekTicketModId(approvalTicket?: string): string | null {
+    if (!approvalTicket) return null;
+    this.pruneExpiredTickets();
+    return this.pendingTickets.get(approvalTicket)?.manifest.id ?? null;
+  }
+
+  public async importFromFileAsync(
+    filePath: string,
+    options?: ModImportOptions,
+    faultInjection?: ModCommitFaultInjection
+  ): Promise<{ ok: boolean; mod?: MeloModItem; error?: string }> {
+    const ticketId = options?.approvalTicket?.trim();
+    if (ticketId) {
+      this.pruneExpiredTickets();
+      const ticket = this.pendingTickets.get(ticketId);
+      if (!ticket) {
+        return { ok: false, error: '安全拦截：权限审查凭据无效或已过期，请重新导入并审查' };
+      }
+      // Consume ticket immediately (strictly one-time use)
+      this.pendingTickets.delete(ticketId);
+
+      // TOCTOU check (A07): if filePath still exists on disk, verify content hash has NOT changed since inspect!
+      const checkPath = filePath || ticket.filePath;
+      if (checkPath && fs.existsSync(checkPath)) {
+        try {
+          const currentSha = sha256Hex(fs.readFileSync(checkPath));
+          if (currentSha !== ticket.packageSha256) {
+            return {
+              ok: false,
+              error: '安全拦截（TOCTOU）：安装包在权限审查后发生内容变更，已中止导入，请重新选择并审查',
+            };
+          }
+        } catch {
+          return { ok: false, error: '无法复核已审查的安装包内容' };
+        }
+      }
+
+      return this.commitInstalledMod(
+        ticket.manifest,
+        ticket.fileName,
+        ticket.runtimeFormat,
+        ticket.scriptCode,
+        ticket.companionFiles,
+        {
+          packageSha256: ticket.packageSha256,
+          companionContentSha256: ticket.companionContentSha256,
+          approveNativeCompanion: options?.approveNativeCompanion,
+          faultInjection,
+        }
+      );
+    }
+
     const inspected = await this.inspectFile(filePath);
     if (!inspected.ok || !inspected.manifest) {
       return { ok: false, error: inspected.error || 'Mod 校验失败' };
+    }
+    // Discard the transient auto-issued ticket from direct import calls
+    if (inspected.approvalTicket) {
+      this.pendingTickets.delete(inspected.approvalTicket);
     }
     return this.commitInstalledMod(
       inspected.manifest,
       inspected.fileName || path.basename(filePath),
       inspected.runtimeFormat || 'json_v1',
       inspected.scriptCode ?? null,
-      inspected.companionFiles ?? null
+      inspected.companionFiles ?? null,
+      {
+        packageSha256: inspected.packageSha256,
+        companionContentSha256: inspected.companionContentSha256 ?? null,
+        approveNativeCompanion: options?.approveNativeCompanion,
+        faultInjection,
+      }
     );
   }
 
@@ -611,7 +1025,13 @@ export class MeloModManager {
     sourceFileName: string,
     runtimeFormat: 'json_v1' | 'json_v2' | 'archive_v2',
     scriptCode: string | null,
-    companionFiles: Record<string, Uint8Array> | null
+    companionFiles: Record<string, Uint8Array> | null,
+    meta?: {
+      packageSha256?: string;
+      companionContentSha256?: string | null;
+      approveNativeCompanion?: boolean;
+      faultInjection?: ModCommitFaultInjection;
+    }
   ): { ok: boolean; mod?: MeloModItem; error?: string } {
     const reg = this.readRegistryRaw();
     const prevMod = reg.mods.find((m) => m.id === manifest.id);
@@ -624,6 +1044,30 @@ export class MeloModManager {
       config: mergedConfig,
     });
 
+    const hasScript = Boolean(scriptCode);
+    const trustTier = resolveModTrustTier(manifestForStore, hasScript);
+    const companionContentSha256 =
+      meta?.companionContentSha256 ?? computeCompanionContentSha256(manifestForStore, companionFiles);
+
+    // A01: Native companion execution approval MUST be bound to the exact companion content hash!
+    // Never silently inherit native approval across changed native code / pip packages.
+    let nativeCompanionApproval: ModNativeCompanionApproval | null = null;
+    if (manifestForStore.companionBridge && companionContentSha256) {
+      if (meta?.approveNativeCompanion === true) {
+        nativeCompanionApproval = {
+          approved: true,
+          contentSha256: companionContentSha256,
+          approvedAt: new Date().toISOString(),
+        };
+      } else if (
+        meta?.approveNativeCompanion !== false &&
+        prevMod?.nativeCompanionApproval?.approved &&
+        prevMod.nativeCompanionApproval.contentSha256 === companionContentSha256
+      ) {
+        nativeCompanionApproval = { ...prevMod.nativeCompanionApproval };
+      }
+    }
+
     const item: MeloModItem = {
       id: manifest.id,
       manifest: manifestForStore,
@@ -633,73 +1077,176 @@ export class MeloModManager {
       stageModeId: `mod:${manifest.id}`,
       validationError: null,
       runtimeFormat,
-      hasScript: Boolean(scriptCode),
+      hasScript,
+      trustTier,
+      packageSha256: meta?.packageSha256,
+      companionContentSha256,
+      nativeCompanionApproval,
       grantedPermissions: manifest.permissions ?? [],
     };
 
     fs.mkdirSync(this.modsDir, { recursive: true });
 
     const companionRoot = path.resolve(this.modsDir, manifest.id);
+    const manifestFile = path.join(this.modsDir, `${manifest.id}.melomod.json`);
+    const scriptFile = path.join(this.modsDir, `${manifest.id}.entry.js`);
+    const secretsFile = this.getSecretsPath(manifest.id);
+
+    // Pre-validate every companion destination path BEFORE touching disk
+    const writeQueue: Array<{ relPath: string; bytes: Uint8Array }> = [];
     if (manifest.companionBridge && companionFiles && Object.keys(companionFiles).length > 0) {
-      // Pre-validate every destination path before mutating disk
-      const writeQueue: Array<{ target: string; bytes: Uint8Array }> = [];
       for (const [relPath, content] of Object.entries(companionFiles)) {
         const relSegments = relPath.split('/').filter(Boolean);
         const target = path.resolve(companionRoot, ...relSegments);
         if (!target.startsWith(companionRoot + path.sep)) {
           return { ok: false, error: `安全拦截：伴生文件路径越界 "${relPath}"` };
         }
-        writeQueue.push({ target, bytes: content });
+        writeQueue.push({ relPath, bytes: content });
       }
-      try {
-        if (fs.existsSync(companionRoot)) {
-          fs.rmSync(companionRoot, { recursive: true, force: true });
+    }
+
+    // A06: Two-phase transactional staging + backup + rollback + crash journal!
+    const txId = `${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+    const stagingDir = path.join(this.modsDir, `.staging-${manifest.id}-${txId}`);
+    const backupDir = path.join(this.modsDir, `.backup-${manifest.id}-${txId}`);
+    const journalPath = path.join(this.modsDir, `.tx-pending-${manifest.id}-${txId}.json`);
+    const stagedCompanionDir = path.join(stagingDir, 'companion');
+
+    const journal: PendingInstallTxJournal = {
+      txId,
+      modId: manifest.id,
+      backupDir,
+      stagingDir,
+      hadCompanionDir: fs.existsSync(companionRoot),
+      hadManifestFile: fs.existsSync(manifestFile),
+      hadScriptFile: fs.existsSync(scriptFile),
+      hadSecretsFile: fs.existsSync(secretsFile),
+      committedRegistry: false,
+      createdAt: Date.now(),
+    };
+
+    // Phase 1: Stage complete new version into immutable staging directory (ZERO mutation to live files!)
+    try {
+      fs.mkdirSync(stagingDir, { recursive: true });
+      if (meta?.faultInjection?.failAt === 'stage') {
+        throw new Error('Injected fault at stage phase');
+      }
+      if (writeQueue.length > 0) {
+        fs.mkdirSync(stagedCompanionDir, { recursive: true });
+        for (const entry of writeQueue) {
+          const relSegments = entry.relPath.split('/').filter(Boolean);
+          const stagedTarget = path.resolve(stagedCompanionDir, ...relSegments);
+          fs.mkdirSync(path.dirname(stagedTarget), { recursive: true });
+          fs.writeFileSync(stagedTarget, Buffer.from(entry.bytes));
         }
-      } catch {
-        // ignore cleanup error before overwrite
       }
-      for (const entry of writeQueue) {
-        fs.mkdirSync(path.dirname(entry.target), { recursive: true });
-        fs.writeFileSync(entry.target, Buffer.from(entry.bytes));
+      fs.writeFileSync(path.join(stagingDir, 'manifest.json'), JSON.stringify(manifestForStore, null, 2), 'utf8');
+      if (scriptCode) {
+        fs.writeFileSync(path.join(stagingDir, 'entry.js'), scriptCode, 'utf8');
       }
-    } else if (fs.existsSync(companionRoot)) {
+    } catch (err) {
       try {
-        fs.rmSync(companionRoot, { recursive: true, force: true });
+        fs.rmSync(stagingDir, { recursive: true, force: true });
       } catch {
         // ignore
       }
+      return {
+        ok: false,
+        error: `安装暂存失败（已保持旧版本完好无损）：${err instanceof Error ? err.message : String(err)}`,
+      };
     }
 
-    writeFileAtomicWithRetry(
-      path.join(this.modsDir, `${manifest.id}.melomod.json`),
-      JSON.stringify(manifestForStore, null, 2)
-    );
-    const scriptFile = path.join(this.modsDir, `${manifest.id}.entry.js`);
-    if (scriptCode) {
-      writeFileAtomicWithRetry(scriptFile, scriptCode);
-    } else if (fs.existsSync(scriptFile)) {
-      try {
+    // Phase 2: Snapshot existing live files into backupDir + write crash recovery journal, then swap & commit
+    try {
+      fs.mkdirSync(backupDir, { recursive: true });
+      if (journal.hadManifestFile) {
+        fs.copyFileSync(manifestFile, path.join(backupDir, 'manifest.json'));
+      }
+      if (journal.hadScriptFile) {
+        fs.copyFileSync(scriptFile, path.join(backupDir, 'entry.js'));
+      }
+      if (journal.hadSecretsFile) {
+        fs.copyFileSync(secretsFile, path.join(backupDir, 'secrets.enc'));
+      }
+      writeFileAtomicWithRetry(journalPath, JSON.stringify(journal, null, 2));
+
+      // Move existing companion directory into backupDir (strictly fail if locked — never silently leave mixed files!)
+      if (journal.hadCompanionDir) {
+        const compBackupPath = path.join(backupDir, 'companion');
+        renameSyncWithRetry(companionRoot, compBackupPath);
+      }
+
+      if (meta?.faultInjection?.failAt === 'companion_swap') {
+        throw new Error('Injected fault at companion_swap phase');
+      }
+
+      if (writeQueue.length > 0) {
+        renameSyncWithRetry(stagedCompanionDir, companionRoot);
+      }
+
+      if (meta?.faultInjection?.failAt === 'manifest_write') {
+        throw new Error('Injected fault at manifest_write phase');
+      }
+
+      writeFileAtomicWithRetry(manifestFile, JSON.stringify(manifestForStore, null, 2));
+      if (scriptCode) {
+        writeFileAtomicWithRetry(scriptFile, scriptCode);
+      } else if (fs.existsSync(scriptFile)) {
         fs.unlinkSync(scriptFile);
+      }
+
+      // Prune secrets that no longer exist in new settingsSchema (preserving valid existing password keys)
+      const newPwKeys = getPasswordFieldKeys(manifestForStore);
+      if (newPwKeys.size === 0) {
+        this.writeSecretsMap(manifest.id, {});
+      } else if (prevMod) {
+        const existingSecrets = this.readSecretsMap(manifest.id);
+        const retained: Record<string, string> = {};
+        for (const k of newPwKeys) {
+          if (existingSecrets[k]) retained[k] = existingSecrets[k];
+        }
+        this.writeSecretsMap(manifest.id, retained);
+      }
+
+      if (meta?.faultInjection?.failAt === 'registry_write') {
+        throw new Error('Injected fault at registry_write phase');
+      }
+
+      const others = reg.mods.filter((m) => m.id !== manifest.id);
+      this.writeRegistry({ safeMode: reg.safeMode, mods: [item, ...others] });
+
+      // Mark transaction committed BEFORE removing backups
+      journal.committedRegistry = true;
+      writeFileAtomicWithRetry(journalPath, JSON.stringify(journal, null, 2));
+    } catch (err) {
+      // Full transactional rollback: restore previous live artifacts cleanly!
+      try {
+        this.restoreFromTxBackup(journal);
       } catch {
-        // ignore
+        // journal remains on disk for startup recovery if rollback itself encountered transient lock
       }
+      try {
+        fs.rmSync(stagingDir, { recursive: true, force: true });
+        if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+        if (fs.existsSync(backupDir)) fs.rmSync(backupDir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup errors
+      }
+      return {
+        ok: false,
+        error: `Mod 覆盖提交失败，已自动回滚至原版本：${err instanceof Error ? err.message : String(err)}`,
+      };
     }
 
-    // Prune secrets that no longer exist in new settingsSchema (preserving valid existing password keys)
-    const newPwKeys = getPasswordFieldKeys(manifestForStore);
-    if (newPwKeys.size === 0) {
-      this.writeSecretsMap(manifest.id, {});
-    } else if (prevMod) {
-      const existingSecrets = this.readSecretsMap(manifest.id);
-      const retained: Record<string, string> = {};
-      for (const k of newPwKeys) {
-        if (existingSecrets[k]) retained[k] = existingSecrets[k];
-      }
-      this.writeSecretsMap(manifest.id, retained);
+    // Best-effort post-commit cleanup
+    try {
+      fs.rmSync(stagingDir, { recursive: true, force: true });
+      fs.rmSync(backupDir, { recursive: true, force: true });
+      if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+    } catch {
+      // non-fatal; startup recovery sweeps any residual dirs
     }
 
-    const others = reg.mods.filter((m) => m.id !== manifest.id);
-    this.writeRegistry({ safeMode: reg.safeMode, mods: [item, ...others] });
     return { ok: true, mod: this.maskModForPublicView(item) };
   }
 

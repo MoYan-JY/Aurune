@@ -801,13 +801,28 @@ export { modImpl as default };
         'bridge/bridge.py': 'print("hello")',
       })
     );
-    const impSup = await supMgr.importFromFileAsync(supPkg);
+    const impSup = await supMgr.importFromFileAsync(supPkg, { approveNativeCompanion: true });
     expect(impSup.ok).toBe(true);
     const mod = impSup.mod!;
 
-    // Pre-seed an orphan PID file from a simulated crashed previous host
+    // Pre-seed an orphan PID file with full Aurune companion marker from a simulated crashed previous host
     const pidFile = path.join(tmp, 'melomods', '.bridge-pids.json');
-    fs.writeFileSync(pidFile, JSON.stringify({ oldMod: { pid: 55555, modId: 'oldMod', port: 28450 } }), 'utf8');
+    const orphanMarker = 'aurune-companion:oldMod:inst-old-1';
+    fs.writeFileSync(
+      pidFile,
+      JSON.stringify({
+        oldMod: {
+          pid: 55555,
+          modId: 'oldMod',
+          port: 28450,
+          instanceId: 'inst-old-1',
+          marker: orphanMarker,
+          scriptPath: path.join(tmp, 'melomods', 'oldMod', 'bridge', 'bridge.py'),
+          spawnedAtMs: 1700000000000,
+        },
+      }),
+      'utf8'
+    );
 
     const killedPids: number[] = [];
     const execCalls: Array<{ cmd: string; args: string[]; env?: NodeJS.ProcessEnv }> = [];
@@ -818,13 +833,16 @@ export { modImpl as default };
       () => undefined,
       {
         detectPython: async () => ({ bin: 'python3', prefixArgs: [] }),
-        isOrphanPidFn: (pid) => pid === 55555,
+        queryProcessIdentityFn: (pid) =>
+          pid === 55555
+            ? { alive: true, commandLine: `python3 -s -c ... --aurune-companion-id=${orphanMarker}` }
+            : { alive: false, commandLine: '' },
         killOrphanPidFn: (pid) => {
           killedPids.push(pid);
         },
         execFileFn: async (cmd, args, opts) => {
           execCalls.push({ cmd, args, env: opts?.env });
-          // First importCheck fails -> triggers pip install --target; second succeeds
+          // First importCheck fails -> triggers staged pip install --target; subsequent checks succeed
           if (args.includes('-c') && execCalls.filter((c) => c.args.includes('-c')).length === 1) {
             return { ok: false, stdout: '', stderr: 'No module named demo_pkg', code: 1 };
           }
@@ -843,21 +861,23 @@ export { modImpl as default };
 
     expect(sup.resolveCandidatePorts(mod)).toEqual([28450, 28451]);
 
-    // Verify pip install uses --target <depsDir> --no-warn-script-location and PYTHONUTF8=1 & PYTHONPATH
+    // Verify staged pip install uses --target <stagingDir> --no-warn-script-location and PYTHONUTF8=1 & isolated PYTHONPATH
     const startPromise = sup.startModBridge(mod);
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 140));
     sup.stopAll(true);
     await startPromise;
 
     const pipCall = execCalls.find((c) => c.args.includes('pip') && c.args.includes('install'));
     expect(pipCall).toBeDefined();
     expect(pipCall!.args).toContain('--target');
-    expect(pipCall!.args).toContain(path.join(tmp, 'melomods', '_py', 'sup-mod'));
+    const targetIdx = pipCall!.args.indexOf('--target');
+    expect(pipCall!.args[targetIdx + 1]).toContain(path.join(tmp, 'melomods', '_py', '.staging-sup-mod-'));
     expect(pipCall!.args).toContain('--no-warn-script-location');
     expect(pipCall!.env?.PYTHONUTF8).toBe('1');
+    expect(pipCall!.env?.PYTHONNOUSERSITE).toBe('1');
     expect(pipCall!.env?.PYTHONPATH).toContain(path.join(tmp, 'melomods', '_py', 'sup-mod'));
-    // Port 28450 was in use -> probePorts checked 28450 and healed to 28451!
-    expect(probePorts).toContain(28450);
+    // Port 28450 was in use and allowExternalManualBridge is not enabled -> skips 28450 (zero hijack!) and heals directly to 28451!
+    expect(probePorts).not.toContain(28450);
     expect(probePorts).toContain(28451);
   });
 

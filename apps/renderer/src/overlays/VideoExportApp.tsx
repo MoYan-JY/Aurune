@@ -11,7 +11,7 @@ import type {
   VideoAspectRatio,
 } from '@meloharbor/shared';
 import { PlaybackClock } from '../audio/playbackClock';
-import { StageHostCanvas } from '../stage/StageHostCanvas';
+import { StageHostCanvas, preloadStageSurface } from '../stage/StageHostCanvas';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 export interface VideoExportInitConfig {
@@ -85,6 +85,8 @@ export const VideoExportApp: React.FC = () => {
           },
         }));
       }
+      // Preload lazy stage chunk(s) BEFORE mounting StageHostCanvas so Frame 0 never renders empty Suspense fallback
+      await preloadStageSurface(nextCfg.stageArchitecture, nextCfg.stageMode).catch(() => undefined);
       setCfg(nextCfg);
       setExportClockMs(initMs);
       await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));

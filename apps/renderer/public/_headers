@@ -1,0 +1,8 @@
+
+/lite/aurune-lite-manifest.sig
+  Content-Type: application/octet-stream
+  Cache-Control: no-store
+/lite/aurune-lite-manifest.json
+  Cache-Control: no-store
+/lite/aurune.html
+  Cache-Control: no-cache, must-revalidate

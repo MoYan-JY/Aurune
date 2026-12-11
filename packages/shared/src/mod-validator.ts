@@ -14,7 +14,9 @@ import type {
   AuruneModSlotDeclaration,
   AuruneModSlotId,
   AuruneModThemeSpec,
+  AuruneModTrustTier,
   MeloModCapabilityId,
+  MeloModItem,
   MeloModKind,
   MeloModManifest,
   ModCanvasCommand,
@@ -27,6 +29,128 @@ import type {
 } from './types.js';
 
 const BUILTIN_ID_SET = new Set<string>(BUILTIN_STAGE_MODE_IDS);
+
+export function resolveModTrustTier(
+  manifest: Pick<MeloModManifest, 'companionBridge' | 'inlineScript' | 'entry'>,
+  hasScript?: boolean
+): AuruneModTrustTier {
+  if (manifest.companionBridge) return 'native_companion';
+  if (hasScript || manifest.entry || manifest.inlineScript) return 'worker_sandbox';
+  return 'declarative';
+}
+
+export interface ModCapabilityDiff {
+  addedPermissions: AuruneModPermission[];
+  addedDomains: string[];
+  addedLoopbackPorts: number[];
+  addedPipPackages: string[];
+  addedSecretKeys: string[];
+  addedCompanionBridge: boolean;
+  companionScriptChanged: boolean;
+  companionContentChanged: boolean;
+  hasCapabilityExpansion: boolean;
+  requiresNativeReapproval: boolean;
+  summaryItems: string[];
+}
+
+/**
+ * Computes full-spectrum trust & capability expansion when upgrading an existing Mod ID (A01 / A07).
+ * Covers permissions, HTTPS domains, loopback ports, native companion scripts/hashes, pip packages, and secret fields.
+ */
+export function computeModCapabilityDiff(
+  existingMod: MeloModItem | null | undefined,
+  nextManifest: MeloModManifest,
+  nextCompanionContentSha256?: string | null
+): ModCapabilityDiff {
+  const nextPerms = nextManifest.permissions ?? [];
+  const nextDomains = nextManifest.networkDomains ?? [];
+  const nextPorts = nextManifest.localBridgePorts ?? [];
+  const nextPips = nextManifest.companionBridge?.pipPackages ?? [];
+  const nextSecretKeys = (nextManifest.settingsSchema ?? [])
+    .filter((f) => f.type === 'password')
+    .map((f) => f.key);
+
+  if (!existingMod) {
+    const hasNative = Boolean(nextManifest.companionBridge);
+    return {
+      addedPermissions: [],
+      addedDomains: [],
+      addedLoopbackPorts: [],
+      addedPipPackages: [],
+      addedSecretKeys: [],
+      addedCompanionBridge: false,
+      companionScriptChanged: false,
+      companionContentChanged: false,
+      hasCapabilityExpansion: false,
+      requiresNativeReapproval: hasNative,
+      summaryItems: [],
+    };
+  }
+
+  const prevPerms = new Set(existingMod.grantedPermissions ?? existingMod.manifest.permissions ?? []);
+  const prevDomains = new Set((existingMod.manifest.networkDomains ?? []).map((d) => d.toLowerCase()));
+  const prevPorts = new Set(existingMod.manifest.localBridgePorts ?? []);
+  const prevPips = new Set(existingMod.manifest.companionBridge?.pipPackages ?? []);
+  const prevSecretKeys = new Set(
+    (existingMod.manifest.settingsSchema ?? []).filter((f) => f.type === 'password').map((f) => f.key)
+  );
+
+  const addedPermissions = nextPerms.filter((p) => !prevPerms.has(p));
+  const addedDomains = nextDomains.filter((d) => !prevDomains.has(d.toLowerCase()));
+  const addedLoopbackPorts = nextPorts.filter((p) => !prevPorts.has(p));
+  const addedPipPackages = nextPips.filter((p) => !prevPips.has(p));
+  const addedSecretKeys = nextSecretKeys.filter((k) => !prevSecretKeys.has(k));
+
+  const addedCompanionBridge = Boolean(nextManifest.companionBridge && !existingMod.manifest.companionBridge);
+  const companionScriptChanged = Boolean(
+    nextManifest.companionBridge &&
+      existingMod.manifest.companionBridge &&
+      nextManifest.companionBridge.script !== existingMod.manifest.companionBridge.script
+  );
+  const companionContentChanged = Boolean(
+    nextManifest.companionBridge &&
+      existingMod.manifest.companionBridge &&
+      nextCompanionContentSha256 &&
+      existingMod.companionContentSha256 !== nextCompanionContentSha256
+  );
+
+  const summaryItems: string[] = [];
+  if (addedPermissions.length > 0) summaryItems.push(`新增 ${addedPermissions.length} 项权限`);
+  if (addedDomains.length > 0) summaryItems.push(`新增外网域名：${addedDomains.join(', ')}`);
+  if (addedLoopbackPorts.length > 0) summaryItems.push(`新增回环端口：${addedLoopbackPorts.join(', ')}`);
+  if (addedCompanionBridge) summaryItems.push('新增本机 Python 原生伴生进程');
+  else if (companionScriptChanged || companionContentChanged) summaryItems.push('本机 Python 伴生脚本/内容已变更');
+  if (addedPipPackages.length > 0) summaryItems.push(`新增/变更 Python 依赖：${addedPipPackages.join(', ')}`);
+  if (addedSecretKeys.length > 0) summaryItems.push(`新增敏感密钥字段：${addedSecretKeys.join(', ')}`);
+
+  const hasCapabilityExpansion = summaryItems.length > 0;
+  const approvedHash = existingMod.nativeCompanionApproval?.approved
+    ? existingMod.nativeCompanionApproval.contentSha256
+    : null;
+  const requiresNativeReapproval = Boolean(
+    nextManifest.companionBridge &&
+      (!approvedHash ||
+        !nextCompanionContentSha256 ||
+        approvedHash !== nextCompanionContentSha256 ||
+        addedCompanionBridge ||
+        companionScriptChanged ||
+        addedPipPackages.length > 0)
+  );
+
+  return {
+    addedPermissions,
+    addedDomains,
+    addedLoopbackPorts,
+    addedPipPackages,
+    addedSecretKeys,
+    addedCompanionBridge,
+    companionScriptChanged,
+    companionContentChanged,
+    hasCapabilityExpansion,
+    requiresNativeReapproval,
+    summaryItems,
+  };
+}
 
 export const AURUNE_MOD_CATEGORIES: readonly AuruneModCategory[] = [
   'stage_theme',
@@ -1060,20 +1184,22 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
     let healthPath = '/api/health';
     if (cb.healthPath !== undefined && String(cb.healthPath).trim() !== '') {
       const hp = String(cb.healthPath).trim();
-      if (!/^\/[a-zA-Z0-9_./-]{0,64}$/.test(hp) || hp.includes('..')) {
+      if (!/^\/[a-zA-Z0-9_./-]{0,64}$/.test(hp) || hp.includes('..') || hp.startsWith('//')) {
         return { valid: false, error: `companionBridge.healthPath 非法：${hp}` };
       }
       healthPath = hp;
     }
     const pipPackages: string[] = [];
+    // Strictly permit either bare PyPI package name OR exact PEP-440 pinned spec `pkg==1.2.3` (NEVER URLs, flags, git refs, or shell tokens)
+    const SAFE_PIP_SPEC_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,48}(?:==[0-9]+(?:\.[0-9A-Za-z]+){0,4})?$/;
     if (Array.isArray(cb.pipPackages)) {
       if (cb.pipPackages.length > 4) {
         return { valid: false, error: 'companionBridge.pipPackages 最多允许声明 4 个依赖包' };
       }
       for (const rawPkg of cb.pipPackages) {
         const pkg = String(rawPkg || '').trim();
-        if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,48}$/.test(pkg)) {
-          return { valid: false, error: `安全拦截：非法 pip 包名 "${pkg}"` };
+        if (!SAFE_PIP_SPEC_RE.test(pkg) || pkg.includes('..')) {
+          return { valid: false, error: `安全拦截：非法 pip 依赖声明 "${pkg}"（仅允许包名或精确 == 版本锁定）` };
         }
         if (!pipPackages.includes(pkg)) pipPackages.push(pkg);
       }
@@ -1085,6 +1211,22 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
         return { valid: false, error: `安全拦截：非法 importCheckModule "${modName}"` };
       }
       importCheckModule = modName;
+    }
+    let pythonVersionRange: string | undefined;
+    if (cb.pythonVersionRange !== undefined && String(cb.pythonVersionRange).trim() !== '') {
+      const pvr = String(cb.pythonVersionRange).trim();
+      if (!/^>=3\.\d{1,2}(?:,<3\.\d{1,2})?$/.test(pvr)) {
+        return { valid: false, error: `安全拦截：非法 pythonVersionRange "${pvr}"（示例：>=3.9,<3.14）` };
+      }
+      pythonVersionRange = pvr;
+    }
+    let dependencyLockSha256: string | undefined;
+    if (cb.dependencyLockSha256 !== undefined && String(cb.dependencyLockSha256).trim() !== '') {
+      const lockHash = String(cb.dependencyLockSha256).trim().toLowerCase();
+      if (!/^[a-f0-9]{64}$/.test(lockHash)) {
+        return { valid: false, error: `安全拦截：dependencyLockSha256 必须为 64 位 SHA-256 十六进制字符串` };
+      }
+      dependencyLockSha256 = lockHash;
     }
     const displayName =
       cb.displayName !== undefined && String(cb.displayName).trim()
@@ -1099,6 +1241,9 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
       importCheckModule,
       autoInstallDeps: cb.autoInstallDeps !== false,
       displayName,
+      pythonVersionRange,
+      dependencyLockSha256,
+      allowExternalManualBridge: cb.allowExternalManualBridge === true ? true : undefined,
     };
   }
 

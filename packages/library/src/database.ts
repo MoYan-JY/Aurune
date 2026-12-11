@@ -128,6 +128,143 @@ export function sanitizePersistedCoverRef(raw: string | null | undefined): strin
 import { buildDedupeKey } from './dedupe.js';
 export { buildDedupeKey };
 
+export const DB_APP_VERSION_KV_KEY = 'aurune_db_app_version';
+
+export interface PreUpgradeSnapshotResult {
+  created: boolean;
+  skippedReason?: 'fresh_install' | 'snapshot_already_exists' | 'same_version_already_recorded';
+  snapshotPath?: string;
+  previousVersion?: string | null;
+  usedWalStagingCopy?: boolean;
+  quickCheck?: string;
+}
+
+function readRecordedDbAppVersion(conn: DatabaseSync): string | null {
+  try {
+    const hasTable = conn
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'app_kv'")
+      .get() as { name?: string } | undefined;
+    if (!hasTable?.name) return null;
+    const row = conn
+      .prepare('SELECT value FROM app_kv WHERE key = ?')
+      .get(DB_APP_VERSION_KV_KEY) as { value?: string } | undefined;
+    if (!row?.value) return null;
+    const parsed = safeJsonParse<unknown>(row.value, row.value);
+    return typeof parsed === 'string' && parsed.trim() ? parsed.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Safely creates a one-time verified SQLite snapshot (`aurune-before-<shortVer>.db`) BEFORE opening
+ * or migrating an existing library database from an older Aurune version:
+ * - Never generates a false pre-upgrade snapshot on a brand-new install's 1st or 2nd launch
+ *   (checks `kv_store[aurune_db_app_version]`).
+ * - Handles unflushed SQLite WAL pages (including missing `-shm` crash states) by staging a
+ *   read-only copy of `db + -wal + -shm` into a private temp dir before running `VACUUM INTO`,
+ *   leaving live database files 100% untouched until verification succeeds.
+ */
+export function ensurePreUpgradeDbSnapshot(opts: {
+  userDataDir: string;
+  dbPath: string;
+  currentSemVer: string;
+  snapshotFileName?: string;
+}): PreUpgradeSnapshotResult {
+  const { userDataDir, dbPath, currentSemVer } = opts;
+  if (!dbPath || dbPath === ':memory:' || !fs.existsSync(dbPath)) {
+    return { created: false, skippedReason: 'fresh_install' };
+  }
+  const st = fs.statSync(dbPath);
+  if (st.size <= 0) {
+    return { created: false, skippedReason: 'fresh_install' };
+  }
+
+  const shortVer = String(currentSemVer || '3.3.2').split('-')[0].replace(/[^0-9A-Za-z._-]/g, '_') || '3.3.2';
+  const backupRoot = path.join(userDataDir, 'backups');
+  const prior = path.join(backupRoot, opts.snapshotFileName || `aurune-before-${shortVer}.db`);
+  if (fs.existsSync(prior)) {
+    return { created: false, skippedReason: 'snapshot_already_exists', snapshotPath: prior };
+  }
+
+  const walPath = `${dbPath}-wal`;
+  const shmPath = `${dbPath}-shm`;
+  const needsWalStaging =
+    fs.existsSync(walPath) && (fs.statSync(walPath).size > 0 || !fs.existsSync(shmPath));
+
+  const inspectAndVacuumFrom = (
+    sourceDbPath: string,
+    openReadOnly: boolean,
+    usedWalStagingCopy: boolean
+  ): PreUpgradeSnapshotResult => {
+    const conn = openReadOnly ? new DatabaseSync(sourceDbPath, { readOnly: true }) : new DatabaseSync(sourceDbPath);
+    const staged = `${prior}.${crypto.randomUUID()}.tmp`;
+    try {
+      const previousVersion = readRecordedDbAppVersion(conn);
+      if (previousVersion && previousVersion === currentSemVer) {
+        return {
+          created: false,
+          skippedReason: 'same_version_already_recorded',
+          previousVersion,
+          usedWalStagingCopy,
+        };
+      }
+      fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
+      conn.prepare('VACUUM INTO ?').run(staged);
+      const verify = new DatabaseSync(staged, { readOnly: true });
+      let qc = '';
+      try {
+        qc = String((verify.prepare('PRAGMA quick_check').get() as { quick_check?: string } | undefined)?.quick_check ?? '');
+        if (qc !== 'ok') {
+          throw new Error(`升级前曲库备份校验失败 (${qc || 'unknown'})`);
+        }
+      } finally {
+        verify.close();
+      }
+      if (process.platform !== 'win32') {
+        try {
+          fs.chmodSync(staged, 0o600);
+        } catch {
+          // non-fatal
+        }
+      }
+      fs.renameSync(staged, prior);
+      return {
+        created: true,
+        snapshotPath: prior,
+        previousVersion,
+        usedWalStagingCopy,
+        quickCheck: qc,
+      };
+    } finally {
+      conn.close();
+      fs.rmSync(staged, { force: true });
+    }
+  };
+
+  if (!needsWalStaging) {
+    try {
+      return inspectAndVacuumFrom(dbPath, true, false);
+    } catch {
+      // Fall through to isolated WAL staging copy if read-only open hits WAL recovery requirements
+    }
+  }
+
+  // Isolated WAL-safe staging copy: live meloharbor.db / -wal / -shm are NEVER modified during snapshot!
+  fs.mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
+  const walStageDir = path.join(backupRoot, `.wal-stage-${crypto.randomUUID()}`);
+  fs.mkdirSync(walStageDir, { recursive: true, mode: 0o700 });
+  try {
+    const stagedSrcDb = path.join(walStageDir, path.basename(dbPath));
+    fs.copyFileSync(dbPath, stagedSrcDb);
+    if (fs.existsSync(walPath)) fs.copyFileSync(walPath, `${stagedSrcDb}-wal`);
+    if (fs.existsSync(shmPath)) fs.copyFileSync(shmPath, `${stagedSrcDb}-shm`);
+    return inspectAndVacuumFrom(stagedSrcDb, false, true);
+  } finally {
+    fs.rmSync(walStageDir, { recursive: true, force: true });
+  }
+}
+
 export class LibraryDatabase {
   public readonly db: DatabaseSync;
   public readonly dbPath: string;
@@ -484,6 +621,44 @@ export class LibraryDatabase {
   }
 
   /**
+   * Verifies live SQLite library readability and structural integrity for startup health confirmation.
+   */
+  public checkIntegrityHealth(): {
+    ok: boolean;
+    quickCheck: string;
+    trackCount: number;
+    playlistCount: number;
+    recordedAppVersion: string | null;
+  } {
+    try {
+      const qcRow = this.db.prepare('PRAGMA quick_check').get() as { quick_check?: string } | undefined;
+      const quickCheck = String(qcRow?.quick_check ?? '');
+      const trackRow = this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM tracks WHERE deleted_at IS NULL')
+        .get() as { cnt?: number } | undefined;
+      const playlistRow = this.db
+        .prepare('SELECT COUNT(*) AS cnt FROM playlists WHERE deleted_at IS NULL')
+        .get() as { cnt?: number } | undefined;
+      const recordedAppVersion = this.getKv<string>(DB_APP_VERSION_KV_KEY);
+      return {
+        ok: quickCheck === 'ok',
+        quickCheck,
+        trackCount: Number(trackRow?.cnt ?? 0),
+        playlistCount: Number(playlistRow?.cnt ?? 0),
+        recordedAppVersion: typeof recordedAppVersion === 'string' ? recordedAppVersion : null,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        quickCheck: err instanceof Error ? err.message : String(err),
+        trackCount: 0,
+        playlistCount: 0,
+        recordedAppVersion: null,
+      };
+    }
+  }
+
+  /**
    * Exports a clean, WAL-checkpointed snapshot of the database with 0o600 permissions.
    */
   public exportBackupToFile(destFilePath: string): { ok: boolean; filePath?: string; error?: string } {
@@ -495,7 +670,16 @@ export class LibraryDatabase {
       const destDir = path.dirname(destFilePath);
       fs.mkdirSync(destDir, { recursive: true, mode: 0o700 });
       const tmpPath = `${destFilePath}.${process.pid}.tmp`;
-      fs.copyFileSync(this.dbPath, tmpPath);
+      // Produce a consistent SQLite snapshot even with committed pages still in WAL.
+      const snapshot = tmpPath + '.' + Date.now();
+      try {
+        this.db.prepare('VACUUM INTO ?').run(snapshot);
+        const check = new DatabaseSync(snapshot, { readOnly: true });
+        try {
+          if (check.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('SQLite backup verification failed');
+        } finally { check.close(); }
+        fs.renameSync(snapshot, tmpPath);
+      } finally { fs.rmSync(snapshot, { force: true }); }
       if (process.platform !== 'win32') {
         try {
           fs.chmodSync(tmpPath, 0o600);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import type React from 'react';
+import React from 'react';
 import {
   BUILTIN_STAGE_MODE_IDS,
   STAGE_MODE_MANIFEST,
@@ -8,23 +8,50 @@ import {
   type StageModeMeta,
 } from '@meloharbor/shared';
 import type { StageModeRendererProps } from './modes/stageModeUtils';
-import { RainPaneMode } from './modes/RainPaneMode';
-import { TideEditorialMode } from './modes/TideEditorialMode';
-import { EchoScrollMode } from './modes/EchoScrollMode';
-import { DuetDialogueMode } from './modes/DuetDialogueMode';
-import { MinimalStillMode } from './modes/MinimalStillMode';
-import { CINEMA_STAGE_MODE_COMPONENTS } from './modes/cinema';
+import {
+  CINEMA_STAGE_MODE_COMPONENTS,
+  CINEMA_STAGE_MODE_LOADERS,
+  type StageModeLoader,
+} from './modes/cinema';
+
+const STANDALONE_LOADERS: Partial<Record<BuiltinStageModeId, StageModeLoader>> = {
+  rain_pane: async () => (await import('./modes/RainPaneMode')).RainPaneMode,
+  tide_editorial: async () => (await import('./modes/TideEditorialMode')).TideEditorialMode,
+  echo_scroll: async () => (await import('./modes/EchoScrollMode')).EchoScrollMode,
+  duet_dialogue: async () => (await import('./modes/DuetDialogueMode')).DuetDialogueMode,
+  minimal_still: async () => (await import('./modes/MinimalStillMode')).MinimalStillMode,
+};
+
+const ALL_STAGE_LOADERS: Partial<Record<BuiltinStageModeId, StageModeLoader>> = {
+  ...STANDALONE_LOADERS,
+  ...CINEMA_STAGE_MODE_LOADERS,
+};
+
+const RainPaneMode = React.lazy(async () => ({ default: await STANDALONE_LOADERS.rain_pane!() }));
+const TideEditorialMode = React.lazy(async () => ({ default: await STANDALONE_LOADERS.tide_editorial!() }));
+const EchoScrollMode = React.lazy(async () => ({ default: await STANDALONE_LOADERS.echo_scroll!() }));
+const DuetDialogueMode = React.lazy(async () => ({ default: await STANDALONE_LOADERS.duet_dialogue!() }));
+const MinimalStillMode = React.lazy(async () => ({ default: await STANDALONE_LOADERS.minimal_still!() }));
 
 export interface RegisteredStageMode {
   meta: StageModeMeta;
   /**
-   * Dedicated React renderer component for standalone engines (rain_pane, tide_editorial, etc.).
+   * Dedicated React renderer component for standalone engines (rain_pane, tide_editorial, cinema, etc.).
+   * Supports both synchronous React.FC and React.LazyExoticComponent (A19 code-splitting).
    * When omitted and `meta.engine === 'three_spatial'`, StageHostCanvas routes to SpatialParticleUniverse.
    */
-  component?: React.FC<StageModeRendererProps>;
+  component?: React.ComponentType<StageModeRendererProps>;
+  loadComponent?: StageModeLoader;
   isDynamic?: boolean;
   basePresetId?: BuiltinStageModeId;
   accentOverride?: string;
+}
+
+export function isValidStageComponent(
+  comp: unknown
+): comp is React.ComponentType<StageModeRendererProps> {
+  if (typeof comp === 'function') return true;
+  return Boolean(comp && typeof comp === 'object' && '$$typeof' in (comp as Record<string, unknown>));
 }
 
 const registryMap = new Map<string, RegisteredStageMode>();
@@ -46,7 +73,9 @@ export function unregisterDynamicStageMode(modeId: string): boolean {
   return registryMap.delete(modeId);
 }
 
-const DEDICATED_COMPONENTS: Partial<Record<BuiltinStageModeId, React.FC<StageModeRendererProps>>> = {
+const DEDICATED_COMPONENTS: Partial<
+  Record<BuiltinStageModeId, React.ComponentType<StageModeRendererProps>>
+> = {
   rain_pane: RainPaneMode,
   tide_editorial: TideEditorialMode,
   echo_scroll: EchoScrollMode,
@@ -60,6 +89,7 @@ for (const meta of STAGE_MODE_MANIFEST) {
   defineStageMode({
     meta,
     component: DEDICATED_COMPONENTS[meta.id],
+    loadComponent: ALL_STAGE_LOADERS[meta.id],
   });
 }
 
@@ -75,7 +105,7 @@ export function assertStageRegistryConsistency(): { ok: boolean; count: number; 
       missing.push(id);
       continue;
     }
-    if (entry.meta.engine !== 'three_spatial' && !entry.component) {
+    if (entry.meta.engine !== 'three_spatial' && !isValidStageComponent(entry.component)) {
       missing.push(`${id}:missing_component`);
     }
   }
@@ -89,6 +119,21 @@ assertStageRegistryConsistency();
 
 export function getStageModeEntry(modeId: string): RegisteredStageMode {
   return registryMap.get(modeId) ?? registryMap.get('nebula_vortex')!;
+}
+
+/**
+ * Resolves the concrete synchronous React.FC for any stage mode (triggering lazy chunk load if needed).
+ */
+export async function resolveStageModeComponent(
+  modeId: string
+): Promise<React.FC<StageModeRendererProps> | undefined> {
+  const entry = getStageModeEntry(modeId);
+  if (entry.loadComponent) {
+    return entry.loadComponent();
+  }
+  return typeof entry.component === 'function'
+    ? (entry.component as React.FC<StageModeRendererProps>)
+    : undefined;
 }
 
 export function listRegisteredStageModes(): RegisteredStageMode[] {

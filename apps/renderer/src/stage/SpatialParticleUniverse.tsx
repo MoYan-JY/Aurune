@@ -31,15 +31,7 @@ export const PARTICLE_AUDIO_CALM_PROFILE = {
   flowBassBoost: 0.62,
 } as const;
 
-export const SPATIAL_PRESET_CATALOG: Array<{
-  id: StartidePreset;
-  name: string;
-  sub: string;
-}> = STAGE_MODE_MANIFEST.map((m) => ({
-  id: m.id,
-  name: m.name,
-  sub: m.sub,
-}));
+export { SPATIAL_PRESET_CATALOG } from './spatialPresetCatalog';
 
 export interface SpatialParticleUniverseProps {
   preset: StartidePreset;

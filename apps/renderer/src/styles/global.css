@@ -1,6 +1,6 @@
 @font-face {
   font-family: 'AuruneCalligraphy';
-  src: url('../assets/fonts/MaShanZheng-Regular.ttf') format('truetype');
+  src: url('../assets/fonts/MaShanZheng-Regular.woff2') format('woff2');
   font-weight: 400 900;
   font-style: normal;
   font-display: swap;
@@ -8,7 +8,7 @@
 
 @font-face {
   font-family: 'AuruneRounded';
-  src: url('../assets/fonts/ZCOOLKuaiLe-Regular.ttf') format('truetype');
+  src: url('../assets/fonts/ZCOOLKuaiLe-Regular.woff2') format('woff2');
   font-weight: 400 900;
   font-style: normal;
   font-display: swap;

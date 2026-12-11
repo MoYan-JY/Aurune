@@ -7,15 +7,14 @@ name: Deploy Aurune Web Edition
 on:
   push:
     branches: ["main"]
-    paths:
-      - "apps/renderer/**"
-      - "packages/shared/**"
-      - "packages/library/**"
-      - "packages/audio-analysis/**"
-      - "packages/ai-dj/**"
-      - "packages/sync-protocol/**"
-      - "packages/web-bridge/**"
-      - ".github/workflows/deploy-web.yml"
+    # Use paths-ignore rather than an incomplete positive allowlist (A10) so changes to
+    # packages/mod-runtime, packages/providers, root package.json, or pnpm-lock.yaml never slip past deploys.
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "release/**"
+      - "apps/android/**"
+      - "apps/desktop/build/**"
   workflow_dispatch:
 
 permissions:
@@ -50,11 +49,32 @@ jobs:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
         run: pnpm install --frozen-lockfile --ignore-scripts
 
+      - name: Build workspace packages & typecheck
+        run: |
+          pnpm build:packages
+          pnpm typecheck
+
       - name: Build Aurune Web Edition (dist-web/)
         run: pnpm build:web
 
+      - name: Verify signed Lite bundle before deployment
+        run: node scripts/verify-lite-release.mjs dist-web/lite
+
+      - name: Verify SW build stamp & version.json
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const sw = fs.readFileSync("dist-web/sw.js", "utf8");
+            if (sw.includes("__AURUNE_SW_BUILD_ID__")) throw new Error("sw.js build placeholder was not replaced");
+            const ver = JSON.parse(fs.readFileSync("dist-web/version.json", "utf8"));
+            if (!ver.version || !ver.commitSha || !ver.swCacheName) throw new Error("dist-web/version.json incomplete");
+            console.log("Verified dist-web release metadata:", ver);
+          '
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
+        with:
+          enablement: true
 
       - name: Upload dist-web artifact
         uses: actions/upload-pages-artifact@v3
@@ -71,3 +91,36 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      - name: Verify live GitHub Pages version.json matches deployed commit (A09)
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          node -e '
+            const base = (process.env.PAGE_URL || "").replace(/\/+$/, "");
+            const expected = (process.env.EXPECTED_SHA || "").toLowerCase();
+            if (!base) throw new Error("Missing page_url output from deploy-pages");
+            const url = base + "/version.json?t=" + Date.now();
+            (async () => {
+              for (let i = 1; i <= 6; i++) {
+                try {
+                  const res = await fetch(url, { cache: "no-store" });
+                  if (res.ok) {
+                    const data = await res.json();
+                    console.log("Attempt", i, "live version.json:", data);
+                    if (String(data.commitSha || "").toLowerCase() === expected) {
+                      console.log("Verified live deployment commit:", expected);
+                      return;
+                    }
+                  } else {
+                    console.log("Attempt", i, "HTTP status:", res.status);
+                  }
+                } catch (err) {
+                  console.log("Attempt", i, "error:", err.message);
+                }
+                await new Promise((r) => setTimeout(r, 5000));
+              }
+              throw new Error("Live Pages version.json did not match deployed commit " + expected);
+            })();
+          '

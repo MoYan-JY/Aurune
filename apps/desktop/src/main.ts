@@ -58,6 +58,7 @@ import {
   MAC_APP_SEMVER,
   MAC_APP_VERSION,
   MAX_MELOSCENE_BYTES,
+  type ModImportOptions,
   type ModNetFetchRequest,
   validateMeloScenePack,
 } from '@meloharbor/shared';
@@ -96,12 +97,15 @@ import {
   sanitizeLogText,
 } from './macos-security.js';
 import {
+  buildPendingRecoveryScript,
   cleanupPostUpdateArtifacts,
   detectInstallFlavor,
+  launchDetachedPowerShellScriptVerified,
   parseUpdatedFromArgs,
   resolveMacAppBundlePath,
 } from './updater-install.js';
 import { compareSemVer, readLocalAppPatchVersion } from './updater-verify.js';
+import { resolveWindowsUserDataDir } from './updater-recovery.js';
 import {
   MAX_AVATAR_BYTES,
   clearManagedAvatars,
@@ -180,23 +184,13 @@ if (!process.argv.some((arg) => arg.startsWith('--user-data-dir'))) {
     try {
       const appDataDir = app.getPath('appData');
       const currentUserData = app.getPath('userData');
-      const hasCurrentData =
-        fs.existsSync(path.join(currentUserData, 'meloharbor.db')) ||
-        fs.existsSync(path.join(currentUserData, 'vault.bin'));
-      if (!hasCurrentData) {
-        const legacyCandidates = [
-          path.join(appDataDir, '音栈 MeloHarbor'),
-          path.join(appDataDir, 'MeloHarbor'),
-          path.join(appDataDir, 'meloharbor'),
-        ];
-        const existingLegacy = legacyCandidates.find(
-          (dir) =>
-            dir.toLowerCase() !== currentUserData.toLowerCase() &&
-            (fs.existsSync(path.join(dir, 'meloharbor.db')) || fs.existsSync(path.join(dir, 'vault.bin')))
-        );
-        if (existingLegacy) {
-          app.setPath('userData', existingLegacy);
-        }
+      const resolved = resolveWindowsUserDataDir({
+        appDataDir,
+        currentUserData,
+        argv: process.argv,
+      });
+      if (resolved !== currentUserData) {
+        app.setPath('userData', resolved);
       }
     } catch {
       // Non-fatal; proceed with default userData path
@@ -293,6 +287,7 @@ let meloModMgr: MeloModManager;
 let modBridgeSupervisor: ModCompanionBridgeSupervisor;
 let updaterCtrl: MeloUpdaterController;
 let appBootstrapReady = false;
+let pendingSwapReadyMarkerPath: string | null = null;
 const pendingOpenFilePaths: string[] = [];
 const pendingOpenModPaths: string[] = [];
 
@@ -2430,7 +2425,25 @@ function registerIpcHandlers(): void {
     const { scriptCode: _omit, companionFiles: _omitBridge, ...safeInspect } = res;
     return safeInspect;
   });
-  ipcMain.handle('melomod:import', async (_ev, filePath?: string) => {
+  ipcMain.handle('melomod:import', async (_ev, filePath?: string, options?: ModImportOptions) => {
+    const safeOptions: ModImportOptions | undefined =
+      options && typeof options === 'object'
+        ? {
+            approvalTicket:
+              typeof options.approvalTicket === 'string' && options.approvalTicket.trim()
+                ? options.approvalTicket.trim()
+                : undefined,
+            approveNativeCompanion: options.approveNativeCompanion === true,
+          }
+        : undefined;
+    // Security gate (A01/A07): renderer IPC may NEVER grant native companion execution without a valid inspect ticket!
+    if (safeOptions?.approveNativeCompanion && !safeOptions.approvalTicket) {
+      return {
+        ok: false,
+        error: '安全拦截：授予本机原生伴生进程权限必须携带经权限审查签发的一次性 approvalTicket',
+      };
+    }
+
     let targetPath = typeof filePath === 'string' && filePath.trim() ? filePath.trim() : '';
     if (!targetPath) {
       if (!mainWindow || mainWindow.isDestroyed()) {
@@ -2446,20 +2459,31 @@ function registerIpcHandlers(): void {
       }
       targetPath = r.filePaths[0];
     }
+    let stoppedModId: string | null = null;
     try {
-      // Stop existing companion bridge before overwriting files so Windows file locks are released cleanly
-      const preInspect = await meloModMgr.inspectFile(targetPath);
-      if (preInspect.ok && preInspect.manifest?.id) {
-        modBridgeSupervisor?.stopModBridge(preInspect.manifest.id, { silent: true });
-        await new Promise((r) => setTimeout(r, 150));
+      // Resolve target modId without creating a redundant approval ticket when one is already supplied.
+      let targetModId: string | null = safeOptions?.approvalTicket
+        ? meloModMgr.peekTicketModId(safeOptions.approvalTicket)
+        : null;
+      if (!targetModId) {
+        const preInspect = await meloModMgr.inspectFile(targetPath);
+        if (preInspect.ok && preInspect.manifest?.id) {
+          targetModId = preInspect.manifest.id;
+        }
       }
-      const res = await meloModMgr.importFromFileAsync(targetPath);
-      if (res.ok) {
-        void modBridgeSupervisor?.syncAll();
+      // Wait for real process exit before overwriting companion files so Windows locks are cleanly released.
+      if (targetModId) {
+        stoppedModId = targetModId;
+        await modBridgeSupervisor?.stopModBridgeAndWait(targetModId, { silent: true });
       }
-      return res;
+      return await meloModMgr.importFromFileAsync(targetPath, safeOptions);
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      // A06: ALWAYS re-reconcile bridges even if overwrite fails, so previously installed Mod recovers cleanly.
+      if (stoppedModId || modBridgeSupervisor) {
+        void modBridgeSupervisor?.syncAll();
+      }
     }
   });
   ipcMain.handle('melomod:getBundle', (_ev, modId: string) => meloModMgr.getBundle(modId));
@@ -2503,8 +2527,13 @@ function registerIpcHandlers(): void {
     void modBridgeSupervisor?.syncAll();
     return res;
   });
-  ipcMain.handle('melomod:remove', (_ev, modId: string) => {
-    modBridgeSupervisor?.stopModBridge(modId);
+  ipcMain.handle('melomod:setNativeApproval', (_ev, modId: string, approved: boolean) => {
+    const res = meloModMgr.setNativeCompanionApproval(modId, approved);
+    void modBridgeSupervisor?.syncAll();
+    return res;
+  });
+  ipcMain.handle('melomod:remove', async (_ev, modId: string) => {
+    await modBridgeSupervisor?.stopModBridgeAndWait(modId);
     return meloModMgr.remove(modId);
   });
   ipcMain.handle('melomod:getBridgeStatuses', () => modBridgeSupervisor?.getStatuses() ?? []);
@@ -2545,6 +2574,104 @@ function registerIpcHandlers(): void {
   );
   ipcMain.handle('updater:updateSettings', (_ev, patch: Partial<UpdateSettings>) =>
     updaterCtrl.updateSettings(patch)
+  );
+  ipcMain.handle('updater:recoverPending', async (_ev, txId?: string) => {
+    const snap = updaterCtrl.refreshPendingRecovery({ excludePids: [process.pid] });
+    const pending = snap.pendingRecovery;
+    if (!pending || (txId && pending.txId !== txId)) {
+      return updaterCtrl.recoverPendingTransaction(txId, { excludePids: [process.pid] });
+    }
+    if (pending.processStillRunning) {
+      return {
+        ok: false,
+        blockedByRunningProcess: true,
+        restoredCount: 0,
+        deletedCount: 0,
+        verifiedCount: 0,
+        message: '检测到目标目录中仍有其他 Aurune 进程正在运行，已禁止强制覆盖。请先完全退出后再重试恢复。',
+        state: snap,
+      };
+    }
+    const ownInstallDir = path.resolve(path.dirname(process.execPath)).toLowerCase();
+    const pendingTargetDir = path.resolve(pending.targetDir).toLowerCase();
+    if (process.platform === 'win32' && app.isPackaged && ownInstallDir === pendingTargetDir) {
+      const script = buildPendingRecoveryScript({
+        oldPid: process.pid,
+        txDir: pending.txDir,
+        targetDir: pending.targetDir,
+        backupDir: path.join(pending.txDir, 'backup'),
+        exePath: process.execPath,
+      });
+      await launchDetachedPowerShellScriptVerified(script, 'meloharbor-tx-recover');
+      isQuitting = true;
+      quitShutdownDone = true;
+      modBridgeSupervisor?.stopAll(true);
+      if (coreProc) {
+        await Promise.race([
+          callCore('shutdown').catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+      app.exit(0);
+      return {
+        ok: true,
+        restoredCount: 0,
+        deletedCount: 0,
+        verifiedCount: 0,
+        message: '已启动离线恢复程序，正在退出并还原上一版本文件后重新启动…',
+        state: snap,
+      };
+    }
+    return updaterCtrl.recoverPendingTransaction(txId, { excludePids: [process.pid] });
+  });
+  ipcMain.handle('updater:dismissPendingRecovery', (_ev, txId?: string) =>
+    updaterCtrl.dismissPendingRecovery(txId)
+  );
+  ipcMain.handle(
+    'app:confirmInteractiveReady',
+    async (ev, proof?: { mountedRoot?: boolean; page?: string }) => {
+      if (!mainWindow || mainWindow.isDestroyed() || ev.sender.id !== mainWindow.webContents.id) {
+        return { ok: false, readyMarkerWritten: false, reason: 'invalid_sender' };
+      }
+      if (!proof?.mountedRoot || isQuitting || mainWindow.webContents.isCrashed()) {
+        return { ok: false, readyMarkerWritten: false, reason: 'ui_not_interactive' };
+      }
+      let dbHealth: {
+        ok: boolean;
+        quickCheck: string;
+        trackCount: number;
+        playlistCount: number;
+      } | null = null;
+      try {
+        dbHealth = await callCore('db:healthCheck');
+      } catch {
+        dbHealth = null;
+      }
+      if (!dbHealth?.ok || dbHealth.quickCheck !== 'ok') {
+        return { ok: false, readyMarkerWritten: false, reason: 'core_or_db_unhealthy' };
+      }
+      if (!pendingSwapReadyMarkerPath) {
+        return { ok: true, readyMarkerWritten: false };
+      }
+      const targetMarker = pendingSwapReadyMarkerPath;
+      try {
+        const payload = JSON.stringify({
+          ready: true,
+          coreReady: true,
+          dbReadable: true,
+          uiInteractive: true,
+          page: typeof proof.page === 'string' ? proof.page : 'home',
+          trackCount: dbHealth.trackCount,
+          playlistCount: dbHealth.playlistCount,
+          confirmedAt: new Date().toISOString(),
+        });
+        fs.writeFileSync(targetMarker, payload, { encoding: 'utf8', flag: 'wx' });
+        pendingSwapReadyMarkerPath = null;
+        return { ok: true, readyMarkerWritten: true };
+      } catch {
+        return { ok: false, readyMarkerWritten: false, reason: 'marker_write_failed' };
+      }
+    }
   );
 
   // User Profile (v2.2.0): Custom Nickname, Signature & Managed Local Avatar
@@ -3155,12 +3282,41 @@ app.whenReady().then(async () => {
   });
   // SEC-MAC-3: Keep all update staging & swap scripts strictly inside 0o700 userData/updates/ (NEVER shared /tmp!)
   const updatesCacheDir = path.join(userDataDir, 'updates');
+  const updateRecoveryDir = path.join(userDataDir, 'update-recovery');
   fs.mkdirSync(updatesCacheDir, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(updateRecoveryDir, { recursive: true, mode: 0o700 });
   if (process.platform !== 'win32') {
     try {
       fs.chmodSync(updatesCacheDir, 0o700);
+      fs.chmodSync(updateRecoveryDir, 0o700);
     } catch {
       // non-fatal
+    }
+  }
+
+  // Capture and validate optional transactional swap readiness marker (ONLY written on 3-factor health confirmation!)
+  const normalizeRealDir = (dirPath: string): string => {
+    try {
+      return fs.realpathSync.native(dirPath).toLowerCase();
+    } catch {
+      return path.resolve(dirPath).toLowerCase();
+    }
+  };
+  const rawSwapMarker = process.env.AURUNE_SWAP_READY;
+  delete process.env.AURUNE_SWAP_READY;
+  if (rawSwapMarker && path.basename(rawSwapMarker) === 'renderer.ready') {
+    const stageDirPath = path.dirname(rawSwapMarker);
+    const stageDirName = path.basename(stageDirPath);
+    const stageParent = normalizeRealDir(path.dirname(stageDirPath));
+    const allowedParents = new Set([
+      normalizeRealDir(updateRecoveryDir),
+      normalizeRealDir(os.tmpdir()),
+    ]);
+    if (
+      allowedParents.has(stageParent) &&
+      /^meloharbor-(zip-stage|patch-stage|delta-stage)-[0-9]+$/.test(stageDirName)
+    ) {
+      pendingSwapReadyMarkerPath = rawSwapMarker;
     }
   }
 
@@ -3171,6 +3327,8 @@ app.whenReady().then(async () => {
     execPath: process.execPath,
     portableExecutableFile: process.env.PORTABLE_EXECUTABLE_FILE,
     updatesDir: updatesCacheDir,
+    recoveryDir: updateRecoveryDir,
+    verifyLibraryDbPath: path.join(userDataDir, 'meloharbor.db'),
     defaultFeedUrls: process.platform === 'darwin' ? [...DEFAULT_MAC_UPDATE_FEED_URLS] : undefined,
     updatedFromVersion: updateActuallySucceeded ? updateLaunchArgs.updatedFrom : null,
     updateFailedNotice,
@@ -3197,6 +3355,10 @@ app.whenReady().then(async () => {
     onOpenDmgFallback: (dmgPath: string) => {
       shell.showItemInFolder(dmgPath);
     },
+    ensureBackup: async () => {
+      const result = await callCore<{ok: boolean; error?: string}>('db:backupPreUpdate', { versionTag: currentSemVer, maxKeep: 3 });
+      if (!result?.ok) throw new Error(result?.error || '无法完成曲库快照');
+    },
     onBeforeInstall: async () => {
       // Mandatory safe teardown + pre-update cold DB backup (0o600, max 3 rotated) + WAL checkpoint!
       isQuitting = true;
@@ -3212,10 +3374,6 @@ app.whenReady().then(async () => {
       if (coreProc) {
         quitShutdownDone = true;
         const procToStop = coreProc;
-        await Promise.race([
-          callCore('db:backupPreUpdate', { versionTag: currentSemVer, maxKeep: 3 }).catch(() => {}),
-          new Promise((resolve) => setTimeout(resolve, 1500)),
-        ]);
         await Promise.race([
           callCore('shutdown').catch(() => {}),
           new Promise((resolve) => setTimeout(resolve, 1500)),
@@ -3236,6 +3394,7 @@ app.whenReady().then(async () => {
     },
   });
   await updaterCtrl.syncInitialSettings();
+  updaterCtrl.refreshPendingRecovery({ excludePids: [process.pid] });
 
   mainWindow = createMainWindow();
   nativeCtrl.setupTray();
@@ -3271,7 +3430,9 @@ app.whenReady().then(async () => {
   }
   hifiCtrl.probe(approvedExternalMpvPath);
 
-  // Flush cold-start macOS open-file / open-url queues once main renderer finishes loading
+  // Flush cold-start macOS open-file / open-url queues once main renderer finishes loading.
+  // NOTE: `renderer.ready` is NEVER written on `did-finish-load` alone — it requires explicit
+  // 3-factor confirmation via `app:confirmInteractiveReady` (core-service + SQLite DB + interactive React UI).
   mainWindow.webContents.once('did-finish-load', () => {
     appBootstrapReady = true;
     if (pendingOpenFilePaths.length > 0) {

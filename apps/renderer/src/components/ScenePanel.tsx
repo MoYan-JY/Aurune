@@ -70,7 +70,7 @@ import { MicroGuideCard } from './MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
-import { SPATIAL_PRESET_CATALOG } from '../stage/SpatialParticleUniverse';
+import { SPATIAL_PRESET_CATALOG } from '../stage/spatialPresetCatalog';
 import { canInstallPwa, subscribePwaState, triggerPwaInstall } from '../bridge/initBridge';
 import {
   formatFontSizeLabel,
@@ -4049,26 +4049,32 @@ export const ScenePanel: React.FC = () => {
                                   background:
                                     rt?.state === 'error'
                                       ? 'rgba(241, 165, 118, 0.25)'
-                                      : isUniversal || isFeature
-                                        ? 'rgba(230, 195, 122, 0.2)'
-                                        : 'rgba(142, 240, 184, 0.14)',
+                                      : mod.manifest.companionBridge
+                                        ? 'rgba(239, 68, 68, 0.22)'
+                                        : isUniversal || isFeature
+                                          ? 'rgba(230, 195, 122, 0.2)'
+                                          : 'rgba(142, 240, 184, 0.14)',
                                   color:
                                     rt?.state === 'error'
                                       ? '#f5be95'
-                                      : isUniversal || isFeature
-                                        ? 'var(--mh-accent-soft)'
-                                        : '#8ef0b8',
+                                      : mod.manifest.companionBridge
+                                        ? '#fca5a5'
+                                        : isUniversal || isFeature
+                                          ? 'var(--mh-accent-soft)'
+                                          : '#8ef0b8',
                                 }}
                               >
                                 {rt?.state === 'error'
                                   ? '异常熔断'
-                                  : mod.hasScript
-                                    ? '沙箱 v2'
-                                    : isUniversal
-                                      ? '声明式 v2'
-                                      : isFeature
-                                        ? '功能扩展'
-                                        : '视觉主题'}
+                                  : mod.manifest.companionBridge
+                                    ? '本机原生进程'
+                                    : mod.hasScript
+                                      ? '沙箱 v2'
+                                      : isUniversal
+                                        ? '声明式 v2'
+                                        : isFeature
+                                          ? '功能扩展'
+                                          : '视觉主题'}
                               </span>
                             </div>
                             <div style={{ fontSize: 10, color: 'var(--mh-mist)' }}>
@@ -4082,28 +4088,34 @@ export const ScenePanel: React.FC = () => {
                                   color:
                                     bridgeSt?.state === 'running'
                                       ? '#8ef0b8'
-                                      : bridgeSt?.state === 'error'
-                                        ? '#f5be95'
-                                        : bridgeSt?.state === 'installing' || bridgeSt?.state === 'starting'
-                                          ? 'var(--mh-accent-soft)'
-                                          : 'var(--mh-mist)',
+                                      : bridgeSt?.state === 'external'
+                                        ? '#93c5fd'
+                                        : bridgeSt?.state === 'error'
+                                          ? '#f5be95'
+                                          : bridgeSt?.state === 'installing' || bridgeSt?.state === 'starting'
+                                            ? 'var(--mh-accent-soft)'
+                                            : 'var(--mh-mist)',
                                 }}
                               >
                                 {capabilities.isAndroid
                                   ? '○ 移动端暂不支持自动拉起桌面伴生进程（仅支持纯脚本或远程桥接）'
                                   : bridgeSt
                                     ? bridgeSt.state === 'running'
-                                      ? `● 后台伴生服务运行中（127.0.0.1:${bridgeSt.port}）`
-                                      : bridgeSt.state === 'installing'
-                                        ? `◐ ${bridgeSt.message}`
-                                        : bridgeSt.state === 'starting'
-                                          ? `◐ 正在后台启动伴生服务（:${bridgeSt.port}）…`
-                                          : bridgeSt.state === 'error'
-                                            ? `▲ ${bridgeSt.message}`
-                                            : '○ 后台伴生服务已关闭'
+                                      ? `● 托管伴生服务运行中（127.0.0.1:${bridgeSt.port} · 已校验握手）`
+                                      : bridgeSt.state === 'external'
+                                        ? `◎ 外部手动桥接已连接（127.0.0.1:${bridgeSt.port} · 非宿主托管）`
+                                        : bridgeSt.state === 'installing'
+                                          ? `◐ ${bridgeSt.message}`
+                                          : bridgeSt.state === 'starting'
+                                            ? `◐ 正在后台启动伴生服务（:${bridgeSt.port}）…`
+                                            : bridgeSt.state === 'error'
+                                              ? `▲ ${bridgeSt.message}`
+                                              : bridgeSt.message || '○ 后台伴生服务已关闭'
                                     : mod.enabled && !meloModSafeMode
-                                      ? `○ 后台伴生服务托管中（:${mod.manifest.companionBridge.port}）`
-                                      : '○ 后台伴生服务未运行（启用 Mod 后自动启动）'}
+                                      ? mod.nativeCompanionApproval?.approved
+                                        ? `○ 后台伴生服务托管中（:${mod.manifest.companionBridge.port}）`
+                                        : '▲ 尚未授权本机原生执行（点击右侧“授权原生”启用）'
+                                      : '○ 后台伴生服务未运行（启用并授权后自动启动）'}
                               </div>
                             )}
                             {rt?.lastError && (
@@ -4128,6 +4140,40 @@ export const ScenePanel: React.FC = () => {
                                 重载
                               </button>
                             )}
+                            {mod.manifest.companionBridge &&
+                              window.meloharbor.meloModSetNativeApproval && (
+                                <button
+                                  type="button"
+                                  data-testid={`mod-native-approval-${mod.id}`}
+                                  className={`mh-btn ${mod.nativeCompanionApproval?.approved ? 'mh-btn-ghost' : 'mh-btn-gold'}`}
+                                  style={{ fontSize: 10, padding: '3px 6px' }}
+                                  title={
+                                    mod.nativeCompanionApproval?.approved
+                                      ? '撤销本机原生 Python 伴生进程执行授权'
+                                      : '明确授权该 Mod 运行本机原生 Python 伴生进程'
+                                  }
+                                  onClick={async () => {
+                                    const nextApproved = !mod.nativeCompanionApproval?.approved;
+                                    const res = await window.meloharbor.meloModSetNativeApproval?.(
+                                      mod.id,
+                                      nextApproved
+                                    );
+                                    if (res && !res.ok && res.error) {
+                                      pushToast(`更新原生授权失败：${res.error}`, 'warn');
+                                      return;
+                                    }
+                                    await refreshMeloMods();
+                                    pushToast(
+                                      nextApproved
+                                        ? `已授予「${mod.manifest.name}」本机原生伴生执行权限`
+                                        : `已撤销「${mod.manifest.name}」本机原生伴生执行权限并停止后台`,
+                                      nextApproved ? 'info' : 'warn'
+                                    );
+                                  }}
+                                >
+                                  {mod.nativeCompanionApproval?.approved ? '撤销原生' : '授权原生'}
+                                </button>
+                              )}
                             {mod.enabled &&
                               !meloModSafeMode &&
                               mod.manifest.companionBridge &&
@@ -4786,13 +4832,13 @@ export const ScenePanel: React.FC = () => {
                     </button>
                     <a
                       data-testid="web-settings-download-lite-btn"
-                      href="./lite/Aurune-Lite-Beta-v2.4.0.exe"
-                      download="Aurune-Lite-Beta-v2.4.0.exe"
+                      href={`./lite/Aurune-Lite-${APP_VERSION.replace(/\s+/g, '-')}.exe`}
+                      download={`Aurune-Lite-${APP_VERSION.replace(/\s+/g, '-')}.exe`}
                       className="mh-btn"
                       style={{ fontSize: 12, textDecoration: 'none' }}
-                      title="仅 0.88 MB，内嵌单 HTML + 极简自动热更新器，双击即开"
+                      title={`Aurune Lite ${APP_VERSION} — 内嵌单 HTML + Ed25519 验签原子更新，双击即开`}
                     >
-                      <Download size={13} color="var(--mh-accent)" /> 下载极速轻量版 (0.88MB .exe)
+                      <Download size={13} color="var(--mh-accent)" /> 下载极速轻量版 (.exe)
                     </a>
                     {pwaInstallable && (
                       <button

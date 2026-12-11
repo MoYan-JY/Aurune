@@ -212,8 +212,10 @@ const api: MeloHarborBridge = {
 
   meloModList: () => ipcRenderer.invoke('melomod:list'),
   meloModInspect: (filePath) => ipcRenderer.invoke('melomod:inspect', filePath),
-  meloModImport: (filePath) => ipcRenderer.invoke('melomod:import', filePath),
+  meloModImport: (filePath, options) => ipcRenderer.invoke('melomod:import', filePath, options),
   meloModSetEnabled: (modId, enabled) => ipcRenderer.invoke('melomod:setEnabled', modId, enabled),
+  meloModSetNativeApproval: (modId, approved) =>
+    ipcRenderer.invoke('melomod:setNativeApproval', modId, approved),
   meloModRemove: (modId) => ipcRenderer.invoke('melomod:remove', modId),
   meloModSetSafeMode: (safeMode) => ipcRenderer.invoke('melomod:setSafeMode', safeMode),
   meloModGetBundle: (modId) => ipcRenderer.invoke('melomod:getBundle', modId),
@@ -267,6 +269,9 @@ const api: MeloHarborBridge = {
   updaterInstallAndRestart: () => ipcRenderer.invoke('updater:installAndRestart'),
   updaterSkipVersion: (version) => ipcRenderer.invoke('updater:skipVersion', version),
   updaterUpdateSettings: (patch) => ipcRenderer.invoke('updater:updateSettings', patch),
+  updaterRecoverPending: (txId) => ipcRenderer.invoke('updater:recoverPending', txId),
+  updaterDismissPendingRecovery: (txId) => ipcRenderer.invoke('updater:dismissPendingRecovery', txId),
+  appConfirmInteractiveReady: (proof) => ipcRenderer.invoke('app:confirmInteractiveReady', proof),
 
   // User Profile (v2.2.0)
   profileUpdate: (patch) => ipcRenderer.invoke('profile:update', patch),

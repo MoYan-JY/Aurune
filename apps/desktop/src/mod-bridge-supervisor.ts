@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+// Copyright © 2026 · 作者：MoYan
 
 import crypto from 'node:crypto';
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process';
@@ -12,6 +13,7 @@ import type { MeloModManager } from './melomod-loader.js';
 interface PythonRuntimeCmd {
   bin: string;
   prefixArgs: string[];
+  versionTuple?: [number, number, number];
 }
 
 interface RunningBridgeEntry {
@@ -20,23 +22,80 @@ interface RunningBridgeEntry {
   port: number;
   scriptPath: string;
   scriptSha256: string;
+  companionContentSha256: string;
   installedAt: string;
+  instanceId: string;
+  marker: string;
   token: string;
+  spawnedAtMs: number;
+  osCreateTime?: string;
   child: ChildProcess;
   stopping: boolean;
   generation: number;
 }
 
-interface PersistedBridgePidRecord {
+export interface PersistedBridgePidRecord {
   pid: number;
+  modId: string;
   port: number;
   scriptPath: string;
-  startedAt: number;
+  instanceId: string;
+  marker: string;
+  spawnedAtMs: number;
+  osCreateTime?: string;
 }
 
-const SAFE_PIP_PKG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,48}$/;
+export interface OsProcessIdentity {
+  alive: boolean;
+  commandLine: string;
+  createTime?: string;
+}
+
+export interface HealthProbeResult {
+  ok: boolean;
+  statusCode: number;
+  body: string;
+  json?: Record<string, unknown> | null;
+}
+
+// Strictly accept bare PyPI package names OR exact PEP-440 pinned versions `pkg==1.2.3` (A05)
+const SAFE_PIP_SPEC_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,48}(?:==[0-9]+(?:\.[0-9A-Za-z]+){0,4})?$/;
 const SAFE_PY_MODULE_RE = /^[a-zA-Z_][a-zA-Z0-9_.]{0,48}$/;
-const MAX_BRIDGE_LOG_LINES = 30;
+const MAX_BRIDGE_LOG_LINES = 40;
+const MAX_HEALTH_RESPONSE_BYTES = 16 * 1024;
+
+// A01: Minimal OS runtime allowlist — NEVER spread `...process.env` or inherit host PYTHONPATH / secrets!
+const ALLOWED_HOST_ENV_KEYS = [
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'SystemRoot',
+  'WINDIR',
+  'COMSPEC',
+  'ComSpec',
+  'SYSTEMDRIVE',
+  'SystemDrive',
+  'TEMP',
+  'TMP',
+  'LOCALAPPDATA',
+  'APPDATA',
+  'USERPROFILE',
+  'HOME',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'SSL_CERT_FILE',
+  'SSL_CERT_DIR',
+  'REQUESTS_CA_BUNDLE',
+  'CURL_CA_BUNDLE',
+  'HTTP_PROXY',
+  'HTTPS_PROXY',
+  'NO_PROXY',
+  'http_proxy',
+  'https_proxy',
+  'no_proxy',
+] as const;
 
 function computeFileSha256(filePath: string): string {
   try {
@@ -55,6 +114,33 @@ function sanitizeLogLine(raw: string, token?: string): string {
   return line.slice(0, 320);
 }
 
+function writeFileAtomicSync(targetPath: string, data: string): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+  const tmp = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(tmp, data, 'utf8');
+    fs.renameSync(tmp, targetPath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+    throw err;
+  }
+}
+
+function buildAllowlistedHostEnv(): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const key of ALLOWED_HOST_ENV_KEYS) {
+    const val = process.env[key];
+    if (typeof val === 'string' && val.length > 0) {
+      clean[key] = val;
+    }
+  }
+  return clean;
+}
+
 function execFileAsync(
   file: string,
   args: string[],
@@ -68,7 +154,7 @@ function execFileAsync(
         windowsHide: true,
         timeout: options.timeoutMs ?? 15000,
         maxBuffer: 1024 * 1024,
-        env: options.env ?? process.env,
+        env: options.env ?? buildAllowlistedHostEnv(),
         cwd: options.cwd,
       },
       (err, stdout, stderr) => {
@@ -96,39 +182,124 @@ function execFileAsync(
   });
 }
 
-function probeLoopbackHealth(
+/**
+ * Bounded loopback health probe (A03):
+ * - Enforces total deadline across connect + headers + body
+ * - Enforces hard 16 KB response cap (destroys oversized responses)
+ * - Sends `X-Aurune-Nonce` header + `?aurune_nonce=` query param for HMAC identity handshake
+ */
+export function probeLoopbackHealth(
   port: number,
   healthPath: string,
-  timeoutMs = 1500
-): Promise<{ ok: boolean; statusCode: number; body: string }> {
+  timeoutMs = 1500,
+  nonce?: string
+): Promise<HealthProbeResult> {
   return new Promise((resolve) => {
+    let settled = false;
+    const done = (res: HealthProbeResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      resolve(res);
+    };
+
+    const basePath = healthPath.startsWith('/') ? healthPath : `/${healthPath}`;
+    const fullPath = nonce
+      ? `${basePath}${basePath.includes('?') ? '&' : '?'}aurune_nonce=${encodeURIComponent(nonce)}`
+      : basePath;
+
     const req = http.get(
       {
         hostname: '127.0.0.1',
         port,
-        path: healthPath.startsWith('/') ? healthPath : `/${healthPath}`,
+        path: fullPath,
+        headers: nonce ? { 'X-Aurune-Nonce': nonce } : undefined,
         timeout: timeoutMs,
       },
       (res) => {
-        let body = '';
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          if (body.length < 4096) body += chunk;
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        res.on('data', (chunk: Buffer) => {
+          totalBytes += chunk.byteLength;
+          if (totalBytes > MAX_HEALTH_RESPONSE_BYTES) {
+            res.destroy();
+            done({ ok: false, statusCode: 0, body: '', json: null });
+            return;
+          }
+          chunks.push(chunk);
         });
         res.on('end', () => {
+          const body = Buffer.concat(chunks).toString('utf8');
           const code = res.statusCode ?? 0;
-          resolve({ ok: code >= 200 && code < 300, statusCode: code, body });
+          let json: Record<string, unknown> | null = null;
+          try {
+            const parsed = JSON.parse(body);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              json = parsed as Record<string, unknown>;
+            }
+          } catch {
+            json = null;
+          }
+          done({ ok: code >= 200 && code < 300, statusCode: code, body, json });
+        });
+        res.on('error', () => {
+          done({ ok: false, statusCode: 0, body: '', json: null });
         });
       }
     );
+
+    const hardTimer = setTimeout(() => {
+      req.destroy();
+      done({ ok: false, statusCode: 0, body: '', json: null });
+    }, Math.max(300, timeoutMs));
+
     req.on('timeout', () => {
       req.destroy();
-      resolve({ ok: false, statusCode: 0, body: '' });
+      done({ ok: false, statusCode: 0, body: '', json: null });
     });
     req.on('error', () => {
-      resolve({ ok: false, statusCode: 0, body: '' });
+      done({ ok: false, statusCode: 0, body: '', json: null });
     });
   });
+}
+
+export function computeBridgeHandshakeHmac(token: string, nonce: string): string {
+  return crypto.createHmac('sha256', token).update(nonce).digest('hex');
+}
+
+/**
+ * Verifies authenticated companion service identity (A03):
+ * Rejects arbitrary unrelated HTTP 200 servers, wrong Mod IDs, wrong protocol versions, or wrong session HMAC!
+ */
+export function verifyManagedHealthHandshake(
+  probe: HealthProbeResult,
+  expected: { modId: string; instanceId: string; token: string; nonce: string }
+): { verified: boolean; reason?: string } {
+  if (!probe.ok) return { verified: false, reason: `HTTP ${probe.statusCode || 'unreachable'}` };
+  const j = probe.json;
+  if (!j || j.ok !== true) {
+    return { verified: false, reason: '健康检查响应缺少有效 JSON { ok: true }' };
+  }
+  const protoVer = Number(j.auruneBridgeProtocol ?? 0);
+  if (!Number.isFinite(protoVer) || protoVer < 2) {
+    return { verified: false, reason: '健康检查缺少 auruneBridgeProtocol >= 2 身份协议声明' };
+  }
+  if (String(j.modId || '') !== expected.modId) {
+    return { verified: false, reason: `健康检查 Mod ID 不匹配（收到 ${String(j.modId || '空')}）` };
+  }
+  if (String(j.instanceId || '') !== expected.instanceId) {
+    return { verified: false, reason: '健康检查 instanceId 不匹配（非当前托管实例）' };
+  }
+  const receivedHmac = String(j.handshake || '').trim().toLowerCase();
+  const expectedHmac = computeBridgeHandshakeHmac(expected.token, expected.nonce).toLowerCase();
+  if (receivedHmac.length !== expectedHmac.length) {
+    return { verified: false, reason: '健康检查 HMAC 会话握手签名缺失或长度不匹配' };
+  }
+  const okHmac = crypto.timingSafeEqual(Buffer.from(receivedHmac, 'utf8'), Buffer.from(expectedHmac, 'utf8'));
+  if (!okHmac) {
+    return { verified: false, reason: '健康检查 HMAC 会话握手签名验证失败' };
+  }
+  return { verified: true };
 }
 
 export function isLoopbackPortFree(port: number): Promise<boolean> {
@@ -149,8 +320,101 @@ export function isLoopbackPortFree(port: number): Promise<boolean> {
   });
 }
 
-function killPidTree(pid: number, sync = false): void {
+/**
+ * Queries real OS process identity (command line + creation time) for orphan safety verification (A02).
+ * NEVER relies solely on PID or generic "python" executable name!
+ */
+export function queryOsProcessIdentity(pid: number): OsProcessIdentity {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) {
+    return { alive: false, commandLine: '' };
+  }
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return { alive: false, commandLine: '' };
+  }
+  try {
+    if (process.platform === 'win32') {
+      const psScript =
+        `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction SilentlyContinue; ` +
+        `if ($p) { Write-Output ($p.CreationDate.ToUniversalTime().ToString("o") + "|||" + $p.CommandLine) }`;
+      const out = execFileSync(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', psScript],
+        {
+          windowsHide: true,
+          encoding: 'utf8',
+          timeout: 3500,
+        }
+      ).trim();
+      if (!out) return { alive: false, commandLine: '' };
+      const sep = out.indexOf('|||');
+      if (sep < 0) return { alive: true, commandLine: out };
+      return {
+        alive: true,
+        createTime: out.slice(0, sep).trim(),
+        commandLine: out.slice(sep + 3).trim(),
+      };
+    }
+    const lstart = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+      encoding: 'utf8',
+      timeout: 2000,
+    }).trim();
+    const args = execFileSync('ps', ['-p', String(pid), '-o', 'args='], {
+      encoding: 'utf8',
+      timeout: 2000,
+    }).trim();
+    if (!args) return { alive: false, commandLine: '' };
+    return {
+      alive: true,
+      createTime: lstart || undefined,
+      commandLine: args,
+    };
+  } catch {
+    // If OS inspection fails, return empty commandLine so caller refuses to kill an unverified PID!
+    return { alive: true, commandLine: '' };
+  }
+}
+
+/**
+ * Strictly checks whether a live OS process matches the persisted Aurune companion marker & creation time (A02).
+ */
+export function matchesPersistedCompanionIdentity(
+  rec: PersistedBridgePidRecord,
+  live: OsProcessIdentity
+): boolean {
+  if (!live.alive || !live.commandLine) return false;
+  if (!rec.marker || !rec.marker.startsWith('aurune-companion:')) return false;
+  if (!live.commandLine.includes(rec.marker)) return false;
+  if (rec.osCreateTime && live.createTime && rec.osCreateTime !== live.createTime) {
+    return false;
+  }
+  return true;
+}
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function killPidTreeVerified(
+  pid: number,
+  sync = false,
+  verifyRecord?: PersistedBridgePidRecord,
+  queryIdentity: (p: number) => OsProcessIdentity = queryOsProcessIdentity
+): void {
   if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return;
+  if (verifyRecord) {
+    const live = queryIdentity(pid);
+    if (!matchesPersistedCompanionIdentity(verifyRecord, live)) {
+      return;
+    }
+  }
   if (process.platform === 'win32') {
     try {
       if (sync) {
@@ -190,6 +454,13 @@ function killPidTree(pid: number, sync = false): void {
   }
   if (!sync) {
     setTimeout(() => {
+      // A02: Re-verify OS identity before delayed SIGKILL escalation to prevent PID-reuse wrong kills!
+      if (verifyRecord) {
+        const liveNow = queryIdentity(pid);
+        if (!matchesPersistedCompanionIdentity(verifyRecord, liveNow)) {
+          return;
+        }
+      }
       try {
         process.kill(-pid, 'SIGKILL');
       } catch {
@@ -209,7 +480,11 @@ function killPidTree(pid: number, sync = false): void {
   }
 }
 
-function killChildTree(child: ChildProcess, sync = false): void {
+function killChildTree(child: ChildProcess, sync = false, verifyRecord?: PersistedBridgePidRecord): void {
+  // Never signal a PID once our ChildProcess handle has already exited (prevents PID-reuse races).
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return;
+  }
   const pid = child.pid;
   if (!pid) {
     try {
@@ -220,41 +495,64 @@ function killChildTree(child: ChildProcess, sync = false): void {
     return;
   }
   if (process.platform === 'win32') {
-    // Terminate direct child synchronously first so Windows releases cwd directory handles immediately,
-    // then run taskkill /T /F to sweep any grandchildren.
+    // While Node holds an open ChildProcess handle (exitCode === null), Windows kernel guarantees
+    // `pid` cannot be reused; sweep the entire process tree FIRST, then ensure direct child kill.
+    killPidTreeVerified(pid, sync, undefined);
     try {
       child.kill();
     } catch {
       // ignore
     }
+    return;
   }
-  killPidTree(pid, sync);
+  killPidTreeVerified(pid, sync, verifyRecord);
 }
 
-function isPidLikelyPythonProcess(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false;
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
+function waitForChildExit(child: ChildProcess, timeoutMs = 3000): Promise<boolean> {
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return Promise.resolve(true);
   }
-  try {
-    if (process.platform === 'win32') {
-      const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
-        windowsHide: true,
-        encoding: 'utf8',
-        timeout: 2000,
-      });
-      return /python|py\.exe/i.test(out);
-    }
-    const out = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], {
-      encoding: 'utf8',
-      timeout: 2000,
-    });
-    return /python/i.test(out);
-  } catch {
-    return false;
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (exited: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      child.off('exit', onEnd);
+      child.off('close', onEnd);
+      resolve(exited);
+    };
+    const onEnd = () => done(true);
+    const timer = setTimeout(() => done(child.exitCode !== null), timeoutMs);
+    child.once('exit', onEnd);
+    child.once('close', onEnd);
+  });
+}
+
+function parsePythonVersionTuple(versionOutput: string): [number, number, number] | undefined {
+  const m = versionOutput.match(/Python\s+(\d+)\.(\d+)(?:\.(\d+))?/i);
+  if (!m) return undefined;
+  return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
+}
+
+function satisfiesPythonVersionRange(tuple: [number, number, number] | undefined, range?: string): boolean {
+  if (!range || !tuple) return true;
+  const m = range.match(/^>=3\.(\d{1,2})(?:,<3\.(\d{1,2}))?$/);
+  if (!m) return true;
+  if (tuple[0] !== 3) return false;
+  const minMinor = Number(m[1]);
+  if (tuple[1] < minMinor) return false;
+  if (m[2] !== undefined) {
+    const maxMinor = Number(m[2]);
+    if (tuple[1] >= maxMinor) return false;
   }
+  return true;
+}
+
+function parsePipSpec(spec: string): { name: string; pinnedVersion: string | null } {
+  const idx = spec.indexOf('==');
+  if (idx < 0) return { name: spec, pinnedVersion: null };
+  return { name: spec.slice(0, idx), pinnedVersion: spec.slice(idx + 2) };
 }
 
 function delay(ms: number): Promise<void> {
@@ -262,11 +560,16 @@ function delay(ms: number): Promise<void> {
 }
 
 export interface ModBridgeSupervisorHooks {
-  probeHealth?: (port: number, healthPath: string, timeoutMs?: number) => Promise<{ ok: boolean; statusCode: number; body: string }>;
+  probeHealth?: (
+    port: number,
+    healthPath: string,
+    timeoutMs?: number,
+    nonce?: string
+  ) => Promise<HealthProbeResult>;
   isPortFree?: (port: number) => Promise<boolean>;
   detectPython?: () => Promise<PythonRuntimeCmd | null>;
   execFileFn?: typeof execFileAsync;
-  isOrphanPidFn?: (pid: number) => boolean;
+  queryProcessIdentityFn?: (pid: number) => OsProcessIdentity;
   killOrphanPidFn?: (pid: number, sync?: boolean) => void;
 }
 
@@ -275,7 +578,12 @@ export class ModCompanionBridgeSupervisor {
   private readonly onStatus: (status: ModCompanionBridgeStatus) => void;
   private readonly hooks: ModBridgeSupervisorHooks;
   private readonly running = new Map<string, RunningBridgeEntry>();
-  private readonly inFlightStarts = new Map<string, { scriptSha256: string; installedAt: string; gen: number; auxChild?: ChildProcess }>();
+  private readonly inFlightStarts = new Map<
+    string,
+    { scriptSha256: string; companionContentSha256: string; installedAt: string; gen: number; auxChild?: ChildProcess }
+  >();
+  private readonly modOpChains = new Map<string, Promise<void>>();
+  private readonly reservedPorts = new Map<number, string>();
   private readonly statuses = new Map<string, ModCompanionBridgeStatus>();
   private readonly generations = new Map<string, number>();
   private readonly logsByMod = new Map<string, string[]>();
@@ -293,6 +601,22 @@ export class ModCompanionBridgeSupervisor {
     this.hooks = hooks;
   }
 
+  private enqueueModOp<T>(modId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.modOpChains.get(modId) ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(fn);
+    const tail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    this.modOpChains.set(modId, tail);
+    void tail.finally(() => {
+      if (this.modOpChains.get(modId) === tail) {
+        this.modOpChains.delete(modId);
+      }
+    });
+    return run;
+  }
+
   private getPidFilePath(): string {
     return path.join(this.meloModMgr.getModsDir(), '.bridge-pids.json');
   }
@@ -308,16 +632,21 @@ export class ModCompanionBridgeSupervisor {
     }
   }
 
-  private persistRunningPids(): void {
+  private persistRunningPids(retainedOrphans?: Record<string, PersistedBridgePidRecord>): void {
     const p = this.getPidFilePath();
-    const out: Record<string, PersistedBridgePidRecord> = {};
+    const out: Record<string, PersistedBridgePidRecord> = { ...(retainedOrphans ?? {}) };
     for (const [modId, entry] of this.running.entries()) {
       if (entry.child.pid && !entry.stopping) {
         out[modId] = {
           pid: entry.child.pid,
+          modId,
           port: entry.port,
           scriptPath: entry.scriptPath,
-          startedAt: Date.now(),
+          instanceId: entry.instanceId,
+          marker: entry.marker,
+          // A02: Preserve true spawn timestamp — NEVER overwrite with Date.now()!
+          spawnedAtMs: entry.spawnedAtMs,
+          osCreateTime: entry.osCreateTime,
         };
       }
     }
@@ -326,36 +655,56 @@ export class ModCompanionBridgeSupervisor {
         if (fs.existsSync(p)) fs.unlinkSync(p);
         return;
       }
-      fs.mkdirSync(path.dirname(p), { recursive: true });
-      fs.writeFileSync(p, JSON.stringify(out, null, 2), 'utf8');
+      writeFileAtomicSync(p, JSON.stringify(out, null, 2));
     } catch {
       // non-fatal
     }
   }
 
   /**
-   * Cleans up any orphaned companion Python processes left behind by a previous abnormal host exit.
+   * Cleans up orphaned companion Python processes left behind by a previous abnormal host exit (A02).
+   * Verifies EXACT OS command-line marker & creation time before terminating — NEVER kills unrelated Python processes!
    */
   public cleanupOrphanedBridges(): number {
     this.orphansCleaned = true;
     const saved = this.readPersistedPids();
     const activePids = new Set(Array.from(this.running.values()).map((e) => e.child.pid).filter(Boolean));
     let killed = 0;
-    const isOrphan = this.hooks.isOrphanPidFn ?? isPidLikelyPythonProcess;
-    const killOrphan = this.hooks.killOrphanPidFn ?? killPidTree;
+    const queryId = this.hooks.queryProcessIdentityFn ?? queryOsProcessIdentity;
+    const killOrphan = this.hooks.killOrphanPidFn;
+    const retained: Record<string, PersistedBridgePidRecord> = {};
 
-    for (const rec of Object.values(saved)) {
+    for (const [key, rec] of Object.entries(saved)) {
       if (!rec || !Number.isInteger(rec.pid) || activePids.has(rec.pid)) continue;
-      if (isOrphan(rec.pid)) {
-        try {
+      const live = queryId(rec.pid);
+      if (!live.alive) {
+        // Already exited cleanly; safe to drop record
+        continue;
+      }
+      if (!matchesPersistedCompanionIdentity(rec, live)) {
+        // PID was recycled to an unrelated process or lacks verifiable Aurune marker -> SKIP KILL!
+        this.appendBridgeLog(
+          rec.modId || key,
+          `[orphan-skip] PID ${rec.pid} 身份与历史伴生标记不符，已跳过清理以防误杀其他程序`
+        );
+        continue;
+      }
+      try {
+        if (killOrphan) {
           killOrphan(rec.pid, false);
-          killed += 1;
-        } catch {
-          // ignore
+        } else {
+          killPidTreeVerified(rec.pid, true, rec, queryId);
         }
+        killed += 1;
+        // Retain record if process still appears alive after kill attempt (unless using mocked kill hook)
+        if (!killOrphan && isPidAlive(rec.pid)) {
+          retained[key] = rec;
+        }
+      } catch {
+        retained[key] = rec;
       }
     }
-    this.persistRunningPids();
+    this.persistRunningPids(retained);
     return killed;
   }
 
@@ -404,6 +753,41 @@ export class ModCompanionBridgeSupervisor {
     return !this.disposed && this.generations.get(modId) === gen;
   }
 
+  /**
+   * Computes fresh live desired state directly from registry + safeMode + native hash approval (A01 / A04).
+   */
+  private getDesiredModForCompanion(modId: string): {
+    desired: boolean;
+    mod?: MeloModItem;
+    reason?: string;
+    unapproved?: boolean;
+  } {
+    if (this.disposed) return { desired: false, reason: '宿主正在退出' };
+    const { safeMode, mods } = this.meloModMgr.list();
+    if (safeMode) return { desired: false, reason: '安全模式已启用' };
+    const mod = mods.find((m) => m.id === modId);
+    if (!mod) return { desired: false, reason: 'Mod 已移除' };
+    if (!mod.enabled) return { desired: false, reason: 'Mod 已禁用' };
+    if (!mod.manifest.companionBridge) return { desired: false, reason: '未声明伴生服务' };
+    if (!this.meloModMgr.hasValidNativeCompanionApproval(mod)) {
+      return {
+        desired: false,
+        mod,
+        unapproved: true,
+        reason: '等待原生执行授权（请在设置中显式信任该 Mod 的本机 Python 伴生脚本与依赖后启用）',
+      };
+    }
+    return { desired: true, mod };
+  }
+
+  private releaseReservedPortsForMod(modId: string): void {
+    for (const [port, owner] of Array.from(this.reservedPorts.entries())) {
+      if (owner === modId) {
+        this.reservedPorts.delete(port);
+      }
+    }
+  }
+
   public resolveCandidatePorts(mod: MeloModItem): number[] {
     const spec = mod.manifest.companionBridge!;
     const allowedPorts = (mod.manifest.localBridgePorts ?? [spec.port]).filter(
@@ -423,32 +807,57 @@ export class ModCompanionBridgeSupervisor {
     return ordered.length > 0 ? ordered : [spec.port];
   }
 
+  /**
+   * Serialized port reservation & conflict handling (A03):
+   * - NEVER hijacks an arbitrary HTTP 200 service on an occupied port as a managed running process!
+   * - Only connects as `external` (unmanaged) if `allowExternalManualBridge: true` AND `/api/health` proves `modId` match.
+   */
   private async selectPortWithSelfHealing(
     mod: MeloModItem,
     healthPath: string
-  ): Promise<{ port: number; alreadyHealthy: boolean; occupiedError?: string }> {
+  ): Promise<{ port: number; mode: 'managed' | 'external' | 'occupied'; occupiedError?: string }> {
     const probe = this.hooks.probeHealth ?? probeLoopbackHealth;
     const checkFree = this.hooks.isPortFree ?? isLoopbackPortFree;
     const candidates = this.resolveCandidatePorts(mod);
+    const allowExternal = mod.manifest.companionBridge?.allowExternalManualBridge === true;
 
     for (const candidatePort of candidates) {
-      const health = await probe(candidatePort, healthPath, 900);
-      if (health.ok) {
-        return { port: candidatePort, alreadyHealthy: true };
+      const reservedBy = this.reservedPorts.get(candidatePort);
+      if (reservedBy && reservedBy !== mod.id) {
+        this.appendBridgeLog(
+          mod.id,
+          `[port-heal] 端口 127.0.0.1:${candidatePort} 正被另一 Mod (${reservedBy}) 占用，尝试下一白名单端口…`
+        );
+        continue;
       }
+
       const free = await checkFree(candidatePort);
       if (free) {
-        return { port: candidatePort, alreadyHealthy: false };
+        // Re-check reservation after await to avoid two Mods grabbing the same port
+        const nowOwner = this.reservedPorts.get(candidatePort);
+        if (!nowOwner || nowOwner === mod.id) {
+          this.reservedPorts.set(candidatePort, mod.id);
+          return { port: candidatePort, mode: 'managed' };
+        }
+        continue;
+      }
+
+      // Port is occupied by an existing process: NEVER silently claim it as managed!
+      if (allowExternal) {
+        const health = await probe(candidatePort, healthPath, 900);
+        if (health.ok && health.json && health.json.ok === true && String(health.json.modId || '') === mod.id) {
+          return { port: candidatePort, mode: 'external' };
+        }
       }
       this.appendBridgeLog(
         mod.id,
-        `[port-heal] 端口 127.0.0.1:${candidatePort} 已被其他程序占用，自动尝试下一个白名单端口…`
+        `[port-heal] 端口 127.0.0.1:${candidatePort} 已被其他程序占用（拒绝误接管），自动尝试下一个白名单端口…`
       );
     }
     return {
       port: candidates[0],
-      alreadyHealthy: false,
-      occupiedError: `所有声明端口 (${candidates.join(', ')}) 均被非本服务程序占用`,
+      mode: 'occupied',
+      occupiedError: `所有声明端口 (${candidates.join(', ')}) 均被占用，未启动伴生服务`,
     };
   }
 
@@ -470,39 +879,48 @@ export class ModCompanionBridgeSupervisor {
     for (const cand of candidates) {
       const res = await execFn(cand.bin, [...cand.prefixArgs, '--version'], {
         timeoutMs: 6000,
+        env: buildAllowlistedHostEnv(),
       });
       const out = `${res.stdout} ${res.stderr}`.trim();
-      if (res.ok && /Python\s+3\./i.test(out)) {
-        this.cachedPython = cand;
-        return cand;
+      const tuple = parsePythonVersionTuple(out);
+      if (res.ok && tuple && tuple[0] === 3) {
+        this.cachedPython = { ...cand, versionTuple: tuple };
+        return this.cachedPython;
       }
     }
     return null;
   }
 
+  /**
+   * Builds a strictly allowlisted isolated Python environment (A01):
+   * - ZERO inheritance of arbitrary host secrets / API keys / host PYTHONPATH / PYTHONSTARTUP / user site-packages
+   */
   public buildIsolatedPythonEnv(
     modId: string,
     port: number,
     scriptDir: string,
-    token: string
+    token: string,
+    instanceId = ''
   ): NodeJS.ProcessEnv {
     const depsDir = this.meloModMgr.getIsolatedPyDepsDir(modId);
-    const pyPathParts = [depsDir, scriptDir, process.env.PYTHONPATH].filter(
-      (p): p is string => Boolean(p && p.trim())
-    );
+    const pyPathParts = [depsDir, scriptDir].filter((p): p is string => Boolean(p && p.trim()));
     return {
-      ...process.env,
+      ...buildAllowlistedHostEnv(),
       PYTHONPATH: pyPathParts.join(path.delimiter),
-      AURUNE_PY_DEPS_DIR: depsDir || '',
-      AURUNE_SCRIPT_DIR: scriptDir,
+      PYTHONNOUSERSITE: '1',
+      PYTHONSAFEPATH: '1',
       PYTHONUTF8: '1',
       PYTHONIOENCODING: 'utf-8',
       PYTHONUNBUFFERED: '1',
       PIP_DISABLE_PIP_VERSION_CHECK: '1',
+      PIP_NO_INPUT: '1',
+      AURUNE_PY_DEPS_DIR: depsDir || '',
+      AURUNE_SCRIPT_DIR: scriptDir,
       AURUNE_MOD_ID: modId,
       AURUNE_BRIDGE_PORT: String(port),
       AURUNE_HOST_PID: String(process.pid),
       AURUNE_BRIDGE_TOKEN: token,
+      AURUNE_INSTANCE_ID: instanceId,
     };
   }
 
@@ -512,35 +930,74 @@ export class ModCompanionBridgeSupervisor {
       this.cleanupOrphanedBridges();
     }
     const { safeMode, mods } = this.meloModMgr.list();
-    const desired = safeMode
-      ? []
-      : mods.filter((m) => m.enabled && Boolean(m.manifest.companionBridge));
-    const desiredMap = new Map(desired.map((m) => [m.id, m]));
+    const desiredMap = new Map<string, MeloModItem>();
+    const unapprovedMods: MeloModItem[] = [];
 
-    // Stop any running or in-flight bridge whose Mod is now disabled, removed, or paused by Safe Mode
+    if (!safeMode) {
+      for (const m of mods) {
+        if (!m.enabled || !m.manifest.companionBridge) continue;
+        if (this.meloModMgr.hasValidNativeCompanionApproval(m)) {
+          desiredMap.set(m.id, m);
+        } else {
+          unapprovedMods.push(m);
+        }
+      }
+    }
+
+    // A04: Scan running, inFlightStarts, AND active statuses so early async launches are NEVER missed!
     const trackedIds = new Set<string>([
       ...this.running.keys(),
+      ...this.inFlightStarts.keys(),
       ...Array.from(this.statuses.entries())
-        .filter(([, st]) => st.state === 'installing' || st.state === 'starting' || st.state === 'running')
+        .filter(
+          ([, st]) =>
+            st.state === 'installing' ||
+            st.state === 'starting' ||
+            st.state === 'running' ||
+            st.state === 'external'
+        )
         .map(([id]) => id),
     ]);
 
+    const stopPromises: Promise<void>[] = [];
     for (const modId of trackedIds) {
       if (!desiredMap.has(modId)) {
         const displayName =
           this.running.get(modId)?.displayName ||
           this.statuses.get(modId)?.displayName ||
           modId;
-        this.stopModBridge(modId, {
-          reason: safeMode
-            ? `安全模式已开启，已自动关闭后台「${displayName}」`
-            : `已关闭后台「${displayName}」`,
+        const isUnapproved = unapprovedMods.some((m) => m.id === modId);
+        stopPromises.push(
+          this.stopModBridgeAndWait(modId, {
+            reason: safeMode
+              ? `安全模式已开启，已停止托管后台「${displayName}」`
+              : isUnapproved
+                ? `「${displayName}」需要重新授予本机原生执行许可，已暂停后台启动`
+                : `已关闭后台「${displayName}」`,
+          })
+        );
+      }
+    }
+    await Promise.all(stopPromises);
+
+    // Emit explicit unapproved status for enabled native companion Mods lacking hash-bound approval
+    for (const m of unapprovedMods) {
+      const displayName = m.manifest.companionBridge?.displayName || m.manifest.name;
+      const cur = this.statuses.get(m.id);
+      if (!cur || cur.state !== 'stopped' || !cur.message.includes('原生执行')) {
+        this.emitStatus({
+          modId: m.id,
+          displayName,
+          state: 'stopped',
+          port: m.manifest.companionBridge!.port,
+          managed: false,
+          message: `「${displayName}」等待原生执行授权（尚未授权本机 Python 执行）`,
         });
       }
     }
 
-    // Start (or restart if installedAt / script SHA-256 / port changed) each desired companion bridge
-    await Promise.all(desired.map((mod) => this.startModBridge(mod)));
+    // Start (or restart if installedAt / script / companion hash changed) each desired companion bridge
+    await Promise.all(Array.from(desiredMap.values()).map((mod) => this.startModBridge(mod)));
   }
 
   /**
@@ -553,13 +1010,21 @@ export class ModCompanionBridgeSupervisor {
     if (safeMode) return;
     for (const mod of mods) {
       if (!mod.enabled || !mod.manifest.companionBridge) continue;
+      if (!this.meloModMgr.hasValidNativeCompanionApproval(mod)) continue;
       const entry = this.running.get(mod.id);
       const healthPath = mod.manifest.companionBridge.healthPath || '/api/health';
       if (entry && entry.child.exitCode === null) {
-        const ok = await probe(entry.port, healthPath, 1500);
-        if (!ok.ok) {
-          this.appendBridgeLog(mod.id, '[resume] 休眠唤醒探测无响应，正在自动重启后台服务…', entry.token);
-          this.stopModBridge(mod.id, { silent: true });
+        const nonce = crypto.randomBytes(12).toString('hex');
+        const res = await probe(entry.port, healthPath, 1500, nonce);
+        const check = verifyManagedHealthHandshake(res, {
+          modId: mod.id,
+          instanceId: entry.instanceId,
+          token: entry.token,
+          nonce,
+        });
+        if (!check.verified) {
+          this.appendBridgeLog(mod.id, `[resume] 休眠唤醒身份探测失败（${check.reason}），正在重启…`, entry.token);
+          await this.stopModBridgeAndWait(mod.id, { silent: true });
           await this.startModBridge(mod);
         }
       } else {
@@ -569,24 +1034,31 @@ export class ModCompanionBridgeSupervisor {
   }
 
   public async restartModBridge(modId: string): Promise<{ ok: boolean; error?: string }> {
-    if (this.disposed) return { ok: false, error: '宿主已退出' };
-    const { safeMode, mods } = this.meloModMgr.list();
-    if (safeMode) return { ok: false, error: '安全模式已启用，无法启动后台服务' };
-    const mod = mods.find((m) => m.id === modId);
-    if (!mod) return { ok: false, error: 'Mod 不存在' };
-    if (!mod.enabled) return { ok: false, error: 'Mod 未启用' };
-    if (!mod.manifest.companionBridge) return { ok: false, error: '该 Mod 未声明后台伴生服务' };
-
-    this.stopModBridge(modId, { silent: true });
-    await delay(250);
-    await this.startModBridge(mod);
+    const pre = this.getDesiredModForCompanion(modId);
+    if (!pre.desired || !pre.mod) {
+      return { ok: false, error: pre.reason || '当前不可启动后台服务' };
+    }
+    await this.stopModBridgeAndWait(modId, { silent: true });
+    // A04: Re-read fresh desired state AFTER real exit wait (never restart using a stale snapshot!)
+    const post = this.getDesiredModForCompanion(modId);
+    if (!post.desired || !post.mod) {
+      return { ok: false, error: post.reason || '重启期间 Mod 状态已变更' };
+    }
+    await this.startModBridge(post.mod);
     const st = this.statuses.get(modId);
-    return st?.state === 'running'
+    return st?.state === 'running' || st?.state === 'external'
       ? { ok: true }
       : { ok: false, error: st?.message || '后台重启失败' };
   }
 
-  public async startModBridge(mod: MeloModItem): Promise<void> {
+  public startModBridge(mod: MeloModItem): Promise<void> {
+    return this.enqueueModOp(mod.id, () => this.startModBridgeSerialized(mod));
+  }
+
+  private async startModBridgeSerialized(modInput: MeloModItem): Promise<void> {
+    const checkDesired = this.getDesiredModForCompanion(modInput.id);
+    if (!checkDesired.desired || !checkDesired.mod) return;
+    const mod = checkDesired.mod;
     const spec = mod.manifest.companionBridge;
     if (!spec || this.disposed) return;
 
@@ -594,6 +1066,7 @@ export class ModCompanionBridgeSupervisor {
     const healthPath = spec.healthPath || '/api/health';
     const scriptPath = this.meloModMgr.getCompanionBridgeScriptPath(mod.id);
     const scriptSha256 = scriptPath ? computeFileSha256(scriptPath) : '';
+    const companionContentSha256 = this.meloModMgr.computeInstalledCompanionContentSha256(mod.id) || '';
     const candidatePorts = this.resolveCandidatePorts(mod);
 
     const existing = this.running.get(mod.id);
@@ -604,28 +1077,29 @@ export class ModCompanionBridgeSupervisor {
       candidatePorts.includes(existing.port) &&
       existing.scriptPath === scriptPath &&
       existing.scriptSha256 === scriptSha256 &&
+      existing.companionContentSha256 === companionContentSha256 &&
       existing.installedAt === mod.installedAt
     ) {
       return;
     }
 
-    const inFlight = this.inFlightStarts.get(mod.id);
-    if (
-      inFlight &&
-      inFlight.scriptSha256 === scriptSha256 &&
-      inFlight.installedAt === mod.installedAt
-    ) {
-      return;
+    if (existing) {
+      await this.stopRunningEntryImmediate(mod.id, { silent: true });
     }
 
-    if (existing || inFlight) {
-      this.stopModBridge(mod.id, { silent: true });
-      await delay(200);
-    }
+    // Re-check desired state after waiting for previous process exit (A04)
+    if (!this.getDesiredModForCompanion(mod.id).desired) return;
 
     const gen = this.nextGeneration(mod.id);
-    const flightRec: { scriptSha256: string; installedAt: string; gen: number; auxChild?: ChildProcess } = {
+    const flightRec: {
+      scriptSha256: string;
+      companionContentSha256: string;
+      installedAt: string;
+      gen: number;
+      auxChild?: ChildProcess;
+    } = {
       scriptSha256,
+      companionContentSha256,
       installedAt: mod.installedAt,
       gen,
     };
@@ -637,10 +1111,26 @@ export class ModCompanionBridgeSupervisor {
     };
 
     try {
-      await this.startModBridgeInner(mod, spec, displayName, healthPath, scriptPath, scriptSha256, candidatePorts, gen, flightRec);
+      await this.startModBridgeInner(
+        mod,
+        spec,
+        displayName,
+        healthPath,
+        scriptPath,
+        scriptSha256,
+        companionContentSha256,
+        candidatePorts,
+        gen,
+        flightRec
+      );
     } finally {
       clearFlightIfCurrent();
     }
+  }
+
+  private stillAllowedToContinue(modId: string, gen: number): boolean {
+    if (!this.isCurrentGeneration(modId, gen)) return false;
+    return this.getDesiredModForCompanion(modId).desired;
   }
 
   private async startModBridgeInner(
@@ -650,118 +1140,180 @@ export class ModCompanionBridgeSupervisor {
     healthPath: string,
     scriptPath: string | null,
     scriptSha256: string,
+    companionContentSha256: string,
     candidatePorts: number[],
     gen: number,
-    flightRec: { scriptSha256: string; installedAt: string; gen: number; auxChild?: ChildProcess }
+    flightRec: {
+      scriptSha256: string;
+      companionContentSha256: string;
+      installedAt: string;
+      gen: number;
+      auxChild?: ChildProcess;
+    }
   ): Promise<void> {
-
     if (!scriptPath) {
       this.emitStatus({
         modId: mod.id,
         displayName,
         state: 'error',
         port: candidatePorts[0],
+        managed: false,
         message: `${displayName} 启动失败：未找到内嵌脚本，请重新导入该 .aurunemod 插件包`,
       });
       return;
     }
 
-    // Port self-healing: pick preferred healthy/free port or auto-fallback to next whitelisted port
     const portSelection = await this.selectPortWithSelfHealing(mod, healthPath);
-    if (!this.isCurrentGeneration(mod.id, gen)) return;
+    if (!this.stillAllowedToContinue(mod.id, gen)) {
+      this.releaseReservedPortsForMod(mod.id);
+      return;
+    }
 
     const port = portSelection.port;
-    if (portSelection.alreadyHealthy) {
+    if (portSelection.mode === 'external') {
+      // A03: Explicit unmanaged external service — NEVER pretend it is host-managed!
       this.emitStatus({
         modId: mod.id,
         displayName,
-        state: 'running',
+        state: 'external',
         port,
-        message: `${displayName} 已就绪（127.0.0.1:${port}）`,
+        managed: false,
+        message: `已连接外部手动启动的「${displayName}」（127.0.0.1:${port}，非宿主托管）`,
       });
       return;
     }
 
-    if (portSelection.occupiedError) {
+    if (portSelection.mode === 'occupied') {
+      this.releaseReservedPortsForMod(mod.id);
       this.emitStatus({
         modId: mod.id,
         displayName,
         state: 'error',
         port,
+        managed: false,
         message: `「${displayName}」启动失败：${portSelection.occupiedError}`,
       });
       return;
     }
 
     const py = await this.detectPython();
-    if (!this.isCurrentGeneration(mod.id, gen)) return;
+    if (!this.stillAllowedToContinue(mod.id, gen)) {
+      this.releaseReservedPortsForMod(mod.id);
+      return;
+    }
     if (!py) {
+      this.releaseReservedPortsForMod(mod.id);
       this.emitStatus({
         modId: mod.id,
         displayName,
         state: 'error',
         port,
+        managed: false,
         message: `未检测到本机 Python 3，无法自动启动「${displayName}」。请安装 Python 3.9+ 后重新启用该 Mod`,
+      });
+      return;
+    }
+    if (spec.pythonVersionRange && !satisfiesPythonVersionRange(py.versionTuple, spec.pythonVersionRange)) {
+      this.releaseReservedPortsForMod(mod.id);
+      this.emitStatus({
+        modId: mod.id,
+        displayName,
+        state: 'error',
+        port,
+        managed: false,
+        message: `「${displayName}」要求 Python ${spec.pythonVersionRange}，当前环境不兼容`,
       });
       return;
     }
 
     const scriptDir = path.dirname(scriptPath);
     const depsDir = this.meloModMgr.getIsolatedPyDepsDir(mod.id);
+    if (!depsDir) {
+      // A05: NEVER fall back to global `pip install`!
+      this.releaseReservedPortsForMod(mod.id);
+      this.emitStatus({
+        modId: mod.id,
+        displayName,
+        state: 'error',
+        port,
+        managed: false,
+        message: `「${displayName}」无法创建隔离依赖目录，已拒绝全局安装`,
+      });
+      return;
+    }
+
+    const instanceId = crypto.randomUUID();
+    const marker = `aurune-companion:${mod.id}:${instanceId}`;
     const sessionToken = crypto.randomBytes(32).toString('hex');
-    const pyEnv = this.buildIsolatedPythonEnv(mod.id, port, scriptDir, sessionToken);
+    const pyEnv = this.buildIsolatedPythonEnv(mod.id, port, scriptDir, sessionToken, instanceId);
     const execFn = this.hooks.execFileFn ?? execFileAsync;
 
-    // Isolated pip dependency check & installation into `<userData>/melomods/_py/<modId>`
-    // Zero pollution to global Python / Conda / RVC; works 100% offline once installed!
-    const pipPkgs = (spec.pipPackages ?? []).filter((p) => SAFE_PIP_PKG_RE.test(p));
+    // A05: Reproducible pinned dependency verification & staged isolated install (ZERO global pip fallback!)
+    const pipPkgs = (spec.pipPackages ?? []).filter((p) => SAFE_PIP_SPEC_RE.test(p));
     if (
       spec.importCheckModule &&
       SAFE_PY_MODULE_RE.test(spec.importCheckModule) &&
       pipPkgs.length > 0 &&
       spec.autoInstallDeps !== false
     ) {
-      // Explicitly prepend isolated depsDir & scriptDir to sys.path so Windows Embedded Python
-      // (`python3xx._pth`, which ignores PYTHONPATH by CPython design) still discovers `_py/<modId>`!
-      const importCheckSnippet =
-        'import os, sys\n' +
-        'for _k in ("AURUNE_SCRIPT_DIR", "AURUNE_PY_DEPS_DIR"):\n' +
-        '    _p = os.environ.get(_k, "")\n' +
+      const pinnedChecks = pipPkgs
+        .map(parsePipSpec)
+        .filter((p): p is { name: string; pinnedVersion: string } => Boolean(p.pinnedVersion));
+
+      const buildVerifySnippet = (targetDepsDir: string) =>
+        'import importlib.metadata, os, sys\n' +
+        `for _p in (${JSON.stringify(scriptDir)}, ${JSON.stringify(targetDepsDir)}):\n` +
         '    if _p and _p not in sys.path:\n' +
         '        sys.path.insert(0, _p)\n' +
-        `import ${spec.importCheckModule}\n`;
+        `import ${spec.importCheckModule}\n` +
+        pinnedChecks
+          .map(
+            (p) =>
+              `assert importlib.metadata.version(${JSON.stringify(p.name)}) == ${JSON.stringify(p.pinnedVersion)}, "version mismatch"\n`
+          )
+          .join('');
+
       const checkRes = await execFn(
         py.bin,
-        [...py.prefixArgs, '-c', importCheckSnippet],
+        [...py.prefixArgs, '-s', '-c', buildVerifySnippet(depsDir)],
         { timeoutMs: 12000, env: pyEnv, cwd: scriptDir }
       );
-      if (!this.isCurrentGeneration(mod.id, gen)) return;
+      if (!this.stillAllowedToContinue(mod.id, gen)) {
+        this.releaseReservedPortsForMod(mod.id);
+        return;
+      }
+
       if (!checkRes.ok) {
         this.emitStatus({
           modId: mod.id,
           displayName,
           state: 'installing',
           port,
+          managed: true,
           message: `正在后台隔离目录安装依赖（${pipPkgs.join(', ')}），零污染系统 Python…`,
         });
-        if (depsDir) {
-          fs.mkdirSync(depsDir, { recursive: true });
-        }
-        const installArgs = depsDir
-          ? [
-              ...py.prefixArgs,
-              '-m',
-              'pip',
-              'install',
-              '--upgrade',
-              '--target',
-              depsDir,
-              '--no-warn-script-location',
-              ...pipPkgs,
-            ]
-          : [...py.prefixArgs, '-m', 'pip', 'install', '-U', ...pipPkgs];
 
-        this.appendBridgeLog(mod.id, `[pip] 开始隔离安装依赖: ${pipPkgs.join(', ')}`, sessionToken);
+        // Stage into temporary isolated folder first so failed download NEVER destroys previous working `_py/<modId>`!
+        const pyRoot = path.dirname(depsDir);
+        fs.mkdirSync(pyRoot, { recursive: true });
+        const stagingDepsDir = path.join(pyRoot, `.staging-${mod.id}-${crypto.randomBytes(4).toString('hex')}`);
+        fs.mkdirSync(stagingDepsDir, { recursive: true });
+
+        const installArgs = [
+          ...py.prefixArgs,
+          '-s',
+          '-m',
+          'pip',
+          'install',
+          '--upgrade',
+          '--prefer-binary',
+          '--target',
+          stagingDepsDir,
+          '--no-warn-script-location',
+          ...pipPkgs,
+        ];
+
+        this.appendBridgeLog(mod.id, `[pip] 开始隔离暂存安装依赖: ${pipPkgs.join(', ')}`, sessionToken);
         const installRes = this.hooks.execFileFn
           ? await this.hooks.execFileFn(py.bin, installArgs, {
               timeoutMs: 180000,
@@ -790,15 +1342,17 @@ export class ModCompanionBridgeSupervisor {
               };
               const timer = setTimeout(() => {
                 killChildTree(pipChild, false);
-                finish({ ok: false, stdout: stdoutBuf, stderr: stderrBuf || 'pip install timeout (180s)', code: null });
+                finish({
+                  ok: false,
+                  stdout: stdoutBuf,
+                  stderr: stderrBuf || 'pip install timeout (180s)',
+                  code: null,
+                });
               }, 180000);
               const pushLines = (chunk: Buffer, isErr: boolean) => {
                 const text = chunk.toString('utf8');
-                if (isErr) {
-                  stderrBuf = (stderrBuf + text).slice(-8192);
-                } else {
-                  stdoutBuf = (stdoutBuf + text).slice(-8192);
-                }
+                if (isErr) stderrBuf = (stderrBuf + text).slice(-8192);
+                else stdoutBuf = (stdoutBuf + text).slice(-8192);
                 for (const rawLine of text.split(/\r?\n/)) {
                   const line = rawLine.trim();
                   if (line) this.appendBridgeLog(mod.id, `[pip] ${line}`, sessionToken);
@@ -813,8 +1367,23 @@ export class ModCompanionBridgeSupervisor {
                 finish({ ok: code === 0, stdout: stdoutBuf, stderr: stderrBuf, code });
               });
             });
-        if (!this.isCurrentGeneration(mod.id, gen)) return;
+
+        if (!this.stillAllowedToContinue(mod.id, gen)) {
+          try {
+            fs.rmSync(stagingDepsDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+          this.releaseReservedPortsForMod(mod.id);
+          return;
+        }
+
         if (!installRes.ok) {
+          try {
+            fs.rmSync(stagingDepsDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
           const tail = (installRes.stderr || installRes.stdout)
             .trim()
             .split(/\r?\n/)
@@ -822,43 +1391,121 @@ export class ModCompanionBridgeSupervisor {
             .join(' ')
             .slice(0, 140);
           this.appendBridgeLog(mod.id, `[pip-error] ${tail}`, sessionToken);
+          this.releaseReservedPortsForMod(mod.id);
           this.emitStatus({
             modId: mod.id,
             displayName,
             state: 'error',
             port,
-            message: `自动安装依赖 ${pipPkgs.join(', ')} 失败：${tail || '请检查网络连接'}`,
+            managed: false,
+            message: `隔离依赖安装失败（未修改旧环境）：${tail || '请检查网络连接'}`,
+          });
+          return;
+        }
+
+        // Verify staged dependencies before promoting atomically to `_py/<modId>`
+        const postVerify = await execFn(
+          py.bin,
+          [...py.prefixArgs, '-s', '-c', buildVerifySnippet(stagingDepsDir)],
+          { timeoutMs: 12000, env: { ...pyEnv, PYTHONPATH: `${stagingDepsDir}${path.delimiter}${scriptDir}` }, cwd: scriptDir }
+        );
+        if (!postVerify.ok) {
+          try {
+            fs.rmSync(stagingDepsDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+          this.releaseReservedPortsForMod(mod.id);
+          this.emitStatus({
+            modId: mod.id,
+            displayName,
+            state: 'error',
+            port,
+            managed: false,
+            message: `隔离依赖验证未通过（模块或锁定版本不符），已保留原环境`,
+          });
+          return;
+        }
+
+        // Atomic swap: move old `_py/<modId>` -> `.bak`, move staging -> `_py/<modId>`, remove `.bak`
+        const bakDepsDir = `${depsDir}.bak-${crypto.randomBytes(3).toString('hex')}`;
+        try {
+          if (fs.existsSync(depsDir)) {
+            fs.renameSync(depsDir, bakDepsDir);
+          }
+          fs.renameSync(stagingDepsDir, depsDir);
+          if (fs.existsSync(bakDepsDir)) {
+            fs.rmSync(bakDepsDir, { recursive: true, force: true });
+          }
+        } catch (swapErr) {
+          if (!fs.existsSync(depsDir) && fs.existsSync(bakDepsDir)) {
+            try {
+              fs.renameSync(bakDepsDir, depsDir);
+            } catch {
+              // ignore
+            }
+          }
+          try {
+            fs.rmSync(stagingDepsDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+          this.releaseReservedPortsForMod(mod.id);
+          this.emitStatus({
+            modId: mod.id,
+            displayName,
+            state: 'error',
+            port,
+            managed: false,
+            message: `隔离依赖目录提交失败：${swapErr instanceof Error ? swapErr.message : String(swapErr)}`,
           });
           return;
         }
       }
     }
 
-    if (!this.isCurrentGeneration(mod.id, gen)) return;
+    if (!this.stillAllowedToContinue(mod.id, gen)) {
+      this.releaseReservedPortsForMod(mod.id);
+      return;
+    }
 
     this.emitStatus({
       modId: mod.id,
       displayName,
       state: 'starting',
       port,
+      instanceId,
+      managed: true,
       message: `正在后台启动「${displayName}」(127.0.0.1:${port})…`,
     });
 
-    // Launch via stdlib `runpy.run_path` after prepending isolated `_py/<modId>` & scriptDir to `sys.path`
-    // so Windows Embedded Python (`python3xx._pth` which ignores PYTHONPATH) works 100% identically to standard Python!
+    // Launch via stdlib `runpy.run_path` with `-s` (no user site-packages) and an OS-visible
+    // `--aurune-companion-id=<marker>` arg (stripped before forwarding `sys.argv` to user script!)
     const runnerBootstrap =
       'import os, runpy, sys\n' +
       'for _k in ("AURUNE_SCRIPT_DIR", "AURUNE_PY_DEPS_DIR"):\n' +
       '    _p = os.environ.get(_k, "")\n' +
       '    if _p and _p not in sys.path:\n' +
       '        sys.path.insert(0, _p)\n' +
-      '_target = sys.argv[1]\n' +
-      'sys.argv = sys.argv[1:]\n' +
+      '_args = [a for a in sys.argv[1:] if not a.startswith("--aurune-companion-id=")]\n' +
+      '_target = _args[0]\n' +
+      'sys.argv = _args\n' +
       'runpy.run_path(_target, run_name="__main__")\n';
 
+    const spawnedAtMs = Date.now();
     const child = spawn(
       py.bin,
-      [...py.prefixArgs, '-u', '-c', runnerBootstrap, scriptPath, '--port', String(port)],
+      [
+        ...py.prefixArgs,
+        '-s',
+        '-u',
+        '-c',
+        runnerBootstrap,
+        `--aurune-companion-id=${marker}`,
+        scriptPath,
+        '--port',
+        String(port),
+      ],
       {
         cwd: scriptDir,
         windowsHide: true,
@@ -869,14 +1516,22 @@ export class ModCompanionBridgeSupervisor {
       }
     );
 
+    const queryId = this.hooks.queryProcessIdentityFn ?? queryOsProcessIdentity;
+    const osInfo = child.pid ? queryId(child.pid) : { alive: false, commandLine: '' };
+
     const entry: RunningBridgeEntry = {
       modId: mod.id,
       displayName,
       port,
       scriptPath,
       scriptSha256,
+      companionContentSha256,
       installedAt: mod.installedAt,
+      instanceId,
+      marker,
       token: sessionToken,
+      spawnedAtMs,
+      osCreateTime: osInfo.createTime,
       child,
       stopping: false,
       generation: gen,
@@ -900,6 +1555,7 @@ export class ModCompanionBridgeSupervisor {
     child.on('error', (err) => {
       if (this.running.get(mod.id) === entry) {
         this.running.delete(mod.id);
+        this.releaseReservedPortsForMod(mod.id);
         this.persistRunningPids();
       }
       this.appendBridgeLog(mod.id, `[spawn-error] ${err.message}`, sessionToken);
@@ -909,6 +1565,7 @@ export class ModCompanionBridgeSupervisor {
           displayName,
           state: 'error',
           port,
+          managed: false,
           message: `「${displayName}」启动异常：${err.message}`,
         });
       }
@@ -917,6 +1574,7 @@ export class ModCompanionBridgeSupervisor {
     child.on('exit', (code) => {
       if (this.running.get(mod.id) === entry) {
         this.running.delete(mod.id);
+        this.releaseReservedPortsForMod(mod.id);
         this.persistRunningPids();
       }
       if (!entry.stopping && this.isCurrentGeneration(mod.id, gen)) {
@@ -926,77 +1584,104 @@ export class ModCompanionBridgeSupervisor {
           displayName,
           state: 'error',
           port,
+          managed: false,
           message: `「${displayName}」后台进程已意外退出（${lastLog.slice(0, 120)}）`,
         });
       }
     });
 
-    // Wait for loopback HTTP health endpoint (up to 15s)
+    // A03: Wait for authenticated health handshake (protocol v2 + modId + instanceId + HMAC-SHA256!)
     const probe = this.hooks.probeHealth ?? probeLoopbackHealth;
     const deadline = Date.now() + 15000;
+    let lastHandshakeReason = '无响应';
     while (Date.now() < deadline) {
-      if (!this.isCurrentGeneration(mod.id, gen) || entry.stopping) {
-        if (child.exitCode === null) killChildTree(child, false);
+      if (!this.stillAllowedToContinue(mod.id, gen) || entry.stopping) {
+        await this.stopRunningEntryImmediate(mod.id, { silent: true });
         return;
       }
       if (child.exitCode !== null) {
         return;
       }
-      const probeRes = await probe(port, healthPath, 1000);
+      const nonce = crypto.randomBytes(12).toString('hex');
+      const probeRes = await probe(port, healthPath, 1000, nonce);
       if (probeRes.ok) {
-        if (!this.isCurrentGeneration(mod.id, gen) || entry.stopping) {
-          if (child.exitCode === null) killChildTree(child, false);
+        const check = verifyManagedHealthHandshake(probeRes, {
+          modId: mod.id,
+          instanceId,
+          token: sessionToken,
+          nonce,
+        });
+        if (check.verified) {
+          if (!this.stillAllowedToContinue(mod.id, gen) || entry.stopping) {
+            await this.stopRunningEntryImmediate(mod.id, { silent: true });
+            return;
+          }
+          this.emitStatus({
+            modId: mod.id,
+            displayName,
+            state: 'running',
+            port,
+            pid: child.pid,
+            instanceId,
+            managed: true,
+            message: `「${displayName}」已在后台启动并通过身份握手（127.0.0.1:${port}）`,
+          });
           return;
         }
-        this.emitStatus({
-          modId: mod.id,
-          displayName,
-          state: 'running',
-          port,
-          pid: child.pid,
-          message: `「${displayName}」已在后台启动（127.0.0.1:${port}）`,
-        });
-        return;
+        lastHandshakeReason = check.reason || '健康握手验证失败';
+        this.appendBridgeLog(mod.id, `[handshake-reject] ${lastHandshakeReason}`, sessionToken);
       }
-      await delay(350);
+      await delay(300);
     }
 
-    // Timed out waiting for health endpoint
+    // Timed out waiting for authenticated health handshake
     if (this.isCurrentGeneration(mod.id, gen) && !entry.stopping) {
-      entry.stopping = true;
-      if (this.running.get(mod.id) === entry) {
-        this.running.delete(mod.id);
-        this.persistRunningPids();
-      }
-      killChildTree(child, false);
+      await this.stopRunningEntryImmediate(mod.id, { silent: true });
       this.emitStatus({
         modId: mod.id,
         displayName,
         state: 'error',
         port,
-        message: `「${displayName}」启动超时（127.0.0.1:${port} 无响应）`,
+        managed: false,
+        message: `「${displayName}」启动校验超时（127.0.0.1:${port}：${lastHandshakeReason}）`,
       });
     }
   }
 
-  public stopModBridge(
+  private async stopRunningEntryImmediate(
     modId: string,
     options?: { silent?: boolean; reason?: string }
-  ): void {
-    this.nextGeneration(modId);
+  ): Promise<void> {
     const flight = this.inFlightStarts.get(modId);
     if (flight) {
       this.inFlightStarts.delete(modId);
       if (flight.auxChild && flight.auxChild.exitCode === null) {
         killChildTree(flight.auxChild, false);
+        await waitForChildExit(flight.auxChild, 2500);
       }
     }
     const entry = this.running.get(modId);
     const prevStatus = this.statuses.get(modId);
     if (entry) {
       entry.stopping = true;
-      this.running.delete(modId);
-      killChildTree(entry.child, false);
+      const verifyRec: PersistedBridgePidRecord | undefined = entry.child.pid
+        ? {
+            pid: entry.child.pid,
+            modId,
+            port: entry.port,
+            scriptPath: entry.scriptPath,
+            instanceId: entry.instanceId,
+            marker: entry.marker,
+            spawnedAtMs: entry.spawnedAtMs,
+            osCreateTime: entry.osCreateTime,
+          }
+        : undefined;
+      killChildTree(entry.child, false, verifyRec);
+      await waitForChildExit(entry.child, 3000);
+      if (this.running.get(modId) === entry) {
+        this.running.delete(modId);
+      }
+      this.releaseReservedPortsForMod(modId);
       this.persistRunningPids();
       if (!options?.silent) {
         this.emitStatus({
@@ -1004,25 +1689,57 @@ export class ModCompanionBridgeSupervisor {
           displayName: entry.displayName,
           state: 'stopped',
           port: entry.port,
+          managed: false,
           message: options?.reason || `已关闭后台「${entry.displayName}」`,
         });
       }
       return;
     }
+    this.releaseReservedPortsForMod(modId);
     if (
-      prevStatus &&
-      (prevStatus.state === 'installing' || prevStatus.state === 'starting' || prevStatus.state === 'running')
+      Boolean(flight) ||
+      (prevStatus &&
+        (prevStatus.state === 'installing' ||
+          prevStatus.state === 'starting' ||
+          prevStatus.state === 'running' ||
+          prevStatus.state === 'external'))
     ) {
       if (!options?.silent) {
+        const fallbackDisplay = prevStatus?.displayName || modId;
+        const fallbackPort = prevStatus?.port || 0;
         this.emitStatus({
           modId,
-          displayName: prevStatus.displayName,
+          displayName: fallbackDisplay,
           state: 'stopped',
-          port: prevStatus.port,
-          message: options?.reason || `已关闭后台「${prevStatus.displayName}」`,
+          port: fallbackPort,
+          managed: false,
+          message:
+            options?.reason ||
+            (prevStatus?.state === 'external'
+              ? `已断开外部服务「${fallbackDisplay}」（未终止外部进程）`
+              : `已关闭后台「${fallbackDisplay}」`),
         });
       }
     }
+  }
+
+  /**
+   * Synchronous cancellation signal (bumps generation & terminates immediately) + async exit wait.
+   */
+  public stopModBridge(
+    modId: string,
+    options?: { silent?: boolean; reason?: string }
+  ): void {
+    this.nextGeneration(modId);
+    void this.stopRunningEntryImmediate(modId, options);
+  }
+
+  public async stopModBridgeAndWait(
+    modId: string,
+    options?: { silent?: boolean; reason?: string }
+  ): Promise<void> {
+    this.nextGeneration(modId);
+    await this.stopRunningEntryImmediate(modId, options);
   }
 
   public stopAll(sync = false): void {
@@ -1040,6 +1757,7 @@ export class ModCompanionBridgeSupervisor {
       this.running.delete(modId);
       killChildTree(entry.child, sync);
     }
+    this.reservedPorts.clear();
     this.persistRunningPids();
   }
 }

@@ -506,11 +506,23 @@ describe('M25: Forward & Reverse Cross-Verification for CharlesPikachu/musicdl A
     expect(validateAuruneModManifest(validManifest).valid).toBe(true);
 
     const tinyPy = [
-      'import argparse, json',
+      'import argparse, hashlib, hmac, json, os',
       'from http.server import BaseHTTPRequestHandler, HTTPServer',
+      'from urllib.parse import parse_qs, urlparse',
       'class H(BaseHTTPRequestHandler):',
       '    def do_GET(self):',
-      '        body = json.dumps({"ok": True}).encode("utf-8")',
+      '        parsed = urlparse(self.path)',
+      '        qs = parse_qs(parsed.query)',
+      '        nonce = (self.headers.get("X-Aurune-Nonce") or (qs.get("aurune_nonce") or [""])[0] or "").strip()',
+      '        token = os.environ.get("AURUNE_BRIDGE_TOKEN", "").strip()',
+      '        hs = hmac.new(token.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest() if (token and nonce) else ""',
+      '        body = json.dumps({',
+      '            "ok": True,',
+      '            "auruneBridgeProtocol": 2,',
+      '            "modId": os.environ.get("AURUNE_MOD_ID", "companion-test-mod"),',
+      '            "instanceId": os.environ.get("AURUNE_INSTANCE_ID", ""),',
+      '            "handshake": hs,',
+      '        }).encode("utf-8")',
       '        self.send_response(200)',
       '        self.send_header("Content-Type", "application/json")',
       '        self.send_header("Content-Length", str(len(body)))',
@@ -537,13 +549,13 @@ describe('M25: Forward & Reverse Cross-Verification for CharlesPikachu/musicdl A
       });
       fs.writeFileSync(archivePath, archiveBytes);
 
-      const installed = await mgr.importFromFileAsync(archivePath);
+      const installed = await mgr.importFromFileAsync(archivePath, { approveNativeCompanion: true });
       expect(installed.ok).toBe(true);
       const extractedPy = mgr.getCompanionBridgeScriptPath('companion-test-mod');
       expect(extractedPy).toBeTruthy();
       expect(fs.existsSync(extractedPy!)).toBe(true);
 
-      // Start companion bridge automatically when enabled
+      // Start companion bridge automatically when enabled + native-approved
       await supervisor.syncAll();
       expect(statuses.some((s) => s.state === 'starting')).toBe(true);
       expect(statuses.some((s) => s.state === 'running' && s.port === 29451)).toBe(true);
@@ -561,6 +573,7 @@ describe('M25: Forward & Reverse Cross-Verification for CharlesPikachu/musicdl A
       // Disabling Mod stops background bridge and emits stopped status toast
       mgr.setEnabled('companion-test-mod', false);
       await supervisor.syncAll();
+      await supervisor.stopModBridgeAndWait('companion-test-mod');
       expect(statuses.some((s) => s.state === 'stopped')).toBe(true);
 
       // Removing Mod cleans up extracted bridge directory

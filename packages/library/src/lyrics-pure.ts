@@ -307,12 +307,27 @@ function finalizeParsedLyrics(
 ): ParsedLyrics {
   const { lyricLines, credits } = classifyStaffCredits(rawLines);
   const { lines, hasChorus } = resolveChorusLines(lyricLines);
+  let nonEmptyLines = 0;
+  let nativeVerbatimLines = 0;
+  for (const line of lines) {
+    if (!line.text || !line.text.trim()) continue;
+    nonEmptyLines += 1;
+    if (Array.isArray(line.words) && line.words.length >= 2) {
+      const first = line.words[0];
+      const last = line.words[line.words.length - 1];
+      if (last.endMs > first.startMs) nativeVerbatimLines += 1;
+    }
+  }
+  const isNativeVerbatim = nonEmptyLines > 0 && nativeVerbatimLines / nonEmptyLines >= 0.4;
+
   return {
     format,
     offsetMs,
     lines,
     credits: credits.length > 0 ? credits : undefined,
     hasChorus,
+    verbatimSource: isNativeVerbatim ? 'native_platform' : 'uniform_fallback',
+    alignmentConfidence: isNativeVerbatim ? 1 : undefined,
     raw,
   };
 }

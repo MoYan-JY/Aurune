@@ -20,8 +20,11 @@ function resolveUpstreamUrl(pathname) {
   if (latestMatch) {
     const file = decodeURIComponent(latestMatch[1]);
     if (!SAFE_FILE_RE.test(file) || file.includes('..')) return null;
+    const platform = /^(update-manifest|manifest-android|manifest-mac|manifest-ios)\.(json|sig)$/.exec(file)?.[1];
+    const stream = platform && ({'update-manifest':'win','manifest-android':'android','manifest-mac':'mac','manifest-ios':'ios'})[platform];
+    const route = stream ? 'download/' + stream + '-stable' : 'latest/download';
     return {
-      upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/latest/download/${encodeURIComponent(file)}`,
+      upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/${route}/${encodeURIComponent(file)}`,
       fileName: file,
       isLatest: true,
     };

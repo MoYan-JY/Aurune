@@ -28,13 +28,13 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v3.3.0';
-export const APP_SEMVER = '3.3.0-beta.0';
+export const APP_VERSION = 'Beta v3.3.2';
+export const APP_SEMVER = '3.3.2-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
-export const ANDROID_APP_VERSION = 'Beta v2.3.0';
-export const ANDROID_APP_SEMVER = '2.3.0-beta.0';
-export const ANDROID_VERSION_CODE = 20300;
+export const ANDROID_APP_VERSION = 'Beta v2.3.2';
+export const ANDROID_APP_SEMVER = '2.3.2-beta.0';
+export const ANDROID_VERSION_CODE = 20302;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 /**

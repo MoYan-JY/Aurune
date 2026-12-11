@@ -20,6 +20,7 @@ import type {
   MeloModItem,
   ModBundlePayload,
   ModCompanionBridgeStatus,
+  ModImportOptions,
   ModInspectResult,
   ModNetFetchRequest,
   ModNetFetchResponse,
@@ -419,7 +420,14 @@ export interface MeloHarborBridge {
 
   meloModList: () => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
   meloModInspect?: (filePath?: string) => Promise<ModInspectResult>;
-  meloModImport: (filePath?: string) => Promise<{ ok: boolean; mod?: MeloModItem; error?: string }>;
+  meloModImport: (
+    filePath?: string,
+    options?: ModImportOptions
+  ) => Promise<{ ok: boolean; mod?: MeloModItem; error?: string }>;
+  meloModSetNativeApproval?: (
+    modId: string,
+    approved: boolean
+  ) => Promise<{ ok: boolean; mod?: MeloModItem; error?: string }>;
   meloModSetEnabled: (modId: string, enabled: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
   meloModRemove: (modId: string) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
   meloModSetSafeMode: (safeMode: boolean) => Promise<{ safeMode: boolean; mods: MeloModItem[] }>;
@@ -451,6 +459,20 @@ export interface MeloHarborBridge {
   updaterInstallAndRestart: () => Promise<{ started: boolean; mode: InstallFlavor; message: string }>;
   updaterSkipVersion: (version: string | null) => Promise<UpdateStateSnapshot>;
   updaterUpdateSettings: (patch: Partial<UpdateSettings>) => Promise<UpdateSettings>;
+  updaterRecoverPending?: (txId?: string) => Promise<{
+    ok: boolean;
+    blockedByRunningProcess?: boolean;
+    restoredCount: number;
+    deletedCount: number;
+    verifiedCount: number;
+    message: string;
+    state?: UpdateStateSnapshot;
+  }>;
+  updaterDismissPendingRecovery?: (txId?: string) => Promise<UpdateStateSnapshot>;
+  appConfirmInteractiveReady?: (proof?: {
+    mountedRoot?: boolean;
+    page?: string;
+  }) => Promise<{ ok: boolean; readyMarkerWritten: boolean; reason?: string }>;
 
   // User Profile (v2.2.0): Custom Nickname, Signature & Managed Local Avatar
   profileUpdate: (patch: { nickname?: string; signature?: string }) => Promise<UserProfileSettings>;

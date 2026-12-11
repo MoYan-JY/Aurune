@@ -8,7 +8,11 @@ import {
   isBuiltinStageModeId,
   resolveStageModeMeta,
 } from '@meloharbor/shared';
-import { assertStageRegistryConsistency, getStageModeEntry } from '../../apps/renderer/src/stage/registry';
+import {
+  assertStageRegistryConsistency,
+  getStageModeEntry,
+  isValidStageComponent,
+} from '../../apps/renderer/src/stage/registry';
 import {
   buildPosterAtlasWall,
   computeFogPersistenceAlpha,
@@ -52,7 +56,7 @@ describe('v2.6 Cinema Stage Modes (12 bespoke integrated stage effects)', () => 
       expect(meta.supportsLyrics).toBe(true);
       const entry = getStageModeEntry(id);
       expect(entry.meta.id).toBe(id);
-      expect(typeof entry.component).toBe('function');
+      expect(isValidStageComponent(entry.component)).toBe(true);
     }
   });
 

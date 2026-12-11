@@ -1571,8 +1571,9 @@ export class AndroidBridge extends WebBridge {
 
     // Store flavor NEVER downloads APKs or patches — redirects strictly to app store page (AGENTS.md Section 3.2)
     if (this.androidFlavor === 'store') {
-      const storeUrl = st.availableRelease.releaseNotesUrl || 'https://github.com/MoYan-JY/Aurune/releases/latest';
-      await this.plugins.AuruneUpdater.openStorePage({ url: storeUrl });
+      const storeUrl = st.availableRelease.releaseNotesUrl || 'https://play.google.com/store/apps/details?id=com.meloharbor.aurune';
+      const opened = await this.plugins.AuruneUpdater.openStorePage({ url: storeUrl });
+      if (!opened.ok) return (this.latestAndroidUpdate = { ...st, status: 'error', error: '请在安装 Aurune 的原应用商店检查更新' });
       return st;
     }
 
@@ -1702,7 +1703,7 @@ export class AndroidBridge extends WebBridge {
       return { started: false, mode: 'dev', message: 'Android 原生更新插件不可用' };
     }
     if (this.androidFlavor === 'store') {
-      const storeUrl = st.availableRelease?.releaseNotesUrl || 'https://github.com/MoYan-JY/Aurune/releases/latest';
+      const storeUrl = st.availableRelease?.releaseNotesUrl || 'https://play.google.com/store/apps/details?id=com.meloharbor.aurune';
       const r = await this.plugins.AuruneUpdater.openStorePage({ url: storeUrl });
       return {
         started: r.ok,

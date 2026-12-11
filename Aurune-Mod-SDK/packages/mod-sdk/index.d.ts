@@ -164,6 +164,9 @@ export interface AuruneModManifestV2 {
     pipPackages?: string[];
     importCheckModule?: string;
     autoInstallDeps?: boolean;
+    pythonVersionRange?: string;
+    dependencyLockSha256?: string;
+    allowExternalManualBridge?: boolean;
     displayName?: string;
   };
   commands?: AuruneModCommandDeclaration[];

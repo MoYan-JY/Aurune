@@ -1,92 +1,123 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import type React from 'react';
+import React from 'react';
 import type { BuiltinStageModeId } from '@meloharbor/shared';
 import type { StageModeRendererProps } from '../stageModeUtils';
-import { SonnetBlueprintMode } from './SonnetBlueprintMode';
-import { ChromaConstructMode } from './ChromaConstructMode';
-import { TyndallCarvingMode } from './TyndallCarvingMode';
-import { HanabiPopPvMode } from './HanabiPopPvMode';
-import { KowloonDioramaMode } from './KowloonDioramaMode';
-import { MistWindowInkMode } from './MistWindowInkMode';
-import { RisographZineMode } from './RisographZineMode';
-import { LiquidSilkWaveMode } from './LiquidSilkWaveMode';
-import { PosterAtlasWallMode } from './PosterAtlasWallMode';
-import { PoeticObliqueDuetMode } from './PoeticObliqueDuetMode';
-import { ObliqueRingScannerMode } from './ObliqueRingScannerMode';
-import { PointcloudTunnelMode } from './PointcloudTunnelMode';
-import { InkLotusPondMode } from './InkLotusPondMode';
-import { FrostAuroraPaneMode } from './FrostAuroraPaneMode';
-import { VinylChronicleMode } from './VinylChronicleMode';
-import { CinemaFilmStripMode } from './CinemaFilmStripMode';
-import { NeonSynthHorizonMode } from './NeonSynthHorizonMode';
-import { CathedralStainedGlassMode } from './CathedralStainedGlassMode';
-import { CyberTerminalMatrixMode } from './CyberTerminalMatrixMode';
-import { UkiyoeGoldScreenMode } from './UkiyoeGoldScreenMode';
-import { OrigamiPrismTheatreMode } from './OrigamiPrismTheatreMode';
-import { OscilloscopeBloomLabMode } from './OscilloscopeBloomLabMode';
-import { StrokeTraceIgnitionMode } from './StrokeTraceIgnitionMode';
-import { KatanaSliceGlyphMode } from './KatanaSliceGlyphMode';
-import { ArcLightningGlyphMode } from './ArcLightningGlyphMode';
-import { CrystalShardMorphMode } from './CrystalShardMorphMode';
-import { MoltenStrokeBurnMode } from './MoltenStrokeBurnMode';
-import { MirrorEchoCascadeMode } from './MirrorEchoCascadeMode';
-import { PhantomTrailKineticMode } from './PhantomTrailKineticMode';
-import { LaserScanlineWeaveMode } from './LaserScanlineWeaveMode';
-import { StardustForgeGlyphMode } from './StardustForgeGlyphMode';
-import { InkSplashCalligraphyMode } from './InkSplashCalligraphyMode';
-import { MonolithAtlasOverdriveMode } from './MonolithAtlasOverdriveMode';
-import { ZineSmashCollageMode } from './ZineSmashCollageMode';
-import { OrbitalCartographyPvMode } from './OrbitalCartographyPvMode';
-import { KineticBillboardRushMode } from './KineticBillboardRushMode';
-import { GravityDropTypographyMode } from './GravityDropTypographyMode';
-import { SplitShutterCinemaMode } from './SplitShutterCinemaMode';
-import { VortexWallWhippanMode } from './VortexWallWhippanMode';
-import { HyperBrushPosterMode } from './HyperBrushPosterMode';
-import { OrigamiKineticMonolithMode } from './OrigamiKineticMonolithMode';
-import { KaleidoscopePrismPvMode } from './KaleidoscopePrismPvMode';
 
-export const CINEMA_STAGE_MODE_COMPONENTS: Partial<Record<BuiltinStageModeId, React.FC<StageModeRendererProps>>> = {
-  sonnet_blueprint: SonnetBlueprintMode,
-  chroma_construct: ChromaConstructMode,
-  tyndall_carving: TyndallCarvingMode,
-  hanabi_pop_pv: HanabiPopPvMode,
-  kowloon_diorama: KowloonDioramaMode,
-  mist_window_ink: MistWindowInkMode,
-  risograph_zine: RisographZineMode,
-  liquid_silk_wave: LiquidSilkWaveMode,
-  poster_atlas_wall: PosterAtlasWallMode,
-  poetic_oblique_duet: PoeticObliqueDuetMode,
-  oblique_ring_scanner: ObliqueRingScannerMode,
-  pointcloud_tunnel: PointcloudTunnelMode,
-  ink_lotus_pond: InkLotusPondMode,
-  frost_aurora_pane: FrostAuroraPaneMode,
-  vinyl_chronicle: VinylChronicleMode,
-  cinema_film_strip: CinemaFilmStripMode,
-  neon_synth_horizon: NeonSynthHorizonMode,
-  cathedral_stained_glass: CathedralStainedGlassMode,
-  cyber_terminal_matrix: CyberTerminalMatrixMode,
-  ukiyoe_gold_screen: UkiyoeGoldScreenMode,
-  origami_prism_theatre: OrigamiPrismTheatreMode,
-  oscilloscope_bloom_lab: OscilloscopeBloomLabMode,
-  stroke_trace_ignition: StrokeTraceIgnitionMode,
-  katana_slice_glyph: KatanaSliceGlyphMode,
-  arc_lightning_glyph: ArcLightningGlyphMode,
-  crystal_shard_morph: CrystalShardMorphMode,
-  molten_stroke_burn: MoltenStrokeBurnMode,
-  mirror_echo_cascade: MirrorEchoCascadeMode,
-  phantom_trail_kinetic: PhantomTrailKineticMode,
-  laser_scanline_weave: LaserScanlineWeaveMode,
-  stardust_forge_glyph: StardustForgeGlyphMode,
-  ink_splash_calligraphy: InkSplashCalligraphyMode,
-  monolith_atlas_overdrive: MonolithAtlasOverdriveMode,
-  zine_smash_collage: ZineSmashCollageMode,
-  orbital_cartography_pv: OrbitalCartographyPvMode,
-  kinetic_billboard_rush: KineticBillboardRushMode,
-  gravity_drop_typography: GravityDropTypographyMode,
-  split_shutter_cinema: SplitShutterCinemaMode,
-  vortex_wall_whippan: VortexWallWhippanMode,
-  hyper_brush_poster: HyperBrushPosterMode,
-  origami_kinetic_monolith: OrigamiKineticMonolithMode,
-  kaleidoscope_prism_pv: KaleidoscopePrismPvMode,
+export type StageModeLoader = () => Promise<React.FC<StageModeRendererProps>>;
+
+function makeCinemaLoader<TModule extends Record<string, unknown>, TKey extends keyof TModule>(
+  loader: () => Promise<TModule>,
+  exportName: TKey
+): StageModeLoader {
+  return async () => {
+    const mod = await loader();
+    return mod[exportName] as React.FC<StageModeRendererProps>;
+  };
+}
+
+/**
+ * Dynamic chunk loaders for all 42 Cinema Stage modes (A19).
+ * Used by both React.lazy (on-demand Web/Desktop loading) and preload/test resolution.
+ */
+export const CINEMA_STAGE_MODE_LOADERS: Partial<Record<BuiltinStageModeId, StageModeLoader>> = {
+  sonnet_blueprint: makeCinemaLoader(() => import('./SonnetBlueprintMode'), 'SonnetBlueprintMode'),
+  chroma_construct: makeCinemaLoader(() => import('./ChromaConstructMode'), 'ChromaConstructMode'),
+  tyndall_carving: makeCinemaLoader(() => import('./TyndallCarvingMode'), 'TyndallCarvingMode'),
+  hanabi_pop_pv: makeCinemaLoader(() => import('./HanabiPopPvMode'), 'HanabiPopPvMode'),
+  kowloon_diorama: makeCinemaLoader(() => import('./KowloonDioramaMode'), 'KowloonDioramaMode'),
+  mist_window_ink: makeCinemaLoader(() => import('./MistWindowInkMode'), 'MistWindowInkMode'),
+  risograph_zine: makeCinemaLoader(() => import('./RisographZineMode'), 'RisographZineMode'),
+  liquid_silk_wave: makeCinemaLoader(() => import('./LiquidSilkWaveMode'), 'LiquidSilkWaveMode'),
+  poster_atlas_wall: makeCinemaLoader(() => import('./PosterAtlasWallMode'), 'PosterAtlasWallMode'),
+  poetic_oblique_duet: makeCinemaLoader(() => import('./PoeticObliqueDuetMode'), 'PoeticObliqueDuetMode'),
+  oblique_ring_scanner: makeCinemaLoader(() => import('./ObliqueRingScannerMode'), 'ObliqueRingScannerMode'),
+  pointcloud_tunnel: makeCinemaLoader(() => import('./PointcloudTunnelMode'), 'PointcloudTunnelMode'),
+  ink_lotus_pond: makeCinemaLoader(() => import('./InkLotusPondMode'), 'InkLotusPondMode'),
+  frost_aurora_pane: makeCinemaLoader(() => import('./FrostAuroraPaneMode'), 'FrostAuroraPaneMode'),
+  vinyl_chronicle: makeCinemaLoader(() => import('./VinylChronicleMode'), 'VinylChronicleMode'),
+  cinema_film_strip: makeCinemaLoader(() => import('./CinemaFilmStripMode'), 'CinemaFilmStripMode'),
+  neon_synth_horizon: makeCinemaLoader(() => import('./NeonSynthHorizonMode'), 'NeonSynthHorizonMode'),
+  cathedral_stained_glass: makeCinemaLoader(
+    () => import('./CathedralStainedGlassMode'),
+    'CathedralStainedGlassMode'
+  ),
+  cyber_terminal_matrix: makeCinemaLoader(
+    () => import('./CyberTerminalMatrixMode'),
+    'CyberTerminalMatrixMode'
+  ),
+  ukiyoe_gold_screen: makeCinemaLoader(() => import('./UkiyoeGoldScreenMode'), 'UkiyoeGoldScreenMode'),
+  origami_prism_theatre: makeCinemaLoader(
+    () => import('./OrigamiPrismTheatreMode'),
+    'OrigamiPrismTheatreMode'
+  ),
+  oscilloscope_bloom_lab: makeCinemaLoader(
+    () => import('./OscilloscopeBloomLabMode'),
+    'OscilloscopeBloomLabMode'
+  ),
+  stroke_trace_ignition: makeCinemaLoader(
+    () => import('./StrokeTraceIgnitionMode'),
+    'StrokeTraceIgnitionMode'
+  ),
+  katana_slice_glyph: makeCinemaLoader(() => import('./KatanaSliceGlyphMode'), 'KatanaSliceGlyphMode'),
+  arc_lightning_glyph: makeCinemaLoader(() => import('./ArcLightningGlyphMode'), 'ArcLightningGlyphMode'),
+  crystal_shard_morph: makeCinemaLoader(() => import('./CrystalShardMorphMode'), 'CrystalShardMorphMode'),
+  molten_stroke_burn: makeCinemaLoader(() => import('./MoltenStrokeBurnMode'), 'MoltenStrokeBurnMode'),
+  mirror_echo_cascade: makeCinemaLoader(() => import('./MirrorEchoCascadeMode'), 'MirrorEchoCascadeMode'),
+  phantom_trail_kinetic: makeCinemaLoader(
+    () => import('./PhantomTrailKineticMode'),
+    'PhantomTrailKineticMode'
+  ),
+  laser_scanline_weave: makeCinemaLoader(
+    () => import('./LaserScanlineWeaveMode'),
+    'LaserScanlineWeaveMode'
+  ),
+  stardust_forge_glyph: makeCinemaLoader(
+    () => import('./StardustForgeGlyphMode'),
+    'StardustForgeGlyphMode'
+  ),
+  ink_splash_calligraphy: makeCinemaLoader(
+    () => import('./InkSplashCalligraphyMode'),
+    'InkSplashCalligraphyMode'
+  ),
+  monolith_atlas_overdrive: makeCinemaLoader(
+    () => import('./MonolithAtlasOverdriveMode'),
+    'MonolithAtlasOverdriveMode'
+  ),
+  zine_smash_collage: makeCinemaLoader(() => import('./ZineSmashCollageMode'), 'ZineSmashCollageMode'),
+  orbital_cartography_pv: makeCinemaLoader(
+    () => import('./OrbitalCartographyPvMode'),
+    'OrbitalCartographyPvMode'
+  ),
+  kinetic_billboard_rush: makeCinemaLoader(
+    () => import('./KineticBillboardRushMode'),
+    'KineticBillboardRushMode'
+  ),
+  gravity_drop_typography: makeCinemaLoader(
+    () => import('./GravityDropTypographyMode'),
+    'GravityDropTypographyMode'
+  ),
+  split_shutter_cinema: makeCinemaLoader(
+    () => import('./SplitShutterCinemaMode'),
+    'SplitShutterCinemaMode'
+  ),
+  vortex_wall_whippan: makeCinemaLoader(() => import('./VortexWallWhippanMode'), 'VortexWallWhippanMode'),
+  hyper_brush_poster: makeCinemaLoader(() => import('./HyperBrushPosterMode'), 'HyperBrushPosterMode'),
+  origami_kinetic_monolith: makeCinemaLoader(
+    () => import('./OrigamiKineticMonolithMode'),
+    'OrigamiKineticMonolithMode'
+  ),
+  kaleidoscope_prism_pv: makeCinemaLoader(
+    () => import('./KaleidoscopePrismPvMode'),
+    'KaleidoscopePrismPvMode'
+  ),
 };
+
+export const CINEMA_STAGE_MODE_COMPONENTS: Partial<
+  Record<BuiltinStageModeId, React.ComponentType<StageModeRendererProps>>
+> = Object.fromEntries(
+  Object.entries(CINEMA_STAGE_MODE_LOADERS).map(([id, loader]) => [
+    id,
+    React.lazy(async () => ({ default: await loader!() })),
+  ])
+) as Partial<Record<BuiltinStageModeId, React.ComponentType<StageModeRendererProps>>>;

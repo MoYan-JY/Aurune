@@ -168,7 +168,11 @@ async function waitForBridgeReady(ctx, maxWaitMs) {
         const resp = await ctx.net.fetch('http://127.0.0.1:' + p + '/api/health', { timeoutMs: 1200 });
         if (resp.ok) {
           const data = JSON.parse(resp.bodyText);
-          if (data && data.ok) {
+          if (
+            data &&
+            data.ok &&
+            (data.service === 'aurune-musicdl-bridge' || data.modId === 'musicdl-source-bridge')
+          ) {
             activeBridgePort = p;
             bridgeOnline = true;
             bridgeVersion = data.musicdlVersion ? 'musicdl v' + data.musicdlVersion : '已就绪';

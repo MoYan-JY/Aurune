@@ -16,7 +16,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import type { Track } from '@meloharbor/shared';
+import type { ProviderId, Track } from '@meloharbor/shared';
 import { PlatformLogoBadge, getTrackModBadgeLabel } from './PlatformBadge';
 import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -24,6 +24,12 @@ import {
   formatLoggedInFourPlatformsLabel,
   getLoggedInFourProviders,
 } from '../utils/fourPlatformSearch';
+import {
+  HeaderQuickSearchController,
+  isQuickSearchSnapshotFresh,
+  makeQuickSearchKey,
+  type QuickSearchSnapshot,
+} from './headerQuickSearchController';
 
 const HOVER_EXPAND_DELAY_MS = 500;
 const LEAVE_COLLAPSE_DELAY_MS = 260;
@@ -53,10 +59,12 @@ export const HeaderQuickSearch: React.FC = () => {
   const [expanded, setExpanded] = useState(false);
   const [focused, setFocused] = useState(false);
   const [query, setQuery] = useState('');
-  const [webResults, setWebResults] = useState<Track[]>([]);
-  const [searchedQuery, setSearchedQuery] = useState('');
-  const [searching, setSearching] = useState(false);
-  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchSnap, setSearchSnap] = useState<QuickSearchSnapshot>({
+    results: [],
+    searchedKey: '',
+    searching: false,
+    error: null,
+  });
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia(
@@ -71,7 +79,14 @@ export const HeaderQuickSearch: React.FC = () => {
   const hoverTimerRef = useRef<number | null>(null);
   const collapseTimerRef = useRef<number | null>(null);
   const debounceTimerRef = useRef<number | null>(null);
-  const searchSeqRef = useRef(0);
+  const controllerRef = useRef<HeaderQuickSearchController | null>(null);
+  if (!controllerRef.current) {
+    controllerRef.current = new HeaderQuickSearchController((next) => setSearchSnap(next));
+  }
+
+  const webResults = searchSnap.results;
+  const searching = searchSnap.searching;
+  const searchError = searchSnap.error;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -99,7 +114,12 @@ export const HeaderQuickSearch: React.FC = () => {
     }
   };
 
-  useEffect(() => () => clearTimers(), []);
+  useEffect(() => {
+    return () => {
+      clearTimers();
+      controllerRef.current?.dispose();
+    };
+  }, []);
 
   // Click outside closes dropdown and collapses if empty (desktop inline mode)
   useEffect(() => {
@@ -124,11 +144,10 @@ export const HeaderQuickSearch: React.FC = () => {
       return;
     }
     const closeSheet = () => {
+      clearTimers();
+      controllerRef.current?.invalidate({ clearResults: true });
       setFocused(false);
       setQuery('');
-      setWebResults([]);
-      setSearchedQuery('');
-      setSearchError(null);
       setExpanded(false);
       return true;
     };
@@ -148,73 +167,41 @@ export const HeaderQuickSearch: React.FC = () => {
   }, [expanded, isCompactViewport]);
 
   const trimmed = query.trim();
-  const loggedInFourProviders = useMemo(
-    () => getLoggedInFourProviders(providerAccounts),
-    [providerAccounts]
+  const loggedInKey = getLoggedInFourProviders(providerAccounts).join(',');
+  // Stabilize provider array by canonical key so unrelated providerAccounts refreshes never invalidate an active search!
+  const loggedInFourProviders = useMemo<ProviderId[]>(
+    () => (loggedInKey ? (loggedInKey.split(',') as ProviderId[]) : []),
+    [loggedInKey]
   );
-  const loggedInKey = loggedInFourProviders.join(',');
+  const currentSearchKey = makeQuickSearchKey(trimmed, loggedInFourProviders);
+  const resultsMatchCurrentKey = isQuickSearchSnapshotFresh(
+    searchSnap,
+    trimmed,
+    loggedInFourProviders
+  );
   const activeSourceMods = !modSnapshot.safeMode ? modSnapshot.sourceProviders : [];
 
   const runFourPlatformSearch = useCallback(
     async (keywordRaw: string) => {
-      const q = keywordRaw.trim();
-      if (!q) {
-        searchSeqRef.current += 1;
-        setSearching(false);
-        setWebResults([]);
-        setSearchedQuery('');
-        setSearchError(null);
-        return;
-      }
-      if (loggedInFourProviders.length === 0) {
-        searchSeqRef.current += 1;
-        setSearching(false);
-        setWebResults([]);
-        setSearchedQuery(q);
-        setSearchError(null);
-        return;
-      }
-      const seq = ++searchSeqRef.current;
-      setSearching(true);
-      setSearchError(null);
-      try {
-        const res = await window.meloharbor.providerSearch(q, loggedInFourProviders);
-        if (seq !== searchSeqRef.current) return;
-        setWebResults(res);
-        setSearchedQuery(q);
-      } catch (err) {
-        if (seq !== searchSeqRef.current) return;
-        setWebResults([]);
-        setSearchedQuery(q);
-        setSearchError(err instanceof Error ? err.message : String(err));
-      } finally {
-        if (seq === searchSeqRef.current) {
-          setSearching(false);
-        }
-      }
+      if (!controllerRef.current) return;
+      await controllerRef.current.executeSearch(keywordRaw, loggedInFourProviders, (q, providers) =>
+        window.meloharbor.providerSearch(q, providers)
+      );
     },
     [loggedInFourProviders]
   );
 
-  // Debounced full-web search across logged-in platforms while typing
+  // Debounced full-web search across logged-in platforms while typing.
+  // A08: Immediately invalidate any in-flight request BEFORE the debounce waits,
+  // including when the user edits the keyword, logs out of the last platform, or changes scope.
   useEffect(() => {
     if (debounceTimerRef.current !== null) {
       window.clearTimeout(debounceTimerRef.current);
       debounceTimerRef.current = null;
     }
-    if (!trimmed) {
-      searchSeqRef.current += 1;
-      setSearching(false);
-      setWebResults([]);
-      setSearchedQuery('');
-      setSearchError(null);
-      return;
-    }
-    if (loggedInFourProviders.length === 0) {
-      setSearching(false);
-      setWebResults([]);
-      setSearchedQuery(trimmed);
-      setSearchError(null);
+    controllerRef.current?.invalidate({ clearResults: true });
+
+    if (!trimmed || loggedInFourProviders.length === 0) {
       return;
     }
     debounceTimerRef.current = window.setTimeout(() => {
@@ -260,11 +247,10 @@ export const HeaderQuickSearch: React.FC = () => {
   const showMobileSheet = isCompactViewport && expanded;
 
   const closeAndReset = () => {
+    clearTimers();
+    controllerRef.current?.invalidate({ clearResults: true });
     setFocused(false);
     setQuery('');
-    setWebResults([]);
-    setSearchedQuery('');
-    setSearchError(null);
     setExpanded(false);
   };
 
@@ -307,8 +293,8 @@ export const HeaderQuickSearch: React.FC = () => {
       }
       return;
     }
-    // If results for the exact current keyword are already ready, Enter plays the top hit immediately
-    if (!searching && searchedQuery === trimmed && webResults.length > 0) {
+    // If results for the exact current keyword + provider scope are already ready, Enter plays the top hit immediately
+    if (!searching && resultsMatchCurrentKey && webResults.length > 0) {
       const hit = webResults[0];
       void playTrackFromList(
         webResults.map((x) => x.trackId),
@@ -353,7 +339,7 @@ export const HeaderQuickSearch: React.FC = () => {
         <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
           {searching
             ? '正在检索…'
-            : trimmed && searchedQuery === trimmed && loggedInFourProviders.length > 0
+            : resultsMatchCurrentKey && currentSearchKey
               ? `${webResults.length} 首结果`
               : loggedInFourProviders.length > 0
                 ? formatLoggedInFourPlatformsLabel(loggedInFourProviders)
@@ -419,11 +405,11 @@ export const HeaderQuickSearch: React.FC = () => {
             <Loader2 size={14} className="mh-spin" color="var(--mh-accent-soft)" />
             <span>正在全网搜「{trimmed}」…</span>
           </div>
-        ) : searchError ? (
+        ) : searchError && resultsMatchCurrentKey ? (
           <div style={{ padding: '12px 10px', fontSize: 12, color: '#f5be95' }}>
             全网检索暂时异常：{searchError}
           </div>
-        ) : webResults.length > 0 ? (
+        ) : resultsMatchCurrentKey && webResults.length > 0 ? (
           webResults.slice(0, 24).map((t, idx) => {
             const modBadge = getTrackModBadgeLabel(t);
             const libHit = tracks.find((lt) => lt.trackId === t.trackId);
@@ -571,7 +557,7 @@ export const HeaderQuickSearch: React.FC = () => {
               </div>
             );
           })
-        ) : searchedQuery === trimmed ? (
+        ) : resultsMatchCurrentKey ? (
           <div style={{ padding: '12px 10px', fontSize: 12, color: 'var(--mh-mist)' }}>
             已登录的四大平台暂未匹配到「{trimmed}」，可尝试下方其他搜索途径。
           </div>
@@ -790,10 +776,9 @@ export const HeaderQuickSearch: React.FC = () => {
                 type="button"
                 aria-label="清空搜索"
                 onClick={() => {
+                  clearTimers();
+                  controllerRef.current?.invalidate({ clearResults: true });
                   setQuery('');
-                  setWebResults([]);
-                  setSearchedQuery('');
-                  setSearchError(null);
                   inputRef.current?.focus();
                 }}
                 style={{
@@ -935,10 +920,9 @@ export const HeaderQuickSearch: React.FC = () => {
                     type="button"
                     aria-label="清空搜索"
                     onClick={() => {
+                      clearTimers();
+                      controllerRef.current?.invalidate({ clearResults: true });
                       setQuery('');
-                      setWebResults([]);
-                      setSearchedQuery('');
-                      setSearchError(null);
                       inputRef.current?.focus();
                     }}
                     style={{

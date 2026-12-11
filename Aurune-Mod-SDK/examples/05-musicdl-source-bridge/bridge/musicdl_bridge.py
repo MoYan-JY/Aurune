@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
 import json
@@ -934,7 +935,7 @@ class MusicdlBridgeHandler(BaseHTTPRequestHandler):
     def _send_cors(self) -> None:
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Range, Content-Type, Accept")
+        self.send_header("Access-Control-Allow-Headers", "Range, Content-Type, Accept, X-Aurune-Nonce")
         self.send_header(
             "Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type"
         )
@@ -965,10 +966,23 @@ class MusicdlBridgeHandler(BaseHTTPRequestHandler):
         qs = parse_qs(parsed.query)
 
         if path == "/api/health" or path == "/":
+            nonce = (self.headers.get("X-Aurune-Nonce") or (qs.get("aurune_nonce") or [""])[0] or "").strip()
+            token = os.environ.get("AURUNE_BRIDGE_TOKEN", "").strip()
+            mod_id = os.environ.get("AURUNE_MOD_ID", "musicdl-source-bridge").strip() or "musicdl-source-bridge"
+            instance_id = os.environ.get("AURUNE_INSTANCE_ID", "").strip()
+            handshake = (
+                hmac.new(token.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+                if (token and nonce)
+                else ""
+            )
             self._send_json(
                 200,
                 {
                     "ok": MUSICDL_IMPORT_ERROR is None,
+                    "auruneBridgeProtocol": 2,
+                    "modId": mod_id,
+                    "instanceId": instance_id,
+                    "handshake": handshake,
                     "service": "aurune-musicdl-bridge",
                     "musicdlVersion": MUSICDL_VERSION,
                     "availableSources": AVAILABLE_SOURCES,

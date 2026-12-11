@@ -14,7 +14,12 @@ import {
   validateMeloScenePack,
   type ParsedLyrics,
 } from '@meloharbor/shared';
-import { assertStageRegistryConsistency, getStageModeEntry } from '../../apps/renderer/src/stage/registry';
+import {
+  assertStageRegistryConsistency,
+  getStageModeEntry,
+  isValidStageComponent,
+  resolveStageModeComponent,
+} from '../../apps/renderer/src/stage/registry';
 import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock';
 import { usePlayerStore } from '../../apps/renderer/src/stores/usePlayerStore';
 import type { EvaluatedCharState } from '../../apps/renderer/src/stage/core/lyricTokenEngine';
@@ -96,7 +101,7 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
 
       const entry = getStageModeEntry(id);
       expect(entry.meta.id).toBe(id);
-      expect(typeof entry.component).toBe('function');
+      expect(isValidStageComponent(entry.component)).toBe(true);
 
       const pack = validateMeloScenePack({
         format: 'meloharbor.scene',
@@ -286,7 +291,7 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
     expect(prismSrc).not.toMatch(/Math\.floor\(\s*timeSec/);
   });
 
-  it('smoke-renders all 10 v2.9 modes on mock Canvas2D (singing, sustained note, line switch, chorus, interlude, transparentBg, pause 0-draw)', () => {
+  it('smoke-renders all 10 v2.9 modes on mock Canvas2D (singing, sustained note, line switch, chorus, interlude, transparentBg, pause 0-draw)', async () => {
     const rendererRequire = createRequire(resolve(process.cwd(), 'apps/renderer/package.json'));
     const React = rendererRequire('react') as {
       __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: unknown };
@@ -447,7 +452,9 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
 
       for (const id of EXPECTED_V29_IDS) {
         const entry = getStageModeEntry(id);
-        const Component = entry.component as (props: Record<string, unknown>) => unknown;
+        const Component = (await resolveStageModeComponent(id)) as unknown as (
+          props: Record<string, unknown>
+        ) => unknown;
         const main = makeMockCanvas(1280, 720);
         const refs: Array<{ current: unknown }> = [];
         const effects: Array<() => void | (() => void)> = [];

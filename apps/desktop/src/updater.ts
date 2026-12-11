@@ -43,8 +43,15 @@ import {
   resolveMacAppBundlePath,
 } from './updater-install.js';
 import { checkFreeDiskSpace, MIN_UPDATE_FREE_DISK_BYTES } from './macos-security.js';
+import {
+  dismissPendingTransaction,
+  executeTransactionRecovery,
+  scanPendingUpdateTransactions,
+  type RecoveryExecutionResult,
+} from './updater-recovery.js';
 
 export const DEFAULT_UPDATE_FEED_URLS: string[] = [
+  'https://github.com/MoYan-JY/Aurune/releases/download/win-stable/update-manifest.json',
   // Layer 1: Aurune Official Cloudflare Edge Mirror (streamed, HTTP 206 Range, smart edge cache)
   'https://dl.moyan-aurune.workers.dev/latest/update-manifest.json',
   // Layer 2 & 3: Verified China Domestic GitHub Release Mirrors (Ed25519 + SHA-256 zero-trust guarded)
@@ -65,6 +72,8 @@ export interface MeloUpdaterOptions {
   execPath: string;
   portableExecutableFile?: string;
   updatesDir: string;
+  recoveryDir?: string;
+  verifyLibraryDbPath?: string;
   publicKeyPem?: string;
   defaultFeedUrls?: string[];
   updatedFromVersion?: string | null;
@@ -75,6 +84,7 @@ export interface MeloUpdaterOptions {
   getSettings: () => Promise<UpdateSettings>;
   saveSettings: (patch: Partial<UpdateSettings>) => Promise<UpdateSettings>;
   onStateChange?: (snapshot: UpdateStateSnapshot) => void;
+  ensureBackup?: () => Promise<void>;
   onBeforeInstall?: () => Promise<void>;
   onQuitForInstall?: () => void;
   onOpenDmgFallback?: (dmgPath: string) => void;
@@ -244,7 +254,8 @@ export async function selectBestDeliveryForFlavor(
     }
 
     const localPatchVer = readLocalAppPatchVersion(installDir, 'win32');
-    let hostCodeMatches = true;
+    const requiresHostCodeCheck = Boolean(patch.desktopCodeSha256 || patch.asarSha256);
+    let hostCodeMatches = !requiresHostCodeCheck;
     if (patch.desktopCodeSha256 && localPatchVer?.desktopCodeSha256) {
       hostCodeMatches = localPatchVer.desktopCodeSha256 === patch.desktopCodeSha256;
     } else if (patch.asarSha256) {
@@ -282,13 +293,16 @@ export async function selectBestDeliveryForFlavor(
 
 export class MeloUpdaterController {
   private readonly opts: MeloUpdaterOptions;
+  private readonly recoveryDir: string;
   private state: UpdateStateSnapshot;
   private checkInFlight: Promise<UpdateStateSnapshot> | null = null;
   private downloadInFlight: Promise<UpdateStateSnapshot> | null = null;
   private downloadAbort: AbortController | null = null;
+  private fullFallbackAttemptedVersions = new Set<string>();
 
   constructor(opts: MeloUpdaterOptions) {
     this.opts = opts;
+    this.recoveryDir = opts.recoveryDir || path.join(path.dirname(opts.updatesDir), 'update-recovery');
     this.state = {
       status: 'idle',
       currentVersion: opts.currentVersion,
@@ -304,7 +318,61 @@ export class MeloUpdaterController {
       progress: null,
       error: opts.updateFailedNotice ?? null,
       updatedFromVersion: opts.updatedFromVersion ?? null,
+      pendingRecovery: null,
     };
+  }
+
+  public getRecoveryDir(): string {
+    return this.recoveryDir;
+  }
+
+  public refreshPendingRecovery(opts?: {
+    excludePids?: number[];
+    checkLiveProcess?: (targetDir: string, childPid: number | null) => boolean;
+  }): UpdateStateSnapshot {
+    const pending = scanPendingUpdateTransactions(this.recoveryDir, opts);
+    return this.setState({
+      pendingRecovery: pending[0] ?? null,
+    });
+  }
+
+  public recoverPendingTransaction(
+    txId?: string,
+    opts?: {
+      excludePids?: number[];
+      checkLiveProcess?: (targetDir: string, childPid: number | null) => boolean;
+    }
+  ): RecoveryExecutionResult & { state: UpdateStateSnapshot } {
+    const list = scanPendingUpdateTransactions(this.recoveryDir, opts);
+    const chosen = txId ? list.find((item) => item.txId === txId) : list[0];
+    if (!chosen) {
+      const state = this.setState({ pendingRecovery: null });
+      return {
+        ok: false,
+        restoredCount: 0,
+        deletedCount: 0,
+        verifiedCount: 0,
+        failedPaths: [],
+        message: '未发现待恢复的未完成更新事务。',
+        state,
+      };
+    }
+    const result = executeTransactionRecovery(chosen.txDir, {
+      excludePids: opts?.excludePids,
+      checkLiveProcess: opts?.checkLiveProcess,
+      verifyLibraryDbPath: this.opts.verifyLibraryDbPath,
+    });
+    const nextState = this.refreshPendingRecovery(opts);
+    return { ...result, state: nextState };
+  }
+
+  public dismissPendingRecovery(txId?: string): UpdateStateSnapshot {
+    const list = scanPendingUpdateTransactions(this.recoveryDir);
+    const chosen = txId ? list.find((item) => item.txId === txId) : list[0];
+    if (chosen) {
+      dismissPendingTransaction(chosen.txDir);
+    }
+    return this.refreshPendingRecovery();
   }
 
   public getState(): UpdateStateSnapshot {
@@ -593,6 +661,20 @@ export class MeloUpdaterController {
    * Downloads the selected update artifact with HTTP 206 Range resume, multi-mirror failover,
    * throttled speed/ETA progress broadcast, and mandatory full-file SHA-256 verification.
    */
+  private async fallbackToFull(): Promise<UpdateStateSnapshot | null> {
+    const release = this.state.availableRelease;
+    if (!release || this.state.updateMode !== 'delta_patch') return null;
+    if (this.fullFallbackAttemptedVersions.has(release.version)) return null;
+    const full = pickFullArtifactForFlavor(release, this.opts.flavor, this.opts.arch ?? process.arch);
+    if (!full || full.fileName === this.state.selectedArtifact?.fileName) return null;
+    this.fullFallbackAttemptedVersions.add(release.version);
+    this.setState({ status: 'available', selectedArtifact: full, updateMode: 'full_package',
+      downloadedFilePath: null, deltaSummary: null, error: null, progress: null });
+    this.downloadInFlight = null;
+    this.downloadAbort = null;
+    return this.downloadUpdate();
+  }
+
   public async downloadUpdate(): Promise<UpdateStateSnapshot> {
     if (this.downloadInFlight) return this.downloadInFlight;
     const release = this.state.availableRelease;
@@ -791,22 +873,8 @@ export class MeloUpdaterController {
 
       if (!downloadCompleted) {
         // Automatic seamless fallback from delta_patch -> full_package per AGENTS.md Section 3.1
-        if (this.state.updateMode === 'delta_patch') {
-          const fullFallback = pickFullArtifactForFlavor(release, this.opts.flavor, this.opts.arch ?? process.arch);
-          if (fullFallback && fullFallback.fileName !== artifact.fileName) {
-            this.setState({
-              status: 'available',
-              selectedArtifact: fullFallback,
-              updateMode: 'full_package',
-              deltaSummary: null,
-              error: null,
-              progress: null,
-            });
-            this.downloadInFlight = null;
-            this.downloadAbort = null;
-            return this.downloadUpdate();
-          }
-        }
+        const fallback = await this.fallbackToFull();
+        if (fallback) return fallback;
         return this.setState({
           status: 'error',
           error: lastError,
@@ -830,6 +898,8 @@ export class MeloUpdaterController {
       if (!verified.ok) {
         // Immediately destroy corrupt/tampered .part file!
         fs.rmSync(partPath, { force: true });
+        const fallback = await this.fallbackToFull();
+        if (fallback) return fallback;
         return this.setState({
           status: 'error',
           downloadedFilePath: null,
@@ -904,6 +974,9 @@ export class MeloUpdaterController {
     const verified = await verifyFileSha256(filePath, artifact.sha256);
     if (!verified.ok) {
       fs.rmSync(filePath, { force: true });
+      const fallback = await this.fallbackToFull();
+      if (fallback) return fallback.status === 'ready_to_install' ? this.installAndRestart()
+        : { started: false, mode: flavor, message: fallback.error || '全量更新已取消' };
       this.setState({
         status: 'error',
         downloadedFilePath: null,
@@ -917,6 +990,29 @@ export class MeloUpdaterController {
     }
 
     const cfg = await this.opts.getSettings();
+    // Pre-write disk space gate on Windows BEFORE backup/staging/extraction so low disk aborts cleanly
+    if (flavor === 'nsis' || flavor === 'portable_zip' || flavor === 'portable_exe') {
+      const targetCheckDir = path.dirname(
+        flavor === 'portable_exe' ? this.opts.portableExecutableFile || this.opts.execPath : this.opts.execPath
+      );
+      fs.mkdirSync(this.recoveryDir, { recursive: true, mode: 0o700 });
+      for (const checkPath of [targetCheckDir, this.recoveryDir]) {
+        const disk = checkFreeDiskSpace(checkPath, MIN_UPDATE_FREE_DISK_BYTES);
+        if (!disk.ok) {
+          const availMb = disk.availableBytes !== null ? Math.round(disk.availableBytes / (1024 * 1024)) : 0;
+          const message = `目标磁盘剩余空间不足（约 ${availMb} MB，至少需要 800 MB 可用空间），已中止安装并保留原版本。`;
+          this.setState({ status: 'ready_to_install', error: message });
+          return { started: false, mode: flavor, message };
+        }
+      }
+    }
+    try {
+      await this.opts.ensureBackup?.();
+    } catch (error) {
+      const message = '备份验证失败，已暂停升级并保留原版本。' + String(error);
+      this.setState({status: 'ready_to_install', error: message});
+      return {started: false, mode: flavor, message};
+    }
     const oldVer = this.opts.currentVersion;
     this.setState({ status: 'installing', error: null });
 
@@ -1023,15 +1119,20 @@ export class MeloUpdaterController {
       // Fast-path: File-level delta patch (ONLY replaces changed files & prunes obsolete hashed assets;
       // untouched Electron runtime & user files remain completely untouched!)
       const appPatch = this.state.availableRelease?.artifacts.app_patch;
+      const targetVersion = this.state.availableRelease?.version || '';
       if (this.state.updateMode === 'delta_patch' && appPatch && (flavor === 'nsis' || flavor === 'portable_zip')) {
         const targetDir = path.dirname(this.opts.execPath);
-        const tempRoot = path.join(os.tmpdir(), `meloharbor-patch-stage-${Date.now()}`);
+        fs.mkdirSync(this.recoveryDir, { recursive: true, mode: 0o700 });
+        const tempRoot = path.join(this.recoveryDir, `meloharbor-patch-stage-${Date.now()}`);
         const extractDir = path.join(tempRoot, 'extracted');
         const backupDir = path.join(tempRoot, 'backup');
 
         const extracted = await extractAndVerifyAppPatchZip(filePath, extractDir, appPatch);
         if (!extracted.ok || !extracted.rootDir) {
           getRawFs().rmSync(tempRoot, { recursive: true, force: true });
+          const fallback = await this.fallbackToFull();
+          if (fallback) return fallback.status === 'ready_to_install' ? this.installAndRestart()
+            : { started: false, mode: flavor, message: fallback.error || '全量更新已取消' };
           this.setState({ status: 'error', error: extracted.error || '差异补丁预解压校验失败' });
           return { started: false, mode: flavor, message: extracted.error || '差异补丁预解压校验失败' };
         }
@@ -1046,6 +1147,7 @@ export class MeloUpdaterController {
           changedFiles: plan.changedFiles,
           obsoleteFiles: plan.obsoleteFiles,
           oldVersion: oldVer,
+          targetVersion,
           cleanupTempDir: tempRoot,
         });
         await launchDetachedPowerShellScriptVerified(script, 'meloharbor-delta-patch');
@@ -1096,7 +1198,8 @@ export class MeloUpdaterController {
 
       // flavor === 'portable_zip'
       const targetDir = path.dirname(this.opts.execPath);
-      const extractTempDir = path.join(os.tmpdir(), `meloharbor-zip-stage-${Date.now()}`);
+      fs.mkdirSync(this.recoveryDir, { recursive: true, mode: 0o700 });
+      const extractTempDir = path.join(this.recoveryDir, `meloharbor-zip-stage-${Date.now()}`);
       const extracted = await extractAndVerifyPortableZip(filePath, extractTempDir);
       if (!extracted.ok || !extracted.rootDir) {
         getRawFs().rmSync(extractTempDir, { recursive: true, force: true });
@@ -1111,6 +1214,7 @@ export class MeloUpdaterController {
         exeName: extracted.exeName || path.basename(this.opts.execPath) || 'Aurune.exe',
         bakExePath: `${this.opts.execPath}.bak`,
         oldVersion: oldVer,
+        targetVersion,
         cleanupTempDir: extractTempDir,
       });
       await launchDetachedPowerShellScriptVerified(script, 'meloharbor-zip-swap');

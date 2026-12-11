@@ -745,6 +745,22 @@ export interface UpdateDownloadProgress {
   activeMirrorHost: string | null;
 }
 
+export interface PendingUpdateRecoveryInfo {
+  txId: string;
+  txDir: string;
+  mode: 'full_zip' | 'delta_patch' | 'unknown';
+  state: 'applying' | 'launching' | 'timeout_running' | 'failed_rollback' | 'interrupted';
+  targetDir: string;
+  oldVersion: string | null;
+  targetVersion: string | null;
+  createdAt: string | null;
+  failureReason: string | null;
+  journalEntryCount: number;
+  backupExists: boolean;
+  processStillRunning: boolean;
+  childPid: number | null;
+}
+
 export interface UpdateStateSnapshot {
   status: UpdateStatus;
   currentVersion: string;
@@ -765,6 +781,7 @@ export interface UpdateStateSnapshot {
   progress: UpdateDownloadProgress | null;
   error: string | null;
   updatedFromVersion: string | null;
+  pendingRecovery?: PendingUpdateRecoveryInfo | null;
 }
 
 export interface UserProfileSettings {
@@ -1208,14 +1225,32 @@ export interface AuruneModCompanionBridgeSpec {
   importCheckModule?: string;
   autoInstallDeps?: boolean;
   displayName?: string;
+  pythonVersionRange?: string;
+  dependencyLockSha256?: string;
+  allowExternalManualBridge?: boolean;
+}
+
+export type AuruneModTrustTier = 'declarative' | 'worker_sandbox' | 'native_companion';
+
+export interface ModNativeCompanionApproval {
+  approved: boolean;
+  contentSha256: string;
+  approvedAt: string;
+}
+
+export interface ModImportOptions {
+  approvalTicket?: string;
+  approveNativeCompanion?: boolean;
 }
 
 export interface ModCompanionBridgeStatus {
   modId: string;
   displayName: string;
-  state: 'idle' | 'installing' | 'starting' | 'running' | 'stopped' | 'error';
+  state: 'idle' | 'installing' | 'starting' | 'running' | 'external' | 'stopped' | 'error';
   port: number;
   pid?: number | null;
+  instanceId?: string;
+  managed?: boolean;
   message: string;
   updatedAt: number;
 }
@@ -1271,6 +1306,10 @@ export interface MeloModItem {
   validationError?: string | null;
   runtimeFormat?: 'json_v1' | 'json_v2' | 'archive_v2';
   hasScript?: boolean;
+  trustTier?: AuruneModTrustTier;
+  packageSha256?: string;
+  companionContentSha256?: string | null;
+  nativeCompanionApproval?: ModNativeCompanionApproval | null;
   grantedPermissions?: AuruneModPermission[];
   secretKeysSet?: string[];
   runtimeState?: 'idle' | 'running' | 'error' | 'disabled';
@@ -1284,6 +1323,10 @@ export interface ModInspectResult {
   manifest?: MeloModManifest;
   runtimeFormat?: 'json_v1' | 'json_v2' | 'archive_v2';
   hasScript?: boolean;
+  trustTier?: AuruneModTrustTier;
+  packageSha256?: string;
+  companionContentSha256?: string | null;
+  approvalTicket?: string;
   permissions?: AuruneModPermission[];
   networkDomains?: string[];
   categories?: AuruneModCategory[];
@@ -1620,6 +1663,12 @@ export interface LyricLine {
   bgText?: string;
 }
 
+export type VerbatimTimingSource =
+  | 'native_platform'
+  | 'cross_source_verbatim'
+  | 'acoustic_estimated'
+  | 'uniform_fallback';
+
 export interface ParsedLyrics {
   format: 'lrc' | 'yrc' | 'krc' | 'qrc' | 'ttml' | 'vtt' | 'plain';
   offsetMs: number;
@@ -1627,6 +1676,10 @@ export interface ParsedLyrics {
   credits?: string[];
   hasChorus?: boolean;
   sourceLabel?: string;
+  /** Explicit provenance of word-level timestamps so native verbatim data is never silently conflated with acoustic estimates */
+  verbatimSource?: VerbatimTimingSource;
+  /** Optional 0..1 confidence score for estimated acoustic alignments */
+  alignmentConfidence?: number;
   raw?: string;
 }
 

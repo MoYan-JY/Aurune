@@ -385,10 +385,14 @@ export function alignLyricsToVocalEnvelope(
   const offsetMs = Number.isFinite(lyrics.offsetMs) ? lyrics.offsetMs : 0;
   const globalShiftMs = estimateGlobalLrcOffsetCorrectionMs(lyrics.lines, offsetMs, envelope);
 
+  let eligibleLines = 0;
+  let alignedCount = 0;
+
   const alignedLines: LyricLine[] = lyrics.lines.map((line, lineIdx) => {
     if (hasVerbatimWordTimings(line)) return line;
     const chars = Array.from(line.text || '');
     if (chars.length === 0) return line;
+    eligibleLines += 1;
 
     const prevLineEnd = lineIdx > 0 ? lyrics.lines[lineIdx - 1].endMs : 0;
     const nextLineStart = lineIdx + 1 < lyrics.lines.length ? lyrics.lines[lineIdx + 1].startMs : line.endMs;
@@ -650,15 +654,30 @@ export function alignLyricsToVocalEnvelope(
       });
     }
 
+    alignedCount += 1;
     return {
       ...line,
       words,
     };
   });
 
+  const alreadyNative =
+    lyrics.verbatimSource === 'native_platform' ||
+    lyrics.verbatimSource === 'cross_source_verbatim';
+  const confidence =
+    eligibleLines > 0
+      ? Math.round(Math.min(1, Math.max(0, alignedCount / eligibleLines)) * 100) / 100
+      : lyrics.alignmentConfidence ?? 0;
+
   return {
     ...lyrics,
     lines: alignedLines,
+    verbatimSource: alreadyNative
+      ? lyrics.verbatimSource
+      : alignedCount > 0
+        ? 'acoustic_estimated'
+        : lyrics.verbatimSource ?? 'uniform_fallback',
+    alignmentConfidence: alreadyNative ? lyrics.alignmentConfidence ?? 1 : confidence,
   };
 }
 

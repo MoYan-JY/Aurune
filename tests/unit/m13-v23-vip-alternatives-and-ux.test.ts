@@ -70,9 +70,10 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune Version Bump', () => {
-  it('exposes Aurune Beta v3.3.0 / 3.3.0-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v3.2.0', () => {
-    expect(APP_VERSION).toBe('Beta v3.3.0');
-    expect(APP_SEMVER).toBe('3.3.0-beta.0');
+  it('exposes Aurune Beta v3.3.2 / 3.3.2-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v3.3.0', () => {
+    expect(APP_VERSION).toBe('Beta v3.3.2');
+    expect(APP_SEMVER).toBe('3.3.2-beta.0');
+    expect(compareSemVer('3.3.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.2.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.1.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('2.2.0-beta.0', APP_SEMVER)).toBe(-1);

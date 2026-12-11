@@ -24,13 +24,8 @@ function parseArgs(argv) {
   const opts = {
     releaseDir: path.join(rootDir, 'release'),
     outDir: path.join(rootDir, 'release'),
-    baseUrls: [
-      'https://dl.moyan-aurune.workers.dev/latest',
-      'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download',
-      'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download',
-      'https://github.com/MoYan-JY/Aurune/releases/latest/download',
-    ],
-    releaseNotesUrl: 'https://github.com/MoYan-JY/Aurune/releases/latest',
+    baseUrls: [],
+    releaseNotesUrl: '',
     highlights: [],
     forceUpdate: false,
     omitAppPatch: false,
@@ -90,6 +85,12 @@ async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
   const version = (opts.version || rootPkg.version || '2.4.0-beta.0').trim();
+  const tag = 'win-v' + version.split('-')[0];
+  if (!opts.baseUrls.length) opts.baseUrls = [
+    'https://dl.moyan-aurune.workers.dev/download/' + tag,
+    'https://github.com/MoYan-JY/Aurune/releases/download/' + tag,
+  ];
+  opts.releaseNotesUrl ||= 'https://github.com/MoYan-JY/Aurune/releases/tag/' + tag;
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${version.split('-')[0]}` : `v${version}`);
   const channelArg = (opts.channel || 'stable').toLowerCase();
@@ -114,14 +115,14 @@ async function main() {
 
   // Prefer artifacts matching current version tag if present, else newest matching in releaseDir
   const verCore = version.split('-')[0];
-  const pickArtifact = (rePrimary, reFallback) =>
-    findLatestMatching(opts.releaseDir, (n) => rePrimary.test(n) && n.includes(verCore)) ||
-    findLatestMatching(opts.releaseDir, (n) => reFallback.test(n));
+  const pickArtifact = (rePrimary) =>
+    findLatestMatching(opts.releaseDir, (n) => rePrimary.test(n) &&
+      (n.includes('-v' + verCore + '-') || n.endsWith('-v' + verCore + '.exe') || n.endsWith('-v' + verCore + '.zip')));
 
-  const nsis = pickArtifact(/^(?:Aurune|MeloHarbor)-Setup-.*\.exe$/i, /^(?:Aurune|MeloHarbor)-Setup-.*\.exe$/i);
-  const portableExe = pickArtifact(/^(?:Aurune|MeloHarbor)-.*-Portable\.exe$/i, /^(?:Aurune|MeloHarbor)-.*-Portable\.exe$/i);
-  const portableZip = pickArtifact(/^(?:Aurune|MeloHarbor)-.*-Windows-Portable\.zip$/i, /^(?:Aurune|MeloHarbor)-.*-Windows-Portable\.zip$/i);
-  const appPatchZip = pickArtifact(/^(?:Aurune|MeloHarbor)-AppPatch-.*\.zip$/i, /^(?:Aurune|MeloHarbor)-AppPatch-.*\.zip$/i);
+  const nsis = pickArtifact(/^(?:Aurune|MeloHarbor)-Setup-.*\.exe$/i);
+  const portableExe = pickArtifact(/^(?:Aurune|MeloHarbor)-.*-Portable\.exe$/i);
+  const portableZip = pickArtifact(/^(?:Aurune|MeloHarbor)-.*-Windows-Portable\.zip$/i);
+  const appPatchZip = pickArtifact(/^(?:Aurune|MeloHarbor)-AppPatch-.*\.zip$/i);
 
   const artifacts = {};
   for (const [kind, item] of [
@@ -186,7 +187,7 @@ async function main() {
       ? opts.highlights
       : [
           '全新品牌正式升级为 Aurune，并启用全新黑胶微纹星轨品牌 Logo 与视觉识别',
-          '老版本（Beta v2.3.x）一键无缝升级，100% 保留本地曲库、歌单、多平台登录态与全部设置',
+          '请保留原安装目录和用户资料，升级前先备份本地曲库与歌单',
           '内置自研在线更新引擎（Ed25519 数字签名 + SHA-256 校验 + HTTP 206 断点续传）',
         ];
   if (!changelogMarkdown) {
@@ -205,15 +206,8 @@ async function main() {
     artifacts,
   };
 
-  const channels = {};
-  if (channelArg === 'both') {
-    channels.stable = channelRelease;
-    channels.beta = channelRelease;
-  } else if (channelArg === 'beta') {
-    channels.beta = channelRelease;
-  } else {
-    channels.stable = channelRelease;
-  }
+  if (channelArg !== 'stable') throw new Error('Only stable is supported');
+  const channels = { stable: channelRelease };
 
   const manifest = {
     schemaVersion: 1,

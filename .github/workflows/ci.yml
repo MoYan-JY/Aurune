@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: GPL-3.0-only
+# Copyright (C) 2026 MoYan
+# Continuous Integration Quality Gate (A22)
+
+name: Aurune CI
+
+on:
+  pull_request:
+    branches: ["main"]
+  push:
+    branches: ["main"]
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+      - "release/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "aurune-ci-${{ github.ref }}"
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Build, Typecheck & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.9
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: "pnpm"
+
+      - name: Setup Python 3.12 (for real companion bridge tests)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies (skip Electron binary download)
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: pnpm install --frozen-lockfile --ignore-scripts
+
+      - name: Build workspace packages
+        run: pnpm build:packages
+
+      - name: Typecheck entire monorepo
+        run: pnpm typecheck
+
+      - name: Run full Vitest suite
+        run: pnpm test
+
+      - name: Build Web Edition & verify PWA metadata
+        run: |
+          pnpm build:web
+          node -e '
+            const fs = require("node:fs");
+            const sw = fs.readFileSync("dist-web/sw.js", "utf8");
+            if (sw.includes("__AURUNE_SW_BUILD_ID__")) throw new Error("Unreplaced SW build token");
+            const meta = JSON.parse(fs.readFileSync("dist-web/version.json", "utf8"));
+            if (!meta.version || !meta.swCacheName) throw new Error("Missing version.json metadata");
+            console.log("CI Web Edition check OK:", meta);
+          '

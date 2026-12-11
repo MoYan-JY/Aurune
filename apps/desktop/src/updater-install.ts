@@ -127,11 +127,11 @@ export function escapePosixSingleQuoted(value: string): string {
  * 2. Waits for ALL sibling Electron child processes (GPU, Renderer, Network, Utility, core-service)
  *    running under `$watchDir` (or matching `$watchExe`, such as Portable.exe's outer NSIS stub)
  *    to exit and release NTFS file handles before any NSIS upgrade or file swap begins.
- * 3. Force-terminates hung child processes only after a generous grace period so upgrades never deadlock.
+ * 3. Stop the upgrade if locks remain. Never terminate unrelated apps in the same folder.
  */
 function buildWaitAppDirIdlePs(opts?: { maxWaitSteps?: number; forceAfterStep?: number }): string[] {
   const maxSteps = opts?.maxWaitSteps ?? 45;
-  const forceAfter = opts?.forceAfterStep ?? 15;
+
   return [
     'function Wait-AppDirIdle([int]$pidToWait, [string]$watchDir, [string]$watchExe) {',
     '  for ($i = 0; $i -lt 75; $i++) {',
@@ -158,11 +158,7 @@ function buildWaitAppDirIdlePs(opts?: { maxWaitSteps?: number; forceAfterStep?: 
     '      break',
     '    }',
     '    if ($lingering.Count -eq 0) { break }',
-    `    if ($w -ge ${forceAfter}) {`,
-    '      foreach ($lp in $lingering) {',
-    '        Stop-Process -Id $lp.ProcessId -Force -ErrorAction SilentlyContinue',
-    '      }',
-    '    }',
+    `    if ($w -eq ${maxSteps - 1}) { throw "Aurune is still in use. Files left intact." }`,
     '    Start-Sleep -Milliseconds 200',
     '  }',
     '  Start-Sleep -Milliseconds 350',
@@ -241,6 +237,134 @@ export function buildPortableExeSwapScript(opts: PortableExeSwapOptions): string
   ].join('\r\n');
 }
 
+function transactionalSwap(
+  reason: 'zip_swap_failed' | 'delta_patch_failed',
+  mode: 'full_zip' | 'delta_patch',
+  readyTimeoutSteps = 480
+): string {
+  // Only touch managed paths. Stage on the same volume, retain durable tx-meta.json + restore.jsonl
+  // with pre-modification SHA-256 hashes until 3-factor health confirmation writes renderer.ready.
+  const safeSteps = Math.max(1, Math.min(2400, Math.floor(readyTimeoutSteps)));
+  return String.raw`
+function Write-Utf8NoBom([string]$p,[string]$text) {
+ [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($p)) | Out-Null
+ $tmp = $p + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+ try {
+  [IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding($false)))
+  if ([IO.File]::Exists($p)) { [IO.File]::Replace($tmp,$p,[System.Management.Automation.Language.NullString]::Value,$true) }
+  else { [IO.File]::Move($tmp,$p) }
+ } finally { if ([IO.File]::Exists($tmp)) { [IO.File]::Delete($tmp) } }
+}
+function Invoke-Retry([scriptblock]$op) {
+ for ($r=0; $r -lt 20; $r++) {
+  try { & $op; return } catch { if ($r -eq 19) { throw }; Start-Sleep -Milliseconds 250 }
+ }
+}
+function Publish-File([string]$from,[string]$to) {
+ $stage = $to + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+ try {
+  [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
+  Invoke-Retry { [IO.File]::Copy($from,$stage,$true) }
+  if ((Get-FileHash -LiteralPath $from).Hash -ne (Get-FileHash -LiteralPath $stage).Hash) { throw 'Staged hash mismatch' }
+  if ([IO.File]::Exists($to)) { Invoke-Retry { [IO.File]::Replace($stage,$to,[System.Management.Automation.Language.NullString]::Value,$true) } }
+  else { Invoke-Retry { [IO.File]::Move($stage,$to) } }
+ } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }
+}
+$backedUp = New-Object System.Collections.Generic.List[string]
+$createdNew = New-Object System.Collections.Generic.List[string]
+$journal = Join-Path $tempDir 'restore.jsonl'
+$ready = Join-Path $tempDir 'renderer.ready'
+$metaPath = Join-Path $tempDir 'tx-meta.json'
+$txCreatedAt = (Get-Date).ToUniversalTime().ToString('o')
+$child = $null
+function Save-TxMeta([string]$state, $childPidVal) {
+ $obj = [ordered]@{
+  schemaVersion = 1
+  txId = [IO.Path]::GetFileName($tempDir)
+  mode = 'TX_MODE'
+  targetDir = $targetDir
+  backupDir = $backupDir
+  exePath = $exePath
+  oldVersion = $oldVer
+  targetVersion = $targetVer
+  createdAt = $txCreatedAt
+  updatedAt = (Get-Date).ToUniversalTime().ToString('o')
+  state = $state
+  childPid = $childPidVal
+ }
+ Write-Utf8NoBom $metaPath ($obj | ConvertTo-Json -Compress)
+}
+[IO.Directory]::CreateDirectory($backupDir) | Out-Null
+Save-TxMeta 'applying' $null
+try {
+ foreach ($rel in @($changedFiles) + @($obsoleteFiles)) {
+  $dest = Join-Path $targetDir $rel
+  $bak = Join-Path $backupDir $rel
+  $src = Join-Path $srcDir $rel
+  $existed = [IO.File]::Exists($dest)
+  $backupSha = $null
+  if ($existed) {
+    $destHash = (Get-FileHash -LiteralPath $dest).Hash
+    if (($changedFiles -contains $rel) -and ($destHash -eq (Get-FileHash -LiteralPath $src).Hash)) { continue }
+    Publish-File $dest $bak
+    $backupSha = $destHash
+    $backedUp.Add($rel)
+  } elseif ($changedFiles -contains $rel) { $createdNew.Add($rel) } else { continue }
+  $rec = ([ordered]@{path=$rel;existed=$existed;root=$targetDir;backupSha256=$backupSha} | ConvertTo-Json -Compress)
+  [IO.File]::AppendAllText($journal, $rec + [char]10, (New-Object System.Text.UTF8Encoding($false)))
+  if ($changedFiles -contains $rel) { Publish-File $src $dest }
+  else { Invoke-Retry { [IO.File]::Delete($dest) } }
+ }
+ Save-TxMeta 'launching' $null
+ $env:AURUNE_SWAP_READY=$ready
+ $child = Start-Process -FilePath $exePath -ArgumentList @("--updated-from=$oldVer") -PassThru
+ Remove-Item Env:AURUNE_SWAP_READY -ErrorAction SilentlyContinue
+ $launchedPid = $null
+ if ($child -and $child.PSObject.Properties['Id']) { $launchedPid = [int]$child.Id }
+ Save-TxMeta 'launching' $launchedPid
+ for ($n=0; $n -lt READY_STEPS; $n++) {
+   if ($child.HasExited) { throw 'Startup failed' }
+   if ([IO.File]::Exists($ready)) { break }
+   Start-Sleep -Milliseconds 250
+ }
+ if (![IO.File]::Exists($ready)) { throw 'Startup unconfirmed' }
+ Save-TxMeta 'committed' $launchedPid
+} catch {
+ $errMsg = $_.Exception.Message
+ try { Write-Utf8NoBom (Join-Path $tempDir 'failure.txt') $errMsg } catch {}
+ $runningPid = $null
+ if ($child -and $child.PSObject.Properties['Id']) { $runningPid = [int]$child.Id }
+ if ($child -and !$child.HasExited) {
+  try { Save-TxMeta 'timeout_running' $runningPid } catch {}
+  exit 2
+ }
+ $failed=$false
+ $createdNew.Reverse()
+ foreach ($rel in $createdNew) {
+  $dest = Join-Path $targetDir $rel
+  try { if ([IO.File]::Exists($dest)) { Invoke-Retry { [IO.File]::Delete($dest) } } } catch { $failed=$true }
+ }
+ $backedUp.Reverse()
+ foreach ($rel in $backedUp) {
+  try { Publish-File (Join-Path $backupDir $rel) (Join-Path $targetDir $rel) } catch { $failed=$true }
+ }
+ if ($failed) {
+  try { Save-TxMeta 'failed_rollback' $null } catch {}
+  exit 2
+ }
+ try { Save-TxMeta 'rolled_back' $null } catch {}
+ if ([IO.File]::Exists($exePath)) { Start-Process -FilePath $exePath -ArgumentList @("--update-failed=REASON") }
+ exit 1
+}
+Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue
+`
+    .replace('REASON', reason)
+    .replace('TX_MODE', mode)
+    .replace('READY_STEPS', String(safeSteps));
+}
 export interface PortableZipSwapOptions {
   oldPid: number;
   targetDir: string;
@@ -248,14 +372,16 @@ export interface PortableZipSwapOptions {
   exeName: string;
   bakExePath: string;
   oldVersion: string;
+  targetVersion?: string;
   cleanupTempDir: string;
+  readyTimeoutSteps?: number;
 }
 
 /**
  * Builds a hidden-window PowerShell swap script for green Portable ZIP installations:
  * - Waits for ALL Electron/core-service processes under targetDir to release locks before copying.
  * - Strictly copies ONLY files from verified extractedRootDir into targetDir (NEVER deletes user's sibling files or Media/ folder!).
- * - Backs up Aurune.exe to .bak and automatically restores + relaunches with --update-failed on failure.
+ * - Preserve every overwritten file until 3-factor startup acknowledgement.
  */
 export function buildPortableZipSwapScript(opts: PortableZipSwapOptions): string {
   if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
@@ -264,8 +390,8 @@ export function buildPortableZipSwapScript(opts: PortableZipSwapOptions): string
   const targetDirLit = escapePsSingleQuoted(opts.targetDir);
   const extractedLit = escapePsSingleQuoted(opts.extractedRootDir);
   const exeNameLit = escapePsSingleQuoted(opts.exeName);
-  const bakLit = escapePsSingleQuoted(opts.bakExePath);
   const oldVerLit = escapePsSingleQuoted(opts.oldVersion);
+  const targetVerLit = opts.targetVersion ? escapePsSingleQuoted(opts.targetVersion) : "''";
   const tempLit = escapePsSingleQuoted(opts.cleanupTempDir);
 
   return [
@@ -274,52 +400,17 @@ export function buildPortableZipSwapScript(opts: PortableZipSwapOptions): string
     `$targetDir = ${targetDirLit}`,
     `$srcDir = ${extractedLit}`,
     `$exePath = Join-Path $targetDir ${exeNameLit}`,
-    `$bakExe = ${bakLit}`,
     `$oldVer = ${oldVerLit}`,
+    `$targetVer = ${targetVerLit}`,
     `$tempDir = ${tempLit}`,
     '',
     ...buildWaitAppDirIdlePs(),
     "Wait-AppDirIdle $oldPid $targetDir ''",
     '',
-    'function Copy-WithRetry([string]$from, [string]$to) {',
-    '  for ($r = 0; $r -lt 20; $r++) {',
-    '    try { Copy-Item -LiteralPath $from -Destination $to -Force; return } catch {',
-    '      if ($r -eq 19) { throw }',
-    '      Start-Sleep -Milliseconds 250',
-    '    }',
-    '  }',
-    '}',
-    '',
-    'try {',
-    '  if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }',
-    '  if (Test-Path -LiteralPath $exePath) { Copy-WithRetry $exePath $bakExe }',
-    '  Get-ChildItem -LiteralPath $srcDir -Recurse -File | ForEach-Object {',
-    '    $rel = $_.FullName.Substring($srcDir.Length).TrimStart("\\", "/")',
-    '    $dest = Join-Path $targetDir $rel',
-    '    $destParent = Split-Path -Path $dest -Parent',
-    '    if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }',
-    '    Copy-WithRetry $_.FullName $dest',
-    '  }',
-    '} catch {',
-    '  if (Test-Path -LiteralPath $bakExe) {',
-    '    Copy-Item -LiteralPath $bakExe -Destination $exePath -Force -ErrorAction SilentlyContinue',
-    '  }',
-    '  if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }',
-    '  if (Test-Path -LiteralPath $exePath) {',
-    '    Start-Process -FilePath $exePath -ArgumentList @("--update-failed=zip_swap_failed")',
-    '  }',
-    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-    '  exit 1',
-    '}',
-    '',
-    '$argList = @("--updated-from=$oldVer", "`"--cleanup-bak=$bakExe`"", "`"--cleanup-temp=$tempDir`"")',
-    'Start-Process -FilePath $exePath -ArgumentList $argList',
-    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
-    'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
-    'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-    '',
+    "$backupDir = Join-Path $tempDir 'backup'",
+    "$changedFiles = @(Get-ChildItem -LiteralPath $srcDir -Recurse -File | ForEach-Object { $_.FullName.Substring($srcDir.Length).TrimStart([char]92,[char]47) })",
+    "$obsoleteFiles = @()",
+    transactionalSwap('zip_swap_failed', 'full_zip', opts.readyTimeoutSteps),
   ].join('\r\n');
 }
 
@@ -631,7 +722,9 @@ export interface AppPatchSwapOptions {
   changedFiles: string[];
   obsoleteFiles: string[];
   oldVersion: string;
+  targetVersion?: string;
   cleanupTempDir: string;
+  readyTimeoutSteps?: number;
 }
 
 /**
@@ -639,7 +732,7 @@ export interface AppPatchSwapOptions {
  * - Waits up to 15s for oldPid to exit cleanly.
  * - ONLY replaces `changedFiles` and prunes `obsoleteFiles` (all untouched Electron/user files remain completely untouched!).
  * - Backs up every overwritten or pruned file into `backupDir`; if ANY copy/delete fails, atomically rolls back ALL changes.
- * - Relaunches MeloHarbor.exe with --updated-from=<oldVersion> --cleanup-temp=<cleanupTempDir>.
+ * - Relaunches Aurune.exe with --updated-from=<oldVersion> and waits for 3-factor renderer.ready confirmation.
  */
 export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
   if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
@@ -661,6 +754,7 @@ export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
     `$backupDir = ${escapePsSingleQuoted(opts.backupDir)}`,
     `$exePath = ${escapePsSingleQuoted(opts.exePath)}`,
     `$oldVer = ${escapePsSingleQuoted(opts.oldVersion)}`,
+    `$targetVer = ${opts.targetVersion ? escapePsSingleQuoted(opts.targetVersion) : "''"}`,
     `$tempDir = ${escapePsSingleQuoted(opts.cleanupTempDir)}`,
     `$changedFiles = ${changedLiteral}`,
     `$obsoleteFiles = ${obsoleteLiteral}`,
@@ -668,78 +762,103 @@ export function buildAppPatchSwapScript(opts: AppPatchSwapOptions): string {
     ...buildWaitAppDirIdlePs(),
     "Wait-AppDirIdle $oldPid $targetDir ''",
     '',
-    'function Copy-WithRetry([string]$from, [string]$to) {',
+    transactionalSwap('delta_patch_failed', 'delta_patch', opts.readyTimeoutSteps),
+  ].join('\r\n');
+}
+
+export interface PendingRecoveryScriptOptions {
+  oldPid: number;
+  txDir: string;
+  targetDir: string;
+  backupDir: string;
+  exePath: string;
+}
+
+/**
+ * Builds a detached PowerShell recovery script for safely restoring an incomplete swap transaction
+ * targeting the currently executing Windows installation directory:
+ * 1. Waits for `oldPid` and all child processes under `targetDir` to exit cleanly (never kills unrelated apps).
+ * 2. Replays `restore.jsonl` in reverse (deduplicated to earliest pre-transaction baseline, 100% repeatable).
+ * 3. Verifies backup and restored SHA-256 hashes before transitioning `tx-meta.json` to `state = 'recovered'`.
+ * 4. Relaunches the restored `exePath` cleanly.
+ */
+export function buildPendingRecoveryScript(opts: PendingRecoveryScriptOptions): string {
+  if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
+    throw new Error('Invalid oldPid');
+  }
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$oldPid = ${opts.oldPid}`,
+    `$txDir = ${escapePsSingleQuoted(opts.txDir)}`,
+    `$targetDir = ${escapePsSingleQuoted(opts.targetDir)}`,
+    `$backupDir = ${escapePsSingleQuoted(opts.backupDir)}`,
+    `$exePath = ${escapePsSingleQuoted(opts.exePath)}`,
+    '',
+    ...buildWaitAppDirIdlePs(),
+    "Wait-AppDirIdle $oldPid $targetDir ''",
+    '',
+    'function Invoke-Retry([scriptblock]$op) {',
     '  for ($r = 0; $r -lt 20; $r++) {',
-    '    try { Copy-Item -LiteralPath $from -Destination $to -Force; return } catch {',
-    '      if ($r -eq 19) { throw }',
-    '      Start-Sleep -Milliseconds 250',
-    '    }',
+    '    try { & $op; return } catch { if ($r -eq 19) { throw }; Start-Sleep -Milliseconds 250 }',
     '  }',
     '}',
-    'function Remove-WithRetry([string]$p) {',
-    '  for ($r = 0; $r -lt 20; $r++) {',
-    '    try { Remove-Item -LiteralPath $p -Force; return } catch {',
-    '      if ($r -eq 19) { throw }',
-    '      Start-Sleep -Milliseconds 250',
-    '    }',
+    'function Publish-File([string]$from, [string]$to) {',
+    "  $stage = $to + '.recover-' + [guid]::NewGuid().ToString('N') + '.tmp'",
+    '  try {',
+    '    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null',
+    '    Invoke-Retry { [IO.File]::Copy($from, $stage, $true) }',
+    "    if ((Get-FileHash -LiteralPath $from).Hash -ne (Get-FileHash -LiteralPath $stage).Hash) { throw 'Recovered hash mismatch' }",
+    '    if ([IO.File]::Exists($to)) { Invoke-Retry { [IO.File]::Replace($stage, $to, [System.Management.Automation.Language.NullString]::Value, $true) } }',
+    '    else { Invoke-Retry { [IO.File]::Move($stage, $to) } }',
+    '  } finally { if ([IO.File]::Exists($stage)) { [IO.File]::Delete($stage) } }',
+    '}',
+    "$journalPath = Join-Path $txDir 'restore.jsonl'",
+    "$metaPath = Join-Path $txDir 'tx-meta.json'",
+    '$seen = @{}',
+    '$entries = New-Object System.Collections.Generic.List[object]',
+    'if (Test-Path -LiteralPath $journalPath) {',
+    '  foreach ($line in (Get-Content -LiteralPath $journalPath -Encoding UTF8)) {',
+    '    $t = $line.Trim(); if (-not $t) { continue }',
+    '    try { $o = $t | ConvertFrom-Json } catch { continue }',
+    '    if (-not $o.path) { continue }',
+    "    $norm = ([string]$o.path).Replace('/', '\\').TrimStart('\\')",
+    "    if ($norm.Contains('..') -or [IO.Path]::IsPathRooted($norm)) { continue }",
+    '    $k = $norm.ToLowerInvariant()',
+    '    if (-not $seen.ContainsKey($k)) { $seen[$k] = $true; $entries.Add([PSCustomObject]@{ rel = $norm; existed = [bool]$o.existed; sha = $o.backupSha256 }) }',
     '  }',
     '}',
-    '',
-    '$backedUp = New-Object System.Collections.Generic.List[string]',
-    '$createdNew = New-Object System.Collections.Generic.List[string]',
-    '',
-    'try {',
-    '  if (-not (Test-Path -LiteralPath $backupDir)) { New-Item -ItemType Directory -Path $backupDir -Force | Out-Null }',
-    '  foreach ($rel in $changedFiles) {',
-    '    $src = Join-Path $srcDir $rel',
-    '    $dest = Join-Path $targetDir $rel',
-    '    $bak = Join-Path $backupDir $rel',
-    '    $destParent = Split-Path -Path $dest -Parent',
-    '    if (-not (Test-Path -LiteralPath $destParent)) { New-Item -ItemType Directory -Path $destParent -Force | Out-Null }',
-    '    if (Test-Path -LiteralPath $dest) {',
-    '      $bakParent = Split-Path -Path $bak -Parent',
-    '      if (-not (Test-Path -LiteralPath $bakParent)) { New-Item -ItemType Directory -Path $bakParent -Force | Out-Null }',
-    '      Copy-WithRetry $dest $bak',
-    '      $backedUp.Add($rel)',
+    '$failed = $false',
+    'for ($i = $entries.Count - 1; $i -ge 0; $i--) {',
+    '  $e = $entries[$i]',
+    '  $dest = Join-Path $targetDir $e.rel',
+    '  try {',
+    '    if (-not $e.existed) {',
+    '      if ([IO.File]::Exists($dest)) { Invoke-Retry { [IO.File]::Delete($dest) } }',
     '    } else {',
-    '      $createdNew.Add($rel)',
+    '      $bak = Join-Path $backupDir $e.rel',
+    "      if (-not [IO.File]::Exists($bak)) { throw ('Missing backup ' + $e.rel) }",
+    '      $bakHash = (Get-FileHash -LiteralPath $bak).Hash',
+    "      if ($e.sha -and ($bakHash -ne ([string]$e.sha).ToUpperInvariant())) { throw ('Backup SHA mismatch ' + $e.rel) }",
+    '      if (-not ([IO.File]::Exists($dest) -and ((Get-FileHash -LiteralPath $dest).Hash -eq $bakHash))) {',
+    '        Publish-File $bak $dest',
+    '      }',
+    "      if ((Get-FileHash -LiteralPath $dest).Hash -ne $bakHash) { throw ('Verify failed ' + $e.rel) }",
     '    }',
-    '    Copy-WithRetry $src $dest',
-    '  }',
-    '  foreach ($rel in $obsoleteFiles) {',
-    '    $dest = Join-Path $targetDir $rel',
-    '    $bak = Join-Path $backupDir $rel',
-    '    if (Test-Path -LiteralPath $dest) {',
-    '      $bakParent = Split-Path -Path $bak -Parent',
-    '      if (-not (Test-Path -LiteralPath $bakParent)) { New-Item -ItemType Directory -Path $bakParent -Force | Out-Null }',
-    '      Copy-WithRetry $dest $bak',
-    '      $backedUp.Add($rel)',
-    '      Remove-WithRetry $dest',
-    '    }',
-    '  }',
-    '} catch {',
-    '  foreach ($rel in $createdNew) {',
-    '    $dest = Join-Path $targetDir $rel',
-    '    if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue }',
-    '  }',
-    '  foreach ($rel in $backedUp) {',
-    '    $dest = Join-Path $targetDir $rel',
-    '    $bak = Join-Path $backupDir $rel',
-    '    if (Test-Path -LiteralPath $bak) { Copy-Item -LiteralPath $bak -Destination $dest -Force -ErrorAction SilentlyContinue }',
-    '  }',
-    '  if (Test-Path -LiteralPath $tempDir) { Remove-Item -LiteralPath $tempDir -Recurse -Force -ErrorAction SilentlyContinue }',
-    '  if (Test-Path -LiteralPath $exePath) { Start-Process -FilePath $exePath -ArgumentList @("--update-failed=delta_patch_failed") }',
-    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
-    '  Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
-    '  exit 1',
+    '  } catch { $failed = $true }',
     '}',
-    '',
-    '$argList = @("--updated-from=$oldVer", "`"--cleanup-temp=$tempDir`"")',
-    'Start-Process -FilePath $exePath -ArgumentList $argList',
+    'if ((-not $failed) -and [IO.File]::Exists($metaPath)) {',
+    '  try {',
+    '    $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json',
+    "    $meta.state = 'recovered'",
+    "    $meta | Add-Member -NotePropertyName 'recoveredAt' -NotePropertyValue ((Get-Date).ToUniversalTime().ToString('o')) -Force",
+    '    [IO.File]::WriteAllText($metaPath, ($meta | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))',
+    '  } catch {}',
+    '}',
+    'if ([IO.File]::Exists($exePath)) { Start-Process -FilePath $exePath }',
     'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).started" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath "$($MyInvocation.MyCommand.Path).vbs" -Force -ErrorAction SilentlyContinue',
     'Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue',
+    'if ($failed) { exit 2 }',
     '',
   ].join('\r\n');
 }

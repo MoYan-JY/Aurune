@@ -2,7 +2,40 @@
 
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { execSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
+
+function readRootPkgVersion(): string {
+  try {
+    const pkgPath = path.resolve(__dirname, '../../package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: string };
+    return String(pkg.version || '0.0.0').trim() || '0.0.0';
+  } catch {
+    return '0.0.0';
+  }
+}
+
+function readGitCommitSha(): { fullSha: string; shortSha: string } {
+  const envSha = String(process.env.GITHUB_SHA || '').trim();
+  if (/^[a-f0-9]{7,40}$/i.test(envSha)) {
+    return { fullSha: envSha.toLowerCase(), shortSha: envSha.slice(0, 8).toLowerCase() };
+  }
+  try {
+    const full = execSync('git rev-parse HEAD', {
+      cwd: path.resolve(__dirname, '../..'),
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+      .toString('utf8')
+      .trim();
+    if (/^[a-f0-9]{7,40}$/i.test(full)) {
+      return { fullSha: full.toLowerCase(), shortSha: full.slice(0, 8).toLowerCase() };
+    }
+  } catch {
+    // non-git build fallback
+  }
+  return { fullSha: 'local', shortSha: 'local' };
+}
 
 function injectWebPwaLinks(): Plugin {
   const pwaHeadLinks = [
@@ -19,8 +52,52 @@ function injectWebPwaLinks(): Plugin {
   };
 }
 
+/**
+ * Stamps build-unique SW cache versioning (A16) and emits `dist-web/version.json`
+ * for automated GitHub Pages deployment verification (A09).
+ */
+function stampWebReleaseMetadata(outDir: string): Plugin {
+  return {
+    name: 'aurune-web-release-metadata',
+    closeBundle() {
+      const version = readRootPkgVersion();
+      const { fullSha, shortSha } = readGitCommitSha();
+      const buildId = `v${version}-${shortSha}`;
+      const swCacheName = `aurune-web-${buildId}`;
+
+      const swPath = path.join(outDir, 'sw.js');
+      if (fs.existsSync(swPath)) {
+        const rawSw = fs.readFileSync(swPath, 'utf8');
+        const nextSw = rawSw.replace(/__AURUNE_SW_BUILD_ID__/g, buildId);
+        fs.writeFileSync(swPath, nextSw, 'utf8');
+      }
+
+      const displayVersion = version.includes('-beta')
+        ? `Beta v${version.replace(/-beta\.\d+$/, '')}`
+        : `v${version}`;
+      const meta = {
+        app: 'Aurune Web Edition',
+        version,
+        displayVersion,
+        commitSha: fullSha,
+        shortSha,
+        buildId,
+        swCacheName,
+        builtAt: new Date().toISOString(),
+      };
+      fs.writeFileSync(
+        path.join(outDir, 'version.json'),
+        JSON.stringify(meta, null, 2) + '\n',
+        'utf8'
+      );
+    },
+  };
+}
+
+const webOutDir = path.resolve(__dirname, '../../dist-web');
+
 export default defineConfig({
-  plugins: [react(), injectWebPwaLinks()],
+  plugins: [react(), injectWebPwaLinks(), stampWebReleaseMetadata(webOutDir)],
   base: './',
   publicDir: 'public',
   resolve: {
@@ -29,7 +106,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: path.resolve(__dirname, '../../dist-web'),
+    outDir: webOutDir,
     emptyOutDir: true,
     target: 'es2022',
     sourcemap: false,

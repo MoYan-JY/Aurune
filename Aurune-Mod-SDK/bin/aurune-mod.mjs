@@ -338,14 +338,34 @@ async function render(ctx, clicks, track) {
     const bridgePy = `#!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 import argparse
+import hashlib
+import hmac
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path.startswith("/api/health"):
-            payload = json.dumps({"ok": True, "modId": os.environ.get("AURUNE_MOD_ID", "${id}")}).encode("utf-8")
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/health":
+            qs = parse_qs(parsed.query)
+            nonce = (self.headers.get("X-Aurune-Nonce") or (qs.get("aurune_nonce") or [""])[0] or "").strip()
+            token = os.environ.get("AURUNE_BRIDGE_TOKEN", "").strip()
+            mod_id = os.environ.get("AURUNE_MOD_ID", "${id}").strip() or "${id}"
+            instance_id = os.environ.get("AURUNE_INSTANCE_ID", "").strip()
+            handshake = (
+                hmac.new(token.encode("utf-8"), nonce.encode("utf-8"), hashlib.sha256).hexdigest()
+                if (token and nonce)
+                else ""
+            )
+            payload = json.dumps({
+                "ok": True,
+                "auruneBridgeProtocol": 2,
+                "modId": mod_id,
+                "instanceId": instance_id,
+                "handshake": handshake,
+            }).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(payload)))

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Aurune PWA Service Worker — Offline App Shell Cache + Hot-Update Notification
 
-const CACHE_NAME = 'aurune-web-v2.4.1-beta.0';
+const CACHE_NAME = 'aurune-web-__AURUNE_SW_BUILD_ID__';
 const APP_SHELL_URLS = [
   './',
   './index.html',
@@ -47,8 +47,14 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API gateway calls or byte-range media requests
-  if (url.pathname.includes('/api/') || req.headers.has('range')) return;
+  // Never cache API gateway calls, deployment version probes, or byte-range media requests
+  if (
+    url.pathname.includes('/api/') ||
+    url.pathname.endsWith('/version.json') ||
+    req.headers.has('range')
+  ) {
+    return;
+  }
 
   // Network-first for HTML navigations so new deployments propagate immediately
   if (req.mode === 'navigate' || req.destination === 'document') {

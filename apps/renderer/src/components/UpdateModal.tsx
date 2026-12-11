@@ -335,6 +335,76 @@ export const UpdateModal: React.FC = () => {
             </div>
           )}
 
+          {/* Pending Incomplete Update Transaction Recovery Card */}
+          {updaterState.pendingRecovery && (
+            <div
+              data-testid="update-pending-recovery-card"
+              style={{
+                padding: '14px 16px',
+                borderRadius: 14,
+                background: 'rgba(251, 191, 36, 0.1)',
+                border: '1px solid rgba(251, 191, 36, 0.42)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                fontSize: 12,
+                color: '#fef3c7',
+                lineHeight: 1.55,
+              }}
+            >
+              <div style={{ fontWeight: 600, fontSize: 13 }}>
+                检测到未完成的更新事务（{updaterState.pendingRecovery.state}）
+              </div>
+              <div>
+                上次更新（{updaterState.pendingRecovery.oldVersion || '旧版本'} →{' '}
+                {updaterState.pendingRecovery.targetVersion || '目标版本'}）未完成确认，已完整保留{' '}
+                {updaterState.pendingRecovery.journalEntryCount} 项文件恢复日志与备份，个人资料和媒体文件不受影响。
+                {updaterState.pendingRecovery.failureReason
+                  ? ` 原因：${updaterState.pendingRecovery.failureReason}`
+                  : ''}
+              </div>
+              {updaterState.pendingRecovery.processStillRunning && (
+                <div style={{ color: '#fca5a5' }}>
+                  当前目标目录仍有其他 Aurune 进程在运行，已禁止强制覆盖；请先退出相关进程再执行恢复。
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 }}>
+                <button
+                  data-testid="update-recover-pending-btn"
+                  className="mh-btn mh-btn-gold"
+                  style={{ fontSize: 12, padding: '6px 14px' }}
+                  disabled={updaterState.pendingRecovery.processStillRunning}
+                  onClick={async () => {
+                    const res = await window.meloharbor?.updaterRecoverPending?.(
+                      updaterState.pendingRecovery?.txId
+                    );
+                    if (res?.state) {
+                      usePlayerStore.setState({ updaterState: res.state });
+                    }
+                    if (res?.message) {
+                      usePlayerStore.getState().pushToast(res.message, res.ok ? 'success' : 'warn');
+                    }
+                  }}
+                >
+                  恢复上一版本并校验
+                </button>
+                <button
+                  data-testid="update-dismiss-pending-btn"
+                  className="mh-btn mh-btn-ghost"
+                  style={{ fontSize: 12 }}
+                  onClick={async () => {
+                    const next = await window.meloharbor?.updaterDismissPendingRecovery?.(
+                      updaterState.pendingRecovery?.txId
+                    );
+                    if (next) usePlayerStore.setState({ updaterState: next });
+                  }}
+                >
+                  忽略提示（保留备份）
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Error alert */}
           {status === 'error' && error && (
             <div

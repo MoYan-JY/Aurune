@@ -1,1 +1,1 @@
-pymusicdl>=2.0.0
+musicdl==2.14.2

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Builds a single self-contained HTML file (dist-single/aurune.html),
-// gzipped embedded payload (dist-single/aurune.html.gz), and SHA-256 manifest.
+// gzipped embedded payload (dist-single/aurune.html.gz), and Ed25519-ready schema v2 manifest.
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,10 +12,27 @@ const root = process.cwd();
 const outDir = path.join(root, 'dist-single');
 const tmpDir = path.join(outDir, '.tmp');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const version = pkg.version || '2.4.0-beta.0';
+const version = String(pkg.version || '3.3.2-beta.0').trim();
+const shortVer = version.split('-')[0];
+
+function getArg(name) {
+  const idx = process.argv.indexOf(name);
+  return idx >= 0 && idx + 1 < process.argv.length ? process.argv[idx + 1] : '';
+}
+
+function computeReleaseSeq() {
+  const override = Number(getArg('--release-seq') || process.env.AURUNE_LITE_RELEASE_SEQ || '');
+  if (Number.isInteger(override) && override > 0) return override;
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  return Number(
+    `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}`
+  );
+}
 
 console.log('[single-html] Building single-bundle renderer via vite.single.config.ts ...');
-execSync('pnpm --filter @meloharbor/renderer exec vite build --config vite.single.config.ts', {
+const pnpmCmd = process.platform === 'win32' ? 'pnpm.cmd' : 'pnpm';
+execSync(`${pnpmCmd} --filter @meloharbor/renderer exec vite build --config vite.single.config.ts`, {
   cwd: root,
   stdio: 'inherit',
 });
@@ -50,21 +67,39 @@ const gzBuf = zlib.gzipSync(htmlBuf, { level: 9 });
 const outGzPath = path.join(outDir, 'aurune.html.gz');
 fs.writeFileSync(outGzPath, gzBuf);
 
-const buildTag = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+const releaseSeq = computeReleaseSeq();
 const manifest = {
-  schemaVersion: 1,
-  version: `${version}+${buildTag}`,
-  displayVersion: `Beta v${version.split('-')[0]}`,
+  schemaVersion: 2,
+  product: 'aurune-lite',
+  channel: 'stable',
+  version,
+  displayVersion: version.includes('-beta') ? `Beta v${shortVer}` : `v${shortVer}`,
+  releaseSeq,
+  minShellVersion: '3.3.1-beta.0',
   pubDate: new Date().toISOString(),
   fileName: 'aurune.html',
   size: htmlBuf.length,
   sha256,
   url: 'https://aurune.pages.dev/lite/aurune.html',
 };
-fs.writeFileSync(path.join(outDir, 'aurune-lite-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+const manifestJson = JSON.stringify(manifest, null, 2) + '\n';
+const manifestPath = path.join(outDir, 'aurune-lite-manifest.json');
+fs.writeFileSync(manifestPath, manifestJson, 'utf8');
+
+// Optional offline Ed25519 manifest signing (A12) — NEVER reads/copies private keys into repo
+const privKeyArg = getArg('--private-key-file') || process.env.AURUNE_UPDATE_PRIVATE_KEY_FILE || '';
+const sigPath = path.join(outDir, 'aurune-lite-manifest.sig');
+if (privKeyArg && fs.existsSync(privKeyArg)) {
+  const privPem = fs.readFileSync(privKeyArg, 'utf8');
+  const sig = crypto.sign(null, Buffer.from(manifestJson, 'utf8'), privPem).toString('base64');
+  fs.writeFileSync(sigPath, sig + '\n', 'utf8');
+  console.log(`[single-html] Signed Ed25519 manifest -> ${sigPath}`);
+} else if (fs.existsSync(sigPath)) {
+  fs.unlinkSync(sigPath);
+}
 
 // Clean up intermediate folder
 fs.rmSync(tmpDir, { recursive: true, force: true });
 
 console.log(`[single-html] Built ${outHtmlPath} (${(htmlBuf.length / 1024 / 1024).toFixed(2)} MB)`);
-console.log(`[single-html] Gzipped payload: ${(gzBuf.length / 1024).toFixed(1)} KB | SHA-256: ${sha256}`);
+console.log(`[single-html] Gzipped payload: ${(gzBuf.length / 1024).toFixed(1)} KB | releaseSeq: ${releaseSeq} | SHA-256: ${sha256}`);

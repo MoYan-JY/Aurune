@@ -3,7 +3,7 @@
   "apiVersion": "2.1",
   "id": "musicdl-source-bridge",
   "name": "Musicdl 全网多平台音源桥接",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "author": "Aurune Community (Powered by CharlesPikachu/musicdl)",
   "description": "基于开源项目 CharlesPikachu/musicdl（纯 Python 多平台无损音源引擎）的本地回环音源 Mod v1.2.4。桌面端支持零污染隔离依赖、端口自愈、后台自动启停、磁盘持久化音轨缓存与直链过期/重启后透明重搜复活；喜欢与收藏自动同步至 Aurune「我喜欢的」「全部歌曲」与歌单，持久保留封面并明确标识 Musicdl 音源来源。",
   "homepage": "https://github.com/CharlesPikachu/musicdl",
@@ -26,9 +26,11 @@
     "script": "bridge/musicdl_bridge.py",
     "port": 28419,
     "healthPath": "/api/health",
-    "pipPackages": ["musicdl"],
+    "pipPackages": ["musicdl==2.14.2"],
     "importCheckModule": "musicdl",
     "autoInstallDeps": true,
+    "pythonVersionRange": ">=3.9,<3.14",
+    "allowExternalManualBridge": true,
     "displayName": "Musicdl 本地音源桥接服务"
   },
   "commands": [

@@ -6,12 +6,12 @@
 <br />
 
 [![Latest Release](https://img.shields.io/github/v/release/MoYan-JY/Aurune?include_prereleases&label=Latest%20Release&color=e6c37a&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.3.0-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.3.0-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.3.0-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
+[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.3.2-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.3.2-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.3.2-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
 [![Stages](https://img.shields.io/badge/Stages-61%20Presets%20%2B%2029%C3%978%20Mix-ec4899?style=flat-square)](#-二沉浸式电影舞台与-true-sync-逐字引擎)
 [![Mod SDK v2](https://img.shields.io/badge/Mod%20Framework-v2.1%20SDK-7c3aed?style=flat-square)](./Aurune-Mod-SDK/README.md)
-[![Unit Tests](https://img.shields.io/badge/Vitest-307%20Passed-10b981?style=flat-square)](#-七开发者工程指南架构本地开发与测试)
+[![Unit Tests](https://img.shields.io/badge/Vitest-328%20Passed-10b981?style=flat-square)](#-七开发者工程指南架构本地开发与测试)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
 
 <p align="center">
@@ -200,9 +200,9 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套�
 
 | 平台 | 当前版本 | 技术栈 | 专属原生能力 |
 | --- | --- | --- | --- |
-| **Windows 10/11 (x64)** | **`Beta v3.3.0`** | Electron 45 + React 19 + SQLite WAL + `koffi` FFI | 64-bit Worklet AAE-2.1、True-Sync 免 CORS 声学对齐、AuruneVocalNet-v2 AI 分轨、原生动态歌词桌面壁纸（全屏游戏自动归零 GPU）、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选 mpv WASAPI Hi-Fi、全 6 类 Mod 沙箱、文件级差异热更新 |
-| **Android (arm64-v8a)** | **`Beta v2.3.0`** | Capacitor 7 + Kotlin 原生插件 + 原生 C++ WebAudio | 原生 C++ 硬件加速声学链、True-Sync 逐字同步、61 套一体舞台 + 29×8 双层混搭、33 款歌词字体、横屏自动隐藏 UI 沉浸模式、竖屏防超屏自适应、系统媒体通知与悬浮歌词、隐私同意门禁、常量时间本地媒体流鉴权、`direct`（全 6 类 Mod + 增量 WebPatch）与 `store`（商店合规纯声明式 Mod）双渠道 |
-| **Web / PWA** | **`Beta v3.3.0`** | React 19 + IndexedDB + WebAudio + PWA | **[GitHub Pages 在线直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-2.1、61 套一体舞台 + 29×8 双层混搭与全 6 类 Mod 沙箱导入 |
+| **Windows 10/11 (x64)** | **`Beta v3.3.2`** | Electron 45 + React 19 + SQLite WAL + `koffi` FFI | 64-bit Worklet AAE-2.1、True-Sync 免 CORS 声学对齐、AuruneVocalNet-v2 AI 分轨、原生动态歌词桌面壁纸（全屏游戏自动归零 GPU）、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选 mpv WASAPI Hi-Fi、全 6 类 Mod 沙箱、文件级差异热更新 |
+| **Android (arm64-v8a)** | **`Beta v2.3.2`** | Capacitor 7 + Kotlin 原生插件 + 原生 C++ WebAudio | 原生 C++ 硬件加速声学链、True-Sync 逐字同步、61 套一体舞台 + 29×8 双层混搭、33 款歌词字体、横屏自动隐藏 UI 沉浸模式、竖屏防超屏自适应、系统媒体通知与悬浮歌词、隐私同意门禁、常量时间本地媒体流鉴权、`direct`（全 6 类 Mod + 增量 WebPatch）与 `store`（商店合规纯声明式 Mod）双渠道 |
+| **Web / PWA** | **`Beta v3.3.2`** | React 19 + IndexedDB + WebAudio + PWA | **[GitHub Pages 在线直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-2.1、61 套一体舞台 + 29×8 双层混搭与全 6 类 Mod 沙箱导入 |
 
 <table>
   <tr>
@@ -269,11 +269,12 @@ node bin/aurune-mod.mjs pack ./my-first-widget -o ./my-first-widget.aurunemod
 
 | 平台 | 分发形态 | 文件名 | 说明 |
 | --- | --- | --- | --- |
-| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.3.0.exe` | 126.78 MB · 白名单安全卸载，支持应用内文件级差异热更新（`app-patch`） |
-| **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.3.0-Windows-Portable.zip` | 158.38 MB · 解压即用，目录可写时支持应用内差异热更新 |
-| **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.3.0-Portable.exe` | 115.82 MB · 单文件随身携带，支持应用内全量原子升级 |
-| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.3.0-direct-arm64-v8a.apk` | 15.11 MB · 完整支持全 6 类沙箱 Mod 与应用内增量 WebPatch 热更新 |
-| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.3.0-store-arm64-v8a.apk` | 15.11 MB · 编译期剔除 APK 自安装权限，收敛为纯声明式 Mod |
+| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.3.2.exe` | 127.14 MB · 白名单安全卸载，支持应用内文件级差异热更新（`app-patch`） |
+| **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.3.2-Windows-Portable.zip` | 158.42 MB · 解压即用，目录可写时支持应用内差异热更新 |
+| **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.3.2-Portable.exe` | 115.61 MB · 单文件随身携带，支持应用内全量原子升级 |
+| **Windows x64** | **轻量单文件壳（Lite）** | `Aurune-Lite-Beta-v3.3.2.exe` | 1.42 MB · 固定 Origin 本地服务 + 真 RFC 8032 Ed25519 防降级签名热更 |
+| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.3.2-direct-arm64-v8a.apk` | 14.46 MB · 完整支持全 6 类沙箱 Mod 与应用内增量 WebPatch 热更新 |
+| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.3.2-store-arm64-v8a.apk` | 14.46 MB · 编译期剔除 APK 自安装权限，收敛为纯声明式 Mod |
 
 > **零信任更新保障**：所有平台的更新清单均须通过客户端内置 **Ed25519 公钥** 验签（正式打包态禁止环境变量覆写公钥），所有下载包执行全文件流式 **SHA-256** 校验，且严格遵循四端独立发版机制。
 
@@ -290,7 +291,7 @@ flowchart TB
     subgraph Apps["四端宿主应用 (apps/)"]
         Renderer["apps/renderer<br/>React 19 · Three.js · Liquid Glass 4.0<br/>True-Sync · 61+29 套舞台 · AAE-2.1 · ModUiRenderer"]
         Desktop["apps/desktop<br/>Electron 45 · koffi · Ed25519 Updater<br/>MeloModManager & 受控网络代理"]
-        Android["apps/android<br/>Capacitor 8 · Kotlin 原生插件<br/>C++ WebAudio · 隐私门禁 & 常量时间流服务"]
+        Android["apps/android<br/>Capacitor 7 · Kotlin 原生插件<br/>C++ WebAudio · 隐私门禁 & 常量时间流服务"]
         Core["apps/core-service<br/>SQLite WAL · 免 CORS 声学对齐 · Stage 网关"]
     end
 
@@ -319,7 +320,7 @@ flowchart TB
 ├── apps/
 │   ├── renderer/                  # 三端共用前端 UI、True-Sync、61+29 套舞台、AAE-2.1 声学引擎
 │   ├── desktop/                   # Electron 45 主进程、原生集成、安全更新与 Mod 存储/网络代理
-│   ├── android/                   # Capacitor 8 + Kotlin 原生插件（direct / store 双渠道）
+│   ├── android/                   # Capacitor 7 + Kotlin 原生插件（direct / store 双渠道）
 │   ├── core-service/              # 本地 SQLite WAL 服务、免 CORS 声学对齐与 Stage 网关
 │   └── web-server/                # 可选静态/伴生 Web 服务
 ├── packages/
@@ -329,7 +330,7 @@ flowchart TB
 │   ├── android-bridge/            # Android Capacitor 宿主桥接与原生插件适配
 │   ├── library/ · providers/ · audio-analysis/ · ai-dj/ · sync-protocol/
 ├── scripts/                       # 打包、Ed25519 签发、许可证聚合与 VocalNet 训练脚本
-├── tests/unit/                    # 39 套 Vitest 自动化测试（286 项断言，含逐字同步、舞台与安全红队门禁）
+├── tests/unit/                    # 43 套 Vitest 自动化测试（328 项断言，含逐字同步、舞台、升级连续性与安全红队门禁）
 └── tools/                         # PyTorch DDSP 声学训练套件 & Cloudflare 边缘镜像 Worker
 ```
 
@@ -344,7 +345,7 @@ pnpm install
 # 2. 全量构建（workspace 全量包 + core + desktop + renderer）
 pnpm build
 
-# 3. 类型检查 & 全量 39 套单元测试（286 用例：含 True-Sync 逐字门禁、舞台物理核、安全加固与 Mod v2 沙箱红队测试）
+# 3. 类型检查 & 全量 43 套单元测试（328 用例：含 True-Sync 逐字门禁、舞台物理核、升级连续性与 Mod v2 沙箱红队测试）
 pnpm typecheck
 pnpm test
 

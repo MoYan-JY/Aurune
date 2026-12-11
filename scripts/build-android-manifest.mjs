@@ -57,6 +57,9 @@ export function createAndroidWebPatchZip(options) {
     throw new Error(`Android web directory not found: ${webDir}`);
   }
   const excludedTopDirs = new Set(['lite', ...inheritStaticDirs.map((d) => String(d).toLowerCase())]);
+  // Web-hosting-only metadata files (Cloudflare Pages _headers/_redirects/_routes.json) are stripped by Android aapt2
+  // and must never be packaged into Android web-patch.zip.
+  const excludedTopFiles = new Set(['_headers', '_redirects', '_routes.json']);
   const tmpStage = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-android-webpatch-'));
   try {
     const filesManifest = {};
@@ -73,6 +76,7 @@ export function createAndroidWebPatchZip(options) {
           walk(abs, rel);
         } else if (entry.isFile()) {
           if (entry.name.toLowerCase().endsWith('.map')) continue; // Strictly strip source maps
+          if (!relPrefix && excludedTopFiles.has(entry.name.toLowerCase())) continue;
           const dest = path.join(tmpStage, rel);
           fs.mkdirSync(path.dirname(dest), { recursive: true });
           fs.copyFileSync(abs, dest);
@@ -111,15 +115,9 @@ export function createAndroidWebPatchZip(options) {
     if (fs.existsSync(outZipPath)) fs.unlinkSync(outZipPath);
 
     if (process.platform === 'win32') {
-      execFileSync(
-        'powershell.exe',
-        [
-          '-NoProfile',
-          '-Command',
-          `Compress-Archive -Path "${tmpStage}\\*" -DestinationPath "${outZipPath}" -CompressionLevel Optimal -Force`,
-        ],
-        { stdio: 'pipe' }
-      );
+      execFileSync('powershell.exe', ['-NoProfile', '-Command',
+        'Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::CreateFromDirectory($env:AURUNE_STAGE,$env:AURUNE_ARCHIVE)'],
+        { env: { ...process.env, AURUNE_STAGE: tmpStage, AURUNE_ARCHIVE: path.resolve(outZipPath) } });
     } else {
       execFileSync('zip', ['-r', '-9', outZipPath, '.'], { cwd: tmpStage, stdio: 'pipe' });
     }
@@ -151,7 +149,7 @@ export function buildAndSignAndroidManifest(options) {
     baseUrls = ['https://github.com/MoYan-JY/Aurune/releases/latest/download'],
     releaseNotesUrl = 'https://github.com/MoYan-JY/Aurune/releases/latest',
     storeUrls = {
-      githubRelease: releaseNotesUrl,
+      googlePlay: 'https://play.google.com/store/apps/details?id=com.meloharbor.aurune',
     },
     highlights = [],
     changelogMarkdown = '',
@@ -274,13 +272,8 @@ export function buildAndSignAndroidManifest(options) {
 
 function parseCliArgs(argv) {
   const opts = {
-    baseUrls: [
-      'https://dl.moyan-aurune.workers.dev/latest',
-      'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download',
-      'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download',
-      'https://github.com/MoYan-JY/Aurune/releases/latest/download',
-    ],
-    releaseNotesUrl: 'https://github.com/MoYan-JY/Aurune/releases/latest',
+    baseUrls: [],
+    releaseNotesUrl: '',
     highlights: [],
     forceUpdate: false,
     abi: 'arm64-v8a',
@@ -324,9 +317,15 @@ async function runCli() {
     ? JSON.parse(fs.readFileSync(androidPkgPath, 'utf8'))
     : { version: '1.2.0-beta.0' };
   const version = (opts.version || androidPkg.version || '1.2.0-beta.0').trim();
+  const tag = 'android-v' + version.split('-')[0];
+  if (!opts.baseUrls.length) opts.baseUrls = [
+    'https://dl.moyan-aurune.workers.dev/download/' + tag,
+    'https://github.com/MoYan-JY/Aurune/releases/download/' + tag,
+  ];
+  opts.releaseNotesUrl ||= 'https://github.com/MoYan-JY/Aurune/releases/tag/' + tag;
   const verCore = version.split('-')[0];
   const displayVersion = opts.displayVersion || (version.includes('-') ? `Beta v${verCore}` : `v${version}`);
-  const versionCode = opts.versionCode || 10200;
+  const versionCode = opts.versionCode || verCore.split('.').reduce((acc, n) => acc * 100 + Number(n), 0);
   const outDir = opts.outDir || (opts.apkPath ? path.dirname(opts.apkPath) : path.join(rootDir, 'release-android'));
 
   let privateKeyPem = '';
@@ -395,8 +394,7 @@ async function runCli() {
     baseUrls: opts.baseUrls,
     releaseNotesUrl: opts.releaseNotesUrl,
     storeUrls: {
-      ...(opts.googlePlayUrl ? { googlePlay: opts.googlePlayUrl } : {}),
-      githubRelease: opts.releaseNotesUrl,
+      googlePlay: opts.googlePlayUrl || 'https://play.google.com/store/apps/details?id=com.meloharbor.aurune',
     },
     highlights: opts.highlights,
     forceUpdate: opts.forceUpdate,

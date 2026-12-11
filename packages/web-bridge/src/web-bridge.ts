@@ -23,6 +23,7 @@ import type {
   MeloScenePack,
   MiniCapsuleState,
   ModBundlePayload,
+  ModImportOptions,
   ModInspectResult,
   ModNetFetchRequest,
   ModNetFetchResponse,
@@ -83,6 +84,7 @@ import {
   MOD_SECRET_MASK_SENTINEL,
   parseAuruneModArchive,
   patchMp4Duration,
+  resolveModTrustTier,
   validateAuruneModManifest,
 } from '@meloharbor/shared';
 import { autoParseLyrics, buildDedupeKey, decodeLyricBytes } from '@meloharbor/library/browser';
@@ -2204,6 +2206,7 @@ export class WebBridge implements MeloHarborBridge {
         manifest: check.manifest,
         runtimeFormat: 'archive_v2',
         hasScript: Boolean(scriptCode),
+        trustTier: resolveModTrustTier(check.manifest, Boolean(scriptCode)),
         permissions: check.manifest.permissions ?? [],
         networkDomains: check.manifest.networkDomains ?? [],
         categories: check.manifest.categories ?? [],
@@ -2229,6 +2232,7 @@ export class WebBridge implements MeloHarborBridge {
       manifest: check.manifest,
       runtimeFormat: check.manifest.schemaVersion === 2 ? 'json_v2' : 'json_v1',
       hasScript: Boolean(scriptCode),
+      trustTier: resolveModTrustTier(check.manifest, Boolean(scriptCode)),
       permissions: check.manifest.permissions ?? [],
       networkDomains: check.manifest.networkDomains ?? [],
       categories: check.manifest.categories ?? [],
@@ -2296,7 +2300,7 @@ export class WebBridge implements MeloHarborBridge {
     }
   }
 
-  public async meloModImport(filePath?: string) {
+  public async meloModImport(filePath?: string, _options?: ModImportOptions) {
     await this.ensureReady();
     try {
       let ref = filePath;
@@ -2361,6 +2365,7 @@ export class WebBridge implements MeloHarborBridge {
         validationError: null,
         runtimeFormat: parsed.runtimeFormat ?? 'json_v1',
         hasScript: Boolean(parsed.scriptCode),
+        trustTier: resolveModTrustTier(manifestForStore, Boolean(parsed.scriptCode)),
         grantedPermissions: manifestForStore.permissions ?? [],
       };
       if (parsed.scriptCode) {

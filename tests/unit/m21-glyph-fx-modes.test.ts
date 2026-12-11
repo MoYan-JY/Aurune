@@ -14,7 +14,12 @@ import {
   selectAutoStageForTrack,
   validateMeloScenePack,
 } from '@meloharbor/shared';
-import { assertStageRegistryConsistency, getStageModeEntry } from '../../apps/renderer/src/stage/registry';
+import {
+  assertStageRegistryConsistency,
+  getStageModeEntry,
+  isValidStageComponent,
+  resolveStageModeComponent,
+} from '../../apps/renderer/src/stage/registry';
 import type { EvaluatedCharState } from '../../apps/renderer/src/stage/core/lyricTokenEngine';
 import {
   classifyHeroChars,
@@ -110,7 +115,7 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
 
       const entry = getStageModeEntry(id);
       expect(entry.meta.id).toBe(id);
-      expect(typeof entry.component).toBe('function');
+      expect(isValidStageComponent(entry.component)).toBe(true);
 
       const pack = validateMeloScenePack({
         format: 'meloharbor.scene',
@@ -322,7 +327,7 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
     expect(workbenchSrc).toContain('isNewInV28');
   });
 
-  it('smoke-renders all 10 Glyph-FX modes on mock Canvas2D (landscape, portrait, transparentBg, pause 0-draw, export determinism)', () => {
+  it('smoke-renders all 10 Glyph-FX modes on mock Canvas2D (landscape, portrait, transparentBg, pause 0-draw, export determinism)', async () => {
     const rendererRequire = createRequire(resolve(process.cwd(), 'apps/renderer/package.json'));
     const React = rendererRequire('react') as {
       __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: unknown };
@@ -507,7 +512,9 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
 
       for (const id of EXPECTED_GLYPH_FX_IDS) {
         const entry = getStageModeEntry(id);
-        const Component = entry.component as (props: Record<string, unknown>) => unknown;
+        const Component = (await resolveStageModeComponent(id)) as unknown as (
+          props: Record<string, unknown>
+        ) => unknown;
         const main = makeMockCanvas(1280, 720);
         const refs: Array<{ current: unknown }> = [];
         const effects: Array<() => void | (() => void)> = [];

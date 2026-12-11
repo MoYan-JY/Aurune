@@ -147,11 +147,7 @@ object Ed25519ManifestVerifier {
                 }
             }
 
-            val storeUrls = stable.optJSONObject("storeUrls")
-            val storeUrl = storeUrls?.optString("googlePlay", "")?.takeIf { it.isNotBlank() }
-                ?: storeUrls?.optString("githubRelease", "")?.takeIf { it.isNotBlank() }
-                ?: stable.optString("releaseNotesUrl", "").takeIf { it.isNotBlank() }
-                ?: "https://github.com/MoYan-JY/Aurune/releases/latest"
+            val storeUrl = "https://play.google.com/store/apps/details?id=com.meloharbor.aurune"
 
             val artifacts = stable.optJSONObject("artifacts")
                 ?: error("channels.stable 缺少 artifacts 定义")

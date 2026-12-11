@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import {
+  APP_VERSION,
   isAllowedModFetchUrl,
   isAllowedModImageUrl,
   isAllowedModStreamUrl,
@@ -835,7 +836,7 @@ export class AuruneModRuntimeManager {
       switch (method) {
         case 'host:getInfo': {
           result = this.host.getHostInfo?.() ?? {
-            appVersion: 'Beta v3.3.0',
+            appVersion: APP_VERSION,
             apiVersion: '2.1',
             platform: 'web',
             locale: 'zh-CN',

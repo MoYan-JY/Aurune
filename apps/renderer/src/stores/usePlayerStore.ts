@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { isInstrumentalLyrics } from '../lyrics/instrumental';
 import { LiveBypassVocalAligner, alignLyricsWithAudioUrl } from '../lyrics/vocalOnsetAligner';
+import { getModRuntime, resolveModLyricsFallback } from '../mods/modRuntimeBridge';
 import type {
   AcousticProfile,
   AiProposal,
@@ -521,6 +522,13 @@ function computeDiscreteLyricState(
 
 function hasStudioVerbatimLyrics(lyrics: ParsedLyrics | null | undefined): boolean {
   if (!lyrics || !Array.isArray(lyrics.lines) || lyrics.lines.length === 0) return false;
+  // A21: Heuristic acoustic / live-bypass estimates must NEVER masquerade as authentic studio verbatim timings
+  if (
+    lyrics.verbatimSource === 'acoustic_estimated' ||
+    lyrics.verbatimSource === 'uniform_fallback'
+  ) {
+    return false;
+  }
   let nonEmpty = 0;
   let verbatimLines = 0;
   for (const line of lyrics.lines) {
@@ -536,9 +544,14 @@ function hasStudioVerbatimLyrics(lyrics: ParsedLyrics | null | undefined): boole
 }
 
 function mergeVerbatimUpgrade(current: ParsedLyrics | null, upgraded: ParsedLyrics): ParsedLyrics {
-  if (!current || current.lines.length === 0) return upgraded;
+  const withProvenance: ParsedLyrics = {
+    ...upgraded,
+    verbatimSource: upgraded.verbatimSource ?? 'cross_source_verbatim',
+    alignmentConfidence: upgraded.alignmentConfidence ?? 1,
+  };
+  if (!current || current.lines.length === 0) return withProvenance;
   // Preserve existing translations if upgraded lines lack them
-  const mergedLines = upgraded.lines.map((uLine) => {
+  const mergedLines = withProvenance.lines.map((uLine) => {
     if (uLine.translation) return uLine;
     const matched = current.lines.find(
       (c) => Math.abs(c.startMs - uLine.startMs) <= 1800 && c.translation
@@ -546,7 +559,7 @@ function mergeVerbatimUpgrade(current: ParsedLyrics | null, upgraded: ParsedLyri
     return matched?.translation ? { ...uLine, translation: matched.translation } : uLine;
   });
   return {
-    ...upgraded,
+    ...withProvenance,
     lines: mergedLines,
   };
 }
@@ -1484,20 +1497,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           if (nowMs - lastModLyricEventTs >= 180) {
             lastModLyricEventTs = nowMs;
             const curLine = next.activeLyricIndex >= 0 ? st.lyrics.lines[next.activeLyricIndex] ?? null : null;
-            void import('../mods/modRuntimeBridge').then(({ getModRuntime }) => {
-              getModRuntime().broadcastEvent('lyrics:line', {
-                trackId: st.currentTrack?.trackId ?? null,
-                index: next.activeLyricIndex,
-                line: curLine
-                  ? {
-                      startMs: curLine.startMs,
-                      endMs: curLine.endMs,
-                      text: curLine.text,
-                      translation: curLine.translation,
-                      romaji: curLine.romaji,
-                    }
-                  : null,
-              });
+            getModRuntime().broadcastEvent('lyrics:line', {
+              trackId: st.currentTrack?.trackId ?? null,
+              index: next.activeLyricIndex,
+              line: curLine
+                ? {
+                    startMs: curLine.startMs,
+                    endMs: curLine.endMs,
+                    text: curLine.text,
+                    translation: curLine.translation,
+                    romaji: curLine.romaji,
+                  }
+                : null,
             });
           }
         }
@@ -1866,7 +1877,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
                   }
                   return curLine;
                 });
-                set({ lyrics: { ...latest.lyrics, lines: mergedLines } });
+                set({
+                  lyrics: {
+                    ...latest.lyrics,
+                    lines: mergedLines,
+                    verbatimSource: aligned.verbatimSource ?? 'acoustic_estimated',
+                    alignmentConfidence: aligned.alignmentConfidence,
+                  },
+                });
                 pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
               })
               .catch(() => {});
@@ -3509,7 +3527,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
                   if (!curLine || (curLine.words && curLine.words.length >= 2)) return;
                   const nextLines = cur.lyrics.lines.slice();
                   nextLines[lineIdx] = { ...curLine, words };
-                  set({ lyrics: { ...cur.lyrics, lines: nextLines } });
+                  set({
+                    lyrics: {
+                      ...cur.lyrics,
+                      lines: nextLines,
+                      verbatimSource: 'acoustic_estimated',
+                    },
+                  });
                   pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
                 }
               );
@@ -3526,7 +3550,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             }
             return curLine;
           });
-          set({ lyrics: { ...latest.lyrics, lines: mergedLines } });
+          set({
+            lyrics: {
+              ...latest.lyrics,
+              lines: mergedLines,
+              verbatimSource: aligned.verbatimSource ?? 'acoustic_estimated',
+              alignmentConfidence: aligned.alignmentConfidence,
+            },
+          });
           pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
         });
       }, 900);
@@ -3539,7 +3570,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           if (loaded && loaded.lines.length > 0) return loaded;
           if (get().playbackEpoch !== myEpoch) return loaded;
           try {
-            const { resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
             const modLrc = await resolveModLyricsFallback(track);
             return modLrc ?? loaded;
           } catch {
@@ -4888,7 +4918,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // Broadcast track:changed to running Mods + resolve lyrics asynchronously (preferring owning Mod)
     void (async () => {
       try {
-        const { getModRuntime, resolveModLyricsFallback } = await import('../mods/modRuntimeBridge');
         getModRuntime().broadcastEvent('track:changed', {
           trackId: syntheticTrack.trackId,
           title: syntheticTrack.title,
@@ -4954,7 +4983,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       if (canSelfHeal) {
         try {
           get().pushToast(`正在自动刷新《${syntheticTrack.title}》的 Mod 音源直链…`, 'info');
-          const { getModRuntime } = await import('../mods/modRuntimeBridge');
           const freshRaw = await getModRuntime().resolveSourceStream(modId, candidate.id, candidate);
           if (freshRaw && get().playbackEpoch === myEpoch) {
             const freshCheck = isAllowedModStreamUrl(freshRaw, modPerms, matchedMod?.manifest.localBridgePorts);
@@ -5033,7 +5061,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         : null;
     if (!streamUrl && modId && modId !== 'external') {
       try {
-        const { getModRuntime } = await import('../mods/modRuntimeBridge');
         streamUrl = await getModRuntime().resolveSourceStream(modId, candidate.id, candidate);
       } catch {
         streamUrl = null;

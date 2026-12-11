@@ -3,7 +3,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Command, Download, FolderCheck, Home, Library, Loader2, Maximize2, Minimize2, Minus, Orbit, RefreshCw, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
 import { getBackgroundLayerMeta, getLyricLayerMeta, resolveLyricFontCss, resolveStageModeMeta } from '@meloharbor/shared';
-import { syncCustomFontsToDocument } from './utils/customFontLoader';
+import { bumpCustomFontRevision, syncCustomFontsToDocument } from './utils/customFontLoader';
 import {
   applyPwaUpdate,
   canInstallPwa,
@@ -364,9 +364,52 @@ export const App: React.FC = () => {
     ready: false,
   });
 
+  const appReady = usePlayerStore((s) => s.ready);
+
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // 3-factor interactive health ACK for transactional updater swaps:
+  // Fires ONLY after bootstrap() sets store.ready=true AND interactive DOM buttons + text are mounted
+  // (uses setTimeout instead of rAF so occluded/background windows never falsely time out, while
+  // white screens or crashed React mounts still strictly fail to send the ACK).
+  const interactiveReadySentRef = useRef(false);
+  useEffect(() => {
+    if (!appReady || interactiveReadySentRef.current) return;
+    let cancelled = false;
+    let attempts = 0;
+    const probe = () => {
+      if (cancelled || interactiveReadySentRef.current) return;
+      attempts++;
+      const rootEl = document.getElementById('root');
+      const st = usePlayerStore.getState();
+      const hasInteractiveControls = Boolean(rootEl?.querySelector('button, [role="button"]'));
+      const hasMountedUi = Boolean(
+        st.ready &&
+          rootEl &&
+          rootEl.childElementCount > 0 &&
+          rootEl.innerText.trim().length > 0 &&
+          hasInteractiveControls
+      );
+      if (hasMountedUi) {
+        interactiveReadySentRef.current = true;
+        void window.meloharbor?.appConfirmInteractiveReady?.({
+          mountedRoot: true,
+          page: st.page,
+        });
+        return;
+      }
+      if (attempts < 16) {
+        window.setTimeout(probe, 250);
+      }
+    };
+    const timer = window.setTimeout(probe, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [appReady]);
 
   // Subscribe to Mod companion bridge lifecycle events (auto-start / auto-stop / pip install / error)
   // and surface immediate in-app toast popups + refresh Mod runtime status pills.
@@ -686,7 +729,7 @@ export const App: React.FC = () => {
         void document.fonts
           .load(`600 32px "${wantsBundled}"`)
           .then(() => {
-            void import('./utils/customFontLoader').then((m) => m.bumpCustomFontRevision());
+            bumpCustomFontRevision();
           })
           .catch(() => {});
       }
@@ -1767,6 +1810,40 @@ export const App: React.FC = () => {
         </div>
       )}
 
+      {/* Pending Update Recovery Banner (surfaced when a prior swap timed out or was interrupted) */}
+      {!wallpaperActive && !updateModalOpen && updaterState?.pendingRecovery && (
+        <div
+          data-testid="updater-recovery-banner"
+          className="mh-liquid-surface"
+          style={{
+            position: 'fixed',
+            bottom: 152,
+            right: 26,
+            zIndex: 74,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '8px 12px 8px 14px',
+            borderRadius: 999,
+            overflow: 'hidden',
+            color: '#fff4e0',
+            border: '1px solid rgba(251, 191, 36, 0.5)',
+            fontSize: 12,
+            pointerEvents: 'auto',
+          }}
+        >
+          <span>检测到上次未完成的更新事务（已保留备份）</span>
+          <button
+            data-testid="updater-recovery-open-btn"
+            className="mh-btn mh-btn-gold"
+            style={{ fontSize: 11, padding: '3px 10px', borderRadius: 999 }}
+            onClick={() => setUpdateModalOpen(true)}
+          >
+            查看并恢复
+          </button>
+        </div>
+      )}
+
       {/* Unobtrusive Non-Modal Update Pill Banner (Never interrupts listening) */}
       {!wallpaperActive &&
         !updateBannerDismissed &&
@@ -1903,10 +1980,13 @@ export const App: React.FC = () => {
           }
           installing={modInstalling}
           onCancel={() => setPendingModInspect(null)}
-          onConfirm={async () => {
+          onConfirm={async (importOptions) => {
             setModInstalling(true);
             try {
-              const res = await window.meloharbor.meloModImport(pendingModInspect.filePath);
+              const res = await window.meloharbor.meloModImport(
+                pendingModInspect.filePath,
+                importOptions
+              );
               if (res.ok && res.mod) {
                 await refreshMeloMods();
                 pushToast(`已授权并安全安装 Mod「${res.mod.manifest.name}」`, 'success');

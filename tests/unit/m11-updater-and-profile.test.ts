@@ -395,7 +395,8 @@ describe('M11 MeloUpdater Security, Failover, Resume & User Profile', () => {
     });
     // Must strictly copy files without ever running destructive Remove-Item on targetDir
     expect(zipScript).not.toContain('Remove-Item -LiteralPath $targetDir');
-    expect(zipScript).toContain('Copy-Item -LiteralPath $bakExe -Destination $exePath');
+    expect(zipScript).toContain('foreach ($rel in $backedUp)');
+    expect(zipScript).toContain('renderer.ready');
 
     const nsisScript = buildNsisUpgradeWatchdogScript({
       oldPid: 999,

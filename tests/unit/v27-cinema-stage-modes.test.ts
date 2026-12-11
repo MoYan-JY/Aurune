@@ -11,7 +11,11 @@ import {
   isBuiltinStageModeId,
   resolveStageModeMeta,
 } from '@meloharbor/shared';
-import { assertStageRegistryConsistency, getStageModeEntry } from '../../apps/renderer/src/stage/registry';
+import {
+  assertStageRegistryConsistency,
+  getStageModeEntry,
+  isValidStageComponent,
+} from '../../apps/renderer/src/stage/registry';
 import {
   buildLissajousLabPoints,
   buildRoseWindowRings,
@@ -80,7 +84,7 @@ describe('v2.7 Cinema Stage Modes (10 bespoke integrated stages -> 61 total with
       expect(meta.supportsLyrics).toBe(true);
       const entry = getStageModeEntry(id);
       expect(entry.meta.id).toBe(id);
-      expect(typeof entry.component).toBe('function');
+      expect(isValidStageComponent(entry.component)).toBe(true);
     }
   });
 

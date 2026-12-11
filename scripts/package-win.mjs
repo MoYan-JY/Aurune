@@ -149,6 +149,7 @@ const ebConfig = {
     { from: path.join(rootDir, 'DISCLAIMER.md'), to: 'DISCLAIMER.md' },
   ],
   extraResources: [
+    { from: path.join(rootDir, 'assets', 'brand'), to: 'renderer/icons', filter: ['aurune-icon-*.png'] },
     { from: path.join(rootDir, 'apps/core-service/dist'), to: 'core-service', filter: ['**/*', '!**/*.map'] },
     { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer', filter: ['**/*', '!**/*.map'] },
     { from: path.join(rootDir, 'assets'), to: 'assets' },
@@ -247,7 +248,11 @@ const walkCheck = (dir, insideResources = false) => {
       walkCheck(full, inRes);
     } else if (/^(ffmpeg|ffprobe|mpv)\.exe$/i.test(entry.name)) {
       forbiddenBinaries.push(full);
-    } else if (inRes && /(ffmpeg|ffprobe|mpv|rubberband)/i.test(entry.name)) {
+    } else if (
+      inRes &&
+      (/(ffmpeg|ffprobe|rubberband)/i.test(entry.name) ||
+        /(^|[-_.\s])(lib)?mpv($|[-_.\s])/i.test(entry.name))
+    ) {
       forbiddenBinaries.push(full);
     }
   }

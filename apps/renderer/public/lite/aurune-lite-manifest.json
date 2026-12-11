@@ -1,10 +1,14 @@
 {
-  "schemaVersion": 1,
-  "version": "2.4.0-beta.0+20261205",
-  "displayVersion": "Beta v2.4.0",
-  "pubDate": "2026-12-05T16:46:31.434Z",
+  "schemaVersion": 2,
+  "product": "aurune-lite",
+  "channel": "stable",
+  "version": "3.3.2-beta.0",
+  "displayVersion": "Beta v3.3.2",
+  "releaseSeq": 202612111050,
+  "minShellVersion": "3.3.1-beta.0",
+  "pubDate": "2026-12-11T10:50:12.476Z",
   "fileName": "aurune.html",
-  "size": 2430843,
-  "sha256": "3C2AE170939571E5D9FBE6AC30241F6BCAC3DD7102448969A64DD3A733347C3F",
+  "size": 4123290,
+  "sha256": "F36A862539A1F900C2D961E819CA89A0401E5BCC559D66DC5FE7D75FFB8248A1",
   "url": "https://aurune.pages.dev/lite/aurune.html"
 }

@@ -65,6 +65,7 @@ class AuruneUpdaterPlugin : Plugin() {
         private const val MAX_ZIP_UNCOMPRESSED_BYTES = 150L * 1024L * 1024L
 
         val DEFAULT_MANIFEST_URLS = listOf(
+            "https://github.com/MoYan-JY/Aurune/releases/download/android-stable/manifest-android.json",
             // Layer 1: Aurune Official Cloudflare Edge Mirror
             "https://dl.moyan-aurune.workers.dev/latest/manifest-android.json",
             // Layer 2 & 3: Verified China Domestic GitHub Release Mirrors (Ed25519 + SHA-256 guarded)
@@ -811,13 +812,16 @@ class AuruneUpdaterPlugin : Plugin() {
 
     @PluginMethod
     fun openStorePage(call: PluginCall) {
-        val url = call.getString("url")?.trim().orEmpty()
-        if (!Ed25519ManifestVerifier.isAllowedUrl(url, allowLoopbackHttp = false)) {
-            call.resolve(JSObject().put("ok", false))
-            return
-        }
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val ok = runCatching { context.startActivity(intent); true }.getOrDefault(false)
+        val pkg = context.packageName
+        val installer = runCatching {
+            if (android.os.Build.VERSION.SDK_INT >= 30)
+                context.packageManager.getInstallSourceInfo(pkg).installingPackageName
+            else @Suppress("DEPRECATION") context.packageManager.getInstallerPackageName(pkg)
+        }.getOrNull()
+        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val ok = !BuildConfig.AURUNE_ALLOW_APK_INSTALL && !installer.isNullOrBlank() &&
+            runCatching { context.startActivity(market.setPackage(installer)); true }.getOrDefault(false)
         call.resolve(JSObject().put("ok", ok))
     }
 
