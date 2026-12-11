@@ -5,6 +5,7 @@ import react from '@vitejs/plugin-react';
 import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { syncSharedAssetsPlugin } from './viteStaticAssetsSync';
 
 function readRootPkgVersion(): string {
   try {
@@ -97,7 +98,7 @@ function stampWebReleaseMetadata(outDir: string): Plugin {
 const webOutDir = path.resolve(__dirname, '../../dist-web');
 
 export default defineConfig({
-  plugins: [react(), injectWebPwaLinks(), stampWebReleaseMetadata(webOutDir)],
+  plugins: [react(), injectWebPwaLinks(), syncSharedAssetsPlugin(webOutDir), stampWebReleaseMetadata(webOutDir)],
   base: './',
   publicDir: 'public',
   resolve: {

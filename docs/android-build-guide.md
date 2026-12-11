@@ -12,7 +12,7 @@
   - `apps/android/android/app/src/main/java/com/meloharbor/aurune/`：6 大原生 Kotlin 插件：
     1. `playback/AuruneMediaPlugin.kt` + `MediaPlaybackService.kt`（前台媒体服务、AndroidX MediaSession 锁屏/蓝牙线控、AudioFocus 与拔耳机防外放）
     2. `library/AuruneLibraryPlugin.kt` + `LocalMediaStreamServer.kt`（Android 10–15 音频权限 + MediaStore 全盘扫描 + `127.0.0.1` Capability Token HTTP Range 206 流桥）
-    3. `network/AuruneNetVaultPlugin.kt` + `IsolatedAuthActivity.kt`（OkHttp 免 CORS 传输层 + 隔离 WebView 登录 + Keystore AES-256-GCM 凭据库 + 三重清零登出）
+    3. `network/AuruneNetVaultPlugin.kt` + `IsolatedAuthDialog.kt` + `SafeNetworkGuard.kt`（OkHttp 免 CORS 传输层 + 隔离 WebView 登录 + 防 SSRF 守卫 + Keystore AES-256-GCM 凭据库 + 按平台精确清零登出）
     4. `overlay/AuruneOverlayPlugin.kt` + `FloatingLyricsService.kt` + `AuruneAppWidgetProvider.kt`（Edge-to-Edge 安全区注入 + `FLAG_NOT_TOUCHABLE` 触摸穿透悬浮歌词 + 4×1 桌面小组件）
     5. `updater/AuruneUpdaterPlugin.kt` + `Ed25519ManifestVerifier.kt`（独立 `manifest-android.json` + `.sig`、仅 `channels.stable` 单正式通道、Ed25519 验签、流式 SHA-256 失败即删 `.part`）
     6. `system/AuruneSystemPlugin.kt`（触感振动、屏幕常亮 WakeLock、温控/电量传感、相册保存与系统分享）
@@ -22,7 +22,7 @@
 
 ## 2. 双渠道 Product Flavors（编译期隔离）
 
-遵循《AGENTS.md》第 3.2 节规范，Gradle 配置了两个互斥分发渠道：
+Gradle 配置了两个互斥分发渠道，严格分离直装与商店合规权限：
 
 | Flavor | Gradle 命令 | 适用分发渠道 | `REQUEST_INSTALL_PACKAGES` & `FileProvider` | 更新行为 |
 | --- | --- | --- | --- | --- |
@@ -66,18 +66,20 @@
 
 ## 5. 独立离线签发 `manifest-android.json` + `.sig`
 
-正式 Ed25519 私钥必须严格存放在仓库外部目录 `D:\AI-My Player\MeloHarbor-Release-Keys\meloharbor-update-private.pem`（脚本会自动拦截任何位于 Git 仓库内的私钥路径）：
+正式 Ed25519 私钥必须严格存放在仓库外部的离线安全目录（脚本会自动拦截任何位于 Git 仓库内的私钥路径）：
 
 ```powershell
-pnpm.cmd release:manifest:android -- `
-  --apk "D:\AI-My Player\Aurune-Android-Release\Aurune-Android-2.4.1-beta.0-direct-arm64-v8a.apk" `
-  --version "2.4.1-beta.0" `
-  --version-code 20401 `
-  --display-version "Beta v2.4.1" `
-  --base-urls "https://github.com/MoYan-JY/MeloHarbor/releases/download/android-v2.4.1" `
-  --release-notes-url "https://github.com/MoYan-JY/MeloHarbor/releases/tag/android-v2.4.1" `
+pnpm release:manifest:android -- `
+  --apk "./release/Aurune-Android-Beta-v2.3.2-direct-arm64-v8a.apk" `
+  --web-dir "./apps/android/www" `
+  --version "2.3.2-beta.0" `
+  --version-code 20302 `
+  --display-version "Beta v2.3.2" `
+  --base-urls "https://github.com/MoYan-JY/Aurune/releases/latest/download" `
+  --release-notes-url "https://github.com/MoYan-JY/Aurune/releases/latest" `
+  --private-key-file "/path/to/offline-keys/aurune-update-private.pem" `
   --highlights "新增 Android 原生端|支持 MediaStore 无损扫描与悬浮穿透歌词|Ed25519 独立更新验签" `
-  --out-dir "D:\AI-My Player\Aurune-Android-Release"
+  --out-dir "./release"
 ```
 
 ---

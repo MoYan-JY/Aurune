@@ -1,4 +1,4 @@
-# MeloHarbor 256-Bucket XOR Merkle 云同步自托管服务端模板
+# Aurune 256-Bucket XOR Merkle 云同步自托管服务端模板
 
 > 隐私原则：本协议**严格禁止同步**任何音乐平台 Cookie、Token、密码、手机号或公网 IP，仅同步用户的：
 > - `visual_settings`（3D 舞台调景方案与视觉偏好）
@@ -27,7 +27,7 @@ cd deploy/sync-server/node-sqlite
 SYNC_PORT=8788 SYNC_AUTH_TOKEN="your-strong-random-token" SYNC_DB_PATH="./sync.db" node server.mjs
 ```
 
-随后在音栈 MeloHarbor 客户端「3D 空间调景 → 桌面与 AI → 256 桶云同步」填入 `http://<你的IP>:8788` 与同一 Token（保存在本机 Windows DPAPI 保险库）即可启用。
+随后在 Aurune 客户端「空间调景与设置 → 系统与 AI → 256 桶云同步」填入 `http://<你的IP>:8788` 与同一 Token（保存在本机系统加密保险库）即可启用。
 
 ---
 

@@ -1,6 +1,6 @@
 # Aurune HTML / PWA 网页端公开上线与自托管部署指南
 
-> **Aurune Beta v2.4.0** · Copyright © 2026 · 作者：MoYan · 开源协议：`GPL-3.0-only`
+> **Aurune Web / PWA Edition** · Copyright © 2026 · 作者：MoYan · 开源协议：`GPL-3.0-only`
 >
 > 网页端与 Windows 桌面端共享 100% 同一套 `apps/renderer` 渲染工程，支持两种部署形态：
 > - **形态 A（公开默认 · 零服务器纯静态 PWA）**：只需把 `pnpm build:web` 生成的 `dist-web/` 上传到任意静态托管（Cloudflare Pages / 腾讯云 EdgeOne Pages / GitHub Pages），即可全球零成本公网访问，陌生访客首屏 0 门槛试听内置演示曲目、导入本机无损文件夹、体验 107 种 3D/8×11 歌词舞台与 4 大纯 WebAudio 声场引擎，全部个人数据仅留在用户浏览器 IndexedDB。

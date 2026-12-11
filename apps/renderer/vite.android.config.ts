@@ -4,6 +4,7 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import fs from 'node:fs';
 import path from 'node:path';
+import { syncSharedAssetsPlugin } from './viteStaticAssetsSync';
 
 /**
  * Vite build config for Aurune Android Edition (Capacitor 7):
@@ -17,6 +18,7 @@ const androidOutDir = path.resolve(__dirname, '../android/www');
 export default defineConfig({
   plugins: [
     react(),
+    syncSharedAssetsPlugin(androidOutDir),
     {
       name: 'aurune-strip-android-unused-public',
       closeBundle() {

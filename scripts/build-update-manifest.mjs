@@ -16,8 +16,8 @@ const rootDir = path.resolve(__dirname, '..');
  *
  * Usage:
  *   node scripts/build-update-manifest.mjs \
- *     --base-urls "https://github.com/MoYan-JY/MeloHarbor/releases/download/v2.2.0-beta.0" \
- *     --private-key-file D:\MeloHarbor-Keys\meloharbor-update-private.pem \
+ *     --base-urls "https://github.com/MoYan-JY/Aurune/releases/latest/download" \
+ *     --private-key-file /path/to/offline-keys/aurune-update-private.pem \
  *     --channel stable
  */
 function parseArgs(argv) {

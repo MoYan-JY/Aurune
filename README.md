@@ -57,12 +57,12 @@
 <table>
   <tr>
     <td align="center" width="42%">
-      <img src="docs/assets/readme/00-startup-splash.png" alt="Aurune 黑胶微纹星轨启动页" width="100%" />
+      <img src="docs/assets/readme/00-startup-splash.webp" alt="Aurune 黑胶微纹星轨启动页" width="100%" />
       <br />
       <sub><b>Aurune 仪式启动页</b><br />A1 黑胶微纹星轨徽标 · 曜石黑金渐显</sub>
     </td>
     <td align="center" width="58%">
-      <img src="docs/assets/readme/01-home-gallery.png" alt="Aurune 星海画廊主页" width="100%" />
+      <img src="docs/assets/readme/01-home-gallery.webp" alt="Aurune 星海画廊主页" width="100%" />
       <br />
       <sub><b>「星海画廊」主页</b><br />Liquid Glass 4.0 · 开源天气与位置开关 · 唱片画廊 · Mod 小组件插槽</sub>
     </td>
@@ -88,34 +88,34 @@
 <table>
   <tr>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/36-v29-monolith-atlas.png" alt="巨构狂想电影排版舞台" width="100%" />
+      <img src="docs/assets/readme/36-v29-monolith-atlas.webp" alt="巨构狂想电影排版舞台" width="100%" />
       <br />
       <sub><b>巨构狂想</b><br />90° 建筑迷宫互锁 · RGB 色散 · 测绘 HUD</sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/37-v29-split-shutter.png" alt="裂幕分镜电影排版舞台" width="100%" />
+      <img src="docs/assets/readme/37-v29-split-shutter.webp" alt="裂幕分镜电影排版舞台" width="100%" />
       <br />
       <sub><b>裂幕分镜</b><br />倾斜刀线分镜 · 跨格单字双极反色劈裂</sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/38-v29-kaleidoscope-prism.png" alt="星芒万花幕舞台" width="100%" />
+      <img src="docs/assets/readme/38-v29-kaleidoscope-prism.webp" alt="星芒万花幕舞台" width="100%" />
       <br />
       <sub><b>星芒万花幕</b><br />48 道丝绒流光射线 · 16 瓣星辉花冠</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/39-v28-katana-slice.png" alt="居合斩字单字极效舞台" width="100%" />
+      <img src="docs/assets/readme/39-v28-katana-slice.webp" alt="居合斩字单字极效舞台" width="100%" />
       <br />
       <sub><b>居合斩字</b><br />单字 8 片斜切裂片 · 冰白双刀芒斜劈</sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/40-v28-molten-burn.png" alt="炽焰燃字单字极效舞台" width="100%" />
+      <img src="docs/assets/readme/40-v28-molten-burn.webp" alt="炽焰燃字单字极效舞台" width="100%" />
       <br />
       <sub><b>炽焰燃字</b><br />笔画内部动态熔岩烧透 · 螺旋升腾火星</sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/41-v28-stardust-forge.png" alt="星尘铸字单字极效舞台" width="100%" />
+      <img src="docs/assets/readme/41-v28-stardust-forge.webp" alt="星尘铸字单字极效舞台" width="100%" />
       <br />
       <sub><b>星尘铸字</b><br />轮廓星云磁吸坍缩铸字 · 跨句星河飞渡</sub>
     </td>
@@ -130,34 +130,34 @@
 <table>
   <tr>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/04-mix-sundial-immersive.png" alt="活字日晷 × 漫迹" width="100%" />
+      <img src="docs/assets/readme/04-mix-sundial-immersive.webp" alt="活字日晷 × 漫迹" width="100%" />
       <br />
       <sub><b>双层混搭 · 活字日晷 × 漫迹</b></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/05-mix-acoustic-lathe.png" alt="声纹年轮 × 星野" width="100%" />
+      <img src="docs/assets/readme/05-mix-acoustic-lathe.webp" alt="声纹年轮 × 星野" width="100%" />
       <br />
       <sub><b>双层混搭 · 声纹年轮 × 星野</b></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/02-stage-blackhole.png" alt="3D 黑洞吸积盘舞台" width="100%" />
+      <img src="docs/assets/readme/02-stage-blackhole.webp" alt="3D 黑洞吸积盘舞台" width="100%" />
       <br />
       <sub><b>3D 粒子 · 黑洞吸积盘</b></sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/10-library-3d-shelf.png" alt="音乐大脑 3D 立体唱片架" width="100%" />
+      <img src="docs/assets/readme/10-library-3d-shelf.webp" alt="音乐大脑 3D 立体唱片架" width="100%" />
       <br />
       <sub><b>音乐大脑 · 3D 立体唱片架</b></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/11-ai-copilot.png" alt="AI 听歌副驾 3.0" width="100%" />
+      <img src="docs/assets/readme/11-ai-copilot.webp" alt="AI 听歌副驾 3.0" width="100%" />
       <br />
       <sub><b>AI 听歌副驾 3.0</b></sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/30-desktop-wallpaper-panel.png" alt="Windows 动态歌词桌面壁纸" width="100%" />
+      <img src="docs/assets/readme/30-desktop-wallpaper-panel.webp" alt="Windows 动态歌词桌面壁纸" width="100%" />
       <br />
       <sub><b>Windows 原生动态歌词壁纸</b></sub>
     </td>
@@ -182,12 +182,12 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套�
 <table>
   <tr>
     <td align="center" width="54%">
-      <img src="docs/assets/readme/32-acoustic-lab-aae2.png" alt="Aurune 声学实验室 · AAE-2 旗舰声学引擎" width="100%" />
+      <img src="docs/assets/readme/32-acoustic-lab-aae2.webp" alt="Aurune 声学实验室 · AAE-2 旗舰声学引擎" width="100%" />
       <br />
       <sub><b>Aurune 声学实验室 · AAE-2 控制台</b><br />6 大旗舰预设 + 外置 Mod 预设 · 0–150% 总强度 · 实时双频谱 / 相位 / 真峰值电表</sub>
     </td>
     <td align="center" width="46%">
-      <img src="docs/assets/readme/33-acoustic-lab-devices.png" alt="6 种输出设备补偿与开源 AutoEQ 参量导入" width="100%" />
+      <img src="docs/assets/readme/33-acoustic-lab-devices.webp" alt="6 种输出设备补偿与开源 AutoEQ 参量导入" width="100%" />
       <br />
       <sub><b>6 种输出设备补偿 & AutoEQ 参量导入</b><br />入耳 / 头戴 / 笔记本 / 手机 / 桌面音箱 / 车载一键校正</sub>
     </td>
@@ -207,12 +207,12 @@ Aurune 完全净室自研 **Aurune Acoustic Engine v2.1（AAE-2.1）**，配套�
 <table>
   <tr>
     <td align="center" width="32%">
-      <img src="docs/assets/readme/34-android-home.png" alt="Aurune Android 手机竖屏主页" width="100%" />
+      <img src="docs/assets/readme/34-android-home.webp" alt="Aurune Android 手机竖屏主页" width="100%" />
       <br />
       <sub><b>Android 手机端 · 星海主页</b><br />底部极简导航 · 位置隐私开关 · 唱片画廊</sub>
     </td>
     <td align="center" width="68%">
-      <img src="docs/assets/readme/35-android-stage.png" alt="Aurune Android 横屏影院舞台" width="100%" />
+      <img src="docs/assets/readme/35-android-stage.webp" alt="Aurune Android 横屏影院舞台" width="100%" />
       <br />
       <sub><b>Android 平板 / 横屏影院舞台</b><br />原生 C++ 硬件加速 AAE-2.1 · 横屏自动隐藏沉浸模式 · True-Sync 真逐字</sub>
     </td>

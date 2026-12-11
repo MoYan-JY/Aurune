@@ -856,10 +856,43 @@ describe('M9 Sprint 4 (v2.0.0) — Reliability, Navidrome, Notes/Wrapped, Sync &
       }).valid
     ).toBe(false);
 
-    // Import the real standalone external Mod files from D:\AI-My Player\Aurune-External-Mods\
-    const extDir = path.resolve(process.cwd(), '..', 'Aurune-External-Mods');
-    const vipRes = mgr.importFromFile(path.join(extDir, 'aurune-mod-vip-cross-source.melomod.json'));
-    const pvRes = mgr.importFromFile(path.join(extDir, 'aurune-mod-lyric-pv-export.melomod.json'));
+    // Import standalone external v1 feature_mod files (prefer local sibling folder if present, else self-contained fixture for CI)
+    const siblingExtDir = path.resolve(process.cwd(), '..', 'Aurune-External-Mods');
+    let vipModFile = path.join(siblingExtDir, 'aurune-mod-vip-cross-source.melomod.json');
+    let pvModFile = path.join(siblingExtDir, 'aurune-mod-lyric-pv-export.melomod.json');
+    if (!fs.existsSync(vipModFile) || !fs.existsSync(pvModFile)) {
+      const fixtureDir = makeTempDir('mh-external-mods-fixture-');
+      vipModFile = path.join(fixtureDir, 'aurune-mod-vip-cross-source.melomod.json');
+      pvModFile = path.join(fixtureDir, 'aurune-mod-lyric-pv-export.melomod.json');
+      fs.writeFileSync(
+        vipModFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          id: 'aurune-mod-vip-cross-source',
+          name: 'VIP 试听跨源替代检索',
+          version: '1.0.0',
+          author: 'Aurune External Mod',
+          kind: 'feature_mod',
+          capabilities: ['vip_cross_source_fallback'],
+        }),
+        'utf8'
+      );
+      fs.writeFileSync(
+        pvModFile,
+        JSON.stringify({
+          schemaVersion: 1,
+          id: 'aurune-mod-lyric-pv-export',
+          name: '动态歌词 PV 导出',
+          version: '1.0.0',
+          author: 'Aurune External Mod',
+          kind: 'feature_mod',
+          capabilities: ['lyric_pv_export'],
+        }),
+        'utf8'
+      );
+    }
+    const vipRes = mgr.importFromFile(vipModFile);
+    const pvRes = mgr.importFromFile(pvModFile);
 
     expect(vipRes.ok).toBe(true);
     expect(pvRes.ok).toBe(true);

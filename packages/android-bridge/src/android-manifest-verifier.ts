@@ -7,8 +7,8 @@ import type {
 } from '@meloharbor/shared';
 
 /**
- * Unified Ed25519 SPKI Public Key (identical to Electron desktop & AGENTS.md Section 2).
- * Private key stays strictly offline in `D:\AI-My Player\MeloHarbor-Release-Keys\`.
+ * Unified Ed25519 SPKI Public Key (identical across Desktop & Android clients).
+ * Private key stays strictly offline outside the repository.
  */
 export const AURUNE_UNIFIED_ED25519_PUBLIC_KEY_PEM = [
   '-----BEGIN PUBLIC KEY-----',

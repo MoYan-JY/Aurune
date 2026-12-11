@@ -7,6 +7,12 @@ build/koffi-res/
 build/stage-app/
 build/electron-builder.json
 build/installer-safe.nsh
+build/icon.ico
+apps/lite-shell/GeneratedVersion.cs
+apps/renderer/public/demo/
+apps/renderer/public/icons/
+apps/renderer/public/favicon.ico
+tests/e2e/screenshots*/
 .qa-userdata/
 *.tsbuildinfo
 *.log
@@ -17,6 +23,11 @@ build/installer-safe.nsh
 *.p12
 *.dpapi
 *.pfx
+*.apk
+*.dmg
+*.blockmap
+*.exe
+!apps/renderer/public/lite/Aurune-Lite-*.exe
 apps/android/www/
 apps/android/android/app/src/main/assets/public/
 apps/android/android/.gradle/

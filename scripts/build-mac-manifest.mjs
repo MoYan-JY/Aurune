@@ -19,8 +19,8 @@ const rootDir = path.resolve(__dirname, '..');
  * - In CI (`--unsigned`), writes ONLY `manifest-mac.json` for a Draft Release — NEVER requires
  *   uploading the offline Ed25519 private key into GitHub Secrets!
  * - Locally, sign with:
- *     node scripts/build-mac-manifest.mjs --release-dir release-mac --tag mac-v2.5.2-beta.0 \
- *       --private-key-file "D:\AI-My Player\MeloHarbor-Release-Keys\meloharbor-update-private.pem"
+ *     node scripts/build-mac-manifest.mjs --release-dir release-mac --tag mac-v3.3.2-beta.0 \
+ *       --private-key-file "/path/to/offline-keys/aurune-update-private.pem"
  */
 function parseArgs(argv) {
   const opts = {
