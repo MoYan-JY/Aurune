@@ -147,6 +147,71 @@ export function isProcessAlive(pid: number): boolean {
   }
 }
 
+function normalizeNativePath(dirPath: string): string {
+  const resolved = path.resolve(dirPath);
+  try {
+    return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(resolved) : fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function renameSyncWithWindowsRetry(srcPath: string, destPath: string): void {
+  const retryDelaysMs = [40, 100, 220];
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+    try {
+      fs.renameSync(srcPath, destPath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      const isTransient = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+      if (!isTransient || attempt === retryDelaysMs.length) {
+        throw err;
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryDelaysMs[attempt]);
+    }
+  }
+}
+
+function quickCheckSqliteSafe(dbPath: string): { ok: boolean; status: string } {
+  const runCheck = (targetPath: string, readOnly: boolean): string => {
+    const conn = readOnly ? new DatabaseSync(targetPath, { readOnly: true }) : new DatabaseSync(targetPath);
+    try {
+      return String(
+        (conn.prepare('PRAGMA quick_check').get() as { quick_check?: string } | undefined)?.quick_check ?? ''
+      );
+    } finally {
+      conn.close();
+    }
+  };
+  try {
+    const qc = runCheck(dbPath, true);
+    return { ok: qc === 'ok', status: qc || 'unknown' };
+  } catch {
+    // Handle unflushed WAL without -shm cleanly in an isolated staging directory without touching live DB
+    const walPath = `${dbPath}-wal`;
+    const shmPath = `${dbPath}-shm`;
+    const stageDir = path.join(path.dirname(dbPath), `.recovery-qc-${crypto.randomUUID()}`);
+    try {
+      fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+      const stagedDb = path.join(stageDir, path.basename(dbPath));
+      fs.copyFileSync(dbPath, stagedDb);
+      if (fs.existsSync(walPath)) fs.copyFileSync(walPath, `${stagedDb}-wal`);
+      if (fs.existsSync(shmPath)) fs.copyFileSync(shmPath, `${stagedDb}-shm`);
+      const qc = runCheck(stagedDb, false);
+      return { ok: qc === 'ok', status: qc || 'unknown' };
+    } catch (err) {
+      return { ok: false, status: `error:${err instanceof Error ? err.message : String(err)}` };
+    } finally {
+      try {
+        fs.rmSync(stageDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 60 });
+      } catch {
+        // non-fatal
+      }
+    }
+  }
+}
+
 /**
  * Checks whether any live OS process is running from `targetDir` (or matches `childPid`),
  * excluding explicitly allowed PIDs (e.g., an external test harness). Never kills any process.
@@ -164,7 +229,7 @@ export function hasRunningProcessesForTarget(
     return false;
   }
   try {
-    const prefix = `${path.resolve(targetDir).replace(/[\\/]+$/, '')}\\`.toLowerCase();
+    const prefix = `${normalizeNativePath(targetDir).replace(/[\\/]+$/, '')}\\`.toLowerCase();
     const ps = [
       "$ErrorActionPreference='SilentlyContinue'",
       `$prefix = '${prefix.replace(/'/g, "''")}'`,
@@ -237,7 +302,13 @@ function writeTxMetaAtomic(txDir: string, meta: UpdateTransactionMeta): void {
   const metaPath = path.join(txDir, 'tx-meta.json');
   const tmpPath = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   fs.writeFileSync(tmpPath, JSON.stringify(meta, null, 2) + '\n', 'utf8');
-  fs.renameSync(tmpPath, metaPath);
+  try {
+    renameSyncWithWindowsRetry(tmpPath, metaPath);
+  } finally {
+    if (fs.existsSync(tmpPath)) {
+      fs.rmSync(tmpPath, { force: true });
+    }
+  }
 }
 
 export function parseRestoreJournal(journalPath: string): RestoreJournalRecord[] {
@@ -363,7 +434,7 @@ function atomicCopyFileSync(srcPath: string, destPath: string): void {
     if (sha256FileSync(srcPath) !== sha256FileSync(stagePath)) {
       throw new Error('Staged recovery file SHA-256 mismatch');
     }
-    fs.renameSync(stagePath, destPath);
+    renameSyncWithWindowsRetry(stagePath, destPath);
   } finally {
     if (fs.existsSync(stagePath)) {
       fs.rmSync(stagePath, { force: true });
@@ -496,16 +567,10 @@ export function executeTransactionRecovery(
 
   let dbQuickCheck: string | undefined;
   if (opts?.verifyLibraryDbPath && fs.existsSync(opts.verifyLibraryDbPath)) {
-    const conn = new DatabaseSync(opts.verifyLibraryDbPath, { readOnly: true });
-    try {
-      dbQuickCheck = String(
-        (conn.prepare('PRAGMA quick_check').get() as { quick_check?: string } | undefined)?.quick_check ?? ''
-      );
-      if (dbQuickCheck !== 'ok') {
-        failedPaths.push('meloharbor.db');
-      }
-    } finally {
-      conn.close();
+    const check = quickCheckSqliteSafe(opts.verifyLibraryDbPath);
+    dbQuickCheck = check.status;
+    if (!check.ok) {
+      failedPaths.push('meloharbor.db');
     }
   }
 
@@ -558,12 +623,33 @@ export function executeTransactionRecovery(
 }
 
 export function dismissPendingTransaction(txDir: string): boolean {
-  const meta = readTxMeta(txDir);
-  if (!meta) return false;
+  if (!txDir || !fs.existsSync(txDir)) return false;
+  const existing = readTxMeta(txDir);
+  if (existing) {
+    writeTxMetaAtomic(txDir, {
+      ...existing,
+      state: 'dismissed',
+      updatedAt: new Date().toISOString(),
+    });
+    return true;
+  }
+  const journal = parseRestoreJournal(path.join(txDir, 'restore.jsonl'));
+  const hasFailure = fs.existsSync(path.join(txDir, 'failure.txt'));
+  if (journal.length === 0 && !hasFailure) return false;
+  const targetDir = journal.find((j) => j.root)?.root || txDir;
   writeTxMetaAtomic(txDir, {
-    ...meta,
-    state: 'dismissed',
+    schemaVersion: 1,
+    txId: path.basename(txDir),
+    mode: path.basename(txDir).includes('patch') ? 'delta_patch' : 'full_zip',
+    targetDir,
+    backupDir: path.join(txDir, 'backup'),
+    exePath: path.join(targetDir, 'Aurune.exe'),
+    oldVersion: null,
+    targetVersion: null,
+    createdAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
+    state: 'dismissed',
+    childPid: null,
   });
   return true;
 }

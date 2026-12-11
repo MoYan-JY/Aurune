@@ -238,7 +238,7 @@ export function ensurePreUpgradeDbSnapshot(opts: {
       };
     } finally {
       conn.close();
-      fs.rmSync(staged, { force: true });
+      fs.rmSync(staged, { force: true, maxRetries: 3, retryDelay: 50 });
     }
   };
 
@@ -261,7 +261,7 @@ export function ensurePreUpgradeDbSnapshot(opts: {
     if (fs.existsSync(shmPath)) fs.copyFileSync(shmPath, `${stagedSrcDb}-shm`);
     return inspectAndVacuumFrom(stagedSrcDb, false, true);
   } finally {
-    fs.rmSync(walStageDir, { recursive: true, force: true });
+    fs.rmSync(walStageDir, { recursive: true, force: true, maxRetries: 4, retryDelay: 80 });
   }
 }
 

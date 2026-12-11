@@ -14,17 +14,29 @@ function isManifestOrSig(fileName) {
   return lower.endsWith('.json') || lower.endsWith('.sig') || lower.endsWith('.txt');
 }
 
+function safeDecodeSegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 function resolveUpstreamUrl(pathname) {
-  // Route 1: /latest/<file> -> /releases/latest/download/<file>
+  // Route 1: /latest/<file> -> platform-isolated <stream>-stable tag (with 404 fallback to legacy /releases/latest/download/)
   const latestMatch = pathname.match(/^\/latest\/([^/]+)$/);
   if (latestMatch) {
-    const file = decodeURIComponent(latestMatch[1]);
-    if (!SAFE_FILE_RE.test(file) || file.includes('..')) return null;
+    const file = safeDecodeSegment(latestMatch[1]);
+    if (!file || !SAFE_FILE_RE.test(file) || file.includes('..')) return null;
     const platform = /^(update-manifest|manifest-android|manifest-mac|manifest-ios)\.(json|sig)$/.exec(file)?.[1];
     const stream = platform && ({'update-manifest':'win','manifest-android':'android','manifest-mac':'mac','manifest-ios':'ios'})[platform];
     const route = stream ? 'download/' + stream + '-stable' : 'latest/download';
+    const fallbackUrl = stream
+      ? `https://github.com/${ALLOWED_REPO}/releases/latest/download/${encodeURIComponent(file)}`
+      : null;
     return {
       upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/${route}/${encodeURIComponent(file)}`,
+      fallbackUrl,
       fileName: file,
       isLatest: true,
     };
@@ -33,13 +45,14 @@ function resolveUpstreamUrl(pathname) {
   // Route 2: /download/<tag>/<file> -> /releases/download/<tag>/<file>
   const tagMatch = pathname.match(/^\/download\/([^/]+)\/([^/]+)$/);
   if (tagMatch) {
-    const tag = decodeURIComponent(tagMatch[1]);
-    const file = decodeURIComponent(tagMatch[2]);
-    if (!SAFE_TAG_RE.test(tag) || !SAFE_FILE_RE.test(file) || tag.includes('..') || file.includes('..')) {
+    const tag = safeDecodeSegment(tagMatch[1]);
+    const file = safeDecodeSegment(tagMatch[2]);
+    if (!tag || !file || !SAFE_TAG_RE.test(tag) || !SAFE_FILE_RE.test(file) || tag.includes('..') || file.includes('..')) {
       return null;
     }
     return {
       upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(file)}`,
+      fallbackUrl: null,
       fileName: file,
       isLatest: false,
     };
@@ -109,7 +122,7 @@ export default {
 
     const t0 = Date.now();
     try {
-      const upstreamResp = await fetch(resolved.upstreamUrl, {
+      const fetchOpts = {
         method,
         headers: upstreamHeaders,
         redirect: 'follow',
@@ -121,7 +134,18 @@ export default {
             '500-599': 0,
           },
         },
-      });
+      };
+      let upstreamResp = await fetch(resolved.upstreamUrl, fetchOpts);
+      // Phased rollout safety: if a platform-specific `<stream>-stable` tag is not yet published,
+      // transparently fall back to legacy `/releases/latest/download/<file>` so the other platform keeps working.
+      if (upstreamResp.status === 404 && resolved.fallbackUrl) {
+        try {
+          await upstreamResp.body?.cancel?.();
+        } catch {
+          // ignore
+        }
+        upstreamResp = await fetch(resolved.fallbackUrl, fetchOpts);
+      }
 
       const outHeaders = new Headers();
       for (const h of [

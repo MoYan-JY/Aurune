@@ -26,6 +26,7 @@ import {
   buildPortableZipSwapScript,
 } from '../../apps/desktop/src/updater-install.js';
 import {
+  dismissPendingTransaction,
   executeTransactionRecovery,
   parseRestoreJournal,
   readTextAutoEncoding,
@@ -771,5 +772,91 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
       'utf8'
     );
     expect(androidReleaseScript).toContain('wwwIdx.equals(apkPubIdx)');
+  });
+
+  it('Red-team hardening: dismiss/recover interrupted tx without tx-meta.json, handle corrupt DB safely, and preserve phased-rollout fallback in mirror worker', async () => {
+    const root = makeTempDir('Aurune 红队复核 ');
+    try {
+      // 1. Power-loss interrupted tx WITHOUT tx-meta.json MUST be discoverable AND dismissible
+      const recRoot = path.join(root, 'update-recovery');
+      const txDir = path.join(recRoot, 'meloharbor-zip-stage-777');
+      const appDir = path.join(root, 'app');
+      const bakDir = path.join(txDir, 'backup');
+      fs.mkdirSync(path.join(appDir, 'resources'), { recursive: true });
+      fs.mkdirSync(path.join(bakDir, 'resources'), { recursive: true });
+      fs.writeFileSync(path.join(appDir, 'Aurune.exe'), 'old-exe');
+      fs.writeFileSync(path.join(appDir, 'resources', 'a.js'), 'corrupted-new');
+      fs.writeFileSync(path.join(bakDir, 'resources', 'a.js'), 'clean-old');
+      fs.writeFileSync(
+        path.join(txDir, 'restore.jsonl'),
+        JSON.stringify({
+          path: 'resources/a.js',
+          existed: true,
+          root: appDir,
+          backupSha256: sha256('clean-old'),
+        }) + '\n',
+        'utf8'
+      );
+
+      expect(scanPendingUpdateTransactions(recRoot, { checkLiveProcess: () => false })).toHaveLength(1);
+
+      // Corrupt library DB during recovery MUST return ok:false with failedPaths:['meloharbor.db'], NEVER throw!
+      const badDb = path.join(root, 'corrupt.db');
+      fs.writeFileSync(badDb, 'NOT_A_SQLITE_FILE');
+      const badRec = executeTransactionRecovery(txDir, {
+        checkLiveProcess: () => false,
+        verifyLibraryDbPath: badDb,
+      });
+      expect(badRec.ok).toBe(false);
+      expect(badRec.failedPaths).toContain('meloharbor.db');
+      expect(fs.readFileSync(path.join(appDir, 'resources', 'a.js'), 'utf8')).toBe('clean-old');
+
+      // Remove tx-meta.json again to test dismissPendingTransaction when tx-meta.json never existed
+      fs.rmSync(path.join(txDir, 'tx-meta.json'), { force: true });
+      expect(dismissPendingTransaction(txDir)).toBe(true);
+      expect(scanPendingUpdateTransactions(recRoot, { checkLiveProcess: () => false })).toHaveLength(0);
+
+      // 2. Mirror worker phased-rollout 404 fallback + malformed URL 404 (no 500 crash)
+      const workerMod = (await import('../../tools/aurune-cf-mirror-worker/src/worker.js')) as {
+        default: { fetch: (req: Request) => Promise<Response> };
+      };
+      const origFetch = globalThis.fetch;
+      const requestedUrls: string[] = [];
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+        requestedUrls.push(u);
+        if (u.includes('/download/win-stable/update-manifest.json')) {
+          return new Response('{"win":"3.3.2"}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (u.includes('/download/android-stable/manifest-android.json')) {
+          return new Response('Not Found', { status: 404 });
+        }
+        if (u.includes('/releases/latest/download/manifest-android.json')) {
+          return new Response('{"android":"2.3.0-legacy"}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response('Not Found', { status: 404 });
+      }) as typeof fetch;
+
+      try {
+        // Phased rollout: only win-stable published -> Windows gets win-stable, Android falls back to legacy /releases/latest/download/!
+        const winResp = await workerMod.default.fetch(new Request('https://dl.moyan-aurune.workers.dev/latest/update-manifest.json'));
+        expect(winResp.status).toBe(200);
+        expect(await winResp.text()).toContain('3.3.2');
+
+        const andResp = await workerMod.default.fetch(new Request('https://dl.moyan-aurune.workers.dev/latest/manifest-android.json'));
+        expect(andResp.status).toBe(200);
+        expect(await andResp.text()).toContain('2.3.0-legacy');
+        expect(requestedUrls.some((u) => u.includes('/download/android-stable/manifest-android.json'))).toBe(true);
+        expect(requestedUrls.some((u) => u.includes('/releases/latest/download/manifest-android.json'))).toBe(true);
+
+        // Malformed percent encoding MUST return clean 404, not 500
+        const badPct = await workerMod.default.fetch(new Request('https://dl.moyan-aurune.workers.dev/latest/%E0%A4%A'));
+        expect(badPct.status).toBe(404);
+      } finally {
+        globalThis.fetch = origFetch;
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
