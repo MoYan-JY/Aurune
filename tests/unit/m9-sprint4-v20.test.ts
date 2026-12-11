@@ -871,7 +871,7 @@ describe('M9 Sprint 4 (v2.0.0) — Reliability, Navidrome, Notes/Wrapped, Sync &
         vipModFile,
         JSON.stringify({
           schemaVersion: 1,
-          id: 'aurune-mod-vip-cross-source',
+          id: 'vip-cross-source-fallback',
           name: 'VIP 试听跨源替代检索',
           version: '1.0.0',
           author: 'Aurune External Mod',
@@ -884,8 +884,8 @@ describe('M9 Sprint 4 (v2.0.0) — Reliability, Navidrome, Notes/Wrapped, Sync &
         pvModFile,
         JSON.stringify({
           schemaVersion: 1,
-          id: 'aurune-mod-lyric-pv-export',
-          name: '动态歌词 PV 导出',
+          id: 'lyric-pv-video-export',
+          name: '双通道动态歌词 PV 导出',
           version: '1.0.0',
           author: 'Aurune External Mod',
           kind: 'feature_mod',
