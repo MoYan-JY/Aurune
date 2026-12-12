@@ -293,23 +293,34 @@ interface KugouRawTrackItem {
   audio_id?: number | string;
   encode_album_audio_id?: string;
   EMixSongID?: string;
+  ori_audio_name?: string;
   timelen?: number;
+  time_length?: number;
   duration?: number;
   Duration?: number;
   bitrate?: number;
   privilege?: number;
   Privilege?: number;
   cover?: string;
+  sizable_cover?: string;
   pic?: string;
   Image?: string;
   AlbumImage?: string;
+  audio_info?: {
+    hash?: string;
+    hash_128?: string;
+    hash_320?: string;
+    hash_flac?: string;
+    duration?: number;
+    timelength?: number;
+  };
   trans_param?: { union_cover?: string };
   relate_goods?: Array<{ hash?: string; level?: number; bitrate?: number }>;
 }
 
 function splitKugouTitleArtist(item: KugouRawTrackItem): { title: string; artist: string } {
   const clean = (s?: string) => (s ?? '').replace(/<\/?em>/g, '').trim();
-  const explicitTitle = clean(item.songname || item.SongName);
+  const explicitTitle = clean(item.songname || item.SongName || item.ori_audio_name);
   const explicitArtist =
     item.singerinfo && item.singerinfo.length > 0
       ? item.singerinfo
@@ -739,16 +750,20 @@ export class KugouMusicProvider implements MusicProvider {
       item.hash ||
       item.filehash ||
       item.FileHash ||
+      item.audio_info?.hash ||
+      item.audio_info?.hash_128 ||
       item.relate_goods?.find((g) => Boolean(g.hash))?.hash ||
       '';
     const sqHash =
       item.sqhash ||
       item.SQFileHash ||
+      item.audio_info?.hash_flac ||
       item.relate_goods?.find((g) => Boolean(g.hash) && ((g.level ?? 0) >= 4 || (g.bitrate ?? 0) >= 700))?.hash ||
       '';
     const hqHash =
       item.hqhash ||
       item.HQFileHash ||
+      item.audio_info?.hash_320 ||
       item.relate_goods?.find((g) => Boolean(g.hash) && ((g.level ?? 0) === 3 || (g.bitrate ?? 0) === 320))?.hash ||
       '';
     const albumAudioId = String(
@@ -766,6 +781,7 @@ export class KugouMusicProvider implements MusicProvider {
     const albumId = String(item.album_id ?? item.AlbumID ?? item.albuminfo?.id ?? '');
     const cover = normalizeKugouCover(
       item.cover ||
+        item.sizable_cover ||
         item.trans_param?.union_cover ||
         item.albuminfo?.cover ||
         item.Image ||
@@ -773,11 +789,24 @@ export class KugouMusicProvider implements MusicProvider {
         item.pic
     );
 
-    const rawDur = Number(item.timelen ?? item.duration ?? item.Duration ?? 0);
-    const durationMs = rawDur > 10_000 ? Math.round(rawDur) : Math.round(rawDur * 1000);
+    const rawDur = Number(
+      item.timelen ??
+        item.time_length ??
+        item.audio_info?.timelength ??
+        item.audio_info?.duration ??
+        item.duration ??
+        item.Duration ??
+        0
+    );
+    const durationMs = Number.isFinite(rawDur) && rawDur > 0
+      ? rawDur > 10_000
+        ? Math.round(rawDur)
+        : Math.round(rawDur * 1000)
+      : 0;
     const hasLossless = Boolean(
       item.sqhash ||
         item.SQFileHash ||
+        item.audio_info?.hash_flac ||
         (item.bitrate ?? 0) >= 700 ||
         item.relate_goods?.some((g) => (g.level ?? 0) >= 4 || (g.bitrate ?? 0) >= 700)
     );
@@ -826,6 +855,60 @@ export class KugouMusicProvider implements MusicProvider {
         remoteCoverUrl: cover,
       },
     };
+  }
+
+  public async fetchDailyRecommendations(
+    cred: ProviderCredential,
+    limit = 18
+  ): Promise<Array<{ track: Omit<Track, 'addedAt' | 'dedupeKey'>; reasonText?: string | null }>> {
+    const auth = parseKugouAuth(cred);
+    if (!auth) return [];
+    const maxItems = Math.max(1, Math.min(30, limit));
+    type DailyResp = {
+      song_list?: Array<KugouRawTrackItem & { recommend_reason?: string; reason?: string }>;
+      info?: Array<KugouRawTrackItem & { recommend_reason?: string; reason?: string }>;
+    };
+    const attempts: Array<() => Promise<KugouGatewayResp<DailyResp>>> = [
+      () =>
+        callKugouGateway<DailyResp>('everyday_song_recommend', auth, cred, {
+          method: 'POST',
+          router: 'everydayrec.service.kugou.com',
+          extraParams: { platform: 'android' },
+          jsonBody: {
+            platform: 'android',
+            userid: Number(auth.userId) || auth.userId,
+          },
+        }),
+      () =>
+        callKugouGateway<DailyResp>('everyday_song_recommend', auth, cred, {
+          method: 'GET',
+          router: 'everydayrec.service.kugou.com',
+          extraParams: { platform: 'android' },
+        }),
+    ];
+    for (const run of attempts) {
+      try {
+        const res = await run();
+        const rawList = res.data?.song_list ?? res.data?.info ?? [];
+        if (Array.isArray(rawList) && rawList.length > 0) {
+          const out: Array<{ track: Omit<Track, 'addedAt' | 'dedupeKey'>; reasonText?: string | null }> = [];
+          for (const item of rawList) {
+            if (out.length >= maxItems) break;
+            const mapped = this.mapRawItemToTrack(item);
+            if (mapped && mapped.playability !== 'unavailable') {
+              out.push({
+                track: mapped,
+                reasonText: (item.recommend_reason || item.reason || '').trim() || '酷狗每日猜你喜欢',
+              });
+            }
+          }
+          if (out.length > 0) return out;
+        }
+      } catch {
+        // Try next attempt or fall back cleanly to taste-based artist discovery
+      }
+    }
+    return [];
   }
 
   public async searchTracks(

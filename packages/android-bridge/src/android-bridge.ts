@@ -4,7 +4,10 @@ import {
   ANDROID_APP_SEMVER,
   ANDROID_APP_VERSION,
   decodeKugouKrcBytes,
+  getLocalDateKey,
+  normalizeDailySeed,
   isAllowedModFetchUrl,
+  type DailyRecommendationsResult,
   type DesktopLyricBroadcast,
   type HostCapabilities,
   type InstallFlavor,
@@ -680,8 +683,7 @@ export class AndroidBridge extends WebBridge {
         const remoteCover = await this.providerGateway.findCoverUrlForTrack(track);
         if (remoteCover) {
           const updated: Track = { ...track, coverCacheKey: remoteCover };
-          const existingInLib = (track as Track & { inLibrary?: boolean }).inLibrary;
-          await this.db.upsertTrack(updated, existingInLib === false ? { inLibrary: false } : undefined);
+          await this.db.upsertTrack(updated, { inLibrary: false });
           return updated;
         }
       } catch {
@@ -697,7 +699,9 @@ export class AndroidBridge extends WebBridge {
     bySource: Record<string, number>;
   }> {
     await this.ensureReady();
-    const all = this.db.getAllTracksSync();
+    // Only scan active in-library tracks so soft-deleted or ephemeral search-cache tracks
+    // (`inLibrary: false`) are NEVER accidentally promoted into `全部歌曲` during cover hydration!
+    const all = (await this.db.listTracks()).tracks;
     const missing = all.filter((t) => !t.coverCacheKey);
     if (!this.providerGateway || missing.length === 0) {
       return { checked: missing.length, extracted: 0, bySource: {} };
@@ -710,7 +714,7 @@ export class AndroidBridge extends WebBridge {
       try {
         const url = await this.providerGateway.findCoverUrlForTrack(track);
         if (url) {
-          await this.db.upsertTrack({ ...track, coverCacheKey: url });
+          await this.db.upsertTrack({ ...track, coverCacheKey: url }, { inLibrary: true });
           extracted += 1;
           bySource[track.source] = (bySource[track.source] ?? 0) + 1;
         }
@@ -751,6 +755,10 @@ export class AndroidBridge extends WebBridge {
             resolvedContentUri ? { contentUri: resolvedContentUri, mediaStoreId } : { mediaStoreId }
           );
           if (resolved && resolved.ok !== false && resolved.streamUrl) {
+            if (this.resolvedLocalStreamCache.size >= 512) {
+              const oldestKey = this.resolvedLocalStreamCache.keys().next().value;
+              if (oldestKey !== undefined) this.resolvedLocalStreamCache.delete(oldestKey);
+            }
             this.resolvedLocalStreamCache.set(raw, resolved.streamUrl);
             return resolved.streamUrl;
           }
@@ -785,7 +793,11 @@ export class AndroidBridge extends WebBridge {
       // Fallback for unit/mock environments without getAudioProxyConfig
       if (typeof this.plugins.AuruneNetVault?.fetchImageBase64 === 'function') {
         const cached = this.coverBlobCache.get(safeUrl);
-        if (cached) return cached;
+        if (cached) {
+          this.coverBlobCache.delete(safeUrl);
+          this.coverBlobCache.set(safeUrl, cached);
+          return cached;
+        }
         const existing = this.coverInFlight.get(safeUrl);
         if (existing) return existing;
         const task = (async (): Promise<string> => {
@@ -797,6 +809,17 @@ export class AndroidBridge extends WebBridge {
               for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
               const blob = new Blob([bytes], { type: res.mimeType || 'image/jpeg' });
               const blobUrl = URL.createObjectURL(blob);
+              if (this.coverBlobCache.size >= 160) {
+                const oldest = this.coverBlobCache.entries().next().value;
+                if (oldest) {
+                  this.coverBlobCache.delete(oldest[0]);
+                  try {
+                    URL.revokeObjectURL(oldest[1]);
+                  } catch {
+                    // ignore
+                  }
+                }
+              }
               this.coverBlobCache.set(safeUrl, blobUrl);
               return blobUrl;
             }
@@ -922,8 +945,16 @@ export class AndroidBridge extends WebBridge {
     if (!track || track.source === 'local' || track.source === 'navidrome' || !this.providerGateway) {
       return super.providerResolveStream(trackId, playbackEpoch);
     }
+    const [settings, vipModEnabled] = await Promise.all([
+      this.db.getSettings(),
+      this.hasActiveModCapability('vip_cross_source_fallback'),
+    ]);
     const res = await this.providerGateway.resolveStream(trackId, {
-      crossSourceFallback: options?.skipSilentFallback ? false : true,
+      preferLocalLossless: settings.desktop.preferredLocalLossless,
+      crossSourceFallback: options?.skipSilentFallback
+        ? false
+        : vipModEnabled && settings.desktop.crossSourceFallbackEnabled === true,
+      preferredQuality: settings.audio.streamQuality ?? 'max',
     });
     await this.providerStore?.flush();
     // Route remote online streams through Android's loopback OkHttp Range-206 Audio Proxy
@@ -932,6 +963,72 @@ export class AndroidBridge extends WebBridge {
     if (res.url && /^https?:\/\//i.test(res.url) && !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/)/i.test(res.url)) {
       const proxied = await this.wrapRemoteAudioStreamUrl(res.url, res.provider || track.source);
       return { ...res, url: proxied };
+    }
+    return res;
+  }
+
+  public override async providerGetDailyRecommendations(options?: {
+    forceRefresh?: boolean;
+    seed?: number;
+  }): Promise<DailyRecommendationsResult> {
+    await this.ensureReady();
+    if (!this.providerGateway) {
+      return super.providerGetDailyRecommendations(options);
+    }
+    const dateKey = getLocalDateKey();
+    const seed = normalizeDailySeed(options?.seed);
+    const cacheKey = `daily_recommendations_v1:${dateKey}:${seed}`;
+    if (!options?.forceRefresh) {
+      const cached = await this.db.getKv<DailyRecommendationsResult>(cacheKey);
+      if (cached && cached.dateKey === dateKey && Array.isArray(cached.items) && cached.items.length > 0) {
+        // Expire offline-only fallback caches after 5 minutes when an online provider is logged in, so returning online self-heals!
+        const generatedMs = Date.parse(cached.generatedAt || '');
+        const hasCachedOnlineSource = (cached.sourcesUsed ?? []).some((s) => s !== '港湾曲库');
+        const offlineDegradedStale =
+          !hasCachedOnlineSource &&
+          (!Number.isFinite(generatedMs) || Date.now() - generatedMs > 5 * 60_000) &&
+          (await this.providerGateway.hasAnyLoggedInOnlineProvider());
+        if (!offlineDegradedStale) {
+          // Strictly drop corrupted, purged, or soft-deleted entries so logout / corrupt KV leaves zero ghosts or crashes
+          const liveItems = cached.items
+            .map((item) => {
+              const tid = item?.track?.trackId;
+              if (typeof tid !== 'string' || !tid) return null;
+              const live = this.db.getTrackByIdSync(tid);
+              if (!live || live.deletedAt) return null;
+              return {
+                ...item,
+                track: live,
+                isDiscovery: live.isFavorite ? false : item.isDiscovery,
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => Boolean(x));
+          const minSurvive = Math.min(5, cached.items.length);
+          if (liveItems.length >= minSurvive) {
+            return { ...cached, items: liveItems };
+          }
+        }
+      }
+    }
+    const allTracks = (await this.db.listTracks()).tracks;
+    const recentTrackIds = await this.db.getRecentPlayedTrackIds(40);
+    const epochSigBefore = this.providerGateway.getAccountEpochSignature();
+    const res = await this.providerGateway.fetchDailyRecommendations({
+      libraryTracks: allTracks,
+      recentTrackIds,
+      dateKey,
+      seed,
+      limit: 20,
+    });
+    await this.providerStore?.flush();
+    // Skip KV write if any account logged out / changed mid-flight so stale private recommendations are never cached
+    if (res.items.length > 0 && this.providerGateway.getAccountEpochSignature() === epochSigBefore) {
+      await this.db.setKv(cacheKey, res);
+      await this.db.deleteKvByPrefix('daily_recommendations_v1:', cacheKey);
+      await this.db.pruneStaleEphemeralTracks(
+        res.items.map((item) => item.track.trackId),
+        120
+      );
     }
     return res;
   }
@@ -1094,6 +1191,10 @@ export class AndroidBridge extends WebBridge {
             return normalized;
           }
         }
+        if (this.onlineLyricMissCache.size >= 512) {
+          const oldestMiss = this.onlineLyricMissCache.values().next().value;
+          if (oldestMiss !== undefined) this.onlineLyricMissCache.delete(oldestMiss);
+        }
         this.onlineLyricMissCache.add(trackId);
       } catch {
         // Non-fatal on offline / flaky network
@@ -1206,6 +1307,9 @@ export class AndroidBridge extends WebBridge {
         parsed = autoParseLyrics(crossRaw.raw);
       }
       if (!hasVerbatimWordLyrics(parsed)) return null;
+      if (typeof crossRaw.offsetMs === 'number' && crossRaw.offsetMs !== 0) {
+        parsed.offsetMs = (parsed.offsetMs || 0) + crossRaw.offsetMs;
+      }
       parsed.sourceLabel = crossRaw.sourceLabel
         ? `跨源真逐字 · ${crossRaw.sourceLabel}`
         : '跨源真逐字歌词';
@@ -1912,6 +2016,24 @@ export class AndroidBridge extends WebBridge {
       return { ok: false, status: 0, bodyText: '', error: '重定向次数超过上限' };
     } catch (err) {
       return { ok: false, status: 0, bodyText: '', error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  public diagnosticsReportRendererError(payload: {
+    source: string;
+    message: string;
+    stack?: string;
+    componentStack?: string;
+    route?: string;
+  }): void {
+    try {
+      console.error(
+        `[AuruneRendererDiag] source=${payload.source} route=${payload.route || ''} message=${payload.message}`,
+        payload.stack || '',
+        payload.componentStack || ''
+      );
+    } catch {
+      // non-fatal
     }
   }
 }

@@ -14,6 +14,16 @@ import { TaskbarWidgetApp } from './overlays/TaskbarWidgetApp';
 import { VideoExportApp } from './overlays/VideoExportApp';
 import { ObsStageApp } from './overlays/ObsStageApp';
 import { RemoteControlApp } from './overlays/RemoteControlApp';
+import { RootErrorBoundary, reportRendererDiagnosticError } from './components/AppErrorBoundary';
+
+window.addEventListener('error', (event) => {
+  const err = event.error ?? `${event.message || 'Window error'} (${event.filename}:${event.lineno}:${event.colno})`;
+  reportRendererDiagnosticError('window.error', err);
+});
+
+window.addEventListener('unhandledrejection', (event) => {
+  reportRendererDiagnosticError('window.unhandledrejection', event.reason);
+});
 
 const hash = window.location.hash.split('?')[0];
 
@@ -34,6 +44,8 @@ const RootComponent =
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <RootComponent />
+    <RootErrorBoundary>
+      <RootComponent />
+    </RootErrorBoundary>
   </React.StrictMode>
 );

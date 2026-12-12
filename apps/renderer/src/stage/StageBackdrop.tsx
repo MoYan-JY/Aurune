@@ -36,8 +36,8 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
   const currentBeatGrid = usePlayerStore((s) => s.currentBeatGrid);
   const currentRhythmVerdict = usePlayerStore((s) => s.currentRhythmVerdict);
   const playing = usePlayerStore((s) => s.playing);
-  const queueItems = usePlayerStore((s) => s.queueItems);
-  const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
+  const plannedNextTarget = usePlayerStore((s) => s.plannedNextTarget);
+  const backdropToken = usePlayerStore((s) => s.backdropToken);
   const adaptiveCoverHex = usePlayerStore((s) => s.adaptiveCoverHex);
   const currentMoodTheme = usePlayerStore((s) => s.currentMoodTheme);
   const localWeather = usePlayerStore((s) => s.localWeather);
@@ -131,17 +131,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
   const [resolvedMediaUrl, setResolvedMediaUrl] = useState<string>('');
   const [nextCoverUrl, setNextCoverUrl] = useState<string>('');
 
-  const nextTrack = useMemo(() => {
-    if (!queueItems.length) return null;
-    const curIdx = currentQueueItemId
-      ? queueItems.findIndex((q) => q.queueItemId === currentQueueItemId)
-      : currentTrack
-        ? queueItems.findIndex((q) => q.track?.trackId === currentTrack.trackId)
-        : -1;
-    const nextIdx = curIdx >= 0 ? (curIdx + 1) % queueItems.length : -1;
-    if (nextIdx < 0 || nextIdx === curIdx) return null;
-    return queueItems[nextIdx]?.track ?? null;
-  }, [queueItems, currentQueueItemId, currentTrack]);
+  const nextTrack = plannedNextTarget?.track ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -149,9 +139,16 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       setNextCoverUrl('');
       return;
     }
-    void window.meloharbor.toLocalMediaUrl(nextTrack.coverCacheKey).then((u) => {
-      if (!cancelled) setNextCoverUrl(u || '');
-    });
+    void window.meloharbor
+      .toLocalMediaUrl(nextTrack.coverCacheKey)
+      .then((u) => {
+        if (!cancelled) setNextCoverUrl(u || '');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNextCoverUrl(/^https?:\/\//i.test(nextTrack.coverCacheKey || '') ? nextTrack.coverCacheKey || '' : '');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -341,6 +338,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
           />
         ) : (
           <AmbientSilkShader
+            key={`silk-${backdropToken}`}
             active={!renderPaused && !obsEcoActive}
             coverUrl={currentCoverUrl || ''}
             themeAccent={effectiveAccent}
@@ -385,6 +383,7 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
           }}
         >
           <StageHostCanvas
+            key={`stage-host-${backdropToken}`}
             surface="main"
             modeId={visual.startidePreset}
             stageArchitecture={visual.stageArchitecture || 'preset'}

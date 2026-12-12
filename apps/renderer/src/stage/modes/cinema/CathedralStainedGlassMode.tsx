@@ -226,7 +226,7 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
           { lineIndex: Math.max(0, lyricState.activeIdx), chorusEnergy: audio.chorusEnergy }
         );
         const states = evaluateTokenStates(tokens, lyricState.effectiveMs, 240);
-        const serifFont = `"Songti SC", "STSong", "Georgia", "Times New Roman", ${lyricState.fontCss}`;
+        const serifFont = lyricState.fontCss;
         const basePx = Math.round(Math.min(w, h) * 0.072 * p.tuning.fontScale);
 
         ctx.save();

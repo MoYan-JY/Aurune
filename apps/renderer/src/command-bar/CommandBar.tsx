@@ -15,6 +15,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
+import { mergeTracksBySong } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { PLATFORM_DISPLAY_NAME, PlatformLogoBadge, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
@@ -50,6 +51,11 @@ export const CommandBar: React.FC = () => {
       setTimeout(() => inputRef.current?.focus(), 30);
     }
   }, [open]);
+
+  const allLibraryOrderIds = useMemo(
+    () => mergeTracksBySong(tracks).map((entry) => entry.primary.trackId),
+    [tracks]
+  );
 
   const matchingTracks = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -239,16 +245,21 @@ export const CommandBar: React.FC = () => {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpen(false);
+                return;
+              }
               if (e.key === 'Enter') {
                 if (looksLikeAiRequest || matchingTracks.length === 0) {
                   if (query.trim()) void askAiCopilot(query.trim());
                 } else if (matchingTracks[0]) {
-                  void playTrackFromList(
-                    tracks.map((t) => t.trackId),
-                    matchingTracks[0].trackId,
-                    'manual',
-                    true
-                  );
+                  const targetId = matchingTracks[0].trackId;
+                  const list = allLibraryOrderIds.includes(targetId)
+                    ? allLibraryOrderIds
+                    : [targetId, ...allLibraryOrderIds];
+                  void playTrackFromList(list, targetId, 'manual', true);
                   setOpen(false);
                 }
               }
@@ -324,12 +335,10 @@ export const CommandBar: React.FC = () => {
                         textAlign: 'left',
                       }}
                       onClick={() => {
-                        void playTrackFromList(
-                          tracks.map((x) => x.trackId),
-                          t.trackId,
-                          'manual',
-                          true
-                        );
+                        const list = allLibraryOrderIds.includes(t.trackId)
+                          ? allLibraryOrderIds
+                          : [t.trackId, ...allLibraryOrderIds];
+                        void playTrackFromList(list, t.trackId, 'manual', true);
                         setOpen(false);
                       }}
                     >
@@ -353,7 +362,7 @@ export const CommandBar: React.FC = () => {
                           flexShrink: 0,
                         }}
                       >
-                        {t.artist} · {getTrackModBadgeLabel(t) || PLATFORM_DISPLAY_NAME[t.source]} · {t.audioSpec.codec}
+                        {t.artist} · {getTrackModBadgeLabel(t) || PLATFORM_DISPLAY_NAME[t.source]} · {t.audioSpec?.codec || 'AUDIO'}
                       </span>
                     </button>
                     <button

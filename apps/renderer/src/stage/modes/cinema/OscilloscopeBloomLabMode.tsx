@@ -214,14 +214,14 @@ export const OscilloscopeBloomLabMode: React.FC<StageModeRendererProps> = (props
       // 3. Typography: Crystal-Clear High-Resolution Vector Laser Typography (100% Legible!)
       if (p.showLyrics) {
         const fontPx = Math.round(Math.min(w, h) * 0.088 * p.tuning.fontScale);
-        const fontSpec = `600 ${fontPx}px "Noto Sans SC", "PingFang SC", "Microsoft YaHei", ${lyricState.fontCss}`;
+        const fontSpec = `600 ${fontPx}px ${lyricState.fontCss}`;
 
         // Decaying old phosphor ghost line (white -> emerald -> dark green)
         for (const ghost of ghostLines) {
           const decay = evaluatePhosphorDecayColor(timeSec - ghost.endedSec, 1.55);
           if (decay.alpha <= 0.03) continue;
           ctx.save();
-          ctx.font = `500 ${Math.round(fontPx * 0.56)}px "Noto Sans SC", ${lyricState.fontCss}`;
+          ctx.font = `500 ${Math.round(fontPx * 0.56)}px ${lyricState.fontCss}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           ctx.fillStyle = `rgba(${decay.r}, ${decay.g}, ${decay.b}, ${(decay.alpha * 0.42).toFixed(3)})`;
@@ -229,10 +229,13 @@ export const OscilloscopeBloomLabMode: React.FC<StageModeRendererProps> = (props
           ctx.restore();
         }
 
-        // Active line: razor-sharp high-res laser outline + smooth top-left -> bottom-right beam trace
-        const activeText = lyricState.activeText.trim() || lyricState.trackTitle;
-        const chars = Array.from(activeText);
-        const activeFloat = lyricState.activeCharFloat;
+        // Active line locked 1:1 to CanonicalCharTimeline `charStates`
+        const charStates = lyricState.charStates;
+        const chars =
+          charStates.length > 0
+            ? charStates.map((cs) => cs.char)
+            : Array.from(lyricState.activeText.trim() || lyricState.trackTitle);
+        const activeText = chars.join('');
 
         ctx.save();
         ctx.font = fontSpec;
@@ -252,8 +255,9 @@ export const OscilloscopeBloomLabMode: React.FC<StageModeRendererProps> = (props
           const ch = chars[c];
           const cw = ctx.measureText(ch).width;
           const gx = cursorX + cw * 0.5;
-          const charProg = clamp01(activeFloat - c + 0.08);
-          const isWriting = charProg > 0.02 && charProg < 0.99;
+          const cs = charStates[c];
+          const charProg = cs ? cs.progress01 : 0;
+          const isWriting = Boolean(cs?.isActive) && charProg > 0.01 && charProg < 0.995;
 
           // Subtle faint unscanned blueprint outline
           ctx.strokeStyle = 'rgba(72, 232, 162, 0.22)';

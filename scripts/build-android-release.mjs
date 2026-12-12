@@ -156,7 +156,7 @@ function runCli() {
   const displayVersion = version.includes('-') ? `Beta v${verCore}` : `v${verCore}`;
   const gradleText = fs.readFileSync(path.join(rootDir, 'apps', 'android', 'android', 'app', 'build.gradle'), 'utf8');
   const vcMatch = gradleText.match(/AURUNE_ANDROID_VERSION_CODE\)\s*\?:\s*'(\d+)'/);
-  const versionCode = vcMatch ? Number(vcMatch[1]) : 20302;
+  const versionCode = vcMatch ? Number(vcMatch[1]) : 20304;
   const nativeMinVersionCode = opts.nativeMinVersionCode || versionCode;
 
   if (!opts.skipWebBuild) {

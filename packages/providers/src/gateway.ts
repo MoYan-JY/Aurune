@@ -1,7 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import {
+  buildHybridDailyRecommendations,
+  extractDailySeedArtists,
+  getLocalDateKey,
+  normalizeDailySeed,
+  type DailyRecommendationsResult,
   type NavidromeConnectionStatus,
+  type OnlineDailyRecommendationCandidate,
   type ParsedLyrics,
   type PlayableAlternativesResult,
   type Playlist,
@@ -28,6 +34,13 @@ export interface ProviderLibraryStore {
   getAccountEpoch(provider: ProviderId): number;
   bumpAccountEpoch(provider: ProviderId): number;
   getTrackById(trackId: string): Track | null;
+  hasTrackTombstone?(track: {
+    trackId: string;
+    source: Track['source'];
+    nativeId?: string | null;
+    filePath?: string | null;
+    contentFingerprint?: string | null;
+  }): boolean;
   listTracks?(filter?: { search?: string }): { tracks: Track[]; total: number };
   upsertTrack(track: Omit<Track, 'addedAt' | 'dedupeKey'>, options?: { inLibrary?: boolean }): Track;
   createPlaylist(params: {
@@ -317,7 +330,14 @@ export class ProviderGateway {
       const trackIds: string[] = [];
       let activeCountInPl = 0;
       for (const rawTrack of payload.tracks) {
-        const shouldRouteDeleted = Boolean(pl.deletedAt) && !activeTrackIds.has(rawTrack.trackId);
+        const existingTrack = Boolean(pl.deletedAt) ? this.store.getTrackById(rawTrack.trackId) : null;
+        // Never let re-syncing a soft-deleted playlist silently delete a track the user explicitly
+        // favorited (or already keeps active outside this provider's playlists)!
+        const protectedActiveFavorite = Boolean(
+          existingTrack && !existingTrack.deletedAt && existingTrack.isFavorite
+        );
+        const shouldRouteDeleted =
+          Boolean(pl.deletedAt) && !activeTrackIds.has(rawTrack.trackId) && !protectedActiveFavorite;
         const saved = this.store.upsertTrack(
           shouldRouteDeleted
             ? { ...rawTrack, deletedAt: rawTrack.deletedAt ?? pl.deletedAt }
@@ -422,6 +442,187 @@ export class ProviderGateway {
       }
     }
     return interleaved;
+  }
+
+  /** Returns true when at least one online music platform (excluding self-hosted Navidrome) has stored credentials. */
+  public async hasAnyLoggedInOnlineProvider(): Promise<boolean> {
+    for (const pid of this.priorityOrder) {
+      if (pid === 'navidrome' || !this.providers.has(pid)) continue;
+      if (await this.vault.getCredential(pid)) return true;
+    }
+    return false;
+  }
+
+  /** Snapshot of all provider account epochs to detect concurrent logout/re-login across async fetches. */
+  public getAccountEpochSignature(): string {
+    return this.priorityOrder.map((pid) => `${pid}:${this.store.getAccountEpoch(pid)}`).join('|');
+  }
+
+  /**
+   * Hybrid Daily Recommendations Engine:
+   * 1. Concurrently fetches official daily recommendations from every logged-in provider
+   *    (NetEase / QQ / KuGou) with a strict 6.5s per-provider timeout & cooldown guard.
+   * 2. For logged-in providers whose daily endpoint returns <4 hits (e.g. Qishui or throttled API),
+   *    runs a lightweight taste-seeded artist discovery search using top library artists.
+   * 3. Upserts every discovered online track strictly with `{ inLibrary: false }` so playback,
+   *    queueing, cover hydration, and one-click ❤️ Favorite work immediately without EVER leaking
+   *    unfavorited online discoveries into 「全部歌曲」!
+   * 4. Fuses online discoveries (~60%) with library gems (~40%: rediscovery + favorites + mood)
+   *    deterministically by `(dateKey, seed)`, falling back cleanly to 100% library curation offline.
+   */
+  public async fetchDailyRecommendations(options: {
+    libraryTracks: readonly Track[];
+    recentTrackIds?: readonly string[];
+    dateKey?: string;
+    seed?: number;
+    hour?: number;
+    limit?: number;
+  }): Promise<DailyRecommendationsResult> {
+    const now = new Date();
+    const dateKey = options.dateKey || getLocalDateKey(now);
+    const seed = normalizeDailySeed(options.seed);
+    const hour = Number.isFinite(options.hour) ? options.hour! : now.getHours();
+    const rawLimit = Number(options.limit ?? 20);
+    const limit = Number.isFinite(rawLimit) ? Math.max(8, Math.min(30, Math.floor(rawLimit))) : 20;
+
+    const seedArtists = extractDailySeedArtists(
+      options.libraryTracks,
+      options.recentTrackIds ?? [],
+      dateKey,
+      seed,
+      4
+    );
+    const libraryTrackIdSet = new Set(options.libraryTracks.map((t) => t.trackId));
+    const providerTagById: Record<string, string> = {
+      netease: '网易云',
+      kugou: '酷狗',
+      qq: 'QQ 音乐',
+      qishui: '汽水音乐',
+    };
+
+    const onlineCandidates: OnlineDailyRecommendationCandidate[] = [];
+    const perProviderCandidates = new Map<ProviderId, OnlineDailyRecommendationCandidate[]>();
+    const activeProviders = this.priorityOrder.filter((pid) => pid !== 'navidrome' && this.providers.has(pid));
+
+    await Promise.all(
+      activeProviders.map(async (pid, pIdx) => {
+        if (!this.cooldowns.canRunRequest(pid, 'background').allowed) return;
+        const epochStart = this.store.getAccountEpoch(pid);
+        const cred = await this.vault.getCredential(pid);
+        if (!cred || this.store.getAccountEpoch(pid) !== epochStart) return;
+        const provider = this.getProvider(pid);
+        const sourceTag = providerTagById[pid] || provider.displayName;
+        const bucket: OnlineDailyRecommendationCandidate[] = [];
+
+        // A. Official provider daily recommendations endpoint (if implemented)
+        let stageAFailedOrTimedOut = false;
+        if (typeof provider.fetchDailyRecommendations === 'function') {
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            const TIMEOUT_SENTINEL = Symbol('daily_timeout');
+            const raced = await Promise.race([
+              provider.fetchDailyRecommendations(cred, 18),
+              new Promise<typeof TIMEOUT_SENTINEL>((resolve) => {
+                timer = setTimeout(() => resolve(TIMEOUT_SENTINEL), 4_500);
+              }),
+            ]);
+            // Crucial accountEpoch guard AFTER network fetch, BEFORE persisting ephemeral tracks!
+            if (this.store.getAccountEpoch(pid) !== epochStart) return;
+            if (raced === TIMEOUT_SENTINEL) {
+              stageAFailedOrTimedOut = true;
+            } else {
+              const hits = raced;
+              if (hits.length > 0) this.cooldowns.recordSuccess(pid);
+              for (const h of hits) {
+                if (!h?.track?.trackId || !h.track.title || h.track.playability === 'unavailable') continue;
+                if (this.store.hasTrackTombstone?.(h.track)) continue;
+                const saved = this.store.upsertTrack(h.track, { inLibrary: false });
+                if (saved.deletedAt || saved.playability === 'unavailable') continue;
+                bucket.push({
+                  track: saved,
+                  reasonText: (h.reasonText || '').trim() || `${sourceTag}每日推荐`,
+                  reasonKind: 'provider_daily',
+                  sourceTag,
+                });
+              }
+            }
+          } catch (err) {
+            stageAFailedOrTimedOut = true;
+            this.cooldowns.recordError(pid, err);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+
+        if (this.store.getAccountEpoch(pid) !== epochStart) return;
+
+        // B. Lightweight taste-seeded artist discovery if official daily returned <4 hits
+        //    Skip immediately when Stage A timed out or errored so offline/blackhole networks never double-hang!
+        if (
+          !stageAFailedOrTimedOut &&
+          bucket.length < 4 &&
+          seedArtists.length > 0 &&
+          this.cooldowns.canRunRequest(pid, 'background').allowed
+        ) {
+          const pickedArtist = seedArtists[(pIdx + seed) % seedArtists.length];
+          let timer: ReturnType<typeof setTimeout> | null = null;
+          try {
+            const hits = await Promise.race([
+              provider.searchTracks(pickedArtist, cred, 10),
+              new Promise<Array<Omit<Track, 'addedAt' | 'dedupeKey'>>>((resolve) => {
+                timer = setTimeout(() => resolve([]), 3_500);
+              }),
+            ]);
+            if (this.store.getAccountEpoch(pid) !== epochStart) return;
+            if (hits.length > 0) this.cooldowns.recordSuccess(pid);
+            let added = 0;
+            for (const raw of hits) {
+              if (!raw?.trackId || !raw.title || raw.playability === 'unavailable') continue;
+              if (libraryTrackIdSet.has(raw.trackId)) continue; // Surface genuine new discoveries!
+              if (this.store.hasTrackTombstone?.(raw)) continue;
+              const saved = this.store.upsertTrack(raw, { inLibrary: false });
+              if (saved.deletedAt || saved.playability === 'unavailable') continue;
+              bucket.push({
+                track: saved,
+                reasonText: `${sourceTag} · 偏爱歌手「${pickedArtist}」发现`,
+                reasonKind: 'artist_discovery',
+                sourceTag,
+              });
+              added += 1;
+              if (added >= 6) break;
+            }
+          } catch (err) {
+            this.cooldowns.recordError(pid, err);
+          } finally {
+            if (timer) clearTimeout(timer);
+          }
+        }
+
+        if (this.store.getAccountEpoch(pid) !== epochStart) return;
+        if (bucket.length > 0) {
+          perProviderCandidates.set(pid, bucket);
+        }
+      })
+    );
+
+    // Interleave across logged-in platforms evenly before hybrid fusion
+    const maxLen = Math.max(0, ...activeProviders.map((pid) => perProviderCandidates.get(pid)?.length ?? 0));
+    for (let i = 0; i < maxLen; i++) {
+      for (const pid of activeProviders) {
+        const cand = perProviderCandidates.get(pid)?.[i];
+        if (cand) onlineCandidates.push(cand);
+      }
+    }
+
+    return buildHybridDailyRecommendations({
+      dateKey,
+      seed,
+      hour,
+      onlineCandidates,
+      libraryTracks: options.libraryTracks,
+      recentTrackIds: options.recentTrackIds,
+      limit,
+    });
   }
 
   /**
@@ -541,7 +742,7 @@ export class ProviderGateway {
           provider: track.source as ProviderId,
           url: `local-priority://${localMatch.trackId}`,
           playability: 'playable',
-          reason: `已自动优先切换至本地无损版本 (${localMatch.audioSpec.codec})`,
+          reason: `已自动优先切换至本地无损版本 (${localMatch.audioSpec?.codec || 'LOCAL'})`,
           isTrial: false,
           audioSpec: localMatch.audioSpec,
         };
@@ -634,7 +835,7 @@ export class ProviderGateway {
       !transientReason &&
       (res.playability !== track.playability || res.reason !== track.playabilityReason)
     ) {
-      const existingInLibrary = (track as Track & { inLibrary?: boolean }).inLibrary;
+      // Preserve existing in_library flag without leaking un-favorited search hits into 全部歌曲
       this.store.upsertTrack(
         {
           ...track,
@@ -642,7 +843,7 @@ export class ProviderGateway {
           playabilityReason: res.reason ?? null,
           externalUrl: res.externalUrl ?? track.externalUrl,
         },
-        existingInLibrary === false ? { inLibrary: false } : undefined
+        { inLibrary: false }
       );
     }
 
@@ -976,12 +1177,15 @@ export class ProviderGateway {
     };
 
     // Bounded concurrent cross-source search (5.5s budget so mobile LTE/Wi-Fi completes reliably)
+    let lyricSearchTimer: ReturnType<typeof setTimeout> | null = null;
     const settled = await Promise.race([
       Promise.all(sources.map((pid) => searchOneProvider(pid))),
-      new Promise<Array<{ priority: number; result: ParsedLyrics } | null>>((resolve) =>
-        setTimeout(() => resolve([]), 5500)
-      ),
-    ]);
+      new Promise<Array<{ priority: number; result: ParsedLyrics } | null>>((resolve) => {
+        lyricSearchTimer = setTimeout(() => resolve([]), 5500);
+      }),
+    ]).finally(() => {
+      if (lyricSearchTimer) clearTimeout(lyricSearchTimer);
+    });
 
     const hits = settled
       .filter((x): x is { priority: number; result: ParsedLyrics } => Boolean(x))

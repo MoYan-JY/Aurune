@@ -239,6 +239,7 @@ export class HiFiMpvController {
   private lastDurSec = 0;
   private isPaused = true;
   private reqId = 1;
+  private pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly onClock: (ev: HiFiClockEvent) => void;
   private readonly onStatus: (st: HiFiRuntimeStatus) => void;
   private readonly onTrackEnded: () => void;
@@ -369,6 +370,9 @@ export class HiFiMpvController {
     let buffer = '';
     sock.on('data', (chunk: Buffer) => {
       buffer += chunk.toString('utf8');
+      if (buffer.length > 256 * 1024) {
+        buffer = buffer.slice(-16 * 1024);
+      }
       let nl = buffer.indexOf('\n');
       while (nl >= 0) {
         const line = buffer.slice(0, nl).trim();
@@ -432,6 +436,13 @@ export class HiFiMpvController {
     });
   }
 
+  private clearPendingSeekTimer(): void {
+    if (this.pendingSeekTimer !== null) {
+      clearTimeout(this.pendingSeekTimer);
+      this.pendingSeekTimer = null;
+    }
+  }
+
   public async loadAndPlay(params: {
     sourcePathOrUrl: string;
     startSec?: number;
@@ -439,6 +450,16 @@ export class HiFiMpvController {
     exclusiveMode: boolean;
     audioDevice?: string | null;
   }): Promise<HiFiRuntimeStatus> {
+    this.clearPendingSeekTimer();
+    const rawTarget = String(params.sourcePathOrUrl ?? '').trim();
+    const isSafeHttp = /^https?:\/\//i.test(rawTarget);
+    const isSafeLocalPath = path.isAbsolute(rawTarget) && !rawTarget.startsWith('-');
+    if (!rawTarget || /[\0\r\n]/.test(rawTarget) || (!isSafeHttp && !isSafeLocalPath)) {
+      this.status = { ...this.status, lastError: 'Hi-Fi 播放目标路径或协议不合法，已拒绝加载' };
+      this.onStatus({ ...this.status });
+      return this.getStatus();
+    }
+
     const ok = await this.ensureStarted({
       customPath: params.customMpvPath,
       exclusiveMode: params.exclusiveMode,
@@ -446,11 +467,13 @@ export class HiFiMpvController {
     });
     if (!ok) return this.getStatus();
 
-    this.sendIpc(['loadfile', params.sourcePathOrUrl, 'replace']);
+    this.sendIpc(['loadfile', rawTarget, 'replace']);
     this.sendIpc(['set_property', 'pause', false]);
-    if (params.startSec && params.startSec > 0.2) {
-      setTimeout(() => {
-        this.sendIpc(['seek', params.startSec, 'absolute']);
+    if (params.startSec && Number.isFinite(params.startSec) && params.startSec > 0.2) {
+      const targetSec = params.startSec;
+      this.pendingSeekTimer = setTimeout(() => {
+        this.pendingSeekTimer = null;
+        this.sendIpc(['seek', targetSec, 'absolute']);
       }, 180);
     }
     this.isPaused = false;
@@ -467,9 +490,11 @@ export class HiFiMpvController {
       this.isPaused = false;
       this.sendIpc(['set_property', 'pause', false]);
     } else if (cmd === 'pause') {
+      this.clearPendingSeekTimer();
       this.isPaused = true;
       this.sendIpc(['set_property', 'pause', true]);
-    } else if (cmd === 'seek' && typeof value === 'number') {
+    } else if (cmd === 'seek' && typeof value === 'number' && Number.isFinite(value)) {
+      this.clearPendingSeekTimer();
       this.lastPosSec = Math.max(0, value);
       this.sendIpc(['seek', this.lastPosSec, 'absolute']);
     }
@@ -490,6 +515,7 @@ export class HiFiMpvController {
   }
 
   public stop(): void {
+    this.clearPendingSeekTimer();
     if (this.socket && !this.socket.destroyed) {
       this.sendIpc(['quit']);
       this.socket.destroy();

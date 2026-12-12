@@ -1,7 +1,7 @@
 @font-face {
   font-family: 'AuruneCalligraphy';
   src: url('../assets/fonts/MaShanZheng-Regular.woff2') format('woff2');
-  font-weight: 400 900;
+  font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
@@ -9,7 +9,7 @@
 @font-face {
   font-family: 'AuruneRounded';
   src: url('../assets/fonts/ZCOOLKuaiLe-Regular.woff2') format('woff2');
-  font-weight: 400 900;
+  font-weight: 100 900;
   font-style: normal;
   font-display: swap;
 }
@@ -1373,6 +1373,13 @@ input.mh-bare-input:focus-visible {
   }
 }
 
+@media (max-width: 900px) {
+  .mh-home-lower-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 10px !important;
+  }
+}
+
 @media (max-width: 768px) {
   html,
   body,
@@ -1449,8 +1456,9 @@ input.mh-bare-input:focus-visible {
   /* Home Page: centered hero + horizontal swipeable cards */
   .mh-home-page {
     max-width: 100% !important;
-    padding: 2px 0 4px !important;
-    gap: 8px !important;
+    padding: 2px 0 8px !important;
+    gap: 10px !important;
+    justify-content: flex-start !important;
   }
 
   .mh-home-top-bar {
@@ -1465,7 +1473,8 @@ input.mh-bare-input:focus-visible {
   }
 
   .mh-home-hero {
-    padding-top: 8px !important;
+    flex: 0 0 auto !important;
+    padding-top: 4px !important;
     padding-bottom: 4px !important;
   }
 
@@ -1498,6 +1507,63 @@ input.mh-bare-input:focus-visible {
   [data-testid="home-enter-stage-btn"] {
     padding: 9px 18px !important;
     font-size: 13px !important;
+  }
+
+  .mh-home-daily-card {
+    padding: 10px 11px 11px !important;
+    border-radius: 17px !important;
+    max-width: 100% !important;
+    overflow: hidden !important;
+  }
+
+  .mh-home-daily-header {
+    gap: 8px !important;
+    margin-bottom: 9px !important;
+    padding-bottom: 0 !important;
+    border-bottom: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    flex-wrap: wrap !important;
+  }
+
+  .mh-home-daily-body {
+    height: auto !important;
+    min-height: 0 !important;
+  }
+
+  .mh-home-daily-actions {
+    width: 100% !important;
+    justify-content: flex-start !important;
+    overflow-x: auto !important;
+    scrollbar-width: none;
+  }
+
+  .mh-home-daily-ribbon {
+    display: flex !important;
+    flex-direction: row !important;
+    overflow-x: auto !important;
+    gap: 9px !important;
+    padding-bottom: 2px !important;
+    scroll-snap-type: x mandatory;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    height: auto !important;
+  }
+
+  .mh-home-daily-item {
+    flex: 0 0 228px !important;
+    width: 228px !important;
+    height: auto !important;
+    scroll-snap-align: start;
+  }
+
+  .mh-home-daily-modal-row {
+    gap: 8px !important;
+    padding: 7px 8px !important;
+  }
+
+  .mh-home-daily-modal-dur {
+    display: none !important;
   }
 
   .mh-home-gallery-panel {
@@ -1852,6 +1918,7 @@ input.mh-bare-input:focus-visible {
    Ensures top header, right cinema dock, bottom PlayerBar & floating stage toolbar remain razor-sharp
    over bright paper/gold/halftone/origami stages (e.g. bg_ink_smoke, bg_halftone_paper, ukiyoe_screen, origami_prism_theatre). */
 [data-light-backdrop='true'] .mh-liquid-surface,
+[data-light-backdrop='true'] .mh-home-daily-card,
 [data-light-backdrop='true'] .mh-stage-toolbar,
 [data-light-backdrop='true'] [data-testid='player-bar'] {
   background: linear-gradient(155deg, rgba(16, 16, 22, 0.88), rgba(10, 10, 14, 0.92)) !important;
@@ -1863,9 +1930,9 @@ input.mh-bare-input:focus-visible {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.45);
 }
 
-[data-light-backdrop='true'] .mh-liquid-surface .mh-btn,
-[data-light-backdrop='true'] .mh-stage-toolbar .mh-btn,
-[data-light-backdrop='true'] [data-testid='player-bar'] .mh-btn {
+[data-light-backdrop='true'] .mh-liquid-surface .mh-btn:not(.mh-btn-gold),
+[data-light-backdrop='true'] .mh-stage-toolbar .mh-btn:not(.mh-btn-gold),
+[data-light-backdrop='true'] [data-testid='player-bar'] .mh-btn:not(.mh-btn-gold) {
   color: #f7f4ee;
 }
 

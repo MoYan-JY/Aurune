@@ -86,7 +86,8 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
         lastLineChangeSec = timeSec;
       }
 
-      const elapsedLineMs = Math.max(0, (timeSec - lastLineChangeSec) * 1000);
+      const isPausedStatic = dtSec <= 0 && p.surface !== 'video_export';
+      const elapsedLineMs = isPausedStatic ? 600 : Math.max(0, (timeSec - lastLineChangeSec) * 1000);
       const choreoStyle = lineIdx % 3; // 0: Vertical Pleat Unfold, 1: Horizontal Gate-Fold Peel, 2: Diagonal Fan Paper-Cut
       const flipRad = computeOrigamiFlipProgress(elapsedLineMs, audio.beatImpulse, motionScale, 520);
       const foldLight = evaluateOrigamiFoldLighting(flipRad, 0.55 + Math.sin(timeSec * 0.4) * 0.2);
@@ -187,7 +188,7 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
       const cardH = Math.min(h * 0.46, 340);
       const cardCx = w * 0.5;
       const cardCy = h * 0.48;
-      const enterT = p.motion <= 0.25 ? 1 : clamp01(elapsedLineMs / 500);
+      const enterT = p.motion <= 0.25 || isPausedStatic ? 1 : clamp01(elapsedLineMs / 500);
       const enterEase = easeOutExpo(enterT);
 
       // Subtle floating geometric origami paper shards around stage on musical swells
@@ -326,7 +327,7 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
         const states = evaluateTokenStates(tokens, lyricState.effectiveMs, 220);
 
         const basePx = Math.round(Math.min(cardW, cardH) * 0.2 * p.tuning.fontScale);
-        const serifFont = `"Songti SC", "STSong", "Georgia", serif`;
+        const serifFont = lyricState.fontCss;
         const sansFont = lyricState.fontCss;
 
         ctx.textAlign = 'center';
@@ -343,12 +344,10 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
           totalW += tw;
         }
         const fitScale = Math.min(1, (cardW * 0.88) / Math.max(1, totalW));
-        const activeCharFloat = lyricState.activeCharFloat;
 
         ctx.save();
         ctx.scale(fitScale, fitScale);
         let cursorX = -totalW * 0.5;
-        let charOffset = 0;
 
         for (let i = 0; i < tokens.length; i++) {
           const tok = tokens[i];
@@ -356,14 +355,11 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
           const tw = widths[i];
           const isHero = tok.tier === 'hero';
           const px = Math.round(basePx * (isHero ? 1.34 : 0.96));
-          const tokChars = Array.from(tok.text);
-          const tokEndChar = charOffset + tokChars.length;
-          const vocalCharProg = clamp01((activeCharFloat - charOffset) / Math.max(1, tokChars.length));
-          const isLit = vocalCharProg > 0.04 || st.isActive || st.isSung;
-          const press = isLit ? easeOutExpo(Math.max(vocalCharProg, clamp01(st.sinceActivationMs / 210 + 0.15))) : 0;
+          const isLit = st.isActive || st.isSung || st.progress > 0.04;
+          const press = isLit ? easeOutExpo(Math.max(st.progress, clamp01(st.sinceActivationMs / 210 + 0.15))) : 0;
 
           // Per-token varied entrance motion matching the active origami choreography style!
-          const tokEnter = p.motion <= 0.25 ? 1 : clamp01((elapsedLineMs - i * 48) / 360);
+          const tokEnter = p.motion <= 0.25 || isPausedStatic ? 1 : clamp01((elapsedLineMs - i * 48) / 360);
           const tokEase = easeOutExpo(tokEnter);
           let dx = 0;
           let dy = 0;
@@ -378,7 +374,7 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
             rot = (1 - tokEase) * (i % 2 === 0 ? -0.14 : 0.14);
           }
 
-          const isCurrentToken = activeCharFloat >= charOffset && activeCharFloat < tokEndChar + 0.25;
+          const isCurrentToken = st.isActive;
           const gx = cursorX + tw * 0.5 + dx;
           const gy = dy - (isCurrentToken ? 4 * press : 0);
 
@@ -409,7 +405,6 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
           ctx.restore();
 
           cursorX += tw;
-          charOffset = tokEndChar;
         }
         ctx.restore();
 

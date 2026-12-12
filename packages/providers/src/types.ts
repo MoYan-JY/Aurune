@@ -41,6 +41,11 @@ export interface LyricsFetchContext {
   meta?: Record<string, unknown> | null;
 }
 
+export interface ProviderDailyRecommendationHit {
+  track: Omit<Track, 'addedAt' | 'dedupeKey'>;
+  reasonText?: string | null;
+}
+
 export interface MusicProvider {
   readonly id: ProviderId;
   readonly displayName: string;
@@ -52,6 +57,11 @@ export interface MusicProvider {
   checkAccount(cred: ProviderCredential | null, accountEpoch: number): Promise<ProviderAccountStatus>;
 
   fetchUserPlaylists(cred: ProviderCredential): Promise<ProviderPlaylistPayload[]>;
+
+  fetchDailyRecommendations?(
+    cred: ProviderCredential,
+    limit?: number
+  ): Promise<ProviderDailyRecommendationHit[]>;
 
   searchTracks(query: string, cred: ProviderCredential | null, limit?: number): Promise<Array<Omit<Track, 'addedAt' | 'dedupeKey'>>>;
 

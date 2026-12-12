@@ -745,6 +745,7 @@ const RenderNode: React.FC<{ node: ModUiNode; onAction: (actionId: string, paylo
           type="button"
           className="mh-btn mh-btn-ghost"
           onClick={() => {
+            if (!/^https:\/\//i.test(node.url)) return;
             if (window.meloharbor?.openExternalUrl) {
               void window.meloharbor.openExternalUrl(node.url);
             } else {

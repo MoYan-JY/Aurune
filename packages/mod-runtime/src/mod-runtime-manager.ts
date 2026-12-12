@@ -742,6 +742,9 @@ export class AuruneModRuntimeManager {
   }
 
   private recordModError(session: ActiveWorkerSession, message: string, fatal = false): void {
+    if (session.state === 'error' || session.state === 'disabled') {
+      return;
+    }
     session.errorCount += 1;
     session.lastError = message;
     if (fatal || session.errorCount >= MAX_CONSECUTIVE_ERRORS) {
@@ -757,11 +760,14 @@ export class AuruneModRuntimeManager {
         } catch {
           // ignore
         }
+        session.blobUrl = undefined;
       }
-      for (const pending of session.pending.values()) {
+      // Snapshot & clear pending BEFORE rejecting so reject callbacks cannot re-enter recordModError recursively.
+      const pendingList = [...session.pending.values()];
+      session.pending.clear();
+      for (const pending of pendingList) {
         pending.reject(new Error(message));
       }
-      session.pending.clear();
       // Clear UI slots of crashed Mod so broken UI never lingers
       for (const [key] of [...this.slotEntries.entries()]) {
         if (key.startsWith(`${session.mod.id}::`)) this.slotEntries.delete(key);
@@ -1184,7 +1190,10 @@ export class AuruneModRuntimeManager {
         },
         reject: (e) => {
           clearTimeout(timer);
-          this.recordModError(session, e.message);
+          // Only record error if the session is still running (ignore host-initiated abort/terminate rejections).
+          if (session.state === 'running') {
+            this.recordModError(session, e.message);
+          }
           reject(e);
         },
       });
@@ -1371,6 +1380,8 @@ export class AuruneModRuntimeManager {
   public terminateMod(modId: string): void {
     const sess = this.sessions.get(modId);
     if (sess) {
+      sess.state = 'disabled';
+      this.sessions.delete(modId);
       try {
         sess.worker.terminate();
       } catch {
@@ -1382,12 +1393,13 @@ export class AuruneModRuntimeManager {
         } catch {
           // ignore
         }
+        sess.blobUrl = undefined;
       }
-      for (const pending of sess.pending.values()) {
+      const pendingList = [...sess.pending.values()];
+      sess.pending.clear();
+      for (const pending of pendingList) {
         pending.reject(new Error('Mod terminated'));
       }
-      sess.pending.clear();
-      this.sessions.delete(modId);
     }
     for (const [key] of [...this.slotEntries.entries()]) {
       if (key.startsWith(`${modId}::`)) this.slotEntries.delete(key);

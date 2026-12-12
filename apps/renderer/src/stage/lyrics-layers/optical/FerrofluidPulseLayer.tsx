@@ -862,20 +862,20 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
             lyricCtx.font = `${isHero ? 800 : 500} ${px}px ${fontCss}`;
 
             if (isHero) {
-              const chars = Array.from(text);
-              const measuredW = lyricCtx.measureText(text).width;
+              const charStates = sampled.charStates;
+              const chars = charStates.length > 0 ? charStates.map((cs) => cs.char) : Array.from(text);
+              const measuredW = lyricCtx.measureText(chars.join('')).width;
               const fit = Math.min(1, (cw * 0.88) / Math.max(1, measuredW));
               lyricCtx.translate(cw * 0.5, y);
               lyricCtx.scale(fit, fit);
               let cursorX = -measuredW * 0.5;
-              const curCharIdx = Math.min(chars.length - 1, Math.max(0, Math.floor(activeCharFloat)));
 
               for (let c = 0; c < chars.length; c++) {
                 const glyphW = lyricCtx.measureText(chars[c]).width;
-                const charElapsed = activeCharFloat - c;
-                const isLit = charElapsed >= 0;
-                const isCur = c === curCharIdx;
-                const popY = isLit ? -Math.exp(-Math.max(0, charElapsed) * 5.5) * 9 : 0;
+                const cs = charStates[c];
+                const isLit = Boolean(cs && (cs.isSung || cs.progress01 > 0.005));
+                const isCur = Boolean(cs?.isActive);
+                const popY = cs ? -cs.onsetPulse01 * 9 : 0;
                 const popScale = isCur ? 1.11 : 1.0;
 
                 lyricCtx.save();

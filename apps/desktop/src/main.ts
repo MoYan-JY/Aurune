@@ -147,6 +147,79 @@ process.on('uncaughtException', (err: NodeJS.ErrnoException) => {
   }
 });
 
+const RENDERER_DIAG_LOG_MAX_BYTES = 512 * 1024;
+const RENDERER_DIAG_WINDOW_MS = 10_000;
+const RENDERER_DIAG_MAX_PER_WINDOW = 30;
+const RENDERER_DIAG_DEDUPE_MS = 5_000;
+let rendererDiagWindowStart = 0;
+let rendererDiagWindowCount = 0;
+let rendererDiagLastKey = '';
+let rendererDiagLastAt = 0;
+let rendererDiagSuppressed = 0;
+
+function sanitizeSingleLineToken(raw: string, maxLen: number): string {
+  return String(raw || '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
+
+function appendRendererDiagnosticLog(category: string, detail: string): void {
+  try {
+    const now = Date.now();
+    const safeCategory = sanitizeSingleLineToken(category || 'diag', 48) || 'diag';
+    const bounded = String(detail || '').slice(0, 4096);
+    const dedupeKey = `${safeCategory}|${bounded.slice(0, 240)}`;
+    if (dedupeKey === rendererDiagLastKey && now - rendererDiagLastAt < RENDERER_DIAG_DEDUPE_MS) {
+      rendererDiagSuppressed += 1;
+      return;
+    }
+    if (now - rendererDiagWindowStart >= RENDERER_DIAG_WINDOW_MS) {
+      rendererDiagWindowStart = now;
+      rendererDiagWindowCount = 0;
+    }
+    if (rendererDiagWindowCount >= RENDERER_DIAG_MAX_PER_WINDOW) {
+      rendererDiagSuppressed += 1;
+      return;
+    }
+    rendererDiagWindowCount += 1;
+    const suppressedNote =
+      rendererDiagSuppressed > 0 ? ` (suppressed ${rendererDiagSuppressed} repeat/burst entries)` : '';
+    rendererDiagSuppressed = 0;
+    rendererDiagLastKey = dedupeKey;
+    rendererDiagLastAt = now;
+
+    const logDir = app.getPath('userData');
+    fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+    const logFile = path.join(logDir, 'renderer-diagnostics.log');
+    try {
+      const st = fs.statSync(logFile);
+      if (st.size >= RENDERER_DIAG_LOG_MAX_BYTES) {
+        const prevFile = `${logFile}.prev`;
+        try {
+          fs.unlinkSync(prevFile);
+        } catch {
+          // ignore
+        }
+        fs.renameSync(logFile, prevFile);
+      }
+    } catch {
+      // file does not exist yet
+    }
+    const safeLine = sanitizeLogText(`[${new Date().toISOString()}] [${safeCategory}]${suppressedNote} ${bounded}\n`);
+    fs.appendFileSync(logFile, safeLine, { encoding: 'utf-8', mode: 0o600 });
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(logFile, 0o600);
+      } catch {
+        // non-fatal
+      }
+    }
+  } catch {
+    // never crash main process on diagnostics write
+  }
+}
+
 // Register privileged custom protocol BEFORE app.whenReady()
 protocol.registerSchemesAsPrivileged([
   {
@@ -428,11 +501,21 @@ async function handleReverseCoreRpc(method: string, params: Record<string, unkno
     case 'vault:hasSyncPassphrase':
       return vault.hasSyncE2eePassphrase();
     case 'net:fetch': {
-      const url = String(params.url || '');
+      const url = String(params.url || '').trim();
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(url);
+      } catch {
+        throw new Error('Invalid URL in net:fetch');
+      }
+      if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+        throw new Error(`Blocked non-HTTP(S) protocol in net:fetch: ${parsedUrl.protocol}`);
+      }
       const method = String(params.method || 'GET');
       const headers = (params.headers as Record<string, string>) ?? {};
       const body = typeof params.body === 'string' ? params.body : undefined;
       const timeoutMs = Math.max(3000, Math.min(30_000, Number(params.timeoutMs || 18_000)));
+      const MAX_BODY_BYTES = 8 * 1024 * 1024;
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       try {
@@ -444,7 +527,31 @@ async function handleReverseCoreRpc(method: string, params: Record<string, unkno
           signal: ctrl.signal,
           bypassCustomProtocolHandlers: true,
         });
-        const text = await res.text();
+        let text = '';
+        if (method.toUpperCase() !== 'HEAD' && res.body) {
+          const reader = res.body.getReader();
+          const chunks: Uint8Array[] = [];
+          let totalBytes = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (value && value.byteLength > 0) {
+                totalBytes += value.byteLength;
+                if (totalBytes > MAX_BODY_BYTES) {
+                  await reader.cancel().catch(() => undefined);
+                  throw new Error(`Response body exceeded ${MAX_BODY_BYTES} bytes limit`);
+                }
+                chunks.push(value);
+              }
+            }
+          } finally {
+            reader.releaseLock();
+          }
+          text = Buffer.concat(chunks, totalBytes).toString('utf8');
+        } else if (method.toUpperCase() !== 'HEAD') {
+          text = await res.text();
+        }
         const respHeaders: Record<string, string> = {};
         res.headers.forEach((v, k) => {
           respHeaders[k.toLowerCase()] = v;
@@ -800,8 +907,27 @@ function createMainWindow(): BrowserWindow {
     }
   });
 
-  // Renderer Crash & GPU TDR Self-Healing Guard (T5.3)
+  // Renderer Crash & GPU TDR Self-Healing Guard (T5.3) + Persistent Diagnostics (v3.3.2+)
+  win.webContents.on('console-message', (details) => {
+    if (details.level === 'error') {
+      const loc = details.sourceId ? ` (${details.sourceId}:${details.lineNumber})` : '';
+      appendRendererDiagnosticLog('console-error', `${details.message}${loc}`);
+    }
+  });
+
+  win.webContents.on('did-fail-load', (_ev, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (errorCode === -3) return; // ERR_ABORTED
+    appendRendererDiagnosticLog(
+      'did-fail-load',
+      `code=${errorCode} mainFrame=${isMainFrame} desc=${errorDescription} url=${validatedURL}`
+    );
+  });
+
   win.webContents.on('render-process-gone', (_ev, details) => {
+    appendRendererDiagnosticLog(
+      'render-process-gone',
+      `reason=${details.reason} exitCode=${details.exitCode}`
+    );
     if (isQuitting) return;
     if (details.reason !== 'clean-exit') {
       crashRecoveryCount += 1;
@@ -1779,7 +1905,7 @@ function registerIpcHandlers(): void {
   proxy('library:listDeletedTracks', 'library:listDeletedTracks');
   proxy('library:restoreTrack', 'library:restoreTrack', (trackId) => ({ trackId }));
   proxy('library:permanentlyDeleteTrack', 'library:permanentlyDeleteTrack', (trackId) => ({ trackId }));
-  proxy('library:toggleFavorite', 'library:toggleFavorite', (trackId) => ({ trackId }));
+  proxy('library:toggleFavorite', 'library:toggleFavorite', (trackId, trackHint) => ({ trackId, trackHint }));
   ipcMain.handle('library:updateTrackMeta', (_ev, trackId: string, patch: Record<string, unknown>) => {
     const safePatch = { ...(patch ?? {}) };
     if (typeof safePatch.coverFilePath === 'string' && safePatch.coverFilePath.trim()) {
@@ -1978,17 +2104,34 @@ function registerIpcHandlers(): void {
   proxy('provider:checkSession', 'provider:checkSession', (provider) => ({ provider }));
   proxy('provider:syncPlaylists', 'provider:syncPlaylists', (provider) => ({ provider }));
   proxy('provider:search', 'provider:search', (query, providers) => ({ query, providers }));
-  proxy('provider:resolveStream', 'provider:resolveStream', (trackId, playbackEpoch, options) => ({
-    trackId,
-    playbackEpoch,
-    options,
-  }));
+  ipcMain.handle(
+    'provider:resolveStream',
+    async (
+      _ev,
+      trackId: string,
+      playbackEpoch: number,
+      options?: { skipSilentFallback?: boolean }
+    ) => {
+      const hasVipMod = Boolean(meloModMgr?.hasActiveCapability('vip_cross_source_fallback'));
+      return callCore('provider:resolveStream', {
+        trackId,
+        playbackEpoch,
+        options: {
+          ...(options ?? {}),
+          // Enforce strict Mod isolation in main process: silent cross-source fallback is ONLY
+          // permitted while the external `vip_cross_source_fallback` Mod is active!
+          skipSilentFallback: !hasVipMod || Boolean(options?.skipSilentFallback),
+        },
+      });
+    }
+  );
   ipcMain.handle('provider:findPlayableAlternatives', async (_ev, trackId: string) => {
     if (!meloModMgr?.hasActiveCapability('vip_cross_source_fallback')) {
       return { sourceProviderName: '', searchedSources: [], candidates: [] };
     }
     return callCore('provider:findPlayableAlternatives', { trackId });
   });
+  proxy('provider:getDailyRecommendations', 'provider:getDailyRecommendations', (options) => ({ options }));
   proxy('provider:logout', 'provider:logout', (provider) => ({ provider }));
 
   ipcMain.handle('provider:openLogin', async (_ev, provider: ProviderId) => {
@@ -2264,9 +2407,11 @@ function registerIpcHandlers(): void {
       resolvedAudioPath = trackMeta.filePath;
       if (!resolvedAudioPath && request.trackId) {
         try {
+          const hasVipMod = Boolean(meloModMgr?.hasActiveCapability('vip_cross_source_fallback'));
           const stream = await callCore<{ url?: string | null }>('provider:resolveStream', {
             trackId: request.trackId,
             playbackEpoch: 0,
+            options: { skipSilentFallback: !hasVipMod },
           });
           if (stream?.url?.startsWith('local-priority://')) {
             const localId = stream.url.replace('local-priority://', '');
@@ -2796,6 +2941,34 @@ function registerIpcHandlers(): void {
         : `已导入平台昵称「${updated.profile.nickname || '默认'}」`,
     };
   });
+
+  ipcMain.on(
+    'diagnostics:reportRendererError',
+    (
+      ev,
+      payload?: {
+        source?: string;
+        message?: string;
+        stack?: string;
+        componentStack?: string;
+        route?: string;
+      }
+    ) => {
+      // Reject reports from isolated third-party provider login BrowserWindow partitions
+      const senderPath = String(ev.sender?.session?.getStoragePath?.() ?? '');
+      if (senderPath.includes('meloharbor-provider-')) return;
+      if (!payload || typeof payload !== 'object') return;
+      const source = sanitizeSingleLineToken(payload.source || 'renderer', 120) || 'renderer';
+      const message = String(payload.message || 'Unknown renderer error').slice(0, 1200);
+      const safeRoute = payload.route ? sanitizeSingleLineToken(payload.route, 120) : '';
+      const route = safeRoute ? ` route=${safeRoute}` : '';
+      const stack = payload.stack ? `\n  stack: ${String(payload.stack).slice(0, 1600)}` : '';
+      const comp = payload.componentStack
+        ? `\n  componentStack: ${String(payload.componentStack).slice(0, 1000)}`
+        : '';
+      appendRendererDiagnosticLog('renderer-error', `source=${source}${route} message=${message}${stack}${comp}`);
+    }
+  );
 }
 
 function showAndFocusMainWindow(): void {
@@ -2956,7 +3129,20 @@ app.on('child-process-gone', (_ev, details) => {
   if (isQuitting) return;
   if (details.type === 'GPU') {
     crashRecoveryCount += 1;
+    appendRendererDiagnosticLog(
+      'gpu-gone',
+      `reason=${details.reason} exitCode=${details.exitCode} count=${crashRecoveryCount}`
+    );
     broadcastToMain('system:gpuReset', { count: crashRecoveryCount, reason: details.reason });
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+        try {
+          mainWindow.webContents.invalidate();
+        } catch {
+          // non-fatal
+        }
+      }
+    }, 250);
   }
 });
 

@@ -224,7 +224,7 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
 
       // 4. Typography: Thermal Vocal Frost-Melt Carving Refracting Aurora Through Meniscus Edges
       if (p.showLyrics) {
-        const serifFont = `"Songti SC", "STSong", "Georgia", ${lyricState.fontCss}`;
+        const serifFont = lyricState.fontCss;
         const basePx = Math.round(Math.min(w, h) * 0.072 * p.tuning.fontScale);
 
         // Previous phrase exponentially refreezing under cold air

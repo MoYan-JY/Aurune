@@ -11,7 +11,7 @@ import { resolveLyricFontCss, type QualityTier, type StageSurfaceKind } from '@m
 import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import type { PlaybackClock } from '../../../audio/playbackClock';
 import { AudioEnvelopeFilter, type StageAudioFrame } from '../../core/audioEnvelopeFilter';
-import { computeLineTimingRev, evaluateCanonicalLine } from '../../core/lyricTokenEngine';
+import { computeLineTimingRev, evaluateCanonicalLine, findClauseCharOffset, splitGraphemes } from '../../core/lyricTokenEngine';
 import { hexToRgba, parseHexRgb, resolveLyricTimeline, type StageModeRendererProps } from '../stageModeUtils';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
 import { resolveSmartDpr, resolveTargetFrameIntervalMs } from '../../stagePerfGovernor';
@@ -460,6 +460,8 @@ export function drawSoftLuminousText(
   ctx.fillText(text, x, y);
   ctx.restore();
 }
+
+export { findClauseCharOffset, splitGraphemes };
 
 /** Draws subtle cinema bottom preview bar (next line whisper) without crowding the canvas */
 export function drawCinemaWhisperPreview(

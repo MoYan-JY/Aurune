@@ -400,7 +400,7 @@ export const MoireKineticLayer: React.FC<LyricLayerProps> = (props) => {
 
           if (sampled.translation) {
             const transPx = Math.max(16, Math.round(basePx * 0.24));
-            offCtx.font = `600 ${transPx}px "JetBrains Mono", "Noto Sans SC", monospace`;
+            offCtx.font = `600 ${transPx}px ${sampled.fontCss}`;
             offCtx.textAlign = 'center';
             offCtx.fillStyle = 'rgba(255, 240, 120, 0.92)';
             offCtx.fillText(sampled.translation, 0, basePx * 0.85, texW * 0.78);
@@ -456,7 +456,7 @@ export const MoireKineticLayer: React.FC<LyricLayerProps> = (props) => {
         ctx2dFallback.clearRect(0, 0, width, height);
         const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
         ctx2dFallback.fillStyle = hexToRgba(ink.primary, 0.95);
-        ctx2dFallback.font = `900 ${Math.round(Math.min(92, width * 0.08))}px "Noto Sans SC", sans-serif`;
+        ctx2dFallback.font = `900 ${Math.round(Math.min(92, width * 0.08))}px ${sampled.fontCss}`;
         ctx2dFallback.textAlign = 'center';
         ctx2dFallback.textBaseline = 'middle';
         if (p.showLyrics && sampled.activeText) {

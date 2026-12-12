@@ -9,6 +9,7 @@ import type {
   BatchEnrichOptions,
   BatchEnrichPreview,
   BatchEnrichProgress,
+  DailyRecommendationsResult,
   DesktopLyricBroadcast,
   DisplayTopologyInfo,
   HarborWrappedSummary,
@@ -32,6 +33,7 @@ import type {
   OnnxModelStatus,
   ParsedLyrics,
   PerformanceTelemetry,
+  PlayableAlternativeCandidate,
   PlayableAlternativesResult,
   Playlist,
   ProviderAccountStatus,
@@ -72,7 +74,11 @@ import type {
 import {
   APP_SEMVER,
   APP_VERSION,
+  buildCrossPlatformMergeKey,
+  buildHybridDailyRecommendations,
   DEFAULT_UPDATE_SETTINGS,
+  getLocalDateKey,
+  normalizeDailySeed,
   classifyGpuHardware,
   executeSafeModNetFetch,
   isAllowedModFetchUrl,
@@ -230,6 +236,17 @@ export class WebBridge implements MeloHarborBridge {
   private batchEnrichCancelled = false;
   private batchEnrichRunning = false;
   private pwaUpdateAvailable = false;
+  private meloModWriteChain: Promise<unknown> = Promise.resolve();
+
+  private withMeloModLock<T>(fn: () => Promise<T>): Promise<T> {
+    const prev = this.meloModWriteChain ?? Promise.resolve();
+    const run = prev.catch(() => undefined).then(() => fn());
+    this.meloModWriteChain = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
 
   constructor(options?: CreateWebBridgeOptions) {
     this.db = new WebDatabase(options?.dbName ?? 'aurune-web-db');
@@ -774,9 +791,9 @@ export class WebBridge implements MeloHarborBridge {
     this.emit('queue:changed', this.db.getQueueSnapshotSync());
   }
 
-  public async libraryToggleFavorite(trackId: string): Promise<Track | null> {
+  public async libraryToggleFavorite(trackId: string, trackHint?: Track): Promise<Track | null> {
     await this.ensureReady();
-    const next = await this.db.toggleFavorite(trackId);
+    const next = await this.db.toggleFavorite(trackId, trackHint);
     if (next) this.emit('library:changed', { trackId });
     return next;
   }
@@ -935,6 +952,7 @@ export class WebBridge implements MeloHarborBridge {
   public async playlistAddTracks(playlistId: string, trackIds: string[]): Promise<void> {
     await this.ensureReady();
     await this.db.addTracksToPlaylist(playlistId, trackIds);
+    this.emit('library:changed', { playlistId });
   }
 
   public async playlistRemoveTrack(playlistId: string, trackId: string): Promise<void> {
@@ -1257,7 +1275,16 @@ export class WebBridge implements MeloHarborBridge {
         const qs = new URLSearchParams({ q: query });
         if (providers?.length) qs.set('providers', providers.join(','));
         const res = await fetch(`${this.gatewayBaseUrl}/api/providers/search?${qs.toString()}`, { credentials: 'include' });
-        if (res.ok) return (await res.json()) as Track[];
+        if (res.ok) {
+          const rows = (await res.json()) as Track[];
+          const saved: Track[] = [];
+          for (const raw of rows) {
+            if (!raw?.trackId || !raw?.title) continue;
+            // Cache online search hits with inLibrary=false so immediate playback, queueing & favoriting work
+            saved.push(await this.db.upsertTrack(raw, { inLibrary: false }));
+          }
+          return saved;
+        }
       } catch {
         // fallback to local + navidrome search
       }
@@ -1325,6 +1352,132 @@ export class WebBridge implements MeloHarborBridge {
     }
   }
 
+  public async providerGetDailyRecommendations(options?: {
+    forceRefresh?: boolean;
+    seed?: number;
+  }): Promise<DailyRecommendationsResult> {
+    await this.ensureReady();
+    const dateKey = getLocalDateKey();
+    const seed = normalizeDailySeed(options?.seed);
+    const allTracks = (await this.db.listTracks()).tracks;
+    // Use genuine play_history IDs only (zero unplayed library padding!) so scoring & rediscovery reasons are 100% accurate
+    const recentTrackIds = await this.db.getRecentPlayedTrackIds(40);
+    const onlineCandidates: Array<{
+      track: Track;
+      reasonText?: string | null;
+      reasonKind?: 'provider_daily' | 'artist_discovery';
+      sourceTag: string;
+    }> = [];
+
+    if (this.gatewayBaseUrl) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5_000);
+      try {
+        const res = await fetch(`${this.gatewayBaseUrl}/api/providers/daily`, {
+          credentials: 'include',
+          signal: controller.signal,
+        });
+        if (res.ok) {
+          const payload = (await res.json()) as {
+            candidates?: Array<{
+              track?: Omit<Track, 'addedAt' | 'dedupeKey'>;
+              reasonText?: string | null;
+              reasonKind?: 'provider_daily' | 'artist_discovery';
+              sourceTag?: string;
+            }>;
+          };
+          const ALLOWED_DAILY_SOURCES = new Set<Track['source']>(['netease', 'kugou', 'qq', 'qishui']);
+          for (const c of payload.candidates ?? []) {
+            const raw = c?.track;
+            if (
+              !raw ||
+              typeof raw.trackId !== 'string' ||
+              !raw.trackId.trim() ||
+              raw.trackId.startsWith('mod:') ||
+              raw.trackId.startsWith('local:') ||
+              !ALLOWED_DAILY_SOURCES.has(raw.source) ||
+              typeof raw.title !== 'string' ||
+              !raw.title.trim() ||
+              raw.playability === 'unavailable'
+            ) {
+              continue;
+            }
+            const safeTitle = raw.title.trim().slice(0, 300);
+            const safeArtist = (String(raw.artist || '未知歌手').trim() || '未知歌手').slice(0, 300);
+            const safeAlbum = (String(raw.album || '未知专辑').trim() || '未知专辑').slice(0, 300);
+            const safeDur = Number.isFinite(Number(raw.durationMs)) ? Math.max(0, Math.round(Number(raw.durationMs))) : 0;
+            const safeCover =
+              typeof raw.coverCacheKey === 'string' && /^https?:\/\//i.test(raw.coverCacheKey.trim())
+                ? raw.coverCacheKey.trim().slice(0, 2048)
+                : null;
+            const safeExternalUrl =
+              typeof raw.externalUrl === 'string' && /^https?:\/\//i.test(raw.externalUrl.trim())
+                ? raw.externalUrl.trim().slice(0, 2048)
+                : null;
+            const safeLyricRef =
+              typeof raw.lyricRef === 'string' && /^provider:[a-z]+:/i.test(raw.lyricRef.trim())
+                ? raw.lyricRef.trim().slice(0, 512)
+                : null;
+            const candidateTrack: Track = {
+                trackId: raw.trackId.trim().slice(0, 256),
+                source: raw.source,
+                nativeId: String(raw.nativeId || raw.trackId).slice(0, 256),
+                filePath: null,
+                contentFingerprint: null,
+                title: safeTitle,
+                artist: safeArtist,
+                album: safeAlbum,
+                discNumber: Number.isFinite(Number(raw.discNumber)) ? Math.max(1, Math.floor(Number(raw.discNumber))) : 1,
+                trackNumber: Number.isFinite(Number(raw.trackNumber)) ? Math.max(0, Math.floor(Number(raw.trackNumber))) : 0,
+                durationMs: safeDur,
+                audioSpec: raw.audioSpec ?? { codec: 'ONLINE', lossless: false },
+                coverCacheKey: safeCover,
+                lyricRef: safeLyricRef,
+                playability: raw.playability === 'vip_required' || raw.playability === 'trial_only' ? raw.playability : 'playable',
+                playabilityReason: typeof raw.playabilityReason === 'string' ? raw.playabilityReason.slice(0, 240) : null,
+                externalUrl: safeExternalUrl,
+                isFavorite: false,
+                deletedAt: null,
+                folderPath: null,
+                providerMeta: raw.providerMeta ?? null,
+                addedAt: new Date().toISOString(),
+                dedupeKey: buildDedupeKey(safeTitle, safeArtist, safeDur),
+              };
+            if (this.db.hasTrackTombstoneSync(candidateTrack)) continue;
+            const saved = await this.db.upsertTrack(candidateTrack, { inLibrary: false });
+            if (saved.deletedAt || saved.playability === 'unavailable') continue;
+            onlineCandidates.push({
+              track: saved,
+              reasonText: typeof c.reasonText === 'string' ? c.reasonText : null,
+              reasonKind: c.reasonKind === 'artist_discovery' ? 'artist_discovery' : 'provider_daily',
+              sourceTag: typeof c.sourceTag === 'string' && c.sourceTag.trim() ? c.sourceTag.trim().slice(0, 32) : raw.source,
+            });
+          }
+        }
+      } catch {
+        // Offline or unreachable gateway falls back cleanly to 100% local library curation
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    const built = buildHybridDailyRecommendations({
+      dateKey,
+      seed,
+      onlineCandidates,
+      libraryTracks: allTracks,
+      recentTrackIds,
+      limit: 20,
+    });
+    if (onlineCandidates.length > 0) {
+      await this.db.pruneStaleEphemeralTracks(
+        built.items.map((item) => item.track.trackId),
+        120
+      );
+    }
+    return built;
+  }
+
   public async providerFindPlayableAlternatives(trackId: string): Promise<PlayableAlternativesResult> {
     await this.ensureReady();
     const track = await this.db.getTrackById(trackId);
@@ -1348,20 +1501,120 @@ export class WebBridge implements MeloHarborBridge {
       isFavorite: false,
       addedAt: new Date().toISOString(),
     };
+    const sourceLabelMap: Record<string, string> = {
+      local: '本地曲库',
+      navidrome: 'Navidrome NAS',
+      netease: '网易云音乐',
+      qq: 'QQ 音乐',
+      kugou: '酷狗音乐',
+      qishui: '汽水音乐',
+    };
+    const sourceProviderName = sourceLabelMap[fallbackTrack.source] || fallbackTrack.source;
     const vipModEnabled = await this.hasActiveModCapability('vip_cross_source_fallback');
     if (!vipModEnabled) {
       return {
         sourceTrack: fallbackTrack,
-        sourceProviderName: fallbackTrack.source,
+        sourceProviderName,
         searchedSources: [],
         candidates: [],
       };
     }
+
+    const searchedSources: string[] = ['本地曲库'];
+    const candidates: PlayableAlternativeCandidate[] = [];
+    if (track) {
+      const [{ tracks: allTracks }, navCfg] = await Promise.all([
+        this.db.listTracks(),
+        this.db.getNavidromeConfig(),
+      ]);
+      const navReady = Boolean(navCfg?.serverUrl && navCfg?.username && navCfg?.password);
+      const hasNavidrome = navReady && allTracks.some((t) => t.source === 'navidrome' && !t.deletedAt);
+      if (hasNavidrome) searchedSources.push('Navidrome NAS');
+
+      const normTitle = (s: string) =>
+        String(s || '')
+          .toLowerCase()
+          .replace(/[\(\[（【][^)\]）】]{1,24}[\)\]）】]/g, '')
+          .replace(/[-–—·•_.,!?'":;~`\s]+/g, '')
+          .trim();
+      const flavorRe =
+        /\b(?:live|remix|dj|cover|acoustic|demo|instrumental|karaoke|sped\s*up|slowed|0\.\d+x|1\.\d+x)\b|现场|翻唱|伴奏|纯音乐|电音|降调|升调|钢琴版|女生版|男生版|国语版|粤语版/i;
+      const srcMergeKey = buildCrossPlatformMergeKey(track);
+      const srcTitle = normTitle(track.title);
+      const srcFlavor = flavorRe.test(track.title);
+      const srcArtists = String(track.artist || '')
+        .toLowerCase()
+        .split(/[/,&、，·\s]+/)
+        .map((x) => x.trim())
+        .filter((x) => x.length >= 2 && x !== '未知歌手' && x !== 'unknown');
+
+      for (const cand of allTracks) {
+        if (cand.trackId === track.trackId || cand.deletedAt || cand.playability !== 'playable') continue;
+        if (cand.source !== 'local' && !(navReady && cand.source === 'navidrome')) continue;
+        if (cand.source === 'local' && !cand.filePath) continue;
+
+        const candTitle = normTitle(cand.title);
+        if (!srcTitle || !candTitle) continue;
+        const candFlavor = flavorRe.test(cand.title);
+        const flavorMismatch = srcFlavor !== candFlavor;
+        const durationOk =
+          !track.durationMs ||
+          !cand.durationMs ||
+          Math.abs(track.durationMs - cand.durationMs) <= 12_000;
+
+        let matchScore = 0;
+        let matchKind: PlayableAlternativeCandidate['matchKind'] = 'similar_version';
+        if (buildCrossPlatformMergeKey(cand) === srcMergeKey && !flavorMismatch && durationOk) {
+          matchScore = 100;
+          matchKind = cand.source === 'local' ? 'exact_local' : 'exact_vip';
+        } else if (candTitle === srcTitle) {
+          const candArtistLow = String(cand.artist || '').toLowerCase();
+          const artistOverlap = srcArtists.some((tok) => candArtistLow.includes(tok));
+          if (artistOverlap && !flavorMismatch && durationOk) {
+            matchScore = 96;
+            matchKind = cand.source === 'local' ? 'exact_local' : 'exact_vip';
+          } else if (artistOverlap) {
+            matchScore = 86;
+            matchKind = 'similar_version';
+          }
+        }
+
+        if (matchScore < 60) continue;
+        const isLocal = cand.source === 'local';
+        const isLossless = Boolean(cand.audioSpec?.lossless);
+        candidates.push({
+          track: cand,
+          providerId: isLocal ? 'local' : 'navidrome',
+          providerName: isLocal ? '本地曲库' : 'Navidrome NAS',
+          matchKind,
+          matchScore,
+          badgeText: isLocal
+            ? isLossless
+              ? '本地无损完整版'
+              : '本地完整版'
+            : 'NAS 私有曲库完整版',
+          reason: isLocal
+            ? `本机曲库可播完整音频 (${cand.audioSpec?.codec || 'LOCAL'})`
+            : `私有 Navidrome 曲库完整音源 (${cand.audioSpec?.codec || 'NAS'})`,
+          streamUrl: isLocal ? `local-priority://${cand.trackId}` : cand.externalUrl || `navidrome://${cand.nativeId}`,
+          isVipSource: !isLocal,
+          audioSpec: cand.audioSpec,
+        });
+      }
+
+      candidates.sort((a, b) => {
+        if (b.matchScore !== a.matchScore) return b.matchScore - a.matchScore;
+        const aScore = (a.providerId === 'local' ? 10 : 5) + (a.audioSpec?.lossless ? 4 : 0);
+        const bScore = (b.providerId === 'local' ? 10 : 5) + (b.audioSpec?.lossless ? 4 : 0);
+        return bScore - aScore;
+      });
+    }
+
     return {
       sourceTrack: fallbackTrack,
-      sourceProviderName: fallbackTrack.source,
-      searchedSources: ['local', 'navidrome'],
-      candidates: [],
+      sourceProviderName,
+      searchedSources,
+      candidates: candidates.slice(0, 8),
     };
   }
 
@@ -2315,71 +2568,73 @@ export class WebBridge implements MeloHarborBridge {
       if (!parsed.ok || !parsed.manifest) {
         return { ok: false, error: parsed.error || '无效的 Mod 插件包' };
       }
-      const settings = await this.db.getSettings();
-      const existingMods = await this.db.getMeloMods();
-      const prevMod = existingMods.find((m) => m.id === parsed.manifest!.id);
+      return await this.withMeloModLock(async () => {
+        const settings = await this.db.getSettings();
+        const existingMods = await this.db.getMeloMods();
+        const prevMod = existingMods.find((m) => m.id === parsed.manifest!.id);
 
-      // Preserve user's customized config & enabled state on upgrade/reinstall
-      const pwKeys = this.getModPasswordKeys(parsed.manifest);
-      const schemaByKey = new Map((parsed.manifest.settingsSchema ?? []).map((f) => [f.key, f]));
-      const mergedConfig: Record<string, string | number | boolean> = {
-        ...(parsed.manifest.config ?? {}),
-      };
-      if (prevMod?.manifest.config) {
-        for (const [k, oldVal] of Object.entries(prevMod.manifest.config)) {
-          if (pwKeys.has(k)) continue;
-          const field = schemaByKey.get(k);
-          if (field) {
-            if (field.type === 'boolean' && typeof oldVal === 'boolean') mergedConfig[k] = oldVal;
-            else if (field.type === 'number' && typeof oldVal === 'number' && Number.isFinite(oldVal)) {
-              let clamped = oldVal;
-              if (typeof field.min === 'number') clamped = Math.max(field.min, clamped);
-              if (typeof field.max === 'number') clamped = Math.min(field.max, clamped);
-              mergedConfig[k] = clamped;
-            } else if (field.type === 'string' && typeof oldVal === 'string') {
-              mergedConfig[k] = oldVal.slice(0, MAX_MOD_CONFIG_STRING_LEN);
-            } else if (field.type === 'select' && typeof oldVal === 'string') {
-              const validOpts = (field.options ?? []).map((o) => o.value);
-              if (validOpts.length === 0 || validOpts.includes(oldVal)) mergedConfig[k] = oldVal;
+        // Preserve user's customized config & enabled state on upgrade/reinstall
+        const pwKeys = this.getModPasswordKeys(parsed.manifest!);
+        const schemaByKey = new Map((parsed.manifest!.settingsSchema ?? []).map((f) => [f.key, f]));
+        const mergedConfig: Record<string, string | number | boolean> = {
+          ...(parsed.manifest!.config ?? {}),
+        };
+        if (prevMod?.manifest.config) {
+          for (const [k, oldVal] of Object.entries(prevMod.manifest.config)) {
+            if (pwKeys.has(k)) continue;
+            const field = schemaByKey.get(k);
+            if (field) {
+              if (field.type === 'boolean' && typeof oldVal === 'boolean') mergedConfig[k] = oldVal;
+              else if (field.type === 'number' && typeof oldVal === 'number' && Number.isFinite(oldVal)) {
+                let clamped = oldVal;
+                if (typeof field.min === 'number') clamped = Math.max(field.min, clamped);
+                if (typeof field.max === 'number') clamped = Math.min(field.max, clamped);
+                mergedConfig[k] = clamped;
+              } else if (field.type === 'string' && typeof oldVal === 'string') {
+                mergedConfig[k] = oldVal.slice(0, MAX_MOD_CONFIG_STRING_LEN);
+              } else if (field.type === 'select' && typeof oldVal === 'string') {
+                const validOpts = (field.options ?? []).map((o) => o.value);
+                if (validOpts.length === 0 || validOpts.includes(oldVal)) mergedConfig[k] = oldVal;
+              }
+            } else if (k in mergedConfig && typeof oldVal === typeof mergedConfig[k]) {
+              mergedConfig[k] =
+                typeof oldVal === 'string' ? oldVal.slice(0, MAX_MOD_CONFIG_STRING_LEN) : oldVal;
             }
-          } else if (k in mergedConfig && typeof oldVal === typeof mergedConfig[k]) {
-            mergedConfig[k] =
-              typeof oldVal === 'string' ? oldVal.slice(0, MAX_MOD_CONFIG_STRING_LEN) : oldVal;
           }
         }
-      }
-      for (const k of pwKeys) mergedConfig[k] = '';
+        for (const k of pwKeys) mergedConfig[k] = '';
 
-      const manifestForStore: MeloModManifest = {
-        ...parsed.manifest,
-        inlineScript: parsed.scriptCode ? undefined : parsed.manifest.inlineScript,
-        config: Object.keys(mergedConfig).length > 0 ? mergedConfig : undefined,
-      };
-      const modItem: MeloModItem = {
-        id: manifestForStore.id,
-        manifest: manifestForStore,
-        enabled: prevMod ? prevMod.enabled : !settings.desktop.meloModSafeMode,
-        installedAt: new Date().toISOString(),
-        sourceFileName: parsed.fileName || `${manifestForStore.id}.melomod.json`,
-        stageModeId: `mod:${manifestForStore.id}`,
-        validationError: null,
-        runtimeFormat: parsed.runtimeFormat ?? 'json_v1',
-        hasScript: Boolean(parsed.scriptCode),
-        trustTier: resolveModTrustTier(manifestForStore, Boolean(parsed.scriptCode)),
-        grantedPermissions: manifestForStore.permissions ?? [],
-      };
-      if (parsed.scriptCode) {
-        await this.db.setKv(`mod_script:${modItem.id}`, parsed.scriptCode);
-      } else {
-        await this.db.setKv(`mod_script:${modItem.id}`, null);
-      }
-      if (pwKeys.size === 0) {
-        await this.db.setKv(`mod_secrets:${modItem.id}`, null);
-      }
-      const mods = existingMods.filter((m) => m.id !== modItem.id);
-      mods.unshift(modItem);
-      await this.db.saveMeloMods(mods);
-      return { ok: true, mod: await this.maskModItemForList(modItem) };
+        const manifestForStore: MeloModManifest = {
+          ...parsed.manifest!,
+          inlineScript: parsed.scriptCode ? undefined : parsed.manifest!.inlineScript,
+          config: Object.keys(mergedConfig).length > 0 ? mergedConfig : undefined,
+        };
+        const modItem: MeloModItem = {
+          id: manifestForStore.id,
+          manifest: manifestForStore,
+          enabled: prevMod ? prevMod.enabled : !settings.desktop.meloModSafeMode,
+          installedAt: new Date().toISOString(),
+          sourceFileName: parsed.fileName || `${manifestForStore.id}.melomod.json`,
+          stageModeId: `mod:${manifestForStore.id}`,
+          validationError: null,
+          runtimeFormat: parsed.runtimeFormat ?? 'json_v1',
+          hasScript: Boolean(parsed.scriptCode),
+          trustTier: resolveModTrustTier(manifestForStore, Boolean(parsed.scriptCode)),
+          grantedPermissions: manifestForStore.permissions ?? [],
+        };
+        if (parsed.scriptCode) {
+          await this.db.setKv(`mod_script:${modItem.id}`, parsed.scriptCode);
+        } else {
+          await this.db.setKv(`mod_script:${modItem.id}`, null);
+        }
+        if (pwKeys.size === 0) {
+          await this.db.setKv(`mod_secrets:${modItem.id}`, null);
+        }
+        const mods = existingMods.filter((m) => m.id !== modItem.id);
+        mods.unshift(modItem);
+        await this.db.saveMeloMods(mods);
+        return { ok: true, mod: await this.maskModItemForList(modItem) };
+      });
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
@@ -2410,48 +2665,59 @@ export class WebBridge implements MeloHarborBridge {
     patch: Record<string, string | number | boolean>
   ): Promise<{ ok: boolean; mod?: MeloModItem; error?: string }> {
     await this.ensureReady();
-    let updatedMod: MeloModItem | undefined;
-    const rawMods = await this.db.getMeloMods();
-    const mods: MeloModItem[] = [];
-    for (const m of rawMods) {
-      if (m.id !== modId) {
-        mods.push(m);
-        continue;
-      }
-      const pwKeys = this.getModPasswordKeys(m.manifest);
-      const secrets =
-        pwKeys.size > 0 ? { ...((await this.db.getKv<Record<string, string>>(`mod_secrets:${modId}`)) ?? {}) } : {};
-      let secretsChanged = false;
-      const merged: Record<string, string | number | boolean> = { ...(m.manifest.config ?? {}) };
-      for (const [k, v] of Object.entries(patch || {})) {
-        if (!/^[a-zA-Z0-9_.-]{1,40}$/.test(k)) continue;
-        if (pwKeys.has(k)) {
-          if (typeof v !== 'string' || v === MOD_SECRET_MASK_SENTINEL) continue;
-          if (v === '') {
-            delete secrets[k];
-            secretsChanged = true;
-          } else {
-            secrets[k] = v.slice(0, MAX_MOD_CONFIG_STRING_LEN);
-            secretsChanged = true;
-          }
-          merged[k] = '';
+    return this.withMeloModLock(async () => {
+      let updatedMod: MeloModItem | undefined;
+      const rawMods = await this.db.getMeloMods();
+      const mods: MeloModItem[] = [];
+      for (const m of rawMods) {
+        if (m.id !== modId) {
+          mods.push(m);
           continue;
         }
-        if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) merged[k] = v;
-        else if (typeof v === 'string') merged[k] = v.slice(0, MAX_MOD_CONFIG_STRING_LEN);
+        const pwKeys = this.getModPasswordKeys(m.manifest);
+        const schemaByKey = new Map((m.manifest.settingsSchema ?? []).map((f) => [f.key, f]));
+        const secrets =
+          pwKeys.size > 0 ? { ...((await this.db.getKv<Record<string, string>>(`mod_secrets:${modId}`)) ?? {}) } : {};
+        let secretsChanged = false;
+        const merged: Record<string, string | number | boolean> = { ...(m.manifest.config ?? {}) };
+        for (const [k, v] of Object.entries(patch || {})) {
+          if (!/^[a-zA-Z0-9_.-]{1,40}$/.test(k)) continue;
+          if (pwKeys.has(k)) {
+            if (typeof v !== 'string' || v === MOD_SECRET_MASK_SENTINEL) continue;
+            if (v === '') {
+              delete secrets[k];
+              secretsChanged = true;
+            } else {
+              secrets[k] = v.slice(0, MAX_MOD_CONFIG_STRING_LEN);
+              secretsChanged = true;
+            }
+            merged[k] = '';
+            continue;
+          }
+          const field = schemaByKey.get(k);
+          if (typeof v === 'boolean') merged[k] = v;
+          else if (typeof v === 'number' && Number.isFinite(v)) {
+            let clamped = v;
+            if (field?.type === 'number') {
+              if (typeof field.min === 'number' && Number.isFinite(field.min)) clamped = Math.max(field.min, clamped);
+              if (typeof field.max === 'number' && Number.isFinite(field.max)) clamped = Math.min(field.max, clamped);
+            }
+            merged[k] = clamped;
+          } else if (typeof v === 'string') merged[k] = v.slice(0, MAX_MOD_CONFIG_STRING_LEN);
+        }
+        if (secretsChanged) {
+          await this.db.setKv(
+            `mod_secrets:${modId}`,
+            Object.keys(secrets).length > 0 ? secrets : null
+          );
+        }
+        updatedMod = { ...m, manifest: { ...m.manifest, config: merged } };
+        mods.push(updatedMod);
       }
-      if (secretsChanged) {
-        await this.db.setKv(
-          `mod_secrets:${modId}`,
-          Object.keys(secrets).length > 0 ? secrets : null
-        );
-      }
-      updatedMod = { ...m, manifest: { ...m.manifest, config: merged } };
-      mods.push(updatedMod);
-    }
-    if (!updatedMod) return { ok: false, error: '找不到指定的 Mod' };
-    await this.db.saveMeloMods(mods);
-    return { ok: true, mod: await this.maskModItemForList(updatedMod) };
+      if (!updatedMod) return { ok: false, error: '找不到指定的 Mod' };
+      await this.db.saveMeloMods(mods);
+      return { ok: true, mod: await this.maskModItemForList(updatedMod) };
+    });
   }
 
   public async meloModNetFetch(modId: string, req: ModNetFetchRequest): Promise<ModNetFetchResponse> {
@@ -2490,18 +2756,20 @@ export class WebBridge implements MeloHarborBridge {
 
   public async meloModStorageSet(modId: string, key: string, value: unknown): Promise<{ ok: boolean; error?: string }> {
     await this.ensureReady();
-    const access = await this.checkWebModStorageAccess(modId);
-    if (!access.ok) return access;
     if (!/^[a-zA-Z0-9_.:-]{1,64}$/.test(key)) return { ok: false, error: 'KV 键名格式非法' };
-    const store = (await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {};
-    if (value === undefined || value === null) delete store[key];
-    else store[key] = value;
-    const serialized = JSON.stringify(store);
-    if (new TextEncoder().encode(serialized).byteLength > MAX_MOD_KV_TOTAL_BYTES) {
-      return { ok: false, error: 'Mod 隔离存储超过 2 MB 安全上限' };
-    }
-    await this.db.setKv(`mod_kv:${modId}`, store);
-    return { ok: true };
+    return this.withMeloModLock(async () => {
+      const access = await this.checkWebModStorageAccess(modId);
+      if (!access.ok) return access;
+      const store = { ...((await this.db.getKv<Record<string, unknown>>(`mod_kv:${modId}`)) ?? {}) };
+      if (value === undefined || value === null) delete store[key];
+      else store[key] = value;
+      const serialized = JSON.stringify(store);
+      if (new TextEncoder().encode(serialized).byteLength > MAX_MOD_KV_TOTAL_BYTES) {
+        return { ok: false, error: 'Mod 隔离存储超过 2 MB 安全上限' };
+      }
+      await this.db.setKv(`mod_kv:${modId}`, store);
+      return { ok: true };
+    });
   }
 
   public async meloModStorageRemove(modId: string, key: string): Promise<{ ok: boolean; error?: string }> {
@@ -2517,19 +2785,23 @@ export class WebBridge implements MeloHarborBridge {
 
   public async meloModSetEnabled(modId: string, enabled: boolean) {
     await this.ensureReady();
-    const mods = (await this.db.getMeloMods()).map((m) => (m.id === modId ? { ...m, enabled } : m));
-    await this.db.saveMeloMods(mods);
-    return this.meloModList();
+    return this.withMeloModLock(async () => {
+      const mods = (await this.db.getMeloMods()).map((m) => (m.id === modId ? { ...m, enabled } : m));
+      await this.db.saveMeloMods(mods);
+      return this.meloModList();
+    });
   }
 
   public async meloModRemove(modId: string) {
     await this.ensureReady();
-    const mods = (await this.db.getMeloMods()).filter((m) => m.id !== modId);
-    await this.db.saveMeloMods(mods);
-    await this.db.setKv(`mod_script:${modId}`, null);
-    await this.db.setKv(`mod_kv:${modId}`, null);
-    await this.db.setKv(`mod_secrets:${modId}`, null);
-    return this.meloModList();
+    return this.withMeloModLock(async () => {
+      const mods = (await this.db.getMeloMods()).filter((m) => m.id !== modId);
+      await this.db.saveMeloMods(mods);
+      await this.db.setKv(`mod_script:${modId}`, null);
+      await this.db.setKv(`mod_kv:${modId}`, null);
+      await this.db.setKv(`mod_secrets:${modId}`, null);
+      return this.meloModList();
+    });
   }
 
   public async meloModSetSafeMode(safeMode: boolean) {

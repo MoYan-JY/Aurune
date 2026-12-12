@@ -13,6 +13,7 @@ import type {
   LyricsFetchContext,
   MusicProvider,
   ProviderCredential,
+  ProviderDailyRecommendationHit,
   ProviderPlaylistPayload,
 } from './types.js';
 import { providerFetchJson } from './http.js';
@@ -293,6 +294,135 @@ export class QQMusicProvider implements MusicProvider {
     } catch {
       return [];
     }
+  }
+
+  public async fetchDailyRecommendations(
+    cred: ProviderCredential,
+    limit = 18
+  ): Promise<ProviderDailyRecommendationHit[]> {
+    if (!cred?.cookieHeader) return [];
+    const maxItems = Math.max(1, Math.min(30, limit));
+    const rawUin =
+      extractCookieValue(cred.cookieHeader, 'uin') ||
+      extractCookieValue(cred.cookieHeader, 'wxuin') ||
+      extractCookieValue(cred.cookieHeader, 'p_uin') ||
+      cred.userId ||
+      '0';
+    const uin = rawUin.replace(/^[o0]+/i, '') || '0';
+    type QqDailySongShape = {
+      mid?: string;
+      songmid?: string;
+      title?: string;
+      name?: string;
+      songname?: string;
+      singer?: Array<{ name: string }>;
+      album?: { name?: string; mid?: string };
+      albumname?: string;
+      albummid?: string;
+      interval?: number;
+      pay?: { pay_play?: number; payplay?: number };
+      file?: { size_flac?: number };
+      sizeflac?: number;
+      id?: number;
+      songid?: number;
+      reason?: string;
+      rcmdcontent?: string;
+    };
+    try {
+      const res = await fetchQqJson<{
+        code?: number;
+        req?: {
+          code?: number;
+          data?: {
+            v_song?: QqDailySongShape[];
+            songlist?: QqDailySongShape[];
+            song_list?: QqDailySongShape[];
+            v_shelf?: Array<{
+              v_niche?: Array<{
+                v_card?: Array<{ song?: QqDailySongShape } & QqDailySongShape>;
+              }>;
+            }>;
+          };
+        };
+      }>('https://u.y.qq.com/cgi-bin/musicu.fcg', cred, {
+        method: 'POST',
+        timeoutMs: 7_500,
+        jsonBody: {
+          comm: { ct: '24', cv: '0', uin },
+          req: {
+            module: 'music.recommend.RecommendServer',
+            method: 'GetRecommendDaily',
+            param: { num: maxItems },
+          },
+        },
+      });
+      const data = res.req?.data;
+      const shelfSongs: QqDailySongShape[] = [];
+      for (const shelf of data?.v_shelf ?? []) {
+        for (const niche of shelf?.v_niche ?? []) {
+          for (const card of niche?.v_card ?? []) {
+            const candidate = card?.song ?? card;
+            if (candidate && (candidate.mid || candidate.songmid)) {
+              shelfSongs.push(candidate);
+            }
+          }
+        }
+      }
+      const list = data?.v_song ?? data?.songlist ?? data?.song_list ?? shelfSongs;
+      if (Array.isArray(list) && list.length > 0) {
+        return list
+          .filter((s) => Boolean((s?.mid || s?.songmid) && (s.title || s.name || s.songname)))
+          .slice(0, maxItems)
+          .map((s) => {
+            const mid = String(s.mid || s.songmid || '');
+            const payPlay = Number(s.pay?.pay_play ?? s.pay?.payplay ?? 0) === 1;
+            const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
+            const albumMid = s.album?.mid || s.albummid || '';
+            const cover = albumMid
+              ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+              : null;
+            const rawSec = Number(s.interval ?? 0);
+            const durationMs = Number.isFinite(rawSec) && rawSec > 0 ? Math.round(rawSec * 1000) : 0;
+            const hasFlac = Number(s.file?.size_flac ?? s.sizeflac ?? 0) > 0;
+            return {
+              track: {
+                trackId: `qq:${mid}`,
+                source: 'qq' as const,
+                nativeId: mid,
+                filePath: null,
+                contentFingerprint: null,
+                title: s.title || s.name || s.songname || '未知曲目',
+                artist: (s.singer ?? []).map((x) => x.name).filter(Boolean).join(' / ') || '未知歌手',
+                album: s.album?.name || s.albumname || 'QQ 音乐',
+                discNumber: 1,
+                trackNumber: 0,
+                durationMs,
+                audioSpec: {
+                  codec: hasFlac ? 'FLAC' : 'MP3',
+                  lossless: hasFlac,
+                },
+                coverCacheKey: cover,
+                lyricRef: `provider:qq:${mid}`,
+                playability,
+                playabilityReason: payPlay ? '需 QQ 音乐豪华绿钻 / SVIP 权益' : null,
+                externalUrl: this.getExternalTrackUrl(mid),
+                isFavorite: false,
+                folderPath: null,
+                providerMeta: {
+                  songmid: mid,
+                  songId: s.id ?? s.songid,
+                  albumMid,
+                  remoteCoverUrl: cover,
+                },
+              },
+              reasonText: (s.reason || s.rcmdcontent || '').trim() || 'QQ 音乐每日精选',
+            };
+          });
+      }
+    } catch {
+      // Non-fatal; gateway artist-discovery fallback still runs seamlessly
+    }
+    return [];
   }
 
   public async searchTracks(

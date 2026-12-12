@@ -10,6 +10,7 @@ import type {
   AppSettings,
   AudioAnalysisRuntimeStatus,
   BatchEnrichProgress,
+  DailyRecommendationsResult,
   DisplayTopologyInfo,
   HiFiRuntimeStatus,
   HostCapabilities,
@@ -56,16 +57,30 @@ import type {
 import {
   BUILTIN_LYRIC_LAYERS,
   BUILTIN_STAGE_MODE_IDS,
+  buildHybridDailyRecommendations,
   DEFAULT_APP_SETTINGS,
   DEFAULT_MASTER_FX_SETTINGS,
+  getLocalDateKey,
   STAGE_MODE_MANIFEST,
   analyzeTrackRhythmAndEmotion,
   buildMasterFxFromPreset,
-  hasActiveMeloModCapability,
   isAllowedModStreamUrl,
+  mergeTracksBySong,
   resolveLyricFontCss,
+  resolveVipCrossSourceModConfig,
+  selectAutoPlayAlternativeCandidate,
   selectAutoStageForTrack,
 } from '@meloharbor/shared';
+import {
+  AUTO_SKIP_UNPLAYABLE_DELAY_MS,
+  MAX_CONSECUTIVE_AUTO_SKIPS,
+  computePinnedNextAfterReorder,
+  planManualStepTrack,
+  planNextTrack,
+  resolveCurrentQueueIndex,
+  type PlannedNextTarget,
+  type PlaybackQueueSource,
+} from '../utils/playbackQueuePlanner';
 import { AudioCraftEngine, type RealtimeAudioMetrics } from '../audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from '../audio/playbackClock';
 import { computeLineTimingRev } from '../stage/core/lyricTokenEngine';
@@ -128,7 +143,19 @@ interface PlayerStoreState {
   deletedPlaylists: Playlist[];
   queueItems: QueueItem[];
   playNextQueueIds: Record<string, string>; // trackId -> queueItemId for Play Next add/cancel toggle
+  pinnedNextQueueIds: string[]; // queueItemIds manually dragged/reordered into up-next block
   currentQueueItemId: string | null;
+  playbackSource: PlaybackQueueSource;
+  plannedNextTarget: PlannedNextTarget | null;
+  pendingAutoSkip: {
+    trackId: string;
+    title: string;
+    reason: string;
+    expiresAtMs: number;
+    delayMs: number;
+    source?: 'default' | 'mod_no_match';
+    minSimilarity?: number;
+  } | null;
   currentTrack: Track | null;
   currentCoverUrl: string | null;
   adaptiveCoverHex: string | null;
@@ -151,6 +178,9 @@ interface PlayerStoreState {
   isChorusActive: boolean;
   recentTracks: Track[];
   listeningSummary: ListeningLogSummary | null;
+  dailyRecommendations: DailyRecommendationsResult | null;
+  dailyRecommendationsLoading: boolean;
+  dailyRecommendationsSeed: number;
   providerAccounts: ProviderAccountStatus[];
   wallpaperEngineItems: WallpaperEngineItem[];
   wallpaperEngineRoot: string | null;
@@ -253,6 +283,8 @@ interface PlayerStoreState {
   } | null;
   vipTrialPrompt: {
     open: boolean;
+    promptSeq?: number;
+    triggerKind?: 'vip_trial' | 'unplayable';
     track: Track;
     queueItemId: string;
     sourceProviderName: string;
@@ -261,11 +293,21 @@ interface PlayerStoreState {
     loading: boolean;
     searchedSources: string[];
     candidates: PlayableAlternativeCandidate[];
+    autoPlay?: {
+      candidate: PlayableAlternativeCandidate;
+      expiresAtMs: number;
+      delayMs: number;
+      minSimilarity: number;
+    } | null;
+    autoPlayCancelledReason?: 'user_interaction' | 'user_button' | null;
+    autoSkipCancelledReason?: 'user_interaction' | 'user_button' | null;
     pendingListPlay?: {
       trackIds: string[];
       startTrackId: string;
       origin: QueueOrigin;
       goToStage: boolean;
+      playbackSource?: PlaybackQueueSource;
+      trackHints?: Track[];
     } | null;
   } | null;
 
@@ -336,7 +378,13 @@ interface PlayerStoreState {
     startTrackId: string,
     origin?: QueueOrigin,
     goToStage?: boolean,
-    trackHints?: Track[]
+    trackHints?: Track[],
+    options?: {
+      playbackSource?: PlaybackQueueSource;
+      isAutoSkip?: boolean;
+      isAutoAdvance?: boolean;
+      skipUnplayableTakeover?: boolean;
+    }
   ) => Promise<void>;
   enqueuePlayNext: (trackId: string, title?: string) => Promise<void>;
   playQueueItem: (
@@ -346,24 +394,34 @@ interface PlayerStoreState {
     options?: {
       allowTrialPreview?: boolean;
       preResolved?: ResolvedPlayableStream;
+      isAutoSkip?: boolean;
+      isAutoAdvance?: boolean;
+      skipHistoryPush?: boolean;
+      skipUnplayableTakeover?: boolean;
+      fromQueueDrawer?: boolean;
     }
   ) => Promise<boolean>;
   togglePlay: () => Promise<void>;
-  stepTrack: (delta: -1 | 1) => Promise<void>;
+  stepTrack: (delta: -1 | 1, options?: { isAutoSkip?: boolean }) => Promise<void>;
+  suspendPendingAutoSkipTimer: () => void;
+  cancelAutoSkip: (reason?: 'user_interaction' | 'user_button') => void;
+  skipNowFromAutoSkip: () => Promise<void>;
   seekTo: (sec: number) => void;
   replayCurrentLine: () => void;
   toggleAbLoopPoint: () => void;
   clearAbLoop: () => void;
   clearQueue: () => Promise<void>;
   removeQueueItem: (queueItemId: string) => Promise<void>;
-  reorderQueue: (fromIdx: number, toIdx: number) => Promise<void>;
-  toggleFavorite: (trackId: string) => Promise<void>;
+  reorderQueue: (fromIdx: number, toIdx: number) => Promise<{ pinnedMovedItem: boolean; movedTitle?: string } | void>;
+  toggleFavorite: (trackId: string, trackHint?: Track) => Promise<void>;
 
   // Providers (M3)
   loginProvider: (provider: ProviderId) => Promise<void>;
   syncProviderPlaylists: (provider: ProviderId) => Promise<void>;
   syncAllProviders: () => Promise<void>;
   logoutProvider: (provider: ProviderId) => Promise<void>;
+  logoutAllAccounts: () => Promise<{ ok: boolean; clearedProviders: number; message: string } | null>;
+  loadDailyRecommendations: (options?: { forceRefresh?: boolean; nextBatch?: boolean }) => Promise<void>;
 
   // AI Copilot (M4)
   askAiCopilot: (prompt: string) => Promise<void>;
@@ -411,12 +469,22 @@ interface PlayerStoreState {
     streamUrl: string;
     goToStage?: boolean;
     preserveModQueue?: boolean;
+    preserveUnifiedQueue?: boolean;
+    queueItemId?: string | null;
     startPositionSec?: number;
+    isAutoSkip?: boolean;
   }) => Promise<boolean>;
   playModTrackCandidate: (
     modId: string,
     candidate: ModSourceTrackCandidate,
-    opts?: { goToStage?: boolean; preserveModQueue?: boolean; startPositionSec?: number }
+    opts?: {
+      goToStage?: boolean;
+      preserveModQueue?: boolean;
+      preserveUnifiedQueue?: boolean;
+      queueItemId?: string | null;
+      startPositionSec?: number;
+      isAutoSkip?: boolean;
+    }
   ) => Promise<boolean>;
   playModQueue: (
     modId: string,
@@ -459,8 +527,13 @@ interface PlayerStoreState {
 
   // VIP Trial Interception & One-Click Playable Alternatives (v2.3.0)
   closeVipTrialPrompt: () => void;
+  suspendVipAlternativeAutoPlayTimer: () => void;
+  cancelVipAlternativeAutoPlay: (reason?: 'user_interaction' | 'user_button') => void;
   continuePlayingTrialPreview: () => Promise<void>;
-  playAlternativeTrack: (candidate: PlayableAlternativeCandidate) => Promise<void>;
+  playAlternativeTrack: (
+    candidate: PlayableAlternativeCandidate,
+    options?: { triggeredByAutoPlay?: boolean }
+  ) => Promise<void>;
   triggerVipTrialAlternativePrompt: (
     track: Track,
     queueItemId: string,
@@ -471,7 +544,13 @@ interface PlayerStoreState {
       startTrackId: string;
       origin: QueueOrigin;
       goToStage: boolean;
-    } | null
+      playbackSource?: PlaybackQueueSource;
+      trackHints?: Track[];
+    } | null,
+    options?: {
+      triggerKind?: 'vip_trial' | 'unplayable';
+      expectedEpoch?: number;
+    }
   ) => Promise<void>;
 }
 
@@ -493,6 +572,13 @@ let currentPlayStartedAt = 0;
 let currentPlayedTrackId: string | null = null;
 let pendingPlayRequestSeq = 0;
 let pendingStepQueueItemId: string | null = null;
+let vipAutoPlayTimer: ReturnType<typeof setTimeout> | null = null;
+let vipAutoPlayToken = 0;
+let activeAlternativeTrackId: string | null = null;
+const modTakeoverAttemptedEpochs = new Set<number>();
+let dailyRecommendReqSeq = 0;
+const inFlightFavoriteTrackIds = new Set<string>();
+let vipPromptSeq = 0;
 const MAX_RECENT_AUTO_STAGE_KEYS = 48;
 const recentAutoStageKeys: string[] = [];
 let autoStageRotationNonce = 0;
@@ -959,7 +1045,735 @@ function mergeWithModLibrary(
 
 let lastModLyricEventTs = 0;
 
-export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
+// Unified Playback Planner & 6s Unplayable Auto-Skip State
+let suppressedBackendQueueEpoch = -1;
+let pendingBackendCurrentQid: string | null = null;
+let pendingBackendCurrentSeq = 0;
+let reorderQueueInFlight = false;
+let playHistoryStack: string[] = [];
+const MAX_PLAY_HISTORY_STACK = 64;
+
+function clearPendingBackendCurrentQueueItem(): void {
+  pendingBackendCurrentSeq += 1;
+  pendingBackendCurrentQid = null;
+}
+
+function persistBackendCurrentQueueItem(queueItemId: string): void {
+  if (!queueItemId || queueItemId.startsWith('modq_')) {
+    clearPendingBackendCurrentQueueItem();
+    return;
+  }
+  const seq = ++pendingBackendCurrentSeq;
+  pendingBackendCurrentQid = queueItemId;
+  void window.meloharbor
+    .queueSetCurrent(queueItemId)
+    .catch(() => {})
+    .finally(() => {
+      if (pendingBackendCurrentSeq === seq && pendingBackendCurrentQid === queueItemId) {
+        pendingBackendCurrentQid = null;
+      }
+    });
+}
+let modSlotSeq = 0;
+let autoSkipTimer: ReturnType<typeof setTimeout> | null = null;
+let autoSkipToken = 0;
+let autoSkipScheduledEpoch = -1;
+let autoSkipDismissedEpoch = -1;
+let consecutiveAutoSkipCount = 0;
+let preloadStandbyTrigger: (() => Promise<void>) | null = null;
+
+function nextModQueueSlotId(trackId: string): string {
+  modSlotSeq += 1;
+  return `modq_${modSlotSeq}_${trackId}`;
+}
+
+function safeDecodeModPlaylistName(playlistId: string): string {
+  const raw = playlistId.startsWith('modpl:') ? playlistId.slice('modpl:'.length) : playlistId;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function pushPlayHistorySlot(queueItemId: string | null | undefined, incomingQueueItemId: string | null | undefined): void {
+  if (!queueItemId || queueItemId === incomingQueueItemId) return;
+  if (playHistoryStack[playHistoryStack.length - 1] === queueItemId) return;
+  playHistoryStack.push(queueItemId);
+  if (playHistoryStack.length > MAX_PLAY_HISTORY_STACK) {
+    playHistoryStack = playHistoryStack.slice(playHistoryStack.length - MAX_PLAY_HISTORY_STACK);
+  }
+}
+
+function buildSyntheticModTrackFromCandidate(
+  modId: string,
+  candidate: ModSourceTrackCandidate,
+  modImportedTracks: ModImportedTrackEntry[],
+  meloMods: MeloModItem[],
+  safeStreamUrl?: string | null
+): Track {
+  const normModId = (modId || 'external').trim() || 'external';
+  const nowIso = new Date().toISOString();
+  const isLossless = Boolean(candidate.lossless);
+  const codecLabel = (candidate.codec || (isLossless ? 'FLAC' : 'STREAM')).toUpperCase();
+  const isFavSaved = modImportedTracks.some(
+    (x) =>
+      ((x.modId || 'external').trim() || 'external') === normModId &&
+      x.candidate.id === candidate.id &&
+      x.isFavorite !== false
+  );
+  const modOrigin = resolveModTrackOrigin(normModId, candidate, meloMods);
+  return {
+    trackId: `mod:${normModId}:${candidate.id}`,
+    source: 'mod',
+    nativeId: candidate.id,
+    filePath: null,
+    contentFingerprint: null,
+    dedupeKey: `mod:${normModId}:${candidate.id}`,
+    title: (candidate.title || 'Mod 扩展曲目').trim(),
+    artist: (candidate.artist || 'Mod Source').trim(),
+    album: (candidate.album || modOrigin.modBadge).trim(),
+    discNumber: 1,
+    trackNumber: 1,
+    durationMs: Math.max(0, Number(candidate.durationMs) || 0),
+    coverCacheKey: candidate.coverUrl || null,
+    lyricRef: null,
+    externalUrl: safeStreamUrl ?? candidate.streamUrl ?? null,
+    audioSpec: {
+      codec: codecLabel,
+      sampleRate: isLossless ? 44100 : 48000,
+      bitDepth: 16,
+      bitrate: isLossless ? 960000 : 320000,
+      channels: 2,
+      lossless: isLossless,
+    },
+    playability: 'playable',
+    isFavorite: isFavSaved,
+    addedAt: nowIso,
+    providerMeta: {
+      modId: modOrigin.modId,
+      modName: modOrigin.modName,
+      modBadge: modOrigin.modBadge,
+      sourceLabel: modOrigin.sourceLabel ?? null,
+      candidate: {
+        ...candidate,
+        modName: modOrigin.modName,
+        modBadge: modOrigin.modBadge,
+        sourceLabel: modOrigin.sourceLabel,
+      },
+    },
+  };
+}
+
+function extractModEntryFromState(
+  st: Pick<PlayerStoreState, 'tracks' | 'queueItems' | 'modImportedTracks'>,
+  trackId: string,
+  hintTrack?: Track | null
+): { modId: string; candidate: ModSourceTrackCandidate } | null {
+  const tr =
+    hintTrack ??
+    st.tracks.find((x) => x.trackId === trackId) ??
+    st.queueItems.find((q) => q.trackId === trackId)?.track ??
+    null;
+  const meta = (tr?.providerMeta ?? {}) as Record<string, unknown>;
+  if (meta.candidate && typeof meta.candidate === 'object') {
+    const mId = typeof meta.modId === 'string' && meta.modId ? meta.modId : 'external';
+    return { modId: mId, candidate: meta.candidate as ModSourceTrackCandidate };
+  }
+  const parts = trackId.split(':');
+  const mId = parts[1] || 'external';
+  const cId = parts.slice(2).join(':');
+  const hit =
+    st.modImportedTracks.find(
+      (x) => ((x.modId || 'external').trim() || 'external') === mId && x.candidate.id === cId
+    ) ?? st.modImportedTracks.find((x) => x.candidate.id === cId);
+  if (hit) return { modId: hit.modId || mId, candidate: hit.candidate };
+  if (tr) {
+    return {
+      modId: mId,
+      candidate: {
+        id: cId || tr.nativeId,
+        title: tr.title,
+        artist: tr.artist,
+        album: tr.album,
+        durationMs: tr.durationMs,
+        coverUrl: tr.coverCacheKey || undefined,
+        streamUrl: tr.externalUrl || undefined,
+        lossless: tr.audioSpec?.lossless,
+        codec: tr.audioSpec?.codec,
+      },
+    };
+  }
+  return null;
+}
+
+function buildModScopedQueueItems(
+  modId: string,
+  anchorCandidate: ModSourceTrackCandidate,
+  modImportedTracks: ModImportedTrackEntry[],
+  meloMods: MeloModItem[]
+): {
+  items: QueueItem[];
+  startQueueItemId: string;
+  ephemeralLeadingSlotId: string | null;
+  modEntries: Array<{ modId: string; candidate: ModSourceTrackCandidate }>;
+  startModIndex: number;
+} {
+  const normModId = (modId || 'external').trim() || 'external';
+  const nowIso = new Date().toISOString();
+  const seenCandIds = new Set<string>();
+  const savedForMod: ModSourceTrackCandidate[] = [];
+  for (const entry of modImportedTracks) {
+    if (!entry?.candidate?.id || !entry?.candidate?.title) continue;
+    const entryModId = (entry.modId || 'external').trim() || 'external';
+    if (entryModId !== normModId) continue;
+    if (seenCandIds.has(entry.candidate.id)) continue;
+    seenCandIds.add(entry.candidate.id);
+    savedForMod.push(entry.candidate);
+  }
+
+  const savedSlots: QueueItem[] = savedForMod.map((cand, idx) => {
+    const tr = buildSyntheticModTrackFromCandidate(normModId, cand, modImportedTracks, meloMods);
+    return {
+      queueItemId: nextModQueueSlotId(tr.trackId),
+      trackId: tr.trackId,
+      position: idx,
+      origin: 'manual',
+      aiProposalId: null,
+      track: tr,
+    };
+  });
+
+  const existingIdx = savedForMod.findIndex((c) => c.id === anchorCandidate.id);
+  if (existingIdx >= 0) {
+    return {
+      items: savedSlots,
+      startQueueItemId: savedSlots[existingIdx].queueItemId,
+      ephemeralLeadingSlotId: null,
+      modEntries: savedForMod.map((c) => ({ modId: normModId, candidate: c })),
+      startModIndex: existingIdx,
+    };
+  }
+
+  const anchorTrack = buildSyntheticModTrackFromCandidate(normModId, anchorCandidate, modImportedTracks, meloMods);
+  const anchorSlot: QueueItem = {
+    queueItemId: nextModQueueSlotId(anchorTrack.trackId),
+    trackId: anchorTrack.trackId,
+    position: 0,
+    origin: 'manual',
+    aiProposalId: null,
+    track: anchorTrack,
+  };
+  const allItems: QueueItem[] = [
+    anchorSlot,
+    ...savedSlots.map((slot, idx) => ({ ...slot, position: idx + 1 })),
+  ];
+  return {
+    items: allItems,
+    startQueueItemId: anchorSlot.queueItemId,
+    ephemeralLeadingSlotId: savedSlots.length > 0 ? anchorSlot.queueItemId : null,
+    modEntries: [
+      { modId: normModId, candidate: anchorCandidate },
+      ...savedForMod.map((c) => ({ modId: normModId, candidate: c })),
+    ],
+    startModIndex: 0,
+  };
+}
+
+function isSamePlannedTarget(a: PlannedNextTarget | null, b: PlannedNextTarget | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'slot' && b.kind === 'slot') {
+    return a.queueItemId === b.queueItemId && a.track.trackId === b.track.trackId;
+  }
+  return a.track.trackId === b.track.trackId;
+}
+
+export const usePlayerStore = create<PlayerStoreState>((set, get) => {
+  const suspendPendingAutoSkipTimerInternal = () => {
+    if (autoSkipTimer) {
+      clearTimeout(autoSkipTimer);
+      autoSkipTimer = null;
+    }
+    autoSkipToken += 1;
+    autoSkipScheduledEpoch = -1;
+  };
+
+  const cancelPendingAutoSkip = (resetConsecutive = false, markEpochDismissed = false) => {
+    suspendPendingAutoSkipTimerInternal();
+    if (markEpochDismissed) {
+      autoSkipDismissedEpoch = get().playbackEpoch;
+    }
+    if (resetConsecutive) {
+      consecutiveAutoSkipCount = 0;
+    }
+    if (get().pendingAutoSkip !== null) {
+      set({ pendingAutoSkip: null });
+    }
+  };
+
+  const suspendPendingVipAutoPlayTimer = () => {
+    if (vipAutoPlayTimer) {
+      clearTimeout(vipAutoPlayTimer);
+      vipAutoPlayTimer = null;
+    }
+    vipAutoPlayToken += 1;
+  };
+
+  const cancelPendingVipAutoPlay = (reason?: 'user_interaction' | 'user_button') => {
+    suspendPendingVipAutoPlayTimer();
+    const cur = get().vipTrialPrompt;
+    if (cur && cur.autoPlay) {
+      set((s) =>
+        s.vipTrialPrompt
+          ? {
+              vipTrialPrompt: {
+                ...s.vipTrialPrompt,
+                autoPlay: null,
+                autoPlayCancelledReason: reason ?? s.vipTrialPrompt.autoPlayCancelledReason ?? null,
+              },
+            }
+          : s
+      );
+    }
+  };
+
+  const recomputePlannedNext = (options?: { forceReplan?: boolean; triggerPreload?: boolean }): PlannedNextTarget | null => {
+    const st = get();
+    const nextPlanned = planNextTrack({
+      queueItems: st.queueItems,
+      currentQueueItemId: st.currentQueueItemId,
+      currentTrack: st.currentTrack,
+      playMode: st.settings.audio.playMode,
+      playbackSource: st.playbackSource,
+      allLibraryTracks: st.tracks,
+      playNextQueueIds: st.playNextQueueIds,
+      pinnedNextQueueIds: st.pinnedNextQueueIds,
+      previousPlanned: st.plannedNextTarget,
+      forceReplan: options?.forceReplan ?? false,
+    });
+    if (!isSamePlannedTarget(st.plannedNextTarget, nextPlanned)) {
+      set({ plannedNextTarget: nextPlanned });
+    }
+    if (options?.triggerPreload !== false) {
+      void preloadStandbyTrigger?.();
+    }
+    return nextPlanned;
+  };
+
+  const executePlannedTarget = async (
+    target: PlannedNextTarget,
+    options?: { isAutoSkip?: boolean; isAutoAdvance?: boolean }
+  ): Promise<void> => {
+    const st = get();
+    if (target.kind === 'slot') {
+      await st.playQueueItem(target.queueItemId, true, 0, {
+        isAutoSkip: options?.isAutoSkip,
+        isAutoAdvance: options?.isAutoAdvance,
+      });
+      return;
+    }
+    // Transition from header_quick_search into a random song in 「全部歌曲」 (full unified queue!)
+    const mergedAll = mergeTracksBySong(st.tracks);
+    const allIds = mergedAll.map((e) => e.primary.trackId);
+    const orderedIds = allIds.includes(target.track.trackId)
+      ? allIds
+      : [target.track.trackId, ...allIds];
+    await st.playTrackFromList(
+      orderedIds,
+      target.track.trackId,
+      'manual',
+      false,
+      [target.track],
+      {
+        playbackSource: { kind: 'unified' },
+        isAutoSkip: options?.isAutoSkip,
+        isAutoAdvance: options?.isAutoAdvance,
+      }
+    );
+  };
+
+  type PendingListPlayContext = NonNullable<
+    NonNullable<PlayerStoreState['vipTrialPrompt']>['pendingListPlay']
+  >;
+
+  const pickNextTrackFromPendingList = (
+    pendingListPlay: PendingListPlayContext,
+    st: PlayerStoreState
+  ): { kind: 'library_random'; track: Track } | { kind: 'pending_list'; nextTrackId: string } | null => {
+    if (pendingListPlay.playbackSource?.kind === 'header_quick_search') {
+      const mergedAll = mergeTracksBySong(st.tracks).map((e) => e.primary);
+      const pool = mergedAll.filter((t) => t.trackId !== pendingListPlay.startTrackId);
+      const candidates = pool.length > 0 ? pool : mergedAll;
+      if (candidates.length === 0) return null;
+      const picked = candidates[Math.floor(Math.random() * candidates.length)];
+      if (picked.trackId === pendingListPlay.startTrackId && candidates.length <= 1) return null;
+      return { kind: 'library_random', track: picked };
+    }
+
+    const ids = pendingListPlay.trackIds;
+    if (!Array.isArray(ids) || ids.length <= 1) return null;
+    const playMode = st.settings.audio.playMode;
+    const curIdx = ids.indexOf(pendingListPlay.startTrackId);
+    if (playMode === 'shuffle') {
+      const distinct = ids.filter((id) => id !== pendingListPlay.startTrackId);
+      if (distinct.length === 0) return null;
+      const nextTrackId = distinct[Math.floor(Math.random() * distinct.length)];
+      return { kind: 'pending_list', nextTrackId };
+    }
+    if (playMode === 'sequence') {
+      const startAt = curIdx >= 0 ? curIdx + 1 : 0;
+      for (let i = startAt; i < ids.length; i++) {
+        const nextTrackId = ids[i];
+        if (nextTrackId && nextTrackId !== pendingListPlay.startTrackId) {
+          return { kind: 'pending_list', nextTrackId };
+        }
+      }
+      return null;
+    }
+    // repeat_all & repeat_one (unplayable skip moves past the broken track, skipping adjacent duplicate IDs)
+    const startAt = curIdx >= 0 ? curIdx + 1 : 0;
+    for (let step = 0; step < ids.length; step++) {
+      const nextTrackId = ids[(startAt + step) % ids.length];
+      if (nextTrackId && nextTrackId !== pendingListPlay.startTrackId) {
+        return { kind: 'pending_list', nextTrackId };
+      }
+    }
+    return null;
+  };
+
+  const executeSkipAfterPrompt = async (
+    promptSnap: PlayerStoreState['vipTrialPrompt'],
+    options: { isAutoSkip: boolean }
+  ): Promise<void> => {
+    const latest = get();
+    if (promptSnap?.pendingListPlay) {
+      const nextFromPending = pickNextTrackFromPendingList(promptSnap.pendingListPlay, latest);
+      if (!nextFromPending) {
+        set({ playing: false });
+        return;
+      }
+      if (nextFromPending.kind === 'library_random') {
+        await executePlannedTarget(
+          { kind: 'random_library_track', track: nextFromPending.track },
+          { isAutoSkip: options.isAutoSkip, isAutoAdvance: true }
+        );
+        return;
+      }
+      await latest.playTrackFromList(
+        promptSnap.pendingListPlay.trackIds,
+        nextFromPending.nextTrackId,
+        promptSnap.pendingListPlay.origin,
+        promptSnap.pendingListPlay.goToStage,
+        promptSnap.pendingListPlay.trackHints,
+        {
+          playbackSource: promptSnap.pendingListPlay.playbackSource,
+          isAutoSkip: options.isAutoSkip,
+          isAutoAdvance: true,
+        }
+      );
+      return;
+    }
+
+    if (
+      promptSnap?.queueItemId &&
+      promptSnap.queueItemId !== latest.currentQueueItemId &&
+      latest.queueItems.some((q) => q.queueItemId === promptSnap.queueItemId)
+    ) {
+      const target = planManualStepTrack({
+        delta: 1,
+        queueItems: latest.queueItems,
+        currentQueueItemId: promptSnap.queueItemId,
+        currentTrack: promptSnap.track,
+        playMode: latest.settings.audio.playMode,
+        playbackSource: latest.playbackSource,
+        allLibraryTracks: latest.tracks,
+        playNextQueueIds: latest.playNextQueueIds,
+        pinnedNextQueueIds: latest.pinnedNextQueueIds,
+        previousPlanned: null,
+        playHistoryStack,
+      });
+      if (!target) {
+        set({ playing: false });
+        return;
+      }
+      if (target.kind === 'slot') {
+        if (options.isAutoSkip && target.queueItemId === promptSnap.queueItemId) {
+          set({ playing: false });
+          return;
+        }
+        await latest.playQueueItem(target.queueItemId, true, 0, {
+          isAutoSkip: options.isAutoSkip,
+          isAutoAdvance: true,
+        });
+        return;
+      }
+      await executePlannedTarget(target, { isAutoSkip: options.isAutoSkip, isAutoAdvance: true });
+      return;
+    }
+
+    await latest.stepTrack(1, { isAutoSkip: options.isAutoSkip });
+  };
+
+  const syncPausedTrackOverlays = (track: Track | null, estDurSec: number) => {
+    if (!track) return;
+    const stNow = get();
+    const coverPath = stNow.currentCoverUrl ?? null;
+    const pausedPayload = {
+      title: track.title,
+      artist: track.artist,
+      coverUrl: coverPath,
+      playing: false,
+      positionSec: 0,
+      durationSec: estDurSec,
+      currentLyric: track.artist,
+    };
+    if (stNow.miniCapsuleOpen) window.meloharbor.broadcastMiniCapsule(pausedPayload);
+    if (stNow.taskbarWidgetOpen) window.meloharbor.broadcastTaskbarWidget(pausedPayload);
+    lastSmtcTrackId = track.trackId;
+    lastSmtcDurationSec = estDurSec;
+    lastSmtcSyncedPosSec = 0;
+    lastSmtcSyncedAt = Date.now();
+    window.meloharbor.updateSmtc({
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      coverPath,
+      playing: false,
+      positionSec: 0,
+      durationSec: estDurSec,
+    });
+  };
+
+  const tryModTakeoverUnplayable = (
+    track: Track | null,
+    reason: string,
+    expectedEpoch: number
+  ): boolean => {
+    const st = get();
+    const vipCfg = resolveVipCrossSourceModConfig(st.meloMods, st.meloModSafeMode);
+    if (!vipCfg.active || !vipCfg.takeoverUnplayable || !track || track.source === 'mod') {
+      return false;
+    }
+    if (activeAlternativeTrackId && activeAlternativeTrackId === track.trackId) {
+      return false;
+    }
+    if (modTakeoverAttemptedEpochs.has(expectedEpoch)) {
+      return false;
+    }
+    if (st.vipTrialPrompt?.open && st.vipTrialPrompt.track.trackId === track.trackId) {
+      return true;
+    }
+    modTakeoverAttemptedEpochs.add(expectedEpoch);
+    if (modTakeoverAttemptedEpochs.size > 24) {
+      const oldest = modTakeoverAttemptedEpochs.values().next().value;
+      if (oldest !== undefined) modTakeoverAttemptedEpochs.delete(oldest);
+    }
+    void get().triggerVipTrialAlternativePrompt(
+      track,
+      st.currentQueueItemId || '',
+      reason || '该曲目暂无版权或无可用音源',
+      null,
+      null,
+      { triggerKind: 'unplayable', expectedEpoch }
+    );
+    return true;
+  };
+
+  const scheduleUnplayableAutoSkip = (
+    track: Track | null,
+    reason: string,
+    expectedEpoch?: number,
+    options?: {
+      delayMsOverride?: number;
+      source?: 'default' | 'mod_no_match';
+      minSimilarity?: number;
+      anchorPromptSeq?: number;
+      anchorQueueItemId?: string | null;
+      pendingListPlay?: PendingListPlayContext | null;
+      silentToast?: boolean;
+    }
+  ) => {
+    const cleanReason = (reason || '该曲目暂无版权或无可用音源').trim();
+    const isModNoMatch = options?.source === 'mod_no_match';
+    // If user explicitly cancelled auto-skip for this exact playback epoch, ignore late secondary error callbacks
+    if (!isModNoMatch && expectedEpoch !== undefined && autoSkipDismissedEpoch === expectedEpoch) {
+      return;
+    }
+    // If a countdown is ALREADY active for this exact playback epoch (e.g. play() reject followed by
+    // audio 'error' / decodeFallback fail), NEVER reset the timer or emit a duplicate toast!
+    if (
+      !isModNoMatch &&
+      autoSkipTimer !== null &&
+      expectedEpoch !== undefined &&
+      autoSkipScheduledEpoch === expectedEpoch
+    ) {
+      return;
+    }
+
+    if (autoSkipTimer) {
+      clearTimeout(autoSkipTimer);
+      autoSkipTimer = null;
+    }
+    autoSkipToken += 1;
+
+    const st = get();
+    const failedTrack = track ?? st.currentTrack;
+    const title = failedTrack?.title || '当前曲目';
+
+    // If VIP cross-source fallback already found a >=95% match (counting down OR explicitly cancelled by user)
+    // for THIS exact track, do NOT overwrite it with a skip-to-next-song countdown!
+    if (
+      st.vipTrialPrompt?.open &&
+      failedTrack &&
+      st.vipTrialPrompt.track.trackId === failedTrack.trackId &&
+      (st.vipTrialPrompt.autoPlay || st.vipTrialPrompt.autoPlayCancelledReason)
+    ) {
+      return;
+    }
+    // While Mod alternative search is actively running for THIS track, never start a premature default 6s skip!
+    if (
+      !isModNoMatch &&
+      st.vipTrialPrompt?.open &&
+      failedTrack &&
+      st.vipTrialPrompt.track.trackId === failedTrack.trackId &&
+      st.vipTrialPrompt.loading
+    ) {
+      return;
+    }
+
+    const effectivePendingList =
+      options?.pendingListPlay !== undefined
+        ? options.pendingListPlay
+        : st.vipTrialPrompt?.open && failedTrack && st.vipTrialPrompt.track.trackId === failedTrack.trackId
+          ? (st.vipTrialPrompt.pendingListPlay ?? null)
+          : null;
+
+    const anchorQueueItemId =
+      options?.anchorQueueItemId ??
+      (st.vipTrialPrompt?.open &&
+      failedTrack &&
+      st.vipTrialPrompt.track.trackId === failedTrack.trackId &&
+      st.vipTrialPrompt.queueItemId
+        ? st.vipTrialPrompt.queueItemId
+        : st.currentQueueItemId);
+
+    let hasDistinctNext = false;
+    let poolSize = 1;
+    if (effectivePendingList) {
+      const nextFromPending = pickNextTrackFromPendingList(effectivePendingList, st);
+      hasDistinctNext = Boolean(nextFromPending);
+      poolSize =
+        effectivePendingList.playbackSource?.kind === 'header_quick_search'
+          ? Math.max(1, mergeTracksBySong(st.tracks).length)
+          : Math.max(1, effectivePendingList.trackIds.length);
+    } else {
+      const nextCandidate = planManualStepTrack({
+        delta: 1,
+        queueItems: st.queueItems,
+        currentQueueItemId: anchorQueueItemId,
+        currentTrack: failedTrack,
+        playMode: st.settings.audio.playMode,
+        playbackSource: st.playbackSource,
+        allLibraryTracks: st.tracks,
+        playNextQueueIds: st.playNextQueueIds,
+        pinnedNextQueueIds: st.pinnedNextQueueIds,
+        previousPlanned: anchorQueueItemId === st.currentQueueItemId ? st.plannedNextTarget : null,
+        playHistoryStack,
+      });
+
+      hasDistinctNext =
+        Boolean(nextCandidate) &&
+        !(nextCandidate!.kind === 'slot' && nextCandidate!.queueItemId === anchorQueueItemId) &&
+        !(
+          st.playbackSource.kind !== 'header_quick_search' &&
+          st.queueItems.length <= 1 &&
+          nextCandidate!.track.trackId === failedTrack?.trackId
+        );
+      poolSize =
+        st.playbackSource.kind === 'header_quick_search'
+          ? Math.max(1, mergeTracksBySong(st.tracks).length)
+          : Math.max(1, st.queueItems.length);
+    }
+
+    if (!hasDistinctNext) {
+      consecutiveAutoSkipCount = 0;
+      set({ pendingAutoSkip: null });
+      if (!options?.silentToast) {
+        get().pushToast(cleanReason, 'warn');
+      }
+      return;
+    }
+
+    const maxSkips = Math.min(MAX_CONSECUTIVE_AUTO_SKIPS, poolSize);
+    if (consecutiveAutoSkipCount >= maxSkips) {
+      consecutiveAutoSkipCount = 0;
+      set({ pendingAutoSkip: null });
+      get().pushToast('连续多首曲目无版权或暂无可用音源，已停止自动跳过', 'warn');
+      return;
+    }
+
+    const myToken = autoSkipToken;
+    const activeModCfg = resolveVipCrossSourceModConfig(st.meloMods, st.meloModSafeMode);
+    const defaultDelayMs =
+      activeModCfg.active && activeModCfg.autoSkipOnNoMatch
+        ? activeModCfg.autoSkipDelaySec * 1000
+        : AUTO_SKIP_UNPLAYABLE_DELAY_MS;
+    const delayMs =
+      typeof options?.delayMsOverride === 'number' && Number.isFinite(options.delayMsOverride)
+        ? Math.max(1000, Math.min(30_000, Math.round(options.delayMsOverride)))
+        : defaultDelayMs;
+    const anchorPromptSeq = options?.anchorPromptSeq;
+    autoSkipScheduledEpoch = expectedEpoch ?? st.playbackEpoch;
+    set({
+      pendingAutoSkip: {
+        trackId: failedTrack?.trackId || '',
+        title,
+        reason: cleanReason,
+        expiresAtMs: Date.now() + delayMs,
+        delayMs,
+        source: isModNoMatch ? 'mod_no_match' : 'default',
+        minSimilarity: options?.minSimilarity,
+      },
+    });
+    if (!options?.silentToast) {
+      get().pushToast(
+        `${cleanReason}（${Math.round(delayMs / 1000)} 秒后无操作将自动跳过《${title}》）`,
+        'warn'
+      );
+    }
+
+    autoSkipTimer = setTimeout(() => {
+      autoSkipTimer = null;
+      autoSkipScheduledEpoch = -1;
+      if (autoSkipToken !== myToken) return;
+      const latest = get();
+      if (isModNoMatch) {
+        const cfgNow = resolveVipCrossSourceModConfig(latest.meloMods, latest.meloModSafeMode);
+        if (!cfgNow.active || !cfgNow.autoSkipOnNoMatch) {
+          if (latest.pendingAutoSkip !== null) set({ pendingAutoSkip: null });
+          return;
+        }
+      }
+      if (anchorPromptSeq !== undefined) {
+        if (!latest.vipTrialPrompt?.open || latest.vipTrialPrompt.promptSeq !== anchorPromptSeq) {
+          if (latest.pendingAutoSkip !== null) set({ pendingAutoSkip: null });
+          return;
+        }
+      } else if (expectedEpoch !== undefined && latest.playbackEpoch !== expectedEpoch) {
+        if (latest.pendingAutoSkip !== null) set({ pendingAutoSkip: null });
+        return;
+      }
+      const promptSnap = latest.vipTrialPrompt;
+      consecutiveAutoSkipCount += 1;
+      cancelPendingVipAutoPlay();
+      set({ pendingAutoSkip: null, vipTrialPrompt: null, resolvingTrack: null });
+      void executeSkipAfterPrompt(promptSnap, { isAutoSkip: true });
+    }, delayMs);
+  };
+
+  return {
   ready: false,
   page: 'home',
   settings: DEFAULT_APP_SETTINGS,
@@ -1000,7 +1814,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   deletedPlaylists: [],
   queueItems: [],
   playNextQueueIds: {},
+  pinnedNextQueueIds: [],
   currentQueueItemId: null,
+  playbackSource: { kind: 'unified' },
+  plannedNextTarget: null,
+  pendingAutoSkip: null,
   currentTrack: null,
   currentCoverUrl: null,
   adaptiveCoverHex: null,
@@ -1023,6 +1841,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   isChorusActive: false,
   recentTracks: [],
   listeningSummary: null,
+  dailyRecommendations: null,
+  dailyRecommendationsLoading: false,
+  dailyRecommendationsSeed: 0,
   providerAccounts: [],
   wallpaperEngineItems: [],
   wallpaperEngineRoot: null,
@@ -1600,6 +2421,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       },
       onPlaybackStateChange: (playing) => {
         const st = get();
+        if (playing && st.pendingAutoSkip) {
+          cancelPendingAutoSkip(true);
+        }
         set({ playing });
         if (st.currentTrack) {
           window.meloharbor.updateSmtc({
@@ -1628,100 +2452,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           currentPlayStartedAt = 0;
         }
 
-        // Cooperative Sleep Timer: end_of_track / end_of_album
-        if (st.sleepTimer.active && st.sleepTimer.mode === 'end_of_track') {
-          await window.meloharbor.sleepTimerSet({ mode: 'off' });
-          set({ playing: false });
-          st.pushToast('本曲已播完，睡眠定时已轻柔停止播放', 'info');
-          return;
-        }
-
-        const mode = st.settings.audio.playMode;
-        // Dedicated continuous playback loop for external Mod tracks (repeat_one / shuffle / sequence / repeat_all)
-        if (st.currentTrack?.trackId.startsWith('mod:')) {
-          if (mode === 'repeat_one') {
-            const curEntry =
-              st.modQueueIndex >= 0 && st.modQueueIndex < st.modPlaybackQueue.length
-                ? st.modPlaybackQueue[st.modQueueIndex]
-                : null;
-            if (curEntry) {
-              await st.playModTrackCandidate(curEntry.modId, curEntry.candidate, { preserveModQueue: true });
-            } else {
-              audioEngine?.seek(0);
-              void audioEngine?.play();
-            }
-            return;
-          }
-          if (st.modPlaybackQueue.length > 0) {
-            const curIdx = st.modQueueIndex >= 0 ? st.modQueueIndex : 0;
-            let nextIdx = -1;
-            if (mode === 'shuffle' && st.modPlaybackQueue.length > 1) {
-              nextIdx = curIdx;
-              while (nextIdx === curIdx) {
-                nextIdx = Math.floor(Math.random() * st.modPlaybackQueue.length);
-              }
-            } else if (curIdx + 1 < st.modPlaybackQueue.length) {
-              nextIdx = curIdx + 1;
-            } else if (mode === 'repeat_all') {
-              nextIdx = 0;
-            }
-            if (nextIdx >= 0) {
-              const target = st.modPlaybackQueue[nextIdx];
-              set({ modQueueIndex: nextIdx });
-              await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
-              return;
-            }
-          }
-          set({ playing: false });
-          return;
-        }
-
-        if (mode === 'repeat_one' && st.currentQueueItemId) {
-          await st.playQueueItem(st.currentQueueItemId, true, 0);
-          return;
-        }
-
-        // Seamless Play-Next handoff if user enqueued a Mod track while listening to a regular track
-        if (st.modQueueIndex === -1 && st.modPlaybackQueue.length > 0) {
-          const target = st.modPlaybackQueue[0];
-          set({ modQueueIndex: 0 });
-          await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
-          return;
-        }
-
-        const idx = st.queueItems.findIndex((q) => q.queueItemId === st.currentQueueItemId);
-        if (idx < 0) return;
-
-        // Sleep Timer: end_of_album checks if next track changes album
-        if (st.sleepTimer.active && st.sleepTimer.mode === 'end_of_album') {
-          const nextItem = st.queueItems[idx + 1];
-          if (!nextItem || nextItem.track?.album !== st.currentTrack?.album) {
-            await window.meloharbor.sleepTimerSet({ mode: 'off' });
-            set({ playing: false });
-            st.pushToast('本张专辑已播完，睡眠定时已停止播放', 'info');
-            return;
-          }
-        }
-
-        if (mode === 'shuffle' && st.queueItems.length > 1) {
-          let rand = idx;
-          while (rand === idx) rand = Math.floor(Math.random() * st.queueItems.length);
-          await st.playQueueItem(st.queueItems[rand].queueItemId, true, 0);
-          return;
-        }
-
-        if (idx + 1 < st.queueItems.length) {
-          await st.playQueueItem(st.queueItems[idx + 1].queueItemId, true, 0);
-        } else if (mode === 'repeat_all' && st.queueItems.length > 0) {
-          await st.playQueueItem(st.queueItems[0].queueItemId, true, 0);
-        } else {
-          set({ playing: false });
-        }
+        await handleNaturalTrackEnded();
       },
       onGaplessAdvanced: async (nextTrack, handoffEpoch) => {
         const st = get();
-        const matchingItem = st.queueItems.find((q) => q.trackId === nextTrack.trackId);
+        const plannedSlotTarget = st.plannedNextTarget;
+        const plannedSlot =
+          plannedSlotTarget?.kind === 'slot' && plannedSlotTarget.track.trackId === nextTrack.trackId
+            ? st.queueItems.find((q) => q.queueItemId === plannedSlotTarget.queueItemId)
+            : undefined;
+        const matchingItem = plannedSlot ?? st.queueItems.find((q) => q.trackId === nextTrack.trackId);
         if (!matchingItem) return;
+
+        cancelPendingAutoSkip(true);
+        pushPlayHistorySlot(st.currentQueueItemId, matchingItem.queueItemId);
 
         // Immediately cancel any previous vocal-onset alignment, lock epoch, and clear old song's lyrics
         // so Song A's lyrics NEVER linger or scramble during Song B's opening!
@@ -1735,23 +2479,33 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           isChorus: false,
           playing: true,
         });
-        set({
-          playbackEpoch: handoffEpoch,
-          currentQueueItemId: matchingItem.queueItemId,
-          currentTrack: nextTrack,
-          lyrics: null,
-          translatingLyrics: false,
-          trackLyricOffsetMs: 0,
-          activeLyricIndex: -1,
-          isChorusActive: false,
-          positionSec: 0,
-          durationSec: nextDurSec,
-          currentRhythmVerdict: instantVerdict,
-          analyzingRhythmTrackId: null,
+        set((s) => {
+          const nextMap = { ...s.playNextQueueIds };
+          for (const [tid, qid] of Object.entries(nextMap)) {
+            if (qid === matchingItem.queueItemId) delete nextMap[tid];
+          }
+          const nextPinned = s.pinnedNextQueueIds.filter((id) => id !== matchingItem.queueItemId);
+          return {
+            playbackEpoch: handoffEpoch,
+            currentQueueItemId: matchingItem.queueItemId,
+            playNextQueueIds: nextMap,
+            pinnedNextQueueIds: nextPinned,
+            currentTrack: nextTrack,
+            lyrics: null,
+            translatingLyrics: false,
+            trackLyricOffsetMs: 0,
+            activeLyricIndex: -1,
+            isChorusActive: false,
+            positionSec: 0,
+            durationSec: nextDurSec,
+            currentRhythmVerdict: instantVerdict,
+            analyzingRhythmTrackId: null,
+          };
         });
+        recomputePlannedNext({ forceReplan: true, triggerPreload: false });
         currentPlayedTrackId = nextTrack.trackId;
         currentPlayStartedAt = Date.now();
-        void window.meloharbor.queueSetCurrent(matchingItem.queueItemId).catch(() => {});
+        persistBackendCurrentQueueItem(matchingItem.queueItemId);
 
         const [lrc, lyricPrefs, acoustic, nextGrid, coverRes] = await Promise.all([
           window.meloharbor.lyricsLoadForTrack(nextTrack.trackId).catch(() => null),
@@ -1918,8 +2672,20 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       },
       onError: (msg, epoch) => {
         if (epoch !== get().playbackEpoch) return;
-        get().pushToast(msg, 'warn');
         set({ playing: false });
+        const failedTrack = get().currentTrack;
+        const failReason = msg || '该曲目播放异常或暂无可用音源';
+        if (!tryModTakeoverUnplayable(failedTrack, failReason, epoch)) {
+          const vipCfgNow = resolveVipCrossSourceModConfig(get().meloMods, get().meloModSafeMode);
+          scheduleUnplayableAutoSkip(
+            failedTrack,
+            failReason,
+            epoch,
+            vipCfgNow.active && vipCfgNow.autoSkipOnNoMatch
+              ? { delayMsOverride: vipCfgNow.autoSkipDelaySec * 1000 }
+              : undefined
+          );
+        }
       },
       onPreviewStateChange: (active, track, remainingSec) => {
         set({
@@ -1929,6 +2695,78 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         });
       },
     });
+
+    const handleNaturalTrackEnded = async () => {
+      const st = get();
+      // Cooperative Sleep Timer: end_of_track
+      if (st.sleepTimer.active && st.sleepTimer.mode === 'end_of_track') {
+        await window.meloharbor.sleepTimerSet({ mode: 'off' });
+        set({ playing: false });
+        st.pushToast('本曲已播完，睡眠定时已轻柔停止播放', 'info');
+        return;
+      }
+
+      const mode = st.settings.audio.playMode;
+      if (mode === 'repeat_one') {
+        if (
+          st.currentQueueItemId &&
+          st.queueItems.some((q) => q.queueItemId === st.currentQueueItemId)
+        ) {
+          await st.playQueueItem(st.currentQueueItemId, true, 0);
+          return;
+        }
+        if (st.currentTrack?.trackId.startsWith('mod:')) {
+          const curEntry =
+            st.modQueueIndex >= 0 && st.modQueueIndex < st.modPlaybackQueue.length
+              ? st.modPlaybackQueue[st.modQueueIndex]
+              : extractModEntryFromState(st, st.currentTrack.trackId, st.currentTrack);
+          if (curEntry) {
+            await st.playModTrackCandidate(curEntry.modId, curEntry.candidate, {
+              preserveModQueue: true,
+              preserveUnifiedQueue: true,
+              queueItemId: st.currentQueueItemId,
+            });
+            return;
+          }
+        }
+        audioEngine?.seek(0);
+        void audioEngine?.play();
+        return;
+      }
+
+      // Always validate `plannedNextTarget` through `planNextTrack(..., forceReplan: false)` so:
+      // 1. Valid planned targets (including Shuffle Up-Next card) play identically with zero mismatch;
+      // 2. Stale/removed/superseded targets are automatically recomputed against the live queue order!
+      const target = planNextTrack({
+        queueItems: st.queueItems,
+        currentQueueItemId: st.currentQueueItemId,
+        currentTrack: st.currentTrack,
+        playMode: mode,
+        playbackSource: st.playbackSource,
+        allLibraryTracks: st.tracks,
+        playNextQueueIds: st.playNextQueueIds,
+        pinnedNextQueueIds: st.pinnedNextQueueIds,
+        previousPlanned: st.plannedNextTarget,
+        forceReplan: false,
+      });
+
+      // Sleep Timer: end_of_album checks if the planned next track changes album
+      if (st.sleepTimer.active && st.sleepTimer.mode === 'end_of_album') {
+        if (!target || target.track.album !== st.currentTrack?.album) {
+          await window.meloharbor.sleepTimerSet({ mode: 'off' });
+          set({ playing: false });
+          st.pushToast('本张专辑已播完，睡眠定时已停止播放', 'info');
+          return;
+        }
+      }
+
+      if (!target) {
+        set({ playing: false, plannedNextTarget: null });
+        return;
+      }
+
+      await executePlannedTarget(target, { isAutoAdvance: true });
+    };
 
     audioEngine.bindMediaSessionActions({
       onPlay: () => void get().togglePlay(),
@@ -1940,36 +2778,66 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     const preloadStandbyTrack = async () => {
       const st = get();
-      if (!audioEngine || st.queueItems.length < 2) return;
-      const idx = st.queueItems.findIndex((i) => i.queueItemId === st.currentQueueItemId);
-      const nextItem = idx >= 0 ? st.queueItems[idx + 1] : null;
-      if (!nextItem?.track || nextItem.track.source !== 'local' || !nextItem.track.filePath) {
+      if (!audioEngine) return;
+      if (st.settings.audio.playMode === 'repeat_one') {
         audioEngine.preloadNextTrack(null, null, null, null);
         return;
       }
+      const planned = st.plannedNextTarget;
+      // Only arm Deck B gapless handoff for in-queue local tracks (`kind === 'slot'`)
+      // so `header_quick_search` transitions cleanly into the full 「全部歌曲」 queue via onTrackEnded.
+      if (planned?.kind !== 'slot') {
+        audioEngine.preloadNextTrack(null, null, null, null);
+        return;
+      }
+      const nextTrack = planned.track;
+      if (!nextTrack || nextTrack.source !== 'local' || !nextTrack.filePath || nextTrack.playability === 'missing_file') {
+        audioEngine.preloadNextTrack(null, null, null, null);
+        return;
+      }
+      const myEpoch = st.playbackEpoch;
+      const expectedSlotId = planned.queueItemId;
       const [nextUrl, nextAcoustic, cachedGrid] = await Promise.all([
-        window.meloharbor.toLocalMediaUrl(nextItem.track.filePath),
-        window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId),
-        window.meloharbor.analysisGetBeatGrid(nextItem.track.trackId).catch(() => null),
+        window.meloharbor.toLocalMediaUrl(nextTrack.filePath),
+        window.meloharbor.libraryGetAcousticProfile(nextTrack.trackId),
+        window.meloharbor.analysisGetBeatGrid(nextTrack.trackId).catch(() => null),
       ]);
-      audioEngine.preloadNextTrack(nextItem.track, nextUrl, nextAcoustic, cachedGrid);
+      const latestPlanned = get().plannedNextTarget;
+      if (
+        get().playbackEpoch !== myEpoch ||
+        latestPlanned?.kind !== 'slot' ||
+        latestPlanned.queueItemId !== expectedSlotId ||
+        latestPlanned.track.trackId !== nextTrack.trackId
+      ) {
+        return;
+      }
+      audioEngine.preloadNextTrack(nextTrack, nextUrl, nextAcoustic, cachedGrid);
       // If AutoMix 2.0 is active and next track isn't analyzed yet, preemptively schedule with 'transition' priority!
       if (!cachedGrid && st.settings.audio.autoMixEnabled) {
         const remainingMs = Math.max(4000, (st.durationSec - st.positionSec) * 1000);
         void window.meloharbor
-          .analysisRequestTrack(nextItem.track.trackId, {
+          .analysisRequestTrack(nextTrack.trackId, {
             priority: 'transition',
-            playbackEpoch: st.playbackEpoch,
+            playbackEpoch: myEpoch,
             deadlineMs: Date.now() + remainingMs,
           })
           .then((grid) => {
-            if (grid && audioEngine) {
-              audioEngine.preloadNextTrack(nextItem.track!, nextUrl, nextAcoustic, grid);
+            const afterGridPlanned = get().plannedNextTarget;
+            if (
+              grid &&
+              audioEngine &&
+              get().playbackEpoch === myEpoch &&
+              afterGridPlanned?.kind === 'slot' &&
+              afterGridPlanned.queueItemId === expectedSlotId &&
+              afterGridPlanned.track.trackId === nextTrack.trackId
+            ) {
+              audioEngine.preloadNextTrack(nextTrack, nextUrl, nextAcoustic, grid);
             }
           })
           .catch(() => {});
       }
     };
+    preloadStandbyTrigger = preloadStandbyTrack;
 
     beatClockPublisher.setMode(settings.visual.beatFxMode ?? 'analyzed_only');
 
@@ -2066,6 +2934,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       get().refreshSyncStatus(),
       get().refreshMeloMods(),
     ]);
+
+    // Hydrate today's hybrid daily recommendations AFTER library & provider accounts are ready (avoids cold-start empty race!)
+    void get().loadDailyRecommendations();
 
     // Restore last playing track & resume position (paused, ready to continue)
     const snap = get();
@@ -2298,12 +3169,97 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     window.meloharbor.onEvent('queue:changed', (p) => {
       const q = p as { queueEpoch: number; items: QueueItem[]; currentQueueItemId: string | null };
+      const cur = get();
+      if (q.queueEpoch === suppressedBackendQueueEpoch) {
+        return;
+      }
+      // Never allow native-only backend broadcasts to clobber a Mod-scoped playlist queue!
+      if (cur.playbackSource.kind === 'mod_source') {
+        return;
+      }
+      const hasModSlots = cur.queueItems.some((item) => item.queueItemId.startsWith('modq_'));
+      if (hasModSlots) {
+        if (q.queueEpoch <= cur.queueEpoch) return;
+        // Reconcile native backend updates (e.g. queueSetCurrent echo, track delete, AI proposal)
+        // WITHOUT wiping interleaved `modq_` tracks out of the unified 「全部歌曲」 queue!
+        const backendById = new Map(q.items.map((item) => [item.queueItemId, item]));
+        const curNativeIds = new Set(
+          cur.queueItems.filter((item) => !item.queueItemId.startsWith('modq_')).map((item) => item.queueItemId)
+        );
+        const sameNativeSet =
+          backendById.size === curNativeIds.size &&
+          Array.from(curNativeIds).every((id) => backendById.has(id));
+        if (sameNativeSet) {
+          // Pure `queueSetCurrent` / metadata echo -> advance queueEpoch only, keep unified queue intact!
+          set({ queueEpoch: q.queueEpoch });
+          return;
+        }
+        const reconciled: QueueItem[] = [];
+        for (const existing of cur.queueItems) {
+          if (existing.queueItemId.startsWith('modq_')) {
+            reconciled.push(existing);
+          } else {
+            const fresh = backendById.get(existing.queueItemId);
+            if (fresh) reconciled.push(fresh);
+          }
+        }
+        for (const incoming of q.items) {
+          if (!curNativeIds.has(incoming.queueItemId)) {
+            reconciled.push(incoming);
+          }
+        }
+        const reindexed = reconciled.map((item, idx) => ({ ...item, position: idx }));
+        const nextCurId =
+          cur.currentQueueItemId && reindexed.some((item) => item.queueItemId === cur.currentQueueItemId)
+            ? cur.currentQueueItemId
+            : (q.currentQueueItemId && reindexed.some((item) => item.queueItemId === q.currentQueueItemId)
+                ? q.currentQueueItemId
+                : (reindexed[0]?.queueItemId ?? null));
+        const survivingIds = new Set(reindexed.map((item) => item.queueItemId));
+        set({
+          queueEpoch: q.queueEpoch,
+          queueItems: reindexed,
+          currentQueueItemId: nextCurId,
+          pinnedNextQueueIds: cur.pinnedNextQueueIds.filter(
+            (id) => survivingIds.has(id) && id !== nextCurId
+          ),
+        });
+        recomputePlannedNext({ forceReplan: false, triggerPreload: true });
+        return;
+      }
+      if (q.queueEpoch < cur.queueEpoch) return;
+      // Guard against out-of-order stale `queueSetCurrent` broadcasts rewinding `currentQueueItemId`
+      // during rapid track switches (A -> B) or stale backend cursor echoes!
+      let resolvedCurrentQid = q.currentQueueItemId;
+      const inFlightTarget = pendingBackendCurrentQid;
+      if (
+        inFlightTarget &&
+        q.currentQueueItemId !== inFlightTarget &&
+        q.items.some((item) => item.queueItemId === inFlightTarget)
+      ) {
+        resolvedCurrentQid = inFlightTarget;
+      } else if (
+        cur.currentQueueItemId &&
+        q.currentQueueItemId !== cur.currentQueueItemId &&
+        q.items.some((item) => item.queueItemId === cur.currentQueueItemId) &&
+        cur.currentTrack &&
+        q.items.find((item) => item.queueItemId === cur.currentQueueItemId)?.trackId === cur.currentTrack.trackId &&
+        q.items.length === cur.queueItems.length &&
+        q.items.every((item, idx) => item.queueItemId === cur.queueItems[idx]?.queueItemId)
+      ) {
+        resolvedCurrentQid = cur.currentQueueItemId;
+      }
+      const validSlotIds = new Set(q.items.map((item) => item.queueItemId));
+      const nextPinned = cur.pinnedNextQueueIds.filter(
+        (id) => validSlotIds.has(id) && id !== resolvedCurrentQid
+      );
       set({
         queueEpoch: q.queueEpoch,
         queueItems: q.items,
-        currentQueueItemId: q.currentQueueItemId,
+        currentQueueItemId: resolvedCurrentQid,
+        pinnedNextQueueIds: nextPinned,
       });
-      void preloadStandbyTrack();
+      recomputePlannedNext({ forceReplan: false, triggerPreload: true });
     });
 
     window.meloharbor.onEvent('scan:progress', (p) => {
@@ -2414,7 +3370,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     window.meloharbor.onEvent('hifi:ended', () => {
       if (get().settings.audio.hifi?.enabled) {
-        void get().stepTrack(1);
+        void handleNaturalTrackEnded();
       }
     });
 
@@ -2542,6 +3498,21 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         updatedCurrent = { ...st.currentTrack, isFavorite: freshMod.isFavorite, providerMeta: freshMod.providerMeta };
       }
     }
+    const deletedIdSet = new Set(deletedTracks.map((dt) => dt.trackId));
+    const mergedTrackMap = new Map(merged.tracks.map((t) => [t.trackId, t]));
+    const syncedDaily = st.dailyRecommendations
+      ? {
+          ...st.dailyRecommendations,
+          items: st.dailyRecommendations.items
+            .filter((item) => !deletedIdSet.has(item.track.trackId))
+            .map((item) => {
+              const live = mergedTrackMap.get(item.track.trackId);
+              return live
+                ? { ...item, track: live, isDiscovery: live.isFavorite ? false : item.isDiscovery }
+                : item;
+            }),
+        }
+      : null;
     set({
       tracks: merged.tracks,
       playlists: merged.playlists,
@@ -2551,7 +3522,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       listeningSummary: summary,
       currentTrack: updatedCurrent,
       currentCoverUrl: updatedCoverUrl,
+      dailyRecommendations: syncedDaily,
     });
+    if (get().playbackSource.kind === 'header_quick_search' || !get().plannedNextTarget) {
+      recomputePlannedNext({ forceReplan: false, triggerPreload: false });
+    }
   },
 
   deleteTracks: async (trackIds, label) => {
@@ -2584,6 +3559,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       await window.meloharbor.libraryDeleteTracks(nativeTrackIds);
     }
     if (deletingCurrent) {
+      cancelPendingAutoSkip(true);
       cancelPendingVocalAlignment();
       audioEngine?.pause(true);
       playbackClock.reset();
@@ -2605,9 +3581,37 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       for (const tid of unique) {
         delete nextMap[tid];
       }
-      return { playNextQueueIds: nextMap };
+      const hadInQueue = s.queueItems.some((q) => idSet.has(q.trackId));
+      const nextQueueItems = hadInQueue
+        ? s.queueItems.filter((q) => !idSet.has(q.trackId)).map((q, idx) => ({ ...q, position: idx }))
+        : s.queueItems;
+      const nextCurQid =
+        hadInQueue && s.currentQueueItemId && !nextQueueItems.some((q) => q.queueItemId === s.currentQueueItemId)
+          ? null
+          : s.currentQueueItemId;
+      const survivingIds = new Set(nextQueueItems.map((q) => q.queueItemId));
+      return {
+        playNextQueueIds: nextMap,
+        pinnedNextQueueIds: hadInQueue
+          ? s.pinnedNextQueueIds.filter((id) => survivingIds.has(id))
+          : s.pinnedNextQueueIds,
+        dailyRecommendations: s.dailyRecommendations
+          ? {
+              ...s.dailyRecommendations,
+              items: s.dailyRecommendations.items.filter((item) => !idSet.has(item.track.trackId)),
+            }
+          : null,
+        ...(hadInQueue
+          ? {
+              queueEpoch: s.queueEpoch + 1,
+              queueItems: nextQueueItems,
+              currentQueueItemId: nextCurQid,
+            }
+          : {}),
+      };
     });
     await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
+    recomputePlannedNext({ forceReplan: false, triggerPreload: true });
     const allWereMod = nativeTrackIds.length === 0 && modTrackIds.length > 0;
     get().pushToast(
       allWereMod
@@ -2632,6 +3636,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   permanentlyDeleteTrack: async (trackId) => {
     const target = get().deletedTracks.find((t) => t.trackId === trackId);
     await window.meloharbor.libraryPermanentlyDeleteTrack(trackId);
+    set((s) => ({
+      dailyRecommendations: s.dailyRecommendations
+        ? {
+            ...s.dailyRecommendations,
+            items: s.dailyRecommendations.items.filter((item) => item.track.trackId !== trackId),
+          }
+        : null,
+    }));
     await Promise.all([get().refreshLibrary(), get().refreshQueue()]);
     get().pushToast(
       target ? `已彻底移除《${target.title}》记录（后续同步仍归入「已删除」）` : '已彻底移除该曲目记录',
@@ -2641,17 +3653,58 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   deletePlaylist: async (playlistId, name) => {
     if (playlistId.startsWith('modpl:')) {
-      const plName = decodeURIComponent(playlistId.slice('modpl:'.length));
+      const plName = safeDecodeModPlaylistName(playlistId);
+      let stoppedCurrent = false;
       set((s) => {
         const nextMod = s.modImportedTracks.filter((x) => x.playlistName !== plName);
         savePersistedModImportedTracks(nextMod);
         const merged = mergeWithModLibrary(s.tracks, s.playlists, nextMod, s.meloMods);
+        const survivingModIds = new Set(merged.tracks.filter((t) => t.source === 'mod').map((t) => t.trackId));
+        const prunedQueue = s.queueItems
+          .filter((q) => !q.trackId.startsWith('mod:') || survivingModIds.has(q.trackId))
+          .map((q, idx) => ({ ...q, position: idx }));
+        const queueChanged = prunedQueue.length !== s.queueItems.length;
+        const curRemoved = Boolean(
+          s.currentTrack?.trackId.startsWith('mod:') && !survivingModIds.has(s.currentTrack.trackId)
+        );
+        if (curRemoved) stoppedCurrent = true;
         return {
           modImportedTracks: nextMod,
           tracks: merged.tracks,
           playlists: merged.playlists,
+          ...(queueChanged
+            ? {
+                queueEpoch: s.queueEpoch + 1,
+                queueItems: prunedQueue,
+                pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) =>
+                  prunedQueue.some((q) => q.queueItemId === id)
+                ),
+                currentQueueItemId:
+                  s.currentQueueItemId && prunedQueue.some((q) => q.queueItemId === s.currentQueueItemId)
+                    ? s.currentQueueItemId
+                    : null,
+              }
+            : {}),
+          ...(curRemoved
+            ? {
+                playing: false,
+                currentTrack: null,
+                currentCoverUrl: null,
+                lyrics: null,
+                activeLyricIndex: -1,
+                positionSec: 0,
+                durationSec: 0,
+              }
+            : {}),
         };
       });
+      if (stoppedCurrent) {
+        cancelPendingAutoSkip(true);
+        cancelPendingVocalAlignment();
+        audioEngine?.pause(true);
+        playbackClock.reset();
+      }
+      recomputePlannedNext({ forceReplan: false, triggerPreload: true });
       get().pushToast(`已删除 Mod 歌单「${name || plName}」`, 'info');
       return;
     }
@@ -2722,11 +3775,54 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   refreshQueue: async () => {
     const snap = await window.meloharbor.queueGet();
+    const cur = get();
+    // Preserve Mod-scoped queues cleanly without clobbering them with native-only backend snapshot
+    if (cur.playbackSource.kind === 'mod_source') {
+      recomputePlannedNext({ forceReplan: false, triggerPreload: true });
+      return;
+    }
+    const hasModSlots = cur.queueItems.some((item) => item.queueItemId.startsWith('modq_'));
+    if (hasModSlots) {
+      // Reconcile native backend slots (e.g. after deleting a track or playlist) while keeping live `modq_` peers intact!
+      const backendById = new Map(snap.items.map((item) => [item.queueItemId, item]));
+      const reconciled: QueueItem[] = [];
+      for (const existing of cur.queueItems) {
+        if (existing.queueItemId.startsWith('modq_')) {
+          reconciled.push(existing);
+        } else {
+          const fresh = backendById.get(existing.queueItemId);
+          if (fresh) reconciled.push(fresh);
+        }
+      }
+      const reindexed = reconciled.map((item, idx) => ({ ...item, position: idx }));
+      const nextCurId =
+        cur.currentQueueItemId && reindexed.some((item) => item.queueItemId === cur.currentQueueItemId)
+          ? cur.currentQueueItemId
+          : (snap.currentQueueItemId && reindexed.some((item) => item.queueItemId === snap.currentQueueItemId)
+              ? snap.currentQueueItemId
+              : (reindexed[0]?.queueItemId ?? null));
+      const survivingModRecIds = new Set(reindexed.map((item) => item.queueItemId));
+      set({
+        queueEpoch: Math.max(cur.queueEpoch, snap.queueEpoch),
+        queueItems: reindexed,
+        currentQueueItemId: nextCurId,
+        pinnedNextQueueIds: cur.pinnedNextQueueIds.filter(
+          (id) => survivingModRecIds.has(id) && id !== nextCurId
+        ),
+      });
+      recomputePlannedNext({ forceReplan: false, triggerPreload: true });
+      return;
+    }
+    const survivingNativeIds = new Set(snap.items.map((item) => item.queueItemId));
     set({
       queueEpoch: snap.queueEpoch,
       queueItems: snap.items,
       currentQueueItemId: snap.currentQueueItemId,
+      pinnedNextQueueIds: cur.pinnedNextQueueIds.filter(
+        (id) => survivingNativeIds.has(id) && id !== snap.currentQueueItemId
+      ),
     });
+    recomputePlannedNext({ forceReplan: false, triggerPreload: true });
   },
 
   refreshAccounts: async () => {
@@ -2760,6 +3856,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       settings: { ...s.settings, visual: nextVisual },
       ...(nextVisual.adaptiveCoverAccent ? {} : { adaptiveCoverHex: null }),
     }));
+
+    if (
+      normalizedPatch.lyricFontFamily !== undefined ||
+      normalizedPatch.customFonts !== undefined ||
+      normalizedPatch.showTranslation !== undefined ||
+      normalizedPatch.lyricOffsetMs !== undefined
+    ) {
+      const latestSt = get();
+      if (latestSt.desktopLyricsOpen && latestSt.currentTrack) {
+        pushDesktopLyricAnchor(latestSt, playbackClock.getAudibleTimeSec());
+      }
+    }
 
     if (normalizedPatch.beatFxMode !== undefined) {
       beatClockPublisher.setMode(normalizedPatch.beatFxMode);
@@ -2889,11 +3997,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   updateAudioSettings: async (patch) => {
     const cur = get().settings;
+    const playModeChanged = patch.playMode !== undefined && patch.playMode !== cur.audio.playMode;
     const nextAudio = { ...cur.audio, ...patch };
     const seq = ++audioUpdateSeq;
     audioEngine?.applySettings(nextAudio);
     // Optimistically update UI state immediately so sliders & checkboxes respond in 0ms on Desktop/Web & Android
     set({ settings: { ...cur, audio: nextAudio } });
+    if (playModeChanged) {
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+    }
     pendingAudioPersist = nextAudio;
     pendingAudioSeq = seq;
     if (audioPersistTimer) clearTimeout(audioPersistTimer);
@@ -2979,6 +4091,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       `导入完成：新增 ${res.added} 首，更新 ${res.updated} 首${trashNote}${rejectedNote}`,
       activeImported.length > 0 && res.added > 0 ? 'success' : 'info'
     );
+    if (activeImported.length > 0 && (get().dailyRecommendations?.items.length ?? 0) < 5) {
+      void get().loadDailyRecommendations({ forceRefresh: true });
+    }
     if (activeImported.length > 0 && get().queueItems.length === 0) {
       await get().playTrackFromList(
         activeImported.map((t) => t.trackId),
@@ -2989,100 +4104,79 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
-  playTrackFromList: async (trackIds, startTrackId, origin = 'manual', goToStage = true, trackHints) => {
+  playTrackFromList: async (
+    trackIds,
+    startTrackId,
+    origin = 'manual',
+    goToStage = true,
+    trackHints,
+    options
+  ) => {
     if (trackIds.length === 0) return;
     const myRequestId = ++pendingPlayRequestSeq;
     pendingStepQueueItemId = null;
+    clearPendingBackendCurrentQueueItem();
+    cancelPendingAutoSkip(!options?.isAutoSkip);
+    if (get().vipTrialPrompt && get().vipTrialPrompt!.track.trackId !== startTrackId) {
+      cancelPendingVipAutoPlay();
+      set({ vipTrialPrompt: null });
+    }
+
     const st = get();
+    const nextPlaybackSource: PlaybackQueueSource = options?.playbackSource ?? { kind: 'unified' };
     const candidateTrack =
       st.tracks.find((t) => t.trackId === startTrackId) ??
       st.queueItems.find((q) => q.trackId === startTrackId)?.track ??
       trackHints?.find((t) => t.trackId === startTrackId) ??
       null;
 
-    // Seamless Mod track playback from 全部歌曲 / 我喜欢的 / 歌单 / 主页 / 搜索栏!
-    if (startTrackId.startsWith('mod:') || candidateTrack?.source === 'mod') {
-      const extractModEntry = (tid: string): { modId: string; candidate: ModSourceTrackCandidate } | null => {
-        const tr = st.tracks.find((x) => x.trackId === tid);
-        const meta = (tr?.providerMeta ?? {}) as Record<string, unknown>;
-        if (meta.candidate && typeof meta.candidate === 'object') {
-          const mId = typeof meta.modId === 'string' && meta.modId ? meta.modId : 'external';
-          return { modId: mId, candidate: meta.candidate as ModSourceTrackCandidate };
-        }
-        const parts = tid.split(':');
-        const mId = parts[1] || 'external';
-        const cId = parts.slice(2).join(':');
-        const hit = st.modImportedTracks.find((x) => x.candidate.id === cId);
-        if (hit) return { modId: hit.modId || mId, candidate: hit.candidate };
-        if (tr) {
-          return {
-            modId: mId,
-            candidate: {
-              id: cId || tr.nativeId,
-              title: tr.title,
-              artist: tr.artist,
-              album: tr.album,
-              durationMs: tr.durationMs,
-              coverUrl: tr.coverCacheKey || undefined,
-              streamUrl: tr.externalUrl || undefined,
-              lossless: tr.audioSpec?.lossless,
-              codec: tr.audioSpec?.codec,
-            },
-          };
-        }
-        return null;
-      };
-
-      const startEntry = extractModEntry(startTrackId);
-      if (startEntry) {
-        const modListEntries = trackIds
-          .filter((id) => id.startsWith('mod:'))
-          .map((id) => ({ id, item: extractModEntry(id) }))
-          .filter((x): x is { id: string; item: { modId: string; candidate: ModSourceTrackCandidate } } => Boolean(x.item));
-        const startIdx = modListEntries.findIndex((x) => x.id === startTrackId);
-        if (modListEntries.length > 1 && startIdx >= 0) {
-          set({
-            modPlaybackQueue: modListEntries.map((x) => x.item),
-            modQueueIndex: startIdx,
-          });
-          await get().playModTrackCandidate(startEntry.modId, startEntry.candidate, {
-            goToStage,
-            preserveModQueue: true,
-          });
-        } else {
-          await get().playModTrackCandidate(startEntry.modId, startEntry.candidate, { goToStage });
-        }
-        return;
-      }
-    }
+    const isModStartTrack = startTrackId.startsWith('mod:') || candidateTrack?.source === 'mod';
 
     let preResolved: ResolvedPlayableStream | undefined;
+    let unplayableFailureReason: string | null = null;
 
-    // Phase 1 Zero-Corruption Pre-Flight: for online tracks, verify VIP/playability BEFORE
+    // Phase 1 Zero-Corruption Pre-Flight: for online non-Mod tracks, verify VIP/playability BEFORE
     // mutating queue, currentTrack, lyrics, cover, or active playback!
-    if (candidateTrack && candidateTrack.source !== 'local') {
-      const vipFallbackModActive = hasActiveMeloModCapability(
-        st.meloMods,
-        st.meloModSafeMode,
-        'vip_cross_source_fallback'
-      );
+    if (candidateTrack && candidateTrack.source !== 'local' && !isModStartTrack) {
+      const vipModCfg = resolveVipCrossSourceModConfig(st.meloMods, st.meloModSafeMode);
+      const vipFallbackModActive = vipModCfg.active && vipModCfg.autoPromptOnTrial;
+      const unplayableTakeoverActive = vipModCfg.active && vipModCfg.takeoverUnplayable;
+      const allowModTakeover = !options?.skipUnplayableTakeover;
       const sourceAccount = st.providerAccounts.find((a) => a.provider === candidateTrack.source) ?? null;
       const likelyVipRestricted =
+        allowModTakeover &&
         vipFallbackModActive &&
         !candidateTrack.localLosslessMatchId &&
         (candidateTrack.playability === 'vip_required' || candidateTrack.playability === 'trial_only') &&
         !sourceAccount?.isVip;
+      const likelyGeneralUnplayable =
+        allowModTakeover &&
+        unplayableTakeoverActive &&
+        !candidateTrack.localLosslessMatchId &&
+        candidateTrack.playability === 'unavailable';
+      const likelyPreOpenPrompt = likelyVipRestricted || likelyGeneralUnplayable;
 
-      const pendingListCtx = { trackIds, startTrackId, origin, goToStage };
+      const pendingListCtx = {
+        trackIds,
+        startTrackId,
+        origin,
+        goToStage,
+        playbackSource: nextPlaybackSource,
+        trackHints,
+      };
 
-      if (likelyVipRestricted) {
+      if (likelyPreOpenPrompt) {
         // Instant (<20ms) modal pre-open WITHOUT touching currently playing track, lyrics, audio, or queue!
         void get().triggerVipTrialAlternativePrompt(
           candidateTrack,
           '',
-          candidateTrack.playabilityReason || '当前账号非会员，本曲仅支持试听或需会员权益',
+          candidateTrack.playabilityReason ||
+            (likelyGeneralUnplayable
+              ? '该曲目无版权或暂无可用音源'
+              : '当前账号非会员，本曲仅支持试听或需会员权益'),
           null,
-          pendingListCtx
+          pendingListCtx,
+          { triggerKind: likelyGeneralUnplayable ? 'unplayable' : 'vip_trial' }
         );
       } else {
         set({
@@ -3099,6 +4193,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         resolved = await resolvePlayableUrl(candidateTrack, get().playbackEpoch + 1, {
           skipSilentFallback: true,
         });
+      } catch (err) {
+        resolved = {
+          url: null,
+          playability: 'unavailable',
+          reason: err instanceof Error && err.message ? err.message : '音源解析失败或网络异常',
+        };
       } finally {
         set((s) => (s.resolvingTrack?.trackId === candidateTrack.trackId ? { resolvingTrack: null } : s));
       }
@@ -3113,83 +4213,246 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             resolved.playability === 'vip_required' ||
             (!resolved.url && /会员|VIP|试听|版权/i.test(resolved.reason || ''))
         );
+      const hitGeneralUnplayable =
+        !resolved.localRedirectTrack && !resolved.url && !hitVipOrTrialLimit;
+      const modShouldTakeOver =
+        allowModTakeover &&
+        ((hitVipOrTrialLimit && vipFallbackModActive) ||
+          (hitGeneralUnplayable && unplayableTakeoverActive));
 
-      if (hitVipOrTrialLimit) {
-        if (!vipFallbackModActive) {
-          // Strict compliance mode (default without external Mod): respect platform account rights —
-          // never auto-search cross-source free alternatives!
-          if (!resolved.url) {
-            get().pushToast(resolved.reason || '当前账号暂无本曲会员播放权限', 'warn');
-            return;
-          }
-          get().pushToast(resolved.reason || '当前账号非会员，本曲仅支持平台试听片段', 'info');
+      if (modShouldTakeOver) {
+        const triggerKind: 'vip_trial' | 'unplayable' =
+          hitVipOrTrialLimit && (Boolean(resolved.url) || /会员|VIP|试听/i.test(resolved.reason || ''))
+            ? 'vip_trial'
+            : 'unplayable';
+        const takeoverReason =
+          resolved.reason ||
+          (triggerKind === 'vip_trial'
+            ? '当前账号非会员，本曲仅支持试听或需会员权益'
+            : '该曲目无版权或暂无可用音源');
+        const existingPrompt = get().vipTrialPrompt;
+        if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === candidateTrack.trackId) {
+          set((s) =>
+            s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === candidateTrack.trackId
+              ? {
+                  vipTrialPrompt: {
+                    ...s.vipTrialPrompt,
+                    triggerKind,
+                    reason: takeoverReason,
+                    trialUrl: resolved.url ?? s.vipTrialPrompt.trialUrl,
+                  },
+                }
+              : s
+          );
         } else {
-          const existingPrompt = get().vipTrialPrompt;
-          if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === candidateTrack.trackId) {
-            set((s) =>
-              s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === candidateTrack.trackId
-                ? {
-                    vipTrialPrompt: {
-                      ...s.vipTrialPrompt,
-                      reason: resolved.reason || s.vipTrialPrompt.reason,
-                      trialUrl: resolved.url ?? s.vipTrialPrompt.trialUrl,
-                    },
-                  }
-                : s
-            );
-          } else if (!likelyVipRestricted) {
-            void get().triggerVipTrialAlternativePrompt(
-              candidateTrack,
-              '',
-              resolved.reason,
-              resolved.url,
-              pendingListCtx
-            );
-          }
-          return;
+          void get().triggerVipTrialAlternativePrompt(
+            candidateTrack,
+            '',
+            takeoverReason,
+            resolved.url,
+            pendingListCtx,
+            { triggerKind }
+          );
         }
-      }
-
-      if (likelyVipRestricted) {
-        set({ vipTrialPrompt: null });
-      }
-
-      if (!resolved.url) {
-        get().pushToast(resolved.reason || '该曲目当前不可播放', 'warn');
+        // Let triggerVipTrialAlternativePrompt finish searching alternatives first:
+        // - >=95% match -> 5s idle auto-plays highest match
+        // - no >=95% match -> 5s idle auto-skips to the next track in pendingListCtx
         return;
       }
 
-      preResolved = resolved;
+      if (hitVipOrTrialLimit) {
+        // Strict compliance mode (default without external Mod): respect platform account rights —
+        // if no playable URL is available, fall through to queue commit + 6s unplayable auto-skip!
+        if (!resolved.url) {
+          unplayableFailureReason = resolved.reason || '当前账号暂无本曲会员或版权播放权限';
+        } else {
+          get().pushToast(resolved.reason || '当前账号非会员，本曲仅支持平台试听片段', 'info');
+        }
+      }
+
+      if (likelyPreOpenPrompt) {
+        cancelPendingAutoSkip(false);
+        cancelPendingVipAutoPlay();
+        set({ vipTrialPrompt: null });
+      }
+
+      if (!resolved.url && !unplayableFailureReason) {
+        unplayableFailureReason = resolved.reason || '该曲目暂无版权或无可用音源';
+      }
+
+      if (resolved.url) {
+        preResolved = resolved;
+      }
     }
 
+    // Build unified queue preserving exact interleaved order of BOTH native & Mod tracks (Rule 4!)
+    const latestSt = get();
+    const hasModTracks = trackIds.some((id) => id.startsWith('mod:'));
     const nativeTrackIds = trackIds.filter((id) => !id.startsWith('mod:'));
-    if (nativeTrackIds.length === 0) return;
+
+    const trackLookup = new Map<string, Track>();
+    for (const t of latestSt.tracks) trackLookup.set(t.trackId, t);
+    for (const q of latestSt.queueItems) {
+      if (q.track && !trackLookup.has(q.track.trackId)) trackLookup.set(q.track.trackId, q.track);
+    }
+    if (trackHints) {
+      for (const t of trackHints) {
+        if (!trackLookup.has(t.trackId)) trackLookup.set(t.trackId, t);
+      }
+    }
 
     try {
-      const snap = await window.meloharbor.queueSetTracks(nativeTrackIds, startTrackId, origin);
-      if (pendingPlayRequestSeq !== myRequestId) return;
+      let backendSnap: { queueEpoch: number; items: QueueItem[]; currentQueueItemId: string | null } | null = null;
+      if (nativeTrackIds.length > 0) {
+        const nativeAnchor =
+          !startTrackId.startsWith('mod:') && nativeTrackIds.includes(startTrackId)
+            ? startTrackId
+            : nativeTrackIds[0];
+        backendSnap = await window.meloharbor.queueSetTracks(nativeTrackIds, nativeAnchor, origin);
+        if (pendingPlayRequestSeq !== myRequestId) return;
+      }
+
+      let unifiedItems: QueueItem[] = [];
+      let nextQueueEpoch = backendSnap ? backendSnap.queueEpoch : latestSt.queueEpoch + 1;
+
+      if (hasModTracks) {
+        if (backendSnap) {
+          suppressedBackendQueueEpoch = backendSnap.queueEpoch;
+        }
+        const nativePoolByTrackId = new Map<string, QueueItem[]>();
+        for (const item of backendSnap?.items ?? []) {
+          const bucket = nativePoolByTrackId.get(item.trackId) ?? [];
+          bucket.push(item);
+          nativePoolByTrackId.set(item.trackId, bucket);
+        }
+        const nowIso = new Date().toISOString();
+        let pos = 0;
+        for (const tid of trackIds) {
+          if (tid.startsWith('mod:')) {
+            let modTrack = trackLookup.get(tid) ?? null;
+            if (!modTrack) {
+              const entry = extractModEntryFromState(latestSt, tid);
+              if (entry) {
+                modTrack = buildSyntheticModTrackFromCandidate(
+                  entry.modId,
+                  entry.candidate,
+                  latestSt.modImportedTracks,
+                  latestSt.meloMods
+                );
+              }
+            }
+            if (modTrack) {
+              unifiedItems.push({
+                queueItemId: nextModQueueSlotId(modTrack.trackId),
+                trackId: modTrack.trackId,
+                position: pos++,
+                origin,
+                aiProposalId: null,
+                track: modTrack,
+              });
+            }
+          } else {
+            const bucket = nativePoolByTrackId.get(tid);
+            const nativeItem = bucket?.shift();
+            if (nativeItem) {
+              unifiedItems.push({ ...nativeItem, position: pos++ });
+            }
+          }
+        }
+      } else if (backendSnap) {
+        unifiedItems = backendSnap.items;
+      }
+
+      if (unifiedItems.length === 0) return;
+
+      const targetItem =
+        (!hasModTracks && backendSnap?.currentQueueItemId
+          ? unifiedItems.find((i) => i.queueItemId === backendSnap!.currentQueueItemId)
+          : undefined) ??
+        unifiedItems.find((i) => i.trackId === startTrackId) ??
+        unifiedItems[0];
+
       const prevQueueItemId = get().currentQueueItemId;
       const prevTrackId = get().currentTrack?.trackId ?? null;
+      playHistoryStack = [];
+
+      // Keep legacy modPlaybackQueue mirror synced for pure-Mod lists
+      const modMirrorEntries = unifiedItems
+        .filter((i) => i.trackId.startsWith('mod:'))
+        .map((i) => extractModEntryFromState(latestSt, i.trackId, i.track))
+        .filter((x): x is { modId: string; candidate: ModSourceTrackCandidate } => Boolean(x));
+      const modMirrorIdx = targetItem.trackId.startsWith('mod:')
+        ? unifiedItems
+            .filter((i) => i.trackId.startsWith('mod:'))
+            .findIndex((i) => i.queueItemId === targetItem.queueItemId)
+        : -1;
+
+      if (unplayableFailureReason) {
+        cancelPendingVocalAlignment();
+        audioEngine?.pause(true);
+        const failTrack = targetItem.track ?? candidateTrack;
+        const estDurSec = failTrack && failTrack.durationMs > 0 ? failTrack.durationMs / 1000 : 0;
+        const failEpoch = audioEngine
+          ? audioEngine.beginTrackSwitch(
+              Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+              0,
+              estDurSec,
+              false
+            )
+          : get().playbackEpoch + 1;
+        set({
+          playbackEpoch: failEpoch,
+          queueEpoch: nextQueueEpoch,
+          queueItems: unifiedItems,
+          playNextQueueIds: {},
+          pinnedNextQueueIds: [],
+          currentQueueItemId: targetItem.queueItemId,
+          playbackSource: nextPlaybackSource,
+          plannedNextTarget: null,
+          currentTrack: failTrack,
+          lyrics: null,
+          translatingLyrics: false,
+          trackLyricOffsetMs: 0,
+          activeLyricIndex: -1,
+          isChorusActive: false,
+          playing: false,
+          positionSec: 0,
+          durationSec: estDurSec,
+          modPlaybackQueue: modMirrorEntries,
+          modQueueIndex: modMirrorIdx,
+          aiProposal: null,
+        });
+        recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+        syncPausedTrackOverlays(failTrack, estDurSec);
+        scheduleUnplayableAutoSkip(failTrack, unplayableFailureReason, failEpoch);
+        return;
+      }
+
       set({
-        queueEpoch: snap.queueEpoch,
-        queueItems: snap.items,
+        queueEpoch: nextQueueEpoch,
+        queueItems: unifiedItems,
         playNextQueueIds: {},
-        currentQueueItemId: snap.currentQueueItemId,
+        pinnedNextQueueIds: [],
+        currentQueueItemId: targetItem.queueItemId,
+        playbackSource: nextPlaybackSource,
+        plannedNextTarget: null,
+        modPlaybackQueue: modMirrorEntries,
+        modQueueIndex: modMirrorIdx,
         aiProposal: null, // queueEpoch advanced -> stale proposal cleared
       });
-      const targetItem =
-        snap.items.find((i) => i.queueItemId === snap.currentQueueItemId) ??
-        snap.items.find((i) => i.trackId === startTrackId) ??
-        snap.items[0];
-      if (targetItem) {
-        const started = await get().playQueueItem(targetItem.queueItemId, true, 0, { preResolved });
-        if (started) {
-          if (goToStage) set({ page: 'stage' });
-        } else if (prevTrackId) {
-          // Restore highlight to the still-playing previous track if target failed pre-flight
-          const matchingPrev = snap.items.find((i) => i.trackId === prevTrackId);
-          set({ currentQueueItemId: matchingPrev?.queueItemId ?? prevQueueItemId });
-        }
+
+      const started = await get().playQueueItem(targetItem.queueItemId, true, 0, {
+        preResolved,
+        isAutoSkip: options?.isAutoSkip,
+        skipHistoryPush: true,
+        skipUnplayableTakeover: options?.skipUnplayableTakeover,
+      });
+      if (started) {
+        if (goToStage) set({ page: 'stage' });
+      } else if (prevTrackId && !get().pendingAutoSkip) {
+        // Restore highlight to the still-playing previous track if target failed pre-flight without committing
+        const matchingPrev = unifiedItems.find((i) => i.trackId === prevTrackId);
+        set({ currentQueueItemId: matchingPrev?.queueItemId ?? prevQueueItemId });
       }
     } catch (err) {
       get().pushToast(`切换曲目失败：${err instanceof Error ? err.message : String(err)}`, 'warn');
@@ -3198,20 +4461,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
   enqueuePlayNext: async (trackId, title) => {
     const st = get();
-    if (trackId.startsWith('mod:')) {
-      const tr = st.tracks.find((t) => t.trackId === trackId);
-      const meta = (tr?.providerMeta ?? {}) as Record<string, unknown>;
-      const parts = trackId.split(':');
-      const modId = (typeof meta.modId === 'string' && meta.modId) || parts[1] || 'external';
-      const candId = parts.slice(2).join(':');
-      const cand =
-        (meta.candidate as ModSourceTrackCandidate | undefined) ||
-        st.modImportedTracks.find((x) => x.candidate.id === candId)?.candidate;
-      if (cand) {
-        get().enqueueModTrack(modId, cand);
-        return;
-      }
-    }
     const resolvedTitle =
       title ||
       st.tracks.find((t) => t.trackId === trackId)?.title ||
@@ -3224,20 +4473,58 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       existingQueueItemId !== st.currentQueueItemId &&
       st.queueItems.some((q) => q.queueItemId === existingQueueItemId);
 
+    // Handle Mod tracks inside unified queueItems (both toggle-add & toggle-cancel!)
+    if (trackId.startsWith('mod:')) {
+      if (isStillQueuedNext && existingQueueItemId) {
+        set((s) => {
+          const nextMap = { ...s.playNextQueueIds };
+          delete nextMap[trackId];
+          const nextItems = s.queueItems
+            .filter((q) => q.queueItemId !== existingQueueItemId)
+            .map((q, idx) => ({ ...q, position: idx }));
+          return {
+            queueEpoch: s.queueEpoch + 1,
+            queueItems: nextItems,
+            playNextQueueIds: nextMap,
+            aiProposal: null,
+          };
+        });
+        recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+        get().pushToast(`已取消《${resolvedTitle}》的下一首播放`, 'info');
+        return;
+      }
+      const entry = extractModEntryFromState(st, trackId);
+      if (entry) {
+        get().enqueueModTrack(entry.modId, entry.candidate);
+      }
+      return;
+    }
+
+    const hasModSlots = st.queueItems.some((q) => q.queueItemId.startsWith('modq_'));
+
     if (isStillQueuedNext && existingQueueItemId) {
       // Cancel Play Next cleanly!
       const snap = await window.meloharbor.queueRemoveItem(existingQueueItemId);
+      if (hasModSlots) {
+        suppressedBackendQueueEpoch = snap.queueEpoch;
+      }
       set((s) => {
         const nextMap = { ...s.playNextQueueIds };
         delete nextMap[trackId];
+        const nextItems = hasModSlots
+          ? s.queueItems
+              .filter((q) => q.queueItemId !== existingQueueItemId)
+              .map((q, idx) => ({ ...q, position: idx }))
+          : snap.items;
         return {
-          queueEpoch: snap.queueEpoch,
-          queueItems: snap.items,
+          queueEpoch: hasModSlots ? Math.max(s.queueEpoch + 1, snap.queueEpoch) : snap.queueEpoch,
+          queueItems: nextItems,
           playNextQueueIds: nextMap,
-          currentQueueItemId: snap.currentQueueItemId,
+          currentQueueItemId: hasModSlots ? s.currentQueueItemId : snap.currentQueueItemId,
           aiProposal: null,
         };
       });
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
       get().pushToast(`已取消《${resolvedTitle}》的下一首播放`, 'info');
       return;
     }
@@ -3248,20 +4535,33 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       snap.items.find((q) => !prevIds.has(q.queueItemId) && q.trackId === trackId) ??
       snap.items.find((q) => q.trackId === trackId && q.queueItemId !== snap.currentQueueItemId);
 
+    if (hasModSlots) {
+      suppressedBackendQueueEpoch = snap.queueEpoch;
+    }
+
     set((s) => {
       const nextMap = { ...s.playNextQueueIds };
       if (insertedItem) nextMap[trackId] = insertedItem.queueItemId;
+      let nextItems = snap.items;
+      if (hasModSlots && insertedItem) {
+        const curIdx = resolveCurrentQueueIndex(s.queueItems, s.currentQueueItemId, s.currentTrack);
+        const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
+        const copy = s.queueItems.filter((q) => q.queueItemId !== insertedItem.queueItemId);
+        copy.splice(Math.min(copy.length, insertAt), 0, insertedItem);
+        nextItems = copy.map((q, idx) => ({ ...q, position: idx }));
+      }
       return {
-        queueEpoch: snap.queueEpoch,
-        queueItems: snap.items,
+        queueEpoch: hasModSlots ? Math.max(s.queueEpoch + 1, snap.queueEpoch) : snap.queueEpoch,
+        queueItems: nextItems,
         playNextQueueIds: nextMap,
-        currentQueueItemId: snap.currentQueueItemId,
+        currentQueueItemId: hasModSlots ? s.currentQueueItemId : snap.currentQueueItemId,
         aiProposal: null,
       };
     });
+    recomputePlannedNext({ forceReplan: true, triggerPreload: true });
     // If nothing was playing yet, gently ready the first queued track without abruptly jumping pages
-    if (!st.currentTrack && snap.items.length > 0) {
-      await get().playQueueItem(snap.items[0].queueItemId, false, 0);
+    if (!st.currentTrack && get().queueItems.length > 0) {
+      await get().playQueueItem(get().queueItems[0].queueItemId, false, 0);
     }
     get().pushToast(`已将《${resolvedTitle}》添加到下一首播放（再次点击可取消）`, 'success');
   },
@@ -3272,6 +4572,67 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const track = item?.track;
     if (!item || !track || !audioEngine) return false;
 
+    cancelPendingAutoSkip(!options?.isAutoSkip);
+    if (st.vipTrialPrompt && st.vipTrialPrompt.track.trackId !== track.trackId) {
+      cancelPendingVipAutoPlay();
+      set({ vipTrialPrompt: null });
+    }
+
+    // If user explicitly clicks a track inside a multi-track Play Queue drawer while previously
+    // in top-bar `header_quick_search`, exit quick-search override so playback follows the Play Queue!
+    if (
+      options?.fromQueueDrawer &&
+      st.playbackSource.kind === 'header_quick_search' &&
+      st.queueItems.length > 1
+    ) {
+      set({ playbackSource: { kind: 'unified' } });
+    }
+
+    // Unified first-class Mod slot playback inside queueItems (Rule 3 & Rule 4!)
+    if (track.trackId.startsWith('mod:') || track.source === 'mod') {
+      const modEntry = extractModEntryFromState(st, track.trackId, track);
+      if (!options?.skipHistoryPush) {
+        pushPlayHistorySlot(st.currentQueueItemId, queueItemId);
+      }
+      set((s) => {
+        const nextMap = { ...s.playNextQueueIds };
+        for (const [tid, qid] of Object.entries(nextMap)) {
+          if (qid === queueItemId) delete nextMap[tid];
+        }
+        return {
+          playNextQueueIds: nextMap,
+          pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) => id !== queueItemId),
+        };
+      });
+      if (!modEntry) {
+        const failEpoch = audioEngine.beginTrackSwitch(
+          Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+          0,
+          0,
+          false
+        );
+        audioEngine.pause(true);
+        set({
+          playbackEpoch: failEpoch,
+          currentQueueItemId: queueItemId,
+          currentTrack: track,
+          playing: false,
+          lyrics: null,
+          activeLyricIndex: -1,
+        });
+        recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+        scheduleUnplayableAutoSkip(track, `无法定位 Mod 音源《${track.title}》`, failEpoch);
+        return false;
+      }
+      return get().playModTrackCandidate(modEntry.modId, modEntry.candidate, {
+        preserveUnifiedQueue: true,
+        preserveModQueue: true,
+        queueItemId,
+        startPositionSec: startSec,
+        isAutoSkip: options?.isAutoSkip,
+      });
+    }
+
     const myRequestId = ++pendingPlayRequestSeq;
     const interactiveVipCheck = autoPlay && track.source !== 'local' && !options?.allowTrialPreview;
 
@@ -3280,25 +4641,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // BEFORE mutating currentTrack, lyrics, cover, playbackEpoch, or pausing the currently playing song!
     let preFlightResolved: ResolvedPlayableStream | null = options?.preResolved ?? null;
     if (interactiveVipCheck && !preFlightResolved) {
-      const vipFallbackModActive = hasActiveMeloModCapability(
-        st.meloMods,
-        st.meloModSafeMode,
-        'vip_cross_source_fallback'
-      );
+      const vipModCfg = resolveVipCrossSourceModConfig(st.meloMods, st.meloModSafeMode);
+      const vipFallbackModActive = vipModCfg.active && vipModCfg.autoPromptOnTrial;
+      const unplayableTakeoverActive = vipModCfg.active && vipModCfg.takeoverUnplayable;
+      const allowModTakeover = !options?.skipUnplayableTakeover;
       const sourceAccount = st.providerAccounts.find((a) => a.provider === track.source) ?? null;
       const likelyVipRestricted =
+        allowModTakeover &&
         vipFallbackModActive &&
         !track.localLosslessMatchId &&
         (track.playability === 'vip_required' || track.playability === 'trial_only') &&
         !sourceAccount?.isVip;
+      const likelyGeneralUnplayable =
+        allowModTakeover &&
+        unplayableTakeoverActive &&
+        !track.localLosslessMatchId &&
+        track.playability === 'unavailable';
+      const likelyPreOpenPrompt = likelyVipRestricted || likelyGeneralUnplayable;
 
-      if (likelyVipRestricted) {
+      if (likelyPreOpenPrompt) {
         // Instant (<20ms) modal pre-open WITHOUT corrupting current song's audio, lyrics, or metadata!
         void get().triggerVipTrialAlternativePrompt(
           track,
           queueItemId,
-          track.playabilityReason || '当前账号非会员，本曲仅支持试听或需会员权益',
-          null
+          track.playabilityReason ||
+            (likelyGeneralUnplayable
+              ? '该曲目无版权或暂无可用音源'
+              : '当前账号非会员，本曲仅支持试听或需会员权益'),
+          null,
+          null,
+          { triggerKind: likelyGeneralUnplayable ? 'unplayable' : 'vip_trial' }
         );
       } else {
         set({
@@ -3315,6 +4687,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         probeResolved = await resolvePlayableUrl(track, get().playbackEpoch + 1, {
           skipSilentFallback: true,
         });
+      } catch (err) {
+        probeResolved = {
+          url: null,
+          playability: 'unavailable',
+          reason: err instanceof Error && err.message ? err.message : '音源解析失败或网络异常',
+        };
       } finally {
         set((s) => (s.resolvingTrack?.trackId === track.trackId ? { resolvingTrack: null } : s));
       }
@@ -3329,46 +4707,192 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             probeResolved.playability === 'vip_required' ||
             (!probeResolved.url && /会员|VIP|试听|版权/i.test(probeResolved.reason || ''))
         );
+      const hitGeneralUnplayable =
+        !probeResolved.localRedirectTrack && !probeResolved.url && !hitVipOrTrialLimit;
+      const modShouldTakeOver =
+        allowModTakeover &&
+        ((hitVipOrTrialLimit && vipFallbackModActive) ||
+          (hitGeneralUnplayable && unplayableTakeoverActive));
 
-      if (hitVipOrTrialLimit) {
-        if (!vipFallbackModActive) {
-          if (!probeResolved.url) {
-            get().pushToast(probeResolved.reason || '当前账号暂无本曲会员播放权限', 'warn');
-            return false;
+      if (modShouldTakeOver) {
+        const triggerKind: 'vip_trial' | 'unplayable' =
+          hitVipOrTrialLimit && (Boolean(probeResolved.url) || /会员|VIP|试听/i.test(probeResolved.reason || ''))
+            ? 'vip_trial'
+            : 'unplayable';
+        const takeoverReason =
+          probeResolved.reason ||
+          (triggerKind === 'vip_trial'
+            ? '当前账号非会员，本曲仅支持试听或需会员权益'
+            : '该曲目无版权或暂无可用音源');
+
+        // When triggered during autoplay / stepping / idle, advance queue pointer onto this unplayable track
+        // BEFORE (or alongside) alternative search, WITHOUT starting a premature 6s auto-skip timer!
+        const shouldCommitQueueSlot = Boolean(
+          options?.isAutoAdvance || options?.isAutoSkip || !st.playing
+        );
+        let committedFailEpoch: number | undefined;
+        if (shouldCommitQueueSlot) {
+          if (!options?.skipHistoryPush) {
+            pushPlayHistorySlot(get().currentQueueItemId, queueItemId);
           }
-          get().pushToast(probeResolved.reason || '当前账号非会员，本曲仅支持平台试听片段', 'info');
-        } else {
-          const existingPrompt = get().vipTrialPrompt;
-          if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === track.trackId) {
-            set((s) =>
-              s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === track.trackId
-                ? {
-                    vipTrialPrompt: {
-                      ...s.vipTrialPrompt,
-                      reason: probeResolved.reason || s.vipTrialPrompt.reason,
-                      trialUrl: probeResolved.url ?? s.vipTrialPrompt.trialUrl,
-                    },
-                  }
-                : s
-            );
-          } else if (!likelyVipRestricted) {
-            void get().triggerVipTrialAlternativePrompt(
-              track,
-              queueItemId,
-              probeResolved.reason,
-              probeResolved.url
-            );
-          }
-          return false;
+          cancelPendingVocalAlignment();
+          audioEngine.pause(true);
+          const estDurSec = track.durationMs > 0 ? track.durationMs / 1000 : 0;
+          committedFailEpoch = audioEngine.beginTrackSwitch(
+            Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+            0,
+            estDurSec,
+            false
+          );
+          set((s) => {
+            const nextMap = { ...s.playNextQueueIds };
+            for (const [tid, qid] of Object.entries(nextMap)) {
+              if (qid === queueItemId) delete nextMap[tid];
+            }
+            return {
+              playbackEpoch: committedFailEpoch!,
+              currentQueueItemId: queueItemId,
+              playNextQueueIds: nextMap,
+              pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) => id !== queueItemId),
+              currentTrack: track,
+              lyrics: null,
+              translatingLyrics: false,
+              trackLyricOffsetMs: 0,
+              activeLyricIndex: -1,
+              isChorusActive: false,
+              playing: false,
+              positionSec: 0,
+              durationSec: estDurSec,
+            };
+          });
+          recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+          syncPausedTrackOverlays(track, estDurSec);
+          persistBackendCurrentQueueItem(queueItemId);
         }
+
+        const existingPrompt = get().vipTrialPrompt;
+        if (existingPrompt && existingPrompt.open && existingPrompt.track.trackId === track.trackId) {
+          set((s) =>
+            s.vipTrialPrompt && s.vipTrialPrompt.track.trackId === track.trackId
+              ? {
+                  vipTrialPrompt: {
+                    ...s.vipTrialPrompt,
+                    triggerKind,
+                    reason: takeoverReason,
+                    trialUrl: probeResolved.url ?? s.vipTrialPrompt.trialUrl,
+                  },
+                }
+              : s
+          );
+        } else {
+          void get().triggerVipTrialAlternativePrompt(
+            track,
+            queueItemId,
+            takeoverReason,
+            probeResolved.url,
+            null,
+            { triggerKind, expectedEpoch: committedFailEpoch }
+          );
+        }
+        return false;
       }
 
-      if (likelyVipRestricted) {
+      if (hitVipOrTrialLimit) {
+        if (!probeResolved.url) {
+          if (!options?.skipHistoryPush) {
+            pushPlayHistorySlot(get().currentQueueItemId, queueItemId);
+          }
+          cancelPendingVocalAlignment();
+          audioEngine.pause(true);
+          const estDurSec = track.durationMs > 0 ? track.durationMs / 1000 : 0;
+          const failEpoch = audioEngine.beginTrackSwitch(
+            Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+            0,
+            estDurSec,
+            false
+          );
+          set((s) => {
+            const nextMap = { ...s.playNextQueueIds };
+            for (const [tid, qid] of Object.entries(nextMap)) {
+              if (qid === queueItemId) delete nextMap[tid];
+            }
+            return {
+              playbackEpoch: failEpoch,
+              currentQueueItemId: queueItemId,
+              playNextQueueIds: nextMap,
+              pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) => id !== queueItemId),
+              currentTrack: track,
+              lyrics: null,
+              translatingLyrics: false,
+              trackLyricOffsetMs: 0,
+              activeLyricIndex: -1,
+              isChorusActive: false,
+              playing: false,
+              positionSec: 0,
+              durationSec: estDurSec,
+            };
+          });
+          recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+          syncPausedTrackOverlays(track, estDurSec);
+          persistBackendCurrentQueueItem(queueItemId);
+          scheduleUnplayableAutoSkip(
+            track,
+            probeResolved.reason || '当前账号暂无本曲会员或版权播放权限',
+            failEpoch
+          );
+          return false;
+        }
+        get().pushToast(probeResolved.reason || '当前账号非会员，本曲仅支持平台试听片段', 'info');
+      }
+
+      if (likelyPreOpenPrompt) {
+        cancelPendingAutoSkip(false);
+        cancelPendingVipAutoPlay();
         set({ vipTrialPrompt: null });
       }
 
       if (!probeResolved.url) {
-        get().pushToast(probeResolved.reason || '该曲目当前不可播放', 'warn');
+        if (!options?.skipHistoryPush) {
+          pushPlayHistorySlot(get().currentQueueItemId, queueItemId);
+        }
+        cancelPendingVocalAlignment();
+        audioEngine.pause(true);
+        const estDurSec = track.durationMs > 0 ? track.durationMs / 1000 : 0;
+        const failEpoch = audioEngine.beginTrackSwitch(
+          Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+          0,
+          estDurSec,
+          false
+        );
+        set((s) => {
+          const nextMap = { ...s.playNextQueueIds };
+          for (const [tid, qid] of Object.entries(nextMap)) {
+            if (qid === queueItemId) delete nextMap[tid];
+          }
+          return {
+            playbackEpoch: failEpoch,
+            currentQueueItemId: queueItemId,
+            playNextQueueIds: nextMap,
+            pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) => id !== queueItemId),
+            currentTrack: track,
+            lyrics: null,
+            translatingLyrics: false,
+            trackLyricOffsetMs: 0,
+            activeLyricIndex: -1,
+            isChorusActive: false,
+            playing: false,
+            positionSec: 0,
+            durationSec: estDurSec,
+          };
+        });
+        recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+        syncPausedTrackOverlays(track, estDurSec);
+        persistBackendCurrentQueueItem(queueItemId);
+        scheduleUnplayableAutoSkip(
+          track,
+          probeResolved.reason || '该曲目暂无版权或无可用音源',
+          failEpoch
+        );
         return false;
       }
 
@@ -3378,6 +4902,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     // Phase 2 Atomic Commit: track is local, trial-approved, or already verified full-length playable!
     // Record play history of previous track if played > 3s
     const curBeforeCommit = get();
+    if (!options?.skipHistoryPush) {
+      pushPlayHistorySlot(curBeforeCommit.currentQueueItemId, queueItemId);
+    }
     if (currentPlayedTrackId && currentPlayStartedAt > 0) {
       const elapsed = Date.now() - currentPlayStartedAt;
       if (elapsed > 3000) {
@@ -3414,6 +4941,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     audioEngine.setCurrentBeatGrid(null);
 
     // Atomic state reset: clear outgoing song's lyrics, lyric index & offset immediately so old lyrics NEVER bleed!
+    cancelPendingVipAutoPlay();
     set((s) => {
       const nextMap = { ...s.playNextQueueIds };
       for (const [tid, qid] of Object.entries(nextMap)) {
@@ -3422,8 +4950,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       return {
         playbackEpoch: myEpoch,
         currentQueueItemId: queueItemId,
-        modPlaybackQueue: [],
-        modQueueIndex: -1,
+        modPlaybackQueue: s.playbackSource.kind === 'mod_source' ? s.modPlaybackQueue : [],
+        modQueueIndex: s.playbackSource.kind === 'mod_source' ? s.modQueueIndex : -1,
         currentTrack: track,
         lyrics: null,
         translatingLyrics: false,
@@ -3435,6 +4963,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         currentRhythmVerdict: prePlayVerdict,
         analyzingRhythmTrackId: null,
         playNextQueueIds: nextMap,
+        pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) => id !== queueItemId),
         vipTrialPrompt: null,
         resolvingTrack: null,
         loopA: null,
@@ -3443,9 +4972,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         durationSec: estDurationSec,
       };
     });
+    // Immediately plan the exact next track so StageControlDock「接下来播放」is 100% locked from t = 0!
+    recomputePlannedNext({ forceReplan: true, triggerPreload: false });
 
     // Persist active queue pointer & fetch non-audio metadata/lyrics/cover/profile IN PARALLEL (NEVER blocks audio start!)
-    void window.meloharbor.queueSetCurrent(queueItemId).catch(() => {});
+    persistBackendCurrentQueueItem(queueItemId);
 
     const ensureCoverPromise = async (): Promise<{ coverUrl: string | null; trackWithCover: Track }> => {
       let targetTrack = track;
@@ -3472,9 +5003,31 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     void ensureCoverPromise().then((res) => {
       if (get().playbackEpoch !== myEpoch) return;
       resolvedCoverUrl = res.coverUrl;
-      effectiveTrack = res.trackWithCover;
-      set({ currentCoverUrl: res.coverUrl, currentTrack: res.trackWithCover });
-      audioEngine?.updateTrackMetadata(res.trackWithCover, res.coverUrl);
+      set((s) => {
+        const cur = s.currentTrack;
+        // Preserve latest in-memory isFavorite if user clicked Heart while cover was downloading!
+        const mergedTrack =
+          cur && cur.trackId === res.trackWithCover.trackId
+            ? { ...res.trackWithCover, isFavorite: cur.isFavorite }
+            : res.trackWithCover;
+        effectiveTrack = mergedTrack;
+        return { currentCoverUrl: res.coverUrl, currentTrack: mergedTrack };
+      });
+      audioEngine?.updateTrackMetadata(effectiveTrack, res.coverUrl);
+      if (effectiveTrack.coverCacheKey || res.coverUrl) {
+        const latest = get();
+        if (latest.playbackEpoch === myEpoch && latest.currentTrack?.trackId === effectiveTrack.trackId) {
+          window.meloharbor.updateSmtc({
+            title: effectiveTrack.title,
+            artist: effectiveTrack.artist,
+            album: effectiveTrack.album,
+            coverPath: effectiveTrack.coverCacheKey ?? res.coverUrl ?? null,
+            playing: latest.playing,
+            positionSec: latest.positionSec,
+            durationSec: latest.durationSec,
+          });
+        }
+      }
     });
 
     // Start lyrics + track lyric prefs hydration immediately in parallel (strictly epoch-guarded!)
@@ -3716,17 +5269,47 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
 
     // FAST AUDIO CRITICAL PATH: ONLY resolve the playable URL (0ms if pre-flight already resolved, ~1ms for local!)
-    const resolved = preFlightResolved
-      ? preFlightResolved
-      : await resolvePlayableUrl(track, myEpoch, interactiveVipCheck ? { skipSilentFallback: true } : undefined);
+    let resolved: ResolvedPlayableStream;
+    if (preFlightResolved) {
+      resolved = preFlightResolved;
+    } else {
+      try {
+        resolved = await resolvePlayableUrl(
+          track,
+          myEpoch,
+          interactiveVipCheck ? { skipSilentFallback: true } : undefined
+        );
+      } catch (err) {
+        resolved = {
+          url: null,
+          playability: 'unavailable',
+          reason: err instanceof Error && err.message ? err.message : '音源解析失败或网络异常',
+        };
+      }
+    }
 
     // Anti-race playbackEpoch check: drop stale async resolution immediately!
     if (get().playbackEpoch !== myEpoch) return false;
 
+    if (!options?.skipUnplayableTakeover) {
+      activeAlternativeTrackId = null;
+    }
+
     if (!resolved.url) {
       audioEngine.pause(true);
-      get().pushToast(resolved.reason || '该曲目当前不可播放', 'warn');
       set({ playing: false });
+      const failReason = resolved.reason || '该曲目暂无版权或无可用音源';
+      if (options?.skipUnplayableTakeover || !tryModTakeoverUnplayable(track, failReason, myEpoch)) {
+        const vipCfgNow = resolveVipCrossSourceModConfig(get().meloMods, get().meloModSafeMode);
+        scheduleUnplayableAutoSkip(
+          track,
+          failReason,
+          myEpoch,
+          vipCfgNow.active && vipCfgNow.autoSkipOnNoMatch
+            ? { delayMsOverride: vipCfgNow.autoSkipDelaySec * 1000 }
+            : undefined
+        );
+      }
       return false;
     }
 
@@ -3735,7 +5318,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     if (resolved.localRedirectTrack) {
       get().pushToast(
-        resolved.reason || `已优先匹配本地无损版本 (${resolved.localRedirectTrack.audioSpec.codec})`,
+        resolved.reason || `已优先匹配本地无损版本 (${resolved.localRedirectTrack.audioSpec?.codec || 'LOCAL'})`,
         'success'
       );
     } else if (resolved.isTrial) {
@@ -3751,8 +5334,25 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       const hSt = await window.meloharbor.hifiLoadAndPlay(track.trackId, startSec);
       if (get().playbackEpoch !== myEpoch) return false;
       set({ hifiStatus: hSt, playing: hSt.active });
+      if (!hSt.active) {
+        const hifiErr = hSt.lastError || 'Hi-Fi 引擎无法播放该曲目';
+        if (options?.skipUnplayableTakeover || !tryModTakeoverUnplayable(track, hifiErr, myEpoch)) {
+          const vipCfgNow = resolveVipCrossSourceModConfig(get().meloMods, get().meloModSafeMode);
+          scheduleUnplayableAutoSkip(
+            track,
+            hifiErr,
+            myEpoch,
+            vipCfgNow.active && vipCfgNow.autoSkipOnNoMatch
+              ? { delayMsOverride: vipCfgNow.autoSkipDelaySec * 1000 }
+              : undefined
+          );
+        }
+        return false;
+      }
+      consecutiveAutoSkipCount = 0;
       currentPlayedTrackId = track.trackId;
       currentPlayStartedAt = Date.now();
+      void preloadStandbyTrigger?.();
       return true;
     }
 
@@ -3769,43 +5369,26 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     // CRITICAL: NEVER rewind store.playbackEpoch to an older engineEpoch!
     if (get().playbackEpoch !== myEpoch || engineEpoch !== myEpoch) return false;
+    consecutiveAutoSkipCount = 0;
     currentPlayedTrackId = track.trackId;
     currentPlayStartedAt = autoPlay ? Date.now() : 0;
 
-    // Pre-arm standby Deck B for true 0ms manual Next Track & live-album Gapless / AutoMix transitions
-    const idx = get().queueItems.findIndex((i) => i.queueItemId === queueItemId);
-    const nextItem = idx >= 0 ? get().queueItems[idx + 1] : null;
-    if (nextItem?.track?.source === 'local' && nextItem.track.filePath) {
-      void Promise.all([
-        window.meloharbor.toLocalMediaUrl(nextItem.track.filePath),
-        window.meloharbor.libraryGetAcousticProfile(nextItem.track.trackId).catch(() => null),
-        window.meloharbor.analysisGetBeatGrid(nextItem.track.trackId).catch(() => null),
-      ])
-        .then(([nextUrl, nextProf, nextGrid]) => {
-          if (get().playbackEpoch === myEpoch) {
-            audioEngine?.preloadNextTrack(nextItem.track!, nextUrl, nextProf, nextGrid);
-          }
-        })
-        .catch(() => {});
-    } else {
-      audioEngine.preloadNextTrack(null, null, null, null);
-    }
+    // Pre-arm standby Deck B strictly from `plannedNextTarget` so Up-Next, Gapless, AutoMix & Next stay 100% identical!
+    void preloadStandbyTrigger?.();
     return true;
   },
 
   togglePlay: async () => {
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay('user_interaction');
     const st = get();
     if (!audioEngine) return;
     if (!st.currentTrack) {
       if (st.queueItems.length > 0) {
         await st.playQueueItem(st.queueItems[0].queueItemId, true, 0);
       } else if (st.tracks.length > 0) {
-        await st.playTrackFromList(
-          st.tracks.map((t) => t.trackId),
-          st.tracks[0].trackId,
-          'manual',
-          false
-        );
+        const mergedIds = mergeTracksBySong(st.tracks).map((e) => e.primary.trackId);
+        await st.playTrackFromList(mergedIds, mergedIds[0], 'manual', false);
       }
       return;
     }
@@ -3836,94 +5419,134 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         started = await audioEngine.play();
       }
       if (!started) {
+        if (
+          st.currentQueueItemId &&
+          st.queueItems.some((q) => q.queueItemId === st.currentQueueItemId)
+        ) {
+          await st.playQueueItem(st.currentQueueItemId, true, st.positionSec, { skipHistoryPush: true });
+          return;
+        }
         if (isModTrack) {
           const curEntry =
             st.modQueueIndex >= 0 && st.modQueueIndex < st.modPlaybackQueue.length
               ? st.modPlaybackQueue[st.modQueueIndex]
-              : null;
+              : extractModEntryFromState(st, st.currentTrack.trackId, st.currentTrack);
           if (curEntry) {
             await st.playModTrackCandidate(curEntry.modId, curEntry.candidate, {
               preserveModQueue: true,
+              preserveUnifiedQueue: true,
+              queueItemId: st.currentQueueItemId,
               startPositionSec: st.positionSec,
             });
-          } else {
-            const parts = st.currentTrack.trackId.split(':');
-            const modId = parts[1] || 'external';
-            const candId = parts.slice(2).join(':') || st.currentTrack.nativeId;
-            await st.playModTrackCandidate(
-              modId,
-              {
-                id: candId,
-                title: st.currentTrack.title,
-                artist: st.currentTrack.artist,
-                album: st.currentTrack.album,
-                durationMs: st.currentTrack.durationMs,
-                coverUrl: st.currentCoverUrl || undefined,
-                streamUrl: st.currentTrack.externalUrl || undefined,
-              },
-              { preserveModQueue: true, startPositionSec: st.positionSec }
-            );
           }
           return;
         }
-        if (st.currentQueueItemId) {
-          await st.playQueueItem(st.currentQueueItemId, true, st.positionSec);
-        } else {
-          await st.playTrackFromList(
-            [st.currentTrack.trackId],
-            st.currentTrack.trackId,
-            'manual',
-            false
-          );
-        }
+        await st.playTrackFromList(
+          [st.currentTrack.trackId],
+          st.currentTrack.trackId,
+          'manual',
+          false
+        );
       }
       if (currentPlayStartedAt === 0 && !isModTrack) currentPlayStartedAt = Date.now();
     }
   },
 
-  stepTrack: async (delta) => {
+  stepTrack: async (delta, options) => {
+    cancelPendingAutoSkip(!options?.isAutoSkip);
+    cancelPendingVipAutoPlay('user_interaction');
     const st = get();
-    if (st.currentTrack?.trackId.startsWith('mod:') && st.modPlaybackQueue.length > 0) {
-      const len = st.modPlaybackQueue.length;
-      const curIdx = st.modQueueIndex >= 0 ? st.modQueueIndex : 0;
-      const nextIdx =
-        st.settings.audio.playMode === 'shuffle' && len > 1
-          ? (() => {
-              let r = curIdx;
-              while (r === curIdx) r = Math.floor(Math.random() * len);
-              return r;
-            })()
-          : (curIdx + delta + len) % len;
-      const target = st.modPlaybackQueue[nextIdx];
-      set({ modQueueIndex: nextIdx });
-      await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
+    const anchorQueueItemId = pendingStepQueueItemId ?? st.currentQueueItemId;
+    const anchorTrack =
+      (anchorQueueItemId ? st.queueItems.find((q) => q.queueItemId === anchorQueueItemId)?.track : null) ??
+      st.currentTrack;
+
+    const target = planManualStepTrack({
+      delta,
+      queueItems: st.queueItems,
+      currentQueueItemId: anchorQueueItemId,
+      currentTrack: anchorTrack,
+      playMode: st.settings.audio.playMode,
+      playbackSource: st.playbackSource,
+      allLibraryTracks: st.tracks,
+      playNextQueueIds: st.playNextQueueIds,
+      pinnedNextQueueIds: st.pinnedNextQueueIds,
+      previousPlanned: pendingStepQueueItemId ? null : st.plannedNextTarget,
+      playHistoryStack,
+    });
+
+    if (!target) {
+      set({ playing: false });
       return;
     }
-    if (delta === 1 && st.modQueueIndex === -1 && st.modPlaybackQueue.length > 0) {
-      const target = st.modPlaybackQueue[0];
-      set({ modQueueIndex: 0 });
-      await st.playModTrackCandidate(target.modId, target.candidate, { preserveModQueue: true });
+
+    if (delta === -1 && target.kind === 'slot' && playHistoryStack.length > 0) {
+      const top = playHistoryStack[playHistoryStack.length - 1];
+      if (top === target.queueItemId) {
+        playHistoryStack.pop();
+      }
+    }
+
+    if (target.kind === 'slot') {
+      if (options?.isAutoSkip && target.queueItemId === st.currentQueueItemId) {
+        set({ playing: false });
+        return;
+      }
+      pendingStepQueueItemId = target.queueItemId;
+      try {
+        await st.playQueueItem(target.queueItemId, true, 0, {
+          isAutoSkip: options?.isAutoSkip,
+          isAutoAdvance: true,
+          skipHistoryPush: delta === -1,
+        });
+      } finally {
+        if (pendingStepQueueItemId === target.queueItemId) {
+          pendingStepQueueItemId = null;
+        }
+      }
       return;
     }
-    if (st.queueItems.length === 0) return;
-    const anchorId = pendingStepQueueItemId ?? st.currentQueueItemId;
-    const idx = st.queueItems.findIndex((i) => i.queueItemId === anchorId);
-    const nextIdx =
-      idx < 0
-        ? 0
-        : (idx + delta + st.queueItems.length) % st.queueItems.length;
-    const targetQueueItemId = st.queueItems[nextIdx].queueItemId;
-    pendingStepQueueItemId = targetQueueItemId;
-    try {
-      await st.playQueueItem(targetQueueItemId, true, 0);
-    } finally {
-      if (pendingStepQueueItemId === targetQueueItemId) {
-        pendingStepQueueItemId = null;
+
+    await executePlannedTarget(target, { isAutoSkip: options?.isAutoSkip, isAutoAdvance: true });
+  },
+
+  suspendPendingAutoSkipTimer: () => {
+    suspendPendingAutoSkipTimerInternal();
+  },
+
+  cancelAutoSkip: (reason) => {
+    const hadPending = get().pendingAutoSkip !== null;
+    cancelPendingAutoSkip(true, true);
+    if (hadPending) {
+      if (get().vipTrialPrompt?.open) {
+        set((s) =>
+          s.vipTrialPrompt
+            ? {
+                vipTrialPrompt: {
+                  ...s.vipTrialPrompt,
+                  autoSkipCancelledReason: reason ?? 'user_button',
+                },
+              }
+            : s
+        );
+      }
+      if (reason !== 'user_interaction') {
+        get().pushToast('已取消自动跳过', 'info');
       }
     }
   },
 
+  skipNowFromAutoSkip: async () => {
+    const promptSnap = get().vipTrialPrompt;
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay();
+    set({ vipTrialPrompt: null, resolvingTrack: null });
+    await executeSkipAfterPrompt(promptSnap, { isAutoSkip: false });
+  },
+
   seekTo: (sec) => {
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay('user_interaction');
     const st = get();
     const isModTrack = Boolean(st.currentTrack?.trackId.startsWith('mod:'));
     if (!isModTrack && st.settings.audio.hifi?.enabled && st.hifiStatus?.active) {
@@ -4003,51 +5626,211 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   },
 
   clearQueue: async () => {
+    pendingPlayRequestSeq += 1;
+    clearPendingBackendCurrentQueueItem();
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay();
+    playHistoryStack = [];
     const snap = await window.meloharbor.queueClear();
     audioEngine?.pause();
     set({
       queueEpoch: snap.queueEpoch,
       queueItems: snap.items,
       playNextQueueIds: {},
+      pinnedNextQueueIds: [],
       currentQueueItemId: null,
+      playbackSource: { kind: 'unified' },
+      plannedNextTarget: null,
+      modPlaybackQueue: [],
+      modQueueIndex: -1,
       aiProposal: null,
+      vipTrialPrompt: null,
+      resolvingTrack: null,
     });
+    void preloadStandbyTrigger?.();
     get().pushToast('待播队列已清空（您的本地曲库与歌单保持完整）', 'info');
   },
 
   removeQueueItem: async (queueItemId) => {
+    const st = get();
+    const isModSlot = queueItemId.startsWith('modq_');
+    const hasModSlots = st.queueItems.some((q) => q.queueItemId.startsWith('modq_'));
+
+    if (isModSlot) {
+      set((s) => {
+        const nextMap = { ...s.playNextQueueIds };
+        for (const [tid, qid] of Object.entries(nextMap)) {
+          if (qid === queueItemId) delete nextMap[tid];
+        }
+        const nextItems = s.queueItems
+          .filter((q) => q.queueItemId !== queueItemId)
+          .map((q, idx) => ({ ...q, position: idx }));
+        const nextCurId =
+          s.currentQueueItemId === queueItemId ? (nextItems[0]?.queueItemId ?? null) : s.currentQueueItemId;
+        return {
+          queueEpoch: s.queueEpoch + 1,
+          queueItems: nextItems,
+          playNextQueueIds: nextMap,
+          pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) => id !== queueItemId),
+          currentQueueItemId: nextCurId,
+          aiProposal: null,
+        };
+      });
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+      return;
+    }
+
     const snap = await window.meloharbor.queueRemoveItem(queueItemId);
+    if (hasModSlots) {
+      suppressedBackendQueueEpoch = snap.queueEpoch;
+    }
     set((s) => {
       const nextMap = { ...s.playNextQueueIds };
       for (const [tid, qid] of Object.entries(nextMap)) {
         if (qid === queueItemId) delete nextMap[tid];
       }
+      const nextItems = hasModSlots
+        ? s.queueItems
+            .filter((q) => q.queueItemId !== queueItemId)
+            .map((q, idx) => ({ ...q, position: idx }))
+        : snap.items;
+      const nextCurId = hasModSlots
+        ? s.currentQueueItemId === queueItemId
+          ? (nextItems[0]?.queueItemId ?? null)
+          : s.currentQueueItemId
+        : snap.currentQueueItemId;
       return {
-        queueEpoch: snap.queueEpoch,
-        queueItems: snap.items,
+        queueEpoch: hasModSlots ? Math.max(s.queueEpoch + 1, snap.queueEpoch) : snap.queueEpoch,
+        queueItems: nextItems,
         playNextQueueIds: nextMap,
-        currentQueueItemId: snap.currentQueueItemId,
+        pinnedNextQueueIds: s.pinnedNextQueueIds.filter((id) => id !== queueItemId),
+        currentQueueItemId: nextCurId,
         aiProposal: null,
       };
     });
+    recomputePlannedNext({ forceReplan: true, triggerPreload: true });
   },
 
   reorderQueue: async (fromIdx, toIdx) => {
-    const snap = await window.meloharbor.queueReorder(fromIdx, toIdx);
-    set({
-      queueEpoch: snap.queueEpoch,
-      queueItems: snap.items,
-      aiProposal: null,
-    });
+    const st = get();
+    if (
+      reorderQueueInFlight ||
+      fromIdx === toIdx ||
+      fromIdx < 0 ||
+      toIdx < 0 ||
+      fromIdx >= st.queueItems.length ||
+      toIdx >= st.queueItems.length
+    ) {
+      return;
+    }
+    const movedItem = st.queueItems[fromIdx];
+    const pruneMovedPlayNextIfAboveCurrent = (
+      nextItems: QueueItem[],
+      curQid: string | null,
+      curTr: Track | null,
+      prevMap: Record<string, string>
+    ): Record<string, string> => {
+      if (!movedItem) return prevMap;
+      const curIdx = resolveCurrentQueueIndex(nextItems, curQid, curTr);
+      const movedIdx = nextItems.findIndex((q) => q.queueItemId === movedItem.queueItemId);
+      if (curIdx >= 0 && movedIdx >= 0 && movedIdx <= curIdx) {
+        const nextMap = { ...prevMap };
+        for (const [tid, qid] of Object.entries(nextMap)) {
+          if (qid === movedItem.queueItemId) delete nextMap[tid];
+        }
+        return nextMap;
+      }
+      return prevMap;
+    };
+
+    const hasModSlots = st.queueItems.some((q) => q.queueItemId.startsWith('modq_'));
+    if (hasModSlots) {
+      const copy = [...st.queueItems];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      const nextItems = copy.map((q, idx) => ({ ...q, position: idx }));
+      const nextPlayNextMap = pruneMovedPlayNextIfAboveCurrent(
+        nextItems,
+        st.currentQueueItemId,
+        st.currentTrack,
+        st.playNextQueueIds
+      );
+      const pinRes = computePinnedNextAfterReorder({
+        nextItems,
+        movedQueueItemId: moved?.queueItemId,
+        currentQueueItemId: st.currentQueueItemId,
+        currentTrack: st.currentTrack,
+        playNextQueueIds: nextPlayNextMap,
+        existingPinnedIds: st.pinnedNextQueueIds,
+      });
+      set((s) => ({
+        queueEpoch: s.queueEpoch + 1,
+        queueItems: nextItems,
+        playNextQueueIds: nextPlayNextMap,
+        pinnedNextQueueIds: pinRes.pinnedNextQueueIds,
+        playbackSource:
+          s.playbackSource.kind === 'header_quick_search' && nextItems.length > 1
+            ? { kind: 'unified' }
+            : s.playbackSource,
+        aiProposal: null,
+      }));
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+      return { pinnedMovedItem: pinRes.pinnedMovedItem, movedTitle: moved?.track?.title };
+    }
+
+    reorderQueueInFlight = true;
+    try {
+      const snap = await window.meloharbor.queueReorder(fromIdx, toIdx);
+      const latest = get();
+      // Guard against a slow reorder IPC response overwriting a newer queue replacement/clear/reorder!
+      if (snap.queueEpoch < latest.queueEpoch) {
+        return;
+      }
+      const nextPlayNextMap = pruneMovedPlayNextIfAboveCurrent(
+        snap.items,
+        latest.currentQueueItemId,
+        latest.currentTrack,
+        latest.playNextQueueIds
+      );
+      const pinRes = computePinnedNextAfterReorder({
+        nextItems: snap.items,
+        movedQueueItemId: movedItem?.queueItemId,
+        currentQueueItemId: latest.currentQueueItemId,
+        currentTrack: latest.currentTrack,
+        playNextQueueIds: nextPlayNextMap,
+        existingPinnedIds: latest.pinnedNextQueueIds,
+      });
+      set((s) => ({
+        queueEpoch: snap.queueEpoch,
+        queueItems: snap.items,
+        playNextQueueIds: nextPlayNextMap,
+        pinnedNextQueueIds: pinRes.pinnedNextQueueIds,
+        playbackSource:
+          s.playbackSource.kind === 'header_quick_search' && snap.items.length > 1
+            ? { kind: 'unified' }
+            : s.playbackSource,
+        aiProposal: null,
+      }));
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+      return { pinnedMovedItem: pinRes.pinnedMovedItem, movedTitle: movedItem?.track?.title };
+    } finally {
+      reorderQueueInFlight = false;
+    }
   },
 
-  toggleFavorite: async (trackId) => {
-    if (trackId.startsWith('mod:')) {
+  toggleFavorite: async (trackId, trackHint) => {
+    if (inFlightFavoriteTrackIds.has(trackId)) return;
+    inFlightFavoriteTrackIds.add(trackId);
+    try {
+      if (trackId.startsWith('mod:')) {
       const st = get();
       const cur =
         st.currentTrack?.trackId === trackId
           ? st.currentTrack
-          : st.tracks.find((t) => t.trackId === trackId) ?? null;
+          : st.tracks.find((t) => t.trackId === trackId) ??
+            trackHint ??
+            st.queueItems.find((q) => q.trackId === trackId)?.track ??
+            null;
       const parts = trackId.split(':');
       const modId = parts[1] || 'external';
       const candId = parts.slice(2).join(':') || cur?.nativeId || trackId;
@@ -4113,6 +5896,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           playlists: merged.playlists,
           currentTrack:
             st.currentTrack?.trackId === trackId ? { ...st.currentTrack, isFavorite: true } : st.currentTrack,
+          dailyRecommendations: st.dailyRecommendations
+            ? {
+                ...st.dailyRecommendations,
+                items: st.dailyRecommendations.items.map((item) =>
+                  item.track.trackId === trackId
+                    ? { ...item, track: { ...item.track, isFavorite: true }, isDiscovery: false }
+                    : item
+                ),
+              }
+            : null,
         });
         st.pushToast(`已喜欢《${cur.title}》（${origin.modBadge}），已同步至「我喜欢的」「全部歌曲」与歌单`, 'success');
       } else {
@@ -4131,24 +5924,144 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           playlists: merged.playlists,
           currentTrack:
             st.currentTrack?.trackId === trackId ? { ...st.currentTrack, isFavorite: false } : st.currentTrack,
+          dailyRecommendations: st.dailyRecommendations
+            ? {
+                ...st.dailyRecommendations,
+                items: st.dailyRecommendations.items.map((item) =>
+                  item.track.trackId === trackId
+                    ? { ...item, track: { ...item.track, isFavorite: false } }
+                    : item
+                ),
+              }
+            : null,
         });
         if (cur) st.pushToast(`已取消喜欢《${cur.title}》`, 'info');
       }
       return;
     }
-    const updated = await window.meloharbor.libraryToggleFavorite(trackId);
-    if (!updated) return;
+    const stBefore = get();
+    const wasInLibrary = stBefore.tracks.some((t) => t.trackId === trackId);
+    const resolvedHint =
+      trackHint ??
+      (stBefore.currentTrack?.trackId === trackId ? stBefore.currentTrack : undefined) ??
+      stBefore.queueItems.find((q) => q.trackId === trackId)?.track ??
+      stBefore.dailyRecommendations?.items.find((i) => i.track.trackId === trackId)?.track ??
+      stBefore.tracks.find((t) => t.trackId === trackId);
+    const updated = await window.meloharbor.libraryToggleFavorite(trackId, resolvedHint ?? undefined);
+    if (!updated) {
+      get().pushToast('收藏失败：未找到该曲目记录，请重新搜索后再试', 'warn');
+      return;
+    }
     set((s) => ({
       tracks: s.tracks.some((t) => t.trackId === trackId)
         ? s.tracks.map((t) => (t.trackId === trackId ? updated : t))
         : updated.isFavorite
           ? [updated, ...s.tracks]
           : s.tracks,
+      deletedTracks: updated.isFavorite
+        ? s.deletedTracks.filter((dt) => dt.trackId !== trackId)
+        : s.deletedTracks,
       currentTrack: s.currentTrack?.trackId === trackId ? updated : s.currentTrack,
+      queueItems: s.queueItems.map((q) =>
+        q.trackId === trackId ? { ...q, track: updated } : q
+      ),
+      dailyRecommendations: s.dailyRecommendations
+        ? {
+            ...s.dailyRecommendations,
+            items: s.dailyRecommendations.items.map((item) =>
+              item.track.trackId === trackId
+                ? {
+                    ...item,
+                    track: updated,
+                    isDiscovery: updated.isFavorite ? false : item.isDiscovery,
+                  }
+                : item
+            ),
+          }
+        : null,
     }));
+    if (updated.isFavorite) {
+      get().pushToast(
+        wasInLibrary
+          ? `已收藏《${updated.title}》至「我喜欢的」`
+          : `已收藏《${updated.title}》，已加入「我喜欢的」与「全部歌曲」`,
+        'success'
+      );
+    } else {
+      get().pushToast(`已取消收藏《${updated.title}》`, 'info');
+    }
+    } finally {
+      inFlightFavoriteTrackIds.delete(trackId);
+    }
   },
 
   // ---- Providers (M3) ----
+  loadDailyRecommendations: async (options) => {
+    const st = get();
+    const todayKey = getLocalDateKey();
+    const nextSeed = options?.nextBatch
+      ? st.dailyRecommendationsSeed + 1
+      : st.dailyRecommendations?.dateKey === todayKey
+        ? st.dailyRecommendationsSeed
+        : 0;
+    const forceRefresh = Boolean(options?.forceRefresh || options?.nextBatch);
+
+    // Coalesce duplicate non-forced calls while an identical fetch is already in-flight
+    if (!forceRefresh && st.dailyRecommendationsLoading) {
+      return;
+    }
+
+    // Skip redundant fetch if today's slate is already loaded and not forcing a refresh
+    if (
+      !forceRefresh &&
+      st.dailyRecommendations &&
+      st.dailyRecommendations.dateKey === todayKey &&
+      st.dailyRecommendations.items.length > 0
+    ) {
+      return;
+    }
+
+    const reqSeq = ++dailyRecommendReqSeq;
+    set({
+      dailyRecommendationsLoading: true,
+      dailyRecommendationsSeed: nextSeed,
+    });
+    try {
+      const result = window.meloharbor.providerGetDailyRecommendations
+        ? await window.meloharbor.providerGetDailyRecommendations({
+            forceRefresh,
+            seed: nextSeed,
+          })
+        : buildHybridDailyRecommendations({
+            dateKey: todayKey,
+            seed: nextSeed,
+            libraryTracks: get().tracks,
+            recentTrackIds: get().recentTracks.map((t) => t.trackId),
+            limit: 20,
+          });
+      if (dailyRecommendReqSeq !== reqSeq) return;
+      set({
+        dailyRecommendations: result,
+        dailyRecommendationsLoading: false,
+        dailyRecommendationsSeed: result.seed,
+      });
+    } catch {
+      if (dailyRecommendReqSeq !== reqSeq) return;
+      const latest = get();
+      const fallback = buildHybridDailyRecommendations({
+        dateKey: todayKey,
+        seed: nextSeed,
+        libraryTracks: latest.tracks,
+        recentTrackIds: latest.recentTracks.map((t) => t.trackId),
+        limit: 20,
+      });
+      set({
+        dailyRecommendations: fallback,
+        dailyRecommendationsLoading: false,
+      });
+    }
+  },
+
   loginProvider: async (provider) => {
     try {
       const status = await window.meloharbor.providerOpenLogin(provider);
@@ -4156,6 +6069,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       if (status.loggedIn) {
         get().pushToast(`${status.nickname || provider} 登录成功，正在自动同步歌曲与专辑封面…`, 'success');
         await get().syncProviderPlaylists(provider);
+        void get().loadDailyRecommendations({ forceRefresh: true });
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -4203,6 +6117,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
           'success'
         );
       }
+      void get().loadDailyRecommendations({ forceRefresh: true });
     } catch (err) {
       get().pushToast(`${label}同步失败：${cleanErr(err)}`, 'warn');
     }
@@ -4251,14 +6166,28 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
 
     if (okParts.length > 0 && failParts.length === 0) {
       get().pushToast(`全部平台同步完成：${okParts.join(' · ')}`, 'success');
+      void get().loadDailyRecommendations({ forceRefresh: true });
     } else if (okParts.length > 0) {
       get().pushToast(`部分同步完成：${okParts.join(' · ')}；失败：${failParts.join('，')}`, 'warn');
+      void get().loadDailyRecommendations({ forceRefresh: true });
     } else {
       get().pushToast(`同步失败：${failParts.join('，')}`, 'warn');
     }
   },
 
   logoutProvider: async (provider) => {
+    // Invalidate any pre-logout in-flight playback / VIP countdown / auto-skip / daily recommendations immediately
+    pendingPlayRequestSeq += 1;
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay();
+    dailyRecommendReqSeq += 1;
+    set({
+      dailyRecommendations: null,
+      dailyRecommendationsLoading: false,
+      vipTrialPrompt: null,
+      pendingAutoSkip: null,
+      resolvingTrack: null,
+    });
     const res = await window.meloharbor.providerLogout(provider);
     await Promise.all([
       get().refreshLibrary(),
@@ -4268,10 +6197,41 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       get().refreshSyncStatus(),
       get().refreshMeloMods(),
     ]);
+    void get().loadDailyRecommendations({ forceRefresh: true });
     get().pushToast(
       `已退出账号并彻底清理 ${res.purgedPlaylists} 个私密/平台歌单与 ${res.purgedTracks} 条缓存曲目`,
       'info'
     );
+  },
+
+  logoutAllAccounts: async () => {
+    if (!window.meloharbor.systemLogoutAllAndClearCredentials) return null;
+    // Cancel any in-flight playback / VIP countdown / auto-skip / daily recommendations before clearing credentials
+    pendingPlayRequestSeq += 1;
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay();
+    dailyRecommendReqSeq += 1;
+    set({
+      dailyRecommendations: null,
+      dailyRecommendationsLoading: false,
+      vipTrialPrompt: null,
+      pendingAutoSkip: null,
+      resolvingTrack: null,
+    });
+    const res = await window.meloharbor.systemLogoutAllAndClearCredentials();
+    await Promise.all([
+      get().refreshLibrary(),
+      get().refreshQueue(),
+      get().refreshAccounts(),
+      get().refreshNavidromeStatus(),
+      get().refreshSyncStatus(),
+      get().refreshMeloMods(),
+    ]);
+    void get().loadDailyRecommendations({ forceRefresh: true });
+    if (res) {
+      get().pushToast(res.message, res.ok ? 'success' : 'warn');
+    }
+    return res;
   },
 
   // ---- AI Copilot 2.0 (M4) ----
@@ -4375,12 +6335,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     }
 
-    set({
+    set((s) => ({
       queueEpoch: nextQueueEpoch,
       queueItems: nextQueueItems,
+      playbackSource:
+        trackIds.length > 0 && s.playbackSource.kind === 'header_quick_search'
+          ? { kind: 'unified' }
+          : s.playbackSource,
       aiEnvUndoSnapshot: envSnapshot,
-      aiProposal: { ...st.aiProposal, applied: true },
-    });
+      aiProposal: { ...st.aiProposal!, applied: true },
+    }));
+    recomputePlannedNext({ forceReplan: true, triggerPreload: true });
 
     const msgParts: string[] = [];
     if (envAction?.summaryLabel) msgParts.push(envAction.summaryLabel);
@@ -4421,6 +6386,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       aiEnvUndoSnapshot: null,
       aiProposal: { ...st.aiProposal, applied: false, undone: true },
     });
+    recomputePlannedNext({ forceReplan: true, triggerPreload: true });
     get().pushToast('已一键撤销 AI 编排（队列、舞台与声景均已恢复原状）', 'info');
   },
 
@@ -4699,6 +6665,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         playlists: merged.playlists,
       };
     });
+    const refreshedVipCfg = resolveVipCrossSourceModConfig(res.mods, res.safeMode);
+    if (!refreshedVipCfg.active) {
+      cancelPendingVipAutoPlay();
+      if (get().pendingAutoSkip?.source === 'mod_no_match') {
+        cancelPendingAutoSkip(false);
+      }
+      if (get().vipTrialPrompt?.open) {
+        set({ vipTrialPrompt: null });
+      }
+    } else {
+      if (!refreshedVipCfg.autoPlayHighSimilarity) {
+        cancelPendingVipAutoPlay();
+      }
+      if (!refreshedVipCfg.autoSkipOnNoMatch && get().pendingAutoSkip?.source === 'mod_no_match') {
+        cancelPendingAutoSkip(false);
+      }
+    }
   },
 
   setPendingModInspect: (inspected) => set({ pendingModInspect: inspected }),
@@ -4752,32 +6735,93 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     streamUrl,
     goToStage = false,
     preserveModQueue = false,
+    preserveUnifiedQueue = false,
+    queueItemId = null,
     startPositionSec = 0,
+    isAutoSkip = false,
   }) => {
+    cancelPendingAutoSkip(!isAutoSkip);
+    cancelPendingVipAutoPlay();
+    if (get().vipTrialPrompt) {
+      set({ vipTrialPrompt: null });
+    }
     if (!audioEngine) {
       get().pushToast('音频引擎尚未就绪，请稍后再试', 'warn');
       return false;
     }
+    const normModId = (modId || 'external').trim() || 'external';
     const cleanUrl = (streamUrl || '').trim();
     const stBefore = get();
+    const effectiveQueueItemId = preserveUnifiedQueue
+      ? (queueItemId ?? stBefore.currentQueueItemId)
+      : queueItemId;
+
     const disabledMod =
-      modId && modId !== 'external'
-        ? stBefore.meloMods.find((m) => m.id === modId && !m.enabled)
+      normModId && normModId !== 'external'
+        ? stBefore.meloMods.find((m) => m.id === normModId && !m.enabled)
         : undefined;
     if (disabledMod) {
-      get().pushToast(
+      const failTrack = buildSyntheticModTrackFromCandidate(
+        normModId,
+        candidate,
+        stBefore.modImportedTracks,
+        stBefore.meloMods,
+        null
+      );
+      const failEpoch = audioEngine.beginTrackSwitch(
+        Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+        0,
+        failTrack.durationMs / 1000,
+        false
+      );
+      audioEngine.pause(true);
+      set({
+        playbackEpoch: failEpoch,
+        currentQueueItemId: effectiveQueueItemId,
+        currentTrack: failTrack,
+        playing: false,
+        lyrics: null,
+        activeLyricIndex: -1,
+      });
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+      scheduleUnplayableAutoSkip(
+        failTrack,
         `该曲目所属扩展 Mod「${disabledMod.manifest.name}」当前已禁用，请先在设置中重新启用后再播放`,
-        'warn'
+        failEpoch
       );
       return false;
     }
-    const matchedMod = stBefore.meloMods.find((m) => m.id === modId && m.enabled);
+    const matchedMod = stBefore.meloMods.find((m) => m.id === normModId && m.enabled);
     const modPerms = matchedMod?.grantedPermissions ?? matchedMod?.manifest.permissions ?? [];
     const streamCheck = isAllowedModStreamUrl(cleanUrl, modPerms, matchedMod?.manifest.localBridgePorts);
     if (!streamCheck.allowed || !streamCheck.normalizedUrl) {
-      get().pushToast(
+      const failTrack = buildSyntheticModTrackFromCandidate(
+        normModId,
+        candidate,
+        stBefore.modImportedTracks,
+        stBefore.meloMods,
+        null
+      );
+      const failEpoch = audioEngine.beginTrackSwitch(
+        Math.max(get().playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+        0,
+        failTrack.durationMs / 1000,
+        false
+      );
+      audioEngine.pause(true);
+      set({
+        playbackEpoch: failEpoch,
+        currentQueueItemId: effectiveQueueItemId,
+        currentTrack: failTrack,
+        playing: false,
+        lyrics: null,
+        activeLyricIndex: -1,
+      });
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+      scheduleUnplayableAutoSkip(
+        failTrack,
         streamCheck.reason || '安全策略拦截：Mod 音源直链必须为合法 HTTPS 或经授权的本机回环代理地址',
-        'warn'
+        failEpoch
       );
       return false;
     }
@@ -4793,53 +6837,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       }
     }
 
-    const nowIso = new Date().toISOString();
-    const isLossless = Boolean(candidate.lossless);
-    const codecLabel = (candidate.codec || (isLossless ? 'FLAC' : 'STREAM')).toUpperCase();
-    const isFavSaved = stBefore.modImportedTracks.some(
-      (x) => x.candidate.id === candidate.id && x.isFavorite !== false
+    const syntheticTrack = buildSyntheticModTrackFromCandidate(
+      normModId,
+      candidate,
+      stBefore.modImportedTracks,
+      stBefore.meloMods,
+      safeStreamUrl
     );
-    const modOrigin = resolveModTrackOrigin(modId, candidate, stBefore.meloMods);
-    const syntheticTrack: Track = {
-      trackId: `mod:${modId}:${candidate.id}`,
-      source: 'mod',
-      nativeId: candidate.id,
-      filePath: null,
-      contentFingerprint: null,
-      dedupeKey: `mod:${modId}:${candidate.id}`,
-      title: (candidate.title || 'Mod 扩展曲目').trim(),
-      artist: (candidate.artist || 'Mod Source').trim(),
-      album: (candidate.album || modOrigin.modBadge).trim(),
-      discNumber: 1,
-      trackNumber: 1,
-      durationMs: Math.max(0, Number(candidate.durationMs) || 0),
-      coverCacheKey: candidate.coverUrl || null,
-      lyricRef: null,
-      externalUrl: safeStreamUrl,
-      audioSpec: {
-        codec: codecLabel,
-        sampleRate: isLossless ? 44100 : 48000,
-        bitDepth: 16,
-        bitrate: isLossless ? 960000 : 320000,
-        channels: 2,
-        lossless: isLossless,
-      },
-      playability: 'playable',
-      isFavorite: isFavSaved,
-      addedAt: nowIso,
-      providerMeta: {
-        modId: modOrigin.modId,
-        modName: modOrigin.modName,
-        modBadge: modOrigin.modBadge,
-        sourceLabel: modOrigin.sourceLabel ?? null,
-        candidate: {
-          ...candidate,
-          modName: modOrigin.modName,
-          modBadge: modOrigin.modBadge,
-          sourceLabel: modOrigin.sourceLabel,
-        },
-      },
-    };
 
     cancelPendingVocalAlignment();
     currentPlayedTrackId = null;
@@ -4865,13 +6869,36 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     const nextModQueuePatch = preserveModQueue
       ? {}
       : {
-          modPlaybackQueue: [{ modId, candidate }],
+          modPlaybackQueue: [{ modId: normModId, candidate }],
           modQueueIndex: 0,
         };
 
+    // If caller invoked playExternalModStream directly without a unified queue, create a single-slot Mod-scoped queue
+    let queuePatch: Partial<PlayerStoreState> = {
+      currentQueueItemId: effectiveQueueItemId,
+    };
+    if (!preserveUnifiedQueue && !effectiveQueueItemId) {
+      const slotId = nextModQueueSlotId(syntheticTrack.trackId);
+      queuePatch = {
+        queueEpoch: get().queueEpoch + 1,
+        queueItems: [
+          {
+            queueItemId: slotId,
+            trackId: syntheticTrack.trackId,
+            position: 0,
+            origin: 'manual',
+            aiProposalId: null,
+            track: syntheticTrack,
+          },
+        ],
+        currentQueueItemId: slotId,
+        playbackSource: { kind: 'mod_source', modId: normModId },
+      };
+    }
+
     set({
       playbackEpoch: myEpoch,
-      currentQueueItemId: null,
+      ...queuePatch,
       currentMoodTheme: null,
       currentTrack: syntheticTrack,
       currentCoverUrl: coverUrl,
@@ -4886,6 +6913,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       ...nextModQueuePatch,
       ...(goToStage ? { page: 'stage' as PageId } : {}),
     });
+    recomputePlannedNext({ forceReplan: true, triggerPreload: false });
 
     // Immediately sync Desktop Lyrics / Mini Capsule / Taskbar Widget / SMTC for the incoming Mod track
     const afterSet = get();
@@ -4945,7 +6973,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     })();
 
     const resumePosSec = Number.isFinite(startPositionSec) && startPositionSec > 0.25 ? startPositionSec : 0;
-    const canSelfHeal = Boolean(modId && modId !== 'external');
+    const canSelfHeal = Boolean(normModId && normModId !== 'external');
 
     const attemptLoad = async (urlToPlay: string, rethrowOnPlayError: boolean) => {
       let resolvedUrl = urlToPlay;
@@ -4975,6 +7003,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     try {
       const engineEpoch = await attemptLoad(safeStreamUrl, canSelfHeal);
       if (get().playbackEpoch !== myEpoch || engineEpoch !== myEpoch) return false;
+      consecutiveAutoSkipCount = 0;
+      void preloadStandbyTrigger?.();
       get().pushToast(`正在播放 Mod 音源《${syntheticTrack.title}》`, 'success');
       return true;
     } catch (firstErr) {
@@ -4983,7 +7013,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       if (canSelfHeal) {
         try {
           get().pushToast(`正在自动刷新《${syntheticTrack.title}》的 Mod 音源直链…`, 'info');
-          const freshRaw = await getModRuntime().resolveSourceStream(modId, candidate.id, candidate);
+          const freshRaw = await getModRuntime().resolveSourceStream(normModId, candidate.id, candidate);
           if (freshRaw && get().playbackEpoch === myEpoch) {
             const freshCheck = isAllowedModStreamUrl(freshRaw, modPerms, matchedMod?.manifest.localBridgePorts);
             const isLoopbackFresh = Boolean(
@@ -5001,10 +7031,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
                   : freshCheck.normalizedUrl;
               const retryEpoch = await attemptLoad(retryPlayUrl, true);
               if (get().playbackEpoch !== myEpoch || retryEpoch !== myEpoch) return false;
+              consecutiveAutoSkipCount = 0;
+              void preloadStandbyTrigger?.();
               set((s) => {
                 let updatedImports = false;
                 const nextImports = s.modImportedTracks.map((entry) => {
-                  if (entry.candidate.id === candidate.id && (!entry.modId || entry.modId === modId)) {
+                  if (entry.candidate.id === candidate.id && (!entry.modId || entry.modId === normModId)) {
                     updatedImports = true;
                     return {
                       ...entry,
@@ -5038,20 +7070,59 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             }
           }
         } catch {
-          // fall through to failure toast
+          // fall through to failure auto-skip
         }
       }
       if (get().playbackEpoch !== myEpoch) return false;
       set({ playing: false });
-      get().pushToast(
-        `Mod 音源播放失败：请确认扩展 Mod 与本地桥接已就绪，或稍后重试（${firstErr instanceof Error ? firstErr.message : String(firstErr)}）`,
-        'warn'
+      scheduleUnplayableAutoSkip(
+        syntheticTrack,
+        `Mod 音源《${syntheticTrack.title}》播放失败或暂无可用音源（${firstErr instanceof Error ? firstErr.message : String(firstErr)}）`,
+        myEpoch
       );
       return false;
     }
   },
 
   playModTrackCandidate: async (modId, candidate, opts = {}) => {
+    cancelPendingAutoSkip(!opts.isAutoSkip);
+    const normModId = (modId || 'external').trim() || 'external';
+    const st = get();
+
+    let resolvedQueueItemId: string | null = opts.queueItemId ?? null;
+    if (!opts.preserveUnifiedQueue && !opts.preserveModQueue) {
+      // Rule 3: Searching & playing from a Mod audio source stays strictly inside that Mod's playlist!
+      const built = buildModScopedQueueItems(
+        normModId,
+        candidate,
+        st.modImportedTracks,
+        st.meloMods
+      );
+      playHistoryStack = [];
+      clearPendingBackendCurrentQueueItem();
+      resolvedQueueItemId = built.startQueueItemId;
+      set({
+        queueEpoch: st.queueEpoch + 1,
+        queueItems: built.items,
+        playNextQueueIds: {},
+        pinnedNextQueueIds: [],
+        currentQueueItemId: built.startQueueItemId,
+        playbackSource: {
+          kind: 'mod_source',
+          modId: normModId,
+          ephemeralLeadingSlotId: built.ephemeralLeadingSlotId,
+        },
+        plannedNextTarget: null,
+        modPlaybackQueue: built.modEntries,
+        modQueueIndex: built.startModIndex,
+        aiProposal: null,
+      });
+    } else if (!resolvedQueueItemId) {
+      const targetTid = `mod:${normModId}:${candidate.id}`;
+      const match = st.queueItems.find((q) => q.trackId === targetTid);
+      resolvedQueueItemId = match?.queueItemId ?? st.currentQueueItemId;
+    }
+
     let streamUrl: string | null =
       candidate.streamUrl &&
       (candidate.streamUrl.startsWith('https://') ||
@@ -5059,47 +7130,136 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
         candidate.streamUrl.startsWith('http://localhost:'))
         ? candidate.streamUrl
         : null;
-    if (!streamUrl && modId && modId !== 'external') {
+    if (!streamUrl && normModId && normModId !== 'external') {
       try {
-        streamUrl = await getModRuntime().resolveSourceStream(modId, candidate.id, candidate);
+        streamUrl = await getModRuntime().resolveSourceStream(normModId, candidate.id, candidate);
       } catch {
         streamUrl = null;
       }
     }
     if (!streamUrl) {
-      get().pushToast(`未能解析《${candidate.title}》的可播放音频直链`, 'warn');
+      const latestSt = get();
+      const failedTrack = buildSyntheticModTrackFromCandidate(
+        normModId,
+        candidate,
+        latestSt.modImportedTracks,
+        latestSt.meloMods,
+        null
+      );
+      cancelPendingVocalAlignment();
+      audioEngine?.pause(true);
+      const failEpoch = audioEngine
+        ? audioEngine.beginTrackSwitch(
+            Math.max(latestSt.playbackEpoch, audioEngine.getPlaybackEpoch()) + 1,
+            0,
+            failedTrack.durationMs / 1000,
+            false
+          )
+        : latestSt.playbackEpoch + 1;
+      set({
+        playbackEpoch: failEpoch,
+        currentQueueItemId: resolvedQueueItemId,
+        currentTrack: failedTrack,
+        playing: false,
+        lyrics: null,
+        activeLyricIndex: -1,
+        positionSec: 0,
+        durationSec: failedTrack.durationMs / 1000,
+      });
+      recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+      scheduleUnplayableAutoSkip(
+        failedTrack,
+        `未能解析《${candidate.title}》的可播放音频直链`,
+        failEpoch
+      );
       return false;
     }
     return get().playExternalModStream({
-      modId,
+      modId: normModId,
       candidate,
       streamUrl,
       goToStage: opts.goToStage ?? false,
-      preserveModQueue: opts.preserveModQueue ?? false,
+      preserveModQueue: true,
+      preserveUnifiedQueue: true,
+      queueItemId: resolvedQueueItemId,
       startPositionSec: opts.startPositionSec ?? 0,
+      isAutoSkip: opts.isAutoSkip ?? false,
     });
   },
 
   playModQueue: async (modId, candidates, startIndex = 0) => {
+    cancelPendingAutoSkip(true);
+    const normModId = (modId || 'external').trim() || 'external';
     const clean = (candidates || []).filter((c) => Boolean(c && c.id && c.title)).slice(0, 100);
     if (clean.length === 0) return false;
     const idx = Math.max(0, Math.min(clean.length - 1, Math.floor(startIndex)));
-    set({
-      modPlaybackQueue: clean.map((c) => ({ modId, candidate: c })),
-      modQueueIndex: idx,
+    const st = get();
+    const nowIso = new Date().toISOString();
+    const items: QueueItem[] = clean.map((cand, pos) => {
+      const tr = buildSyntheticModTrackFromCandidate(normModId, cand, st.modImportedTracks, st.meloMods);
+      return {
+        queueItemId: nextModQueueSlotId(tr.trackId),
+        trackId: tr.trackId,
+        position: pos,
+        origin: 'manual',
+        aiProposalId: null,
+        track: tr,
+      };
     });
-    return get().playModTrackCandidate(modId, clean[idx], { preserveModQueue: true });
+    playHistoryStack = [];
+    clearPendingBackendCurrentQueueItem();
+    set({
+      queueEpoch: st.queueEpoch + 1,
+      queueItems: items,
+      playNextQueueIds: {},
+      pinnedNextQueueIds: [],
+      currentQueueItemId: items[idx].queueItemId,
+      playbackSource: { kind: 'mod_source', modId: normModId },
+      plannedNextTarget: null,
+      modPlaybackQueue: clean.map((c) => ({ modId: normModId, candidate: c })),
+      modQueueIndex: idx,
+      aiProposal: null,
+    });
+    return get().playModTrackCandidate(normModId, clean[idx], {
+      preserveModQueue: true,
+      preserveUnifiedQueue: true,
+      queueItemId: items[idx].queueItemId,
+    });
   },
 
   enqueueModTrack: (modId, candidate) => {
     if (!candidate?.id || !candidate?.title) return;
+    const normModId = (modId || 'external').trim() || 'external';
+    const st = get();
+    const tr = buildSyntheticModTrackFromCandidate(normModId, candidate, st.modImportedTracks, st.meloMods);
+    const slotId = nextModQueueSlotId(tr.trackId);
+    const newSlot: QueueItem = {
+      queueItemId: slotId,
+      trackId: tr.trackId,
+      position: 0,
+      origin: 'manual',
+      aiProposalId: null,
+      track: tr,
+    };
     set((s) => {
-      const next = [...s.modPlaybackQueue];
-      const insertAt = s.modQueueIndex >= 0 ? Math.min(next.length, s.modQueueIndex + 1) : next.length;
-      next.splice(insertAt, 0, { modId, candidate });
-      return { modPlaybackQueue: next.slice(0, 100) };
+      const nextModQ = [...s.modPlaybackQueue];
+      const modInsertAt = s.modQueueIndex >= 0 ? Math.min(nextModQ.length, s.modQueueIndex + 1) : nextModQ.length;
+      nextModQ.splice(modInsertAt, 0, { modId: normModId, candidate });
+
+      const curIdx = resolveCurrentQueueIndex(s.queueItems, s.currentQueueItemId, s.currentTrack);
+      const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
+      const copy = [...s.queueItems];
+      copy.splice(Math.min(copy.length, insertAt), 0, newSlot);
+      const nextMap = { ...s.playNextQueueIds, [tr.trackId]: slotId };
+      return {
+        queueEpoch: s.queueEpoch + 1,
+        queueItems: copy.map((q, idx) => ({ ...q, position: idx })),
+        playNextQueueIds: nextMap,
+        modPlaybackQueue: nextModQ.slice(0, 100),
+      };
     });
-    get().pushToast(`已将《${candidate.title}》加入 Mod 下一首播放`, 'success');
+    recomputePlannedNext({ forceReplan: true, triggerPreload: true });
+    get().pushToast(`已将《${candidate.title}》添加到下一首播放`, 'success');
   },
 
   importExternalModTracks: async (playlistName, tracks, modId) => {
@@ -5178,24 +7338,55 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       );
       savePersistedModImportedTracks(next);
       const merged = mergeWithModLibrary(s.tracks, s.playlists, next, s.meloMods);
+      const survivingModIds = new Set(merged.tracks.filter((t) => t.source === 'mod').map((t) => t.trackId));
+      const prunedQueue = s.queueItems
+        .filter((q) => !q.trackId.startsWith('mod:') || survivingModIds.has(q.trackId))
+        .map((q, idx) => ({ ...q, position: idx }));
+      const queueChanged = prunedQueue.length !== s.queueItems.length;
       return {
         modImportedTracks: next,
         tracks: merged.tracks,
         playlists: merged.playlists,
+        ...(queueChanged
+          ? {
+              queueEpoch: s.queueEpoch + 1,
+              queueItems: prunedQueue,
+              currentQueueItemId:
+                s.currentQueueItemId && prunedQueue.some((q) => q.queueItemId === s.currentQueueItemId)
+                  ? s.currentQueueItemId
+                  : null,
+            }
+          : {}),
       };
     });
+    recomputePlannedNext({ forceReplan: false, triggerPreload: false });
   },
 
   clearExternalModTracks: () => {
     savePersistedModImportedTracks([]);
     set((s) => {
       const merged = mergeWithModLibrary(s.tracks, s.playlists, [], s.meloMods);
+      const prunedQueue = s.queueItems
+        .filter((q) => !q.trackId.startsWith('mod:'))
+        .map((q, idx) => ({ ...q, position: idx }));
+      const queueChanged = prunedQueue.length !== s.queueItems.length;
       return {
         modImportedTracks: [],
         tracks: merged.tracks,
         playlists: merged.playlists,
+        ...(queueChanged
+          ? {
+              queueEpoch: s.queueEpoch + 1,
+              queueItems: prunedQueue,
+              currentQueueItemId:
+                s.currentQueueItemId && prunedQueue.some((q) => q.queueItemId === s.currentQueueItemId)
+                  ? s.currentQueueItemId
+                  : null,
+            }
+          : {}),
       };
     });
+    recomputePlannedNext({ forceReplan: false, triggerPreload: false });
   },
 
   runProviderDiagnostics: async () => {
@@ -5377,7 +7568,17 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
   closeVipTrialPrompt: () => {
     // Cancel any in-flight pre-flight request for the dismissed non-VIP track so it never hijacks current playback!
     pendingPlayRequestSeq += 1;
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay();
     set({ vipTrialPrompt: null, resolvingTrack: null });
+  },
+
+  suspendVipAlternativeAutoPlayTimer: () => {
+    suspendPendingVipAutoPlayTimer();
+  },
+
+  cancelVipAlternativeAutoPlay: (reason = 'user_button') => {
+    cancelPendingVipAutoPlay(reason);
   },
 
   triggerVipTrialAlternativePrompt: async (
@@ -5385,34 +7586,146 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     queueItemId,
     reason,
     trialUrl = null,
-    pendingListPlay = null
+    pendingListPlay = null,
+    options
   ) => {
     const st = get();
-    if (!hasActiveMeloModCapability(st.meloMods, st.meloModSafeMode, 'vip_cross_source_fallback')) {
+    const initialVipCfg = resolveVipCrossSourceModConfig(st.meloMods, st.meloModSafeMode);
+    if (!initialVipCfg.active) {
       st.pushToast(reason || `当前账号暂无《${track.title}》的完整会员播放权限`, 'warn');
       return;
     }
+    // Never leave a premature auto-skip countdown running while Mod alternative search is in flight!
+    cancelPendingAutoSkip(false);
+    cancelPendingVipAutoPlay();
+    const myPromptSeq = ++vipPromptSeq;
     const providerLabel = PROVIDER_DISPLAY_LABEL[track.source] || track.source;
+    const triggerKind: 'vip_trial' | 'unplayable' =
+      options?.triggerKind ??
+      (trialUrl || /会员|VIP|试听/i.test(reason || '') ? 'vip_trial' : 'unplayable');
+    const resolvedReason =
+      reason ||
+      (triggerKind === 'unplayable'
+        ? `《${track.title}》暂无版权或无可用音源，正在跨源检索替代曲目。`
+        : `当前登录的 ${providerLabel} 账号非会员，本曲《${track.title}》仅支持试听片段。`);
     set({
       vipTrialPrompt: {
         open: true,
+        promptSeq: myPromptSeq,
+        triggerKind,
         track,
         queueItemId,
         sourceProviderName: providerLabel,
-        reason:
-          reason ||
-          `当前登录的 ${providerLabel} 账号非会员，本曲《${track.title}》仅支持试听片段。`,
+        reason: resolvedReason,
         trialUrl: trialUrl ?? null,
         loading: true,
         searchedSources: [],
         candidates: [],
+        autoPlay: null,
+        autoPlayCancelledReason: null,
+        autoSkipCancelledReason: null,
         pendingListPlay,
       },
     });
+
+    const maybeScheduleNoMatchSkip = (latestState: PlayerStoreState) => {
+      const promptNow = latestState.vipTrialPrompt;
+      if (
+        !promptNow ||
+        !promptNow.open ||
+        promptNow.promptSeq !== myPromptSeq ||
+        promptNow.track.trackId !== track.trackId
+      ) {
+        return;
+      }
+      const cfgNow = resolveVipCrossSourceModConfig(
+        latestState.meloMods,
+        latestState.meloModSafeMode
+      );
+      if (!cfgNow.active || !cfgNow.autoSkipOnNoMatch) {
+        return;
+      }
+      const noMatchReason = `未找到相似度 ≥${cfgNow.autoPlayMinSimilarity}% 的可播替代曲目`;
+      scheduleUnplayableAutoSkip(track, noMatchReason, options?.expectedEpoch, {
+        delayMsOverride: cfgNow.autoSkipDelaySec * 1000,
+        source: 'mod_no_match',
+        minSimilarity: cfgNow.autoPlayMinSimilarity,
+        anchorPromptSeq: myPromptSeq,
+        anchorQueueItemId: promptNow.queueItemId || null,
+        pendingListPlay: promptNow.pendingListPlay ?? null,
+        silentToast: true,
+      });
+    };
+
     try {
       const res = await window.meloharbor.providerFindPlayableAlternatives(track.trackId);
+      const latestBeforeSet = get();
+      if (
+        !latestBeforeSet.vipTrialPrompt ||
+        !latestBeforeSet.vipTrialPrompt.open ||
+        latestBeforeSet.vipTrialPrompt.promptSeq !== myPromptSeq ||
+        latestBeforeSet.vipTrialPrompt.track.trackId !== track.trackId
+      ) {
+        return;
+      }
+
+      const latestVipCfg = resolveVipCrossSourceModConfig(
+        latestBeforeSet.meloMods,
+        latestBeforeSet.meloModSafeMode
+      );
+      const autoPlayCandidate =
+        latestVipCfg.active && latestVipCfg.autoPlayHighSimilarity
+          ? selectAutoPlayAlternativeCandidate(res.candidates, {
+              minSimilarity: latestVipCfg.autoPlayMinSimilarity,
+              preferLocalLossless: latestVipCfg.preferLocalLossless,
+            })
+          : null;
+
+      let autoPlayPayload: NonNullable<PlayerStoreState['vipTrialPrompt']>['autoPlay'] = null;
+      if (autoPlayCandidate) {
+        // High-similarity (>=95%) full playable match found: supersede unattended auto-skip
+        // so we play THIS song's best matching alternative after 5s of no operation instead of skipping!
+        cancelPendingAutoSkip(false);
+        cancelPendingVipAutoPlay();
+        const delayMs = latestVipCfg.autoPlayDelaySec * 1000;
+        const myAutoPlayToken = ++vipAutoPlayToken;
+        autoPlayPayload = {
+          candidate: autoPlayCandidate,
+          expiresAtMs: Date.now() + delayMs,
+          delayMs,
+          minSimilarity: latestVipCfg.autoPlayMinSimilarity,
+        };
+        vipAutoPlayTimer = setTimeout(() => {
+          vipAutoPlayTimer = null;
+          if (vipAutoPlayToken !== myAutoPlayToken) return;
+          const latest = get();
+          const promptNow = latest.vipTrialPrompt;
+          if (
+            !promptNow ||
+            !promptNow.open ||
+            promptNow.promptSeq !== myPromptSeq ||
+            promptNow.track.trackId !== track.trackId ||
+            promptNow.autoPlay?.candidate.track.trackId !== autoPlayCandidate.track.trackId
+          ) {
+            return;
+          }
+          const cfgNow = resolveVipCrossSourceModConfig(latest.meloMods, latest.meloModSafeMode);
+          if (!cfgNow.active || !cfgNow.autoPlayHighSimilarity) {
+            cancelPendingVipAutoPlay();
+            return;
+          }
+          void latest.playAlternativeTrack(autoPlayCandidate, { triggeredByAutoPlay: true });
+        }, delayMs);
+      }
+
       set((s) => {
-        if (!s.vipTrialPrompt || s.vipTrialPrompt.track.trackId !== track.trackId) return s;
+        if (
+          !s.vipTrialPrompt ||
+          s.vipTrialPrompt.promptSeq !== myPromptSeq ||
+          s.vipTrialPrompt.track.trackId !== track.trackId
+        ) {
+          return s;
+        }
         return {
           vipTrialPrompt: {
             ...s.vipTrialPrompt,
@@ -5420,37 +7733,60 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
             loading: false,
             searchedSources: res.searchedSources,
             candidates: res.candidates,
+            autoPlay: autoPlayPayload,
+            autoPlayCancelledReason: null,
+            autoSkipCancelledReason: null,
           },
         };
       });
+
+      // No >=95% match found -> wait autoSkipDelaySec (default 5s) idle then auto-play next track!
+      if (!autoPlayCandidate) {
+        maybeScheduleNoMatchSkip(get());
+      }
     } catch {
       set((s) => {
-        if (!s.vipTrialPrompt || s.vipTrialPrompt.track.trackId !== track.trackId) return s;
+        if (
+          !s.vipTrialPrompt ||
+          s.vipTrialPrompt.promptSeq !== myPromptSeq ||
+          s.vipTrialPrompt.track.trackId !== track.trackId
+        ) {
+          return s;
+        }
         return {
           vipTrialPrompt: {
             ...s.vipTrialPrompt,
             loading: false,
+            autoPlay: null,
+            autoSkipCancelledReason: null,
           },
         };
       });
+      maybeScheduleNoMatchSkip(get());
     }
   },
 
   continuePlayingTrialPreview: async () => {
     const prompt = get().vipTrialPrompt;
     if (!prompt) return;
-    pendingPlayRequestSeq += 1;
+    const myReqSeq = ++pendingPlayRequestSeq;
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay();
     set({ vipTrialPrompt: null, resolvingTrack: null });
     if (prompt.pendingListPlay) {
-      const { trackIds, startTrackId, origin, goToStage } = prompt.pendingListPlay;
+      const { trackIds, startTrackId, origin, goToStage, playbackSource } = prompt.pendingListPlay;
       const nativeTrackIds = trackIds.filter((id) => !id.startsWith('mod:'));
       if (nativeTrackIds.length === 0) return;
       const snap = await window.meloharbor.queueSetTracks(nativeTrackIds, startTrackId, origin);
+      if (pendingPlayRequestSeq !== myReqSeq) return;
       set({
         queueEpoch: snap.queueEpoch,
         queueItems: snap.items,
         playNextQueueIds: {},
+        pinnedNextQueueIds: [],
         currentQueueItemId: snap.currentQueueItemId,
+        playbackSource: playbackSource ?? { kind: 'unified' },
+        plannedNextTarget: null,
         aiProposal: null,
       });
       const targetItem =
@@ -5468,34 +7804,106 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
     }
   },
 
-  playAlternativeTrack: async (candidate) => {
-    pendingPlayRequestSeq += 1;
+  playAlternativeTrack: async (candidate, options) => {
+    const myReqSeq = ++pendingPlayRequestSeq;
+    const promptSnap = get().vipTrialPrompt;
+    activeAlternativeTrackId = candidate.track.trackId;
+    cancelPendingAutoSkip(true);
+    cancelPendingVipAutoPlay();
     set({ vipTrialPrompt: null, resolvingTrack: null });
     await get().refreshLibrary();
+    if (pendingPlayRequestSeq !== myReqSeq) return;
     const st = get();
-    if (st.queueItems.length > 0) {
-      // Preserve the user's existing playlist queue: insert the verified alternative right after current item & play it!
-      const prevIds = new Set(st.queueItems.map((q) => q.queueItemId));
+    const isAutoAdvance = Boolean(options?.triggeredByAutoPlay);
+    let started = true;
+
+    if (promptSnap?.pendingListPlay && promptSnap.pendingListPlay.trackIds.length > 0) {
+      const { trackIds, startTrackId, origin, goToStage, playbackSource, trackHints } = promptSnap.pendingListPlay;
+      const altId = candidate.track.trackId;
+      const nextList = trackIds.map((id) => (id === startTrackId ? altId : id));
+      if (!nextList.includes(altId)) nextList.unshift(altId);
+      const mergedHints = trackHints && trackHints.length > 0 ? [candidate.track, ...trackHints] : [candidate.track];
+      await get().playTrackFromList(nextList, altId, origin, goToStage, mergedHints, {
+        playbackSource,
+        isAutoAdvance,
+        skipUnplayableTakeover: true,
+      });
+      started = get().currentTrack?.trackId === altId;
+    } else if (st.queueItems.length > 0) {
+      // Preserve the user's existing playlist queue (including any interleaved Mod tracks!):
+      // anchor the backend cursor to the failed track's queue slot BEFORE inserting 'next',
+      // so the alternative plays right AFTER the failed slot (never re-triggering the broken song next!).
+      const anchorQueueItemId =
+        (promptSnap?.queueItemId &&
+        st.queueItems.some((q) => q.queueItemId === promptSnap.queueItemId)
+          ? promptSnap.queueItemId
+          : st.currentQueueItemId) ?? null;
+      if (anchorQueueItemId && !anchorQueueItemId.startsWith('modq_')) {
+        await window.meloharbor.queueSetCurrent(anchorQueueItemId).catch(() => {});
+        if (pendingPlayRequestSeq !== myReqSeq) return;
+      }
+      const prevIds = new Set(get().queueItems.map((q) => q.queueItemId));
       const snap = await window.meloharbor.queueEnqueue([candidate.track.trackId], 'next', 'manual');
+      if (pendingPlayRequestSeq !== myReqSeq) return;
       const inserted =
         snap.items.find((q) => !prevIds.has(q.queueItemId) && q.trackId === candidate.track.trackId) ??
         snap.items.find((q) => q.trackId === candidate.track.trackId);
-      set({
-        queueEpoch: snap.queueEpoch,
-        queueItems: snap.items,
-        currentQueueItemId: snap.currentQueueItemId,
-        aiProposal: null,
-      });
-      if (inserted) {
-        await get().playQueueItem(inserted.queueItemId, true, 0);
+      const latestQueue = get().queueItems;
+      const hasModInQueue = latestQueue.some((q) => q.trackId.startsWith('mod:'));
+      if (hasModInQueue && inserted) {
+        suppressedBackendQueueEpoch = snap.queueEpoch;
+        const curIdx = latestQueue.findIndex((q) => q.queueItemId === anchorQueueItemId);
+        const insertAt = curIdx >= 0 ? curIdx + 1 : 0;
+        const merged = [
+          ...latestQueue.slice(0, insertAt),
+          { ...inserted, track: inserted.track ?? candidate.track },
+          ...latestQueue.slice(insertAt),
+        ].map((item, idx) => ({ ...item, position: idx }));
+        set({
+          queueEpoch: snap.queueEpoch,
+          queueItems: merged,
+          aiProposal: null,
+        });
       } else {
-        await get().playTrackFromList([candidate.track.trackId], candidate.track.trackId, 'manual', false);
+        set({
+          queueEpoch: snap.queueEpoch,
+          queueItems: snap.items,
+          currentQueueItemId: snap.currentQueueItemId,
+          aiProposal: null,
+        });
+      }
+      if (inserted) {
+        started = await get().playQueueItem(inserted.queueItemId, true, 0, {
+          isAutoAdvance,
+          skipUnplayableTakeover: true,
+        });
+      } else {
+        await get().playTrackFromList(
+          [candidate.track.trackId],
+          candidate.track.trackId,
+          'manual',
+          false,
+          [candidate.track],
+          { isAutoAdvance, skipUnplayableTakeover: true }
+        );
+        started = get().currentTrack?.trackId === candidate.track.trackId;
       }
     } else {
-      await get().playTrackFromList([candidate.track.trackId], candidate.track.trackId, 'manual', false);
+      await get().playTrackFromList(
+        [candidate.track.trackId],
+        candidate.track.trackId,
+        'manual',
+        false,
+        [candidate.track],
+        { isAutoAdvance, skipUnplayableTakeover: true }
+      );
+      started = get().currentTrack?.trackId === candidate.track.trackId;
     }
+    if (!started) return;
     get().pushToast(
-      `已一键切换播放：${candidate.track.title}（${candidate.providerName} · ${candidate.badgeText}）`,
+      options?.triggeredByAutoPlay
+        ? `已自动切换至最高匹配版本（${candidate.matchScore}%）：${candidate.track.title}（${candidate.providerName} · ${candidate.badgeText}）`
+        : `已一键切换播放：${candidate.track.title}（${candidate.providerName} · ${candidate.badgeText}）`,
       'success'
     );
   },
@@ -5533,4 +7941,5 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => ({
       res.restored > 0 ? 'success' : 'info'
     );
   },
-}));
+  };
+});

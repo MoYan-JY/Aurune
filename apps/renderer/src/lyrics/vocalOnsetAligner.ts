@@ -383,7 +383,9 @@ export function alignLyricsToVocalEnvelope(
   if (totalFrames < 6) return lyrics;
 
   const offsetMs = Number.isFinite(lyrics.offsetMs) ? lyrics.offsetMs : 0;
-  const globalShiftMs = estimateGlobalLrcOffsetCorrectionMs(lyrics.lines, offsetMs, envelope);
+  // Bound systematic shift safely so aligned words never drift outside unmodified line.startMs / endMs windows
+  const rawGlobalShiftMs = estimateGlobalLrcOffsetCorrectionMs(lyrics.lines, offsetMs, envelope);
+  const globalShiftMs = Math.max(-350, Math.min(350, rawGlobalShiftMs));
 
   let eligibleLines = 0;
   let alignedCount = 0;
@@ -645,8 +647,18 @@ export function alignLyricsToVocalEnvelope(
         }
       }
 
-      const startLyricMs = Math.round(startF * hopMs - offsetMs);
-      const endLyricMs = Math.max(startLyricMs + 40, Math.round(endF * hopMs - offsetMs));
+      const minAllowedStartMs = Math.max(0, rawStartMs - 120);
+      const prevWordEnd = words.length > 0 ? words[words.length - 1].endMs : minAllowedStartMs;
+      const rawStartLyricMs = Math.round(startF * hopMs - offsetMs);
+      const startLyricMs = Math.max(
+        i === 0 ? minAllowedStartMs : prevWordEnd,
+        Math.min(Math.max(minAllowedStartMs, boundedEndMs - 40), rawStartLyricMs)
+      );
+      const rawEndLyricMs = Math.round(endF * hopMs - offsetMs);
+      const endLyricMs = Math.min(
+        Math.max(startLyricMs + 40, boundedEndMs),
+        Math.max(startLyricMs + 40, rawEndLyricMs)
+      );
       words.push({
         startMs: Math.max(0, startLyricMs),
         endMs: endLyricMs,
@@ -899,7 +911,7 @@ export class LiveBypassVocalAligner {
               onset: this.onset.subarray(0, this.maxFrameWritten + 1),
               durationMs: (this.maxFrameWritten + 1) * this.hopMs,
             };
-            const singleDoc: ParsedLyrics = { format: 'lrc', offsetMs: 0, lines: [line] };
+            const singleDoc: ParsedLyrics = { format: 'lrc', offsetMs: this.lyrics.offsetMs ?? 0, lines: [line] };
             const res = alignLyricsToVocalEnvelope(singleDoc, env);
             const words = res.lines[0]?.words;
             if (words && words.length >= 2) {

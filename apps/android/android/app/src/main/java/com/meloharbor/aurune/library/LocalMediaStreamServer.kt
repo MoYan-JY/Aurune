@@ -216,6 +216,7 @@ class LocalMediaStreamServer(private val context: Context) {
             writeError(out, 404, "Cannot Open Media")
             return
         }
+        try {
         val totalSize = if (afd != null && afd.length > 0) afd.length else entry.sizeBytes
         val useAfdStream = afd != null
 
@@ -336,6 +337,9 @@ class LocalMediaStreamServer(private val context: Context) {
                 if (contentLength >= 0) remaining -= read
             }
             out.flush()
+        }
+        } finally {
+            runCatching { afd?.close() }
         }
     }
 

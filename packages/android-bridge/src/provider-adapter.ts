@@ -146,6 +146,16 @@ export class AndroidProviderLibraryStore implements ProviderLibraryStore {
     return this.db.getTrackByIdSync(trackId);
   }
 
+  public hasTrackTombstone(track: {
+    trackId: string;
+    source: Track['source'];
+    nativeId?: string | null;
+    filePath?: string | null;
+    contentFingerprint?: string | null;
+  }): boolean {
+    return this.db.hasTrackTombstoneSync(track);
+  }
+
   public listTracks(filter?: { search?: string }): { tracks: Track[]; total: number } {
     let list = this.db.getAllTracksSync();
     if (filter?.search?.trim()) {

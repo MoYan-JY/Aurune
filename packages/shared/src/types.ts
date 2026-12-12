@@ -1490,6 +1490,8 @@ export interface VideoExportRequest {
   selectedLineIndices?: number[];
   lyricOffsetMs?: number;
   themeAccent?: string;
+  lyricFontFamily?: LyricFontFamily;
+  customFonts?: CustomLyricFont[];
   outputPath?: string;
 }
 
@@ -1778,6 +1780,32 @@ export interface PlayableAlternativesResult {
   sourceProviderName: string;
   searchedSources: string[];
   candidates: PlayableAlternativeCandidate[];
+}
+
+export type DailyRecommendationReasonKind =
+  | 'provider_daily'
+  | 'artist_discovery'
+  | 'rediscover'
+  | 'favorite_echo'
+  | 'time_mood';
+
+export interface DailyRecommendationItem {
+  track: Track;
+  reasonText: string;
+  reasonKind: DailyRecommendationReasonKind;
+  /** True when discovered online and not yet part of the user's 「全部歌曲」 library */
+  isDiscovery: boolean;
+  sourceTag: string;
+}
+
+export interface DailyRecommendationsResult {
+  dateKey: string;
+  seed: number;
+  greetingTitle: string;
+  subtitle: string;
+  sourcesUsed: string[];
+  items: DailyRecommendationItem[];
+  generatedAt: string;
 }
 
 export interface AiIntent {

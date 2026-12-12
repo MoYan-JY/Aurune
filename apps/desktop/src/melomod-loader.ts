@@ -1311,6 +1311,7 @@ export class MeloModManager {
     const nextMods = reg.mods.map((m) => {
       if (m.id !== modId) return m;
       const pwKeys = getPasswordFieldKeys(m.manifest);
+      const schemaByKey = new Map((m.manifest.settingsSchema ?? []).map((f) => [f.key, f]));
       const mergedConfig: Record<string, string | number | boolean> = {
         ...(m.manifest.config ?? {}),
       };
@@ -1335,8 +1336,16 @@ export class MeloModManager {
           mergedConfig[k] = '';
           continue;
         }
-        if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) {
+        const field = schemaByKey.get(k);
+        if (typeof v === 'boolean') {
           mergedConfig[k] = v;
+        } else if (typeof v === 'number' && Number.isFinite(v)) {
+          let clamped = v;
+          if (field?.type === 'number') {
+            if (typeof field.min === 'number' && Number.isFinite(field.min)) clamped = Math.max(field.min, clamped);
+            if (typeof field.max === 'number' && Number.isFinite(field.max)) clamped = Math.min(field.max, clamped);
+          }
+          mergedConfig[k] = clamped;
         } else if (typeof v === 'string') {
           mergedConfig[k] = v.slice(0, MAX_MOD_CONFIG_STRING_LEN);
         }

@@ -156,8 +156,9 @@ interface CachedGlyphStrokes {
 const glyphStrokeCache = new Map<string, CachedGlyphStrokes>();
 let strokeScratchCanvas: HTMLCanvasElement | null = null;
 
-function getGlyphStrokePolylines(ch: string): CachedGlyphStrokes {
-  const existing = glyphStrokeCache.get(ch);
+function getGlyphStrokePolylines(ch: string, fontCss: string, fontKey: string): CachedGlyphStrokes {
+  const cacheKey = `${fontKey}:${ch}`;
+  const existing = glyphStrokeCache.get(cacheKey);
   if (existing) return existing;
 
   const S = 56;
@@ -172,7 +173,7 @@ function getGlyphStrokePolylines(ch: string): CachedGlyphStrokes {
   if (!ctx) return empty;
 
   ctx.clearRect(0, 0, S, S);
-  ctx.font = `400 ${Math.round(S * 0.78)}px "Noto Sans SC", "Microsoft YaHei", sans-serif`;
+  ctx.font = `400 ${Math.round(S * 0.78)}px ${fontCss || '"Noto Sans SC", "Microsoft YaHei", sans-serif'}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffffff';
@@ -277,7 +278,7 @@ function getGlyphStrokePolylines(ch: string): CachedGlyphStrokes {
     const firstKey = glyphStrokeCache.keys().next().value;
     if (firstKey) glyphStrokeCache.delete(firstKey);
   }
-  glyphStrokeCache.set(ch, result);
+  glyphStrokeCache.set(cacheKey, result);
   return result;
 }
 
@@ -625,7 +626,7 @@ export const OscilloscopeVectorLayer: React.FC<LyricLayerProps> = (props) => {
 
           // Use ordered stroke skeleton ONLY to drive the authentic beam-tip position (zero ugly zigzag rendering!)
           if (cell.isActive) {
-            const glyph = getGlyphStrokePolylines(cell.ch);
+            const glyph = getGlyphStrokePolylines(cell.ch, sampled.fontCss, sampled.fontKey);
             if (glyph.strokes.length > 0 && glyph.totalLength > 0) {
               const targetLen = glyph.totalLength * cell.progress;
               let accLen = 0;

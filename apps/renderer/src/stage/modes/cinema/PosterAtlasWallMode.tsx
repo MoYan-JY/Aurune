@@ -210,12 +210,12 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
               : 'rgba(238, 240, 245, 0.14)';
             ctx.fillText(node.text, 0, 0);
           } else if (isActiveLine) {
-            // Energetic character-by-character spring pop ("一个字一个字地往外蹦") synced to activeCharFloat!
-            const chars = Array.from(node.text);
+            // Energetic character-by-character spring pop locked 1:1 to CanonicalCharTimeline `charStates`!
+            const charStates = lyricState.charStates;
+            const chars = charStates.length > 0 ? charStates.map((cs) => cs.char) : Array.from(node.text);
             const activeFloat = lyricState.activeCharFloat;
-            const caretIdx = Math.min(chars.length - 1, Math.max(0, Math.floor(activeFloat)));
             let cx = node.worldX;
-            const totalW = ctx.measureText(node.text).width;
+            const totalW = ctx.measureText(chars.join('')).width;
 
             // Kinetic accent underline ribbon sweeping beneath the active lyric
             const sweepRatio = clamp01(activeFloat / Math.max(1, chars.length));
@@ -229,16 +229,16 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
             for (let c = 0; c < chars.length; c++) {
               const ch = chars[c];
               const cw = ctx.measureText(ch).width;
-              const charElapsed = activeFloat - c;
-              const isSung = charElapsed >= 0;
-              const isCaret = c === caretIdx;
+              const cs = charStates[c];
+              const isSung = Boolean(cs && (cs.isSung || cs.progress01 > 0.005));
+              const isCaret = Boolean(cs?.isActive);
 
               // Spring-overshoot bounce right as each individual character triggers!
               let popScale = 1.0;
               let popOffsetY = 0;
               let popTiltRad = 0;
-              if (isSung) {
-                const age = Math.min(1.8, Math.max(0, charElapsed));
+              if (isSung && cs) {
+                const age = Math.min(1.8, Math.max(0, (lyricState.effectiveMs - cs.startMs) / 260));
                 // Fast elastic impact: shoots up to 1.24x and hops upward -10px, then settles crisply to 1.0
                 const springWave = Math.exp(-age * 4.2) * Math.sin(age * 11.5);
                 const impactKick = Math.exp(-age * 6.5);

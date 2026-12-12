@@ -9,6 +9,7 @@ import {
   Headphones,
   Heart,
   ListMusic,
+  ListOrdered,
   Pause,
   Play,
   Puzzle,
@@ -70,9 +71,9 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const setImmersivePopoverOpen = usePlayerStore((s) => s.setImmersivePopoverOpen);
   const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
+  const pushToast = usePlayerStore((s) => s.pushToast);
   const toggleLyricTranslation = usePlayerStore((s) => s.toggleLyricTranslation);
   const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
-  const pushToast = usePlayerStore((s) => s.pushToast);
   const navigate = usePlayerStore((s) => s.navigate);
   const modSnapshot = useModRuntimeSnapshot();
   const [modToolsOpen, setModToolsOpen] = useState(false);
@@ -97,6 +98,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
     const idx = MODE_ORDER.indexOf(audio.playMode);
     const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
     void updateAudioSettings({ playMode: next });
+    pushToast(`播放模式：${MODE_LABEL[next]}`, 'info');
   };
 
   const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
@@ -227,7 +229,8 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               <button
                 type="button"
                 data-testid="player-bar-speed-reset"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   void updateAudioSettings({ playbackRate: 1 });
                 }}
                 title="当前为倍速播放，点击一键恢复 1.00x 原速"
@@ -271,8 +274,10 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 <Repeat1 size={15} color="var(--mh-accent)" />
               ) : audio.playMode === 'shuffle' ? (
                 <Shuffle size={15} color="var(--mh-accent)" />
+              ) : audio.playMode === 'repeat_all' ? (
+                <Repeat size={15} color="var(--mh-accent)" />
               ) : (
-                <Repeat size={15} color={audio.playMode === 'repeat_all' ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)'} />
+                <ListOrdered size={15} color="rgba(235,228,214,0.78)" />
               )}
             </button>
             <button
@@ -429,12 +434,9 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               disabled={!currentTrack}
               onClick={() => {
                 if (!currentTrack) return;
-                const willLike = !currentTrack.isFavorite;
-                void toggleFavorite(currentTrack.trackId).then(() => {
-                  pushToast(willLike ? '已加入「我喜欢的音乐」' : '已从「我喜欢的音乐」移除', 'success');
-                });
+                void toggleFavorite(currentTrack.trackId, currentTrack);
               }}
-              title={currentTrack?.isFavorite ? '取消喜欢' : '喜欢：加入我喜欢的音乐'}
+              title={currentTrack?.isFavorite ? '取消收藏' : '收藏：加入「我喜欢的」与「全部歌曲」'}
               aria-label={currentTrack?.isFavorite ? '取消喜欢' : '喜欢'}
             >
               <Heart

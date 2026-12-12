@@ -1090,3 +1090,30 @@ export function evaluateTokenStates(
     };
   });
 }
+
+/**
+ * Grapheme-exact lookup of a split clause's starting index inside `charStates[]`.
+ * Avoids UTF-16 `String.prototype.indexOf()` drift on multi-codepoint ZWJ emoji,
+ * surrogate pairs, and combining diacritics.
+ */
+export function findClauseCharOffset(
+  charStates: ReadonlyArray<{ char: string }>,
+  clauseGraphemes: readonly string[],
+  searchFrom = 0
+): number {
+  const n = clauseGraphemes.length;
+  const start = Math.max(0, Math.min(searchFrom, charStates.length));
+  if (n === 0 || charStates.length === 0) return start;
+  const maxStart = charStates.length - n;
+  for (let i = start; i <= maxStart; i++) {
+    let match = true;
+    for (let j = 0; j < n; j++) {
+      if (charStates[i + j]?.char !== clauseGraphemes[j]) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return i;
+  }
+  return start;
+}

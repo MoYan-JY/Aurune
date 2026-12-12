@@ -449,7 +449,7 @@ export const UnderwaterCausticsLayer: React.FC<LyricLayerProps> = (props) => {
         ctx2dFallback.clearRect(0, 0, width, height);
         const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
         ctx2dFallback.fillStyle = hexToRgba(ink.primary, 0.94);
-        ctx2dFallback.font = `400 ${Math.round(Math.min(72, width * 0.06))}px "Noto Sans SC", sans-serif`;
+        ctx2dFallback.font = `400 ${Math.round(Math.min(72, width * 0.06))}px ${sampled.fontCss}`;
         ctx2dFallback.textAlign = 'center';
         ctx2dFallback.textBaseline = 'middle';
         if (p.showLyrics && sampled.activeText) {

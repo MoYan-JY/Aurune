@@ -109,7 +109,7 @@ export async function findCrossSourceCounterpart(
         provider: ctx.failedProviderId,
         url: `local-priority://${directLocal.trackId}`,
         playability: 'playable',
-        reason: `${failedProviderName}${failedReasonShort}，已自动优先切换至本地无损版本 (${directLocal.audioSpec.codec})`,
+        reason: `${failedProviderName}${failedReasonShort}，已自动优先切换至本地无损版本 (${directLocal.audioSpec?.codec || 'LOCAL'})`,
         isTrial: false,
         audioSpec: directLocal.audioSpec,
       };
@@ -127,7 +127,7 @@ export async function findCrossSourceCounterpart(
 
   const localMatches = libraryCandidates
     .filter((c) => c.source === 'local' && c.playability === 'playable' && Boolean(c.filePath))
-    .sort((a, b) => Number(b.audioSpec.lossless) - Number(a.audioSpec.lossless));
+    .sort((a, b) => Number(Boolean(b.audioSpec?.lossless)) - Number(Boolean(a.audioSpec?.lossless)));
 
   if (localMatches.length > 0) {
     const localHit = localMatches[0];
@@ -136,7 +136,7 @@ export async function findCrossSourceCounterpart(
       provider: ctx.failedProviderId,
       url: `local-priority://${localHit.trackId}`,
       playability: 'playable',
-      reason: `${failedProviderName}${failedReasonShort}，已自动优先切换至本地${localHit.audioSpec.lossless ? '无损' : ''}版本 (${localHit.audioSpec.codec})`,
+      reason: `${failedProviderName}${failedReasonShort}，已自动优先切换至本地${localHit.audioSpec?.lossless ? '无损' : ''}版本 (${localHit.audioSpec?.codec || 'LOCAL'})`,
       isTrial: false,
       audioSpec: localHit.audioSpec,
     };
@@ -206,7 +206,7 @@ export async function findCrossSourceCounterpart(
         `counterpart-resolve:${altPid}`
       );
       if (altRes.url && altRes.playability === 'playable' && !altRes.isTrial) {
-        const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec.codec})` : '';
+        const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec?.codec})` : '';
         return {
           ...altRes,
           trackId: ctx.track.trackId,
@@ -264,7 +264,7 @@ export async function findCrossSourceCounterpart(
           `counterpart-stream:${altPid}`
         );
         if (altRes.url && altRes.playability === 'playable' && !altRes.isTrial) {
-          const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec.codec})` : '';
+          const codecSuffix = altRes.audioSpec?.codec ? ` (${altRes.audioSpec?.codec})` : '';
           return {
             ...altRes,
             trackId: ctx.track.trackId,
@@ -319,6 +319,62 @@ function diceSimilarity(a: string, b: string): number {
   return (2 * hits) / (a.length - 1 + (b.length - 1));
 }
 
+function extractTitleEditionFlavors(title: string): string {
+  const s = String(title || '');
+  const tags: string[] = [];
+  if (/\b(?:live|concert|unplugged|tour)\b|现场版?|演唱会|音乐会/i.test(s)) tags.push('live');
+  if (/\b(?:remix|dj|mashup)\b|dj版|dj\s*版|电音版?|蹦迪/i.test(s)) tags.push('remix');
+  if (/\b(?:sped\s*up|slowed|nightcore|0\.\d+x|1\.\d+x)\b|加速版?|降调版?|升调版?|慢速版?|倍速/i.test(s)) {
+    tags.push('speed');
+  }
+  if (/\b(?:instrumental|karaoke|off\s*vocal|inst\.?)\b|纯音乐|伴奏版?|无人声|消音|卡拉ok/i.test(s)) {
+    tags.push('inst');
+  }
+  if (/\b(?:acoustic|stripped)\b|弹唱版?|木吉他|不插电/i.test(s)) tags.push('acoustic');
+  if (/\bcover\b|翻唱版?|原唱\s*[:：]/i.test(s)) tags.push('cover');
+  if (/\bdemo\b|小样|试唱/i.test(s)) tags.push('demo');
+  if (/\b(?:tv\s*size|short\s*ver\.?|radio\s*edit)\b|剪辑版|精简版/i.test(s)) tags.push('short');
+  if (/\b8d\b|8d环绕|3d环绕/i.test(s)) tags.push('spatial8d');
+
+  // Language editions (e.g. 国语版 vs 粤语版 vs 英文版)
+  if (/国语版|普通话版/i.test(s)) tags.push('lang:mandarin');
+  if (/粤语版|广东话版/i.test(s)) tags.push('lang:cantonese');
+  if (/英文版|\benglish\s*ver/i.test(s)) tags.push('lang:english');
+  if (/日文版|日语版|\bjapanese\s*ver/i.test(s)) tags.push('lang:japanese');
+  if (/韩文版|韩语版|\bkorean\s*ver/i.test(s)) tags.push('lang:korean');
+  if (/闽南语版|台语版|方言版/i.test(s)) tags.push('lang:dialect');
+
+  // Vocal / gender / performance editions
+  if (/女生版|女声版/i.test(s)) tags.push('vocal:female');
+  if (/男生版|男声版/i.test(s)) tags.push('vocal:male');
+  if (/合唱版|对唱版/i.test(s)) tags.push('vocal:duet');
+  if (/独唱版/i.test(s)) tags.push('vocal:solo');
+  if (/戏腔版/i.test(s)) tags.push('vocal:opera');
+  if (/童声版/i.test(s)) tags.push('vocal:child');
+  if (/和声版|阿卡贝拉|\bacappella\b/i.test(s)) tags.push('vocal:acappella');
+
+  // Solo-instrument editions
+  if (/钢琴版|\bpiano\s*ver/i.test(s)) tags.push('instr:piano');
+  if (/吉他版|\bguitar\s*ver/i.test(s)) tags.push('instr:guitar');
+  if (/小提琴版|大提琴版|古筝版|唢呐版|二胡版|笛子版|口琴版|八音盒版/i.test(s)) {
+    tags.push('instr:solo');
+  }
+
+  return tags.join('|');
+}
+
+function artistTokensOverlap(sa: string, ca: string): boolean {
+  if (!sa || !ca) return false;
+  if (sa === ca) return true;
+  const shorter = sa.length <= ca.length ? sa : ca;
+  const longer = sa.length <= ca.length ? ca : sa;
+  if (!longer.includes(shorter)) return false;
+  // Guard against 1-letter / 2-letter ASCII false positives (e.g. artist "A" matching "Taylor Swift")
+  const hasCjk = /[\u4e00-\u9fff]/.test(shorter);
+  if (hasCjk) return shorter.length >= 2;
+  return shorter.length >= 3;
+}
+
 export function scoreAlternativeMatch(
   source: Track,
   candidate: Pick<Track, 'title' | 'artist' | 'album' | 'durationMs' | 'source' | 'nativeId'>
@@ -332,14 +388,32 @@ export function scoreAlternativeMatch(
 
   const srcBase = normalizeTitleBase(source.title);
   const candBase = normalizeTitleBase(candidate.title);
-  const sameTitleBase = Boolean(srcBase && candBase && (srcBase === candBase || srcBase.includes(candBase) || candBase.includes(srcBase)));
+  const strictSameBase = Boolean(srcBase && candBase && srcBase === candBase);
+  const sameTitleBase = Boolean(srcBase && candBase && (strictSameBase || srcBase.includes(candBase) || candBase.includes(srcBase)));
   const titleSim = diceSimilarity(srcBase, candBase);
 
   const srcArtists = normalizeArtistTokens(source.artist);
   const candArtists = normalizeArtistTokens(candidate.artist);
   const artistOverlap =
     srcArtists.length > 0 &&
-    candArtists.some((ca) => srcArtists.some((sa) => sa === ca || sa.includes(ca) || ca.includes(sa)));
+    candArtists.some((ca) => srcArtists.some((sa) => artistTokensOverlap(sa, ca)));
+
+  if (strictSameBase && artistOverlap) {
+    const sameFlavor =
+      extractTitleEditionFlavors(source.title) === extractTitleEditionFlavors(candidate.title);
+    if (sameFlavor && durationCompatible(source.durationMs, candidate.durationMs)) {
+      const durDiff =
+        source.durationMs > 0 && candidate.durationMs > 0
+          ? Math.abs(source.durationMs - candidate.durationMs)
+          : 5_000;
+      return {
+        score: durDiff <= 4_000 ? 98 : 96,
+        exactSong: false,
+        sameTitleBase: true,
+        artistOverlap: true,
+      };
+    }
+  }
 
   if (sameTitleBase && artistOverlap) {
     return { score: 92, exactSong: false, sameTitleBase: true, artistOverlap: true };
@@ -396,7 +470,10 @@ export async function findPlayableAlternatives(
   ctx: PlayableAlternativesSearchContext
 ): Promise<PlayableAlternativesResult> {
   const publicMeta = extractPublicTrackMetadata(ctx.track);
-  const sourceProviderName = ctx.getProvider(ctx.sourceProviderId)?.displayName || ctx.sourceProviderId;
+  const sourceProviderName =
+    ctx.track.source === 'local'
+      ? '本地曲库'
+      : ctx.getProvider(ctx.sourceProviderId)?.displayName || ctx.sourceProviderId;
   const maxResults = Math.max(1, Math.min(12, ctx.maxResults ?? 8));
   const perProviderTimeout = Math.max(800, Math.min(6000, ctx.perProviderTimeoutMs ?? 3500));
   const deadlineMs = Date.now() + Math.max(perProviderTimeout, Math.min(12_000, ctx.totalTimeoutMs ?? 7500));
@@ -510,7 +587,7 @@ export async function findPlayableAlternatives(
           );
           for (const h of hits) {
             if (h.trackId === ctx.track.trackId) continue;
-            if (pid === ctx.sourceProviderId && h.nativeId === ctx.track.nativeId) continue;
+            if (ctx.track.source !== 'local' && pid === ctx.sourceProviderId && h.nativeId === ctx.track.nativeId) continue;
             if (hitIds.has(h.nativeId)) continue;
             if (isShortClipOrTrialTitle(h.title, h.durationMs, publicMeta.durationMs)) continue;
             hitIds.add(h.nativeId);
@@ -574,7 +651,7 @@ export async function findPlayableAlternatives(
                       ? '同曲免费完整版'
                       : '完整版权可播';
 
-              const codecInfo = resolved.audioSpec?.codec ? ` · ${resolved.audioSpec.codec}` : '';
+              const codecInfo = resolved.audioSpec?.codec ? ` · ${resolved.audioSpec?.codec}` : '';
               const reason =
                 pid === 'navidrome'
                   ? `私有 Navidrome 曲库完整音源${codecInfo}`

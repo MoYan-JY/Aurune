@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useRef } from 'react';
+import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import { AudioEnvelopeFilter } from '../../core/audioEnvelopeFilter';
 import { createSeededRng, packLyricTokens, type PackedLyricLayout } from '../../core/layoutPacker';
 import { evaluateTokenStates, tokenizeLyricLine, type LyricToken } from '../../core/lyricTokenEngine';
@@ -94,7 +95,7 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
       });
 
       // 2. Semantic Tokenization + Deterministic Interlocking BBox Layout
-      const lineKey = `${lyricState.activeIdx}:${lyricState.activeText}:${Math.round(p.tuning.fontScale * 100)}:${lyricState.timingRev}`;
+      const lineKey = `${lyricState.activeIdx}:${lyricState.activeText}:${Math.round(p.tuning.fontScale * 100)}:${lyricState.timingRev}:${lyricState.fontCss}:${getCustomFontRevision()}`;
       if (lineKey !== cachedLineKey) {
         cachedLineKey = lineKey;
         const activeLine = lyricState.activeLine ?? {

@@ -165,7 +165,7 @@ describe('v3.1 Real-Audio Vocal-Onset Aligner & 18-Item Stage Polish Regression 
       'utf8'
     );
     expect(risoSrc).not.toContain('isHardCutCloseup');
-    expect(risoSrc).toContain('lyricState.activeCharFloat');
+    expect(risoSrc).toContain('lyricState.charStates');
 
     // 6. GPU DPR bounds stay strictly <= 1.5
     expect(resolveStageDpr('eco', 'live')).toBeLessThanOrEqual(1);

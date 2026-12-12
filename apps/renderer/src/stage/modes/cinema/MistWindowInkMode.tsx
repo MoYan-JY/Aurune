@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
+import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import { AudioEnvelopeFilter } from '../../core/audioEnvelopeFilter';
 import { createSeededRng, hashLayoutSeed } from '../../core/layoutPacker';
 import type { StageModeRendererProps } from '../stageModeUtils';
@@ -24,7 +25,7 @@ import {
 } from './cinemaStageShared';
 
 const HANDWRITTEN_FONT_STACK =
-  '"STXingkai", "华文行楷", "STKaiti", "KaiTi", "楷体", "FZShuTi", "方正舒体", "Segoe Script", "Bradley Hand", cursive';
+  '"STXingkai", "华文行楷", "STKaiti", "KaiTi", "楷体", "FZShuTi", "方正舒体", "AuruneCalligraphy", "Segoe Script", "Bradley Hand", cursive';
 
 const GLYPH_STROKE_GRID = 56;
 const GLYPH_FONT_RATIO = 0.78;
@@ -36,7 +37,7 @@ let strokeScratchCanvas: HTMLCanvasElement | null = null;
  * and caches per `(font, character)` so every handwritten glyph draws cleanly stroke-by-stroke at 60 FPS.
  */
 function getCalligraphicGlyphStrokes(ch: string, fontStack: string): CachedGlyphStrokes {
-  const cacheKey = `${fontStack}:${ch}`;
+  const cacheKey = `${fontStack}:${getCustomFontRevision()}:${ch}`;
   const cached = glyphStrokeCache.get(cacheKey);
   if (cached) return cached;
 

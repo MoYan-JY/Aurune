@@ -222,7 +222,7 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
 
       // 2. Typography: Classical Right-to-Left Vertical Calligraphy + Hero Seal Stamp + Colophon
       if (p.showLyrics) {
-        const calligFont = `"KaiTi", "STKaiti", "Songti SC", "STSong", ${lyricState.fontCss}`;
+        const calligFont = lyricState.fontCss;
         const tokens = tokenizeLyricLine(
           {
             startMs: lyricState.activeLine?.startMs ?? 0,

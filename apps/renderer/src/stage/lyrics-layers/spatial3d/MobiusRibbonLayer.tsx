@@ -12,6 +12,7 @@ import {
   type LyricLayerProps,
 } from '../lyricLayerTypes';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
+import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import {
   AudioEnvelopeFilter,
   resolveStagePaletteUniforms,
@@ -248,7 +249,7 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       prevText: string,
       activeText: string,
       nextText: string,
-      litCharIdx: number,
+      charStates: ReadonlyArray<{ char: string; isActive: boolean; isSung: boolean; progress01: number }>,
       fadeAlpha: number,
       primaryInk: string,
       secondaryInk: string,
@@ -284,10 +285,10 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.fillText(prevText, w * 0.16, h * 0.5, w * 0.26);
       }
 
-      // Center sector: active line drawn character-by-character with zero horizontal distortion!
+      // Center sector: active line locked 1:1 to CanonicalCharTimeline `charStates`
       ctx.font = `800 ${mainPx}px ${fontFamily}`;
-      const chars = Array.from(activeText || '');
-      const measuredW = ctx.measureText(activeText || '').width;
+      const chars = charStates.length > 0 ? charStates.map((cs) => cs.char) : Array.from(activeText || '');
+      const measuredW = ctx.measureText(chars.join('')).width;
       const fit = Math.min(1, (w * 0.42) / Math.max(1, measuredW));
       ctx.save();
       ctx.translate(w * 0.5, h * 0.5);
@@ -295,8 +296,9 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       let cx = -measuredW * 0.5;
       for (let c = 0; c < chars.length; c++) {
         const cw = ctx.measureText(chars[c]).width;
-        const isLit = c <= litCharIdx;
-        const isCur = c === litCharIdx;
+        const cs = charStates[c];
+        const isLit = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
+        const isCur = Boolean(cs?.isActive);
         ctx.globalAlpha = (isLit ? 1.0 : 0.4) * fadeAlpha;
         ctx.fillStyle = isCur ? '#ffffff' : isLit ? primaryInk : secondaryInk;
         ctx.fillText(chars[c], cx + cw * 0.5, isCur ? -4 : 0);
@@ -416,17 +418,21 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
           ? 1
           : Math.min(1, Math.max(0.25, (simSec - lineSwitchSec) / 0.42));
       const fadeQuant = Math.round(fadeProgress * 10);
-      const activeCharsLen = Math.max(1, Array.from(sampled.activeText || '').length);
-      const litCharIdx = Math.min(activeCharsLen - 1, Math.max(0, Math.floor(sampled.activeCharFloat)));
+      const activeCharsLen = Math.max(1, sampled.charStates.length || Array.from(sampled.activeText || '').length);
+      let activeBitMask = '';
+      for (let ci = 0; ci < sampled.charStates.length; ci++) {
+        const cs = sampled.charStates[ci];
+        activeBitMask += cs.isActive ? '2' : cs.isSung || cs.progress01 >= 0.04 ? '1' : '0';
+      }
 
-      const stripKey = `${sampled.activeIdx}|${litCharIdx}|${fadeQuant}|${sampled.activeText}|${ink.primary}|${ink.accent}|${fsScale.toFixed(2)}|${sampled.fontKey}`;
+      const stripKey = `${sampled.activeIdx}|${activeBitMask}|${fadeQuant}|${sampled.activeText}|${ink.primary}|${ink.accent}|${fsScale.toFixed(2)}|${sampled.fontKey}`;
       if (stripKey !== lastStripKey) {
         lastStripKey = stripKey;
         drawStripTexture(
           sampled.prevText,
           sampled.activeText,
           sampled.nextText,
-          litCharIdx,
+          sampled.charStates,
           fadeProgress,
           ink.primary,
           ink.secondary,
@@ -505,7 +511,7 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
         if (!playing && lastPaintedMs > 0) {
           const stNow = usePlayerStore.getState();
           const tSec = Math.round(p.clock.getTimeSec() * 10);
-          const sig = `${tSec}|${stNow.currentTrack?.trackId ?? ''}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${p.themeAccent}|${p.fontScale}|${canvas.clientWidth}x${canvas.clientHeight}`;
+          const sig = `${tSec}|${stNow.currentTrack?.trackId ?? ''}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${p.themeAccent}|${p.fontScale}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${canvas.clientWidth}x${canvas.clientHeight}`;
           if (sig === lastPausedSig) {
             lastTs = nowMs;
             return;

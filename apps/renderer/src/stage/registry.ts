@@ -13,13 +13,14 @@ import {
   CINEMA_STAGE_MODE_LOADERS,
   type StageModeLoader,
 } from './modes/cinema';
+import { retryLazyImport } from './lazyImportSafe';
 
 const STANDALONE_LOADERS: Partial<Record<BuiltinStageModeId, StageModeLoader>> = {
-  rain_pane: async () => (await import('./modes/RainPaneMode')).RainPaneMode,
-  tide_editorial: async () => (await import('./modes/TideEditorialMode')).TideEditorialMode,
-  echo_scroll: async () => (await import('./modes/EchoScrollMode')).EchoScrollMode,
-  duet_dialogue: async () => (await import('./modes/DuetDialogueMode')).DuetDialogueMode,
-  minimal_still: async () => (await import('./modes/MinimalStillMode')).MinimalStillMode,
+  rain_pane: async () => (await retryLazyImport(() => import('./modes/RainPaneMode'))).RainPaneMode,
+  tide_editorial: async () => (await retryLazyImport(() => import('./modes/TideEditorialMode'))).TideEditorialMode,
+  echo_scroll: async () => (await retryLazyImport(() => import('./modes/EchoScrollMode'))).EchoScrollMode,
+  duet_dialogue: async () => (await retryLazyImport(() => import('./modes/DuetDialogueMode'))).DuetDialogueMode,
+  minimal_still: async () => (await retryLazyImport(() => import('./modes/MinimalStillMode'))).MinimalStillMode,
 };
 
 const ALL_STAGE_LOADERS: Partial<Record<BuiltinStageModeId, StageModeLoader>> = {

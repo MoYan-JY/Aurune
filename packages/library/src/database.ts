@@ -301,7 +301,36 @@ export class LibraryDatabase {
     }
     this.scrubSensitiveCoverUrls();
     this.reconcileLegacyDeletedPlaylists();
+    this.reconcileLegacyOrphanOnlineTracks();
     this.loadEpochs();
+  }
+
+  /**
+   * One-time idempotent migration cleaning historical online search/alternative tracks that were
+   * leaked into `全部歌曲` (`in_library = 1`) before core-service forwarded `{ inLibrary: false }`.
+   * Strictly preserves local files, Mod tracks, favorites (`is_favorite = 1`), any track belonging
+   * to a playlist, and all play_history / lyric / theme / note records (only sets `in_library = 0`).
+   */
+  private reconcileLegacyOrphanOnlineTracks(): void {
+    try {
+      if (this.getKv<boolean>('migrated_orphan_online_in_library_v1')) return;
+      this.db
+        .prepare(
+          `UPDATE tracks
+           SET in_library = 0
+           WHERE source IN ('netease', 'kugou', 'qq', 'qishui', 'navidrome')
+             AND is_favorite = 0
+             AND deleted_at IS NULL
+             AND in_library = 1
+             AND NOT EXISTS (
+               SELECT 1 FROM playlist_items pi WHERE pi.track_id = tracks.track_id
+             )`
+        )
+        .run();
+      this.setKv('migrated_orphan_online_in_library_v1', true);
+    } catch {
+      // non-fatal
+    }
   }
 
   /**
@@ -584,6 +613,7 @@ export class LibraryDatabase {
       CREATE INDEX IF NOT EXISTS idx_tracks_deleted ON tracks(deleted_at);
       CREATE INDEX IF NOT EXISTS idx_tracks_in_library ON tracks(in_library);
       CREATE INDEX IF NOT EXISTS idx_playlists_deleted ON playlists(deleted_at);
+      UPDATE tracks SET in_library = 1 WHERE is_favorite = 1 AND deleted_at IS NULL AND in_library = 0;
     `);
   }
 
@@ -774,6 +804,18 @@ export class LibraryDatabase {
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`
       )
       .run(key, JSON.stringify(value), now);
+  }
+
+  public deleteKvByPrefix(prefix: string, keepKey?: string): number {
+    if (!prefix) return 0;
+    const escaped = prefix.replace(/[\\%_]/g, '\\$&');
+    const pattern = `${escaped}%`;
+    const res = keepKey
+      ? this.db
+          .prepare("DELETE FROM app_kv WHERE key LIKE ? ESCAPE '\\' AND key != ?")
+          .run(pattern, keepKey)
+      : this.db.prepare("DELETE FROM app_kv WHERE key LIKE ? ESCAPE '\\'").run(pattern);
+    return Number(res.changes ?? 0);
   }
 
   public getSettings(): AppSettings {
@@ -1036,6 +1078,16 @@ export class LibraryDatabase {
     return null;
   }
 
+  public hasTrackTombstone(track: {
+    trackId: string;
+    source: Track['source'];
+    nativeId?: string | null;
+    filePath?: string | null;
+    contentFingerprint?: string | null;
+  }): boolean {
+    return Boolean(this.findTombstoneDeletedAt('track', this.buildTrackTombstoneKeys(track)));
+  }
+
   private mapTrackRow(row: TrackRow, localLosslessIndex?: Map<string, string>): Track {
     const audioSpec = safeJsonParse<AudioSpec>(row.audio_spec, {
       codec: 'unknown',
@@ -1142,7 +1194,20 @@ export class LibraryDatabase {
           playability = excluded.playability,
           playability_reason = excluded.playability_reason,
           external_url = COALESCE(excluded.external_url, tracks.external_url),
-          deleted_at = COALESCE(tracks.deleted_at, excluded.deleted_at),
+          deleted_at = CASE
+            WHEN tracks.deleted_at IS NOT NULL THEN tracks.deleted_at
+            WHEN excluded.deleted_at IS NOT NULL AND (
+              tracks.is_favorite = 1
+              OR EXISTS (
+                SELECT 1
+                FROM playlist_items pi
+                JOIN playlists p ON p.playlist_id = pi.playlist_id
+                WHERE pi.track_id = tracks.track_id
+                  AND p.deleted_at IS NULL
+              )
+            ) THEN NULL
+            ELSE excluded.deleted_at
+          END,
           in_library = MAX(tracks.in_library, excluded.in_library),
           folder_path = excluded.folder_path,
           provider_meta = COALESCE(excluded.provider_meta, tracks.provider_meta)`
@@ -1238,7 +1303,10 @@ export class LibraryDatabase {
       .prepare(`SELECT COUNT(*) as cnt FROM tracks ${where}`)
       .get(...args) as { cnt: number };
 
-    let sql = `SELECT * FROM tracks ${where} ORDER BY album COLLATE NOCASE ASC, disc_number ASC, track_number ASC, added_at DESC`;
+    const orderClause = filters?.album
+      ? 'ORDER BY disc_number ASC, track_number ASC, added_at DESC'
+      : 'ORDER BY added_at DESC, album COLLATE NOCASE ASC, disc_number ASC, track_number ASC';
+    let sql = `SELECT * FROM tracks ${where} ${orderClause}`;
     const listArgs = [...args];
     if (typeof filters?.limit === 'number' && filters.limit > 0) {
       sql += ' LIMIT ? OFFSET ?';
@@ -1306,7 +1374,7 @@ export class LibraryDatabase {
     if (!track) return null;
     this.db.exec('BEGIN');
     try {
-      this.db.prepare('UPDATE tracks SET deleted_at = NULL WHERE track_id = ?').run(trackId);
+      this.db.prepare('UPDATE tracks SET deleted_at = NULL, in_library = 1 WHERE track_id = ?').run(trackId);
       this.clearTombstones('track', this.buildTrackTombstoneKeys(track));
       this.db.exec('COMMIT');
     } catch (err) {
@@ -1347,16 +1415,168 @@ export class LibraryDatabase {
     this.db.prepare('DELETE FROM tracks WHERE track_id = ?').run(trackId);
   }
 
-  public toggleFavorite(trackId: string): Track | null {
-    const existing = this.getTrackById(trackId);
-    if (!existing) return null;
-    const next = existing.isFavorite ? 0 : 1;
-    this.db
+  /**
+   * Garbage-collects stale unreferenced ephemeral online cache tracks (`in_library = 0`)
+   * beyond `maxKeep` newest entries so daily recommendations & online search never bloat SQLite over months.
+   * Strictly spares favorites, playlist members, active queue items, play history, song notes, and `keepTrackIds`.
+   */
+  public pruneStaleEphemeralTracks(keepTrackIds?: Iterable<string>, maxKeep = 120): number {
+    const cap = Math.max(20, Math.floor(maxKeep));
+    const keepSet = new Set<string>(keepTrackIds ?? []);
+    const candidates = this.db
       .prepare(
-        'UPDATE tracks SET is_favorite = ?, in_library = CASE WHEN ? = 1 THEN 1 ELSE in_library END WHERE track_id = ?'
+        `SELECT t.track_id
+         FROM tracks t
+         WHERE t.in_library = 0
+           AND t.is_favorite = 0
+           AND t.deleted_at IS NULL
+           AND NOT EXISTS (SELECT 1 FROM playlist_items pi WHERE pi.track_id = t.track_id)
+           AND NOT EXISTS (SELECT 1 FROM queue_items qi WHERE qi.track_id = t.track_id)
+           AND NOT EXISTS (SELECT 1 FROM play_history ph WHERE ph.track_id = t.track_id)
+           AND NOT EXISTS (SELECT 1 FROM song_notes sn WHERE sn.track_id = t.track_id)
+         ORDER BY t.added_at DESC`
       )
-      .run(next, next, trackId);
-    return this.getTrackById(trackId);
+      .all() as unknown as Array<{ track_id: string }>;
+
+    const toDelete: string[] = [];
+    let kept = 0;
+    for (const row of candidates) {
+      if (keepSet.has(row.track_id)) continue;
+      if (kept < cap) {
+        kept += 1;
+        continue;
+      }
+      toDelete.push(row.track_id);
+    }
+    if (toDelete.length === 0) return 0;
+
+    this.db.exec('BEGIN');
+    try {
+      const del = this.db.prepare('DELETE FROM tracks WHERE track_id = ? AND in_library = 0 AND is_favorite = 0');
+      let removed = 0;
+      for (const tid of toDelete) {
+        removed += Number(del.run(tid).changes ?? 0);
+      }
+      this.db.exec('COMMIT');
+      return removed;
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
+  public toggleFavorite(trackId: string, trackHint?: Track): Track | null {
+    const cleanId = String(trackId || '').trim();
+    if (!cleanId || cleanId.startsWith('mod:')) return null;
+    const rawRow = this.db
+      .prepare('SELECT is_favorite, deleted_at, in_library FROM tracks WHERE track_id = ?')
+      .get(cleanId) as
+      | { is_favorite: number; deleted_at: string | null; in_library: number }
+      | undefined;
+
+    if (!rawRow) {
+      // Fallback for online provider search candidates that were evicted or came from a stateless search response.
+      // Strict source allowlist: reject `local`, `mod`, or any unknown source so renderer callers can NEVER
+      // inject arbitrary filesystem paths or malformed domain rows!
+      const ALLOWED_HINT_SOURCES = new Set<TrackSource>(['netease', 'kugou', 'qq', 'qishui', 'navidrome']);
+      if (
+        !trackHint ||
+        trackHint.trackId !== cleanId ||
+        !ALLOWED_HINT_SOURCES.has(trackHint.source) ||
+        !trackHint.title?.trim()
+      ) {
+        return null;
+      }
+      const now = new Date().toISOString();
+      const safeCover =
+        trackHint.coverCacheKey && /^https?:\/\//i.test(trackHint.coverCacheKey.trim())
+          ? sanitizePersistedCoverRef(trackHint.coverCacheKey.trim().slice(0, 2048))
+          : null;
+      const safeLyricRef =
+        trackHint.lyricRef && /^provider:[a-z]+:/i.test(trackHint.lyricRef.trim())
+          ? trackHint.lyricRef.trim().slice(0, 512)
+          : null;
+      const safeExternalUrl =
+        trackHint.externalUrl && /^https?:\/\//i.test(trackHint.externalUrl.trim())
+          ? trackHint.externalUrl.trim().slice(0, 2048)
+          : null;
+      const sanitizedHint: Omit<Track, 'addedAt' | 'dedupeKey'> & { addedAt: string } = {
+        trackId: cleanId,
+        source: trackHint.source,
+        nativeId: String(trackHint.nativeId || cleanId).slice(0, 256),
+        filePath: null,
+        contentFingerprint: null,
+        title: trackHint.title.trim().slice(0, 300),
+        artist: ((trackHint.artist || '未知歌手').trim() || '未知歌手').slice(0, 300),
+        album: ((trackHint.album || '未知专辑').trim() || '未知专辑').slice(0, 300),
+        discNumber: Number.isFinite(trackHint.discNumber) ? trackHint.discNumber : 1,
+        trackNumber: Number.isFinite(trackHint.trackNumber) ? trackHint.trackNumber : 0,
+        durationMs: Math.max(0, Math.round(Number(trackHint.durationMs) || 0)),
+        audioSpec: trackHint.audioSpec ?? { codec: 'ONLINE', lossless: false },
+        coverCacheKey: safeCover,
+        lyricRef: safeLyricRef,
+        playability: trackHint.playability || 'playable',
+        playabilityReason: trackHint.playabilityReason ?? null,
+        externalUrl: safeExternalUrl,
+        isFavorite: true,
+        addedAt: now,
+        deletedAt: null,
+        folderPath: null,
+        providerMeta: trackHint.providerMeta ?? null,
+      };
+      this.db.exec('BEGIN');
+      try {
+        this.clearTombstones('track', this.buildTrackTombstoneKeys(sanitizedHint));
+        this.upsertTrack(sanitizedHint, { inLibrary: true });
+        this.db
+          .prepare('UPDATE tracks SET is_favorite = 1, in_library = 1, deleted_at = NULL, added_at = ? WHERE track_id = ?')
+          .run(now, cleanId);
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+      return this.getTrackById(cleanId);
+    }
+
+    const existing = this.getTrackById(cleanId);
+    if (!existing) return null;
+
+    // A track is only considered an active library favorite if it is non-deleted AND already in 全部歌曲.
+    // Favoriting a search-cached (in_library=0) or previously-deleted (deleted_at!=NULL) track ALWAYS
+    // restores/promotes it cleanly into 全部歌曲 & 我喜欢的 and clears any sync tombstones!
+    const isActiveFavorite = Boolean(
+      rawRow.is_favorite && !rawRow.deleted_at && Number(rawRow.in_library ?? 1) === 1
+    );
+    const next = isActiveFavorite ? 0 : 1;
+    const promotingOrRestoring =
+      next === 1 && (Number(rawRow.in_library ?? 1) === 0 || Boolean(rawRow.deleted_at));
+    const now = new Date().toISOString();
+
+    this.db.exec('BEGIN');
+    try {
+      if (next === 1) {
+        if (promotingOrRestoring) {
+          this.db
+            .prepare(
+              'UPDATE tracks SET is_favorite = 1, in_library = 1, deleted_at = NULL, added_at = ? WHERE track_id = ?'
+            )
+            .run(now, cleanId);
+        } else {
+          this.db
+            .prepare('UPDATE tracks SET is_favorite = 1, in_library = 1, deleted_at = NULL WHERE track_id = ?')
+            .run(cleanId);
+        }
+        this.clearTombstones('track', this.buildTrackTombstoneKeys(existing));
+      } else {
+        this.db.prepare('UPDATE tracks SET is_favorite = 0 WHERE track_id = ?').run(cleanId);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return this.getTrackById(cleanId);
   }
 
   public updateTrackMetadata(
@@ -1549,6 +1769,7 @@ export class LibraryDatabase {
       this.recordTombstones('playlist', this.buildPlaylistTombstoneKeys(pl), deletedAt);
 
       // Cascade soft-delete tracks that ONLY belong to this deleted playlist (not in any remaining active playlist)
+      // Explicitly favorited tracks (`is_favorite = 1`) are always preserved in 「我喜欢的」 and 「全部歌曲」!
       const exclusiveRows = this.db
         .prepare(
           `SELECT DISTINCT t.*
@@ -1556,6 +1777,7 @@ export class LibraryDatabase {
            JOIN tracks t ON t.track_id = pi.track_id
            WHERE pi.playlist_id = ?
              AND t.deleted_at IS NULL
+             AND t.is_favorite = 0
              AND NOT EXISTS (
                SELECT 1
                FROM playlist_items pi2
@@ -1609,12 +1831,20 @@ export class LibraryDatabase {
              AND t.deleted_at IS NOT NULL`
         )
         .all(playlistId) as unknown as TrackRow[];
-      const restoreTr = this.db.prepare('UPDATE tracks SET deleted_at = NULL WHERE track_id = ?');
+      const restoreTr = this.db.prepare('UPDATE tracks SET deleted_at = NULL, in_library = 1 WHERE track_id = ?');
       for (const row of deletedRows) {
         const tr = this.mapTrackRow(row);
         restoreTr.run(tr.trackId);
         this.clearTombstones('track', this.buildTrackTombstoneKeys(tr));
       }
+      // Also re-promote any non-deleted tracks in this playlist that were previously demoted to in_library = 0
+      this.db
+        .prepare(
+          `UPDATE tracks SET in_library = 1
+           WHERE track_id IN (SELECT track_id FROM playlist_items WHERE playlist_id = ?)
+             AND deleted_at IS NULL AND in_library = 0`
+        )
+        .run(playlistId);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -1804,8 +2034,12 @@ export class LibraryDatabase {
       .get(playlistId) as { maxPos: number };
     let pos = Number(maxRow.maxPos ?? -1) + 1;
     const now = new Date().toISOString();
-    const existsTrack = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? LIMIT 1');
-    const promoteLibrary = this.db.prepare('UPDATE tracks SET in_library = 1 WHERE track_id = ?');
+    const trackStateStmt = this.db.prepare(
+      'SELECT in_library, deleted_at FROM tracks WHERE track_id = ? LIMIT 1'
+    );
+    const promoteLibraryFresh = this.db.prepare(
+      'UPDATE tracks SET in_library = 1, deleted_at = NULL, added_at = ? WHERE track_id = ?'
+    );
     const stmt = this.db.prepare(
       `INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at)
        VALUES (?, ?, ?, ?)`
@@ -1813,8 +2047,18 @@ export class LibraryDatabase {
     this.db.exec('BEGIN');
     try {
       for (const tid of trackIds) {
-        if (!tid || !existsTrack.get(tid)) continue;
-        promoteLibrary.run(tid);
+        if (!tid) continue;
+        const row = trackStateStmt.get(tid) as
+          | { in_library: number; deleted_at: string | null }
+          | undefined;
+        if (!row) continue;
+        if (Number(row.in_library ?? 1) === 0 || Boolean(row.deleted_at)) {
+          const track = this.getTrackById(tid);
+          promoteLibraryFresh.run(now, tid);
+          if (track) {
+            this.clearTombstones('track', this.buildTrackTombstoneKeys(track));
+          }
+        }
         const res = stmt.run(playlistId, tid, pos, now);
         if (res.changes > 0) pos += 1;
       }
@@ -1826,12 +2070,40 @@ export class LibraryDatabase {
     }
   }
 
+  private demoteOrphanedOnlineTrack(trackId: string): void {
+    this.db
+      .prepare(
+        `UPDATE tracks
+         SET in_library = 0
+         WHERE track_id = ?
+           AND source IN ('netease', 'kugou', 'qq', 'qishui', 'navidrome')
+           AND is_favorite = 0
+           AND deleted_at IS NULL
+           AND in_library = 1
+           AND NOT EXISTS (
+             SELECT 1
+             FROM playlist_items pi
+             JOIN playlists p ON p.playlist_id = pi.playlist_id
+             WHERE pi.track_id = tracks.track_id
+               AND p.deleted_at IS NULL
+           )`
+      )
+      .run(trackId);
+  }
+
   public replacePlaylistTracks(playlistId: string, trackIds: string[]): void {
-    const hasPl = this.db.prepare('SELECT 1 FROM playlists WHERE playlist_id = ? LIMIT 1').get(playlistId);
-    if (!hasPl) return;
+    const plRow = this.db
+      .prepare('SELECT deleted_at FROM playlists WHERE playlist_id = ? LIMIT 1')
+      .get(playlistId) as { deleted_at: string | null } | undefined;
+    if (!plRow) return;
+    const isActivePlaylist = !plRow.deleted_at;
     const now = new Date().toISOString();
+    const prevRows = this.db
+      .prepare('SELECT track_id FROM playlist_items WHERE playlist_id = ?')
+      .all(playlistId) as Array<{ track_id: string }>;
     const existsTrack = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? LIMIT 1');
     const promoteLibrary = this.db.prepare('UPDATE tracks SET in_library = 1 WHERE track_id = ?');
+    const nextIdSet = new Set<string>();
     this.db.exec('BEGIN');
     try {
       this.db.prepare('DELETE FROM playlist_items WHERE playlist_id = ?').run(playlistId);
@@ -1842,8 +2114,17 @@ export class LibraryDatabase {
       let pos = 0;
       for (const tid of trackIds) {
         if (!tid || !existsTrack.get(tid)) continue;
-        promoteLibrary.run(tid);
+        nextIdSet.add(tid);
+        if (isActivePlaylist) {
+          promoteLibrary.run(tid);
+        }
         stmt.run(playlistId, tid, pos++, now);
+      }
+      // Reclaim orphaned non-favorite online tracks that were removed from this playlist and belong to no remaining active playlist
+      for (const prev of prevRows) {
+        if (!nextIdSet.has(prev.track_id)) {
+          this.demoteOrphanedOnlineTrack(prev.track_id);
+        }
       }
       this.db.prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?').run(now, playlistId);
       this.db.exec('COMMIT');
@@ -1854,9 +2135,17 @@ export class LibraryDatabase {
   }
 
   public removeTrackFromPlaylist(playlistId: string, trackId: string): void {
-    this.db
-      .prepare('DELETE FROM playlist_items WHERE playlist_id = ? AND track_id = ?')
-      .run(playlistId, trackId);
+    this.db.exec('BEGIN');
+    try {
+      this.db
+        .prepare('DELETE FROM playlist_items WHERE playlist_id = ? AND track_id = ?')
+        .run(playlistId, trackId);
+      this.demoteOrphanedOnlineTrack(trackId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   // ---- Decoupled Playback Queue (with queueEpoch) ----
@@ -2273,6 +2562,9 @@ export class LibraryDatabase {
       // Remove provider tracks (cascades playlist_items, queue_items, acoustic_profiles, play_history)
       const tRes = this.db.prepare('DELETE FROM tracks WHERE source = ?').run(provider);
       purgedTracks = Number(tRes.changes ?? 0);
+
+      // Zero-residue: evict any cached daily recommendations so logged-out provider tracks never linger in KV
+      this.deleteKvByPrefix('daily_recommendations_v1:');
 
       this.renumberQueue();
       this.db.exec('COMMIT');

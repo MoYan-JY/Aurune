@@ -10,6 +10,7 @@ import type {
   BatchEnrichOptions,
   BatchEnrichPreview,
   BatchEnrichProgress,
+  DailyRecommendationsResult,
   HarborWrappedSummary,
   HiFiRuntimeStatus,
   HostCapabilities,
@@ -234,7 +235,7 @@ export interface MeloHarborBridge {
   libraryListDeletedTracks: () => Promise<Track[]>;
   libraryRestoreTrack: (trackId: string) => Promise<Track | null>;
   libraryPermanentlyDeleteTrack: (trackId: string) => Promise<void>;
-  libraryToggleFavorite: (trackId: string) => Promise<Track | null>;
+  libraryToggleFavorite: (trackId: string, trackHint?: Track) => Promise<Track | null>;
   libraryUpdateTrackMeta: (trackId: string, patch: TrackMetadataPatch) => Promise<Track | null>;
   libraryEnsureTrackCover: (trackId: string) => Promise<Track | null>;
   libraryRescanMissingCovers: () => Promise<{ checked: number; extracted: number; bySource?: Record<string, number> }>;
@@ -327,6 +328,10 @@ export interface MeloHarborBridge {
     options?: { skipSilentFallback?: boolean }
   ) => Promise<ProviderStreamResolution>;
   providerFindPlayableAlternatives: (trackId: string) => Promise<PlayableAlternativesResult>;
+  providerGetDailyRecommendations?: (options?: {
+    forceRefresh?: boolean;
+    seed?: number;
+  }) => Promise<DailyRecommendationsResult>;
   providerLogout: (provider: ProviderId) => Promise<{ accountEpoch: number; purgedPlaylists: number; purgedTracks: number }>;
 
   // AI Copilot 2.0 (M4)
@@ -490,6 +495,15 @@ export interface MeloHarborBridge {
     sourceProvider?: ProviderId;
     message: string;
   }>;
+
+  // Renderer Error & Crash Diagnostics (v3.3.2+)
+  diagnosticsReportRendererError?: (payload: {
+    source: string;
+    message: string;
+    stack?: string;
+    componentStack?: string;
+    route?: string;
+  }) => void;
 
   // Event Subscriptions
   onEvent: (channel: string, listener: (payload: unknown) => void) => () => void;

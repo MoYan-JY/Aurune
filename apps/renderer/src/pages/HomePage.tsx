@@ -1,36 +1,45 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
-  Atom,
   Check,
   Clock,
   Disc3,
   Heart,
   ImagePlus,
   ListPlus,
-  Moon,
-  Music,
-  Orbit,
+  Loader2,
   Play,
+  RefreshCw,
   Sparkles,
-  Waves,
+  X,
 } from 'lucide-react';
-import type { StartidePreset, Track } from '@meloharbor/shared';
+import { getLocalDateKey, getTimeSlotMood, mergeTracksBySong, type DailyRecommendationItem, type Track } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { LocalTimeWeatherWidget } from '../components/LocalTimeWeatherWidget';
 import { PlatformLogoBadge, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
-type HomeGalleryTab = 'recent' | 'favorites' | 'formations' | 'wrapped';
+type HomeGalleryTab = 'recent' | 'favorites';
 
-function formatHoursMinutes(ms: number): string {
-  const mins = Math.round(ms / 60000);
-  if (mins < 60) return `${mins} 分钟`;
-  const h = Math.floor(mins / 60);
-  const m = mins % 60;
-  return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
+function getTodayCalendarParts(): { day: string; monthLabel: string; weekdayLabel: string } {
+  const now = new Date();
+  const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  return {
+    day: String(now.getDate()).padStart(2, '0'),
+    monthLabel: `${now.getMonth() + 1}月`,
+    weekdayLabel: weekdays[now.getDay()] ?? '',
+  };
+}
+
+function formatTrackDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return '--:--';
+  const totalSec = Math.round(ms / 1000);
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
 }
 
 function getTimeOfDayGreeting(): string {
@@ -60,8 +69,9 @@ export const HomePage: React.FC = () => {
   const playNextQueueIds = usePlayerStore((s) => s.playNextQueueIds);
   const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const recentTracks = usePlayerStore((s) => s.recentTracks);
-  const listeningSummary = usePlayerStore((s) => s.listeningSummary);
-  const visual = usePlayerStore((s) => s.settings.visual);
+  const dailyRecommendations = usePlayerStore((s) => s.dailyRecommendations);
+  const dailyRecommendationsLoading = usePlayerStore((s) => s.dailyRecommendationsLoading);
+  const ready = usePlayerStore((s) => s.ready);
   const profile = usePlayerStore((s) => s.settings.profile);
   const userAvatarUrl = usePlayerStore((s) => s.userAvatarUrl);
   const playing = usePlayerStore((s) => s.playing);
@@ -70,14 +80,111 @@ export const HomePage: React.FC = () => {
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
   const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
-  const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
+  const toggleFavorite = usePlayerStore((s) => s.toggleFavorite);
+  const loadDailyRecommendations = usePlayerStore((s) => s.loadDailyRecommendations);
   const pickBackgroundImage = usePlayerStore((s) => s.pickBackgroundImage);
   const setWrappedModalOpen = usePlayerStore((s) => s.setWrappedModalOpen);
 
   const [activeTab, setActiveTab] = useState<HomeGalleryTab>('recent');
+  const [isCompactHome, setIsCompactHome] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 900px)').matches
+      : false
+  );
   const [hoveredCardId, setHoveredCardId] = useState<string | null>(null);
+  const [hoveredDailyId, setHoveredDailyId] = useState<string | null>(null);
+  const [dailyModalOpen, setDailyModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 900px)');
+    const onChange = () => setIsCompactHome(mq.matches);
+    onChange();
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+  const [clockStamp, setClockStamp] = useState<{ dateKey: string; hour: number }>(() => {
+    const now = new Date();
+    return { dateKey: getLocalDateKey(now), hour: now.getHours() };
+  });
+  const todayKey = clockStamp.dateKey;
   const [coverUrls, setCoverUrls] = useState<Record<string, string>>({});
+  const coverUrlsRef = useRef<Record<string, string>>(coverUrls);
+  coverUrlsRef.current = coverUrls;
   const [brokenCoverUrls, setBrokenCoverUrls] = useState<Record<string, boolean>>({});
+  const coverProbeAttemptedRef = useRef<Set<string>>(new Set());
+
+  // Track local midnight rollover & time-slot transitions while Home stays mounted (60s + visibility resume)
+  useEffect(() => {
+    const syncClock = () => {
+      const now = new Date();
+      const nextDateKey = getLocalDateKey(now);
+      const nextHour = now.getHours();
+      setClockStamp((prev) =>
+        prev.dateKey === nextDateKey && prev.hour === nextHour
+          ? prev
+          : { dateKey: nextDateKey, hour: nextHour }
+      );
+    };
+    const timer = window.setInterval(syncClock, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') syncClock();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    const onOnline = () => {
+      // Clear offline-broken cover cache so album art reloads automatically once Wi-Fi reconnects
+      setBrokenCoverUrls((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+      const st = usePlayerStore.getState();
+      const hasOnlineAccount = st.providerAccounts.some((a) => a.loggedIn && a.provider !== 'navidrome');
+      const hasOnlineSource = (st.dailyRecommendations?.sourcesUsed ?? []).some((s) => s !== '港湾曲库');
+      if (
+        hasOnlineAccount &&
+        st.dailyRecommendations &&
+        !hasOnlineSource &&
+        !st.dailyRecommendationsLoading
+      ) {
+        void st.loadDailyRecommendations({ forceRefresh: true });
+      }
+    };
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, []);
+
+  // Auto-refresh today's hybrid daily recommendations on midnight rollover or empty->populated library transition
+  useEffect(() => {
+    if (!ready || dailyRecommendationsLoading) return;
+    if (!dailyRecommendations) {
+      if (tracks.length > 0) {
+        void loadDailyRecommendations();
+      }
+      return;
+    }
+    if (dailyRecommendations.dateKey !== todayKey) {
+      void loadDailyRecommendations({ forceRefresh: true });
+      return;
+    }
+    if (dailyRecommendations.items.length === 0 && tracks.length > 0) {
+      void loadDailyRecommendations({ forceRefresh: true });
+    }
+  }, [ready, todayKey, tracks.length, dailyRecommendations, dailyRecommendationsLoading, loadDailyRecommendations]);
+
+  // Register Home modal with App's unified z-index Escape / macOS Cmd+W / Android Back close stack
+  // (No rogue capture-phase Escape listener so higher modals like VipTrialAlternativeModal(97) & CommandBar(95) always close first!)
+  useEffect(() => {
+    const win = window as unknown as { __auruneCloseHomeOverlay?: () => boolean };
+    win.__auruneCloseHomeOverlay = () => {
+      if (!dailyModalOpen) return false;
+      setDailyModalOpen(false);
+      return true;
+    };
+    return () => {
+      delete win.__auruneCloseHomeOverlay;
+    };
+  }, [dailyModalOpen]);
 
   const enterListening = async () => {
     if (!currentTrack && tracks.length === 0) {
@@ -88,23 +195,8 @@ export const HomePage: React.FC = () => {
     if (!playing) await togglePlay();
   };
 
-  // Switch 3D particle formation WITHOUT starting playback AND WITHOUT wiping out user's imported background photo!
-  const selectFormation = async (preset: StartidePreset) => {
-    const hasCustomBg =
-      visual.scene === 'harbor' &&
-      (visual.backdropType === 'builtin_video' || Boolean(visual.backdropPath && visual.backdropPath.trim()));
-    if (hasCustomBg) {
-      await updateVisualSettings({
-        startidePreset: preset,
-        overlayParticlesOnCustom: true,
-      });
-    } else {
-      await updateVisualSettings({
-        scene: 'startide',
-        startidePreset: preset,
-      });
-    }
-  };
+  const galleryLimit = isCompactHome ? 5 : 3;
+  const dailyLimit = isCompactHome ? 5 : 4;
 
   const recentGallery = useMemo<Track[]>(() => {
     const ordered: Track[] = [];
@@ -117,34 +209,54 @@ export const HomePage: React.FC = () => {
     pushIfNew(currentTrack);
     for (const t of recentTracks) pushIfNew(t);
     for (const t of tracks) {
-      if (ordered.length >= 5) break;
+      if (ordered.length >= galleryLimit) break;
       pushIfNew(t);
     }
-    return ordered.slice(0, 5);
-  }, [currentTrack, recentTracks, tracks]);
+    return ordered.slice(0, galleryLimit);
+  }, [currentTrack, recentTracks, tracks, galleryLimit]);
 
   const favoriteTracks = useMemo<Track[]>(() => tracks.filter((t) => t.isFavorite), [tracks]);
-  const favoriteGallery = useMemo<Track[]>(() => favoriteTracks.slice(0, 5), [favoriteTracks]);
+  const favoriteGallery = useMemo<Track[]>(() => favoriteTracks.slice(0, galleryLimit), [favoriteTracks, galleryLimit]);
+
+  const dailyItems = useMemo<DailyRecommendationItem[]>(
+    () => dailyRecommendations?.items ?? [],
+    [dailyRecommendations]
+  );
+  const dailyRibbonItems = useMemo<DailyRecommendationItem[]>(() => dailyItems.slice(0, dailyLimit), [dailyItems, dailyLimit]);
+  const dailyTracks = useMemo<Track[]>(() => dailyItems.map((i) => i.track), [dailyItems]);
+  const dailyTrackIds = useMemo<string[]>(() => dailyTracks.map((t) => t.trackId), [dailyTracks]);
 
   const visibleGalleryTracks = activeTab === 'favorites' ? favoriteGallery : recentGallery;
+  const tracksNeedingCovers = useMemo<Track[]>(() => {
+    const map = new Map<string, Track>();
+    if (activeTab === 'recent' || activeTab === 'favorites') {
+      for (const t of visibleGalleryTracks) map.set(t.trackId, t);
+    }
+    const dailyVisible = dailyModalOpen ? dailyItems : dailyRibbonItems;
+    for (const item of dailyVisible) map.set(item.track.trackId, item.track);
+    return Array.from(map.values());
+  }, [activeTab, visibleGalleryTracks, dailyModalOpen, dailyItems, dailyRibbonItems]);
 
-  // Resolve real cached cover URLs for the 5 visible gallery cards
+  const coverCacheId = (t: Track) => `${t.trackId}::${t.coverCacheKey ?? ''}`;
+
+  // Resolve real cached cover URLs for visible gallery + daily recommendation cards
+  // Keyed by `trackId::coverCacheKey` so newly synced covers automatically invalidate stale/broken entries!
   useEffect(() => {
-    if (activeTab !== 'recent' && activeTab !== 'favorites') return;
+    if (tracksNeedingCovers.length === 0) return;
     let cancelled = false;
     void Promise.all(
-      visibleGalleryTracks.map(async (t) => {
+      tracksNeedingCovers.map(async (t) => {
+        const entryKey = coverCacheId(t);
         if (currentTrack?.trackId === t.trackId && currentCoverUrl) {
-          return [t.trackId, currentCoverUrl] as const;
+          return [entryKey, currentCoverUrl] as const;
         }
-        if (coverUrls[t.trackId]) {
-          return [t.trackId, coverUrls[t.trackId]] as const;
+        const existingCover = coverUrlsRef.current[entryKey];
+        if (existingCover) {
+          return [entryKey, existingCover] as const;
         }
         let cacheKey = t.coverCacheKey;
-        if (cacheKey && /^https?:\/\//i.test(cacheKey)) {
-          return [t.trackId, cacheKey] as const;
-        }
-        if (!cacheKey && t.source === 'local') {
+        if (!cacheKey && t.source === 'local' && !coverProbeAttemptedRef.current.has(t.trackId)) {
+          coverProbeAttemptedRef.current.add(t.trackId);
           try {
             const hydrated = await window.meloharbor.libraryEnsureTrackCover(t.trackId);
             cacheKey = hydrated?.coverCacheKey ?? null;
@@ -153,79 +265,89 @@ export const HomePage: React.FC = () => {
           }
         }
         if (!cacheKey) return null;
-        try {
-          const url = await window.meloharbor.toLocalMediaUrl(cacheKey);
-          return url ? ([t.trackId, url] as const) : null;
-        } catch {
+        const trimmedKey = cacheKey.trim();
+        if (/^(?:javascript|vbscript|data:text\/html|data:image\/svg)/i.test(trimmedKey)) {
           return null;
+        }
+        // Always route through bridge `toLocalMediaUrl` so Android wraps https:// covers via OkHttp loopback image proxy
+        // (while Desktop/Web pass https:// through immediately with zero extra overhead!)
+        try {
+          const url = await window.meloharbor.toLocalMediaUrl(trimmedKey);
+          return url ? ([entryKey, url] as const) : null;
+        } catch {
+          return /^https?:\/\//i.test(trimmedKey) ? ([entryKey, trimmedKey] as const) : null;
         }
       })
     ).then((pairs) => {
       if (cancelled) return;
       const updates: Record<string, string> = {};
       for (const p of pairs) {
-        if (p && p[1] && coverUrls[p[0]] !== p[1]) {
+        if (p && p[1] && coverUrlsRef.current[p[0]] !== p[1]) {
           updates[p[0]] = p[1];
         }
       }
       if (Object.keys(updates).length > 0) {
-        setCoverUrls((prev) => ({ ...prev, ...updates }));
+        setCoverUrls((prev) => {
+          const merged = { ...prev, ...updates };
+          const keys = Object.keys(merged);
+          if (keys.length <= 160) return merged;
+          // Bound session cover cache cleanly: retain all currently visible keys + newest entries
+          const activeKeys = new Set(tracksNeedingCovers.map(coverCacheId));
+          const pruned: Record<string, string> = {};
+          for (const k of keys.slice(-120)) pruned[k] = merged[k];
+          for (const k of activeKeys) {
+            if (merged[k]) pruned[k] = merged[k];
+          }
+          return pruned;
+        });
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [activeTab, visibleGalleryTracks, currentTrack, currentCoverUrl]);
-
-  const spatialFormations: Array<{
-    id: StartidePreset;
-    name: string;
-    sub: string;
-    bg: string;
-    icon: React.ReactNode;
-  }> = [
-    {
-      id: 'nebula_vortex',
-      name: '星云漩涡',
-      sub: '三臂鎏金星海',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.06), rgba(var(--mh-accent-rgb), 0.05))',
-      icon: <Orbit size={24} color="var(--mh-accent)" />,
-    },
-    {
-      id: 'blackhole_accretion',
-      name: '黑洞吸积盘',
-      sub: '视界光环透镜',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.05), rgba(var(--mh-accent-rgb), 0.04))',
-      icon: <Atom size={24} color="var(--mh-accent-soft)" />,
-    },
-    {
-      id: 'tidal_ring',
-      name: '星环轨道',
-      sub: '土星核三层环',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.05), rgba(var(--mh-accent-rgb), 0.04))',
-      icon: <Disc3 size={24} color="var(--mh-accent-soft)" />,
-    },
-    {
-      id: 'sound_contour',
-      name: '声波地形',
-      sub: 'FFT 3D 声学海',
-      bg: 'linear-gradient(155deg, rgba(255, 255, 255, 0.05), rgba(var(--mh-accent-rgb), 0.04))',
-      icon: <Waves size={24} color="var(--mh-accent-soft)" />,
-    },
-  ];
+  }, [tracksNeedingCovers, currentTrack, currentCoverUrl]);
 
   const galleryTabs: Array<{ id: HomeGalleryTab; label: string }> = [
     { id: 'recent', label: '最近播放' },
     { id: 'favorites', label: '我的喜欢' },
-    { id: 'formations', label: '3D 粒子形态' },
-    { id: 'wrapped', label: '时光年鉴' },
   ];
 
   const heroSubtitle = currentTrack
     ? `${currentTrack.title === '灯塔来信' ? 'Aurune 原创器乐' : currentTrack.title} · ${currentTrack.title === '灯塔来信' ? (currentTrack.audioSpec?.lossless ? `${currentTrack.audioSpec.codec} 无损` : '空间声场') : `${currentTrack.artist}${currentTrack.audioSpec?.lossless ? ` · ${currentTrack.audioSpec.codec} 无损` : ''}`}`
     : 'Aurune 原创空间声场 · 无损声学空间';
 
-  const sourceListIds = (activeTab === 'favorites' ? favoriteTracks : tracks).map((x) => x.trackId);
+  const mergedGalleryPool = useMemo(
+    () => mergeTracksBySong(activeTab === 'favorites' ? favoriteTracks : tracks),
+    [activeTab, favoriteTracks, tracks]
+  );
+  const buildHomePlayOrder = (clickedTrack: Track): string[] => {
+    const ids: string[] = [];
+    let matched = false;
+    for (const entry of mergedGalleryPool) {
+      if (
+        entry.primary.trackId === clickedTrack.trackId ||
+        entry.variants.some((v) => v.trackId === clickedTrack.trackId)
+      ) {
+        ids.push(clickedTrack.trackId);
+        matched = true;
+      } else {
+        ids.push(entry.primary.trackId);
+      }
+    }
+    return matched ? ids : [clickedTrack.trackId, ...ids];
+  };
+  const cal = getTodayCalendarParts();
+
+  const playDailyTrack = (track: Track, goToStage: boolean) => {
+    // If clicking the already-playing daily track from the ribbon, smoothly enter 3D Stage instead of restarting at 0:00!
+    if (goToStage && currentTrack?.trackId === track.trackId && playing) {
+      navigate('stage');
+      return;
+    }
+    const ids = dailyTrackIds.length > 0 ? dailyTrackIds : [track.trackId];
+    const hints = dailyTracks.length > 0 ? dailyTracks : [track];
+    void playTrackFromList(ids, track.trackId, 'manual', goToStage, hints);
+  };
 
   return (
     <div
@@ -236,11 +358,15 @@ export const HomePage: React.FC = () => {
         height: '100%',
         maxWidth: 'min(1880px, 92vw)',
         margin: '0 auto',
-        padding: '4px clamp(12px, 2vw, 32px) clamp(12px, 1.4vh, 22px)',
+        padding: '4px clamp(12px, 2vw, 32px) clamp(10px, 1.2vh, 18px)',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        pointerEvents: 'none',
+        gap: 'clamp(8px, 1vh, 14px)',
+        overflowY: 'auto',
+        overflowX: 'hidden',
+        scrollbarWidth: 'none',
+        pointerEvents: 'auto',
       }}
     >
       {/* Top 3-Column Status Band: Left Greeting (enlarged) · Center Live Clock (enlarged) · Right Weather + Multi-Day Forecast */}
@@ -252,7 +378,7 @@ export const HomePage: React.FC = () => {
           gridTemplateColumns: '1fr auto 1fr',
           alignItems: 'center',
           gap: 'clamp(10px, 1.2vw, 20px)',
-          paddingTop: 'clamp(30px, 4.8vh, 66px)',
+          paddingTop: 'clamp(10px, 2.2vh, 42px)',
           flexShrink: 0,
           pointerEvents: 'none',
           zIndex: 20,
@@ -319,15 +445,14 @@ export const HomePage: React.FC = () => {
       <div
         className="mh-home-hero"
         style={{
-          flex: 1,
-          minHeight: 0,
+          flex: '1 0 auto',
           display: 'flex',
           flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
           textAlign: 'center',
-          paddingTop: 'clamp(10px, 1.6vh, 24px)',
-          paddingBottom: 'clamp(16px, 2.8vh, 38px)',
+          paddingTop: 'clamp(4px, 0.8vh, 14px)',
+          paddingBottom: 'clamp(6px, 1.2vh, 18px)',
           pointerEvents: 'none',
         }}
       >
@@ -345,10 +470,10 @@ export const HomePage: React.FC = () => {
           <h1
             data-testid="home-hero-title"
             style={{
-              margin: '0 0 clamp(14px, 1.7vh, 22px)',
-              fontSize: 'clamp(52px, 4.7vw, 94px)',
+              margin: '0 0 clamp(8px, 1.1vh, 16px)',
+              fontSize: 'clamp(44px, 4.1vw, 82px)',
               fontWeight: 600,
-              lineHeight: 1.08,
+              lineHeight: 1.06,
               letterSpacing: '0.09em',
               color: '#fffdf8',
               textShadow: '0 10px 40px rgba(0, 0, 0, 0.8), 0 0 32px rgba(var(--mh-accent-rgb), 0.2)',
@@ -362,12 +487,12 @@ export const HomePage: React.FC = () => {
           <div
             className="mh-home-hero-subtitle"
             style={{
-              fontSize: 'clamp(14.5px, 1.06vw, 20px)',
-              lineHeight: 1.48,
+              fontSize: 'clamp(13.5px, 0.98vw, 18.5px)',
+              lineHeight: 1.44,
               color: 'rgba(236, 228, 214, 0.88)',
               letterSpacing: 0.45,
               textShadow: '0 2px 14px rgba(0, 0, 0, 0.78)',
-              marginBottom: 'clamp(26px, 3.0vh, 40px)',
+              marginBottom: 'clamp(14px, 1.9vh, 26px)',
               maxWidth: 'min(780px, 84vw)',
               overflow: 'hidden',
               textOverflow: 'ellipsis',
@@ -435,202 +560,1014 @@ export const HomePage: React.FC = () => {
         </div>
       </div>
 
-      {/* Lower Zone: Unified Sleek Tabbed Spatial Cover Gallery Ribbon */}
-      <MeloGlass
-        className="mh-home-gallery-panel"
+      {/* Lower Split Row: Left 50% (最近播放 / 我的喜欢) + Right 50% (今日推荐) — Balanced Side-by-Side Dock */}
+      <div
+        data-testid="home-lower-row"
+        className="mh-home-lower-row"
         style={{
-          padding: 'clamp(14px, 1.1vw, 20px) clamp(20px, 1.6vw, 28px) clamp(16px, 1.25vw, 22px)',
-          borderRadius: 22,
-          pointerEvents: 'auto',
-          background: 'linear-gradient(180deg, rgba(16, 15, 19, 0.62) 0%, rgba(10, 9, 13, 0.74) 100%)',
+          display: 'grid',
+          gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)',
+          gap: 'clamp(12px, 1.3vw, 20px)',
+          alignItems: 'stretch',
+          flexShrink: 0,
+          width: '100%',
         }}
       >
-        {/* Slim Segmented Tab Header Row */}
-        <div
-          className="mh-home-tab-bar"
+        {/* Left Half (50%): Recent / Favorites Cover Gallery */}
+        <MeloGlass
+          className="mh-home-gallery-panel"
           style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
-            paddingBottom: 10,
-            marginBottom: 'clamp(14px, 1.1vw, 18px)',
-          }}
-        >
-          <div className="mh-home-tab-list" style={{ display: 'flex', alignItems: 'center', gap: 'clamp(22px, 2vw, 34px)' }}>
-            {galleryTabs.map((tab) => {
-              const active = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  data-testid={`home-gallery-tab-${tab.id}`}
-                  onClick={() => setActiveTab(tab.id)}
-                  style={{
-                    position: 'relative',
-                    border: 'none',
-                    background: 'transparent',
-                    padding: '2px 0 4px',
-                    fontSize: 'clamp(13.5px, 0.96vw, 17px)',
-                    fontWeight: active ? 600 : 400,
-                    color: active ? '#fffdf8' : 'rgba(218, 210, 198, 0.64)',
-                    cursor: 'pointer',
-                    transition: 'color 180ms ease',
-                  }}
-                >
-                  {tab.label}
-                  {tab.id === 'favorites' && favoriteTracks.length > 0 && (
-                    <span style={{ marginLeft: 5, fontSize: 'clamp(11px, 0.8vw, 14px)', color: 'var(--mh-accent)', opacity: 0.85 }}>
-                      {favoriteTracks.length}
-                    </span>
-                  )}
-                  {active && (
-                    <span
-                      style={{
-                        position: 'absolute',
-                        left: 0,
-                        right: 0,
-                        bottom: -11,
-                        height: 2,
-                        borderRadius: 99,
-                        background: 'linear-gradient(90deg, var(--mh-accent), var(--mh-accent-soft))',
-                        boxShadow: '0 0 10px rgba(var(--mh-accent-rgb), 0.7)',
-                      }}
-                    />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            className="mh-btn mh-btn-ghost"
-            style={{ padding: '3px 8px', fontSize: 'clamp(12px, 0.86vw, 15px)', color: 'rgba(226, 218, 206, 0.74)' }}
-            onClick={() => {
-              if (activeTab === 'wrapped') {
-                setWrappedModalOpen(true);
-              } else {
-                navigate('library');
-              }
-            }}
-          >
-            {activeTab === 'wrapped' ? '完整年鉴 ›' : `查看全部 (${tracks.length}) ›`}
-          </button>
-        </div>
-
-        {/* Fixed-Height Shared Tab Body: keeps all 4 tab headers 100% stationary (0px vertical shift!) */}
-        <div
-          className="mh-home-gallery-body"
-          style={{
-            height: 'clamp(182px, 21vh, 232px)',
-            minHeight: 0,
+            padding: 'clamp(12px, 1vw, 15px) clamp(14px, 1.25vw, 20px) clamp(13px, 1.05vw, 16px)',
+            borderRadius: 20,
+            minWidth: 0,
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'center',
+            pointerEvents: 'auto',
+            background: 'linear-gradient(180deg, rgba(16, 15, 19, 0.62) 0%, rgba(10, 9, 13, 0.74) 100%)',
           }}
         >
-        {/* Tab Panel 1 & 2: 5-Card Horizontal Album Cover Gallery */}
-        {(activeTab === 'recent' || activeTab === 'favorites') && (
-          visibleGalleryTracks.length === 0 ? (
-            <div
+          {/* Slim 2-Tab Header Row (最近播放 / 我的喜欢) */}
+          <div
+            className="mh-home-tab-bar"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 10,
+              height: 45,
+              boxSizing: 'border-box',
+              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+              paddingBottom: 10,
+              marginBottom: 'clamp(10px, 0.9vw, 14px)',
+              flexShrink: 0,
+            }}
+          >
+            <div className="mh-home-tab-list" style={{ display: 'flex', alignItems: 'center', height: '100%', gap: 'clamp(18px, 1.6vw, 28px)' }}>
+              {galleryTabs.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    data-testid={`home-gallery-tab-${tab.id}`}
+                    onClick={() => setActiveTab(tab.id)}
+                    style={{
+                      position: 'relative',
+                      height: '100%',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      border: 'none',
+                      background: 'transparent',
+                      padding: '0 2px',
+                      fontSize: 'clamp(13.5px, 0.96vw, 16.5px)',
+                      fontWeight: active ? 600 : 400,
+                      color: active ? '#fffdf8' : 'rgba(218, 210, 198, 0.64)',
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                      transition: 'color 180ms ease',
+                    }}
+                  >
+                    {tab.label}
+                    {tab.id === 'favorites' && favoriteTracks.length > 0 && (
+                      <span style={{ marginLeft: 5, fontSize: 'clamp(11px, 0.78vw, 13.5px)', color: 'var(--mh-accent)', opacity: 0.88 }}>
+                        {favoriteTracks.length}
+                      </span>
+                    )}
+                    {active && (
+                      <span
+                        style={{
+                          position: 'absolute',
+                          left: 0,
+                          right: 0,
+                          bottom: -11,
+                          height: 2,
+                          borderRadius: 99,
+                          background: 'linear-gradient(90deg, var(--mh-accent), var(--mh-accent-soft))',
+                          boxShadow: '0 0 10px rgba(var(--mh-accent-rgb), 0.7)',
+                        }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <button
+              type="button"
+              className="mh-btn mh-btn-ghost"
               style={{
-                height: '100%',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 10,
-                color: 'var(--mh-mist)',
-                fontSize: 13,
+                padding: '3px 7px',
+                fontSize: 'clamp(11.5px, 0.82vw, 14px)',
+                color: 'rgba(226, 218, 206, 0.76)',
+                whiteSpace: 'nowrap',
+                flexShrink: 0,
               }}
+              onClick={() => navigate('library')}
             >
-              <Heart size={22} color="var(--mh-accent)" opacity={0.7} />
-              <span>
-                {activeTab === 'favorites' ? '还没有收藏喜欢的曲目，去曲库点亮红心吧' : '曲库为空，点击前往导入本地音乐或连接平台'}
-              </span>
+              查看全部 ({tracks.length}) ›
+            </button>
+          </div>
+
+          {/* Equal-Height Cover Gallery Body (3 Spacious Cards on Desktop / 5 Swipeable on Mobile) */}
+          <div
+            className="mh-home-gallery-body"
+            style={{
+              flex: 1,
+              height: 'clamp(146px, 17.5vh, 196px)',
+              minHeight: 146,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+            }}
+          >
+            {visibleGalleryTracks.length === 0 ? (
+              <div
+                style={{
+                  height: '100%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 9,
+                  color: 'var(--mh-mist)',
+                  fontSize: 12.5,
+                  textAlign: 'center',
+                }}
+              >
+                <Heart size={20} color="var(--mh-accent)" opacity={0.72} />
+                <span>
+                  {activeTab === 'favorites'
+                    ? '还没有收藏喜欢的曲目，去曲库点亮红心吧'
+                    : '曲库为空，点击前往导入本地音乐或连接平台'}
+                </span>
+                <button
+                  type="button"
+                  className="mh-btn"
+                  style={{ padding: '5px 15px', fontSize: 12, borderRadius: 999 }}
+                  onClick={() => navigate('library')}
+                >
+                  前往曲库
+                </button>
+              </div>
+            ) : (
+              <div
+                data-testid="home-cover-gallery"
+                style={{
+                  height: '100%',
+                  minHeight: 0,
+                  display: 'grid',
+                  gridTemplateColumns: `repeat(${Math.min(3, Math.max(1, visibleGalleryTracks.length))}, minmax(0, 1fr))`,
+                  gridTemplateRows: 'minmax(0, 1fr)',
+                  gap: 'clamp(9px, 0.95vw, 14px)',
+                }}
+              >
+                {visibleGalleryTracks.map((t, idx) => {
+                  const isCurrent = currentTrack?.trackId === t.trackId;
+                  const isHovered = hoveredCardId === t.trackId;
+                  const qid = playNextQueueIds[t.trackId];
+                  const isNext = Boolean(
+                    qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
+                  );
+                  const rawCoverSrc =
+                    (isCurrent && currentCoverUrl) || coverUrls[coverCacheId(t)] || null;
+                  const coverSrc = rawCoverSrc && !brokenCoverUrls[rawCoverSrc] ? rawCoverSrc : null;
+                  return (
+                    <div
+                      key={t.trackId}
+                      data-testid={`home-gallery-card-${idx}`}
+                      onMouseEnter={() => setHoveredCardId(t.trackId)}
+                      onMouseLeave={() => setHoveredCardId((cur) => (cur === t.trackId ? null : cur))}
+                      onClick={() => {
+                        // Deduplicated multi-platform queue order matching 「全部歌曲」, anchored at the exact clicked track!
+                        const listIds = buildHomePlayOrder(t);
+                        void playTrackFromList(listIds, t.trackId, 'manual', true, [t]);
+                      }}
+                      style={{
+                        position: 'relative',
+                        padding: 8,
+                        borderRadius: 14,
+                        height: '100%',
+                        minHeight: 0,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        background: isCurrent
+                          ? 'linear-gradient(160deg, rgba(var(--mh-accent-rgb), 0.16), rgba(14, 13, 17, 0.72))'
+                          : isHovered
+                            ? 'rgba(255, 255, 255, 0.06)'
+                            : 'rgba(255, 255, 255, 0.028)',
+                        border: isCurrent
+                          ? '1px solid rgba(var(--mh-accent-rgb), 0.72)'
+                          : isHovered
+                            ? '1px solid rgba(var(--mh-accent-rgb), 0.36)'
+                            : '1px solid rgba(255, 255, 255, 0.09)',
+                        boxShadow: isCurrent
+                          ? '0 10px 26px rgba(0, 0, 0, 0.44), 0 0 20px rgba(var(--mh-accent-rgb), 0.18)'
+                          : '0 6px 16px rgba(0, 0, 0, 0.24)',
+                        transform: isCurrent || isHovered ? 'translateY(-2px)' : 'translateY(0)',
+                        transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 200ms ease, background 180ms ease',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {/* Album Artwork Container */}
+                      <div
+                        style={{
+                          position: 'relative',
+                          width: '100%',
+                          flex: 1,
+                          minHeight: 0,
+                          borderRadius: 10,
+                          overflow: 'hidden',
+                          background: FALLBACK_ART_GRADIENTS[idx % FALLBACK_ART_GRADIENTS.length],
+                          marginBottom: 7,
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {coverSrc ? (
+                          <img
+                            src={coverSrc}
+                            alt={t.title}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setBrokenCoverUrls((prev) =>
+                                prev[coverSrc] ? prev : { ...prev, [coverSrc]: true }
+                              )
+                            }
+                            style={{
+                              width: '100%',
+                              height: '100%',
+                              objectFit: 'cover',
+                              display: 'block',
+                              transform: isHovered ? 'scale(1.04)' : 'scale(1)',
+                              transition: 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+                            }}
+                          />
+                        ) : (
+                          <div
+                            style={{
+                              display: 'flex',
+                              flexDirection: 'column',
+                              alignItems: 'center',
+                              gap: 4,
+                              opacity: 0.76,
+                            }}
+                          >
+                            <Disc3 size={26} color="var(--mh-accent)" strokeWidth={1.5} />
+                          </div>
+                        )}
+
+                        {/* Subtle Play Overlay on Hover */}
+                        <div
+                          style={{
+                            position: 'absolute',
+                            right: 6,
+                            bottom: 6,
+                            width: 26,
+                            height: 26,
+                            borderRadius: '50%',
+                            background: isCurrent
+                              ? 'var(--mh-accent)'
+                              : 'rgba(12, 11, 15, 0.76)',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.55)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: isCurrent || isHovered ? 1 : 0,
+                            transform: isCurrent || isHovered ? 'scale(1)' : 'scale(0.86)',
+                            transition: 'opacity 180ms ease, transform 180ms ease',
+                          }}
+                        >
+                          <Play size={11} fill={isCurrent ? '#0b0906' : '#fffdf8'} color={isCurrent ? '#0b0906' : '#fffdf8'} />
+                        </div>
+
+                        {/* Quick Play-Next Toggle Button */}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void enqueuePlayNext(t.trackId, t.title);
+                          }}
+                          title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
+                          style={{
+                            position: 'absolute',
+                            top: 5,
+                            right: 5,
+                            width: 23,
+                            height: 23,
+                            borderRadius: 7,
+                            border: isNext
+                              ? '1px solid rgba(var(--mh-accent-rgb), 0.75)'
+                              : '1px solid rgba(255, 255, 255, 0.16)',
+                            background: isNext ? 'rgba(20, 17, 12, 0.88)' : 'rgba(10, 10, 14, 0.66)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            opacity: isNext || isHovered ? 1 : 0,
+                            pointerEvents: isNext || isHovered ? 'auto' : 'none',
+                            transition: 'opacity 160ms ease',
+                          }}
+                        >
+                          {isNext ? (
+                            <Check size={11.5} color="var(--mh-accent)" />
+                          ) : (
+                            <ListPlus size={11.5} color="#fffdf8" />
+                          )}
+                        </button>
+                      </div>
+
+                      {/* Track Title + Platform Micro-Badge */}
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 4,
+                          fontSize: 'clamp(12.5px, 0.9vw, 15px)',
+                          fontWeight: 600,
+                          color: isCurrent ? 'var(--mh-accent-soft)' : '#fffdf8',
+                          lineHeight: 1.3,
+                        }}
+                      >
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                          {t.title}
+                        </span>
+                        <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={12.5} />
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 'clamp(10.5px, 0.76vw, 13px)',
+                          color: 'rgba(210, 202, 190, 0.66)',
+                          marginTop: 2,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {t.artist}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </MeloGlass>
+
+        {/* Right Half (50%): Hybrid Daily Recommendations (Online Platforms + Library Gems, Offline-Safe) */}
+        <MeloGlass
+          data-testid="home-daily-recommend-card"
+          className="mh-home-daily-card"
+          style={{
+            padding: 'clamp(12px, 1vw, 15px) clamp(14px, 1.25vw, 20px) clamp(13px, 1.05vw, 16px)',
+            borderRadius: 20,
+            minWidth: 0,
+            display: 'flex',
+            flexDirection: 'column',
+            pointerEvents: 'auto',
+            background:
+              'radial-gradient(ellipse 75% 130% at 10% 0%, rgba(var(--mh-accent-rgb), 0.14) 0%, rgba(16, 15, 19, 0.64) 55%, rgba(10, 9, 13, 0.78) 100%)',
+            border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+          }}
+        >
+          {/* Header Row: Date Emblem + Title/Subtitle + Compact Action Pills (aligned with left tab bar!) */}
+          <div
+            className="mh-home-daily-header"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              height: 45,
+              boxSizing: 'border-box',
+              borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
+              paddingBottom: 10,
+              marginBottom: 'clamp(10px, 0.9vw, 14px)',
+              flexShrink: 0,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 9, minWidth: 0, flex: '1 1 0%' }}>
+              {/* Obsidian-Gold Date Calendar Emblem */}
               <button
                 type="button"
-                className="mh-btn"
-                style={{ padding: '6px 16px', fontSize: 12, borderRadius: 999 }}
-                onClick={() => navigate('library')}
+                onClick={() => dailyItems.length > 0 && setDailyModalOpen(true)}
+                title="查看今日推荐完整歌单"
+                style={{
+                  width: 34,
+                  height: 34,
+                  borderRadius: 10,
+                  flexShrink: 0,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.26), rgba(14, 12, 10, 0.82))',
+                  border: '1px solid rgba(var(--mh-accent-rgb), 0.54)',
+                  boxShadow: '0 4px 12px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+                  cursor: dailyItems.length > 0 ? 'pointer' : 'default',
+                  padding: 0,
+                  lineHeight: 1,
+                }}
               >
-                前往曲库
+                <span style={{ fontSize: 8, color: 'rgba(255, 244, 222, 0.84)', letterSpacing: 0.3 }}>
+                  {cal.monthLabel}·{cal.weekdayLabel.replace('周', '')}
+                </span>
+                <span style={{ fontSize: 14, fontWeight: 700, color: 'var(--mh-accent)', marginTop: 1 }}>
+                  {cal.day}
+                </span>
+              </button>
+
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                  <span style={{ fontSize: 'clamp(13.5px, 0.96vw, 16.5px)', fontWeight: 600, color: '#fffdf8', letterSpacing: 0.25, flexShrink: 0 }}>
+                    今日推荐
+                  </span>
+                  <Sparkles size={12} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '1px 6px',
+                      borderRadius: 999,
+                      background: 'rgba(var(--mh-accent-rgb), 0.16)',
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+                      color: 'var(--mh-accent-soft)',
+                      whiteSpace: 'nowrap',
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {getTimeSlotMood(clockStamp.hour).tagline || dailyRecommendations?.greetingTitle || '每日精选'}
+                  </span>
+                </div>
+                <div
+                  style={{
+                    fontSize: 'clamp(10.5px, 0.72vw, 12px)',
+                    color: 'rgba(220, 212, 198, 0.68)',
+                    marginTop: 1,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {dailyRecommendationsLoading && dailyItems.length === 0
+                    ? '正在融合已登录平台每日推荐与港湾曲库宝藏…'
+                    : dailyRecommendations?.subtitle || '导入本地音乐或登录音乐平台，开启您的专属每日推荐'}
+                </div>
+              </div>
+            </div>
+
+            {/* Right Pill Controls */}
+            <div className="mh-home-daily-actions" style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
+              {dailyItems.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="home-daily-play-all-btn"
+                  className="mh-btn mh-btn-gold"
+                  style={{
+                    padding: '4px 10px',
+                    fontSize: 11.5,
+                    fontWeight: 600,
+                    borderRadius: 999,
+                    whiteSpace: 'nowrap',
+                  }}
+                  onClick={() => playDailyTrack(dailyItems[0].track, true)}
+                >
+                  <Play size={10.5} fill="#0b0906" /> 播放全部
+                </button>
+              )}
+              <button
+                type="button"
+                data-testid="home-daily-refresh-btn"
+                className="mh-btn mh-btn-ghost"
+                disabled={dailyRecommendationsLoading}
+                style={{
+                  padding: '4px 9px',
+                  fontSize: 11.5,
+                  borderRadius: 999,
+                  border: '1px solid rgba(255, 255, 255, 0.12)',
+                  color: 'rgba(244, 236, 224, 0.86)',
+                  whiteSpace: 'nowrap',
+                }}
+                onClick={() => void loadDailyRecommendations({ nextBatch: true })}
+                title="换一批今日推荐"
+              >
+                <RefreshCw
+                  size={11}
+                  color="var(--mh-accent)"
+                  className={dailyRecommendationsLoading ? 'mh-spin' : undefined}
+                />{' '}
+                换一批
+              </button>
+              {dailyItems.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="home-daily-expand-btn"
+                  className="mh-btn mh-btn-ghost"
+                  style={{
+                    padding: '4px 6px',
+                    fontSize: 11.5,
+                    color: 'rgba(226, 218, 206, 0.78)',
+                    whiteSpace: 'nowrap',
+                  }}
+                  onClick={() => setDailyModalOpen(true)}
+                >
+                  全部 {dailyItems.length} 首 ›
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Equal-Height Daily Body (Symmetrical 2x2 Grid on Desktop / 5 Swipeable on Mobile) */}
+          <div
+            className="mh-home-daily-body"
+            style={{
+              flex: 1,
+              height: 'clamp(146px, 17.5vh, 196px)',
+              minHeight: 146,
+              display: 'flex',
+              flexDirection: 'column',
+              justifyContent: 'center',
+            }}
+          >
+            {dailyRecommendationsLoading && dailyRibbonItems.length === 0 ? (
+              <div
+                style={{
+                  height: '100%',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 8,
+                  color: 'var(--mh-accent-soft)',
+                  fontSize: 12.5,
+                }}
+              >
+                <Loader2 size={15} className="mh-spin" />
+                <span>正在为您采撷今日专属歌单…</span>
+              </div>
+            ) : dailyRibbonItems.length === 0 ? (
+              <div
+                style={{
+                  height: '100%',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 9,
+                  color: 'var(--mh-mist)',
+                  fontSize: 12.5,
+                  textAlign: 'center',
+                }}
+              >
+                <span>曲库暂无可推荐曲目，导入本地音乐或登录音乐平台后自动生成每日精选</span>
+                <button
+                  type="button"
+                  className="mh-btn"
+                  style={{ padding: '5px 15px', fontSize: 12, borderRadius: 999, flexShrink: 0 }}
+                  onClick={() => navigate('library')}
+                >
+                  前往曲库
+                </button>
+              </div>
+            ) : (
+              <div
+                data-testid="home-daily-ribbon"
+                className="mh-home-daily-ribbon"
+                style={{
+                  height: '100%',
+                  minHeight: 0,
+                  display: 'grid',
+                  gridTemplateColumns:
+                    dailyRibbonItems.length === 1
+                      ? 'minmax(0, 1fr)'
+                      : 'repeat(2, minmax(0, 1fr))',
+                  gridAutoRows: 'minmax(0, 1fr)',
+                  gap: 'clamp(8px, 0.8vw, 11px)',
+                }}
+              >
+                {dailyRibbonItems.map((item, idx) => {
+                  const t = item.track;
+                  const isCurrent = currentTrack?.trackId === t.trackId;
+                  const isHovered = hoveredDailyId === t.trackId;
+                  const rawCoverSrc = (isCurrent && currentCoverUrl) || coverUrls[coverCacheId(t)] || null;
+                  const coverSrc = rawCoverSrc && !brokenCoverUrls[rawCoverSrc] ? rawCoverSrc : null;
+                  return (
+                    <div
+                      key={t.trackId}
+                      data-testid={`home-daily-item-${idx}`}
+                      data-current={isCurrent ? 'true' : undefined}
+                      aria-current={isCurrent ? 'true' : undefined}
+                      className="mh-home-daily-item"
+                      role="button"
+                      tabIndex={0}
+                      onMouseEnter={() => setHoveredDailyId(t.trackId)}
+                      onMouseLeave={() => setHoveredDailyId((cur) => (cur === t.trackId ? null : cur))}
+                      onClick={() => playDailyTrack(t, true)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          playDailyTrack(t, true);
+                        }
+                      }}
+                      style={{
+                        position: 'relative',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 9,
+                        padding: '6px 9px',
+                        borderRadius: 13,
+                        height: '100%',
+                        minHeight: 0,
+                        background: isCurrent
+                          ? 'linear-gradient(135deg, rgba(var(--mh-accent-rgb), 0.2), rgba(14, 13, 17, 0.78))'
+                          : isHovered
+                            ? 'rgba(255, 255, 255, 0.075)'
+                            : 'rgba(255, 255, 255, 0.035)',
+                        border: isCurrent
+                          ? '1px solid rgba(var(--mh-accent-rgb), 0.72)'
+                          : isHovered
+                            ? '1px solid rgba(var(--mh-accent-rgb), 0.36)'
+                            : '1px solid rgba(255, 255, 255, 0.08)',
+                        cursor: 'pointer',
+                        minWidth: 0,
+                        transition: 'background 180ms ease, border-color 180ms ease, transform 180ms ease',
+                        transform: isHovered ? 'translateY(-1px)' : 'translateY(0)',
+                      }}
+                    >
+                      {/* Square Thumbnail */}
+                      <div
+                        style={{
+                          position: 'relative',
+                          width: 44,
+                          height: 44,
+                          borderRadius: 9,
+                          overflow: 'hidden',
+                          flexShrink: 0,
+                          background: FALLBACK_ART_GRADIENTS[(idx + 2) % FALLBACK_ART_GRADIENTS.length],
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
+                      >
+                        {coverSrc ? (
+                          <img
+                            src={coverSrc}
+                            alt={t.title}
+                            referrerPolicy="no-referrer"
+                            onError={() =>
+                              setBrokenCoverUrls((prev) =>
+                                prev[coverSrc] ? prev : { ...prev, [coverSrc]: true }
+                              )
+                            }
+                            style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
+                          />
+                        ) : (
+                          <Disc3 size={19} color="var(--mh-accent)" strokeWidth={1.6} />
+                        )}
+                        <div
+                          style={{
+                            position: 'absolute',
+                            inset: 0,
+                            background: 'rgba(8, 7, 11, 0.45)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            opacity: isCurrent || isHovered ? 1 : 0,
+                            transition: 'opacity 160ms ease',
+                          }}
+                        >
+                          <Play
+                            size={13}
+                            fill={isCurrent ? 'var(--mh-accent)' : '#fffdf8'}
+                            color={isCurrent ? 'var(--mh-accent)' : '#fffdf8'}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Metadata + Reason Pill */}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 12.5,
+                            fontWeight: 600,
+                            color: isCurrent ? 'var(--mh-accent-soft)' : '#fffdf8',
+                            lineHeight: 1.25,
+                          }}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                            {t.title}
+                          </span>
+                          <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={12} />
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 11,
+                            color: 'rgba(212, 204, 192, 0.68)',
+                            marginTop: 1.5,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {t.artist}
+                        </div>
+                        <div style={{ marginTop: 2.5, display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              lineHeight: 1.2,
+                              padding: '1px 6px',
+                              borderRadius: 999,
+                              background: item.isDiscovery
+                                ? 'rgba(var(--mh-accent-rgb), 0.16)'
+                                : 'rgba(255, 255, 255, 0.07)',
+                              color: item.isDiscovery ? 'var(--mh-accent-soft)' : 'rgba(220, 214, 204, 0.76)',
+                              border: item.isDiscovery
+                                ? '1px solid rgba(var(--mh-accent-rgb), 0.34)'
+                                : '1px solid rgba(255, 255, 255, 0.08)',
+                              maxWidth: '100%',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {item.reasonText}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Quick Favorite Heart (promotes online discoveries into 全部歌曲 + 我喜欢的!) */}
+                      <button
+                        type="button"
+                        aria-label={t.isFavorite ? '取消喜欢' : '喜欢并加入曲库'}
+                        title={
+                          t.isFavorite
+                            ? '已收藏（点击取消）'
+                            : item.isDiscovery
+                              ? '收藏至「我喜欢的」与「全部歌曲」'
+                              : '收藏至「我喜欢的」'
+                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void toggleFavorite(t.trackId, t);
+                        }}
+                        style={{
+                          width: 26,
+                          height: 26,
+                          borderRadius: '50%',
+                          border: 'none',
+                          background: t.isFavorite ? 'rgba(244, 63, 94, 0.16)' : 'rgba(255, 255, 255, 0.05)',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          cursor: 'pointer',
+                          opacity: t.isFavorite || isHovered ? 1 : 0.62,
+                          transition: 'opacity 150ms ease, background 150ms ease',
+                        }}
+                      >
+                        <Heart
+                          size={12.5}
+                          color={t.isFavorite ? '#fb7185' : 'rgba(236, 228, 216, 0.8)'}
+                          fill={t.isFavorite ? '#fb7185' : 'none'}
+                        />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </MeloGlass>
+      </div>
+
+      {/* Expanded Full Daily Recommendations Sheet Modal (portaled to body to sit cleanly above mobile bottom nav stacking context) */}
+      {dailyModalOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            data-testid="home-daily-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="今日推荐完整歌单"
+            onClick={() => setDailyModalOpen(false)}
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 91,
+              background: 'rgba(4, 5, 9, 0.76)',
+              backdropFilter: 'blur(12px)',
+              WebkitBackdropFilter: 'blur(12px)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding:
+                'calc(clamp(12px, 2.5vw, 28px) + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(clamp(12px, 2.5vw, 28px) + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(clamp(12px, 2.5vw, 28px) + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(clamp(12px, 2.5vw, 28px) + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+              pointerEvents: 'auto',
+            }}
+          >
+          <MeloGlass
+            dense
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 'min(760px, 95vw)',
+              maxHeight:
+                'min(84vh, calc(100dvh - max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px)) - max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px)) - 28px))',
+              padding: 'clamp(16px, 2vw, 24px)',
+              borderRadius: 22,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+              border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
+            }}
+          >
+            {/* Modal Header */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
+                <div
+                  style={{
+                    width: 46,
+                    height: 46,
+                    borderRadius: 13,
+                    flexShrink: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    background: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.28), rgba(14, 12, 10, 0.86))',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.56)',
+                    lineHeight: 1,
+                  }}
+                >
+                  <span style={{ fontSize: 9.5, color: 'rgba(255, 244, 222, 0.85)' }}>
+                    {cal.monthLabel}·{cal.weekdayLabel.replace('周', '')}
+                  </span>
+                  <span style={{ fontSize: 19, fontWeight: 700, color: 'var(--mh-accent)', marginTop: 2 }}>
+                    {cal.day}
+                  </span>
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 17, fontWeight: 600, color: '#fffdf8', display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span>今日推荐 · 每日精选歌单</span>
+                    <Sparkles size={14} color="var(--mh-accent)" />
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 3 }}>
+                    {dailyRecommendations?.subtitle || '融合已登录平台新发现与港湾曲库精选'}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="home-daily-modal-close-btn"
+                autoFocus
+                aria-label="关闭今日推荐"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: 6 }}
+                onClick={() => setDailyModalOpen(false)}
+              >
+                <X size={16} />
               </button>
             </div>
-          ) : (
+
+            {/* Modal Action Bar */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                {dailyItems.length > 0 && (
+                  <button
+                    type="button"
+                    className="mh-btn mh-btn-gold"
+                    style={{ padding: '6px 15px', fontSize: 12.5, fontWeight: 600, borderRadius: 999 }}
+                    onClick={() => {
+                      playDailyTrack(dailyItems[0].track, true);
+                      setDailyModalOpen(false);
+                    }}
+                  >
+                    <Play size={12} fill="#0b0906" /> 播放全部 ({dailyItems.length})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="mh-btn"
+                  disabled={dailyRecommendationsLoading}
+                  style={{ padding: '6px 13px', fontSize: 12.5, borderRadius: 999 }}
+                  onClick={() => void loadDailyRecommendations({ nextBatch: true })}
+                >
+                  <RefreshCw
+                    size={12.5}
+                    color="var(--mh-accent)"
+                    className={dailyRecommendationsLoading ? 'mh-spin' : undefined}
+                  />{' '}
+                  换一批
+                </button>
+              </div>
+              <span style={{ fontSize: 11.5, color: 'rgba(216, 208, 196, 0.65)' }}>
+                新发现曲目默认不入库 · 点亮红心即可收藏至「全部歌曲」
+              </span>
+            </div>
+
+            {/* Modal Track List */}
             <div
-              data-testid="home-cover-gallery"
               style={{
-                height: '100%',
+                flex: 1,
                 minHeight: 0,
-                display: 'grid',
-                gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
-                gridTemplateRows: 'minmax(0, 1fr)',
-                gap: 'clamp(12px, 1.5vw, 20px)',
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+                paddingRight: 2,
               }}
             >
-              {visibleGalleryTracks.map((t, idx) => {
+              {dailyItems.length === 0 ? (
+                <div
+                  style={{
+                    padding: '36px 16px',
+                    textAlign: 'center',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    gap: 12,
+                    color: 'var(--mh-mist)',
+                    fontSize: 13,
+                  }}
+                >
+                  <span>当前暂无可推荐曲目，导入本地音乐或登录音乐平台后即刻生成</span>
+                  <button
+                    type="button"
+                    className="mh-btn mh-btn-gold"
+                    style={{ padding: '7px 18px', fontSize: 12.5, borderRadius: 999 }}
+                    onClick={() => {
+                      setDailyModalOpen(false);
+                      navigate('library');
+                    }}
+                  >
+                    前往曲库
+                  </button>
+                </div>
+              ) : (
+                dailyItems.map((item, idx) => {
+                const t = item.track;
                 const isCurrent = currentTrack?.trackId === t.trackId;
-                const isHovered = hoveredCardId === t.trackId;
                 const qid = playNextQueueIds[t.trackId];
                 const isNext = Boolean(
                   qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
                 );
-                const rawCoverSrc =
-                  (isCurrent && currentCoverUrl) || coverUrls[t.trackId] || null;
+                const rawCoverSrc = (isCurrent && currentCoverUrl) || coverUrls[coverCacheId(t)] || null;
                 const coverSrc = rawCoverSrc && !brokenCoverUrls[rawCoverSrc] ? rawCoverSrc : null;
                 return (
                   <div
                     key={t.trackId}
-                    data-testid={`home-gallery-card-${idx}`}
-                    onMouseEnter={() => setHoveredCardId(t.trackId)}
-                    onMouseLeave={() => setHoveredCardId((cur) => (cur === t.trackId ? null : cur))}
-                    onClick={() =>
-                      void playTrackFromList(
-                        sourceListIds.length > 0 ? sourceListIds : [t.trackId],
-                        t.trackId,
-                        'manual',
-                        true
-                      )
-                    }
+                    data-current={isCurrent ? 'true' : undefined}
+                    aria-current={isCurrent ? 'true' : undefined}
+                    className="mh-home-daily-modal-row"
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => playDailyTrack(t, false)}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        playDailyTrack(t, false);
+                      }
+                    }}
                     style={{
-                      position: 'relative',
-                      padding: 9,
-                      borderRadius: 16,
-                      height: '100%',
-                      minHeight: 0,
                       display: 'flex',
-                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '8px 10px',
+                      borderRadius: 12,
                       background: isCurrent
-                        ? 'linear-gradient(160deg, rgba(var(--mh-accent-rgb), 0.16), rgba(14, 13, 17, 0.72))'
-                        : isHovered
-                          ? 'rgba(255, 255, 255, 0.06)'
-                          : 'rgba(255, 255, 255, 0.028)',
+                        ? 'rgba(var(--mh-accent-rgb), 0.16)'
+                        : 'rgba(255, 255, 255, 0.035)',
                       border: isCurrent
-                        ? '1px solid rgba(var(--mh-accent-rgb), 0.72)'
-                        : isHovered
-                          ? '1px solid rgba(var(--mh-accent-rgb), 0.36)'
-                          : '1px solid rgba(255, 255, 255, 0.09)',
-                      boxShadow: isCurrent
-                        ? '0 10px 28px rgba(0, 0, 0, 0.45), 0 0 22px rgba(var(--mh-accent-rgb), 0.18)'
-                        : '0 6px 18px rgba(0, 0, 0, 0.26)',
-                      transform: isCurrent || isHovered ? 'translateY(-2px)' : 'translateY(0)',
-                      transition: 'transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease, box-shadow 200ms ease, background 180ms ease',
+                        ? '1px solid rgba(var(--mh-accent-rgb), 0.56)'
+                        : '1px solid rgba(255, 255, 255, 0.07)',
                       cursor: 'pointer',
                     }}
                   >
-                    {/* Album Artwork Container (flex:1 fits cleanly inside locked gallery height!) */}
+                    <span
+                      style={{
+                        width: 22,
+                        textAlign: 'center',
+                        fontSize: 11.5,
+                        color: isCurrent ? 'var(--mh-accent)' : 'rgba(210, 202, 190, 0.55)',
+                        flexShrink: 0,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      {String(idx + 1).padStart(2, '0')}
+                    </span>
                     <div
                       style={{
-                        position: 'relative',
-                        width: '100%',
-                        flex: 1,
-                        minHeight: 0,
-                        borderRadius: 11,
+                        width: 40,
+                        height: 40,
+                        borderRadius: 9,
                         overflow: 'hidden',
+                        flexShrink: 0,
                         background: FALLBACK_ART_GRADIENTS[idx % FALLBACK_ART_GRADIENTS.length],
-                        marginBottom: 8,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -646,269 +1583,123 @@ export const HomePage: React.FC = () => {
                               prev[coverSrc] ? prev : { ...prev, [coverSrc]: true }
                             )
                           }
-                          style={{
-                            width: '100%',
-                            height: '100%',
-                            objectFit: 'cover',
-                            display: 'block',
-                            transform: isHovered ? 'scale(1.04)' : 'scale(1)',
-                            transition: 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
-                          }}
+                          style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }}
                         />
                       ) : (
-                        <div
+                        <Disc3 size={18} color="var(--mh-accent)" strokeWidth={1.6} />
+                      )}
+                    </div>
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                        <span
                           style={{
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            gap: 4,
-                            opacity: 0.76,
+                            fontSize: 13.5,
+                            fontWeight: 600,
+                            color: isCurrent ? 'var(--mh-accent-soft)' : '#fffdf8',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
                           }}
                         >
-                          <Disc3 size={28} color="var(--mh-accent)" strokeWidth={1.5} />
-                        </div>
-                      )}
-
-                      {/* Subtle Play Overlay on Hover */}
+                          {t.title}
+                        </span>
+                        <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={13} />
+                        {item.isDiscovery && (
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              padding: '1px 5px',
+                              borderRadius: 999,
+                              background: 'rgba(var(--mh-accent-rgb), 0.18)',
+                              color: 'var(--mh-accent)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            新发现
+                          </span>
+                        )}
+                      </div>
                       <div
                         style={{
-                          position: 'absolute',
-                          right: 7,
-                          bottom: 7,
-                          width: 28,
-                          height: 28,
-                          borderRadius: '50%',
-                          background: isCurrent
-                            ? 'var(--mh-accent)'
-                            : 'rgba(12, 11, 15, 0.76)',
-                          border: '1px solid rgba(var(--mh-accent-rgb), 0.55)',
                           display: 'flex',
                           alignItems: 'center',
-                          justifyContent: 'center',
-                          opacity: isCurrent || isHovered ? 1 : 0,
-                          transform: isCurrent || isHovered ? 'scale(1)' : 'scale(0.86)',
-                          transition: 'opacity 180ms ease, transform 180ms ease',
+                          gap: 8,
+                          marginTop: 2,
+                          fontSize: 11.5,
+                          color: 'rgba(212, 204, 192, 0.7)',
+                          minWidth: 0,
                         }}
                       >
-                        <Play size={12} fill={isCurrent ? '#0b0906' : '#fffdf8'} color={isCurrent ? '#0b0906' : '#fffdf8'} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0, flex: '1 1 auto' }}>
+                          {t.artist}
+                          {t.album ? ` · ${t.album}` : ''}
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '0.5px 6px',
+                            borderRadius: 999,
+                            background: 'rgba(255, 255, 255, 0.06)',
+                            color: 'rgba(226, 218, 206, 0.78)',
+                            flexShrink: 0,
+                            maxWidth: '46%',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {item.reasonText}
+                        </span>
                       </div>
-
-                      {/* Quick Play-Next Toggle Button (top-right on hover or active) */}
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          void enqueuePlayNext(t.trackId, t.title);
-                        }}
-                        title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
-                        style={{
-                          position: 'absolute',
-                          top: 6,
-                          right: 6,
-                          width: 24,
-                          height: 24,
-                          borderRadius: 8,
-                          border: isNext
-                            ? '1px solid rgba(var(--mh-accent-rgb), 0.75)'
-                            : '1px solid rgba(255, 255, 255, 0.16)',
-                          background: isNext ? 'rgba(20, 17, 12, 0.88)' : 'rgba(10, 10, 14, 0.66)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: 'pointer',
-                          opacity: isNext || isHovered ? 1 : 0,
-                          pointerEvents: isNext || isHovered ? 'auto' : 'none',
-                          transition: 'opacity 160ms ease',
-                        }}
-                      >
-                        {isNext ? (
-                          <Check size={12} color="var(--mh-accent)" />
-                        ) : (
-                          <ListPlus size={12} color="#fffdf8" />
-                        )}
-                      </button>
                     </div>
-
-                    {/* Track Title + Platform Micro-Badge */}
-                    <div
+                    <span
+                      className="mh-home-daily-modal-dur"
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        fontSize: 'clamp(13px, 0.94vw, 16.5px)',
-                        fontWeight: 600,
-                        color: isCurrent ? 'var(--mh-accent-soft)' : '#fffdf8',
-                        lineHeight: 1.32,
+                        fontSize: 11.5,
+                        color: 'rgba(210, 202, 190, 0.56)',
+                        fontVariantNumeric: 'tabular-nums',
+                        flexShrink: 0,
                       }}
                     >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                        {t.title}
-                      </span>
-                      <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={13} />
-                    </div>
-                    <div
-                      style={{
-                        fontSize: 'clamp(11px, 0.8vw, 14px)',
-                        color: 'rgba(210, 202, 190, 0.66)',
-                        marginTop: 2,
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
+                      {formatTrackDuration(t.durationMs)}
+                    </span>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 6 }}
+                      title={isNext ? '已设为下一首播放' : '下一首播放'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void enqueuePlayNext(t.trackId, t.title);
                       }}
                     >
-                      {t.artist}
-                    </div>
+                      {isNext ? <Check size={14} color="var(--mh-accent)" /> : <ListPlus size={14} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ padding: 6 }}
+                      title={t.isFavorite ? '取消收藏' : '收藏至「我喜欢的」与「全部歌曲」'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void toggleFavorite(t.trackId, t);
+                      }}
+                    >
+                      <Heart
+                        size={14}
+                        color={t.isFavorite ? '#fb7185' : 'rgba(236, 228, 216, 0.8)'}
+                        fill={t.isFavorite ? '#fb7185' : 'none'}
+                      />
+                    </button>
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
-          )
+          </MeloGlass>
+        </div>,
+          document.body
         )}
-
-        {/* Tab Panel 3: 3D Particle Formation Switcher (switches in-place, NEVER starts playback or clears custom bg!) */}
-        {activeTab === 'formations' && (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-              gap: 14,
-              height: '100%',
-              minHeight: 0,
-              alignItems: 'stretch',
-            }}
-          >
-            {spatialFormations.map((fm) => {
-              const isSelected =
-                (visual.scene === 'startide' || (visual.scene === 'harbor' && visual.overlayParticlesOnCustom)) &&
-                visual.startidePreset === fm.id;
-              return (
-                <button
-                  key={fm.id}
-                  type="button"
-                  data-testid={`home-formation-${fm.id}`}
-                  className={`mh-btn ${isSelected ? 'mh-btn-active' : ''}`}
-                  onClick={() => void selectFormation(fm.id)}
-                  style={{
-                    background: isSelected
-                      ? 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.22), rgba(14, 13, 18, 0.72))'
-                      : fm.bg,
-                    border: isSelected
-                      ? '1px solid rgba(var(--mh-accent-rgb), 0.72)'
-                      : '1px solid rgba(255, 255, 255, 0.1)',
-                    borderRadius: 16,
-                    color: '#fffdf8',
-                    flexDirection: 'column',
-                    justifyContent: 'center',
-                    gap: 8,
-                    padding: '18px 12px',
-                  }}
-                >
-                  {fm.icon}
-                  <span style={{ fontSize: 14, fontWeight: 600 }}>{fm.name}</span>
-                  <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>{fm.sub}</span>
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Tab Panel 4: Compact Harbor Listening Year Summary */}
-        {activeTab === 'wrapped' && (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(3, minmax(0, 1fr)) 1.1fr',
-              gap: 14,
-              height: '100%',
-              minHeight: 0,
-              alignItems: 'stretch',
-            }}
-          >
-            <div
-              style={{
-                borderRadius: 16,
-                padding: '18px 20px',
-                background: 'rgba(255, 255, 255, 0.035)',
-                border: '1px solid rgba(255, 255, 255, 0.09)',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'center',
-                gap: 6,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--mh-mist)' }}>
-                <Clock size={14} color="var(--mh-accent)" /> 空间累计聆听
-              </div>
-              <div style={{ fontSize: 24, fontWeight: 600, color: '#fffdf8' }}>
-                {formatHoursMinutes(listeningSummary?.totalListenedMs ?? 0)}
-              </div>
-            </div>
-
-            <div
-              style={{
-                borderRadius: 16,
-                padding: '18px 20px',
-                background: 'rgba(255, 255, 255, 0.035)',
-                border: '1px solid rgba(255, 255, 255, 0.09)',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'center',
-                gap: 6,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--mh-mist)' }}>
-                <Moon size={14} color="var(--mh-accent)" /> 深夜陪伴曲目
-              </div>
-              <div style={{ fontSize: 24, fontWeight: 600, color: '#fffdf8' }}>
-                {listeningSummary?.lateNightPlays ?? 0} 首
-              </div>
-            </div>
-
-            <div
-              style={{
-                borderRadius: 16,
-                padding: '18px 20px',
-                background: 'rgba(255, 255, 255, 0.035)',
-                border: '1px solid rgba(255, 255, 255, 0.09)',
-                display: 'flex',
-                flexDirection: 'column',
-                justifyContent: 'center',
-                gap: 6,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--mh-mist)' }}>
-                <Music size={14} color="var(--mh-accent)" /> 港湾曲库 / 红心
-              </div>
-              <div style={{ fontSize: 24, fontWeight: 600, color: '#fffdf8' }}>
-                {tracks.length} <span style={{ fontSize: 13, color: 'var(--mh-accent)' }}>/ ♥ {favoriteTracks.length}</span>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setWrappedModalOpen(true)}
-              style={{
-                borderRadius: 16,
-                padding: '18px 20px',
-                background: 'linear-gradient(155deg, rgba(var(--mh-accent-rgb), 0.2), rgba(16, 14, 12, 0.72))',
-                border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
-                color: '#fffdf8',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 8,
-                cursor: 'pointer',
-              }}
-            >
-              <Sparkles size={20} color="var(--mh-accent)" />
-              <span style={{ fontSize: 14, fontWeight: 600 }}>开启完整港湾时光年鉴</span>
-              <span style={{ fontSize: 11, color: 'var(--mh-accent-soft)' }}>生成年度听歌报告与声场轨迹 ›</span>
-            </button>
-          </div>
-        )}
-        </div>
-      </MeloGlass>
     </div>
   );
 };

@@ -10,6 +10,7 @@ import {
   Heart,
   Layers,
   ListMusic,
+  ListOrdered,
   Maximize2,
   Minimize2,
   Pause,
@@ -44,6 +45,12 @@ function formatTime(sec: number): string {
 }
 
 const MODE_ORDER: PlayMode[] = ['sequence', 'repeat_all', 'repeat_one', 'shuffle'];
+const MODE_LABEL: Record<PlayMode, string> = {
+  sequence: '顺序播放',
+  repeat_all: '列表循环',
+  repeat_one: '单曲循环',
+  shuffle: '随机播放',
+};
 
 /**
  * StageControlDock (v2.1.0):
@@ -60,8 +67,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
   const audio = usePlayerStore((s) => s.settings.audio);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
-  const queueItems = usePlayerStore((s) => s.queueItems);
-  const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
+  const plannedNextTarget = usePlayerStore((s) => s.plannedNextTarget);
   const playing = usePlayerStore((s) => s.playing);
   const positionSec = usePlayerStore((s) => s.positionSec);
   const durationSec = usePlayerStore((s) => s.durationSec);
@@ -160,17 +166,9 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
     };
   }, [chromeStyle, dockCollapsed, updateVisualSettings]);
 
-  const nextTrack = useMemo(() => {
-    if (!queueItems.length) return null;
-    const curIdx = currentQueueItemId
-      ? queueItems.findIndex((q) => q.queueItemId === currentQueueItemId)
-      : currentTrack
-        ? queueItems.findIndex((q) => q.track?.trackId === currentTrack.trackId)
-        : -1;
-    if (curIdx < 0) return queueItems[0]?.track ?? null;
-    if (queueItems.length <= 1) return null;
-    return queueItems[(curIdx + 1) % queueItems.length]?.track ?? null;
-  }, [queueItems, currentQueueItemId, currentTrack]);
+  // Single source of truth: read `plannedNextTarget` from usePlayerStore so the bottom-left
+  // 「接下来播放」card ALWAYS matches the exact next song played by onTrackEnded / Gapless / stepTrack(1)!
+  const nextTrack = plannedNextTarget?.track ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -178,9 +176,16 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
       setNextCoverUrl('');
       return;
     }
-    void window.meloharbor.toLocalMediaUrl(nextTrack.coverCacheKey).then((u) => {
-      if (!cancelled) setNextCoverUrl(u || '');
-    });
+    void window.meloharbor
+      .toLocalMediaUrl(nextTrack.coverCacheKey)
+      .then((u) => {
+        if (!cancelled) setNextCoverUrl(u || '');
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setNextCoverUrl(/^https?:\/\//i.test(nextTrack.coverCacheKey || '') ? nextTrack.coverCacheKey || '' : '');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -216,6 +221,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
     const idx = MODE_ORDER.indexOf(audio.playMode);
     const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
     void updateAudioSettings({ playMode: next });
+    pushToast(`播放模式：${MODE_LABEL[next]}`, 'info');
   };
 
   const pct = durationSec > 0 ? Math.min(100, (positionSec / durationSec) * 100) : 0;
@@ -623,14 +629,16 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 className="mh-btn mh-btn-ghost"
                 style={{ padding: 5 }}
                 onClick={cycleMode}
-                title="循环模式"
+                title={`播放模式：${MODE_LABEL[audio.playMode]}（点击切换）`}
               >
                 {audio.playMode === 'repeat_one' ? (
                   <Repeat1 size={13} color="var(--mh-accent)" />
                 ) : audio.playMode === 'shuffle' ? (
                   <Shuffle size={13} color="var(--mh-accent)" />
+                ) : audio.playMode === 'repeat_all' ? (
+                  <Repeat size={13} color="var(--mh-accent)" />
                 ) : (
-                  <Repeat size={13} />
+                  <ListOrdered size={13} />
                 )}
               </button>
               <button
@@ -666,7 +674,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 className="mh-btn mh-btn-ghost"
                 style={{ padding: 5 }}
                 onClick={() => {
-                  if (currentTrack) void toggleFavorite(currentTrack.trackId);
+                  if (currentTrack) void toggleFavorite(currentTrack.trackId, currentTrack);
                 }}
                 title="收藏红心"
               >

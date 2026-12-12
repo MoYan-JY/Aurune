@@ -26,8 +26,6 @@ export interface ModSourceSearchPanelProps {
 export const ModSourceSearchPanel: React.FC<ModSourceSearchPanelProps> = ({ fullHeight = false }) => {
   const snapshot = useModRuntimeSnapshot();
   const pushToast = usePlayerStore((s) => s.pushToast);
-  const tracks = usePlayerStore((s) => s.tracks);
-  const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
   const playModTrackCandidate = usePlayerStore((s) => s.playModTrackCandidate);
   const playModQueue = usePlayerStore((s) => s.playModQueue);
   const enqueueModTrack = usePlayerStore((s) => s.enqueueModTrack);
@@ -45,6 +43,7 @@ export const ModSourceSearchPanel: React.FC<ModSourceSearchPanelProps> = ({ full
   const [resolvingId, setResolvingId] = useState<string | null>(null);
   const [results, setResults] = useState<ModSourceTrackCandidate[]>([]);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchSeqRef = useRef(0);
 
   const activeModId = snapshot.sourceProviders.some((sp) => sp.modId === selectedModId)
     ? selectedModId
@@ -57,15 +56,20 @@ export const ModSourceSearchPanel: React.FC<ModSourceSearchPanelProps> = ({ full
       const q = qRaw.trim();
       const targetModId = overrideModId || activeModId;
       if (!q || !targetModId) return;
+      const seq = ++searchSeqRef.current;
       setLoading(true);
       try {
         const list = await getModRuntime().searchSourceProvider(targetModId, q);
+        if (searchSeqRef.current !== seq) return;
         setResults(list);
         pushToast(`扩展数据源返回 ${list.length} 条结果`, list.length > 0 ? 'success' : 'info');
       } catch (err) {
+        if (searchSeqRef.current !== seq) return;
         pushToast(`扩展数据源检索失败：${err instanceof Error ? err.message : String(err)}`, 'warn');
       } finally {
-        setLoading(false);
+        if (searchSeqRef.current === seq) {
+          setLoading(false);
+        }
       }
     },
     [activeModId, pushToast]
@@ -115,16 +119,9 @@ export const ModSourceSearchPanel: React.FC<ModSourceSearchPanelProps> = ({ full
   const handlePlayCandidate = async (modId: string, item: ModSourceTrackCandidate) => {
     setResolvingId(item.id);
     try {
-      const ok = await playModTrackCandidate(modId || activeModId || 'external', item, { goToStage: false });
-      if (ok) return;
-
-      // Smart fallback: match same song inside user's local/online library if Mod returned metadata-only result
-      const qTitle = (item.title || '').trim().toLowerCase();
-      const libHit = qTitle ? tracks.find((t) => t.title.trim().toLowerCase() === qTitle) : undefined;
-      if (libHit) {
-        await playTrackFromList([libHit.trackId], libHit.trackId, 'manual', false);
-        pushToast(`已从曲库匹配并播放《${libHit.title}》`, 'info');
-      }
+      // Rule 3: Always stay strictly within the corresponding Mod's own playlist (never jump into 「全部歌曲」);
+      // if unplayable / stream missing, `playModTrackCandidate` handles the 6s prompt & auto-skip inside that Mod!
+      await playModTrackCandidate(modId || activeModId || 'external', item, { goToStage: false });
     } finally {
       setResolvingId(null);
     }
@@ -418,10 +415,21 @@ export const ModSourceSearchPanel: React.FC<ModSourceSearchPanelProps> = ({ full
                 className="mh-btn mh-btn-ghost"
                 style={{ fontSize: 10.5, padding: '3px 9px', borderRadius: 999 }}
                 onClick={() => {
-                  const firstMod = modImportedTracks[0]?.modId || activeModId || 'external';
+                  const fallbackMod = (modImportedTracks[0]?.modId || 'external').trim() || 'external';
+                  const targetMod = (activeModId || fallbackMod).trim() || 'external';
+                  const scoped = modImportedTracks.filter(
+                    (x) => ((x.modId || 'external').trim() || 'external') === targetMod
+                  );
+                  const list =
+                    scoped.length > 0
+                      ? scoped
+                      : modImportedTracks.filter(
+                          (x) => ((x.modId || 'external').trim() || 'external') === fallbackMod
+                        );
+                  const finalMod = ((list[0]?.modId || targetMod).trim() || 'external');
                   void playModQueue(
-                    firstMod,
-                    modImportedTracks.map((x) => x.candidate),
+                    finalMod,
+                    list.map((x) => x.candidate),
                     0
                   );
                 }}

@@ -387,6 +387,10 @@ export async function fetchLocalWeather(
       dailyForecast: dailyForecast.length > 0 ? dailyForecast : undefined,
     };
 
+    if (weatherCache.size >= 64) {
+      const oldestKey = weatherCache.keys().next().value;
+      if (oldestKey !== undefined) weatherCache.delete(oldestKey);
+    }
     weatherCache.set(cacheKey, {
       data: info,
       expiresAt: Date.now() + WEATHER_CACHE_TTL_MS,

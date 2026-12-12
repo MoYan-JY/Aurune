@@ -76,7 +76,7 @@ const api: MeloHarborBridge = {
   libraryListDeletedTracks: () => ipcRenderer.invoke('library:listDeletedTracks'),
   libraryRestoreTrack: (trackId) => ipcRenderer.invoke('library:restoreTrack', trackId),
   libraryPermanentlyDeleteTrack: (trackId) => ipcRenderer.invoke('library:permanentlyDeleteTrack', trackId),
-  libraryToggleFavorite: (trackId) => ipcRenderer.invoke('library:toggleFavorite', trackId),
+  libraryToggleFavorite: (trackId, trackHint) => ipcRenderer.invoke('library:toggleFavorite', trackId, trackHint),
   libraryUpdateTrackMeta: (trackId, patch) => ipcRenderer.invoke('library:updateTrackMeta', trackId, patch),
   libraryEnsureTrackCover: (trackId) => ipcRenderer.invoke('library:ensureTrackCover', trackId),
   libraryRescanMissingCovers: () => ipcRenderer.invoke('library:rescanMissingCovers'),
@@ -138,6 +138,8 @@ const api: MeloHarborBridge = {
     ipcRenderer.invoke('provider:resolveStream', trackId, playbackEpoch, options),
   providerFindPlayableAlternatives: (trackId) =>
     ipcRenderer.invoke('provider:findPlayableAlternatives', trackId),
+  providerGetDailyRecommendations: (options) =>
+    ipcRenderer.invoke('provider:getDailyRecommendations', options),
   providerLogout: (provider) => ipcRenderer.invoke('provider:logout', provider),
 
   aiSetApiKey: (apiKey) => ipcRenderer.invoke('ai:setApiKey', apiKey),
@@ -278,6 +280,10 @@ const api: MeloHarborBridge = {
   profileSaveAvatarDataUrl: (dataUrl) => ipcRenderer.invoke('profile:saveAvatarDataUrl', dataUrl),
   profileClearAvatar: () => ipcRenderer.invoke('profile:clearAvatar'),
   profileImportFromProvider: (provider) => ipcRenderer.invoke('profile:importFromProvider', provider),
+
+  diagnosticsReportRendererError: (payload) => {
+    ipcRenderer.send('diagnostics:reportRendererError', payload);
+  },
 
   onEvent: (channel, listener) => {
     let set = eventListeners.get(channel);

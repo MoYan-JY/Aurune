@@ -1,16 +1,38 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-﻿import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, GripVertical, Sparkles, Trash2, X } from 'lucide-react';
+﻿import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  GripVertical,
+  ListOrdered,
+  Repeat,
+  Repeat1,
+  Shuffle,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { PlayMode } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
-import { PlatformLogoBadge } from './PlatformBadge';
+import { PlatformLogoBadge, getTrackModBadgeLabel } from './PlatformBadge';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
+
+const MODE_ORDER: PlayMode[] = ['sequence', 'repeat_all', 'repeat_one', 'shuffle'];
+const MODE_LABEL: Record<PlayMode, string> = {
+  sequence: '顺序播放',
+  repeat_all: '列表循环',
+  repeat_one: '单曲循环',
+  shuffle: '随机播放',
+};
 
 interface QueueDragState {
   fromIdx: number;
   overIdx: number;
 }
+
+let persistedQueueDrawerScrollTop = 0;
 
 export const QueueDrawer: React.FC = () => {
   const open = usePlayerStore((s) => s.queueOpen);
@@ -18,14 +40,58 @@ export const QueueDrawer: React.FC = () => {
   const queueItems = usePlayerStore((s) => s.queueItems);
   const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const queueEpoch = usePlayerStore((s) => s.queueEpoch);
+  const playMode = usePlayerStore((s) => s.settings.audio.playMode);
+  const plannedNextTarget = usePlayerStore((s) => s.plannedNextTarget);
+  const playNextQueueIds = usePlayerStore((s) => s.playNextQueueIds);
+  const pinnedNextQueueIds = usePlayerStore((s) => s.pinnedNextQueueIds);
 
   const playQueueItem = usePlayerStore((s) => s.playQueueItem);
   const removeQueueItem = usePlayerStore((s) => s.removeQueueItem);
   const reorderQueue = usePlayerStore((s) => s.reorderQueue);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
+  const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
+  const contiguousPinnedIdSet = useMemo(() => {
+    const rawPinned = new Set<string>(pinnedNextQueueIds);
+    for (const qid of Object.values(playNextQueueIds)) {
+      if (qid) rawPinned.add(qid);
+    }
+    const result = new Set<string>();
+    if (rawPinned.size === 0 || queueItems.length === 0) return result;
+    const curIdx = currentQueueItemId
+      ? queueItems.findIndex((q) => q.queueItemId === currentQueueItemId)
+      : -1;
+    const startIdx = curIdx >= 0 ? curIdx + 1 : 0;
+    for (let i = startIdx; i < queueItems.length; i += 1) {
+      const qid = queueItems[i].queueItemId;
+      if (!rawPinned.has(qid)) break;
+      result.add(qid);
+    }
+    return result;
+  }, [queueItems, currentQueueItemId, playNextQueueIds, pinnedNextQueueIds]);
+
+  const cyclePlayMode = () => {
+    const idx = MODE_ORDER.indexOf(playMode);
+    const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
+    void updateAudioSettings({ playMode: next });
+    pushToast(`播放模式：${MODE_LABEL[next]}`, 'info');
+  };
+
+  const notifyReorderOutcome = (res?: { pinnedMovedItem: boolean; movedTitle?: string } | void) => {
+    const liveMode = usePlayerStore.getState().settings.audio.playMode;
+    if (res?.pinnedMovedItem) {
+      pushToast(`已将《${res.movedTitle || '该曲目'}》排至下一首播放`, 'success');
+    } else if (liveMode === 'shuffle') {
+      pushToast('已调整队列顺序（当前为随机播放，拖至当前曲目下方可优先插播，或切换为顺序/列表循环）', 'info');
+    } else {
+      pushToast('已调整播放队列顺序', 'info');
+    }
+  };
+
   const [dragState, setDragState] = useState<QueueDragState | null>(null);
+  const [queueListEl, setQueueListEl] = useState<HTMLDivElement | null>(null);
+  const queueScrollRestoredRef = useRef(false);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const staticBoundsRef = useRef<Array<{ top: number; bottom: number; mid: number }>>([]);
   const suppressClickRef = useRef(false);
@@ -55,12 +121,31 @@ export const QueueDrawer: React.FC = () => {
 
   useEffect(() => {
     if (!open) {
+      queueScrollRestoredRef.current = false;
       if (activeDragRef.current?.timer) clearTimeout(activeDragRef.current.timer);
       activeDragRef.current = null;
       staticBoundsRef.current = [];
       setDragState(null);
     }
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !queueListEl) {
+      queueScrollRestoredRef.current = false;
+      return;
+    }
+    if (queueItems.length === 0 || queueScrollRestoredRef.current) return;
+    queueScrollRestoredRef.current = true;
+    if (persistedQueueDrawerScrollTop > 0) {
+      queueListEl.scrollTop = persistedQueueDrawerScrollTop;
+      const rafId = window.requestAnimationFrame(() => {
+        if (queueListEl.isConnected && Math.abs(queueListEl.scrollTop - persistedQueueDrawerScrollTop) > 2) {
+          queueListEl.scrollTop = persistedQueueDrawerScrollTop;
+        }
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+  }, [open, queueListEl, queueItems.length]);
 
   useEffect(() => {
     const computeOverIdx = (clientY: number, fallbackIdx: number): number => {
@@ -140,8 +225,8 @@ export const QueueDrawer: React.FC = () => {
           suppressClickRef.current = false;
         }, 120);
         if (ctx.overIdx !== ctx.fromIdx) {
-          void reorderQueue(ctx.fromIdx, ctx.overIdx).then(() => {
-            pushToast('已调整播放队列顺序', 'info');
+          void reorderQueue(ctx.fromIdx, ctx.overIdx).then((res) => {
+            notifyReorderOutcome(res);
           });
         }
       }
@@ -226,14 +311,45 @@ export const QueueDrawer: React.FC = () => {
       }}
     >
       <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-          <div>
-            <div style={{ fontSize: 17, fontWeight: 600, color: '#ffffff' }}>播放队列</div>
-            <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+          <div style={{ minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'nowrap' }}>
+              <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff', whiteSpace: 'nowrap', flexShrink: 0 }}>
+                播放队列
+              </span>
+              <button
+                type="button"
+                data-testid="queue-play-mode-btn"
+                className={`mh-btn mh-btn-ghost ${playMode !== 'sequence' ? 'mh-btn-active' : ''}`}
+                onClick={cyclePlayMode}
+                title={`当前：${MODE_LABEL[playMode]}（点击切换播放模式）`}
+                style={{
+                  fontSize: 11,
+                  padding: '2px 8px',
+                  gap: 4,
+                  borderRadius: 999,
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                  color: playMode === 'sequence' ? 'var(--mh-mist)' : 'var(--mh-accent-soft)',
+                }}
+              >
+                {playMode === 'repeat_one' ? (
+                  <Repeat1 size={11} />
+                ) : playMode === 'shuffle' ? (
+                  <Shuffle size={11} />
+                ) : playMode === 'repeat_all' ? (
+                  <Repeat size={11} />
+                ) : (
+                  <ListOrdered size={11} />
+                )}
+                <span>{MODE_LABEL[playMode]}</span>
+              </button>
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--mh-mist)', marginTop: 2 }}>
               {queueItems.length} 首待播 · 长按上下拖拽调序 · 锁 #{queueEpoch}
             </div>
           </div>
-          <div style={{ display: 'flex', gap: 4 }}>
+          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
             <button
               data-testid="clear-queue-btn"
               className="mh-btn mh-btn-ghost"
@@ -249,7 +365,71 @@ export const QueueDrawer: React.FC = () => {
           </div>
         </div>
 
+        {playMode === 'shuffle' && queueItems.length > 1 && (
+          <div
+            data-testid="queue-shuffle-banner"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '6px 9px',
+              marginBottom: 8,
+              borderRadius: 10,
+              background: 'rgba(var(--mh-accent-rgb), 0.11)',
+              border: '1px solid rgba(var(--mh-accent-rgb), 0.28)',
+              fontSize: 11,
+              color: 'var(--mh-accent-soft)',
+            }}
+          >
+            <span
+              style={{
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+                minWidth: 0,
+              }}
+              title={
+                plannedNextTarget?.track?.title
+                  ? `随机播放中 · 下一首：《${plannedNextTarget.track.title}》（将歌曲拖到当前播放下方可优先插播）`
+                  : '当前处于随机播放模式'
+              }
+            >
+              {plannedNextTarget?.track?.title
+                ? plannedNextTarget.kind === 'slot' && contiguousPinnedIdSet.has(plannedNextTarget.queueItemId)
+                  ? `随机中 · 插播下一首：${plannedNextTarget.track.title}`
+                  : `随机中 · 下一首：${plannedNextTarget.track.title}`
+                : '当前为随机播放模式'}
+            </span>
+            <button
+              type="button"
+              data-testid="queue-switch-sequential-btn"
+              className="mh-btn mh-btn-ghost"
+              style={{
+                fontSize: 10.5,
+                padding: '2px 7px',
+                borderRadius: 999,
+                flexShrink: 0,
+                color: '#ffffff',
+                background: 'rgba(var(--mh-accent-rgb), 0.24)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.45)',
+              }}
+              onClick={() => {
+                void updateAudioSettings({ playMode: 'repeat_all' });
+                pushToast('已切换为「列表循环」，将严格按播放队列顺序播放', 'success');
+              }}
+            >
+              按顺序播
+            </button>
+          </div>
+        )}
+
         <div
+          ref={setQueueListEl}
+          onScroll={(e) => {
+            if (!open || !queueScrollRestoredRef.current || queueItems.length === 0) return;
+            persistedQueueDrawerScrollTop = e.currentTarget.scrollTop;
+          }}
           style={{
             flex: 1,
             minHeight: 0,
@@ -267,6 +447,12 @@ export const QueueDrawer: React.FC = () => {
           ) : (
             queueItems.map((item, idx) => {
               const active = item.queueItemId === currentQueueItemId;
+              const isPlannedNext =
+                !active &&
+                playMode !== 'repeat_one' &&
+                plannedNextTarget?.kind === 'slot' &&
+                plannedNextTarget.queueItemId === item.queueItemId;
+              const isQueuedPin = !active && !isPlannedNext && contiguousPinnedIdSet.has(item.queueItemId);
               const isAi = item.origin === 'ai_single' || item.origin === 'ai_journey';
               const isDragged = dragState?.fromIdx === idx;
               const isDropTarget =
@@ -284,9 +470,6 @@ export const QueueDrawer: React.FC = () => {
                   data-dragging={isDragged ? 'true' : 'false'}
                   className="mh-track-row-glow"
                   onPointerDown={(e) => startRowPress(idx, e)}
-                  onDoubleClick={() => {
-                    if (!suppressClickRef.current) void playQueueItem(item.queueItemId, true, 0);
-                  }}
                   style={{
                     position: 'relative',
                     display: 'flex',
@@ -335,7 +518,9 @@ export const QueueDrawer: React.FC = () => {
                   <div
                     style={{ flex: 1, minWidth: 0 }}
                     onClick={() => {
-                      if (!suppressClickRef.current) void playQueueItem(item.queueItemId, true, 0);
+                      if (!suppressClickRef.current) {
+                        void playQueueItem(item.queueItemId, true, 0, { fromQueueDrawer: true });
+                      }
                     }}
                   >
                     <div
@@ -358,7 +543,45 @@ export const QueueDrawer: React.FC = () => {
                       >
                         {item.track?.title || item.trackId}
                       </span>
-                      {item.track && <PlatformLogoBadge source={item.track.source} size={13} />}
+                      {item.track && (
+                        <PlatformLogoBadge
+                          source={item.track.source}
+                          badgeLabel={getTrackModBadgeLabel(item.track)}
+                          size={13}
+                        />
+                      )}
+                      {isPlannedNext && (
+                        <span
+                          data-testid="queue-next-badge"
+                          style={{
+                            fontSize: 9.5,
+                            fontWeight: 600,
+                            padding: '1px 5px',
+                            borderRadius: 999,
+                            background: 'rgba(var(--mh-accent-rgb), 0.22)',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.5)',
+                            color: 'var(--mh-accent-soft)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          下一首
+                        </span>
+                      )}
+                      {isQueuedPin && (
+                        <span
+                          style={{
+                            fontSize: 9.5,
+                            padding: '1px 5px',
+                            borderRadius: 999,
+                            background: 'rgba(255, 255, 255, 0.08)',
+                            border: '1px solid rgba(255, 255, 255, 0.16)',
+                            color: 'var(--mh-mist)',
+                            flexShrink: 0,
+                          }}
+                        >
+                          待插播
+                        </span>
+                      )}
                     </div>
                     <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
                       <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -379,7 +602,7 @@ export const QueueDrawer: React.FC = () => {
                       disabled={idx === 0}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void reorderQueue(idx, idx - 1);
+                        void reorderQueue(idx, idx - 1).then((res) => notifyReorderOutcome(res));
                       }}
                       title="上移"
                     >
@@ -391,7 +614,7 @@ export const QueueDrawer: React.FC = () => {
                       disabled={idx === queueItems.length - 1}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void reorderQueue(idx, idx + 1);
+                        void reorderQueue(idx, idx + 1).then((res) => notifyReorderOutcome(res));
                       }}
                       title="下移"
                     >

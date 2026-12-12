@@ -429,28 +429,28 @@ export const VinylChronicleMode: React.FC<StageModeRendererProps> = (props) => {
           ctx.fillText(lyricState.prevText, innerX, midY - rowStep * 1.04, innerW);
         }
 
-        // Active line rendered per-character with crisp vocal pop synced to activeCharFloat
+        // Active line rendered per-character locked 1:1 to CanonicalCharTimeline `charStates`
+        const charStates = lyricState.charStates;
+        const syncedChars = charStates.length > 0 ? charStates.map((cs) => cs.char) : chars;
         ctx.font = `700 ${linerPx}px ${lyricState.fontCss}`;
-        const activeMeasured = ctx.measureText(lyricState.activeText).width;
+        const activeMeasured = ctx.measureText(syncedChars.join('')).width;
         const activeFit = Math.min(1, innerW / Math.max(1, activeMeasured));
         ctx.save();
         ctx.translate(innerX, midY);
         ctx.scale(activeFit, activeFit);
         let curX = 0;
-        const activeCharIdx = Math.min(chars.length - 1, Math.max(0, Math.floor(activeFloat)));
-        for (let c = 0; c < chars.length; c++) {
-          const cw = ctx.measureText(chars[c]).width;
-          const charElapsed = activeFloat - c;
-          const charProg = clamp01(charElapsed);
-          const isCur = c === activeCharIdx;
-          const isLit = charProg >= 0.04;
-          const popLift = isLit ? -Math.exp(-Math.max(0, charElapsed) * 5.2) * 5.5 : 0;
+        for (let c = 0; c < syncedChars.length; c++) {
+          const cw = ctx.measureText(syncedChars[c]).width;
+          const cs = charStates[c];
+          const isCur = Boolean(cs?.isActive);
+          const isLit = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
+          const popLift = cs ? -cs.onsetPulse01 * 5.5 : 0;
           const popScale = isCur ? 1.07 : 1.0;
           ctx.save();
           ctx.translate(curX + cw * 0.5, popLift);
           ctx.scale(popScale, popScale);
           ctx.textAlign = 'center';
-          drawSoftLuminousText(ctx, chars[c], 0, 0, {
+          drawSoftLuminousText(ctx, syncedChars[c], 0, 0, {
             color: isCur ? '#ffffff' : isLit ? '#fff2d6' : 'rgba(232, 222, 206, 0.4)',
             glowColor: hexToRgba(pal.accentHex, 0.9),
             glowStrength: (isCur ? 1.1 : isLit ? 0.45 : 0) * p.tuning.glow,
@@ -460,7 +460,7 @@ export const VinylChronicleMode: React.FC<StageModeRendererProps> = (props) => {
           curX += cw;
         }
         // Subtle warm vocal progress underline with generous offset
-        const progRatio = clamp01(activeFloat / Math.max(1, chars.length));
+        const progRatio = clamp01(activeFloat / Math.max(1, syncedChars.length));
         ctx.fillStyle = hexToRgba(pal.accentHex, 0.58);
         ctx.fillRect(0, linerPx * 0.72, activeMeasured * progRatio, 2.5);
         ctx.restore();

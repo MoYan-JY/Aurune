@@ -30,6 +30,7 @@ import type {
   SyncRunResult,
   SyncSettings,
   SyncStatus,
+  Track,
   TrackMetadataPatch,
   TrackMoodTheme,
   WrappedPeriod,
@@ -46,7 +47,10 @@ import {
   APP_SEMVER,
   buildCrossPlatformMergeKey,
   DEFAULT_APP_SETTINGS,
+  getLocalDateKey,
+  normalizeDailySeed,
   validateMeloScenePack,
+  type DailyRecommendationsResult,
 } from '@meloharbor/shared';
 import {
   DB_APP_VERSION_KV_KEY,
@@ -101,6 +105,7 @@ let stageServer: StageGatewayServer;
 let userDataDir = '';
 let builtinAssetsDir = '';
 let analysisRunning = false;
+let coreShuttingDown = false;
 const analysisQueue: string[] = [];
 let batchEnrichActive = false;
 let batchEnrichCancelled = false;
@@ -320,18 +325,19 @@ async function allowPathsInProtocol(pathsToAllow: Array<string | null | undefine
 }
 
 async function runBackgroundAnalysisLoop(): Promise<void> {
-  if (analysisRunning) return;
+  if (analysisRunning || coreShuttingDown) return;
   analysisRunning = true;
   try {
     const totalInitial = analysisQueue.length;
     let doneCount = 0;
-    while (analysisQueue.length > 0) {
+    while (!coreShuttingDown && analysisQueue.length > 0) {
       const trackId = analysisQueue.shift()!;
+      if (coreShuttingDown) break;
       const track = db.getTrackById(trackId);
       if (!track) continue;
 
       const existing = db.getAcousticProfile(trackId);
-      if (!existing) {
+      if (!existing && !coreShuttingDown) {
         let lyricLineCount = 0;
         if (track.lyricRef && fs.existsSync(track.lyricRef)) {
           const parsed = loadLyricsFromFile(track.lyricRef);
@@ -344,9 +350,12 @@ async function runBackgroundAnalysisLoop(): Promise<void> {
           hasSyncedLyrics: lyricLineCount > 0,
           lyricLineCount,
         });
-        db.upsertAcousticProfile(profile);
+        if (!coreShuttingDown) {
+          db.upsertAcousticProfile(profile);
+        }
       }
 
+      if (coreShuttingDown) break;
       doneCount += 1;
       emitEvent('analysis:progress', {
         analyzed: doneCount,
@@ -358,12 +367,15 @@ async function runBackgroundAnalysisLoop(): Promise<void> {
       // Single-core idle throttle: yield 35ms between tracks so playback & UI stay locked at 60fps
       await new Promise((r) => setTimeout(r, 35));
     }
+  } catch (err) {
+    if (!coreShuttingDown) throw err;
   } finally {
     analysisRunning = false;
   }
 }
 
 function enqueueAcousticAnalysis(trackIds?: string[]): number {
+  if (coreShuttingDown) return 0;
   const targetIds =
     trackIds && trackIds.length > 0
       ? trackIds
@@ -400,6 +412,7 @@ async function initCore(params: {
   skipV0Migration?: boolean;
   v0SessionPathOverride?: string;
 }): Promise<{ settings: AppSettings; trackCount: number; migratedV0: boolean }> {
+  coreShuttingDown = false;
   userDataDir = params.userDataDir;
   builtinAssetsDir = params.builtinAssetsDir;
 
@@ -409,12 +422,12 @@ async function initCore(params: {
   const profileDir = path.join(userDataDir, 'profile');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   // Older installers may skip their backup. Take a verified one-time snapshot before opening
-  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.3.2 installs).
+  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.3.4 installs).
   ensurePreUpgradeDbSnapshot({
     userDataDir,
     dbPath,
     currentSemVer: APP_SEMVER,
-    snapshotFileName: 'aurune-before-3.3.2.db',
+    snapshotFileName: 'aurune-before-3.3.4.db',
   });
   db = new LibraryDatabase(dbPath);
   db.setKv(DB_APP_VERSION_KV_KEY, APP_SEMVER);
@@ -449,6 +462,7 @@ async function initCore(params: {
     getAccountEpoch: (p) => db.getAccountEpoch(p),
     bumpAccountEpoch: (p) => db.bumpAccountEpoch(p),
     getTrackById: (id) => db.getTrackById(id),
+    hasTrackTombstone: (t) => db.hasTrackTombstone(t),
     listTracks: (f) => {
       const all = db.listTracks();
       if (!f?.search) return all;
@@ -458,7 +472,7 @@ async function initCore(params: {
       );
       return { tracks: matched, total: matched.length };
     },
-    upsertTrack: (t) => db.upsertTrack(t),
+    upsertTrack: (t, options) => db.upsertTrack(t, options),
     createPlaylist: (args) => db.createPlaylist(args),
     replacePlaylistTracks: (pid, tids) => db.replacePlaylistTracks(pid, tids),
     pruneRemovedProviderPlaylists: (p, activeIds) => db.pruneRemovedProviderPlaylists(p, activeIds),
@@ -816,8 +830,15 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'library:toggleFavorite': {
-      const updated = db.toggleFavorite(String(params.trackId));
-      emitEvent('library:changed', {});
+      const hint =
+        params.trackHint && typeof params.trackHint === 'object'
+          ? (params.trackHint as Track)
+          : undefined;
+      const updated = db.toggleFavorite(String(params.trackId), hint);
+      if (updated) {
+        searchIndex.indexTracks([updated]);
+      }
+      emitEvent('library:changed', { trackId: String(params.trackId) });
       return updated;
     }
 
@@ -1050,12 +1071,19 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'playlist:getTracks':
       return db.getPlaylistTracks(String(params.playlistId));
 
-    case 'playlist:addTracks':
-      db.addTracksToPlaylist(
-        String(params.playlistId),
-        Array.isArray(params.trackIds) ? (params.trackIds as string[]) : []
-      );
+    case 'playlist:addTracks': {
+      const pid = String(params.playlistId);
+      const ids = Array.isArray(params.trackIds) ? (params.trackIds as string[]) : [];
+      db.addTracksToPlaylist(pid, ids);
+      const addedTracks = ids
+        .map((id) => db.getTrackById(id))
+        .filter((t): t is Track => Boolean(t && !t.deletedAt));
+      if (addedTracks.length > 0) {
+        searchIndex.indexTracks(addedTracks);
+      }
+      emitEvent('library:changed', { playlistId: pid });
       return true;
+    }
 
     case 'playlist:removeTrack':
       db.removeTrackFromPlaylist(String(params.playlistId), String(params.trackId));
@@ -1154,12 +1182,18 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           });
           if (parsed.lines.length > 0) {
             parsed.sourceLabel = provLrc.sourceLabel;
+            if (typeof provLrc.offsetMs === 'number' && provLrc.offsetMs !== 0) {
+              parsed.offsetMs = (parsed.offsetMs || 0) + provLrc.offsetMs;
+            }
             return parsed;
           }
         } catch {
           const parsed = autoParseLyrics(provLrc.raw);
           if (parsed.lines.length > 0) {
             parsed.sourceLabel = provLrc.sourceLabel;
+            if (typeof provLrc.offsetMs === 'number' && provLrc.offsetMs !== 0) {
+              parsed.offsetMs = (parsed.offsetMs || 0) + provLrc.offsetMs;
+            }
             return parsed;
           }
         }
@@ -1272,6 +1306,9 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       }
 
       if (!parsed || !hasVerbatimWordLyrics(parsed)) return null;
+      if (typeof crossRaw.offsetMs === 'number' && crossRaw.offsetMs !== 0) {
+        parsed.offsetMs = (parsed.offsetMs || 0) + crossRaw.offsetMs;
+      }
       parsed.sourceLabel = crossRaw.sourceLabel
         ? `跨源真逐字 · ${crossRaw.sourceLabel}`
         : '跨源真逐字歌词';
@@ -1531,6 +1568,67 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'provider:findPlayableAlternatives':
       return gateway.findPlayableAlternatives(String(params.trackId));
 
+    case 'provider:getDailyRecommendations': {
+      const opts = (params.options as { forceRefresh?: boolean; seed?: number } | undefined) ?? {};
+      const dateKey = getLocalDateKey();
+      const seed = normalizeDailySeed(opts.seed);
+      const cacheKey = `daily_recommendations_v1:${dateKey}:${seed}`;
+      if (!opts.forceRefresh) {
+        const cached = db.getKv<DailyRecommendationsResult>(cacheKey);
+        if (cached && cached.dateKey === dateKey && Array.isArray(cached.items) && cached.items.length > 0) {
+          // If the cached slate was built while offline (no online sources) yet the user has logged-in online
+          // providers, expire it after 5 minutes so reconnecting to Wi-Fi / restarting heals automatically!
+          const generatedMs = Date.parse(cached.generatedAt || '');
+          const hasCachedOnlineSource = (cached.sourcesUsed ?? []).some((s) => s !== '港湾曲库');
+          const offlineDegradedStale =
+            !hasCachedOnlineSource &&
+            (!Number.isFinite(generatedMs) || Date.now() - generatedMs > 5 * 60_000) &&
+            (await gateway.hasAnyLoggedInOnlineProvider());
+          if (!offlineDegradedStale) {
+            // Re-hydrate live DB track records: strictly drop corrupted, purged, or soft-deleted entries (zero ghosts!)
+            const liveItems = cached.items
+              .map((item) => {
+                const tid = item?.track?.trackId;
+                if (typeof tid !== 'string' || !tid) return null;
+                const live = db.getTrackById(tid);
+                if (!live || live.deletedAt) return null;
+                return {
+                  ...item,
+                  track: live,
+                  isDiscovery: live.isFavorite ? false : item.isDiscovery,
+                };
+              })
+              .filter((x): x is NonNullable<typeof x> => Boolean(x));
+            const minSurvive = Math.min(5, cached.items.length);
+            if (liveItems.length >= minSurvive) {
+              return { ...cached, items: liveItems };
+            }
+          }
+        }
+      }
+      const libraryTracks = db.listTracks().tracks;
+      const recentTracks = db.getRecentTracks(40);
+      const epochSigBefore = gateway.getAccountEpochSignature();
+      const result = await gateway.fetchDailyRecommendations({
+        libraryTracks,
+        recentTrackIds: recentTracks.map((t) => t.trackId),
+        dateKey,
+        seed,
+        limit: 20,
+      });
+      // Do not persist stale daily KV cache if any account logged out / switched while network fetch was in-flight!
+      if (result.items.length > 0 && gateway.getAccountEpochSignature() === epochSigBefore) {
+        db.setKv(cacheKey, result);
+        // Prune previous-day & superseded daily cache entries so SQLite app_kv never grows unbounded
+        db.deleteKvByPrefix('daily_recommendations_v1:', cacheKey);
+        db.pruneStaleEphemeralTracks(
+          result.items.map((item) => item.track.trackId),
+          120
+        );
+      }
+      return result;
+    }
+
     case 'provider:logout': {
       const res = await gateway.logout(params.provider as ProviderId);
       emitEvent('library:changed', { provider: params.provider, loggedOut: true });
@@ -1753,6 +1851,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const settings = db.getSettings();
       const resolved = await gateway.resolveStream(trackId, {
         preferLocalLossless: settings.desktop.preferredLocalLossless,
+        crossSourceFallback: false,
+        preferredQuality: settings.audio.streamQuality ?? 'max',
       });
       if (resolved.url?.startsWith('local-priority://')) {
         const localId = resolved.url.replace('local-priority://', '');
@@ -2338,9 +2438,17 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     }
 
     case 'shutdown': {
+      coreShuttingDown = true;
+      batchEnrichCancelled = true;
+      analysisQueue.length = 0;
       await stageServer?.stop();
       analysisScheduler?.dispose();
       await scanner?.closeAllWatchers();
+      // Wait briefly for any in-flight background analysis / batch-enrich yield to exit cleanly before closing SQLite
+      const waitDeadline = Date.now() + 250;
+      while ((analysisRunning || batchEnrichActive) && Date.now() < waitDeadline) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
       db?.close();
       return true;
     }

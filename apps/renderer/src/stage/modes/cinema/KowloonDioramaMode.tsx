@@ -7,10 +7,12 @@ import type { StageModeRendererProps } from '../stageModeUtils';
 import { clamp01, computeLedGlitchRowShifts, splitClausePair } from './cinemaModeKernels';
 import {
   drawSoftLuminousText,
+  findClauseCharOffset,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
   shouldSkipCinemaFrame,
+  splitGraphemes,
   syncCanvasSize,
 } from './cinemaStageShared';
 
@@ -514,10 +516,11 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
       // 7. Panoramic Harbour Skyline Neon Lyric Display (Real Vocal-Onset Char Sync)
       if (p.showLyrics && lyricState.activeText.trim()) {
         const [row1, row2] = splitClausePair(lyricState.activeText);
-        const chars1 = Array.from(row1);
-        const chars2 = Array.from(row2);
-        const totalChars = Math.max(1, chars1.length + chars2.length);
-        const activeFloat = lyricState.activeCharFloat;
+        const charStates = lyricState.charStates;
+        const chars1 = splitGraphemes(row1);
+        const chars2 = splitGraphemes(row2);
+        const row1StartIdx = findClauseCharOffset(charStates, chars1, 0);
+        const row2StartIdx = row2 ? findClauseCharOffset(charStates, chars2, row1StartIdx + chars1.length) : 0;
         const glitchMs = (timeSec - lineSwitchSec) * 1000;
         const shifts = p.motion > 0.2 ? computeLedGlitchRowShifts(glitchMs, 6, lineIdx * 47) : [0, 0, 0, 0, 0, 0];
 
@@ -558,8 +561,10 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
           const startX = w * 0.5 - ((chars.length - 1) * step) * 0.5;
           for (let c = 0; c < chars.length; c++) {
             const globalIdx = offset + c;
-            const charProg = clamp01(activeFloat - globalIdx);
-            const isActiveChar = globalIdx === Math.min(totalChars - 1, Math.floor(activeFloat));
+            const cs = charStates[globalIdx];
+            const charProg = cs ? cs.progress01 : 0;
+            const isActiveChar = Boolean(cs?.isActive);
+            const isSungOrActive = Boolean(cs && (cs.isSung || cs.progress01 > 0.04));
             const shift = shifts[c % shifts.length] * 0.6;
             const cx = startX + c * step + shift;
             const lift = isActiveChar ? -4 * (0.4 + 0.6 * Math.sin(charProg * Math.PI)) : 0;
@@ -568,7 +573,7 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
             ctx.save();
             ctx.translate(cx, y + lift);
             ctx.scale(scale, scale);
-            if (charProg > 0.04) {
+            if (isSungOrActive) {
               const coreColor = isActiveChar ? '#fff9e6' : '#ffd27d';
               const glowColor = isActiveChar ? 'rgba(56, 189, 248, 0.85)' : 'rgba(245, 158, 11, 0.52)';
               drawSoftLuminousText(ctx, chars[c], 0, 0, {
@@ -586,10 +591,10 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
         };
 
         if (row2) {
-          drawHarbourRow(chars1, centerY - fontSize * 0.62, 0);
-          drawHarbourRow(chars2, centerY + fontSize * 0.62, chars1.length);
+          drawHarbourRow(chars1, centerY - fontSize * 0.62, row1StartIdx);
+          drawHarbourRow(chars2, centerY + fontSize * 0.62, row2StartIdx);
         } else {
-          drawHarbourRow(chars1, centerY, 0);
+          drawHarbourRow(chars1, centerY, row1StartIdx);
         }
         ctx.restore();
 

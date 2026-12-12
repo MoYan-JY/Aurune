@@ -186,7 +186,7 @@ async function registerFontFace(id: string, familyName: string, source: ArrayBuf
   }
   if (loadedFontFaces.has(id)) return true;
   const faceSource = typeof source === 'string' ? `url(${source})` : source.slice(0);
-  const face = new FontFace(familyName, faceSource);
+  const face = new FontFace(familyName, faceSource, { weight: '100 900', style: 'normal' });
   await face.load();
   document.fonts.add(face);
   loadedFontFaces.set(id, face);

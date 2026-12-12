@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
   Check,
@@ -8,20 +8,27 @@ import {
   ChevronRight,
   GripVertical,
   ListMusic,
+  ListOrdered,
   ListPlus,
   Play,
+  Repeat,
+  Repeat1,
   Search,
+  Shuffle,
   Volume2,
   X,
 } from 'lucide-react';
 import { pinyin } from 'pinyin-pro';
-import { mergeTracksBySong, type Track } from '@meloharbor/shared';
+import { mergeTracksBySong, type PlayMode, type Track } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { PlatformLogoBadge, getTrackModBadgeLabel } from './PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 // Lazily cached pinyin initials so searching 1,000+ songs never blocks the main thread!
 const pinyinInitialCache = new Map<string, string>();
+// Persist StageSongDirectory scroll offset & active tab across panel close/reopen & page/mode switches!
+const stageDirectoryScrollOffsets = new Map<'library' | 'queue', number>();
+let persistedStageDirectoryMode: 'library' | 'queue' = 'library';
 
 function getPinyinInitials(key: string): string {
   const cached = pinyinInitialCache.get(key);
@@ -47,16 +54,24 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const playing = usePlayerStore((s) => s.playing);
+  const playMode = usePlayerStore((s) => s.settings.audio.playMode);
+  const plannedNextTarget = usePlayerStore((s) => s.plannedNextTarget);
 
   const playTrackFromList = usePlayerStore((s) => s.playTrackFromList);
   const playQueueItem = usePlayerStore((s) => s.playQueueItem);
   const enqueuePlayNext = usePlayerStore((s) => s.enqueuePlayNext);
   const reorderQueue = usePlayerStore((s) => s.reorderQueue);
+  const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
-  const [mode, setMode] = useState<'library' | 'queue'>('library');
+  const [mode, setMode] = useState<'library' | 'queue'>(() => persistedStageDirectoryMode);
   const [query, setQuery] = useState('');
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const [listEl, setListEl] = useState<HTMLDivElement | null>(null);
+  const restoredModeRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    persistedStageDirectoryMode = mode;
+  }, [mode]);
   const [queueDrag, setQueueDrag] = useState<{ fromIdx: number; overIdx: number; offsetY: number } | null>(null);
   const suppressClickRef = useRef(false);
   const dragCtxRef = useRef<{
@@ -68,6 +83,14 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
   } | null>(null);
 
   const canDragQueue = mode === 'queue' && !query.trim() && queueItems.length >= 2;
+
+  useEffect(() => {
+    if (!open) {
+      if (dragCtxRef.current?.timer) clearTimeout(dragCtxRef.current.timer);
+      dragCtxRef.current = null;
+      setQueueDrag(null);
+    }
+  }, [open]);
 
   useEffect(() => {
     const onMove = (ev: PointerEvent) => {
@@ -112,8 +135,15 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
           suppressClickRef.current = false;
         }, 120);
         if (ctx.overIdx !== ctx.fromIdx) {
-          void reorderQueue(ctx.fromIdx, ctx.overIdx).then(() => {
-            pushToast('已调整播放队列顺序', 'info');
+          void reorderQueue(ctx.fromIdx, ctx.overIdx).then((res) => {
+            const liveMode = usePlayerStore.getState().settings.audio.playMode;
+            if (res?.pinnedMovedItem) {
+              pushToast(`已将《${res.movedTitle || '该曲目'}》排至下一首播放`, 'success');
+            } else if (liveMode === 'shuffle') {
+              pushToast('已调整队列顺序（当前为随机播放，拖至当前曲目下方可优先插播，或切换为顺序/列表循环）', 'info');
+            } else {
+              pushToast('已调整播放队列顺序', 'info');
+            }
           });
         }
       }
@@ -127,6 +157,10 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      if (dragCtxRef.current?.timer) {
+        clearTimeout(dragCtxRef.current.timer);
+        dragCtxRef.current = null;
+      }
     };
   }, [queueItems.length, reorderQueue, pushToast]);
 
@@ -196,16 +230,21 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
       }));
   }, [open, mode, query, queueItems, mergedLibrary]);
 
+  // Rule 1: Even while searching inside 「全部歌曲」, anchor playback inside the FULL 「全部歌曲」 list!
   const orderedTrackIds = useMemo(
-    () => filteredRows.map((r) => r.track.trackId),
-    [filteredRows]
+    () =>
+      mode === 'library'
+        ? mergedLibrary.map((entry) => entry.primary.trackId)
+        : filteredRows.map((r) => r.track.trackId),
+    [mode, mergedLibrary, filteredRows]
   );
 
   const virtualizer = useVirtualizer({
     count: filteredRows.length,
-    getScrollElement: () => listRef.current,
+    getScrollElement: () => listEl,
     estimateSize: () => 52,
     overscan: 6,
+    initialOffset: () => (!query.trim() ? (stageDirectoryScrollOffsets.get(mode) ?? 0) : 0),
   });
 
   // --- Morph choreography: 先让框体撑开，框大体成型后再自上而下铺开内部组件 ----
@@ -219,10 +258,56 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
       return () => clearTimeout(t);
     }
     // 收起：内容自下而上先退场，框体再缩回胶囊
+    restoredModeRef.current = null;
     setContentIn(false);
     const t = setTimeout(() => setExpanded(false), 250);
     return () => clearTimeout(t);
   }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open || !contentIn || !listEl) {
+      restoredModeRef.current = null;
+      return;
+    }
+    if (query.trim()) {
+      restoredModeRef.current = null;
+      listEl.scrollTop = 0;
+      virtualizer.scrollToOffset(0);
+      virtualizer.measure();
+      return;
+    }
+    if (filteredRows.length === 0) return;
+    const restoreKey = `${mode}:1:1`;
+    if (restoredModeRef.current !== restoreKey) {
+      restoredModeRef.current = restoreKey;
+      const saved = stageDirectoryScrollOffsets.get(mode) ?? 0;
+      const applySaved = () => {
+        if (!listEl.isConnected) return;
+        const estMax = Math.max(0, filteredRows.length * 52 - (listEl.clientHeight || 0));
+        const liveMax = Math.max(0, listEl.scrollHeight - listEl.clientHeight);
+        const cap = liveMax > 0 ? liveMax : estMax;
+        const target = saved > 0 ? Math.min(saved, cap > 0 ? cap : saved) : 0;
+        if (Math.abs(listEl.scrollTop - target) > 2) {
+          listEl.scrollTop = target;
+          virtualizer.scrollToOffset(target);
+        }
+        virtualizer.measure();
+      };
+      applySaved();
+      const rafId = window.requestAnimationFrame(applySaved);
+      // Re-verify once the 380ms panel height morph finishes (230ms + 180ms > 380ms)
+      // only if the user hasn't scrolled to a different position in the meantime.
+      const morphSettleTimer = window.setTimeout(() => {
+        if (stageDirectoryScrollOffsets.get(mode) === saved) {
+          applySaved();
+        }
+      }, 180);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        window.clearTimeout(morphSettleTimer);
+      };
+    }
+  }, [open, contentIn, mode, listEl, filteredRows.length, query, virtualizer]);
 
   useEffect(() => {
     if (!contentIn) return;
@@ -365,6 +450,112 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
             </button>
           </div>
 
+          {mode === 'queue' && queueItems.length > 0 && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '5px 8px',
+                borderRadius: 10,
+                background:
+                  playMode === 'shuffle'
+                    ? 'rgba(var(--mh-accent-rgb), 0.12)'
+                    : 'rgba(255, 255, 255, 0.04)',
+                border:
+                  playMode === 'shuffle'
+                    ? '1px solid rgba(var(--mh-accent-rgb), 0.3)'
+                    : '1px solid rgba(255, 255, 255, 0.08)',
+                fontSize: 10.5,
+                color: playMode === 'shuffle' ? 'var(--mh-accent-soft)' : 'var(--mh-mist)',
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                data-testid="stage-dir-play-mode-btn"
+                className="mh-btn mh-btn-ghost"
+                style={{
+                  fontSize: 10.5,
+                  padding: '2px 7px',
+                  gap: 4,
+                  borderRadius: 999,
+                  flexShrink: 0,
+                  color: playMode === 'sequence' ? 'var(--mh-mist)' : 'var(--mh-accent-soft)',
+                }}
+                onClick={() => {
+                  const order: PlayMode[] = ['sequence', 'repeat_all', 'repeat_one', 'shuffle'];
+                  const labels: Record<PlayMode, string> = {
+                    sequence: '顺序播放',
+                    repeat_all: '列表循环',
+                    repeat_one: '单曲循环',
+                    shuffle: '随机播放',
+                  };
+                  const next = order[(order.indexOf(playMode) + 1) % order.length];
+                  void updateAudioSettings({ playMode: next });
+                  pushToast(`播放模式：${labels[next]}`, 'info');
+                }}
+                title="点击切换播放模式"
+              >
+                {playMode === 'repeat_one' ? (
+                  <Repeat1 size={11} />
+                ) : playMode === 'shuffle' ? (
+                  <Shuffle size={11} />
+                ) : playMode === 'repeat_all' ? (
+                  <Repeat size={11} />
+                ) : (
+                  <ListOrdered size={11} />
+                )}
+                <span>
+                  {playMode === 'repeat_one'
+                    ? '单曲循环'
+                    : playMode === 'shuffle'
+                      ? '随机播放'
+                      : playMode === 'repeat_all'
+                        ? '列表循环'
+                        : '顺序播放'}
+                </span>
+              </button>
+              <span
+                style={{
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                  minWidth: 0,
+                  flex: 1,
+                }}
+              >
+                {playMode === 'repeat_one'
+                  ? '单曲循环当前曲目'
+                  : plannedNextTarget?.track?.title
+                    ? `下一首：${plannedNextTarget.track.title}`
+                    : '已是队列最后一首'}
+              </span>
+              {playMode === 'shuffle' && queueItems.length > 1 && (
+                <button
+                  type="button"
+                  className="mh-btn mh-btn-ghost"
+                  style={{
+                    fontSize: 10,
+                    padding: '2px 7px',
+                    borderRadius: 999,
+                    flexShrink: 0,
+                    color: '#ffffff',
+                    background: 'rgba(var(--mh-accent-rgb), 0.24)',
+                    border: '1px solid rgba(var(--mh-accent-rgb), 0.45)',
+                  }}
+                  onClick={() => {
+                    void updateAudioSettings({ playMode: 'repeat_all' });
+                    pushToast('已切换为「列表循环」，将严格按播放队列顺序播放', 'success');
+                  }}
+                >
+                  按顺序播
+                </button>
+              )}
+            </div>
+          )}
+
           {/* Quick Search Input */}
           <div style={{ position: 'relative', flexShrink: 0, ...blockStyle(2) }}>
             <Search
@@ -411,8 +602,20 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
 
           {/* Virtualized Smooth-Scroll Track Viewport */}
           <div
-            ref={listRef}
+            ref={setListEl}
             data-testid="stage-directory-scroll"
+            onScroll={(e) => {
+              if (
+                !open ||
+                !contentIn ||
+                query.trim() ||
+                filteredRows.length === 0 ||
+                restoredModeRef.current !== `${mode}:1:1`
+              ) {
+                return;
+              }
+              stageDirectoryScrollOffsets.set(mode, e.currentTarget.scrollTop);
+            }}
             style={{
               flex: 1,
               minHeight: 0,
@@ -437,6 +640,12 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
                     mode === 'queue'
                       ? row.queueItemId === currentQueueItemId
                       : currentTrack?.trackId === t.trackId;
+                  const isPlannedNext =
+                    mode === 'queue' &&
+                    !isCurrent &&
+                    playMode !== 'repeat_one' &&
+                    plannedNextTarget?.kind === 'slot' &&
+                    plannedNextTarget.queueItemId === row.queueItemId;
                   const playNextQid = playNextQueueIds[t.trackId];
                   const isPlayNext = Boolean(
                     playNextQid &&
@@ -510,7 +719,7 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
                         onClick={() => {
                           if (suppressClickRef.current) return;
                           if (mode === 'queue' && row.queueItemId) {
-                            void playQueueItem(row.queueItemId, true, 0);
+                            void playQueueItem(row.queueItemId, true, 0, { fromQueueDrawer: true });
                           } else {
                             void playTrackFromList(orderedTrackIds, t.trackId, 'manual', false);
                           }
@@ -571,6 +780,22 @@ export const StageSongDirectory: React.FC<{ chromeVisible: boolean }> = ({ chrom
                                 />
                               ))}
                             </span>
+                            {isPlannedNext && (
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  fontWeight: 600,
+                                  padding: '1px 5px',
+                                  borderRadius: 999,
+                                  background: 'rgba(var(--mh-accent-rgb), 0.22)',
+                                  border: '1px solid rgba(var(--mh-accent-rgb), 0.5)',
+                                  color: 'var(--mh-accent-soft)',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                下一首
+                              </span>
+                            )}
                           </div>
                           <div
                             style={{

@@ -180,6 +180,7 @@ export const ZineCollageLayer: React.FC<LyricLayerProps> = (props) => {
           lineIndex: Math.max(0, sampled.activeIdx),
           lineText: sampled.activeText,
           baseHeroFontPx: baseHeroPx,
+          fontFamily: sampled.fontCss,
           allowVertical: true,
         });
         cachedContours = cachedLayout.boxes.map((box, idx) =>

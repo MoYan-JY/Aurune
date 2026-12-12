@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import type {
-  BackgroundLayerId,
-  LyricFontFamily,
-  LyricLayerId,
-  ParsedLyrics,
-  StageArchitecture,
-  StartidePreset,
-  VideoAspectRatio,
+import {
+  resolveLyricFontCss,
+  type BackgroundLayerId,
+  type CustomLyricFont,
+  type LyricFontFamily,
+  type LyricLayerId,
+  type ParsedLyrics,
+  type StageArchitecture,
+  type StartidePreset,
+  type VideoAspectRatio,
 } from '@meloharbor/shared';
 import { PlaybackClock } from '../audio/playbackClock';
 import { StageHostCanvas, preloadStageSurface } from '../stage/StageHostCanvas';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { ensureCustomFontLoadedById } from '../utils/customFontLoader';
 
 export interface VideoExportInitConfig {
   width: number;
@@ -28,6 +31,7 @@ export interface VideoExportInitConfig {
   showSafeGuides: boolean;
   themeAccent: string;
   lyricFontFamily?: LyricFontFamily;
+  customFonts?: CustomLyricFont[];
   track: {
     title: string;
     artist: string;
@@ -78,12 +82,22 @@ export const VideoExportApp: React.FC = () => {
       exportClockRef.current.setOutputLatencySec(0);
       exportClockRef.current.update(initMs / 1000, 600, false, true, { outputLatencySec: 0, playbackRate: 1 });
       if (nextCfg.lyricFontFamily) {
+        await ensureCustomFontLoadedById(nextCfg.lyricFontFamily);
         usePlayerStore.setState((s) => ({
           settings: {
             ...s.settings,
-            visual: { ...s.settings.visual, lyricFontFamily: nextCfg.lyricFontFamily! },
+            visual: {
+              ...s.settings.visual,
+              lyricFontFamily: nextCfg.lyricFontFamily!,
+              ...(nextCfg.customFonts ? { customFonts: nextCfg.customFonts } : {}),
+            },
           },
         }));
+        const cssFont = resolveLyricFontCss(
+          nextCfg.lyricFontFamily,
+          nextCfg.customFonts ?? usePlayerStore.getState().settings.visual.customFonts
+        );
+        document.documentElement.style.setProperty('--mh-lyric-font', cssFont);
       }
       // Preload lazy stage chunk(s) BEFORE mounting StageHostCanvas so Frame 0 never renders empty Suspense fallback
       await preloadStageSurface(nextCfg.stageArchitecture, nextCfg.stageMode).catch(() => undefined);

@@ -297,11 +297,12 @@ export const HeaderQuickSearch: React.FC = () => {
     if (!searching && resultsMatchCurrentKey && webResults.length > 0) {
       const hit = webResults[0];
       void playTrackFromList(
-        webResults.map((x) => x.trackId),
+        [hit.trackId],
         hit.trackId,
         'manual',
         false,
-        webResults
+        [hit],
+        { playbackSource: { kind: 'header_quick_search' } }
       );
       setFocused(false);
       return;
@@ -413,7 +414,7 @@ export const HeaderQuickSearch: React.FC = () => {
           webResults.slice(0, 24).map((t, idx) => {
             const modBadge = getTrackModBadgeLabel(t);
             const libHit = tracks.find((lt) => lt.trackId === t.trackId);
-            const isFav = Boolean(libHit ? libHit.isFavorite : t.isFavorite);
+            const isFav = Boolean(libHit?.isFavorite);
             const qid = playNextQueueIds[t.trackId];
             const isNext = Boolean(
               qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
@@ -427,11 +428,12 @@ export const HeaderQuickSearch: React.FC = () => {
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   void playTrackFromList(
-                    webResults.map((x) => x.trackId),
+                    [t.trackId],
                     t.trackId,
                     'manual',
                     false,
-                    webResults
+                    [t],
+                    { playbackSource: { kind: 'header_quick_search' } }
                   );
                   if (isCompactViewport) closeAndReset();
                   else setFocused(false);
@@ -440,11 +442,12 @@ export const HeaderQuickSearch: React.FC = () => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
                     void playTrackFromList(
-                      webResults.map((x) => x.trackId),
+                      [t.trackId],
                       t.trackId,
                       'manual',
                       false,
-                      webResults
+                      [t],
+                      { playbackSource: { kind: 'header_quick_search' } }
                     );
                     if (isCompactViewport) closeAndReset();
                     else setFocused(false);
@@ -533,11 +536,11 @@ export const HeaderQuickSearch: React.FC = () => {
                   <button
                     type="button"
                     aria-label="喜欢"
-                    title={isFav ? '取消喜欢' : '喜欢并加入曲库'}
+                    title={isFav ? '取消收藏' : '收藏并加入全部歌曲'}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={(e) => {
                       e.stopPropagation();
-                      void toggleFavorite(t.trackId);
+                      void toggleFavorite(t.trackId, t);
                     }}
                     style={{
                       border: 'none',

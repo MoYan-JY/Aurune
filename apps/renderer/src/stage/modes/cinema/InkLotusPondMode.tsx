@@ -337,7 +337,7 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
       // 4. Typography: Dissolving Past Lines + Flowing Cursive Vertical/Scattered Active Lyrics
       if (p.showLyrics) {
         const basePx = Math.round(Math.min(w, h) * 0.078 * p.tuning.fontScale);
-        const calligFont = `"KaiTi", "STKaiti", "Songti SC", "STSong", ${lyricState.fontCss}`;
+        const calligFont = lyricState.fontCss;
 
         // A) Previous line dissolving into water streaks
         for (const old of dissolvingLines) {

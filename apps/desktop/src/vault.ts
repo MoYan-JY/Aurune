@@ -139,12 +139,32 @@ export class DpapiCredentialVault {
         // non-fatal
       }
     }
-    const tmp = `${this.vaultPath}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify({ ...data, version: 2 }, null, 2), {
-      encoding: 'utf8',
-      mode: 0o600,
-    });
-    fs.renameSync(tmp, this.vaultPath);
+    const tmp = `${this.vaultPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try {
+      fs.writeFileSync(tmp, JSON.stringify({ ...data, version: 2 }, null, 2), {
+        encoding: 'utf8',
+        mode: 0o600,
+      });
+      const retryDelaysMs = [25, 60, 140];
+      for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
+        try {
+          fs.renameSync(tmp, this.vaultPath);
+          break;
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException)?.code;
+          const transient = code === 'EPERM' || code === 'EBUSY' || code === 'EACCES';
+          if (!transient || attempt === retryDelaysMs.length) throw err;
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, retryDelaysMs[attempt]);
+        }
+      }
+    } catch (err) {
+      try {
+        if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+      } catch {
+        // ignore cleanup error
+      }
+      throw err;
+    }
     if (process.platform !== 'win32') {
       try {
         fs.chmodSync(this.vaultPath, 0o600);

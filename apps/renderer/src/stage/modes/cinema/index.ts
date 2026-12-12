@@ -3,6 +3,7 @@
 import React from 'react';
 import type { BuiltinStageModeId } from '@meloharbor/shared';
 import type { StageModeRendererProps } from '../stageModeUtils';
+import { retryLazyImport } from '../../lazyImportSafe';
 
 export type StageModeLoader = () => Promise<React.FC<StageModeRendererProps>>;
 
@@ -11,7 +12,7 @@ function makeCinemaLoader<TModule extends Record<string, unknown>, TKey extends 
   exportName: TKey
 ): StageModeLoader {
   return async () => {
-    const mod = await loader();
+    const mod = await retryLazyImport(loader);
     return mod[exportName] as React.FC<StageModeRendererProps>;
   };
 }

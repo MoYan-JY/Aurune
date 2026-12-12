@@ -29,6 +29,7 @@ import {
   computeLineTimingRev,
   evaluateCanonicalLine,
   evaluateTokenStates,
+  findClauseCharOffset,
   splitGraphemes,
   tokenizeLyricLine,
 } from '../../apps/renderer/src/stage/core/lyricTokenEngine';
@@ -507,5 +508,97 @@ describe('M20 True-Sync Engine v1.0 — Full-Mode Verbatim Lyric Synchronization
         lines: [{ startMs: 0, endMs: 2000, text: '妈妈的话(DJ 版)' }],
       })
     ).toBe(false);
+  });
+
+  it('Gate 7: Zero breath-gap pre-lighting across all Cinema/Layered stages, zero baseLatency double-counting, and provider offsetMs preservation', () => {
+    // 7A. During a mid-line breath pause (36523..37384ms), upcoming char '想' MUST stay inactive (never pre-lit!)
+    const breathLine = {
+      startMs: 33347,
+      endMs: 41282,
+      text: '你要飞去哪 想家的孩子啊',
+      words: [
+        { startMs: 33347, endMs: 33903, text: '你' },
+        { startMs: 33903, endMs: 34708, text: '要' },
+        { startMs: 34708, endMs: 35612, text: '飞' },
+        { startMs: 35612, endMs: 35965, text: '去' },
+        { startMs: 35965, endMs: 36523, text: '哪 ' },
+        { startMs: 37384, endMs: 37840, text: '想' },
+        { startMs: 37840, endMs: 38200, text: '家' },
+        { startMs: 38200, endMs: 38500, text: '的' },
+        { startMs: 38500, endMs: 39100, text: '孩' },
+        { startMs: 39100, endMs: 39800, text: '子' },
+        { startMs: 39800, endMs: 41282, text: '啊' },
+      ],
+    };
+    const gapEval = evaluateCanonicalLine(breathLine, 36900, breathLine.text);
+    const xiangState = gapEval.chars.find((c) => c.char === '想');
+    expect(xiangState).toBeDefined();
+    expect(xiangState!.isActive).toBe(false);
+    expect(xiangState!.isSung).toBe(false);
+    expect(xiangState!.progress01).toBe(0);
+
+    // 7B. All 13 upgraded Cinema & Layered stages must consume exact charStates/charProgresses (no floor(activeFloat) pre-lighting)
+    const upgradedModes = [
+      'apps/renderer/src/stage/modes/cinema/CinemaFilmStripMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/VinylChronicleMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/PointcloudTunnelMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/PosterAtlasWallMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/RisographZineMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/KowloonDioramaMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/HanabiPopPvMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/OrigamiPrismTheatreMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/OscilloscopeBloomLabMode.tsx',
+      'apps/renderer/src/stage/modes/cinema/PoeticObliqueDuetMode.tsx',
+      'apps/renderer/src/stage/lyrics-layers/diorama/UkiyoeScreenLayer.tsx',
+      'apps/renderer/src/stage/lyrics-layers/optical/FerrofluidPulseLayer.tsx',
+      'apps/renderer/src/stage/lyrics-layers/spatial3d/MobiusRibbonLayer.tsx',
+    ];
+    for (const relPath of upgradedModes) {
+      const src = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
+      expect(src, `${relPath} must not pre-light via Math.floor(activeFloat)`).not.toMatch(
+        /Math\.floor\(\s*(?:sampled\.|lyricState\.)?active(?:Char)?Float\s*\)/
+      );
+      expect(src, `${relPath} must not drift via activeFloat - idx`).not.toMatch(
+        /active(?:Char)?Float\s*-\s*(?:c|globalIdx|cIdx|charOffset|c1Len)\b/
+      );
+      expect(src, `${relPath} must not use fuzzy abs(i - activeFloat)`).not.toMatch(
+        /Math\.abs\([^)]*active(?:Char)?Float[^)]*\)/
+      );
+    }
+
+    // 7C. AudioCraftEngine must subtract baseLat from getOutputTimestamp() delta, EMA-smooth it, and reset on devicechange
+    const engineSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/renderer/src/audio/AudioCraftEngine.ts'), 'utf8');
+    expect(engineSrc).toContain('smoothedTimestampLatencySec');
+    expect(engineSrc).toContain('this.smoothedTimestampLatencySec - baseLat');
+    const recoverSlice = engineSrc.slice(
+      engineSrc.indexOf('private async recoverAudioDevice'),
+      engineSrc.indexOf('private syncImmersiveEngines')
+    );
+    expect(recoverSlice).toContain('this.smoothedTimestampLatencySec = -1');
+    expect(recoverSlice).toContain('playbackClock.setOutputLatencySec');
+
+    // 7D. Desktop core-service & Android bridge must preserve provider-level offsetMs in BOTH loadForTrack and upgradeVerbatim
+    const coreSrc = fs.readFileSync(path.resolve(process.cwd(), 'apps/core-service/src/index.ts'), 'utf8');
+    expect(coreSrc).toContain('(parsed.offsetMs || 0) + provLrc.offsetMs');
+    expect(coreSrc).toContain('(parsed.offsetMs || 0) + crossRaw.offsetMs');
+    const androidSrc = fs.readFileSync(
+      path.resolve(process.cwd(), 'packages/android-bridge/src/android-bridge.ts'),
+      'utf8'
+    );
+    expect(androidSrc).toContain('(parsed.offsetMs || 0) + crossRaw.offsetMs');
+
+    // 7E. Grapheme-exact clause lookup maps multi-codepoint ZWJ emoji without UTF-16 offset drift
+    const zwjLine = evaluateCanonicalLine(
+      {
+        startMs: 0,
+        endMs: 3000,
+        text: '星👨‍👩‍👧‍👦海 梦里',
+      },
+      1500
+    );
+    const clause1 = splitGraphemes('星👨‍👩‍👧‍👦海');
+    const clause2 = splitGraphemes('梦里');
+    expect(findClauseCharOffset(zwjLine.chars, clause1, 0)).toBe(0);
+    expect(findClauseCharOffset(zwjLine.chars, clause2, clause1.length)).toBe(4);
   });
 });

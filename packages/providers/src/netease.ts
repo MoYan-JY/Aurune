@@ -7,7 +7,12 @@ import type {
   ProviderStreamResolution,
   Track,
 } from '@meloharbor/shared';
-import type { MusicProvider, ProviderCredential, ProviderPlaylistPayload } from './types.js';
+import type {
+  MusicProvider,
+  ProviderCredential,
+  ProviderDailyRecommendationHit,
+  ProviderPlaylistPayload,
+} from './types.js';
 import { providerFetchJson } from './http.js';
 
 const USER_AGENT =
@@ -268,6 +273,72 @@ export class NeteaseMusicProvider implements MusicProvider {
     } catch {
       return [];
     }
+  }
+
+  public async fetchDailyRecommendations(
+    cred: ProviderCredential,
+    limit = 20
+  ): Promise<ProviderDailyRecommendationHit[]> {
+    if (!cred?.cookieHeader || !cred.cookieHeader.includes('MUSIC_U=')) {
+      return [];
+    }
+    const maxItems = Math.max(1, Math.min(30, limit));
+    // NetEase v3/v1 daily endpoints behave reliably when `os=pc` is present in the Cookie header
+    const enrichedCred: ProviderCredential = /(?:^|;\s*)os=/i.test(cred.cookieHeader)
+      ? cred
+      : { ...cred, cookieHeader: `${cred.cookieHeader}; os=pc` };
+
+    for (const v3Url of [
+      'https://music.163.com/api/v3/discovery/recommend/songs',
+      'https://interface3.music.163.com/api/v3/discovery/recommend/songs',
+    ]) {
+      try {
+        const v3 = await fetchNeteaseJson<{
+          code?: number;
+          data?: {
+            dailySongs?: Array<NeteaseSongItem & { reason?: string; recommendReason?: string }>;
+            recommendReasons?: Array<{ songId?: number; reason?: string }>;
+          };
+        }>(v3Url, enrichedCred, {
+          method: 'POST',
+          body: new URLSearchParams({ total: 'true' }),
+          timeoutMs: 7_500,
+        });
+        const dailySongs = v3.data?.dailySongs ?? [];
+        if (v3.code === 200 && dailySongs.length > 0) {
+          const reasonById = new Map<number, string>();
+          for (const rr of v3.data?.recommendReasons ?? []) {
+            if (rr.songId && rr.reason) reasonById.set(rr.songId, rr.reason.trim());
+          }
+          return dailySongs.slice(0, maxItems).map((s) => ({
+            track: this.mapSongToTrack(s, s.privilege),
+            reasonText: (s.reason || s.recommendReason || reasonById.get(s.id) || '').trim() || '网易云每日推荐',
+          }));
+        }
+      } catch {
+        // Fall through cleanly to next endpoint
+      }
+    }
+
+    try {
+      const v1 = await fetchNeteaseJson<{
+        code?: number;
+        recommend?: Array<NeteaseSongItem & { reason?: string }>;
+      }>('https://music.163.com/api/v1/discovery/recommend/songs', enrichedCred, {
+        method: 'POST',
+        body: new URLSearchParams({ total: 'true' }),
+        timeoutMs: 7_000,
+      });
+      if (v1.code === 200 && Array.isArray(v1.recommend) && v1.recommend.length > 0) {
+        return v1.recommend.slice(0, maxItems).map((s) => ({
+          track: this.mapSongToTrack(s, s.privilege),
+          reasonText: (s.reason || '').trim() || '网易云每日推荐',
+        }));
+      }
+    } catch {
+      // Graceful empty return
+    }
+    return [];
   }
 
   public async searchTracks(

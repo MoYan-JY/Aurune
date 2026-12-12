@@ -331,12 +331,13 @@ export const CinemaFilmStripMode: React.FC<StageModeRendererProps> = (props) => 
       }
 
       if (p.showLyrics) {
-        const subFont = `"Songti SC", "STSong", "Noto Serif SC", ${lyricState.fontCss}`;
+        const subFont = lyricState.fontCss;
         const activePx = Math.round(Math.min(w, h) * 0.074 * p.tuning.fontScale);
         // Elevated right into the golden center-stage (no longer cramped at the bottom!)
         const stageY = h * 0.47 + jitterY;
         const lineAgeSec = Math.max(0, timeSec - lastLineChangeSec);
-        const enterT = p.motion <= 0.25 ? 1 : clamp01(lineAgeSec / 0.48);
+        const isPausedStatic = dtSec <= 0 && p.surface !== 'video_export';
+        const enterT = p.motion <= 0.25 || isPausedStatic ? 1 : clamp01(lineAgeSec / 0.48);
         const enterEase = 1 - Math.pow(1 - enterT, 3);
         const breathScale = 1 + audio.chorusEnergy * 0.032 + Math.sin(timeSec * 1.4) * 0.008 * motionScale;
 
@@ -352,13 +353,14 @@ export const CinemaFilmStripMode: React.FC<StageModeRendererProps> = (props) => 
           ctx.fillText(lyricState.prevText, w * 0.5, stageY - activePx * 1.55 + prevLift, frameW * 0.82);
         }
 
-        // Active center-stage cinema typography with staggered spring rise & vocal-onset projector beam!
-        const chars = Array.from(lyricState.activeText);
+        // Active center-stage cinema typography locked 1:1 to CanonicalCharTimeline `charStates`!
+        const charStates = lyricState.charStates;
+        const chars = charStates.length > 0 ? charStates.map((cs) => cs.char) : Array.from(lyricState.activeText);
+        const displayText = chars.join('');
         ctx.font = `700 ${activePx}px ${subFont}`;
-        const totalW = ctx.measureText(lyricState.activeText).width;
+        const totalW = ctx.measureText(displayText).width;
         const fitScale = Math.min(1, (frameW * 0.82) / Math.max(1, totalW));
         const activeFloat = lyricState.activeCharFloat;
-        const activeCharIdx = Math.min(chars.length - 1, Math.max(0, Math.floor(activeFloat)));
 
         // Traveling warm halogen spotlight following the exact vocalized syllable!
         const spotNorm = chars.length > 0 ? clamp01((activeFloat + 0.5) / chars.length) : 0.5;
@@ -388,11 +390,12 @@ export const CinemaFilmStripMode: React.FC<StageModeRendererProps> = (props) => 
         let cursorX = -totalW * 0.5;
         for (let c = 0; c < chars.length; c++) {
           const cw = ctx.measureText(chars[c]).width;
-          const charEnter = p.motion <= 0.25 ? 1 : clamp01((lineAgeSec - c * 0.026) / 0.38);
+          const charEnter = p.motion <= 0.25 || isPausedStatic ? 1 : clamp01((lineAgeSec - c * 0.026) / 0.38);
           const charEase = 1 - Math.pow(1 - charEnter, 3);
-          const charProg = clamp01(activeFloat - c);
-          const isCur = c === activeCharIdx;
-          const isLit = charProg >= 0.04;
+          const cs = charStates[c];
+          const charProg = cs ? cs.progress01 : 0;
+          const isCur = Boolean(cs?.isActive);
+          const isLit = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
 
           const riseY = (1 - charEase) * 24 - (isCur ? 6 * Math.sin(clamp01(charProg) * Math.PI * 0.8 + 0.2) : 0);
           const popScale = isCur ? 1.11 + audio.beatImpulse * 0.04 : 0.92 + 0.08 * charEase;

@@ -166,12 +166,16 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       if (lines.length === 0) {
         const title = p.overrideTrack?.title || st.currentTrack?.title || '流光叠影';
         const artist = p.overrideTrack?.artist || st.currentTrack?.artist || 'Aurune';
-        ctx.font = `700 ${baseFontPx}px "PingFang SC", "Microsoft YaHei", sans-serif`;
+        const fallbackFont = resolveLyricFontCss(
+          st.settings.visual.lyricFontFamily,
+          st.settings.visual.customFonts
+        );
+        ctx.font = `700 ${baseFontPx}px ${fallbackFont}`;
         ctx.fillStyle = '#faf7f2';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(title, vw / 2, vh * 0.46);
-        ctx.font = '400 16px "PingFang SC", sans-serif';
+        ctx.font = `400 16px ${fallbackFont}`;
         ctx.fillStyle = hexToRgba(p.themeAccent, 0.82);
         ctx.fillText(artist, vw / 2, vh * 0.46 + baseFontPx * 0.95);
         ctx.restore();

@@ -157,6 +157,7 @@ export class AudioCraftEngine {
   private configuredLatencyHintSec = 0.08;
   private activeDeviceLabel = '';
   private cachedOutputLatencySec = 0.08;
+  private smoothedTimestampLatencySec = -1;
   private isAndroidRuntime = false;
   private androidDryBypassActive = false;
   private lastPlayStartWallMs = 0;
@@ -212,6 +213,7 @@ export class AudioCraftEngine {
       ctx = new AudioCtx({ latencyHint: 'playback' });
     }
     this.ctx = ctx;
+    this.smoothedTimestampLatencySec = -1;
     ctx.onstatechange = () => {
       const active = this.getActiveDeck();
       const st = ctx.state as string;
@@ -575,35 +577,43 @@ export class AudioCraftEngine {
       });
     }
     const ctx = this.ctx;
+    const baseLat =
+      typeof ctx.baseLatency === 'number' && Number.isFinite(ctx.baseLatency) && ctx.baseLatency >= 0
+        ? Math.min(0.18, ctx.baseLatency)
+        : 0.012;
     let measuredOutLat =
       typeof ctx.outputLatency === 'number' && Number.isFinite(ctx.outputLatency) && ctx.outputLatency > 0
-        ? ctx.outputLatency
+        ? Math.min(0.22, ctx.outputLatency)
         : 0;
-    // Anchor against live hardware DAC timestamp when supported by Chromium/WebKit
+    // Anchor against live hardware DAC timestamp ONLY when `ctx.outputLatency` is unavailable (0).
+    // CRITICAL (W3C Web Audio spec): `ctx.currentTime - ts.contextTime` ALREADY includes BOTH
+    // `baseLatency + outputLatency`! We MUST subtract `baseLat` (never double-count `baseLat`) and
+    // apply EMA smoothing so asynchronous hardware callback bursts never jitter lyrics frame-to-frame!
     if (measuredOutLat <= 0 && typeof ctx.getOutputTimestamp === 'function') {
       try {
         const ts = ctx.getOutputTimestamp();
         if (ts && typeof ts.contextTime === 'number' && ts.contextTime > 0 && ctx.currentTime > ts.contextTime) {
-          const delta = ctx.currentTime - ts.contextTime;
-          if (delta > 0.005 && delta < 0.6) {
-            measuredOutLat = delta;
+          const rawTotalDelta = ctx.currentTime - ts.contextTime;
+          if (rawTotalDelta > 0.005 && rawTotalDelta < 0.35) {
+            const clampedTotal = Math.max(baseLat, Math.min(0.22, rawTotalDelta));
+            this.smoothedTimestampLatencySec =
+              this.smoothedTimestampLatencySec < 0
+                ? clampedTotal
+                : this.smoothedTimestampLatencySec + (clampedTotal - this.smoothedTimestampLatencySec) * 0.06;
+            measuredOutLat = Math.max(0.008, this.smoothedTimestampLatencySec - baseLat);
           }
         }
       } catch {
         // ignore unsupported timestamp query
       }
     }
-    const baseLat =
-      typeof ctx.baseLatency === 'number' && Number.isFinite(ctx.baseLatency) && ctx.baseLatency >= 0
-        ? ctx.baseLatency
-        : 0.012;
     // In Chromium / Android WebView, `ctx.baseLatency` ALREADY absorbs part or all of `latencyHint`.
     // When `outputLatency` and `getOutputTimestamp()` are unavailable (0), NEVER double-count
     // `configuredLatencyHintSec` on top of `baseLatency` (which previously added 140ms + 140ms = 280ms lag!).
     const fallbackOutLat =
       measuredOutLat > 0
         ? measuredOutLat
-        : Math.max(0.018, Math.min(0.075, this.configuredLatencyHintSec) - baseLat);
+        : Math.max(0.014, Math.min(0.075, this.configuredLatencyHintSec) - baseLat);
     const total = computeAcousticOutputLatencySec({
       baseLatencySec: baseLat,
       outputLatencySec: fallbackOutLat,
@@ -816,13 +826,20 @@ export class AudioCraftEngine {
           return epoch;
         }
         const liveDur = Number.isFinite(newDeck.audio.duration) && newDeck.audio.duration > 0 ? newDeck.audio.duration : estDur;
-        playbackClock.update(newDeck.pendingSeekSec ?? (newDeck.audio.currentTime || startPos), liveDur, true, true);
+        playbackClock.update(newDeck.pendingSeekSec ?? (newDeck.audio.currentTime || startPos), liveDur, true, true, {
+          playbackRate: Number.isFinite(newDeck.audio.playbackRate) && newDeck.audio.playbackRate > 0 ? newDeck.audio.playbackRate : 1,
+          outputLatencySec: this.computeOutputLatencySec(),
+        });
         this.soundscapeMixer?.setMusicPlaying(true);
         this.callbacks.onPlaybackStateChange(true);
-      } catch {
+      } catch (err) {
         if (epoch !== this.playbackEpoch) return epoch;
         this.soundscapeMixer?.setMusicPlaying(false);
         this.callbacks.onPlaybackStateChange(false);
+        const name = err instanceof Error ? err.name : '';
+        if (name !== 'AbortError') {
+          this.callbacks.onError('音频流暂时无法播放，请重试或切换下一首', epoch);
+        }
       }
     } else {
       let deck: DeckNodes;
@@ -890,7 +907,10 @@ export class AudioCraftEngine {
             this.masterGainNode.gain.setTargetAtTime(Math.max(0, Math.min(1, this.settings.volume)), postNow, 0.015);
           }
           const liveDur = Number.isFinite(deck.audio.duration) && deck.audio.duration > 0 ? deck.audio.duration : estDur;
-          playbackClock.update(deck.pendingSeekSec ?? (deck.audio.currentTime || startPos), liveDur, true, true);
+          playbackClock.update(deck.pendingSeekSec ?? (deck.audio.currentTime || startPos), liveDur, true, true, {
+            playbackRate: Number.isFinite(deck.audio.playbackRate) && deck.audio.playbackRate > 0 ? deck.audio.playbackRate : 1,
+            outputLatencySec: this.computeOutputLatencySec(),
+          });
           this.soundscapeMixer?.setMusicPlaying(true);
           this.callbacks.onPlaybackStateChange(true);
         } catch (err) {
@@ -1300,7 +1320,10 @@ export class AudioCraftEngine {
         this.masterGainNode.gain.setTargetAtTime(Math.max(0, Math.min(1, this.settings.volume)), postNow, 0.015);
       }
       this.soundscapeMixer?.setMusicPlaying(true);
-      playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), true, true);
+      playbackClock.update(deck.audio.currentTime || 0, this.getDuration(), true, true, {
+        playbackRate: Number.isFinite(deck.audio.playbackRate) && deck.audio.playbackRate > 0 ? deck.audio.playbackRate : 1,
+        outputLatencySec: this.computeOutputLatencySec(),
+      });
       this.callbacks.onPlaybackStateChange(true);
       if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing';
       this.updateMediaSessionPositionState(deck.audio.currentTime || 0, this.getDuration(), deck.audio.playbackRate || 1, true, true);
@@ -1375,6 +1398,21 @@ export class AudioCraftEngine {
   public seek(positionSec: number): void {
     const deck = this.getActiveDeck();
     if (!deck) return;
+    if (this.pausingFadeOut) {
+      // Finalize pending pause fade-out immediately so deck.audio cannot keep advancing past the seek target.
+      if (this.pauseFadeTimer !== null) {
+        clearTimeout(this.pauseFadeTimer);
+        this.pauseFadeTimer = null;
+      }
+      this.playPauseFadeSeq += 1;
+      this.pausingFadeOut = false;
+      deck.audio.pause();
+      if (this.ctx && this.playPauseFadeGain) {
+        const now = this.ctx.currentTime;
+        this.playPauseFadeGain.gain.cancelScheduledValues(now);
+        this.playPauseFadeGain.gain.setValueAtTime(0.0, now);
+      }
+    }
     const dur = deck.audio.duration;
     const clamped =
       Number.isFinite(dur) && dur > 0
@@ -1385,7 +1423,10 @@ export class AudioCraftEngine {
     this.bumpStemGeneration();
     const safeDur = Number.isFinite(dur) ? dur : 0;
     const isPlayingNow = !deck.audio.paused && !deck.audio.ended && !this.pausingFadeOut;
-    playbackClock.update(clamped, safeDur, isPlayingNow, true);
+    playbackClock.update(clamped, safeDur, isPlayingNow, true, {
+      playbackRate: Number.isFinite(deck.audio.playbackRate) && deck.audio.playbackRate > 0 ? deck.audio.playbackRate : 1,
+      outputLatencySec: this.computeOutputLatencySec(),
+    });
     this.callbacks.onTimeUpdate(clamped, safeDur);
     this.updateMediaSessionPositionState(clamped, safeDur, deck.audio.playbackRate || 1, isPlayingNow, true);
   }
@@ -1602,6 +1643,7 @@ export class AudioCraftEngine {
     if (typeof sinkable.setSinkId !== 'function') return false;
     try {
       await sinkable.setSinkId(sinkTarget);
+      this.smoothedTimestampLatencySec = -1;
       if (targetId === 'default') {
         this.activeDeviceLabel = '';
       } else if (typeof navigator !== 'undefined' && navigator.mediaDevices?.enumerateDevices) {
@@ -1618,6 +1660,7 @@ export class AudioCraftEngine {
 
   private async recoverAudioDevice(): Promise<void> {
     if (!this.ctx) return;
+    this.smoothedTimestampLatencySec = -1;
     if (this.ctx.state === 'suspended' && this.isPlaying()) {
       await this.ctx.resume().catch(() => {});
     }
@@ -1633,6 +1676,7 @@ export class AudioCraftEngine {
     } catch {
       // ignore
     }
+    playbackClock.setOutputLatencySec(this.computeOutputLatencySec());
   }
 
   private syncImmersiveEngines(): void {

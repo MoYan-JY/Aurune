@@ -348,13 +348,15 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
           }
         }
 
-        // B) Active Hero Line with 4 Distinct Rotating Entrance Animations + Vocal-Onset Per-Char Sync
-        const text = lyricState.activeText.trim() || lyricState.trackTitle;
-        const chars = Array.from(text);
+        // B) Active Hero Line locked 1:1 to CanonicalCharTimeline `charStates`
+        const charStates = lyricState.charStates;
+        const chars =
+          charStates.length > 0
+            ? charStates.map((cs) => cs.char)
+            : Array.from(lyricState.activeText.trim() || lyricState.trackTitle);
+        const text = chars.join('');
         const enterAge = Math.max(0, timeSec - lineEnterSec);
         const enterStyle = activeIdx % 4;
-        const activeFloat = lyricState.activeCharFloat;
-        const activeCharIdx = Math.min(chars.length - 1, Math.max(0, Math.floor(activeFloat)));
 
         ctx.save();
         ctx.font = `900 ${baseFont}px ${lyricState.fontCss}`;
@@ -416,10 +418,11 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
             }
           }
 
-          // Exact vocal-onset per-character kinetic lift & luminous pop
-          const charProg = clamp01(activeFloat - c);
-          const isActiveChar = c === activeCharIdx;
-          const isSung = charProg >= 0.04;
+          // Exact vocal-onset per-character kinetic lift & luminous pop from CanonicalCharTimeline
+          const cs = charStates[c];
+          const charProg = cs ? cs.progress01 : 0;
+          const isActiveChar = Boolean(cs?.isActive);
+          const isSung = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
           const vocalLift = isActiveChar ? -8 * Math.sin(clamp01(charProg) * Math.PI * 0.75 + 0.25) : isSung ? -2 : 0;
           const vocalScale = isActiveChar ? 1.12 + audio.beatImpulse * 0.04 : 1;
 

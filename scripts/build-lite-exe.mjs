@@ -11,7 +11,7 @@ import { generateWindowsIcon } from './generate-icon.mjs';
 
 const root = process.cwd();
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const fullVer = String(pkg.version || '3.3.2-beta.0').trim();
+const fullVer = String(pkg.version || '3.3.4-beta.0').trim();
 const shortVer = fullVer.split('-')[0];
 const outDir = path.join(root, 'release');
 fs.mkdirSync(outDir, { recursive: true });

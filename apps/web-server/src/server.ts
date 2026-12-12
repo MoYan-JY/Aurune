@@ -63,7 +63,12 @@ function parseCookies(cookieHeader: string | undefined): Record<string, string> 
     if (idx <= 0) continue;
     const k = part.slice(0, idx).trim();
     const v = part.slice(idx + 1).trim();
-    if (k) out[k] = decodeURIComponent(v);
+    if (!k) continue;
+    try {
+      out[k] = decodeURIComponent(v);
+    } catch {
+      out[k] = v;
+    }
   }
   return out;
 }
@@ -134,7 +139,13 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
 
   return http.createServer(async (req, res) => {
     try {
-      const clientIp = (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim() || req.socket.remoteAddress || 'unknown';
+      const remoteAddr = req.socket.remoteAddress || 'unknown';
+      const isTrustedLocalProxy =
+        remoteAddr === '127.0.0.1' || remoteAddr === '::1' || remoteAddr === '::ffff:127.0.0.1';
+      const clientIp =
+        (isTrustedLocalProxy
+          ? (req.headers['x-forwarded-for'] as string | undefined)?.split(',')[0]?.trim()
+          : undefined) || remoteAddr;
       const urlObj = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
       const pathname = urlObj.pathname;
 
@@ -250,6 +261,44 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
           return;
         }
 
+        // 3b. Hybrid Daily Recommendations online candidate fetcher (per-user session cookies, bounded 4.5s)
+        if (pathname === '/api/providers/daily' && req.method === 'GET') {
+          const session = getSessionCookies(req);
+          const providerTagMap: Record<string, string> = {
+            netease: '网易云',
+            kugou: '酷狗',
+            qq: 'QQ 音乐',
+            qishui: '汽水音乐',
+          };
+          const hitsNested = await Promise.all(
+            Array.from(providers.entries()).map(async ([pid, prov]) => {
+              const cookie = session[pid];
+              if (!cookie || typeof prov.fetchDailyRecommendations !== 'function') return [];
+              let timer: ReturnType<typeof setTimeout> | null = null;
+              try {
+                const hits = await Promise.race([
+                  prov.fetchDailyRecommendations(toCredential(pid, cookie)!, 16),
+                  new Promise<Array<{ track: unknown; reasonText?: string | null }>>((resolve) => {
+                    timer = setTimeout(() => resolve([]), 4_500);
+                  }),
+                ]);
+                return hits.map((h) => ({
+                  track: h.track,
+                  reasonText: h.reasonText ?? null,
+                  reasonKind: 'provider_daily' as const,
+                  sourceTag: providerTagMap[pid] || prov.displayName,
+                }));
+              } catch {
+                return [];
+              } finally {
+                if (timer) clearTimeout(timer);
+              }
+            })
+          );
+          writeJson(res, 200, { candidates: hitsNested.flat() });
+          return;
+        }
+
         // 4. Guarded media stream proxy with SSRF + domain allowlist + HTTP Range 206 passthrough
         if (pathname === '/api/providers/stream' && req.method === 'GET') {
           const providerId = urlObj.searchParams.get('provider') as ProviderId | null;
@@ -273,26 +322,96 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
             return;
           }
 
-          const upstreamHeaders: Record<string, string> = {
-            ...(resolved.headers ?? {}),
-            ...(req.headers.range ? { Range: String(req.headers.range) } : {}),
-          };
-          const upstream = await fetch(guard.url.toString(), { headers: upstreamHeaders });
-          const passHeaders: Record<string, string> = {
-            'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg',
-            'Accept-Ranges': 'bytes',
-          };
-          for (const h of ['content-length', 'content-range']) {
-            const v = upstream.headers.get(h);
-            if (v) passHeaders[h] = v;
-          }
-          res.writeHead(upstream.status, passHeaders);
-          if (upstream.body) {
-            for await (const chunk of upstream.body as unknown as AsyncIterable<Uint8Array>) {
-              res.write(chunk);
+          const abortCtrl = new AbortController();
+          const onClientClose = () => abortCtrl.abort();
+          req.once('close', onClientClose);
+          const timeoutId = setTimeout(() => abortCtrl.abort(), 25_000);
+          try {
+            let currentUrl = guard.url;
+            let currentHeaders: Record<string, string> = {
+              ...(resolved.headers ?? {}),
+              ...(req.headers.range ? { Range: String(req.headers.range) } : {}),
+            };
+            let upstream: Response | null = null;
+            for (let hop = 0; hop <= 5; hop++) {
+              const resp = await fetch(currentUrl.toString(), {
+                headers: currentHeaders,
+                redirect: 'manual',
+                signal: abortCtrl.signal,
+              });
+              if (resp.status >= 300 && resp.status < 400) {
+                const loc = resp.headers.get('location');
+                if (!loc || hop === 5) {
+                  void resp.body?.cancel().catch(() => {});
+                  writeJson(res, 502, { error: '媒体流重定向次数超限或缺少目标地址' });
+                  return;
+                }
+                const nextResolved = new URL(loc, currentUrl).toString();
+                const nextGuard = validateExternalProxyUrl(nextResolved, {
+                  allowedHostSuffixes: DEFAULT_ALLOWED_STREAM_SUFFIXES,
+                });
+                if (!nextGuard.ok || !nextGuard.url) {
+                  void resp.body?.cancel().catch(() => {});
+                  writeJson(res, 403, { error: nextGuard.reason || '重定向目标域名未通过安全白名单校验' });
+                  return;
+                }
+                if (currentUrl.protocol === 'https:' && nextGuard.url.protocol === 'http:') {
+                  void resp.body?.cancel().catch(() => {});
+                  writeJson(res, 403, { error: '安全拦截：禁止媒体流从 HTTPS 降级重定向至 HTTP' });
+                  return;
+                }
+                if (nextGuard.url.origin !== currentUrl.origin) {
+                  const stripped: Record<string, string> = {};
+                  for (const [hk, hv] of Object.entries(currentHeaders)) {
+                    const low = hk.toLowerCase();
+                    if (low === 'cookie' || low === 'authorization' || low === 'referer') continue;
+                    stripped[hk] = hv;
+                  }
+                  currentHeaders = stripped;
+                }
+                void resp.body?.cancel().catch(() => {});
+                currentUrl = nextGuard.url;
+                continue;
+              }
+              upstream = resp;
+              break;
             }
+            if (!upstream) {
+              writeJson(res, 502, { error: '上游媒体流不可用' });
+              return;
+            }
+            const passHeaders: Record<string, string> = {
+              'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg',
+              'Accept-Ranges': 'bytes',
+            };
+            for (const h of ['content-length', 'content-range']) {
+              const v = upstream.headers.get(h);
+              if (v) passHeaders[h] = v;
+            }
+            res.writeHead(upstream.status, passHeaders);
+            if (upstream.body) {
+              const reader = upstream.body.getReader();
+              try {
+                while (true) {
+                  if (res.destroyed || res.writableEnded || abortCtrl.signal.aborted) {
+                    await reader.cancel().catch(() => {});
+                    break;
+                  }
+                  const { done, value } = await reader.read();
+                  if (done) break;
+                  if (value && !res.destroyed && !res.writableEnded) {
+                    res.write(value);
+                  }
+                }
+              } finally {
+                reader.releaseLock();
+              }
+            }
+            if (!res.destroyed && !res.writableEnded) res.end();
+          } finally {
+            clearTimeout(timeoutId);
+            req.off('close', onClientClose);
           }
-          res.end();
           return;
         }
 

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+﻿import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import {
@@ -58,6 +58,7 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { ModSourceSearchPanel } from '../mods/ModSourceSearchPanel';
 import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
+import { buildLibraryPlayOrder } from '../utils/playbackQueuePlanner';
 import {
   formatLoggedInFourPlatformsLabel,
   getLoggedInFourProviders,
@@ -65,6 +66,218 @@ import {
 
 type LibraryTab = 'all' | 'lattice' | 'albums' | 'artists' | 'folders' | 'favorites' | 'playlists' | 'recent' | 'trash' | 'providers' | 'mod_sources';
 type TrashFilter = 'all' | 'tracks' | 'playlists';
+
+// Persist Library active view, per-list scroll offsets, and playlist track cache across
+// page transitions (曲库 <-> 3D 舞台 / 主页) and Library tab switches so song lists ALWAYS resume at exact position!
+interface PersistedLibraryViewState {
+  tab: LibraryTab;
+  selectedPlaylistId: string | null;
+  selectedAlbum: string | null;
+  selectedArtist: string | null;
+  selectedFolder: string | null;
+}
+
+const persistedLibraryView: PersistedLibraryViewState = {
+  tab: 'all',
+  selectedPlaylistId: null,
+  selectedAlbum: null,
+  selectedArtist: null,
+  selectedFolder: null,
+};
+const libraryScrollOffsets = new Map<string, number>();
+const persistedPlaylistTracksCache = new Map<string, Track[]>();
+const MAX_CACHED_PLAYLISTS = 40;
+
+function safeDecodeModPlaylistName(playlistId: string): string {
+  const raw = playlistId.startsWith('modpl:') ? playlistId.slice('modpl:'.length) : playlistId;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function setCachedPlaylistTracks(playlistId: string, list: Track[]): void {
+  if (persistedPlaylistTracksCache.has(playlistId)) {
+    persistedPlaylistTracksCache.delete(playlistId);
+  }
+  persistedPlaylistTracksCache.set(playlistId, list);
+  if (persistedPlaylistTracksCache.size > MAX_CACHED_PLAYLISTS) {
+    const oldestKey = persistedPlaylistTracksCache.keys().next().value;
+    if (oldestKey !== undefined) persistedPlaylistTracksCache.delete(oldestKey);
+  }
+}
+
+interface LibraryVirtualTrackViewportProps {
+  scrollKey: string;
+  entries: MergedTrackEntry[];
+  disableScrollRestore: boolean;
+  loading?: boolean;
+  emptyContent: React.ReactNode;
+  renderRow: (entry: MergedTrackEntry, index: number, startY: number) => React.ReactNode;
+}
+
+/**
+ * Isolated per-view virtualized track viewport keyed by `scrollKey`:
+ * - Uses React state callback ref (`setScrollEl`) so `@tanstack/react-virtual` ALWAYS attaches
+ *   immediately to newly mounted scroll containers (fixes blank playlist right-pane bug!).
+ * - Initializes & restores each view's independent `scrollTop` from `libraryScrollOffsets` so
+ *   switching tabs / playlists / pages (曲库 <-> 3D 舞台 / 主页) never jumps back to top!
+ */
+const LibraryVirtualTrackViewport: React.FC<LibraryVirtualTrackViewportProps> = ({
+  scrollKey,
+  entries,
+  disableScrollRestore,
+  loading = false,
+  emptyContent,
+  renderRow,
+}) => {
+  const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
+  const restoredRef = useRef(false);
+  const savedInitialOffset = !disableScrollRestore ? (libraryScrollOffsets.get(scrollKey) ?? 0) : 0;
+
+  const rowVirtualizer = useVirtualizer({
+    count: entries.length,
+    getScrollElement: () => scrollEl,
+    estimateSize: () => 52,
+    overscan: 8,
+    initialOffset: savedInitialOffset,
+  });
+
+  useLayoutEffect(() => {
+    if (!scrollEl) return;
+    if (entries.length === 0) {
+      rowVirtualizer.measure();
+      return;
+    }
+    if (disableScrollRestore) {
+      restoredRef.current = false;
+      scrollEl.scrollTop = 0;
+      rowVirtualizer.scrollToOffset(0);
+      rowVirtualizer.measure();
+      return;
+    }
+    if (!restoredRef.current) {
+      restoredRef.current = true;
+      const saved = libraryScrollOffsets.get(scrollKey) ?? 0;
+      const maxTop = Math.max(0, entries.length * 52 - (scrollEl.clientHeight || 0));
+      const target = saved > 0 ? Math.min(saved, maxTop > 0 ? maxTop : saved) : 0;
+      scrollEl.scrollTop = target;
+      rowVirtualizer.scrollToOffset(target);
+      rowVirtualizer.measure();
+      const rafId = window.requestAnimationFrame(() => {
+        if (!scrollEl.isConnected) return;
+        const liveMax = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+        const liveTarget = saved > 0 ? Math.min(saved, liveMax > 0 ? liveMax : saved) : 0;
+        if (Math.abs(scrollEl.scrollTop - liveTarget) > 2) {
+          scrollEl.scrollTop = liveTarget;
+          rowVirtualizer.scrollToOffset(liveTarget);
+        }
+        rowVirtualizer.measure();
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+    rowVirtualizer.measure();
+  }, [scrollEl, entries.length, scrollKey, disableScrollRestore, rowVirtualizer]);
+
+  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (disableScrollRestore || entries.length === 0 || !restoredRef.current) return;
+    libraryScrollOffsets.set(scrollKey, e.currentTarget.scrollTop);
+  };
+
+  const virtualItems = rowVirtualizer.getVirtualItems();
+  // Defensive frame-0 fallback before ResizeObserver fires so a non-empty list NEVER paints blank!
+  const effectiveItems: Array<{ index: number; start: number }> =
+    virtualItems.length > 0 || entries.length === 0
+      ? virtualItems
+      : (() => {
+          const anchorTop = scrollEl?.scrollTop ?? savedInitialOffset;
+          const startIdx = Math.max(0, Math.min(entries.length - 1, Math.floor(anchorTop / 52)));
+          const endIdx = Math.min(entries.length, startIdx + 24);
+          const fallback: Array<{ index: number; start: number }> = [];
+          for (let i = startIdx; i < endIdx; i += 1) {
+            fallback.push({ index: i, start: i * 52 });
+          }
+          return fallback;
+        })();
+
+  return (
+    <div
+      ref={setScrollEl}
+      data-testid="virtual-track-list"
+      data-scroll-key={scrollKey}
+      onScroll={handleScroll}
+      style={{ flex: 1, minHeight: 0, overflowY: 'auto', position: 'relative', marginTop: 8 }}
+    >
+      {loading && entries.length === 0 ? (
+        <div
+          style={{
+            padding: 36,
+            textAlign: 'center',
+            color: 'var(--mh-mist)',
+            fontSize: 13,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+          }}
+        >
+          <Loader2 size={15} className="mh-spin" color="var(--mh-accent-soft)" />
+          <span>正在加载歌单曲目…</span>
+        </div>
+      ) : entries.length === 0 ? (
+        emptyContent
+      ) : (
+        <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
+          {effectiveItems.map((vRow) => {
+            const entry = entries[vRow.index];
+            if (!entry) return null;
+            return renderRow(entry, vRow.index, vRow.start);
+          })}
+        </div>
+      )}
+    </div>
+  );
+};
+
+function usePersistentScrollContainer(scrollKey: string, active: boolean) {
+  const [el, setEl] = useState<HTMLDivElement | null>(null);
+  const restoredTargetRef = useRef<{ el: HTMLDivElement; key: string } | null>(null);
+
+  useLayoutEffect(() => {
+    if (!active || !el) {
+      restoredTargetRef.current = null;
+      return;
+    }
+    if (restoredTargetRef.current?.el === el && restoredTargetRef.current?.key === scrollKey) {
+      return;
+    }
+    restoredTargetRef.current = { el, key: scrollKey };
+    const saved = libraryScrollOffsets.get(scrollKey) ?? 0;
+    el.scrollTop = saved;
+    if (saved > 0) {
+      const rafId = window.requestAnimationFrame(() => {
+        if (el.isConnected && Math.abs(el.scrollTop - saved) > 2) {
+          el.scrollTop = saved;
+        }
+      });
+      return () => window.cancelAnimationFrame(rafId);
+    }
+  }, [el, active, scrollKey]);
+
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (
+      !active ||
+      restoredTargetRef.current?.el !== e.currentTarget ||
+      restoredTargetRef.current?.key !== scrollKey
+    ) {
+      return;
+    }
+    libraryScrollOffsets.set(scrollKey, e.currentTarget.scrollTop);
+  };
+
+  return { ref: setEl, onScroll };
+}
 
 function formatDur(ms: number): string {
   const s = Math.max(0, Math.floor((ms || 0) / 1000));
@@ -86,6 +299,7 @@ function formatDeletedAt(iso?: string | null): string {
 }
 
 export const LibraryPage: React.FC = () => {
+  const ready = usePlayerStore((s) => s.ready);
   const runtime = usePlayerStore((s) => s.capabilities.runtime);
   const tracks = usePlayerStore((s) => s.tracks);
   const playlists = usePlayerStore((s) => s.playlists);
@@ -142,7 +356,7 @@ export const LibraryPage: React.FC = () => {
     [providerAccounts]
   );
 
-  const [tab, setTab] = useState<LibraryTab>('all');
+  const [tab, setTab] = useState<LibraryTab>(() => persistedLibraryView.tab);
 
   useEffect(() => {
     if ((modSearchPrefillKeyword || modSearchPrefillModId) && hasModSourcePanel) {
@@ -175,12 +389,28 @@ export const LibraryPage: React.FC = () => {
   const [navName, setNavName] = useState(navidromeStatus?.serverName || '家庭 Navidrome NAS');
   const [navBusy, setNavBusy] = useState(false);
   const [search, setSearch] = useState('');
-  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(null);
-  const [playlistTracks, setPlaylistTracks] = useState<Track[]>([]);
+  const [selectedPlaylistId, setSelectedPlaylistId] = useState<string | null>(
+    () => persistedLibraryView.selectedPlaylistId
+  );
+  const [playlistTracks, setPlaylistTracks] = useState<Track[]>(() =>
+    persistedLibraryView.selectedPlaylistId
+      ? (persistedPlaylistTracksCache.get(persistedLibraryView.selectedPlaylistId) ?? [])
+      : []
+  );
+  const [playlistLoading, setPlaylistLoading] = useState(false);
+  const playlistLoadSeqRef = useRef(0);
   const [newPlaylistName, setNewPlaylistName] = useState('');
-  const [selectedAlbum, setSelectedAlbum] = useState<string | null>(null);
-  const [selectedArtist, setSelectedArtist] = useState<string | null>(null);
-  const [selectedFolder, setSelectedFolder] = useState<string | null>(null);
+  const [selectedAlbum, setSelectedAlbum] = useState<string | null>(() => persistedLibraryView.selectedAlbum);
+  const [selectedArtist, setSelectedArtist] = useState<string | null>(() => persistedLibraryView.selectedArtist);
+  const [selectedFolder, setSelectedFolder] = useState<string | null>(() => persistedLibraryView.selectedFolder);
+
+  useEffect(() => {
+    persistedLibraryView.tab = tab;
+    persistedLibraryView.selectedPlaylistId = selectedPlaylistId;
+    persistedLibraryView.selectedAlbum = selectedAlbum;
+    persistedLibraryView.selectedArtist = selectedArtist;
+    persistedLibraryView.selectedFolder = selectedFolder;
+  }, [tab, selectedPlaylistId, selectedAlbum, selectedArtist, selectedFolder]);
   const [mobileTrackSheet, setMobileTrackSheet] = useState<{
     track: Track;
     variants: Track[];
@@ -239,7 +469,11 @@ export const LibraryPage: React.FC = () => {
     setInlineWebSearchResults([]);
   }, [search, tab, selectedPlaylistId]);
 
-  const listParentRef = useRef<HTMLDivElement | null>(null);
+  const playlistSidebarScroll = usePersistentScrollContainer('playlists_sidebar', tab === 'playlists');
+  const albumWallScroll = usePersistentScrollContainer('albums_overview', tab === 'albums' && !selectedAlbum);
+  const artistsGridScroll = usePersistentScrollContainer('artists_overview', tab === 'artists' && !selectedArtist);
+  const foldersListScroll = usePersistentScrollContainer('folders_overview', tab === 'folders' && !selectedFolder);
+  const trashListScroll = usePersistentScrollContainer('trash_overview', tab === 'trash');
 
   useEffect(() => {
     const win = window as unknown as { __auruneCloseLibraryOverlay?: () => boolean };
@@ -313,26 +547,57 @@ export const LibraryPage: React.FC = () => {
   }, [confirmPurge, editingTrack, addMenuTrackId]);
 
   useEffect(() => {
-    if (selectedPlaylistId && !playlists.some((p) => p.playlistId === selectedPlaylistId)) {
+    const playlistsHydrated = ready || playlists.length > 0;
+    const liveIds = new Set(playlists.map((p) => p.playlistId));
+    if (playlistsHydrated && persistedPlaylistTracksCache.size > 0) {
+      for (const cachedId of Array.from(persistedPlaylistTracksCache.keys())) {
+        if (!liveIds.has(cachedId)) persistedPlaylistTracksCache.delete(cachedId);
+      }
+    }
+    if (selectedPlaylistId && playlistsHydrated && !liveIds.has(selectedPlaylistId)) {
       setSelectedPlaylistId(null);
       setPlaylistTracks([]);
+      setPlaylistLoading(false);
       return;
     }
     if (tab === 'playlists' && selectedPlaylistId) {
+      const seq = ++playlistLoadSeqRef.current;
       if (selectedPlaylistId.startsWith('modpl:')) {
-        const plName = decodeURIComponent(selectedPlaylistId.slice('modpl:'.length));
+        const plName = safeDecodeModPlaylistName(selectedPlaylistId);
         const modList = tracks.filter((t) => {
           if (t.source !== 'mod') return false;
           const meta = (t.providerMeta ?? {}) as Record<string, unknown>;
           const names = Array.isArray(meta.playlistNames) ? (meta.playlistNames as string[]) : [];
           return names.includes(plName) || meta.playlistName === plName;
         });
+        setCachedPlaylistTracks(selectedPlaylistId, modList);
         setPlaylistTracks(modList);
+        setPlaylistLoading(false);
       } else {
-        void window.meloharbor.playlistGetTracks(selectedPlaylistId).then(setPlaylistTracks);
+        const cached = persistedPlaylistTracksCache.get(selectedPlaylistId);
+        if (cached) {
+          setPlaylistTracks(cached);
+          setPlaylistLoading(false);
+        } else {
+          setPlaylistTracks([]);
+          setPlaylistLoading(true);
+        }
+        void window.meloharbor
+          .playlistGetTracks(selectedPlaylistId)
+          .then((rows) => {
+            if (playlistLoadSeqRef.current !== seq) return;
+            const list = Array.isArray(rows) ? rows : [];
+            setCachedPlaylistTracks(selectedPlaylistId, list);
+            setPlaylistTracks(list);
+            setPlaylistLoading(false);
+          })
+          .catch(() => {
+            if (playlistLoadSeqRef.current !== seq) return;
+            setPlaylistLoading(false);
+          });
       }
     }
-  }, [tab, selectedPlaylistId, playlists, tracks]);
+  }, [ready, tab, selectedPlaylistId, playlists, tracks]);
 
   // Deduplicate & merge identical songs across Local / NetEase / KuGou / QQ in "全部歌曲"
   const mergedAllEntries = useMemo(() => mergeTracksBySong(tracks), [tracks]);
@@ -347,7 +612,10 @@ export const LibraryPage: React.FC = () => {
       if (tab === 'favorites') list = tracks.filter((t) => t.isFavorite);
       else if (tab === 'recent') list = recentTracks;
       else if (tab === 'playlists' && selectedPlaylistId) list = playlistTracks;
-      else if (tab === 'albums' && selectedAlbum) list = tracks.filter((t) => t.album === selectedAlbum);
+      else if (tab === 'albums' && selectedAlbum)
+        list = tracks
+          .filter((t) => t.album === selectedAlbum)
+          .sort((a, b) => a.discNumber - b.discNumber || a.trackNumber - b.trackNumber);
       else if (tab === 'artists' && selectedArtist)
         list = tracks.filter((t) => normalizeArtistGroupKey(t.artist) === selectedArtist);
       else if (tab === 'folders' && selectedFolder) list = tracks.filter((t) => t.folderPath === selectedFolder);
@@ -363,7 +631,7 @@ export const LibraryPage: React.FC = () => {
     if (!q) return base;
     return base.filter((entry) => {
       const t = entry.primary;
-      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec.codec} ${entry.sources.join(' ')}`.toLowerCase();
+      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec?.codec || ''} ${entry.sources.join(' ')}`.toLowerCase();
       if (hay.includes(q)) return true;
       if (/[\u4e00-\u9fff]/.test(hay)) {
         try {
@@ -390,12 +658,15 @@ export const LibraryPage: React.FC = () => {
     search,
   ]);
 
-  const rowVirtualizer = useVirtualizer({
-    count: displayedEntries.length,
-    getScrollElement: () => listParentRef.current,
-    estimateSize: () => 52,
-    overscan: 8,
-  });
+  const activeTrackListScrollKey = useMemo(() => {
+    if (tab === 'playlists') {
+      return selectedPlaylistId ? `playlist:${selectedPlaylistId}` : 'playlists_search';
+    }
+    if (tab === 'albums' && selectedAlbum) return `album:${selectedAlbum}`;
+    if (tab === 'artists' && selectedArtist) return `artist:${selectedArtist}`;
+    if (tab === 'folders' && selectedFolder) return `folder:${selectedFolder}`;
+    return `tab:${tab}`;
+  }, [tab, selectedPlaylistId, selectedAlbum, selectedArtist, selectedFolder]);
 
   // Groupings for Albums / Artists / Folders
   const albums = useMemo(() => {
@@ -644,7 +915,7 @@ export const LibraryPage: React.FC = () => {
     const q = search.trim().toLowerCase();
     if (!q) return deletedTracks;
     return deletedTracks.filter((t) => {
-      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec.codec} ${t.source}`.toLowerCase();
+      const hay = `${t.title} ${t.artist} ${t.album} ${t.audioSpec?.codec || ''} ${t.source}`.toLowerCase();
       if (hay.includes(q)) return true;
       if (/[\u4e00-\u9fff]/.test(hay)) {
         try {
@@ -696,29 +967,70 @@ export const LibraryPage: React.FC = () => {
       : []),
   ];
 
+  const playOnlineSearchTrack = (t: Track) => {
+    const inAllEntry = mergedAllEntries.find(
+      (e) => e.primary.trackId === t.trackId || e.variants.some((v) => v.trackId === t.trackId)
+    );
+    if (inAllEntry) {
+      const list = buildLibraryPlayOrder(
+        true,
+        mergedAllEntries,
+        mergedAllEntries,
+        inAllEntry.primary.trackId,
+        t.trackId
+      );
+      void playTrackFromList(list, t.trackId, 'manual', false, [t]);
+      return;
+    }
+    void playTrackFromList([t.trackId], t.trackId, 'manual', false, [t], {
+      playbackSource: { kind: 'header_quick_search' },
+    });
+  };
+
   const renderTrackTable = (entries: MergedTrackEntry[], origin: 'manual' | 'playlist' = 'manual') => {
-    const orderedIds = entries.map((e) => e.primary.trackId);
+    const playEntryTrack = (entry: MergedTrackEntry, variantTrackId?: string) => {
+      const targetId = variantTrackId || entry.primary.trackId;
+      const isModPlaylistView = Boolean(tab === 'playlists' && selectedPlaylistId?.startsWith('modpl:'));
+      if (isModPlaylistView && playlistTracks.length > 0) {
+        const modPlaylistIds = playlistTracks.map((tr) => tr.trackId);
+        const modMeta = (entry.primary.providerMeta ?? {}) as Record<string, unknown>;
+        const modId =
+          typeof modMeta.modId === 'string' && modMeta.modId
+            ? modMeta.modId
+            : entry.primary.trackId.split(':')[1] || 'external';
+        const list = modPlaylistIds.includes(targetId) ? modPlaylistIds : [targetId, ...modPlaylistIds];
+        void playTrackFromList(list, targetId, origin, false, undefined, {
+          playbackSource: { kind: 'mod_source', modId },
+        });
+        return;
+      }
+      // Rule 1: Searching inside 「全部歌曲」 ALWAYS anchors playback at that song inside the FULL 「全部歌曲」 list!
+      // Stay on Library page when clicking tracks (goToStage = false).
+      const playListIds = buildLibraryPlayOrder(
+        tab === 'all' || (tab === 'playlists' && !selectedPlaylistId),
+        mergedAllEntries,
+        entries,
+        entry.primary.trackId,
+        variantTrackId
+      );
+      void playTrackFromList(playListIds, targetId, origin, false);
+    };
     const trimmedSearchNow = search.trim();
     const showInlineWebPanel =
       Boolean(trimmedSearchNow) &&
       (inlineWebSearchLoading ||
         (inlineWebSearchDone && inlineWebSearchQuery === trimmedSearchNow));
-    return (
-      <div
-        ref={listParentRef}
-        data-testid="virtual-track-list"
-        style={{ flex: 1, overflowY: 'auto', position: 'relative', marginTop: 8 }}
-      >
-        {entries.length === 0 || showInlineWebPanel ? (
-          (() => {
-            const trimmedSearch = trimmedSearchNow;
-            if (!trimmedSearch) {
-              return (
-                <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
-                  暂无曲目，可点击左下角导入本地音频或登录多平台同步歌单
-                </div>
-              );
-            }
+    const emptyOrWebSearchNode = (() => {
+      const trimmedSearch = trimmedSearchNow;
+      if (!trimmedSearch) {
+        return (
+          <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
+            {tab === 'playlists' && selectedPlaylistId
+              ? '该歌单暂无可播放曲目'
+              : '暂无曲目，可点击左下角导入本地音频或登录多平台同步歌单'}
+          </div>
+        );
+      }
 
             const scopeLabel =
               tab === 'all'
@@ -877,7 +1189,7 @@ export const LibraryPage: React.FC = () => {
                     <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                       {inlineWebSearchResults.map((t, idx) => {
                         const libMatch = tracks.find((lt) => lt.trackId === t.trackId);
-                        const isFav = Boolean(libMatch ? libMatch.isFavorite : t.isFavorite);
+                        const isFav = Boolean(libMatch?.isFavorite);
                         const isCurrent = currentTrack?.trackId === t.trackId;
                         const qid = playNextQueueIds[t.trackId];
                         const isNext = Boolean(
@@ -894,24 +1206,10 @@ export const LibraryPage: React.FC = () => {
                             className="mh-track-row-glow"
                             onClick={() => {
                               if (isCompactViewport) {
-                                void playTrackFromList(
-                                  inlineWebSearchResults.map((x) => x.trackId),
-                                  t.trackId,
-                                  'manual',
-                                  true,
-                                  inlineWebSearchResults
-                                );
+                                playOnlineSearchTrack(t);
                               }
                             }}
-                            onDoubleClick={() =>
-                              void playTrackFromList(
-                                inlineWebSearchResults.map((x) => x.trackId),
-                                t.trackId,
-                                'manual',
-                                true,
-                                inlineWebSearchResults
-                              )
-                            }
+                            onDoubleClick={() => playOnlineSearchTrack(t)}
                             style={{
                               display: 'grid',
                               gridTemplateColumns: isCompactViewport
@@ -936,13 +1234,7 @@ export const LibraryPage: React.FC = () => {
                               title="播放"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                void playTrackFromList(
-                                  inlineWebSearchResults.map((x) => x.trackId),
-                                  t.trackId,
-                                  'manual',
-                                  true,
-                                  inlineWebSearchResults
-                                );
+                                playOnlineSearchTrack(t);
                               }}
                             >
                               <Play size={13} />
@@ -1029,10 +1321,10 @@ export const LibraryPage: React.FC = () => {
                                 type="button"
                                 className="mh-btn mh-btn-ghost"
                                 style={{ padding: 5 }}
-                                title={isFav ? '取消喜欢' : '喜欢并加入我的曲库'}
+                                title={isFav ? '取消收藏' : '收藏并加入全部歌曲'}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  void toggleFavorite(t.trackId);
+                                  void toggleFavorite(t.trackId, t);
                                 }}
                               >
                                 <Heart
@@ -1159,58 +1451,72 @@ export const LibraryPage: React.FC = () => {
                 )}
               </div>
             );
-          })()
-        ) : (
-          <div style={{ height: rowVirtualizer.getTotalSize(), position: 'relative', width: '100%' }}>
-            {rowVirtualizer.getVirtualItems().map((vRow) => {
-              const entry = entries[vRow.index];
-              if (!entry) return null;
-              const t = entry.primary;
-              const isCurrent = entry.variants.some((v) => v.trackId === currentTrack?.trackId);
-              const isMissing = t.playability === 'missing_file';
-              const isRestricted =
-                t.playability === 'trial_only' ||
-                t.playability === 'vip_required' ||
-                t.playability === 'unavailable';
+          })();
 
-              return (
-                <div
-                  key={entry.key}
-                  data-testid={`track-row-${vRow.index}`}
-                  className="mh-track-row-glow"
-                  onClick={() => {
-                    getModRuntime().broadcastEvent('track:selected', {
-                      trackId: t.trackId,
-                      title: t.title,
-                      artist: t.artist,
-                      album: t.album,
-                      source: t.source,
-                      durationMs: t.durationMs,
-                    });
-                    if (isCompactViewport) {
-                      void playTrackFromList(orderedIds, t.trackId, origin, true);
-                    }
-                  }}
-                  onContextMenu={() => {
-                    getModRuntime().broadcastEvent('track:selected', {
-                      trackId: t.trackId,
-                      title: t.title,
-                      artist: t.artist,
-                      album: t.album,
-                      source: t.source,
-                      durationMs: t.durationMs,
-                    });
-                  }}
-                  onDoubleClick={() =>
-                    void playTrackFromList(orderedIds, t.trackId, origin, true)
-                  }
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: 0,
-                    width: '100%',
-                    height: 48,
-                    transform: `translateY(${vRow.start}px)`,
+    if (showInlineWebPanel) {
+      return (
+        <div
+          data-testid="virtual-track-list"
+          style={{ flex: 1, minHeight: 0, overflowY: 'auto', position: 'relative', marginTop: 8 }}
+        >
+          {emptyOrWebSearchNode}
+        </div>
+      );
+    }
+
+    return (
+      <LibraryVirtualTrackViewport
+        key={activeTrackListScrollKey}
+        scrollKey={activeTrackListScrollKey}
+        entries={entries}
+        disableScrollRestore={Boolean(trimmedSearchNow)}
+        loading={tab === 'playlists' && Boolean(selectedPlaylistId) && playlistLoading}
+        emptyContent={emptyOrWebSearchNode}
+        renderRow={(entry, rowIndex, startY) => {
+          const t = entry.primary;
+          const isCurrent = entry.variants.some((v) => v.trackId === currentTrack?.trackId);
+          const isMissing = t.playability === 'missing_file';
+          const isRestricted =
+            t.playability === 'trial_only' ||
+            t.playability === 'vip_required' ||
+            t.playability === 'unavailable';
+
+          return (
+            <div
+              key={entry.key}
+              data-testid={`track-row-${rowIndex}`}
+              className="mh-track-row-glow"
+              onClick={() => {
+                getModRuntime().broadcastEvent('track:selected', {
+                  trackId: t.trackId,
+                  title: t.title,
+                  artist: t.artist,
+                  album: t.album,
+                  source: t.source,
+                  durationMs: t.durationMs,
+                });
+                if (isCompactViewport) {
+                  playEntryTrack(entry);
+                }
+              }}
+              onContextMenu={() => {
+                getModRuntime().broadcastEvent('track:selected', {
+                  trackId: t.trackId,
+                  title: t.title,
+                  artist: t.artist,
+                  album: t.album,
+                  source: t.source,
+                  durationMs: t.durationMs,
+                });
+              }}
+              onDoubleClick={() => playEntryTrack(entry)}
+              style={{
+                position: 'absolute',
+                top: 0,
+                left: 0,
+                width: '100%',
+                height: 48,
+                transform: `translateY(${startY}px)`,
                     display: 'grid',
                     gridTemplateColumns: '34px 2.2fr 1.1fr 1.1fr 88px 56px 162px',
                     alignItems: 'center',
@@ -1228,7 +1534,7 @@ export const LibraryPage: React.FC = () => {
                     style={{ padding: 4 }}
                     onClick={(e) => {
                       e.stopPropagation();
-                      void playTrackFromList(orderedIds, t.trackId, origin, true);
+                      playEntryTrack(entry);
                     }}
                     title="播放"
                   >
@@ -1268,7 +1574,7 @@ export const LibraryPage: React.FC = () => {
                       </span>
 
                       <span
-                        data-testid={`track-source-logos-${vRow.index}`}
+                        data-testid={`track-source-logos-${rowIndex}`}
                         style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}
                       >
                         {entry.sources.map((src) => {
@@ -1284,10 +1590,7 @@ export const LibraryPage: React.FC = () => {
                               title={`${srcLabel}${entry.variants.length > 1 ? '（点击使用此源播放）' : ''}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                const listForVariant = orderedIds.map((id) =>
-                                  id === t.trackId ? variant.trackId : id
-                                );
-                                void playTrackFromList(listForVariant, variant.trackId, origin, true);
+                                playEntryTrack(entry, variant.trackId);
                               }}
                             />
                           );
@@ -1353,9 +1656,9 @@ export const LibraryPage: React.FC = () => {
                     {t.album}
                   </div>
 
-                  <div className="mh-track-col-spec" style={{ fontSize: 11, color: t.audioSpec.lossless ? 'var(--mh-accent)' : 'var(--mh-mist)' }}>
-                    {t.audioSpec.codec}
-                    {t.audioSpec.bitDepth ? ` ${t.audioSpec.bitDepth}b` : ''}
+                  <div className="mh-track-col-spec" style={{ fontSize: 11, color: t.audioSpec?.lossless ? 'var(--mh-accent)' : 'var(--mh-mist)' }}>
+                    {t.audioSpec?.codec || 'AUDIO'}
+                    {t.audioSpec?.bitDepth ? ` ${t.audioSpec?.bitDepth}b` : ''}
                   </div>
 
                   <div className="mh-track-col-dur" style={{ fontSize: 12, color: 'var(--mh-text-muted)', textAlign: 'right' }}>
@@ -1374,7 +1677,7 @@ export const LibraryPage: React.FC = () => {
                       );
                       return (
                         <button
-                          data-testid={`btn-play-next-${vRow.index}`}
+                          data-testid={`btn-play-next-${rowIndex}`}
                           data-play-next-active={isNext ? 'true' : 'false'}
                           className={`mh-btn ${isNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
                           style={{ padding: 4 }}
@@ -1396,11 +1699,11 @@ export const LibraryPage: React.FC = () => {
                         if (tab === 'all' && entry.variants.length > 1 && t.isFavorite) {
                           const favVariants = entry.variants.filter((v) => v.isFavorite);
                           for (const v of favVariants) {
-                            await toggleFavorite(v.trackId);
+                            await toggleFavorite(v.trackId, v);
                           }
                           return;
                         }
-                        await toggleFavorite(t.trackId);
+                        await toggleFavorite(t.trackId, t);
                       }}
                       title="收藏/取消收藏"
                     >
@@ -1408,7 +1711,7 @@ export const LibraryPage: React.FC = () => {
                     </button>
                     {isCompactViewport ? (
                       <button
-                        data-testid={`btn-track-more-${vRow.index}`}
+                        data-testid={`btn-track-more-${rowIndex}`}
                         className="mh-btn mh-btn-ghost"
                         style={{ padding: 6 }}
                         onClick={(e) => {
@@ -1474,19 +1777,20 @@ export const LibraryPage: React.FC = () => {
                         )}
                         {tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom' && (
                           <button
-                            data-testid={`btn-remove-from-playlist-${vRow.index}`}
+                            data-testid={`btn-remove-from-playlist-${rowIndex}`}
                             className="mh-btn mh-btn-ghost"
                             style={{ padding: 4 }}
                             onClick={async (e) => {
                               e.stopPropagation();
                               if (selectedPlaylistId.startsWith('modpl:')) {
-                                const plName = decodeURIComponent(selectedPlaylistId.slice('modpl:'.length));
+                                const plName = safeDecodeModPlaylistName(selectedPlaylistId);
                                 removeExternalModTrack(plName, t.nativeId);
                                 pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
                                 return;
                               }
                               await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, t.trackId);
                               const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
+                              persistedPlaylistTracksCache.set(selectedPlaylistId, nextTracks);
                               setPlaylistTracks(nextTracks);
                               await refreshLibrary();
                               pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
@@ -1497,7 +1801,7 @@ export const LibraryPage: React.FC = () => {
                           </button>
                         )}
                         <button
-                          data-testid={`btn-delete-track-${vRow.index}`}
+                          data-testid={`btn-delete-track-${rowIndex}`}
                           className="mh-btn mh-btn-ghost"
                           style={{ padding: 4 }}
                           onClick={(e) => {
@@ -1519,10 +1823,8 @@ export const LibraryPage: React.FC = () => {
                   </div>
                 </div>
               );
-            })}
-          </div>
-        )}
-      </div>
+        }}
+      />
     );
   };
 
@@ -1550,10 +1852,12 @@ export const LibraryPage: React.FC = () => {
                   className={`mh-btn ${tab === item.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
                   style={{ justifyContent: 'flex-start', padding: '8px 12px', fontSize: 13 }}
                   onClick={() => {
+                    if (tab === item.id) {
+                      setSelectedAlbum(null);
+                      setSelectedArtist(null);
+                      setSelectedFolder(null);
+                    }
                     setTab(item.id);
-                    setSelectedAlbum(null);
-                    setSelectedArtist(null);
-                    setSelectedFolder(null);
                   }}
                 >
                   {item.icon}
@@ -1716,6 +2020,8 @@ export const LibraryPage: React.FC = () => {
               show3dShelf ? (
                 /* 3D PERSPECTIVE RECORD SHELF: Angled vinyl jackets + peeking grooved discs + physical shelf ledges! */
                 <div
+                  ref={albumWallScroll.ref}
+                  onScroll={albumWallScroll.onScroll}
                   data-testid="album-wall-container"
                   data-view-mode="3d-shelf"
                   className="mh-record-shelf"
@@ -1813,6 +2119,8 @@ export const LibraryPage: React.FC = () => {
               ) : (
                 /* CLEAN FLAT SQUARE ALBUM GRID: Minimalist 5-column wall, zero 3D tilt or shelf ledges */
                 <div
+                  ref={albumWallScroll.ref}
+                  onScroll={albumWallScroll.onScroll}
                   data-testid="album-wall-container"
                   data-view-mode="flat-grid"
                   style={{
@@ -1878,7 +2186,11 @@ export const LibraryPage: React.FC = () => {
             {tab === 'albums' && selectedAlbum && renderTrackTable(displayedEntries)}
 
             {tab === 'artists' && !selectedArtist && (
-              <div style={{ flex: 1, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, alignContent: 'start', paddingTop: 6 }}>
+              <div
+                ref={artistsGridScroll.ref}
+                onScroll={artistsGridScroll.onScroll}
+                style={{ flex: 1, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: 12, alignContent: 'start', paddingTop: 6 }}
+              >
                 {filteredArtists.map((ar) => (
                   <button
                     key={ar.key}
@@ -1895,7 +2207,11 @@ export const LibraryPage: React.FC = () => {
             {tab === 'artists' && selectedArtist && renderTrackTable(displayedEntries)}
 
             {tab === 'folders' && !selectedFolder && (
-              <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6 }}>
+              <div
+                ref={foldersListScroll.ref}
+                onScroll={foldersListScroll.onScroll}
+                style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingTop: 6 }}
+              >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 8, flexWrap: 'wrap' }}>
                   <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
                     {capabilities.isAndroid ? '本机已扫描音频目录（MediaStore / SAF）' : '已索引文件夹（支持增量监控与指纹重定位）'}
@@ -1945,6 +2261,8 @@ export const LibraryPage: React.FC = () => {
 
               const playlistListPane = (
                 <div
+                  ref={playlistSidebarScroll.ref}
+                  onScroll={playlistSidebarScroll.onScroll}
                   data-testid="playlists-list-pane"
                   style={{ display: 'flex', flexDirection: 'column', gap: 8, overflowY: 'auto', minHeight: 0, flex: isCompactViewport ? 1 : undefined }}
                 >
@@ -2072,7 +2390,18 @@ export const LibraryPage: React.FC = () => {
                               style={{ padding: '5px 10px', fontSize: 12, flexShrink: 0 }}
                               onClick={() => {
                                 const ids = displayedEntries.map((e) => e.primary.trackId);
-                                void playTrackFromList(ids, ids[0], 'manual', false);
+                                if (selectedPlaylistId?.startsWith('modpl:') && ids.length > 0) {
+                                  const firstMeta = (displayedEntries[0]?.primary.providerMeta ?? {}) as Record<string, unknown>;
+                                  const modId =
+                                    typeof firstMeta.modId === 'string' && firstMeta.modId
+                                      ? firstMeta.modId
+                                      : ids[0].split(':')[1] || 'external';
+                                  void playTrackFromList(ids, ids[0], 'playlist', false, undefined, {
+                                    playbackSource: { kind: 'mod_source', modId },
+                                  });
+                                  return;
+                                }
+                                void playTrackFromList(ids, ids[0], 'playlist', false);
                               }}
                             >
                               <Play size={12} fill="currentColor" /> 播放全部
@@ -2095,11 +2424,70 @@ export const LibraryPage: React.FC = () => {
               }
 
               return (
-                <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '220px 1fr', gap: 14, minHeight: 0 }}>
+                <div style={{ flex: 1, display: 'grid', gridTemplateColumns: '220px minmax(0, 1fr)', gap: 14, minHeight: 0, overflow: 'hidden' }}>
                   {playlistListPane}
-                  <div style={{ display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+                  <div
+                    data-testid="playlist-tracks-pane"
+                    style={{ display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0, overflow: 'hidden' }}
+                  >
                     {selectedPlaylistId ? (
-                      renderTrackTable(displayedEntries, 'playlist')
+                      <>
+                        {activePlaylist && (
+                          <div
+                            data-testid="playlist-detail-header"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 10,
+                              padding: '6px 10px',
+                              borderRadius: 12,
+                              background: 'rgba(255,255,255,0.045)',
+                              border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                              <span style={{ fontSize: 13.5, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {activePlaylist.name}
+                              </span>
+                              {activePlaylist.provider !== 'local' && (
+                                <PlatformLogoBadge source={activePlaylist.provider} size={14} />
+                              )}
+                              <span style={{ fontSize: 11.5, color: 'var(--mh-mist)', flexShrink: 0 }}>
+                                {playlistLoading && displayedEntries.length === 0
+                                  ? '加载中…'
+                                  : `${displayedEntries.length} 首`}
+                              </span>
+                            </div>
+                            {displayedEntries.length > 0 && (
+                              <button
+                                type="button"
+                                className="mh-btn mh-btn-gold"
+                                style={{ padding: '4px 10px', fontSize: 11.5, flexShrink: 0 }}
+                                onClick={() => {
+                                  const ids = displayedEntries.map((e) => e.primary.trackId);
+                                  if (activePlaylist.playlistId.startsWith('modpl:') && ids.length > 0) {
+                                    const firstMeta = (displayedEntries[0]?.primary.providerMeta ?? {}) as Record<string, unknown>;
+                                    const modId =
+                                      typeof firstMeta.modId === 'string' && firstMeta.modId
+                                        ? firstMeta.modId
+                                        : ids[0].split(':')[1] || 'external';
+                                    void playTrackFromList(ids, ids[0], 'playlist', false, undefined, {
+                                      playbackSource: { kind: 'mod_source', modId },
+                                    });
+                                    return;
+                                  }
+                                  void playTrackFromList(ids, ids[0], 'playlist', false);
+                                }}
+                              >
+                                <Play size={11} fill="currentColor" /> 播放全部
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {renderTrackTable(displayedEntries, 'playlist')}
+                      </>
                     ) : search.trim() ? (
                       renderTrackTable(displayedEntries, 'manual')
                     ) : (
@@ -2200,7 +2588,11 @@ export const LibraryPage: React.FC = () => {
                   已删除的歌曲不会出现在「全部歌曲」、歌单与播放队列中；后续再同步平台或扫描目录时，曾删除过的歌曲与歌单也会自动归入此处。点击「恢复」可立即还原至正常状态（本地歌曲仅删除曲库记录，绝不删除设备上的原始音频文件）。
                 </div>
 
-                <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, paddingRight: 2 }}>
+                <div
+                  ref={trashListScroll.ref}
+                  onScroll={trashListScroll.onScroll}
+                  style={{ flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 14, paddingRight: 2 }}
+                >
                   {deletedTotalCount === 0 ? (
                     <div
                       data-testid="trash-empty-state"
@@ -2319,7 +2711,7 @@ export const LibraryPage: React.FC = () => {
                                     <PlatformLogoBadge source={t.source} size={14} />
                                   </div>
                                   <div style={{ fontSize: 11, color: 'var(--mh-text-muted)', marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                    {t.artist} · {t.album} · {t.audioSpec.codec} · {formatDur(t.durationMs)} · {formatDeletedAt(t.deletedAt)}
+                                    {t.artist} · {t.album} · {t.audioSpec?.codec || 'AUDIO'} · {formatDur(t.durationMs)} · {formatDeletedAt(t.deletedAt)}
                                   </div>
                                 </div>
                               </div>
@@ -2583,6 +2975,8 @@ export const LibraryPage: React.FC = () => {
                         fontSize: 11,
                         padding: '2px 9px',
                         borderRadius: 99,
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
                         background: navidromeStatus?.connected
                           ? 'rgba(98, 206, 168, 0.2)'
                           : 'rgba(255,255,255,0.08)',
@@ -2601,7 +2995,7 @@ export const LibraryPage: React.FC = () => {
                     标准 Subsonic v1.16.1 (MD5 加盐 Token) + OpenSubsonic 扩展探测 · 密码经 {runtime === 'android' ? 'Android Keystore' : 'Windows DPAPI'} 硬件加密，支持无损直连串流、专辑/歌单同步与结构化逐字歌词。
                   </div>
 
-                  <div style={{ display: 'grid', gridTemplateColumns: '1.5fr 1fr 1fr 1fr', gap: 8 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
                     <input
                       data-testid="navidrome-url-input"
                       value={navUrl}
@@ -2795,67 +3189,85 @@ export const LibraryPage: React.FC = () => {
                   </div>
                   {onlineResults.length > 0 && (
                     <div style={{ marginTop: 10, display: 'flex', flexDirection: 'column', gap: 4 }}>
-                      {onlineResults.map((t) => (
-                        <div
-                          key={t.trackId}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            padding: '7px 12px',
-                            borderRadius: 8,
-                            background: 'rgba(255,255,255,0.04)',
-                            fontSize: 13,
-                          }}
-                        >
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
-                            <span style={{ color: '#ffffff' }}>{t.title}</span>
-                            <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={15} />
-                            <span style={{ color: 'var(--mh-text-muted)', marginLeft: 4 }}>{t.artist}</span>
-                            {t.localLosslessMatchId && (
-                              <span style={{ fontSize: 10, color: '#f5f5f7', marginLeft: 4 }}>本地有无损</span>
-                            )}
+                      {onlineResults.map((t) => {
+                        const libHit = tracks.find((lt) => lt.trackId === t.trackId);
+                        const isFav = Boolean(libHit?.isFavorite);
+                        const qid = playNextQueueIds[t.trackId];
+                        const isNext = Boolean(
+                          qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
+                        );
+                        return (
+                          <div
+                            key={t.trackId}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              padding: '7px 12px',
+                              borderRadius: 8,
+                              background: 'rgba(255,255,255,0.04)',
+                              fontSize: 13,
+                            }}
+                          >
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                              <span style={{ color: '#ffffff' }}>{t.title}</span>
+                              <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={15} />
+                              <span style={{ color: 'var(--mh-text-muted)', marginLeft: 4 }}>{t.artist}</span>
+                              {t.localLosslessMatchId && (
+                                <span style={{ fontSize: 10, color: '#f5f5f7', marginLeft: 4 }}>本地有无损</span>
+                              )}
+                            </div>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                className={`mh-btn ${isNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                                style={{ padding: '4px 8px', fontSize: 12 }}
+                                title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
+                                onClick={() => void enqueuePlayNext(t.trackId, t.title)}
+                              >
+                                {isNext ? (
+                                  <Check size={13} color="var(--mh-accent)" />
+                                ) : (
+                                  <ListPlus size={13} color="var(--mh-accent-soft)" />
+                                )}{' '}
+                                {isNext ? '已排下一首' : '下一首'}
+                              </button>
+                              <button
+                                type="button"
+                                data-testid={`provider-online-fav-${t.trackId}`}
+                                className={`mh-btn ${isFav ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                                style={{ padding: '4px 8px', fontSize: 12 }}
+                                title={isFav ? '取消收藏' : '收藏并加入全部歌曲'}
+                                onClick={() => void toggleFavorite(t.trackId, t)}
+                              >
+                                <Heart
+                                  size={13}
+                                  fill={isFav ? 'var(--mh-accent)' : 'none'}
+                                  color={isFav ? 'var(--mh-accent)' : 'currentColor'}
+                                />{' '}
+                                {isFav ? '已收藏' : '收藏'}
+                              </button>
+                              <button
+                                type="button"
+                                className="mh-btn mh-btn-ghost"
+                                style={{ padding: '4px 7px', fontSize: 12 }}
+                                title="加入自建歌单"
+                                onClick={() => setAddMenuTrackId(t.trackId)}
+                              >
+                                <Plus size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="mh-btn"
+                                style={{ padding: '4px 10px', fontSize: 12 }}
+                                onClick={() => playOnlineSearchTrack(t)}
+                              >
+                                播放
+                              </button>
+                            </div>
                           </div>
-                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                            {(() => {
-                              const qid = playNextQueueIds[t.trackId];
-                              const isNext = Boolean(
-                                qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
-                              );
-                              return (
-                                <button
-                                  className={`mh-btn ${isNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                                  style={{ padding: '4px 8px', fontSize: 12 }}
-                                  title={isNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
-                                  onClick={() => void enqueuePlayNext(t.trackId, t.title)}
-                                >
-                                  {isNext ? (
-                                    <Check size={13} color="var(--mh-accent)" />
-                                  ) : (
-                                    <ListPlus size={13} color="var(--mh-accent-soft)" />
-                                  )}{' '}
-                                  {isNext ? '已排下一首' : '下一首'}
-                                </button>
-                              );
-                            })()}
-                            <button
-                              className="mh-btn"
-                              style={{ padding: '4px 10px', fontSize: 12 }}
-                              onClick={() =>
-                                void playTrackFromList(
-                                  onlineResults.map((x) => x.trackId),
-                                  t.trackId,
-                                  'manual',
-                                  true,
-                                  onlineResults
-                                )
-                              }
-                            >
-                              播放
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>
@@ -2914,6 +3326,7 @@ export const LibraryPage: React.FC = () => {
                           return;
                         }
                         await window.meloharbor.playlistAddTracks(pl.playlistId, [addMenuTrackId]);
+                        persistedPlaylistTracksCache.delete(pl.playlistId);
                         setAddMenuTrackId(null);
                         await refreshLibrary();
                         pushToast(`已加入歌单「${pl.name}」`, 'success');
@@ -3099,7 +3512,7 @@ export const LibraryPage: React.FC = () => {
                   {mobileTrackSheet.track.title}
                 </div>
                 <div style={{ fontSize: 12, color: 'var(--mh-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {mobileTrackSheet.track.artist} · {mobileTrackSheet.track.audioSpec.codec}
+                  {mobileTrackSheet.track.artist} · {mobileTrackSheet.track.audioSpec?.codec || 'AUDIO'}
                 </div>
               </div>
               <button
@@ -3174,13 +3587,14 @@ export const LibraryPage: React.FC = () => {
                   const tr = mobileTrackSheet.track;
                   setMobileTrackSheet(null);
                   if (selectedPlaylistId.startsWith('modpl:')) {
-                    const plName = decodeURIComponent(selectedPlaylistId.slice('modpl:'.length));
+                    const plName = safeDecodeModPlaylistName(selectedPlaylistId);
                     removeExternalModTrack(plName, tr.nativeId);
                     pushToast(`已从歌单「${selectedPlaylist.name}」移出《${tr.title}》`, 'info');
                     return;
                   }
                   await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, tr.trackId);
                   const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
+                  persistedPlaylistTracksCache.set(selectedPlaylistId, nextTracks);
                   setPlaylistTracks(nextTracks);
                   await refreshLibrary();
                   pushToast(`已从歌单「${selectedPlaylist.name}」移出《${tr.title}》`, 'info');

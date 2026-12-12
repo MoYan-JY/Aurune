@@ -201,9 +201,11 @@ class MediaPlaybackService : Service() {
                 } else if (trackChanged) {
                     currentDurationMs = 0L
                 }
-                if (trackChanged && nextCover.isNullOrBlank()) {
-                    currentCoverUrl = null
+                if (trackChanged && nextCover != currentCoverUrl) {
                     currentCoverBitmap = null
+                    if (nextCover.isNullOrBlank()) {
+                        currentCoverUrl = null
+                    }
                 }
                 isActivelyPlaying = playing
                 mediaSession.isActive = true
@@ -373,11 +375,27 @@ class MediaPlaybackService : Service() {
     }
 
     private fun fetchCoverAsync(urlStr: String) {
-        if (!urlStr.startsWith("https://") && !urlStr.startsWith("http://127.0.0.1")) return
+        val parsed = runCatching { URL(urlStr) }.getOrNull() ?: return
+        if (!parsed.userInfo.isNullOrEmpty()) return
+        val scheme = parsed.protocol.lowercase()
+        val host = parsed.host.lowercase()
+        val isLocalProxy = scheme == "http" && host == "127.0.0.1"
+        val isSafeHttps = scheme == "https" &&
+            !com.meloharbor.aurune.network.SafeNetworkGuard.isBlockedHostLiteral(host)
+        if (!isLocalProxy && !isSafeHttps) return
         coverExecutor.execute {
             var conn: HttpURLConnection? = null
             try {
-                conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+                if (isSafeHttps) {
+                    val addrs = runCatching { java.net.InetAddress.getAllByName(host) }.getOrNull()
+                    if (addrs == null || addrs.isEmpty() || addrs.any {
+                            com.meloharbor.aurune.network.SafeNetworkGuard.isBlockedAddress(it)
+                        }
+                    ) {
+                        return@execute
+                    }
+                }
+                conn = (parsed.openConnection() as HttpURLConnection).apply {
                     connectTimeout = 4000
                     readTimeout = 4000
                     instanceFollowRedirects = false

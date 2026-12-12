@@ -189,10 +189,14 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
       // 4. 6 Parametric Japanese Pop PV Scene Templates inside Dutch-Angle Spring Camera
       if (p.showLyrics) {
         const template = selectHanabiTemplate(lineIdx);
-        const chars = Array.from(lyricState.activeText.trim() || lyricState.trackTitle);
+        const charStates = lyricState.charStates;
+        const chars =
+          charStates.length > 0
+            ? charStates.map((cs) => cs.char)
+            : Array.from(lyricState.activeText.trim() || lyricState.trackTitle);
         const enterAge = Math.max(0, timeSec - lineEnterSec);
         const popScale = easeOutBack(clamp01(enterAge / 0.32), 1.55);
-        const activeFloat = lyricState.activeCharFloat;
+        const isCharCur = (idx: number) => Boolean(charStates[idx]?.isActive);
 
         ctx.save();
         ctx.translate(w * 0.5, h * 0.5);
@@ -237,7 +241,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
           for (let i = 0; i < chars.length; i++) {
             const x = sx + i * step;
             const archY = -Math.cos(((i / Math.max(1, chars.length - 1)) - 0.5) * Math.PI) * 18 + 14;
-            const isCur = Math.abs(i - activeFloat) < 0.8;
+            const isCur = isCharCur(i);
             const bgCol = i % 2 === 0 ? '#ffe066' : '#fff7ea';
             ctx.save();
             ctx.translate(x, archY);
@@ -273,7 +277,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
           }
           for (let i = 0; i < chars.length; i++) {
             const y = sy + i * step;
-            const isCur = Math.abs(i - activeFloat) < 0.8;
+            const isCur = isCharCur(i);
             ctx.fillStyle = CANDY_PALETTE[i % 4];
             ctx.fillRect(-baseSize * 0.56, y - step * 0.44, baseSize * 1.12, step * 0.88);
             ctx.font = `900 ${Math.round(baseSize * (isCur ? 1.12 : 0.92))}px ${lyricState.fontCss}`;
@@ -296,7 +300,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
           for (let i = 0; i < chars.length; i++) {
             const x = sx + i * step;
             const y = Math.sin(timeSec * 2.4 + i * 0.9) * 16 + (i % 2 === 0 ? -12 : 14);
-            const isCur = Math.abs(i - activeFloat) < 0.8;
+            const isCur = isCharCur(i);
             const rad = baseSize * (isCur ? 0.74 : 0.6);
             ctx.fillStyle = CANDY_PALETTE[i % 4];
             ctx.beginPath();
@@ -335,7 +339,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
 
           for (let i = 0; i < chars.length; i++) {
             const x = sx + i * step;
-            const isCur = Math.abs(i - activeFloat) < 0.8;
+            const isCur = isCharCur(i);
             const bg = CANDY_PALETTE[i % 4];
             ctx.save();
             ctx.translate(x, 0);

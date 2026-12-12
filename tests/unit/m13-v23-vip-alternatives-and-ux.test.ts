@@ -4,10 +4,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { WebBridge } from '@meloharbor/web-bridge';
+import { AndroidBridge } from '@meloharbor/android-bridge';
 import {
   APP_SEMVER,
   APP_VERSION,
+  DEFAULT_VIP_AUTO_PLAY_DELAY_SEC,
+  DEFAULT_VIP_AUTO_PLAY_MIN_SIMILARITY,
+  DEFAULT_VIP_NO_MATCH_SKIP_DELAY_SEC,
   DEFAULT_VISUAL_SETTINGS,
   LYRIC_FONT_CATALOG,
   analyzeTrackRhythmAndEmotion,
@@ -16,6 +21,11 @@ import {
   groupTracksByArtist,
   normalizeArtistGroupKey,
   resolveLyricFontCss,
+  resolveVipCrossSourceModConfig,
+  selectAutoPlayAlternativeCandidate,
+  validateAuruneModManifest,
+  type MeloModItem,
+  type PlayableAlternativeCandidate,
   type ProviderId,
   type Track,
 } from '@meloharbor/shared';
@@ -30,6 +40,7 @@ import {
   type ProviderPlaylistPayload,
 } from '@meloharbor/providers';
 import { compareSemVer } from '../../apps/desktop/src/updater-verify.js';
+import { MeloModManager } from '../../apps/desktop/src/melomod-loader.js';
 import { PARTICLE_AUDIO_CALM_PROFILE } from '../../apps/renderer/src/stage/SpatialParticleUniverse.js';
 import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock.js';
 import {
@@ -70,9 +81,11 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune Version Bump', () => {
-  it('exposes Aurune Beta v3.3.2 / 3.3.2-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v3.3.0', () => {
-    expect(APP_VERSION).toBe('Beta v3.3.2');
-    expect(APP_SEMVER).toBe('3.3.2-beta.0');
+  it('exposes Aurune Beta v3.3.4 / 3.3.4-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v3.3.3', () => {
+    expect(APP_VERSION).toBe('Beta v3.3.4');
+    expect(APP_SEMVER).toBe('3.3.4-beta.0');
+    expect(compareSemVer('3.3.3-beta.0', APP_SEMVER)).toBe(-1);
+    expect(compareSemVer('3.3.2-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.3.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.2.0-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.1.0-beta.0', APP_SEMVER)).toBe(-1);
@@ -997,5 +1010,796 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     const isoPianoRms = rms(voxOnly.outL, Math.floor(sr * 1.2), Math.floor(sr * 1.9));
     expect(isoVoxRms).toBeGreaterThan(inVoxRms * 0.72);
     expect(isoPianoRms).toBeLessThan(inPianoRms * 0.55);
+  });
+
+  it('vip-cross-source-fallback Mod: auto-selects highest-similarity candidate (>=95%) with 5s idle countdown & honors Mod config/safe-mode', () => {
+    expect(DEFAULT_VIP_AUTO_PLAY_MIN_SIMILARITY).toBe(95);
+    expect(DEFAULT_VIP_AUTO_PLAY_DELAY_SEC).toBe(5);
+
+    const makeCand = (
+      id: string,
+      matchScore: number,
+      opts?: Partial<PlayableAlternativeCandidate>
+    ): PlayableAlternativeCandidate => ({
+      track: makeTrack({
+        trackId: id,
+        source: opts?.providerId === 'local' ? 'local' : (opts?.providerId ?? 'qq'),
+        nativeId: id,
+        audioSpec: opts?.audioSpec ?? {
+          codec: 'MP3',
+          bitrate: 320_000,
+          sampleRate: 44100,
+          bitDepth: 16,
+          lossless: false,
+        },
+      }),
+      providerId: opts?.providerId ?? 'qq',
+      providerName: opts?.providerName ?? 'QQ 音乐',
+      matchKind: opts?.matchKind ?? 'exact_vip',
+      matchScore,
+      badgeText: opts?.badgeText ?? '会员同曲完整版',
+      reason: opts?.reason ?? '完整可播',
+      streamUrl: opts?.streamUrl ?? `https://stream.test/${id}.mp3`,
+      isVipSource: opts?.isVipSource ?? true,
+      audioSpec: opts?.audioSpec,
+    });
+
+    // 1. Below 95% (94%, 92%, 84%) -> MUST NOT auto-play!
+    expect(
+      selectAutoPlayAlternativeCandidate([
+        makeCand('c_94', 94),
+        makeCand('c_92', 92),
+        makeCand('c_84', 84),
+      ])
+    ).toBeNull();
+
+    // 2. Exact boundary 95% -> triggers auto-play!
+    const boundaryPick = selectAutoPlayAlternativeCandidate([
+      makeCand('c_92', 92),
+      makeCand('c_95', 95),
+    ]);
+    expect(boundaryPick?.track.trackId).toBe('c_95');
+
+    // 3. Strictly picks HIGHEST similarity (99% beats 96% even if 96% is local lossless!)
+    const highestPick = selectAutoPlayAlternativeCandidate([
+      makeCand('local_96', 96, {
+        providerId: 'local',
+        matchKind: 'exact_local',
+        isVipSource: false,
+        audioSpec: { codec: 'FLAC', bitrate: 1_000_000, sampleRate: 44100, bitDepth: 16, lossless: true },
+      }),
+      makeCand('qq_99', 99, { providerId: 'qq', isVipSource: true }),
+      makeCand('kg_97', 97, { providerId: 'kugou', isVipSource: false }),
+    ]);
+    expect(highestPick?.track.trackId).toBe('qq_99');
+
+    // 4. Tied at highest similarity (100%): honors preferLocalLossless tie-breaker cleanly
+    const tiedCandidates = [
+      makeCand('qq_100', 100, { providerId: 'qq', isVipSource: true }),
+      makeCand('local_flac_100', 100, {
+        providerId: 'local',
+        matchKind: 'exact_local',
+        isVipSource: false,
+        audioSpec: { codec: 'FLAC', bitrate: 1_000_000, sampleRate: 44100, bitDepth: 16, lossless: true },
+      }),
+    ];
+    expect(
+      selectAutoPlayAlternativeCandidate(tiedCandidates, { preferLocalLossless: true })?.track.trackId
+    ).toBe('local_flac_100');
+    expect(
+      selectAutoPlayAlternativeCandidate(tiedCandidates, { preferLocalLossless: false })?.track.trackId
+    ).toBe('qq_100');
+
+    // 5. scoreAlternativeMatch awards >=95% for cross-platform artist-alias studio matches,
+    //    while strictly rejecting Live / Mandarin / Female / Piano / Demo / 0.8x / 1-letter-artist false positives (<95%)
+    const src = makeTrack({ title: '红色高跟鞋', artist: '蔡健雅', durationMs: 206_000 });
+    const aliasStudio = makeTrack({
+      title: '红色高跟鞋',
+      artist: '蔡健雅 / Tanya Chua',
+      source: 'qq',
+      durationMs: 206_500,
+    });
+    const liveVariant = makeTrack({
+      title: '红色高跟鞋 (Live)',
+      artist: '蔡健雅',
+      source: 'kugou',
+      durationMs: 207_000,
+    });
+    const mandarinEdition = makeTrack({
+      title: '红色高跟鞋 (国语版)',
+      artist: '蔡健雅',
+      source: 'qq',
+      durationMs: 206_200,
+    });
+    const femaleEdition = makeTrack({
+      title: '红色高跟鞋 (女生版)',
+      artist: '蔡健雅',
+      source: 'qq',
+      durationMs: 206_200,
+    });
+    const pianoEdition = makeTrack({
+      title: '红色高跟鞋 (钢琴版)',
+      artist: '蔡健雅',
+      source: 'qq',
+      durationMs: 206_200,
+    });
+    const demoEdition = makeTrack({
+      title: '红色高跟鞋 (Demo)',
+      artist: '蔡健雅',
+      source: 'qq',
+      durationMs: 206_200,
+    });
+    const slowedEdition = makeTrack({
+      title: '红色高跟鞋 (0.8x)',
+      artist: '蔡健雅',
+      source: 'qq',
+      durationMs: 206_200,
+    });
+    const englishSrc = makeTrack({ title: 'Stay', artist: 'The Kid LAROI / Justin Bieber', durationMs: 141_000 });
+    const oneLetterArtist = makeTrack({ title: 'Stay', artist: 'A', source: 'qq', durationMs: 141_000 });
+
+    expect(scoreAlternativeMatch(src, aliasStudio).score).toBeGreaterThanOrEqual(95);
+    expect(scoreAlternativeMatch(src, liveVariant).score).toBeLessThan(95);
+    expect(scoreAlternativeMatch(src, mandarinEdition).score).toBeLessThan(95);
+    expect(scoreAlternativeMatch(src, femaleEdition).score).toBeLessThan(95);
+    expect(scoreAlternativeMatch(src, pianoEdition).score).toBeLessThan(95);
+    expect(scoreAlternativeMatch(src, demoEdition).score).toBeLessThan(95);
+    expect(scoreAlternativeMatch(src, slowedEdition).score).toBeLessThan(95);
+    expect(scoreAlternativeMatch(englishSrc, oneLetterArtist).score).toBeLessThan(95);
+
+    // 6. resolveVipCrossSourceModConfig: defaults for v1.0.0 manifest, respects overrides, disabled & Safe Mode
+    const legacyV1Mod: MeloModItem = {
+      id: 'vip-cross-source-fallback',
+      enabled: true,
+      installedAt: new Date().toISOString(),
+      sourceFileName: 'aurune-mod-vip-cross-source.melomod.json',
+      stageModeId: 'mod:vip-cross-source-fallback',
+      manifest: validateAuruneModManifest({
+        schemaVersion: 1,
+        id: 'vip-cross-source-fallback',
+        name: 'VIP 试听跨源替代检索',
+        version: '1.0.0',
+        author: 'Aurune External Mod',
+        kind: 'feature_mod',
+        capabilities: ['vip_cross_source_fallback'],
+        config: { autoPromptOnTrial: true, preferLocalLossless: true },
+      }).manifest!,
+    };
+    const defaultCfg = resolveVipCrossSourceModConfig([legacyV1Mod], false);
+    expect(defaultCfg.active).toBe(true);
+    expect(defaultCfg.autoPlayHighSimilarity).toBe(true);
+    expect(defaultCfg.autoPlayMinSimilarity).toBe(95);
+    expect(defaultCfg.autoPlayDelaySec).toBe(5);
+
+    // Safe Mode or disabled Mod turns it off immediately
+    expect(resolveVipCrossSourceModConfig([legacyV1Mod], true).active).toBe(false);
+    expect(resolveVipCrossSourceModConfig([{ ...legacyV1Mod, enabled: false }], false).active).toBe(false);
+
+    // Custom Mod config & v1 settingsSchema validation (v1.1.0 external manifest)
+    const v11ManifestObj = {
+      schemaVersion: 1,
+      id: 'vip-cross-source-fallback',
+      name: 'VIP 试听跨源替代检索',
+      version: '1.1.0',
+      author: 'Aurune External Mod',
+      kind: 'feature_mod',
+      capabilities: ['vip_cross_source_fallback'],
+      config: {
+        autoPromptOnTrial: true,
+        preferLocalLossless: false,
+        autoPlayHighSimilarity: false,
+        autoPlayMinSimilarity: 97,
+        autoPlayDelaySec: 8,
+      },
+      settingsSchema: [
+        { key: 'autoPlayHighSimilarity', label: '高相似度自动播放', type: 'boolean', defaultValue: true },
+        { key: 'autoPlayMinSimilarity', label: '最低相似度', type: 'number', defaultValue: 95, min: 80, max: 100 },
+        { key: 'autoPlayDelaySec', label: '等待秒数', type: 'number', defaultValue: 5, min: 1, max: 30 },
+      ],
+    };
+    const v11Validated = validateAuruneModManifest(v11ManifestObj);
+    expect(v11Validated.valid).toBe(true);
+    expect(v11Validated.manifest?.settingsSchema?.length).toBe(3);
+    const customCfg = resolveVipCrossSourceModConfig(
+      [{ ...legacyV1Mod, manifest: v11Validated.manifest! }],
+      false
+    );
+    expect(customCfg.autoPlayHighSimilarity).toBe(false);
+    expect(customCfg.autoPlayMinSimilarity).toBe(97);
+    expect(customCfg.autoPlayDelaySec).toBe(8);
+    expect(customCfg.preferLocalLossless).toBe(false);
+
+    // 7. Real MeloModManager v1.0.0 -> v1.1.0 upgrade + backend updateConfig min/max clamping + reload persistence
+    const tmpModDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-vip-mod-upgrade-'));
+    try {
+      const mgr = new MeloModManager(tmpModDir, { envForcedSafeMode: false });
+      const r1 = mgr.importFromObject({
+        schemaVersion: 1,
+        id: 'vip-cross-source-fallback',
+        name: 'VIP 试听跨源替代检索',
+        version: '1.0.0',
+        author: 'Aurune External Mod',
+        kind: 'feature_mod',
+        capabilities: ['vip_cross_source_fallback'],
+        config: { autoPromptOnTrial: true, preferLocalLossless: false },
+      });
+      expect(r1.ok).toBe(true);
+      const r2 = mgr.importFromObject({
+        ...v11ManifestObj,
+        config: {
+          autoPromptOnTrial: true,
+          preferLocalLossless: true,
+          autoPlayHighSimilarity: true,
+          autoPlayMinSimilarity: 95,
+          autoPlayDelaySec: 5,
+        },
+      });
+      expect(r2.ok).toBe(true);
+      expect(r2.mod?.manifest.version).toBe('1.1.0');
+      expect(r2.mod?.manifest.settingsSchema?.length).toBe(3);
+      // Preserves user's prior preferLocalLossless=false across v1.0.0 -> v1.1.0 upgrade while adding new defaults!
+      expect(r2.mod?.manifest.config?.preferLocalLossless).toBe(false);
+      expect(r2.mod?.manifest.config?.autoPlayMinSimilarity).toBe(95);
+      expect(r2.mod?.manifest.config?.autoPlayDelaySec).toBe(5);
+
+      // Out-of-range IPC config patch MUST be clamped on disk!
+      const clampedRes = mgr.updateConfig('vip-cross-source-fallback', {
+        autoPlayMinSimilarity: 999,
+        autoPlayDelaySec: -10,
+      });
+      expect(clampedRes.ok).toBe(true);
+      expect(clampedRes.mod?.manifest.config?.autoPlayMinSimilarity).toBe(100);
+      expect(clampedRes.mod?.manifest.config?.autoPlayDelaySec).toBe(1);
+
+      // Survives fresh MeloModManager reload from disk!
+      const mgrReloaded = new MeloModManager(tmpModDir, { envForcedSafeMode: false });
+      const reloadedList = mgrReloaded.list();
+      const reloadedCfg = resolveVipCrossSourceModConfig(reloadedList.mods, reloadedList.safeMode);
+      expect(reloadedCfg.active).toBe(true);
+      expect(reloadedCfg.autoPlayMinSimilarity).toBe(100);
+      expect(reloadedCfg.autoPlayDelaySec).toBe(1);
+    } finally {
+      fs.rmSync(tmpModDir, { recursive: true, force: true });
+    }
+
+    // 8. Store & Modal wiring guards (zero-shift button suspend, stale request seq guard, auto-skip race guard)
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const modalSrc = fs.readFileSync(
+      path.join(repoRoot, 'apps/renderer/src/components/VipTrialAlternativeModal.tsx'),
+      'utf8'
+    );
+    expect(storeSrc).toContain('selectAutoPlayAlternativeCandidate(');
+    expect(storeSrc).toContain('suspendVipAlternativeAutoPlayTimer:');
+    expect(storeSrc).toContain('cancelVipAlternativeAutoPlay:');
+    expect(storeSrc).toContain('triggeredByAutoPlay: true');
+    expect(storeSrc).toContain('(st.vipTrialPrompt.autoPlay || st.vipTrialPrompt.autoPlayCancelledReason)');
+    expect(storeSrc).toContain('const myReqSeq = ++pendingPlayRequestSeq;');
+    expect(modalSrc).toContain('data-testid="vip-modal-autoplay-bar"');
+    expect(modalSrc).toContain('data-testid="vip-modal-autoplay-now-btn"');
+    expect(modalSrc).toContain('data-testid="vip-modal-cancel-autoplay-btn"');
+    expect(modalSrc).toContain('data-testid="vip-modal-autoplay-cancelled"');
+    expect(modalSrc).toContain('suspendVipAlternativeAutoPlayTimer();');
+    expect(modalSrc).toContain('onPointerDownCapture={handleModalPointerDownCapture}');
+    expect(modalSrc).toContain('onWheel={handleModalUserInteraction}');
+
+    // 9. Round-14 regression guards: VIP fallback preserves playbackSource/trackHints and cancels stale timers across logout/clear/switch
+    expect(storeSrc).toContain('playbackSource: nextPlaybackSource,');
+    expect(storeSrc).toContain('playbackSource: playbackSource ?? { kind: \'unified\' },');
+    expect(storeSrc).toContain('const mergedHints = trackHints && trackHints.length > 0 ? [candidate.track, ...trackHints] : [candidate.track];');
+    expect(storeSrc).toContain('if (get().vipTrialPrompt && get().vipTrialPrompt!.track.trackId !== startTrackId)');
+    expect(storeSrc).toContain('if (st.vipTrialPrompt && st.vipTrialPrompt.track.trackId !== track.trackId)');
+  });
+
+  it('vip-cross-source-fallback Mod v1.2.0: takes over no-copyright/no-source tracks, skips after 5s idle when no >=95% match, and reverts cleanly when disabled', async () => {
+    expect(DEFAULT_VIP_NO_MATCH_SKIP_DELAY_SEC).toBe(5);
+
+    const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+    const externalModPath = path.resolve(
+      repoRoot,
+      '../Aurune-External-Mods/aurune-mod-vip-cross-source.melomod.json'
+    );
+    // Prefer local sibling external Mod file when present, else use exact self-contained v1.2.0 fixture for Linux/GitHub Actions CI
+    const rawExternalMod = fs.existsSync(externalModPath)
+      ? JSON.parse(fs.readFileSync(externalModPath, 'utf8'))
+      : {
+          schemaVersion: 1,
+          id: 'vip-cross-source-fallback',
+          name: '跨源替代检索（VIP / 无版权 / 无音源）',
+          version: '1.2.0',
+          author: 'Aurune External Mod',
+          description:
+            '可选外置功能 Mod：自动接管 VIP 试听、无版权、无音源或播流失败曲目，跨源检索替代版本；存在 ≥95% 匹配则 5 秒无操作自动播放，无则 5 秒无操作自动切下一首。',
+          kind: 'feature_mod',
+          capabilities: ['vip_cross_source_fallback'],
+          badgeText: '跨源接管',
+          config: {
+            autoPromptOnTrial: true,
+            takeoverUnplayable: true,
+            preferLocalLossless: true,
+            autoPlayHighSimilarity: true,
+            autoPlayMinSimilarity: 95,
+            autoPlayDelaySec: 5,
+            autoSkipOnNoMatch: true,
+            autoSkipDelaySec: 5,
+          },
+          settingsSchema: [
+            { key: 'takeoverUnplayable', label: '接管无版权 / 无音源曲目', type: 'boolean', defaultValue: true },
+            { key: 'autoPlayHighSimilarity', label: '高相似度自动播放', type: 'boolean', defaultValue: true },
+            { key: 'autoPlayMinSimilarity', label: '自动播放最低相似度 (%)', type: 'number', defaultValue: 95, min: 80, max: 100, step: 1 },
+            { key: 'autoPlayDelaySec', label: '高匹配无操作等待 (秒)', type: 'number', defaultValue: 5, min: 1, max: 30, step: 1 },
+            { key: 'autoSkipOnNoMatch', label: '无高匹配时自动切下一首', type: 'boolean', defaultValue: true },
+            { key: 'autoSkipDelaySec', label: '无高匹配无操作等待 (秒)', type: 'number', defaultValue: 5, min: 1, max: 30, step: 1 },
+            { key: 'preferLocalLossless', label: '同相似度优先本地无损', type: 'boolean', defaultValue: true },
+          ],
+        };
+    const validatedExternal = validateAuruneModManifest(rawExternalMod);
+    expect(validatedExternal.valid).toBe(true);
+    expect(validatedExternal.manifest?.id).toBe('vip-cross-source-fallback');
+    expect(validatedExternal.manifest?.version).toBe('1.2.0');
+    expect(validatedExternal.manifest?.settingsSchema?.length).toBe(7);
+
+    const externalModItem: MeloModItem = {
+      id: validatedExternal.manifest!.id,
+      enabled: true,
+      installedAt: new Date().toISOString(),
+      sourceFileName: 'aurune-mod-vip-cross-source.melomod.json',
+      stageModeId: 'mod:vip-cross-source-fallback',
+      manifest: validatedExternal.manifest!,
+    };
+
+    // 1. Enabled v1.2.0 external Mod resolves full takeover + 95%/5s auto-play + 5s no-match auto-skip
+    const activeCfg = resolveVipCrossSourceModConfig([externalModItem], false);
+    expect(activeCfg.active).toBe(true);
+    expect(activeCfg.takeoverUnplayable).toBe(true);
+    expect(activeCfg.autoPlayHighSimilarity).toBe(true);
+    expect(activeCfg.autoPlayMinSimilarity).toBe(95);
+    expect(activeCfg.autoPlayDelaySec).toBe(5);
+    expect(activeCfg.autoSkipOnNoMatch).toBe(true);
+    expect(activeCfg.autoSkipDelaySec).toBe(5);
+
+    // 2. Disabled or Safe Mode completely turns off takeover & auto-skip override
+    const disabledCfg = resolveVipCrossSourceModConfig([{ ...externalModItem, enabled: false }], false);
+    expect(disabledCfg.active).toBe(false);
+    expect(disabledCfg.takeoverUnplayable).toBe(false);
+    expect(disabledCfg.autoSkipOnNoMatch).toBe(false);
+    const safeCfg = resolveVipCrossSourceModConfig([externalModItem], true);
+    expect(safeCfg.active).toBe(false);
+    expect(safeCfg.takeoverUnplayable).toBe(false);
+    expect(safeCfg.autoSkipOnNoMatch).toBe(false);
+
+    // 3. Real MeloModManager v1.1.0 -> v1.2.0 upgrade preserves existing overrides & clamps autoSkipDelaySec
+    const tmpModDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-vip-mod-v12-'));
+    try {
+      const mgr = new MeloModManager(tmpModDir, { envForcedSafeMode: false });
+      expect(
+        mgr.importFromObject({
+          schemaVersion: 1,
+          id: 'vip-cross-source-fallback',
+          name: 'VIP 试听跨源替代检索',
+          version: '1.1.0',
+          author: 'Aurune External Mod',
+          kind: 'feature_mod',
+          capabilities: ['vip_cross_source_fallback'],
+          config: {
+            autoPromptOnTrial: true,
+            preferLocalLossless: false,
+            autoPlayHighSimilarity: true,
+            autoPlayMinSimilarity: 96,
+            autoPlayDelaySec: 6,
+          },
+        }).ok
+      ).toBe(true);
+
+      const upgraded = mgr.importFromObject(rawExternalMod);
+      expect(upgraded.ok).toBe(true);
+      expect(upgraded.mod?.manifest.version).toBe('1.2.0');
+      // Preserves user's v1.1.0 customizations while adding v1.2.0 defaults!
+      expect(upgraded.mod?.manifest.config?.preferLocalLossless).toBe(false);
+      expect(upgraded.mod?.manifest.config?.autoPlayMinSimilarity).toBe(96);
+      expect(upgraded.mod?.manifest.config?.takeoverUnplayable).toBe(true);
+      expect(upgraded.mod?.manifest.config?.autoSkipOnNoMatch).toBe(true);
+      expect(upgraded.mod?.manifest.config?.autoSkipDelaySec).toBe(5);
+
+      // Out-of-range autoSkipDelaySec clamped cleanly to [1, 30]
+      const patched = mgr.updateConfig('vip-cross-source-fallback', { autoSkipDelaySec: 99 });
+      expect(patched.ok).toBe(true);
+      expect(patched.mod?.manifest.config?.autoSkipDelaySec).toBe(30);
+    } finally {
+      fs.rmSync(tmpModDir, { recursive: true, force: true });
+    }
+
+    // 4. Broken local track uses '本地曲库' as sourceProviderName and searches online full playable counterparts
+    const brokenLocal = makeTrack({
+      trackId: 'local:missing_file_1',
+      source: 'local',
+      nativeId: 'missing_file_1',
+      title: '晴天',
+      artist: '周杰伦',
+      filePath: 'C:\\Missing\\晴天.flac',
+      durationMs: 269_000,
+    });
+    const vault: CredentialVaultPort = {
+      getCredential: async (id) =>
+        id === 'qq' ? { provider: 'qq', cookieHeader: 'qqmusic_key=vip', updatedAt: new Date().toISOString() } : null,
+      saveCredential: async () => {},
+      deleteCredential: async () => {},
+      clearSessionPartition: async () => {},
+    };
+    const qqMock: MusicProvider = {
+      id: 'qq',
+      displayName: 'QQ 音乐',
+      loginUrl: 'https://y.qq.com',
+      cookieDomains: [],
+      authCookieNames: [],
+      desktopCapabilityNote: '',
+      checkAccount: async () => ({
+        provider: 'qq',
+        loggedIn: true,
+        accountEpoch: 1,
+        userId: 'u1',
+        nickname: 'vip',
+        avatarUrl: null,
+        isVip: true,
+        vipLevel: 3,
+        vipLabel: '绿钻',
+        expiresAt: null,
+        lastCheckedAt: new Date().toISOString(),
+        lastError: null,
+        desktopCapabilityNote: '',
+      }),
+      fetchUserPlaylists: async () => [],
+      searchTracks: async () => [
+        makeTrack({
+          trackId: 'qq:qingtian_full',
+          source: 'qq',
+          nativeId: 'qingtian_full',
+          title: '晴天',
+          artist: '周杰伦',
+          durationMs: 269_200,
+        }),
+      ],
+      resolveStream: async (nid) => ({
+        trackId: `qq:${nid}`,
+        provider: 'qq',
+        url: 'https://stream.qq.test/qingtian.flac',
+        playability: 'playable',
+        isTrial: false,
+        audioSpec: { codec: 'FLAC', lossless: true },
+      }),
+      fetchLyrics: async () => null,
+      getExternalTrackUrl: (nid) => `https://y.qq.com/${nid}`,
+    };
+    const localAltRes = await findPlayableAlternatives({
+      track: brokenLocal,
+      sourceProviderId: 'qq',
+      authorizedProviders: ['qq'],
+      getProvider: (id) => (id === 'qq' ? qqMock : undefined),
+      vault,
+      upsertTrack: (raw) => ({ ...raw, addedAt: new Date().toISOString(), dedupeKey: raw.trackId }),
+      isVipProvider: (id) => id === 'qq',
+      priorityOrder: ['qq'],
+    });
+    expect(localAltRes.sourceProviderName).toBe('本地曲库');
+    expect(localAltRes.candidates.length).toBe(1);
+    expect(localAltRes.candidates[0].matchScore).toBeGreaterThanOrEqual(95);
+
+    // 5. Store & Modal wiring guards for full unplayable takeover, 5s no-match skip, pendingListPlay skip, loop guard & interaction cancel
+    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const modalSrc = fs.readFileSync(
+      path.join(repoRoot, 'apps/renderer/src/components/VipTrialAlternativeModal.tsx'),
+      'utf8'
+    );
+    expect(storeSrc).toContain('const hitGeneralUnplayable =');
+    expect(storeSrc).toContain('vipModCfg.takeoverUnplayable');
+    expect(storeSrc).toContain('tryModTakeoverUnplayable(');
+    expect(storeSrc).toContain('skipUnplayableTakeover: true');
+    expect(storeSrc).toContain("source: 'mod_no_match'");
+    expect(storeSrc).toContain('delayMsOverride: cfgNow.autoSkipDelaySec * 1000');
+    expect(storeSrc).toContain('pickNextTrackFromPendingList(');
+    expect(storeSrc).toContain('executeSkipAfterPrompt(');
+    expect(storeSrc).toContain('suspendPendingAutoSkipTimer:');
+    expect(modalSrc).toContain('无版权 / 无可用音源 · 跨源替代检索');
+    expect(modalSrc).toContain('data-testid="vip-modal-autoskip-cancelled"');
+    expect(modalSrc).toContain('suspendPendingAutoSkipTimer();');
+    expect(modalSrc).toContain("cancelAutoSkip('user_interaction')");
+
+    // 6. Adversarial multi-perspective audit guards (7 bugs locked down):
+    // (a) Backend queueSetCurrent sync before inserting alternative 'next' so broken song is never re-hit
+    expect(storeSrc).toContain('await window.meloharbor.queueSetCurrent(anchorQueueItemId).catch(() => {});');
+    // (b) Live Mod disable / Safe Mode / autoSkipOnNoMatch toggle immediately cancels mod_no_match countdown & timeout re-checks config
+    expect(storeSrc).toContain("if (!cfgNow.active || !cfgNow.autoSkipOnNoMatch)");
+    expect(storeSrc).toContain("if (get().pendingAutoSkip?.source === 'mod_no_match')");
+    // (c) Pre-flight & Phase-2 resolvePlayableUrl catches thrown network/IPC errors into Mod takeover / skip cleanly
+    expect(storeSrc).toContain("reason: err instanceof Error && err.message ? err.message : '音源解析失败或网络异常'");
+    // (d) Missing local files are never preloaded onto Deck B standby
+    expect(storeSrc).toContain("nextTrack.playability === 'missing_file'");
+    // (e) Frame-0 countdown display clamped to delayMs so stale nowMs never flashes >5s
+    expect(modalSrc).toContain('Math.min(autoPlay.delayMs, Math.max(0, autoPlay.expiresAtMs - nowMs))');
+    expect(modalSrc).toContain('Math.min(pendingAutoSkip.delayMs, Math.max(0, pendingAutoSkip.expiresAtMs - nowMs))');
+    // (f) Web PWA bridge searches local & Navidrome playable alternatives instead of returning hardcoded empty stub
+    const webBridgeSrc = fs.readFileSync(
+      path.join(repoRoot, 'packages/web-bridge/src/web-bridge.ts'),
+      'utf8'
+    );
+    expect(webBridgeSrc).toContain('buildCrossPlatformMergeKey(cand) === srcMergeKey');
+
+    // 7. Round-2 orthogonal audit: Desktop/Android strict Mod isolation + SMTC sync + LIVE behavioral execution
+    const mainSrc = fs.readFileSync(path.join(repoRoot, 'apps/desktop/src/main.ts'), 'utf8');
+    expect(mainSrc).toContain('skipSilentFallback: !hasVipMod || Boolean(options?.skipSilentFallback)');
+    expect(storeSrc).toContain('const syncPausedTrackOverlays = (');
+    expect(storeSrc).toContain('syncPausedTrackOverlays(track, estDurSec);');
+
+    // (a) Live behavioral execution of WebBridge.providerFindPlayableAlternatives
+    const failedWebTrack = makeTrack({
+      trackId: 'netease:no_copyright_1',
+      source: 'netease',
+      nativeId: 'no_copyright_1',
+      title: '晴天',
+      artist: '周杰伦',
+      durationMs: 269_000,
+      playability: 'unavailable',
+    });
+    const localFlacTrack = makeTrack({
+      trackId: 'local:qingtian_flac',
+      source: 'local',
+      nativeId: 'qingtian_flac',
+      title: '晴天',
+      artist: '周杰伦',
+      filePath: 'web-blob://qingtian.flac',
+      durationMs: 269_300,
+      audioSpec: { codec: 'FLAC', bitrate: 1_000_000, sampleRate: 44100, bitDepth: 16, lossless: true },
+    });
+    const localLiveTrack = makeTrack({
+      trackId: 'local:qingtian_live',
+      source: 'local',
+      nativeId: 'qingtian_live',
+      title: '晴天 (Live)',
+      artist: '周杰伦',
+      filePath: 'web-blob://qingtian-live.mp3',
+      durationMs: 270_000,
+    });
+    const navTrack = makeTrack({
+      trackId: 'navidrome:qingtian_nas',
+      source: 'navidrome',
+      nativeId: 'qingtian_nas',
+      title: '晴天',
+      artist: '周杰伦',
+      durationMs: 269_100,
+      audioSpec: { codec: 'FLAC', bitrate: 900_000, sampleRate: 44100, bitDepth: 16, lossless: true },
+    });
+
+    let webModActive = false;
+    let navCfg: { serverUrl: string; username: string; password: string } | null = null;
+    const mockWebSelf = {
+      ensureReady: async () => {},
+      hasActiveModCapability: async () => webModActive,
+      db: {
+        getTrackById: async (id: string) => (id === failedWebTrack.trackId ? failedWebTrack : null),
+        listTracks: async () => ({ tracks: [failedWebTrack, localFlacTrack, localLiveTrack, navTrack], total: 4 }),
+        getNavidromeConfig: async () => navCfg,
+      },
+    };
+
+    // Mod OFF -> empty candidates & zero searched sources
+    const webResOff = await WebBridge.prototype.providerFindPlayableAlternatives.call(
+      mockWebSelf as unknown as WebBridge,
+      failedWebTrack.trackId
+    );
+    expect(webResOff.candidates).toEqual([]);
+    expect(webResOff.searchedSources).toEqual([]);
+
+    // Mod ON + Navidrome disconnected -> finds local FLAC (100%) & local Live (86%), excludes disconnected Navidrome!
+    webModActive = true;
+    const webResLocalOnly = await WebBridge.prototype.providerFindPlayableAlternatives.call(
+      mockWebSelf as unknown as WebBridge,
+      failedWebTrack.trackId
+    );
+    expect(webResLocalOnly.sourceProviderName).toBe('网易云音乐');
+    expect(webResLocalOnly.searchedSources).toEqual(['本地曲库']);
+    expect(webResLocalOnly.candidates.map((c) => c.track.trackId)).toEqual([
+      'local:qingtian_flac',
+      'local:qingtian_live',
+    ]);
+    expect(webResLocalOnly.candidates[0].matchScore).toBe(100);
+    expect(webResLocalOnly.candidates[1].matchScore).toBeLessThan(95);
+
+    // Mod ON + Navidrome connected -> includes both local FLAC and Navidrome NAS track
+    navCfg = { serverUrl: 'https://nas.example.com', username: 'u', password: 'p' };
+    const webResWithNas = await WebBridge.prototype.providerFindPlayableAlternatives.call(
+      mockWebSelf as unknown as WebBridge,
+      failedWebTrack.trackId
+    );
+    expect(webResWithNas.searchedSources).toEqual(['本地曲库', 'Navidrome NAS']);
+    expect(webResWithNas.candidates.some((c) => c.providerId === 'navidrome')).toBe(true);
+
+    // (b) Live behavioral execution of AndroidBridge.providerResolveStream Mod isolation & quality forwarding
+    const resolveStreamSpy = vi.fn(async () => ({
+      trackId: failedWebTrack.trackId,
+      provider: 'netease' as const,
+      url: null,
+      playability: 'unavailable' as const,
+      isTrial: false,
+    }));
+    let androidModActive = false;
+    const mockAndroidSelf = {
+      ensureReady: async () => {},
+      hasActiveModCapability: async () => androidModActive,
+      providerGateway: { resolveStream: resolveStreamSpy },
+      providerStore: { flush: async () => {} },
+      wrapRemoteAudioStreamUrl: async (u: string) => u,
+      db: {
+        getTrackById: async () => failedWebTrack,
+        getSettings: async () => ({
+          desktop: { preferredLocalLossless: true, crossSourceFallbackEnabled: true },
+          audio: { streamQuality: 'high' },
+        }),
+      },
+    };
+
+    // Mod OFF (even with crossSourceFallbackEnabled=true in DB) -> crossSourceFallback MUST be false!
+    await AndroidBridge.prototype.providerResolveStream.call(
+      mockAndroidSelf as unknown as AndroidBridge,
+      failedWebTrack.trackId,
+      1
+    );
+    expect(resolveStreamSpy).toHaveBeenLastCalledWith(failedWebTrack.trackId, {
+      preferLocalLossless: true,
+      crossSourceFallback: false,
+      preferredQuality: 'high',
+    });
+
+    // Mod ON + skipSilentFallback=true -> crossSourceFallback MUST stay false!
+    androidModActive = true;
+    await AndroidBridge.prototype.providerResolveStream.call(
+      mockAndroidSelf as unknown as AndroidBridge,
+      failedWebTrack.trackId,
+      2,
+      { skipSilentFallback: true }
+    );
+    expect(resolveStreamSpy).toHaveBeenLastCalledWith(failedWebTrack.trackId, {
+      preferLocalLossless: true,
+      crossSourceFallback: false,
+      preferredQuality: 'high',
+    });
+
+    // Mod ON + non-interactive resolve -> crossSourceFallback=true + quality & lossless forwarded!
+    await AndroidBridge.prototype.providerResolveStream.call(
+      mockAndroidSelf as unknown as AndroidBridge,
+      failedWebTrack.trackId,
+      3
+    );
+    expect(resolveStreamSpy).toHaveBeenLastCalledWith(failedWebTrack.trackId, {
+      preferLocalLossless: true,
+      crossSourceFallback: true,
+      preferredQuality: 'high',
+    });
+
+    // (c) ScenePanel Mod cards default to collapsed with per-Mod expand/collapse toggle,
+    //     reset cleanly on panel close, flush active input drafts before collapsing, and surface urgent bridge status inline
+    const scenePanelSrc = fs.readFileSync(
+      path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'),
+      'utf8'
+    );
+    expect(scenePanelSrc).toContain('const [expandedModIds, setExpandedModIds] = useState<Record<string, boolean>>({});');
+    expect(scenePanelSrc).toContain('data-testid={`mod-expand-toggle-${mod.id}`}');
+    expect(scenePanelSrc).toContain('data-testid={`mod-expand-body-${mod.id}`}');
+    expect(scenePanelSrc).toContain('data-testid={`mod-collapsed-bridge-badge-${mod.id}`}');
+    expect(scenePanelSrc).toContain('aria-expanded={isExpanded}');
+    expect(scenePanelSrc).toContain('activeEl.blur();');
+    expect(scenePanelSrc).toContain('setExpandedModIds({});');
+
+    // (d) Live executable concurrency test: WebBridge/AndroidBridge Mod mutations serialize cleanly
+    //     (concurrent updateConfig + setEnabled never drops either edit; remove + updateConfig never resurrects!)
+    let persistedMods: MeloModItem[] = [
+      {
+        ...externalModItem,
+        manifest: {
+          ...externalModItem.manifest,
+          config: { ...(externalModItem.manifest.config ?? {}) },
+        },
+      },
+    ];
+    const delayTick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+    const kvStore = new Map<string, unknown>();
+    const mockConcurrentWebSelf = {
+      meloModWriteChain: Promise.resolve(),
+      withMeloModLock: (WebBridge.prototype as unknown as { withMeloModLock: <T>(fn: () => Promise<T>) => Promise<T> })
+        .withMeloModLock,
+      checkWebModStorageAccess: (
+        WebBridge.prototype as unknown as {
+          checkWebModStorageAccess: (modId: string) => Promise<{ ok: true } | { ok: false; error: string }>;
+        }
+      ).checkWebModStorageAccess,
+      ensureReady: async () => {},
+      getModPasswordKeys: () => new Set<string>(),
+      maskModItemForList: async (m: MeloModItem) => m,
+      meloModList: async () => ({ safeMode: false, mods: persistedMods }),
+      db: {
+        getMeloMods: async () => {
+          await delayTick(8);
+          return persistedMods.map((m) => ({
+            ...m,
+            manifest: { ...m.manifest, config: { ...(m.manifest.config ?? {}) } },
+          }));
+        },
+        saveMeloMods: async (next: MeloModItem[]) => {
+          await delayTick(8);
+          persistedMods = next;
+        },
+        getKv: async (k: string) => {
+          await delayTick(6);
+          return kvStore.has(k) ? kvStore.get(k) : null;
+        },
+        setKv: async (k: string, v: unknown) => {
+          await delayTick(6);
+          if (v === null) kvStore.delete(k);
+          else kvStore.set(k, v);
+        },
+      },
+    };
+
+    // Parallel Mod KV storage writes MUST NOT clobber each other!
+    persistedMods[0] = {
+      ...persistedMods[0],
+      enabled: true,
+      grantedPermissions: ['storage:kv'],
+    };
+    const [kvA, kvB] = await Promise.all([
+      WebBridge.prototype.meloModStorageSet.call(
+        mockConcurrentWebSelf as unknown as WebBridge,
+        'vip-cross-source-fallback',
+        'keyA',
+        'alpha'
+      ),
+      WebBridge.prototype.meloModStorageSet.call(
+        mockConcurrentWebSelf as unknown as WebBridge,
+        'vip-cross-source-fallback',
+        'keyB',
+        'beta'
+      ),
+    ]);
+    expect(kvA.ok).toBe(true);
+    expect(kvB.ok).toBe(true);
+    expect(kvStore.get('mod_kv:vip-cross-source-fallback')).toEqual({ keyA: 'alpha', keyB: 'beta' });
+
+    await Promise.all([
+      WebBridge.prototype.meloModUpdateConfig.call(
+        mockConcurrentWebSelf as unknown as WebBridge,
+        'vip-cross-source-fallback',
+        { autoPlayMinSimilarity: 90 }
+      ),
+      WebBridge.prototype.meloModSetEnabled.call(
+        mockConcurrentWebSelf as unknown as WebBridge,
+        'vip-cross-source-fallback',
+        false
+      ),
+    ]);
+    expect(persistedMods).toHaveLength(1);
+    expect(persistedMods[0].manifest.config?.autoPlayMinSimilarity).toBe(90);
+    expect(persistedMods[0].enabled).toBe(false);
+
+    // Concurrent remove + late config update + late KV write MUST NEVER resurrect the Mod or leave orphan KV!
+    const [, latePatchRes, lateKvRes] = await Promise.all([
+      WebBridge.prototype.meloModRemove.call(
+        mockConcurrentWebSelf as unknown as WebBridge,
+        'vip-cross-source-fallback'
+      ),
+      WebBridge.prototype.meloModUpdateConfig.call(
+        mockConcurrentWebSelf as unknown as WebBridge,
+        'vip-cross-source-fallback',
+        { autoSkipDelaySec: 12 }
+      ),
+      WebBridge.prototype.meloModStorageSet.call(
+        mockConcurrentWebSelf as unknown as WebBridge,
+        'vip-cross-source-fallback',
+        'zombieKey',
+        'should-never-persist'
+      ),
+    ]);
+    expect(persistedMods).toHaveLength(0);
+    expect(latePatchRes.ok).toBe(false);
+    expect(lateKvRes.ok).toBe(false);
+    expect(kvStore.has('mod_kv:vip-cross-source-fallback')).toBe(false);
   });
 });

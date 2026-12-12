@@ -16,15 +16,99 @@ import {
   type StartidePreset,
 } from '@meloharbor/shared';
 import { playbackClock, type PlaybackClock } from '../audio/playbackClock';
+import { usePlayerStore } from '../stores/usePlayerStore';
+import { retryLazyImport } from './lazyImportSafe';
 import { getStageModeEntry, resolveStageModeComponent } from './registry';
 
 const loadSpatialParticleUniverse = () =>
-  import('./SpatialParticleUniverse').then((m) => ({ default: m.SpatialParticleUniverse }));
+  retryLazyImport(() => import('./SpatialParticleUniverse')).then((m) => ({
+    default: m.SpatialParticleUniverse,
+  }));
 const loadLayeredStageHost = () =>
-  import('./LayeredStageHost').then((m) => ({ default: m.LayeredStageHost }));
+  retryLazyImport(() => import('./LayeredStageHost')).then((m) => ({
+    default: m.LayeredStageHost,
+  }));
 
 const SpatialParticleUniverse = React.lazy(loadSpatialParticleUniverse);
 const LayeredStageHost = React.lazy(loadLayeredStageHost);
+
+/**
+ * 100% synchronous, zero-lazy, zero-WebGL cinematic stage fallback.
+ * Never suspends and never triggers secondary dynamic `import()` chains, guaranteeing that a
+ * stage chunk/WebGL failure can NEVER bubble out of `StageLazyBoundary` and unmount `#root`.
+ */
+export const SafeInlineStageFallback: React.FC<{
+  showLyrics: boolean;
+  transparentBg: boolean;
+  themeAccent: string;
+  overrideLyrics?: ParsedLyrics | null;
+  overrideTrack?: { title: string; artist: string; album?: string } | null;
+}> = ({ showLyrics, transparentBg, themeAccent, overrideLyrics, overrideTrack }) => {
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const lyrics = usePlayerStore((s) => s.lyrics);
+  const activeLyricIndex = usePlayerStore((s) => s.activeLyricIndex);
+  const activeLyrics = overrideLyrics ?? lyrics;
+  const activeLines = Array.isArray(activeLyrics?.lines) ? activeLyrics.lines : null;
+  const activeLine =
+    activeLines && activeLyricIndex >= 0 && activeLyricIndex < activeLines.length
+      ? activeLines[activeLyricIndex]
+      : null;
+  const title = overrideTrack?.title || currentTrack?.title || 'Aurune';
+  const artist = overrideTrack?.artist || currentTrack?.artist || '';
+  const accent = themeAccent || '#e6c37a';
+
+  return (
+    <div
+      data-testid="stage-safe-inline-fallback"
+      style={{
+        position: 'absolute',
+        inset: 0,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '0 36px',
+        pointerEvents: 'none',
+        background: transparentBg
+          ? 'transparent'
+          : `radial-gradient(ellipse 75% 65% at 50% 42%, ${accent}24 0%, #0b0d14 58%, #040508 100%)`,
+      }}
+    >
+      {showLyrics && (
+        <div
+          style={{
+            textAlign: 'center',
+            maxWidth: 'min(900px, 86vw)',
+            fontFamily: 'var(--mh-lyric-font, inherit)',
+          }}
+        >
+          <div
+            style={{
+              fontSize: 'clamp(24px, 3.4vw, 52px)',
+              fontWeight: 600,
+              color: '#fffdf8',
+              lineHeight: 1.35,
+              textShadow: '0 4px 24px rgba(0, 0, 0, 0.55)',
+            }}
+          >
+            {activeLine?.text || title}
+          </div>
+          {(activeLine?.translation || artist) && (
+            <div
+              style={{
+                marginTop: 10,
+                fontSize: 'clamp(13px, 1.3vw, 18px)',
+                color: 'rgba(235, 228, 214, 0.72)',
+              }}
+            >
+              {activeLine?.translation || artist}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
 
 /**
  * Preloads the lazy chunk(s) required for a given stage configuration before rendering.
@@ -57,6 +141,19 @@ class StageLazyBoundary extends React.Component<
 
   static getDerivedStateFromError(): { hasError: boolean } {
     return { hasError: true };
+  }
+
+  componentDidCatch(error: Error, info: React.ErrorInfo): void {
+    try {
+      window.meloharbor?.diagnosticsReportRendererError?.({
+        source: `StageLazyBoundary:${this.props.resetKey}`,
+        message: error?.message || String(error),
+        stack: error?.stack,
+        componentStack: info?.componentStack ?? undefined,
+      });
+    } catch {
+      // Non-fatal
+    }
   }
 
   componentDidUpdate(prevProps: { resetKey: string }) {
@@ -158,70 +255,55 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   chromeVisible = true,
   zeroGpuBypass = false,
 }) => {
+  const renderSafeInlineFallback = (fallbackAccent: string) => (
+    <SafeInlineStageFallback
+      showLyrics={showLyrics}
+      transparentBg={transparentBg}
+      themeAccent={fallbackAccent}
+      overrideLyrics={overrideLyrics}
+      overrideTrack={overrideTrack}
+    />
+  );
+
   // Zero-GPU / Still-Mode Bypass: never create WebGL/Three.js contexts or 60fps canvas loops on GPU-less machines!
   if ((qualityTier === 'still' || zeroGpuBypass) && surface !== 'video_export') {
     const stillTuning = normalizeStageModeTuning(tuning ?? {});
     const MinimalStillMode = getStageModeEntry('minimal_still').component;
-    if (!MinimalStillMode) return null;
+    if (!MinimalStillMode) return renderSafeInlineFallback(themeAccent);
     return (
-      <React.Suspense fallback={null}>
-        <MinimalStillMode
-          modeId="minimal_still"
-          active={active}
-          showLyrics={showLyrics}
-          particlesEnabled={false}
-          transparentBg={transparentBg}
-          motion={0}
-          qualityTier="still"
-          coverImageUrl={coverImageUrl}
-          themeAccent={themeAccent}
-          surface={surface}
-          clock={clock}
-          chorusActive={chorusActive}
-          weatherSignal={weatherSignal}
-          tuning={stillTuning}
-          overrideLyrics={overrideLyrics}
-          overrideTrack={overrideTrack}
-        />
-      </React.Suspense>
+      <StageLazyBoundary resetKey="minimal_still" fallback={renderSafeInlineFallback(themeAccent)}>
+        <React.Suspense fallback={renderSafeInlineFallback(themeAccent)}>
+          <MinimalStillMode
+            modeId="minimal_still"
+            active={active}
+            showLyrics={showLyrics}
+            particlesEnabled={false}
+            transparentBg={transparentBg}
+            motion={0}
+            qualityTier="still"
+            coverImageUrl={coverImageUrl}
+            themeAccent={themeAccent}
+            surface={surface}
+            clock={clock}
+            chorusActive={chorusActive}
+            weatherSignal={weatherSignal}
+            tuning={stillTuning}
+            overrideLyrics={overrideLyrics}
+            overrideTrack={overrideTrack}
+          />
+        </React.Suspense>
+      </StageLazyBoundary>
     );
   }
-
-  const renderStillFallback = (fallbackAccent: string, fallbackTuning: StageModeTuning) => {
-    const MinimalStillMode = getStageModeEntry('minimal_still').component;
-    if (!MinimalStillMode) return null;
-    return (
-      <React.Suspense fallback={null}>
-        <MinimalStillMode
-          modeId="minimal_still"
-          active={active}
-          showLyrics={showLyrics}
-          particlesEnabled={false}
-          transparentBg={transparentBg}
-          motion={0}
-          qualityTier="still"
-          coverImageUrl={coverImageUrl}
-          themeAccent={fallbackAccent}
-          surface={surface}
-          clock={clock}
-          chorusActive={chorusActive}
-          weatherSignal={weatherSignal}
-          tuning={fallbackTuning}
-          overrideLyrics={overrideLyrics}
-          overrideTrack={overrideTrack}
-        />
-      </React.Suspense>
-    );
-  };
 
   if (stageArchitecture === 'layered_mix') {
     const layeredTuning = normalizeStageModeTuning(tuning ?? {});
     return (
       <StageLazyBoundary
         resetKey={`${backgroundLayerId}:${lyricLayerId}`}
-        fallback={renderStillFallback(themeAccent, layeredTuning)}
+        fallback={renderSafeInlineFallback(themeAccent)}
       >
-        <React.Suspense fallback={null}>
+        <React.Suspense fallback={renderSafeInlineFallback(themeAccent)}>
           <LayeredStageHost
             surface={surface}
             backgroundLayerId={backgroundLayerId}
@@ -264,9 +346,9 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
     return (
       <StageLazyBoundary
         resetKey={effectivePresetId}
-        fallback={renderStillFallback(effectiveAccent, resolvedTuning)}
+        fallback={renderSafeInlineFallback(effectiveAccent)}
       >
-        <React.Suspense fallback={null}>
+        <React.Suspense fallback={renderSafeInlineFallback(effectiveAccent)}>
           <DedicatedMode
             modeId={effectivePresetId}
             active={active}
@@ -293,9 +375,9 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   return (
     <StageLazyBoundary
       resetKey={effectivePresetId}
-      fallback={renderStillFallback(effectiveAccent, resolvedTuning)}
+      fallback={renderSafeInlineFallback(effectiveAccent)}
     >
-      <React.Suspense fallback={null}>
+      <React.Suspense fallback={renderSafeInlineFallback(effectiveAccent)}>
         <SpatialParticleUniverse
           preset={effectivePresetId}
           active={active}

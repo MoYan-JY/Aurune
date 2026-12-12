@@ -1049,6 +1049,13 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
       capabilities.push('stage_theme');
     }
     const categories: AuruneModCategory[] = kind === 'stage_theme' ? ['stage_theme'] : [];
+    const settingsRes = sanitizeSettingsSchema(obj.settingsSchema);
+    if (!settingsRes.ok) return { valid: false, error: settingsRes.error };
+    for (const field of settingsRes.fields) {
+      if (config[field.key] === undefined) {
+        config[field.key] = field.defaultValue;
+      }
+    }
     return {
       valid: true,
       manifest: {
@@ -1062,6 +1069,7 @@ export function validateAuruneModManifest(raw: unknown): AuruneModValidationResu
         categories,
         capabilities,
         permissions: [],
+        settingsSchema: settingsRes.fields.length > 0 ? settingsRes.fields : undefined,
         config: Object.keys(config).length > 0 ? config : undefined,
         baseEngine: themeRes.theme?.baseEngine ?? 'three_spatial',
         baseStageMode: themeRes.theme?.baseStageMode ?? 'nebula_vortex',

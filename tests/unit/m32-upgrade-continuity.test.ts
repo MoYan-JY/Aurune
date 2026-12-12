@@ -108,7 +108,7 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
               oldPid: 2147483646,
               targetDir,
               oldVersion: '3.3.1-beta.0',
-              targetVersion: '3.3.2-beta.0',
+              targetVersion: '3.3.4-beta.0',
               cleanupTempDir,
               readyTimeoutSteps: 4,
             };
@@ -203,7 +203,7 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
           changedFiles: ['resources/renderer/index.js', 'resources/renderer/extra.js'],
           obsoleteFiles: [],
           oldVersion: '3.3.1-beta.0',
-          targetVersion: '3.3.2-beta.0',
+          targetVersion: '3.3.4-beta.0',
           cleanupTempDir: txDir,
           readyTimeoutSteps: 3,
         });
@@ -307,7 +307,7 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
             backupDir,
             exePath: path.join(targetDir, 'Aurune.exe'),
             oldVersion: '3.3.1-beta.0',
-            targetVersion: '3.3.2-beta.0',
+            targetVersion: '3.3.4-beta.0',
             createdAt: new Date().toISOString(),
             state: 'applying',
             childPid: null,
@@ -380,14 +380,14 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
   it('SQLite pre-upgrade snapshot handles unflushed WAL (missing -shm), restores cleanly to isolated dir, and NEVER falsely triggers on brand-new 3.3.2 2nd launch', () => {
     const root = makeTempDir('Aurune WAL 快照 ');
     try {
-      // 1. Fresh install 3.3.2: 1st launch creates DB + stamps APP_SEMVER; 2nd launch MUST NOT create aurune-before-3.3.2.db!
+      // 1. Fresh install 3.3.2: 1st launch creates DB + stamps APP_SEMVER; 2nd launch MUST NOT create aurune-before-3.3.4.db!
       const freshDir = path.join(root, '新装 目录');
       const freshDbPath = path.join(freshDir, 'meloharbor.db');
       const launch1Snap = ensurePreUpgradeDbSnapshot({
         userDataDir: freshDir,
         dbPath: freshDbPath,
         currentSemVer: APP_SEMVER,
-        snapshotFileName: 'aurune-before-3.3.2.db',
+        snapshotFileName: 'aurune-before-3.3.4.db',
       });
       expect(launch1Snap.created).toBe(false);
       expect(launch1Snap.skippedReason).toBe('fresh_install');
@@ -401,11 +401,11 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
         userDataDir: freshDir,
         dbPath: freshDbPath,
         currentSemVer: APP_SEMVER,
-        snapshotFileName: 'aurune-before-3.3.2.db',
+        snapshotFileName: 'aurune-before-3.3.4.db',
       });
       expect(launch2Snap.created).toBe(false);
       expect(launch2Snap.skippedReason).toBe('same_version_already_recorded');
-      expect(fs.existsSync(path.join(freshDir, 'backups', 'aurune-before-3.3.2.db'))).toBe(false);
+      expect(fs.existsSync(path.join(freshDir, 'backups', 'aurune-before-3.3.4.db'))).toBe(false);
 
       // 2. Legacy 3.3.1 DB with duplicate-title tracks, favorites, ordered playlist, history, settings & UNFLUSHED WAL (no -shm)!
       const legacyDir = path.join(root, '旧版 3.3.1 资料');
@@ -455,7 +455,7 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
         userDataDir: rawWalDir,
         dbPath: rawWalDbPath,
         currentSemVer: APP_SEMVER,
-        snapshotFileName: 'aurune-before-3.3.2.db',
+        snapshotFileName: 'aurune-before-3.3.4.db',
       });
       expect(snap.created).toBe(true);
       expect(snap.usedWalStagingCopy).toBe(true);
@@ -543,8 +543,8 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
       path.join(installDir, 'resources', 'renderer', 'app-patch-version.json'),
       JSON.stringify({
         schemaVersion: 1,
-        version: '3.3.2-beta.0',
-        displayVersion: 'Beta v3.3.2',
+        version: '3.3.4-beta.0',
+        displayVersion: 'Beta v3.3.4',
         electronVersion: '45.6.1',
         desktopCodeSha256: 'A'.repeat(64),
       }),
@@ -555,7 +555,7 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
     const patchPayload = Buffer.from('fake-patch-zip-bytes');
     const fullPayload = Buffer.from('fake-full-zip-bytes');
     const patchArtifact: UpdateAppPatchArtifact = {
-      fileName: 'Aurune-AppPatch-Beta-v3.3.3.zip',
+      fileName: 'Aurune-AppPatch-Beta-v3.3.4.zip',
       size: patchPayload.length,
       sha256: sha256(patchPayload),
       electronVersion: '45.6.1',
@@ -566,14 +566,14 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
       urls: [],
     };
     const releaseBase: UpdateChannelRelease = {
-      version: '3.3.3-beta.0',
-      displayVersion: 'Beta v3.3.3',
+      version: '3.3.4-beta.0',
+      displayVersion: 'Beta v3.3.4',
       pubDate: '2026-12-11T10:00:00.000Z',
       changelogMarkdown: 'test',
       artifacts: {
         app_patch: patchArtifact,
         portable_zip: {
-          fileName: 'Aurune-Beta-v3.3.3-Windows-Portable.zip',
+          fileName: 'Aurune-Beta-v3.3.4-Windows-Portable.zip',
           size: fullPayload.length,
           sha256: sha256(fullPayload),
           urls: [],
@@ -674,7 +674,7 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
 
       // Forward-compat parser safely ignores unknown future fields
       const parsed = parseAndValidateManifest(Buffer.from(signedManifestRaw, 'utf8'));
-      expect(parsed.channels.stable?.version).toBe('3.3.3-beta.0');
+      expect(parsed.channels.stable?.version).toBe('3.3.4-beta.0');
 
       let backupFailed = true;
       let quitCalled = false;
@@ -709,9 +709,9 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
       expect(dlFail.updateMode).toBe('full_package');
       expect(patchReqs).toBe(1);
       expect(fullReqs).toBe(1);
-      expect(fs.existsSync(path.join(updatesDir, '3.3.3-beta.0', `${patchArtifact.fileName}.part`))).toBe(false);
+      expect(fs.existsSync(path.join(updatesDir, '3.3.4-beta.0', `${patchArtifact.fileName}.part`))).toBe(false);
       expect(
-        fs.existsSync(path.join(updatesDir, '3.3.3-beta.0', `${releaseBase.artifacts.portable_zip!.fileName}.part`))
+        fs.existsSync(path.join(updatesDir, '3.3.4-beta.0', `${releaseBase.artifacts.portable_zip!.fileName}.part`))
       ).toBe(false);
 
       // Now serve valid full zip -> ready_to_install -> ensureBackup failure MUST abort before touching installDir or quitting!

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useRef } from 'react';
+import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import { AudioEnvelopeFilter } from '../../core/audioEnvelopeFilter';
 import { packLyricTokens, type PackedLyricLayout } from '../../core/layoutPacker';
 import { evaluateTokenStates, tokenizeLyricLine, type LyricToken } from '../../core/lyricTokenEngine';
@@ -136,7 +137,7 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
           p.tuning.fontScale *
           (choreo.isShortHeroLine ? 1.24 : 1.0)
       );
-      const lineKey = `${activeIdx}:${lyric.activeText}:${heroBasePx}:${lyric.timingRev}:${lyric.fontCss}`;
+      const lineKey = `${activeIdx}:${lyric.activeText}:${heroBasePx}:${lyric.timingRev}:${lyric.fontCss}:${getCustomFontRevision()}`;
       if (lineKey !== cachedLineKey) {
         cachedLineKey = lineKey;
         cachedTokens = tokenizeLyricLine(lyric.activeLine, {

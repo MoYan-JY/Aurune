@@ -276,13 +276,26 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
             }}
           >
             {prevLine && (
-              <div style={{ fontSize: Math.max(15, Math.round(mainPx * 0.29)), color: 'rgba(216, 222, 234, 0.34)' }}>
+              <div
+                style={{
+                  fontFamily: 'var(--mh-lyric-font, inherit)',
+                  fontSize: Math.max(15, Math.round(mainPx * 0.29)),
+                  color: 'rgba(216, 222, 234, 0.34)',
+                }}
+              >
                 {prevLine.text}
               </div>
             )}
 
             {visual.showRomaji && activeLine?.romaji && (
-              <div style={{ fontSize: 13, letterSpacing: 1.1, color: hexToRgba(themeAccent, 0.8) }}>
+              <div
+                style={{
+                  fontFamily: 'var(--mh-lyric-font, inherit)',
+                  fontSize: 13,
+                  letterSpacing: 1.1,
+                  color: hexToRgba(themeAccent, 0.8),
+                }}
+              >
                 {activeLine.romaji}
               </div>
             )}
@@ -348,6 +361,7 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
             {visual.showNextLine && nextLine && (
               <div
                 style={{
+                  fontFamily: 'var(--mh-lyric-font, inherit)',
                   fontSize: Math.max(15, Math.round(mainPx * 0.29)),
                   color: 'rgba(210, 218, 232, 0.48)',
                   marginTop: 4,

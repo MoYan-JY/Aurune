@@ -187,7 +187,7 @@ export async function decodeViaFfmpegPipe(
     ];
 
     const child = spawn(probe.ffmpegPath!, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: ['ignore', 'pipe', 'ignore'],
       windowsHide: true,
     });
 
@@ -195,9 +195,19 @@ export async function decodeViaFfmpegPipe(
     let totalBytes = 0;
     let settled = false;
 
+    const hardTimer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish(null);
+    }, 45_000);
+
     const finish = (val: UnifiedDecodeResult | null) => {
       if (settled) return;
       settled = true;
+      clearTimeout(hardTimer);
       options?.signal?.removeEventListener('abort', onAbort);
       resolve(val);
     };
@@ -346,36 +356,74 @@ export async function renderPitchShiftedWavWithFfmpeg(params: {
 
   const pitchRatio = Math.pow(2, clamped / 12);
   const filterArg = `rubberband=pitch=${pitchRatio.toFixed(6)}:tempo=1.0:formant=preserved`;
+  const tmpOut = `${outputPath}.${process.pid}.${Date.now()}.tmp.wav`;
 
   return await new Promise((resolve) => {
+    let settled = false;
     const child = spawn(
       probe.ffmpegPath!,
-      ['-v', 'error', '-y', '-nostdin', '-i', params.inputPath, '-vn', '-af', filterArg, '-c:a', 'pcm_s16le', outputPath],
+      ['-v', 'error', '-y', '-nostdin', '-i', params.inputPath, '-vn', '-af', filterArg, '-c:a', 'pcm_s16le', tmpOut],
       { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true }
     );
     let errText = '';
     child.stderr.on('data', (d: Buffer) => {
-      errText += d.toString('utf8');
+      if (errText.length < 4096) errText += d.toString('utf8').slice(0, 4096 - errText.length);
     });
+    const cleanupTmp = () => {
+      try {
+        if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut);
+      } catch {
+        // ignore
+      }
+    };
+    const finish = (res: { ok: boolean; outputPath?: string; message?: string }) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(hardTimer);
+      params.signal?.removeEventListener('abort', onAbort);
+      resolve(res);
+    };
+    const hardTimer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      cleanupTmp();
+      finish({ ok: false, message: 'FFmpeg 变调渲染超时' });
+    }, 90_000);
     const onAbort = () => {
       try {
         child.kill('SIGKILL');
       } catch {
         // ignore
       }
+      cleanupTmp();
+      finish({ ok: false, message: '变调渲染已取消' });
     };
+    if (params.signal?.aborted) {
+      onAbort();
+      return;
+    }
     params.signal?.addEventListener('abort', onAbort, { once: true });
     child.on('error', (err) => {
-      params.signal?.removeEventListener('abort', onAbort);
-      resolve({ ok: false, message: err.message });
+      cleanupTmp();
+      finish({ ok: false, message: err.message });
     });
     child.on('close', (code) => {
-      params.signal?.removeEventListener('abort', onAbort);
-      if (code === 0 && fs.existsSync(outputPath)) {
-        resolve({ ok: true, outputPath });
-      } else {
-        resolve({ ok: false, message: errText.trim() || `FFmpeg exited with code ${code}` });
+      if (code === 0 && fs.existsSync(tmpOut) && fs.statSync(tmpOut).size > 44) {
+        try {
+          fs.renameSync(tmpOut, outputPath);
+          finish({ ok: true, outputPath });
+          return;
+        } catch (err) {
+          cleanupTmp();
+          finish({ ok: false, message: err instanceof Error ? err.message : String(err) });
+          return;
+        }
       }
+      cleanupTmp();
+      finish({ ok: false, message: errText.trim() || `FFmpeg exited with code ${code}` });
     });
   });
 }

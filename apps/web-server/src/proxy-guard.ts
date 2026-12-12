@@ -29,11 +29,25 @@ export const DEFAULT_ALLOWED_STREAM_SUFFIXES = [
 export function isPrivateOrReservedIp(ip: string): boolean {
   const clean = ip.trim().toLowerCase().replace(/^\[|\]$/g, '');
   if (!clean) return true;
-  if (clean === '::1' || clean === '::' || clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) {
+  if (
+    clean === '::1' ||
+    clean === '::' ||
+    clean.startsWith('fc') ||
+    clean.startsWith('fd') ||
+    /^fe[89ab][0-9a-f]?:/i.test(clean)
+  ) {
     return true;
   }
-  const v4Mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(clean);
-  const v4 = v4Mapped ? v4Mapped[1] : clean;
+  const v4MappedDec = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(clean);
+  const v4MappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(clean);
+  let v4 = clean;
+  if (v4MappedDec) {
+    v4 = v4MappedDec[1];
+  } else if (v4MappedHex) {
+    const hi = parseInt(v4MappedHex[1], 16);
+    const lo = parseInt(v4MappedHex[2], 16);
+    v4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
   if (net.isIPv4(v4)) {
     const parts = v4.split('.').map(Number);
     const [a, b] = parts;
@@ -63,8 +77,19 @@ export function validateExternalProxyUrl(
     return { ok: false, reason: `禁止的协议: ${parsed.protocol}` };
   }
 
-  const host = parsed.hostname.trim().toLowerCase();
-  if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) {
+  if (parsed.username || parsed.password) {
+    return { ok: false, reason: 'SSRF 防护已拦截含内嵌凭据的 URL' };
+  }
+
+  // Strip IPv6 square brackets (Node URL.hostname keeps `[::1]`) and trailing DNS root dots
+  const host = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (
+    !host ||
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
     return { ok: false, reason: 'SSRF 防护已拦截本地或内网主机名' };
   }
 
@@ -98,6 +123,7 @@ export function isOriginAllowed(origin: string | undefined, allowlist: string[])
 }
 
 export class SlidingWindowRateLimiter {
+  private static readonly MAX_TRACKED_KEYS = 4096;
   private readonly maxRequests: number;
   private readonly windowMs: number;
   private readonly hits = new Map<string, number[]>();
@@ -107,9 +133,25 @@ export class SlidingWindowRateLimiter {
     this.windowMs = Math.max(1000, windowMs);
   }
 
+  private pruneExpired(cutoff: number): void {
+    for (const [k, tsList] of this.hits) {
+      const fresh = tsList.filter((ts) => ts > cutoff);
+      if (fresh.length === 0) this.hits.delete(k);
+      else this.hits.set(k, fresh);
+    }
+    while (this.hits.size >= SlidingWindowRateLimiter.MAX_TRACKED_KEYS) {
+      const oldestKey = this.hits.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.hits.delete(oldestKey);
+    }
+  }
+
   public check(ip: string, nowMs = Date.now()): { allowed: boolean; remaining: number; retryAfterSec: number } {
     const key = ip || 'unknown';
     const cutoff = nowMs - this.windowMs;
+    if (!this.hits.has(key) && this.hits.size >= SlidingWindowRateLimiter.MAX_TRACKED_KEYS) {
+      this.pruneExpired(cutoff);
+    }
     const arr = (this.hits.get(key) ?? []).filter((ts) => ts > cutoff);
     if (arr.length >= this.maxRequests) {
       const oldest = arr[0] ?? nowMs;

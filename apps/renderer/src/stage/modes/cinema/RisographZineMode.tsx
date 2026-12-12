@@ -11,11 +11,13 @@ import {
   type MetaballNode,
 } from './cinemaModeKernels';
 import {
+  findClauseCharOffset,
   getCachedStageCover,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
   shouldSkipCinemaFrame,
+  splitGraphemes,
   syncCanvasSize,
 } from './cinemaStageShared';
 
@@ -252,14 +254,16 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       }
       ctx.restore();
 
-      // 4. True Vocal-Order Per-Character Ink Press Typography (Fixed: never jumps back to first word at line end!)
+      // 4. True Vocal-Order Per-Character Ink Press Typography locked 1:1 to CanonicalCharTimeline `charStates`
       if (p.showLyrics && lyricState.activeText.trim()) {
         const [clause1, clause2] = splitClausePair(lyricState.activeText);
-        const chars1 = Array.from(clause1);
-        const chars2 = Array.from(clause2);
-        const totalChars = Math.max(1, chars1.length + chars2.length);
-        const activeFloat = lyricState.activeCharFloat;
-        const activeCharIdx = Math.min(totalChars - 1, Math.max(0, Math.floor(activeFloat)));
+        const charStates = lyricState.charStates;
+        const chars1 = splitGraphemes(clause1);
+        const chars2 = splitGraphemes(clause2);
+        const row1StartIdx = findClauseCharOffset(charStates, chars1, 0);
+        const row2StartIdx = clause2
+          ? findClauseCharOffset(charStates, chars2, row1StartIdx + chars1.length)
+          : 0;
         const textBoil = computeLineBoilOffset(timeSec, 4400 + lineIdx, boilAmp, 10);
 
         const isPortrait = w < h * 0.92;
@@ -281,9 +285,9 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
 
           for (let c = 0; c < chars.length; c++) {
             const globalIdx = charOffset + c;
-            const charProg = Math.max(0, Math.min(1, activeFloat - globalIdx));
-            const isCurrentChar = globalIdx === activeCharIdx;
-            const isSung = charProg >= 0.04;
+            const cs = charStates[globalIdx];
+            const isCurrentChar = Boolean(cs?.isActive);
+            const isSung = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
             const cx = baseX + (c + 0.5) * step + textBoil.dx * boilSign;
             const cy = y + textBoil.dy * boilSign;
             const popScale = isCurrentChar ? 1.12 + audio.beatImpulse * 0.04 : 1;
@@ -318,9 +322,9 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
         };
 
         ctx.save();
-        drawRisoClause(chars1, clause2 ? h * 0.28 : h * 0.44, 0, 1);
+        drawRisoClause(chars1, clause2 ? h * 0.28 : h * 0.44, row1StartIdx, 1);
         if (clause2) {
-          drawRisoClause(chars2, h * 0.48, chars1.length, -1);
+          drawRisoClause(chars2, h * 0.48, row2StartIdx, -1);
         }
         ctx.restore();
       }

@@ -240,7 +240,17 @@ export function getModRuntime(): AuruneModRuntimeManager {
     },
     getQueue: () => {
       const st = usePlayerStore.getState();
-      if (st.currentTrack?.trackId.startsWith('mod:') && st.modPlaybackQueue.length > 0) {
+      if (st.queueItems.length > 0) {
+        return st.queueItems.slice(0, 100).map((q) => ({
+          trackId: q.track?.trackId || q.trackId,
+          title: q.track?.title || '',
+          artist: q.track?.artist || '',
+          album: q.track?.album || '',
+          source: q.track?.source || 'local',
+          durationMs: q.track?.durationMs ?? 0,
+        }));
+      }
+      if (st.modPlaybackQueue.length > 0) {
         return st.modPlaybackQueue.slice(0, 100).map((item) => ({
           trackId: `mod:${item.modId}:${item.candidate.id}`,
           title: item.candidate.title,
@@ -250,14 +260,7 @@ export function getModRuntime(): AuruneModRuntimeManager {
           durationMs: item.candidate.durationMs ?? 0,
         }));
       }
-      return st.queueItems.slice(0, 100).map((q) => ({
-        trackId: q.track?.trackId || q.trackId,
-        title: q.track?.title || '',
-        artist: q.track?.artist || '',
-        album: q.track?.album || '',
-        source: q.track?.source || 'local',
-        durationMs: q.track?.durationMs ?? 0,
-      }));
+      return [];
     },
     controlPlayer: async (command, value) => {
       const st = usePlayerStore.getState();

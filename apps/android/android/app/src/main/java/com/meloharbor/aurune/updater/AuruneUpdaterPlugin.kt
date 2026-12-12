@@ -61,6 +61,7 @@ class AuruneUpdaterPlugin : Plugin() {
         const val KEY_BOOT_FAIL_COUNT = "boot_fail_count"
 
         private const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+        private const val MAX_DOWNLOAD_BYTES = 300L * 1024L * 1024L
         private const val MAX_ZIP_ENTRIES = 2000
         private const val MAX_ZIP_UNCOMPRESSED_BYTES = 150L * 1024L * 1024L
 
@@ -148,6 +149,11 @@ class AuruneUpdaterPlugin : Plugin() {
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
     private val httpClient = OkHttpClient.Builder()
+        .apply {
+            if (!BuildConfig.DEBUG) {
+                dns(SafeNetworkGuard.PUBLIC_ONLY_DNS)
+            }
+        }
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -888,9 +894,12 @@ class AuruneUpdaterPlugin : Plugin() {
                                 }
                                 val n = input.read(buf)
                                 if (n <= 0) break
+                                received += n
+                                if (received > MAX_DOWNLOAD_BYTES) {
+                                    throw java.io.IOException("更新包体积超出安全上限 (300 MB)")
+                                }
                                 digest.update(buf, 0, n)
                                 output.write(buf, 0, n)
-                                received += n
 
                                 val nowMs = System.currentTimeMillis()
                                 if (nowMs - lastEmitMs >= 160L || (totalBytes > 0 && received >= totalBytes)) {

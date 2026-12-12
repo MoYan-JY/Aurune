@@ -88,6 +88,8 @@
 :root[data-aurune-runtime="android"] [data-testid="harbor-wrapped-modal"],
 :root[data-aurune-runtime="android"] [data-testid="song-notes-modal"],
 :root[data-aurune-runtime="android"] [data-testid="stage-workbench-modal"],
+:root[data-aurune-runtime="android"] .mh-home-daily-card,
+:root[data-aurune-runtime="android"] [data-testid="home-daily-modal"],
 :root[data-aurune-runtime="android"] [data-testid="update-modal"],
 :root[data-aurune-runtime="android"] [data-testid="vip-trial-modal"] {
   backdrop-filter: none !important;
@@ -1338,23 +1340,36 @@
     font-size: 11.5px !important;
   }
 
-  .mh-home-gallery-panel {
+  .mh-home-lower-row {
     flex: 1 1 0% !important;
     min-height: 0 !important;
-    padding: 8px 12px 8px !important;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) !important;
+    gap: 8px !important;
+  }
+
+  .mh-home-gallery-panel,
+  .mh-home-daily-card {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: 100% !important;
+    padding: 8px 10px 8px !important;
     border-radius: 16px !important;
     display: flex !important;
     flex-direction: column !important;
     overflow: hidden !important;
   }
 
-  .mh-home-tab-bar {
+  .mh-home-tab-bar,
+  .mh-home-daily-header {
     padding-bottom: 5px !important;
     margin-bottom: 6px !important;
+    height: auto !important;
+    min-height: 0 !important;
     flex-shrink: 0 !important;
   }
 
-  .mh-home-gallery-body {
+  .mh-home-gallery-body,
+  .mh-home-daily-body {
     flex: 1 1 0% !important;
     height: auto !important;
     min-height: 0 !important;

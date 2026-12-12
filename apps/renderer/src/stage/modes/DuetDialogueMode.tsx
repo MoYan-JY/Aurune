@@ -201,6 +201,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                       {line.bgText && (
                         <div
                           style={{
+                            fontFamily: 'var(--mh-lyric-font, inherit)',
                             marginTop: 6,
                             fontSize: Math.max(12, Math.round(baseFontPx * 0.52)),
                             fontStyle: 'italic',
@@ -216,7 +217,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
               })}
             </div>
           ) : (
-            <div style={{ textAlign: 'center', color: '#f5f2ea' }}>
+            <div style={{ textAlign: 'center', color: '#f5f2ea', fontFamily: 'var(--mh-lyric-font, inherit)' }}>
               <div style={{ fontSize: 32, fontWeight: 700 }}>{title}</div>
               <div style={{ fontSize: 15, opacity: 0.78, marginTop: 8 }}>{artist}</div>
             </div>

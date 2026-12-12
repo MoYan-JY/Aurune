@@ -380,7 +380,7 @@ export const RetroVhsArcadeLayer: React.FC<LyricLayerProps> = (props) => {
           wallCtx.restore();
 
           if (sampled.translation) {
-            wallCtx.font = '600 32px "JetBrains Mono", "Noto Sans SC", monospace';
+            wallCtx.font = `600 32px ${sampled.fontCss}`;
             wallCtx.textAlign = 'center';
             wallCtx.textBaseline = 'middle';
             wallCtx.fillStyle = '#ffe56b';

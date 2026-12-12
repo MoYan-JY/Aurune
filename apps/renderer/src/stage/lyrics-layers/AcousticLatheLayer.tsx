@@ -307,7 +307,7 @@ export const AcousticLatheLayer: React.FC<LyricLayerProps> = (props) => {
         ctx.save();
         ctx.translate(headX, headY);
         ctx.rotate(headAngle + Math.PI * 0.5);
-        ctx.font = `500 13px "Noto Sans SC", sans-serif`;
+        ctx.font = `500 13px ${sampled.fontCss}`;
         ctx.fillStyle = hexToRgba(ink.primary, 0.65);
         ctx.fillText(sampled.activeText.slice(0, 12), 0, -16);
         ctx.restore();

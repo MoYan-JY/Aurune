@@ -20,6 +20,7 @@ import {
   computeVocalProminenceEnvelope,
   detectAudioLyricOffsetFromEnvelope,
   hasActiveMeloModCapability,
+  resolveLyricFontCss,
   STAGE_MODE_MANIFEST,
   type StartidePreset,
   type VideoAspectRatio,
@@ -32,6 +33,7 @@ import { ModSlotHost } from '../mods/ModSlotHost';
 import { MeloGlass } from '../glass/MeloGlass';
 import { MicroGuideCard } from '../components/MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { ensureCustomFontLoadedById } from '../utils/customFontLoader';
 
 const MAX_POSTER_LINES = 20;
 
@@ -131,6 +133,10 @@ export const LyricPosterModal: React.FC = () => {
   const channelACancelRef = useRef(false);
 
   const lines = lyrics?.lines ?? [];
+  const lyricFontCss = resolveLyricFontCss(
+    settings.visual.lyricFontFamily,
+    settings.visual.customFonts
+  );
   const totalLyricOffsetMs =
     (lyrics?.offsetMs ?? 0) + (settings.visual.lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0);
   const safeTrackDurationSec = Math.max(
@@ -241,6 +247,18 @@ export const LyricPosterModal: React.FC = () => {
     const seq = ++renderSeqRef.current;
 
     const renderCard = async () => {
+      try {
+        await ensureCustomFontLoadedById(settings.visual.lyricFontFamily);
+        if (typeof document !== 'undefined' && document.fonts?.load) {
+          await Promise.race([
+            document.fonts.load(`500 38px ${lyricFontCss}`),
+            new Promise((r) => window.setTimeout(r, 400)),
+          ]).catch(() => undefined);
+        }
+      } catch {
+        // Non-fatal fallback to system stack
+      }
+      if (cancelled || seq !== renderSeqRef.current) return;
       const canvas = document.createElement('canvas');
 
       const chosen =
@@ -256,7 +274,7 @@ export const LyricPosterModal: React.FC = () => {
 
       const measureCanvas = document.createElement('canvas');
       const mCtx = measureCanvas.getContext('2d')!;
-      mCtx.font = `500 ${mainFontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+      mCtx.font = `500 ${mainFontSize}px ${lyricFontCss}`;
 
       const wrappedItems: Array<{ chunks: string[]; translation?: string }> = [];
       let totalLyricH = 0;
@@ -426,14 +444,14 @@ export const LyricPosterModal: React.FC = () => {
       let y = cardY + cardPaddingTop + 14;
       for (const item of wrappedItems) {
         ctx.fillStyle = '#ffffff';
-        ctx.font = `500 ${mainFontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+        ctx.font = `500 ${mainFontSize}px ${lyricFontCss}`;
         for (const chunk of item.chunks) {
           ctx.fillText(chunk, cardX + 48, y);
           y += lineStep;
         }
         if (item.translation) {
           ctx.fillStyle = 'rgba(235, 235, 245, 0.65)';
-          ctx.font = '400 21px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
+          ctx.font = `400 21px ${lyricFontCss}`;
           ctx.fillText(item.translation.slice(0, 48), cardX + 48, y - 10);
           y += 30;
         }
@@ -446,7 +464,7 @@ export const LyricPosterModal: React.FC = () => {
 
       const maxFooterLeftW = cardW - 96 - 236;
       ctx.fillStyle = '#ffffff';
-      ctx.font = '600 25px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
+      ctx.font = `600 25px ${lyricFontCss}`;
       ctx.fillText(
         truncateCanvasText(ctx, `《${currentTrack?.title || 'Aurune'}》`, maxFooterLeftW),
         cardX + 48,
@@ -454,7 +472,7 @@ export const LyricPosterModal: React.FC = () => {
       );
 
       ctx.fillStyle = 'rgba(235, 235, 245, 0.68)';
-      ctx.font = '400 18px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif';
+      ctx.font = `400 18px ${lyricFontCss}`;
       ctx.fillText(
         truncateCanvasText(
           ctx,
@@ -516,7 +534,7 @@ export const LyricPosterModal: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [open, activeTab, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl, timeStampMode, posterCreatedAt]);
+  }, [open, activeTab, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl, timeStampMode, posterCreatedAt, lyricFontCss]);
 
   if (!open) return null;
 
@@ -766,14 +784,14 @@ export const LyricPosterModal: React.FC = () => {
           ctx.save();
           ctx.textAlign = 'center';
           ctx.fillStyle = 'rgba(230,195,122,0.78)';
-          ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+          ctx.font = `500 ${Math.round(22 * scale)}px ${lyricFontCss}`;
           ctx.fillText(
             `${currentTrack?.title || 'Aurune'} · ${currentTrack?.artist || 'Aurune'}`,
             width * 0.5,
             aspectRatio === '9:16' ? height * 0.14 : height * 0.12
           );
           ctx.fillStyle = '#fffdf8';
-          ctx.font = `600 ${Math.round(58 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+          ctx.font = `600 ${Math.round(58 * scale)}px ${lyricFontCss}`;
           ctx.fillText(
             activeLine?.text || currentTrack?.title || 'Aurune',
             width * 0.5,
@@ -782,7 +800,7 @@ export const LyricPosterModal: React.FC = () => {
           );
           if (nextLine) {
             ctx.fillStyle = 'rgba(232,224,210,0.44)';
-            ctx.font = `400 ${Math.round(30 * scale)}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+            ctx.font = `400 ${Math.round(30 * scale)}px ${lyricFontCss}`;
             ctx.fillText(nextLine.text, width * 0.5, height * 0.5 + Math.round(92 * scale), width * 0.78);
           }
           ctx.restore();
@@ -914,7 +932,9 @@ export const LyricPosterModal: React.FC = () => {
       lyricOffsetMs: totalLyricOffsetMs,
       transparentBg: format === 'mov_alpha' || format === 'webm_alpha',
       showSafeGuides,
-      themeAccent: '#e6c37a',
+      themeAccent: settings.visual.themeAccent || '#e6c37a',
+      lyricFontFamily: settings.visual.lyricFontFamily || 'system_sans',
+      customFonts: settings.visual.customFonts,
     });
     setExporting(false);
     if (res.ok && res.outputPath) {

@@ -2018,6 +2018,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         const effectiveMs = positionSec * 1000 - offsetTotal;
         const effectiveLyricSize = Math.round(settings.visual.lyricSize * fontScale);
         const lyricFontId = settings.visual.lyricFontFamily || 'system_sans';
+        const lyricFontRev = getCustomFontRevision();
         const lyricFontCss = resolveLyricFontCss(lyricFontId, settings.visual.customFonts);
         const lines = rawLines;
 
@@ -2166,7 +2167,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           const pvEyebrow = currentTrack
             ? `${counter}   ·   ${currentTrack.title.slice(0, 22)}   —   ${currentTrack.artist.slice(0, 18)}`
             : `${counter}   ·   AURUNE SOUNDSTAGE`;
-          const edKey = `${curTrackId}|${activeIdx}|${pvText}|${pvTrans}|${settings.visual.lyricSize}|${lyricFontId}|${curAccent}`;
+          const edKey = `${curTrackId}|${activeIdx}|${pvText}|${pvTrans}|${settings.visual.lyricSize}|${lyricFontId}|${lyricFontRev}|${curAccent}`;
           if (edKey !== lastEditorialKey) {
             lastEditorialKey = edKey;
             drawEditorialPvCanvas(editorialPvCtx, editorialPvCanvas, {
@@ -2210,7 +2211,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             (activeIdx >= 0 && lines[activeIdx]?.text) ||
             currentTrack?.title ||
             'Aurune · 词粒消散';
-          const textKey = `${curTrackId}|${activeIdx}|${activeText}|${settings.visual.lyricSize}|${curAccent}`;
+          const textKey = `${curTrackId}|${activeIdx}|${activeText}|${settings.visual.lyricSize}|${lyricFontId}|${lyricFontRev}|${curAccent}`;
           if (textKey !== lastDissolveTextKey) {
             const wasEmpty = lastDissolveTextKey === '';
             lastDissolveTextKey = textKey;
@@ -2245,7 +2246,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               dissolveMaxPts,
               curAccent,
               settings.visual.lyricSize,
-              nextSlot.charIdxArr
+              nextSlot.charIdxArr,
+              lyricFontCss
             );
             (nextSlot.geo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
             (nextSlot.geo.getAttribute('aScatter') as THREE.BufferAttribute).needsUpdate = true;
@@ -2371,7 +2373,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             const focusSmooth = u * u * u * (u * (u * 6 - 15) + 10);
 
             const isHovered = state.hoveredSlotIdx === slotIdx;
-            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${lyricFontId}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
+            const key = `silk|${lineIdx}|${isHovered}|${effectiveLyricSize}|${lyricFontId}|${lyricFontRev}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
 
             if (slot.renderedKey !== key) {
               slot.renderedKey = key;
@@ -2600,7 +2602,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           const isActive = delta === 0;
           const isHovered = state.hoveredSlotIdx === s;
-          const key = `${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
+          const key = `${lineIdx}|${isActive}|${isHovered}|${effectiveLyricSize}|${lyricFontId}|${lyricFontRev}|${maxTextRatio}|${settings.visual.showTranslation}|${settings.visual.showRomaji}|${curAccent}|${currentTrack?.trackId ?? ''}|${lineObj?.text ?? ''}|${lineObj?.translation ?? ''}|${lineObj?.romaji ?? ''}`;
 
           if (slot.renderedKey !== key) {
             slot.renderedKey = key;
@@ -2617,6 +2619,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               showTranslation: settings.visual.showTranslation,
               showRomaji: settings.visual.showRomaji,
               accentHex: curAccent,
+              fontFamilyCss: lyricFontCss,
               maxTextRatio,
             });
             slot.texture.needsUpdate = true;
@@ -2821,6 +2824,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       window.removeEventListener('resize', onResize);
       for (const d of disposables) d.dispose();
       renderer.dispose();
+      try {
+        renderer.forceContextLoss();
+      } catch {
+        // Non-fatal on headless/software renderers
+      }
       container.innerHTML = '';
     };
   }, [active, qualityTier, sampleAudioMetrics]);

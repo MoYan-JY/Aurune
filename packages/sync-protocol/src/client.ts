@@ -222,8 +222,12 @@ export class SyncProtocolClient {
         method,
         headers: this.buildHeaders(),
         body: body !== undefined ? JSON.stringify(body) : undefined,
+        redirect: 'manual',
         signal: ctrl.signal,
       });
+      if (res.status >= 300 && res.status < 400) {
+        throw new Error(`Sync redirect blocked (HTTP ${res.status}): endpoint must not redirect`);
+      }
       if (!res.ok) {
         throw new Error(`Sync HTTP ${res.status}`);
       }

@@ -806,6 +806,8 @@ export class VideoExportController {
         transparentBg: transparent,
         showSafeGuides: request.showSafeGuides,
         themeAccent: request.themeAccent || '#e6c37a',
+        lyricFontFamily: request.lyricFontFamily,
+        customFonts: request.customFonts,
         track: effectiveTrackPayload,
       });
       await offWin.webContents.executeJavaScript(

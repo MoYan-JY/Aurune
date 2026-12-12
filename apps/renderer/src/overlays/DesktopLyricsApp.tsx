@@ -46,6 +46,18 @@ export const DesktopLyricsApp: React.FC = () => {
           rate,
           playing: Boolean(next.playing),
         };
+      } else {
+        const cur = anchorRef.current;
+        const nowPerf = performance.now();
+        const frozenMs = cur.playing
+          ? cur.audibleMs + Math.max(0, nowPerf - cur.epochPerfMs) * cur.rate
+          : cur.audibleMs;
+        anchorRef.current = {
+          ...cur,
+          audibleMs: frozenMs,
+          epochPerfMs: nowPerf,
+          playing: Boolean(next.playing),
+        };
       }
       setData(next);
     });
@@ -78,8 +90,16 @@ export const DesktopLyricsApp: React.FC = () => {
     return a.audibleMs + elapsed * a.rate;
   }, []);
 
+  const [, setFontLoadedTick] = useState(0);
+
   useEffect(() => {
-    void ensureCustomFontLoadedById(data.fontFamily);
+    let active = true;
+    void ensureCustomFontLoadedById(data.fontFamily).then(() => {
+      if (active) setFontLoadedTick((n) => n + 1);
+    });
+    return () => {
+      active = false;
+    };
   }, [data.fontFamily]);
 
   return (

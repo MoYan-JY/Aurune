@@ -168,9 +168,16 @@ class AuruneSystemPlugin : Plugin() {
     @PluginMethod
     fun saveToGallery(call: PluginCall) {
         val b64 = call.getString("base64Data").orEmpty()
-        val mime = call.getString("mimeType") ?: "image/png"
-        val fileName = call.getString("fileName") ?: "aurune-export.png"
-        if (b64.isBlank()) {
+        val rawMime = (call.getString("mimeType") ?: "image/png").substringBefore(';').trim().lowercase()
+        val allowedMimes = setOf("image/png", "image/jpeg", "image/webp", "video/mp4", "video/webm")
+        val mime = if (rawMime in allowedMimes) rawMime else "image/png"
+        val rawFileName = (call.getString("fileName") ?: "aurune-export.png")
+            .replace(Regex("[\\\\/:*?\"<>|\\r\\n\\u0000]+"), "_")
+            .trim()
+            .trimStart('.')
+            .take(120)
+        val fileName = rawFileName.ifBlank { "aurune-export.png" }
+        if (b64.isBlank() || b64.length > 64 * 1024 * 1024) {
             call.resolve(JSObject().put("saved", false))
             return
         }

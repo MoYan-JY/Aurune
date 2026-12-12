@@ -269,9 +269,10 @@ function buildStandaloneObsHtml(): string {
 }
 
 function buildStandaloneRemoteHtml(): string {
+  const modeCount = STAGE_MODE_MANIFEST.length;
   const modeOptionsJson = JSON.stringify(
     STAGE_MODE_MANIFEST.map((m) => ({ id: m.id, name: m.name }))
-  );
+  ).replace(/</g, '\\u003c');
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -381,7 +382,7 @@ function buildStandaloneRemoteHtml(): string {
     </div>
 
     <div class="glass">
-      <div class="section-title">19 套 3D / 词境舞台模式</div>
+      <div class="section-title">${modeCount} 套 3D / 词境舞台模式</div>
       <div class="pills" id="mode-pills"></div>
     </div>
 
@@ -754,6 +755,18 @@ export class StageGatewayServer {
 
   private checkRateLimit(ip: string): boolean {
     const now = Date.now();
+    if (!this.rateHits.has(ip) && this.rateHits.size >= 1024) {
+      for (const [k, v] of this.rateHits) {
+        const alive = v.filter((ts) => now - ts < this.rateWindowMs);
+        if (alive.length === 0) this.rateHits.delete(k);
+        else this.rateHits.set(k, alive);
+      }
+      while (this.rateHits.size >= 1024) {
+        const oldest = this.rateHits.keys().next().value;
+        if (oldest === undefined) break;
+        this.rateHits.delete(oldest);
+      }
+    }
     const list = this.rateHits.get(ip) ?? [];
     const fresh = list.filter((ts) => now - ts < this.rateWindowMs);
     if (fresh.length >= this.rateLimitMax) {
@@ -768,12 +781,25 @@ export class StageGatewayServer {
   private isPairingLockedOut(ip: string): boolean {
     const now = Date.now();
     const list = (this.pairFailures.get(ip) ?? []).filter((ts) => now - ts < STAGE_PAIR_LOCKOUT_WINDOW_MS);
-    this.pairFailures.set(ip, list);
+    if (list.length === 0) this.pairFailures.delete(ip);
+    else this.pairFailures.set(ip, list);
     return list.length >= STAGE_PAIR_LOCKOUT_MAX_FAILS;
   }
 
   private recordPairingFailure(ip: string): void {
     const now = Date.now();
+    if (!this.pairFailures.has(ip) && this.pairFailures.size >= 1024) {
+      for (const [k, v] of this.pairFailures) {
+        const alive = v.filter((ts) => now - ts < STAGE_PAIR_LOCKOUT_WINDOW_MS);
+        if (alive.length === 0) this.pairFailures.delete(k);
+        else this.pairFailures.set(k, alive);
+      }
+      while (this.pairFailures.size >= 1024) {
+        const oldest = this.pairFailures.keys().next().value;
+        if (oldest === undefined) break;
+        this.pairFailures.delete(oldest);
+      }
+    }
     const list = (this.pairFailures.get(ip) ?? []).filter((ts) => now - ts < STAGE_PAIR_LOCKOUT_WINDOW_MS);
     list.push(now);
     this.pairFailures.set(ip, list);
@@ -888,8 +914,12 @@ export class StageGatewayServer {
     const proto = this.tlsEnabled ? 'https' : 'http';
     const url = new URL(req.url || '/', `${proto}://127.0.0.1:${this.actualPort}`);
 
-    // Apply rate limit to API endpoints
+    // Reject cross-site browser requests to API endpoints (prevents cross-origin pairing lockout DoS)
     if (url.pathname.startsWith('/api/')) {
+      if (req.headers.origin && !this.isAllowedWsOrigin(req)) {
+        this.sendJson(res, 403, { ok: false, error: 'Forbidden cross-origin API request' });
+        return;
+      }
       if (!this.checkRateLimit(clientIp)) {
         this.sendJson(res, 429, { ok: false, error: 'Rate limit exceeded' });
         return;

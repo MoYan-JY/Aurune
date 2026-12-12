@@ -35,10 +35,13 @@ import {
   resolveAuthorizedLocalMediaUrl,
 } from '../../apps/desktop/src/protocol-core.js';
 import { DpapiCredentialVault } from '../../apps/desktop/src/vault.js';
-import { isSafeMpvBinaryPath } from '../../apps/desktop/src/hifi-engine.js';
+import { HiFiMpvController, isSafeMpvBinaryPath } from '../../apps/desktop/src/hifi-engine.js';
 import { isSafeFfmpegBinaryPath } from '../../apps/desktop/src/video-export.js';
 import { StageGatewayServer } from '../../apps/core-service/src/stage-server.js';
 import { generateSelfSignedLanCert } from '../../apps/core-service/src/lan-tls.js';
+import { validateExternalProxyUrl } from '../../apps/web-server/src/proxy-guard.js';
+import { createAuruneWebServer } from '../../apps/web-server/src/server.js';
+import { AuruneModRuntimeManager, type ModWorkerLike } from '../../packages/mod-runtime/src/mod-runtime-manager.js';
 
 const require = createRequire(import.meta.url);
 
@@ -668,5 +671,291 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
       'utf8'
     );
     expect(androidStreamSrc).toContain('MessageDigest.isEqual');
+  });
+
+  it('SEC-12 (Round-15 Red-Team): IPv6 bracket & hex-mapped IPv4 SSRF defense, malformed Cookie resilience, StageGateway cross-origin API rejection & HiFi mpv protocol guard', async () => {
+    // 1. Web-server proxy-guard MUST block IPv6 bracketed loopback, hex-mapped IPv4-in-IPv6, trailing-dot localhost, and embedded credentials
+    expect(validateExternalProxyUrl('http://[::1]/secret').ok).toBe(false);
+    expect(validateExternalProxyUrl('http://[::ffff:127.0.0.1]/admin').ok).toBe(false);
+    expect(validateExternalProxyUrl('http://[::ffff:169.254.169.254]/latest/meta-data').ok).toBe(false);
+    expect(validateExternalProxyUrl('http://[::ffff:10.0.0.1]/internal').ok).toBe(false);
+    expect(validateExternalProxyUrl('http://localhost./api').ok).toBe(false);
+    expect(validateExternalProxyUrl('http://sub.localhost/api').ok).toBe(false);
+    expect(validateExternalProxyUrl('https://user:pass@m7.music.126.net/a.mp3').ok).toBe(false);
+    expect(
+      validateExternalProxyUrl('https://m7.music.126.net/a.mp3', {
+        allowedHostSuffixes: ['.126.net'],
+      }).ok
+    ).toBe(true);
+
+    // 2. Web-server MUST NOT crash with HTTP 500 on malformed percent-encoded Cookie headers
+    const webSrv = createAuruneWebServer({
+      port: 0,
+      host: '127.0.0.1',
+      corsAllowedOrigins: ['http://127.0.0.1:5180'],
+      cookieSecret: 'test-secret-r15',
+      staticDir: null,
+      rateLimitPerMin: 60,
+    });
+    await new Promise<void>((resolve) => webSrv.listen(0, '127.0.0.1', () => resolve()));
+    const wAddr = webSrv.address();
+    const wPort = typeof wAddr === 'object' && wAddr ? wAddr.port : 0;
+    try {
+      const resp = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port: wPort,
+            path: '/api/providers/accounts',
+            method: 'GET',
+            headers: { Cookie: 'broken=%E0%A4%A; other=ok' },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+          }
+        );
+        req.on('error', reject);
+        req.end();
+      });
+      expect(resp.status).toBe(200);
+      expect(JSON.parse(resp.body)).toHaveLength(4);
+    } finally {
+      await new Promise<void>((resolve) => webSrv.close(() => resolve()));
+    }
+
+    // 3. StageGatewayServer MUST reject cross-origin POST /api/pair (prevents cross-site pairing lockout DoS)
+    const gw = new StageGatewayServer({ onCommand: () => {} });
+    const st = await gw.configure({ enabled: true, port: 0, allowLanRemote: false, autoEcoOnObsConnect: false });
+    try {
+      const evilPair = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const payload = JSON.stringify({ code: '000000' });
+        const req = http.request(
+          {
+            host: '127.0.0.1',
+            port: st.port,
+            path: '/api/pair',
+            method: 'POST',
+            headers: {
+              Origin: 'https://evil.example',
+              'Content-Type': 'text/plain',
+              'Content-Length': Buffer.byteLength(payload),
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+          }
+        );
+        req.on('error', reject);
+        req.write(payload);
+        req.end();
+      });
+      expect(evilPair.status).toBe(403);
+
+      const remoteHtmlRes = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+        http
+          .get(`http://127.0.0.1:${st.port}/remote`, (res) => {
+            const chunks: Buffer[] = [];
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') }));
+          })
+          .on('error', reject);
+      });
+      expect(remoteHtmlRes.status).toBe(200);
+      expect(remoteHtmlRes.body).toContain('61 套 3D / 词境舞台模式');
+    } finally {
+      await gw.stop();
+    }
+
+    // 4. HiFiMpvController MUST block dangerous mpv pseudo-protocols & flag smuggling before spawning mpv
+    const hifi = new HiFiMpvController({
+      onClock: () => {},
+      onStatus: () => {},
+      onTrackEnded: () => {},
+    });
+    for (const bad of ['edl://!new_stream', 'lavfi://anullsrc', 'av://lavfi:sine', '--script=/tmp/evil.lua', '']) {
+      const res = await hifi.loadAndPlay({ sourcePathOrUrl: bad, exclusiveMode: false });
+      expect(res.active).toBe(false);
+      expect(res.lastError).toContain('不合法');
+    }
+  });
+
+  it('SEC-13 (Full-Stack Deep Audit): Protocol nosniff/SVG sandbox/bad-URI, Sync 3xx block, ModRuntime pending-RPC non-recursion, Vault concurrency & Android/Audio/UI guards', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-sec13-'));
+    try {
+      // 1. protocol-core: malformed percent-encoding -> HTTP 400; valid media -> nosniff; SVG -> sandbox CSP
+      const policy = createLocalProtocolPolicy();
+      allowRootDirectory(policy, tmpDir);
+      const svgFile = path.join(tmpDir, 'badge.svg');
+      const pngFile = path.join(tmpDir, 'cover.png');
+      fs.writeFileSync(svgFile, '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+      fs.writeFileSync(pngFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      allowLocalFile(policy, svgFile);
+      allowLocalFile(policy, pngFile);
+
+      const badResp = await handleLocalProtocolRequest(
+        new Request(`meloharbor-local://media/%E0%A4%A?token=${encodeURIComponent(policy.capabilityToken)}`),
+        policy
+      );
+      expect(badResp.status).toBe(400);
+
+      const svgRes = resolveAuthorizedLocalMediaUrl(policy, svgFile);
+      expect(svgRes.ok).toBe(true);
+      const svgResp = await handleLocalProtocolRequest(new Request(svgRes.ok ? svgRes.url : ''), policy);
+      expect(svgResp.status).toBe(200);
+      expect(svgResp.headers.get('X-Content-Type-Options')).toBe('nosniff');
+      expect(svgResp.headers.get('Content-Security-Policy')).toContain('sandbox');
+
+      const pngRes = resolveAuthorizedLocalMediaUrl(policy, pngFile);
+      expect(pngRes.ok).toBe(true);
+      const pngResp = await handleLocalProtocolRequest(new Request(pngRes.ok ? pngRes.url : ''), policy);
+      expect(pngResp.status).toBe(200);
+      expect(pngResp.headers.get('X-Content-Type-Options')).toBe('nosniff');
+
+      // 2. SyncProtocolClient MUST pass redirect: 'manual' and reject 3xx redirects so Bearer tokens cannot leak off-origin
+      let capturedRedirect: RequestInit['redirect'] | undefined;
+      const syncClient = new SyncProtocolClient({
+        endpointUrl: 'https://sync.example.invalid',
+        authToken: 'super-secret-bearer',
+        deviceId: 'test-dev',
+        fetchImpl: (async (_input: string | URL | Request, init?: RequestInit) => {
+          capturedRedirect = init?.redirect;
+          return new Response(null, {
+            status: 302,
+            headers: { Location: 'https://evil.example/steal-token' },
+          });
+        }) as typeof globalThis.fetch,
+      });
+      await expect(syncClient.runSync([])).rejects.toThrow(/重定向|302/);
+      expect(capturedRedirect).toBe('manual');
+
+      // 3. DpapiCredentialVault writes with unique temp nonce MUST persist cleanly without leaving stale .tmp files
+      const vault = new DpapiCredentialVault(
+        tmpDir,
+        {
+          isEncryptionAvailable: () => true,
+          encryptString: (s: string) => Buffer.from(s, 'utf8'),
+          decryptString: (b: Buffer) => b.toString('utf8'),
+        }
+      );
+      vault.saveProviderCredential({ provider: 'netease', cookieHeader: 'MUSIC_U=aaa', updatedAt: new Date().toISOString() });
+      vault.saveProviderCredential({ provider: 'qq', cookieHeader: 'qm_keyst=bbb', updatedAt: new Date().toISOString() });
+      vault.saveProviderCredential({ provider: 'kugou', cookieHeader: 't=ccc', updatedAt: new Date().toISOString() });
+      expect(vault.getProviderCredential('netease')?.cookieHeader).toBe('MUSIC_U=aaa');
+      expect(vault.getProviderCredential('qq')?.cookieHeader).toBe('qm_keyst=bbb');
+      expect(vault.getProviderCredential('kugou')?.cookieHeader).toBe('t=ccc');
+      expect(fs.readdirSync(tmpDir).filter((f) => f.endsWith('.tmp'))).toHaveLength(0);
+
+      // 4. AuruneModRuntimeManager MUST NOT stack-overflow on fatal error / terminateMod with multiple in-flight RPCs
+      let mockWorkerRef: ModWorkerLike | null = null;
+      const mgr = new AuruneModRuntimeManager(
+        {
+          getBundle: async () => ({ ok: true, scriptCode: 'export default {}' }),
+          getPlayerState: () => ({ isPlaying: false, currentTimeSec: 0, durationSec: 0, volume: 1, track: null }),
+          controlPlayer: () => {},
+          searchLibrary: async () => [],
+          getPlaylists: async () => [],
+          showToast: () => {},
+          storageGet: async () => null,
+          storageSet: async () => ({ ok: true }),
+          netFetch: async () => ({ ok: false, status: 403, bodyText: '' }),
+        },
+        {
+          rpcTimeoutMs: 5000,
+          workerFactory: () => {
+            const w: ModWorkerLike = {
+              onmessage: null,
+              onerror: null,
+              postMessage: (msg: unknown) => {
+                const m = msg as { kind?: string; id?: number; method?: string };
+                if (m.kind === 'host:rpc' && m.method === 'lifecycle:activate') {
+                  queueMicrotask(() => w.onmessage?.({ data: { kind: 'mod:rpc:result', id: m.id, ok: true, result: null } }));
+                }
+                // Deliberately never answer subsequent RPCs to hold multiple pending calls in flight
+              },
+              terminate: () => {},
+            };
+            mockWorkerRef = w;
+            queueMicrotask(() => w.onmessage?.({ data: { kind: 'mod:ready' } }));
+            return w;
+          },
+        }
+      );
+
+      await mgr.syncMods(
+        [
+          {
+            id: 'crash-pending-mod',
+            enabled: true,
+            installedAt: '2026-12-12T00:00:00Z',
+            hasScript: true,
+            grantedPermissions: ['player:read'],
+            manifest: {
+              id: 'crash-pending-mod',
+              name: 'Crash Pending Test',
+              version: '1.0.0',
+              apiVersion: '2.1',
+              author: 'MoYan',
+              categories: ['source_provider'],
+              permissions: ['player:read'],
+              entry: 'index.js',
+            },
+          },
+        ],
+        false
+      );
+
+      const p1 = mgr.searchSourceProvider('crash-pending-mod', 'alpha').catch((e: Error) => e.message);
+      const p2 = mgr.searchSourceProvider('crash-pending-mod', 'beta').catch((e: Error) => e.message);
+      // Trigger fatal Worker crash while 2 RPCs are pending — previously caused infinite recursion!
+      mockWorkerRef!.onmessage?.({ data: { kind: 'mod:fatal', error: 'simulated fatal boom' } });
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1).toContain('simulated fatal boom');
+      expect(r2).toContain('simulated fatal boom');
+      expect(mgr.getSnapshot().statuses['crash-pending-mod']?.state).toBe('error');
+      mgr.terminateAll();
+
+      // 5. Static regression guards for Android Kotlin, FFmpeg decoder, AudioCraftEngine, LibraryPage, ScenePanel, PlayerBar & AndroidBridge
+      const updaterKt = fs.readFileSync(
+        path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/updater/AuruneUpdaterPlugin.kt'),
+        'utf8'
+      );
+      expect(updaterKt).toContain('SafeNetworkGuard.PUBLIC_ONLY_DNS');
+      expect(updaterKt).toContain('MAX_DOWNLOAD_BYTES');
+
+      const sysKt = fs.readFileSync(
+        path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/system/AuruneSystemPlugin.kt'),
+        'utf8'
+      );
+      expect(sysKt).toContain('val allowedMimes = setOf("image/png", "image/jpeg", "image/webp", "video/mp4", "video/webm")');
+      expect(sysKt).toContain('b64.length > 64 * 1024 * 1024');
+
+      const localStreamKt = fs.readFileSync(
+        path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/library/LocalMediaStreamServer.kt'),
+        'utf8'
+      );
+      expect(localStreamKt).toContain('runCatching { afd?.close() }');
+
+      const decoderSrc = fs.readFileSync(path.resolve('packages/audio-analysis/src/decoder.ts'), 'utf8');
+      expect(decoderSrc).toContain("stdio: ['ignore', 'pipe', 'ignore']");
+      expect(decoderSrc).toContain('fs.renameSync(tmpOut, outputPath)');
+
+      const audioSrc = fs.readFileSync(path.resolve('apps/renderer/src/audio/AudioCraftEngine.ts'), 'utf8');
+      expect(audioSrc).toContain('Finaliz');
+
+      const libPageSrc = fs.readFileSync(path.resolve('apps/renderer/src/pages/LibraryPage.tsx'), 'utf8');
+      expect(libPageSrc).toContain('const playlistsHydrated = ready || playlists.length > 0;');
+
+      const scenePanelSrc = fs.readFileSync(path.resolve('apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+      expect(scenePanelSrc).toContain('if (!open || !sleepTimer.active) return;');
+
+      const androidBridgeSrc = fs.readFileSync(path.resolve('packages/android-bridge/src/android-bridge.ts'), 'utf8');
+      expect(androidBridgeSrc).toContain('URL.revokeObjectURL(oldest[1])');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });

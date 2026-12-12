@@ -243,7 +243,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(bridge).toBeInstanceOf(AndroidBridge);
 
     const boot = await bridge.getBootstrap();
-    expect(boot.appVersion).toBe('Beta v2.3.2');
+    expect(boot.appVersion).toBe('Beta v2.3.4');
     expect(boot.platform).toBe('android');
     expect(boot.capabilities.runtime).toBe('android');
     expect(boot.capabilities.isAndroid).toBe(true);
@@ -647,7 +647,8 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
 
     const libPage = fs.readFileSync(path.resolve('apps/renderer/src/pages/LibraryPage.tsx'), 'utf8');
     expect(libPage).toContain('if (isCompactViewport) {');
-    expect(libPage).toContain('void playTrackFromList(orderedIds, t.trackId, origin, true)');
+    expect(libPage).toContain('playEntryTrack(entry);');
+    expect(libPage).toContain('void playTrackFromList(playListIds, targetId, origin, false);');
   });
 
   it('WebDatabase transparently recovers when Android WebView closes an IDBDatabase connection', async () => {

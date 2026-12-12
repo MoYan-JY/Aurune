@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import type { LyricTokenDirection } from './lyricTokenEngine';
+import { getCustomFontRevision } from '../../utils/customFontLoader';
 
 /** Minimal Canvas2D-compatible surface interface (supports browser HTMLCanvasElement & headless mocks). */
 export interface AtlasCanvasLike {
@@ -117,6 +118,7 @@ export class GlyphAtlasPool {
   private misses = 0;
   private evictions = 0;
   private totalBytes = 0;
+  private lastFontRev = -1;
 
   constructor(options: GlyphAtlasPoolOptions = {}) {
     this.maxEntries = Math.max(4, Math.floor(options.maxEntries ?? 64));
@@ -125,6 +127,11 @@ export class GlyphAtlasPool {
   }
 
   public acquire(spec: GlyphRenderSpec): GlyphAtlasEntry {
+    const curFontRev = getCustomFontRevision();
+    if (this.lastFontRev !== curFontRev) {
+      if (this.lastFontRev !== -1) this.clear();
+      this.lastFontRev = curFontRev;
+    }
     const rawDpr = spec.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 2);
     const dpr = Math.max(1, Math.min(2.5, Number.isFinite(rawDpr) ? rawDpr : 2));
     const padding = Math.max(2, Math.round(spec.paddingPx ?? Math.max(6, spec.fontSizePx * 0.14)));

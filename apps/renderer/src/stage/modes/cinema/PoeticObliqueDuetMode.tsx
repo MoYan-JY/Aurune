@@ -10,10 +10,12 @@ import {
   drawCinemaWhisperPreview,
   drawLiquidSilkBackdrop,
   drawSoftLuminousText,
+  findClauseCharOffset,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
   shouldSkipCinemaFrame,
+  splitGraphemes,
   syncCanvasSize,
 } from './cinemaStageShared';
 
@@ -104,7 +106,7 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
           seed: number
         ) => {
           if (!text || globalAlpha <= 0.01) return;
-          const chars = Array.from(text);
+          const chars = splitGraphemes(text);
           const jitters = isObliqueStaggered ? computePoeticBaselineJitters(chars, seed, fontSize) : chars.map(() => 0);
 
           const step = Math.min(fontSize * (isObliqueStaggered ? 1.14 : 1.06), (w * 0.84) / Math.max(1, chars.length));
@@ -156,12 +158,24 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
         const obliqueOnTop = (lineIdx % 3) === 2;
         const seed = hashLayoutSeed(lineIdx, lyricState.activeText);
 
-        // Compute exact clause progress directly from CanonicalCharTimeline (ZERO *2.35 speedup!)
-        const c1Len = Math.max(1, Array.from(c1).length);
-        const c2Len = c2 ? Math.max(1, Array.from(c2).length) : 0;
-        const activeFloat = lyricState.activeCharFloat;
-        const c1Reveal = clamp01(activeFloat / c1Len);
-        const c2Reveal = c2Len > 0 ? clamp01((activeFloat - c1Len) / c2Len) : 0;
+        // Compute exact clause progress directly from CanonicalCharTimeline `charStates` (grapheme-exact!)
+        const charStates = lyricState.charStates;
+        const c1Chars = splitGraphemes(c1);
+        const c2Chars = c2 ? splitGraphemes(c2) : [];
+        const c1Len = Math.max(1, c1Chars.length);
+        const c2Len = c2Chars.length;
+        const c1Start = findClauseCharOffset(charStates, c1Chars, 0);
+        const c2Start = c2Len > 0 ? findClauseCharOffset(charStates, c2Chars, c1Start + c1Chars.length) : 0;
+        const avgSliceProg = (start: number, len: number): number => {
+          if (len <= 0 || charStates.length === 0) return 0;
+          let sum = 0;
+          for (let i = 0; i < len; i++) {
+            sum += charStates[start + i]?.progress01 ?? 0;
+          }
+          return clamp01(sum / len);
+        };
+        const c1Reveal = charStates.length > 0 ? avgSliceProg(c1Start, c1Len) : clamp01(lyricState.activeCharFloat / c1Len);
+        const c2Reveal = c2Len > 0 ? avgSliceProg(c2Start, c2Len) : 0;
 
         drawClause(c1, c2 ? h * 0.5 - lineGap * 0.5 : h * 0.5, obliqueOnTop, c1Reveal, 1, seed);
         if (c2) {

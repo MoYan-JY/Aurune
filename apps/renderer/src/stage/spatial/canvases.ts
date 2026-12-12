@@ -29,7 +29,8 @@ export function sampleLyricTextToParticles(
   maxCount: number,
   accentHex: string,
   lyricSize: number,
-  charIdxArr?: Float32Array
+  charIdxArr?: Float32Array,
+  fontFamilyCss?: string
 ): number {
   const clean = (text || '').trim();
   seedArr.fill(-1);
@@ -46,12 +47,14 @@ export function sampleLyricTextToParticles(
 
   // Responsive typographic sizing that scales genuinely up to cinema-large lyricSize (28..140px)
   let fontSize = Math.max(46, Math.min(168, Math.round(lyricSize * 1.48)));
+  const lyricFont =
+    fontFamilyCss || '"Segoe UI Variable Display", "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+  ctx.font = `700 ${fontSize}px ${lyricFont}`;
   while (ctx.measureText(clean).width > W - 100 && fontSize > 38) {
     fontSize -= 2;
-    ctx.font = `700 ${fontSize}px "Segoe UI Variable Display", "Microsoft YaHei UI", sans-serif`;
+    ctx.font = `700 ${fontSize}px ${lyricFont}`;
   }
 
   // Measure per-grapheme horizontal pixel boundaries so every particle records its exact `aCharIndex`

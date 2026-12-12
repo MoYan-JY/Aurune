@@ -402,7 +402,16 @@ export function handleLocalProtocolRequest(
       return new Response('Bad encoded path', { status: 400 });
     }
   } else {
-    rawPath = url.searchParams.get('path') ?? decodeURIComponent(url.pathname);
+    const rawParam = url.searchParams.get('path');
+    if (rawParam !== null) {
+      rawPath = rawParam;
+    } else {
+      try {
+        rawPath = decodeURIComponent(url.pathname);
+      } catch {
+        return new Response('Bad encoded path', { status: 400 });
+      }
+    }
   }
 
   const check = validateRequestedPath(policy, rawPath);
@@ -457,8 +466,10 @@ export function handleLocalProtocolRequest(
         'Content-Range': `bytes ${start}-${end}/${fileSize}`,
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'private, max-age=3600',
+        'X-Content-Type-Options': 'nosniff',
         'Access-Control-Allow-Origin': '*',
         'Cross-Origin-Resource-Policy': 'cross-origin',
+        ...(ext === '.svg' ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
       },
     });
   }
@@ -472,8 +483,10 @@ export function handleLocalProtocolRequest(
       'Content-Length': String(fileSize),
       'Accept-Ranges': 'bytes',
       'Cache-Control': 'private, max-age=3600',
+      'X-Content-Type-Options': 'nosniff',
       'Access-Control-Allow-Origin': '*',
       'Cross-Origin-Resource-Policy': 'cross-origin',
+      ...(ext === '.svg' ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
     },
   });
 }

@@ -12,7 +12,7 @@ const root = process.cwd();
 const outDir = path.join(root, 'dist-single');
 const tmpDir = path.join(outDir, '.tmp');
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const version = String(pkg.version || '3.3.2-beta.0').trim();
+const version = String(pkg.version || '3.3.4-beta.0').trim();
 const shortVer = version.split('-')[0];
 
 function getArg(name) {

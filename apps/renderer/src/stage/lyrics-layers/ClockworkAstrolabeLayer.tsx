@@ -6,6 +6,7 @@ import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTy
 import { hexToRgba } from '../modes/stageModeUtils';
 import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
 import { usePlayerStore } from '../../stores/usePlayerStore';
+import { getCustomFontRevision } from '../../utils/customFontLoader';
 
 function drawWireframeGear(
   ctx: CanvasRenderingContext2D,
@@ -374,7 +375,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         if (!playing && lastPaintedMs > 0) {
           const stNow = usePlayerStore.getState();
           const tSec = Math.round(p.clock.getTimeSec() * 10);
-          const sig = `${tSec}|${stNow.currentTrack?.trackId ?? ''}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${p.themeAccent}|${p.fontScale}|${canvasRef.current?.clientWidth}x${canvasRef.current?.clientHeight}`;
+          const sig = `${tSec}|${stNow.currentTrack?.trackId ?? ''}|${stNow.lyrics?.lines.length ?? 0}|${stNow.activeLyricIndex}|${p.themeAccent}|${p.fontScale}|${stNow.settings.visual.lyricFontFamily ?? 'system_sans'}|${getCustomFontRevision()}|${canvasRef.current?.clientWidth}x${canvasRef.current?.clientHeight}`;
           if (sig === lastPausedSig) {
             lastTs = nowMs;
             return;

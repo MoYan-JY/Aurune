@@ -361,7 +361,6 @@ export const UkiyoeScreenLayer: React.FC<LyricLayerProps> = (props) => {
           scrollCtx.textAlign = 'center';
           scrollCtx.textBaseline = 'middle';
 
-          let globalCharCursor = 0;
           columns.forEach((colItems, colFromRight) => {
             const colX = cw - (colFromRight + 0.5) * (cw / colCount) + incomingDriftX;
             const hasHero = colItems.some((s) => s.token.tier === 'hero');
@@ -379,12 +378,14 @@ export const UkiyoeScreenLayer: React.FC<LyricLayerProps> = (props) => {
               scrollCtx.font = `700 ${tokFontPx}px ${sampled.fontCss}`;
 
               let lastCharY = cursorY;
-              chars.forEach((chStr) => {
+              chars.forEach((chStr, charInTokIdx) => {
                 const cy = cursorY;
                 lastCharY = cy;
-                // Smooth continuous vocal-onset ink-brush progression (zero harsh binary jump!)
-                const cIdx = globalCharCursor++;
-                const smoothCharFill = Math.max(0, Math.min(1, sampled.activeCharFloat - cIdx));
+                // Exact per-character vocal-onset ink-brush progression from evaluateTokenStates
+                const smoothCharFill =
+                  st.charProgresses && charInTokIdx < st.charProgresses.length
+                    ? st.charProgresses[charInTokIdx]
+                    : st.progress;
                 const charAlpha = (0.16 + 0.82 * smoothCharFill) * incomingAlphaMul;
                 const inkDropY = reducedMotion ? 0 : (1 - smoothCharFill) * -6;
 
@@ -431,7 +432,7 @@ export const UkiyoeScreenLayer: React.FC<LyricLayerProps> = (props) => {
           // Previous line faded into ancient ink shadow on far-left panel
           if (sampled.prevText) {
             scrollCtx.save();
-            scrollCtx.font = '500 26px "Noto Serif SC", serif';
+            scrollCtx.font = `500 26px ${sampled.fontCss}`;
             scrollCtx.fillStyle = p.transparentBg ? 'rgba(240, 224, 190, 0.24)' : 'rgba(32, 24, 18, 0.24)';
             scrollCtx.fillText(sampled.prevText.slice(0, 18), cw * 0.14, ch * 0.88);
             scrollCtx.restore();

@@ -856,10 +856,10 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
     expect(makeQuickSearchKey('hello', [])).toBe('');
   });
 
-  it('A11–A15: real compiled Aurune-Lite-Beta-v3.3.2.exe verifies Ed25519, blocks downgrade/tamper, keeps fixed Origin & public/lite synced', async () => {
+  it('A11–A15: real compiled Aurune-Lite-Beta-v3.3.4.exe verifies Ed25519, blocks downgrade/tamper, keeps fixed Origin & public/lite synced', async () => {
     const publicLiteDir = path.join(REPO_ROOT, 'apps', 'renderer', 'public', 'lite');
-    const releaseLiteExe = path.join(REPO_ROOT, 'release', 'Aurune-Lite-Beta-v3.3.2.exe');
-    const publicLiteExe = path.join(publicLiteDir, 'Aurune-Lite-Beta-v3.3.2.exe');
+    const releaseLiteExe = path.join(REPO_ROOT, 'release', 'Aurune-Lite-Beta-v3.3.4.exe');
+    const publicLiteExe = path.join(publicLiteDir, 'Aurune-Lite-Beta-v3.3.4.exe');
     const exePath = fs.existsSync(releaseLiteExe) ? releaseLiteExe : publicLiteExe;
     expect(fs.existsSync(exePath)).toBe(true);
 
@@ -964,7 +964,7 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
         channel: 'stable',
         version: '3.4.0-beta.0',
         releaseSeq: 202901010001,
-        minShellVersion: '3.3.2-beta.0',
+        minShellVersion: '3.3.4-beta.0',
         size: htmlPayloadV34.length,
         sha256: htmlShaV34,
         url: `http://127.0.0.1:${srvPort}/aurune.html`,
@@ -985,7 +985,7 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
         channel: 'stable',
         version: '3.3.5-beta.0',
         releaseSeq: 202901010002,
-        minShellVersion: '3.3.2-beta.0',
+        minShellVersion: '3.3.4-beta.0',
         size: htmlPayloadV34.length,
         sha256: htmlShaV34,
         url: `http://127.0.0.1:${srvPort}/aurune.html`,
@@ -1019,7 +1019,7 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
         channel: 'stable',
         version: '3.6.0-beta.0',
         releaseSeq: 202901010004,
-        minShellVersion: '3.3.2-beta.0',
+        minShellVersion: '3.3.4-beta.0',
         size: htmlPayloadV34.length,
         sha256: htmlShaV34,
         url: `http://127.0.0.1:${srvPort}/aurune.html`,
@@ -1042,7 +1042,7 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
       expect(smokeOut.status).toBe(0);
       expect(smokeOut.stdout).toContain('SMOKE_OK');
       expect(smokeOut.stdout).toContain('"shell":"aurune-lite"');
-      expect(smokeOut.stdout).toContain('"shellVersion":"3.3.2-beta.0"');
+      expect(smokeOut.stdout).toContain('"shellVersion":"3.3.4-beta.0"');
 
       // Occupy smokePort with unrelated TCP server -> Aurune Lite MUST return exit 3 (PORT_CONFLICT), NEVER switch to random port!
       const blockerSockets = new Set<net.Socket>();
@@ -1080,7 +1080,7 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
     );
     expect(pubManifest.schemaVersion).toBe(2);
     expect(pubManifest.product).toBe('aurune-lite');
-    expect(pubManifest.version).toBe('3.3.2-beta.0');
+    expect(pubManifest.version).toBe('3.3.4-beta.0');
     expect(pubManifest.size).toBe(pubHtml.length);
     expect(pubManifest.sha256).toBe(
       crypto.createHash('sha256').update(pubHtml).digest('hex').toUpperCase()
@@ -1293,10 +1293,10 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
       await new Promise<void>((r) => extSrv.close(() => r()));
     }
 
-    // 5. A11–A14 FORWARD vs REVERSE on real compiled Aurune-Lite-Beta-v3.3.2.exe (Windows-only PE binary execution)
+    // 5. A11–A14 FORWARD vs REVERSE on real compiled Aurune-Lite-Beta-v3.3.4.exe (Windows-only PE binary execution)
     if (process.platform === 'win32') {
-      const releaseLiteExe = path.join(REPO_ROOT, 'release', 'Aurune-Lite-Beta-v3.3.2.exe');
-      const publicLiteExe = path.join(REPO_ROOT, 'apps', 'renderer', 'public', 'lite', 'Aurune-Lite-Beta-v3.3.2.exe');
+      const releaseLiteExe = path.join(REPO_ROOT, 'release', 'Aurune-Lite-Beta-v3.3.4.exe');
+      const publicLiteExe = path.join(REPO_ROOT, 'apps', 'renderer', 'public', 'lite', 'Aurune-Lite-Beta-v3.3.4.exe');
       const exePath = fs.existsSync(releaseLiteExe) ? releaseLiteExe : publicLiteExe;
       const execLiteAsync = (args: string[]): Promise<{ status: number; stdout: string; stderr: string }> =>
       new Promise((resolve) => {
@@ -1315,7 +1315,7 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
     const fakeExistingLite = http.createServer((req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json', Connection: 'close' });
       if (req.url === '/api/lite/status') {
-        res.end(JSON.stringify({ ok: true, shell: 'aurune-lite', version: '3.3.2-beta.0' }));
+        res.end(JSON.stringify({ ok: true, shell: 'aurune-lite', version: '3.3.4-beta.0' }));
       } else {
         res.end('ok');
       }
@@ -1370,7 +1370,7 @@ describe('M31 Engineering Hardening Audit (A01–A22)', () => {
         channel: 'stable',
         version: '3.5.0-beta.0',
         releaseSeq: 202902020001,
-        minShellVersion: '3.3.2-beta.0',
+        minShellVersion: '3.3.4-beta.0',
         size: goodBody.length,
         sha256: goodSha,
         url: `http://127.0.0.1:${tPort}/aurune.html`,

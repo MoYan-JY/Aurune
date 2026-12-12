@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Command, Download, FolderCheck, Home, Library, Loader2, Maximize2, Minimize2, Minus, Orbit, RefreshCw, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
+import { AlertTriangle, Command, Download, FolderCheck, Home, Library, Loader2, Maximize2, Minimize2, Minus, Orbit, RefreshCw, SkipForward, SlidersHorizontal, Sparkles, Square, User, X } from 'lucide-react';
 import { getBackgroundLayerMeta, getLyricLayerMeta, resolveLyricFontCss, resolveStageModeMeta } from '@meloharbor/shared';
 import { bumpCustomFontRevision, syncCustomFontsToDocument } from './utils/customFontLoader';
 import {
@@ -17,6 +17,7 @@ import { LibraryPage } from './pages/LibraryPage';
 import { StagePage } from './pages/StagePage';
 import { PlayerBar } from './components/PlayerBar';
 import { HeaderQuickSearch } from './components/HeaderQuickSearch';
+import { SectionErrorBoundary } from './components/AppErrorBoundary';
 import { ScenePanel } from './components/ScenePanel';
 import { MeCenterDrawer } from './components/MeCenterDrawer';
 import { QueueDrawer } from './components/QueueDrawer';
@@ -86,6 +87,73 @@ function hexToRgbTuple(hex: string): [number, number, number] {
   if (Number.isNaN(n)) return [230, 195, 122];
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
+
+const UnplayableAutoSkipPill: React.FC = () => {
+  const pendingAutoSkip = usePlayerStore((s) => s.pendingAutoSkip);
+  const cancelAutoSkip = usePlayerStore((s) => s.cancelAutoSkip);
+  const skipNowFromAutoSkip = usePlayerStore((s) => s.skipNowFromAutoSkip);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!pendingAutoSkip) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, [pendingAutoSkip]);
+
+  if (!pendingAutoSkip) return null;
+  const remainingSec = Math.max(1, Math.ceil((pendingAutoSkip.expiresAtMs - nowMs) / 1000));
+
+  return (
+    <div
+      data-testid="auto-skip-countdown-pill"
+      className="mh-liquid-surface"
+      style={{
+        pointerEvents: 'auto',
+        display: 'flex',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+        justifyContent: 'center',
+        gap: 10,
+        padding: '9px 14px',
+        borderRadius: 16,
+        border: '1px solid rgba(241, 165, 118, 0.52)',
+        background: 'linear-gradient(155deg, rgba(46, 28, 18, 0.90), rgba(14, 11, 10, 0.92))',
+        boxShadow: '0 16px 38px rgba(0, 0, 0, 0.52)',
+        color: '#fffdf8',
+        fontSize: 12.5,
+        maxWidth: 'min(580px, 92vw)',
+      }}
+    >
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+        <AlertTriangle size={15} color="#f5be95" style={{ flexShrink: 0 }} />
+        <span style={{ lineHeight: 1.4 }}>
+          {pendingAutoSkip.reason} · <strong style={{ color: '#f5be95' }}>{remainingSec}s</strong> 后无操作将自动跳过《{pendingAutoSkip.title}》
+        </span>
+      </div>
+      <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+        <button
+          type="button"
+          data-testid="auto-skip-now-btn"
+          className="mh-btn mh-btn-gold"
+          style={{ fontSize: 11.5, padding: '4px 10px', borderRadius: 999 }}
+          onClick={() => void skipNowFromAutoSkip()}
+        >
+          <SkipForward size={12} /> 立即下一首
+        </button>
+        <button
+          type="button"
+          data-testid="auto-skip-cancel-btn"
+          className="mh-btn mh-btn-ghost"
+          style={{ fontSize: 11.5, padding: '4px 10px', borderRadius: 999 }}
+          onClick={() => cancelAutoSkip()}
+        >
+          取消跳过
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export const App: React.FC = () => {
   const bootstrap = usePlayerStore((s) => s.bootstrap);
@@ -214,14 +282,16 @@ export const App: React.FC = () => {
   }, [playingForMods, modCurrentTrack?.trackId]);
 
   // Conditional ~15Hz audio:telemetry broadcast — zero overhead unless a running stage.canvas Mod exists
-  const hasStageCanvasMod =
+  const hasRunningStageCanvasMod =
     !modSnapshot.safeMode &&
-    ((modSnapshot.slots['stage.canvas']?.length ?? 0) > 0 ||
-      meloMods.some(
-        (m) => m.enabled && m.manifest.slots?.some((s) => s.slot === 'stage.canvas')
-      ));
+    meloMods.some(
+      (m) =>
+        m.enabled &&
+        m.manifest.slots?.some((s) => s.slot === 'stage.canvas') &&
+        modSnapshot.statuses[m.id]?.state === 'running'
+    );
   useEffect(() => {
-    if (!playingForMods || !hasStageCanvasMod) return;
+    if (!playingForMods || !hasRunningStageCanvasMod) return;
     const runtime = getModRuntime();
     if (!runtime.hasActiveStageCanvasMod()) return;
     const timer = window.setInterval(() => {
@@ -247,7 +317,7 @@ export const App: React.FC = () => {
     return () => {
       window.clearInterval(timer);
     };
-  }, [playingForMods, hasStageCanvasMod]);
+  }, [playingForMods, hasRunningStageCanvasMod]);
   const [pwaInstallable, setPwaInstallable] = useState(() => canInstallPwa());
   const [pwaUpdateReady, setPwaUpdateReady] = useState(() => hasPwaUpdateReady());
 
@@ -515,6 +585,7 @@ export const App: React.FC = () => {
       __auruneCloseQuickSearch?: () => boolean;
       __auruneCloseWeatherPopover?: () => boolean;
       __auruneCloseStagePopovers?: () => boolean;
+      __auruneCloseHomeOverlay?: () => boolean;
       __auruneCloseLibraryOverlay?: () => boolean;
       __auruneCloseAvatarCrop?: () => boolean;
       __auruneCloseStageDock?: () => boolean;
@@ -540,21 +611,21 @@ export const App: React.FC = () => {
       if (win.__auruneClosePlayerBarPopover?.()) return true;
       if (st.pendingModInspect) { st.setPendingModInspect(null); return true; }
       if (modNavModalOpenRef.current) { setModNavModalOpen(false); return true; }
+      if (st.acousticLabOpen) { st.setAcousticLabOpen(false); return true; }
       if (st.vipTrialPrompt?.open) { st.closeVipTrialPrompt(); return true; }
+      if (st.immersivePopoverOpen) { st.setImmersivePopoverOpen(false); return true; }
       if (st.commandBarOpen) { st.setCommandBarOpen(false); return true; }
-      if (st.lyricPosterOpen) { st.setLyricPosterOpen(false); return true; }
+      if (st.scenePanelOpen) { st.setScenePanelOpen(false); return true; }
       if (st.stageWorkbenchOpen) { st.setStageWorkbenchOpen(false); return true; }
-      if (st.songNotesModalOpen) { st.closeSongNotesModal(); return true; }
       if (st.wrappedModalOpen) { st.setWrappedModalOpen(false); return true; }
       if (st.batchEnrichModalOpen) { st.setBatchEnrichModalOpen(false); return true; }
-      // Respect visual z-index stack: AcousticLab(98) > ScenePanel(95) > Drawers/Popovers(90) > StageDock/Dir(72) > MePanel(66)
-      if (st.acousticLabOpen) { st.setAcousticLabOpen(false); return true; }
-      if (st.scenePanelOpen) { st.setScenePanelOpen(false); return true; }
+      if (st.songNotesModalOpen) { st.closeSongNotesModal(); return true; }
+      if (win.__auruneCloseHomeOverlay?.()) return true;
+      if (st.lyricPosterOpen) { st.setLyricPosterOpen(false); return true; }
       if (st.queueOpen) { st.setQueueOpen(false); return true; }
       if (st.aiDrawerOpen) { st.setAiDrawerOpen(false); return true; }
       if (st.stemPopoverOpen) { st.setStemPopoverOpen(false); return true; }
       if (st.soundscapePopoverOpen) { st.setSoundscapePopoverOpen(false); return true; }
-      if (st.immersivePopoverOpen) { st.setImmersivePopoverOpen(false); return true; }
       if (win.__auruneCloseStageDock?.()) return true;
       if (st.stageDirectoryOpen) { st.setStageDirectoryOpen(false); return true; }
       if (st.mePanelOpen) { st.setMePanelOpen(false); return true; }
@@ -726,8 +797,10 @@ export const App: React.FC = () => {
             ? 'AuruneRounded'
             : '';
       if (wantsBundled) {
-        void document.fonts
-          .load(`600 32px "${wantsBundled}"`)
+        void Promise.all([
+          document.fonts.load(`400 32px "${wantsBundled}"`),
+          document.fonts.load(`600 32px "${wantsBundled}"`),
+        ])
           .then(() => {
             bumpCustomFontRevision();
           })
@@ -1010,22 +1083,25 @@ export const App: React.FC = () => {
         }
         if (e.key.toLowerCase() === 'w') {
           e.preventDefault();
+          const closeHomeOverlay = (window as unknown as { __auruneCloseHomeOverlay?: () => boolean })
+            .__auruneCloseHomeOverlay;
           if (pendingModInspect) setPendingModInspect(null);
           else if (modNavModalOpen) setModNavModalOpen(false);
-          else if (commandBarOpen) setCommandBarOpen(false);
           else if (acousticLabOpen) setAcousticLabOpen(false);
           else if (vipTrialPromptOpen) closeVipTrialPrompt();
           else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
-          else if (songNotesModalOpen) closeSongNotesModal();
+          else if (immersivePopoverOpen) usePlayerStore.getState().setImmersivePopoverOpen(false);
+          else if (commandBarOpen) setCommandBarOpen(false);
+          else if (scenePanelOpen) setScenePanelOpen(false);
+          else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
           else if (wrappedModalOpen) setWrappedModalOpen(false);
           else if (batchEnrichModalOpen) setBatchEnrichModalOpen(false);
+          else if (songNotesModalOpen) closeSongNotesModal();
+          else if (closeHomeOverlay?.()) { /* closed home daily recommendations modal (zIndex 91) */ }
+          else if (lyricPosterOpen) setLyricPosterOpen(false);
           else if (stemPopoverOpen) setStemPopoverOpen(false);
           else if (soundscapePopoverOpen) setSoundscapePopoverOpen(false);
-          else if (immersivePopoverOpen) usePlayerStore.getState().setImmersivePopoverOpen(false);
-          else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
-          else if (lyricPosterOpen) setLyricPosterOpen(false);
           else if (mePanelOpen) setMePanelOpen(false);
-          else if (scenePanelOpen) setScenePanelOpen(false);
           else if (queueOpen) setQueueOpen(false);
           else if (stageDirectoryOpen) setStageDirectoryOpen(false);
           else if (aiDrawerOpen) setAiDrawerOpen(false);
@@ -1074,22 +1150,25 @@ export const App: React.FC = () => {
           return;
         }
         e.preventDefault();
+        const closeHomeOverlay = (window as unknown as { __auruneCloseHomeOverlay?: () => boolean })
+          .__auruneCloseHomeOverlay;
         if (pendingModInspect) setPendingModInspect(null);
         else if (modNavModalOpen) setModNavModalOpen(false);
-        else if (commandBarOpen) setCommandBarOpen(false);
         else if (acousticLabOpen) setAcousticLabOpen(false);
         else if (vipTrialPromptOpen) closeVipTrialPrompt();
         else if (updateModalOpen && !updaterState?.availableRelease?.forceUpdate) setUpdateModalOpen(false);
-        else if (songNotesModalOpen) closeSongNotesModal();
+        else if (immersivePopoverOpen) usePlayerStore.getState().setImmersivePopoverOpen(false);
+        else if (commandBarOpen) setCommandBarOpen(false);
+        else if (scenePanelOpen) setScenePanelOpen(false);
+        else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
         else if (wrappedModalOpen) setWrappedModalOpen(false);
         else if (batchEnrichModalOpen) setBatchEnrichModalOpen(false);
+        else if (songNotesModalOpen) closeSongNotesModal();
+        else if (closeHomeOverlay?.()) { /* closed home daily recommendations modal (zIndex 91) */ }
+        else if (lyricPosterOpen) setLyricPosterOpen(false);
         else if (stemPopoverOpen) setStemPopoverOpen(false);
         else if (soundscapePopoverOpen) setSoundscapePopoverOpen(false);
-        else if (immersivePopoverOpen) usePlayerStore.getState().setImmersivePopoverOpen(false);
-        else if (stageWorkbenchOpen) setStageWorkbenchOpen(false);
-        else if (lyricPosterOpen) setLyricPosterOpen(false);
         else if (mePanelOpen) setMePanelOpen(false);
-        else if (scenePanelOpen) setScenePanelOpen(false);
         else if (queueOpen) setQueueOpen(false);
         else if (stageDirectoryOpen) setStageDirectoryOpen(false);
         else if (aiDrawerOpen) setAiDrawerOpen(false);
@@ -1121,7 +1200,8 @@ export const App: React.FC = () => {
         soundscapePopoverOpen ||
         immersivePopoverOpen ||
         vipTrialPromptOpen ||
-        updateModalOpen;
+        updateModalOpen ||
+        Boolean(typeof document !== 'undefined' && document.querySelector('[data-testid="home-daily-modal"]'));
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey) {
         // Quick search shortcut '/' (ideal on Android keyboards where Ctrl+K may be intercepted by OEM shortcuts)
@@ -1284,7 +1364,25 @@ export const App: React.FC = () => {
       onDrop={handleDrop}
     >
       {/* Persistent Shared 3D Spatial Particle Universe (NEVER unmounts!) */}
-      <StageBackdrop chromeVisible={effectiveChromeVisible} />
+      <SectionErrorBoundary
+        label="舞台背景"
+        resetKey={`${stageArchitecture}:${startidePreset}:${backgroundLayerId}:${lyricLayerId}`}
+        silentFallback={
+          <div
+            data-testid="stage-backdrop-error-fallback"
+            style={{
+              position: 'fixed',
+              inset: 0,
+              zIndex: 0,
+              pointerEvents: 'none',
+              background:
+                'radial-gradient(ellipse 75% 65% at 50% 42%, rgba(230, 195, 122, 0.14) 0%, #0b0d14 58%, #040508 100%)',
+            }}
+          />
+        }
+      >
+        <StageBackdrop chromeVisible={effectiveChromeVisible} />
+      </SectionErrorBoundary>
 
       {/* Dark Velvet Contrast Scrim on Home/Library when a Light Paper stage layer is active,
           so white-gold Home & Library typography ALWAYS maintains >= 10:1 legibility! */}
@@ -1457,7 +1555,9 @@ export const App: React.FC = () => {
               </button>
             </div>
 
-            <HeaderQuickSearch />
+            <SectionErrorBoundary label="快捷搜索" compact>
+              <HeaderQuickSearch />
+            </SectionErrorBoundary>
           </div>
 
           <div className="app-no-drag mh-header-right" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1669,9 +1769,11 @@ export const App: React.FC = () => {
             transition: 'opacity 160ms ease',
           }}
         >
-          {page === 'home' && <HomePage />}
-          {page === 'library' && <LibraryPage />}
-          {page === 'stage' && <StagePage chromeVisible={effectiveChromeVisible} />}
+          <SectionErrorBoundary label={page === 'library' ? '曲库' : page === 'stage' ? '3D 舞台' : '主页'} resetKey={page}>
+            {page === 'home' && <HomePage />}
+            {page === 'library' && <LibraryPage />}
+            {page === 'stage' && <StagePage chromeVisible={effectiveChromeVisible} />}
+          </SectionErrorBoundary>
         </main>
 
         {/* Bottom Spatial Glass Playback Bar (auto-hidden in Windows Dynamic Wallpaper or Cinema Dock / Minimal Pill Stage) */}
@@ -1688,7 +1790,9 @@ export const App: React.FC = () => {
             pointerEvents: hideBottomPlayerBar ? 'none' : 'auto',
           }}
         >
-          <PlayerBar chromeVisible={effectiveChromeVisible} />
+          <SectionErrorBoundary label="播放栏" compact>
+            <PlayerBar chromeVisible={effectiveChromeVisible} />
+          </SectionErrorBoundary>
         </footer>
       </div>
 
@@ -1753,22 +1857,24 @@ export const App: React.FC = () => {
       })()}
 
       {/* Drawers, Command Bar, Poster Modal & Diagnostics HUD */}
-      <ScenePanel />
-      <MeCenterDrawer />
-      <QueueDrawer />
-      <AiCopilotDrawer />
-      <CommandBar />
-      <LyricPosterModal />
-      <StageWorkbenchModal />
-      <StemMixerPopover />
-      <SoundscapePopover />
-      <ImmersiveAudioPopover />
-      <SongNotesModal />
-      <HarborWrappedModal />
-      <BatchEnrichModal />
-      <UpdateModal />
-      <VipTrialAlternativeModal />
-      <PerformanceHud />
+      <SectionErrorBoundary label="浮层面板" compact>
+        <ScenePanel />
+        <MeCenterDrawer />
+        <QueueDrawer />
+        <AiCopilotDrawer />
+        <CommandBar />
+        <LyricPosterModal />
+        <StageWorkbenchModal />
+        <StemMixerPopover />
+        <SoundscapePopover />
+        <ImmersiveAudioPopover />
+        <SongNotesModal />
+        <HarborWrappedModal />
+        <BatchEnrichModal />
+        <UpdateModal />
+        <VipTrialAlternativeModal />
+        <PerformanceHud />
+      </SectionErrorBoundary>
 
       {/* Gentle macOS /Volumes/ or /AppTranslocation/ drag-to-Applications guidance banner */}
       {!wallpaperActive && installLocationNotice && (
@@ -2075,7 +2181,7 @@ export const App: React.FC = () => {
         );
       })()}
 
-      {/* Toast Notifications (Transparent Black-Gold Glass) */}
+      {/* Toast Notifications & 6s Unplayable Auto-Skip Countdown Pill (Transparent Black-Gold Glass) */}
       <div
         style={{
           position: 'fixed',
@@ -2090,6 +2196,7 @@ export const App: React.FC = () => {
           pointerEvents: 'none',
         }}
       >
+        {!wallpaperActive && !vipTrialPromptOpen && <UnplayableAutoSkipPill />}
         {toasts.map((t) => (
           <div
             key={t.id}
