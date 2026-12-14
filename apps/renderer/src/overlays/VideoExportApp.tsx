@@ -150,7 +150,7 @@ export const VideoExportApp: React.FC = () => {
 
   const activeLine = useMemo(() => {
     if (!cfg) return null;
-    const effectiveMs = exportClockMs - (cfg.track.offsetMs ?? 0);
+    const effectiveMs = exportClockMs + (cfg.track.offsetMs ?? 0);
     let found: VideoExportInitConfig['track']['lines'][number] | null = null;
     for (const line of cfg.track.lines) {
       if (line.startMs <= effectiveMs) found = line;

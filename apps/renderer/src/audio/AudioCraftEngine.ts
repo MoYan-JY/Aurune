@@ -138,6 +138,15 @@ export class AudioCraftEngine {
   private mainWasPlayingBeforePreview = false;
   private mainPositionBeforePreview = 0;
 
+  // True-Sync v2.2 Same-Chain 120 BPM Audio-Visual Calibration Metronome (<audio> -> MediaElementAudioSourceNode -> Main DSP Chain!)
+  private calibratorAudio: HTMLAudioElement | null = null;
+  private calibratorSource: MediaElementAudioSourceNode | null = null;
+  private calibratorGain: GainNode | null = null;
+  private calibratorBlobUrl: string | null = null;
+  private calibratorActive = false;
+  private calibratorSeq = 0;
+  private mainWasPlayingBeforeCalibrator = false;
+
   // A-B Loop
   private loopA: number | null = null;
   private loopB: number | null = null;
@@ -614,11 +623,14 @@ export class AudioCraftEngine {
       measuredOutLat > 0
         ? measuredOutLat
         : Math.max(0.014, Math.min(0.075, this.configuredLatencyHintSec) - baseLat);
+    // True-Sync v2.2: Include Chromium's `<audio> -> MediaElementAudioSourceNode` FIFO transfer latency
+    // (~24ms desktop / ~32ms Android WebView) without ever double-counting `baseLat`!
+    const mediaElementPipelineSec = this.decks ? (this.isAndroidRuntime ? 0.032 : 0.024) : 0;
     const total = computeAcousticOutputLatencySec({
       baseLatencySec: baseLat,
       outputLatencySec: fallbackOutLat,
       configuredLatencyHintSec: fallbackOutLat,
-      dspChainLatencySec: this.getDspChainLatencySec(),
+      dspChainLatencySec: this.getDspChainLatencySec() + mediaElementPipelineSec,
       deviceUserTrimMs: this.getActiveDeviceLatencyTrimMs(),
       displayLeadSec: 0.01,
     });
@@ -693,6 +705,9 @@ export class AudioCraftEngine {
     rethrowOnPlayError?: boolean;
   }): Promise<number> {
     this.ensureContext();
+    if (this.calibratorActive) {
+      this.stopCalibrationMetronome(false);
+    }
     if (this.previewActive) {
       this.stopPreview(false);
     }
@@ -1269,6 +1284,7 @@ export class AudioCraftEngine {
 
   public async play(): Promise<boolean> {
     this.ensureContext();
+    if (this.calibratorActive) this.stopCalibrationMetronome(false);
     if (this.previewActive) this.stopPreview(false);
     const ctx = this.ctx!;
     if (ctx.state === 'suspended') {
@@ -2149,6 +2165,11 @@ export class AudioCraftEngine {
         cur >= this.loopB
       ) {
         deck.audio.currentTime = this.loopA;
+        const activeRate = Number.isFinite(deck.audio.playbackRate) && deck.audio.playbackRate > 0 ? deck.audio.playbackRate : 1;
+        playbackClock.update(this.loopA, dur, isPlayingNow, true, {
+          playbackRate: activeRate,
+          outputLatencySec: this.computeOutputLatencySec(),
+        });
       }
 
       // Gapless / Four-State AutoMix 2.0 / Crossfade lookahead scheduler
@@ -2195,7 +2216,212 @@ export class AudioCraftEngine {
     this.rafClock = requestAnimationFrame(tick);
   }
 
+  /**
+   * True-Sync v2.2 Same-Chain 120 BPM Calibration Metronome:
+   * Synthesizes a 4-second (8 beats, 500ms period) 16-bit PCM WAV in memory and plays it looped
+   * through the EXACT same `<audio> -> MediaElementAudioSourceNode -> EQ/DSP -> MasterGain -> Limiter -> setSinkId`
+   * signal path as real music so Bluetooth / HDMI / DAC / DSP latency is measured with zero path mismatch!
+   */
+  public async startCalibrationMetronome(): Promise<{
+    ok: boolean;
+    beatPeriodMs: number;
+    startAudioCtxTimeSec: number;
+    getPhaseMs: () => number;
+  }> {
+    this.stopCalibrationMetronome(false);
+    const mySeq = ++this.calibratorSeq;
+    this.ensureContext();
+    const ctx = this.ctx!;
+    if (ctx.state === 'suspended') {
+      await ctx.resume().catch(() => {});
+    }
+    if (mySeq !== this.calibratorSeq) {
+      return { ok: false, beatPeriodMs: 500, startAudioCtxTimeSec: ctx.currentTime, getPhaseMs: () => 0 };
+    }
+
+    const activeDeck = this.getActiveDeck();
+    this.mainWasPlayingBeforeCalibrator = Boolean(activeDeck && !activeDeck.audio.paused && !activeDeck.audio.ended);
+    if (this.mainWasPlayingBeforeCalibrator) {
+      this.pause(true);
+    }
+
+    // Build an exact 4.0s 120 BPM (500ms period) 48kHz mono 16-bit PCM WAV buffer with sharp woodblock clicks
+    const sr = 48000;
+    const beatPeriodMs = 500;
+    const numBeats = 8;
+    const totalSamples = Math.round((sr * beatPeriodMs * numBeats) / 1000);
+    const dataBytes = totalSamples * 2;
+    const wavBuf = new ArrayBuffer(44 + dataBytes);
+    const view = new DataView(wavBuf);
+    const writeStr = (off: number, s: string) => {
+      for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+    };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataBytes, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); // PCM
+    view.setUint16(22, 1, true); // Mono
+    view.setUint32(24, sr, true);
+    view.setUint32(28, sr * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataBytes, true);
+
+    const clickLenSamples = Math.round(sr * 0.036);
+    for (let b = 0; b < numBeats; b++) {
+      const startSample = Math.round((b * beatPeriodMs * sr) / 1000);
+      const isDownbeat = b % 4 === 0;
+      const f0 = isDownbeat ? 1180 : 880;
+      const f1 = isDownbeat ? 620 : 460;
+      const amp = isDownbeat ? 0.68 : 0.54;
+      for (let k = 0; k < clickLenSamples && startSample + k < totalSamples; k++) {
+        const t = k / sr;
+        const attack = Math.min(1, k / (sr * 0.0012));
+        const decay = Math.exp(-t / 0.0095);
+        const freq = f0 + (f1 - f0) * Math.min(1, t / 0.02);
+        const sample = (Math.sin(2 * Math.PI * freq * t) * 0.72 + Math.sin(2 * Math.PI * freq * 2.02 * t) * 0.28) * attack * decay * amp;
+        const clamped = Math.max(-1, Math.min(1, sample));
+        view.setInt16(44 + (startSample + k) * 2, Math.round(clamped * 32767), true);
+      }
+    }
+
+    const blob = new Blob([wavBuf], { type: 'audio/wav' });
+    const blobUrl = URL.createObjectURL(blob);
+    this.calibratorBlobUrl = blobUrl;
+
+    if (!this.calibratorAudio) {
+      const audio = new Audio();
+      audio.loop = true;
+      audio.preload = 'auto';
+      const source = ctx.createMediaElementSource(audio);
+      const gain = ctx.createGain();
+      gain.gain.value = 1;
+      source.connect(gain);
+      if (this.replayGainNode) {
+        gain.connect(this.replayGainNode);
+      } else {
+        gain.connect(ctx.destination);
+      }
+      this.calibratorAudio = audio;
+      this.calibratorSource = source;
+      this.calibratorGain = gain;
+    }
+
+    const calAudio = this.calibratorAudio;
+    // Ensure main chain gain is open while calibration click plays
+    if (this.playPauseFadeGain) {
+      const now = ctx.currentTime;
+      this.playPauseFadeGain.gain.cancelScheduledValues(now);
+      this.playPauseFadeGain.gain.setValueAtTime(1.0, now);
+    }
+    if (this.calibratorGain) {
+      const now = ctx.currentTime;
+      this.calibratorGain.gain.cancelScheduledValues(now);
+      this.calibratorGain.gain.setValueAtTime(1.0, now);
+    }
+    calAudio.src = blobUrl;
+    calAudio.currentTime = 0;
+
+    try {
+      await calAudio.play();
+    } catch {
+      if (mySeq === this.calibratorSeq) {
+        this.stopCalibrationMetronome(true);
+      }
+      return {
+        ok: false,
+        beatPeriodMs,
+        startAudioCtxTimeSec: ctx.currentTime,
+        getPhaseMs: () => 0,
+      };
+    }
+
+    // If cancelled or disposed while `calAudio.play()` was awaiting, tear down immediately so clicks NEVER leak!
+    if (mySeq !== this.calibratorSeq) {
+      try {
+        calAudio.pause();
+        calAudio.removeAttribute('src');
+        calAudio.load();
+      } catch {
+        // ignore
+      }
+      if (this.calibratorBlobUrl === blobUrl) {
+        try {
+          URL.revokeObjectURL(blobUrl);
+        } catch {
+          // ignore
+        }
+        this.calibratorBlobUrl = null;
+      }
+      return {
+        ok: false,
+        beatPeriodMs,
+        startAudioCtxTimeSec: ctx.currentTime,
+        getPhaseMs: () => 0,
+      };
+    }
+
+    this.calibratorActive = true;
+    const startAudioCtxTimeSec = ctx.currentTime;
+    const getPhaseMs = (): number => {
+      if (!this.calibratorActive || !this.calibratorAudio) return 0;
+      const rawSec = this.calibratorAudio.currentTime || 0;
+      const earSec = rawSec - this.computeOutputLatencySec();
+      const rawPhase = (earSec * 1000) % beatPeriodMs;
+      return rawPhase < 0 ? rawPhase + beatPeriodMs : rawPhase;
+    };
+
+    return {
+      ok: true,
+      beatPeriodMs,
+      startAudioCtxTimeSec,
+      getPhaseMs,
+    };
+  }
+
+  public stopCalibrationMetronome(restoreMain = true): void {
+    this.calibratorSeq += 1;
+    const wasActive = this.calibratorActive;
+    this.calibratorActive = false;
+    if (this.calibratorAudio) {
+      try {
+        this.calibratorAudio.pause();
+        this.calibratorAudio.removeAttribute('src');
+        this.calibratorAudio.load();
+      } catch {
+        // ignore cleanup error
+      }
+    }
+    if (this.calibratorBlobUrl) {
+      try {
+        URL.revokeObjectURL(this.calibratorBlobUrl);
+      } catch {
+        // ignore
+      }
+      this.calibratorBlobUrl = null;
+    }
+    if (wasActive && restoreMain && this.mainWasPlayingBeforeCalibrator) {
+      this.mainWasPlayingBeforeCalibrator = false;
+      void this.play();
+    } else {
+      this.mainWasPlayingBeforeCalibrator = false;
+    }
+  }
+
   public dispose(): void {
+    this.stopCalibrationMetronome(false);
+    try {
+      this.calibratorSource?.disconnect();
+      this.calibratorGain?.disconnect();
+    } catch {
+      // ignore
+    }
+    this.calibratorAudio = null;
+    this.calibratorSource = null;
+    this.calibratorGain = null;
     if (this.rafClock !== null) cancelAnimationFrame(this.rafClock);
     if (this.pauseFadeTimer !== null) {
       clearTimeout(this.pauseFadeTimer);

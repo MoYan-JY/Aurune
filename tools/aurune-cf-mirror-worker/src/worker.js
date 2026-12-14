@@ -22,37 +22,65 @@ function safeDecodeSegment(raw) {
   }
 }
 
-function resolveUpstreamUrl(pathname) {
-  // Route 1: /latest/<file> -> platform-isolated <stream>-stable tag (with 404 fallback to legacy /releases/latest/download/)
+export function resolveUpstreamUrl(pathname) {
+  // Route 1: /latest/<file> -> platform-isolated <stream>-stable tag (with phased 404 fallbacks)
   const latestMatch = pathname.match(/^\/latest\/([^/]+)$/);
   if (latestMatch) {
     const file = safeDecodeSegment(latestMatch[1]);
     if (!file || !SAFE_FILE_RE.test(file) || file.includes('..')) return null;
     const platform = /^(update-manifest|manifest-android|manifest-mac|manifest-ios)\.(json|sig)$/.exec(file)?.[1];
     const stream = platform && ({'update-manifest':'win','manifest-android':'android','manifest-mac':'mac','manifest-ios':'ios'})[platform];
+    const encodedFile = encodeURIComponent(file);
     const route = stream ? 'download/' + stream + '-stable' : 'latest/download';
-    const fallbackUrl = stream
-      ? `https://github.com/${ALLOWED_REPO}/releases/latest/download/${encodeURIComponent(file)}`
-      : null;
+    const fallbackUrls = [];
+    if (stream === 'mac') {
+      fallbackUrls.push(
+        `https://github.com/${ALLOWED_REPO}/releases/download/mac-latest/${encodedFile}`,
+        `https://github.com/${ALLOWED_REPO}/releases/latest/download/${encodedFile}`
+      );
+    } else if (stream) {
+      fallbackUrls.push(`https://github.com/${ALLOWED_REPO}/releases/latest/download/${encodedFile}`);
+    }
     return {
-      upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/${route}/${encodeURIComponent(file)}`,
-      fallbackUrl,
+      upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/${route}/${encodedFile}`,
+      fallbackUrls,
       fileName: file,
       isLatest: true,
     };
   }
 
-  // Route 2: /download/<tag>/<file> -> /releases/download/<tag>/<file>
-  const tagMatch = pathname.match(/^\/download\/([^/]+)\/([^/]+)$/);
+  // Route 2 (compat alias): /mac/manifest-mac.(json|sig) -> mac-stable with 404 fallback to mac-latest
+  const macLatestMatch = pathname.match(/^\/mac\/(manifest-mac\.(?:json|sig))$/);
+  if (macLatestMatch) {
+    const file = safeDecodeSegment(macLatestMatch[1]);
+    if (!file || !SAFE_FILE_RE.test(file) || file.includes('..')) return null;
+    const encodedFile = encodeURIComponent(file);
+    return {
+      upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/download/mac-stable/${encodedFile}`,
+      fallbackUrls: [`https://github.com/${ALLOWED_REPO}/releases/download/mac-latest/${encodedFile}`],
+      fileName: file,
+      isLatest: true,
+    };
+  }
+
+  // Route 3: /download/<tag>/<file> OR compat alias /mac/<tag>/<file> -> /releases/download/<tag>/<file>
+  const tagMatch = pathname.match(/^\/(?:download|mac)\/([^/]+)\/([^/]+)$/);
   if (tagMatch) {
     const tag = safeDecodeSegment(tagMatch[1]);
     const file = safeDecodeSegment(tagMatch[2]);
-    if (!tag || !file || !SAFE_TAG_RE.test(tag) || !SAFE_FILE_RE.test(file) || tag.includes('..') || file.includes('..')) {
+    if (
+      !tag ||
+      !file ||
+      !SAFE_TAG_RE.test(tag) ||
+      !SAFE_FILE_RE.test(file) ||
+      tag.includes('..') ||
+      file.includes('..')
+    ) {
       return null;
     }
     return {
       upstreamUrl: `https://github.com/${ALLOWED_REPO}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(file)}`,
-      fallbackUrl: null,
+      fallbackUrls: [],
       fileName: file,
       isLatest: false,
     };
@@ -90,6 +118,7 @@ export default {
           repo: ALLOWED_REPO,
           endpoints: {
             latest: `${url.origin}/latest/update-manifest.json`,
+            latestMac: `${url.origin}/latest/manifest-mac.json`,
             latestAndroid: `${url.origin}/latest/manifest-android.json`,
             download: `${url.origin}/download/<tag>/<file>`,
           },
@@ -137,14 +166,15 @@ export default {
       };
       let upstreamResp = await fetch(resolved.upstreamUrl, fetchOpts);
       // Phased rollout safety: if a platform-specific `<stream>-stable` tag is not yet published,
-      // transparently fall back to legacy `/releases/latest/download/<file>` so the other platform keeps working.
-      if (upstreamResp.status === 404 && resolved.fallbackUrl) {
+      // walk the ordered 404 fallback chain (e.g. mac-stable -> mac-latest -> legacy latest).
+      for (const fallbackUrl of resolved.fallbackUrls ?? []) {
+        if (upstreamResp.status !== 404) break;
         try {
           await upstreamResp.body?.cancel?.();
         } catch {
           // ignore
         }
-        upstreamResp = await fetch(resolved.fallbackUrl, fetchOpts);
+        upstreamResp = await fetch(fallbackUrl, fetchOpts);
       }
 
       const outHeaders = new Headers();

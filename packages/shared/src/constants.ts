@@ -28,24 +28,24 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v3.3.4';
-export const APP_SEMVER = '3.3.4-beta.0';
+export const APP_VERSION = 'Beta v3.3.5';
+export const APP_SEMVER = '3.3.5-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
-export const ANDROID_APP_VERSION = 'Beta v2.3.4';
-export const ANDROID_APP_SEMVER = '2.3.4-beta.0';
-export const ANDROID_VERSION_CODE = 20304;
+export const ANDROID_APP_VERSION = 'Beta v2.3.5';
+export const ANDROID_APP_SEMVER = '2.3.5-beta.0';
+export const ANDROID_VERSION_CODE = 20305;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 /**
  * 4-tier anti-404 macOS update manifest feeds (strictly independent of Windows/Android `/releases/latest/`).
- * Uses Cloudflare Edge `/mac/manifest-mac.json` + GitHub rolling pointer tag `mac-latest`.
+ * Uses Cloudflare Edge `/latest/manifest-mac.json` + GitHub rolling pointer tag `mac-stable`.
  */
 export const DEFAULT_MAC_UPDATE_FEED_URLS: readonly string[] = [
-  'https://dl.moyan-aurune.workers.dev/mac/manifest-mac.json',
-  'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/download/mac-latest/manifest-mac.json',
-  'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/download/mac-latest/manifest-mac.json',
-  'https://github.com/MoYan-JY/Aurune/releases/download/mac-latest/manifest-mac.json',
+  'https://dl.moyan-aurune.workers.dev/latest/manifest-mac.json',
+  'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/download/mac-stable/manifest-mac.json',
+  'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/download/mac-stable/manifest-mac.json',
+  'https://github.com/MoYan-JY/Aurune/releases/download/mac-stable/manifest-mac.json',
 ] as const;
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;

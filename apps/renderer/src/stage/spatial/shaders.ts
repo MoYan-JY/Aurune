@@ -420,6 +420,7 @@ uniform float uViewportHeight;
 uniform float uXShift;
 uniform float uActiveCharFloat;
 uniform float uCharCount;
+uniform vec2 uCharState[64]; // x = exact charStates[i].progress01, y = exact charStates[i].onsetPulse01
 varying vec3 vColor;
 varying float vAlpha;
 varying float vKeep;
@@ -549,14 +550,19 @@ void main() {
     heat = clamp(p * 1.32, 0.0, 1.0);
     sizeMul = mix(1.0, 0.42, p) + sin(p * 3.14159) * 0.34;
   } else {
-    // Steady singing hold: True-Sync per-character condensation & golden ignition locked to uActiveCharFloat!
+    // Steady singing hold: True-Sync v2.2 per-character condensation & golden ignition locked 1:1 to charStates[i]!
     float breath = sin(uTime * 1.6 + randNoise * 18.84);
     float isEdgeEmber = step(0.968, fract(aSeed * 23.17));
     float emberPhase = fract(uTime * 0.38 + randNoise * 7.13);
     float hasCharTiming = step(0.5, uCharCount);
-    float charProg = mix(1.0, clamp(uActiveCharFloat - aCharIndex, 0.0, 1.0), hasCharTiming);
+    float fallbackProg = clamp(uActiveCharFloat - aCharIndex, 0.0, 1.0);
+    float fallbackFlash = exp(-pow((aCharIndex + 0.5 - uActiveCharFloat) * 1.45, 2.0));
+    int cIdx = int(clamp(floor(aCharIndex + 0.5), 0.0, 63.0));
+    vec2 exactCs = uCharState[cIdx];
+    float useExact = step(aCharIndex, 63.5) * hasCharTiming;
+    float charProg = mix(mix(1.0, fallbackProg, hasCharTiming), exactCs.x, useExact);
     float unsungDrift = (1.0 - charProg) * 0.065;
-    float charFlash = hasCharTiming * exp(-pow((aCharIndex + 0.5 - uActiveCharFloat) * 1.45, 2.0));
+    float charFlash = mix(hasCharTiming * fallbackFlash, exactCs.y, useExact);
 
     pos.x += breath * 0.002 + aScatter.x * unsungDrift + isEdgeEmber * emberPhase * aScatter.x * 0.42;
     pos.y += cos(uTime * 1.4 + randNoise * 14.0) * 0.002 + aScatter.y * unsungDrift * 0.65 + charFlash * 0.025 + isEdgeEmber * emberPhase * (0.38 + uBass * 0.18);

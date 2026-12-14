@@ -46,11 +46,16 @@ import {
 import {
   APP_SEMVER,
   buildCrossPlatformMergeKey,
+  computeEffectiveLyricOffsetMs,
+  computeLyricsStructureHash,
   DEFAULT_APP_SETTINGS,
   getLocalDateKey,
   normalizeDailySeed,
+  TRUE_SYNC_ALIGNER_VERSION,
+  TRUE_SYNC_CACHE_PREFIX,
   validateMeloScenePack,
   type DailyRecommendationsResult,
+  type SyllableSyncCacheEntry,
 } from '@meloharbor/shared';
 import {
   DB_APP_VERSION_KV_KEY,
@@ -87,6 +92,7 @@ import {
 } from '@meloharbor/providers';
 import { AiDjService, generateTrackMoodTheme } from '@meloharbor/ai-dj';
 import { StageGatewayServer } from './stage-server.js';
+import { TrueSyncCtcModelManager } from './ctc-aligner.js';
 
 interface ParentPortLike {
   on(event: 'message', listener: (ev: { data: unknown }) => void): void;
@@ -102,6 +108,7 @@ let gateway: ProviderGateway;
 let aiDj: AiDjService;
 let analysisScheduler: AudioAnalysisScheduler;
 let stageServer: StageGatewayServer;
+let ctcModelManager: TrueSyncCtcModelManager | null = null;
 let userDataDir = '';
 let builtinAssetsDir = '';
 let analysisRunning = false;
@@ -415,6 +422,7 @@ async function initCore(params: {
   coreShuttingDown = false;
   userDataDir = params.userDataDir;
   builtinAssetsDir = params.builtinAssetsDir;
+  ctcModelManager = new TrueSyncCtcModelManager(userDataDir);
 
   const dbPath = path.join(userDataDir, 'meloharbor.db');
   // Separate rebuildable cover cache into ~/Library/Caches/com.aurune.player/covers on macOS (excluded from Time Machine)
@@ -422,12 +430,12 @@ async function initCore(params: {
   const profileDir = path.join(userDataDir, 'profile');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   // Older installers may skip their backup. Take a verified one-time snapshot before opening
-  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.3.4 installs).
+  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.3.5 installs).
   ensurePreUpgradeDbSnapshot({
     userDataDir,
     dbPath,
     currentSemVer: APP_SEMVER,
-    snapshotFileName: 'aurune-before-3.3.4.db',
+    snapshotFileName: 'aurune-before-3.3.5.db',
   });
   db = new LibraryDatabase(dbPath);
   db.setKv(DB_APP_VERSION_KV_KEY, APP_SEMVER);
@@ -1168,6 +1176,22 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
       const parseProviderLyricPayload = (provLrc: ParsedLyrics | null): ParsedLyrics | null => {
         if (!provLrc?.raw) return provLrc && provLrc.lines.length > 0 ? provLrc : null;
+        const attachProviderMeta = (parsed: ParsedLyrics) => {
+          parsed.sourceLabel = provLrc.sourceLabel;
+          if (typeof provLrc.offsetMs === 'number' && provLrc.offsetMs !== 0) {
+            parsed.offsetMs = (parsed.offsetMs || 0) + provLrc.offsetMs;
+          }
+          if (typeof provLrc.audioClipStartMs === 'number' && provLrc.audioClipStartMs > 0) {
+            parsed.audioClipStartMs = provLrc.audioClipStartMs;
+          }
+          if (typeof provLrc.masterShiftMs === 'number' && Number.isFinite(provLrc.masterShiftMs)) {
+            parsed.masterShiftMs = provLrc.masterShiftMs;
+          }
+          if (provLrc.syllableAlignedBy) {
+            parsed.syllableAlignedBy = provLrc.syllableAlignedBy;
+          }
+          return parsed;
+        };
         try {
           const bundle = JSON.parse(provLrc.raw) as {
             primary: string;
@@ -1181,29 +1205,55 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
             hintFormat: bundle.hintFormat,
           });
           if (parsed.lines.length > 0) {
-            parsed.sourceLabel = provLrc.sourceLabel;
-            if (typeof provLrc.offsetMs === 'number' && provLrc.offsetMs !== 0) {
-              parsed.offsetMs = (parsed.offsetMs || 0) + provLrc.offsetMs;
-            }
-            return parsed;
+            return attachProviderMeta(parsed);
           }
         } catch {
           const parsed = autoParseLyrics(provLrc.raw);
           if (parsed.lines.length > 0) {
-            parsed.sourceLabel = provLrc.sourceLabel;
-            if (typeof provLrc.offsetMs === 'number' && provLrc.offsetMs !== 0) {
-              parsed.offsetMs = (parsed.offsetMs || 0) + provLrc.offsetMs;
-            }
-            return parsed;
+            return attachProviderMeta(parsed);
           }
         }
         return null;
       };
 
-      // 0. Instant 0ms hit from persistent cross-source verbatim cache (`verbatim_lyrics_v2:<trackId>`)
-      const cachedVerbatim = db.getKv<ParsedLyrics>(`verbatim_lyrics_v2:${track.trackId}`);
-      if (cachedVerbatim && cachedVerbatim.lines?.length > 0 && hasVerbatimWordLyrics(cachedVerbatim)) {
-        return hydrateCached(cachedVerbatim);
+      // 0. Instant 0ms hit from True-Sync v2.2 calibrated cache (`syllable_sync_v3:<trackId>`).
+      //    Legacy uncalibrated `verbatim_lyrics_v2:*` entries are intentionally bypassed & retired.
+      //    For local files, verify `audioContentSig` (size + mtime) still matches disk so replaced audio files auto-invalidate!
+      const cachedV3 = db.getKv<SyllableSyncCacheEntry>(`${TRUE_SYNC_CACHE_PREFIX}${track.trackId}`);
+      let cachedV3AudioValid = true;
+      if (
+        cachedV3 &&
+        track.filePath &&
+        cachedV3.audioContentSig &&
+        cachedV3.audioContentSig.startsWith('f:') &&
+        fs.existsSync(track.filePath)
+      ) {
+        try {
+          const st = fs.statSync(track.filePath);
+          const currentLocalSig = `f:${st.size}:${Math.round(st.mtimeMs)}`;
+          if (currentLocalSig !== cachedV3.audioContentSig) {
+            cachedV3AudioValid = false;
+          }
+        } catch {
+          // non-fatal stat failure
+        }
+      }
+      if (
+        cachedV3 &&
+        cachedV3AudioValid &&
+        cachedV3.schemaVersion === 3 &&
+        cachedV3.alignerVersion === TRUE_SYNC_ALIGNER_VERSION &&
+        cachedV3.lyrics?.lines?.length > 0 &&
+        hasVerbatimWordLyrics(cachedV3.lyrics)
+      ) {
+        return hydrateCached({
+          ...cachedV3.lyrics,
+          masterShiftMs: cachedV3.masterShiftMs ?? cachedV3.lyrics.masterShiftMs ?? 0,
+          syllableAlignedBy: cachedV3.syllableAlignedBy ?? cachedV3.lyrics.syllableAlignedBy,
+          audioContentSig: cachedV3.audioContentSig ?? cachedV3.lyrics.audioContentSig,
+          lyricsHash: cachedV3.lyricsHash ?? cachedV3.lyrics.lyricsHash,
+          alignerVersion: cachedV3.alignerVersion,
+        });
       }
 
       if (track.lyricRef && !track.lyricRef.startsWith('provider:') && fs.existsSync(track.lyricRef)) {
@@ -1223,12 +1273,14 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         const parsedPrimary = parseProviderLyricPayload(provLrc);
         if (parsedPrimary && parsedPrimary.lines.length > 0) {
           if (hasVerbatimWordLyrics(parsedPrimary)) {
-            db.setKv(`verbatim_lyrics_v2:${track.trackId}`, parsedPrimary);
+            parsedPrimary.verbatimSource = parsedPrimary.verbatimSource ?? 'native_platform';
+            parsedPrimary.syllableAlignedBy = parsedPrimary.syllableAlignedBy ?? 'native_verbatim';
           }
           return hydrateCached(parsedPrimary);
         }
 
-        // Cross-source verbatim complementation before falling back to line-only LRCLIB
+        // Cross-source verbatim complementation (AMLL TTML -> KRC -> YRC -> QRC) before line-only LRCLIB
+        // Note: NOT permanently locked into `syllable_sync_v3:` until MasterOffsetCalibrator verifies masterShiftMs!
         try {
           const crossRaw = await gateway.findVerbatimLyricsForTrack({
             title: track.title,
@@ -1236,13 +1288,18 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
             album: track.album,
             durationMs: track.durationMs,
             excludeProvider: track.source as ProviderId,
+            neteaseId: track.source === 'netease' ? track.nativeId : undefined,
+            qqId: track.source === 'qq' ? track.nativeId : undefined,
           });
           const crossParsed = parseProviderLyricPayload(crossRaw);
           if (crossParsed && hasVerbatimWordLyrics(crossParsed)) {
             crossParsed.sourceLabel = crossRaw?.sourceLabel
               ? `跨源真逐字 · ${crossRaw.sourceLabel}`
               : '跨源真逐字歌词';
-            db.setKv(`verbatim_lyrics_v2:${track.trackId}`, crossParsed);
+            crossParsed.verbatimSource = 'cross_source_verbatim';
+            if (crossRaw?.syllableAlignedBy) {
+              crossParsed.syllableAlignedBy = crossRaw.syllableAlignedBy;
+            }
             return hydrateCached(crossParsed);
           }
         } catch {
@@ -1274,10 +1331,23 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const track = db.getTrackById(String(params.trackId));
       if (!track || !track.title?.trim()) return null;
 
-      const cacheKey = `verbatim_lyrics_v2:${track.trackId}`;
-      const existing = db.getKv<ParsedLyrics>(cacheKey);
-      if (existing && existing.lines?.length > 0 && hasVerbatimWordLyrics(existing)) {
-        return existing;
+      const cacheKey = `${TRUE_SYNC_CACHE_PREFIX}${track.trackId}`;
+      const existingV3 = db.getKv<SyllableSyncCacheEntry>(cacheKey);
+      if (
+        existingV3 &&
+        existingV3.schemaVersion === 3 &&
+        existingV3.alignerVersion === TRUE_SYNC_ALIGNER_VERSION &&
+        existingV3.lyrics?.lines?.length > 0 &&
+        hasVerbatimWordLyrics(existingV3.lyrics)
+      ) {
+        return {
+          ...existingV3.lyrics,
+          masterShiftMs: existingV3.masterShiftMs ?? existingV3.lyrics.masterShiftMs ?? 0,
+          syllableAlignedBy: existingV3.syllableAlignedBy ?? existingV3.lyrics.syllableAlignedBy,
+          audioContentSig: existingV3.audioContentSig ?? existingV3.lyrics.audioContentSig,
+          lyricsHash: existingV3.lyricsHash ?? existingV3.lyrics.lyricsHash,
+          alignerVersion: existingV3.alignerVersion,
+        };
       }
 
       const crossRaw = await gateway.findVerbatimLyricsForTrack({
@@ -1285,6 +1355,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         artist: track.artist,
         album: track.album,
         durationMs: track.durationMs,
+        neteaseId: track.source === 'netease' ? track.nativeId : undefined,
+        qqId: track.source === 'qq' ? track.nativeId : undefined,
       });
       if (!crossRaw?.raw) return null;
 
@@ -1309,13 +1381,128 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       if (typeof crossRaw.offsetMs === 'number' && crossRaw.offsetMs !== 0) {
         parsed.offsetMs = (parsed.offsetMs || 0) + crossRaw.offsetMs;
       }
+      if (typeof crossRaw.audioClipStartMs === 'number' && crossRaw.audioClipStartMs > 0) {
+        parsed.audioClipStartMs = crossRaw.audioClipStartMs;
+      }
       parsed.sourceLabel = crossRaw.sourceLabel
         ? `跨源真逐字 · ${crossRaw.sourceLabel}`
         : '跨源真逐字歌词';
-      db.setKv(cacheKey, parsed);
+      parsed.verbatimSource = 'cross_source_verbatim';
+      if (crossRaw.syllableAlignedBy) {
+        parsed.syllableAlignedBy = crossRaw.syllableAlignedBy;
+      }
       const fp = computeLyricsFingerprint(parsed.lines);
       const cachedTrans = db.getKv<{ map?: Record<string, string> }>(`lyric_trans_v2:${track.trackId}:${fp}`);
       return cachedTrans?.map ? applyTranslationMap(parsed, cachedTrans.map) : parsed;
+    }
+
+    case 'lyrics:saveCalibratedCache': {
+      const trackId = String(params.trackId ?? '').trim();
+      const rawLyrics = params.lyrics as ParsedLyrics | undefined;
+      if (!trackId || !rawLyrics || !Array.isArray(rawLyrics.lines) || rawLyrics.lines.length === 0) {
+        return { saved: false };
+      }
+      const masterShiftMs = Number.isFinite(Number(params.masterShiftMs))
+        ? Math.round(Number(params.masterShiftMs))
+        : Math.round(Number(rawLyrics.masterShiftMs ?? 0));
+      const alignerVersion = String(params.alignerVersion || rawLyrics.alignerVersion || TRUE_SYNC_ALIGNER_VERSION);
+      const lyricsHash = String(params.lyricsHash || rawLyrics.lyricsHash || computeLyricsStructureHash(rawLyrics));
+      const audioContentSig =
+        typeof params.audioContentSig === 'string' && params.audioContentSig
+          ? params.audioContentSig
+          : rawLyrics.audioContentSig;
+      const syllableAlignedBy = rawLyrics.syllableAlignedBy ?? 'cross_source_calibrated';
+      const normalizedLyrics: ParsedLyrics = {
+        ...rawLyrics,
+        masterShiftMs,
+        syllableAlignedBy,
+        alignerVersion,
+        audioContentSig,
+        lyricsHash,
+      };
+      const entry: SyllableSyncCacheEntry = {
+        schemaVersion: 3,
+        alignerVersion,
+        audioContentSig,
+        lyricsHash,
+        masterShiftMs,
+        syllableAlignedBy,
+        savedAt: new Date().toISOString(),
+        lyrics: normalizedLyrics,
+      };
+      db.setKv(`${TRUE_SYNC_CACHE_PREFIX}${trackId}`, entry);
+      return { saved: true };
+    }
+
+    case 'lyrics:clearCalibratedCache': {
+      const trackId = String(params.trackId ?? '').trim();
+      if (!trackId) return { cleared: false };
+      db.setKv(`${TRUE_SYNC_CACHE_PREFIX}${trackId}`, null);
+      return { cleared: true };
+    }
+
+    case 'lyrics:alignWithCtc': {
+      if (!ctcModelManager) {
+        return { ok: false, engine: 'unavailable', reason: 'core_not_initialized' };
+      }
+      const lyrics = params.lyrics as ParsedLyrics | undefined;
+      const rawLeft = params.pcmLeft as Float32Array | number[] | undefined;
+      if (!lyrics || !Array.isArray(lyrics.lines) || lyrics.lines.length === 0 || !rawLeft || rawLeft.length < 1600) {
+        return { ok: false, engine: 'unavailable', reason: 'invalid_ctc_input' };
+      }
+      const pcmLeft = rawLeft instanceof Float32Array ? rawLeft : new Float32Array(rawLeft);
+      const rawRight = params.pcmRight as Float32Array | number[] | null | undefined;
+      const pcmRight =
+        rawRight && rawRight.length > 0
+          ? rawRight instanceof Float32Array
+            ? rawRight
+            : new Float32Array(rawRight)
+          : null;
+      const sampleRate = Number(params.sampleRate) || 16000;
+      const maxAudioMs =
+        typeof params.maxAudioMs === 'number' && params.maxAudioMs > 0 ? params.maxAudioMs : undefined;
+      const aligned = await ctcModelManager.alignWithOnnxCtc({
+        lyrics,
+        pcmLeft,
+        pcmRight,
+        sampleRate,
+        maxAudioMs,
+      });
+      if (aligned.ok && aligned.lyrics && !maxAudioMs && params.trackId) {
+        // Persist completed full-track CTC alignment directly into `syllable_sync_v3:<trackId>`
+        await handleRpc('lyrics:saveCalibratedCache', {
+          trackId: String(params.trackId),
+          lyrics: aligned.lyrics,
+          masterShiftMs: aligned.lyrics.masterShiftMs ?? 0,
+          alignerVersion: TRUE_SYNC_ALIGNER_VERSION,
+        });
+      }
+      return aligned;
+    }
+
+    case 'trueSync:getModelStatus': {
+      if (!ctcModelManager) {
+        return {
+          installed: false,
+          ready: false,
+          runtimeAvailable: false,
+          runtimeKind: 'none',
+          modelId: 'aurune-ctc-bilingual-int8-v2',
+          modelDir: '',
+          modelPath: '',
+        };
+      }
+      return ctcModelManager.getStatus();
+    }
+
+    case 'trueSync:downloadModel': {
+      if (!ctcModelManager) throw new Error('Core service not initialized');
+      return ctcModelManager.downloadModel();
+    }
+
+    case 'trueSync:removeModel': {
+      if (!ctcModelManager) throw new Error('Core service not initialized');
+      return ctcModelManager.removeModel();
     }
 
     case 'lyrics:translateTrack': {
@@ -1431,6 +1618,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
 
       fs.writeFileSync(savedPath, found.rawLrc, 'utf8');
       db.updateTrackMetadata(track.trackId, { lyricRef: savedPath });
+      // Invalidate any prior `syllable_sync_v3:<trackId>` entry so the newly saved lyrics take immediate effect
+      db.setKv(`${TRUE_SYNC_CACHE_PREFIX}${track.trackId}`, null);
       const parsed = autoParseLyrics(found.rawLrc);
       parsed.sourceLabel = found.sourceLabel;
       return { saved: true, lyrics: parsed, savedPath, message: `已保存歌词至 ${path.basename(savedPath)}` };
@@ -1874,10 +2063,10 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const loadedLyrics = track ? ((await handleRpc('lyrics:loadForTrack', { trackId: track.trackId })) as ParsedLyrics | null) : null;
       const curSettings = db.getSettings();
       const trackPref = track ? db.getTrackLyricPrefs(track.trackId) : null;
-      const lyricOffsetMs =
-        (loadedLyrics?.offsetMs ?? 0) +
-        (curSettings.visual.lyricOffsetMs ?? 0) +
-        (trackPref?.offsetMs ?? 0);
+      const lyricOffsetMs = computeEffectiveLyricOffsetMs(
+        loadedLyrics,
+        (curSettings.visual.lyricOffsetMs ?? 0) + (trackPref?.offsetMs ?? 0)
+      );
       return {
         title: track?.title || 'Aurune',
         artist: track?.artist || 'Aurune',

@@ -891,17 +891,70 @@ export interface MacAppPatchSwapOptions {
   changedFiles: string[];
   obsoleteFiles: string[];
   oldVersion: string;
+  targetVersion?: string;
   cleanupTempDir: string;
+  readyTimeoutSteps?: number;
+}
+
+function buildMacPosixJsonHelpers(): string[] {
+  return [
+    'json_escape() {',
+    "  printf '%s' \"$1\" | sed 's/\\\\/\\\\\\\\/g; s/\"/\\\\\"/g'",
+    '}',
+    'iso_now() {',
+    '  date -u "+%Y-%m-%dT%H:%M:%SZ" 2>/dev/null || printf "1970-01-01T00:00:00Z"',
+    '}',
+    'sha256_file() {',
+    "  shasum -a 256 \"$1\" 2>/dev/null | awk '{print toupper($1)}'",
+    '}',
+    'write_tx_meta() {',
+    '  _st="$1"',
+    '  _cpid="${2:-null}"',
+    '  _now="$(iso_now)"',
+    '  _tmp="$TX_META.$$.tmp"',
+    '  case "$_cpid" in',
+    '    ""|null) _cpid_json="null" ;;',
+    '    *[!0-9]*) _cpid_json="null" ;;',
+    '    *) _cpid_json="$_cpid" ;;',
+    '  esac',
+    '  printf \'{"schemaVersion":1,"txId":"%s","mode":"%s","targetDir":"%s","backupDir":"%s","exePath":"%s","oldVersion":"%s","targetVersion":"%s","createdAt":"%s","updatedAt":"%s","state":"%s","childPid":%s}\\n\' \\',
+    '    "$(json_escape "$TX_ID")" \\',
+    '    "$(json_escape "$TX_MODE")" \\',
+    '    "$(json_escape "$TARGET_APP")" \\',
+    '    "$(json_escape "$TX_BACKUP_DIR")" \\',
+    '    "$(json_escape "$TARGET_EXE")" \\',
+    '    "$(json_escape "$OLD_VER")" \\',
+    '    "$(json_escape "$TARGET_VER")" \\',
+    '    "$(json_escape "$TX_CREATED_AT")" \\',
+    '    "$(json_escape "$_now")" \\',
+    '    "$(json_escape "$_st")" \\',
+    '    "$_cpid_json" > "$_tmp" && mv -f "$_tmp" "$TX_META" || rm -f "$_tmp"',
+    '}',
+    'append_restore_journal() {',
+    '  _jrel="$1"',
+    '  _jex="$2"',
+    '  _jsha="$3"',
+    '  if [ -n "$_jsha" ]; then',
+    '    _sha_json="\\"$(json_escape "$_jsha")\\""',
+    '  else',
+    '    _sha_json="null"',
+    '  fi',
+    '  printf \'{"path":"%s","existed":%s,"root":"%s","backupSha256":%s}\\n\' \\',
+    '    "$(json_escape "$_jrel")" "$_jex" "$(json_escape "$TARGET_APP")" "$_sha_json" >> "$JOURNAL"',
+    '}',
+  ];
 }
 
 /**
- * Pure POSIX `/bin/sh` file-level delta swap script for Ad-hoc macOS community `.app` bundles:
- * - ZERO `sudo`, ZERO `osascript`, ZERO `/tmp` temp paths (all staging under 0o700 `userData/updates/`)
+ * Pure POSIX `/bin/sh` transactional file-level delta swap script for Ad-hoc macOS community `.app` bundles:
+ * - ZERO `sudo`, ZERO `osascript`, ZERO `/tmp` temp paths (all staging under 0o700 `update-recovery/mac-patch-stage-<ts>/`)
+ * - Preserves existing entitlements via `codesign -d --entitlements :-` before modifying and restores them on re-sign & rollback
+ * - Writes `tx-meta.json` & `restore.jsonl` with per-file SHA-256 digests for power-loss recovery parity
  * - Asserts `$TARGET_APP` ends with `.app` and `CFBundleIdentifier === com.aurune.player`
  * - Rejects ANY symlink in destination paths or parent directories before writing (SEC-MAC-7)
  * - NEVER touches `Contents/Resources/app.asar`
- * - Backs up every modified/pruned file and atomically rolls back on ANY failure
- * - Refreshes ad-hoc signature (`codesign --force --deep --sign -`) and relaunches with `open -n`
+ * - Relaunches via `open -n "$TARGET_APP" --args --updated-from=... --swap-ready=...` and polls 3-factor `renderer.ready`
+ * - Early exit triggers automatic rollback + relaunch with `--update-failed=...`; timeout while alive records `timeout_running` without killing
  */
 export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string {
   if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
@@ -916,6 +969,11 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     }
   }
 
+  const readyTimeoutSteps =
+    typeof opts.readyTimeoutSteps === 'number' && Number.isInteger(opts.readyTimeoutSteps) && opts.readyTimeoutSteps > 0
+      ? opts.readyTimeoutSteps
+      : 480;
+
   const changedLines = opts.changedFiles
     .map((rel) => `apply_file ${escapePosixSingleQuoted(rel)}`)
     .join('\n');
@@ -929,12 +987,27 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '',
     `OLD_PID=${opts.oldPid}`,
     `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
+    `TARGET_EXE=${escapePosixSingleQuoted(path.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
     `STAGED_ROOT=${escapePosixSingleQuoted(opts.stagedRootDir)}`,
     `BACKUP_DIR=${escapePosixSingleQuoted(opts.backupDir)}`,
+    `TX_BACKUP_DIR="$BACKUP_DIR"`,
     `OLD_VER=${escapePosixSingleQuoted(opts.oldVersion)}`,
+    `TARGET_VER=${opts.targetVersion ? escapePosixSingleQuoted(opts.targetVersion) : "''"}`,
     `CLEANUP_TEMP=${escapePosixSingleQuoted(opts.cleanupTempDir)}`,
+    'TX_DIR="$CLEANUP_TEMP"',
+    `TX_ID=${escapePosixSingleQuoted(path.basename(opts.cleanupTempDir))}`,
+    'TX_MODE="delta_patch"',
+    'TX_META="$TX_DIR/tx-meta.json"',
+    'JOURNAL="$TX_DIR/restore.jsonl"',
+    'READY_FILE="$TX_DIR/renderer.ready"',
+    'FAILURE_FILE="$TX_DIR/failure.txt"',
+    'ENT_PLIST="$TX_DIR/preserved-entitlements.plist"',
+    `READY_TIMEOUT_STEPS=${readyTimeoutSteps}`,
     `BUNDLE_ID=${escapePosixSingleQuoted(AURUNE_MAC_BUNDLE_ID)}`,
     'SELF_SCRIPT="$0"',
+    '',
+    ...buildMacPosixJsonHelpers(),
+    'TX_CREATED_AT="$(iso_now)"',
     '',
     '# Wait up to 15s for old Aurune process to exit cleanly',
     'i=0',
@@ -960,29 +1033,57 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     'fi',
     '',
     'umask 077',
-    'mkdir -p "$BACKUP_DIR"',
+    'mkdir -p "$TX_DIR" "$BACKUP_DIR"',
     'BACKED_LIST="$BACKUP_DIR/.backed.list"',
     'CREATED_LIST="$BACKUP_DIR/.created.list"',
     ': > "$BACKED_LIST"',
     ': > "$CREATED_LIST"',
+    ': > "$JOURNAL"',
+    'rm -f "$READY_FILE" "$FAILURE_FILE"',
+    'write_tx_meta "applying" null',
+    '',
+    '# Extract & preserve existing Hardened Runtime entitlements BEFORE mutating any bundle resource!',
+    'if command -v codesign >/dev/null 2>&1; then',
+    '  codesign -d --entitlements :- "$TARGET_APP" > "$ENT_PLIST" 2>/dev/null || rm -f "$ENT_PLIST"',
+    'fi',
+    '',
+    'resign_target_app() {',
+    '  if command -v codesign >/dev/null 2>&1; then',
+    '    if [ -s "$ENT_PLIST" ] && grep -q \'<plist\' "$ENT_PLIST" 2>/dev/null; then',
+    '      codesign --force --sign - --entitlements "$ENT_PLIST" "$TARGET_APP" >/dev/null 2>&1 || true',
+    '    else',
+    '      codesign --force --sign - "$TARGET_APP" >/dev/null 2>&1 || true',
+    '    fi',
+    '  fi',
+    '}',
     '',
     'rollback() {',
     '  set +e',
+    '  _reason="${1:-delta_patch_failed}"',
+    '  _rb_fail=0',
+    '  printf "%s\\n" "$_reason" > "$FAILURE_FILE"',
     '  if [ -f "$CREATED_LIST" ]; then',
     '    while IFS= read -r rel; do',
-    '      [ -n "$rel" ] && rm -f "$TARGET_APP/$rel"',
+    '      if [ -n "$rel" ] && [ -e "$TARGET_APP/$rel" ]; then',
+    '        rm -f "$TARGET_APP/$rel" || _rb_fail=1',
+    '      fi',
     '    done < "$CREATED_LIST"',
     '  fi',
     '  if [ -f "$BACKED_LIST" ]; then',
     '    while IFS= read -r rel; do',
     '      if [ -n "$rel" ] && [ -f "$BACKUP_DIR/$rel" ]; then',
-    '        mkdir -p "$(dirname "$TARGET_APP/$rel")"',
-    '        cp -p "$BACKUP_DIR/$rel" "$TARGET_APP/$rel"',
+    '        mkdir -p "$(dirname "$TARGET_APP/$rel")" || _rb_fail=1',
+    '        cp -p "$BACKUP_DIR/$rel" "$TARGET_APP/$rel" || _rb_fail=1',
     '      fi',
     '    done < "$BACKED_LIST"',
     '  fi',
-    '  rm -rf "$CLEANUP_TEMP"',
-    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  resign_target_app',
+    '  if [ "$_rb_fail" -eq 0 ]; then',
+    '    write_tx_meta "rolled_back" null',
+    '  else',
+    '    write_tx_meta "failed_rollback" null',
+    '  fi',
+    '  open -n "$TARGET_APP" --args "--update-failed=$_reason" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
     '  rm -f "$SELF_SCRIPT"',
     '  exit 1',
     '}',
@@ -996,7 +1097,7 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '    cur="$cur/$seg"',
     '    if [ -L "$cur" ]; then',
     '      IFS="$old_ifs"',
-    '      rollback',
+    '      rollback "symlink_rejected"',
     '    fi',
     '  done',
     '  IFS="$old_ifs"',
@@ -1008,15 +1109,18 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '  src="$STAGED_ROOT/$rel"',
     '  dest="$TARGET_APP/$rel"',
     '  bak="$BACKUP_DIR/$rel"',
-    '  mkdir -p "$(dirname "$dest")" || rollback',
+    '  mkdir -p "$(dirname "$dest")" || rollback "mkdir_failed"',
     '  if [ -f "$dest" ]; then',
-    '    mkdir -p "$(dirname "$bak")" || rollback',
-    '    cp -p "$dest" "$bak" || rollback',
+    '    mkdir -p "$(dirname "$bak")" || rollback "backup_mkdir_failed"',
+    '    cp -p "$dest" "$bak" || rollback "backup_copy_failed"',
+    '    bak_sha="$(sha256_file "$bak")"',
     '    printf "%s\\n" "$rel" >> "$BACKED_LIST"',
+    '    append_restore_journal "$rel" true "$bak_sha"',
     '  else',
     '    printf "%s\\n" "$rel" >> "$CREATED_LIST"',
+    '    append_restore_journal "$rel" false ""',
     '  fi',
-    '  cp -p "$src" "$dest" || rollback',
+    '  cp -p "$src" "$dest" || rollback "apply_copy_failed"',
     '}',
     '',
     'prune_file() {',
@@ -1025,23 +1129,69 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '  dest="$TARGET_APP/$rel"',
     '  bak="$BACKUP_DIR/$rel"',
     '  if [ -f "$dest" ]; then',
-    '    mkdir -p "$(dirname "$bak")" || rollback',
-    '    cp -p "$dest" "$bak" || rollback',
+    '    mkdir -p "$(dirname "$bak")" || rollback "prune_mkdir_failed"',
+    '    cp -p "$dest" "$bak" || rollback "prune_copy_failed"',
+    '    bak_sha="$(sha256_file "$bak")"',
     '    printf "%s\\n" "$rel" >> "$BACKED_LIST"',
-    '    rm -f "$dest" || rollback',
+    '    append_restore_journal "$rel" true "$bak_sha"',
+    '    rm -f "$dest" || rollback "prune_rm_failed"',
     '  fi',
     '}',
     '',
     changedLines || ':',
     obsoleteLines || ':',
     '',
-    '# Refresh ad-hoc signature so Apple Silicon Gatekeeper/AMFI keeps executing cleanly',
-    'if command -v codesign >/dev/null 2>&1; then',
-    '  codesign --force --deep --sign - "$TARGET_APP" >/dev/null 2>&1 || true',
+    '# Refresh ad-hoc signature preserving extracted entitlements so Apple Silicon Gatekeeper/V8 JIT keeps running cleanly',
+    'resign_target_app',
+    '',
+    'write_tx_meta "launching" null',
+    'if ! open -n "$TARGET_APP" --args "--updated-from=$OLD_VER" "--swap-ready=$READY_FILE" "--cleanup-temp=$CLEANUP_TEMP" >/dev/null 2>&1; then',
+    '  rollback "launch_failed"',
     'fi',
     '',
-    'open -n "$TARGET_APP" --args "--updated-from=$OLD_VER" "--cleanup-temp=$CLEANUP_TEMP" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
-    'rm -f "$SELF_SCRIPT"',
+    '# Poll 3-factor renderer.ready confirmation (0.25s interval, default 480 steps = 120s)',
+    'NEW_PID=""',
+    'step=0',
+    'while [ "$step" -lt "$READY_TIMEOUT_STEPS" ]; do',
+    '  if [ -f "$READY_FILE" ]; then',
+    '    write_tx_meta "committed" "${NEW_PID:-null}"',
+    '    rm -f "$SELF_SCRIPT"',
+    '    exit 0',
+    '  fi',
+    '  if [ -z "$NEW_PID" ]; then',
+    '    NEW_PID="$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)"',
+    '    if [ -n "$NEW_PID" ]; then',
+    '      write_tx_meta "launching" "$NEW_PID"',
+    '    fi',
+    '  fi',
+    '  if [ -n "$NEW_PID" ]; then',
+    '    if ! kill -0 "$NEW_PID" 2>/dev/null; then',
+    '      sleep 0.25',
+    '      if [ -f "$READY_FILE" ]; then',
+    '        write_tx_meta "committed" "$NEW_PID"',
+    '        rm -f "$SELF_SCRIPT"',
+    '        exit 0',
+    '      fi',
+    '      rollback "new_process_exited"',
+    '    fi',
+    '  elif [ "$step" -ge 20 ]; then',
+    '    if ! pgrep -f "$TARGET_EXE" >/dev/null 2>&1; then',
+    '      rollback "launch_process_missing"',
+    '    fi',
+    '  fi',
+    '  sleep 0.25',
+    '  step=$((step + 1))',
+    'done',
+    '',
+    '# Timeout: if still alive, NEVER kill — record timeout_running and preserve backup/journal for safe recovery',
+    'ALIVE_PID="${NEW_PID:-$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)}"',
+    'if [ -n "$ALIVE_PID" ] && kill -0 "$ALIVE_PID" 2>/dev/null; then',
+    '  printf "timeout_running\\n" > "$FAILURE_FILE"',
+    '  write_tx_meta "timeout_running" "$ALIVE_PID"',
+    '  rm -f "$SELF_SCRIPT"',
+    '  exit 2',
+    'fi',
+    'rollback "ready_timeout"',
     '',
   ].join('\n');
 }
@@ -1053,16 +1203,20 @@ export interface MacFullZipSwapOptions {
   stagingDir: string;
   bakAppPath: string;
   oldVersion: string;
+  targetVersion?: string;
   cleanupTempDir: string;
+  readyTimeoutSteps?: number;
 }
 
 /**
- * Pure POSIX `/bin/sh` + `ditto -x -k` full `.app` atomic swap script for macOS:
- * - ZERO `sudo`, ZERO `osascript`, ZERO `/tmp` hardcoding (all staging under 0o700 `userData/updates/`)
+ * Pure POSIX `/bin/sh` + `ditto -x -k` transactional full `.app` atomic swap script for macOS:
+ * - ZERO `sudo`, ZERO `osascript`, ZERO `/tmp` hardcoding (all staging under 0o700 `update-recovery/mac-zip-stage-<ts>/`)
  * - Validates `$TARGET_APP` ends with `.app` and `CFBundleIdentifier === com.aurune.player`
+ * - Writes `tx-meta.json` & `restore.jsonl` before swapping for power-loss recovery parity
  * - Stages the verified `.app` onto the SAME volume beside `$TARGET_APP` before swapping (eliminates `EXDEV`)
  * - Atomically moves `$TARGET_APP` -> `$BAK_APP` and `$SAME_VOL_NEW` -> `$TARGET_APP`, rolling back on ANY failure
- * - Relaunches via `open -n "$TARGET_APP" --args --updated-from=... --cleanup-bak=... --cleanup-temp=...`
+ * - Relaunches via `open -n "$TARGET_APP" --args --updated-from=... --swap-ready=... --cleanup-bak=... --cleanup-temp=...`
+ * - Polls 3-factor `renderer.ready`; rolls back on crash/early exit; preserves `.bak` & `tx-meta.json` (`timeout_running`) on timeout
  */
 export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
   if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
@@ -1072,6 +1226,10 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     throw new Error('Invalid macOS targetAppPath (must end with .app)');
   }
   const sameVolNewApp = `${opts.targetAppPath}.new-${opts.oldPid}`;
+  const readyTimeoutSteps =
+    typeof opts.readyTimeoutSteps === 'number' && Number.isInteger(opts.readyTimeoutSteps) && opts.readyTimeoutSteps > 0
+      ? opts.readyTimeoutSteps
+      : 480;
 
   return [
     '#!/bin/sh',
@@ -1079,14 +1237,28 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     '',
     `OLD_PID=${opts.oldPid}`,
     `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
+    `TARGET_EXE=${escapePosixSingleQuoted(path.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
     `ZIP_PATH=${escapePosixSingleQuoted(opts.verifiedZipPath)}`,
     `STAGING_DIR=${escapePosixSingleQuoted(opts.stagingDir)}`,
     `SAME_VOL_NEW=${escapePosixSingleQuoted(sameVolNewApp)}`,
     `BAK_APP=${escapePosixSingleQuoted(opts.bakAppPath)}`,
+    'TX_BACKUP_DIR="$BAK_APP"',
     `OLD_VER=${escapePosixSingleQuoted(opts.oldVersion)}`,
+    `TARGET_VER=${opts.targetVersion ? escapePosixSingleQuoted(opts.targetVersion) : "''"}`,
     `CLEANUP_TEMP=${escapePosixSingleQuoted(opts.cleanupTempDir)}`,
+    'TX_DIR="$CLEANUP_TEMP"',
+    `TX_ID=${escapePosixSingleQuoted(path.basename(opts.cleanupTempDir))}`,
+    'TX_MODE="full_zip"',
+    'TX_META="$TX_DIR/tx-meta.json"',
+    'JOURNAL="$TX_DIR/restore.jsonl"',
+    'READY_FILE="$TX_DIR/renderer.ready"',
+    'FAILURE_FILE="$TX_DIR/failure.txt"',
+    `READY_TIMEOUT_STEPS=${readyTimeoutSteps}`,
     `BUNDLE_ID=${escapePosixSingleQuoted(AURUNE_MAC_BUNDLE_ID)}`,
     'SELF_SCRIPT="$0"',
+    '',
+    ...buildMacPosixJsonHelpers(),
+    'TX_CREATED_AT="$(iso_now)"',
     '',
     'i=0',
     'while [ "$i" -lt 75 ]; do',
@@ -1110,7 +1282,11 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     'fi',
     '',
     'umask 077',
+    'mkdir -p "$TX_DIR"',
     'rm -rf "$STAGING_DIR" "$SAME_VOL_NEW"',
+    'rm -f "$READY_FILE" "$FAILURE_FILE"',
+    ': > "$JOURNAL"',
+    'write_tx_meta "applying" null',
     'mkdir -p "$STAGING_DIR"',
     'ditto -x -k "$ZIP_PATH" "$STAGING_DIR"',
     '',
@@ -1120,41 +1296,272 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     'fi',
     'if [ -z "$NEW_APP" ] || [ ! -f "$NEW_APP/Contents/Info.plist" ] || [ ! -f "$NEW_APP/Contents/MacOS/Aurune" ]; then',
     '  rm -rf "$STAGING_DIR"',
-    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  write_tx_meta "rolled_back" null',
+    '  open -n "$TARGET_APP" --args "--update-failed=invalid_bundle" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
     '  rm -f "$SELF_SCRIPT"',
     '  exit 1',
     'fi',
     'NEW_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$NEW_APP/Contents/Info.plist" 2>/dev/null || true)',
     'if [ "$NEW_ID" != "$BUNDLE_ID" ]; then',
     '  rm -rf "$STAGING_DIR"',
-    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  write_tx_meta "rolled_back" null',
+    '  open -n "$TARGET_APP" --args "--update-failed=bundle_id_mismatch" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
     '  rm -f "$SELF_SCRIPT"',
     '  exit 1',
     'fi',
+    '',
+    '# Record pre-swap fingerprint in restore.jsonl for power-loss recovery',
+    'OLD_PLIST_SHA="$(sha256_file "$TARGET_APP/Contents/Info.plist")"',
+    'append_restore_journal "Contents/Info.plist" true "$OLD_PLIST_SHA"',
     '',
     '# Stage onto the same volume as TARGET_APP first so final swap is atomic (prevents EXDEV cross-volume breaks!)',
     'ditto "$NEW_APP" "$SAME_VOL_NEW"',
     '',
     'rollback() {',
     '  set +e',
+    '  _reason="${1:-full_zip_failed}"',
+    '  _rb_fail=0',
+    '  printf "%s\\n" "$_reason" > "$FAILURE_FILE"',
     '  rm -rf "$SAME_VOL_NEW"',
-    '  if [ -d "$BAK_APP" ] && [ ! -d "$TARGET_APP" ]; then',
-    '    mv "$BAK_APP" "$TARGET_APP"',
+    '  if [ -d "$BAK_APP" ]; then',
+    '    if [ -d "$TARGET_APP" ]; then',
+    '      rm -rf "$TARGET_APP" || _rb_fail=1',
+    '    fi',
+    '    if [ ! -d "$TARGET_APP" ]; then',
+    '      mv "$BAK_APP" "$TARGET_APP" || _rb_fail=1',
+    '    fi',
     '  fi',
     '  rm -rf "$STAGING_DIR"',
-    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    '  if [ "$_rb_fail" -eq 0 ]; then',
+    '    write_tx_meta "rolled_back" null',
+    '  else',
+    '    write_tx_meta "failed_rollback" null',
+    '  fi',
+    '  open -n "$TARGET_APP" --args "--update-failed=$_reason" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
     '  rm -f "$SELF_SCRIPT"',
     '  exit 1',
     '}',
     '',
     'if [ -d "$BAK_APP" ]; then',
-    '  rm -rf "$BAK_APP" || rollback',
+    '  rm -rf "$BAK_APP" || rollback "cleanup_old_bak_failed"',
     'fi',
-    'mv "$TARGET_APP" "$BAK_APP" || rollback',
-    'mv "$SAME_VOL_NEW" "$TARGET_APP" || rollback',
+    'mv "$TARGET_APP" "$BAK_APP" || rollback "move_target_to_bak_failed"',
+    'mv "$SAME_VOL_NEW" "$TARGET_APP" || rollback "move_new_to_target_failed"',
     '',
-    'open -n "$TARGET_APP" --args "--updated-from=$OLD_VER" "--cleanup-bak=$BAK_APP" "--cleanup-temp=$CLEANUP_TEMP" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    'write_tx_meta "launching" null',
+    'if ! open -n "$TARGET_APP" --args "--updated-from=$OLD_VER" "--swap-ready=$READY_FILE" "--cleanup-bak=$BAK_APP" "--cleanup-temp=$CLEANUP_TEMP" >/dev/null 2>&1; then',
+    '  rollback "launch_failed"',
+    'fi',
+    '',
+    '# Poll 3-factor renderer.ready confirmation (0.25s interval, default 480 steps = 120s)',
+    'NEW_PID=""',
+    'step=0',
+    'while [ "$step" -lt "$READY_TIMEOUT_STEPS" ]; do',
+    '  if [ -f "$READY_FILE" ]; then',
+    '    write_tx_meta "committed" "${NEW_PID:-null}"',
+    '    rm -f "$SELF_SCRIPT"',
+    '    exit 0',
+    '  fi',
+    '  if [ -z "$NEW_PID" ]; then',
+    '    NEW_PID="$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)"',
+    '    if [ -n "$NEW_PID" ]; then',
+    '      write_tx_meta "launching" "$NEW_PID"',
+    '    fi',
+    '  fi',
+    '  if [ -n "$NEW_PID" ]; then',
+    '    if ! kill -0 "$NEW_PID" 2>/dev/null; then',
+    '      sleep 0.25',
+    '      if [ -f "$READY_FILE" ]; then',
+    '        write_tx_meta "committed" "$NEW_PID"',
+    '        rm -f "$SELF_SCRIPT"',
+    '        exit 0',
+    '      fi',
+    '      rollback "new_process_exited"',
+    '    fi',
+    '  elif [ "$step" -ge 20 ]; then',
+    '    if ! pgrep -f "$TARGET_EXE" >/dev/null 2>&1; then',
+    '      rollback "launch_process_missing"',
+    '    fi',
+    '  fi',
+    '  sleep 0.25',
+    '  step=$((step + 1))',
+    'done',
+    '',
+    '# Timeout: if new app stays alive, NEVER kill — mark timeout_running and keep .bak + tx-meta for recovery',
+    'ALIVE_PID="${NEW_PID:-$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)}"',
+    'if [ -n "$ALIVE_PID" ] && kill -0 "$ALIVE_PID" 2>/dev/null; then',
+    '  printf "timeout_running\\n" > "$FAILURE_FILE"',
+    '  write_tx_meta "timeout_running" "$ALIVE_PID"',
+    '  rm -f "$SELF_SCRIPT"',
+    '  exit 2',
+    'fi',
+    'rollback "ready_timeout"',
+    '',
+  ].join('\n');
+}
+
+export interface MacPendingRecoveryScriptOptions {
+  oldPid: number;
+  txDir: string;
+  targetAppPath: string;
+  backupDir: string;
+  bakAppPath?: string;
+}
+
+/**
+ * Pure POSIX `/bin/sh` detached recovery script for restoring an incomplete/timed-out macOS update transaction:
+ * 1. Waits cleanly for `oldPid` and any live processes inside `targetAppPath` to exit (never force-kills unrelated apps).
+ * 2. If a verified full `.app.bak` bundle exists (`CFBundleIdentifier === com.aurune.player`), atomically restores it.
+ * 3. Otherwise replays `restore.jsonl` in reverse (deduplicated to earliest baseline) with `shasum -a 256` verification
+ *    and re-signs `$TARGET_APP` preserving `preserved-entitlements.plist` when present.
+ * 4. Marks `tx-meta.json` `state = "recovered"` and relaunches via `open -n "$TARGET_APP"`.
+ */
+export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOptions): string {
+  if (!Number.isInteger(opts.oldPid) || opts.oldPid <= 0) {
+    throw new Error('Invalid oldPid');
+  }
+  if (!opts.targetAppPath.endsWith('.app')) {
+    throw new Error('Invalid macOS targetAppPath (must end with .app)');
+  }
+  const bakApp = opts.bakAppPath || `${opts.targetAppPath}.bak`;
+
+  return [
+    '#!/bin/sh',
+    'set -eu',
+    '',
+    `OLD_PID=${opts.oldPid}`,
+    `TX_DIR=${escapePosixSingleQuoted(opts.txDir)}`,
+    `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
+    `TARGET_EXE=${escapePosixSingleQuoted(path.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
+    `BACKUP_DIR=${escapePosixSingleQuoted(opts.backupDir)}`,
+    `BAK_APP=${escapePosixSingleQuoted(bakApp)}`,
+    `TX_ID=${escapePosixSingleQuoted(path.basename(opts.txDir))}`,
+    'TX_MODE="unknown"',
+    'TX_BACKUP_DIR="$BACKUP_DIR"',
+    'OLD_VER=""',
+    'TARGET_VER=""',
+    'TX_META="$TX_DIR/tx-meta.json"',
+    'JOURNAL="$TX_DIR/restore.jsonl"',
+    'ENT_PLIST="$TX_DIR/preserved-entitlements.plist"',
+    `BUNDLE_ID=${escapePosixSingleQuoted(AURUNE_MAC_BUNDLE_ID)}`,
+    'SELF_SCRIPT="$0"',
+    '',
+    ...buildMacPosixJsonHelpers(),
+    'TX_CREATED_AT="$(iso_now)"',
+    '',
+    '# Wait up to 20s for oldPid and target app processes to exit cleanly',
+    'i=0',
+    'while [ "$i" -lt 100 ]; do',
+    '  if ! kill -0 "$OLD_PID" 2>/dev/null && ! pgrep -f "$TARGET_EXE" >/dev/null 2>&1; then break; fi',
+    '  sleep 0.2',
+    '  i=$((i + 1))',
+    'done',
+    'sleep 0.3',
+    '',
+    'case "$TARGET_APP" in',
+    '  *.app) ;;',
+    '  *) rm -f "$SELF_SCRIPT"; exit 2 ;;',
+    'esac',
+    'if [ -L "$TARGET_APP" ]; then',
+    '  rm -f "$SELF_SCRIPT"',
+    '  exit 2',
+    'fi',
+    '',
+    'umask 077',
+    'FAILED=0',
+    '',
+    '# Priority 1: Full .app.bak atomic restore when present & verified',
+    'if [ -d "$BAK_APP" ] && [ -f "$BAK_APP/Contents/Info.plist" ]; then',
+    '  BAK_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$BAK_APP/Contents/Info.plist" 2>/dev/null || true)',
+    '  if [ "$BAK_ID" = "$BUNDLE_ID" ]; then',
+    '    BROKEN_APP="${TARGET_APP}.broken-$$"',
+    '    rm -rf "$BROKEN_APP"',
+    '    if [ -d "$TARGET_APP" ]; then',
+    '      mv "$TARGET_APP" "$BROKEN_APP" || FAILED=1',
+    '    fi',
+    '    if [ "$FAILED" -eq 0 ]; then',
+    '      if mv "$BAK_APP" "$TARGET_APP"; then',
+    '        rm -rf "$BROKEN_APP"',
+    '      else',
+    '        [ -d "$BROKEN_APP" ] && [ ! -d "$TARGET_APP" ] && mv "$BROKEN_APP" "$TARGET_APP" || true',
+    '        FAILED=1',
+    '      fi',
+    '    fi',
+    '  else',
+    '    FAILED=1',
+    '  fi',
+    'elif [ -f "$JOURNAL" ]; then',
+    '  # Priority 2: Replay restore.jsonl in reverse (deduplicated to earliest pre-tx entry) with SHA-256 verification',
+    '  REPLAY_LIST="$TX_DIR/.recover-replay-$$.tsv"',
+    '  awk \'',
+    '    {',
+    '      line = $0',
+    '      if (match(line, /"path":"([^"]+)"/)) {',
+    '        p = substr(line, RSTART + 8, RLENGTH - 9)',
+    '      } else next',
+    '      if (p == "" || index(p, "..") > 0 || substr(p, 1, 1) == "/") next',
+    '      k = tolower(p)',
+    '      if (seen[k]) next',
+    '      seen[k] = 1',
+    '      ex = (index(line, "\\"existed\\":true") > 0) ? "1" : "0"',
+    '      sha = ""',
+    '      if (match(line, /"backupSha256":"([0-9A-Fa-f]{64})"/)) {',
+    '        sha = toupper(substr(line, RSTART + 16, 64))',
+    '      }',
+    '      n++',
+    '      paths[n] = p; existed[n] = ex; shas[n] = sha',
+    '    }',
+    '    END {',
+    '      for (j = n; j >= 1; j--) printf "%s\\t%s\\t%s\\n", existed[j], shas[j], paths[j]',
+    '    }',
+    '  \' "$JOURNAL" > "$REPLAY_LIST" || FAILED=1',
+    '  if [ -f "$REPLAY_LIST" ]; then',
+    '    while IFS="$(printf "\\t")" read -r rec_ex rec_sha rec_rel; do',
+    '      [ -z "$rec_rel" ] && continue',
+    '      dest="$TARGET_APP/$rec_rel"',
+    '      if [ "$rec_ex" = "0" ]; then',
+    '        if [ -e "$dest" ]; then',
+    '          rm -f "$dest" || FAILED=1',
+    '        fi',
+    '      else',
+    '        bak="$BACKUP_DIR/$rec_rel"',
+    '        if [ ! -f "$bak" ]; then FAILED=1; continue; fi',
+    '        bak_sha="$(sha256_file "$bak")"',
+    '        if [ -n "$rec_sha" ] && [ "$bak_sha" != "$rec_sha" ]; then FAILED=1; continue; fi',
+    '        mkdir -p "$(dirname "$dest")" || { FAILED=1; continue; }',
+    '        tmp_dest="${dest}.recover-$$.tmp"',
+    '        if cp -p "$bak" "$tmp_dest" && [ "$(sha256_file "$tmp_dest")" = "$bak_sha" ] && mv -f "$tmp_dest" "$dest"; then',
+    '          if [ "$(sha256_file "$dest")" != "$bak_sha" ]; then FAILED=1; fi',
+    '        else',
+    '          rm -f "$tmp_dest"',
+    '          FAILED=1',
+    '        fi',
+    '      fi',
+    '    done < "$REPLAY_LIST"',
+    '    rm -f "$REPLAY_LIST"',
+    '  fi',
+    '  if command -v codesign >/dev/null 2>&1; then',
+    '    if [ -s "$ENT_PLIST" ] && grep -q \'<plist\' "$ENT_PLIST" 2>/dev/null; then',
+    '      codesign --force --sign - --entitlements "$ENT_PLIST" "$TARGET_APP" >/dev/null 2>&1 || true',
+    '    else',
+    '      codesign --force --sign - "$TARGET_APP" >/dev/null 2>&1 || true',
+    '    fi',
+    '  fi',
+    'else',
+    '  FAILED=1',
+    'fi',
+    '',
+    'if [ "$FAILED" -eq 0 ]; then',
+    '  write_tx_meta "recovered" null',
+    'else',
+    '  write_tx_meta "failed_rollback" null',
+    'fi',
+    '',
+    'if [ -d "$TARGET_APP" ]; then',
+    '  open -n "$TARGET_APP" >/dev/null 2>&1 || true',
+    'fi',
     'rm -f "$SELF_SCRIPT"',
+    'if [ "$FAILED" -ne 0 ]; then exit 2; fi',
     '',
   ].join('\n');
 }
@@ -1604,6 +2011,7 @@ export function parseUpdatedFromArgs(argv: string[]): UpdatedFromLaunchArgs {
  */
 export function cleanupPostUpdateArtifacts(opts: {
   updatesCacheDir?: string | null;
+  allowedTempRoots?: Array<string | null | undefined>;
   cleanupBak?: string | null;
   cleanupTempDir?: string | null;
 }): void {
@@ -1624,10 +2032,15 @@ export function cleanupPostUpdateArtifacts(opts: {
     if (opts.updatesCacheDir) {
       allowedRoots.push(path.resolve(opts.updatesCacheDir));
     }
+    for (const extraRoot of opts.allowedTempRoots ?? []) {
+      if (extraRoot) {
+        allowedRoots.push(path.resolve(extraRoot));
+      }
+    }
     const isInsideAllowed = allowedRoots.some((root) =>
       resolvedTemp.toLowerCase().startsWith(root.toLowerCase() + path.sep)
     );
-    // Safety guard: ONLY delete temp dirs inside OS temp directory or our own updatesCacheDir!
+    // Safety guard: ONLY delete temp dirs inside OS temp directory or our own allowed updates/recovery roots!
     if (isInsideAllowed) {
       try {
         rawFs.rmSync(resolvedTemp, { recursive: true, force: true });

@@ -181,7 +181,7 @@ export function buildMacFirstOpenGuideText(displayVersion) {
   return [
     `Aurune ${displayVersion} for macOS — 安装与首次打开说明`,
     '============================================================',
-    ' (GPL-3.0-only)',
+    'Copyright © 2026 MoYan (GPL-3.0-only)',
     '官方仓库：https://github.com/MoYan-JY/Aurune',
     '',
     '1. 安装步骤',
@@ -266,12 +266,13 @@ export function buildMacElectronBuilderConfig(params) {
     firstOpenGuidePath,
     hasAppleDeveloperCert,
     hasNotarizeEnv,
+    macAssetsBrandDir = path.join(rootDir, 'build', 'mac-assets', 'brand'),
   } = params;
 
   return {
     appId: 'com.aurune.player',
     productName: 'Aurune',
-    copyright: '',
+    copyright: 'Copyright © 2026 MoYan',
     electronVersion,
     directories: {
       app: stageDir,
@@ -282,7 +283,9 @@ export function buildMacElectronBuilderConfig(params) {
     extraResources: [
       { from: path.join(rootDir, 'apps/core-service/dist'), to: 'core-service', filter: ['**/*', '!**/*.map'] },
       { from: path.join(rootDir, 'apps/renderer/dist'), to: 'renderer', filter: ['**/*', '!**/*.map'] },
+      { from: path.join(rootDir, 'assets', 'brand'), to: 'renderer/icons', filter: ['aurune-icon-*.png'] },
       { from: path.join(rootDir, 'assets'), to: 'assets' },
+      { from: macAssetsBrandDir, to: 'assets/brand', filter: ['trayTemplate*.png'] },
       { from: path.join(rootDir, 'LICENSE'), to: 'LICENSE' },
       { from: path.join(rootDir, 'THIRD-PARTY-LICENSES.txt'), to: 'THIRD-PARTY-LICENSES.txt' },
       { from: path.join(rootDir, 'NOTICE'), to: 'NOTICE' },
@@ -336,6 +339,38 @@ export function buildMacElectronBuilderConfig(params) {
               'ape',
             ],
           },
+          {
+            CFBundleTypeName: 'Aurune Mod Package',
+            CFBundleTypeRole: 'Viewer',
+            LSHandlerRank: 'Owner',
+            CFBundleTypeExtensions: ['aurunemod'],
+            LSItemContentTypes: ['com.aurune.mod'],
+          },
+          {
+            CFBundleTypeName: 'Aurune Scene Pack',
+            CFBundleTypeRole: 'Viewer',
+            LSHandlerRank: 'Owner',
+            CFBundleTypeExtensions: ['meloscene'],
+            LSItemContentTypes: ['com.aurune.scene'],
+          },
+        ],
+        UTExportedTypeDeclarations: [
+          {
+            UTTypeIdentifier: 'com.aurune.mod',
+            UTTypeDescription: 'Aurune Mod Package',
+            UTTypeConformsTo: ['public.zip-archive', 'public.data'],
+            UTTypeTagSpecification: {
+              'public.filename-extension': ['aurunemod'],
+            },
+          },
+          {
+            UTTypeIdentifier: 'com.aurune.scene',
+            UTTypeDescription: 'Aurune Scene Pack',
+            UTTypeConformsTo: ['public.json', 'public.data'],
+            UTTypeTagSpecification: {
+              'public.filename-extension': ['meloscene'],
+            },
+          },
         ],
         CFBundleURLTypes: [
           {
@@ -374,11 +409,36 @@ function writeLocalizedLprojDirs(appBundlePath) {
   }
 }
 
-function verifyMacBundleGates(appBundlePath) {
+const REQUIRED_MAC_ENTITLEMENT_KEYS = [
+  'com.apple.security.cs.allow-jit',
+  'com.apple.security.cs.allow-unsigned-executable-memory',
+  'com.apple.security.network.client',
+  'com.apple.security.network.server',
+];
+
+const FORBIDDEN_MAC_ENTITLEMENT_KEYS = [
+  'com.apple.security.cs.disable-library-validation',
+  'com.apple.security.cs.allow-dyld-environment-variables',
+  'com.apple.security.get-task-allow',
+  'com.apple.security.device.audio-input',
+  'com.apple.security.device.microphone',
+  'com.apple.security.device.camera',
+  'com.apple.security.device.bluetooth',
+];
+
+export function verifyMacBundleGates(appBundlePath) {
   const resDir = path.join(appBundlePath, 'Contents', 'Resources');
-  const requiredCompliance = ['LICENSE', 'THIRD-PARTY-LICENSES.txt', 'NOTICE', 'DISCLAIMER.md', 'app.asar'];
+  const requiredCompliance = [
+    'LICENSE',
+    'THIRD-PARTY-LICENSES.txt',
+    'NOTICE',
+    'DISCLAIMER.md',
+    'app.asar',
+    'renderer/app-patch-version.json',
+    'renderer/icons/aurune-icon-256.png',
+  ];
   for (const f of requiredCompliance) {
-    const full = path.join(resDir, f);
+    const full = path.join(resDir, ...f.split('/'));
     if (!fs.existsSync(full)) {
       throw new Error(`Missing required macOS resource file: ${full}`);
     }
@@ -392,16 +452,30 @@ function verifyMacBundleGates(appBundlePath) {
         walk(full);
       } else {
         const lower = entry.name.toLowerCase();
-        if (
+        const relPosix = path.relative(appBundlePath, full).split(path.sep).join('/');
+        const isBuiltinChromiumFfmpeg =
+          /^Contents\/Frameworks\/Electron Framework\.framework\/.*\/libffmpeg\.dylib$/i.test(relPosix);
+        if (isBuiltinChromiumFfmpeg) {
+          continue;
+        }
+        const inResources = /^Contents\/Resources\//i.test(relPosix);
+        const globallyForbidden =
           lower === 'koffi.node' ||
           lower.endsWith('.map') ||
+          lower.endsWith('.exe') ||
+          lower.endsWith('.dll') ||
           lower === 'ffmpeg' ||
           lower === 'ffprobe' ||
           lower === 'mpv' ||
           lower === 'rubberband' ||
-          /^(ffmpeg|ffprobe|mpv)\.exe$/i.test(lower)
-        ) {
-          forbidden.push(full);
+          /^(?:libmpv(?:[._-].*)?|(?:ffmpeg|ffprobe|rubberband)[._-].*)$/i.test(lower);
+        const resourceForbidden =
+          inResources &&
+          (/(ffmpeg|ffprobe|rubberband)/i.test(lower) ||
+            /(^|[-_.\s])(lib)?mpv($|[-_.\s.])/i.test(lower) ||
+            /koffi/i.test(lower));
+        if (globallyForbidden || resourceForbidden) {
+          forbidden.push(relPosix);
         }
       }
     }
@@ -409,6 +483,255 @@ function verifyMacBundleGates(appBundlePath) {
   walk(appBundlePath);
   if (forbidden.length > 0) {
     throw new Error(`macOS packaging gate failed! Forbidden files found: ${forbidden.join(', ')}`);
+  }
+}
+
+function loadElectronOsxSign() {
+  try {
+    return require('@electron/osx-sign');
+  } catch {
+    const ebReq = createRequire(require.resolve('electron-builder/package.json'));
+    const ablReq = createRequire(ebReq.resolve('app-builder-lib/package.json'));
+    return ablReq('@electron/osx-sign');
+  }
+}
+
+/**
+ * Resolves `xcrun notarytool` authentication flags supporting BOTH:
+ * 1. App Store Connect API Key (`APPLE_API_KEY` + `APPLE_API_KEY_ID` + `APPLE_API_ISSUER`) [preferred]
+ * 2. Apple ID + App-Specific Password (`APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD` + `APPLE_TEAM_ID`)
+ */
+export function resolveNotaryAuthArgs(env = process.env) {
+  if (env.APPLE_API_KEY && env.APPLE_API_KEY_ID && env.APPLE_API_ISSUER) {
+    return [
+      '--key',
+      env.APPLE_API_KEY,
+      '--key-id',
+      env.APPLE_API_KEY_ID,
+      '--issuer',
+      env.APPLE_API_ISSUER,
+    ];
+  }
+  if (env.APPLE_ID && env.APPLE_APP_SPECIFIC_PASSWORD && env.APPLE_TEAM_ID) {
+    return [
+      '--apple-id',
+      env.APPLE_ID,
+      '--password',
+      env.APPLE_APP_SPECIFIC_PASSWORD,
+      '--team-id',
+      env.APPLE_TEAM_ID,
+    ];
+  }
+  return null;
+}
+
+/**
+ * Collects nested signable components inside a `.app` bundle sorted strictly inside-out
+ * (deepest paths first; files before `.framework` before helper `.app`).
+ */
+export function collectInsideOutSignTargets(appBundlePath) {
+  const targets = [];
+  const scanRoots = [
+    path.join(appBundlePath, 'Contents', 'Frameworks'),
+    path.join(appBundlePath, 'Contents', 'Library'),
+    path.join(appBundlePath, 'Contents', 'PlugIns'),
+    path.join(appBundlePath, 'Contents', 'Helpers'),
+  ];
+
+  const walk = (dir) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
+      const full = path.join(dir, entry.name);
+      const lower = entry.name.toLowerCase();
+      if (entry.isDirectory()) {
+        walk(full);
+        if (lower.endsWith('.framework')) {
+          targets.push({ targetPath: full, kind: 'framework' });
+        } else if (lower.endsWith('.app')) {
+          targets.push({ targetPath: full, kind: 'helper-app' });
+        } else if (lower.endsWith('.xpc') || lower.endsWith('.appex')) {
+          targets.push({ targetPath: full, kind: 'helper-app' });
+        }
+      } else if (entry.isFile()) {
+        const relPosix = path.relative(appBundlePath, full).split(path.sep).join('/');
+        if (
+          lower.endsWith('.dylib') ||
+          lower.endsWith('.so') ||
+          lower.endsWith('.node') ||
+          /\/Helpers\/[^/]+$/i.test(relPosix)
+        ) {
+          targets.push({ targetPath: full, kind: 'binary' });
+        }
+      }
+    }
+  };
+
+  for (const r of scanRoots) walk(r);
+
+  const kindRank = { binary: 0, framework: 1, 'helper-app': 2 };
+  targets.sort((a, b) => {
+    const depthDiff = b.targetPath.split(path.sep).length - a.targetPath.split(path.sep).length;
+    if (depthDiff !== 0) return depthDiff;
+    return (kindRank[a.kind] ?? 0) - (kindRank[b.kind] ?? 0);
+  });
+  return targets;
+}
+
+/**
+ * Verifies a signed macOS `.app` bundle via `codesign --verify --deep --strict`
+ * and asserts exact minimal Hardened Runtime entitlements via `codesign -d --entitlements :-`.
+ */
+export function verifySignedMacAppBundle(appBundlePath) {
+  const verifyRes = spawnSync('codesign', ['--verify', '--deep', '--strict', '--verbose=2', appBundlePath], {
+    encoding: 'utf8',
+  });
+  if (verifyRes.status !== 0) {
+    throw new Error(
+      `codesign strict verification failed for ${appBundlePath}: ${verifyRes.stderr || verifyRes.stdout}`
+    );
+  }
+
+  const entRes = spawnSync('codesign', ['-d', '--entitlements', ':-', appBundlePath], {
+    encoding: 'utf8',
+  });
+  if (entRes.status !== 0) {
+    throw new Error(`codesign entitlements inspection failed for ${appBundlePath}: ${entRes.stderr}`);
+  }
+  const entOutput = `${entRes.stdout || ''}\n${entRes.stderr || ''}`;
+  for (const reqKey of REQUIRED_MAC_ENTITLEMENT_KEYS) {
+    if (!entOutput.includes(reqKey)) {
+      throw new Error(`Signed bundle missing required entitlement "${reqKey}": ${appBundlePath}`);
+    }
+  }
+  for (const badKey of FORBIDDEN_MAC_ENTITLEMENT_KEYS) {
+    if (entOutput.includes(badKey)) {
+      throw new Error(`Signed bundle contains forbidden entitlement "${badKey}": ${appBundlePath}`);
+    }
+  }
+}
+
+/**
+ * Ad-hoc signs a community macOS `.app` strictly inside-out (ZERO deprecated `codesign --deep` signing!)
+ * while preserving the 4 minimal entitlements in `build/entitlements.mac.plist`.
+ */
+export function adHocSignAppInsideOut(appBundlePath, entitlementsPath) {
+  const nested = collectInsideOutSignTargets(appBundlePath);
+  for (const item of nested) {
+    const args =
+      item.kind === 'helper-app'
+        ? ['--force', '--sign', '-', '--entitlements', entitlementsPath, item.targetPath]
+        : ['--force', '--sign', '-', item.targetPath];
+    const res = spawnSync('codesign', args, { encoding: 'utf8' });
+    if (res.status !== 0) {
+      throw new Error(`Ad-hoc codesign failed for nested target ${item.targetPath}: ${res.stderr}`);
+    }
+  }
+
+  const mainRes = spawnSync(
+    'codesign',
+    ['--force', '--sign', '-', '--entitlements', entitlementsPath, appBundlePath],
+    { encoding: 'utf8' }
+  );
+  if (mainRes.status !== 0) {
+    throw new Error(`Ad-hoc codesign failed for ${appBundlePath}: ${mainRes.stderr}`);
+  }
+  verifySignedMacAppBundle(appBundlePath);
+}
+
+/**
+ * Inside-out code signing entry point:
+ * - Developer ID configured: delegates to `@electron/osx-sign` `signAsync` with Hardened Runtime + strict 4-key minimal entitlements
+ * - Community build (no cert): executes `adHocSignAppInsideOut` (zero deprecated `--deep` signing)
+ */
+export async function signMacAppInsideOut({
+  appBundlePath,
+  entitlementsPath,
+  developerIdIdentity,
+  keychainPath,
+}) {
+  if (developerIdIdentity) {
+    const { signAsync } = loadElectronOsxSign();
+    console.log(`[pack-mac] Inside-out Hardened Runtime signing via @electron/osx-sign (${developerIdIdentity})...`);
+    await signAsync({
+      app: appBundlePath,
+      identity: developerIdIdentity,
+      platform: 'darwin',
+      type: 'distribution',
+      ...(keychainPath ? { keychain: keychainPath } : {}),
+      preAutoEntitlements: false,
+      preEmbedProvisioningProfile: false,
+      strictVerify: true,
+      optionsForFile: () => ({
+        entitlements: entitlementsPath,
+        hardenedRuntime: true,
+      }),
+    });
+    verifySignedMacAppBundle(appBundlePath);
+    return;
+  }
+
+  console.log(`[pack-mac] Inside-out Ad-hoc signing community bundle: ${appBundlePath}`);
+  adHocSignAppInsideOut(appBundlePath, entitlementsPath);
+}
+
+function notarizeAndStapleMacApp(appBundlePath, buildDir, arch, notaryAuthArgs) {
+  const tempNotarizeZip = path.join(buildDir, `notarize-app-${arch}.zip`);
+  fs.rmSync(tempNotarizeZip, { force: true });
+  try {
+    console.log(`[pack-mac] Archiving ${path.basename(appBundlePath)} with ditto for Apple App notarization...`);
+    const zipRes = spawnSync('ditto', ['-c', '-k', '--keepParent', appBundlePath, tempNotarizeZip], {
+      stdio: 'inherit',
+    });
+    if (zipRes.status !== 0) {
+      throw new Error(`ditto failed while preparing App notarization archive: ${tempNotarizeZip}`);
+    }
+
+    console.log(`[pack-mac] Submitting ${path.basename(appBundlePath)} (${arch}) to Apple Notary Service...`);
+    const submitRes = spawnSync('xcrun', ['notarytool', 'submit', tempNotarizeZip, ...notaryAuthArgs, '--wait'], {
+      stdio: 'inherit',
+    });
+    if (submitRes.status !== 0) {
+      throw new Error(`Apple App notarization failed for ${appBundlePath}`);
+    }
+
+    const stapleRes = spawnSync('xcrun', ['stapler', 'staple', appBundlePath], { stdio: 'inherit' });
+    if (stapleRes.status !== 0) {
+      throw new Error(`xcrun stapler staple failed for ${appBundlePath}`);
+    }
+    const validateRes = spawnSync('xcrun', ['stapler', 'validate', appBundlePath], { stdio: 'inherit' });
+    if (validateRes.status !== 0) {
+      throw new Error(`xcrun stapler validate failed for ${appBundlePath}`);
+    }
+  } finally {
+    fs.rmSync(tempNotarizeZip, { force: true });
+  }
+}
+
+function signNotarizeAndStapleDmg(dmgPath, developerIdIdentity, notaryAuthArgs, keychainPath) {
+  const signArgs = ['--force', '--timestamp', '--sign', developerIdIdentity];
+  if (keychainPath) signArgs.push('--keychain', keychainPath);
+  signArgs.push(dmgPath);
+  const signRes = spawnSync('codesign', signArgs, { stdio: 'inherit' });
+  if (signRes.status !== 0) {
+    throw new Error(`codesign failed for DMG: ${dmgPath}`);
+  }
+  if (!notaryAuthArgs) return;
+
+  console.log(`[pack-mac] Submitting ${path.basename(dmgPath)} to Apple Notary Service...`);
+  const notarizeRes = spawnSync('xcrun', ['notarytool', 'submit', dmgPath, ...notaryAuthArgs, '--wait'], {
+    stdio: 'inherit',
+  });
+  if (notarizeRes.status !== 0) {
+    throw new Error(`Apple notarization failed for ${dmgPath}`);
+  }
+  const stapleRes = spawnSync('xcrun', ['stapler', 'staple', dmgPath], { stdio: 'inherit' });
+  if (stapleRes.status !== 0) {
+    throw new Error(`xcrun stapler staple failed for ${dmgPath}`);
+  }
+  const validateRes = spawnSync('xcrun', ['stapler', 'validate', dmgPath], { stdio: 'inherit' });
+  if (validateRes.status !== 0) {
+    throw new Error(`xcrun stapler validate failed for ${dmgPath}`);
   }
 }
 
@@ -461,7 +784,7 @@ async function main() {
   }
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const appVersion = versionOverride || rootPkg.version || '2.5.2-beta.0';
+  const appVersion = versionOverride || rootPkg.version || '3.3.4-beta.0';
   const shortVer = appVersion.split('-')[0];
   const displayVersion = appVersion.includes('beta') ? `Beta v${shortVer}` : `v${shortVer}`;
   const artifactVersionTag = appVersion.includes('beta') ? `Beta-v${shortVer}` : `v${shortVer}`;
@@ -469,6 +792,7 @@ async function main() {
   const electronVersion = require(electronPkgPath).version;
 
   const buildDir = path.join(rootDir, 'build');
+  const macAssetsBrandDir = path.join(buildDir, 'mac-assets', 'brand');
   const stageDir = path.join(buildDir, 'stage-app-mac');
   const releaseDir = path.join(rootDir, 'release-mac');
   const entitlementsPath = path.join(buildDir, 'entitlements.mac.plist');
@@ -481,9 +805,9 @@ async function main() {
 
   console.log(`[pack-mac] Packaging Aurune ${displayVersion} (${appVersion}) · Electron ${electronVersion} · arches=${targetArches.join(',')}`);
 
-  // 1. Refresh licenses, monochrome tray template PNGs, .icns & Retina DMG background
+  // 1. Refresh licenses, isolated build-time tray templates (never mutating assets/brand/), .icns & Retina DMG background
   generateThirdPartyLicenses();
-  generateMacTrayTemplatePngs(path.join(rootDir, 'assets', 'brand'));
+  generateMacTrayTemplatePngs(macAssetsBrandDir);
   const { stdPath: dmgBgPath } = generateMacDmgBackground(buildDir);
   generateMacIcns(iconSrcPng, iconIcns);
 
@@ -504,7 +828,7 @@ async function main() {
         productName: 'Aurune',
         version: appVersion,
         description: `Aurune ${displayVersion} — 双层混搭舞台 · 沉浸式无损桌面音乐播放器`,
-        author: '',
+        author: 'MoYan',
         license: 'GPL-3.0-only',
         main: 'desktop/main.cjs',
       },
@@ -515,10 +839,10 @@ async function main() {
 
   const builderCli = require.resolve('electron-builder/cli.js');
   const hasAppleDeveloperCert = Boolean(process.env.CSC_LINK && process.env.CSC_KEY_PASSWORD);
-  const hasNotarizeEnv = Boolean(
-    process.env.APPLE_ID && process.env.APPLE_APP_SPECIFIC_PASSWORD && process.env.APPLE_TEAM_ID
-  );
-  // Phase 1 always disables signing so we write .lproj and flip 6 Electron 45 Security Fuses BEFORE final signing!
+  const notaryAuthArgs = resolveNotaryAuthArgs(process.env);
+  const keychainPath = process.env.AURUNE_KEYCHAIN_PATH || '';
+  // Phase 1 & Phase 2 keep electron-builder signing disabled because we run 6 Electron 45 Fuses,
+  // @electron/osx-sign inside-out signing, and App+DMG notarization explicitly in deterministic order!
   const unsignedBuilderEnv = {
     ...process.env,
     CSC_IDENTITY_AUTO_DISCOVERY: 'false',
@@ -526,7 +850,9 @@ async function main() {
 
   let developerIdIdentity = null;
   if (hasAppleDeveloperCert) {
-    const idRes = spawnSync('security', ['find-identity', '-v', '-p', 'codesigning'], { encoding: 'utf8' });
+    const idArgs = ['find-identity', '-v', '-p', 'codesigning'];
+    if (keychainPath) idArgs.push(keychainPath);
+    const idRes = spawnSync('security', idArgs, { encoding: 'utf8' });
     const match = /"Developer ID Application:[^"]+"/.exec(idRes.stdout || '');
     if (match) {
       developerIdIdentity = match[0].replace(/^"|"$/g, '');
@@ -550,6 +876,7 @@ async function main() {
       firstOpenGuidePath,
       hasAppleDeveloperCert: false, // Signing & notarization run cleanly AFTER 6 Electron 45 Fuses are flipped!
       hasNotarizeEnv: false,
+      macAssetsBrandDir,
     });
     const ebConfigPath = path.join(buildDir, `electron-builder-mac-${arch}.json`);
     fs.writeFileSync(ebConfigPath, JSON.stringify(ebConfig, null, 2));
@@ -577,7 +904,7 @@ async function main() {
     // Write zh_CN.lproj / zh_TW.lproj / en.lproj
     writeLocalizedLprojDirs(appBundlePath);
 
-    // Stamp Contents/Resources/app-patch-version.json before codesign so macOS delta patches advance runtime version cleanly
+    // Stamp Contents/Resources/renderer/app-patch-version.json before codesign so macOS delta patches advance runtime version cleanly
     const desktopCodeSha256 = computeDesktopCodeSha256(
       path.join(rootDir, 'apps/desktop/dist/main.cjs'),
       path.join(rootDir, 'apps/desktop/dist/preload.cjs')
@@ -590,67 +917,40 @@ async function main() {
       platform: 'darwin',
     });
 
-    // Gate check: 0 koffi.node, 0 *.map, 0 ffmpeg/mpv, 4 compliance files present
+    // Gate check: 0 koffi.node, 0 *.map, 0 *.exe/*.dll, 0 external ffmpeg/mpv/rubberband, compliance & icons present
     verifyMacBundleGates(appBundlePath);
 
-    // Flip & verify all 6 Electron 45 Security Fuses BEFORE final codesign/notarization!
+    // Flip & verify all 6 Electron 45 Security Fuses BEFORE final inside-out codesign & notarization!
     await applyAndVerifyElectron45Fuses(appBundlePath);
     console.log(`[pack-mac] Verified 6 Electron 45 Security Fuses on ${appBundlePath}`);
 
-    // Final Hardened Runtime code signing (Apple Developer ID when configured, otherwise Ad-hoc)
-    const codesignArgs = developerIdIdentity
-      ? [
-          '--force',
-          '--deep',
-          '--options',
-          'runtime',
-          '--timestamp',
-          '--entitlements',
-          entitlementsPath,
-          '--sign',
-          developerIdIdentity,
-          appBundlePath,
-        ]
-      : ['--force', '--deep', '--sign', '-', '--entitlements', entitlementsPath, appBundlePath];
-    const signRes = spawnSync('codesign', codesignArgs, { stdio: 'inherit' });
-    if (signRes.status !== 0) {
-      throw new Error(`macOS codesign failed for ${appBundlePath}`);
+    // Inside-out Hardened Runtime code signing (Apple Developer ID via @electron/osx-sign, or Ad-hoc inside-out)
+    await signMacAppInsideOut({
+      appBundlePath,
+      entitlementsPath,
+      developerIdIdentity,
+      keychainPath: keychainPath || undefined,
+    });
+
+    // App-level Apple Notarization & Stapling BEFORE wrapping into .zip/.dmg so auto-update .zip carries valid ticket!
+    if (developerIdIdentity && notaryAuthArgs) {
+      notarizeAndStapleMacApp(appBundlePath, buildDir, arch, notaryAuthArgs);
     }
 
-    // Phase 2: Package DMG + ZIP from prepackaged fuse-hardened & signed .app
+    // Phase 2: Package DMG + ZIP from exact prepackaged `.app` path (aligns with app-builder-lib macPackager.js L292!)
     const packRes = spawnSync(
       process.execPath,
-      [builderCli, '--mac', `--${arch}`, '--prepackaged', unpackedParent, '--config', ebConfigPath, '--publish', 'never'],
+      [builderCli, '--mac', `--${arch}`, '--prepackaged', appBundlePath, '--config', ebConfigPath, '--publish', 'never'],
       { stdio: 'inherit', env: unsignedBuilderEnv }
     );
     if (packRes.status !== 0) {
       process.exit(packRes.status ?? 1);
     }
 
-    // Optional Apple Notarization & Stapling when Developer ID + notarytool credentials are present
+    // Sign, notarize & staple the outer .dmg container when Developer ID + notary credentials are configured
     const dmgPath = path.join(releaseDir, `Aurune-${artifactVersionTag}-macOS-${arch}.dmg`);
-    if (developerIdIdentity && hasNotarizeEnv && fs.existsSync(dmgPath)) {
-      console.log(`[pack-mac] Submitting ${path.basename(dmgPath)} to Apple Notary Service...`);
-      const notarizeRes = spawnSync(
-        'xcrun',
-        [
-          'notarytool',
-          'submit',
-          dmgPath,
-          '--apple-id',
-          process.env.APPLE_ID,
-          '--password',
-          process.env.APPLE_APP_SPECIFIC_PASSWORD,
-          '--team-id',
-          process.env.APPLE_TEAM_ID,
-          '--wait',
-        ],
-        { stdio: 'inherit' }
-      );
-      if (notarizeRes.status !== 0) {
-        throw new Error(`Apple notarization failed for ${dmgPath}`);
-      }
-      spawnSync('xcrun', ['stapler', 'staple', dmgPath], { stdio: 'inherit' });
+    if (developerIdIdentity && fs.existsSync(dmgPath)) {
+      signNotarizeAndStapleDmg(dmgPath, developerIdIdentity, notaryAuthArgs, keychainPath || undefined);
     }
 
     // Build compact file-level AppPatch delta ZIP (Contents/Resources/* excluding app.asar & *.map)

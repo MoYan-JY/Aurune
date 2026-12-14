@@ -1344,11 +1344,11 @@ export const App: React.FC = () => {
 
   const effectiveChromeVisible = wallpaperActive ? false : chromeVisible;
 
-  // Sync macOS native traffic-light buttons with 3D Stage auto-hide chrome visibility
+  // Sync macOS native traffic-light buttons with 3D Stage auto-hide chrome visibility (never override AppKit in fullscreen)
   useEffect(() => {
-    if (!isMac) return;
+    if (!isMac || windowFullscreen) return;
     void window.meloharbor.setWindowButtonVisibility?.(effectiveChromeVisible);
-  }, [isMac, effectiveChromeVisible]);
+  }, [isMac, windowFullscreen, effectiveChromeVisible]);
 
   return (
     <div
@@ -1441,6 +1441,7 @@ export const App: React.FC = () => {
             justifyContent: 'space-between',
             pointerEvents: wallpaperActive ? 'none' : 'auto',
             borderRadius: isLightStageSurface ? 16 : 0,
+            marginLeft: isLightStageSurface && isMac && !windowFullscreen ? -16 : 0,
             padding: isLightStageSurface ? '0 14px' : 0,
             background: isLightStageSurface
               ? 'linear-gradient(180deg, rgba(18, 17, 23, 0.84) 0%, rgba(12, 11, 16, 0.88) 100%)'

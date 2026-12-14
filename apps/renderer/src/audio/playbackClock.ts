@@ -32,6 +32,12 @@ export interface PlaybackClockUpdateOptions {
 export class PlaybackClock {
   private positionSec = 0;
   private rawPositionSec = 0;
+  private rawUpdatedAtPerfMs = 0;
+  private repeatedSinceLastFresh = 0;
+  private lastFrameDtSec = 1 / 60;
+  private pllFreqTrim = 0;
+  private lastEmittedPosSec = 0;
+  private lastQueryPerfMs = 0;
   private durationSec = 0;
   private playing = false;
   private playbackRate = 1.0;
@@ -67,36 +73,98 @@ export class PlaybackClock {
           ? performance.now()
           : Date.now();
 
+    const prevRate = this.playbackRate;
     if (options?.playbackRate !== undefined && Number.isFinite(options.playbackRate) && options.playbackRate > 0) {
       this.playbackRate = Math.max(0.25, Math.min(4.0, options.playbackRate));
     }
     if (options?.outputLatencySec !== undefined && Number.isFinite(options.outputLatencySec)) {
       this.outputLatencySec = Math.max(0, Math.min(1.5, options.outputLatencySec));
     }
+    const rateChanged = Math.abs(this.playbackRate - prevRate) > 0.005;
 
-    if (!playing || forceSnap || !this.playing || this.updatedAtPerfMs <= 0 || Math.abs(safeDur - this.durationSec) > 0.25) {
-      // Exact anchor snap on pause, seek, play start, track switch, or deterministic export
+    const dtFrameSec = this.updatedAtPerfMs > 0 ? Math.max(0, (now - this.updatedAtPerfMs) / 1000) : 0;
+    const projected =
+      this.playing && this.updatedAtPerfMs > 0
+        ? this.positionSec + Math.min(0.28, dtFrameSec) * prevRate * (1 + this.pllFreqTrim)
+        : safePos;
+    const rawErr = safePos - projected;
+
+    // Hard-Snap on pause, seek, track switch, rate change, duration change, or large discontinuity (> 120ms)
+    if (
+      !playing ||
+      forceSnap ||
+      !this.playing ||
+      this.updatedAtPerfMs <= 0 ||
+      rateChanged ||
+      Math.abs(safeDur - this.durationSec) > 0.25 ||
+      Math.abs(rawErr) > 0.12
+    ) {
       this.positionSec = safePos;
       this.rawPositionSec = safePos;
+      this.rawUpdatedAtPerfMs = now;
+      this.repeatedSinceLastFresh = 0;
+      this.pllFreqTrim = 0;
+      this.lastEmittedPosSec = safePos;
+      this.lastQueryPerfMs = now;
       this.durationSec = safeDur;
       this.playing = playing;
       this.updatedAtPerfMs = now;
     } else if (Math.abs(safePos - this.rawPositionSec) < 0.0005) {
-      // Quantized HTMLMediaElement.currentTime repeated on high-refresh 120Hz/144Hz/240Hz rAF:
-      // Preserve anchor so rate-aware linear extrapolation runs smoothly with zero stutter!
+      // Quantized HTMLMediaElement.currentTime repeated on high-refresh 60Hz/120Hz/240Hz rAF:
+      // Coast smoothly on the 2nd-order PLL clock with strict monotonicity!
       this.durationSec = safeDur;
-      if (now - this.updatedAtPerfMs > 340) {
+      this.repeatedSinceLastFresh += 1;
+      if (now - this.rawUpdatedAtPerfMs > 340) {
         // Genuine audio buffer stall >340ms: re-anchor cleanly
         this.positionSec = safePos;
+        this.rawUpdatedAtPerfMs = now;
+        this.pllFreqTrim = 0;
+        this.lastEmittedPosSec = safePos;
+        this.lastQueryPerfMs = now;
         this.updatedAtPerfMs = now;
+      } else {
+        const clamped = safeDur > 0 ? Math.min(safeDur, projected) : projected;
+        const mono = Math.max(this.lastEmittedPosSec, clamped);
+        this.positionSec = mono;
+        this.lastEmittedPosSec = mono;
+        this.lastQueryPerfMs = Math.max(this.lastQueryPerfMs, now);
+        this.updatedAtPerfMs = now;
+        if (dtFrameSec > 0.001 && dtFrameSec < 0.1) {
+          this.lastFrameDtSec = this.lastFrameDtSec * 0.75 + dtFrameSec * 0.25;
+        }
       }
     } else {
-      // Zero-steady-state-error linear phase lock: anchor directly to each fresh hardware/media sample
-      // (eliminates the old `drift * 0.35` unidirectional phase lag across all playback rates!)
-      this.positionSec = safePos;
+      // True-Sync v2.2 Monotonic 2nd-Order PLL:
+      // Absorbs ±25ms Chromium IPC / staircase jitter with <1.8ms single-frame phase step,
+      // compensates polling quantization phase lag, and guarantees strict monotonicity!
+      const effectivePollDt = dtFrameSec > 0.001 ? dtFrameSec : this.lastFrameDtSec;
+      const halfPollLagSec =
+        this.repeatedSinceLastFresh > 0
+          ? 0.25 * Math.min(0.012, Math.max(0.002, effectivePollDt)) * this.playbackRate
+          : 0;
+      const targetPos = safePos + halfPollLagSec;
+      const err = targetPos - projected;
+
+      // Critically-damped 2nd-order phase/frequency correction (single-frame step strictly < 1.8ms)
+      const MAX_PHASE_STEP_SEC = 0.0016;
+      const phaseStep = Math.max(-MAX_PHASE_STEP_SEC, Math.min(MAX_PHASE_STEP_SEC, err * 0.075));
+      this.pllFreqTrim = Math.max(-0.015, Math.min(0.015, this.pllFreqTrim * 0.985 + err * 0.004));
+
+      let nextPos = projected + phaseStep;
+      if (safeDur > 0) nextPos = Math.min(safeDur, nextPos);
+      nextPos = Math.max(this.lastEmittedPosSec, nextPos);
+
+      this.positionSec = nextPos;
+      this.lastEmittedPosSec = nextPos;
+      this.lastQueryPerfMs = Math.max(this.lastQueryPerfMs, now);
       this.rawPositionSec = safePos;
+      this.rawUpdatedAtPerfMs = now;
+      this.repeatedSinceLastFresh = 0;
       this.durationSec = safeDur;
       this.updatedAtPerfMs = now;
+      if (dtFrameSec > 0.001 && dtFrameSec < 0.1) {
+        this.lastFrameDtSec = this.lastFrameDtSec * 0.75 + dtFrameSec * 0.25;
+      }
     }
 
     if (this.listeners.size > 0) {
@@ -125,8 +193,15 @@ export class PlaybackClock {
           ? performance.now()
           : Date.now();
     const deltaSec = Math.max(0, Math.min(0.28, (now - this.updatedAtPerfMs) / 1000));
-    const projected = this.positionSec + deltaSec * this.playbackRate;
-    return this.durationSec > 0 ? Math.min(this.durationSec, projected) : projected;
+    const projected = this.positionSec + deltaSec * this.playbackRate * (1 + this.pllFreqTrim);
+    const clamped = this.durationSec > 0 ? Math.min(this.durationSec, projected) : projected;
+    if (now >= this.lastQueryPerfMs) {
+      const mono = Math.max(this.lastEmittedPosSec, clamped);
+      this.lastEmittedPosSec = mono;
+      this.lastQueryPerfMs = now;
+      return mono;
+    }
+    return clamped;
   }
 
   /**

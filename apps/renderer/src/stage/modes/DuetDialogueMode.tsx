@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useState } from 'react';
+import { computeEffectiveLyricMs, computeEffectiveLyricOffsetMs } from '@meloharbor/shared';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { KaraokeLineRenderer } from '../../lyrics/KaraokeLineRenderer';
 import { computeDuetLineAlignments, hexToRgba, type StageModeRendererProps } from './stageModeUtils';
@@ -44,7 +45,12 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
   const lines = lyrics?.lines ?? [];
   let activeIdx = overrideLyrics ? simIdx : storeActiveIdx;
   if (surface === 'video_export') {
-    const effectiveMs = clock.getTimeSec() * 1000 - (lyrics?.offsetMs ?? 0);
+    const effectiveMs = computeEffectiveLyricMs({
+      audiblePosSec: clock.getRawMediaTimeSec(),
+      lrcOffsetMs: lyrics?.offsetMs,
+      audioClipStartMs: lyrics?.audioClipStartMs,
+      masterShiftMs: lyrics?.masterShiftMs,
+    });
     activeIdx = -1;
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].startMs <= effectiveMs) activeIdx = i;
@@ -171,10 +177,19 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                             active={true}
                             playing={playing}
                             clock={clock}
-                            offsetMs={(storeLyrics?.offsetMs ?? 0) + (visual.lyricOffsetMs ?? 0) + trackLyricOffsetMs}
+                            offsetMs={computeEffectiveLyricOffsetMs(
+                              storeLyrics,
+                              (visual.lyricOffsetMs ?? 0) + trackLyricOffsetMs
+                            )}
                             getEffectiveMs={
                               surface === 'video_export'
-                                ? () => clock.getRawMediaTimeSec() * 1000 - (storeLyrics?.offsetMs ?? 0)
+                                ? () =>
+                                    computeEffectiveLyricMs({
+                                      audiblePosSec: clock.getRawMediaTimeSec(),
+                                      lrcOffsetMs: storeLyrics?.offsetMs,
+                                      audioClipStartMs: storeLyrics?.audioClipStartMs,
+                                      masterShiftMs: storeLyrics?.masterShiftMs,
+                                    })
                                 : undefined
                             }
                             accentColor={isRight ? '#8ad0f2' : themeAccent}

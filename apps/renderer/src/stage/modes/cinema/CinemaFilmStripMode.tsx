@@ -360,11 +360,25 @@ export const CinemaFilmStripMode: React.FC<StageModeRendererProps> = (props) => 
         ctx.font = `700 ${activePx}px ${subFont}`;
         const totalW = ctx.measureText(displayText).width;
         const fitScale = Math.min(1, (frameW * 0.82) / Math.max(1, totalW));
-        const activeFloat = lyricState.activeCharFloat;
 
-        // Traveling warm halogen spotlight following the exact vocalized syllable!
-        const spotNorm = chars.length > 0 ? clamp01((activeFloat + 0.5) / chars.length) : 0.5;
-        const spotX = w * 0.5 + (spotNorm - 0.5) * totalW * fitScale;
+        // Traveling warm halogen spotlight locked to the exact pixel center of the active `charStates[c]` syllable!
+        let spotOffsetPx = totalW * 0.5;
+        if (charStates.length > 0 && totalW > 0) {
+          let accX = 0;
+          for (let c = 0; c < chars.length; c++) {
+            const cw = ctx.measureText(chars[c]).width;
+            const cs = charStates[c];
+            if (cs?.isActive) {
+              spotOffsetPx = accX + cw * clamp01(0.25 + cs.progress01 * 0.5);
+              break;
+            }
+            if (cs && cs.isSung) {
+              spotOffsetPx = accX + cw;
+            }
+            accX += cw;
+          }
+        }
+        const spotX = w * 0.5 + (spotOffsetPx - totalW * 0.5) * fitScale;
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
         const spotGrad = ctx.createRadialGradient(spotX, stageY, 6, spotX, stageY, activePx * 2.4);

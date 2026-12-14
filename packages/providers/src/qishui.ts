@@ -1272,7 +1272,8 @@ export class QishuiMusicProvider implements MusicProvider {
       if (!bundle) return null;
       return {
         format: bundle.hintFormat,
-        offsetMs: clipStart > 0 ? -clipStart : 0,
+        offsetMs: 0,
+        ...(clipStart > 0 ? { audioClipStartMs: clipStart } : {}),
         lines: [],
         sourceLabel: '汽水音乐歌词',
         raw: JSON.stringify(bundle),

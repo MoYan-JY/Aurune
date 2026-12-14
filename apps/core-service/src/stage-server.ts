@@ -40,12 +40,17 @@ const VALID_RECIPES = new Set<SoundscapeRecipeId>([
   'harbor_sleep',
 ]);
 
-export function detectLanIpv4(): string | null {
-  const ifaces = os.networkInterfaces();
+const MAC_VIRTUAL_IFACE_RE = /^(?:utun|awdl|llw|bridge|anpi|ap|feth|gif|stf|tun|tap|wg|zt)\d*$/i;
+const FAKE_IP_BENCHMARK_RE = /^198\.1[89]\./;
+
+export function detectLanIpv4(interfacesOverride?: NodeJS.Dict<os.NetworkInterfaceInfo[]>): string | null {
+  const ifaces = interfacesOverride ?? os.networkInterfaces();
   const candidates: Array<{ ip: string; score: number }> = [];
   for (const [name, list] of Object.entries(ifaces)) {
     if (!list) continue;
     const low = name.toLowerCase();
+    // Skip macOS / POSIX virtual, AirDrop, VM bridge, and VPN tunnel interfaces outright
+    if (MAC_VIRTUAL_IFACE_RE.test(low)) continue;
     const isVirtual =
       low.includes('vethernet') ||
       low.includes('vmware') ||
@@ -58,11 +63,22 @@ export function detectLanIpv4(): string | null {
     for (const info of list) {
       if (info.family !== 'IPv4' || info.internal) continue;
       if (info.address.startsWith('169.254.')) continue;
+      // Exclude RFC 2544 benchmark / proxy Fake-IP CIDR (198.18.0.0/15 used by Clash/Surge/mihomo)
+      if (FAKE_IP_BENCHMARK_RE.test(info.address)) continue;
       let score = isVirtual ? 1 : 10;
       if (info.address.startsWith('192.168.')) score += 6;
       else if (info.address.startsWith('10.')) score += 4;
       else if (info.address.startsWith('172.')) score += 2;
-      if (low.includes('wi-fi') || low.includes('wlan') || low.includes('ethernet') || low.includes('以太网')) {
+      if (low === 'en0') {
+        score += 5;
+      } else if (/^en\d+$/i.test(low)) {
+        score += 3;
+      } else if (
+        low.includes('wi-fi') ||
+        low.includes('wlan') ||
+        low.includes('ethernet') ||
+        low.includes('以太网')
+      ) {
         score += 3;
       }
       candidates.push({ ip: info.address, score });

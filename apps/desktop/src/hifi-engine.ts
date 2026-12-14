@@ -209,8 +209,10 @@ export interface HiFiClockEvent {
   positionSec: number;
   durationSec: number;
   playing: boolean;
-  /** Estimated external mpv WASAPI/CoreAudio buffer + IPC pipeline latency in seconds */
+  /** Estimated external mpv WASAPI/CoreAudio buffer + audio-delay + IPC pipeline latency in seconds */
   outputLatencySec?: number;
+  /** True-Sync v2.2: Set true on seek / load / pause-resume so renderer PlaybackClock Hard-Snaps cleanly */
+  forceSnap?: boolean;
   sampleRate?: number;
   bitDepth?: number;
   codec?: string;
@@ -237,6 +239,7 @@ export class HiFiMpvController {
   };
   private lastPosSec = 0;
   private lastDurSec = 0;
+  private mpvAudioDelaySec = 0;
   private isPaused = true;
   private reqId = 1;
   private pendingSeekTimer: ReturnType<typeof setTimeout> | null = null;
@@ -344,6 +347,7 @@ export class HiFiMpvController {
         this.sendIpc(['observe_property', 2, 'duration']);
         this.sendIpc(['observe_property', 3, 'pause']);
         this.sendIpc(['observe_property', 4, 'audio-params']);
+        this.sendIpc(['observe_property', 5, 'audio-delay']);
         this.status = {
           ...this.status,
           active: true,
@@ -395,7 +399,10 @@ export class HiFiMpvController {
               this.emitClock();
             } else if (msg.name === 'pause' && typeof msg.data === 'boolean') {
               this.isPaused = msg.data;
-              this.emitClock();
+              this.emitClock(true);
+            } else if (msg.name === 'audio-delay' && typeof msg.data === 'number' && Number.isFinite(msg.data)) {
+              this.mpvAudioDelaySec = Math.max(-0.5, Math.min(1.0, msg.data));
+              this.emitClock(false);
             } else if (msg.name === 'audio-params' && msg.data && typeof msg.data === 'object') {
               const ap = msg.data as { samplerate?: number; format?: string };
               const bitDepth =
@@ -412,6 +419,8 @@ export class HiFiMpvController {
               };
               this.onStatus({ ...this.status });
             }
+          } else if (msg.event === 'playback-restart' || msg.event === 'seek') {
+            this.emitClock(true);
           } else if (msg.event === 'end-file' && msg.reason === 'eof') {
             this.onTrackEnded();
           }
@@ -422,14 +431,16 @@ export class HiFiMpvController {
     });
   }
 
-  private emitClock(): void {
-    // WASAPI/CoreAudio exclusive buffer (~32ms) or shared buffer (~55ms) + ~8ms IPC latency
-    const estimatedLatencySec = this.status.exclusiveActive ? 0.04 : 0.063;
+  private emitClock(forceSnap = false): void {
+    // WASAPI/CoreAudio exclusive buffer (~32ms) or shared buffer (~55ms) + ~8ms IPC latency + observed mpv audio-delay
+    const baseBufferSec = this.status.exclusiveActive ? 0.04 : 0.063;
+    const estimatedLatencySec = Math.max(0, Math.min(1.5, baseBufferSec + this.mpvAudioDelaySec));
     this.onClock({
       positionSec: this.lastPosSec,
       durationSec: this.lastDurSec,
       playing: !this.isPaused,
       outputLatencySec: estimatedLatencySec,
+      forceSnap,
       sampleRate: this.status.sampleRate,
       bitDepth: this.status.bitDepth,
       codec: this.status.codec,
@@ -473,8 +484,13 @@ export class HiFiMpvController {
       const targetSec = params.startSec;
       this.pendingSeekTimer = setTimeout(() => {
         this.pendingSeekTimer = null;
+        this.lastPosSec = targetSec;
         this.sendIpc(['seek', targetSec, 'absolute']);
+        this.emitClock(true);
       }, 180);
+    } else {
+      this.lastPosSec = 0;
+      this.emitClock(true);
     }
     this.isPaused = false;
     return this.getStatus();
@@ -498,7 +514,7 @@ export class HiFiMpvController {
       this.lastPosSec = Math.max(0, value);
       this.sendIpc(['seek', this.lastPosSec, 'absolute']);
     }
-    this.emitClock();
+    this.emitClock(true);
     return this.getStatus();
   }
 
@@ -547,6 +563,7 @@ export class HiFiMpvController {
       killTimer.unref?.();
     }
     this.cleanupSocketDir();
+    this.mpvAudioDelaySec = 0;
     this.isPaused = true;
     this.status = {
       ...this.status,

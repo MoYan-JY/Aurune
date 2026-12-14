@@ -718,7 +718,7 @@ export class VideoExportController {
       });
 
       const absoluteLineStartsSec = trackPayload.lines.map(
-        (l) => (l.startMs + baseOffsetMs) / 1000
+        (l) => Math.max(0, (l.startMs - baseOffsetMs) / 1000)
       );
       try {
         preEstimate = await analyzePvAudioLyricAlignment({

@@ -562,17 +562,8 @@ export const MistWindowInkMode: React.FC<StageModeRendererProps> = (props) => {
         const blockCenterY = h * 0.47;
         const lineAgeSec = Math.max(0, timeSec - lineStartSec);
 
-        // Compute normalized vocal char progress across all visible active-row characters
-        const rawTotalChars = Math.max(1, Array.from(activeText).length);
-        let totalActiveVisible = 0;
-        for (const spec of rowSpecs) {
-          if (!spec.isActiveRow) continue;
-          for (const ch of Array.from(spec.text)) {
-            if (ch.trim()) totalActiveVisible++;
-          }
-        }
-        const scaledCharFloat =
-          (lyricState.activeCharFloat / rawTotalChars) * Math.max(1, totalActiveVisible);
+        // True-Sync v2.2: Lock every active handwritten glyph strictly to CanonicalCharTimeline `charStates[i]`!
+        const activeVisibleStates = lyricState.charStates.filter((cs) => cs.char.trim().length > 0);
 
         let visibleCursor = 0;
         for (let rIdx = 0; rIdx < rowSpecs.length; rIdx++) {
@@ -599,7 +590,10 @@ export const MistWindowInkMode: React.FC<StageModeRendererProps> = (props) => {
             let charProg = 1.0;
             if (spec.isActiveRow) {
               const globalIdx = visibleCursor++;
-              charProg = clamp01(scaledCharFloat - globalIdx);
+              if (activeVisibleStates.length > 0) {
+                const cs = activeVisibleStates[Math.min(activeVisibleStates.length - 1, globalIdx)];
+                charProg = cs ? clamp01(cs.progress01) : 0;
+              }
               if (charProg <= 0.015) continue;
             }
 

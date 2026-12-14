@@ -51,6 +51,7 @@ import type {
   StageGatewaySettings,
   StageGatewayStatus,
   StageLiveStatePayload,
+  SyllableSyncCacheEntry,
   SyncRunResult,
   SyncSettings,
   SyncStatus,
@@ -91,6 +92,8 @@ import {
   parseAuruneModArchive,
   patchMp4Duration,
   resolveModTrustTier,
+  TRUE_SYNC_ALIGNER_VERSION,
+  TRUE_SYNC_CACHE_PREFIX,
   validateAuruneModManifest,
 } from '@meloharbor/shared';
 import { autoParseLyrics, buildDedupeKey, decodeLyricBytes } from '@meloharbor/library/browser';
@@ -1019,8 +1022,22 @@ export class WebBridge implements MeloHarborBridge {
 
   public async lyricsLoadForTrack(trackId: string): Promise<ParsedLyrics | null> {
     await this.ensureReady();
-    const cachedVerbatim = await this.db.getKv<ParsedLyrics>(`verbatim_lyrics_v2:${trackId}`);
-    if (cachedVerbatim && cachedVerbatim.lines?.length > 0) return cachedVerbatim;
+    const cachedV3 = await this.db.getKv<SyllableSyncCacheEntry>(`${TRUE_SYNC_CACHE_PREFIX}${trackId}`);
+    if (
+      cachedV3 &&
+      cachedV3.schemaVersion === 3 &&
+      cachedV3.alignerVersion === TRUE_SYNC_ALIGNER_VERSION &&
+      cachedV3.lyrics?.lines?.length > 0
+    ) {
+      return {
+        ...cachedV3.lyrics,
+        masterShiftMs: cachedV3.masterShiftMs ?? cachedV3.lyrics.masterShiftMs ?? 0,
+        syllableAlignedBy: cachedV3.syllableAlignedBy ?? cachedV3.lyrics.syllableAlignedBy,
+        audioContentSig: cachedV3.audioContentSig ?? cachedV3.lyrics.audioContentSig,
+        lyricsHash: cachedV3.lyricsHash ?? cachedV3.lyrics.lyricsHash,
+        alignerVersion: cachedV3.alignerVersion,
+      };
+    }
     const cached = await this.db.getCachedLyrics(trackId);
     if (cached) return cached;
     const track = await this.db.getTrackById(trackId);
@@ -1039,9 +1056,59 @@ export class WebBridge implements MeloHarborBridge {
 
   public async lyricsUpgradeVerbatim(trackId: string): Promise<ParsedLyrics | null> {
     await this.ensureReady();
-    const cached = await this.db.getKv<ParsedLyrics>(`verbatim_lyrics_v2:${trackId}`);
-    if (cached && cached.lines?.length > 0) return cached;
+    const cachedV3 = await this.db.getKv<SyllableSyncCacheEntry>(`${TRUE_SYNC_CACHE_PREFIX}${trackId}`);
+    if (
+      cachedV3 &&
+      cachedV3.schemaVersion === 3 &&
+      cachedV3.alignerVersion === TRUE_SYNC_ALIGNER_VERSION &&
+      cachedV3.lyrics?.lines?.length > 0
+    ) {
+      return cachedV3.lyrics;
+    }
     return null;
+  }
+
+  public async lyricsSaveCalibratedCache(
+    trackId: string,
+    payload: {
+      lyrics: ParsedLyrics;
+      audioContentSig?: string;
+      lyricsHash?: string;
+      masterShiftMs?: number;
+      alignerVersion?: string;
+    }
+  ): Promise<{ saved: boolean }> {
+    await this.ensureReady();
+    if (!trackId || !payload?.lyrics?.lines?.length) return { saved: false };
+    const masterShiftMs = Number.isFinite(Number(payload.masterShiftMs))
+      ? Math.round(Number(payload.masterShiftMs))
+      : Math.round(Number(payload.lyrics.masterShiftMs ?? 0));
+    const alignerVersion = payload.alignerVersion || payload.lyrics.alignerVersion || TRUE_SYNC_ALIGNER_VERSION;
+    const syllableAlignedBy = payload.lyrics.syllableAlignedBy ?? 'cross_source_calibrated';
+    const entry: SyllableSyncCacheEntry = {
+      schemaVersion: 3,
+      alignerVersion,
+      audioContentSig: payload.audioContentSig ?? payload.lyrics.audioContentSig,
+      lyricsHash: payload.lyricsHash ?? payload.lyrics.lyricsHash ?? '',
+      masterShiftMs,
+      syllableAlignedBy,
+      savedAt: new Date().toISOString(),
+      lyrics: {
+        ...payload.lyrics,
+        masterShiftMs,
+        syllableAlignedBy,
+        alignerVersion,
+      },
+    };
+    await this.db.setKv(`${TRUE_SYNC_CACHE_PREFIX}${trackId}`, entry);
+    return { saved: true };
+  }
+
+  public async lyricsClearCalibratedCache(trackId: string): Promise<{ cleared: boolean }> {
+    await this.ensureReady();
+    if (!trackId) return { cleared: false };
+    await this.db.setKv(`${TRUE_SYNC_CACHE_PREFIX}${trackId}`, null);
+    return { cleared: true };
   }
 
   public async lyricsSearchOnlineAndSave(trackId: string, query?: string) {
@@ -1060,6 +1127,7 @@ export class WebBridge implements MeloHarborBridge {
           if (data.rawLyrics) {
             const parsed = autoParseLyrics(data.rawLyrics);
             parsed.sourceLabel = data.source || '网关联网匹配';
+            await this.lyricsClearCalibratedCache(trackId);
             await this.db.saveCachedLyrics(trackId, parsed);
             return { saved: true, lyrics: parsed, message: '已通过伴生网关匹配并缓存歌词' };
           }

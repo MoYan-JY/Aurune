@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { measureNaturalWidth, prepare } from '@chenglou/pretext';
-import type {
-  LyricLine,
-  ParsedLyrics,
-  QualityTier,
-  StageModeTuning,
-  StageSurfaceKind,
-  StageWeatherSignal,
-  StartidePreset,
+import {
+  computeEffectiveLyricMs,
+  type LyricLine,
+  type ParsedLyrics,
+  type QualityTier,
+  type StageModeTuning,
+  type StageSurfaceKind,
+  type StageWeatherSignal,
+  type StartidePreset,
 } from '@meloharbor/shared';
 import type { PlaybackClock } from '../../audio/playbackClock';
 import { isInstrumentalLyrics } from '../../lyrics/instrumental';
@@ -92,7 +93,7 @@ export function resolveLyricTimeline(params: {
   }
 
   let posSec: number;
-  let offsetTotalMs = activeLyrics?.offsetMs ?? 0;
+  let userOffsetMs = 0;
   const useWorkbenchSim = Boolean(params.overrideLyrics) && params.surface !== 'video_export';
   if (useWorkbenchSim) {
     const loopSec = Math.max(5, ((lines[lines.length - 1]?.endMs ?? 12000) + 1200) / 1000);
@@ -106,11 +107,17 @@ export function resolveLyricTimeline(params: {
         ? params.clock.getRawMediaTimeSec()
         : params.clock.getAudibleTimeSec();
     if (!params.overrideLyrics) {
-      offsetTotalMs += params.globalOffsetMs + params.trackOffsetMs;
+      userOffsetMs = params.globalOffsetMs + params.trackOffsetMs;
     }
   }
 
-  const effectiveMs = posSec * 1000 - offsetTotalMs;
+  const effectiveMs = computeEffectiveLyricMs({
+    audiblePosSec: posSec,
+    lrcOffsetMs: activeLyrics?.offsetMs,
+    audioClipStartMs: activeLyrics?.audioClipStartMs,
+    masterShiftMs: activeLyrics?.masterShiftMs,
+    userOffsetMs,
+  });
   let activeIdx = -1;
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].startMs <= effectiveMs) activeIdx = i;

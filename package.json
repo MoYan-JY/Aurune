@@ -1,8 +1,8 @@
 {
   "name": "meloharbor-next",
-  "version": "3.3.4-beta.0",
+  "version": "3.3.5-beta.0",
   "private": true,
-  "description": "Aurune Beta v3.3.4 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
+  "description": "Aurune Beta v3.3.5 — 双层混搭舞台 · 沉浸式无损桌面音乐播放器",
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
@@ -32,6 +32,7 @@
     "release:keys": "node scripts/generate-update-keys.mjs",
     "release:manifest": "node scripts/build-update-manifest.mjs",
     "release:manifest:mac": "node scripts/build-mac-manifest.mjs",
+    "release:sign:mac": "node scripts/sign-mac-manifest-offline.mjs",
     "release:manifest:android": "node scripts/build-android-manifest.mjs"
   },
   "devDependencies": {

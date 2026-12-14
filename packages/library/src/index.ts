@@ -3,6 +3,7 @@
 export * from './database.js';
 export * from './fingerprint.js';
 export * from './lyrics.js';
+export * from './syllabifier.js';
 export * from './lyric-translator.js';
 export * from './lyric-layout.js';
 export * from './scanner.js';

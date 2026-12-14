@@ -118,6 +118,13 @@ const api: MeloHarborBridge = {
   lyricsLoadForTrack: (trackId) => ipcRenderer.invoke('lyrics:loadForTrack', trackId),
   lyricsUpgradeVerbatim: (trackId) => ipcRenderer.invoke('lyrics:upgradeVerbatim', trackId),
   audioFetchForVocalAlign: (params) => ipcRenderer.invoke('audio:fetchForVocalAlign', params),
+  lyricsSaveCalibratedCache: (trackId, payload) =>
+    ipcRenderer.invoke('lyrics:saveCalibratedCache', trackId, payload),
+  lyricsClearCalibratedCache: (trackId) => ipcRenderer.invoke('lyrics:clearCalibratedCache', trackId),
+  lyricsAlignWithCtc: (params) => ipcRenderer.invoke('lyrics:alignWithCtc', params),
+  trueSyncGetModelStatus: () => ipcRenderer.invoke('trueSync:getModelStatus'),
+  trueSyncDownloadModel: () => ipcRenderer.invoke('trueSync:downloadModel'),
+  trueSyncRemoveModel: () => ipcRenderer.invoke('trueSync:removeModel'),
   lyricsSearchOnlineAndSave: (trackId, query) => ipcRenderer.invoke('lyrics:searchOnlineAndSave', trackId, query),
   lyricsTranslateTrack: (trackId, options) => ipcRenderer.invoke('lyrics:translateTrack', trackId, options),
   lyricsGetTrackPrefs: (trackId) => ipcRenderer.invoke('lyrics:getTrackPrefs', trackId),

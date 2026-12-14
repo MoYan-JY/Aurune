@@ -153,9 +153,15 @@ export const ObliqueRingScannerMode: React.FC<StageModeRendererProps> = (props) 
         const projections = projectObliqueCylinderGlyphs(windowChars, localPlayhead, radiusPx, fovPx, 0.285);
         const baseFont = Math.round(Math.min(w, h) * (isPortrait ? 0.056 : 0.062) * p.tuning.fontScale);
 
+        const charStates = lyricState.charStates;
+        const activeLineEnd = lineStart + lineLen;
         let peakFocus = 0;
         for (const gp of projections) {
-          if (gp.focusWeight > peakFocus) peakFocus = gp.focusWeight;
+          const gIdx = winStart + gp.charIdx;
+          const localIdx = gIdx >= lineStart && gIdx < activeLineEnd ? gIdx - lineStart : -1;
+          const cs = localIdx >= 0 && localIdx < charStates.length ? charStates[localIdx] : null;
+          const f = cs?.isActive ? Math.max(gp.focusWeight, 0.92) : gp.focusWeight;
+          if (f > peakFocus) peakFocus = f;
         }
 
         // 2. Render Backside & Frontside Cylindrical Glyphs in Painter's Z Order
@@ -176,19 +182,30 @@ export const ObliqueRingScannerMode: React.FC<StageModeRendererProps> = (props) 
 
         for (const gp of projections) {
           if (gp.char === ' ' || gp.alpha <= 0.02) continue;
+          const gIdx = winStart + gp.charIdx;
+          const localIdx = gIdx >= lineStart && gIdx < activeLineEnd ? gIdx - lineStart : -1;
+          const cs = localIdx >= 0 && localIdx < charStates.length ? charStates[localIdx] : null;
+          const isActiveGlyph = Boolean(cs?.isActive);
+          const isSungGlyph = Boolean(cs ? cs.isSung || cs.progress01 > 0.01 : gIdx < lineStart);
           const isBackside = gp.isBackside;
-          const effectiveAlpha = isBackside ? gp.alpha * 0.24 : Math.min(1, gp.alpha * 1.05);
+          const effectiveAlpha = isBackside
+            ? gp.alpha * 0.24
+            : Math.min(1, gp.alpha * (isActiveGlyph ? 1.15 : isSungGlyph ? 1.02 : 0.68));
           if (effectiveAlpha <= 0.025) continue;
 
-          const clampedScaleX = Math.sign(gp.scaleX) * Math.min(1.24, Math.abs(gp.scaleX) * (isBackside ? 0.82 : 0.96));
-          const clampedScaleY = Math.min(1.24, gp.scaleY * (isBackside ? 0.82 : 0.96));
+          const activePop = !isBackside && isActiveGlyph ? 1.08 + (cs?.onsetPulse01 ?? 0) * 0.08 : 1.0;
+          const clampedScaleX = Math.sign(gp.scaleX) * Math.min(1.28, Math.abs(gp.scaleX) * (isBackside ? 0.82 : 0.96) * activePop);
+          const clampedScaleY = Math.min(1.28, gp.scaleY * (isBackside ? 0.82 : 0.96) * activePop);
           const verticalSep = isBackside ? -baseFont * 0.45 : baseFont * 0.08;
 
           ctx.save();
           ctx.translate(gp.screenX, gp.screenY + verticalSep);
           ctx.scale(clampedScaleX, clampedScaleY);
 
-          const glow = !isBackside && gp.focusWeight > 0.18 ? (0.35 + gp.focusWeight * 0.95) * p.tuning.glow : 0;
+          const glow =
+            !isBackside && (isActiveGlyph || isSungGlyph)
+              ? (isActiveGlyph ? 1.32 : 0.42 + gp.focusWeight * 0.35) * p.tuning.glow
+              : 0;
           if (!isBackside) {
             ctx.strokeStyle = `rgba(8, 10, 16, ${(0.55 * effectiveAlpha).toFixed(3)})`;
             ctx.lineWidth = 2.4;
@@ -196,11 +213,13 @@ export const ObliqueRingScannerMode: React.FC<StageModeRendererProps> = (props) 
           }
           drawSoftLuminousText(ctx, gp.char, 0, 0, {
             color:
-              !isBackside && gp.focusWeight > 0.35
+              !isBackside && isActiveGlyph
                 ? '#ffffff'
                 : isBackside
                   ? 'rgba(205, 214, 232, 0.65)'
-                  : 'rgba(232, 236, 246, 0.88)',
+                  : isSungGlyph
+                    ? 'rgba(248, 250, 255, 0.94)'
+                    : 'rgba(206, 214, 230, 0.56)',
             glowColor: hexToRgba(pal.accentHex, 0.9),
             glowStrength: glow,
             alpha: effectiveAlpha,

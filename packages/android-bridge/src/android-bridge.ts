@@ -7,6 +7,8 @@ import {
   getLocalDateKey,
   normalizeDailySeed,
   isAllowedModFetchUrl,
+  TRUE_SYNC_ALIGNER_VERSION,
+  TRUE_SYNC_CACHE_PREFIX,
   type DailyRecommendationsResult,
   type DesktopLyricBroadcast,
   type HostCapabilities,
@@ -22,6 +24,7 @@ import {
   type ProviderDiagnosticReport,
   type ProviderId,
   type ProviderStreamResolution,
+  type SyllableSyncCacheEntry,
   type Track,
   type TranscodeFallbackResult,
   type UpdateChannel,
@@ -1063,6 +1066,15 @@ export class AndroidBridge extends WebBridge {
         if (typeof fetched.offsetMs === 'number' && fetched.offsetMs !== 0) {
           normalized.offsetMs = (normalized.offsetMs || 0) + fetched.offsetMs;
         }
+        if (typeof fetched.audioClipStartMs === 'number' && fetched.audioClipStartMs > 0) {
+          normalized.audioClipStartMs = fetched.audioClipStartMs;
+        }
+        if (typeof fetched.masterShiftMs === 'number' && Number.isFinite(fetched.masterShiftMs)) {
+          normalized.masterShiftMs = fetched.masterShiftMs;
+        }
+        if (fetched.syllableAlignedBy) {
+          normalized.syllableAlignedBy = fetched.syllableAlignedBy;
+        }
         return normalized;
       }
     } catch {
@@ -1121,14 +1133,23 @@ export class AndroidBridge extends WebBridge {
   public override async lyricsLoadForTrack(trackId: string): Promise<ParsedLyrics | null> {
     await this.ensureReady();
     const track = await this.db.getTrackById(trackId);
-    const cachedVerbatim = await this.db.getKv<ParsedLyrics>(`verbatim_lyrics_v3:${trackId}`);
+    const cachedV3 = await this.db.getKv<SyllableSyncCacheEntry>(`${TRUE_SYNC_CACHE_PREFIX}${trackId}`);
     if (
-      cachedVerbatim &&
-      cachedVerbatim.lines?.length > 0 &&
-      hasVerbatimWordLyrics(cachedVerbatim) &&
-      !this.isCachedLyricEditionMismatched(track, cachedVerbatim)
+      cachedV3 &&
+      cachedV3.schemaVersion === 3 &&
+      cachedV3.alignerVersion === TRUE_SYNC_ALIGNER_VERSION &&
+      cachedV3.lyrics?.lines?.length > 0 &&
+      hasVerbatimWordLyrics(cachedV3.lyrics) &&
+      !this.isCachedLyricEditionMismatched(track, cachedV3.lyrics)
     ) {
-      return cachedVerbatim;
+      return {
+        ...cachedV3.lyrics,
+        masterShiftMs: cachedV3.masterShiftMs ?? cachedV3.lyrics.masterShiftMs ?? 0,
+        syllableAlignedBy: cachedV3.syllableAlignedBy ?? cachedV3.lyrics.syllableAlignedBy,
+        audioContentSig: cachedV3.audioContentSig ?? cachedV3.lyrics.audioContentSig,
+        lyricsHash: cachedV3.lyricsHash ?? cachedV3.lyrics.lyricsHash,
+        alignerVersion: cachedV3.alignerVersion,
+      };
     }
     const cachedRaw = await super.lyricsLoadForTrack(trackId);
     const cached =
@@ -1154,7 +1175,8 @@ export class AndroidBridge extends WebBridge {
       const parsed = autoParseLyrics(text, hintFormat ? { hintFormat } : undefined);
       parsed.sourceLabel = hasVerbatimWordLyrics(parsed) ? '手机本地逐字歌词' : '手机本地歌词';
       if (hasVerbatimWordLyrics(parsed)) {
-        await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, parsed);
+        parsed.syllableAlignedBy = 'native_verbatim';
+        await this.lyricsSaveCalibratedCache(trackId, { lyrics: parsed, masterShiftMs: 0 });
       }
       await this.db.saveCachedLyrics(trackId, parsed);
       return parsed;
@@ -1185,7 +1207,8 @@ export class AndroidBridge extends WebBridge {
               ? `真逐字 · ${matched.sourceLabel || '在线歌词'}`
               : (matched.sourceLabel || '在线同步歌词');
             if (isVerbatim) {
-              await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, normalized);
+              normalized.verbatimSource = 'cross_source_verbatim';
+              normalized.syllableAlignedBy = matched.syllableAlignedBy ?? 'native_verbatim';
             }
             await this.db.saveCachedLyrics(trackId, normalized);
             return normalized;
@@ -1208,7 +1231,8 @@ export class AndroidBridge extends WebBridge {
       const normalized = this.parseGatewayLyricPayload(fetched, `${track.source} 在线歌词`);
       if (normalized.lines.length > 0) {
         if (hasVerbatimWordLyrics(normalized)) {
-          await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, normalized);
+          normalized.verbatimSource = normalized.verbatimSource ?? 'native_platform';
+          normalized.syllableAlignedBy = normalized.syllableAlignedBy ?? 'native_verbatim';
         }
         await this.db.saveCachedLyrics(trackId, normalized);
         return normalized;
@@ -1240,8 +1264,10 @@ export class AndroidBridge extends WebBridge {
             ? `真逐字 · ${matched.sourceLabel || '在线歌词'}`
             : (matched.sourceLabel || '在线同步歌词');
           if (isVerbatim) {
-            await this.db.setKv(`verbatim_lyrics_v3:${trackId}`, parsed);
+            parsed.verbatimSource = 'cross_source_verbatim';
+            parsed.syllableAlignedBy = matched.syllableAlignedBy ?? 'native_verbatim';
           }
+          await this.lyricsClearCalibratedCache(trackId);
           await this.db.saveCachedLyrics(trackId, parsed);
           return {
             saved: true,
@@ -1270,15 +1296,17 @@ export class AndroidBridge extends WebBridge {
   public override async lyricsUpgradeVerbatim(trackId: string): Promise<ParsedLyrics | null> {
     await this.ensureReady();
     const track = await this.db.getTrackById(trackId);
-    const cacheKey = `verbatim_lyrics_v3:${trackId}`;
-    const existing = await this.db.getKv<ParsedLyrics>(cacheKey);
+    const cacheKey = `syllable_sync_v3:${trackId}`;
+    const existingV3 = await this.db.getKv<SyllableSyncCacheEntry>(cacheKey);
     if (
-      existing &&
-      existing.lines?.length > 0 &&
-      hasVerbatimWordLyrics(existing) &&
-      !this.isCachedLyricEditionMismatched(track, existing)
+      existingV3 &&
+      existingV3.schemaVersion === 3 &&
+      existingV3.alignerVersion === 'true-sync-v2.2' &&
+      existingV3.lyrics?.lines?.length > 0 &&
+      hasVerbatimWordLyrics(existingV3.lyrics) &&
+      !this.isCachedLyricEditionMismatched(track, existingV3.lyrics)
     ) {
-      return existing;
+      return existingV3.lyrics;
     }
     if (!this.providerGateway) return null;
     if (!track || !track.title?.trim()) return null;
@@ -1310,11 +1338,16 @@ export class AndroidBridge extends WebBridge {
       if (typeof crossRaw.offsetMs === 'number' && crossRaw.offsetMs !== 0) {
         parsed.offsetMs = (parsed.offsetMs || 0) + crossRaw.offsetMs;
       }
+      if (typeof crossRaw.audioClipStartMs === 'number' && crossRaw.audioClipStartMs > 0) {
+        parsed.audioClipStartMs = crossRaw.audioClipStartMs;
+      }
       parsed.sourceLabel = crossRaw.sourceLabel
         ? `跨源真逐字 · ${crossRaw.sourceLabel}`
         : '跨源真逐字歌词';
-      await this.db.setKv(cacheKey, parsed);
-      await this.db.saveCachedLyrics(trackId, parsed);
+      parsed.verbatimSource = 'cross_source_verbatim';
+      if (crossRaw.syllableAlignedBy) {
+        parsed.syllableAlignedBy = crossRaw.syllableAlignedBy;
+      }
       return parsed;
     } catch {
       return null;

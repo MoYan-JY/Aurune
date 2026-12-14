@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import React, { useEffect, useState } from 'react';
+import { computeEffectiveLyricMs } from '@meloharbor/shared';
 import { usePlayerStore } from '../../stores/usePlayerStore';
 import { computeLineCharFloat } from '../core/lyricTokenEngine';
 import { hexToRgba, type StageModeRendererProps } from './stageModeUtils';
@@ -49,7 +50,12 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
   const lines = lyrics?.lines ?? [];
   let activeIdx = overrideLyrics ? simIdx : storeActiveIdx;
   if (surface === 'video_export') {
-    const effectiveMs = clock.getTimeSec() * 1000 - (lyrics?.offsetMs ?? 0);
+    const effectiveMs = computeEffectiveLyricMs({
+      audiblePosSec: clock.getRawMediaTimeSec(),
+      lrcOffsetMs: lyrics?.offsetMs,
+      audioClipStartMs: lyrics?.audioClipStartMs,
+      masterShiftMs: lyrics?.masterShiftMs,
+    });
     activeIdx = -1;
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].startMs <= effectiveMs) activeIdx = i;
@@ -68,8 +74,13 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
     }
     let rafId = 0;
     const updateCharCount = () => {
-      const totalOffset = (lyrics?.offsetMs ?? 0) + (visual.lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0);
-      const effectiveMs = clock.getAudibleTimeSec() * 1000 - totalOffset;
+      const effectiveMs = computeEffectiveLyricMs({
+        audiblePosSec: clock.getAudibleTimeSec(),
+        lrcOffsetMs: lyrics?.offsetMs,
+        audioClipStartMs: lyrics?.audioClipStartMs,
+        masterShiftMs: lyrics?.masterShiftMs,
+        userOffsetMs: (visual.lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0),
+      });
       const charFloat = computeLineCharFloat(activeLine, effectiveMs);
       const total = Array.from(activeLine.text).length;
       const count = Math.max(0, Math.min(total, Math.ceil(charFloat)));
@@ -83,7 +94,18 @@ export const MinimalStillMode: React.FC<StageModeRendererProps> = ({
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [activeLine, clock, lyrics?.offsetMs, overrideLyrics, playing, surface, trackLyricOffsetMs, visual.lyricOffsetMs]);
+  }, [
+    activeLine,
+    clock,
+    lyrics?.audioClipStartMs,
+    lyrics?.masterShiftMs,
+    lyrics?.offsetMs,
+    overrideLyrics,
+    playing,
+    surface,
+    trackLyricOffsetMs,
+    visual.lyricOffsetMs,
+  ]);
 
   const title = overrideTrack?.title || storeTrack?.title || '静谧极简';
   const artist = overrideTrack?.artist || storeTrack?.artist || 'Aurune';

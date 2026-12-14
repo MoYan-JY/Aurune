@@ -212,6 +212,14 @@ function quickCheckSqliteSafe(dbPath: string): { ok: boolean; status: string } {
   }
 }
 
+function resolveDefaultExePath(targetDir: string): string {
+  if (!targetDir) return '';
+  if (targetDir.toLowerCase().endsWith('.app')) {
+    return path.join(targetDir, 'Contents', 'MacOS', 'Aurune');
+  }
+  return path.join(targetDir, 'Aurune.exe');
+}
+
 /**
  * Checks whether any live OS process is running from `targetDir` (or matches `childPid`),
  * excluding explicitly allowed PIDs (e.g., an external test harness). Never kills any process.
@@ -225,8 +233,32 @@ export function hasRunningProcessesForTarget(
   if (typeof childPid === 'number' && childPid > 0 && !excluded.has(childPid) && isProcessAlive(childPid)) {
     return true;
   }
-  if (process.platform !== 'win32' || !targetDir) {
+  if (!targetDir) {
     return false;
+  }
+  if (process.platform !== 'win32') {
+    try {
+      const normPrefix = normalizeNativePath(targetDir).replace(/\/+$/, '');
+      const rawPrefix = targetDir.replace(/\/+$/, '');
+      const res = spawnSync('ps', ['-eo', 'pid=,args='], {
+        encoding: 'utf8',
+        timeout: 5000,
+      });
+      if (res.status !== 0 || !res.stdout) return false;
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const m = /^\s*(\d+)\s+(.*)$/.exec(line);
+        if (!m) continue;
+        const pid = Number(m[1]);
+        if (!Number.isInteger(pid) || pid <= 0 || excluded.has(pid)) continue;
+        const cmdArgs = m[2] || '';
+        if (cmdArgs.includes(normPrefix) || (rawPrefix && cmdArgs.includes(rawPrefix))) {
+          return true;
+        }
+      }
+      return false;
+    } catch {
+      return false;
+    }
   }
   try {
     const prefix = `${normalizeNativePath(targetDir).replace(/[\\/]+$/, '')}\\`.toLowerCase();
@@ -284,7 +316,7 @@ function readTxMeta(txDir: string): UpdateTransactionMeta | null {
       exePath:
         typeof parsed.exePath === 'string' && parsed.exePath.trim()
           ? parsed.exePath
-          : path.join(parsed.targetDir, 'Aurune.exe'),
+          : resolveDefaultExePath(parsed.targetDir),
       oldVersion: typeof parsed.oldVersion === 'string' ? parsed.oldVersion : null,
       targetVersion: typeof parsed.targetVersion === 'string' ? parsed.targetVersion : null,
       createdAt: typeof parsed.createdAt === 'string' ? parsed.createdAt : new Date(0).toISOString(),
@@ -357,7 +389,10 @@ export function scanPendingUpdateTransactions(
 
   for (const dirent of fs.readdirSync(recoveryRootDir, { withFileTypes: true })) {
     if (!dirent.isDirectory()) continue;
-    if (!/^meloharbor-(zip-stage|patch-stage|delta-stage)-[0-9]+$/i.test(dirent.name) && !dirent.name.startsWith('tx-')) {
+    if (
+      !/^(?:meloharbor|mac)-(zip-stage|patch-stage|delta-stage)-[0-9]+$/i.test(dirent.name) &&
+      !dirent.name.startsWith('tx-')
+    ) {
       continue;
     }
     const txDir = path.join(recoveryRootDir, dirent.name);
@@ -464,7 +499,7 @@ export function executeTransactionRecovery(
   const rawJournal = parseRestoreJournal(journalPath);
   const targetDir = meta?.targetDir || rawJournal.find((j) => j.root)?.root || '';
   const backupDir = meta?.backupDir || path.join(txDir, 'backup');
-  const exePath = meta?.exePath || (targetDir ? path.join(targetDir, 'Aurune.exe') : '');
+  const exePath = meta?.exePath || resolveDefaultExePath(targetDir);
 
   if (!targetDir) {
     return {
@@ -643,7 +678,7 @@ export function dismissPendingTransaction(txDir: string): boolean {
     mode: path.basename(txDir).includes('patch') ? 'delta_patch' : 'full_zip',
     targetDir,
     backupDir: path.join(txDir, 'backup'),
-    exePath: path.join(targetDir, 'Aurune.exe'),
+    exePath: resolveDefaultExePath(targetDir),
     oldVersion: null,
     targetVersion: null,
     createdAt: new Date().toISOString(),

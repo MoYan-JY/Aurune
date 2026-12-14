@@ -97,9 +97,11 @@ import {
   sanitizeLogText,
 } from './macos-security.js';
 import {
+  buildMacPendingRecoveryScript,
   buildPendingRecoveryScript,
   cleanupPostUpdateArtifacts,
   detectInstallFlavor,
+  launchDetachedPosixShellScript,
   launchDetachedPowerShellScriptVerified,
   parseUpdatedFromArgs,
   resolveMacAppBundlePath,
@@ -757,13 +759,11 @@ function createMainWindow(): BrowserWindow {
     minHeight: 620,
     frame: isMac,
     titleBarStyle: isMac ? 'hiddenInset' : undefined,
-    trafficLightPosition: isMac ? { x: 18, y: 21 } : undefined,
-    vibrancy: isMac ? 'under-window' : undefined,
-    visualEffectState: isMac ? 'active' : undefined,
+    trafficLightPosition: isMac ? { x: 20, y: 29 } : undefined,
     roundedCorners: isMac ? true : undefined,
     acceptFirstMouse: isMac ? true : undefined,
     show: false,
-    backgroundColor: '#000000',
+    backgroundColor: '#09090c',
     title: 'Aurune · 3D Spatial',
     icon: nativeCtrl.getAppIcon(),
     webPreferences: getHardenedWebPreferences({
@@ -1148,6 +1148,7 @@ function toggleDesktopLyricsWindow(forceOpen?: boolean): boolean {
     height,
     x: Math.round(display.x + (display.width - width) / 2),
     y: Math.round(display.y + display.height - height - 38),
+    type: process.platform === 'darwin' ? 'panel' : undefined,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -1967,11 +1968,116 @@ function registerIpcHandlers(): void {
 
   proxy('lyrics:loadForTrack', 'lyrics:loadForTrack', (trackId) => ({ trackId }));
   proxy('lyrics:upgradeVerbatim', 'lyrics:upgradeVerbatim', (trackId) => ({ trackId }));
+  proxy('lyrics:saveCalibratedCache', 'lyrics:saveCalibratedCache', (trackId, payload) => ({
+    trackId,
+    ...(payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}),
+  }));
+  proxy('lyrics:clearCalibratedCache', 'lyrics:clearCalibratedCache', (trackId) => ({ trackId }));
+  proxy('lyrics:alignWithCtc', 'lyrics:alignWithCtc', (params) => ({
+    ...(params && typeof params === 'object' ? (params as Record<string, unknown>) : {}),
+  }));
+  proxy('trueSync:getModelStatus', 'trueSync:getModelStatus');
+  proxy('trueSync:downloadModel', 'trueSync:downloadModel');
+  proxy('trueSync:removeModel', 'trueSync:removeModel');
   ipcMain.handle(
     'audio:fetchForVocalAlign',
-    async (_ev, params: { trackId?: string; url?: string }) => {
+    async (_ev, params: { trackId?: string; url?: string; provider?: string }) => {
       try {
         const rawUrl = String(params?.url || '').trim();
+        const providerHint = String(params?.provider || '').trim().toLowerCase();
+        const computeBytesSig = (buf: Uint8Array): string => {
+          const h = crypto.createHash('sha256');
+          h.update(String(buf.byteLength));
+          const sliceLen = Math.min(buf.byteLength, 32 * 1024);
+          h.update(buf.subarray(0, sliceLen));
+          if (buf.byteLength > 64 * 1024) {
+            const mid = Math.floor(buf.byteLength / 2);
+            h.update(buf.subarray(mid, Math.min(buf.byteLength, mid + 16 * 1024)));
+            h.update(buf.subarray(Math.max(0, buf.byteLength - 16 * 1024)));
+          }
+          return `b:${buf.byteLength}:${h.digest('hex').slice(0, 16)}`;
+        };
+        const streamDecodeWithExternalFfmpeg = async (
+          ffmpegBin: string,
+          inputSource: string,
+          extraInputArgs: string[] = [],
+          allowNetwork = false
+        ): Promise<{ left: Float32Array; right: Float32Array } | null> => {
+          return new Promise<{ left: Float32Array; right: Float32Array } | null>((resolve) => {
+            const chunks: Buffer[] = [];
+            let totalBytes = 0;
+            // Cap at 12 minutes of 16kHz stereo float32 (~92 MB max)
+            const MAX_PCM_BYTES = 12 * 60 * 16000 * 2 * 4;
+            const whitelist = allowNetwork ? 'file,http,https,tcp,tls,crypto' : 'file';
+            const child = spawn(
+              ffmpegBin,
+              [
+                '-v',
+                'error',
+                '-protocol_whitelist',
+                whitelist,
+                ...extraInputArgs,
+                '-i',
+                inputSource,
+                '-vn',
+                '-ac',
+                '2',
+                '-ar',
+                '16000',
+                '-f',
+                'f32le',
+                'pipe:1',
+              ],
+              { windowsHide: true }
+            );
+            const timer = setTimeout(() => {
+              try {
+                child.kill();
+              } catch {
+                /* ignore */
+              }
+              resolve(null);
+            }, 15_000);
+            child.stdout.on('data', (chunk: Buffer) => {
+              if (totalBytes + chunk.length <= MAX_PCM_BYTES) {
+                chunks.push(chunk);
+                totalBytes += chunk.length;
+              } else {
+                try {
+                  child.kill();
+                } catch {
+                  /* ignore */
+                }
+              }
+            });
+            child.on('error', () => {
+              clearTimeout(timer);
+              resolve(null);
+            });
+            child.on('close', (code) => {
+              clearTimeout(timer);
+              if (code !== 0 && totalBytes < 16000 * 8) {
+                resolve(null);
+                return;
+              }
+              const merged = Buffer.concat(chunks, totalBytes);
+              const frames = Math.floor(merged.byteLength / 8);
+              if (frames < 1600) {
+                resolve(null);
+                return;
+              }
+              const view = new DataView(merged.buffer, merged.byteOffset, frames * 8);
+              const left = new Float32Array(frames);
+              const right = new Float32Array(frames);
+              for (let i = 0; i < frames; i++) {
+                left[i] = view.getFloat32(i * 8, true);
+                right[i] = view.getFloat32(i * 8 + 4, true);
+              }
+              resolve({ left, right });
+            });
+          });
+        };
+
         let localFilePath: string | null = null;
         if (params?.trackId) {
           const info = await callCore<{ filePath: string | null }>('track:getLocalFilePath', {
@@ -1981,92 +2087,181 @@ function registerIpcHandlers(): void {
             localFilePath = info.filePath;
           }
         }
-        // 1. Local file path: if user-installed FFmpeg is available, stream-downsample to 16kHz stereo Float32 PCM
+        // 1. Local file path: if user-installed FFmpeg is available, stream-downsample to anti-aliased 16kHz stereo PCM
         //    (handles >65MB 24-bit/192kHz lossless masters with minimal RAM and zero bundling!)
         if (localFilePath) {
+          const stat = fs.statSync(localFilePath);
+          const localSig = `f:${stat.size}:${Math.round(stat.mtimeMs)}`;
           const analysisSt = await callCore<{ ffmpegPath?: string | null }>('analysis:getStatus').catch(() => null);
           const ffmpegBin = analysisSt?.ffmpegPath;
           if (ffmpegBin && fs.existsSync(ffmpegBin)) {
-            const pcmResult = await new Promise<{ left: Float32Array; right: Float32Array } | null>((resolve) => {
-              const chunks: Buffer[] = [];
-              let totalBytes = 0;
-              // Cap at 12 minutes of 16kHz stereo float32 (~92 MB max)
-              const MAX_PCM_BYTES = 12 * 60 * 16000 * 2 * 4;
-              const child = spawn(
-                ffmpegBin,
-                ['-v', 'error', '-i', localFilePath!, '-vn', '-ac', '2', '-ar', '16000', '-f', 'f32le', 'pipe:1'],
-                { windowsHide: true }
-              );
-              const timer = setTimeout(() => {
-                try { child.kill(); } catch { /* ignore */ }
-                resolve(null);
-              }, 14_000);
-              child.stdout.on('data', (chunk: Buffer) => {
-                if (totalBytes + chunk.length <= MAX_PCM_BYTES) {
-                  chunks.push(chunk);
-                  totalBytes += chunk.length;
-                } else {
-                  try { child.kill(); } catch { /* ignore */ }
-                }
-              });
-              child.on('error', () => {
-                clearTimeout(timer);
-                resolve(null);
-              });
-              child.on('close', (code) => {
-                clearTimeout(timer);
-                if (code !== 0 && totalBytes < 16000 * 8) {
-                  resolve(null);
-                  return;
-                }
-                const merged = Buffer.concat(chunks, totalBytes);
-                const frames = Math.floor(merged.byteLength / 8);
-                if (frames < 1600) {
-                  resolve(null);
-                  return;
-                }
-                const view = new DataView(merged.buffer, merged.byteOffset, frames * 8);
-                const left = new Float32Array(frames);
-                const right = new Float32Array(frames);
-                for (let i = 0; i < frames; i++) {
-                  left[i] = view.getFloat32(i * 8, true);
-                  right[i] = view.getFloat32(i * 8 + 4, true);
-                }
-                resolve({ left, right });
-              });
-            });
+            const pcmResult = await streamDecodeWithExternalFfmpeg(ffmpegBin, localFilePath);
             if (pcmResult) {
               return {
                 ok: true,
                 pcmLeft: pcmResult.left,
                 pcmRight: pcmResult.right,
                 sampleRate: 16000,
+                audioContentSig: localSig,
               };
             }
           }
           // Without external FFmpeg, read bounded local file bytes directly
-          const stat = fs.statSync(localFilePath);
           if (stat.size > 0 && stat.size <= 65 * 1024 * 1024) {
             const buf = fs.readFileSync(localFilePath);
-            return { ok: true, encodedBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength) };
+            return {
+              ok: true,
+              encodedBytes: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+              audioContentSig: localSig,
+            };
           }
           return { ok: false, error: '本地无损母带体积超过 65MB 且未安装外部 FFmpeg，跳过离线解码' };
         }
 
-        // 2. Online HTTPS stream: CORS-free fetch via Electron main-process net.fetch (never blocked by CDN CORS!)
-        if (/^https:\/\//i.test(rawUrl)) {
+        // 2. Trusted local loopback proxy stream (STRICTLY http://127.0.0.1 or http://localhost — anti-SSRF!)
+        let parsedUrl: URL | null = null;
+        try {
+          parsedUrl = new URL(rawUrl);
+        } catch {
+          parsedUrl = null;
+        }
+        const isTrustedLoopback =
+          Boolean(parsedUrl) &&
+          parsedUrl!.protocol === 'http:' &&
+          (parsedUrl!.hostname === '127.0.0.1' || parsedUrl!.hostname === 'localhost');
+
+        if (isTrustedLoopback && parsedUrl) {
           const ctrl = new AbortController();
           const timer = setTimeout(() => ctrl.abort(), 12_000);
           try {
-            const resp = await net.fetch(rawUrl, { signal: ctrl.signal });
-            if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
+            // Use Node native fetch for loopback so system proxies NEVER hijack 127.0.0.1
+            const resp = await fetch(parsedUrl.toString(), { signal: ctrl.signal });
+            if (resp.url) {
+              try {
+                const finalU = new URL(resp.url);
+                const safeFinal =
+                  finalU.protocol === 'https:' ||
+                  (finalU.protocol === 'http:' &&
+                    (finalU.hostname === '127.0.0.1' || finalU.hostname === 'localhost'));
+                if (!safeFinal) {
+                  return { ok: false, error: '已拦截回环代理的跨主机非安全重定向' };
+                }
+              } catch {
+                return { ok: false, error: '无效的代理重定向地址' };
+              }
+            }
+            if (!resp.ok) return { ok: false, error: `Loopback HTTP ${resp.status}` };
             const cl = Number(resp.headers.get('content-length') || 0);
-            if (cl > 65 * 1024 * 1024) return { ok: false, error: '在线流体积超限' };
+            if (cl > 65 * 1024 * 1024) {
+              const analysisSt = await callCore<{ ffmpegPath?: string | null }>('analysis:getStatus').catch(() => null);
+              if (analysisSt?.ffmpegPath && fs.existsSync(analysisSt.ffmpegPath)) {
+                const pcmResult = await streamDecodeWithExternalFfmpeg(
+                  analysisSt.ffmpegPath,
+                  resp.url || parsedUrl.toString(),
+                  [],
+                  true
+                );
+                if (pcmResult) {
+                  return {
+                    ok: true,
+                    pcmLeft: pcmResult.left,
+                    pcmRight: pcmResult.right,
+                    sampleRate: 16000,
+                    audioContentSig: `lb:${cl}:${pcmResult.left.length}`,
+                  };
+                }
+              }
+              return { ok: false, error: '本地代理流体积超限' };
+            }
+            const ab = await resp.arrayBuffer();
+            if (ab.byteLength === 0 || ab.byteLength > 65 * 1024 * 1024) {
+              return { ok: false, error: '本地代理流为空或超限' };
+            }
+            const bytes = new Uint8Array(ab);
+            return { ok: true, encodedBytes: bytes, audioContentSig: computeBytesSig(bytes) };
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+
+        // 3. Online HTTPS stream: CORS-free fetch via Electron net.fetch with compliant User-Agent & safe Referer fallback
+        if (parsedUrl && parsedUrl.protocol === 'https:') {
+          const hostLower = parsedUrl.hostname.toLowerCase();
+          const inferSafeReferer = (): string => {
+            if (providerHint === 'netease' || /(?:126\.net|163\.com)$/.test(hostLower)) {
+              return 'https://music.163.com/';
+            }
+            if (providerHint === 'qq' || /(?:qq\.com|gtimg\.cn)$/.test(hostLower)) {
+              return 'https://y.qq.com/';
+            }
+            if (providerHint === 'kugou' || /kugou\.com$/.test(hostLower)) {
+              return 'https://www.kugou.com/';
+            }
+            if (providerHint === 'qishui' || /(?:douyin|bytedance|byteimg|bytecdn|snssdk|luna)/.test(hostLower)) {
+              return 'https://music.douyin.com/';
+            }
+            return `${parsedUrl!.origin}/`;
+          };
+          const reqHeaders: Record<string, string> = {
+            'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+            Referer: inferSafeReferer(),
+            Accept: 'audio/*,*/*;q=0.8',
+          };
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 14_000);
+          try {
+            let resp = await net.fetch(rawUrl, { signal: ctrl.signal, headers: reqHeaders });
+            if (resp.status === 403 || resp.status === 401) {
+              // Retry once without Referer for strict signed CDNs that reject mismatched referers
+              resp = await net.fetch(rawUrl, {
+                signal: ctrl.signal,
+                headers: { 'User-Agent': reqHeaders['User-Agent'], Accept: reqHeaders.Accept },
+              });
+            }
+            if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
+            if (resp.url) {
+              try {
+                if (new URL(resp.url).protocol !== 'https:') {
+                  return { ok: false, error: '已拒绝 HTTPS 降级重定向' };
+                }
+              } catch {
+                return { ok: false, error: '无效的重定向地址' };
+              }
+            }
+            const cl = Number(resp.headers.get('content-length') || 0);
+            if (cl > 65 * 1024 * 1024) {
+              const analysisSt = await callCore<{ ffmpegPath?: string | null }>('analysis:getStatus').catch(() => null);
+              if (analysisSt?.ffmpegPath && fs.existsSync(analysisSt.ffmpegPath)) {
+                const pcmResult = await streamDecodeWithExternalFfmpeg(
+                  analysisSt.ffmpegPath,
+                  resp.url || rawUrl,
+                  [
+                    '-user_agent',
+                    reqHeaders['User-Agent'],
+                    '-headers',
+                    `Referer: ${reqHeaders.Referer}\r\n`,
+                  ],
+                  true
+                );
+                if (pcmResult) {
+                  return {
+                    ok: true,
+                    pcmLeft: pcmResult.left,
+                    pcmRight: pcmResult.right,
+                    sampleRate: 16000,
+                    audioContentSig: `https:${cl}:${pcmResult.left.length}`,
+                  };
+                }
+              }
+              return { ok: false, error: '在线流体积超限' };
+            }
             const ab = await resp.arrayBuffer();
             if (ab.byteLength === 0 || ab.byteLength > 65 * 1024 * 1024) {
               return { ok: false, error: '在线流为空或超限' };
             }
-            return { ok: true, encodedBytes: new Uint8Array(ab) };
+            const bytes = new Uint8Array(ab);
+            return { ok: true, encodedBytes: bytes, audioContentSig: computeBytesSig(bytes) };
           } finally {
             clearTimeout(timer);
           }
@@ -2457,6 +2652,8 @@ function registerIpcHandlers(): void {
         const offWin = new BrowserWindow({
           width,
           height,
+          useContentSize: true,
+          enableLargerThanScreen: true,
           show: false,
           frame: false,
           transparent,
@@ -2764,6 +2961,41 @@ function registerIpcHandlers(): void {
         deletedCount: 0,
         verifiedCount: 0,
         message: '已启动离线恢复程序，正在退出并还原上一版本文件后重新启动…',
+        state: snap,
+      };
+    }
+    const ownMacApp = process.platform === 'darwin' ? resolveMacAppBundlePath(process.execPath) : null;
+    if (
+      process.platform === 'darwin' &&
+      app.isPackaged &&
+      ownMacApp &&
+      path.resolve(ownMacApp).toLowerCase() === pendingTargetDir
+    ) {
+      const recoveryRoot = path.join(app.getPath('userData'), 'update-recovery');
+      const script = buildMacPendingRecoveryScript({
+        oldPid: process.pid,
+        txDir: pending.txDir,
+        targetAppPath: ownMacApp,
+        backupDir: path.join(pending.txDir, 'backup'),
+        bakAppPath: `${ownMacApp}.bak`,
+      });
+      launchDetachedPosixShellScript(script, recoveryRoot, 'aurune-mac-recover');
+      isQuitting = true;
+      quitShutdownDone = true;
+      modBridgeSupervisor?.stopAll(true);
+      if (coreProc) {
+        await Promise.race([
+          callCore('shutdown').catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      }
+      app.exit(0);
+      return {
+        ok: true,
+        restoredCount: 0,
+        deletedCount: 0,
+        verifiedCount: 0,
+        message: '已启动 macOS 离线恢复程序，正在退出并还原上一版本应用包后重新启动…',
         state: snap,
       };
     }
@@ -3444,6 +3676,21 @@ app.whenReady().then(async () => {
   const effectiveVersion = resolveEffectiveDesktopVersion();
   const currentSemVer = effectiveVersion.semVer;
   const currentDisplayVersion = effectiveVersion.displayVersion;
+  if (process.platform === 'darwin') {
+    try {
+      const aboutIconPath = path.join(builtinAssetsDir, 'brand', 'aurune-icon-512.png');
+      app.setAboutPanelOptions({
+        applicationName: 'Aurune',
+        applicationVersion: currentDisplayVersion,
+        version: currentSemVer,
+        copyright: 'Copyright © 2026 MoYan · GNU GPL-3.0-only',
+        website: 'https://github.com/MoYan-JY/Aurune',
+        ...(fs.existsSync(aboutIconPath) ? { iconPath: aboutIconPath } : {}),
+      });
+    } catch {
+      // non-fatal
+    }
+  }
   let updateActuallySucceeded = false;
   if (updateLaunchArgs.updatedFrom) {
     try {
@@ -3488,7 +3735,10 @@ app.whenReady().then(async () => {
       return path.resolve(dirPath).toLowerCase();
     }
   };
-  const rawSwapMarker = process.env.AURUNE_SWAP_READY;
+  const swapReadyArg = process.argv.find((a) => a.startsWith('--swap-ready='));
+  const rawSwapMarker =
+    (swapReadyArg ? swapReadyArg.slice('--swap-ready='.length).trim() : '') ||
+    process.env.AURUNE_SWAP_READY;
   delete process.env.AURUNE_SWAP_READY;
   if (rawSwapMarker && path.basename(rawSwapMarker) === 'renderer.ready') {
     const stageDirPath = path.dirname(rawSwapMarker);
@@ -3500,7 +3750,7 @@ app.whenReady().then(async () => {
     ]);
     if (
       allowedParents.has(stageParent) &&
-      /^meloharbor-(zip-stage|patch-stage|delta-stage)-[0-9]+$/.test(stageDirName)
+      /^(?:meloharbor|mac)-(zip-stage|patch-stage|delta-stage)-[0-9]+$/.test(stageDirName)
     ) {
       pendingSwapReadyMarkerPath = rawSwapMarker;
     }
@@ -3655,6 +3905,7 @@ app.whenReady().then(async () => {
     setTimeout(() => {
       cleanupPostUpdateArtifacts({
         updatesCacheDir: updateActuallySucceeded ? updatesCacheDir : null,
+        allowedTempRoots: [updatesCacheDir, updateRecoveryDir],
         cleanupBak: updateLaunchArgs.cleanupBak,
         cleanupTempDir: updateLaunchArgs.cleanupTempDir,
       });

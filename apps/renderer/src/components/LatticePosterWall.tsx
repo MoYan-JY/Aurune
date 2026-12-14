@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Crosshair, Disc, Grid2X2, LayoutGrid, Lock, Play, Sparkles, Unlock, ZoomIn, ZoomOut } from 'lucide-react';
-import type { Playlist, Track } from '@meloharbor/shared';
+import { computeEffectiveLyricOffsetMs, type Playlist, type Track } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { KaraokeLineRenderer } from '../lyrics/KaraokeLineRenderer';
 
@@ -305,7 +305,7 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
       ? lyrics.lines[activeLyricIndex + 1]
       : null;
 
-  const totalLyricOffsetMs = (lyrics?.offsetMs ?? 0) + (lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0);
+  const totalLyricOffsetMs = computeEffectiveLyricOffsetMs(lyrics, (lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0));
 
   const targetTile = Math.round(148 * Math.max(0.6, Math.min(2.0, zoom)));
   const gapPx = Math.max(8, Math.round(11 * zoom));

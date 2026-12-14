@@ -91,10 +91,10 @@ function findMatching(dir, predicate) {
   return entries[0] ?? null;
 }
 
-function defaultMacBaseUrls(tag) {
+export function defaultMacBaseUrls(tag) {
   const safeTag = encodeURIComponent(tag);
   return [
-    `https://dl.moyan-aurune.workers.dev/mac/${safeTag}`,
+    `https://dl.moyan-aurune.workers.dev/download/${safeTag}`,
     `https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/download/${safeTag}`,
     `https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/download/${safeTag}`,
     `https://github.com/MoYan-JY/Aurune/releases/download/${safeTag}`,
@@ -104,7 +104,7 @@ function defaultMacBaseUrls(tag) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = opts.version || rootPkg.version || '2.5.2-beta.0';
+  const version = opts.version || rootPkg.version || '3.3.4-beta.0';
   const shortVer = version.split('-')[0];
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${shortVer}` : `v${shortVer}`);
@@ -203,7 +203,7 @@ async function main() {
       : [
           '原生 Apple Silicon (arm64) 与 Intel (x64) 双架构支持，6 项 Electron 45 安全熔丝加固',
           'CoreAudio 独占源码直通、Apple Silicon VideoToolbox 硬件加速导出与 120Hz ProMotion 流体动效',
-          '独立防 404 更新体系（Cloudflare Edge + mac-latest 滚动指针 + Ed25519 离线签名 + POSIX 原子替换）',
+          '独立防 404 更新体系（Cloudflare Edge + mac-stable 滚动指针 + Ed25519 离线签名 + POSIX 事务级原子替换）',
         ];
 
   // Single official stable channel per AGENTS.md Section 1
@@ -259,7 +259,11 @@ async function main() {
   console.log(`[manifest-mac] Signed Ed25519 signature -> ${sigPath}`);
 }
 
-main().catch((err) => {
-  console.error('[manifest-mac] FAILED:', err);
-  process.exit(1);
-});
+const isDirectEntry =
+  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirectEntry) {
+  main().catch((err) => {
+    console.error('[manifest-mac] FAILED:', err);
+    process.exit(1);
+  });
+}

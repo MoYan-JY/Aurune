@@ -10,7 +10,7 @@ import path from 'node:path';
 import type { MeloModItem, ModCompanionBridgeStatus } from '@meloharbor/shared';
 import type { MeloModManager } from './melomod-loader.js';
 
-interface PythonRuntimeCmd {
+export interface PythonRuntimeCmd {
   bin: string;
   prefixArgs: string[];
   versionTuple?: [number, number, number];
@@ -65,7 +65,7 @@ const MAX_BRIDGE_LOG_LINES = 40;
 const MAX_HEALTH_RESPONSE_BYTES = 16 * 1024;
 
 // A01: Minimal OS runtime allowlist — NEVER spread `...process.env` or inherit host PYTHONPATH / secrets!
-const ALLOWED_HOST_ENV_KEYS = [
+export const ALLOWED_HOST_ENV_KEYS = [
   'PATH',
   'Path',
   'PATHEXT',
@@ -78,6 +78,7 @@ const ALLOWED_HOST_ENV_KEYS = [
   'SystemDrive',
   'TEMP',
   'TMP',
+  'TMPDIR',
   'LOCALAPPDATA',
   'APPDATA',
   'USERPROFILE',
@@ -96,6 +97,45 @@ const ALLOWED_HOST_ENV_KEYS = [
   'https_proxy',
   'no_proxy',
 ] as const;
+
+/**
+ * Returns ordered macOS Python 3 candidates, prioritizing Homebrew, python.org, pyenv, and MacPorts.
+ * Only appends Apple's `/usr/bin/python3` stub when `hasXcodeClt` is true (`xcode-select -p` === 0)
+ * so Macs without Xcode Command Line Tools NEVER pop up Apple's modal CLT installer dialog!
+ */
+export function getMacPythonCandidates(opts?: {
+  homeDir?: string;
+  hasXcodeClt?: boolean;
+  includeBareFallback?: boolean;
+  existsSync?: (p: string) => boolean;
+}): PythonRuntimeCmd[] {
+  const homeDir = opts?.homeDir ?? process.env.HOME ?? '';
+  const candidates: PythonRuntimeCmd[] = [
+    { bin: '/opt/homebrew/bin/python3', prefixArgs: [] },
+    { bin: '/usr/local/bin/python3', prefixArgs: [] },
+    { bin: '/Library/Frameworks/Python.framework/Versions/Current/bin/python3', prefixArgs: [] },
+  ];
+  if (homeDir) {
+    candidates.push({ bin: path.posix.join(homeDir, '.pyenv', 'shims', 'python3'), prefixArgs: [] });
+  }
+  candidates.push({ bin: '/opt/local/bin/python3', prefixArgs: [] });
+  if (opts?.hasXcodeClt) {
+    candidates.push({ bin: '/usr/bin/python3', prefixArgs: [] });
+  }
+  const filtered = opts?.existsSync ? candidates.filter((c) => opts.existsSync!(c.bin)) : candidates;
+  if (opts?.includeBareFallback) {
+    filtered.push({ bin: 'python3', prefixArgs: [] });
+  }
+  return filtered;
+}
+
+/**
+ * Detects Homebrew Python 3.12+ / Debian PEP 668 `externally-managed-environment` pip errors
+ * so isolated `--target <stagingDepsDir>` installs can safely retry with `--break-system-packages`.
+ */
+export function isPep668ExternallyManagedError(output: string): boolean {
+  return /externally-managed-environment|PEP\s*668/i.test(String(output || ''));
+}
 
 function computeFileSha256(filePath: string): string {
   try {
@@ -130,13 +170,22 @@ function writeFileAtomicSync(targetPath: string, data: string): void {
   }
 }
 
-function buildAllowlistedHostEnv(): NodeJS.ProcessEnv {
+export function buildAllowlistedHostEnv(platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};
   for (const key of ALLOWED_HOST_ENV_KEYS) {
     const val = process.env[key];
     if (typeof val === 'string' && val.length > 0) {
       clean[key] = val;
     }
+  }
+  if (platform === 'darwin') {
+    const parts = (clean.PATH || '/usr/bin:/bin:/usr/sbin:/sbin').split(':').filter(Boolean);
+    for (const extraDir of ['/opt/homebrew/bin', '/usr/local/bin']) {
+      if (!parts.includes(extraDir)) {
+        parts.push(extraDir);
+      }
+    }
+    clean.PATH = parts.join(':');
   }
   return clean;
 }
@@ -865,21 +914,40 @@ export class ModCompanionBridgeSupervisor {
     if (this.hooks.detectPython) return this.hooks.detectPython();
     if (this.cachedPython) return this.cachedPython;
     const execFn = this.hooks.execFileFn ?? execFileAsync;
-    const candidates: PythonRuntimeCmd[] =
-      process.platform === 'win32'
-        ? [
-            { bin: 'python', prefixArgs: [] },
-            { bin: 'py', prefixArgs: ['-3'] },
-            { bin: 'python3', prefixArgs: [] },
-          ]
-        : [
-            { bin: 'python3', prefixArgs: [] },
-            { bin: 'python', prefixArgs: [] },
-          ];
+    const env = buildAllowlistedHostEnv();
+    let candidates: PythonRuntimeCmd[];
+    if (process.platform === 'win32') {
+      candidates = [
+        { bin: 'python', prefixArgs: [] },
+        { bin: 'py', prefixArgs: ['-3'] },
+        { bin: 'python3', prefixArgs: [] },
+      ];
+    } else if (process.platform === 'darwin') {
+      const xcodeRes = await execFn('xcode-select', ['-p'], { timeoutMs: 3000, env });
+      const hasXcodeClt = Boolean(xcodeRes.ok && xcodeRes.code === 0);
+      const pathEntries = (process.env.PATH || '').split(':').filter(Boolean);
+      const hasNonDefaultPath = pathEntries.some(
+        (p) => p !== '/usr/bin' && p !== '/bin' && p !== '/usr/sbin' && p !== '/sbin'
+      );
+      candidates = getMacPythonCandidates({
+        homeDir: process.env.HOME || '',
+        hasXcodeClt,
+        includeBareFallback: hasXcodeClt || hasNonDefaultPath || Boolean(this.hooks.execFileFn),
+        existsSync: this.hooks.execFileFn ? undefined : fs.existsSync,
+      });
+    } else {
+      candidates = [
+        { bin: 'python3', prefixArgs: [] },
+        { bin: 'python', prefixArgs: [] },
+      ];
+    }
     for (const cand of candidates) {
+      if (!this.hooks.execFileFn && path.isAbsolute(cand.bin) && !fs.existsSync(cand.bin)) {
+        continue;
+      }
       const res = await execFn(cand.bin, [...cand.prefixArgs, '--version'], {
         timeoutMs: 6000,
-        env: buildAllowlistedHostEnv(),
+        env,
       });
       const out = `${res.stdout} ${res.stderr}`.trim();
       const tuple = parsePythonVersionTuple(out);
@@ -1313,60 +1381,92 @@ export class ModCompanionBridgeSupervisor {
           ...pipPkgs,
         ];
 
-        this.appendBridgeLog(mod.id, `[pip] 开始隔离暂存安装依赖: ${pipPkgs.join(', ')}`, sessionToken);
-        const installRes = this.hooks.execFileFn
-          ? await this.hooks.execFileFn(py.bin, installArgs, {
-              timeoutMs: 180000,
-              env: pyEnv,
-              cwd: scriptDir,
-            })
-          : await new Promise<{ ok: boolean; stdout: string; stderr: string; code: number | null }>((resolve) => {
-              const pipChild = spawn(py.bin, installArgs, {
-                cwd: scriptDir,
-                windowsHide: true,
-                shell: false,
-                detached: process.platform !== 'win32',
-                stdio: ['ignore', 'pipe', 'pipe'],
+        const runPipInstall = async (argsToRun: string[]) =>
+          this.hooks.execFileFn
+            ? this.hooks.execFileFn(py.bin, argsToRun, {
+                timeoutMs: 180000,
                 env: pyEnv,
-              });
-              flightRec.auxChild = pipChild;
-              let stdoutBuf = '';
-              let stderrBuf = '';
-              let settled = false;
-              const finish = (res: { ok: boolean; stdout: string; stderr: string; code: number | null }) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                if (flightRec.auxChild === pipChild) flightRec.auxChild = undefined;
-                resolve(res);
-              };
-              const timer = setTimeout(() => {
-                killChildTree(pipChild, false);
-                finish({
-                  ok: false,
-                  stdout: stdoutBuf,
-                  stderr: stderrBuf || 'pip install timeout (180s)',
-                  code: null,
+                cwd: scriptDir,
+              })
+            : new Promise<{ ok: boolean; stdout: string; stderr: string; code: number | null }>((resolve) => {
+                const pipChild = spawn(py.bin, argsToRun, {
+                  cwd: scriptDir,
+                  windowsHide: true,
+                  shell: false,
+                  detached: process.platform !== 'win32',
+                  stdio: ['ignore', 'pipe', 'pipe'],
+                  env: pyEnv,
                 });
-              }, 180000);
-              const pushLines = (chunk: Buffer, isErr: boolean) => {
-                const text = chunk.toString('utf8');
-                if (isErr) stderrBuf = (stderrBuf + text).slice(-8192);
-                else stdoutBuf = (stdoutBuf + text).slice(-8192);
-                for (const rawLine of text.split(/\r?\n/)) {
-                  const line = rawLine.trim();
-                  if (line) this.appendBridgeLog(mod.id, `[pip] ${line}`, sessionToken);
-                }
-              };
-              pipChild.stdout?.on('data', (c: Buffer) => pushLines(c, false));
-              pipChild.stderr?.on('data', (c: Buffer) => pushLines(c, true));
-              pipChild.on('error', (err) => {
-                finish({ ok: false, stdout: stdoutBuf, stderr: err.message, code: null });
+                flightRec.auxChild = pipChild;
+                let stdoutBuf = '';
+                let stderrBuf = '';
+                let settled = false;
+                const finish = (res: { ok: boolean; stdout: string; stderr: string; code: number | null }) => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(timer);
+                  if (flightRec.auxChild === pipChild) flightRec.auxChild = undefined;
+                  resolve(res);
+                };
+                const timer = setTimeout(() => {
+                  killChildTree(pipChild, false);
+                  finish({
+                    ok: false,
+                    stdout: stdoutBuf,
+                    stderr: stderrBuf || 'pip install timeout (180s)',
+                    code: null,
+                  });
+                }, 180000);
+                const pushLines = (chunk: Buffer, isErr: boolean) => {
+                  const text = chunk.toString('utf8');
+                  if (isErr) stderrBuf = (stderrBuf + text).slice(-8192);
+                  else stdoutBuf = (stdoutBuf + text).slice(-8192);
+                  for (const rawLine of text.split(/\r?\n/)) {
+                    const line = rawLine.trim();
+                    if (line) this.appendBridgeLog(mod.id, `[pip] ${line}`, sessionToken);
+                  }
+                };
+                pipChild.stdout?.on('data', (c: Buffer) => pushLines(c, false));
+                pipChild.stderr?.on('data', (c: Buffer) => pushLines(c, true));
+                pipChild.on('error', (err) => {
+                  finish({ ok: false, stdout: stdoutBuf, stderr: err.message, code: null });
+                });
+                pipChild.on('close', (code) => {
+                  finish({ ok: code === 0, stdout: stdoutBuf, stderr: stderrBuf, code });
+                });
               });
-              pipChild.on('close', (code) => {
-                finish({ ok: code === 0, stdout: stdoutBuf, stderr: stderrBuf, code });
-              });
-            });
+
+        this.appendBridgeLog(mod.id, `[pip] 开始隔离暂存安装依赖: ${pipPkgs.join(', ')}`, sessionToken);
+        let installRes = await runPipInstall(installArgs);
+
+        // Homebrew Python 3.12+ PEP 668 guard: ONLY retry with `--break-system-packages` for isolated `--target` dir!
+        if (
+          !installRes.ok &&
+          this.stillAllowedToContinue(mod.id, gen) &&
+          installArgs.includes('--target') &&
+          isPep668ExternallyManagedError(`${installRes.stderr}\n${installRes.stdout}`)
+        ) {
+          this.appendBridgeLog(
+            mod.id,
+            '[pip] 检测到 PEP 668 保护，已针对隔离目录重试安装（零污染系统 Python）',
+            sessionToken
+          );
+          const pep668RetryArgs = [
+            ...py.prefixArgs,
+            '-s',
+            '-m',
+            'pip',
+            'install',
+            '--break-system-packages',
+            '--upgrade',
+            '--prefer-binary',
+            '--target',
+            stagingDepsDir,
+            '--no-warn-script-location',
+            ...pipPkgs,
+          ];
+          installRes = await runPipInstall(pep668RetryArgs);
+        }
 
         if (!this.stillAllowedToContinue(mod.id, gen)) {
           try {

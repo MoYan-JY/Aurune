@@ -287,7 +287,8 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.restore();
 
       // 4. Compute Current Glyph Layout + Trigger Constellation Filament Morph on Line Change
-      const chars = Array.from(lyricState.activeText);
+      const charStates = lyricState.charStates;
+      const chars = charStates.length > 0 ? charStates.map((cs) => cs.char) : Array.from(lyricState.activeText);
       const isPortrait = w < h * 0.92;
       const rawBaseFont = Math.round(Math.min(w, h) * (isVertical ? 0.068 : 0.072) * p.tuning.fontScale);
       const portraitStep = isVertical
@@ -390,8 +391,7 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
           ctx.restore();
         }
 
-        // Main Carved-by-Light Glyphs locked to CanonicalCharTimeline
-        const activeFloat = lyricState.activeCharFloat;
+        // Main Carved-by-Light Glyphs locked 1:1 to CanonicalCharTimeline `charStates` (True-Sync v2.2: ZERO pre-lighting!)
         for (let i = 0; i < targetPos.length; i++) {
           const tp = targetPos[i];
           let gx = tp.x;
@@ -404,9 +404,9 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
             gy = pt.y;
           }
 
-          const distFromPlayhead = i - activeFloat;
-          const isLit = distFromPlayhead <= 0.45;
-          const isCurrent = Math.abs(distFromPlayhead) < 0.85;
+          const cs = charStates[i];
+          const isCurrent = Boolean(cs?.isActive);
+          const isLit = Boolean(cs ? cs.isSung || cs.isActive || cs.progress01 > 0.005 : false);
           const beamLit =
             rig === 'blinds_slats'
               ? evaluateBlindsLightFactor(gx / Math.max(1, w), gy / Math.max(1, h), timeSec)

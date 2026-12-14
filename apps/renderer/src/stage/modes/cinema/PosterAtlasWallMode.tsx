@@ -213,18 +213,24 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
             // Energetic character-by-character spring pop locked 1:1 to CanonicalCharTimeline `charStates`!
             const charStates = lyricState.charStates;
             const chars = charStates.length > 0 ? charStates.map((cs) => cs.char) : Array.from(node.text);
-            const activeFloat = lyricState.activeCharFloat;
             let cx = node.worldX;
             const totalW = ctx.measureText(chars.join('')).width;
 
-            // Kinetic accent underline ribbon sweeping beneath the active lyric
-            const sweepRatio = clamp01(activeFloat / Math.max(1, chars.length));
-            const ribbonGrad = ctx.createLinearGradient(node.worldX, 0, node.worldX + totalW, 0);
+            // Kinetic accent underline ribbon sweeping pixel-accurately beneath exact active `charStates[c]`!
+            let ribbonSweepPx = 0;
+            for (let c = 0; c < chars.length; c++) {
+              const cw = ctx.measureText(chars[c]).width;
+              const cs = charStates[c];
+              if (!cs || cs.progress01 <= 0) break;
+              ribbonSweepPx += cw * clamp01(cs.progress01);
+              if (cs.progress01 < 0.999) break;
+            }
+            const ribbonGrad = ctx.createLinearGradient(node.worldX, 0, node.worldX + Math.max(1, totalW), 0);
             ribbonGrad.addColorStop(0, hexToRgba(pal.accentHex, 0.25));
             ribbonGrad.addColorStop(0.85, hexToRgba(pal.accentHex, 0.92));
             ribbonGrad.addColorStop(1, '#ffffff');
             ctx.fillStyle = ribbonGrad;
-            ctx.fillRect(node.worldX, node.worldY + sz * 0.62, totalW * sweepRatio, 4.5);
+            ctx.fillRect(node.worldX, node.worldY + sz * 0.62, Math.min(totalW, ribbonSweepPx), 4.5);
 
             for (let c = 0; c < chars.length; c++) {
               const ch = chars[c];

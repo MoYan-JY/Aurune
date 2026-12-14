@@ -1644,10 +1644,21 @@ export interface MeloScenePack {
   eqBands?: number[];
 }
 
+export interface LyricSyllable {
+  text: string;
+  startMs: number;
+  endMs: number;
+  charStart: number;
+  charEnd: number;
+  phonemes?: string[];
+}
+
 export interface LyricWord {
   startMs: number;
   endMs: number;
   text: string;
+  /** True-Sync v2.2: optional sub-word syllable timings (e.g. English multisyllabic words or refined coarse QRC/YRC chunks) */
+  syllables?: LyricSyllable[];
 }
 
 export interface LyricLine {
@@ -1671,9 +1682,44 @@ export type VerbatimTimingSource =
   | 'acoustic_estimated'
   | 'uniform_fallback';
 
+export type SyllableAlignedBy =
+  | 'amll_ttml'
+  | 'native_verbatim'
+  | 'cross_source_calibrated'
+  | 'ctc_forced_align'
+  | 'formant_hpss_dp'
+  | 'uniform_fallback';
+
+export interface TrueSyncModelStatus {
+  installed: boolean;
+  ready: boolean;
+  runtimeAvailable: boolean;
+  runtimeKind: 'onnxruntime-node' | 'onnxruntime-web' | 'none';
+  modelId: string;
+  modelDir: string;
+  modelPath: string;
+  sizeBytes?: number;
+  sha256?: string;
+  downloading?: boolean;
+  downloadProgress?: number;
+  lastError?: string | null;
+}
+
 export interface ParsedLyrics {
   format: 'lrc' | 'yrc' | 'krc' | 'qrc' | 'ttml' | 'vtt' | 'plain';
   offsetMs: number;
+  /** Preview clip start offset in ms (kept separate from LRC `[offset:]` tag to prevent sign pollution) */
+  audioClipStartMs?: number;
+  /** Master audio-to-lyric zero-point shift in ms calibrated via NCC (+ = audio starts later than lyric stamps) */
+  masterShiftMs?: number;
+  /** Authoritative syllable-level synchronization source provenance (True-Sync v2.2) */
+  syllableAlignedBy?: SyllableAlignedBy;
+  /** Aligner/cache schema version tag (e.g. `true-sync-v2.2`) */
+  alignerVersion?: string;
+  /** Deterministic content signature of the audio stream used during calibration */
+  audioContentSig?: string;
+  /** Deterministic structural hash of lyric lines used for cache invalidation */
+  lyricsHash?: string;
   lines: LyricLine[];
   credits?: string[];
   hasChorus?: boolean;
@@ -1683,6 +1729,17 @@ export interface ParsedLyrics {
   /** Optional 0..1 confidence score for estimated acoustic alignments */
   alignmentConfidence?: number;
   raw?: string;
+}
+
+export interface SyllableSyncCacheEntry {
+  schemaVersion: 3;
+  alignerVersion: string;
+  audioContentSig?: string;
+  lyricsHash: string;
+  masterShiftMs: number;
+  syllableAlignedBy: SyllableAlignedBy;
+  savedAt: string;
+  lyrics: ParsedLyrics;
 }
 
 export interface TrackLyricPrefs {

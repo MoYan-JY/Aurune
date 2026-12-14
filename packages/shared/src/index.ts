@@ -17,5 +17,6 @@ export * from './mod-validator.js';
 export * from './gpu-profile.js';
 export * from './auto-stage-director.js';
 export * from './verbatim-codec.js';
+export * from './lyric-time.js';
 export * from './vip-fallback.js';
 export * from './daily-recommend.js';

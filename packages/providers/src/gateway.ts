@@ -23,6 +23,7 @@ import { NeteaseMusicProvider } from './netease.js';
 import { KugouMusicProvider } from './kugou.js';
 import { QQMusicProvider } from './qq.js';
 import { QishuiMusicProvider } from './qishui.js';
+import { fetchAmllTtmlLyricsForTrack } from './amll-ttml.js';
 import { NavidromeMusicProvider } from './navidrome.js';
 import { isTransientProviderError, ProviderCooldownManager, type ProviderRequestKind } from './cooldown.js';
 import { findCrossSourceCounterpart, findPlayableAlternatives } from './counterparts.js';
@@ -973,6 +974,8 @@ export class ProviderGateway {
     album?: string;
     durationMs?: number;
     excludeProvider?: ProviderId;
+    neteaseId?: string;
+    qqId?: string;
   }): Promise<ParsedLyrics | null> {
     let rawTitle = (target.title || '').trim();
     if (!rawTitle) return null;
@@ -1106,6 +1109,7 @@ export class ProviderGateway {
       try {
         const b = JSON.parse(res.raw) as { primary?: string; hintFormat?: string };
         const p = String(b.primary || '');
+        if (b.hintFormat === 'ttml' && /<span\b[^>]*\bbegin=/i.test(p)) return true;
         if (b.hintFormat === 'krc' || /^\[\d+,\d+\]<\d+,\d+,\d+>/m.test(p)) return true;
         if (b.hintFormat === 'yrc' || /^\[\d+,\d+\]\(\d+,\d+,\d+\)/m.test(p)) return true;
         if (b.hintFormat === 'qrc' || /^\[\d+,\d+\].*?\(\d+,\d+\)/m.test(p)) return true;
@@ -1151,15 +1155,37 @@ export class ProviderGateway {
       const strictSearchPromise: Promise<{ priority: number; result: ParsedLyrics } | null> = (async () => {
         try {
           const candidates = await provider.searchTracks(query, cred, 8);
+          let amllAttempted = false;
           for (const cand of candidates) {
             if (!isStrictMatch(cand)) continue;
-            const fetched = await provider.fetchLyrics(cand.nativeId, cred, {
-              title: cand.title,
-              artist: cand.artist,
-              album: cand.album,
-              durationMs: cand.durationMs || targetDurMs,
-              meta: cand.providerMeta,
-            });
+            // Race AMLL TTML (at most once per provider, tight 1.4s timeout) IN PARALLEL with native provider fetch
+            // so unreachable CDN mirrors NEVER add sequential latency to YRC/QRC/KRC retrieval!
+            const amllPromise =
+              !amllAttempted && (pid === 'netease' || pid === 'qq')
+                ? ((amllAttempted = true),
+                  fetchAmllTtmlLyricsForTrack({
+                    title: cand.title || rawTitle,
+                    artist: cand.artist || rawArtist,
+                    album: cand.album || target.album,
+                    durationMs: cand.durationMs || targetDurMs,
+                    neteaseId: pid === 'netease' ? cand.nativeId : undefined,
+                    qqId: pid === 'qq' ? cand.nativeId : undefined,
+                    timeoutMs: 1400,
+                  }).catch(() => null))
+                : Promise.resolve(null);
+            const [fetched, amllCandidate] = await Promise.all([
+              provider.fetchLyrics(cand.nativeId, cred, {
+                title: cand.title,
+                artist: cand.artist,
+                album: cand.album,
+                durationMs: cand.durationMs || targetDurMs,
+                meta: cand.providerMeta,
+              }),
+              amllPromise,
+            ]);
+            if (amllCandidate && hasRawVerbatimPayload(amllCandidate) && !hasDecodedHeaderFlavorConflict(amllCandidate)) {
+              return { priority: 4, result: amllCandidate };
+            }
             if (fetched && hasRawVerbatimPayload(fetched) && !hasDecodedHeaderFlavorConflict(fetched)) {
               this.cooldowns.recordSuccess(pid);
               const priority = pid === 'kugou' ? 3 : pid === 'netease' ? 2 : 1;
@@ -1176,10 +1202,30 @@ export class ProviderGateway {
       return strictHit ?? directHit;
     };
 
-    // Bounded concurrent cross-source search (5.5s budget so mobile LTE/Wi-Fi completes reliably)
+    // Optional direct AMLL TTML lookup when caller already provides NetEase/QQ native IDs
+    const directAmllPromise: Promise<{ priority: number; result: ParsedLyrics } | null> =
+      target.neteaseId || target.qqId
+        ? fetchAmllTtmlLyricsForTrack({
+            title: rawTitle,
+            artist: hasKnownArtist ? rawArtist : undefined,
+            album: target.album,
+            durationMs: targetDurMs,
+            neteaseId: target.neteaseId,
+            qqId: target.qqId,
+            timeoutMs: 2400,
+          })
+            .then((res) =>
+              res && hasRawVerbatimPayload(res) && !hasDecodedHeaderFlavorConflict(res)
+                ? { priority: 4, result: res }
+                : null
+            )
+            .catch(() => null)
+        : Promise.resolve(null);
+
+    // Bounded concurrent cross-source search (AMLL TTML -> KuGou KRC -> NetEase YRC -> QQ QRC, 5.5s budget)
     let lyricSearchTimer: ReturnType<typeof setTimeout> | null = null;
     const settled = await Promise.race([
-      Promise.all(sources.map((pid) => searchOneProvider(pid))),
+      Promise.all([directAmllPromise, ...sources.map((pid) => searchOneProvider(pid))]),
       new Promise<Array<{ priority: number; result: ParsedLyrics } | null>>((resolve) => {
         lyricSearchTimer = setTimeout(() => resolve([]), 5500);
       }),

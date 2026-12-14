@@ -280,6 +280,17 @@ export function computeLineTimingRev(line: TokenizableLyricLine | null | undefin
     hash = Math.imul(hash, 16777619) >>> 0;
     hash ^= we & 0xffff;
     hash = Math.imul(hash, 16777619) >>> 0;
+    if (Array.isArray(w.syllables) && w.syllables.length > 0) {
+      hash ^= w.syllables.length & 0xff;
+      hash = Math.imul(hash, 16777619) >>> 0;
+      for (let s = 0; s < w.syllables.length; s++) {
+        const syl = w.syllables[s];
+        hash ^= Math.round(syl.startMs) & 0xffff;
+        hash = Math.imul(hash, 16777619) >>> 0;
+        hash ^= Math.round(syl.endMs) & 0xffff;
+        hash = Math.imul(hash, 16777619) >>> 0;
+      }
+    }
   }
   return `w:${words.length}:${start}:${end}:${hash.toString(36)}`;
 }
@@ -442,7 +453,7 @@ export function buildCharTimeline(line: TokenizableLyricLine): LyricTokenChar[] 
   return buildCharTimelineWithMeta(line).timeline;
 }
 
-function buildCharTimelineWithMeta(
+export function buildCharTimelineWithMeta(
   line: TokenizableLyricLine
 ): { timeline: LyricTokenChar[]; hasVerbatimTiming: boolean } {
   const cleanText = line.text || '';
@@ -463,30 +474,89 @@ function buildCharTimelineWithMeta(
   const lineSpan = Math.max(200, lineEnd - lineStart);
 
   if (Array.isArray(line.words) && line.words.length > 0) {
-    // 1. Expand line.words into grapheme-level timed atoms
+    // 1. Expand line.words into grapheme-level timed atoms (True-Sync v2.2: prefer `word.syllables`
+    //    when present so multi-syllable words follow true syllable boundaries instead of uniform letter splits,
+    //    and keep English single-syllable words atomically synchronized to the syllable interval!)
     const atoms: WordAtom[] = [];
+    const emitSpanAtoms = (segChars: string[], segStart: number, segEnd: number, atomicSingleSyllable: boolean) => {
+      if (segChars.length === 0) return;
+      const safeStart = Number.isFinite(segStart) ? segStart : lineStart;
+      const safeEnd = Math.max(safeStart + 25, Number.isFinite(segEnd) ? segEnd : safeStart + 220);
+      if (atomicSingleSyllable && segChars.length > 1) {
+        // Atomic single-syllable Latin word (e.g. `through`, `love`): every spoken letter shares
+        // the exact syllable onset & release so monosyllables ignite cleanly as a single acoustic unit.
+        for (let i = 0; i < segChars.length; i++) {
+          const isP = isSpacerOrPunctGrapheme(segChars[i]);
+          atoms.push({
+            char: segChars[i],
+            norm: normalizeGraphemeForAlign(segChars[i]),
+            isPunct: isP,
+            startMs: isP ? safeEnd : safeStart,
+            endMs: isP ? safeEnd + 15 : safeEnd,
+          });
+        }
+        return;
+      }
+      const segSpan = safeEnd - safeStart;
+      const atomWeights = segChars.map((ch) => (isSpacerOrPunctGrapheme(ch) ? 0.12 : 1.0));
+      const totalW = Math.max(0.12, atomWeights.reduce((a, b) => a + b, 0));
+      let acc = 0;
+      for (let i = 0; i < segChars.length; i++) {
+        const sMs = Math.round(safeStart + (acc / totalW) * segSpan);
+        acc += atomWeights[i];
+        const eMs = Math.max(sMs + 15, Math.round(safeStart + (acc / totalW) * segSpan));
+        atoms.push({
+          char: segChars[i],
+          norm: normalizeGraphemeForAlign(segChars[i]),
+          isPunct: isSpacerOrPunctGrapheme(segChars[i]),
+          startMs: sMs,
+          endMs: eMs,
+        });
+      }
+    };
+
     for (const w of line.words) {
       const wChars = splitGraphemes(w.text || '');
       if (wChars.length === 0) continue;
       const wStart = Number.isFinite(w.startMs) ? w.startMs : lineStart;
       const wEnd = Math.max(wStart + 25, Number.isFinite(w.endMs) ? w.endMs : wStart + 220);
-      const wSpan = wEnd - wStart;
 
-      // Weight real characters inside a multi-grapheme word evenly, keeping spaces/punct thin
-      const atomWeights = wChars.map((ch) => (isSpacerOrPunctGrapheme(ch) ? 0.18 : 1.0));
-      const totalW = Math.max(0.18, atomWeights.reduce((a, b) => a + b, 0));
-      let acc = 0;
-      for (let i = 0; i < wChars.length; i++) {
-        const sMs = Math.round(wStart + (acc / totalW) * wSpan);
-        acc += atomWeights[i];
-        const eMs = Math.max(sMs + 15, Math.round(wStart + (acc / totalW) * wSpan));
-        atoms.push({
-          char: wChars[i],
-          norm: normalizeGraphemeForAlign(wChars[i]),
-          isPunct: isSpacerOrPunctGrapheme(wChars[i]),
-          startMs: sMs,
-          endMs: eMs,
-        });
+      if (Array.isArray(w.syllables) && w.syllables.length > 0) {
+        // Consume explicit True-Sync v2.2 syllable breakdown directly!
+        const isSingleLatinSyllable =
+          w.syllables.length === 1 && /^[A-Za-z'’]+$/.test(w.syllables[0].text.trim());
+        let cursor = 0;
+        for (const syl of w.syllables) {
+          const sylStart = Number.isFinite(syl.startMs) ? syl.startMs : wStart;
+          const sylEnd = Math.max(sylStart + 20, Number.isFinite(syl.endMs) ? syl.endMs : wEnd);
+          const hasExplicitSlice =
+            Number.isFinite(syl.charStart) &&
+            Number.isFinite(syl.charEnd) &&
+            syl.charStart >= 0 &&
+            syl.charEnd > syl.charStart &&
+            syl.charEnd <= wChars.length;
+          if (hasExplicitSlice && syl.charStart > cursor) {
+            // Preserve any leading/inter-syllable non-spoken punctuation/space without stealing time
+            emitSpanAtoms(wChars.slice(cursor, syl.charStart), sylStart, sylStart + 15, false);
+          }
+          const sylChars = hasExplicitSlice
+            ? wChars.slice(syl.charStart, syl.charEnd)
+            : splitGraphemes(syl.text || '');
+          const atomicSyl = isSingleLatinSyllable || /^[A-Za-z'’]+$/.test((syl.text || '').trim());
+          emitSpanAtoms(sylChars, sylStart, sylEnd, atomicSyl);
+          cursor = hasExplicitSlice ? syl.charEnd : cursor + sylChars.length;
+        }
+        if (cursor < wChars.length) {
+          emitSpanAtoms(wChars.slice(cursor), wEnd, wEnd + 15, false);
+        }
+      } else {
+        // Single-syllable English word without explicit `syllables` array stays atomic when pure short Latin
+        const trimmedWord = (w.text || '').trim();
+        const isPureShortLatin =
+          /^[A-Za-z'’]+$/.test(trimmedWord) &&
+          trimmedWord.length <= 7 &&
+          (trimmedWord.toLowerCase().match(/[aeiouy]+/g)?.length ?? 0) <= 1;
+        emitSpanAtoms(wChars, wStart, wEnd, isPureShortLatin);
       }
     }
 

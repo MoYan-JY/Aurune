@@ -11,7 +11,12 @@ import type {
   StageWeatherSignal,
   StartidePreset,
 } from '@meloharbor/shared';
-import { DEFAULT_STAGE_MODE_TUNING, STAGE_MODE_MANIFEST, resolveLyricFontCss } from '@meloharbor/shared';
+import {
+  DEFAULT_STAGE_MODE_TUNING,
+  STAGE_MODE_MANIFEST,
+  computeEffectiveLyricMs,
+  resolveLyricFontCss,
+} from '@meloharbor/shared';
 import { getCustomFontRevision } from '../utils/customFontLoader';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { beatClockPublisher, playbackClock, type PlaybackClock } from '../audio/playbackClock';
@@ -566,6 +571,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           uXShift: { value: 0 },
           uActiveCharFloat: { value: 999 },
           uCharCount: { value: 0 },
+          uCharState: { value: Array.from({ length: 64 }, () => new THREE.Vector2(1, 0)) },
         },
         transparent: true,
         depthTest: false,
@@ -2012,10 +2018,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             : isVideoExport
               ? activeClock.getRawMediaTimeSec()
               : activeClock.getAudibleTimeSec();
-        const offsetTotal =
-          (lyrics?.offsetMs ?? 0) +
-          (customLyrics ? 0 : settings.visual.lyricOffsetMs + trackLyricOffsetMs);
-        const effectiveMs = positionSec * 1000 - offsetTotal;
+        const effectiveMs = computeEffectiveLyricMs({
+          audiblePosSec: positionSec,
+          lrcOffsetMs: lyrics?.offsetMs,
+          audioClipStartMs: lyrics?.audioClipStartMs,
+          masterShiftMs: lyrics?.masterShiftMs,
+          userOffsetMs: customLyrics ? 0 : settings.visual.lyricOffsetMs + trackLyricOffsetMs,
+        });
         const effectiveLyricSize = Math.round(settings.visual.lyricSize * fontScale);
         const lyricFontId = settings.visual.lyricFontFamily || 'system_sans';
         const lyricFontRev = getCustomFontRevision();
@@ -2269,6 +2278,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             if (dsIdx === activeDissolveSlot && activeDissolveLine && ds.charCount > 0) {
               ds.mat.uniforms.uActiveCharFloat.value = activeDissolveCanon.activeCharFloat;
               ds.mat.uniforms.uCharCount.value = ds.charCount;
+              const charStateArr = ds.mat.uniforms.uCharState.value as THREE.Vector2[];
+              const cLen = activeDissolveCanon.chars.length;
+              for (let ci = 0; ci < 64; ci++) {
+                const cs = ci < cLen ? activeDissolveCanon.chars[ci] : null;
+                if (cs) {
+                  charStateArr[ci].set(cs.progress01, cs.isActive ? Math.max(0.55, cs.onsetPulse01) : cs.onsetPulse01);
+                } else {
+                  charStateArr[ci].set(1, 0);
+                }
+              }
             } else {
               ds.mat.uniforms.uActiveCharFloat.value = 999;
               ds.mat.uniforms.uCharCount.value = 0;

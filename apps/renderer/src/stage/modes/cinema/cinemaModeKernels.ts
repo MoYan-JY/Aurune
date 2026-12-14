@@ -475,6 +475,7 @@ export function computePoeticBaselineJitters(chars: readonly string[], seed: num
 /** 11. Oblique Ring Scanner: true 3D cylindrical ribbon projection with backside mirror echo */
 export interface CylindricalGlyphProjection {
   char: string;
+  charIdx: number;
   screenX: number;
   screenY: number;
   scaleX: number;
@@ -521,6 +522,7 @@ export function projectObliqueCylinderGlyphs(
 
     out.push({
       char: chars[i],
+      charIdx: i,
       screenX: lx * persp,
       screenY: ry * persp,
       scaleX: (isBackside ? -1 : 1) * foreshorten * persp * scaleBoost,

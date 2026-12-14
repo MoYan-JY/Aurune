@@ -488,13 +488,19 @@ export function parseTtml(raw: string): ParsedLyrics {
         const bgParts: string[] = [];
         let translation: string | undefined;
         let romaji: string | undefined;
+        let pendingWordSpace = false;
 
         for (const child of children) {
           const cTag = getOrderedTagName(child);
           if (!cTag) continue;
           if (cTag === '#text') {
             const txt = String(child['#text'] ?? '');
-            if (txt) leadTextParts.push(txt);
+            if (txt) {
+              leadTextParts.push(txt);
+              if (/\s/.test(txt) && words.length > 0) {
+                pendingWordSpace = true;
+              }
+            }
             continue;
           }
           const cAttrs = child[':@'];
@@ -524,6 +530,18 @@ export function parseTtml(raw: string): ParsedLyrics {
           if (wBegin !== undefined && wText) {
             const ws = parseTtmlTimestampMs(wBegin);
             const we = wEnd !== undefined ? parseTtmlTimestampMs(wEnd) : ws + 300;
+            if (
+              pendingWordSpace &&
+              words.length > 0 &&
+              !/^\s/.test(wText) &&
+              !/\s$/.test(words[words.length - 1].text) &&
+              /[A-Za-z0-9'’]$/.test(words[words.length - 1].text) &&
+              /^[A-Za-z0-9'’]/.test(wText)
+            ) {
+              const prevEnd = words[words.length - 1].endMs;
+              words.push({ startMs: prevEnd, endMs: Math.max(prevEnd, ws), text: ' ' });
+            }
+            pendingWordSpace = false;
             words.push({ startMs: ws, endMs: Math.max(ws + 40, we), text: wText });
             leadTextParts.push(wText);
           } else if (wText) {
@@ -694,7 +712,9 @@ export function parseYrc(raw: string): ParsedLyrics {
     const body = header[3];
 
     const words: LyricWord[] = [];
-    const wordRegex = /\((\d+),(\d+),\d+\)([^(]*)/g;
+    // Non-greedy match up to next `(startMs,durMs,flag)` tag or end-of-line so literal parentheses
+    // inside lyrics like `(Yeah)` or `(和声)` are NEVER truncated or shifted!
+    const wordRegex = /\((\d+),(\d+),\d+\)([\s\S]*?)(?=\(\d+,\d+,\d+\)|$)/g;
     let wm: RegExpExecArray | null;
     while ((wm = wordRegex.exec(body)) !== null) {
       const startMs = Number(wm[1]);
@@ -740,7 +760,7 @@ export function parseKrc(raw: string): ParsedLyrics {
     timedRowIdx += 1;
 
     const words: LyricWord[] = [];
-    const wordRegex = /<(\d+),(\d+),\d+>([^<]*)/g;
+    const wordRegex = /<(\d+),(\d+),\d+>([\s\S]*?)(?=<\d+,\d+,\d+>|$)/g;
     let wm: RegExpExecArray | null;
     while ((wm = wordRegex.exec(body)) !== null) {
       const startMs = lineStart + Number(wm[1]);

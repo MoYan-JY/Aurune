@@ -308,7 +308,7 @@ export class AuruneAae2DspKernel {
 
   constructor(sampleRate = 48000) {
     this.sampleRate = Math.max(22050, sampleRate);
-    this.lookaheadSamples = Math.max(32, Math.min(512, Math.round((this.sampleRate * AAE2_LOOKAHEAD_MS) / 1000)));
+    this.lookaheadSamples = Math.max(32, Math.min(1024, Math.round((this.sampleRate * AAE2_LOOKAHEAD_MS) / 1000)));
     this.limRingL = new Float64Array(this.lookaheadSamples);
     this.limRingR = new Float64Array(this.lookaheadSamples);
     this.limNumChunks = Math.max(4, Math.ceil(this.lookaheadSamples / this.limChunkSize));
@@ -1072,7 +1072,7 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     this.midInPow = 1e-6; this.midOutPow = 1e-6;
     this.autoMakeup = 1.0;
 
-    this.lookN = Math.max(32, Math.min(256, Math.round((this.sr * AAE2_LOOKAHEAD_MS) / 1000)));
+    this.lookN = Math.max(32, Math.min(1024, Math.round((this.sr * AAE2_LOOKAHEAD_MS) / 1000)));
     this.limL = new Float64Array(this.lookN); this.limR = new Float64Array(this.lookN);
     this.limNumChunks = Math.max(4, Math.ceil(this.lookN / 8));
     this.limChunkMax = new Float64Array(this.limNumChunks);

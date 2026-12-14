@@ -3,6 +3,7 @@
 import { create } from 'zustand';
 import { isInstrumentalLyrics } from '../lyrics/instrumental';
 import { LiveBypassVocalAligner, alignLyricsWithAudioUrl } from '../lyrics/vocalOnsetAligner';
+import { isAlreadyCalibratedV3, runTrueSyncCalibrationOrAlignment } from '../lyrics/trueSyncPipeline';
 import { getModRuntime, resolveModLyricsFallback } from '../mods/modRuntimeBridge';
 import type {
   AcousticProfile,
@@ -64,12 +65,16 @@ import {
   STAGE_MODE_MANIFEST,
   analyzeTrackRhythmAndEmotion,
   buildMasterFxFromPreset,
+  computeEffectiveLyricMs,
+  computeLyricsStructureHash,
   isAllowedModStreamUrl,
+  lyricMsToAudioPosSec,
   mergeTracksBySong,
   resolveLyricFontCss,
   resolveVipCrossSourceModConfig,
   selectAutoPlayAlternativeCandidate,
   selectAutoStageForTrack,
+  TRUE_SYNC_ALIGNER_VERSION,
 } from '@meloharbor/shared';
 import {
   AUTO_SKIP_UNPLAYABLE_DELAY_MS,
@@ -173,6 +178,7 @@ interface PlayerStoreState {
   stageGatewayStatus: StageGatewayStatus | null;
   lyrics: ParsedLyrics | null;
   translatingLyrics: boolean;
+  trueSyncCalibrating: boolean;
   trackLyricOffsetMs: number;
   activeLyricIndex: number;
   isChorusActive: boolean;
@@ -342,6 +348,9 @@ interface PlayerStoreState {
   setAdaptiveCoverHex: (hex: string | null) => void;
   setLocalWeather: (weather: LocalWeatherInfo | null) => void;
   adjustTrackLyricOffset: (deltaMs: number) => Promise<void>;
+  recalibrateCurrentTrackLyrics: () => Promise<void>;
+  startCalibrationBeat: () => Promise<{ ok: boolean; beatPeriodMs: number; startAudioCtxTimeSec: number; getPhaseMs: () => number } | null>;
+  stopCalibrationBeat: () => void;
   getActiveOutputDeviceKey: () => string;
   saveCalibratedDeviceLatencyMs: (latencyTrimMs: number) => Promise<void>;
   refreshTrackMoodTheme: (force?: boolean) => Promise<void>;
@@ -593,7 +602,13 @@ function computeDiscreteLyricState(
   if (!lyrics || lyrics.lines.length === 0) {
     return { activeLyricIndex: -1, isChorusActive: false };
   }
-  const tMs = timeSec * 1000 - (lyrics.offsetMs + totalOffsetMs);
+  const tMs = computeEffectiveLyricMs({
+    audiblePosSec: timeSec,
+    lrcOffsetMs: lyrics.offsetMs,
+    audioClipStartMs: lyrics.audioClipStartMs,
+    masterShiftMs: lyrics.masterShiftMs,
+    userOffsetMs: totalOffsetMs,
+  });
   let idx = -1;
   for (let i = 0; i < lyrics.lines.length; i++) {
     if (lyrics.lines[i].startMs <= tMs) idx = i;
@@ -672,6 +687,26 @@ function getLyricLineAt(lyrics: ParsedLyrics | null, timeSec: number, offsetMs: 
   };
 }
 
+function preserveConcurrentTranslations(
+  existing: ParsedLyrics | null | undefined,
+  incoming: ParsedLyrics
+): ParsedLyrics {
+  if (!existing || !existing.lines.length || !incoming.lines.length) return incoming;
+  let changed = false;
+  const mergedLines = incoming.lines.map((line, idx) => {
+    const prev = existing.lines[idx];
+    if (!prev || prev.text !== line.text) return line;
+    const tr = line.translation || prev.translation;
+    const rm = line.romaji || prev.romaji;
+    if (tr !== line.translation || rm !== line.romaji) {
+      changed = true;
+      return { ...line, translation: tr, romaji: rm };
+    }
+    return line;
+  });
+  return changed ? { ...incoming, lines: mergedLines } : incoming;
+}
+
 function pushDesktopLyricAnchor(state: PlayerStoreState, audibleSec: number): void {
   if (!state.desktopLyricsOpen || !state.currentTrack) return;
   const totalOffset = state.settings.visual.lyricOffsetMs + state.trackLyricOffsetMs;
@@ -679,7 +714,16 @@ function pushDesktopLyricAnchor(state: PlayerStoreState, audibleSec: number): vo
   const lrcLine = instrumentalNow
     ? { current: '', next: '', translation: '', activeLine: null }
     : getLyricLineAt(state.lyrics, audibleSec, totalOffset);
-  const effectiveAudibleMs = Math.max(0, audibleSec * 1000 - totalOffset - (state.lyrics?.offsetMs ?? 0));
+  const effectiveAudibleMs = Math.max(
+    0,
+    computeEffectiveLyricMs({
+      audiblePosSec: audibleSec,
+      lrcOffsetMs: state.lyrics?.offsetMs,
+      audioClipStartMs: state.lyrics?.audioClipStartMs,
+      masterShiftMs: state.lyrics?.masterShiftMs,
+      userOffsetMs: totalOffset,
+    })
+  );
   window.meloharbor.broadcastDesktopLyrics({
     text: lrcLine.current || state.currentTrack.title,
     nextText: instrumentalNow ? state.currentTrack.artist : lrcLine.next,
@@ -1836,6 +1880,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   stageGatewayStatus: null,
   lyrics: null,
   translatingLyrics: false,
+  trueSyncCalibrating: false,
   trackLyricOffsetMs: 0,
   activeLyricIndex: -1,
   isChorusActive: false,
@@ -2078,7 +2123,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (st.currentTrack) {
         const nextSt = await window.meloharbor.hifiLoadAndPlay(
           st.currentTrack.trackId,
-          playbackClock.getTimeSec()
+          playbackClock.getRawMediaTimeSec()
         );
         set({ hifiStatus: nextSt, playing: nextSt.active });
       }
@@ -2129,6 +2174,82 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         ? `${nextGlobal >= 0 ? '+' : ''}${(nextGlobal / 1000).toFixed(2)}s`
         : `${nextGlobal >= 0 ? '+' : ''}${nextGlobal}ms`;
     st.pushToast(`全局歌词偏移：${label}`, 'info');
+  },
+
+  recalibrateCurrentTrackLyrics: async () => {
+    const st = get();
+    const track = st.currentTrack;
+    const curLyrics = st.lyrics;
+    if (!track || !curLyrics || curLyrics.lines.length === 0) {
+      st.pushToast('当前暂无可校准的歌词', 'warn');
+      return;
+    }
+    const targetEpoch = st.playbackEpoch;
+    const targetTrackId = track.trackId;
+    cancelPendingVocalAlignment();
+    set({ trueSyncCalibrating: true });
+    const abortCtrl = new AbortController();
+    activeVocalAlignAbort = abortCtrl;
+    try {
+      await window.meloharbor.lyricsClearCalibratedCache?.(targetTrackId).catch(() => {});
+      const streamRes = await resolvePlayableUrl(track, targetEpoch);
+      if (!streamRes?.url || abortCtrl.signal.aborted || get().playbackEpoch !== targetEpoch) {
+        set({ trueSyncCalibrating: false });
+        return;
+      }
+      const isVerb = hasStudioVerbatimLyrics(curLyrics);
+      const res = await runTrueSyncCalibrationOrAlignment({
+        trackId: targetTrackId,
+        audioUrl: streamRes.url,
+        provider: track.source,
+        lyrics: curLyrics,
+        fallbackLineLyrics: curLyrics,
+        isVerbatim: isVerb,
+        forceRecalibrate: true,
+        signal: abortCtrl.signal,
+        onPartialLyrics: (partial) => {
+          const cur = get();
+          if (cur.playbackEpoch !== targetEpoch || cur.currentTrack?.trackId !== targetTrackId) return;
+          set({ lyrics: partial });
+          pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+        },
+      });
+      if (abortCtrl.signal.aborted || get().playbackEpoch !== targetEpoch) return;
+      if (res.lyrics) {
+        const audibleNow = playbackClock.getAudibleTimeSec();
+        const latest = get();
+        const mergedLyrics = preserveConcurrentTranslations(latest.lyrics, res.lyrics);
+        const nextDisc = computeDiscreteLyricState(
+          mergedLyrics,
+          audibleNow,
+          latest.settings.visual.lyricOffsetMs + latest.trackLyricOffsetMs
+        );
+        set({
+          lyrics: mergedLyrics,
+          activeLyricIndex: nextDisc.activeLyricIndex,
+          isChorusActive: nextDisc.isChorusActive,
+          trueSyncCalibrating: false,
+        });
+        pushDesktopLyricAnchor(get(), audibleNow);
+        const shift = res.lyrics.masterShiftMs ?? 0;
+        const shiftTxt = shift !== 0 ? `（母带校偏 ${shift > 0 ? '+' : ''}${shift}ms）` : '';
+        st.pushToast(`音节级同步重校准完成${shiftTxt}`, 'success');
+      } else {
+        set({ trueSyncCalibrating: false });
+        st.pushToast('未能提取当前音频流，请检查网络或切换音源后重试', 'warn');
+      }
+    } catch {
+      if (get().playbackEpoch === targetEpoch) set({ trueSyncCalibrating: false });
+    }
+  },
+
+  startCalibrationBeat: async () => {
+    if (!audioEngine) return null;
+    return audioEngine.startCalibrationMetronome();
+  },
+
+  stopCalibrationBeat: () => {
+    audioEngine?.stopCalibrationMetronome();
   },
 
   getActiveOutputDeviceKey: () => {
@@ -2557,6 +2678,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
           currentBeatGrid: nextGrid,
           currentRhythmVerdict: nextVerdict,
           lyrics: lrc,
+          trueSyncCalibrating: false,
           trackLyricOffsetMs: trackOffsetMs,
           activeLyricIndex: disc.activeLyricIndex,
           isChorusActive: disc.isChorusActive,
@@ -2568,10 +2690,78 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         if (get().settings.visual.showTranslation && lrc && lrc.lines.length > 0) {
           void get().translateCurrentTrackLyrics({ silent: true });
         }
-        // Cross-source verbatim complementation (KRC/YRC/QRC) + deferred 5ms acoustic fallback
+        // True-Sync v2.2: Cross-source verbatim complementation + mandatory NCC MasterOffsetCalibrator
+        // + coarse-word subdivision + Tier-A CTC / Tier-B Formant+YIN+HPSS fallback (NEVER blindly skip calibration!)
+        const visualNow = get().settings.visual;
+        const cpuCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+        const skipHeavyDecode =
+          Boolean(get().capabilities.isAndroid) ||
+          (visualNow.qualityTier === 'still' && (Boolean(get().gpuInfo.isSoftwareRenderer) || cpuCores <= 2));
+
+        const scheduleGaplessTrueSync = (
+          targetLyrics: ParsedLyrics,
+          fallbackLines: ParsedLyrics | null,
+          isVerbatim: boolean,
+          delayMs: number
+        ) => {
+          if (skipHeavyDecode || !targetLyrics.lines.length || isAlreadyCalibratedV3(targetLyrics)) return;
+          const targetTrackId = nextTrack.trackId;
+          cancelPendingVocalAlignment();
+          const abortCtrl = new AbortController();
+          activeVocalAlignAbort = abortCtrl;
+          activeVocalAlignTimer = setTimeout(() => {
+            activeVocalAlignTimer = null;
+            if (abortCtrl.signal.aborted || get().playbackEpoch !== handoffEpoch) return;
+            set({ trueSyncCalibrating: true });
+            void resolvePlayableUrl(nextTrack, handoffEpoch)
+              .then((resolvedStream) => {
+                if (!resolvedStream?.url || abortCtrl.signal.aborted || get().playbackEpoch !== handoffEpoch) return null;
+                return runTrueSyncCalibrationOrAlignment({
+                  trackId: targetTrackId,
+                  audioUrl: resolvedStream.url,
+                  provider: nextTrack.source,
+                  lyrics: targetLyrics,
+                  fallbackLineLyrics: fallbackLines,
+                  isVerbatim,
+                  signal: abortCtrl.signal,
+                  onPartialLyrics: (partial) => {
+                    const cur = get();
+                    if (cur.playbackEpoch !== handoffEpoch || cur.currentTrack?.trackId !== targetTrackId) return;
+                    set({ lyrics: partial });
+                    pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+                  },
+                });
+              })
+              .then((res) => {
+                if (abortCtrl.signal.aborted) return;
+                const latest = get();
+                if (latest.playbackEpoch !== handoffEpoch || latest.currentTrack?.trackId !== targetTrackId) return;
+                set({ trueSyncCalibrating: false });
+                if (!res?.lyrics) return;
+                const audibleNow = playbackClock.getAudibleTimeSec();
+                const mergedLyrics = preserveConcurrentTranslations(latest.lyrics, res.lyrics);
+                const nextDisc = computeDiscreteLyricState(
+                  mergedLyrics,
+                  audibleNow,
+                  latest.settings.visual.lyricOffsetMs + latest.trackLyricOffsetMs
+                );
+                set({
+                  lyrics: mergedLyrics,
+                  activeLyricIndex: nextDisc.activeLyricIndex,
+                  isChorusActive: nextDisc.isChorusActive,
+                });
+                pushDesktopLyricAnchor(get(), audibleNow);
+              })
+              .catch(() => {
+                if (get().playbackEpoch === handoffEpoch) set({ trueSyncCalibrating: false });
+              });
+          }, delayMs);
+        };
+
         const needsVerbatimUpgrade = !hasStudioVerbatimLyrics(lrc);
         if (needsVerbatimUpgrade && window.meloharbor.lyricsUpgradeVerbatim) {
           const targetTrackId = nextTrack.trackId;
+          const baseLineLyrics = lrc;
           void window.meloharbor
             .lyricsUpgradeVerbatim(targetTrackId)
             .then((upgraded) => {
@@ -2580,7 +2770,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               if (latest.playbackEpoch !== handoffEpoch || latest.currentTrack?.trackId !== targetTrackId) {
                 return;
               }
-              cancelPendingVocalAlignment();
               const merged = mergeVerbatimUpgrade(latest.lyrics, upgraded);
               const audibleNow = playbackClock.getAudibleTimeSec();
               const nextDisc = computeDiscreteLyricState(
@@ -2594,55 +2783,15 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
                 isChorusActive: nextDisc.isChorusActive,
               });
               pushDesktopLyricAnchor(get(), audibleNow);
+              // NEVER skip calibration on cross-source verbatim lyrics: run NCC MasterOffsetCalibrator + coarse-word refinement!
+              if (!isAlreadyCalibratedV3(merged)) {
+                scheduleGaplessTrueSync(merged, baseLineLyrics, true, 120);
+              }
             })
             .catch(() => {});
         }
-        // Deferred & cancellable vocal-onset syllable alignment (runs 900ms after handoff so audio never stutters)
-        // Skip heavy full-file WebView decodeAudioData on Android to prevent 1-3s UI freezes on large FLACs!
-        const visualNow = get().settings.visual;
-        const cpuCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-        const skipHeavyDecode =
-          Boolean(get().capabilities.isAndroid) ||
-          (visualNow.qualityTier === 'still' && (Boolean(get().gpuInfo.isSoftwareRenderer) || cpuCores <= 2));
-        if (!skipHeavyDecode && needsVerbatimUpgrade && lrc && lrc.lines.length > 0) {
-          const targetTrackId = nextTrack.trackId;
-          const abortCtrl = new AbortController();
-          activeVocalAlignAbort = abortCtrl;
-          activeVocalAlignTimer = setTimeout(() => {
-            activeVocalAlignTimer = null;
-            if (abortCtrl.signal.aborted || get().playbackEpoch !== handoffEpoch) return;
-            if (hasStudioVerbatimLyrics(get().lyrics)) return;
-            void resolvePlayableUrl(nextTrack, handoffEpoch)
-              .then((resolvedStream) => {
-                if (!resolvedStream?.url || abortCtrl.signal.aborted || get().playbackEpoch !== handoffEpoch) return null;
-                return alignLyricsWithAudioUrl(resolvedStream.url, lrc, targetTrackId, abortCtrl.signal);
-              })
-              .then((aligned) => {
-                if (!aligned || abortCtrl.signal.aborted) return;
-                const latest = get();
-                if (latest.playbackEpoch !== handoffEpoch || latest.currentTrack?.trackId !== targetTrackId || !latest.lyrics) {
-                  return;
-                }
-                if (hasStudioVerbatimLyrics(latest.lyrics)) return;
-                const mergedLines = latest.lyrics.lines.map((curLine, idx) => {
-                  const al = aligned.lines[idx];
-                  if (al && al.text === curLine.text && al.words && al.words.length > 0 && (!curLine.words || curLine.words.length < 2)) {
-                    return { ...curLine, words: al.words };
-                  }
-                  return curLine;
-                });
-                set({
-                  lyrics: {
-                    ...latest.lyrics,
-                    lines: mergedLines,
-                    verbatimSource: aligned.verbatimSource ?? 'acoustic_estimated',
-                    alignmentConfidence: aligned.alignmentConfidence,
-                  },
-                });
-                pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
-              })
-              .catch(() => {});
-          }, 900);
+        if (!skipHeavyDecode && lrc && lrc.lines.length > 0 && !isAlreadyCalibratedV3(lrc)) {
+          scheduleGaplessTrueSync(lrc, lrc, !needsVerbatimUpgrade, 900);
         }
         void preloadStandbyTrack();
       },
@@ -3128,12 +3277,19 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     });
 
+    // True-Sync v2.2: Silent 1.5s phase anchor heartbeat for standalone Desktop Lyrics window (eliminates long-play drift!)
+    setInterval(() => {
+      const st = get();
+      if (!st.desktopLyricsOpen || !st.playing || !st.currentTrack) return;
+      pushDesktopLyricAnchor(st, playbackClock.getAudibleTimeSec());
+    }, 1500);
+
     // Throttled live Stage state publisher (zero work when Stage Gateway is stopped)
     setInterval(() => {
       const st = get();
       const gw = st.stageGatewayStatus;
       if (!gw?.running || (gw.obsClientCount === 0 && gw.remoteClientCount === 0)) return;
-      const tSec = playbackClock.getTimeSec();
+      const tSec = playbackClock.getAudibleTimeSec();
       const totalOffset = (st.settings.visual.lyricOffsetMs || 0) + (st.trackLyricOffsetMs || 0);
       const lineSnap = getLyricLineAt(st.lyrics, tSec, totalOffset);
       const curStem = st.settings.audio.stemMixer;
@@ -3353,12 +3509,18 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     });
 
     window.meloharbor.onEvent('hifi:clock', (p) => {
-      const ev = p as { positionSec: number; durationSec: number; playing: boolean; outputLatencySec?: number };
+      const ev = p as {
+        positionSec: number;
+        durationSec: number;
+        playing: boolean;
+        outputLatencySec?: number;
+        forceSnap?: boolean;
+      };
       const st = get();
       if (!st.settings.audio.hifi?.enabled) return;
       const trimMs = audioEngine?.getActiveDeviceLatencyTrimMs() ?? (st.settings.audio.outputLatencyTrimMs ?? 0);
       const outLatencySec = Math.max(0, (ev.outputLatencySec ?? 0.05) + trimMs / 1000);
-      playbackClock.update(ev.positionSec, ev.durationSec, ev.playing, false, {
+      playbackClock.update(ev.positionSec, ev.durationSec, ev.playing, Boolean(ev.forceSnap), {
         outputLatencySec: outLatencySec,
       });
       set({
@@ -4955,6 +5117,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         currentTrack: track,
         lyrics: null,
         translatingLyrics: false,
+        trueSyncCalibrating: false,
         trackLyricOffsetMs: 0,
         activeLyricIndex: -1,
         isChorusActive: false,
@@ -5032,11 +5195,14 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
 
     // Start lyrics + track lyric prefs hydration immediately in parallel (strictly epoch-guarded!)
     let hydratedLyrics: ParsedLyrics | null = null;
+    let baseLineLyricsSnapshot: ParsedLyrics | null = null;
     let resolvedAudioUrlForAlign: string | null = null;
-    const maybeScheduleVocalAlign = () => {
+    const maybeScheduleVocalAlign = (options?: { delayMs?: number; forceVerbatimCalibration?: boolean }) => {
       if (get().playbackEpoch !== myEpoch) return;
-      if (!hydratedLyrics || hydratedLyrics.lines.length === 0 || !resolvedAudioUrlForAlign) return;
-      if (hasStudioVerbatimLyrics(hydratedLyrics) || hasStudioVerbatimLyrics(get().lyrics)) return;
+      const curLyricsSnapshot = hydratedLyrics ?? get().lyrics;
+      if (!curLyricsSnapshot || curLyricsSnapshot.lines.length === 0 || !resolvedAudioUrlForAlign) return;
+      if (isAlreadyCalibratedV3(curLyricsSnapshot)) return;
+
       const visualNow = get().settings.visual;
       const cpuCores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
       const skipHeavyDecode =
@@ -5044,23 +5210,110 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         (visualNow.qualityTier === 'still' && (Boolean(get().gpuInfo.isSoftwareRenderer) || cpuCores <= 2));
       if (skipHeavyDecode) return;
 
-      cancelPendingVocalAlignment();
+      const isVerbatimNow = hasStudioVerbatimLyrics(curLyricsSnapshot);
       const targetTrackId = track.trackId;
       const targetUrl = resolvedAudioUrlForAlign;
-      const lyricsSnapshot = hydratedLyrics;
+      const lyricsSnapshot = curLyricsSnapshot;
+      const fallbackSnapshot = baseLineLyricsSnapshot;
+
+      cancelPendingVocalAlignment();
       const abortCtrl = new AbortController();
       activeVocalAlignAbort = abortCtrl;
-      // Defer heavy AudioContext decode by 900ms so <audio> buffers & starts with 0ms I/O/CPU contention!
+      const delayMs = options?.delayMs ?? (isVerbatimNow ? 260 : 900);
+      // Defer heavy AudioContext decode so <audio> buffers & starts with 0ms I/O/CPU contention!
       activeVocalAlignTimer = setTimeout(() => {
         activeVocalAlignTimer = null;
         if (abortCtrl.signal.aborted || get().playbackEpoch !== myEpoch) return;
-        if (hasStudioVerbatimLyrics(get().lyrics)) return;
-        void alignLyricsWithAudioUrl(targetUrl, lyricsSnapshot, targetTrackId, abortCtrl.signal).then((aligned) => {
+        set({ trueSyncCalibrating: true });
+
+        // Path A: Verbatim lyrics (cross-source KRC/YRC/QRC/AMLL TTML or local external verbatim)
+        // MUST pass through MasterOffsetCalibrator NCC + coarse-word refinement -> persist syllable_sync_v3!
+        if (isVerbatimNow || options?.forceVerbatimCalibration || hasStudioVerbatimLyrics(get().lyrics)) {
+          const liveLrc = get().lyrics ?? lyricsSnapshot;
+          if (isAlreadyCalibratedV3(liveLrc)) {
+            set({ trueSyncCalibrating: false });
+            return;
+          }
+          void runTrueSyncCalibrationOrAlignment({
+            trackId: targetTrackId,
+            audioUrl: targetUrl,
+            provider: track.source,
+            lyrics: liveLrc,
+            fallbackLineLyrics: fallbackSnapshot,
+            isVerbatim: hasStudioVerbatimLyrics(liveLrc),
+            signal: abortCtrl.signal,
+            onPartialLyrics: (partial) => {
+              const cur = get();
+              if (cur.playbackEpoch !== myEpoch || cur.currentTrack?.trackId !== targetTrackId) return;
+              hydratedLyrics = partial;
+              set({ lyrics: partial });
+              pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+            },
+          })
+            .then((res) => {
+              if (abortCtrl.signal.aborted) return;
+              const latest = get();
+              if (latest.playbackEpoch !== myEpoch || latest.currentTrack?.trackId !== targetTrackId) return;
+              set({ trueSyncCalibrating: false });
+              if (!res?.lyrics) return;
+              const mergedLyrics = preserveConcurrentTranslations(latest.lyrics, res.lyrics);
+              hydratedLyrics = mergedLyrics;
+              const audibleNow = playbackClock.getAudibleTimeSec();
+              const nextDisc = computeDiscreteLyricState(
+                mergedLyrics,
+                audibleNow,
+                latest.settings.visual.lyricOffsetMs + latest.trackLyricOffsetMs
+              );
+              set({
+                lyrics: mergedLyrics,
+                activeLyricIndex: nextDisc.activeLyricIndex,
+                isChorusActive: nextDisc.isChorusActive,
+              });
+              pushDesktopLyricAnchor(get(), audibleNow);
+            })
+            .catch(() => {
+              if (get().playbackEpoch === myEpoch) set({ trueSyncCalibrating: false });
+            });
+          return;
+        }
+
+        // Path B: Line-timed lyrics -> Tier-A CTC (if model installed) -> Tier-B Formant+YIN+HPSS (`alignLyricsWithAudioUrl`)
+        void (async () => {
+          const ctcReady = await window.meloharbor?.trueSyncGetModelStatus?.().then((s) => Boolean(s?.ready)).catch(() => false);
+          if (ctcReady && !abortCtrl.signal.aborted) {
+            const ctcRes = await runTrueSyncCalibrationOrAlignment({
+              trackId: targetTrackId,
+              audioUrl: targetUrl,
+              provider: track.source,
+              lyrics: lyricsSnapshot,
+              isVerbatim: false,
+              signal: abortCtrl.signal,
+              onPartialLyrics: (partial) => {
+                const cur = get();
+                if (cur.playbackEpoch !== myEpoch || cur.currentTrack?.trackId !== targetTrackId) return;
+                hydratedLyrics = partial;
+                set({ lyrics: partial });
+                pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+              },
+            });
+            if (abortCtrl.signal.aborted) return;
+            const latest = get();
+            if (latest.playbackEpoch !== myEpoch || latest.currentTrack?.trackId !== targetTrackId) return;
+            if (ctcRes.lyrics) {
+              hydratedLyrics = ctcRes.lyrics;
+              set({ lyrics: ctcRes.lyrics, trueSyncCalibrating: false });
+              pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+              return;
+            }
+          }
+
+          const aligned = await alignLyricsWithAudioUrl(targetUrl, lyricsSnapshot, targetTrackId, abortCtrl.signal);
           if (abortCtrl.signal.aborted) return;
           const latest = get();
           if (latest.playbackEpoch !== myEpoch || latest.currentTrack?.trackId !== targetTrackId || !latest.lyrics) {
             return;
           }
+          set({ trueSyncCalibrating: false });
           if (hasStudioVerbatimLyrics(latest.lyrics)) return;
           if (!aligned) {
             // Web/Android CORS-blocked fallback: capture live 3-band vocal energies from AudioCraftEngine
@@ -5085,6 +5338,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
                       ...cur.lyrics,
                       lines: nextLines,
                       verbatimSource: 'acoustic_estimated',
+                      syllableAlignedBy: 'formant_hpss_dp',
                     },
                   });
                   pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
@@ -5095,25 +5349,40 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             }
             return;
           }
-          // Preserve any concurrently loaded translations while applying audio-aligned per-character `words`
+          // Preserve any concurrently loaded translations while applying audio-aligned per-syllable `words`
           const mergedLines = latest.lyrics.lines.map((curLine, idx) => {
             const al = aligned.lines[idx];
             if (al && al.text === curLine.text && al.words && al.words.length > 0 && (!curLine.words || curLine.words.length < 2)) {
-              return { ...curLine, words: al.words };
+              return { ...curLine, words: al.words, startMs: al.startMs, endMs: al.endMs };
             }
             return curLine;
           });
-          set({
-            lyrics: {
-              ...latest.lyrics,
-              lines: mergedLines,
-              verbatimSource: aligned.verbatimSource ?? 'acoustic_estimated',
-              alignmentConfidence: aligned.alignmentConfidence,
-            },
-          });
+          const finalizedAligned: ParsedLyrics = {
+            ...latest.lyrics,
+            lines: mergedLines,
+            verbatimSource: aligned.verbatimSource ?? 'acoustic_estimated',
+            syllableAlignedBy: aligned.syllableAlignedBy ?? 'formant_hpss_dp',
+            alignerVersion: TRUE_SYNC_ALIGNER_VERSION,
+            audioContentSig: aligned.audioContentSig,
+            lyricsHash: computeLyricsStructureHash(aligned),
+            alignmentConfidence: aligned.alignmentConfidence,
+          };
+          hydratedLyrics = finalizedAligned;
+          set({ lyrics: finalizedAligned });
           pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+          void window.meloharbor
+            .lyricsSaveCalibratedCache?.(targetTrackId, {
+              lyrics: finalizedAligned,
+              audioContentSig: finalizedAligned.audioContentSig,
+              lyricsHash: finalizedAligned.lyricsHash,
+              masterShiftMs: finalizedAligned.masterShiftMs ?? 0,
+              alignerVersion: TRUE_SYNC_ALIGNER_VERSION,
+            })
+            .catch(() => {});
+        })().catch(() => {
+          if (get().playbackEpoch === myEpoch) set({ trueSyncCalibrating: false });
         });
-      }, 900);
+      }, delayMs);
     };
 
     const lyricsHydrationPromise = Promise.all([
@@ -5134,6 +5403,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     ]).then(([loadedLyrics, lyricPrefs]) => {
       if (get().playbackEpoch !== myEpoch) return null;
       hydratedLyrics = loadedLyrics;
+      if (loadedLyrics && !hasStudioVerbatimLyrics(loadedLyrics)) {
+        baseLineLyricsSnapshot = loadedLyrics;
+      }
       const trackOffsetMs = lyricPrefs?.offsetMs ?? 0;
       const livePosSec = playbackClock.getAudibleTimeSec();
       const disc = computeDiscreteLyricState(
@@ -5151,7 +5423,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       if (get().settings.visual.showTranslation && loadedLyrics && loadedLyrics.lines.length > 0) {
         void get().translateCurrentTrackLyrics({ silent: true });
       }
-      // Cross-source studio verbatim lyric complementation (KuGou KRC / NetEase YRC / QQ QRC)
+      // Cross-source studio verbatim lyric complementation (AMLL TTML / KuGou KRC / NetEase YRC / QQ QRC)
+      // NEVER blindly cancel calibration on arrival — immediately trigger NCC MasterOffsetCalibrator + coarse-word refinement!
       if (!hasStudioVerbatimLyrics(loadedLyrics) && window.meloharbor.lyricsUpgradeVerbatim) {
         const targetTrackId = track.trackId;
         void window.meloharbor
@@ -5162,7 +5435,6 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             if (latest.playbackEpoch !== myEpoch || latest.currentTrack?.trackId !== targetTrackId) {
               return;
             }
-            cancelPendingVocalAlignment();
             const merged = mergeVerbatimUpgrade(latest.lyrics, upgraded);
             hydratedLyrics = merged;
             const audibleNow = playbackClock.getAudibleTimeSec();
@@ -5177,6 +5449,9 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
               isChorusActive: nextDisc.isChorusActive,
             });
             pushDesktopLyricAnchor(get(), audibleNow);
+            if (!isAlreadyCalibratedV3(merged)) {
+              maybeScheduleVocalAlign({ delayMs: 120, forceVerbatimCalibration: true });
+            }
           })
           .catch(() => {});
       }
@@ -5586,17 +5861,23 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   replayCurrentLine: () => {
     const st = get();
     if (!audioEngine) return;
-    const t = playbackClock.getTimeSec();
+    const t = playbackClock.getAudibleTimeSec();
     if (st.lyrics && st.lyrics.lines.length > 0) {
-      const offsetTotal = st.lyrics.offsetMs + st.settings.visual.lyricOffsetMs + st.trackLyricOffsetMs;
-      const tMs = t * 1000 - offsetTotal;
+      const userOffset = st.settings.visual.lyricOffsetMs + st.trackLyricOffsetMs;
+      const tMs = computeEffectiveLyricMs({
+        audiblePosSec: t,
+        lrcOffsetMs: st.lyrics.offsetMs,
+        audioClipStartMs: st.lyrics.audioClipStartMs,
+        masterShiftMs: st.lyrics.masterShiftMs,
+        userOffsetMs: userOffset,
+      });
       let idx = -1;
       for (let i = 0; i < st.lyrics.lines.length; i++) {
         if (st.lyrics.lines[i].startMs <= tMs) idx = i;
         else break;
       }
       if (idx >= 0) {
-        const target = Math.max(0, (st.lyrics.lines[idx].startMs + offsetTotal) / 1000 - 0.35);
+        const target = Math.max(0, lyricMsToAudioPosSec(st.lyrics.lines[idx].startMs, st.lyrics, userOffset) - 0.35);
         st.seekTo(target);
         return;
       }
@@ -5630,6 +5911,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     clearPendingBackendCurrentQueueItem();
     cancelPendingAutoSkip(true);
     cancelPendingVipAutoPlay();
+    cancelPendingVocalAlignment();
     playHistoryStack = [];
     const snap = await window.meloharbor.queueClear();
     audioEngine?.pause();
@@ -5646,6 +5928,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       aiProposal: null,
       vipTrialPrompt: null,
       resolvingTrack: null,
+      trueSyncCalibrating: false,
     });
     void preloadStandbyTrigger?.();
     get().pushToast('待播队列已清空（您的本地曲库与歌单保持完整）', 'info');
@@ -6955,9 +7238,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         });
         const modLrc = await resolveModLyricsFallback(syntheticTrack);
         if (modLrc && get().playbackEpoch === myEpoch && get().currentTrack?.trackId === syntheticTrack.trackId) {
+          const audibleSec = playbackClock.getAudibleTimeSec();
           const disc = computeDiscreteLyricState(
             modLrc,
-            playbackClock.getTimeSec(),
+            audibleSec,
             get().settings.visual.lyricOffsetMs
           );
           set({
@@ -6965,7 +7249,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
             activeLyricIndex: disc.activeLyricIndex,
             isChorusActive: disc.isChorusActive,
           });
-          pushDesktopLyricAnchor(get(), playbackClock.getAudibleTimeSec());
+          pushDesktopLyricAnchor(get(), audibleSec);
         }
       } catch {
         // non-fatal

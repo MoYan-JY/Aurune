@@ -32,6 +32,10 @@ const DISCRETE_GPU_RE =
 const LOW_POWER_IGPU_RE =
   /\buhd\b|hd\s+graphics|vega\s*[3678]\b|radeon\s+610m|intel\(r\)\s+graphics\b|celeron|pentium|mali-g5|adreno\s*[456]\d\d/i;
 
+const APPLE_VENDOR_ID = 0x106b;
+const APPLE_PRO_MAX_ULTRA_RE = /apple\s+m\d+\s+(?:pro|max|ultra)/i;
+const APPLE_SILICON_RE = /apple\s+(?:m\d+|gpu)/i;
+
 const INTEGRATED_GPU_RE =
   /intel|iris|uhd|hd\s+graphics|arc\s+graphics|radeon\(tm\)\s+graphics|radeon\s+graphics|vega|610m|660m|680m|740m|760m|780m|880m|890m|apple\s+m[1-9]|apple\s+gpu|adreno|mali|powervr/i;
 
@@ -78,7 +82,35 @@ export function classifyGpuHardware(input: GpuClassifyInput): GpuInfo {
     };
   }
 
-  // 3. Ultrabook / Laptop Integrated GPU (Intel UHD/Iris Xe, AMD Radeon iGPU, Apple Silicon)
+  // 2.5 Apple Silicon Unified Memory GPUs (vendorId 0x106b or Apple M1-M4 / Apple GPU)
+  const isAppleSilicon = vendorIds.includes(APPLE_VENDOR_ID) || APPLE_SILICON_RE.test(rawAdapter);
+  if (isAppleSilicon) {
+    const isHighPowerApple =
+      APPLE_PRO_MAX_ULTRA_RE.test(rawAdapter) ||
+      (vendorIds.includes(APPLE_VENDOR_ID) && cpuCores >= 10 && memGb >= 24);
+    if (isHighPowerApple) {
+      return {
+        adapter: rawAdapter || 'Apple Silicon GPU',
+        isDiscrete: true,
+        recommendedTier: onBattery ? 'balanced' : 'ultra',
+        gpuClass: 'discrete',
+        isSoftwareRenderer: false,
+        onBattery,
+        hardwareAcceleration: true,
+      };
+    }
+    return {
+      adapter: rawAdapter || 'Apple Silicon GPU',
+      isDiscrete: false,
+      recommendedTier: onBattery ? 'eco' : 'balanced',
+      gpuClass: 'integrated',
+      isSoftwareRenderer: false,
+      onBattery,
+      hardwareAcceleration: true,
+    };
+  }
+
+  // 3. Ultrabook / Laptop Integrated GPU (Intel UHD/Iris Xe, AMD Radeon iGPU)
   const isEntryUltrabook =
     LOW_POWER_IGPU_RE.test(rawAdapter) || cpuCores <= 4 || memGb <= 8;
   const recommendedTier: QualityTier = onBattery || isEntryUltrabook ? 'eco' : 'balanced';

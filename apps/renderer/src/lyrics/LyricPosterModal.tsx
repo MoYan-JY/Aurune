@@ -17,9 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import {
+  computeEffectiveLyricOffsetMs,
   computeVocalProminenceEnvelope,
   detectAudioLyricOffsetFromEnvelope,
   hasActiveMeloModCapability,
+  lyricMsToAudioPosSec,
   resolveLyricFontCss,
   STAGE_MODE_MANIFEST,
   type StartidePreset,
@@ -137,8 +139,10 @@ export const LyricPosterModal: React.FC = () => {
     settings.visual.lyricFontFamily,
     settings.visual.customFonts
   );
-  const totalLyricOffsetMs =
-    (lyrics?.offsetMs ?? 0) + (settings.visual.lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0);
+  const totalLyricOffsetMs = computeEffectiveLyricOffsetMs(
+    lyrics,
+    (settings.visual.lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0)
+  );
   const safeTrackDurationSec = Math.max(
     8,
     Math.ceil(durationSec || (currentTrack?.durationMs ? currentTrack.durationMs / 1000 : 30))
@@ -151,7 +155,8 @@ export const LyricPosterModal: React.FC = () => {
     const lastIdx = sorted[sorted.length - 1];
     const last = lines[lastIdx];
     if (!first || !last) return;
-    const sSec = Math.max(0, Number(((first.startMs + totalLyricOffsetMs) / 1000).toFixed(2)));
+    const userOff = (settings.visual.lyricOffsetMs ?? 0) + (trackLyricOffsetMs ?? 0);
+    const sSec = Math.max(0, Number(lyricMsToAudioPosSec(first.startMs, lyrics, userOff).toFixed(2)));
     const nextLine = lastIdx + 1 < lines.length ? lines[lastIdx + 1] : null;
     const lastEndMs =
       typeof last.endMs === 'number' && last.endMs > last.startMs + 120
@@ -159,7 +164,7 @@ export const LyricPosterModal: React.FC = () => {
         : nextLine && nextLine.startMs > last.startMs
           ? nextLine.startMs
           : last.startMs + 4000;
-    const rawEndSec = Number(((lastEndMs + totalLyricOffsetMs) / 1000).toFixed(2));
+    const rawEndSec = Number(lyricMsToAudioPosSec(lastEndMs, lyrics, userOff).toFixed(2));
     const eSec = Math.min(safeTrackDurationSec, Math.max(sSec + 1, rawEndSec));
     setStartSec(sSec);
     setEndSec(Number(eSec.toFixed(2)));
@@ -741,7 +746,7 @@ export const LyricPosterModal: React.FC = () => {
               : (performance.now() - started) / 1000;
           const clampedElapsed = Math.min(clipDur, elapsedSec);
           const posMs = (startSec + clampedElapsed) * 1000;
-          const effectiveMs = posMs - channelAEffectiveOffsetMs;
+          const effectiveMs = posMs + channelAEffectiveOffsetMs;
           const tSec = posMs / 1000;
 
           const bg = ctx.createRadialGradient(

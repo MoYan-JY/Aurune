@@ -588,7 +588,7 @@ describe('v3.1 Final Polish, GPU <20% Optimization, Pause-Freeze, 33 Fonts & Aut
     const mistSrc = readRepoFile('apps/renderer/src/stage/modes/cinema/MistWindowInkMode.tsx');
     expect(mistSrc).toContain('extractCalligraphicStrokesFromBitmap');
     expect(mistSrc).toContain('paintProgressiveStrokeMask');
-    expect(mistSrc).toContain('scaledCharFloat');
+    expect(mistSrc).toContain('lyricState.charStates');
     expect(mistSrc).toContain('glyphTintCanvas');
     expect(mistSrc).toContain('trenchGrad');
     expect(mistSrc).toContain('deriveMistThemePalette');

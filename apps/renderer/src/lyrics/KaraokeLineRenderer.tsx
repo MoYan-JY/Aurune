@@ -69,7 +69,7 @@ export const KaraokeLineRenderer: React.FC<KaraokeLineRendererProps> = ({
     const paint = () => {
       const effectiveMs = getEffectiveMsRef.current
         ? getEffectiveMsRef.current()
-        : clock.getAudibleTimeSec() * 1000 - offsetMs;
+        : clock.getAudibleTimeSec() * 1000 + offsetMs;
 
       const canonical = evaluateCanonicalLine(line, effectiveMs, displayText);
       const states = canonical.chars;

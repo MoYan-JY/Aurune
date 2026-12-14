@@ -52,6 +52,7 @@ import type {
   TrackBeatGrid,
   TrackLyricPrefs,
   TrackMoodTheme,
+  TrueSyncModelStatus,
   TranscodeFallbackResult,
   DisplayTopologyInfo,
   InstallFlavor,
@@ -275,10 +276,11 @@ export interface MeloHarborBridge {
   lyricsLoadForTrack: (trackId: string) => Promise<ParsedLyrics | null>;
   /** Cross-source verbatim word-by-word lyrics auto-complementation (KRC/YRC/QRC with strict duration gate & KV cache) */
   lyricsUpgradeVerbatim?: (trackId: string) => Promise<ParsedLyrics | null>;
-  /** CORS-free desktop audio fetcher/16kHz downsampler for vocal onset forced alignment */
+  /** CORS-free desktop audio fetcher/16kHz downsampler for vocal onset & CTC forced alignment */
   audioFetchForVocalAlign?: (params: {
     trackId?: string;
     url?: string;
+    provider?: string;
   }) => Promise<{
     ok: boolean;
     /** Optional raw audio bytes (encoded) when FFmpeg is absent, or raw 16kHz Float32 PCM */
@@ -286,8 +288,40 @@ export interface MeloHarborBridge {
     pcmLeft?: Float32Array;
     pcmRight?: Float32Array | null;
     sampleRate?: number;
+    audioContentSig?: string;
     error?: string;
   }>;
+  /** Persist calibrated / aligned syllable-level lyrics into `syllable_sync_v3:<trackId>` */
+  lyricsSaveCalibratedCache?: (
+    trackId: string,
+    payload: {
+      lyrics: ParsedLyrics;
+      audioContentSig?: string;
+      lyricsHash?: string;
+      masterShiftMs?: number;
+      alignerVersion?: string;
+    }
+  ) => Promise<{ saved: boolean }>;
+  /** Clear `syllable_sync_v3:<trackId>` cache entry for manual re-calibration */
+  lyricsClearCalibratedCache?: (trackId: string) => Promise<{ cleared: boolean }>;
+  /** Tier-A neural CTC phoneme forced alignment in core-service (with optional first-30s segment fast pass) */
+  lyricsAlignWithCtc?: (params: {
+    trackId: string;
+    lyrics: ParsedLyrics;
+    pcmLeft?: Float32Array | number[];
+    pcmRight?: Float32Array | number[] | null;
+    sampleRate?: number;
+    maxAudioMs?: number;
+  }) => Promise<{
+    ok: boolean;
+    lyrics?: ParsedLyrics;
+    engine?: 'ctc_forced_align' | 'unavailable';
+    reason?: string;
+  }>;
+  /** True-Sync v2.2 on-demand INT8 ONNX CTC model status / download / remove (never bundled in installer) */
+  trueSyncGetModelStatus?: () => Promise<TrueSyncModelStatus>;
+  trueSyncDownloadModel?: () => Promise<TrueSyncModelStatus>;
+  trueSyncRemoveModel?: () => Promise<TrueSyncModelStatus>;
   lyricsSearchOnlineAndSave: (trackId: string, query?: string) => Promise<{ saved: boolean; lyrics: ParsedLyrics | null; savedPath?: string; message: string }>;
   lyricsTranslateTrack: (
     trackId: string,

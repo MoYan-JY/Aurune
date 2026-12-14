@@ -1029,31 +1029,48 @@ export class MeloUpdaterController {
         };
       }
 
-      // macOS installed .app bundle (delta app_patch OR full .zip atomic POSIX swap — ALL staged inside 0o700 updatesDir!)
+      // macOS installed .app bundle (delta app_patch OR full .zip transactional POSIX swap — ALL staged inside 0o700 recoveryDir!)
       if (flavor === 'mac_app') {
         const targetAppPath = resolveMacAppBundlePath(this.opts.execPath);
         if (!targetAppPath) {
           this.setState({ status: 'error', error: '无法解析当前 Aurune.app 路径' });
           return { started: false, mode: 'mac_app', message: '无法解析当前 Aurune.app 路径' };
         }
-        const diskCheck = checkFreeDiskSpace(path.dirname(targetAppPath), MIN_UPDATE_FREE_DISK_BYTES);
-        if (!diskCheck.ok) {
-          const msg = '目标磁盘剩余空间不足 800 MB，已中止更新以防损坏应用包';
-          this.setState({ status: 'error', error: msg });
-          return { started: false, mode: 'mac_app', message: msg };
+        fs.mkdirSync(this.recoveryDir, { recursive: true, mode: 0o700 });
+        if (process.platform !== 'win32') {
+          try {
+            fs.chmodSync(this.recoveryDir, 0o700);
+          } catch {
+            // non-fatal
+          }
+        }
+        for (const checkPath of [path.dirname(targetAppPath), this.recoveryDir]) {
+          const diskCheck = checkFreeDiskSpace(checkPath, MIN_UPDATE_FREE_DISK_BYTES);
+          if (!diskCheck.ok) {
+            const msg = '目标磁盘剩余空间不足 800 MB，已中止更新以防损坏应用包';
+            this.setState({ status: 'error', error: msg });
+            return { started: false, mode: 'mac_app', message: msg };
+          }
         }
 
+        const macTargetVersion = this.state.availableRelease?.version || '';
         const bucket = this.state.availableRelease
           ? resolveMacPlatformBucket(this.state.availableRelease, this.opts.arch ?? process.arch)
           : null;
         const macPatch = bucket?.app_patch ?? this.state.availableRelease?.artifacts.app_patch;
         if (this.state.updateMode === 'delta_patch' && macPatch) {
-          const tempRoot = path.join(this.opts.updatesDir, `mac-patch-stage-${Date.now()}`);
+          const tempRoot = path.join(this.recoveryDir, `mac-patch-stage-${Date.now()}`);
           const extractDir = path.join(tempRoot, 'extracted');
           const backupDir = path.join(tempRoot, 'backup');
           const extracted = await extractAndVerifyMacAppPatchZip(filePath, extractDir, macPatch);
           if (!extracted.ok || !extracted.rootDir) {
             getRawFs().rmSync(tempRoot, { recursive: true, force: true });
+            const fallback = await this.fallbackToFull();
+            if (fallback) {
+              return fallback.status === 'ready_to_install'
+                ? this.installAndRestart()
+                : { started: false, mode: 'mac_app', message: fallback.error || '全量更新已取消' };
+            }
             this.setState({ status: 'error', error: extracted.error || 'macOS 差异补丁校验失败' });
             return { started: false, mode: 'mac_app', message: extracted.error || 'macOS 差异补丁校验失败' };
           }
@@ -1066,10 +1083,11 @@ export class MeloUpdaterController {
             changedFiles: plan.changedFiles,
             obsoleteFiles: plan.obsoleteFiles,
             oldVersion: oldVer,
+            targetVersion: macTargetVersion,
             cleanupTempDir: tempRoot,
           });
           await this.opts.onBeforeInstall?.();
-          launchDetachedPosixShellScript(script, this.opts.updatesDir, 'aurune-mac-delta');
+          launchDetachedPosixShellScript(script, this.recoveryDir, 'aurune-mac-delta');
           this.opts.onQuitForInstall?.();
           return {
             started: true,
@@ -1088,7 +1106,7 @@ export class MeloUpdaterController {
             message: '已在访达中打开已验签的 .dmg 安装映像，请拖入「应用程序」完成替换。',
           };
         }
-        const tempRoot = path.join(this.opts.updatesDir, `mac-zip-stage-${Date.now()}`);
+        const tempRoot = path.join(this.recoveryDir, `mac-zip-stage-${Date.now()}`);
         const verifyDir = path.join(tempRoot, 'verify');
         const verifiedBundle = await extractAndVerifyMacFullZip(filePath, verifyDir, targetAppPath);
         if (!verifiedBundle.ok) {
@@ -1104,10 +1122,11 @@ export class MeloUpdaterController {
           stagingDir: path.join(tempRoot, 'extract'),
           bakAppPath: `${targetAppPath}.bak`,
           oldVersion: oldVer,
+          targetVersion: macTargetVersion,
           cleanupTempDir: tempRoot,
         });
         await this.opts.onBeforeInstall?.();
-        launchDetachedPosixShellScript(script, this.opts.updatesDir, 'aurune-mac-swap');
+        launchDetachedPosixShellScript(script, this.recoveryDir, 'aurune-mac-swap');
         this.opts.onQuitForInstall?.();
         return {
           started: true,
