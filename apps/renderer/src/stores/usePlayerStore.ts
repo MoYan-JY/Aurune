@@ -2113,7 +2113,10 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       const status = await st.probeHiFiMpv();
       if (!status.available) {
         st.pushToast(
-          status.lastError || '未探测到本机 mpv.exe，继续使用内置 WebAudio 音频引擎',
+          status.lastError ||
+            (st.capabilities.isMac
+              ? '未探测到本机 mpv（可在终端运行 brew install mpv），继续使用内置 WebAudio 音频引擎'
+              : '未探测到本机 mpv.exe，继续使用内置 WebAudio 音频引擎'),
           'warn'
         );
         return;
@@ -2127,7 +2130,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         );
         set({ hifiStatus: nextSt, playing: nextSt.active });
       }
-      st.pushToast('已开启 Hi-Fi WASAPI 独占直通（WebAudio EQ / 分轨 / 声景已自动旁路）', 'success');
+      st.pushToast(
+        st.capabilities.isMac
+          ? '已开启 Hi-Fi CoreAudio 独占直通（WebAudio EQ / 分轨 / 声景已自动旁路）'
+          : '已开启 Hi-Fi WASAPI 独占直通（WebAudio EQ / 分轨 / 声景已自动旁路）',
+        'success'
+      );
     } else {
       await st.updateAudioSettings({ hifi: { ...curHiFi, enabled: false } });
       const nextSt = await window.meloharbor.hifiCommand('stop');
@@ -3448,8 +3456,11 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     });
 
     window.meloharbor.onEvent('system:powerState', (raw) => {
-      const ev = raw as { onBattery?: boolean };
-      const nextBattery = Boolean(ev?.onBattery);
+      const ev = raw as { onBattery?: boolean; suspended?: boolean };
+      // Ignore suspend/resume notifications that omit `onBattery` so locking screen or waking on battery
+      // NEVER falsely resets `gpuInfo.onBattery` to `false`!
+      if (typeof ev?.onBattery !== 'boolean') return;
+      const nextBattery = ev.onBattery;
       const prevBattery = Boolean(get().gpuInfo.onBattery);
       set((s) => ({ gpuInfo: { ...s.gpuInfo, onBattery: nextBattery } }));
       if (nextBattery !== prevBattery && get().settings.visual.autoQualityTier) {
@@ -3537,6 +3548,16 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     });
 
     // macOS native Application Menu / Tray / Dock / Deep Link / open-file events
+    window.meloharbor.onEvent('scene:importedFromFile', (p) => {
+      const res = p as { imported?: boolean; settings?: AppSettings; pack?: { name?: string }; error?: string };
+      if (res?.imported && res.settings) {
+        set({ settings: res.settings });
+        audioEngine?.applySettings(res.settings.audio);
+        get().pushToast(`已从场景包导入「${res.pack?.name || '自定义氛围场景'}」`, 'success');
+      } else if (res?.error) {
+        get().pushToast(`场景包导入失败：${res.error}`, 'warn');
+      }
+    });
     window.meloharbor.onEvent('native:openSettings', () => {
       get().openScenePanel('system');
     });
@@ -5664,6 +5685,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       } else if (st.tracks.length > 0) {
         const mergedIds = mergeTracksBySong(st.tracks).map((e) => e.primary.trackId);
         await st.playTrackFromList(mergedIds, mergedIds[0], 'manual', false);
+      } else {
+        st.pushToast('曲库为空，请先导入本地音乐或登录音乐平台', 'info');
       }
       return;
     }
@@ -5823,6 +5846,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     cancelPendingAutoSkip(true);
     cancelPendingVipAutoPlay('user_interaction');
     const st = get();
+    if (!st.currentTrack) return;
     const isModTrack = Boolean(st.currentTrack?.trackId.startsWith('mod:'));
     if (!isModTrack && st.settings.audio.hifi?.enabled && st.hifiStatus?.active) {
       void window.meloharbor.hifiCommand('seek', sec);

@@ -110,6 +110,7 @@ let analysisScheduler: AudioAnalysisScheduler;
 let stageServer: StageGatewayServer;
 let ctcModelManager: TrueSyncCtcModelManager | null = null;
 let userDataDir = '';
+let rebuildableCacheDir = '';
 let builtinAssetsDir = '';
 let analysisRunning = false;
 let coreShuttingDown = false;
@@ -408,7 +409,16 @@ function sanitizePrivacyString(input: string): string {
   return String(input || '')
     .replace(/\/Users\/[^/\s"'<>]+/g, '/Users/<user>')
     .replace(/[A-Za-z]:\\Users\\[^\\\s"'<>]+/g, '<drive>\\Users\\<user>')
-    .replace(/(?:cookie|authorization|obsToken|pairingCode|passphrase|api[_-]?key|access[_-]?token)\s*[:=]\s*[^\s;,&"']+/gi, '[REDACTED]')
+    .replace(/(?:authorization\s*[:=]\s*bearer\s+)[^\s;,&"'\n\r]+/gi, 'Authorization: Bearer [REDACTED]')
+    .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^\r\n"']+/gi, '$1[REDACTED]')
+    .replace(
+      /\b(MUSIC_U|__csrf|qm_keyst|qqmusic_key|p_skey|sessionid_ss|sessionid|sid_tt|sid_guard|KuGoo)\s*=\s*[^\s;,&"'\n\r]+/gi,
+      '$1=[REDACTED]'
+    )
+    .replace(
+      /(?:authorization|obsToken|pairingCode|passphrase|api[_-]?key|access[_-]?token|refresh[_-]?token)\s*[:=]\s*[^\s;,&"'\n\r]+/gi,
+      '[REDACTED]'
+    )
     .replace(/([?&])(u|t|s|p|token|auth|password)=[^&\s]+/gi, '$1$2=[REDACTED]');
 }
 
@@ -421,8 +431,10 @@ async function initCore(params: {
 }): Promise<{ settings: AppSettings; trackCount: number; migratedV0: boolean }> {
   coreShuttingDown = false;
   userDataDir = params.userDataDir;
+  rebuildableCacheDir = params.cacheDir || params.userDataDir;
   builtinAssetsDir = params.builtinAssetsDir;
-  ctcModelManager = new TrueSyncCtcModelManager(userDataDir);
+  // Store large re-downloadable CTC models in rebuildableCacheDir (~/Library/Caches/com.aurune.player on macOS -> excluded from Time Machine)
+  ctcModelManager = new TrueSyncCtcModelManager(rebuildableCacheDir);
 
   const dbPath = path.join(userDataDir, 'meloharbor.db');
   // Separate rebuildable cover cache into ~/Library/Caches/com.aurune.player/covers on macOS (excluded from Time Machine)
@@ -430,12 +442,12 @@ async function initCore(params: {
   const profileDir = path.join(userDataDir, 'profile');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   // Older installers may skip their backup. Take a verified one-time snapshot before opening
-  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.3.5 installs).
+  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.3.6 installs).
   ensurePreUpgradeDbSnapshot({
     userDataDir,
     dbPath,
     currentSemVer: APP_SEMVER,
-    snapshotFileName: 'aurune-before-3.3.5.db',
+    snapshotFileName: 'aurune-before-3.3.6.db',
   });
   db = new LibraryDatabase(dbPath);
   db.setKv(DB_APP_VERSION_KV_KEY, APP_SEMVER);
@@ -612,31 +624,11 @@ async function initCore(params: {
     }
   }
 
-  // Ensure built-in original MeloHarbor demo tracks are present on first boot
-  const currentLib = db.listTracks();
-  if (currentLib.total === 0) {
-    const demoMediaDir = path.join(builtinAssetsDir, 'media');
-    if (fs.existsSync(demoMediaDir)) {
-      const imported = await scanner.importPaths([demoMediaDir]);
-      // Annotate built-in demo tracks with clean original MeloHarbor metadata
-      for (const tr of imported.tracks) {
-        if (tr.title === '灯塔来信' || tr.title === '薄暮航线' || tr.title === '山涧回声') {
-          db.updateTrackMetadata(tr.trackId, {
-            artist: 'Aurune 原创器乐',
-            album: '港湾来信 · 演示专辑',
-          });
-        }
-      }
-      const updatedTracks = db.listTracks().tracks;
-      const lighthouse = updatedTracks.find((t) => t.title === '灯塔来信') ?? updatedTracks[0];
-      if (updatedTracks.length > 0) {
-        db.setQueueTracks(
-          updatedTracks.map((t) => t.trackId),
-          lighthouse?.trackId ?? null,
-          'manual'
-        );
-      }
-    }
+  // Purge any retired built-in test tracks (灯塔来信 / 薄暮航线 / 山涧回声) left over from older versions
+  // whose built-in WAV files no longer exist, while strictly sparing any real existing user files on disk.
+  const demoMediaDir = path.join(builtinAssetsDir, 'media');
+  if (db.purgeLegacyBuiltinDemoTracks(demoMediaDir) > 0) {
+    settings = db.getSettings();
   }
 
   // Refresh local missing statuses & allowlist all existing local files + custom backdrop
@@ -2007,7 +1999,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           message: '在线曲目或缺失本地文件，将使用实时前端变调兜底',
         };
       }
-      const pitchCacheDir = path.join(userDataDir, 'pitch-cache');
+      const pitchCacheDir = path.join(rebuildableCacheDir || userDataDir, 'pitch-cache');
       const res = await renderPitchShiftedWavWithFfmpeg({
         inputPath: track.filePath,
         semitones,

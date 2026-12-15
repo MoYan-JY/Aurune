@@ -172,8 +172,12 @@ function probeMediaDurations(
   file: string
 ): { video: number | null; audio: number | null; frames: number | null; audioStart: number | null; videoStart: number | null } {
   const empty = { video: null, audio: null, frames: null, audioStart: null, videoStart: null };
-  const ffprobe = path.join(path.dirname(ffmpegPath), process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe');
-  if (!fs.existsSync(ffprobe)) return empty;
+  const probeBinName = process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe';
+  const ffprobe =
+    ffmpegPath === 'ffmpeg'
+      ? probeBinName
+      : path.join(path.dirname(ffmpegPath), probeBinName);
+  if (ffmpegPath !== 'ffmpeg' && !fs.existsSync(ffprobe)) return empty;
   try {
     const r = spawnSync(
       ffprobe,
@@ -375,6 +379,7 @@ export function buildFfmpegVideoExportArgs(params: {
   audioStartSec?: number;
   durationSec?: number;
   forceCpuH264?: boolean;
+  arch?: NodeJS.Architecture;
 }): { args: string[]; encoderUsed: string; hasAlpha: boolean } {
   const { width, height, fps, format, outputPath, caps } = params;
   const isHttpAudio = Boolean(params.audioFilePath && /^https?:\/\//i.test(params.audioFilePath));
@@ -439,14 +444,22 @@ export function buildFfmpegVideoExportArgs(params: {
       '0'
     );
   } else {
-    // mp4_nvenc: prefer Apple Silicon h264_videotoolbox on macOS or RTX h264_nvenc on Windows, fallback cleanly to libx264
+    // mp4_nvenc: prefer Apple h264_videotoolbox on macOS or RTX h264_nvenc on Windows, fallback cleanly to libx264
     if (caps.hasH264VideoToolbox && !params.forceCpuH264) {
       encoderUsed = 'h264_videotoolbox';
+      const targetArch = params.arch ?? process.arch;
+      // Apple Silicon supports `-q:v` constant quality mode; Intel Macs require bitrate mode (`-b:v` / `-maxrate`).
+      const is4kOrLarger = width * height >= 3840 * 2160;
+      const vtQualityArgs =
+        targetArch === 'arm64'
+          ? ['-q:v', '68']
+          : is4kOrLarger
+            ? ['-b:v', '24M', '-maxrate', '32M']
+            : ['-b:v', '12M', '-maxrate', '16M'];
       args.push(
         '-c:v',
         'h264_videotoolbox',
-        '-q:v',
-        '68',
+        ...vtQualityArgs,
         '-pix_fmt',
         'yuv420p',
         '-movflags',
@@ -701,7 +714,21 @@ export class VideoExportController {
     let adjustedLyricOffsetMs = baseOffsetMs;
     let preEstimate: PvSyncAlignmentEstimate | null = null;
     let appliedCorrectionMs = 0;
+    let tempStageDir: string | null = null;
     let tempSliceWav: string | null = null;
+    const ensureTempStageDir = (): string => {
+      if (!tempStageDir) {
+        tempStageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-pv-'));
+        if (process.platform !== 'win32') {
+          try {
+            fs.chmodSync(tempStageDir, 0o700);
+          } catch {
+            // non-fatal
+          }
+        }
+      }
+      return tempStageDir;
+    };
     let resolvedAudioInput: string | null = wantAudio ? (audioFilePath ?? null) : null;
     let resolvedAudioInputStartSec = request.startSec;
 
@@ -743,8 +770,8 @@ export class VideoExportController {
         }
       }
 
-      // Pre-extract a local lossless PCM WAV slice via sample-accurate `atrim` (zero HTTP/MP3/FLAC seek error!)
-      const candidateWav = path.join(os.tmpdir(), `meloharbor-pv-audio-${jobId}.wav`);
+      // Pre-extract a local lossless PCM WAV slice into a private 0o700 dir via sample-accurate `atrim`
+      const candidateWav = path.join(ensureTempStageDir(), `audio-${jobId}.wav`);
       const sliced = await extractSampleAccurateAudioWav({
         ffmpegPath: caps.ffmpegPath,
         audioSource: audioFilePath,
@@ -761,7 +788,7 @@ export class VideoExportController {
       }
     }
 
-    const { args, encoderUsed, hasAlpha } = buildFfmpegVideoExportArgs({
+    let { args, encoderUsed, hasAlpha } = buildFfmpegVideoExportArgs({
       width,
       height,
       fps,
@@ -815,42 +842,80 @@ export class VideoExportController {
       );
 
       const expectedBytes = width * height * 4;
-      const runRes = await runRawPipeFfmpegExport({
-        ffmpegPath: caps.ffmpegPath,
-        args,
-        totalFrames,
-        signal: abortCtrl.signal,
-        produceFrameRgba: async (frameIdx) => {
-          const clockMs = Math.round((request.startSec + frameIdx / fps) * 1000);
-          await offWin!.webContents.executeJavaScript(
-            `window.__mhRenderExportFrame ? window.__mhRenderExportFrame(${clockMs}, ${fps}) : true;`
-          );
-          const img = await offWin!.webContents.capturePage();
-          let bitmap = img.toBitmap();
-          if (bitmap.length !== expectedBytes) {
-            const resized = img.resize({ width, height, quality: 'good' });
-            bitmap = resized.toBitmap();
-          }
-          return convertBgraToRgbaInPlace(bitmap);
-        },
-        onFrameWritten: (cur, total) => {
-          if (cur === 1 || cur === total || cur % 10 === 0) {
-            const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
-            const rate = cur / elapsedSec;
-            const etaSec = Math.max(0, Math.round((total - cur) / Math.max(0.5, rate)));
-            this.onProgress({
-              jobId,
-              phase: 'rendering',
-              currentFrame: cur,
-              totalFrames: total,
-              percent: Math.min(94, Math.round((cur / total) * 90) + 4),
-              etaSec,
-              encoderUsed,
-              message: `逐帧渲染并直喂 ${encoderUsed}：${cur} / ${total} 帧`,
-            });
-          }
-        },
-      });
+      const runPipeline = (ffmpegArgs: string[], activeEncoder: string) =>
+        runRawPipeFfmpegExport({
+          ffmpegPath: caps.ffmpegPath!,
+          args: ffmpegArgs,
+          totalFrames,
+          signal: abortCtrl.signal,
+          produceFrameRgba: async (frameIdx) => {
+            const clockMs = Math.round((request.startSec + frameIdx / fps) * 1000);
+            await offWin!.webContents.executeJavaScript(
+              `window.__mhRenderExportFrame ? window.__mhRenderExportFrame(${clockMs}, ${fps}) : true;`
+            );
+            const img = await offWin!.webContents.capturePage();
+            let bitmap = img.toBitmap({ scaleFactor: 1.0 });
+            if (bitmap.length !== expectedBytes) {
+              const resized = img.resize({ width, height, quality: 'good' });
+              bitmap = resized.toBitmap({ scaleFactor: 1.0 });
+            }
+            return convertBgraToRgbaInPlace(bitmap);
+          },
+          onFrameWritten: (cur, total) => {
+            if (cur === 1 || cur === total || cur % 10 === 0) {
+              const elapsedSec = Math.max(0.1, (Date.now() - startedAt) / 1000);
+              const rate = cur / elapsedSec;
+              const etaSec = Math.max(0, Math.round((total - cur) / Math.max(0.5, rate)));
+              this.onProgress({
+                jobId,
+                phase: 'rendering',
+                currentFrame: cur,
+                totalFrames: total,
+                percent: Math.min(94, Math.round((cur / total) * 90) + 4),
+                etaSec,
+                encoderUsed: activeEncoder,
+                message: `逐帧渲染并直喂 ${activeEncoder}：${cur} / ${total} 帧`,
+              });
+            }
+          },
+        });
+
+      let runRes = await runPipeline(args, encoderUsed);
+
+      // Automatic CPU libx264 resilience fallback if VideoToolbox / NVENC hardware session fails at runtime
+      if (
+        !runRes.ok &&
+        !abortCtrl.signal.aborted &&
+        (encoderUsed === 'h264_videotoolbox' || encoderUsed === 'h264_nvenc') &&
+        caps.hasLibx264
+      ) {
+        const cpuFallback = buildFfmpegVideoExportArgs({
+          width,
+          height,
+          fps,
+          format: fmt,
+          outputPath,
+          caps,
+          audioFilePath: resolvedAudioInput,
+          audioStartSec: resolvedAudioInputStartSec,
+          durationSec,
+          forceCpuH264: true,
+        });
+        args = cpuFallback.args;
+        encoderUsed = cpuFallback.encoderUsed;
+        hasAlpha = cpuFallback.hasAlpha;
+        this.onProgress({
+          jobId,
+          phase: 'preparing',
+          currentFrame: 0,
+          totalFrames,
+          percent: 5,
+          etaSec: Math.round(totalFrames / 20),
+          encoderUsed,
+          message: `硬件编码不可用，已自动切换至 ${encoderUsed} 软件编码重试…`,
+        });
+        runRes = await runPipeline(args, encoderUsed);
+      }
 
       if (!runRes.ok) {
         const cancelled = abortCtrl.signal.aborted;
@@ -899,8 +964,9 @@ export class VideoExportController {
         // Closed-loop auto-heal remux (`-c:v copy`, ~0.2s, zero video re-encode!) if a confident residual shift remains
         if (postEst?.shouldApply && Math.abs(postEst.appliedDeltaMs) >= 140 && audioFilePath) {
           const healStartSec = Math.max(0, alignedAudioStartSec + postEst.appliedDeltaMs / 1000);
-          const healWav = path.join(os.tmpdir(), `meloharbor-pv-heal-${jobId}.wav`);
-          const healOut = path.join(os.tmpdir(), `meloharbor-pv-remux-${jobId}${path.extname(outputPath)}`);
+          const stageRoot = ensureTempStageDir();
+          const healWav = path.join(stageRoot, `heal-${jobId}.wav`);
+          const healOut = path.join(stageRoot, `remux-${jobId}${path.extname(outputPath)}`);
           const healSlice = await extractSampleAccurateAudioWav({
             ffmpegPath: caps.ffmpegPath,
             audioSource: audioFilePath,
@@ -1036,6 +1102,13 @@ export class VideoExportController {
       if (tempSliceWav) {
         try {
           if (fs.existsSync(tempSliceWav)) fs.unlinkSync(tempSliceWav);
+        } catch {
+          // ignore cleanup
+        }
+      }
+      if (tempStageDir) {
+        try {
+          if (fs.existsSync(tempStageDir)) fs.rmSync(tempStageDir, { recursive: true, force: true });
         } catch {
           // ignore cleanup
         }

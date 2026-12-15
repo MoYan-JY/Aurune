@@ -144,8 +144,6 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     drawToContext(ctx, imgRef.current, PREVIEW_SIZE, true, dpr);
   }, [loaded, zoom, offset]);
 
-  if (!imageSrc) return null;
-
   const applyZoom = (nextZoom: number) => {
     const z = Math.max(1, Math.min(3, Number(nextZoom.toFixed(2))));
     setZoom(z);

@@ -166,7 +166,7 @@ describe('M13-Web: WebDatabase Full Schema CRUD (Memory Fallback)', () => {
 });
 
 describe('M13-Web: WebBridge Contract & HostCapabilities', () => {
-  it('seeds built-in demo tracks, resolves demo URLs, and exposes web_static / web_gateway capabilities', async () => {
+  it('starts with a clean empty library (zero built-in demo songs), resolves visual assets, and exposes web_static / web_gateway capabilities', async () => {
     const bridge = createWebBridge({ dbName: `aurune-bridge-test-${Date.now()}` });
     const boot = await bridge.getBootstrap();
 
@@ -177,11 +177,10 @@ describe('M13-Web: WebBridge Contract & HostCapabilities', () => {
     expect(boot.capabilities?.supportsDesktopUpdater).toBe(false);
 
     const list = await bridge.libraryListTracks();
-    expect(list.tracks.length).toBe(3);
-    expect(list.tracks[0].title).toBe('灯塔来信');
+    expect(list.tracks.length).toBe(0);
 
-    const demoUrl = await bridge.toLocalMediaUrl('web-demo://灯塔来信.wav');
-    expect(demoUrl).toContain('./demo/');
+    const bgUrl = await bridge.toLocalMediaUrl('web-demo://harbor.jpg');
+    expect(bgUrl).toContain('./demo/');
 
     // Gateway switching updates HostCapabilities dynamically
     const gwCaps = await bridge.webSetGatewayUrl!('https://gw.aurune.example');
@@ -197,6 +196,39 @@ describe('M13-Web: WebBridge Contract & HostCapabilities', () => {
   it('persists custom user profile nickname & avatar Blob and guards AI Copilot + MeloMod sandbox', async () => {
     const bridge = createWebBridge({ dbName: `aurune-profile-test-${Date.now()}` });
     await bridge.getBootstrap();
+
+    // Seed a user-imported track so offline AI Copilot has a real candidate to propose & undo
+    await bridge.db.upsertTrack({
+      trackId: 'user_inst_1',
+      source: 'local',
+      nativeId: 'user:quiet-piano',
+      filePath: 'web-blob://user-quiet-piano.wav',
+      contentFingerprint: 'fp-user-inst-1',
+      dedupeKey: buildDedupeKey('月光钢琴曲', '测试钢琴家', 180_000),
+      title: '月光钢琴曲',
+      artist: '测试钢琴家',
+      album: '深夜器乐',
+      discNumber: 1,
+      trackNumber: 1,
+      durationMs: 180_000,
+      audioSpec: { codec: 'PCM', container: 'WAV', lossless: true },
+      coverCacheKey: null,
+      lyricRef: null,
+      playability: 'playable',
+      isFavorite: false,
+      addedAt: new Date().toISOString(),
+    });
+    await bridge.db.saveAcousticProfile({
+      trackId: 'user_inst_1',
+      integratedLufs: -16,
+      truePeakDb: -1.2,
+      bpm: 78,
+      energy: 0.25,
+      vocalness: 0.1,
+      brightness: 0.4,
+      moodTags: ['纯器乐', '静谧治愈'],
+      analyzedAt: new Date().toISOString(),
+    });
 
     const updated = await bridge.profileUpdate({ nickname: '海港观测者', signature: '听见星潮' });
     expect(updated.nickname).toBe('海港观测者');

@@ -871,6 +871,64 @@ export class WebDatabase {
     }
   }
 
+  /**
+   * Surgically purges retired built-in Web/Android test tracks (灯塔来信 / 薄暮航线 / 山涧回声)
+   * from upgraded IndexedDB profiles without writing sync tombstones or affecting user-imported music.
+   */
+  public async purgeLegacyBuiltinDemoTracks(): Promise<number> {
+    const retiredIds = new Set([
+      'demo_lighthouse_letter',
+      'demo_dusk_route',
+      'demo_valley_echo',
+    ]);
+    const retiredPaths = new Set([
+      'web-demo://灯塔来信.wav',
+      'web-demo://薄暮航线.wav',
+      'web-demo://山涧回声.wav',
+    ]);
+    const toPurge: string[] = [];
+    for (const track of this.tracksCache.values()) {
+      if (retiredIds.has(track.trackId) || (track.filePath && retiredPaths.has(track.filePath))) {
+        toPurge.push(track.trackId);
+      }
+    }
+    if (toPurge.length === 0) return 0;
+
+    const purgedSet = new Set(toPurge);
+    for (const tid of toPurge) {
+      await this.deleteTrack(tid);
+      await Promise.all([
+        this.deleteKv(`verbatim_lyrics_v2:${tid}`),
+        this.deleteKv(`syllable_sync_v3:${tid}`),
+      ]);
+    }
+    const historyRows = await this.getAll<PlayHistoryRow>('play_history');
+    for (const row of historyRows) {
+      if (purgedSet.has(row.trackId)) {
+        await this.deleteRow('play_history', row.id);
+      }
+    }
+
+    const settings = await this.getSettings();
+    const nextQueue = this.queueCache;
+    const curTrackPurged = Boolean(settings.playback.currentTrackId && purgedSet.has(settings.playback.currentTrackId));
+    const curQueueOrphaned = Boolean(
+      settings.playback.currentQueueItemId &&
+        !nextQueue.some((item) => item.queueItemId === settings.playback.currentQueueItemId)
+    );
+    if (curTrackPurged || curQueueOrphaned) {
+      await this.updateSettings({
+        playback: {
+          ...settings.playback,
+          currentTrackId: nextQueue[0]?.trackId ?? null,
+          currentQueueItemId: nextQueue[0]?.queueItemId ?? null,
+          positionSec: 0,
+        },
+      });
+    }
+    return toPurge.length;
+  }
+
   public async toggleFavorite(trackId: string, trackHint?: Track): Promise<Track | null> {
     const cleanId = String(trackId || '').trim();
     if (!cleanId || cleanId.startsWith('mod:')) return null;

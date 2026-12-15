@@ -1063,10 +1063,10 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     this.airFastEnv = 0; this.airSlowEnv = 0;
     this.dcInL = 0; this.dcOutL = 0; this.dcInR = 0; this.dcOutR = 0;
 
-    this.bs2bL = new Float64Array(64); this.bs2bR = new Float64Array(64);
+    this.bs2bL = new Float64Array(256); this.bs2bR = new Float64Array(256);
     this.bs2bW = 0; this.bs2bLpL = 0; this.bs2bLpR = 0;
-    this.bs2bDel = Math.max(4, Math.min(32, Math.round(this.sr * 0.00028)));
-    this.haasDel = Math.max(8, Math.min(48, Math.round(this.sr * 0.00046)));
+    this.bs2bDel = Math.max(4, Math.min(128, Math.round(this.sr * 0.00028)));
+    this.haasDel = Math.max(8, Math.min(192, Math.round(this.sr * 0.00046)));
 
     this.kwInPow = 1e-6; this.kwOutPow = 1e-6;
     this.midInPow = 1e-6; this.midOutPow = 1e-6;
@@ -1325,17 +1325,17 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       const sumL = b0 + lmOL + (hiM + hiS), sumR = b0 + lmOR + (hiM - hiS);
 
       this.bs2bL[this.bs2bW] = sumL; this.bs2bR[this.bs2bW] = sumR;
-      const cfI = (this.bs2bW - this.bs2bDel) & 63;
+      const cfI = (this.bs2bW - this.bs2bDel) & 255;
       this.bs2bLpL += bs2bAlpha * (this.bs2bL[cfI] - this.bs2bLpL);
       this.bs2bLpR += bs2bAlpha * (this.bs2bR[cfI] - this.bs2bLpR);
       let spL = sumL * cfDirect + this.bs2bLpR * cfCross;
       let spR = sumR * cfDirect + this.bs2bLpL * cfCross;
       if (diffSurround > 0.01) {
-        const hI = (this.bs2bW - this.haasDel) & 63;
+        const hI = (this.bs2bW - this.haasDel) & 255;
         const hS = 0.5 * (this.bs2bL[hI] - this.bs2bR[hI]) * diffSurround * 0.22;
         spL += hS; spR -= hS;
       }
-      this.bs2bW = (this.bs2bW + 1) & 63;
+      this.bs2bW = (this.bs2bW + 1) & 255;
 
       const dcL = spL - this.dcInL + dcR * this.dcOutL; this.dcInL = spL; this.dcOutL = dcL;
       const dcR2 = spR - this.dcInR + dcR * this.dcOutR; this.dcInR = spR; this.dcOutR = dcR2;

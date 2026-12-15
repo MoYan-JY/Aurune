@@ -338,6 +338,13 @@ namespace AuruneLite
         private const string PublicWebOrigin = "https://aurune.pages.dev";
         private const string DefaultManifestUrl =
             "https://aurune.pages.dev/lite/aurune-lite-manifest.json";
+        private static readonly string[] DefaultFallbackManifestUrls = new string[]
+        {
+            "https://aurune.pages.dev/dl/latest/aurune-lite-manifest.json",
+            "https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download/aurune-lite-manifest.json",
+            "https://dl.moyan-aurune.workers.dev/latest/aurune-lite-manifest.json",
+            "https://github.com/MoYan-JY/Aurune/releases/latest/download/aurune-lite-manifest.json"
+        };
         private const double HeartbeatTimeoutSec = 45.0;
         private const double ByeGraceSec = 5.0;
         private const double SleepJumpThresholdSec = 10.0;
@@ -925,42 +932,78 @@ namespace AuruneLite
 
                 _updateStatus = "checking";
 
+                // Build ordered manifest mirror list: explicit custom/test manifestUrl first;
+                // when using the default production URL, append verified self-host/domestic fallbacks.
+                var candidateManifestUrls = new System.Collections.Generic.List<string>();
+                candidateManifestUrls.Add(manifestUrl);
+                if (string.Equals(manifestUrl, DefaultManifestUrl, StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (string fb in DefaultFallbackManifestUrls)
+                    {
+                        if (!candidateManifestUrls.Contains(fb)) candidateManifestUrls.Add(fb);
+                    }
+                }
+
                 bool bypassProxy = allowLoopbackTest &&
                     (manifestUrl.StartsWith("http://127.0.0.1:", StringComparison.OrdinalIgnoreCase) ||
                      manifestUrl.StartsWith("http://localhost:", StringComparison.OrdinalIgnoreCase));
                 using (TimeoutWebClient wc = new TimeoutWebClient(15000, bypassProxy))
                 {
                     wc.Headers.Add("User-Agent", "AuruneLite/" + BuildVersionInfo.ShellVersion);
+                    wc.Headers.Add("Cache-Control", "no-cache");
 
-                    // A12: Fetch exact raw manifest bytes + detached Ed25519 signature BEFORE parsing JSON
-                    byte[] manifestBytes = wc.DownloadData(manifestUrl);
-                    string sigUrl = DeriveSigUrl(manifestUrl);
-                    byte[] sigRawBytes;
-                    try
+                    // A12: Fetch exact raw manifest bytes + detached Ed25519 signature and verify Ed25519
+                    // INSIDE the mirror loop so a captive portal / torn cache on Mirror #1 fails over cleanly!
+                    byte[] manifestBytes = null;
+                    string lastFetchStatus = "check_error";
+                    foreach (string candidateUrl in candidateManifestUrls)
                     {
-                        sigRawBytes = wc.DownloadData(sigUrl);
-                    }
-                    catch
-                    {
-                        _updateStatus = "sig_missing";
-                        return;
+                        if (!IsAllowedUpdateUrl(candidateUrl, allowLoopbackTest)) continue;
+                        try
+                        {
+                            byte[] mBytes = wc.DownloadData(candidateUrl);
+                            string sUrl = DeriveSigUrl(candidateUrl);
+                            byte[] sBytes;
+                            try
+                            {
+                                sBytes = wc.DownloadData(sUrl);
+                            }
+                            catch
+                            {
+                                lastFetchStatus = "sig_missing";
+                                continue;
+                            }
+                            byte[] candidateSig;
+                            try
+                            {
+                                string sigText = Encoding.UTF8.GetString(sBytes).Trim();
+                                candidateSig = Convert.FromBase64String(sigText);
+                            }
+                            catch
+                            {
+                                lastFetchStatus = "sig_invalid";
+                                continue;
+                            }
+                            if (!Ed25519Verifier.Verify(mBytes, candidateSig, publicKey))
+                            {
+                                lastFetchStatus = "sig_invalid";
+                                continue;
+                            }
+                            manifestBytes = mBytes;
+                            break;
+                        }
+                        catch
+                        {
+                            if (lastFetchStatus != "sig_invalid" && lastFetchStatus != "sig_missing")
+                            {
+                                lastFetchStatus = "check_error";
+                            }
+                        }
                     }
 
-                    byte[] sigBytes;
-                    try
+                    if (manifestBytes == null)
                     {
-                        string sigText = Encoding.UTF8.GetString(sigRawBytes).Trim();
-                        sigBytes = Convert.FromBase64String(sigText);
-                    }
-                    catch
-                    {
-                        _updateStatus = "sig_invalid";
-                        return;
-                    }
-
-                    if (!Ed25519Verifier.Verify(manifestBytes, sigBytes, publicKey))
-                    {
-                        _updateStatus = "sig_invalid";
+                        _updateStatus = lastFetchStatus;
                         return;
                     }
 

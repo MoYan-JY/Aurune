@@ -23,6 +23,7 @@ export const SongNotesModal: React.FC = () => {
   const activeLyricIndex = usePlayerStore((s) => s.activeLyricIndex);
   const seekTo = usePlayerStore((s) => s.seekTo);
   const pushToast = usePlayerStore((s) => s.pushToast);
+  const isMac = usePlayerStore((s) => s.capabilities.isMac);
 
   const [scope, setScope] = useState<'track' | 'all'>('track');
   const [notes, setNotes] = useState<SongNote[]>([]);
@@ -224,11 +225,11 @@ export const SongNotesModal: React.FC = () => {
                   value={content}
                   onChange={(e) => setContent(e.target.value)}
                   onKeyDown={(e) => {
-                    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                    if (!e.nativeEvent.isComposing && e.keyCode !== 229 && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                       void handleAdd();
                     }
                   }}
-                  placeholder="记下此刻听这句旋律的感受、故事或扒谱注脚…（Ctrl+Enter 快速保存）"
+                  placeholder={`记下此刻听这句旋律的感受、故事或扒谱注脚…（${isMac ? '⌘+Enter' : 'Ctrl+Enter'} 快速保存）`}
                   style={{
                     flex: 1,
                     padding: '8px 11px',

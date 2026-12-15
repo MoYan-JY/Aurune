@@ -198,15 +198,16 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
     };
   }, [syncMenuOpen]);
 
-  // Android Hardware Back hook for portaled Stage toolbar popovers
+  // Desktop Escape & Android Hardware Back hook for portaled Stage toolbar popovers
   useEffect(() => {
     const win = window as unknown as { __auruneCloseStagePopovers?: () => boolean };
     win.__auruneCloseStagePopovers = () => {
-      if (presetMenuOpen || importMenuOpen || toolsMenuOpen || syncMenuOpen) {
+      if (presetMenuOpen || importMenuOpen || toolsMenuOpen || syncMenuOpen || showInlineCalibrator) {
         setPresetMenuOpen(false);
         setImportMenuOpen(false);
         setToolsMenuOpen(false);
         setSyncMenuOpen(false);
+        setShowInlineCalibrator(false);
         return true;
       }
       return false;
@@ -214,7 +215,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
     return () => {
       delete win.__auruneCloseStagePopovers;
     };
-  }, [presetMenuOpen, importMenuOpen, toolsMenuOpen, syncMenuOpen]);
+  }, [presetMenuOpen, importMenuOpen, toolsMenuOpen, syncMenuOpen, showInlineCalibrator]);
 
   // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
   const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);

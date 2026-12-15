@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
   allowLocalFile,
   allowRootDirectory,
@@ -9,12 +9,23 @@ import {
   createLocalProtocolPolicy,
   handleLocalProtocolRequest,
 } from '../../apps/desktop/src/protocol-core.js';
+import { writeSyntheticWavFile } from '../helpers/synthetic-wav.js';
 
 describe('M0: meloharbor-local:// capability token, Range 206 & anti-traversal', () => {
-  const sampleWav = path.resolve('assets/media/灯塔来信.wav');
+  let fixtureDir = '';
+  let sampleWav = '';
+
+  beforeAll(() => {
+    fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-proto-wav-'));
+    sampleWav = writeSyntheticWavFile(path.join(fixtureDir, 'sample.wav'), { durationSec: 1.0, baseFreqHz: 220 });
+  });
+
+  afterAll(() => {
+    if (fixtureDir) fs.rmSync(fixtureDir, { recursive: true, force: true });
+  });
 
   it('rejects requests without capability token or with wrong token (403)', async () => {
-    const policy = createLocalProtocolPolicy([path.resolve('assets')]);
+    const policy = createLocalProtocolPolicy([fixtureDir]);
     const encoded = Buffer.from(sampleWav, 'utf8').toString('base64url');
 
     const resMissing = handleLocalProtocolRequest(

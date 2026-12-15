@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Single-source-of-truth static asset sync for Web / PWA & Android builds:
-// Copies built-in demo media (`assets/media/`, `assets/art/`), brand icons (`assets/brand/`),
+// Copies built-in visual assets (`assets/media/港湾环游.mp4`, `assets/art/`), brand icons (`assets/brand/`),
 // and generates `favicon.ico` directly from `assets/brand/aurune-icon-*.png` so the repository
 // never needs duplicate binary copies under `apps/renderer/public/`.
 
@@ -145,6 +145,8 @@ export function syncSharedAssetsPlugin(outDir: string): Plugin {
     },
     closeBundle() {
       const demoOut = path.join(outDir, 'demo');
+      // Wipe stale files first so deleted built-in assets never linger across incremental rebuilds
+      fs.rmSync(demoOut, { recursive: true, force: true });
       copyDirectoryFiles(artDir, demoOut);
       copyDirectoryFiles(mediaDir, demoOut);
 

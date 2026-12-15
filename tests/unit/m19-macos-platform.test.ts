@@ -1,21 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  buildAuruneModArchive,
   classifyGpuHardware,
   DEFAULT_DESKTOP_SETTINGS,
   DEFAULT_MAC_UPDATE_FEED_URLS,
   DEFAULT_UPDATE_SETTINGS,
   MAC_APP_SEMVER,
   MAC_APP_VERSION,
+  parseAuruneModArchive,
   type UpdateChannelRelease,
   type UpdateManifest,
 } from '@meloharbor/shared';
-import { LibraryDatabase } from '@meloharbor/library';
+import { isMacOsMetadataNoisePath, LibraryDatabase, LibraryScanner } from '@meloharbor/library';
 import {
   buildLocalFileUrl,
   checkFreeDiskSpace,
@@ -66,7 +69,9 @@ import {
   cleanupPostUpdateArtifacts,
   detectInstallFlavor,
   escapePosixSingleQuoted,
+  extractAndVerifyAppPatchZip,
   resolveMacAppBundlePath,
+  validateSwapReadyMarkerPath,
 } from '../../apps/desktop/src/updater-install.js';
 import {
   executeTransactionRecovery,
@@ -82,10 +87,17 @@ import {
 } from '../../apps/desktop/src/mod-bridge-supervisor.js';
 import { MeloModManager } from '../../apps/desktop/src/melomod-loader.js';
 import { detectLanIpv4 } from '../../apps/core-service/src/stage-server.js';
-import { AuruneAae2DspKernel } from '../../apps/renderer/src/audio/AuruneMasterWorklet.js';
+import { TrueSyncCtcModelManager } from '../../apps/core-service/src/ctc-aligner.js';
+import {
+  AuruneAae2DspKernel,
+  buildAuruneMasterWorkletSource,
+} from '../../apps/renderer/src/audio/AuruneMasterWorklet.js';
 import {
   buildMacElectronBuilderConfig,
   buildMacFirstOpenGuideText,
+  buildUnsignedElectronBuilderEnv,
+  collectInsideOutSignTargets,
+  isMachOBinaryFile,
   resolveNotaryAuthArgs,
   verifyMacBundleGates,
 } from '../../scripts/package-mac.mjs';
@@ -514,7 +526,8 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       expect(MAC_APP_VERSION).toContain('Beta');
       expect(MAC_APP_SEMVER).toMatch(/^\d+\.\d+\.\d+/);
       expect(DEFAULT_MAC_UPDATE_FEED_URLS.length).toBeGreaterThanOrEqual(4);
-      expect(DEFAULT_MAC_UPDATE_FEED_URLS[0]).toBe('https://dl.moyan-aurune.workers.dev/latest/manifest-mac.json');
+      expect(DEFAULT_MAC_UPDATE_FEED_URLS[0]).toBe('https://aurune.pages.dev/dl/latest/manifest-mac.json');
+      expect(DEFAULT_MAC_UPDATE_FEED_URLS).toContain('https://dl.moyan-aurune.workers.dev/latest/manifest-mac.json');
       for (const u of DEFAULT_MAC_UPDATE_FEED_URLS) {
         expect(u.startsWith('https://')).toBe(true);
         expect(u).not.toContain('/releases/latest/');
@@ -523,7 +536,8 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       expect(DEFAULT_MAC_UPDATE_FEED_URLS.some((u) => u.includes('/releases/download/mac-stable/'))).toBe(true);
 
       const baseUrls = defaultMacBaseUrls('mac-v3.3.4-beta.0');
-      expect(baseUrls[0]).toBe('https://dl.moyan-aurune.workers.dev/download/mac-v3.3.4-beta.0');
+      expect(baseUrls[0]).toBe('https://aurune.pages.dev/dl/download/mac-v3.3.4-beta.0');
+      expect(baseUrls).toContain('https://dl.moyan-aurune.workers.dev/download/mac-v3.3.4-beta.0');
       for (const b of baseUrls) {
         expect(b.startsWith('https://')).toBe(true);
         expect(b).not.toContain('/releases/latest/');
@@ -910,7 +924,9 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       expect(mainSrc).toContain('enableLargerThanScreen: true');
       expect(mainSrc).toContain("type: process.platform === 'darwin' ? 'panel' : undefined");
       expect(mainSrc).toContain("'--swap-ready='");
-      expect(mainSrc).toContain('(?:meloharbor|mac)-(zip-stage|patch-stage|delta-stage)-[0-9]+');
+      expect(mainSrc).toContain('validateSwapReadyMarkerPath(');
+      const updInstallSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'updater-install.ts'), 'utf8');
+      expect(updInstallSrc).toContain('(?:meloharbor|mac)-(zip-stage|patch-stage|delta-stage)-[0-9]+');
       expect(mainSrc).toContain('buildMacPendingRecoveryScript');
       expect(mainSrc).toContain("case 'titlebarDoubleClick':");
       expect(mainSrc).toContain("getUserDefault('AppleActionOnDoubleClick', 'string')");
@@ -1571,7 +1587,15 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
 
     it('Group 12: .github/workflows/mac-release.yml enforces all 8 hard gates (SHA-pinned setup-python 3.12, full-binary lipo, DMG mount + ZIP extract, SQLite PRAGMA quick_check, API Key notarization)', () => {
       const yml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'mac-release.yml'), 'utf8');
-      expect(yml).toContain("default: 'mac-v3.3.4-beta.0'");
+      const rootPkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8'));
+      expect(yml).toContain(`default: 'mac-v${rootPkg.version}'`);
+      expect(yml).not.toContain('base64 --decode');
+      expect(yml).toContain('login.keychain-db');
+      expect(yml).toContain('default-keychain');
+      expect(yml).toContain('AURUNE_HAS_NOTARIZE');
+      expect(yml).toContain('HELPER_COUNT');
+      expect(yml).toContain('trap cleanup_g6 EXIT');
+      expect(yml).toContain('kill -KILL "$APP_PID"');
       expect(yml).toContain('actions/setup-python@');
       expect(yml).toContain("python-version: '3.12'");
       expect(yml).toContain('Electron Framework.framework/Electron Framework');
@@ -1693,6 +1717,1039 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       } finally {
         fs.rmSync(tmp, { recursive: true, force: true });
       }
+    });
+  });
+
+  describe('7. Zero-Trust v3.3.5 Audit Regression Guards (BUG-07 through BUG-25)', () => {
+    it('BUG-07: inside-out signing detects extensionless Mach-O executables (e.g. ShipIt) before their enclosing framework and refuses silent Ad-hoc downgrade', () => {
+      const tmp = makeTempDir('aurune-m19-macho-');
+      try {
+        const fakeApp = path.join(tmp, 'Aurune.app');
+        const sqResDir = path.join(fakeApp, 'Contents', 'Frameworks', 'Squirrel.framework', 'Versions', 'A', 'Resources');
+        fs.mkdirSync(sqResDir, { recursive: true });
+        const shipIt = path.join(sqResDir, 'ShipIt');
+        const readme = path.join(sqResDir, 'README.txt');
+        // Write 64-bit little-endian Mach-O magic header (0xcffaedfe)
+        fs.writeFileSync(shipIt, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x00, 0x00, 0x00, 0x00]));
+        fs.writeFileSync(readme, 'plain text resource', 'utf8');
+
+        expect(isMachOBinaryFile(shipIt)).toBe(true);
+        expect(isMachOBinaryFile(readme)).toBe(false);
+
+        const targets = collectInsideOutSignTargets(fakeApp);
+        const shipItIdx = targets.findIndex((t: { targetPath: string }) => t.targetPath === shipIt);
+        const fwIdx = targets.findIndex((t: { targetPath: string }) => t.targetPath.endsWith('Squirrel.framework'));
+        expect(shipItIdx).toBeGreaterThanOrEqual(0);
+        expect(fwIdx).toBeGreaterThan(shipItIdx);
+        expect(targets.some((t: { targetPath: string }) => t.targetPath === readme)).toBe(false);
+
+        const pkgSrc = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'package-mac.mjs'), 'utf8');
+        expect(pkgSrc).toContain('Refusing silent Ad-hoc downgrade');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('BUG-10/11/12/13: macOS POSIX scripts use path.posix.join, Monterey XML entitlements strip + plutil lint, fixed-string find_target_pid (regex-safe), 15s launch grace, BSD-awk-safe SHA parse, and pass sh -n', () => {
+      const hostilePath = "/Applications/我的 音乐'测试 (v2)+[1]/Aurune.app";
+      const patchScript = buildMacAppPatchSwapScript({
+        oldPid: 1001,
+        targetAppPath: hostilePath,
+        stagedRootDir: '/Users/alice/Library/Application Support/Aurune/update-recovery/mac-patch-stage-1/extracted',
+        backupDir: '/Users/alice/Library/Application Support/Aurune/update-recovery/mac-patch-stage-1/backup',
+        changedFiles: ['Contents/Resources/renderer/index.html'],
+        obsoleteFiles: [],
+        oldVersion: '3.3.4-beta.0',
+        targetVersion: '3.3.5-beta.0',
+        cleanupTempDir: '/Users/alice/Library/Application Support/Aurune/update-recovery/mac-patch-stage-1',
+      });
+      const fullScript = buildMacFullZipSwapScript({
+        oldPid: 1002,
+        targetAppPath: hostilePath,
+        verifiedZipPath: '/Users/alice/Library/Application Support/Aurune/updates/Aurune.zip',
+        stagingDir: '/Users/alice/Library/Application Support/Aurune/update-recovery/mac-zip-stage-2/extract',
+        bakAppPath: `${hostilePath}.bak`,
+        oldVersion: '3.3.4-beta.0',
+        targetVersion: '3.3.5-beta.0',
+        cleanupTempDir: '/Users/alice/Library/Application Support/Aurune/update-recovery/mac-zip-stage-2',
+      });
+      const deltaRecScript = buildMacPendingRecoveryScript({
+        oldPid: 1003,
+        txDir: '/Users/alice/Library/Application Support/Aurune/update-recovery/mac-patch-stage-3',
+        targetAppPath: hostilePath,
+        backupDir: '/Users/alice/Library/Application Support/Aurune/update-recovery/mac-patch-stage-3/backup',
+        bakAppPath: '',
+      });
+
+      for (const script of [patchScript, fullScript, deltaRecScript]) {
+        // BUG-12: NEVER emit Windows backslashes in macOS TARGET_EXE
+        expect(script).toContain("Aurune.app/Contents/MacOS/Aurune'");
+        expect(script).not.toContain('Aurune.app\\Contents\\MacOS\\Aurune');
+        // BUG-11 & BUG-27: NEVER use regex-vulnerable `pgrep -f`, and ALWAYS bind env vars on the RIGHT side of pipe (awk), never ps!
+        expect(script).not.toContain('pgrep -f');
+        expect(script).not.toContain('pgrep -n -f');
+        expect(script).toContain('find_target_pid');
+        expect(script).toContain('ps -eo pid=,args= 2>/dev/null | TARGET_EXE_MATCH="$TARGET_EXE" MY_SH_PID="$$" awk');
+        expect(script).toContain('if (exe == "") exit 0');
+      }
+
+      // BUG-10 & BUG-26: Monterey binary-header-safe entitlements preservation (LC_ALL=C + tr -d '\000' before BSD awk)
+      expect(patchScript).toContain('codesign -d --entitlements - --xml "$TARGET_APP"');
+      expect(patchScript).toContain("LC_ALL=C tr -d '\\000' < \"$ENT_PLIST\" | LC_ALL=C awk");
+      expect(patchScript).toContain('plutil -lint "$ENT_PLIST"');
+      // BUG-11: 15s (60 * 0.25s) cold-launch grace before launch_process_missing rollback
+      expect(patchScript).toContain('"$step" -ge 60');
+      expect(fullScript).toContain('"$step" -ge 60');
+      // BUG-13: BSD-awk-safe 64-hex length check (no `{64}` interval) & empty BAK_APP guard for delta_patch recovery
+      expect(deltaRecScript).not.toContain('{64}');
+      expect(deltaRecScript).toContain('length(cand) == 64');
+      expect(deltaRecScript).toContain("BAK_APP=''");
+      expect(deltaRecScript).toContain('if [ -n "$BAK_APP" ]');
+
+      // Real POSIX shell syntax verification (`sh -n`) whenever sh is installed on host
+      const shCandidates = [
+        '/bin/sh',
+        'D:\\Tools\\Git\\bin\\sh.exe',
+        'C:\\Program Files\\Git\\bin\\sh.exe',
+      ];
+      const shBin = shCandidates.find((p) => fs.existsSync(p));
+      if (shBin) {
+        const tmp = makeTempDir('aurune-m19-sh-');
+        try {
+          for (const [name, content] of [
+            ['patch.sh', patchScript],
+            ['full.sh', fullScript],
+            ['recover.sh', deltaRecScript],
+          ] as const) {
+            const p = path.join(tmp, name);
+            fs.writeFileSync(p, content, 'utf8');
+            const res = spawnSync(shBin, ['-n', p], { encoding: 'utf8' });
+            expect(res.status, `sh -n failed for ${name}: ${res.stderr}`).toBe(0);
+          }
+        } finally {
+          fs.rmSync(tmp, { recursive: true, force: true });
+        }
+      }
+    });
+
+    it('BUG-14 & BUG-15: TrueSyncCtcModelManager never probes native onnxruntime-node on darwin Hardened Runtime, caches under rebuildableCacheDir, and AudioLatencyCalibrator guards IME', () => {
+      const tmp = makeTempDir('aurune-m19-ctc-');
+      try {
+        const darwinProbed: string[] = [];
+        const darwinMgr = new TrueSyncCtcModelManager(tmp, undefined, {
+          platform: 'darwin',
+          requireFn: (id: string) => {
+            darwinProbed.push(id);
+            throw new Error(`not installed: ${id}`);
+          },
+        });
+        const darwinStatus = darwinMgr.getStatus();
+        expect(darwinProbed).toEqual(['onnxruntime-web']);
+        expect(darwinProbed).not.toContain('onnxruntime-node');
+        expect(darwinStatus.runtimeKind).toBe('none');
+        expect(darwinStatus.ready).toBe(false);
+
+        const winProbed: string[] = [];
+        const winMgr = new TrueSyncCtcModelManager(tmp, undefined, {
+          platform: 'win32',
+          requireFn: (id: string) => {
+            winProbed.push(id);
+            throw new Error(`not installed: ${id}`);
+          },
+        });
+        winMgr.getStatus();
+        expect(winProbed).toEqual(['onnxruntime-node', 'onnxruntime-web']);
+
+        const coreIdxSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'core-service', 'src', 'index.ts'), 'utf8');
+        expect(coreIdxSrc).toContain('new TrueSyncCtcModelManager(rebuildableCacheDir)');
+        expect(coreIdxSrc).toContain("path.join(rebuildableCacheDir || userDataDir, 'pitch-cache')");
+
+        const calSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'lyrics', 'AudioLatencyCalibrator.tsx'),
+          'utf8'
+        );
+        expect(calSrc).toContain('ev.isComposing || ev.keyCode === 229');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('BUG-20: parseAuruneModArchive rejects POSIX symlink ZIP entries, APFS/NTFS case collisions, and Unicode NFC/NFD collisions', async () => {
+      // 1. Craft a valid ZIP then flip the central directory entry's creatorOs=Unix(3) + S_IFLNK(0xa000)
+      const symZip = buildAuruneModArchive({ 'mod.json': '{"id":"sym"}' });
+      const cdSigOffset = symZip.findIndex(
+        (_b, idx) =>
+          idx + 4 <= symZip.length &&
+          symZip[idx] === 0x50 &&
+          symZip[idx + 1] === 0x4b &&
+          symZip[idx + 2] === 0x01 &&
+          symZip[idx + 3] === 0x02
+      );
+      expect(cdSigOffset).toBeGreaterThan(0);
+      // versionMadeBy = 0x0314 (Unix = 3 in high byte)
+      symZip[cdSigOffset + 4] = 0x14;
+      symZip[cdSigOffset + 5] = 0x03;
+      // external file attributes high 16 bits = 0xa1ff (S_IFLNK | 0777)
+      symZip[cdSigOffset + 40] = 0xff;
+      symZip[cdSigOffset + 41] = 0xa1;
+      const symRes = await parseAuruneModArchive(symZip);
+      expect(symRes.ok).toBe(false);
+      expect(symRes.error).toContain('Symlink');
+
+      // 1b. Also block macOS/Darwin creatorOs=19 (0x13) symlink entries!
+      const macSymZip = new Uint8Array(symZip);
+      macSymZip[cdSigOffset + 5] = 19;
+      const macSymRes = await parseAuruneModArchive(macSymZip);
+      expect(macSymRes.ok).toBe(false);
+      expect(macSymRes.error).toContain('Symlink');
+
+      // 2. APFS/NTFS case-insensitive duplicate collision (`index.js` + `INDEX.JS`)
+      const caseZip = buildAuruneModArchive({ 'index.js': 'a', 'INDEX.JS': 'b' });
+      const caseRes = await parseAuruneModArchive(caseZip);
+      expect(caseRes.ok).toBe(false);
+      expect(caseRes.error).toContain('冲突');
+
+      // 3. Unicode NFC vs NFD duplicate collision (`café.json` vs `cafe\u0301.json`)
+      const nfcNfdZip = buildAuruneModArchive({ 'caf\u00e9.json': '{}', 'cafe\u0301.json': '{}' });
+      const nfcNfdRes = await parseAuruneModArchive(nfcNfdZip);
+      expect(nfcNfdRes.ok).toBe(false);
+      expect(nfcNfdRes.error).toContain('冲突');
+    });
+
+    it('BUG-22: buildFfmpegVideoExportArgs adapts VideoToolbox flags for arm64 vs Intel x64 and keeps runtime CPU libx264 fallback + 1x Retina bitmap', () => {
+      const caps = {
+        ffmpegAvailable: true,
+        ffmpegPath: '/opt/homebrew/bin/ffmpeg',
+        ffmpegVersion: '7.1',
+        hasRawvideo: true,
+        hasH264Nvenc: false,
+        hasHevcNvenc: false,
+        hasH264VideoToolbox: true,
+        hasHevcVideoToolbox: true,
+        hasLibx264: true,
+        hasProresAlpha: true,
+        hasVp9Alpha: true,
+      };
+      const arm = buildFfmpegVideoExportArgs({
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        format: 'mp4_nvenc',
+        outputPath: '/tmp/arm.mp4',
+        caps,
+        arch: 'arm64',
+      });
+      expect(arm.encoderUsed).toBe('h264_videotoolbox');
+      expect(arm.args).toContain('-q:v');
+
+      const x64Hd = buildFfmpegVideoExportArgs({
+        width: 1920,
+        height: 1080,
+        fps: 60,
+        format: 'mp4_nvenc',
+        outputPath: '/tmp/x64.mp4',
+        caps,
+        arch: 'x64',
+      });
+      expect(x64Hd.encoderUsed).toBe('h264_videotoolbox');
+      expect(x64Hd.args).not.toContain('-q:v');
+      expect(x64Hd.args).toContain('-b:v');
+      expect(x64Hd.args).toContain('12M');
+
+      const x644k = buildFfmpegVideoExportArgs({
+        width: 3840,
+        height: 2160,
+        fps: 60,
+        format: 'mp4_nvenc',
+        outputPath: '/tmp/x64-4k.mp4',
+        caps,
+        arch: 'x64',
+      });
+      expect(x644k.args).toContain('24M');
+
+      const vidSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'video-export.ts'), 'utf8');
+      expect(vidSrc).toContain('toBitmap({ scaleFactor: 1.0 })');
+      expect(vidSrc).toContain('forceCpuH264: true');
+    });
+
+    it('BUG-16/17/18/19/21/23/25: enforces deferred transactional cleanup, .meloscene open-file, panel miniWindow, safe Downloads save dialogs, Hi-Fi restart-on-change, IME guards & zero Windows wording leaks on macOS', () => {
+      const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'main.ts'), 'utf8');
+      // BUG-19 & BUG-29: transactional cleanup MUST be armed BEFORE createMainWindow() and wait for app:confirmInteractiveReady
+      expect(mainSrc).toContain('pendingPostUpdateCleanup = runPostUpdateCleanup');
+      expect(mainSrc).toContain('const deferredCleanup = pendingPostUpdateCleanup');
+      expect(mainSrc.indexOf('pendingPostUpdateCleanup = runPostUpdateCleanup')).toBeLessThan(
+        mainSrc.lastIndexOf('mainWindow = createMainWindow();')
+      );
+      // BUG-13b: delta_patch offline recovery passes empty bakAppPath
+      expect(mainSrc).toContain("bakAppPath: pending.mode === 'full_zip' ? `${ownMacApp}.bak` : ''");
+      // BUG-18: miniWindow uses panel type on darwin (at least 2 panel windows: lyrics + mini)
+      expect(mainSrc.match(/type:\s*process\.platform === 'darwin' \? 'panel' : undefined/g)?.length).toBeGreaterThanOrEqual(2);
+      // BUG-21: Finder .meloscene double-click handled
+      expect(mainSrc).toContain('isScenePackFilePath');
+      expect(mainSrc).toContain('dispatchOpenSceneFile');
+      expect(mainSrc).toContain("'scene:importedFromFile'");
+      // BUG-23: all save dialogs default into app.getPath('downloads')
+      expect(mainSrc).toContain("defaultPath: path.join(app.getPath('downloads'), safeSceneFileName)");
+      expect(mainSrc).toContain("defaultPath: path.join(app.getPath('downloads'), safeFastName)");
+      expect(mainSrc).toContain("defaultPath: path.join(app.getPath('downloads'), `${safeTitle}-");
+
+      // BUG-17 & BUG-16 in hifi-engine.ts
+      const hifiSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'hifi-engine.ts'), 'utf8');
+      expect(hifiSrc).toContain('this.activeExclusiveMode === options.exclusiveMode');
+      expect(hifiSrc).toContain('this.activeAudioDeviceKey === desiredDeviceKey');
+      expect(hifiSrc).toContain('MPV Unix Socket IPC 连接超时');
+
+      // BUG-16: macOS-aware shortcuts & Keychain/CoreAudio wording across renderer
+      const cmdBarSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'command-bar', 'CommandBar.tsx'), 'utf8');
+      expect(cmdBarSrc).toContain('(⇧⌘P)');
+      const notesSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'SongNotesModal.tsx'), 'utf8');
+      expect(notesSrc).toContain("isMac ? '⌘+Enter' : 'Ctrl+Enter'");
+      const lyricsOvSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'overlays', 'DesktopLyricsApp.tsx'), 'utf8');
+      expect(lyricsOvSrc).toContain("isMac ? '⌥⌘L' : 'Ctrl+Alt+L'");
+      const libSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'pages', 'LibraryPage.tsx'), 'utf8');
+      expect(libSrc).toContain('macOS Keychain 钥匙串');
+      const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'stores', 'usePlayerStore.ts'), 'utf8');
+      expect(storeSrc).toContain('已开启 Hi-Fi CoreAudio 独占直通');
+
+      // BUG-25: App.tsx single-key IME guard + provider-login.ts SEC-MAC-6 on QR windows
+      const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'App.tsx'), 'utf8');
+      expect(appSrc).toContain('if (inFormControl || e.isComposing || e.keyCode === 229) return;');
+      const loginSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'provider-login.ts'), 'utf8');
+      expect(loginSrc.match(/setPermissionRequestHandler/g)?.length).toBeGreaterThanOrEqual(3);
+      expect(loginSrc.match(/setWindowOpenHandler\(\(\) => \(\{ action: 'deny' \}\)\)/g)?.length).toBeGreaterThanOrEqual(3);
+    });
+  });
+
+  describe('Iteration 1 Zero-Trust Behavioral & Adversarial Regression Guards', () => {
+    it('I1-01: extractAndVerifyAppPatchZip uses ditto/unzip on darwin and rejects Zip-Slip / symlink entries', async () => {
+      const src = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'updater-install.ts'), 'utf8');
+      expect(src).toContain("if (plat === 'darwin')");
+      expect(src).toContain("execFileAsync('ditto', ['-x', '-k', zipPath, extractDir]");
+      expect(src).toContain("execFileAsync('unzip', ['-o', '-q', zipPath, '-d', extractDir]");
+      expect(src).toContain('lst.isSymbolicLink()');
+
+      // Real behavioral invocation on missing zip fails gracefully (never throws unhandled!)
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-i1-patch-'));
+      try {
+        const res = await extractAndVerifyAppPatchZip(
+          path.join(tmp, 'nonexistent.zip'),
+          path.join(tmp, 'extract'),
+          {
+            fileName: 'patch.zip',
+            size: 10,
+            sha256: 'A'.repeat(64),
+            urls: ['https://example.com/patch.zip'],
+            electronVersion: '45.6.1',
+            asarSha256: 'B'.repeat(64),
+            files: [{ path: 'Contents/Resources/renderer/index.html', size: 10, sha256: 'C'.repeat(64) }],
+          },
+          { platform: 'darwin' }
+        );
+        expect(res.ok).toBe(false);
+        expect(res.error).toContain('macOS');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('I1-02: buildMacPendingRecoveryScript uses non-whitespace ASCII 0x1F delimiter (never drops existed:false empty-SHA rows!) and guards symlinks', () => {
+      const script = buildMacPendingRecoveryScript({
+        oldPid: 43210,
+        txDir: "/Users/test/Library/Application Support/Aurune/update-recovery/mac-patch-stage-170000",
+        targetAppPath: "/Applications/Aurune 音乐's.app",
+        backupDir: "/Users/test/Library/Application Support/Aurune/update-recovery/mac-patch-stage-170000/backup",
+        bakAppPath: '',
+      });
+      expect(script).toContain('\\037');
+      expect(script).toContain('US_SEP="$(printf "\\037")"');
+      expect(script).toContain('has_symlink_in_rel');
+      expect(script).toContain('set -f');
+      expect(script).not.toContain('IFS="$(printf "\\t")"');
+
+      // Behavioral POSIX sh check when sh is available: prove existed:false (empty SHA) is NOT collapsed!
+      const shBin = ['D:\\Tools\\Git\\bin\\sh.exe', '/bin/sh'].find((p) => fs.existsSync(p));
+      if (shBin) {
+        const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-i1-sh-'));
+        try {
+          const scriptFile = path.join(tmp, 'recover.sh');
+          fs.writeFileSync(scriptFile, script, 'utf8');
+          const syn = spawnSync(shBin, ['-n', scriptFile], { encoding: 'utf8' });
+          expect(syn.status, `sh -n failed: ${syn.stderr}`).toBe(0);
+
+          // Real execution of the exact awk + while IFS="$US_SEP" read pipeline on existed:false + existed:true!
+          const journalPath = path.join(tmp, 'restore.jsonl');
+          const shaA = 'A'.repeat(64);
+          fs.writeFileSync(
+            journalPath,
+            [
+              JSON.stringify({ path: 'Contents/Resources/renderer/old file.js', existed: true, root: '/Applications/Aurune.app', backupSha256: shaA }),
+              JSON.stringify({ path: "Contents/Resources/renderer/brand new 'chunk' 中文.js", existed: false, root: '/Applications/Aurune.app', backupSha256: null }),
+            ].join('\n') + '\n',
+            'utf8'
+          );
+          const probe = [
+            'set -eu',
+            `JOURNAL='${journalPath.replace(/\\/g, '/')}'`,
+            'OUT="$(awk \'',
+            '  {',
+            '    line = $0',
+            '    if (match(line, /"path":"([^"]+)"/)) { p = substr(line, RSTART + 8, RLENGTH - 9) } else next',
+            '    k = tolower(p); if (seen[k]) next; seen[k] = 1',
+            '    ex = (index(line, "\\"existed\\":true") > 0) ? "1" : "0"',
+            '    sha = "-"',
+            '    if (match(line, /"backupSha256":"[0-9A-Fa-f]+"/)) { cand = toupper(substr(line, RSTART + 16, RLENGTH - 17)); if (length(cand) == 64) sha = cand }',
+            '    n++; paths[n] = p; existed[n] = ex; shas[n] = sha',
+            '  }',
+            '  END { for (j = n; j >= 1; j--) printf "%s\\037%s\\037%s\\n", existed[j], shas[j], paths[j] }',
+            '\' "$JOURNAL")"',
+            'US_SEP="$(printf "\\037")"',
+            'printf "%s\\n" "$OUT" | while IFS="$US_SEP" read -r rec_ex rec_sha rec_rel; do',
+            '  if [ "$rec_sha" = "-" ]; then rec_sha=""; fi',
+            '  printf "ROW|%s|%s|%s\\n" "$rec_ex" "$rec_sha" "$rec_rel"',
+            'done',
+          ].join('\n');
+          const run = spawnSync(shBin, ['-c', probe], { encoding: 'utf8' });
+          expect(run.status, run.stderr).toBe(0);
+          const lines = run.stdout.trim().split(/\r?\n/);
+          expect(lines).toEqual([
+            `ROW|0||Contents/Resources/renderer/brand new 'chunk' 中文.js`,
+            `ROW|1|${shaA}|Contents/Resources/renderer/old file.js`,
+          ]);
+        } finally {
+          fs.rmSync(tmp, { recursive: true, force: true });
+        }
+      }
+    });
+
+    it('I1-03 & I1-04: cleanupPostUpdateArtifacts enforces allowedBakPaths & validateSwapReadyMarkerPath blocks traversal/wrong-dir/forged names', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-i1-sec-'));
+      try {
+        const recoveryDir = path.join(tmp, 'update-recovery');
+        const outsideDir = path.join(tmp, 'user-docs');
+        fs.mkdirSync(recoveryDir, { recursive: true });
+        fs.mkdirSync(outsideDir, { recursive: true });
+
+        // I1-03: Arbitrary `.bak` outside allowedBakPaths MUST NOT be deleted!
+        const victimBak = path.join(outsideDir, 'important.bak');
+        const ownBak = path.join(tmp, 'Aurune.app.bak');
+        fs.writeFileSync(victimBak, 'precious');
+        fs.writeFileSync(ownBak, 'old-app-backup');
+
+        cleanupPostUpdateArtifacts({
+          updatesCacheDir: null,
+          allowedTempRoots: [recoveryDir],
+          allowedBakPaths: [ownBak],
+          cleanupBak: victimBak,
+        });
+        expect(fs.existsSync(victimBak)).toBe(true);
+        expect(fs.existsSync(ownBak)).toBe(true);
+
+        cleanupPostUpdateArtifacts({
+          updatesCacheDir: null,
+          allowedTempRoots: [recoveryDir],
+          allowedBakPaths: [ownBak],
+          cleanupBak: ownBak,
+        });
+        expect(fs.existsSync(ownBak)).toBe(false);
+        expect(fs.existsSync(victimBak)).toBe(true);
+
+        // I1-04: validateSwapReadyMarkerPath accepts valid existing stage dir and rejects forgery / traversal / missing dir
+        const validStage = path.join(recoveryDir, 'mac-zip-stage-1700001234');
+        fs.mkdirSync(validStage, { recursive: true });
+        const okMarker = validateSwapReadyMarkerPath(path.join(validStage, 'renderer.ready'), [recoveryDir]);
+        expect(okMarker).not.toBeNull();
+        expect(path.basename(okMarker!)).toBe('renderer.ready');
+
+        // Rejects non-existent stage dir, wrong filename, traversal, and disallowed parent
+        expect(validateSwapReadyMarkerPath(path.join(recoveryDir, 'mac-zip-stage-999999', 'renderer.ready'), [recoveryDir])).toBeNull();
+        expect(validateSwapReadyMarkerPath(path.join(validStage, 'evil.txt'), [recoveryDir])).toBeNull();
+        expect(validateSwapReadyMarkerPath(path.join(validStage, '..', 'renderer.ready'), [recoveryDir])).toBeNull();
+        const outsideStage = path.join(outsideDir, 'mac-zip-stage-1700001234');
+        fs.mkdirSync(outsideStage, { recursive: true });
+        expect(validateSwapReadyMarkerPath(path.join(outsideStage, 'renderer.ready'), [recoveryDir])).toBeNull();
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('I1-05: sanitizeLogText redacts entire multi-cookie headers and named auth tokens without leaking trailing cookies', () => {
+      const multiCookie =
+        'Request failed for /Users/alice/Music/a.flac\nCookie: os=osx; MUSIC_U=super_secret_netease_999; __csrf=csrf_secret_123; qm_keyst=qq_secret_456\nSet-Cookie: sessionid=tiktok_secret_789; Path=/; HttpOnly';
+      const cleaned = sanitizeLogText(multiCookie);
+      expect(cleaned).not.toContain('/Users/alice');
+      expect(cleaned).not.toContain('super_secret_netease_999');
+      expect(cleaned).not.toContain('csrf_secret_123');
+      expect(cleaned).not.toContain('qq_secret_456');
+      expect(cleaned).not.toContain('tiktok_secret_789');
+      expect(cleaned).toContain('/Users/<user>');
+
+      // Standalone cookie fragment without Cookie: prefix still redacted
+      const standalone = sanitizeLogText('debug dump: MUSIC_U=raw_secret_abc; qm_keyst=raw_qq_def');
+      expect(standalone).not.toContain('raw_secret_abc');
+      expect(standalone).not.toContain('raw_qq_def');
+    });
+
+    it('I1-06: package-mac.mjs strips CSC_LINK & notary env vars before Phase 1/2 electron-builder and sets mac.identity=null when unsigned', () => {
+      const sanitizedEnv = buildUnsignedElectronBuilderEnv({
+        PATH: '/usr/bin',
+        CSC_LINK: 'base64-p12',
+        CSC_KEY_PASSWORD: 'secret',
+        APPLE_ID: 'dev@example.com',
+        APPLE_API_KEY: '/tmp/key.p8',
+        AURUNE_KEYCHAIN_PATH: '/tmp/kc',
+      });
+      expect(sanitizedEnv.CSC_IDENTITY_AUTO_DISCOVERY).toBe('false');
+      expect(sanitizedEnv.CSC_LINK).toBeUndefined();
+      expect(sanitizedEnv.CSC_KEY_PASSWORD).toBeUndefined();
+      expect(sanitizedEnv.APPLE_ID).toBeUndefined();
+      expect(sanitizedEnv.APPLE_API_KEY).toBeUndefined();
+      expect(sanitizedEnv.PATH).toBe('/usr/bin');
+
+      const cfg = buildMacElectronBuilderConfig({
+        stageDir: '/tmp/stage',
+        releaseDir: '/tmp/release',
+        electronVersion: '45.6.1',
+        iconIcns: '/tmp/icon.icns',
+        dmgBgPath: '/tmp/bg.png',
+        entitlementsPath: '/tmp/ent.plist',
+        artifactVersionTag: 'Beta-v3.3.5',
+        arch: 'arm64',
+        firstOpenGuidePath: '/tmp/guide.txt',
+        hasAppleDeveloperCert: false,
+        hasNotarizeEnv: false,
+      });
+      expect((cfg.mac as Record<string, unknown>).identity).toBeNull();
+    });
+
+    it('I1-07: getMacPythonCandidates scans non-/usr/bin extraPathEnv without ever touching /usr/bin/python3 when hasXcodeClt is false', () => {
+      const cands = getMacPythonCandidates({
+        homeDir: '/Users/alice',
+        hasXcodeClt: false,
+        includeBareFallback: false,
+        extraPathEnv: '/opt/miniconda3/bin:/usr/bin:/bin:/Users/alice/.asdf/shims',
+      });
+      const bins = cands.map((c) => c.bin);
+      expect(bins).toContain('/opt/homebrew/bin/python3');
+      expect(bins).toContain('/opt/miniconda3/bin/python3');
+      expect(bins).toContain('/Users/alice/.asdf/shims/python3');
+      expect(bins).not.toContain('/usr/bin/python3');
+      expect(bins).not.toContain('python3');
+    });
+
+    it('I1-08: MeloUpdaterController rejects HTTPS->HTTP downgrade redirects AND recovers from oversized corrupt leftover .part files', async () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-i1-upd-'));
+      try {
+        const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+        const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+        const goodBytes = Buffer.from('VALID_MACOS_ARCHIVE_PAYLOAD_1234567890');
+        const goodSha = crypto.createHash('sha256').update(goodBytes).digest('hex').toUpperCase();
+        const manifestObj: UpdateManifest = {
+          schemaVersion: 1,
+          platform: 'darwin',
+          generatedAt: new Date().toISOString(),
+          channels: {
+            stable: {
+              version: '3.9.0',
+              displayVersion: 'v3.9.0',
+              pubDate: new Date().toISOString(),
+              highlights: ['test'],
+              changelogMarkdown: '',
+              releaseNotesUrl: 'https://github.com/MoYan-JY/Aurune/releases/tag/mac-v3.9.0',
+              artifacts: {},
+              platforms: {
+                'darwin-arm64': {
+                  zip: {
+                    fileName: 'Aurune-v3.9.0-macOS-arm64.zip',
+                    size: goodBytes.length,
+                    sha256: goodSha,
+                    urls: [
+                      'https://evil-redirect.example/Aurune-v3.9.0-macOS-arm64.zip',
+                      'https://good-mirror.example/Aurune-v3.9.0-macOS-arm64.zip',
+                    ],
+                  },
+                },
+              },
+            },
+          },
+        };
+        const manifestRaw = Buffer.from(JSON.stringify(manifestObj), 'utf8');
+        const sigB64 = crypto.sign(null, manifestRaw, privateKey).toString('base64');
+
+        // Seed a corrupt oversized `.part` BEFORE download — must be discarded and freshly downloaded!
+        const verDir = path.join(tmp, 'updates', '3.9.0');
+        fs.mkdirSync(verDir, { recursive: true });
+        fs.writeFileSync(path.join(verDir, 'Aurune-v3.9.0-macOS-arm64.zip.part'), Buffer.alloc(goodBytes.length + 128, 0xff));
+
+        const ctrl = new MeloUpdaterController({
+          currentVersion: '3.3.5-beta.0',
+          currentDisplayVersion: 'Beta v3.3.5',
+          flavor: 'mac_app',
+          execPath: '/Applications/Aurune.app/Contents/MacOS/Aurune',
+          arch: 'arm64',
+          updatesDir: path.join(tmp, 'updates'),
+          recoveryDir: path.join(tmp, 'recovery'),
+          publicKeyPem: pubPem,
+          allowLoopbackHttp: false,
+          defaultFeedUrls: ['https://good-mirror.example/latest/manifest-mac.json'],
+          getSettings: async () => ({ ...DEFAULT_UPDATE_SETTINGS }),
+          saveSettings: async (p) => ({ ...DEFAULT_UPDATE_SETTINGS, ...p }),
+          onStateChange: () => {},
+          onQuitForInstall: () => {},
+          fetchImpl: async (input) => {
+            const url = String(input);
+            if (url.endsWith('manifest-mac.json')) {
+              return new Response(manifestRaw, { status: 200 });
+            }
+            if (url.endsWith('manifest-mac.sig')) {
+              return new Response(sigB64, { status: 200 });
+            }
+            if (url.includes('evil-redirect.example')) {
+              const fake = new Response(goodBytes, { status: 200 });
+              Object.defineProperty(fake, 'url', { value: 'http://downgraded.insecure.example/evil.zip' });
+              return fake;
+            }
+            return new Response(goodBytes, {
+              status: 200,
+              headers: { 'Content-Length': String(goodBytes.length) },
+            });
+          },
+        });
+
+        const checked = await ctrl.checkForUpdates({ manual: true });
+        expect(checked.status).toBe('available');
+        const downloaded = await ctrl.downloadUpdate();
+        expect(downloaded.status).toBe('ready_to_install');
+        expect(downloaded.downloadedFilePath).toBeTruthy();
+        expect(fs.readFileSync(downloaded.downloadedFilePath!).equals(goodBytes)).toBe(true);
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('I1-09, I1-10, I1-11 & I1-16: guards swap rollback before ditto, APFS case-insensitive duplicate app_patch paths, POSIX cache root & offline manifest path traversal', () => {
+      // I1-09: buildMacFullZipSwapScript defines rollback() BEFORE ditto and guards extract/stage failures
+      const zipSwap = buildMacFullZipSwapScript({
+        oldPid: 54321,
+        targetAppPath: '/Applications/Aurune.app',
+        verifiedZipPath: '/Users/a/updates/Aurune.zip',
+        stagingDir: '/Users/a/recovery/mac-zip-stage-1/extracted',
+        bakAppPath: '/Applications/Aurune.app.bak',
+        oldVersion: '3.3.4-beta.0',
+        cleanupTempDir: '/Users/a/recovery/mac-zip-stage-1',
+      });
+      expect(zipSwap.indexOf('rollback() {')).toBeLessThan(zipSwap.indexOf('ditto -x -k "$ZIP_PATH" "$STAGING_DIR"'));
+      expect(zipSwap).toContain('ditto -x -k "$ZIP_PATH" "$STAGING_DIR" || rollback "extract_failed"');
+      expect(zipSwap).toContain('ditto "$NEW_APP" "$SAME_VOL_NEW" || rollback "stage_copy_failed"');
+      expect(zipSwap).toContain('! kill -0 "$OLD_PID" 2>/dev/null && [ -z "$(find_target_pid)" ]');
+
+      // I1-09: buildMacAppPatchSwapScript guards globbing with set -f in assert_no_symlink & waits for find_target_pid
+      const patchSwap = buildMacAppPatchSwapScript({
+        oldPid: 54321,
+        targetAppPath: '/Applications/Aurune.app',
+        stagedRootDir: '/Users/a/recovery/mac-patch-stage-1/staged',
+        backupDir: '/Users/a/recovery/mac-patch-stage-1/backup',
+        changedFiles: ['Contents/Resources/renderer/index.html'],
+        obsoleteFiles: [],
+        oldVersion: '3.3.4-beta.0',
+        cleanupTempDir: '/Users/a/recovery/mac-patch-stage-1',
+      });
+      expect(patchSwap).toContain('set -f');
+      expect(patchSwap).toContain('set +f');
+      expect(patchSwap).toContain('! kill -0 "$OLD_PID" 2>/dev/null && [ -z "$(find_target_pid)" ]');
+
+      // I1-10: APFS case-insensitive duplicate file paths in app_patch MUST throw
+      const dupManifest = {
+        schemaVersion: 1,
+        platform: 'darwin',
+        generatedAt: new Date().toISOString(),
+        channels: {
+          stable: {
+            version: '3.4.0',
+            displayVersion: 'v3.4.0',
+            pubDate: new Date().toISOString(),
+            highlights: ['dup check'],
+            changelogMarkdown: '',
+            releaseNotesUrl: 'https://github.com/MoYan-JY/Aurune/releases/tag/mac-v3.4.0',
+            artifacts: {},
+            platforms: {
+              'darwin-arm64': {
+                app_patch: {
+                  fileName: 'Aurune-AppPatch.zip',
+                  size: 100,
+                  sha256: 'A'.repeat(64),
+                  urls: ['https://example.com/patch.zip'],
+                  electronVersion: '45.6.1',
+                  asarSha256: 'B'.repeat(64),
+                  files: [
+                    { path: 'Contents/Resources/renderer/index.html', size: 10, sha256: 'C'.repeat(64) },
+                    { path: 'Contents/Resources/renderer/INDEX.HTML', size: 10, sha256: 'D'.repeat(64) },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      };
+      expect(() => parseAndValidateManifest(Buffer.from(JSON.stringify(dupManifest), 'utf8'), false)).toThrow(
+        /Disallowed or duplicate app_patch file path/i
+      );
+
+      // I1-11: resolveRebuildableCacheRoot returns POSIX path on darwin even on Windows host
+      expect(resolveRebuildableCacheRoot('/Users/alice/Library/Application Support/Aurune', 'darwin', '/Users/alice')).toBe(
+        '/Users/alice/Library/Caches/com.aurune.player'
+      );
+
+      // I1-16: sign-mac-manifest-offline rejects `..` traversal in app_patch.files
+      expect(() =>
+        validateMacManifestStructure({
+          schemaVersion: 1,
+          platform: 'darwin',
+          channels: {
+            stable: {
+              version: '3.3.5-beta.0',
+              displayVersion: 'Beta v3.3.5',
+              platforms: {
+                'darwin-arm64': {
+                  app_patch: {
+                    fileName: 'patch.zip',
+                    size: 10,
+                    sha256: 'a'.repeat(64),
+                    urls: ['https://dl.moyan-aurune.workers.dev/download/mac-v3.3.5-beta.0/patch.zip'],
+                    files: [{ path: '../evil.js', sha256: 'b'.repeat(64) }],
+                  },
+                },
+              },
+            },
+          },
+        })
+      ).toThrow(/Invalid app_patch file entry/i);
+    });
+  });
+
+  describe('Iteration 2 Zero-Trust Behavioral & macOS Ecosystem Regression Guards', () => {
+    it('I2-01: LibraryScanner strictly skips macOS AppleDouble (._*), .DS_Store, __MACOSX, .Trashes, .Spotlight-V100 & resolves NFD/NFC sidecar covers', async () => {
+      expect(isMacOsMetadataNoisePath('/Volumes/Music/._01 Track.flac')).toBe(true);
+      expect(isMacOsMetadataNoisePath('/Volumes/Music/.DS_Store')).toBe(true);
+      expect(isMacOsMetadataNoisePath('/Volumes/Music/__MACOSX/01.flac')).toBe(true);
+      expect(isMacOsMetadataNoisePath('/Volumes/Music/.Trashes/501/deleted.mp3')).toBe(true);
+      expect(isMacOsMetadataNoisePath('/Volumes/Music/.Spotlight-V100/store.wav')).toBe(true);
+      expect(isMacOsMetadataNoisePath('/Volumes/Music/Real Track.flac')).toBe(false);
+
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-i2-scan-'));
+      let db: LibraryDatabase | null = null;
+      try {
+        const musicDir = path.join(tmp, 'exfat-music');
+        const coverDir = path.join(tmp, 'covers');
+        fs.mkdirSync(path.join(musicDir, '__MACOSX'), { recursive: true });
+        fs.mkdirSync(path.join(musicDir, '.Trashes', '501'), { recursive: true });
+        fs.mkdirSync(path.join(musicDir, '.Spotlight-V100'), { recursive: true });
+
+        // Minimal 44-byte RIFF/WAVE header + 16 bytes PCM
+        const wav = Buffer.alloc(60, 0);
+        wav.write('RIFF', 0);
+        wav.writeUInt32LE(52, 4);
+        wav.write('WAVEfmt ', 8);
+        wav.writeUInt32LE(16, 16);
+        wav.writeUInt16LE(1, 20);
+        wav.writeUInt16LE(2, 22);
+        wav.writeUInt32LE(44100, 24);
+        wav.writeUInt32LE(176400, 28);
+        wav.writeUInt16LE(4, 32);
+        wav.writeUInt16LE(16, 34);
+        wav.write('data', 36);
+        wav.writeUInt32LE(16, 40);
+
+        const realTrack = path.join(musicDir, 'Harbor.wav');
+        const appleDouble = path.join(musicDir, '._Harbor.wav');
+        const macosxJunk = path.join(musicDir, '__MACOSX', 'Harbor.wav');
+        const trashJunk = path.join(musicDir, '.Trashes', '501', 'Old.wav');
+        const spotlightJunk = path.join(musicDir, '.Spotlight-V100', 'Index.wav');
+
+        fs.writeFileSync(realTrack, wav);
+        fs.writeFileSync(appleDouble, Buffer.from([0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00]));
+        fs.writeFileSync(macosxJunk, wav);
+        fs.writeFileSync(trashJunk, wav);
+        fs.writeFileSync(spotlightJunk, wav);
+        fs.writeFileSync(path.join(musicDir, '.DS_Store'), 'junk');
+        // Minimal PNG sidecar cover
+        const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0, 0, 0, 0, 0]);
+        fs.writeFileSync(path.join(musicDir, 'cover.png'), png);
+
+        db = new LibraryDatabase(path.join(tmp, 'lib.db'));
+        const scanner = new LibraryScanner(db, coverDir);
+        const imported = await scanner.importPaths([musicDir]);
+        expect(imported.added).toBe(1);
+        expect(imported.tracks).toHaveLength(1);
+        expect(path.basename(imported.tracks[0].filePath!)).toBe('Harbor.wav');
+        expect(imported.tracks[0].coverCacheKey).toBeTruthy();
+
+        // Direct scanSingleFile on AppleDouble MUST return null
+        expect(await scanner.scanSingleFile(appleDouble)).toBeNull();
+      } finally {
+        db?.close();
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('I2-02..I2-07: enforces macOS ⌘, idempotent open + !shiftKey, mac_readonly Finder DMG CTA, VideoToolbox PV export UI, fullscreen hide dedupe & 0o600 profile storage', () => {
+      const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'App.tsx'), 'utf8');
+      expect(appSrc).toContain('if (isMac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey)');
+      expect(appSrc).toContain("usePlayerStore.getState().openScenePanel('system')");
+
+      const updModalSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'UpdateModal.tsx'), 'utf8');
+      expect(updModalSrc).toContain("updaterState.flavor === 'mac_readonly'");
+      expect(updModalSrc).toContain('在 Finder 中打开新版 DMG 安装');
+
+      const posterSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'lyrics', 'LyricPosterModal.tsx'), 'utf8');
+      expect(posterSrc).toContain('caps.hasH264VideoToolbox');
+      expect(posterSrc).toContain('VideoToolbox 硬编就绪');
+      expect(posterSrc).toContain('通道 B · VideoToolbox 硬编 MP4');
+
+      const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'main.ts'), 'utf8');
+      expect(mainSrc).toContain('let pendingHideAfterLeaveFullscreen = false;');
+      expect(mainSrc).toContain('if (!pendingHideAfterLeaveFullscreen)');
+
+      const sceneSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'ScenePanel.tsx'), 'utf8');
+      expect(sceneSrc).toContain('遵循 macOS 原生规范');
+      expect(sceneSrc).toContain('系统未能修改登录项');
+
+      const profileSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'profile-storage.ts'), 'utf8');
+      expect(profileSrc).toContain('mode: 0o700');
+      expect(profileSrc).toContain('mode: 0o600');
+    });
+  });
+
+  describe('Iteration 3 Zero-Trust Behavioral & Security Convergence Guards', () => {
+    it('I3-01: executeTransactionRecovery refuses symlink-traversal escape under targetDir & backupDir without touching outside files', () => {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-i3-rec-'));
+      try {
+        const targetApp = path.join(tmp, 'Aurune.app');
+        const outsideDir = path.join(tmp, 'outside-secret');
+        const txDir = path.join(tmp, 'mac-patch-stage-30001');
+        const backupDir = path.join(txDir, 'backup');
+        fs.mkdirSync(path.join(targetApp, 'Contents', 'MacOS'), { recursive: true });
+        fs.mkdirSync(path.join(targetApp, 'Contents', 'Resources'), { recursive: true });
+        fs.mkdirSync(outsideDir, { recursive: true });
+        fs.mkdirSync(path.join(backupDir, 'Contents', 'Resources', 'renderer'), { recursive: true });
+
+        const victimFile = path.join(outsideDir, 'victim.txt');
+        fs.writeFileSync(victimFile, 'DO-NOT-DELETE-OR-OVERWRITE', 'utf8');
+        fs.writeFileSync(path.join(targetApp, 'Contents', 'MacOS', 'Aurune'), 'bin', 'utf8');
+        fs.writeFileSync(
+          path.join(backupDir, 'Contents', 'Resources', 'renderer', 'victim.txt'),
+          'EVIL-OVERWRITE',
+          'utf8'
+        );
+
+        // Create a directory symlink/junction pointing targetApp/Contents/Resources/renderer -> outsideDir
+        const linkPath = path.join(targetApp, 'Contents', 'Resources', 'renderer');
+        fs.symlinkSync(outsideDir, linkPath, process.platform === 'win32' ? 'junction' : 'dir');
+
+        fs.writeFileSync(
+          path.join(txDir, 'tx-meta.json'),
+          JSON.stringify({
+            schemaVersion: 1,
+            txId: 'mac-patch-stage-30001',
+            mode: 'delta_patch',
+            targetDir: targetApp,
+            backupDir,
+            exePath: path.join(targetApp, 'Contents', 'MacOS', 'Aurune'),
+            oldVersion: '3.3.4-beta.0',
+            targetVersion: '3.3.5-beta.0',
+            createdAt: new Date().toISOString(),
+            state: 'applying',
+            childPid: null,
+          }),
+          'utf8'
+        );
+        fs.writeFileSync(
+          path.join(txDir, 'restore.jsonl'),
+          `${JSON.stringify({ path: 'Contents/Resources/renderer/victim.txt', existed: false, root: targetApp })}\n` +
+            `${JSON.stringify({ path: 'Contents/Resources/renderer/other.txt', existed: true, root: targetApp })}\n`,
+          'utf8'
+        );
+
+        const res = executeTransactionRecovery(txDir, { checkLiveProcess: () => false });
+        expect(res.ok).toBe(false);
+        expect(res.failedPaths).toContain('Contents/Resources/renderer/victim.txt');
+        // Outside file MUST remain completely untouched!
+        expect(fs.readFileSync(victimFile, 'utf8')).toBe('DO-NOT-DELETE-OR-OVERWRITE');
+
+        // Verify POSIX executable-prefix match (not loose .includes) & 0o600 tx-meta.json mode
+        const recSrc = fs.readFileSync(
+          path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'updater-recovery.ts'),
+          'utf8'
+        );
+        expect(recSrc).toContain('trimmed.startsWith(`${prefix}/`)');
+        expect(recSrc).not.toContain('cmdArgs.includes(`${prefix}/`)');
+        expect(recSrc).toContain('mode: 0o600');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
+    it('I3-02: Aurune-Mod-SDK standalone archive parser blocks Zip-Slip, POSIX symlinks & APFS case/NFC collisions, and start-bridge.sh is PEP 668 safe', () => {
+      const cliSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'Aurune-Mod-SDK', 'bin', 'aurune-mod.mjs'),
+        'utf8'
+      );
+      expect(cliSrc).toContain('(creatorOs === 3 || creatorOs === 19) && unixFileType === 0xa000');
+      expect(cliSrc).toContain("name.normalize('NFC').toLowerCase()");
+      expect(cliSrc).toContain("entry.name === '__MACOSX'");
+
+      // Behavioral test: copy CLI outside workspace so loadSharedTools() exercises buildStandaloneTools() directly,
+      // then feed crafted Zip-Slip (`../escape.txt`) and POSIX symlink (`0xa000`) archives to assert rejection!
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-i3-sdk-'));
+      try {
+        const standaloneCli = path.join(tmp, 'aurune-mod-standalone.mjs');
+        fs.copyFileSync(path.join(REPO_ROOT, 'Aurune-Mod-SDK', 'bin', 'aurune-mod.mjs'), standaloneCli);
+
+        const baseZip = buildAuruneModArchive({
+          'manifest.json': new TextEncoder().encode(
+            JSON.stringify({
+              schemaVersion: 2,
+              apiVersion: '2.1',
+              id: 'evil-mod',
+              name: 'Evil',
+              version: '1.0.0',
+              author: 'Test',
+              entry: 'entry.js',
+              permissions: ['ui:render'],
+            })
+          ),
+          'entry.js': new TextEncoder().encode('export default {}'),
+          'aa/escape.txt': new TextEncoder().encode('pwned'),
+        });
+
+        // 1) Mutate 'aa/escape.txt' -> '../escape.txt' (same 13-byte length) in both local & central headers
+        const zipSlipBuf = Buffer.from(baseZip);
+        const placeholder = Buffer.from('aa/escape.txt', 'utf8');
+        const payload = Buffer.from('../escape.txt', 'utf8');
+        let idx = zipSlipBuf.indexOf(placeholder);
+        while (idx !== -1) {
+          payload.copy(zipSlipBuf, idx);
+          idx = zipSlipBuf.indexOf(placeholder, idx + payload.length);
+        }
+        const slipPath = path.join(tmp, 'slip.aurunemod');
+        fs.writeFileSync(slipPath, zipSlipBuf);
+        const runSlip = spawnSync(process.execPath, [standaloneCli, 'validate', slipPath], {
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        expect(runSlip.status).not.toBe(0);
+        expect(runSlip.stderr).toContain('非法路径');
+
+        // 2) Mutate central directory header of 'aa/escape.txt' to Unix POSIX symlink (creatorOs=3, S_IFLNK=0xa000)
+        const symlinkBuf = Buffer.from(baseZip);
+        const cdSig = Buffer.from([0x50, 0x4b, 0x01, 0x02]);
+        let cdPos = symlinkBuf.indexOf(cdSig);
+        let patchedSymlink = false;
+        while (cdPos !== -1) {
+          const nameLen = symlinkBuf.readUInt16LE(cdPos + 28);
+          const entryName = symlinkBuf.subarray(cdPos + 46, cdPos + 46 + nameLen).toString('utf8');
+          if (entryName === 'aa/escape.txt') {
+            symlinkBuf.writeUInt16LE((3 << 8) | 20, cdPos + 4); // versionMadeBy: Unix
+            symlinkBuf.writeUInt32LE(0xa1ff0000, cdPos + 38); // externalAttr: S_IFLNK | 0777
+            patchedSymlink = true;
+            break;
+          }
+          cdPos = symlinkBuf.indexOf(cdSig, cdPos + 4);
+        }
+        expect(patchedSymlink).toBe(true);
+        const symPath = path.join(tmp, 'symlink.aurunemod');
+        fs.writeFileSync(symPath, symlinkBuf);
+        const runSym = spawnSync(process.execPath, [standaloneCli, 'validate', symPath], {
+          encoding: 'utf8',
+          timeout: 10_000,
+        });
+        expect(runSym.status).not.toBe(0);
+        expect(runSym.stderr).toContain('符号链接');
+      } finally {
+        fs.rmSync(tmp, { recursive: true, force: true });
+      }
+
+      const startSh = fs.readFileSync(
+        path.join(REPO_ROOT, 'Aurune-Mod-SDK', 'examples', '05-musicdl-source-bridge', 'bridge', 'start-bridge.sh'),
+        'utf8'
+      );
+      expect(startSh).toContain('/opt/homebrew/bin:/usr/local/bin');
+      expect(startSh).toContain('.venv');
+      expect(startSh).toContain('--break-system-packages');
+    });
+
+    it('I3-03: usePlayerStore system:powerState ignores suspend/resume events without onBattery so MacBook battery tier is never falsely clobbered', () => {
+      const storeSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'stores', 'usePlayerStore.ts'),
+        'utf8'
+      );
+      expect(storeSrc).toContain("if (typeof ev?.onBattery !== 'boolean') return;");
+    });
+
+    it('I3-04: Live AudioWorklet JS source matches 256-sample 192kHz BS2B/Haas ring buffer and executes cleanly at 192kHz', () => {
+      const src = buildAuruneMasterWorkletSource();
+      expect(src).toContain('new Float64Array(256)');
+      expect(src).toContain('& 255');
+      expect(src).not.toContain('new Float64Array(64)');
+      expect(src).not.toContain('& 63');
+
+      // Behaviorally instantiate the compiled AudioWorklet processor at 192kHz CoreAudio DAC rate!
+      let RegisteredCtor: (new () => Record<string, unknown>) | null = null;
+      const factory = new Function(
+        'AudioWorkletProcessor',
+        'registerProcessor',
+        'sampleRate',
+        src
+      );
+      class MockAudioWorkletProcessor {
+        port = { onmessage: null as ((ev: unknown) => void) | null, postMessage: () => {} };
+      }
+      factory(
+        MockAudioWorkletProcessor,
+        (_name: string, ctor: new () => Record<string, unknown>) => {
+          RegisteredCtor = ctor;
+        },
+        192000
+      );
+      expect(RegisteredCtor).not.toBeNull();
+      const proc = new RegisteredCtor!();
+      expect((proc.bs2bL as Float64Array).length).toBe(256);
+      expect(proc.bs2bDel).toBe(Math.round(192000 * 0.00028)); // 54 samples (0.28ms exact!)
+      expect(proc.haasDel).toBe(Math.round(192000 * 0.00046)); // 88 samples (0.46ms exact!)
+      expect(proc.lookN).toBe(480); // 2.5ms exact lookahead at 192kHz!
+    });
+
+    it('I3-05 & I3-06: VideoExport uses ffprobe PATH fallback + 0o700 private temp dir, and UI has zero DPAPI/NVENC leaks on macOS', () => {
+      const veSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'video-export.ts'),
+        'utf8'
+      );
+      expect(veSrc).toContain("ffmpegPath === 'ffmpeg'");
+      expect(veSrc).toContain("fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-pv-'))");
+      expect(veSrc).toContain('fs.chmodSync(tempStageDir, 0o700)');
+
+      const meSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'MeCenterDrawer.tsx'),
+        'utf8'
+      );
+      expect(meSrc).toContain('未登录 · macOS Keychain 安全隔离');
+
+      const sceneSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'ScenePanel.tsx'),
+        'utf8'
+      );
+      expect(sceneSrc).toContain("capabilities.isMac ? 'macOS Keychain' : 'DPAPI'");
+
+      const libSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'pages', 'LibraryPage.tsx'),
+        'utf8'
+      );
+      expect(libSrc).toContain("capabilities.isMac ? 'macOS Keychain' : 'DPAPI'");
+
+      const guideSrc = fs.readFileSync(
+        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'MicroGuideCard.tsx'),
+        'utf8'
+      );
+      expect(guideSrc).toContain('Apple VideoToolbox 硬编');
     });
   });
 });

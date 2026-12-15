@@ -134,6 +134,9 @@ function createCapacitorAndroidMockScript() {
 
 async function run() {
   assert.ok(fs.existsSync(path.join(ANDROID_WWW_DIR, 'index.html')), 'apps/android/www/index.html missing — run pnpm build:android:web first');
+  assert.equal(fs.existsSync(path.join(ANDROID_WWW_DIR, 'demo', '灯塔来信.wav')), false, 'Built-in demo audio must NOT exist in apps/android/www/demo');
+  assert.equal(fs.existsSync(path.join(ANDROID_WWW_DIR, 'demo', '薄暮航线.wav')), false, 'Built-in demo audio must NOT exist in apps/android/www/demo');
+  assert.equal(fs.existsSync(path.join(ANDROID_WWW_DIR, 'demo', '山涧回声.wav')), false, 'Built-in demo audio must NOT exist in apps/android/www/demo');
   const { server, url } = await startStaticServer(ANDROID_WWW_DIR);
   const browser = await launchChromiumBrowser();
   const consoleErrors = [];
@@ -159,6 +162,10 @@ async function run() {
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-testid="mobile-bottom-nav"]', { state: 'visible', timeout: 15000 });
     await page.waitForTimeout(800);
+    if (await page.locator('[data-testid="android-privacy-accept-btn"]').isVisible()) {
+      await page.click('[data-testid="android-privacy-accept-btn"]');
+      await page.waitForTimeout(250);
+    }
 
     // Verify 0ms Capacitor Android runtime auto-detection & ZERO web-only or Windows-only buttons
     const runtimeDataset = await page.evaluate(() => document.documentElement.dataset.runtime);
@@ -214,20 +221,26 @@ async function run() {
     // Open Me Center Bottom Sheet -> type & save nickname + signature (regression for Android IME/z-index bug!)
     await page.click('[data-testid="mobile-nav-me"]');
     await page.waitForSelector('[data-testid="me-panel"]', { state: 'visible', timeout: 8000 });
+    if (await page.locator('[data-testid="me-profile-edit-btn"]').isVisible()) {
+      await page.click('[data-testid="me-profile-edit-btn"]');
+    }
     await page.fill('[data-testid="me-profile-nickname-input"]', 'MoYan星港');
     await page.fill('[data-testid="me-profile-signature-input"]', '安卓端 Beta v1.0.0 听歌中');
     await page.click('[data-testid="me-profile-save-btn"]');
     await page.waitForTimeout(300);
+    if (await page.locator('[data-testid="me-profile-edit-btn"]').isVisible()) {
+      await page.click('[data-testid="me-profile-edit-btn"]');
+    }
     const savedNick = await page.inputValue('[data-testid="me-profile-nickname-input"]');
     const savedSig = await page.inputValue('[data-testid="me-profile-signature-input"]');
     assert.equal(savedNick, 'MoYan星港', 'Nickname must be editable and persist after saving');
     assert.equal(savedSig, '安卓端 Beta v1.0.0 听歌中', 'Signature must be editable and persist after saving');
 
-    // Switch to 3D Stage via bottom tab -> verify right-edge directory rail is hidden (never overlaps lyrics!)
+    // Switch to 3D Stage via bottom tab -> verify song directory pill sits cleanly as compact top-right chip (never overlaps center lyrics!)
     await page.click('[data-testid="mobile-nav-stage"]');
     await page.waitForTimeout(900);
-    const railVisible = await page.isVisible('[data-testid="stage-directory-rail"]');
-    assert.equal(railVisible, false, 'Collapsed right-edge song directory rail must hide on 390px portrait stage');
+    const railBox = await page.locator('[data-testid="stage-directory-rail"]').boundingBox();
+    assert.ok(!railBox || (railBox.height <= 38 && railBox.y <= 140), `Portrait song directory chip must stay compact near top edge without overlapping center lyrics, got ${JSON.stringify(railBox)}`);
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02-portrait-stage.png') });
 
     // Open Settings Bottom Sheet -> wait for 190ms open transition -> verify flush full-width & ALL 4 tabs visible
@@ -258,7 +271,8 @@ async function run() {
     const flavorText = await page.textContent('[data-testid="android-flavor-badge"]');
     assert.ok(flavorText && flavorText.includes('direct'), `Expected direct flavor badge, got: ${flavorText}`);
     const androidVerText = await page.textContent('[data-testid="android-host-card"]');
-    assert.ok(androidVerText && androidVerText.includes('Beta v1.2.0'), `Expected Android Beta v1.2.0, got: ${androidVerText}`);
+    assert.ok(androidVerText && /Aurune\s+(Beta\s+)?v\d+\.\d+\.\d+/.test(androidVerText), `Expected Android Aurune version string, got: ${androidVerText}`);
+    assert.ok(androidVerText && androidVerText.includes('自定义更新源 URL'), `Expected foldable custom feed URL option in Android updater card, got: ${androidVerText}`);
     const hasBetaSwitch = await page.locator('text=Beta 测试通道').count();
     assert.equal(hasBetaSwitch, 0, 'Must NOT expose Beta channel switch per AGENTS.md');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03-portrait-bottom-sheet-android.png') });
@@ -271,7 +285,10 @@ async function run() {
     assert.equal(back2, true, 'Second back swipe must navigate from Stage back to Home');
     await page.waitForTimeout(250);
     const back3 = await page.evaluate(() => window.__auruneHandleAndroidBack?.());
-    assert.equal(back3, false, 'Third back swipe on clean Home must return false (trigger moveTaskToBack)');
+    assert.equal(back3, true, 'First back swipe on clean Home must show double-back toast safeguard');
+    await page.waitForTimeout(200);
+    const back4 = await page.evaluate(() => window.__auruneHandleAndroidBack?.());
+    assert.equal(back4, false, 'Second back swipe within 2s on clean Home must return false (trigger moveTaskToBack)');
     await portraitCtx.close();
 
     // =========================================================================
@@ -292,6 +309,10 @@ async function run() {
 
     await lPage.goto(url, { waitUntil: 'networkidle' });
     await lPage.waitForSelector('[data-testid="nav-stage"]', { state: 'visible', timeout: 15000 });
+    if (await lPage.locator('[data-testid="android-privacy-accept-btn"]').isVisible()) {
+      await lPage.click('[data-testid="android-privacy-accept-btn"]');
+      await lPage.waitForTimeout(200);
+    }
     await lPage.click('[data-testid="nav-stage"]');
     await lPage.waitForTimeout(900);
 

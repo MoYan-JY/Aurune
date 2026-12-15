@@ -45,6 +45,7 @@ object Ed25519ManifestVerifier {
         val displayVersion: String,
         val forceUpdate: Boolean,
         val highlights: List<String>,
+        val releaseNotesUrl: String,
         val storeUrl: String,
         val apkFileName: String,
         val apkSize: Long,
@@ -147,7 +148,20 @@ object Ed25519ManifestVerifier {
                 }
             }
 
-            val storeUrl = "https://play.google.com/store/apps/details?id=com.meloharbor.aurune"
+            val storeUrlsObj = stable.optJSONObject("storeUrls")
+            val parsedStoreUrl = storeUrlsObj?.optString("googlePlay", "")?.trim().orEmpty()
+            val storeUrl = if (parsedStoreUrl.isNotEmpty() && isAllowedUrl(parsedStoreUrl, false)) {
+                parsedStoreUrl
+            } else {
+                "https://play.google.com/store/apps/details?id=com.meloharbor.aurune"
+            }
+
+            val rawNotesUrl = stable.optString("releaseNotesUrl", "").trim()
+            val releaseNotesUrl = if (rawNotesUrl.isNotEmpty() && isAllowedUrl(rawNotesUrl, allowLoopbackHttp)) {
+                rawNotesUrl
+            } else {
+                "https://github.com/MoYan-JY/Aurune/releases/latest"
+            }
 
             val artifacts = stable.optJSONObject("artifacts")
                 ?: error("channels.stable 缺少 artifacts 定义")
@@ -209,6 +223,7 @@ object Ed25519ManifestVerifier {
                 displayVersion = displayVersion,
                 forceUpdate = forceUpdate,
                 highlights = highlights,
+                releaseNotesUrl = releaseNotesUrl,
                 storeUrl = storeUrl,
                 apkFileName = fileName,
                 apkSize = size,

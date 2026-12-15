@@ -6,6 +6,7 @@ import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_pro
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import type { MeloModItem, ModCompanionBridgeStatus } from '@meloharbor/shared';
 import type { MeloModManager } from './melomod-loader.js';
@@ -107,18 +108,43 @@ export function getMacPythonCandidates(opts?: {
   homeDir?: string;
   hasXcodeClt?: boolean;
   includeBareFallback?: boolean;
+  extraPathEnv?: string;
   existsSync?: (p: string) => boolean;
 }): PythonRuntimeCmd[] {
-  const homeDir = opts?.homeDir ?? process.env.HOME ?? '';
+  let homeDir = opts?.homeDir ?? process.env.HOME ?? '';
+  if (!homeDir) {
+    try {
+      homeDir = os.homedir() || '';
+    } catch {
+      homeDir = '';
+    }
+  }
   const candidates: PythonRuntimeCmd[] = [
     { bin: '/opt/homebrew/bin/python3', prefixArgs: [] },
     { bin: '/usr/local/bin/python3', prefixArgs: [] },
     { bin: '/Library/Frameworks/Python.framework/Versions/Current/bin/python3', prefixArgs: [] },
   ];
   if (homeDir) {
-    candidates.push({ bin: path.posix.join(homeDir, '.pyenv', 'shims', 'python3'), prefixArgs: [] });
+    candidates.push({ bin: path.posix.join(homeDir.replace(/\\/g, '/'), '.pyenv', 'shims', 'python3'), prefixArgs: [] });
   }
   candidates.push({ bin: '/opt/local/bin/python3', prefixArgs: [] });
+
+  // Scan explicit non-`/usr/bin` PATH directories (e.g. conda/asdf/mise/custom) WITHOUT ever touching Apple's `/usr/bin/python3` CLT shim!
+  if (opts?.extraPathEnv) {
+    const seen = new Set(candidates.map((c) => c.bin));
+    for (const rawDir of opts.extraPathEnv.split(':')) {
+      const dir = rawDir.trim().replace(/\/+$/, '');
+      if (!dir || !dir.startsWith('/') || dir === '/usr/bin' || dir === '/bin' || dir === '/usr/sbin' || dir === '/sbin') {
+        continue;
+      }
+      const bin = path.posix.join(dir, 'python3');
+      if (!seen.has(bin)) {
+        seen.add(bin);
+        candidates.push({ bin, prefixArgs: [] });
+      }
+    }
+  }
+
   if (opts?.hasXcodeClt) {
     candidates.push({ bin: '/usr/bin/python3', prefixArgs: [] });
   }
@@ -154,12 +180,19 @@ function sanitizeLogLine(raw: string, token?: string): string {
   return line.slice(0, 320);
 }
 
-function writeFileAtomicSync(targetPath: string, data: string): void {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+function writeFileAtomicSync(targetPath: string, data: string, mode = 0o600): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   const tmp = `${targetPath}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   try {
-    fs.writeFileSync(tmp, data, 'utf8');
+    fs.writeFileSync(tmp, data, { encoding: 'utf8', mode });
     fs.renameSync(tmp, targetPath);
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(targetPath, mode);
+      } catch {
+        // non-fatal
+      }
+    }
   } catch (err) {
     try {
       if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
@@ -524,7 +557,11 @@ function killPidTreeVerified(
     try {
       process.kill(-pid, 'SIGKILL');
     } catch {
-      // ignore
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -925,14 +962,12 @@ export class ModCompanionBridgeSupervisor {
     } else if (process.platform === 'darwin') {
       const xcodeRes = await execFn('xcode-select', ['-p'], { timeoutMs: 3000, env });
       const hasXcodeClt = Boolean(xcodeRes.ok && xcodeRes.code === 0);
-      const pathEntries = (process.env.PATH || '').split(':').filter(Boolean);
-      const hasNonDefaultPath = pathEntries.some(
-        (p) => p !== '/usr/bin' && p !== '/bin' && p !== '/usr/sbin' && p !== '/sbin'
-      );
       candidates = getMacPythonCandidates({
         homeDir: process.env.HOME || '',
         hasXcodeClt,
-        includeBareFallback: hasXcodeClt || hasNonDefaultPath || Boolean(this.hooks.execFileFn),
+        extraPathEnv: process.env.PATH || '',
+        // NEVER invoke bare `python3` when `!hasXcodeClt`, because `$PATH` includes `/usr/bin` and triggers Apple's CLT modal!
+        includeBareFallback: hasXcodeClt || Boolean(this.hooks.execFileFn),
         existsSync: this.hooks.execFileFn ? undefined : fs.existsSync,
       });
     } else {

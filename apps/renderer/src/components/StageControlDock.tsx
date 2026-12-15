@@ -154,17 +154,23 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
         void updateVisualSettings({ dockCollapsed: !dockCollapsed });
       }
     };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [chromeStyle, dockCollapsed, updateVisualSettings]);
+
+  // Keep Up-Next preview event listener mounted continuously across chromeStyle transitions (zero drop gap)
+  useEffect(() => {
     const onPreviewUpNext = (ev: Event) => {
       const detail = (ev as CustomEvent<{ show?: boolean }>).detail;
       setForceUpNextPreview(detail?.show !== false);
     };
-    window.addEventListener('keydown', onKeyDown);
     window.addEventListener('meloharbor:previewUpNext', onPreviewUpNext);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('meloharbor:previewUpNext', onPreviewUpNext);
     };
-  }, [chromeStyle, dockCollapsed, updateVisualSettings]);
+  }, []);
 
   // Single source of truth: read `plannedNextTarget` from usePlayerStore so the bottom-left
   // 「接下来播放」card ALWAYS matches the exact next song played by onTrackEnded / Gapless / stepTrack(1)!

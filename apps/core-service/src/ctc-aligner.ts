@@ -686,7 +686,7 @@ async function downloadHttpsWithSha256(
   if (!isStrictHttps(url)) {
     throw new Error('仅允许通过 HTTPS 下载 True-Sync 模型文件');
   }
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
+  fs.mkdirSync(path.dirname(destPath), { recursive: true, mode: 0o700 });
   const partPath = `${destPath}.${process.pid}.${Date.now()}.part`;
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 90_000);
@@ -703,7 +703,7 @@ async function downloadHttpsWithSha256(
       throw new Error('模型体积超过安全上限');
     }
     const hash = crypto.createHash('sha256');
-    const outStream = fs.createWriteStream(partPath);
+    const outStream = fs.createWriteStream(partPath, { mode: 0o600 });
     const reader = resp.body.getReader();
     let total = 0;
     try {
@@ -746,6 +746,13 @@ async function downloadHttpsWithSha256(
       throw new Error(`SHA-256 完整性校验失败（期望 ${expectedSha256.slice(0, 12)}，实际 ${digest.slice(0, 12)}）`);
     }
     fs.renameSync(partPath, destPath);
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(destPath, 0o600);
+      } catch {
+        // non-fatal
+      }
+    }
     onProgress?.(1);
     return { sizeBytes: total, sha256: digest };
   } finally {
@@ -758,9 +765,16 @@ async function downloadHttpsWithSha256(
   }
 }
 
+export interface TrueSyncCtcManagerOptions {
+  platform?: NodeJS.Platform;
+  requireFn?: (id: string) => unknown;
+}
+
 export class TrueSyncCtcModelManager {
   private readonly modelDir: string;
   private readonly descriptor: TrueSyncModelDescriptor;
+  private readonly platform: NodeJS.Platform;
+  private readonly requireFn: (id: string) => unknown;
   private cachedOrt: { kind: 'onnxruntime-node' | 'onnxruntime-web' | 'none'; mod: OrtModuleLike | null } | null = null;
   private cachedSession: OrtSessionLike | null = null;
   private cachedVocab: Record<string, number> | null = null;
@@ -768,16 +782,29 @@ export class TrueSyncCtcModelManager {
   private downloadProgress = 0;
   private lastError: string | null = null;
 
-  constructor(userDataDir: string, descriptor: TrueSyncModelDescriptor = DEFAULT_TRUE_SYNC_CTC_MODEL) {
-    this.modelDir = path.join(userDataDir, 'models', 'true-sync-v2');
+  constructor(
+    baseCacheDir: string,
+    descriptor: TrueSyncModelDescriptor = DEFAULT_TRUE_SYNC_CTC_MODEL,
+    options?: TrueSyncCtcManagerOptions
+  ) {
+    this.modelDir = path.join(baseCacheDir, 'models', 'true-sync-v2');
     this.descriptor = descriptor;
+    this.platform = options?.platform ?? process.platform;
+    this.requireFn = options?.requireFn ?? require;
   }
 
   private probeOrt(): { kind: 'onnxruntime-node' | 'onnxruntime-web' | 'none'; mod: OrtModuleLike | null } {
     if (this.cachedOrt) return this.cachedOrt;
-    for (const pkg of ['onnxruntime-node', 'onnxruntime-web'] as const) {
+    // macOS Hardened Runtime enforces Apple Library Validation (no `disable-library-validation`):
+    // NEVER probe unsigned third-party native `.node` addons (`onnxruntime-node`) on darwin!
+    // Probe pure-JS/WASM `onnxruntime-web` only, falling back gracefully to Tier-B DSP if unavailable.
+    const candidates: ReadonlyArray<'onnxruntime-node' | 'onnxruntime-web'> =
+      this.platform === 'darwin'
+        ? ['onnxruntime-web']
+        : ['onnxruntime-node', 'onnxruntime-web'];
+    for (const pkg of candidates) {
       try {
-        const mod = require(pkg) as OrtModuleLike;
+        const mod = this.requireFn(pkg) as OrtModuleLike;
         if (mod && mod.InferenceSession && mod.Tensor) {
           this.cachedOrt = { kind: pkg, mod };
           return this.cachedOrt;

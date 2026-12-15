@@ -5,7 +5,10 @@ package com.meloharbor.aurune.updater
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
+import android.os.StatFs
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.getcapacitor.JSArray
@@ -25,6 +28,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.URI
 import java.security.MessageDigest
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -61,17 +66,22 @@ class AuruneUpdaterPlugin : Plugin() {
         const val KEY_BOOT_FAIL_COUNT = "boot_fail_count"
 
         private const val MAX_MANIFEST_BYTES = 2 * 1024 * 1024
+        private const val MAX_SIG_BYTES = 4096
         private const val MAX_DOWNLOAD_BYTES = 300L * 1024L * 1024L
+        private const val MIN_FREE_DISK_BYTES = 200L * 1024L * 1024L
         private const val MAX_ZIP_ENTRIES = 2000
         private const val MAX_ZIP_UNCOMPRESSED_BYTES = 150L * 1024L * 1024L
 
+        const val SELF_HOST_ORIGIN = "https://aurune.pages.dev/dl"
+        const val SELF_HOST_HOST = "aurune.pages.dev"
+
         val DEFAULT_MANIFEST_URLS = listOf(
-            "https://github.com/MoYan-JY/Aurune/releases/download/android-stable/manifest-android.json",
-            // Layer 1: Aurune Official Cloudflare Edge Mirror
-            "https://dl.moyan-aurune.workers.dev/latest/manifest-android.json",
-            // Layer 2 & 3: Verified China Domestic GitHub Release Mirrors (Ed25519 + SHA-256 guarded)
+            // Layer 1: Aurune Self-Hosted China-Direct Primary Mirror (ALWAYS #1 — zero nonexistent android-stable direct probe!)
+            "$SELF_HOST_ORIGIN/latest/manifest-android.json",
+            // Layer 2: Verified China Domestic GitHub Release Mirror (Ed25519 + SHA-256 zero-trust guarded)
             "https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
-            "https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json",
+            // Layer 3: Aurune Cloudflare Edge Worker Mirror (overseas / proxy accelerated)
+            "https://dl.moyan-aurune.workers.dev/latest/manifest-android.json",
             // Layer 4: Official GitHub Releases Direct Fallback
             "https://github.com/MoYan-JY/Aurune/releases/latest/download/manifest-android.json"
         )
@@ -148,21 +158,49 @@ class AuruneUpdaterPlugin : Plugin() {
         get() = BuildConfig.DEBUG
 
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private val httpClient = OkHttpClient.Builder()
-        .apply {
-            if (!BuildConfig.DEBUG) {
-                dns(SafeNetworkGuard.PUBLIC_ONLY_DNS)
+    private val probeExecutor = Executors.newFixedThreadPool(4)
+
+    // Lazy clients so Context is ready for VPN-aware SafeNetworkGuard.createUpdaterDns(context).
+    // Manual redirects (`followRedirects(false)`) routed through `SafeNetworkGuard.executeWithSafeRedirects`
+    // guarantee per-hop HTTPS downgrade prevention and credential stripping!
+    private val probeHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .apply {
+                if (!BuildConfig.DEBUG) {
+                    dns(SafeNetworkGuard.createUpdaterDns(context?.applicationContext))
+                }
             }
-        }
-        .connectTimeout(12, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(false)
-        .build()
+            .connectTimeout(4500, TimeUnit.MILLISECONDS)
+            .readTimeout(6000, TimeUnit.MILLISECONDS)
+            .callTimeout(7000, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
+
+    private val downloadHttpClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .apply {
+                if (!BuildConfig.DEBUG) {
+                    dns(SafeNetworkGuard.createUpdaterDns(context?.applicationContext))
+                }
+            }
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     @Volatile
     private var activeHttpCall: Call? = null
     private val cancelRequested = AtomicBoolean(false)
+
+    // Smart routing affinity state learned during checkUpdate
+    @Volatile
+    private var lastWinningFeedHost: String? = null
+    @Volatile
+    private var lastPrimaryFeedFailed: Boolean = false
 
     // Native trust anchors: download/stage/apply/install MUST match the Ed25519-verified manifest!
     @Volatile
@@ -247,25 +285,113 @@ class AuruneUpdaterPlugin : Plugin() {
         call.resolve(JSObject().put("ok", true))
     }
 
+    private data class ProbedManifestResult(
+        val release: Ed25519ManifestVerifier.VerifiedStableRelease,
+        val host: String,
+        val url: String
+    )
+
+    private fun probeSingleManifestUrl(
+        manifestUrl: String,
+        activeCalls: CopyOnWriteArrayList<Call>? = null
+    ): Triple<ProbedManifestResult?, String?, Boolean> {
+        val host = runCatching { URI(manifestUrl).host ?: manifestUrl }.getOrDefault(manifestUrl)
+        val sigUrl = if (manifestUrl.endsWith(".json")) {
+            manifestUrl.removeSuffix(".json") + ".sig"
+        } else {
+            "$manifestUrl.sig"
+        }
+        return try {
+            val manifestBytes = fetchBytes(manifestUrl, activeCalls, MAX_MANIFEST_BYTES)
+            val sigText = String(fetchBytes(sigUrl, activeCalls, MAX_SIG_BYTES), Charsets.UTF_8).trim()
+            if (!Ed25519ManifestVerifier.verifyEd25519Signature(manifestBytes, sigText)) {
+                return Triple(null, "$host: Ed25519 签名校验失败", true)
+            }
+            val parsed = Ed25519ManifestVerifier.parseStableReleaseForwardCompat(
+                String(manifestBytes, Charsets.UTF_8),
+                abi = "arm64-v8a",
+                allowLoopbackHttp = allowLoopbackHttp
+            )
+            val rel = parsed.getOrElse { err ->
+                return Triple(null, "$host: ${err.message ?: "清单解析失败"}", false)
+            }
+            Triple(ProbedManifestResult(rel, host, manifestUrl), null, false)
+        } catch (e: Throwable) {
+            val msg = e.message?.take(80) ?: e.javaClass.simpleName
+            Triple(null, "$host: $msg", false)
+        }
+    }
+
+    private fun orderDownloadUrls(urls: List<String>): List<String> {
+        if (urls.size <= 1) return urls
+        fun hostOf(u: String): String = runCatching { URI(u).host?.lowercase() ?: "" }.getOrDefault("")
+        val winning = lastWinningFeedHost?.lowercase().orEmpty()
+        if (lastPrimaryFeedFailed && winning.isNotEmpty() && winning != SELF_HOST_HOST) {
+            val affinity = urls.filter { hostOf(it) == winning }
+            if (affinity.isNotEmpty()) {
+                return affinity + urls.filter { hostOf(it) != winning }
+            }
+        }
+        val selfUrls = urls.filter { hostOf(it) == SELF_HOST_HOST }
+        return if (selfUrls.isNotEmpty()) {
+            selfUrls + urls.filter { hostOf(it) != SELF_HOST_HOST }
+        } else {
+            urls
+        }
+    }
+
+    private fun hasSufficientFreeSpace(dir: File?, minBytes: Long = MIN_FREE_DISK_BYTES): Boolean {
+        val target = dir ?: return true
+        return runCatching {
+            if (!target.exists()) target.mkdirs()
+            val stat = StatFs(target.absolutePath)
+            stat.availableBytes >= minBytes
+        }.getOrDefault(true)
+    }
+
+    private fun pruneOrphanStagingDirs() {
+        runCatching {
+            val bundlesRoot = File(context.filesDir, "web-bundles")
+            if (!bundlesRoot.isDirectory) return
+            val cutoffMs = System.currentTimeMillis() - 5L * 60L * 1000L
+            bundlesRoot.listFiles()?.forEach { child ->
+                if (child.isDirectory && child.name.contains("_staging_") && child.lastModified() < cutoffMs) {
+                    child.deleteRecursively()
+                }
+            }
+        }
+    }
+
     @PluginMethod
     fun checkUpdate(call: PluginCall) {
         val customUrl = call.getString("manifestUrl")?.takeIf { it.isNotBlank() }
         val customUrlsArr = call.getArray("manifestUrls")
+        val customSet = mutableSetOf<String>()
         val candidateUrls = mutableListOf<String>()
-        if (customUrl != null) candidateUrls.add(customUrl)
+        if (customUrl != null) {
+            candidateUrls.add(customUrl)
+            customSet.add(customUrl)
+        }
         if (customUrlsArr != null) {
             for (i in 0 until customUrlsArr.length()) {
                 val u = customUrlsArr.optString(i, "").trim()
-                if (u.isNotEmpty() && !candidateUrls.contains(u)) candidateUrls.add(u)
+                if (u.isNotEmpty() && !candidateUrls.contains(u)) {
+                    candidateUrls.add(u)
+                    customSet.add(u)
+                }
             }
         }
-        if (candidateUrls.isEmpty()) {
-            candidateUrls.addAll(DEFAULT_MANIFEST_URLS)
+        // Always append built-in ordered mirrors (Self-Host #1 -> gh-proxy -> worker -> GitHub)
+        for (defaultUrl in DEFAULT_MANIFEST_URLS) {
+            if (!candidateUrls.contains(defaultUrl)) {
+                candidateUrls.add(defaultUrl)
+            }
         }
 
         val (effVer, effCode, _) = getEffectiveVersionInfo()
 
-        if (candidateUrls.any { !Ed25519ManifestVerifier.isAllowedUrl(it, allowLoopbackHttp) }) {
+        val allowedCandidates = candidateUrls.filter { Ed25519ManifestVerifier.isAllowedUrl(it, allowLoopbackHttp) }
+        if (allowedCandidates.isEmpty()) {
             call.resolve(
                 JSObject()
                     .put("status", "error")
@@ -279,60 +405,90 @@ class AuruneUpdaterPlugin : Plugin() {
 
         ioExecutor.execute {
             try {
-                var verifiedBytes: ByteArray? = null
-                var sigError: String? = null
-                var lastErr = "所有更新镜像均不可达"
-                for (manifestUrl in candidateUrls) {
-                    val sigUrl = if (manifestUrl.endsWith(".json")) {
-                        manifestUrl.removeSuffix(".json") + ".sig"
-                    } else {
-                        "$manifestUrl.sig"
-                    }
-                    try {
-                        val manifestBytes = fetchBytes(manifestUrl)
-                        val sigText = String(fetchBytes(sigUrl), Charsets.UTF_8).trim()
-                        if (!Ed25519ManifestVerifier.verifyEd25519Signature(manifestBytes, sigText)) {
-                            sigError = "manifest-android.json Ed25519 签名校验失败，已拒绝本次更新"
-                            lastErr = sigError
-                            continue
+                val verifiedList = CopyOnWriteArrayList<ProbedManifestResult>()
+                val diagnostics = CopyOnWriteArrayList<String>()
+                val sawSigReject = AtomicBoolean(false)
+
+                val primaryUrl = allowedCandidates.first()
+                val backupUrls = allowedCandidates.drop(1)
+                val primaryHost = runCatching { URI(primaryUrl).host?.lowercase() ?: "" }.getOrDefault("")
+                val isAuthoritativePrimary = primaryHost == SELF_HOST_HOST || primaryUrl in customSet
+
+                // Step 1: Fast-probe authoritative primary (custom feed or self-hosted China-direct #1)
+                val (primaryHit, primaryErr, primarySigBad) = probeSingleManifestUrl(primaryUrl)
+                if (primaryHit != null) {
+                    verifiedList.add(primaryHit)
+                    lastPrimaryFeedFailed = false
+                } else {
+                    lastPrimaryFeedFailed = true
+                    if (primarySigBad) sawSigReject.set(true)
+                    if (!primaryErr.isNullOrBlank()) diagnostics.add(primaryErr)
+                }
+
+                // Step 2: If primary failed (or non-authoritative), race all backup feeds in parallel
+                // with a bounded 700ms grace window after the first verified hit to choose HIGHEST versionCode!
+                if (backupUrls.isNotEmpty() && (primaryHit == null || !isAuthoritativePrimary)) {
+                    val allDone = CountDownLatch(backupUrls.size)
+                    val firstHit = CountDownLatch(1)
+                    val activeProbeCalls = CopyOnWriteArrayList<Call>()
+                    if (verifiedList.isNotEmpty()) firstHit.countDown()
+
+                    for (backupUrl in backupUrls) {
+                        probeExecutor.execute {
+                            try {
+                                val (hit, err, sigBad) = probeSingleManifestUrl(backupUrl, activeProbeCalls)
+                                if (hit != null) {
+                                    verifiedList.add(hit)
+                                    firstHit.countDown()
+                                } else {
+                                    if (sigBad) sawSigReject.set(true)
+                                    if (!err.isNullOrBlank()) diagnostics.add(err)
+                                }
+                            } finally {
+                                allDone.countDown()
+                            }
                         }
-                        verifiedBytes = manifestBytes
-                        break
-                    } catch (e: Throwable) {
-                        lastErr = "检查更新失败: ${e.message}"
                     }
+
+                    // Wait up to 7.5s for first verified candidate (or all tasks completing), then 700ms grace for fresher peers
+                    val waitDeadline = System.currentTimeMillis() + 7500L
+                    while (System.currentTimeMillis() < waitDeadline) {
+                        if (allDone.count == 0L || firstHit.count == 0L) break
+                        Thread.sleep(40L)
+                    }
+                    if (firstHit.count == 0L && allDone.count > 0L) {
+                        allDone.await(700L, TimeUnit.MILLISECONDS)
+                    }
+                    // Immediately cancel any losing slow probes (e.g. GFW-blocked workers.dev) to save mobile battery & sockets!
+                    activeProbeCalls.forEach { runCatching { it.cancel() } }
                 }
 
-                val manifestBytes = verifiedBytes ?: run {
-                    lastVerifiedRelease = null
-                    call.resolve(
-                        JSObject()
-                            .put("status", "error")
-                            .put("currentVersion", effVer)
-                            .put("currentVersionCode", effCode)
-                            .put("flavor", BuildConfig.AURUNE_FLAVOR)
-                            .put("error", sigError ?: lastErr)
-                    )
-                    return@execute
-                }
-
-                val parsed = Ed25519ManifestVerifier.parseStableReleaseForwardCompat(
-                    String(manifestBytes, Charsets.UTF_8),
-                    abi = "arm64-v8a",
-                    allowLoopbackHttp = allowLoopbackHttp
+                val winner = verifiedList.maxWithOrNull(
+                    compareBy<ProbedManifestResult> { it.release.versionCode }
+                        .thenBy { if (it.host.equals(SELF_HOST_HOST, ignoreCase = true)) 1 else 0 }
                 )
-                val rel = parsed.getOrElse { err ->
+                if (winner == null) {
                     lastVerifiedRelease = null
+                    lastWinningFeedHost = null
+                    val summary = if (diagnostics.isNotEmpty()) {
+                        diagnostics.joinToString(" | ")
+                    } else {
+                        "所有更新镜像均不可达"
+                    }
+                    val prefix = if (sawSigReject.get()) "Ed25519 签名校验失败：" else "检查更新失败："
                     call.resolve(
                         JSObject()
                             .put("status", "error")
                             .put("currentVersion", effVer)
                             .put("currentVersionCode", effCode)
                             .put("flavor", BuildConfig.AURUNE_FLAVOR)
-                            .put("error", err.message ?: "清单解析失败")
+                            .put("error", "$prefix$summary")
                     )
                     return@execute
                 }
+
+                lastWinningFeedHost = winner.host
+                val rel = winner.release
 
                 if (rel.versionCode <= effCode) {
                     lastVerifiedRelease = null
@@ -357,7 +513,7 @@ class AuruneUpdaterPlugin : Plugin() {
                 rel.highlights.forEach { hlArr.put(it) }
 
                 val apkUrlsArr = JSArray()
-                rel.apkUrls.forEach { apkUrlsArr.put(it) }
+                orderDownloadUrls(rel.apkUrls).forEach { apkUrlsArr.put(it) }
 
                 val canDeltaPatch = BuildConfig.AURUNE_ALLOW_APK_INSTALL &&
                     rel.webPatch != null &&
@@ -373,12 +529,13 @@ class AuruneUpdaterPlugin : Plugin() {
                     .put("forceUpdate", rel.forceUpdate)
                     .put("highlights", hlArr)
                     .put("flavor", BuildConfig.AURUNE_FLAVOR)
+                    .put("releaseNotesUrl", rel.releaseNotesUrl)
                     .put("storeUrl", rel.storeUrl)
                     .put("updateMode", if (canDeltaPatch) "delta_patch" else "full")
 
                 if (BuildConfig.AURUNE_ALLOW_APK_INSTALL) {
                     res.put("apkFileName", rel.apkFileName)
-                        .put("apkUrl", rel.apkUrl)
+                        .put("apkUrl", orderDownloadUrls(rel.apkUrls).first())
                         .put("apkUrls", apkUrlsArr)
                         .put("apkSha256", rel.apkSha256)
                         .put("apkSize", rel.apkSize)
@@ -386,7 +543,7 @@ class AuruneUpdaterPlugin : Plugin() {
 
                 if (canDeltaPatch && rel.webPatch != null) {
                     val patchUrlsArr = JSArray()
-                    rel.webPatch.urls.forEach { patchUrlsArr.put(it) }
+                    orderDownloadUrls(rel.webPatch.urls).forEach { patchUrlsArr.put(it) }
                     res.put("patchFileName", rel.webPatch.fileName)
                         .put("patchSize", rel.webPatch.size)
                         .put("patchSha256", rel.webPatch.sha256)
@@ -469,9 +626,14 @@ class AuruneUpdaterPlugin : Plugin() {
 
         cancelRequested.set(false)
         ioExecutor.execute {
+            pruneOrphanStagingDirs()
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            if (!hasSufficientFreeSpace(updatesDir) || !hasSufficientFreeSpace(context.filesDir)) {
+                call.resolve(JSObject().put("ok", false).put("error", "手机存储剩余空间不足（至少需要 200 MB），请清理空间后重试"))
+                return@execute
+            }
             val zipFile = File(updatesDir, fileName)
-            val dlResult = streamDownloadWithSha256(urls, expectedSha256, zipFile)
+            val dlResult = streamDownloadWithSha256(orderDownloadUrls(urls), expectedSha256, zipFile, verifiedPatch.size)
             if (!dlResult.first) {
                 call.resolve(JSObject().put("ok", false).put("error", dlResult.second))
                 return@execute
@@ -733,8 +895,12 @@ class AuruneUpdaterPlugin : Plugin() {
         cancelRequested.set(false)
         ioExecutor.execute {
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
+            if (!hasSufficientFreeSpace(updatesDir)) {
+                call.resolve(JSObject().put("ok", false).put("error", "手机存储剩余空间不足（至少需要 200 MB），请清理空间后重试"))
+                return@execute
+            }
             val finalFile = File(updatesDir, fileName)
-            val result = streamDownloadWithSha256(urls, expectedSha256, finalFile)
+            val result = streamDownloadWithSha256(orderDownloadUrls(urls), expectedSha256, finalFile, verifiedRel.apkSize)
             if (result.first) {
                 lastVerifiedApkPath = finalFile.canonicalPath
                 lastVerifiedApkSha256 = expectedSha256
@@ -846,124 +1012,267 @@ class AuruneUpdaterPlugin : Plugin() {
     }
 
     /**
-     * Multi-mirror streaming downloader with live progress events and mandatory SHA-256 verification.
-     * Deletes `.part` immediately upon any SHA-256 mismatch (AGENTS.md Section 2.3).
+     * Multi-mirror streaming downloader with:
+     * - HTTP 206 Range resume across unstable mobile networks & mirror failovers
+     * - Per-hop safe redirect verification (`SafeNetworkGuard.executeWithSafeRedirects`)
+     * - HTML captive-portal / rate-limit rejection guard
+     * - Anti-ROM-kill WakeLock + WifiLock (always released in `finally`)
+     * - Live `connecting` / `downloading` / `verifying` progress events with `activeMirrorHost`
+     * - Mandatory full-file SHA-256 verification deleting `.part` immediately on mismatch (AGENTS.md 2.3)
      */
     private fun streamDownloadWithSha256(
         urls: List<String>,
         expectedSha256: String,
-        finalFile: File
+        finalFile: File,
+        expectedSize: Long = 0L
     ): Pair<Boolean, String> {
         val partFile = File(finalFile.parentFile, "${finalFile.name}.part")
-        var lastError = "所有下载镜像均不可达"
+        val diagnostics = mutableListOf<String>()
 
-        for (url in urls) {
-            if (cancelRequested.get()) {
+        // Fast-path: if final file already cached and matches SHA-256, skip network immediately
+        if (finalFile.isFile && runCatching { sha256File(finalFile) == expectedSha256 }.getOrDefault(false)) {
+            return Pair(true, "")
+        }
+
+        // Pre-check any existing `.part` that already reached expectedSize
+        if (partFile.isFile && expectedSize > 0L && partFile.length() >= expectedSize) {
+            if (partFile.length() == expectedSize && runCatching { sha256File(partFile) == expectedSha256 }.getOrDefault(false)) {
+                if (finalFile.exists()) finalFile.delete()
+                if (partFile.renameTo(finalFile)) return Pair(true, "")
+            } else {
                 partFile.delete()
-                return Pair(false, "已取消下载")
             }
-            if (partFile.exists()) partFile.delete()
-            val mirrorHost = runCatching { URI(url).host ?: "" }.getOrDefault("")
-            try {
-                val req = Request.Builder().url(url).get().build()
-                val httpCall = httpClient.newCall(req)
-                activeHttpCall = httpCall
-                httpCall.execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        partFile.delete()
-                        lastError = "下载失败 HTTP ${resp.code}"
-                        return@use
-                    }
-                    val body = resp.body ?: run {
-                        partFile.delete()
-                        lastError = "响应体为空"
-                        return@use
-                    }
-                    val totalBytes = body.contentLength().coerceAtLeast(0L)
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    val startedAtMs = System.currentTimeMillis()
-                    var received = 0L
-                    var lastEmitMs = 0L
+        }
 
-                    body.byteStream().use { input ->
-                        FileOutputStream(partFile).use { output ->
-                            val buf = ByteArray(64 * 1024)
-                            while (true) {
-                                if (cancelRequested.get()) {
-                                    throw InterruptedException("用户取消下载")
-                                }
-                                val n = input.read(buf)
-                                if (n <= 0) break
-                                received += n
-                                if (received > MAX_DOWNLOAD_BYTES) {
-                                    throw java.io.IOException("更新包体积超出安全上限 (300 MB)")
-                                }
-                                digest.update(buf, 0, n)
-                                output.write(buf, 0, n)
+        // Guard against Flyme / MIUI / ColorOS / HarmonyOS aggressive screen-off socket freezes
+        val wakeLock = runCatching {
+            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Aurune:UpdaterDownload")?.apply {
+                setReferenceCounted(false)
+                acquire(10L * 60L * 1000L)
+            }
+        }.getOrNull()
+        val wifiLock = runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            wm?.createWifiLock(lockMode, "Aurune:UpdaterWifi")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }.getOrNull()
 
-                                val nowMs = System.currentTimeMillis()
-                                if (nowMs - lastEmitMs >= 160L || (totalBytes > 0 && received >= totalBytes)) {
-                                    lastEmitMs = nowMs
-                                    val elapsedSec = ((nowMs - startedAtMs).coerceAtLeast(1L)) / 1000.0
-                                    val bps = (received / elapsedSec).toLong()
-                                    val percent = if (totalBytes > 0) ((received * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
-                                    val etaSec = if (totalBytes > 0 && bps > 0) ((totalBytes - received) / bps).toInt() else -1
-                                    notifyListeners(
-                                        "downloadProgress",
-                                        JSObject()
-                                            .put("phase", "downloading")
-                                            .put("receivedBytes", received)
-                                            .put("totalBytes", totalBytes)
-                                            .put("percent", percent)
-                                            .put("bytesPerSec", bps)
-                                            .put("etaSeconds", etaSec)
-                                            .put("activeMirrorHost", mirrorHost)
-                                    )
-                                }
-                            }
-                            output.flush()
-                        }
-                    }
-
-                    notifyListeners(
-                        "downloadProgress",
-                        JSObject()
-                            .put("phase", "verifying")
-                            .put("receivedBytes", received)
-                            .put("totalBytes", if (totalBytes > 0) totalBytes else received)
-                            .put("percent", 100)
-                            .put("bytesPerSec", 0)
-                            .put("etaSeconds", 0)
-                            .put("activeMirrorHost", mirrorHost)
-                    )
-
-                    val actualSha256 = digest.digest().joinToString("") { "%02x".format(it) }
-                    if (actualSha256 != expectedSha256) {
-                        // AGENTS.md Section 2.3: Delete .part immediately on SHA-256 mismatch
-                        partFile.delete()
-                        lastError = "更新包流式 SHA-256 校验失败，已立即销毁临时文件"
-                        return@use
-                    }
-
-                    if (finalFile.exists()) finalFile.delete()
-                    if (!partFile.renameTo(finalFile)) {
-                        partFile.delete()
-                        lastError = "无法写入最终更新缓存文件"
-                        return@use
-                    }
-                    return Pair(true, "")
-                }
-            } catch (e: Throwable) {
-                partFile.delete()
+        try {
+            for (url in urls) {
                 if (cancelRequested.get()) {
                     return Pair(false, "已取消下载")
                 }
-                lastError = "下载异常: ${e.message}"
-            } finally {
-                activeHttpCall = null
+                val mirrorHost = runCatching { URI(url).host ?: "" }.getOrDefault("")
+                var existingBytes = 0L
+                if (partFile.isFile) {
+                    val len = partFile.length()
+                    if (len > 0L && (expectedSize <= 0L || len < expectedSize)) {
+                        existingBytes = len
+                    } else if (expectedSize > 0L && len >= expectedSize) {
+                        partFile.delete()
+                        existingBytes = 0L
+                    }
+                }
+
+                // Immediately notify UI which mirror node is being contacted (eliminates silent 0% blind wait!)
+                notifyListeners(
+                    "downloadProgress",
+                    JSObject()
+                        .put("phase", "connecting")
+                        .put("receivedBytes", existingBytes)
+                        .put("totalBytes", expectedSize.coerceAtLeast(0L))
+                        .put("percent", if (expectedSize > 0L) ((existingBytes * 100L) / expectedSize).toInt().coerceIn(0, 99) else 0)
+                        .put("bytesPerSec", 0)
+                        .put("etaSeconds", -1)
+                        .put("activeMirrorHost", mirrorHost)
+                )
+
+                try {
+                    val contentRangeRe = Regex("^bytes\\s+(\\d+)-(\\d+)/(\\d+|\\*)$", RegexOption.IGNORE_CASE)
+                    var attempt = 0
+                    while (attempt < 2) {
+                        if (cancelRequested.get()) {
+                            return Pair(false, "已取消下载")
+                        }
+                        attempt++
+                        val reqBuilder = Request.Builder()
+                            .url(url)
+                            .header("User-Agent", "Aurune-Android/${BuildConfig.VERSION_NAME}")
+                            .get()
+                        if (existingBytes > 0L) {
+                            reqBuilder.header("Range", "bytes=$existingBytes-")
+                        }
+
+                        var retryFromZero = false
+                        SafeNetworkGuard.executeWithSafeRedirects(
+                            client = downloadHttpClient,
+                            initialRequest = reqBuilder.build(),
+                            allowHttpsToHttpDowngrade = false,
+                            onCallCreated = { activeHttpCall = it }
+                        ).use { resp ->
+                            if (resp.code == 416 && existingBytes > 0L && attempt == 1) {
+                                partFile.delete()
+                                existingBytes = 0L
+                                retryFromZero = true
+                                return@use
+                            }
+                            if (resp.code == 416) {
+                                partFile.delete()
+                                diagnostics.add("$mirrorHost: Range 416")
+                                return@use
+                            }
+                            if (!resp.isSuccessful && resp.code != 206) {
+                                diagnostics.add("$mirrorHost: HTTP ${resp.code}")
+                                return@use
+                            }
+                            val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
+                            if (contentType.contains("text/html")) {
+                                diagnostics.add("$mirrorHost: 返回异常 HTML 响应页")
+                                return@use
+                            }
+                            val body = resp.body ?: run {
+                                diagnostics.add("$mirrorHost: 响应体为空")
+                                return@use
+                            }
+
+                            val isPartial = resp.code == 206 && existingBytes > 0L
+                            if (isPartial) {
+                                val crHeader = resp.header("Content-Range")?.trim().orEmpty()
+                                if (crHeader.isNotEmpty()) {
+                                    val m = contentRangeRe.matchEntire(crHeader)
+                                    val rangeStart = m?.groupValues?.get(1)?.toLongOrNull() ?: -1L
+                                    val rangeTotal = m?.groupValues?.get(3)?.takeIf { it != "*" }?.toLongOrNull()
+                                    if (m == null ||
+                                        rangeStart != existingBytes ||
+                                        (expectedSize > 0L && rangeTotal != null && rangeTotal != expectedSize)
+                                    ) {
+                                        diagnostics.add("$mirrorHost: Content-Range 偏移不匹配 ($crHeader)")
+                                        return@use
+                                    }
+                                }
+                            }
+                            val startOffset = if (isPartial) existingBytes else 0L
+                            val bodyLen = body.contentLength().coerceAtLeast(0L)
+                            val totalBytes = when {
+                                expectedSize > 0L -> expectedSize
+                                isPartial && bodyLen > 0L -> startOffset + bodyLen
+                                else -> bodyLen
+                            }
+
+                            val startedAtMs = System.currentTimeMillis()
+                            var received = startOffset
+                            var sessionBytes = 0L
+                            var lastEmitMs = 0L
+
+                            body.byteStream().use { input ->
+                                FileOutputStream(partFile, isPartial).use { output ->
+                                    val buf = ByteArray(64 * 1024)
+                                    while (true) {
+                                        if (cancelRequested.get()) {
+                                            throw InterruptedException("用户取消下载")
+                                        }
+                                        val n = input.read(buf)
+                                        if (n <= 0) break
+                                        received += n
+                                        sessionBytes += n
+                                        if (received > MAX_DOWNLOAD_BYTES) {
+                                            throw java.io.IOException("更新包体积超出安全上限 (300 MB)")
+                                        }
+                                        output.write(buf, 0, n)
+
+                                        val nowMs = System.currentTimeMillis()
+                                        if (nowMs - lastEmitMs >= 160L || (totalBytes > 0L && received >= totalBytes)) {
+                                            lastEmitMs = nowMs
+                                            val elapsedSec = ((nowMs - startedAtMs).coerceAtLeast(1L)) / 1000.0
+                                            val bps = (sessionBytes / elapsedSec).toLong()
+                                            val percent = if (totalBytes > 0L) ((received * 100L) / totalBytes).toInt().coerceIn(0, 100) else 0
+                                            val etaSec = if (totalBytes > 0L && bps > 0L) ((totalBytes - received) / bps).toInt() else -1
+                                            notifyListeners(
+                                                "downloadProgress",
+                                                JSObject()
+                                                    .put("phase", "downloading")
+                                                    .put("receivedBytes", received)
+                                                    .put("totalBytes", totalBytes)
+                                                    .put("percent", percent)
+                                                    .put("bytesPerSec", bps)
+                                                    .put("etaSeconds", etaSec)
+                                                    .put("activeMirrorHost", mirrorHost)
+                                            )
+                                        }
+                                    }
+                                    output.flush()
+                                }
+                            }
+
+                            if (expectedSize > 0L && received != expectedSize) {
+                                if (received > expectedSize) partFile.delete()
+                                diagnostics.add("$mirrorHost: 体积不完整 ($received/$expectedSize B)")
+                                return@use
+                            }
+
+                            notifyListeners(
+                                "downloadProgress",
+                                JSObject()
+                                    .put("phase", "verifying")
+                                    .put("receivedBytes", received)
+                                    .put("totalBytes", if (totalBytes > 0L) totalBytes else received)
+                                    .put("percent", 100)
+                                    .put("bytesPerSec", 0)
+                                    .put("etaSeconds", 0)
+                                    .put("activeMirrorHost", mirrorHost)
+                            )
+
+                            val actualSha256 = sha256File(partFile)
+                            if (actualSha256 != expectedSha256) {
+                                // AGENTS.md Section 2.3: Delete .part immediately on SHA-256 mismatch
+                                partFile.delete()
+                                diagnostics.add("$mirrorHost: SHA-256 校验未通过（已销毁临时文件）")
+                                return@use
+                            }
+
+                            if (finalFile.exists()) finalFile.delete()
+                            if (!partFile.renameTo(finalFile)) {
+                                partFile.delete()
+                                diagnostics.add("$mirrorHost: 无法写入最终更新缓存文件")
+                                return@use
+                            }
+                            return Pair(true, "")
+                        }
+                        if (!retryFromZero) break
+                    }
+                } catch (e: Throwable) {
+                    if (cancelRequested.get()) {
+                        return Pair(false, "已取消下载")
+                    }
+                    // Preserve partial `.part` on transient network drop so next mirror resumes via HTTP 206 Range!
+                    if (expectedSize > 0L && partFile.isFile && partFile.length() >= expectedSize) {
+                        partFile.delete()
+                    }
+                    val reason = e.message?.take(90) ?: e.javaClass.simpleName
+                    diagnostics.add("$mirrorHost: $reason")
+                } finally {
+                    activeHttpCall = null
+                }
             }
+        } finally {
+            runCatching { if (wakeLock?.isHeld == true) wakeLock.release() }
+            runCatching { if (wifiLock?.isHeld == true) wifiLock.release() }
         }
-        return Pair(false, lastError)
+        val summary = if (diagnostics.isNotEmpty()) {
+            "所有下载节点均失败：${diagnostics.joinToString(" | ")}"
+        } else {
+            "所有下载镜像均不可达"
+        }
+        return Pair(false, summary)
     }
 
     private fun copyStaticDirFromBase(
@@ -1073,13 +1382,31 @@ class AuruneUpdaterPlugin : Plugin() {
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun fetchBytes(url: String): ByteArray {
-        val req = Request.Builder().url(url).get().build()
-        httpClient.newCall(req).execute().use { resp ->
+    private fun fetchBytes(
+        url: String,
+        activeCalls: CopyOnWriteArrayList<Call>? = null,
+        maxBytes: Int = MAX_MANIFEST_BYTES
+    ): ByteArray {
+        val req = Request.Builder()
+            .url(url)
+            .header("Cache-Control", "no-cache")
+            .header("User-Agent", "Aurune-Android/${BuildConfig.VERSION_NAME}")
+            .get()
+            .build()
+        SafeNetworkGuard.executeWithSafeRedirects(
+            client = probeHttpClient,
+            initialRequest = req,
+            allowHttpsToHttpDowngrade = false,
+            onCallCreated = { call -> activeCalls?.add(call) }
+        ).use { resp ->
             if (!resp.isSuccessful) error("HTTP ${resp.code}")
+            val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
+            if (contentType.contains("text/html")) {
+                error("返回异常 HTML 页面（非更新清单）")
+            }
             val stream = resp.body?.byteStream() ?: error("Empty response body")
-            return SafeNetworkGuard.readBoundedBytes(stream, MAX_MANIFEST_BYTES)
-                ?: error("Manifest response exceeds 2MB limit")
+            return SafeNetworkGuard.readBoundedBytes(stream, maxBytes)
+                ?: error("Manifest/signature response exceeds ${maxBytes}B limit")
         }
     }
 
@@ -1087,6 +1414,7 @@ class AuruneUpdaterPlugin : Plugin() {
         cancelRequested.set(true)
         runCatching { activeHttpCall?.cancel() }
         ioExecutor.shutdownNow()
+        probeExecutor.shutdownNow()
         super.handleOnDestroy()
     }
 }

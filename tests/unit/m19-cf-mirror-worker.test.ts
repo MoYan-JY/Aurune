@@ -77,7 +77,7 @@ describe('M19 — Cloudflare Release Mirror Worker Routing & Security Boundaries
 
     const resp = await mirrorWorker.fetch(new Request(`${ORIGIN}/latest/manifest-mac.json`));
     expect(resp.status).toBe(200);
-    expect(resp.headers.get('Cache-Control')).toBe('public, max-age=60, s-maxage=60');
+    expect(resp.headers.get('Cache-Control')).toBe('no-store');
     expect(resp.headers.get('X-Aurune-Mirror')).toBe('cloudflare-edge');
     expect(await resp.text()).toContain('"platform":"darwin"');
     expect(calls).toEqual([
@@ -155,5 +155,25 @@ describe('M19 — Cloudflare Release Mirror Worker Routing & Security Boundaries
       expect(resp.status, `expected 404 for ${bad}`).toBe(404);
     }
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('never caches 404/5xx upstream error responses as immutable (prevents 24h negative-cache poisoning)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('Aurune-Beta-v3.3.5-macOS-arm64.dmg')) {
+        return new Response('Not Found', { status: 404 });
+      }
+      return new Response('Service Unavailable', { status: 503 });
+    });
+
+    const resp404 = await mirrorWorker.fetch(
+      new Request(`${ORIGIN}/download/mac-v3.3.5-beta.0/Aurune-Beta-v3.3.5-macOS-arm64.dmg`)
+    );
+    expect(resp404.status).toBe(404);
+    expect(resp404.headers.get('Cache-Control')).toBe('no-store');
+
+    const resp503 = await mirrorWorker.fetch(new Request(`${ORIGIN}/latest/manifest-mac.json`));
+    expect(resp503.status).toBe(503);
+    expect(resp503.headers.get('Cache-Control')).toBe('no-store');
   });
 });

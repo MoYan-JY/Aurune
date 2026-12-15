@@ -156,6 +156,7 @@ export interface AuruneUpdaterPlugin {
     patchUrls?: string[];
     patchFileCount?: number;
     nativeMinVersionCode?: number;
+    releaseNotesUrl?: string;
     storeUrl?: string;
     error?: string;
   }>;
@@ -190,7 +191,7 @@ export interface AuruneUpdaterPlugin {
   addListener?(
     eventName: 'downloadProgress',
     cb: (data: {
-      phase?: 'downloading' | 'verifying';
+      phase?: 'connecting' | 'downloading' | 'verifying';
       receivedBytes?: number;
       totalBytes?: number;
       percent?: number;

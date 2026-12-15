@@ -1416,6 +1416,99 @@ export class LibraryDatabase {
   }
 
   /**
+   * Surgically removes retired built-in test tracks (灯塔来信 / 薄暮航线 / 山涧回声) from upgraded
+   * databases WITHOUT creating sync tombstones and WITHOUT ever touching existing user-owned files on disk.
+   */
+  public purgeLegacyBuiltinDemoTracks(builtinMediaDir?: string): number {
+    const retiredBaseNames = new Set(['灯塔来信.wav', '薄暮航线.wav', '山涧回声.wav']);
+    const normBuiltin = builtinMediaDir
+      ? path.resolve(builtinMediaDir).replace(/\\/g, '/').toLowerCase().replace(/\/+$/, '')
+      : '';
+    const rows = this.db
+      .prepare(
+        `SELECT track_id, file_path, artist, album
+         FROM tracks
+         WHERE source = 'local' AND file_path IS NOT NULL`
+      )
+      .all() as unknown as Array<{
+      track_id: string;
+      file_path: string | null;
+      artist: string;
+      album: string;
+    }>;
+
+    const toPurge: string[] = [];
+    for (const row of rows) {
+      const fp = String(row.file_path || '').trim();
+      if (!fp) continue;
+      const base = path.basename(fp);
+      if (!retiredBaseNames.has(base)) continue;
+      // Never delete any audio file that genuinely exists on the user's disk!
+      if (fs.existsSync(fp)) continue;
+      const normFp = fp.replace(/\\/g, '/').toLowerCase();
+      const isBuiltinPath =
+        (Boolean(normBuiltin) && normFp.startsWith(`${normBuiltin}/`)) ||
+        normFp.endsWith(`/assets/media/${base.toLowerCase()}`);
+      const isBuiltinMeta =
+        row.artist === 'Aurune 原创器乐' &&
+        (row.album === '港湾来信 · 演示专辑' || row.album === 'Aurune Spatial');
+      if (isBuiltinPath || isBuiltinMeta) {
+        toPurge.push(row.track_id);
+      }
+    }
+
+    if (toPurge.length === 0) return 0;
+
+    let queueRemoved = 0;
+    const delQueue = this.db.prepare('DELETE FROM queue_items WHERE track_id = ?');
+    const delTrack = this.db.prepare('DELETE FROM tracks WHERE track_id = ?');
+    const delKv = this.db.prepare('DELETE FROM app_kv WHERE key = ?');
+    this.db.exec('BEGIN');
+    try {
+      for (const tid of toPurge) {
+        const qRes = delQueue.run(tid);
+        queueRemoved += Number(qRes.changes ?? 0);
+        delTrack.run(tid);
+        delKv.run(`lyric_cache:${tid}`);
+        delKv.run(`verbatim_lyrics_v2:${tid}`);
+        delKv.run(`syllable_sync_v3:${tid}`);
+      }
+      if (queueRemoved > 0) {
+        this.renumberQueue();
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+
+    if (queueRemoved > 0) {
+      this.bumpQueueEpoch();
+    }
+
+    const purgedSet = new Set(toPurge);
+    const settings = this.getSettings();
+    const nextQueue = this.getQueueSnapshot().items;
+    const curTrackPurged = Boolean(settings.playback.currentTrackId && purgedSet.has(settings.playback.currentTrackId));
+    const curQueueOrphaned = Boolean(
+      settings.playback.currentQueueItemId &&
+        !nextQueue.some((item) => item.queueItemId === settings.playback.currentQueueItemId)
+    );
+    if (curTrackPurged || curQueueOrphaned) {
+      this.updateSettings({
+        playback: {
+          ...settings.playback,
+          currentTrackId: nextQueue[0]?.trackId ?? null,
+          currentQueueItemId: nextQueue[0]?.queueItemId ?? null,
+          positionSec: 0,
+        },
+      });
+    }
+
+    return toPurge.length;
+  }
+
+  /**
    * Garbage-collects stale unreferenced ephemeral online cache tracks (`in_library = 0`)
    * beyond `maxKeep` newest entries so daily recommendations & online search never bloat SQLite over months.
    * Strictly spares favorites, playlist members, active queue items, play history, song notes, and `keepTrackIds`.

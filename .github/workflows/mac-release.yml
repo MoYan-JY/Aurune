@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Immutable macOS Release tag (e.g. mac-v3.3.4-beta.0; leave blank to derive from package.json)'
+        description: 'Immutable macOS Release tag (e.g. mac-v3.3.6-beta.0; leave blank to derive from package.json)'
         required: false
-        default: 'mac-v3.3.4-beta.0'
+        default: 'mac-v3.3.6-beta.0'
       arch:
         description: 'Target architecture (both | arm64 | x64)'
         required: true
@@ -75,21 +75,31 @@ jobs:
         env:
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
           APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
+          set -euo pipefail
+          HAS_NOTARIZE=0
           if [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
             P8_PATH="$RUNNER_TEMP/aurune-notary-authkey.p8"
             if echo "$APPLE_API_KEY" | grep -q "BEGIN PRIVATE KEY"; then
               printf '%s\n' "$APPLE_API_KEY" > "$P8_PATH"
             else
-              printf '%s' "$APPLE_API_KEY" | base64 --decode > "$P8_PATH"
+              node -e "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], Buffer.from(String(process.env.APPLE_API_KEY||'').replace(/\s+/g,''), 'base64'));" "$P8_PATH"
             fi
             chmod 600 "$P8_PATH"
             echo "AURUNE_APPLE_API_KEY_PATH=$P8_PATH" >> "$GITHUB_ENV"
+            HAS_NOTARIZE=1
             echo "[notary] Staged ephemeral App Store Connect API Key (.p8) inside RUNNER_TEMP."
+          elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+            HAS_NOTARIZE=1
+            echo "[notary] Apple ID + App-Specific Password notarization credentials detected."
           fi
+          echo "AURUNE_HAS_NOTARIZE=$HAS_NOTARIZE" >> "$GITHUB_ENV"
 
           if [ -z "${CSC_LINK:-}" ] || [ -z "${CSC_KEY_PASSWORD:-}" ]; then
             echo "[signing] No Apple Developer certificate configured; building hardened Ad-hoc community release."
@@ -104,10 +114,12 @@ jobs:
           security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
           security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
           CERT_FILE="$RUNNER_TEMP/aurune-cert.p12"
-          echo "$CSC_LINK" | base64 --decode > "$CERT_FILE"
+          node -e "const fs=require('node:fs'); fs.writeFileSync(process.argv[1], Buffer.from(String(process.env.CSC_LINK||'').replace(/\s+/g,''), 'base64'));" "$CERT_FILE"
+          chmod 600 "$CERT_FILE"
           security import "$CERT_FILE" -P "$CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASS" "$KEYCHAIN_PATH" >/dev/null 2>&1 || true
-          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH" login.keychain-db
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
           rm -f "$CERT_FILE"
 
       - name: G3 — Package hardened macOS builds (6 Fuses + Inside-out Signing + App/DMG Notarization + AppPatch)
@@ -153,6 +165,23 @@ jobs:
             lipo -info "$APP_PATH/Contents/MacOS/Aurune" | grep -q "$EXPECTED_SLICE"
             lipo -info "$APP_PATH/Contents/Frameworks/Electron Framework.framework/Electron Framework" | grep -q "$EXPECTED_SLICE"
             lipo -info "$APP_PATH/Contents/Frameworks/Aurune Helper.app/Contents/MacOS/Aurune Helper" | grep -q "$EXPECTED_SLICE"
+            local HELPER_COUNT=0
+            for HELPER_APP in "$APP_PATH/Contents/Frameworks/Aurune Helper"*.app; do
+              [ -d "$HELPER_APP" ] || continue
+              local HELPER_NAME
+              HELPER_NAME="$(basename "$HELPER_APP" .app)"
+              local HELPER_BIN="$HELPER_APP/Contents/MacOS/$HELPER_NAME"
+              if [ ! -f "$HELPER_BIN" ]; then
+                echo "[gate-G4] FAILED: missing helper executable $HELPER_BIN"
+                exit 1
+              fi
+              lipo -info "$HELPER_BIN" | grep -q "$EXPECTED_SLICE"
+              HELPER_COUNT=$((HELPER_COUNT + 1))
+            done
+            if [ "$HELPER_COUNT" -lt 4 ]; then
+              echo "[gate-G4] FAILED: expected >=4 Electron Helper apps, found $HELPER_COUNT"
+              exit 1
+            fi
 
             echo "[gate-G5] Verifying strict codesign & minimal entitlements for ${APP_PATH}..."
             codesign --verify --deep --strict --verbose=2 "$APP_PATH"
@@ -169,8 +198,17 @@ jobs:
               exit 1
             fi
             if [ "${AURUNE_HAS_APPLE_CERT:-0}" = "1" ]; then
-              echo "[gate-G5] Running Gatekeeper spctl assessment..."
-              spctl -a -vv -t exec "$APP_PATH"
+              codesign -dvv "$APP_PATH" 2>&1 | grep -q "Authority=Developer ID Application:" || {
+                echo "[gate-G5] FAILED: Developer ID Application signature authority missing!"
+                exit 1
+              }
+              if [ "${AURUNE_HAS_NOTARIZE:-0}" = "1" ]; then
+                echo "[gate-G5] Running strict Gatekeeper spctl assessment (signed + notarized)..."
+                spctl -a -vv -t exec "$APP_PATH"
+              else
+                echo "[gate-G5] Developer ID signed without notarization credentials; running informative spctl check..."
+                spctl -a -vv -t exec "$APP_PATH" || true
+              fi
             fi
           }
 
@@ -187,6 +225,17 @@ jobs:
         run: |
           set -euo pipefail
           ARCH_VAL="${{ github.event.inputs.arch || 'both' }}"
+          ACTIVE_MNT_DIR=""
+          ACTIVE_UNZIP_DIR=""
+          cleanup_g6() {
+            if [ -n "${ACTIVE_MNT_DIR:-}" ]; then
+              hdiutil detach "$ACTIVE_MNT_DIR" -force >/dev/null 2>&1 || true
+            fi
+            if [ -n "${ACTIVE_UNZIP_DIR:-}" ]; then
+              rm -rf "$ACTIVE_UNZIP_DIR" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup_g6 EXIT
           verify_deliverables() {
             local ARCH_KEY="$1"
             local DMG_FILE
@@ -198,33 +247,34 @@ jobs:
               exit 1
             fi
 
-            # Verify .dmg mount structure (top-level Aurune.app + first-open guide)
-            local MNT_DIR="$RUNNER_TEMP/aurune-dmg-mnt-$ARCH_KEY"
-            mkdir -p "$MNT_DIR"
-            hdiutil attach "$DMG_FILE" -nobrowse -readonly -mountpoint "$MNT_DIR"
-            if [ ! -x "$MNT_DIR/Aurune.app/Contents/MacOS/Aurune" ] || [ ! -f "$MNT_DIR/首次打开说明.txt" ]; then
-              ls -la "$MNT_DIR"
-              hdiutil detach "$MNT_DIR" -force || true
+            # Verify .dmg mount structure (top-level Aurune.app + first-open guide) with guaranteed EXIT trap detach
+            ACTIVE_MNT_DIR="$RUNNER_TEMP/aurune-dmg-mnt-$ARCH_KEY"
+            ACTIVE_UNZIP_DIR="$RUNNER_TEMP/aurune-zip-check-$ARCH_KEY"
+            mkdir -p "$ACTIVE_MNT_DIR"
+            hdiutil attach "$DMG_FILE" -nobrowse -readonly -mountpoint "$ACTIVE_MNT_DIR"
+            if [ ! -x "$ACTIVE_MNT_DIR/Aurune.app/Contents/MacOS/Aurune" ] || [ ! -f "$ACTIVE_MNT_DIR/首次打开说明.txt" ]; then
+              ls -la "$ACTIVE_MNT_DIR"
               echo "[gate-G6] FAILED: mounted DMG missing top-level Aurune.app or 首次打开说明.txt!"
               exit 1
             fi
-            hdiutil detach "$MNT_DIR" -force
+            hdiutil detach "$ACTIVE_MNT_DIR" -force
+            ACTIVE_MNT_DIR=""
 
             # Verify .zip extract structure (top-level MUST be Aurune.app, NEVER nested mac-arm64/!)
-            local UNZIP_DIR="$RUNNER_TEMP/aurune-zip-check-$ARCH_KEY"
-            rm -rf "$UNZIP_DIR"
-            mkdir -p "$UNZIP_DIR"
-            ditto -x -k "$ZIP_FILE" "$UNZIP_DIR"
-            if [ ! -x "$UNZIP_DIR/Aurune.app/Contents/MacOS/Aurune" ]; then
-              ls -la "$UNZIP_DIR"
+            rm -rf "$ACTIVE_UNZIP_DIR"
+            mkdir -p "$ACTIVE_UNZIP_DIR"
+            ditto -x -k "$ZIP_FILE" "$ACTIVE_UNZIP_DIR"
+            if [ ! -x "$ACTIVE_UNZIP_DIR/Aurune.app/Contents/MacOS/Aurune" ]; then
+              ls -la "$ACTIVE_UNZIP_DIR"
               echo "[gate-G6] FAILED: extracted ZIP missing top-level Aurune.app/Contents/MacOS/Aurune!"
               exit 1
             fi
-            if [ -d "$UNZIP_DIR/mac-$ARCH_KEY" ] || [ -d "$UNZIP_DIR/mac" ]; then
+            if [ -d "$ACTIVE_UNZIP_DIR/mac-$ARCH_KEY" ] || [ -d "$ACTIVE_UNZIP_DIR/mac" ]; then
               echo "[gate-G6] FAILED: ZIP contains illegal nested mac-* directory!"
               exit 1
             fi
-            rm -rf "$UNZIP_DIR"
+            rm -rf "$ACTIVE_UNZIP_DIR"
+            ACTIVE_UNZIP_DIR=""
             echo "[gate-G6] PASSED: ${ARCH_KEY} .dmg mount & .zip extraction verified cleanly."
           }
 
@@ -251,6 +301,14 @@ jobs:
           APP_PID=$!
           sleep 8
           kill -TERM "$APP_PID" 2>/dev/null || true
+          for _ in $(seq 1 20); do
+            if ! kill -0 "$APP_PID" 2>/dev/null; then break; fi
+            sleep 0.5
+          done
+          if kill -0 "$APP_PID" 2>/dev/null; then
+            echo "[gate-G7] App did not exit after 10s SIGTERM; sending SIGKILL..."
+            kill -KILL "$APP_PID" 2>/dev/null || true
+          fi
           wait "$APP_PID" 2>/dev/null || true
 
           if [ -f "$SMOKE_DIR/main-uncaught.log" ]; then
@@ -286,11 +344,13 @@ jobs:
               process.exit(1);
             }
             const diag = JSON.parse(fs.readFileSync(diagPath, 'utf8'));
-            if (diag.platform !== 'darwin' || diag.koffiLoaded !== false) {
-              console.error('[gate-G7] Invalid runtime-diagnostics.json:', diag);
+            const pkgVer = process.env.AURUNE_MAC_VER || JSON.parse(fs.readFileSync('package.json', 'utf8')).version || '';
+            const shortVer = pkgVer.split('-')[0];
+            if (diag.platform !== 'darwin' || diag.koffiLoaded !== false || !String(diag.appVersion || '').includes(shortVer)) {
+              console.error('[gate-G7] Invalid runtime-diagnostics.json:', diag, 'expected shortVer:', shortVer);
               process.exit(1);
             }
-            console.log('[gate-G7] PASSED: PRAGMA quick_check === ok · platform=darwin · koffiLoaded=false');
+            console.log('[gate-G7] PASSED: PRAGMA quick_check === ok · platform=darwin · koffiLoaded=false · appVersion=' + diag.appVersion);
           " "$SMOKE_DIR/meloharbor.db" "$SMOKE_DIR/runtime-diagnostics.json"
 
       - name: G8 — Generate unsigned manifest-mac.json (offline Ed25519 key stays strictly local!)

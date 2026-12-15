@@ -585,13 +585,16 @@
     -webkit-backdrop-filter: none !important;
   }
 
-  /* Keep Home 4-tab bar + "查看全部 (N) ›" strictly single-line & unclipped on 390px screens */
+  /* Keep Home tab bar + "查看全部 (N) ›" strictly compact single-line & unclipped on 390px screens */
   .mh-home-tab-bar {
     display: flex !important;
     flex-wrap: nowrap !important;
     align-items: center !important;
     justify-content: space-between !important;
     gap: 6px !important;
+    height: auto !important;
+    min-height: 0 !important;
+    padding-bottom: 6px !important;
     overflow-x: auto !important;
     scrollbar-width: none;
   }
@@ -600,12 +603,14 @@
     display: flex !important;
     flex-wrap: nowrap !important;
     align-items: center !important;
-    gap: 8px !important;
+    height: auto !important;
+    gap: 12px !important;
     flex-shrink: 0 !important;
   }
 
   .mh-home-tab-bar button,
   [data-testid^="home-gallery-tab-"] {
+    height: auto !important;
     white-space: nowrap !important;
     flex-shrink: 0 !important;
     font-size: 11px !important;

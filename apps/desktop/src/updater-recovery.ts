@@ -215,7 +215,7 @@ function quickCheckSqliteSafe(dbPath: string): { ok: boolean; status: string } {
 function resolveDefaultExePath(targetDir: string): string {
   if (!targetDir) return '';
   if (targetDir.toLowerCase().endsWith('.app')) {
-    return path.join(targetDir, 'Contents', 'MacOS', 'Aurune');
+    return path.posix.join(targetDir.replace(/\\/g, '/'), 'Contents', 'MacOS', 'Aurune');
   }
   return path.join(targetDir, 'Aurune.exe');
 }
@@ -240,6 +240,16 @@ export function hasRunningProcessesForTarget(
     try {
       const normPrefix = normalizeNativePath(targetDir).replace(/\/+$/, '');
       const rawPrefix = targetDir.replace(/\/+$/, '');
+      const matchesPrefix = (cmdArgs: string, prefix: string): boolean => {
+        if (!prefix) return false;
+        const trimmed = cmdArgs.trimStart();
+        // Match only processes whose executable runs FROM inside targetDir (parity with Windows ExecutablePath.StartsWith)
+        return (
+          trimmed.startsWith(`${prefix}/`) ||
+          trimmed === prefix ||
+          trimmed.startsWith(`${prefix} `)
+        );
+      };
       const res = spawnSync('ps', ['-eo', 'pid=,args='], {
         encoding: 'utf8',
         timeout: 5000,
@@ -251,7 +261,7 @@ export function hasRunningProcessesForTarget(
         const pid = Number(m[1]);
         if (!Number.isInteger(pid) || pid <= 0 || excluded.has(pid)) continue;
         const cmdArgs = m[2] || '';
-        if (cmdArgs.includes(normPrefix) || (rawPrefix && cmdArgs.includes(rawPrefix))) {
+        if (matchesPrefix(cmdArgs, normPrefix) || matchesPrefix(cmdArgs, rawPrefix)) {
           return true;
         }
       }
@@ -333,9 +343,19 @@ function readTxMeta(txDir: string): UpdateTransactionMeta | null {
 function writeTxMetaAtomic(txDir: string, meta: UpdateTransactionMeta): void {
   const metaPath = path.join(txDir, 'tx-meta.json');
   const tmpPath = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(meta, null, 2) + '\n', 'utf8');
+  fs.writeFileSync(tmpPath, JSON.stringify(meta, null, 2) + '\n', {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
   try {
     renameSyncWithWindowsRetry(tmpPath, metaPath);
+    if (process.platform !== 'win32') {
+      try {
+        fs.chmodSync(metaPath, 0o600);
+      } catch {
+        // non-fatal
+      }
+    }
   } finally {
     if (fs.existsSync(tmpPath)) {
       fs.rmSync(tmpPath, { force: true });
@@ -461,7 +481,40 @@ function resolveContainedTarget(targetDir: string, relPosix: string): string | n
   return resolvedDest;
 }
 
+/**
+ * Checks whether any existing path component under `rootDir` along `relPosix` (including the final entry)
+ * is a symbolic link, preventing symlink-traversal overwrites or deletions during recovery.
+ */
+function hasSymlinkInRelativePath(rootDir: string, relPosix: string): boolean {
+  let cursor = path.resolve(rootDir);
+  try {
+    if (fs.existsSync(cursor) && fs.lstatSync(cursor).isSymbolicLink()) {
+      return true;
+    }
+  } catch {
+    return true;
+  }
+  for (const seg of relPosix.split('/')) {
+    if (!seg) continue;
+    cursor = path.join(cursor, seg);
+    try {
+      const lst = fs.lstatSync(cursor);
+      if (lst.isSymbolicLink()) return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        break;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 function atomicCopyFileSync(srcPath: string, destPath: string): void {
+  const srcLstat = fs.lstatSync(srcPath);
+  if (srcLstat.isSymbolicLink() || !srcLstat.isFile()) {
+    throw new Error('Refusing to restore non-regular or symlink backup file');
+  }
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
   const stagePath = `${destPath}.recover-${crypto.randomUUID()}.tmp`;
   try {
@@ -546,7 +599,7 @@ export function executeTransactionRecovery(
 
   for (const entry of [...uniqueOrder].reverse()) {
     const destPath = resolveContainedTarget(targetDir, entry.path);
-    if (!destPath) {
+    if (!destPath || hasSymlinkInRelativePath(targetDir, entry.path)) {
       failedPaths.push(entry.path);
       continue;
     }
@@ -566,7 +619,7 @@ export function executeTransactionRecovery(
         }
       } else {
         const bakPath = resolveContainedTarget(backupDir, entry.path);
-        if (!bakPath || !fs.existsSync(bakPath)) {
+        if (!bakPath || hasSymlinkInRelativePath(backupDir, entry.path) || !fs.existsSync(bakPath)) {
           failedPaths.push(entry.path);
           continue;
         }

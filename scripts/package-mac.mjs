@@ -296,6 +296,7 @@ export function buildMacElectronBuilderConfig(params) {
       icon: iconIcns,
       hardenedRuntime: true,
       gatekeeperAssess: false,
+      ...(hasAppleDeveloperCert ? {} : { identity: null }),
       entitlements: entitlementsPath,
       entitlementsInherit: entitlementsPath,
       notarize: Boolean(hasAppleDeveloperCert && hasNotarizeEnv),
@@ -526,6 +527,39 @@ export function resolveNotaryAuthArgs(env = process.env) {
 }
 
 /**
+ * Detects whether a regular file begins with a valid Mach-O or Universal Fat binary magic header
+ * so extensionless nested executables (e.g. Squirrel `ShipIt`) are signed inside-out before their framework.
+ */
+export function isMachOBinaryFile(filePath) {
+  let fd = -1;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const header = Buffer.alloc(4);
+    const n = fs.readSync(fd, header, 0, 4, 0);
+    if (n < 4) return false;
+    const magic = header.readUInt32BE(0);
+    return (
+      magic === 0xfeedface || // MH_MAGIC (32-bit BE)
+      magic === 0xcefaedfe || // MH_CIGAM (32-bit LE)
+      magic === 0xfeedfacf || // MH_MAGIC_64 (64-bit BE)
+      magic === 0xcffaedfe || // MH_CIGAM_64 (64-bit LE)
+      magic === 0xcafebabe || // FAT_MAGIC
+      magic === 0xbebafeca // FAT_CIGAM
+    );
+  } catch {
+    return false;
+  } finally {
+    if (fd >= 0) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
  * Collects nested signable components inside a `.app` bundle sorted strictly inside-out
  * (deepest paths first; files before `.framework` before helper `.app`).
  */
@@ -559,7 +593,8 @@ export function collectInsideOutSignTargets(appBundlePath) {
           lower.endsWith('.dylib') ||
           lower.endsWith('.so') ||
           lower.endsWith('.node') ||
-          /\/Helpers\/[^/]+$/i.test(relPosix)
+          /\/Helpers\/[^/]+$/i.test(relPosix) ||
+          (/\/Resources\/[^/]+$/i.test(relPosix) && isMachOBinaryFile(full))
         ) {
           targets.push({ targetPath: full, kind: 'binary' });
         }
@@ -764,6 +799,32 @@ async function applyAndVerifyElectron45Fuses(appBundlePath) {
   }
 }
 
+/**
+ * Builds a sanitized child env for Phase 1/2 `electron-builder` invocations so `app-builder-lib`
+ * NEVER creates a duplicate temp keychain or signs/notarizes BEFORE our 6 Electron 45 Fuses are flipped.
+ */
+export function buildUnsignedElectronBuilderEnv(baseEnv = process.env) {
+  const clean = { ...baseEnv };
+  for (const key of [
+    'CSC_LINK',
+    'CSC_KEY_PASSWORD',
+    'CSC_NAME',
+    'CSC_INSTALLER_LINK',
+    'CSC_INSTALLER_KEY_PASSWORD',
+    'CSC_KEYCHAIN',
+    'APPLE_ID',
+    'APPLE_APP_SPECIFIC_PASSWORD',
+    'APPLE_TEAM_ID',
+    'APPLE_API_KEY',
+    'APPLE_API_KEY_ID',
+    'APPLE_API_ISSUER',
+  ]) {
+    delete clean[key];
+  }
+  clean.CSC_IDENTITY_AUTO_DISCOVERY = 'false';
+  return clean;
+}
+
 async function main() {
   if (process.platform !== 'darwin') {
     throw new Error('scripts/package-mac.mjs must be executed on macOS (e.g. GitHub Actions macos-14 runner).');
@@ -784,7 +845,7 @@ async function main() {
   }
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const appVersion = versionOverride || rootPkg.version || '3.3.4-beta.0';
+  const appVersion = versionOverride || rootPkg.version || '3.3.6-beta.0';
   const shortVer = appVersion.split('-')[0];
   const displayVersion = appVersion.includes('beta') ? `Beta v${shortVer}` : `v${shortVer}`;
   const artifactVersionTag = appVersion.includes('beta') ? `Beta-v${shortVer}` : `v${shortVer}`;
@@ -841,12 +902,9 @@ async function main() {
   const hasAppleDeveloperCert = Boolean(process.env.CSC_LINK && process.env.CSC_KEY_PASSWORD);
   const notaryAuthArgs = resolveNotaryAuthArgs(process.env);
   const keychainPath = process.env.AURUNE_KEYCHAIN_PATH || '';
-  // Phase 1 & Phase 2 keep electron-builder signing disabled because we run 6 Electron 45 Fuses,
+  // Phase 1 & Phase 2 strip CSC_LINK & notary env vars because we run 6 Electron 45 Fuses,
   // @electron/osx-sign inside-out signing, and App+DMG notarization explicitly in deterministic order!
-  const unsignedBuilderEnv = {
-    ...process.env,
-    CSC_IDENTITY_AUTO_DISCOVERY: 'false',
-  };
+  const unsignedBuilderEnv = buildUnsignedElectronBuilderEnv(process.env);
 
   let developerIdIdentity = null;
   if (hasAppleDeveloperCert) {
@@ -857,6 +915,10 @@ async function main() {
     if (match) {
       developerIdIdentity = match[0].replace(/^"|"$/g, '');
       console.log(`[pack-mac] Found Apple Developer ID identity: ${developerIdIdentity}`);
+    } else {
+      throw new Error(
+        `CSC_LINK & CSC_KEY_PASSWORD are set, but no valid "Developer ID Application" identity was found in keychain${keychainPath ? ` (${keychainPath})` : ''}. Refusing silent Ad-hoc downgrade! Output: ${(idRes.stdout || idRes.stderr || '').trim()}`
+      );
     }
   }
 

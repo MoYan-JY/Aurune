@@ -2,6 +2,9 @@
 
 package com.meloharbor.aurune.network
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
@@ -38,6 +41,105 @@ object SafeNetworkGuard {
                 }
             }
             return addrs
+        }
+    }
+
+    /**
+     * Checks whether the device currently has an active VPN / TUN network transport
+     * (e.g. Clash / Mihomo / sing-box / v2rayNG TUN mode).
+     */
+    fun isVpnTransportActive(context: Context?): Boolean {
+        if (context == null) return false
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return@runCatching false
+            val active = cm.activeNetwork
+            if (active != null && cm.getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true) {
+                return@runCatching true
+            }
+            @Suppress("DEPRECATION")
+            cm.allNetworks.any { net ->
+                cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Checks if an address is a legitimate proxy/VPN Fake-IP range (`198.18.0.0/15`, `fc00::/7`, `100.64.0.0/10`)
+     * used by Clash/Mihomo/sing-box/Tailscale when TRANSPORT_VPN is active.
+     */
+    fun isVpnFakeIpAddress(addr: InetAddress): Boolean {
+        val raw = addr.address
+        fun isIpv4Fake(b0: Int, b1: Int): Boolean {
+            if (b0 == 198 && (b1 == 18 || b1 == 19)) return true
+            if (b0 == 100 && b1 in 64..127) return true
+            return false
+        }
+        if (addr is Inet4Address && raw.size == 4) {
+            return isIpv4Fake(raw[0].toInt() and 0xFF, raw[1].toInt() and 0xFF)
+        }
+        if (addr is Inet6Address && raw.size == 16) {
+            // IPv4-mapped IPv6 ::ffff:198.18.x.x / ::ffff:100.64.x.x
+            val isV4Mapped = (0 until 10).all { raw[it].toInt() == 0 } &&
+                (raw[10].toInt() and 0xFF) == 0xFF &&
+                (raw[11].toInt() and 0xFF) == 0xFF
+            if (isV4Mapped) {
+                return isIpv4Fake(raw[12].toInt() and 0xFF, raw[13].toInt() and 0xFF)
+            }
+            val b0 = raw[0].toInt() and 0xFF
+            // RFC 4193 ULA / Clash & sing-box default IPv6 Fake-IP fc00::/7
+            return (b0 and 0xFE) == 0xFC
+        }
+        return false
+    }
+
+    fun isPureLoopbackOrUnspecified(addr: InetAddress): Boolean {
+        if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isMulticastAddress) return true
+        val raw = addr.address
+        if (addr is Inet4Address && raw.size == 4) {
+            val b0 = raw[0].toInt() and 0xFF
+            return b0 == 0 || b0 == 127 || b0 >= 224
+        }
+        if (addr is Inet6Address && raw.size == 16) {
+            return raw.all { it.toInt() == 0 }
+        }
+        return false
+    }
+
+    /**
+     * Updater-hardened smart DNS resolver:
+     * - ALWAYS blocks localhost / pure loopback (`127.0.0.0/8`, `::1`, `0.0.0.0`)
+     * - Under active Android VPN (`TRANSPORT_VPN`), permits proxy Fake-IP ranges (`198.18.0.0/15`,
+     *   `fc00::/7`, `100.64.0.0/10`) so Clash/sing-box IPv6 Fake-IP NEVER fails with false SSRF errors
+     * - Outside VPN, FILTERS out private/polluted records while preserving valid public IPs (instead
+     *   of killing the entire hostname if one record is polluted), and orders IPv4 ahead of IPv6 to
+     *   avoid Chinese home-router IPv6 blackhole timeouts!
+     */
+    fun createUpdaterDns(context: Context?): Dns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val trimmed = hostname.trim().trimEnd('.').lowercase()
+            if (trimmed.isEmpty() || trimmed == "localhost" || trimmed.endsWith(".localhost")) {
+                throw UnknownHostException("Blocked loopback host: $hostname")
+            }
+            val rawAddrs = Dns.SYSTEM.lookup(hostname)
+            if (rawAddrs.isEmpty()) {
+                throw UnknownHostException("DNS 无解析结果: $hostname")
+            }
+            val vpnActive = isVpnTransportActive(context)
+            val filtered = rawAddrs.filter { addr ->
+                if (isPureLoopbackOrUnspecified(addr)) {
+                    false
+                } else if (vpnActive && isVpnFakeIpAddress(addr)) {
+                    true
+                } else {
+                    !isBlockedAddress(addr)
+                }
+            }
+            if (filtered.isEmpty()) {
+                throw UnknownHostException("DNS 解析命中拦截/污染地址: $hostname")
+            }
+            // Prefer IPv4 first to avoid China home-router IPv6 blackhole connect stalls
+            return filtered.sortedBy { if (it is Inet4Address) 0 else 1 }
         }
     }
 
@@ -128,12 +230,15 @@ object SafeNetworkGuard {
         maxRedirects: Int = 5,
         followRedirects: Boolean = true,
         stripCredentialsOnHostChange: Boolean = true,
-        allowHttpsToHttpDowngrade: Boolean = false
+        allowHttpsToHttpDowngrade: Boolean = false,
+        onCallCreated: ((okhttp3.Call) -> Unit)? = null
     ): Response {
         var currentReq = initialRequest
         var hops = 0
         while (true) {
-            val resp = client.newCall(currentReq).execute()
+            val call = client.newCall(currentReq)
+            onCallCreated?.invoke(call)
+            val resp = call.execute()
             if (!followRedirects || !isRedirectCode(resp.code)) {
                 return resp
             }

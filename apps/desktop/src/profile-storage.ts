@@ -122,15 +122,22 @@ export function saveManagedAvatarBuffer(
   ext: 'png' | 'jpg' | 'webp'
 ): string {
   const profileDir = getManagedProfileDir(userDataDir);
-  fs.mkdirSync(profileDir, { recursive: true });
+  fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
 
   const suffix = `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
   const finalName = `avatar-${suffix}.${ext}`;
   const finalPath = path.join(profileDir, finalName);
   const tmpPath = path.join(profileDir, `.${finalName}.tmp`);
 
-  fs.writeFileSync(tmpPath, buffer);
+  fs.writeFileSync(tmpPath, buffer, { mode: 0o600 });
   fs.renameSync(tmpPath, finalPath);
+  if (process.platform !== 'win32') {
+    try {
+      fs.chmodSync(finalPath, 0o600);
+    } catch {
+      // non-fatal
+    }
+  }
 
   // Clean up all previous managed avatar files
   try {

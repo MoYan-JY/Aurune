@@ -40,18 +40,18 @@
    - **G1 供应链与密钥红线**：零 `pull_request` 触发、全部 `uses:` 锁 40 位 Commit SHA（含 Python 3.12）、零离线私钥 Secret、临时 Keychain `if: always()` 销毁；
    - **G2 全量编译与单测**：`pnpm build` + `pnpm typecheck` + `pnpm test` 100% 绿灯；
    - **G3 打包与 6 项熔丝**：`package-mac.mjs` 断言全部 6 项 Electron 45 Fuses + `verifyMacBundleGates`（零 `koffi.node` / `*.map` / `*.exe` / `*.dll` / 外部 `ffmpeg`/`mpv`/`rubberband`）；
-   - **G4 全二进制 `lipo` 校验**：主程序 + `Electron Framework` + `Aurune Helper` 全部架构切片精准匹配 `arm64` / `x86_64`；
-   - **G5 签名与权限门禁**：`codesign --verify --deep --strict` + 4 项最小权限断言 + 禁止 `disable-library-validation` + 有证时 `spctl -a -vv -t exec`；
-   - **G6 成品真解包门禁**：`hdiutil attach` 挂载 `.dmg` 验证顶层 `Aurune.app` 与 `首次打开说明.txt`；`ditto -x -k` 解压 `.zip` 验证顶层直出 `Aurune.app/Contents/MacOS/Aurune`（零嵌套目录）；
-   - **G7 8 秒真机启动冒烟**：在 `macos-14` 启动 `arm64` `Aurune.app` 跑 8 秒 → 校验 `meloharbor.db` `PRAGMA quick_check === ok`、`runtime-diagnostics.json`（`platform === 'darwin'`, `koffiLoaded === false`）与零崩溃日志；
+   - **G4 全二进制 `lipo` 校验**：主程序 + `Electron Framework` + 全部 4 个 `Aurune Helper*.app` 架构切片精准匹配 `arm64` / `x86_64`；
+   - **G5 签名与权限门禁**：`codesign --verify --deep --strict` + 4 项最小权限断言 + 禁止 `disable-library-validation` + 有证+公证时强制 `spctl -a -vv -t exec`；
+   - **G6 成品真解包门禁**：`hdiutil attach` 挂载 `.dmg`（含异常 `trap` 自动卸载防泄漏）验证顶层 `Aurune.app` 与 `首次打开说明.txt`；`ditto -x -k` 解压 `.zip` 验证顶层直出 `Aurune.app/Contents/MacOS/Aurune`（零嵌套目录）；
+   - **G7 8 秒真机启动冒烟**：在 `macos-14` 启动 `arm64` `Aurune.app` 跑 8 秒（含 10s 退出超时强杀防挂起）→ 校验 `meloharbor.db` `PRAGMA quick_check === ok`、`runtime-diagnostics.json`（`platform === 'darwin'`, `koffiLoaded === false`, `appVersion` 一致）与零崩溃日志；
    - **G8 Draft Release**：输出 6 份双架构制品 + `SHA256SUMS-mac.txt` + 未签名 `manifest-mac.json` 至草稿 Release。
 2. **触发方式**：
    - **推送独立标签**：
      ```powershell
-     git tag mac-v3.3.4-beta.0
-     git push origin mac-v3.3.4-beta.0
+     git tag mac-v3.3.5-beta.0
+     git push origin mac-v3.3.5-beta.0
      ```
-   - **或在 GitHub Actions 手动运行**：打开 **Actions → Aurune macOS Release Build → Run workflow**，输入 `release_tag`（如 `mac-v3.3.4-beta.0`）并选择 `arch`（`both` / `arm64` / `x64`）。
+   - **或在 GitHub Actions 手动运行**：打开 **Actions → Aurune macOS Release Build → Run workflow**，输入 `release_tag`（如 `mac-v3.3.5-beta.0`）并选择 `arch`（`both` / `arm64` / `x64`）。
 
 ---
 
@@ -64,8 +64,8 @@ pnpm install --frozen-lockfile
 pnpm build
 pnpm typecheck
 pnpm test
-pnpm pack:mac -- --arch both --version 3.3.4-beta.0
-pnpm release:manifest:mac -- --release-dir release-mac --out-dir release-mac --tag mac-v3.3.4-beta.0 --version 3.3.4-beta.0 --unsigned
+pnpm pack:mac -- --arch both --version 3.3.5-beta.0
+pnpm release:manifest:mac -- --release-dir release-mac --out-dir release-mac --tag mac-v3.3.5-beta.0 --version 3.3.5-beta.0 --unsigned
 ```
 
 构建期生成的 `trayTemplate*.png` 输出至 `build/mac-assets/brand/`，绝不改写 Git 跟踪的 `assets/brand/`。
@@ -78,17 +78,17 @@ pnpm release:manifest:mac -- --release-dir release-mac --out-dir release-mac --t
 
 ```powershell
 # 1. 下载草稿 Release 中的未签名 manifest-mac.json
-gh release download mac-v3.3.4-beta.0 --repo MoYan-JY/Aurune --pattern "manifest-mac.json" --dir .\release-mac-sign
+gh release download mac-v3.3.5-beta.0 --repo MoYan-JY/Aurune --pattern "manifest-mac.json" --dir .\release-mac-sign
 
 # 2. 使用本地离线私钥原字节签发 manifest-mac.sig（自动拦截仓库内路径 + 内置 SPKI 公钥自验签）
 pnpm release:sign:mac -- `
   --manifest ".\release-mac-sign\manifest-mac.json" `
   --private-key-file "..\MeloHarbor-Release-Keys\meloharbor-update-private.pem" `
-  --tag "mac-v3.3.4-beta.0"
+  --tag "mac-v3.3.5-beta.0"
 
 # 3. 上传签名并发布不可变版本标签（严禁设为 latest，以免覆盖 Windows/Android）
-gh release upload mac-v3.3.4-beta.0 .\release-mac-sign\manifest-mac.sig --repo MoYan-JY/Aurune --clobber
-gh release edit mac-v3.3.4-beta.0 --repo MoYan-JY/Aurune --draft=false --latest=false
+gh release upload mac-v3.3.5-beta.0 .\release-mac-sign\manifest-mac.sig --repo MoYan-JY/Aurune --clobber
+gh release edit mac-v3.3.5-beta.0 --repo MoYan-JY/Aurune --draft=false --latest=false
 
 # 4. 同步 manifest-mac.json + manifest-mac.sig 至独立滚动指针 mac-stable
 gh release view mac-stable --repo MoYan-JY/Aurune 2>$null

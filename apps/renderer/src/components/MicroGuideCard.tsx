@@ -30,10 +30,18 @@ export const MicroGuideCard: React.FC<{
   style?: React.CSSProperties;
 }> = ({ guideKey, compact = false, style }) => {
   const seen = usePlayerStore((s) => Boolean(s.settings.desktop.onboardingSeen?.[guideKey]));
+  const isMac = usePlayerStore((s) => Boolean(s.capabilities.isMac));
   const markOnboardingSeen = usePlayerStore((s) => s.markOnboardingSeen);
 
   if (seen) return null;
-  const info = GUIDE_CONTENT[guideKey];
+  const baseInfo = GUIDE_CONTENT[guideKey];
+  const info =
+    guideKey === 'video_export' && isMac
+      ? {
+          title: baseInfo.title,
+          body: '通道 A 免 FFmpeg 极速出 MP4；通道 B 自动启用本机 Apple VideoToolbox 硬编及 ProRes/VP9 Alpha 透明视频，支持 9:16 竖屏安全区。',
+        }
+      : baseInfo;
 
   return (
     <div

@@ -157,6 +157,7 @@ export const AudioLatencyCalibrator: React.FC = () => {
   useEffect(() => {
     if (!calibrating) return;
     const onKey = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
       if (ev.code === 'Space' || ev.key === 'Enter') {
         ev.preventDefault();
         ev.stopPropagation();

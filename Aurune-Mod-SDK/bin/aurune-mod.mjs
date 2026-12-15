@@ -107,21 +107,45 @@ function buildStandaloneTools() {
     const total = readU16(bytes, eocdPos + 10);
     const cdOff = readU32(bytes, eocdPos + 16);
     const files = {};
+    const seenNormalized = new Set();
     let pos = cdOff;
     let totalUncomp = 0;
     for (let i = 0; i < total; i++) {
       if (readU32(bytes, pos) !== 0x02014b50) throw new Error('中央目录损坏');
+      const versionMadeBy = readU16(bytes, pos + 4);
       const method = readU16(bytes, pos + 10);
       const compSize = readU32(bytes, pos + 20);
       const uncompSize = readU32(bytes, pos + 24);
       const nameLen = readU16(bytes, pos + 28);
       const extraLen = readU16(bytes, pos + 30);
       const commentLen = readU16(bytes, pos + 32);
+      const externalAttr = readU32(bytes, pos + 38);
       const localOff = readU32(bytes, pos + 42);
       const name = dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
       pos += 46 + nameLen + extraLen + commentLen;
+      // Reject POSIX symlink entries (Unix / macOS creator OS 3 or 19, S_IFLNK = 0o120000 = 0xa000)
+      const creatorOs = (versionMadeBy >>> 8) & 0xff;
+      const unixFileType = (externalAttr >>> 16) & 0xf000;
+      if ((creatorOs === 3 || creatorOs === 19) && unixFileType === 0xa000) {
+        throw new Error(`压缩包包含禁止的符号链接条目: ${name}`);
+      }
       if (name.endsWith('/')) continue;
-      if (Object.prototype.hasOwnProperty.call(files, name)) throw new Error(`重复文件路径: ${name}`);
+      // Reject Zip-Slip traversal, absolute paths, backslashes, and NUL bytes
+      if (
+        !name ||
+        name.includes('\0') ||
+        name.includes('\\') ||
+        name.startsWith('/') ||
+        /^[a-zA-Z]:/.test(name) ||
+        name.split('/').some((seg) => !seg || seg === '.' || seg === '..')
+      ) {
+        throw new Error(`压缩包包含非法路径: ${name}`);
+      }
+      const normKey = name.normalize('NFC').toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(files, name) || seenNormalized.has(normKey)) {
+        throw new Error(`重复文件路径（含大小写或 Unicode 归一化冲突）: ${name}`);
+      }
+      seenNormalized.add(normKey);
       const lhNameLen = readU16(bytes, localOff + 26);
       const lhExtraLen = readU16(bytes, localOff + 28);
       const dataStart = localOff + 30 + lhNameLen + lhExtraLen;
@@ -150,6 +174,7 @@ function collectFilesRecursively(baseDir, rel = '', acc = {}) {
     const ext = path.extname(lower);
     if (
       entry.name.startsWith('.') ||
+      entry.name === '__MACOSX' ||
       entry.name === 'node_modules' ||
       entry.name === '__pycache__' ||
       lower.endsWith('.pyc') ||

@@ -94,7 +94,12 @@ async function run() {
   assert.ok(fs.existsSync(path.join(DIST_WEB_DIR, 'index.html')), 'dist-web/index.html must exist (run pnpm build:web first)');
   assert.ok(fs.existsSync(path.join(DIST_WEB_DIR, 'manifest.webmanifest')), 'dist-web/manifest.webmanifest must exist');
   assert.ok(fs.existsSync(path.join(DIST_WEB_DIR, 'sw.js')), 'dist-web/sw.js must exist');
-  assert.ok(fs.existsSync(path.join(DIST_WEB_DIR, 'demo', '灯塔来信.wav')), 'dist-web/demo/灯塔来信.wav must exist');
+  // Built-in demo audio songs MUST NOT be bundled; visual background assets MUST remain intact
+  assert.equal(fs.existsSync(path.join(DIST_WEB_DIR, 'demo', '灯塔来信.wav')), false, 'Built-in demo audio 灯塔来信.wav must NOT exist in dist-web/demo');
+  assert.equal(fs.existsSync(path.join(DIST_WEB_DIR, 'demo', '薄暮航线.wav')), false, 'Built-in demo audio 薄暮航线.wav must NOT exist in dist-web/demo');
+  assert.equal(fs.existsSync(path.join(DIST_WEB_DIR, 'demo', '山涧回声.wav')), false, 'Built-in demo audio 山涧回声.wav must NOT exist in dist-web/demo');
+  assert.ok(fs.existsSync(path.join(DIST_WEB_DIR, 'demo', 'harbor.jpg')), 'Built-in visual wallpaper harbor.jpg must remain intact');
+  assert.ok(fs.existsSync(path.join(DIST_WEB_DIR, 'demo', '港湾环游.mp4')), 'Built-in visual video 港湾环游.mp4 must remain intact');
 
   const { server, url } = await startStaticServer(DIST_WEB_DIR);
   const browser = await launchChromiumBrowser();
@@ -152,28 +157,28 @@ async function run() {
     assert.equal(await page.locator('button[title="最小化"]').count(), 0, 'Desktop minimize button must be hidden on Web');
     assert.equal(await page.locator('button[title="关闭"]').count(), 0, 'Desktop close button must be hidden on Web');
 
-    // 2. Verify built-in demo track「灯塔来信」is loaded and plays cleanly
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="player-bar-title"]')?.textContent?.trim() === '灯塔来信',
-      { timeout: 6000 }
-    );
+    // 2. Verify fresh Web boot starts with clean empty library (0 built-in demo tracks, 未选择曲目)
     const barTitle = (await page.locator('[data-testid="player-bar-title"]').textContent())?.trim();
-    assert.equal(barTitle, '灯塔来信', `Expected built-in demo track 灯塔来信, got ${barTitle}`);
+    assert.equal(barTitle, '未选择曲目', `Expected clean empty state 未选择曲目, got ${barTitle}`);
+    const webTrackCount = await page.evaluate(async () => (await window.meloharbor.libraryListTracks()).total);
+    assert.equal(webTrackCount, 0, `Fresh Web boot must have 0 built-in tracks, got ${webTrackCount}`);
 
-    // Verify all 4 Home gallery tabs have ZERO vertical position shift when switching!
+    // Verify Home lower split row (最近播放 / 我的喜欢 + 今日推荐) & tab vertical stability on empty library
+    await page.waitForSelector('[data-testid="home-lower-row"]', { timeout: 5000 });
     const tabYBefore = await page.locator('[data-testid="home-gallery-tab-recent"]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
-    for (const tabId of ['favorites', 'formations', 'wrapped', 'recent']) {
+    for (const tabId of ['favorites', 'recent']) {
       await page.click(`[data-testid="home-gallery-tab-${tabId}"]`);
       await page.waitForTimeout(120);
       const tabYNow = await page.locator('[data-testid="home-gallery-tab-recent"]').evaluate((el) => Math.round(el.getBoundingClientRect().top));
       assert.equal(tabYNow, tabYBefore, `Home gallery tab "${tabId}" shifted Y from ${tabYBefore} to ${tabYNow}!`);
     }
-    console.log(`[WEB-E2E] Home 4-tab vertical stability verified (locked Y=${tabYBefore}px across all 4 tabs)`);
+    console.log(`[WEB-E2E] Home 2-tab + Daily-Rec split row vertical stability verified (locked Y=${tabYBefore}px)`);
 
+    // Clicking Play on empty library degrades gracefully with informative toast and zero errors
     await page.click('[data-testid="btn-play-toggle"]');
-    await page.waitForTimeout(700);
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01-web-home-demo-playing.png') });
-    console.log('[WEB-E2E] Home + built-in demo track playback verified');
+    await page.waitForTimeout(450);
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01-web-home-clean-empty.png') });
+    console.log('[WEB-E2E] Clean empty-library Home & graceful transport verified');
 
     // 3. Enter 3D Stage & verify 8x11 Dual-Layer Stage switching (both layers!)
     await page.click('[data-testid="home-enter-stage-btn"]');
@@ -199,7 +204,7 @@ async function run() {
       await page.waitForSelector('[data-testid="panel-open-workbench-btn"]', { timeout: 5000 });
       await page.click('[data-testid="panel-open-workbench-btn"]');
       await page.waitForTimeout(400);
-      const layeredBtn = page.locator('button:has-text("8×11")').first();
+      const layeredBtn = page.locator('[data-testid="workbench-arch-layered"]').first();
       if ((await layeredBtn.count()) > 0) {
         await layeredBtn.click();
         await page.waitForTimeout(450);
@@ -245,6 +250,9 @@ async function run() {
       'Static Web provider guidance hint must be visible in Me Center'
     );
 
+    if (await page.locator('[data-testid="me-profile-edit-btn"]').isVisible()) {
+      await page.click('[data-testid="me-profile-edit-btn"]');
+    }
     await page.fill('[data-testid="me-profile-nickname-input"]', 'AuruneWebTester');
     await page.fill('[data-testid="me-profile-signature-input"]', '在浏览器里听见星潮');
 

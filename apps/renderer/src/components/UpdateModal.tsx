@@ -278,7 +278,9 @@ export const UpdateModal: React.FC = () => {
                 <span>
                   {status === 'verifying'
                     ? '正在执行 SHA-256 完整性校验…'
-                    : `正在下载更新包（${progress.percent}%）`}
+                    : progress.receivedBytes === 0 && progress.activeMirrorHost
+                      ? `正在连接镜像节点 ${progress.activeMirrorHost}…`
+                      : `正在下载更新包（${progress.percent}%）`}
                 </span>
                 <span style={{ color: 'var(--mh-accent)' }}>
                   {formatBytes(progress.receivedBytes)} / {formatBytes(progress.totalBytes)}
@@ -510,9 +512,33 @@ export const UpdateModal: React.FC = () => {
                       ? updaterState.updateMode === 'delta_patch'
                         ? '立即热重载完成更新'
                         : '立即安装新版本 APK'
-                      : '立即重启完成更新'}
+                      : updaterState.flavor === 'mac_readonly' ||
+                          selectedArtifact?.fileName.toLowerCase().endsWith('.dmg')
+                        ? '在 Finder 中打开新版 DMG 安装'
+                        : '立即重启完成更新'}
                 </button>
               </>
+            )}
+
+            {status === 'error' && availableRelease && !isAndroidStore && (
+              <button
+                data-testid="update-modal-retry-download-btn"
+                className="mh-btn mh-btn-gold"
+                style={{ fontSize: 12.5, padding: '7px 16px' }}
+                disabled={updateActionPending === 'downloading'}
+                aria-busy={updateActionPending === 'downloading'}
+                onClick={() => void downloadUpdate()}
+              >
+                {updateActionPending === 'downloading' ? (
+                  <>
+                    <Loader2 size={13} className="mh-spin" /> 正在重试下载…
+                  </>
+                ) : (
+                  <>
+                    <Download size={13} /> 重试下载
+                  </>
+                )}
+              </button>
             )}
 
             {(status === 'idle' || status === 'checking' || status === 'up_to_date' || status === 'error') && (
@@ -520,7 +546,7 @@ export const UpdateModal: React.FC = () => {
                 data-testid="update-modal-recheck-btn"
                 data-loading={status === 'checking' || updateActionPending === 'checking' ? 'true' : 'false'}
                 aria-busy={status === 'checking' || updateActionPending === 'checking'}
-                className="mh-btn mh-btn-gold"
+                className={status === 'error' && availableRelease && !isAndroidStore ? 'mh-btn' : 'mh-btn mh-btn-gold'}
                 style={{ fontSize: 12.5, padding: '7px 16px' }}
                 disabled={isBusy || updateActionPending === 'checking'}
                 onClick={() => void checkForUpdates({ manual: true })}
@@ -531,7 +557,8 @@ export const UpdateModal: React.FC = () => {
                   </>
                 ) : (
                   <>
-                    <RefreshCw size={13} /> {status === 'error' ? '重试检查更新' : '重新检查更新'}
+                    <RefreshCw size={13} />{' '}
+                    {status === 'error' && !availableRelease ? '重试检查更新' : '重新检查更新'}
                   </>
                 )}
               </button>

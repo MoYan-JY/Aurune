@@ -675,33 +675,97 @@ export async function computeAppPatchPlan(
 /**
  * Pre-extracts a verified AppPatch ZIP into a staging directory and verifies EVERY single declared file's
  * SHA-256 against the Ed25519-signed manifest BEFORE touching the live installation directory.
+ * Cross-platform: uses `ditto -x -k` (fallback `unzip`) on macOS, `tar.exe`/`Expand-Archive` on Windows,
+ * and strictly blocks symlinks / Zip-Slip path escapes before verifying digests.
  */
 export async function extractAndVerifyAppPatchZip(
   zipPath: string,
   extractDir: string,
-  patch: UpdateAppPatchArtifact
+  patch: UpdateAppPatchArtifact,
+  options?: { platform?: NodeJS.Platform }
 ): Promise<{ ok: boolean; rootDir?: string; error?: string }> {
   const rawFs = getRawFs();
+  const plat = options?.platform ?? process.platform;
   rawFs.rmSync(extractDir, { recursive: true, force: true });
-  rawFs.mkdirSync(extractDir, { recursive: true });
-
-  try {
-    await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], 60_000);
-  } catch {
+  rawFs.mkdirSync(extractDir, { recursive: true, mode: 0o700 });
+  if (plat !== 'win32') {
     try {
-      const psCmd = `Expand-Archive -LiteralPath ${escapePsSingleQuoted(zipPath)} -DestinationPath ${escapePsSingleQuoted(extractDir)} -Force`;
-      await execFileAsync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], 90_000);
-    } catch (err) {
-      return { ok: false, error: `预解压差异补丁包失败：${err instanceof Error ? err.message : String(err)}` };
+      rawFs.chmodSync(extractDir, 0o700);
+    } catch {
+      // non-fatal
     }
   }
+
+  if (plat === 'darwin') {
+    try {
+      await execFileAsync('ditto', ['-x', '-k', zipPath, extractDir], 60_000);
+    } catch {
+      try {
+        await execFileAsync('unzip', ['-o', '-q', zipPath, '-d', extractDir], 60_000);
+      } catch (err) {
+        return { ok: false, error: `预解压 macOS 差异补丁包失败：${err instanceof Error ? err.message : String(err)}` };
+      }
+    }
+  } else if (plat === 'win32') {
+    try {
+      await execFileAsync('tar.exe', ['-xf', zipPath, '-C', extractDir], 60_000);
+    } catch {
+      try {
+        const psCmd = `Expand-Archive -LiteralPath ${escapePsSingleQuoted(zipPath)} -DestinationPath ${escapePsSingleQuoted(extractDir)} -Force`;
+        await execFileAsync('powershell.exe', ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', psCmd], 90_000);
+      } catch (err) {
+        return { ok: false, error: `预解压差异补丁包失败：${err instanceof Error ? err.message : String(err)}` };
+      }
+    }
+  } else {
+    try {
+      await execFileAsync('unzip', ['-o', '-q', zipPath, '-d', extractDir], 60_000);
+    } catch {
+      try {
+        await execFileAsync('tar', ['-xf', zipPath, '-C', extractDir], 60_000);
+      } catch (err) {
+        return { ok: false, error: `预解压差异补丁包失败：${err instanceof Error ? err.message : String(err)}` };
+      }
+    }
+  }
+
+  let realExtractRoot: string;
+  try {
+    realExtractRoot = rawFs.realpathSync(extractDir);
+  } catch {
+    realExtractRoot = path.resolve(extractDir);
+  }
+  const realRootNorm = plat === 'win32' ? realExtractRoot.toLowerCase() : realExtractRoot;
 
   for (const entry of patch.files) {
     if (!isSafePatchRelativePath(entry.path)) {
       return { ok: false, error: `差异补丁包含非法路径：${entry.path}` };
     }
-    const stagedFile = path.join(extractDir, ...entry.path.split('/'));
-    if (!rawFs.existsSync(stagedFile)) {
+    const segs = entry.path.split('/');
+    let walkCur = extractDir;
+    for (const seg of segs) {
+      walkCur = path.join(walkCur, seg);
+      try {
+        const lst = rawFs.lstatSync(walkCur);
+        if (lst.isSymbolicLink()) {
+          return { ok: false, error: `安全拦截：差异补丁包含非法符号链接 ${entry.path}` };
+        }
+      } catch {
+        return { ok: false, error: `差异补丁缺少声明文件：${entry.path}` };
+      }
+    }
+    const stagedFile = path.join(extractDir, ...segs);
+    try {
+      const realStaged = rawFs.realpathSync(stagedFile);
+      const realStagedNorm = plat === 'win32' ? realStaged.toLowerCase() : realStaged;
+      if (!realStagedNorm.startsWith(realRootNorm + path.sep)) {
+        return { ok: false, error: `安全拦截：差异补丁文件路径逃逸暂存目录 ${entry.path}` };
+      }
+      const st = rawFs.lstatSync(stagedFile);
+      if (!st.isFile() || st.isSymbolicLink()) {
+        return { ok: false, error: `安全拦截：差异补丁声明路径非普通文件 ${entry.path}` };
+      }
+    } catch {
       return { ok: false, error: `差异补丁缺少声明文件：${entry.path}` };
     }
     const check = await verifyFileSha256(stagedFile, entry.sha256);
@@ -907,6 +971,19 @@ function buildMacPosixJsonHelpers(): string[] {
     'sha256_file() {',
     "  shasum -a 256 \"$1\" 2>/dev/null | awk '{print toupper($1)}'",
     '}',
+    'find_target_pid() {',
+    '  ps -eo pid=,args= 2>/dev/null | TARGET_EXE_MATCH="$TARGET_EXE" MY_SH_PID="$$" awk \'',
+    '    BEGIN { exe = ENVIRON["TARGET_EXE_MATCH"]; self = ENVIRON["MY_SH_PID"]; if (exe == "") exit 0 }',
+    '    {',
+    '      pid = $1',
+    '      if (pid == "" || pid == self) next',
+    '      rest = $0',
+    '      sub(/^[ \t]*[0-9]+[ \t]+/, "", rest)',
+    '      if (substr(rest, 1, length(exe)) == exe && (length(rest) == length(exe) || substr(rest, length(exe) + 1, 1) == " ")) found = pid',
+    '    }',
+    '    END { if (found) print found }',
+    '  \' || true',
+    '}',
     'write_tx_meta() {',
     '  _st="$1"',
     '  _cpid="${2:-null}"',
@@ -987,7 +1064,7 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '',
     `OLD_PID=${opts.oldPid}`,
     `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
-    `TARGET_EXE=${escapePosixSingleQuoted(path.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
+    `TARGET_EXE=${escapePosixSingleQuoted(path.posix.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
     `STAGED_ROOT=${escapePosixSingleQuoted(opts.stagedRootDir)}`,
     `BACKUP_DIR=${escapePosixSingleQuoted(opts.backupDir)}`,
     `TX_BACKUP_DIR="$BACKUP_DIR"`,
@@ -995,7 +1072,7 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     `TARGET_VER=${opts.targetVersion ? escapePosixSingleQuoted(opts.targetVersion) : "''"}`,
     `CLEANUP_TEMP=${escapePosixSingleQuoted(opts.cleanupTempDir)}`,
     'TX_DIR="$CLEANUP_TEMP"',
-    `TX_ID=${escapePosixSingleQuoted(path.basename(opts.cleanupTempDir))}`,
+    `TX_ID=${escapePosixSingleQuoted(path.posix.basename(opts.cleanupTempDir.replace(/\\/g, '/')))}`,
     'TX_MODE="delta_patch"',
     'TX_META="$TX_DIR/tx-meta.json"',
     'JOURNAL="$TX_DIR/restore.jsonl"',
@@ -1009,10 +1086,10 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     ...buildMacPosixJsonHelpers(),
     'TX_CREATED_AT="$(iso_now)"',
     '',
-    '# Wait up to 15s for old Aurune process to exit cleanly',
+    '# Wait up to 15s for old Aurune process and target binary to exit cleanly',
     'i=0',
     'while [ "$i" -lt 75 ]; do',
-    '  if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi',
+    '  if ! kill -0 "$OLD_PID" 2>/dev/null && [ -z "$(find_target_pid)" ]; then break; fi',
     '  sleep 0.2',
     '  i=$((i + 1))',
     'done',
@@ -1043,8 +1120,26 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     'write_tx_meta "applying" null',
     '',
     '# Extract & preserve existing Hardened Runtime entitlements BEFORE mutating any bundle resource!',
+    '# Prefer `--entitlements - --xml` with macOS 12 Monterey binary-header strip + plutil lint validation.',
     'if command -v codesign >/dev/null 2>&1; then',
-    '  codesign -d --entitlements :- "$TARGET_APP" > "$ENT_PLIST" 2>/dev/null || rm -f "$ENT_PLIST"',
+    '  if ! codesign -d --entitlements - --xml "$TARGET_APP" > "$ENT_PLIST" 2>/dev/null || ! grep -q \'<plist\' "$ENT_PLIST" 2>/dev/null; then',
+    '    codesign -d --entitlements :- "$TARGET_APP" > "$ENT_PLIST" 2>/dev/null || rm -f "$ENT_PLIST"',
+    '  fi',
+    '  if [ -s "$ENT_PLIST" ]; then',
+    '    LC_ALL=C tr -d \'\\000\' < "$ENT_PLIST" | LC_ALL=C awk \'',
+    '      !found {',
+    '        ix = index($0, "<?xml")',
+    '        ip = index($0, "<plist")',
+    '        if (ix > 0) { $0 = substr($0, ix); found = 1 }',
+    '        else if (ip > 0) { $0 = substr($0, ip); found = 1 }',
+    '        else next',
+    '      }',
+    '      { print }',
+    '    \' > "${ENT_PLIST}.clean" && mv -f "${ENT_PLIST}.clean" "$ENT_PLIST" || rm -f "${ENT_PLIST}.clean" "$ENT_PLIST"',
+    '    if [ -s "$ENT_PLIST" ] && command -v plutil >/dev/null 2>&1 && ! plutil -lint "$ENT_PLIST" >/dev/null 2>&1; then',
+    '      rm -f "$ENT_PLIST"',
+    '    fi',
+    '  fi',
     'fi',
     '',
     'resign_target_app() {',
@@ -1093,13 +1188,16 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '  cur="$TARGET_APP"',
     '  old_ifs="$IFS"',
     '  IFS="/"',
+    '  set -f',
     '  for seg in $rel; do',
     '    cur="$cur/$seg"',
     '    if [ -L "$cur" ]; then',
+    '      set +f',
     '      IFS="$old_ifs"',
     '      rollback "symlink_rejected"',
     '    fi',
     '  done',
+    '  set +f',
     '  IFS="$old_ifs"',
     '}',
     '',
@@ -1159,7 +1257,7 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '    exit 0',
     '  fi',
     '  if [ -z "$NEW_PID" ]; then',
-    '    NEW_PID="$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)"',
+    '    NEW_PID="$(find_target_pid)"',
     '    if [ -n "$NEW_PID" ]; then',
     '      write_tx_meta "launching" "$NEW_PID"',
     '    fi',
@@ -1174,8 +1272,8 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     '      fi',
     '      rollback "new_process_exited"',
     '    fi',
-    '  elif [ "$step" -ge 20 ]; then',
-    '    if ! pgrep -f "$TARGET_EXE" >/dev/null 2>&1; then',
+    '  elif [ "$step" -ge 60 ]; then',
+    '    if [ -z "$(find_target_pid)" ]; then',
     '      rollback "launch_process_missing"',
     '    fi',
     '  fi',
@@ -1184,7 +1282,7 @@ export function buildMacAppPatchSwapScript(opts: MacAppPatchSwapOptions): string
     'done',
     '',
     '# Timeout: if still alive, NEVER kill — record timeout_running and preserve backup/journal for safe recovery',
-    'ALIVE_PID="${NEW_PID:-$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)}"',
+    'ALIVE_PID="${NEW_PID:-$(find_target_pid)}"',
     'if [ -n "$ALIVE_PID" ] && kill -0 "$ALIVE_PID" 2>/dev/null; then',
     '  printf "timeout_running\\n" > "$FAILURE_FILE"',
     '  write_tx_meta "timeout_running" "$ALIVE_PID"',
@@ -1237,7 +1335,7 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     '',
     `OLD_PID=${opts.oldPid}`,
     `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
-    `TARGET_EXE=${escapePosixSingleQuoted(path.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
+    `TARGET_EXE=${escapePosixSingleQuoted(path.posix.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
     `ZIP_PATH=${escapePosixSingleQuoted(opts.verifiedZipPath)}`,
     `STAGING_DIR=${escapePosixSingleQuoted(opts.stagingDir)}`,
     `SAME_VOL_NEW=${escapePosixSingleQuoted(sameVolNewApp)}`,
@@ -1247,7 +1345,7 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     `TARGET_VER=${opts.targetVersion ? escapePosixSingleQuoted(opts.targetVersion) : "''"}`,
     `CLEANUP_TEMP=${escapePosixSingleQuoted(opts.cleanupTempDir)}`,
     'TX_DIR="$CLEANUP_TEMP"',
-    `TX_ID=${escapePosixSingleQuoted(path.basename(opts.cleanupTempDir))}`,
+    `TX_ID=${escapePosixSingleQuoted(path.posix.basename(opts.cleanupTempDir.replace(/\\/g, '/')))}`,
     'TX_MODE="full_zip"',
     'TX_META="$TX_DIR/tx-meta.json"',
     'JOURNAL="$TX_DIR/restore.jsonl"',
@@ -1262,7 +1360,7 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     '',
     'i=0',
     'while [ "$i" -lt 75 ]; do',
-    '  if ! kill -0 "$OLD_PID" 2>/dev/null; then break; fi',
+    '  if ! kill -0 "$OLD_PID" 2>/dev/null && [ -z "$(find_target_pid)" ]; then break; fi',
     '  sleep 0.2',
     '  i=$((i + 1))',
     'done',
@@ -1287,35 +1385,6 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     'rm -f "$READY_FILE" "$FAILURE_FILE"',
     ': > "$JOURNAL"',
     'write_tx_meta "applying" null',
-    'mkdir -p "$STAGING_DIR"',
-    'ditto -x -k "$ZIP_PATH" "$STAGING_DIR"',
-    '',
-    'NEW_APP="$STAGING_DIR/Aurune.app"',
-    'if [ ! -d "$NEW_APP" ]; then',
-    '  NEW_APP=$(find "$STAGING_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1 || true)',
-    'fi',
-    'if [ -z "$NEW_APP" ] || [ ! -f "$NEW_APP/Contents/Info.plist" ] || [ ! -f "$NEW_APP/Contents/MacOS/Aurune" ]; then',
-    '  rm -rf "$STAGING_DIR"',
-    '  write_tx_meta "rolled_back" null',
-    '  open -n "$TARGET_APP" --args "--update-failed=invalid_bundle" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
-    '  rm -f "$SELF_SCRIPT"',
-    '  exit 1',
-    'fi',
-    'NEW_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$NEW_APP/Contents/Info.plist" 2>/dev/null || true)',
-    'if [ "$NEW_ID" != "$BUNDLE_ID" ]; then',
-    '  rm -rf "$STAGING_DIR"',
-    '  write_tx_meta "rolled_back" null',
-    '  open -n "$TARGET_APP" --args "--update-failed=bundle_id_mismatch" >/dev/null 2>&1 || open -n "$TARGET_APP" >/dev/null 2>&1 || true',
-    '  rm -f "$SELF_SCRIPT"',
-    '  exit 1',
-    'fi',
-    '',
-    '# Record pre-swap fingerprint in restore.jsonl for power-loss recovery',
-    'OLD_PLIST_SHA="$(sha256_file "$TARGET_APP/Contents/Info.plist")"',
-    'append_restore_journal "Contents/Info.plist" true "$OLD_PLIST_SHA"',
-    '',
-    '# Stage onto the same volume as TARGET_APP first so final swap is atomic (prevents EXDEV cross-volume breaks!)',
-    'ditto "$NEW_APP" "$SAME_VOL_NEW"',
     '',
     'rollback() {',
     '  set +e',
@@ -1342,6 +1411,28 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     '  exit 1',
     '}',
     '',
+    'mkdir -p "$STAGING_DIR" || rollback "staging_mkdir_failed"',
+    'ditto -x -k "$ZIP_PATH" "$STAGING_DIR" || rollback "extract_failed"',
+    '',
+    'NEW_APP="$STAGING_DIR/Aurune.app"',
+    'if [ ! -d "$NEW_APP" ]; then',
+    '  NEW_APP=$(find "$STAGING_DIR" -maxdepth 2 -name "*.app" -type d | head -n 1 || true)',
+    'fi',
+    'if [ -z "$NEW_APP" ] || [ ! -f "$NEW_APP/Contents/Info.plist" ] || [ ! -f "$NEW_APP/Contents/MacOS/Aurune" ]; then',
+    '  rollback "invalid_bundle"',
+    'fi',
+    'NEW_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$NEW_APP/Contents/Info.plist" 2>/dev/null || true)',
+    'if [ "$NEW_ID" != "$BUNDLE_ID" ]; then',
+    '  rollback "bundle_id_mismatch"',
+    'fi',
+    '',
+    '# Record pre-swap fingerprint in restore.jsonl for power-loss recovery',
+    'OLD_PLIST_SHA="$(sha256_file "$TARGET_APP/Contents/Info.plist")"',
+    'append_restore_journal "Contents/Info.plist" true "$OLD_PLIST_SHA"',
+    '',
+    '# Stage onto the same volume as TARGET_APP first so final swap is atomic (prevents EXDEV cross-volume breaks!)',
+    'ditto "$NEW_APP" "$SAME_VOL_NEW" || rollback "stage_copy_failed"',
+    '',
     'if [ -d "$BAK_APP" ]; then',
     '  rm -rf "$BAK_APP" || rollback "cleanup_old_bak_failed"',
     'fi',
@@ -1363,7 +1454,7 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     '    exit 0',
     '  fi',
     '  if [ -z "$NEW_PID" ]; then',
-    '    NEW_PID="$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)"',
+    '    NEW_PID="$(find_target_pid)"',
     '    if [ -n "$NEW_PID" ]; then',
     '      write_tx_meta "launching" "$NEW_PID"',
     '    fi',
@@ -1378,8 +1469,8 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     '      fi',
     '      rollback "new_process_exited"',
     '    fi',
-    '  elif [ "$step" -ge 20 ]; then',
-    '    if ! pgrep -f "$TARGET_EXE" >/dev/null 2>&1; then',
+    '  elif [ "$step" -ge 60 ]; then',
+    '    if [ -z "$(find_target_pid)" ]; then',
     '      rollback "launch_process_missing"',
     '    fi',
     '  fi',
@@ -1388,7 +1479,7 @@ export function buildMacFullZipSwapScript(opts: MacFullZipSwapOptions): string {
     'done',
     '',
     '# Timeout: if new app stays alive, NEVER kill — mark timeout_running and keep .bak + tx-meta for recovery',
-    'ALIVE_PID="${NEW_PID:-$(pgrep -n -f "$TARGET_EXE" 2>/dev/null || true)}"',
+    'ALIVE_PID="${NEW_PID:-$(find_target_pid)}"',
     'if [ -n "$ALIVE_PID" ] && kill -0 "$ALIVE_PID" 2>/dev/null; then',
     '  printf "timeout_running\\n" > "$FAILURE_FILE"',
     '  write_tx_meta "timeout_running" "$ALIVE_PID"',
@@ -1423,7 +1514,7 @@ export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOpti
   if (!opts.targetAppPath.endsWith('.app')) {
     throw new Error('Invalid macOS targetAppPath (must end with .app)');
   }
-  const bakApp = opts.bakAppPath || `${opts.targetAppPath}.bak`;
+  const bakApp = opts.bakAppPath !== undefined ? opts.bakAppPath : `${opts.targetAppPath}.bak`;
 
   return [
     '#!/bin/sh',
@@ -1432,10 +1523,10 @@ export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOpti
     `OLD_PID=${opts.oldPid}`,
     `TX_DIR=${escapePosixSingleQuoted(opts.txDir)}`,
     `TARGET_APP=${escapePosixSingleQuoted(opts.targetAppPath)}`,
-    `TARGET_EXE=${escapePosixSingleQuoted(path.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
+    `TARGET_EXE=${escapePosixSingleQuoted(path.posix.join(opts.targetAppPath, 'Contents', 'MacOS', 'Aurune'))}`,
     `BACKUP_DIR=${escapePosixSingleQuoted(opts.backupDir)}`,
-    `BAK_APP=${escapePosixSingleQuoted(bakApp)}`,
-    `TX_ID=${escapePosixSingleQuoted(path.basename(opts.txDir))}`,
+    `BAK_APP=${bakApp ? escapePosixSingleQuoted(bakApp) : "''"}`,
+    `TX_ID=${escapePosixSingleQuoted(path.posix.basename(opts.txDir.replace(/\\/g, '/')))}`,
     'TX_MODE="unknown"',
     'TX_BACKUP_DIR="$BACKUP_DIR"',
     'OLD_VER=""',
@@ -1452,7 +1543,7 @@ export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOpti
     '# Wait up to 20s for oldPid and target app processes to exit cleanly',
     'i=0',
     'while [ "$i" -lt 100 ]; do',
-    '  if ! kill -0 "$OLD_PID" 2>/dev/null && ! pgrep -f "$TARGET_EXE" >/dev/null 2>&1; then break; fi',
+    '  if ! kill -0 "$OLD_PID" 2>/dev/null && [ -z "$(find_target_pid)" ]; then break; fi',
     '  sleep 0.2',
     '  i=$((i + 1))',
     'done',
@@ -1470,8 +1561,8 @@ export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOpti
     'umask 077',
     'FAILED=0',
     '',
-    '# Priority 1: Full .app.bak atomic restore when present & verified',
-    'if [ -d "$BAK_APP" ] && [ -f "$BAK_APP/Contents/Info.plist" ]; then',
+    '# Priority 1: Full .app.bak atomic restore when explicitly provided, present & verified',
+    'if [ -n "$BAK_APP" ] && [ -d "$BAK_APP" ] && [ -f "$BAK_APP/Contents/Info.plist" ]; then',
     '  BAK_ID=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$BAK_APP/Contents/Info.plist" 2>/dev/null || true)',
     '  if [ "$BAK_ID" = "$BUNDLE_ID" ]; then',
     '    BROKEN_APP="${TARGET_APP}.broken-$$"',
@@ -1492,7 +1583,26 @@ export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOpti
     '  fi',
     'elif [ -f "$JOURNAL" ]; then',
     '  # Priority 2: Replay restore.jsonl in reverse (deduplicated to earliest pre-tx entry) with SHA-256 verification',
-    '  REPLAY_LIST="$TX_DIR/.recover-replay-$$.tsv"',
+    '  # Use non-whitespace ASCII Unit Separator (0x1F) + "-" placeholder so POSIX IFS NEVER collapses empty fields!',
+    '  has_symlink_in_rel() {',
+    '    _rel="$1"',
+    '    _cur="$TARGET_APP"',
+    '    _old_ifs="$IFS"',
+    '    IFS="/"',
+    '    set -f',
+    '    for _seg in $_rel; do',
+    '      _cur="$_cur/$_seg"',
+    '      if [ -L "$_cur" ]; then',
+    '        set +f',
+    '        IFS="$_old_ifs"',
+    '        return 0',
+    '      fi',
+    '    done',
+    '    set +f',
+    '    IFS="$_old_ifs"',
+    '    return 1',
+    '  }',
+    '  REPLAY_LIST="$TX_DIR/.recover-replay-$$.usv"',
     '  awk \'',
     '    {',
     '      line = $0',
@@ -1504,20 +1614,24 @@ export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOpti
     '      if (seen[k]) next',
     '      seen[k] = 1',
     '      ex = (index(line, "\\"existed\\":true") > 0) ? "1" : "0"',
-    '      sha = ""',
-    '      if (match(line, /"backupSha256":"([0-9A-Fa-f]{64})"/)) {',
-    '        sha = toupper(substr(line, RSTART + 16, 64))',
+    '      sha = "-"',
+    '      if (match(line, /"backupSha256":"[0-9A-Fa-f]+"/)) {',
+    '        cand = toupper(substr(line, RSTART + 16, RLENGTH - 17))',
+    '        if (length(cand) == 64) sha = cand',
     '      }',
     '      n++',
     '      paths[n] = p; existed[n] = ex; shas[n] = sha',
     '    }',
     '    END {',
-    '      for (j = n; j >= 1; j--) printf "%s\\t%s\\t%s\\n", existed[j], shas[j], paths[j]',
+    '      for (j = n; j >= 1; j--) printf "%s\\037%s\\037%s\\n", existed[j], shas[j], paths[j]',
     '    }',
     '  \' "$JOURNAL" > "$REPLAY_LIST" || FAILED=1',
     '  if [ -f "$REPLAY_LIST" ]; then',
-    '    while IFS="$(printf "\\t")" read -r rec_ex rec_sha rec_rel; do',
+    '    US_SEP="$(printf "\\037")"',
+    '    while IFS="$US_SEP" read -r rec_ex rec_sha rec_rel; do',
     '      [ -z "$rec_rel" ] && continue',
+    '      if [ "$rec_sha" = "-" ]; then rec_sha=""; fi',
+    '      if has_symlink_in_rel "$rec_rel"; then FAILED=1; continue; fi',
     '      dest="$TARGET_APP/$rec_rel"',
     '      if [ "$rec_ex" = "0" ]; then',
     '        if [ -e "$dest" ]; then',
@@ -1525,7 +1639,7 @@ export function buildMacPendingRecoveryScript(opts: MacPendingRecoveryScriptOpti
     '        fi',
     '      else',
     '        bak="$BACKUP_DIR/$rec_rel"',
-    '        if [ ! -f "$bak" ]; then FAILED=1; continue; fi',
+    '        if [ ! -f "$bak" ] || [ -L "$bak" ]; then FAILED=1; continue; fi',
     '        bak_sha="$(sha256_file "$bak")"',
     '        if [ -n "$rec_sha" ] && [ "$bak_sha" != "$rec_sha" ]; then FAILED=1; continue; fi',
     '        mkdir -p "$(dirname "$dest")" || { FAILED=1; continue; }',
@@ -1866,13 +1980,40 @@ export async function launchDetachedPowerShellScriptVerified(
 
   rawFs.writeFileSync(scriptPath, `\uFEFF${instrumentedScript}`, 'utf8');
 
+  let markerObserved = false;
+  const markerBase = path.basename(markerPath).toLowerCase();
+  let dirWatcher: fs.FSWatcher | null = null;
+  try {
+    dirWatcher = fs.watch(path.dirname(markerPath), (_ev, filename) => {
+      if (typeof filename === 'string' && filename.toLowerCase() === markerBase) {
+        markerObserved = true;
+      }
+    });
+    dirWatcher.on('error', () => {
+      // non-fatal; polling loop remains active
+    });
+  } catch {
+    dirWatcher = null;
+  }
+
+  const closeWatcher = () => {
+    if (dirWatcher) {
+      try {
+        dirWatcher.close();
+      } catch {
+        // ignore
+      }
+      dirWatcher = null;
+    }
+  };
+
   const waitForMarker = async (timeoutMs: number): Promise<boolean> => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (rawFs.existsSync(markerPath)) return true;
-      await new Promise((r) => setTimeout(r, 75));
+      if (markerObserved || rawFs.existsSync(markerPath)) return true;
+      await new Promise((r) => setTimeout(r, 25));
     }
-    return rawFs.existsSync(markerPath);
+    return markerObserved || rawFs.existsSync(markerPath);
   };
 
   // Strategy 1: wscript.exe hidden GUI host (zero black console flash)
@@ -1888,6 +2029,7 @@ export async function launchDetachedPowerShellScriptVerified(
     });
     child.unref();
     if (await waitForMarker(1500)) {
+      closeWatcher();
       return scriptPath;
     }
   } catch {
@@ -1927,6 +2069,7 @@ export async function launchDetachedPowerShellScriptVerified(
     );
     fallback.unref();
     if (await waitForMarker(2000)) {
+      closeWatcher();
       return scriptPath;
     }
   } catch {
@@ -1957,11 +2100,14 @@ export async function launchDetachedPowerShellScriptVerified(
     );
     direct.unref();
     if (await waitForMarker(2000)) {
+      closeWatcher();
       return scriptPath;
     }
   } catch {
     // Fall through to error
   }
+
+  closeWatcher();
 
   try {
     rawFs.rmSync(scriptPath, { force: true });
@@ -2006,47 +2152,139 @@ export function parseUpdatedFromArgs(argv: string[]): UpdatedFromLaunchArgs {
   return { updatedFrom, updateFailed, cleanupBak, cleanupTempDir };
 }
 
+const SWAP_STAGE_DIR_RE = /^(?:meloharbor|mac)-(zip-stage|patch-stage|delta-stage)-[0-9]+$/;
+
+function normalizeRealPathKey(p: string): string {
+  const rawFs = getRawFs();
+  const resolved = path.resolve(p);
+  try {
+    const real =
+      typeof rawFs.realpathSync.native === 'function'
+        ? rawFs.realpathSync.native(resolved)
+        : rawFs.realpathSync(resolved);
+    return process.platform === 'win32' ? real.toLowerCase() : real;
+  } catch {
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  }
+}
+
+/**
+ * Strictly validates an untrusted `--swap-ready=` / `AURUNE_SWAP_READY` marker path before writing `renderer.ready`:
+ * - Basename MUST be exact `renderer.ready` (no `..` or NUL bytes)
+ * - Parent stage dir MUST match `^(meloharbor|mac)-(zip-stage|patch-stage|delta-stage)-[0-9]+$`
+ * - Parent stage dir MUST already exist as a real non-symlink directory (`lstatSync().isDirectory() && !isSymbolicLink()`)
+ * - Resolved realpath of the stage dir MUST lie strictly inside one of `allowedParentDirs` (blocks symlink escape!)
+ */
+export function validateSwapReadyMarkerPath(
+  rawMarkerPath: string | null | undefined,
+  allowedParentDirs: Array<string | null | undefined>
+): string | null {
+  const raw = String(rawMarkerPath ?? '').trim();
+  if (!raw || raw.includes('\0') || /(^|[\\/])\.\.([\\/]|$)/.test(raw)) {
+    return null;
+  }
+  if (path.basename(raw) !== 'renderer.ready') {
+    return null;
+  }
+  const rawFs = getRawFs();
+  const resolvedMarker = path.resolve(raw);
+  const stageDirPath = path.dirname(resolvedMarker);
+  const stageDirName = path.basename(stageDirPath);
+  if (!SWAP_STAGE_DIR_RE.test(stageDirName)) {
+    return null;
+  }
+  let stageLstat: fs.Stats;
+  try {
+    stageLstat = rawFs.lstatSync(stageDirPath);
+  } catch {
+    return null;
+  }
+  if (stageLstat.isSymbolicLink() || !stageLstat.isDirectory()) {
+    return null;
+  }
+  const realStageDir =
+    typeof rawFs.realpathSync.native === 'function'
+      ? rawFs.realpathSync.native(stageDirPath)
+      : rawFs.realpathSync(stageDirPath);
+  const realStageKey = process.platform === 'win32' ? realStageDir.toLowerCase() : realStageDir;
+  const realParentKey = normalizeRealPathKey(path.dirname(realStageDir));
+
+  const allowedParentKeys = new Set(
+    allowedParentDirs
+      .filter((d): d is string => Boolean(d && d.trim()))
+      .map((d) => normalizeRealPathKey(d))
+  );
+  if (!allowedParentKeys.has(realParentKey)) {
+    return null;
+  }
+  const insideAllowed = Array.from(allowedParentKeys).some((parentKey) =>
+    realStageKey.startsWith(parentKey + path.sep)
+  );
+  if (!insideAllowed) {
+    return null;
+  }
+  return path.join(realStageDir, 'renderer.ready');
+}
+
 /**
  * Safely removes post-update .bak files, staging temp directories, and old cached installers.
+ * Security guards:
+ * - Refuses symlinks on both `cleanupBak` and `cleanupTempDir`
+ * - When `allowedBakPaths` is supplied, ONLY deletes `cleanupBak` if it matches an explicit app `.bak` target
+ * - ONLY deletes `cleanupTempDir` if its realpath resolves strictly inside `os.tmpdir()`, `updatesCacheDir`, or `allowedTempRoots`
  */
 export function cleanupPostUpdateArtifacts(opts: {
   updatesCacheDir?: string | null;
   allowedTempRoots?: Array<string | null | undefined>;
+  allowedBakPaths?: Array<string | null | undefined>;
   cleanupBak?: string | null;
   cleanupTempDir?: string | null;
 }): void {
   const rawFs = getRawFs();
   if (opts.cleanupBak && opts.cleanupBak.toLowerCase().endsWith('.bak')) {
     try {
-      if (rawFs.existsSync(opts.cleanupBak)) {
-        rawFs.rmSync(opts.cleanupBak, { recursive: true, force: true });
+      const resolvedBak = path.resolve(opts.cleanupBak);
+      const allowedBaks = (opts.allowedBakPaths ?? []).filter((p): p is string => Boolean(p && p.trim()));
+      let bakAllowed = true;
+      if (allowedBaks.length > 0) {
+        const bakKey = normalizeRealPathKey(resolvedBak);
+        bakAllowed = allowedBaks.some((allowed) => normalizeRealPathKey(allowed) === bakKey);
+      }
+      if (bakAllowed && rawFs.existsSync(resolvedBak)) {
+        const lst = rawFs.lstatSync(resolvedBak);
+        if (!lst.isSymbolicLink()) {
+          rawFs.rmSync(resolvedBak, { recursive: true, force: true });
+        }
       }
     } catch {
       // Ignore if still locked; will clean next run
     }
   }
   if (opts.cleanupTempDir) {
-    const resolvedTemp = path.resolve(opts.cleanupTempDir);
-    const osTmp = path.resolve(os.tmpdir());
-    const allowedRoots = [osTmp];
-    if (opts.updatesCacheDir) {
-      allowedRoots.push(path.resolve(opts.updatesCacheDir));
-    }
-    for (const extraRoot of opts.allowedTempRoots ?? []) {
-      if (extraRoot) {
-        allowedRoots.push(path.resolve(extraRoot));
+    try {
+      const resolvedTemp = path.resolve(opts.cleanupTempDir);
+      if (rawFs.existsSync(resolvedTemp)) {
+        const lst = rawFs.lstatSync(resolvedTemp);
+        if (!lst.isSymbolicLink()) {
+          const tempKey = normalizeRealPathKey(resolvedTemp);
+          const allowedRootKeys = [
+            normalizeRealPathKey(os.tmpdir()),
+            ...(opts.updatesCacheDir ? [normalizeRealPathKey(opts.updatesCacheDir)] : []),
+            ...(opts.allowedTempRoots ?? [])
+              .filter((r): r is string => Boolean(r && r.trim()))
+              .map((r) => normalizeRealPathKey(r)),
+          ];
+          const isInsideAllowed = allowedRootKeys.some((rootKey) =>
+            tempKey.startsWith(rootKey + path.sep)
+          );
+          // Safety guard: ONLY delete real non-symlink temp dirs inside OS temp or our own allowed updates/recovery roots!
+          if (isInsideAllowed) {
+            rawFs.rmSync(resolvedTemp, { recursive: true, force: true });
+          }
+        }
       }
-    }
-    const isInsideAllowed = allowedRoots.some((root) =>
-      resolvedTemp.toLowerCase().startsWith(root.toLowerCase() + path.sep)
-    );
-    // Safety guard: ONLY delete temp dirs inside OS temp directory or our own allowed updates/recovery roots!
-    if (isInsideAllowed) {
-      try {
-        rawFs.rmSync(resolvedTemp, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
+    } catch {
+      // ignore
     }
   }
   if (opts.updatesCacheDir && rawFs.existsSync(opts.updatesCacheDir)) {

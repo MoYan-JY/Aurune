@@ -76,7 +76,7 @@ describe('M2 & M5: .meloscene zero-privacy export/import & epoch persistence', (
         trackId: 't_demo',
         source: 'local',
         nativeId: 'demo',
-        filePath: path.resolve('assets/media/灯塔来信.wav'),
+        filePath: path.join(tmpDir, '灯塔来信.wav'),
         contentFingerprint: 'fp_demo',
         title: '灯塔来信',
         artist: 'MeloHarbor',

@@ -187,12 +187,10 @@ export const HomePage: React.FC = () => {
   }, [dailyModalOpen]);
 
   const enterListening = async () => {
-    if (!currentTrack && tracks.length === 0) {
-      navigate('library');
-      return;
-    }
     navigate('stage');
-    if (!playing) await togglePlay();
+    if ((currentTrack || tracks.length > 0) && !playing) {
+      await togglePlay();
+    }
   };
 
   const galleryLimit = isCompactHome ? 5 : 3;
@@ -313,7 +311,7 @@ export const HomePage: React.FC = () => {
   ];
 
   const heroSubtitle = currentTrack
-    ? `${currentTrack.title === '灯塔来信' ? 'Aurune 原创器乐' : currentTrack.title} · ${currentTrack.title === '灯塔来信' ? (currentTrack.audioSpec?.lossless ? `${currentTrack.audioSpec.codec} 无损` : '空间声场') : `${currentTrack.artist}${currentTrack.audioSpec?.lossless ? ` · ${currentTrack.audioSpec.codec} 无损` : ''}`}`
+    ? `${currentTrack.title} · ${currentTrack.artist}${currentTrack.audioSpec?.lossless ? ` · ${currentTrack.audioSpec.codec} 无损` : ''}`
     : 'Aurune 原创空间声场 · 无损声学空间';
 
   const mergedGalleryPool = useMemo(

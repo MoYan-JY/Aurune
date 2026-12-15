@@ -4,6 +4,11 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { collectAppPatchEntries } from './app-patch-builder.mjs';
+import {
+  assertResilientBaseUrls,
+  buildOrderedReleaseBaseUrls,
+  resolveSelfHostOrigin,
+} from './release-mirror-urls.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -24,17 +29,22 @@ function parseArgs(argv) {
   const opts = {
     releaseDir: path.join(rootDir, 'release'),
     outDir: path.join(rootDir, 'release'),
+    tag: '',
+    selfHostBase: '',
     baseUrls: [],
     releaseNotesUrl: '',
     highlights: [],
     forceUpdate: false,
     omitAppPatch: false,
+    allowSingleMirror: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     const next = () => argv[++i];
     if (a === '--release-dir') opts.releaseDir = path.resolve(next());
     else if (a === '--out-dir') opts.outDir = path.resolve(next());
+    else if (a === '--tag') opts.tag = next().trim();
+    else if (a === '--self-host-base') opts.selfHostBase = next().trim();
     else if (a === '--version') opts.version = next();
     else if (a === '--display-version') opts.displayVersion = next();
     else if (a === '--channel') opts.channel = next();
@@ -53,6 +63,7 @@ function parseArgs(argv) {
     else if (a === '--private-key-file') opts.privateKeyFile = path.resolve(next());
     else if (a === '--force-update') opts.forceUpdate = true;
     else if (a === '--omit-app-patch') opts.omitAppPatch = true;
+    else if (a === '--allow-single-mirror') opts.allowSingleMirror = true;
   }
   return opts;
 }
@@ -84,13 +95,18 @@ function findLatestMatching(dir, predicate) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = (opts.version || rootPkg.version || '2.4.0-beta.0').trim();
-  const tag = 'win-v' + version.split('-')[0];
-  if (!opts.baseUrls.length) opts.baseUrls = [
-    'https://dl.moyan-aurune.workers.dev/download/' + tag,
-    'https://github.com/MoYan-JY/Aurune/releases/download/' + tag,
-  ];
-  opts.releaseNotesUrl ||= 'https://github.com/MoYan-JY/Aurune/releases/tag/' + tag;
+  const version = (opts.version || rootPkg.version || '3.3.6-beta.0').trim();
+  const tag = opts.tag || `v${version}`;
+  const selfHostOrigin = resolveSelfHostOrigin(opts.selfHostBase);
+  if (!opts.baseUrls.length) {
+    opts.baseUrls = buildOrderedReleaseBaseUrls(tag, selfHostOrigin);
+  }
+  if (!opts.allowSingleMirror) {
+    assertResilientBaseUrls(opts.baseUrls, {
+      expectedSelfHostOrigin: opts.baseUrls.length && opts.selfHostBase ? selfHostOrigin : undefined,
+    });
+  }
+  opts.releaseNotesUrl ||= 'https://github.com/MoYan-JY/Aurune/releases/tag/' + encodeURIComponent(tag);
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${version.split('-')[0]}` : `v${version}`);
   const channelArg = (opts.channel || 'stable').toLowerCase();

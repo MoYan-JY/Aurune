@@ -154,7 +154,7 @@ jobs:
               --apk "$DIRECT_APK" \
               --version "$VER" \
               --version-code "$CODE" \
-              --base-urls "https://github.com/MoYan-JY/Aurune/releases/download/${TAG_NAME}" \
+              --tag "$TAG_NAME" \
               --release-notes-url "https://github.com/MoYan-JY/Aurune/releases/tag/${TAG_NAME}" \
               --out-dir "$GITHUB_WORKSPACE/dist-android"
           fi

@@ -139,21 +139,32 @@ function getPasswordFieldKeys(manifest: MeloModManifest): Set<string> {
 
 /**
  * Atomic file write with unique temp name + Windows EPERM/EBUSY short-retry tolerance.
+ * Supports optional POSIX permission `mode` (e.g. `0o600` for secret envelopes).
  */
-function writeFileAtomicWithRetry(targetPath: string, data: string | Buffer): void {
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+function writeFileAtomicWithRetry(targetPath: string, data: string | Buffer, mode?: number): void {
+  fs.mkdirSync(path.dirname(targetPath), { recursive: true, mode: 0o700 });
   const unique = `${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}`;
   const tmp = `${targetPath}.${unique}.tmp`;
+  const applyMode = () => {
+    if (mode !== undefined && process.platform !== 'win32') {
+      try {
+        fs.chmodSync(targetPath, mode);
+      } catch {
+        // non-fatal
+      }
+    }
+  };
   try {
     if (typeof data === 'string') {
-      fs.writeFileSync(tmp, data, 'utf8');
+      fs.writeFileSync(tmp, data, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8');
     } else {
-      fs.writeFileSync(tmp, data);
+      fs.writeFileSync(tmp, data, mode !== undefined ? { mode } : undefined);
     }
     let lastErr: unknown = null;
     for (let attempt = 0; attempt < 6; attempt++) {
       try {
         fs.renameSync(tmp, targetPath);
+        applyMode();
         return;
       } catch (err) {
         lastErr = err;
@@ -171,6 +182,7 @@ function writeFileAtomicWithRetry(targetPath: string, data: string | Buffer): vo
     // Final fallback: copy directly if rename persistently blocked on Windows
     try {
       fs.copyFileSync(tmp, targetPath);
+      applyMode();
       try {
         fs.unlinkSync(tmp);
       } catch {
@@ -495,7 +507,7 @@ export class MeloModManager {
     } else {
       envelope = { v: 1, enc: 'fallback', data: Buffer.from(plain, 'utf8').toString('base64') };
     }
-    writeFileAtomicWithRetry(p, JSON.stringify(envelope));
+    writeFileAtomicWithRetry(p, JSON.stringify(envelope), 0o600);
   }
 
   /**

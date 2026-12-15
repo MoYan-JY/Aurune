@@ -17,6 +17,7 @@ import {
 import { isSafeExternalToolPath } from '@meloharbor/audio-analysis';
 import { LibraryDatabase, LibraryScanner } from '@meloharbor/library';
 import { NavidromeMusicProvider, type ProviderCredential } from '@meloharbor/providers';
+import { writeSyntheticWavFile } from '../helpers/synthetic-wav.js';
 import {
   SyncProtocolClient,
   computeRootDigest,
@@ -197,10 +198,11 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
 
   it('SEC-3: Local media protocol refuses renderer-controlled arbitrary paths, non-media extensions, and NTFS ADS', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-sec-proto-'));
+    const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-sec-wav-'));
     try {
       const secretTxt = path.join(tmpDir, 'secrets.txt');
       const secretPem = path.join(tmpDir, 'private.pem');
-      const validWav = path.resolve('assets/media/灯塔来信.wav');
+      const validWav = writeSyntheticWavFile(path.join(otherDir, 'sample.wav'), { durationSec: 0.5, baseFreqHz: 220 });
       fs.writeFileSync(secretTxt, 'TOP_SECRET', 'utf8');
       fs.writeFileSync(secretPem, 'PRIVATE_KEY', 'utf8');
 
@@ -233,6 +235,7 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
       expect(handlerMatch![0]).toContain('resolveAuthorizedLocalMediaUrl(');
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
+      fs.rmSync(otherDir, { recursive: true, force: true });
     }
   });
 
@@ -923,7 +926,8 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
         path.resolve('apps/android/android/app/src/main/java/com/meloharbor/aurune/updater/AuruneUpdaterPlugin.kt'),
         'utf8'
       );
-      expect(updaterKt).toContain('SafeNetworkGuard.PUBLIC_ONLY_DNS');
+      expect(updaterKt).toContain('SafeNetworkGuard.createUpdaterDns');
+      expect(updaterKt).toContain('SafeNetworkGuard.executeWithSafeRedirects');
       expect(updaterKt).toContain('MAX_DOWNLOAD_BYTES');
 
       const sysKt = fs.readFileSync(

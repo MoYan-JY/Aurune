@@ -154,6 +154,7 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
 
   const decoder = new TextDecoder('utf-8', { fatal: false });
   const files: Record<string, Uint8Array> = Object.create(null);
+  const seenCanonicalPaths = new Set<string>();
   let declaredTotalUncompressed = 0;
   let actualTotalUncompressed = 0;
   let ptr = cdOffset;
@@ -162,6 +163,7 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
     if (ptr + 46 > bytes.byteLength || readU32LE(bytes, ptr) !== 0x02014b50) {
       return { ok: false, error: '压缩包目录头损坏' };
     }
+    const versionMadeBy = readU16LE(bytes, ptr + 4);
     const method = readU16LE(bytes, ptr + 10);
     const expectedCrc = readU32LE(bytes, ptr + 16);
     const compSize = readU32LE(bytes, ptr + 20);
@@ -169,10 +171,18 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
     const nameLen = readU16LE(bytes, ptr + 28);
     const extraLen = readU16LE(bytes, ptr + 30);
     const commentLen = readU16LE(bytes, ptr + 32);
+    const extAttr = readU32LE(bytes, ptr + 38);
     const localHeaderOffset = readU32LE(bytes, ptr + 42);
 
     const rawName = decoder.decode(bytes.subarray(ptr + 46, ptr + 46 + nameLen));
     ptr += 46 + nameLen + extraLen + commentLen;
+
+    // Reject POSIX symbolic link entries for BOTH Unix (3) and macOS/Darwin (19) ZIP creators (mode S_IFLNK === 0o120000 / 0xa000)
+    const creatorOs = versionMadeBy >>> 8;
+    const unixFileType = (extAttr >>> 16) & 0xf000;
+    if ((creatorOs === 3 || creatorOs === 19) && unixFileType === 0xa000) {
+      return { ok: false, error: `安全拦截（Symlink）：压缩包禁止包含符号链接条目 "${rawName}"` };
+    }
 
     // Skip explicit directory entries
     if (rawName.endsWith('/')) continue;
@@ -181,9 +191,12 @@ export async function parseAuruneModArchive(bytes: Uint8Array): Promise<ParsedAu
       return { ok: false, error: `安全拦截（Zip Slip）：非法压缩包路径 "${rawName}"` };
     }
 
-    if (Object.prototype.hasOwnProperty.call(files, rawName)) {
-      return { ok: false, error: `安全拦截：压缩包包含重复文件路径 "${rawName}"` };
+    // Block exact duplicates AND case-insensitive / Unicode NFC-NFD collisions (protects macOS APFS & Windows NTFS)
+    const canonicalKey = rawName.normalize('NFC').toLowerCase();
+    if (Object.prototype.hasOwnProperty.call(files, rawName) || seenCanonicalPaths.has(canonicalKey)) {
+      return { ok: false, error: `安全拦截：压缩包包含重复或大小写/编码冲突路径 "${rawName}"` };
     }
+    seenCanonicalPaths.add(canonicalKey);
 
     declaredTotalUncompressed += uncompSize;
     if (declaredTotalUncompressed > MAX_AURUNEMOD_UNCOMPRESSED_BYTES) {

@@ -13,7 +13,11 @@ import type {
   UpdateSettings,
   UpdateStateSnapshot,
 } from '@meloharbor/shared';
-import { DEFAULT_UPDATE_SETTINGS } from '@meloharbor/shared';
+import {
+  AURUNE_SELF_HOST_ORIGIN,
+  DEFAULT_UPDATE_SETTINGS,
+  DEFAULT_WIN_UPDATE_FEED_URLS,
+} from '@meloharbor/shared';
 import {
   compareSemVer,
   getRawFs,
@@ -50,17 +54,65 @@ import {
   type RecoveryExecutionResult,
 } from './updater-recovery.js';
 
-export const DEFAULT_UPDATE_FEED_URLS: string[] = [
-  'https://github.com/MoYan-JY/Aurune/releases/download/win-stable/update-manifest.json',
-  // Layer 1: Aurune Official Cloudflare Edge Mirror (streamed, HTTP 206 Range, smart edge cache)
-  'https://dl.moyan-aurune.workers.dev/latest/update-manifest.json',
-  // Layer 2 & 3: Verified China Domestic GitHub Release Mirrors (Ed25519 + SHA-256 zero-trust guarded)
-  'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
-  'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
-  // Layer 4: Official GitHub Releases Direct Fallback (Aurune primary + legacy MeloHarbor fallback)
-  'https://github.com/MoYan-JY/Aurune/releases/latest/download/update-manifest.json',
-  'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/update-manifest.json',
-];
+export const DEFAULT_UPDATE_FEED_URLS: string[] = [...DEFAULT_WIN_UPDATE_FEED_URLS];
+
+const SELF_HOST_URL_HOST = (() => {
+  try {
+    return new URL(AURUNE_SELF_HOST_ORIGIN).host.toLowerCase();
+  } catch {
+    return 'aurune.pages.dev';
+  }
+})();
+
+function isProxyRefusedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return /ERR_PROXY_CONNECTION_FAILED|PROXY_CONNECTION_FAILED|proxy.*ECONNREFUSED|ECONNREFUSED.*127\.0\.0\.1/i.test(msg);
+}
+
+async function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+  outerSignal?: AbortSignal
+): Promise<{ done: boolean; value?: Uint8Array }> {
+  if (outerSignal?.aborted) {
+    throw new Error('DOWNLOAD_CANCELLED');
+  }
+  const safeIdleMs = Math.max(100, idleTimeoutMs);
+  return new Promise<{ done: boolean; value?: Uint8Array }>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error('DOWNLOAD_CANCELLED'));
+    };
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      if (outerSignal) outerSignal.removeEventListener('abort', onAbort);
+      reject(new Error(`STREAM_IDLE_TIMEOUT_${safeIdleMs}`));
+    }, safeIdleMs);
+    if (outerSignal) {
+      outerSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    reader.read().then(
+      (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (outerSignal) outerSignal.removeEventListener('abort', onAbort);
+        resolve(res);
+      },
+      (err) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (outerSignal) outerSignal.removeEventListener('abort', onAbort);
+        reject(err);
+      }
+    );
+  });
+}
 
 export interface MeloUpdaterOptions {
   currentVersion: string;
@@ -79,8 +131,13 @@ export interface MeloUpdaterOptions {
   updatedFromVersion?: string | null;
   updateFailedNotice?: string | null;
   requestTimeoutMs?: number;
+  primaryProbeTimeoutMs?: number;
+  raceGraceMs?: number;
+  streamIdleTimeoutMs?: number;
   allowLoopbackHttp?: boolean;
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  /** Optional proxy-bypass direct fetch fallback when Windows system proxy is stale/dead (ERR_PROXY_CONNECTION_FAILED). */
+  directFetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
   getSettings: () => Promise<UpdateSettings>;
   saveSettings: (patch: Partial<UpdateSettings>) => Promise<UpdateSettings>;
   onStateChange?: (snapshot: UpdateStateSnapshot) => void;
@@ -299,6 +356,9 @@ export class MeloUpdaterController {
   private downloadInFlight: Promise<UpdateStateSnapshot> | null = null;
   private downloadAbort: AbortController | null = null;
   private fullFallbackAttemptedVersions = new Set<string>();
+  private lastWinningFeedHost: string | null = null;
+  private lastPrimaryFeedFailed = false;
+  private preferDirectBypassProxy = false;
 
   constructor(opts: MeloUpdaterOptions) {
     this.opts = opts;
@@ -388,23 +448,63 @@ export class MeloUpdaterController {
   private async fetchWithTimeout(
     url: string,
     init: RequestInit = {},
-    timeoutMs?: number
+    timeoutMs?: number,
+    forceDirect = false
   ): Promise<Response> {
-    const fetcher = this.opts.fetchImpl ?? ((u: string, i?: RequestInit) => fetch(u, i));
+    const primaryFetcher =
+      (forceDirect || this.preferDirectBypassProxy) && this.opts.directFetchImpl
+        ? this.opts.directFetchImpl
+        : (this.opts.fetchImpl ?? ((u: string, i?: RequestInit) => fetch(u, i)));
     const effectiveTimeout = timeoutMs ?? this.opts.requestTimeoutMs ?? 8000;
-    const ctrl = new AbortController();
-    const outerSignal = init.signal;
-    const onOuterAbort = () => ctrl.abort();
-    if (outerSignal) {
-      if (outerSignal.aborted) ctrl.abort();
-      else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
-    }
-    const timer = setTimeout(() => ctrl.abort(), effectiveTimeout);
+
+    const runWith = async (fetcher: (u: string, i?: RequestInit) => Promise<Response>): Promise<Response> => {
+      const ctrl = new AbortController();
+      const outerSignal = init.signal;
+      const onOuterAbort = () => ctrl.abort();
+      if (outerSignal) {
+        if (outerSignal.aborted) ctrl.abort();
+        else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+      const timer = setTimeout(() => ctrl.abort(), effectiveTimeout);
+      try {
+        const res = await fetcher(url, { ...init, signal: ctrl.signal });
+        clearTimeout(timer);
+        // NOTE: Intentionally keep `outerSignal -> ctrl.abort()` active while response body streams
+        // so stall watchdogs & user Cancel immediately tear down hung TCP sockets!
+        return res;
+      } catch (err) {
+        clearTimeout(timer);
+        if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+        throw err;
+      }
+    };
+
     try {
-      return await fetcher(url, { ...init, signal: ctrl.signal });
-    } finally {
-      clearTimeout(timer);
-      if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+      return await runWith(primaryFetcher);
+    } catch (err) {
+      // Windows stale-proxy self-heal: when Electron net.fetch hits ERR_PROXY_CONNECTION_FAILED
+      // (dead local proxy left behind after proxy app crash), transparently retry direct!
+      if (!forceDirect && !this.preferDirectBypassProxy && this.opts.directFetchImpl && isProxyRefusedError(err)) {
+        const directRes = await runWith(this.opts.directFetchImpl);
+        this.preferDirectBypassProxy = true;
+        return directRes;
+      }
+      // Reverse self-heal: if user previously had a dead proxy (preferDirectBypassProxy = true)
+      // and later enabled a working VPN/proxy, probe primary fetchImpl once ONLY when caller wasn't aborted;
+      // if proxy is STILL dead (ERR_PROXY_CONNECTION_FAILED), keep preferDirectBypassProxy = true and preserve direct error!
+      if (!forceDirect && this.preferDirectBypassProxy && this.opts.fetchImpl && !init.signal?.aborted) {
+        try {
+          const proxyRes = await runWith(this.opts.fetchImpl);
+          this.preferDirectBypassProxy = false;
+          return proxyRes;
+        } catch (proxyErr) {
+          if (isProxyRefusedError(proxyErr)) {
+            throw err;
+          }
+          throw proxyErr;
+        }
+      }
+      throw err;
     }
   }
 
@@ -444,8 +544,178 @@ export class MeloUpdaterController {
     return this.getState();
   }
 
+  private async probeSingleFeed(
+    feedUrl: string,
+    allowLoopback: boolean,
+    channel: UpdateChannel,
+    timeoutMs: number,
+    outerSignal?: AbortSignal
+  ): Promise<
+    | {
+        ok: true;
+        rawBytes: Buffer;
+        manifest: ReturnType<typeof parseAndValidateManifest>;
+        release: UpdateChannelRelease | null;
+        host: string;
+        feedUrl: string;
+      }
+    | {
+        ok: false;
+        host: string;
+        reason: string;
+        signatureRejected: boolean;
+        proxyRefused: boolean;
+      }
+  > {
+    const { manifestUrl, sigUrl, host } = resolveManifestPairUrls(feedUrl);
+    const probeAbort = new AbortController();
+    const onOuterAbort = () => probeAbort.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) probeAbort.abort();
+      else outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+    }
+    const probeDeadlineTimer = setTimeout(() => probeAbort.abort(), Math.max(500, timeoutMs));
+    const cancelQuiet = async (r?: Response) => {
+      try {
+        await r?.body?.cancel?.();
+      } catch {
+        // ignore
+      }
+    };
+    try {
+      const [mRes, sRes] = await Promise.all([
+        this.fetchWithTimeout(
+          manifestUrl,
+          { headers: { 'Cache-Control': 'no-cache' }, signal: probeAbort.signal },
+          timeoutMs
+        ),
+        this.fetchWithTimeout(
+          sigUrl,
+          { headers: { 'Cache-Control': 'no-cache' }, signal: probeAbort.signal },
+          timeoutMs
+        ),
+      ]);
+      if (mRes.url && !isAllowedUpdateUrl(mRes.url, allowLoopback)) {
+        await Promise.all([cancelQuiet(mRes), cancelQuiet(sRes)]);
+        return {
+          ok: false,
+          host,
+          reason: `镜像 ${host} 重定向至非 HTTPS 地址，已拒绝`,
+          signatureRejected: false,
+          proxyRefused: false,
+        };
+      }
+      if (sRes.url && !isAllowedUpdateUrl(sRes.url, allowLoopback)) {
+        await Promise.all([cancelQuiet(mRes), cancelQuiet(sRes)]);
+        return {
+          ok: false,
+          host,
+          reason: `镜像 ${host} 签名重定向至非 HTTPS 地址，已拒绝`,
+          signatureRejected: false,
+          proxyRefused: false,
+        };
+      }
+      if (!mRes.ok) {
+        await Promise.all([cancelQuiet(mRes), cancelQuiet(sRes)]);
+        return { ok: false, host, reason: `HTTP ${mRes.status}`, signatureRejected: false, proxyRefused: false };
+      }
+      if (!sRes.ok) {
+        await Promise.all([cancelQuiet(mRes), cancelQuiet(sRes)]);
+        return {
+          ok: false,
+          host,
+          reason: `缺少数字签名文件 (HTTP ${sRes.status})`,
+          signatureRejected: false,
+          proxyRefused: false,
+        };
+      }
+      const mCt = String(mRes.headers?.get?.('content-type') || '').toLowerCase();
+      const sCt = String(sRes.headers?.get?.('content-type') || '').toLowerCase();
+      if (mCt.includes('text/html') || sCt.includes('text/html')) {
+        await Promise.all([cancelQuiet(mRes), cancelQuiet(sRes)]);
+        return {
+          ok: false,
+          host,
+          reason: '返回异常 HTML 页面（非更新清单）',
+          signatureRejected: false,
+          proxyRefused: false,
+        };
+      }
+      const manifestLen = Number(mRes.headers?.get?.('content-length') || 0);
+      const sigLen = Number(sRes.headers?.get?.('content-length') || 0);
+      if (manifestLen > 2 * 1024 * 1024 || sigLen > 4096) {
+        await Promise.all([cancelQuiet(mRes), cancelQuiet(sRes)]);
+        return { ok: false, host, reason: '清单或签名体积异常超限', signatureRejected: false, proxyRefused: false };
+      }
+      const [rawBuf, sigRaw] = await Promise.all([mRes.arrayBuffer(), sRes.text()]);
+      const rawBytes = Buffer.from(rawBuf);
+      const sigText = sigRaw.trim();
+      if (rawBytes.byteLength === 0 || rawBytes.byteLength > 2 * 1024 * 1024 || sigText.length > 4096) {
+        return { ok: false, host, reason: '清单或签名体积异常超限', signatureRejected: false, proxyRefused: false };
+      }
+      const sigOk = verifyManifestSignature(rawBytes, sigText, this.opts.publicKeyPem);
+      if (!sigOk) {
+        return {
+          ok: false,
+          host,
+          reason: 'Ed25519 签名无效，已拒绝加载',
+          signatureRejected: true,
+          proxyRefused: false,
+        };
+      }
+      const manifest = parseAndValidateManifest(rawBytes, allowLoopback);
+      const release = selectChannelRelease(manifest, channel);
+      return { ok: true, rawBytes, manifest, release, host, feedUrl };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const proxyRefused = isProxyRefusedError(err);
+      const concise = proxyRefused
+        ? '系统代理连接被拒绝 (ERR_PROXY_CONNECTION_FAILED)'
+        : msg.toLowerCase().includes('abort')
+          ? '请求超时'
+          : msg;
+      return { ok: false, host, reason: concise, signatureRejected: false, proxyRefused };
+    } finally {
+      clearTimeout(probeDeadlineTimer);
+      if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+    }
+  }
+
+  private orderDownloadUrls(rawUrls: string[]): string[] {
+    const valid = rawUrls.map((u) => u.trim()).filter(Boolean);
+    if (valid.length <= 1) return valid;
+    const hostOf = (u: string) => {
+      try {
+        return new URL(u).host.toLowerCase();
+      } catch {
+        return '';
+      }
+    };
+    const winning = this.lastWinningFeedHost?.toLowerCase() || '';
+
+    // Always keep self-host primary #1 unless checkForUpdates just proved self-host unreachable
+    // and a different backup mirror succeeded (node affinity avoids double-stalling on a dead #1!).
+    if (this.lastPrimaryFeedFailed && winning && winning !== SELF_HOST_URL_HOST) {
+      const affinity = valid.filter((u) => hostOf(u) === winning);
+      if (affinity.length > 0) {
+        const rest = valid.filter((u) => hostOf(u) !== winning);
+        return [...affinity, ...rest];
+      }
+    }
+    // Otherwise ensure self-host URLs (if present anywhere in manifest) stay strictly first
+    const selfUrls = valid.filter((u) => hostOf(u) === SELF_HOST_URL_HOST);
+    if (selfUrls.length > 0) {
+      const rest = valid.filter((u) => hostOf(u) !== SELF_HOST_URL_HOST);
+      return [...selfUrls, ...rest];
+    }
+    return valid;
+  }
+
   /**
-   * Checks for updates across ordered mirrors (customFeedUrls -> defaultFeedUrls) with Ed25519 signature verification.
+   * Checks for updates across ordered mirrors:
+   * 1. Probes customFeedUrls / self-hosted China-direct primary first with a bounded fast timeout (4.5s).
+   * 2. If primary fails (or when racing multiple non-self-host mirrors), races backup mirrors in parallel
+   *    and picks the HIGHEST Ed25519-verified SemVer release (prevents stale third-party CDN caches from masking updates!).
    */
   public async checkForUpdates(options?: {
     manual?: boolean;
@@ -453,7 +723,12 @@ export class MeloUpdaterController {
     feedUrls?: string[];
   }): Promise<UpdateStateSnapshot> {
     if (this.checkInFlight) return this.checkInFlight;
-    if (this.state.status === 'downloading' || this.state.status === 'verifying' || this.state.status === 'installing') {
+    if (
+      this.downloadInFlight ||
+      this.state.status === 'downloading' ||
+      this.state.status === 'verifying' ||
+      this.state.status === 'installing'
+    ) {
       return this.getState();
     }
 
@@ -462,6 +737,9 @@ export class MeloUpdaterController {
       const channel: UpdateChannel = options?.channel ?? cfg.channel ?? DEFAULT_UPDATE_SETTINGS.channel;
       const allowLoopback = this.opts.allowLoopbackHttp !== false;
 
+      const customSet = new Set(
+        (cfg.customFeedUrls ?? []).map((u) => u.trim()).filter((u) => Boolean(u) && isAllowedUpdateUrl(u, allowLoopback))
+      );
       const rawFeedList = [
         ...(options?.feedUrls ?? []),
         ...(cfg.customFeedUrls ?? []),
@@ -485,48 +763,112 @@ export class MeloUpdaterController {
         error: null,
       });
 
-      let verifiedManifestBytes: Buffer | null = null;
-      let lastError = '所有更新镜像源均不可达，请稍后重试';
-      let signatureRejected = false;
+      const baseTimeout = this.opts.requestTimeoutMs ?? 8000;
+      const primaryTimeout = Math.min(baseTimeout, this.opts.primaryProbeTimeoutMs ?? 4500);
+      const raceGraceMs = this.opts.raceGraceMs ?? Math.min(700, Math.max(120, Math.floor(baseTimeout * 0.5)));
 
-      for (const feedUrl of dedupedFeeds) {
-        const { manifestUrl, sigUrl, host } = resolveManifestPairUrls(feedUrl);
-        try {
-          const [mRes, sRes] = await Promise.all([
-            this.fetchWithTimeout(manifestUrl, { headers: { 'Cache-Control': 'no-cache' } }),
-            this.fetchWithTimeout(sigUrl, { headers: { 'Cache-Control': 'no-cache' } }),
-          ]);
-          if (!mRes.ok) {
-            lastError = `镜像 ${host} 返回 HTTP ${mRes.status}`;
-            continue;
+      type VerifiedCandidate = {
+        rawBytes: Buffer;
+        manifest: ReturnType<typeof parseAndValidateManifest>;
+        release: UpdateChannelRelease | null;
+        host: string;
+        feedUrl: string;
+      };
+
+      const verifiedCandidates: VerifiedCandidate[] = [];
+      const feedDiagnostics: string[] = [];
+      let signatureRejected = false;
+      let sawProxyRefused = false;
+
+      const pickBestCandidate = (list: VerifiedCandidate[]): VerifiedCandidate | null => {
+        if (list.length === 0) return null;
+        return list.reduce((best, cur) => {
+          if (!best.release) return cur;
+          if (!cur.release) return best;
+          try {
+            const cmp = compareSemVer(cur.release.version, best.release.version);
+            if (cmp > 0) return cur;
+            if (cmp === 0 && cur.host.toLowerCase() === SELF_HOST_URL_HOST && best.host.toLowerCase() !== SELF_HOST_URL_HOST) {
+              return cur;
+            }
+            return best;
+          } catch {
+            return best;
           }
-          if (!sRes.ok) {
-            lastError = `镜像 ${host} 缺少数字签名文件 (HTTP ${sRes.status})`;
-            continue;
-          }
-          const rawBytes = Buffer.from(await mRes.arrayBuffer());
-          const sigText = (await sRes.text()).trim();
-          const sigOk = verifyManifestSignature(rawBytes, sigText, this.opts.publicKeyPem);
-          if (!sigOk) {
-            signatureRejected = true;
-            lastError = `安全校验失败：镜像 ${host} 的更新清单 Ed25519 签名无效，已拒绝加载`;
-            // Do NOT trust tampered mirror; try next mirror only if another healthy mirror exists
-            continue;
-          }
-          verifiedManifestBytes = rawBytes;
-          break;
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          lastError = `镜像 ${host} 连接失败：${msg.includes('abort') ? '请求超时' : msg}`;
-        }
+        });
+      };
+
+      // Step 1: Fast-probe authoritative primary feed (customFeedUrls or self-host China-direct primary)
+      const primaryFeed = dedupedFeeds[0];
+      const backupFeeds = dedupedFeeds.slice(1);
+      const primaryHost = resolveManifestPairUrls(primaryFeed).host.toLowerCase();
+      const isAuthoritativePrimary =
+        primaryHost === SELF_HOST_URL_HOST || customSet.has(primaryFeed);
+
+      const primaryRes = await this.probeSingleFeed(primaryFeed, allowLoopback, channel, primaryTimeout);
+      if (primaryRes.ok) {
+        verifiedCandidates.push(primaryRes);
+        this.lastPrimaryFeedFailed = false;
+      } else {
+        this.lastPrimaryFeedFailed = true;
+        if (primaryRes.signatureRejected) signatureRejected = true;
+        if (primaryRes.proxyRefused) sawProxyRefused = true;
+        feedDiagnostics.push(`${primaryRes.host}: ${primaryRes.reason}`);
       }
 
+      // Step 2: If authoritative primary succeeded, return in 1 fast hop!
+      // Otherwise (primary failed OR non-authoritative multi-mirror list), race remaining backup feeds in parallel
+      // with a short grace window after the first valid Ed25519 manifest so fresher mirrors beat stale caches!
+      const shouldRaceBackups = backupFeeds.length > 0 && (!primaryRes.ok || !isAuthoritativePrimary);
+      if (shouldRaceBackups) {
+        const raceAbort = new AbortController();
+        await new Promise<void>((resolveRace) => {
+          let remaining = backupFeeds.length;
+          let graceTimer: ReturnType<typeof setTimeout> | null = null;
+          let resolved = false;
+          const finish = () => {
+            if (resolved) return;
+            resolved = true;
+            if (graceTimer) clearTimeout(graceTimer);
+            // Immediately cancel any losing slow mirrors (e.g. GFW-blocked workers.dev) to free sockets & timers!
+            raceAbort.abort();
+            resolveRace();
+          };
+          const armGraceIfNeeded = () => {
+            if (!graceTimer && verifiedCandidates.length > 0) {
+              graceTimer = setTimeout(finish, raceGraceMs);
+            }
+          };
+          // If primary already yielded a candidate (non-authoritative stale-check race), arm grace immediately
+          armGraceIfNeeded();
+
+          for (const backupUrl of backupFeeds) {
+            void this.probeSingleFeed(backupUrl, allowLoopback, channel, baseTimeout, raceAbort.signal).then((res) => {
+              if (resolved) return;
+              if (res.ok) {
+                verifiedCandidates.push(res);
+                armGraceIfNeeded();
+              } else {
+                if (res.signatureRejected) signatureRejected = true;
+                if (res.proxyRefused) sawProxyRefused = true;
+                feedDiagnostics.push(`${res.host}: ${res.reason}`);
+              }
+              remaining -= 1;
+              if (remaining <= 0) {
+                finish();
+              }
+            });
+          }
+        });
+      }
+
+      const winner = pickBestCandidate(verifiedCandidates);
       const checkedAt = new Date().toISOString();
       await this.opts.saveSettings({ lastCheckedAt: checkedAt });
 
-      if (!verifiedManifestBytes) {
+      if (!winner) {
+        this.lastWinningFeedHost = null;
         if (!options?.manual && !signatureRejected) {
-          // Silent background check failures stay unobtrusive in idle
           return this.setState({
             status: 'idle',
             channel,
@@ -534,17 +876,25 @@ export class MeloUpdaterController {
             error: null,
           });
         }
+        const proxyHint = sawProxyRefused
+          ? '（检测到系统代理连接被拒绝，请检查或关闭系统代理后重试）'
+          : '';
+        const detail = feedDiagnostics.length > 0 ? feedDiagnostics.join(' | ') : '所有更新镜像源均不可达';
         return this.setState({
           status: 'error',
           channel,
           lastCheckedAt: checkedAt,
-          error: lastError,
+          error: signatureRejected
+            ? `安全校验失败：${detail}`
+            : `检查更新失败：${detail}${proxyHint}`,
         });
       }
 
+      this.lastWinningFeedHost = winner.host;
+
       try {
-        const manifest = parseAndValidateManifest(verifiedManifestBytes, allowLoopback);
-        const release = selectChannelRelease(manifest, channel);
+        const manifest = winner.manifest;
+        const release = winner.release;
         if (!release) {
           return this.setState({
             status: 'up_to_date',
@@ -725,11 +1075,47 @@ export class MeloUpdaterController {
 
       const abortCtrl = new AbortController();
       this.downloadAbort = abortCtrl;
+      const allowLoopback = this.opts.allowLoopbackHttp !== false;
       let downloadCompleted = false;
-      let lastError = '所有下载镜像均失败，请稍后重试';
+      let verifiedMirrorHost: string | null = null;
+      const mirrorDiagnostics: string[] = [];
+      let sawProxyRefused = false;
+      const connectTimeoutMs =
+        this.opts.requestTimeoutMs !== undefined
+          ? Math.max(200, this.opts.requestTimeoutMs)
+          : 6_000;
+      const streamIdleTimeoutMs = this.opts.streamIdleTimeoutMs ?? 20_000;
 
-      for (const mirrorUrl of artifact.urls) {
+      // Pre-check any pre-existing `.part` whose size already reached/exceeded `artifact.size`:
+      // if SHA-256 matches, skip network immediately; if corrupt/oversized, discard BEFORE entering mirror loop!
+      if (fs.existsSync(partPath)) {
+        try {
+          const preStat = fs.statSync(partPath);
+          if (artifact.size > 0 && preStat.size >= artifact.size) {
+            const preVerify = preStat.size === artifact.size ? await verifyFileSha256(partPath, artifact.sha256) : { ok: false };
+            if (preVerify.ok) {
+              downloadCompleted = true;
+            } else {
+              fs.rmSync(partPath, { force: true });
+            }
+          }
+        } catch {
+          try {
+            fs.rmSync(partPath, { force: true });
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      const orderedUrls = downloadCompleted ? [] : this.orderDownloadUrls(artifact.urls);
+
+      for (const mirrorUrl of orderedUrls) {
         if (abortCtrl.signal.aborted) break;
+        if (!isAllowedUpdateUrl(mirrorUrl, allowLoopback)) {
+          mirrorDiagnostics.push('非法非 HTTPS 下载地址已拒绝');
+          continue;
+        }
         const mirrorHost = new URL(mirrorUrl).host;
 
         let existingBytes = 0;
@@ -737,10 +1123,9 @@ export class MeloUpdaterController {
           const stat = fs.statSync(partPath);
           if (stat.size > 0 && stat.size < artifact.size) {
             existingBytes = stat.size;
-          } else if (stat.size >= artifact.size) {
-            // Possibly already completed on disk, jump straight to verify
-            downloadCompleted = true;
-            break;
+          } else if (artifact.size > 0 && stat.size >= artifact.size) {
+            fs.rmSync(partPath, { force: true });
+            existingBytes = 0;
           }
         }
 
@@ -757,29 +1142,102 @@ export class MeloUpdaterController {
           },
         });
 
+        const mirrorAbort = new AbortController();
+        const onOuterAbort = () => mirrorAbort.abort();
+        abortCtrl.signal.addEventListener('abort', onOuterAbort, { once: true });
+
         try {
           const headers: Record<string, string> = {};
           if (existingBytes > 0) {
             headers.Range = `bytes=${existingBytes}-`;
           }
-          const res = await this.fetchWithTimeout(
+          let res = await this.fetchWithTimeout(
             mirrorUrl,
-            { headers, signal: abortCtrl.signal },
-            Math.max(15_000, this.opts.requestTimeoutMs ?? 15_000)
+            { headers, signal: mirrorAbort.signal },
+            connectTimeoutMs
           );
 
-          if (res.status === 416) {
+          // Self-heal HTTP 416 once on the SAME healthy mirror by clearing stale `.part` and retrying from byte 0
+          if (res.status === 416 && existingBytes > 0) {
+            try {
+              await res.body?.cancel?.();
+            } catch {
+              // ignore
+            }
             fs.rmSync(partPath, { force: true });
             existingBytes = 0;
-            lastError = `镜像 ${mirrorHost} 返回 Range 416，正在重新尝试`;
+            res = await this.fetchWithTimeout(
+              mirrorUrl,
+              { headers: {}, signal: mirrorAbort.signal },
+              connectTimeoutMs
+            );
+          }
+
+          if (res.url && !isAllowedUpdateUrl(res.url, allowLoopback)) {
+            try {
+              await res.body?.cancel?.();
+            } catch {
+              // ignore
+            }
+            mirrorDiagnostics.push(`${mirrorHost}: 重定向至非 HTTPS 地址已拒绝`);
+            continue;
+          }
+          if (res.status === 416) {
+            try {
+              await res.body?.cancel?.();
+            } catch {
+              // ignore
+            }
+            fs.rmSync(partPath, { force: true });
+            existingBytes = 0;
+            mirrorDiagnostics.push(`${mirrorHost}: Range 416`);
             continue;
           }
           if (!res.ok && res.status !== 206) {
-            lastError = `镜像 ${mirrorHost} 下载失败 (HTTP ${res.status})`;
+            try {
+              await res.body?.cancel?.();
+            } catch {
+              // ignore
+            }
+            mirrorDiagnostics.push(`${mirrorHost}: HTTP ${res.status}`);
             continue;
           }
 
-          const isPartial = res.status === 206 && existingBytes > 0;
+          // Guard against captive portals / rate-limit HTML pages returning HTTP 200 for binary artifacts
+          const contentType = String(res.headers?.get?.('content-type') || '').toLowerCase();
+          if (contentType.includes('text/html') && !artifact.fileName.toLowerCase().endsWith('.html')) {
+            try {
+              await res.body?.cancel?.();
+            } catch {
+              // ignore
+            }
+            mirrorDiagnostics.push(`${mirrorHost}: 返回异常 HTML 响应页（疑似限流或劫持）`);
+            continue;
+          }
+
+          // Strict HTTP 206 Content-Range start-offset validation (prevents proxy returning bytes 0-... from corrupting .part!)
+          let isPartial = res.status === 206 && existingBytes > 0;
+          if (isPartial) {
+            const contentRange = String(res.headers?.get?.('content-range') || '').trim();
+            if (contentRange) {
+              const rangeMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(contentRange);
+              const rangeStart = rangeMatch ? Number(rangeMatch[1]) : -1;
+              const rangeTotal = rangeMatch && rangeMatch[3] !== '*' ? Number(rangeMatch[3]) : null;
+              if (
+                !rangeMatch ||
+                rangeStart !== existingBytes ||
+                (artifact.size > 0 && rangeTotal !== null && rangeTotal !== artifact.size)
+              ) {
+                try {
+                  await res.body?.cancel?.();
+                } catch {
+                  // ignore
+                }
+                mirrorDiagnostics.push(`${mirrorHost}: Content-Range 偏移不匹配 (${contentRange})`);
+                continue;
+              }
+            }
+          }
           const startOffset = isPartial ? existingBytes : 0;
           const contentLengthHeader = Number(res.headers.get('content-length') || 0);
           const totalBytes =
@@ -791,6 +1249,11 @@ export class MeloUpdaterController {
 
           const writeStream = fs.createWriteStream(partPath, {
             flags: isPartial ? 'a' : 'w',
+            mode: 0o600,
+          });
+          let writeStreamError: Error | null = null;
+          writeStream.on('error', (streamErr) => {
+            writeStreamError = streamErr instanceof Error ? streamErr : new Error(String(streamErr));
           });
 
           let receivedBytes = startOffset;
@@ -800,23 +1263,42 @@ export class MeloUpdaterController {
 
           const reader = res.body?.getReader();
           if (!reader) {
-            writeStream.close();
-            lastError = `镜像 ${mirrorHost} 返回空响应体`;
+            writeStream.destroy();
+            mirrorDiagnostics.push(`${mirrorHost}: 空响应体`);
             continue;
           }
 
+          let streamStalled = false;
           try {
             while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
+              if (writeStreamError) throw writeStreamError;
+              const { done, value } = await readChunkWithIdleTimeout(
+                reader,
+                streamIdleTimeoutMs,
+                abortCtrl.signal
+              );
+              if (done || !value) break;
               if (abortCtrl.signal.aborted) {
                 throw new Error('DOWNLOAD_CANCELLED');
               }
+              if (writeStreamError) throw writeStreamError;
               const chunk = Buffer.from(value);
               await new Promise<void>((resolve, reject) => {
+                if (writeStreamError) {
+                  reject(writeStreamError);
+                  return;
+                }
                 if (!writeStream.write(chunk)) {
-                  writeStream.once('drain', resolve);
-                  writeStream.once('error', reject);
+                  const onDrain = () => {
+                    writeStream.off('error', onErr);
+                    resolve();
+                  };
+                  const onErr = (e: Error) => {
+                    writeStream.off('drain', onDrain);
+                    reject(e);
+                  };
+                  writeStream.once('drain', onDrain);
+                  writeStream.once('error', onErr);
                 } else {
                   resolve();
                 }
@@ -844,11 +1326,89 @@ export class MeloUpdaterController {
                 lastEmitBytes = receivedBytes;
               }
             }
+          } catch (readErr) {
+            if (readErr instanceof Error && readErr.message.startsWith('STREAM_IDLE_TIMEOUT_')) {
+              streamStalled = true;
+              mirrorAbort.abort();
+              try {
+                await reader.cancel();
+              } catch {
+                // ignore
+              }
+              mirrorDiagnostics.push(`${mirrorHost}: 下载流空闲超时(${Math.max(1, Math.round(streamIdleTimeoutMs / 1000))}s)，已保留断点切源`);
+            } else {
+              mirrorAbort.abort();
+              try {
+                await reader.cancel();
+              } catch {
+                // ignore
+              }
+              throw readErr;
+            }
           } finally {
-            await new Promise<void>((resolve) => writeStream.end(resolve));
+            // Strictly await `'close'` (NOT `'finish'`) so Windows releases the OS file descriptor
+            // BEFORE subsequent `verifyFileSha256`, `fs.rmSync`, or `fs.renameSync`!
+            await new Promise<void>((resolve) => {
+              if (writeStream.closed) {
+                resolve();
+                return;
+              }
+              let settled = false;
+              const doneClose = () => {
+                if (settled) return;
+                settled = true;
+                resolve();
+              };
+              writeStream.once('close', doneClose);
+              writeStream.once('error', () => {
+                writeStream.destroy();
+                doneClose();
+              });
+              if (writeStream.destroyed) {
+                doneClose();
+              } else if (!writeStream.writableEnded) {
+                writeStream.end();
+              }
+            });
+          }
+
+          if (streamStalled) {
+            // Preserve partial `.part` on disk so next mirror seamlessly resumes via HTTP 206 Range!
+            continue;
+          }
+
+          // Exact byte-size guard BEFORE SHA-256: if truncated, try next mirror cleanly (preserving partial if smaller)
+          if (artifact.size > 0 && receivedBytes !== artifact.size) {
+            if (receivedBytes > artifact.size) {
+              fs.rmSync(partPath, { force: true });
+            }
+            mirrorDiagnostics.push(`${mirrorHost}: 文件体积不完整 (${receivedBytes}/${artifact.size} B)`);
+            continue;
+          }
+
+          // Gate 2 (IN-LOOP!): Full-file streaming SHA-256 verification BEFORE breaking out of mirror loop!
+          // If this mirror served corrupt/tampered bytes, delete `.part` immediately and seamlessly fail over to next healthy mirror!
+          this.setState({
+            status: 'verifying',
+            progress: {
+              percent: 100,
+              receivedBytes: artifact.size > 0 ? artifact.size : receivedBytes,
+              totalBytes: artifact.size > 0 ? artifact.size : receivedBytes,
+              bytesPerSec: 0,
+              etaSeconds: 0,
+              activeMirrorHost: mirrorHost,
+            },
+          });
+
+          const verified = await verifyFileSha256(partPath, artifact.sha256);
+          if (!verified.ok) {
+            fs.rmSync(partPath, { force: true });
+            mirrorDiagnostics.push(`${mirrorHost}: SHA-256 校验未通过（已删除损坏文件）`);
+            continue;
           }
 
           downloadCompleted = true;
+          verifiedMirrorHost = mirrorHost;
           break;
         } catch (err) {
           if (abortCtrl.signal.aborted || (err instanceof Error && err.message === 'DOWNLOAD_CANCELLED')) {
@@ -858,8 +1418,16 @@ export class MeloUpdaterController {
               progress: null,
             });
           }
+          if (isProxyRefusedError(err)) sawProxyRefused = true;
           const msg = err instanceof Error ? err.message : String(err);
-          lastError = `镜像 ${mirrorHost} 下载中断：${msg}`;
+          const concise = isProxyRefusedError(err)
+            ? '系统代理连接被拒绝 (ERR_PROXY_CONNECTION_FAILED)'
+            : msg.toLowerCase().includes('abort')
+              ? '连接超时'
+              : msg;
+          mirrorDiagnostics.push(`${mirrorHost}: ${concise}`);
+        } finally {
+          abortCtrl.signal.removeEventListener('abort', onOuterAbort);
         }
       }
 
@@ -875,40 +1443,35 @@ export class MeloUpdaterController {
         // Automatic seamless fallback from delta_patch -> full_package per AGENTS.md Section 3.1
         const fallback = await this.fallbackToFull();
         if (fallback) return fallback;
-        return this.setState({
-          status: 'error',
-          error: lastError,
-        });
-      }
-
-      // Gate 2: Full-file streaming SHA-256 verification against signed manifest
-      this.setState({
-        status: 'verifying',
-        progress: {
-          percent: 100,
-          receivedBytes: artifact.size,
-          totalBytes: artifact.size,
-          bytesPerSec: 0,
-          etaSeconds: 0,
-          activeMirrorHost: this.state.progress?.activeMirrorHost ?? null,
-        },
-      });
-
-      const verified = await verifyFileSha256(partPath, artifact.sha256);
-      if (!verified.ok) {
-        // Immediately destroy corrupt/tampered .part file!
-        fs.rmSync(partPath, { force: true });
-        const fallback = await this.fallbackToFull();
-        if (fallback) return fallback;
+        const proxyHint = sawProxyRefused
+          ? '（检测到系统代理连接被拒绝，请检查或关闭系统代理后重试）'
+          : '';
+        const summary =
+          mirrorDiagnostics.length > 0
+            ? `所有下载节点均失败：${mirrorDiagnostics.join(' | ')}${proxyHint}`
+            : `所有下载镜像均失败，请稍后重试${proxyHint}`;
         return this.setState({
           status: 'error',
           downloadedFilePath: null,
           progress: null,
-          error: `安装包 SHA-256 校验未通过（已自动删除损坏文件），请重试或切换更新源`,
+          error: summary,
         });
       }
 
-      fs.renameSync(partPath, finalPath);
+      // Retry rename briefly on Windows EBUSY/EPERM (e.g. Defender transient scan lock on freshly verified binary)
+      let renameErr: unknown = null;
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          if (fs.existsSync(finalPath)) fs.rmSync(finalPath, { force: true });
+          fs.renameSync(partPath, finalPath);
+          renameErr = null;
+          break;
+        } catch (err) {
+          renameErr = err;
+          await new Promise<void>((r) => setTimeout(r, 80 * (attempt + 1)));
+        }
+      }
+      if (renameErr) throw renameErr;
       return this.setState({
         status: 'ready_to_install',
         downloadedFilePath: finalPath,
@@ -918,7 +1481,7 @@ export class MeloUpdaterController {
           totalBytes: artifact.size,
           bytesPerSec: 0,
           etaSeconds: 0,
-          activeMirrorHost: this.state.progress?.activeMirrorHost ?? null,
+          activeMirrorHost: verifiedMirrorHost ?? this.state.progress?.activeMirrorHost ?? null,
         },
         error: null,
       });
@@ -1059,6 +1622,7 @@ export class MeloUpdaterController {
           : null;
         const macPatch = bucket?.app_patch ?? this.state.availableRelease?.artifacts.app_patch;
         if (this.state.updateMode === 'delta_patch' && macPatch) {
+          fs.mkdirSync(this.recoveryDir, { recursive: true, mode: 0o700 });
           const tempRoot = path.join(this.recoveryDir, `mac-patch-stage-${Date.now()}`);
           const extractDir = path.join(tempRoot, 'extracted');
           const backupDir = path.join(tempRoot, 'backup');
@@ -1106,6 +1670,7 @@ export class MeloUpdaterController {
             message: '已在访达中打开已验签的 .dmg 安装映像，请拖入「应用程序」完成替换。',
           };
         }
+        fs.mkdirSync(this.recoveryDir, { recursive: true, mode: 0o700 });
         const tempRoot = path.join(this.recoveryDir, `mac-zip-stage-${Date.now()}`);
         const verifyDir = path.join(tempRoot, 'verify');
         const verifiedBundle = await extractAndVerifyMacFullZip(filePath, verifyDir, targetAppPath);

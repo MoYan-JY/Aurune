@@ -130,6 +130,8 @@ function parseArgs(argv) {
   const opts = {
     outDir: path.join(rootDir, 'release'),
     skipWebBuild: false,
+    selfHostBase: '',
+    tag: '',
     highlights: [],
   };
   for (let i = 0; i < argv.length; i++) {
@@ -138,6 +140,8 @@ function parseArgs(argv) {
     if (a === '--out-dir') opts.outDir = path.resolve(next());
     else if (a === '--skip-web-build') opts.skipWebBuild = true;
     else if (a === '--native-min-version-code') opts.nativeMinVersionCode = Number(next());
+    else if (a === '--self-host-base') opts.selfHostBase = next().trim();
+    else if (a === '--tag') opts.tag = next().trim();
     else if (a === '--highlights') opts.highlights.push(next());
   }
   return opts;
@@ -156,7 +160,7 @@ function runCli() {
   const displayVersion = version.includes('-') ? `Beta v${verCore}` : `v${verCore}`;
   const gradleText = fs.readFileSync(path.join(rootDir, 'apps', 'android', 'android', 'app', 'build.gradle'), 'utf8');
   const vcMatch = gradleText.match(/AURUNE_ANDROID_VERSION_CODE\)\s*\?:\s*'(\d+)'/);
-  const versionCode = vcMatch ? Number(vcMatch[1]) : 20305;
+  const versionCode = vcMatch ? Number(vcMatch[1]) : 20306;
   const nativeMinVersionCode = opts.nativeMinVersionCode || versionCode;
 
   if (!opts.skipWebBuild) {
@@ -256,6 +260,12 @@ function runCli() {
     '--private-key-file',
     paths.ed25519PrivateKey,
   ];
+  if (opts.selfHostBase) {
+    manifestArgs.push('--self-host-base', opts.selfHostBase);
+  }
+  if (opts.tag) {
+    manifestArgs.push('--tag', opts.tag);
+  }
   if (opts.highlights.length > 0) {
     manifestArgs.push('--highlights', opts.highlights.join(';'));
   }

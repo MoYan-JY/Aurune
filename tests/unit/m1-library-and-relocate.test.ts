@@ -10,13 +10,21 @@ import {
   relocateMissingTracks,
   scanWallpaperEngineProjects,
 } from '@meloharbor/library';
+import { writeSyntheticWavFile } from '../helpers/synthetic-wav.js';
+
+function seedSyntheticTestWavs(dir: string): void {
+  writeSyntheticWavFile(path.join(dir, '灯塔来信.wav'), { durationSec: 1.0, baseFreqHz: 220 });
+  writeSyntheticWavFile(path.join(dir, '薄暮航线.wav'), { durationSec: 1.2, baseFreqHz: 277 });
+  writeSyntheticWavFile(path.join(dir, '山涧回声.wav'), { durationSec: 1.4, baseFreqHz: 330 });
+}
 
 describe('M1: SQLite WAL Library Decoupling, Multi-Playlist, Fingerprint Relocation & Lyrics 2.0', () => {
-  const demoDir = path.resolve('assets/media');
-
   it('verifies SQLite WAL mode, 3-track library/queue decoupling, and multi-playlist playback', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-m1-lib-'));
     try {
+      const demoDir = path.join(tmpDir, 'music');
+      seedSyntheticTestWavs(demoDir);
+
       const db = new LibraryDatabase(path.join(tmpDir, 'library.db'));
       expect(db.getJournalMode()).toBe('wal');
 
@@ -76,9 +84,7 @@ describe('M1: SQLite WAL Library Decoupling, Multi-Playlist, Fingerprint Relocat
     fs.mkdirSync(dirB, { recursive: true });
 
     try {
-      for (const name of ['灯塔来信.wav', '薄暮航线.wav', '山涧回声.wav']) {
-        fs.copyFileSync(path.join(demoDir, name), path.join(dirA, name));
-      }
+      seedSyntheticTestWavs(dirA);
 
       const db = new LibraryDatabase(path.join(tmpDir, 'reloc.db'));
       const scanner = new LibraryScanner(db, path.join(tmpDir, 'covers'));

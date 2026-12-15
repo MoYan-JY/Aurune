@@ -3225,9 +3225,12 @@ export const ScenePanel: React.FC = () => {
                     {capabilities.isMac ? (
                       <SwitchRow
                         title="关闭窗口常驻顶部菜单栏"
-                        desc="点击红色关闭按钮时隐藏窗口并继续在后台播放"
+                        desc="点击红色关闭按钮时隐藏窗口并继续在后台播放（按 ⌘Q 彻底退出）"
                         on={true}
-                        onToggle={() => void updateDesktopSettings({ closeToTray: true })}
+                        onToggle={() => {
+                          void updateDesktopSettings({ closeToTray: true });
+                          pushToast('遵循 macOS 原生规范：关闭主窗口将隐藏至菜单栏继续播放，如需彻底退出请按 ⌘Q', 'info');
+                        }}
                       />
                     ) : (
                       <div
@@ -3286,7 +3289,14 @@ export const ScenePanel: React.FC = () => {
                         onToggle={async () => {
                           const next = !desktop.launchAtLogin;
                           const res = await window.meloharbor.systemSetLaunchAtLogin?.(next);
-                          await updateDesktopSettings({ launchAtLogin: res ? res.enabled : next });
+                          const applied = res ? res.enabled : next;
+                          await updateDesktopSettings({ launchAtLogin: applied });
+                          if (res && applied !== next) {
+                            pushToast(
+                              '系统未能修改登录项，请确认 Aurune.app 位于「应用程序」并在「系统设置 → 通用 → 登录项」中允许',
+                              'warn'
+                            );
+                          }
                         }}
                       />
                     )}
@@ -3795,8 +3805,8 @@ export const ScenePanel: React.FC = () => {
                         onChange={(e) => setAiApiKeyInput(e.target.value)}
                         placeholder={
                           ai.hasApiKey
-                            ? `已安全加密存储至 ${capabilities.isAndroid ? 'Android Keystore' : 'DPAPI'}（留空保持不变）`
-                            : `输入 API Key（${capabilities.isAndroid ? 'Android Keystore' : 'DPAPI'} 加密存储）`
+                            ? `已安全加密存储至 ${capabilities.isAndroid ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain' : 'DPAPI'}（留空保持不变）`
+                            : `输入 API Key（${capabilities.isAndroid ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain' : 'DPAPI'} 加密存储）`
                         }
                         style={{ padding: 7, borderRadius: 10, background: 'rgba(24,24,26,0.58)', border: '1px solid rgba(255,255,255,0.16)', color: '#fff', fontSize: 12 }}
                       />
@@ -3891,7 +3901,7 @@ export const ScenePanel: React.FC = () => {
                   placeholder={
                     syncStatus?.hasAuthToken
                       ? 'Bearer Token 已加密存储（留空不变）'
-                      : `可选 Bearer Token（${capabilities.isAndroid ? 'Android Keystore' : 'DPAPI'} 加密）`
+                      : `可选 Bearer Token（${capabilities.isAndroid ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain' : 'DPAPI'} 加密）`
                   }
                   style={{
                     padding: 7,
@@ -4700,6 +4710,11 @@ export const ScenePanel: React.FC = () => {
                               .split(/\r?\n/)
                               .map((s) => s.trim())
                               .filter(Boolean);
+                            const invalid = urls.find((u) => !/^https:\/\//i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(u));
+                            if (invalid) {
+                              pushToast(`自定义更新源必须以 https:// 开头：${invalid}`, 'warn');
+                              return;
+                            }
                             await updateUpdaterSettings({ customFeedUrls: urls });
                             pushToast('已保存自定义更新源配置', 'success');
                           }}
@@ -4712,7 +4727,9 @@ export const ScenePanel: React.FC = () => {
 
                   {updaterState?.status === 'downloading' && updaterState.progress && (
                     <div style={{ fontSize: 11.5, color: 'var(--mh-accent)' }}>
-                      正在下载新版本：{updaterState.progress.percent}%（点击下方查看详情）
+                      {updaterState.progress.receivedBytes === 0 && updaterState.progress.activeMirrorHost
+                        ? `正在连接镜像节点：${updaterState.progress.activeMirrorHost}…`
+                        : `正在下载新版本：${updaterState.progress.percent}%${updaterState.progress.activeMirrorHost ? `（${updaterState.progress.activeMirrorHost}）` : ''}（点击下方查看详情）`}
                     </div>
                   )}
                   {updaterState?.status === 'error' && updaterState.error && (
@@ -4770,6 +4787,32 @@ export const ScenePanel: React.FC = () => {
                       >
                         <Loader2 size={13} className="mh-spin" /> 查看下载进度 ({updaterState.progress?.percent ?? 0}%)
                       </button>
+                    ) : updaterState?.status === 'error' && updaterState.availableRelease ? (
+                      <>
+                        <button
+                          type="button"
+                          data-testid="updater-retry-download-btn"
+                          className="mh-btn mh-btn-gold"
+                          style={{ flex: 1, fontSize: 12 }}
+                          disabled={updateActionPending === 'downloading'}
+                          onClick={() => {
+                            setUpdateModalOpen(true);
+                            void downloadUpdate();
+                          }}
+                        >
+                          <Download size={13} /> 重试下载 ({updaterState.availableRelease.displayVersion})
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="updater-check-btn"
+                          className="mh-btn"
+                          style={{ fontSize: 11.5 }}
+                          disabled={isCheckingUpdate}
+                          onClick={() => void checkForUpdates({ manual: true })}
+                        >
+                          <RefreshCw size={12} /> 重新检查
+                        </button>
+                      </>
                     ) : (
                       <button
                         type="button"
@@ -4915,6 +4958,89 @@ export const ScenePanel: React.FC = () => {
                         ? `立即热重载升级 (${updaterState.availableRelease.displayVersion})`
                         : `立即安装 APK (${updaterState.availableRelease.displayVersion})`}
                     </button>
+                  )}
+
+                  {/* Advanced: Custom Mirror Feed URL (Android) */}
+                  <div>
+                    <button
+                      type="button"
+                      data-testid="android-custom-feed-toggle"
+                      className="mh-btn mh-btn-ghost"
+                      style={{ fontSize: 11, padding: '2px 4px', color: 'var(--mh-mist)' }}
+                      onClick={() => setShowCustomFeed((v) => !v)}
+                    >
+                      {showCustomFeed ? '▾ 收起自定义更新源' : '▸ 高级：自定义更新源 URL（国内自建站 / 内网镜像）'}
+                    </button>
+                    {showCustomFeed && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+                        <textarea
+                          data-testid="updater-custom-feed-input"
+                          rows={2}
+                          value={customFeedInput}
+                          onChange={(e) => setCustomFeedInput(e.target.value)}
+                          placeholder="每行一个 HTTPS 更新源 URL（如 https://aurune.pages.dev/dl/latest/manifest-android.json）"
+                          style={{
+                            width: '100%',
+                            padding: 7,
+                            borderRadius: 9,
+                            background: 'rgba(0,0,0,0.34)',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.24)',
+                            color: '#fffdf8',
+                            fontSize: 11,
+                            resize: 'vertical',
+                          }}
+                        />
+                        <button
+                          type="button"
+                          data-testid="updater-save-feeds-btn"
+                          className="mh-btn"
+                          style={{ fontSize: 11, alignSelf: 'flex-end', padding: '4px 10px' }}
+                          onClick={async () => {
+                            const urls = customFeedInput
+                              .split(/\r?\n/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            const invalid = urls.find((u) => !/^https:\/\//i.test(u) && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//i.test(u));
+                            if (invalid) {
+                              pushToast(`自定义更新源必须以 https:// 开头：${invalid}`, 'warn');
+                              return;
+                            }
+                            await updateUpdaterSettings({ customFeedUrls: urls });
+                            pushToast('已保存自定义更新源配置', 'success');
+                          }}
+                        >
+                          保存更新源
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {updaterState?.status === 'downloading' && updaterState.progress && (
+                    <div style={{ fontSize: 11.5, color: 'var(--mh-accent)' }}>
+                      {updaterState.progress.receivedBytes === 0 && updaterState.progress.activeMirrorHost
+                        ? `正在连接镜像节点：${updaterState.progress.activeMirrorHost}…`
+                        : `正在下载新版本：${updaterState.progress.percent}%${updaterState.progress.activeMirrorHost ? `（${updaterState.progress.activeMirrorHost}）` : ''}`}
+                    </div>
+                  )}
+                  {updaterState?.status === 'error' && updaterState.error && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div style={{ fontSize: 11, color: '#ffb4b4' }}>{updaterState.error}</div>
+                      {updaterState.availableRelease && capabilities.androidFlavor !== 'store' && (
+                        <button
+                          type="button"
+                          data-testid="android-retry-download-btn"
+                          className="mh-btn mh-btn-gold"
+                          style={{ fontSize: 11.5, alignSelf: 'flex-start', padding: '5px 12px' }}
+                          disabled={updateActionPending === 'downloading'}
+                          onClick={() => {
+                            setUpdateModalOpen(true);
+                            void downloadUpdate();
+                          }}
+                        >
+                          <Download size={12} /> 重试下载 ({updaterState.availableRelease.displayVersion})
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <div style={{ display: 'flex', gap: 7, flexWrap: 'wrap' }}>

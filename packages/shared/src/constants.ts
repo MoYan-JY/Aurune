@@ -28,24 +28,82 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v3.3.5';
-export const APP_SEMVER = '3.3.5-beta.0';
+export const APP_VERSION = 'Beta v3.3.6';
+export const APP_SEMVER = '3.3.6-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
-export const ANDROID_APP_VERSION = 'Beta v2.3.5';
-export const ANDROID_APP_SEMVER = '2.3.5-beta.0';
-export const ANDROID_VERSION_CODE = 20305;
+export const ANDROID_APP_VERSION = 'Beta v2.3.6';
+export const ANDROID_APP_SEMVER = '2.3.6-beta.0';
+export const ANDROID_VERSION_CODE = 20306;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 /**
+ * Single authoritative self-hosted China-direct release mirror origin.
+ * Switching to a custom domain or domestic server/OSS requires changing ONLY this constant
+ * (or passing `AURUNE_SELF_HOST_ORIGIN` / `--self-host-base` during manifest generation).
+ */
+export const AURUNE_SELF_HOST_ORIGIN = 'https://aurune.pages.dev/dl';
+export const AURUNE_CF_WORKER_ORIGIN = 'https://dl.moyan-aurune.workers.dev';
+export const AURUNE_GH_PROXY_PREFIX = 'https://gh-proxy.org/';
+export const AURUNE_GITHUB_REPO_URL = 'https://github.com/MoYan-JY/Aurune';
+
+/**
+ * Builds the strict 4-tier ordered download base URLs for a GitHub Release tag:
+ *   1. Self-hosted China-direct primary mirror (ALWAYS #1)
+ *   2. Verified China domestic GitHub release mirror (`gh-proxy.org`)
+ *   3. Cloudflare Edge Worker mirror (`dl.moyan-aurune.workers.dev`)
+ *   4. Official GitHub Releases direct origin (final fallback)
+ */
+export function buildOrderedReleaseBaseUrls(
+  tag: string,
+  selfHostOrigin: string = AURUNE_SELF_HOST_ORIGIN
+): string[] {
+  const safeTag = encodeURIComponent(String(tag || '').trim());
+  const cleanSelfHost = String(selfHostOrigin || AURUNE_SELF_HOST_ORIGIN).trim().replace(/\/+$/, '');
+  const ghReleaseBase = `${AURUNE_GITHUB_REPO_URL}/releases/download/${safeTag}`;
+  const raw = [
+    `${cleanSelfHost}/download/${safeTag}`,
+    `${AURUNE_GH_PROXY_PREFIX}${ghReleaseBase}`,
+    `${AURUNE_CF_WORKER_ORIGIN}/download/${safeTag}`,
+    ghReleaseBase,
+  ];
+  return Array.from(new Set(raw));
+}
+
+/**
+ * Ordered Windows update manifest feeds:
+ *   1. Self-hosted China-direct primary mirror (ALWAYS #1 — zero nonexistent `win-stable` direct probe!)
+ *   2. Verified China domestic GitHub mirror (`gh-proxy.org`)
+ *   3. Cloudflare Edge Worker mirror (`dl.moyan-aurune.workers.dev`)
+ *   4. Official GitHub Releases direct fallback (Aurune + legacy MeloHarbor)
+ */
+export const DEFAULT_WIN_UPDATE_FEED_URLS: readonly string[] = [
+  `${AURUNE_SELF_HOST_ORIGIN}/latest/update-manifest.json`,
+  `${AURUNE_GH_PROXY_PREFIX}${AURUNE_GITHUB_REPO_URL}/releases/latest/download/update-manifest.json`,
+  `${AURUNE_CF_WORKER_ORIGIN}/latest/update-manifest.json`,
+  `${AURUNE_GITHUB_REPO_URL}/releases/latest/download/update-manifest.json`,
+  'https://github.com/MoYan-JY/MeloHarbor/releases/latest/download/update-manifest.json',
+] as const;
+
+/**
+ * Ordered Android update manifest feeds (strictly self-host first):
+ */
+export const DEFAULT_ANDROID_UPDATE_FEED_URLS: readonly string[] = [
+  `${AURUNE_SELF_HOST_ORIGIN}/latest/manifest-android.json`,
+  `${AURUNE_GH_PROXY_PREFIX}${AURUNE_GITHUB_REPO_URL}/releases/latest/download/manifest-android.json`,
+  `${AURUNE_CF_WORKER_ORIGIN}/latest/manifest-android.json`,
+  `${AURUNE_GITHUB_REPO_URL}/releases/latest/download/manifest-android.json`,
+] as const;
+
+/**
  * 4-tier anti-404 macOS update manifest feeds (strictly independent of Windows/Android `/releases/latest/`).
- * Uses Cloudflare Edge `/latest/manifest-mac.json` + GitHub rolling pointer tag `mac-stable`.
+ * Self-hosted China-direct primary mirror first, followed by `mac-stable` rolling pointer mirrors.
  */
 export const DEFAULT_MAC_UPDATE_FEED_URLS: readonly string[] = [
-  'https://dl.moyan-aurune.workers.dev/latest/manifest-mac.json',
-  'https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/download/mac-stable/manifest-mac.json',
-  'https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/download/mac-stable/manifest-mac.json',
-  'https://github.com/MoYan-JY/Aurune/releases/download/mac-stable/manifest-mac.json',
+  `${AURUNE_SELF_HOST_ORIGIN}/latest/manifest-mac.json`,
+  `${AURUNE_GH_PROXY_PREFIX}${AURUNE_GITHUB_REPO_URL}/releases/download/mac-stable/manifest-mac.json`,
+  `${AURUNE_CF_WORKER_ORIGIN}/latest/manifest-mac.json`,
+  `${AURUNE_GITHUB_REPO_URL}/releases/download/mac-stable/manifest-mac.json`,
 ] as const;
 
 export const EQ_FREQUENCIES = [31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000] as const;

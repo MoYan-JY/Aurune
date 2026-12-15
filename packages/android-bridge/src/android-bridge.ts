@@ -315,16 +315,18 @@ export class AndroidBridge extends WebBridge {
       const cur = this.latestAndroidUpdate;
       if (!cur) return;
       const phase = data.phase === 'verifying' ? 'verifying' : 'downloading';
+      const received = Number(data.receivedBytes ?? 0);
+      const total = Number(data.totalBytes ?? cur.selectedArtifact?.size ?? 0);
       this.latestAndroidUpdate = {
         ...cur,
         status: phase,
         progress: {
-          receivedBytes: Number(data.receivedBytes ?? 0),
-          totalBytes: Number(data.totalBytes ?? cur.selectedArtifact?.size ?? 0),
+          receivedBytes: Number.isFinite(received) && received >= 0 ? received : 0,
+          totalBytes: Number.isFinite(total) && total >= 0 ? total : 0,
           percent: Math.max(0, Math.min(100, Number(data.percent ?? 0))),
           bytesPerSec: Number(data.bytesPerSec ?? 0),
           etaSeconds: typeof data.etaSeconds === 'number' && data.etaSeconds >= 0 ? data.etaSeconds : null,
-          activeMirrorHost: data.activeMirrorHost || null,
+          activeMirrorHost: data.activeMirrorHost || cur.progress?.activeMirrorHost || null,
         },
         error: null,
       };
@@ -1521,7 +1523,21 @@ export class AndroidBridge extends WebBridge {
     }
     if (!this.plugins.AuruneUpdater) return super.updaterCheck(options);
     const dispVer = this.androidDisplayVersion || ANDROID_APP_VERSION;
-    const customUrls = options?.feedUrls?.filter((u) => typeof u === 'string' && u.trim().length > 0);
+    const explicitUrls = options?.feedUrls?.filter((u) => typeof u === 'string' && u.trim().length > 0);
+    let customUrls = explicitUrls && explicitUrls.length > 0 ? explicitUrls : undefined;
+    if (!customUrls) {
+      try {
+        const persisted = await this.getSettings();
+        const saved = persisted?.desktop?.updater?.customFeedUrls?.filter(
+          (u): u is string => typeof u === 'string' && u.trim().length > 0
+        );
+        if (saved && saved.length > 0) {
+          customUrls = saved;
+        }
+      } catch {
+        // Fallback to native default feed list if settings store is not yet ready
+      }
+    }
     const res = await this.plugins.AuruneUpdater.checkUpdate(
       customUrls && customUrls.length > 0 ? { manifestUrls: customUrls } : undefined
     );
@@ -1581,7 +1597,10 @@ export class AndroidBridge extends WebBridge {
           displayVersion: res.displayVersion || res.availableVersion,
           pubDate: now,
           forceUpdate: Boolean(res.forceUpdate),
-          releaseNotesUrl: res.storeUrl,
+          releaseNotesUrl:
+            res.flavor === 'store'
+              ? res.storeUrl || res.releaseNotesUrl
+              : res.releaseNotesUrl || res.storeUrl,
           highlights: res.highlights ?? [],
           changelogMarkdown: (res.highlights ?? []).map((h) => `- ${h}`).join('\n'),
           artifacts: {},
@@ -1610,13 +1629,25 @@ export class AndroidBridge extends WebBridge {
       };
       this.latestAndroidUpdate = nextSnap;
     } else if (res.status === 'error') {
-      this.pendingAndroidUpdateMeta = null;
-      this.latestAndroidUpdate = {
-        ...this.buildDefaultAndroidUpdateState(),
-        status: 'error',
-        lastCheckedAt: now,
-        error: res.error ?? '检查安卓更新失败',
-      };
+      const errMsg = res.error ?? '检查安卓更新失败';
+      const isSigFailure = errMsg.includes('Ed25519') || errMsg.includes('签名');
+      if (!options?.manual && !isSigFailure) {
+        // Silent background startup check offline: stay quietly idle without polluting Settings with red errors
+        this.latestAndroidUpdate = {
+          ...this.buildDefaultAndroidUpdateState(),
+          status: this.latestAndroidUpdate?.availableRelease ? this.latestAndroidUpdate.status : 'idle',
+          lastCheckedAt: now,
+          error: null,
+        };
+      } else {
+        this.pendingAndroidUpdateMeta = null;
+        this.latestAndroidUpdate = {
+          ...this.buildDefaultAndroidUpdateState(),
+          status: 'error',
+          lastCheckedAt: now,
+          error: errMsg,
+        };
+      }
     } else {
       this.pendingAndroidUpdateMeta = null;
       this.latestAndroidUpdate = {
@@ -1715,9 +1746,10 @@ export class AndroidBridge extends WebBridge {
     }
 
     const meta = this.pendingAndroidUpdateMeta;
+    let activeBaseState: UpdateStateSnapshot = st;
     const initialSize = st.selectedArtifact?.size ?? 0;
     this.latestAndroidUpdate = {
-      ...st,
+      ...activeBaseState,
       status: 'downloading',
       progress: {
         receivedBytes: 0,
@@ -1769,7 +1801,7 @@ export class AndroidBridge extends WebBridge {
       // If user explicitly cancelled, do not auto-fallback
       if (patchRes.error?.includes('取消')) {
         const cancelSnap: UpdateStateSnapshot = {
-          ...st,
+          ...activeBaseState,
           status: 'available',
           progress: null,
           error: null,
@@ -1781,7 +1813,7 @@ export class AndroidBridge extends WebBridge {
       // Otherwise seamlessly fall back to full APK if available!
       if (!meta.apkArtifact) {
         const errSnap: UpdateStateSnapshot = {
-          ...st,
+          ...activeBaseState,
           status: 'error',
           progress: null,
           error: patchRes.error || '增量补丁下载或校验失败',
@@ -1791,11 +1823,31 @@ export class AndroidBridge extends WebBridge {
         return errSnap;
       }
       meta.updateMode = 'full';
+      activeBaseState = {
+        ...activeBaseState,
+        updateMode: 'full_package',
+        selectedArtifact: meta.apkArtifact,
+        deltaSummary: null,
+      };
+      this.latestAndroidUpdate = {
+        ...activeBaseState,
+        status: 'downloading',
+        progress: {
+          receivedBytes: 0,
+          totalBytes: meta.apkArtifact.size,
+          percent: 0,
+          bytesPerSec: 0,
+          etaSeconds: null,
+          activeMirrorHost: null,
+        },
+        error: null,
+      };
+      this.emit('updater:state', this.latestAndroidUpdate);
     }
 
     // 2) Full APK Download + Streaming SHA-256 Verification
-    const art = meta?.apkArtifact ?? st.selectedArtifact;
-    if (!art || !art.urls[0]) return st;
+    const art = meta?.apkArtifact ?? activeBaseState.selectedArtifact;
+    if (!art || !art.urls[0]) return activeBaseState;
     const dl = await this.plugins.AuruneUpdater.downloadAndVerifyApk({
       url: art.urls[0],
       urls: art.urls,
@@ -1816,14 +1868,14 @@ export class AndroidBridge extends WebBridge {
       };
     } else if (dl.error?.includes('取消')) {
       finalDlSnap = {
-        ...st,
+        ...activeBaseState,
         status: 'available',
         progress: null,
         error: null,
       };
     } else {
       finalDlSnap = {
-        ...st,
+        ...activeBaseState,
         status: 'error',
         progress: null,
         error: dl.error || 'APK 下载或 SHA-256 校验失败',

@@ -47,9 +47,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
 
-  // Never cache API gateway calls, deployment version probes, or byte-range media requests
+  // Never cache API gateway calls, release mirror /dl/*, Lite update feeds, deployment version probes, or byte-range media requests
   if (
     url.pathname.includes('/api/') ||
+    url.pathname.startsWith('/dl/') ||
+    url.pathname.startsWith('/lite/') ||
     url.pathname.endsWith('/version.json') ||
     req.headers.has('range')
   ) {

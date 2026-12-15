@@ -76,7 +76,7 @@ function parseFileNameMeta(fileName: string): { title: string; artist: string } 
 
 /**
  * Browser Media Store:
- * - Seeds original Aurune built-in demo tracks (`./demo/...`) so first-time visitors play immediately.
+ * - Resolves built-in visual background assets (`./demo/harbor.jpg`, `./demo/tide.jpg`, `./demo/港湾环游.mp4`).
  * - Imports local folders via File System Access API (zero-copy persisted handles) with automatic
  *   OPFS / IndexedDB Blob fallback for Safari / Firefox / Mobile.
  * - Extracts metadata & embedded album cover via `music-metadata` (`parseBlob`) and pairs sibling `.lrc/.ttml/.vtt`.
@@ -95,85 +95,11 @@ export class WebMediaStore {
     return typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
   }
 
+  /**
+   * @deprecated Built-in demo audio tracks have been removed; kept as a safe no-op for API compatibility.
+   */
   public async seedBuiltinDemoTracksIfEmpty(): Promise<void> {
-    const existing = this.db.getAllTracksSync();
-    if (existing.length > 0) return;
-
-    const now = new Date().toISOString();
-    const demos: Track[] = [
-      {
-        trackId: 'demo_lighthouse_letter',
-        source: 'local',
-        nativeId: 'demo:灯塔来信',
-        filePath: 'web-demo://灯塔来信.wav',
-        contentFingerprint: 'demo-fp-lighthouse',
-        dedupeKey: buildDedupeKey('灯塔来信', 'Aurune 原创器乐', 35_000),
-        title: '灯塔来信',
-        artist: 'Aurune 原创器乐',
-        album: 'Aurune Spatial',
-        discNumber: 1,
-        trackNumber: 1,
-        durationMs: 35_000,
-        audioSpec: { codec: 'PCM', container: 'WAV', sampleRate: 44100, bitDepth: 16, channels: 2, lossless: true },
-        coverCacheKey: 'web-demo://harbor.jpg',
-        lyricRef: 'web-demo://灯塔来信.lrc',
-        playability: 'playable',
-        isFavorite: true,
-        addedAt: now,
-        folderPath: 'Aurune 演示曲库',
-      },
-      {
-        trackId: 'demo_dusk_route',
-        source: 'local',
-        nativeId: 'demo:薄暮航线',
-        filePath: 'web-demo://薄暮航线.wav',
-        contentFingerprint: 'demo-fp-dusk',
-        dedupeKey: buildDedupeKey('薄暮航线', 'Aurune 原创器乐', 25_000),
-        title: '薄暮航线',
-        artist: 'Aurune 原创器乐',
-        album: 'Aurune Spatial',
-        discNumber: 1,
-        trackNumber: 2,
-        durationMs: 25_000,
-        audioSpec: { codec: 'PCM', container: 'WAV', sampleRate: 44100, bitDepth: 16, channels: 2, lossless: true },
-        coverCacheKey: 'web-demo://tide.jpg',
-        lyricRef: null,
-        playability: 'playable',
-        isFavorite: false,
-        addedAt: now,
-        folderPath: 'Aurune 演示曲库',
-      },
-      {
-        trackId: 'demo_valley_echo',
-        source: 'local',
-        nativeId: 'demo:山涧回声',
-        filePath: 'web-demo://山涧回声.wav',
-        contentFingerprint: 'demo-fp-valley',
-        dedupeKey: buildDedupeKey('山涧回声', 'Aurune 原创器乐', 31_000),
-        title: '山涧回声',
-        artist: 'Aurune 原创器乐',
-        album: 'Aurune Spatial',
-        discNumber: 1,
-        trackNumber: 3,
-        durationMs: 31_000,
-        audioSpec: { codec: 'PCM', container: 'WAV', sampleRate: 44100, bitDepth: 16, channels: 2, lossless: true },
-        coverCacheKey: 'web-demo://harbor.jpg',
-        lyricRef: null,
-        playability: 'playable',
-        isFavorite: false,
-        addedAt: now,
-        folderPath: 'Aurune 演示曲库',
-      },
-    ];
-
-    for (const t of demos) {
-      await this.db.upsertTrack(t);
-    }
-    await this.db.setQueueTracks(
-      demos.map((d) => d.trackId),
-      demos[0].trackId,
-      'manual'
-    );
+    // Built-in test songs were intentionally removed so fresh installs start with a clean library.
   }
 
   private registerObjectUrl(cacheKey: string, blob: Blob): string {

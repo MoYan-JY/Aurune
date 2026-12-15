@@ -15,12 +15,46 @@ import { findSidecarLyricFile } from './lyrics.js';
 const MAX_COVER_BYTES = 24_000_000; // 24MB safety ceiling so hi-res FLAC covers never get skipped!
 const LOSSLESS_CODECS = new Set(['flac', 'pcm', 'wav', 'alac', 'aiff', 'ape', 'wavpack', 'dsd']);
 
+const MACOS_NOISE_DIR_NAMES = new Set([
+  '__macosx',
+  '.trashes',
+  '.spotlight-v100',
+  '.fseventsd',
+  '.documentrevisions-v100',
+  '.temporaryitems',
+]);
+
+/**
+ * Returns true if a file or directory path is macOS Finder / APFS / exFAT metadata noise
+ * (e.g. AppleDouble `._Song.flac` 4KB resource forks, `.DS_Store`, `__MACOSX`, `.Trashes`, `.Spotlight-V100`).
+ */
+export function isMacOsMetadataNoisePath(targetPath: string): boolean {
+  const normalized = String(targetPath || '').replace(/\\/g, '/');
+  if (!normalized) return false;
+  const segments = normalized.split('/').filter(Boolean);
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const lower = seg.toLowerCase();
+    if (lower === '.ds_store' || MACOS_NOISE_DIR_NAMES.has(lower)) {
+      return true;
+    }
+    // AppleDouble resource fork sidecar file (`._Track.flac`, `._cover.jpg`)
+    if (i === segments.length - 1 && seg.startsWith('._')) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function collectAudioFiles(inputPaths: string[]): string[] {
   const result: string[] = [];
   const seen = new Set<string>();
+  const visitedDirs = new Set<string>();
 
-  const walk = (target: string) => {
+  const walk = (target: string, depth = 0) => {
+    if (depth > 32) return;
     const resolved = path.resolve(target);
+    if (isMacOsMetadataNoisePath(resolved)) return;
     if (!fs.existsSync(resolved)) return;
     let stat: fs.Stats;
     try {
@@ -30,6 +64,16 @@ function collectAudioFiles(inputPaths: string[]): string[] {
     }
 
     if (stat.isDirectory()) {
+      let realDir = resolved;
+      try {
+        realDir = fs.realpathSync(resolved);
+      } catch {
+        // fallback to resolved
+      }
+      const dirKey = (process.platform === 'win32' ? realDir.toLowerCase() : realDir).normalize('NFC');
+      if (visitedDirs.has(dirKey)) return;
+      visitedDirs.add(dirKey);
+
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(resolved, { withFileTypes: true });
@@ -37,7 +81,11 @@ function collectAudioFiles(inputPaths: string[]): string[] {
         return;
       }
       for (const e of entries) {
-        walk(path.join(resolved, e.name));
+        const lower = e.name.toLowerCase();
+        if (lower === '.ds_store' || e.name.startsWith('._') || MACOS_NOISE_DIR_NAMES.has(lower)) {
+          continue;
+        }
+        walk(path.join(resolved, e.name), depth + 1);
       }
     } else if (stat.isFile()) {
       const ext = path.extname(resolved).toLowerCase();
@@ -52,7 +100,7 @@ function collectAudioFiles(inputPaths: string[]): string[] {
   };
 
   for (const p of inputPaths) {
-    walk(p);
+    walk(p, 0);
   }
   return result;
 }
@@ -75,7 +123,7 @@ export class LibraryScanner {
   constructor(db: LibraryDatabase, coverCacheDir: string) {
     this.db = db;
     this.coverCacheDir = coverCacheDir;
-    fs.mkdirSync(this.coverCacheDir, { recursive: true });
+    fs.mkdirSync(this.coverCacheDir, { recursive: true, mode: 0o700 });
   }
 
   public getCoverCacheDir(): string {
@@ -193,7 +241,9 @@ export class LibraryScanner {
     try {
       const headers: Record<string, string> = {
         'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
+          process.platform === 'darwin'
+            ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36'
+            : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
         Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
       };
       if (/126\.net|163\.com/i.test(normalizedUrl)) {
@@ -417,6 +467,7 @@ export class LibraryScanner {
 
   public async scanSingleFile(filePath: string): Promise<{ track: Track; isNew: boolean } | null> {
     const resolved = path.resolve(filePath);
+    if (isMacOsMetadataNoisePath(resolved)) return null;
     if (!fs.existsSync(resolved)) return null;
     const ext = path.extname(resolved).toLowerCase();
     if (!SUPPORTED_AUDIO_EXTENSIONS.has(ext)) return null;
@@ -475,28 +526,11 @@ export class LibraryScanner {
       // Fall back cleanly to filename & basic container info if metadata tag is corrupted
     }
 
-    // Also look for same-name artwork (<song>.jpg/.png/.webp) or folder.jpg / cover.jpg if no embedded picture
+    // Also look for same-name artwork (<song>.jpg/.png/.webp) or folder.jpg / cover.jpg (macOS APFS NFD/NFC safe!)
     if (!coverCacheKey) {
-      const dir = path.dirname(resolved);
-      const baseName = path.basename(resolved, ext);
-      const candidates = [
-        `${baseName}.jpg`,
-        `${baseName}.jpeg`,
-        `${baseName}.png`,
-        `${baseName}.webp`,
-        'cover.jpg',
-        'cover.png',
-        'cover.webp',
-        'folder.jpg',
-        'folder.png',
-        'front.jpg',
-      ];
-      for (const coverName of candidates) {
-        const candidate = path.join(dir, coverName);
-        if (fs.existsSync(candidate)) {
-          coverCacheKey = this.saveCustomCoverFromFile(candidate);
-          break;
-        }
+      const sidecar = this.findSidecarCoverPath(resolved);
+      if (sidecar) {
+        coverCacheKey = this.saveCustomCoverFromFile(sidecar);
       }
     }
 
@@ -604,16 +638,18 @@ export class LibraryScanner {
 
   public watchFolder(folder: string, onChange?: () => void): void {
     const resolved = path.resolve(folder);
-    const key = resolved.toLowerCase();
+    const key = (process.platform === 'win32' ? resolved.toLowerCase() : resolved).normalize('NFC');
     if (this.watchers.has(key) || !fs.existsSync(resolved)) return;
 
     const watcher = chokidar.watch(resolved, {
       ignoreInitial: true,
       depth: 8,
+      ignored: (p: string) => isMacOsMetadataNoisePath(p),
       awaitWriteFinish: { stabilityThreshold: 800, pollInterval: 200 },
     });
 
     watcher.on('add', async (filePath) => {
+      if (isMacOsMetadataNoisePath(filePath)) return;
       const ext = path.extname(filePath).toLowerCase();
       if (!SUPPORTED_AUDIO_EXTENSIONS.has(ext)) return;
       await this.scanSingleFile(filePath);
@@ -632,7 +668,8 @@ export class LibraryScanner {
   }
 
   public async unwatchFolder(folder: string): Promise<void> {
-    const key = path.resolve(folder).toLowerCase();
+    const resolved = path.resolve(folder);
+    const key = (process.platform === 'win32' ? resolved.toLowerCase() : resolved).normalize('NFC');
     const watcher = this.watchers.get(key);
     if (watcher) {
       await watcher.close();

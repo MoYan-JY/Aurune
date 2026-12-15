@@ -2767,7 +2767,7 @@ export const LibraryPage: React.FC = () => {
                 <ModSourceSearchPanel />
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
                   <div style={{ fontSize: 12, color: 'var(--mh-mist)', lineHeight: 1.6, flex: 1, minWidth: 260 }}>
-                    合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐及私有 Navidrome NAS 同步授权；所有凭据走 {runtime === 'android' ? 'Android Keystore 硬件' : 'Windows DPAPI '}加密与会话隔离，绝不绕过 DRM。
+                    合规声明：支持网易云、酷狗、QQ 音乐、汽水音乐及私有 Navidrome NAS 同步授权；所有凭据走 {runtime === 'android' ? 'Android Keystore 硬件' : capabilities.isMac ? 'macOS Keychain 钥匙串硬件' : 'Windows DPAPI '}加密与会话隔离，绝不绕过 DRM。
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
                     <button
@@ -2992,7 +2992,7 @@ export const LibraryPage: React.FC = () => {
                   </div>
 
                   <div style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-                    标准 Subsonic v1.16.1 (MD5 加盐 Token) + OpenSubsonic 扩展探测 · 密码经 {runtime === 'android' ? 'Android Keystore' : 'Windows DPAPI'} 硬件加密，支持无损直连串流、专辑/歌单同步与结构化逐字歌词。
+                    标准 Subsonic v1.16.1 (MD5 加盐 Token) + OpenSubsonic 扩展探测 · 密码经 {runtime === 'android' ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain 钥匙串' : 'Windows DPAPI'} 硬件加密，支持无损直连串流、专辑/歌单同步与结构化逐字歌词。
                   </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
@@ -3031,8 +3031,8 @@ export const LibraryPage: React.FC = () => {
                       onChange={(e) => setNavPass(e.target.value)}
                       placeholder={
                         navidromeStatus?.configured
-                          ? `已 ${runtime === 'android' ? 'Android Keystore' : 'DPAPI'} 加密（留空不变）`
-                          : `密码（${runtime === 'android' ? 'Android Keystore' : 'DPAPI'} 加密）`
+                          ? `已 ${runtime === 'android' ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain' : 'DPAPI'} 加密（留空不变）`
+                          : `密码（${runtime === 'android' ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain' : 'DPAPI'} 加密）`
                       }
                       style={{
                         padding: '7px 10px',

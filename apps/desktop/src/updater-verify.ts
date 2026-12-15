@@ -372,10 +372,11 @@ function validateAppPatchArtifact(
     }
     const e = rawEntry as Record<string, unknown>;
     const relPath = String(e.path ?? '');
-    if (!isSafePatchRelativePath(relPath) || seenPaths.has(relPath)) {
+    const dedupeKey = relPath.normalize('NFC').toLowerCase();
+    if (!isSafePatchRelativePath(relPath) || seenPaths.has(dedupeKey)) {
       throw new Error(`Disallowed or duplicate app_patch file path (${label}): ${relPath}`);
     }
-    seenPaths.add(relPath);
+    seenPaths.add(dedupeKey);
     const size = Number(e.size);
     if (!Number.isFinite(size) || size < 0 || !Number.isInteger(size)) {
       throw new Error(`Invalid app_patch file size (${label}): ${relPath}`);

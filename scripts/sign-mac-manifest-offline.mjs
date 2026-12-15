@@ -82,7 +82,15 @@ function assertArtifactValid(artifact, label) {
   }
   if (Array.isArray(artifact.files)) {
     for (const f of artifact.files) {
-      if (!f || typeof f.path !== 'string' || !HEX_SHA256_RE.test(String(f.sha256 || '').trim())) {
+      if (
+        !f ||
+        typeof f.path !== 'string' ||
+        !f.path.trim() ||
+        f.path.startsWith('/') ||
+        f.path.includes('\\') ||
+        /(^|\/)\.\.(\/|$)/.test(f.path) ||
+        !HEX_SHA256_RE.test(String(f.sha256 || '').trim())
+      ) {
         throw new Error(`Invalid app_patch file entry on ${label}: ${f?.path}`);
       }
     }
@@ -245,7 +253,7 @@ function main() {
         '  node scripts/sign-mac-manifest-offline.mjs \\',
         '    --manifest "<path-to-manifest-mac.json>" \\',
         '    --private-key-file "D:\\AI-My Player\\MeloHarbor-Release-Keys\\meloharbor-update-private.pem" \\',
-        '    [--out "<path-to-manifest-mac.sig>"] [--tag "mac-v3.3.4-beta.0"]',
+        '    [--out "<path-to-manifest-mac.sig>"] [--tag "mac-v3.3.6-beta.0"]',
       ].join('\n')
     );
     process.exit(1);

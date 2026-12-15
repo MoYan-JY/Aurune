@@ -659,9 +659,11 @@ export const App: React.FC = () => {
   //   and clean non-editable right-click suppression on Android WebView.
   useEffect(() => {
     const root = document.documentElement;
+    // Use primary (pointer: fine) rather than (any-pointer: fine) so stylus-capable Android tablets
+    // (Galaxy Tab / Xiaomi Pad / MatePad) stay in clean touch mode until a real mouse or keyboard is used.
     const finePointerMq =
       typeof window.matchMedia === 'function'
-        ? window.matchMedia('(pointer: fine), (any-pointer: fine)')
+        ? window.matchMedia('(pointer: fine)')
         : null;
     const syncPointerMedia = () => {
       if (finePointerMq?.matches) {
@@ -1070,10 +1072,16 @@ export const App: React.FC = () => {
       }
 
       // macOS native shortcuts: ⌘, (Settings), ⌘F (Search), ⌘W (Close overlay -> hide window), ⌘⌫ (Move to Trash)
-      if (isMac && e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (isMac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         if (e.key === ',') {
           e.preventDefault();
-          setScenePanelOpen(!scenePanelOpen);
+          // On Electron macOS the native Application Menu (`Command+,`) already dispatches `native:openSettings`;
+          // open idempotently to the System tab rather than toggling `!scenePanelOpen` to avoid double-fire close flicker!
+          if (!scenePanelOpen) {
+            usePlayerStore.getState().openScenePanel('system');
+          } else if (capabilities.runtime !== 'electron') {
+            setScenePanelOpen(false);
+          }
           return;
         }
         if (e.key.toLowerCase() === 'f') {
@@ -1150,9 +1158,24 @@ export const App: React.FC = () => {
           return;
         }
         e.preventDefault();
-        const closeHomeOverlay = (window as unknown as { __auruneCloseHomeOverlay?: () => boolean })
-          .__auruneCloseHomeOverlay;
-        if (pendingModInspect) setPendingModInspect(null);
+        if (updateModalOpen && updaterState?.availableRelease?.forceUpdate) return;
+        const closeHooks = window as unknown as {
+          __auruneCloseQrModal?: () => boolean;
+          __auruneCloseWeatherPopover?: () => boolean;
+          __auruneCloseStagePopovers?: () => boolean;
+          __auruneCloseLibraryOverlay?: () => boolean;
+          __auruneCloseAvatarCrop?: () => boolean;
+          __auruneClosePlayerBarPopover?: () => boolean;
+          __auruneCloseHomeOverlay?: () => boolean;
+        };
+        const closeHomeOverlay = closeHooks.__auruneCloseHomeOverlay;
+        if (closeHooks.__auruneCloseQrModal?.()) { /* closed QR auth modal */ }
+        else if (closeHooks.__auruneCloseAvatarCrop?.()) { /* closed avatar crop modal */ }
+        else if (closeHooks.__auruneCloseStagePopovers?.()) { /* closed portaled stage popover (presets/tools/import/sync) */ }
+        else if (closeHooks.__auruneCloseWeatherPopover?.()) { /* closed weather forecast popover */ }
+        else if (closeHooks.__auruneCloseLibraryOverlay?.()) { /* closed library overlay modal */ }
+        else if (closeHooks.__auruneClosePlayerBarPopover?.()) { /* closed player bar popover */ }
+        else if (pendingModInspect) setPendingModInspect(null);
         else if (modNavModalOpen) setModNavModalOpen(false);
         else if (acousticLabOpen) setAcousticLabOpen(false);
         else if (vipTrialPromptOpen) closeVipTrialPrompt();
@@ -1177,7 +1200,7 @@ export const App: React.FC = () => {
         return;
       }
 
-      if (inFormControl) return;
+      if (inFormControl || e.isComposing || e.keyCode === 229) return;
 
       const inArrowControl =
         isArrowNavControl(target) || isArrowNavControl(document.activeElement);

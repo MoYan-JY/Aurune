@@ -97,6 +97,7 @@ export const LyricPosterModal: React.FC = () => {
   const meloMods = usePlayerStore((s) => s.meloMods);
   const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
   const openScenePanel = usePlayerStore((s) => s.openScenePanel);
+  const isMac = usePlayerStore((s) => s.capabilities.isMac);
 
   const pvExportModEnabled = hasActiveMeloModCapability(meloMods, meloModSafeMode, 'lyric_pv_export');
   const [activeTab, setActiveTab] = useState<StudioTab>('poster');
@@ -1012,7 +1013,9 @@ export const LyricPosterModal: React.FC = () => {
             <div style={{ fontSize: 12, color: 'var(--mh-mist)', marginTop: 2 }}>
               {activeTab === 'poster'
                 ? '自适应长海报排版 · 支持自定义导入海报背景图'
-                : '确定性逐帧时钟 0 掉帧 · 支持 16:9 / 9:16 短视频安全区 / 1:1 · RTX NVENC & 透明 Alpha'}
+                : isMac
+                  ? '确定性逐帧时钟 0 掉帧 · 支持 16:9 / 9:16 短视频安全区 / 1:1 · Apple VideoToolbox 硬编 & 透明 Alpha'
+                  : '确定性逐帧时钟 0 掉帧 · 支持 16:9 / 9:16 短视频安全区 / 1:1 · RTX NVENC & 透明 Alpha'}
             </div>
           </div>
 
@@ -1389,7 +1392,13 @@ export const LyricPosterModal: React.FC = () => {
                   <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>输出通道与编码格式</span>
                   <span style={{ fontSize: 11, color: caps?.ffmpegAvailable ? '#8ef0b8' : 'var(--mh-mist)' }}>
                     {caps?.ffmpegAvailable
-                      ? `本机 FFmpeg ${caps.ffmpegVersion || ''} ${caps.hasH264Nvenc ? '· NVENC 就绪' : ''}`
+                      ? `本机 FFmpeg ${caps.ffmpegVersion || ''} ${
+                          caps.hasH264VideoToolbox
+                            ? '· VideoToolbox 硬编就绪'
+                            : caps.hasH264Nvenc
+                              ? '· NVENC 就绪'
+                              : ''
+                        }`
                       : '未检测到 FFmpeg（通道 A 仍可免依赖导出）'}
                   </span>
                 </div>
@@ -1404,7 +1413,11 @@ export const LyricPosterModal: React.FC = () => {
                       },
                       {
                         id: 'mp4_nvenc' as VideoExportFormat,
-                        title: caps?.hasH264Nvenc ? '通道 B · RTX NVENC MP4' : '通道 B · H.264 专业 MP4',
+                        title: caps?.hasH264VideoToolbox
+                          ? '通道 B · VideoToolbox 硬编 MP4'
+                          : caps?.hasH264Nvenc
+                            ? '通道 B · RTX NVENC MP4'
+                            : '通道 B · H.264 专业 MP4',
                         sub: '离屏逐帧直喂 FFmpeg · 0 掉帧导出（可选混音）',
                         disabled: !(caps?.ffmpegAvailable && caps.hasRawvideo),
                       },

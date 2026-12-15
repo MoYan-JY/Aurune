@@ -113,13 +113,17 @@ export class AudioTranscodeCache {
 
     const stat = fs.statSync(sourcePath);
     const ext = path.extname(sourcePath).replace(/^\./, '').toUpperCase() || 'AUDIO';
+    const normSrcPath =
+      process.platform === 'win32'
+        ? path.resolve(sourcePath).toLowerCase()
+        : path.resolve(sourcePath).normalize('NFC');
     const key = crypto
       .createHash('sha256')
-      .update(`${path.resolve(sourcePath).toLowerCase()}|${stat.size}|${Math.round(stat.mtimeMs)}`)
+      .update(`${normSrcPath}|${stat.size}|${Math.round(stat.mtimeMs)}`)
       .digest('hex')
       .slice(0, 24);
 
-    fs.mkdirSync(this.cacheDir, { recursive: true });
+    fs.mkdirSync(this.cacheDir, { recursive: true, mode: 0o700 });
     const outPath = path.join(this.cacheDir, `tc_${key}.wav`);
 
     // Cache hit -> touch mtime for LRU freshness
@@ -240,11 +244,13 @@ export class AudioTranscodeCache {
 
     let totalBytes = entries.reduce((sum, e) => sum + e.size, 0);
     let evictedFiles = 0;
-    const normProtected = protectedFilePath ? path.resolve(protectedFilePath).toLowerCase() : '';
+    const normKey = (p: string) =>
+      process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p).normalize('NFC');
+    const normProtected = protectedFilePath ? normKey(protectedFilePath) : '';
 
     for (const item of entries) {
       if (totalBytes <= this.maxCacheBytes) break;
-      if (normProtected && path.resolve(item.fullPath).toLowerCase() === normProtected) continue;
+      if (normProtected && normKey(item.fullPath) === normProtected) continue;
       try {
         fs.unlinkSync(item.fullPath);
         totalBytes -= item.size;

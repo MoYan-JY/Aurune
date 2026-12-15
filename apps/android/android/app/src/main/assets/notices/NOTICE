@@ -32,9 +32,9 @@ FFmpeg（LGPL/GPL）与 mpv（LGPL/GPL）均未随 Aurune Android 安装包打�
 
 5. 内置演示素材归属声明（assets/public/demo & icons）
 --------------------------------------------------------------------------------
-本软件内置的少量离线演示素材（icons/aurune-icon-*.png、demo/harbor.jpg、
-demo/tide.jpg、demo/*.wav、demo/灯塔来信.lrc、demo/港湾环游.mp4）均为 Aurune 项目
-原创绘制或程序化合成生成，仅供首次启动体验与自动化测试验证使用，随本项目一并
+本软件内置的少量离线视觉素材（icons/aurune-icon-*.png、demo/harbor.jpg、
+demo/tide.jpg、demo/港湾环游.mp4）均为 Aurune 项目
+原创绘制或程序化合成生成，仅供背景视觉体验与自动化测试验证使用，随本项目一并
 依据 GPL-3.0 协议发布。
 
 6. 无担保声明（GPL-3.0 第 15–16 条）

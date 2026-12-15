@@ -6,6 +6,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {
+  assertResilientBaseUrls,
+  buildOrderedReleaseBaseUrls,
+  resolveSelfHostOrigin,
+} from './release-mirror-urls.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -273,9 +278,12 @@ export function buildAndSignAndroidManifest(options) {
 function parseCliArgs(argv) {
   const opts = {
     baseUrls: [],
+    tag: '',
+    selfHostBase: '',
     releaseNotesUrl: '',
     highlights: [],
     forceUpdate: false,
+    allowSingleMirror: false,
     abi: 'arm64-v8a',
     minAndroidSdk: 26,
   };
@@ -287,6 +295,8 @@ function parseCliArgs(argv) {
     else if (a === '--web-patch') opts.webPatchPath = path.resolve(next());
     else if (a === '--native-min-version-code') opts.nativeMinVersionCode = Number(next());
     else if (a === '--out-dir') opts.outDir = path.resolve(next());
+    else if (a === '--tag') opts.tag = next().trim();
+    else if (a === '--self-host-base') opts.selfHostBase = next().trim();
     else if (a === '--version') opts.version = next();
     else if (a === '--version-code') opts.versionCode = Number(next());
     else if (a === '--display-version') opts.displayVersion = next();
@@ -306,6 +316,7 @@ function parseCliArgs(argv) {
         .filter(Boolean);
     } else if (a === '--private-key-file') opts.privateKeyFile = path.resolve(next());
     else if (a === '--force-update') opts.forceUpdate = true;
+    else if (a === '--allow-single-mirror') opts.allowSingleMirror = true;
   }
   return opts;
 }
@@ -315,14 +326,22 @@ async function runCli() {
   const androidPkgPath = path.join(rootDir, 'apps', 'android', 'package.json');
   const androidPkg = fs.existsSync(androidPkgPath)
     ? JSON.parse(fs.readFileSync(androidPkgPath, 'utf8'))
-    : { version: '1.2.0-beta.0' };
-  const version = (opts.version || androidPkg.version || '1.2.0-beta.0').trim();
-  const tag = 'android-v' + version.split('-')[0];
-  if (!opts.baseUrls.length) opts.baseUrls = [
-    'https://dl.moyan-aurune.workers.dev/download/' + tag,
-    'https://github.com/MoYan-JY/Aurune/releases/download/' + tag,
-  ];
-  opts.releaseNotesUrl ||= 'https://github.com/MoYan-JY/Aurune/releases/tag/' + tag;
+    : { version: '2.3.6-beta.0' };
+  const version = (opts.version || androidPkg.version || '2.3.6-beta.0').trim();
+  const rootPkgPath = path.join(rootDir, 'package.json');
+  const rootPkg = fs.existsSync(rootPkgPath) ? JSON.parse(fs.readFileSync(rootPkgPath, 'utf8')) : {};
+  const defaultReleaseTag = rootPkg.version ? `v${String(rootPkg.version).trim()}` : `android-v${version.split('-')[0]}`;
+  const tag = opts.tag || defaultReleaseTag;
+  const selfHostOrigin = resolveSelfHostOrigin(opts.selfHostBase);
+  if (!opts.baseUrls.length) {
+    opts.baseUrls = buildOrderedReleaseBaseUrls(tag, selfHostOrigin);
+  }
+  if (!opts.allowSingleMirror) {
+    assertResilientBaseUrls(opts.baseUrls, {
+      expectedSelfHostOrigin: opts.selfHostBase ? selfHostOrigin : undefined,
+    });
+  }
+  opts.releaseNotesUrl ||= 'https://github.com/MoYan-JY/Aurune/releases/tag/' + encodeURIComponent(tag);
   const verCore = version.split('-')[0];
   const displayVersion = opts.displayVersion || (version.includes('-') ? `Beta v${verCore}` : `v${version}`);
   const versionCode = opts.versionCode || verCore.split('.').reduce((acc, n) => acc * 100 + Number(n), 0);

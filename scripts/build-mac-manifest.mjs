@@ -6,6 +6,12 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { collectAppPatchEntries } from './app-patch-builder.mjs';
+import { isPathInsideRepo, readBuiltinUpdatePublicKeyPem } from './sign-mac-manifest-offline.mjs';
+import {
+  assertResilientBaseUrls,
+  buildOrderedReleaseBaseUrls,
+  resolveSelfHostOrigin,
+} from './release-mirror-urls.mjs';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,14 +25,15 @@ const rootDir = path.resolve(__dirname, '..');
  * - In CI (`--unsigned`), writes ONLY `manifest-mac.json` for a Draft Release — NEVER requires
  *   uploading the offline Ed25519 private key into GitHub Secrets!
  * - Locally, sign with:
- *     node scripts/build-mac-manifest.mjs --release-dir release-mac --tag mac-v3.3.2-beta.0 \
- *       --private-key-file "/path/to/offline-keys/aurune-update-private.pem"
+ *     node scripts/build-mac-manifest.mjs --release-dir release-mac --tag mac-v3.3.6-beta.0 \
+ *       --private-key-file "/path/to/offline-keys/meloharbor-update-private.pem"
  */
 function parseArgs(argv) {
   const opts = {
     releaseDir: path.join(rootDir, 'release-mac'),
     outDir: path.join(rootDir, 'release-mac'),
     tag: '',
+    selfHostBase: '',
     version: '',
     displayVersion: '',
     baseUrls: null,
@@ -37,6 +44,7 @@ function parseArgs(argv) {
     unsigned: false,
     forceUpdate: false,
     omitAppPatch: false,
+    allowSingleMirror: false,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -44,6 +52,7 @@ function parseArgs(argv) {
     if (a === '--release-dir') opts.releaseDir = path.resolve(next());
     else if (a === '--out-dir') opts.outDir = path.resolve(next());
     else if (a === '--tag') opts.tag = next().trim();
+    else if (a === '--self-host-base') opts.selfHostBase = next().trim();
     else if (a === '--version') opts.version = next().trim();
     else if (a === '--display-version') opts.displayVersion = next().trim();
     else if (a === '--base-urls') {
@@ -62,6 +71,7 @@ function parseArgs(argv) {
     else if (a === '--unsigned') opts.unsigned = true;
     else if (a === '--force-update') opts.forceUpdate = true;
     else if (a === '--omit-app-patch') opts.omitAppPatch = true;
+    else if (a === '--allow-single-mirror') opts.allowSingleMirror = true;
   }
   return opts;
 }
@@ -91,25 +101,25 @@ function findMatching(dir, predicate) {
   return entries[0] ?? null;
 }
 
-export function defaultMacBaseUrls(tag) {
-  const safeTag = encodeURIComponent(tag);
-  return [
-    `https://dl.moyan-aurune.workers.dev/download/${safeTag}`,
-    `https://gh-proxy.org/https://github.com/MoYan-JY/Aurune/releases/download/${safeTag}`,
-    `https://ghfast.top/https://github.com/MoYan-JY/Aurune/releases/download/${safeTag}`,
-    `https://github.com/MoYan-JY/Aurune/releases/download/${safeTag}`,
-  ];
+export function defaultMacBaseUrls(tag, selfHostOverride = '') {
+  return buildOrderedReleaseBaseUrls(tag, resolveSelfHostOrigin(selfHostOverride));
 }
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = opts.version || rootPkg.version || '3.3.4-beta.0';
+  const version = opts.version || rootPkg.version || '3.3.6-beta.0';
   const shortVer = version.split('-')[0];
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${shortVer}` : `v${shortVer}`);
   const tag = opts.tag || `mac-v${version}`;
-  const baseUrls = opts.baseUrls && opts.baseUrls.length > 0 ? opts.baseUrls : defaultMacBaseUrls(tag);
+  const selfHostOrigin = resolveSelfHostOrigin(opts.selfHostBase);
+  const baseUrls = opts.baseUrls && opts.baseUrls.length > 0 ? opts.baseUrls : defaultMacBaseUrls(tag, selfHostOrigin);
+  if (!opts.allowSingleMirror) {
+    assertResilientBaseUrls(baseUrls, {
+      expectedSelfHostOrigin: opts.selfHostBase ? selfHostOrigin : undefined,
+    });
+  }
   const releaseNotesUrl =
     opts.releaseNotesUrl || `https://github.com/MoYan-JY/Aurune/releases/tag/${encodeURIComponent(tag)}`;
 
@@ -239,6 +249,11 @@ async function main() {
 
   let privateKeyPem = '';
   if (opts.privateKeyFile) {
+    if (isPathInsideRepo(opts.privateKeyFile, rootDir)) {
+      throw new Error(
+        `SECURITY BLOCKED: Offline Ed25519 private key MUST stay strictly OUTSIDE the Git repository! Refused path: ${opts.privateKeyFile}`
+      );
+    }
     privateKeyPem = fs.readFileSync(opts.privateKeyFile, 'utf8').trim();
   } else if (process.env.AURUNE_UPDATE_PRIVATE_KEY || process.env.MELOHARBOR_UPDATE_PRIVATE_KEY) {
     privateKeyPem = (process.env.AURUNE_UPDATE_PRIVATE_KEY || process.env.MELOHARBOR_UPDATE_PRIVATE_KEY)
@@ -256,7 +271,16 @@ async function main() {
   const sigB64 = sigBuf.toString('base64');
   const sigPath = path.join(opts.outDir, 'manifest-mac.sig');
   fs.writeFileSync(sigPath, `${sigB64}\n`, 'utf8');
-  console.log(`[manifest-mac] Signed Ed25519 signature -> ${sigPath}`);
+  const pubPem = readBuiltinUpdatePublicKeyPem(rootDir);
+  if (!crypto.verify(null, rawBytes, pubPem, Buffer.from(sigB64, 'base64'))) {
+    try {
+      fs.rmSync(sigPath, { force: true });
+    } catch {
+      // ignore
+    }
+    throw new Error('Ed25519 self-verification FAILED against built-in SPKI public key! Deleted invalid .sig file.');
+  }
+  console.log(`[manifest-mac] Signed & self-verified Ed25519 signature -> ${sigPath}`);
 }
 
 const isDirectEntry =

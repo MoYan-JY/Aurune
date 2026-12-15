@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { InstallLocationNotice, MacMenuBarLyricsMode } from '@meloharbor/shared';
@@ -253,11 +254,20 @@ export function sanitizeLogText(input: string): string {
   return String(input ?? '')
     .replace(/\/Users\/[^/\s"'<>]+/g, '/Users/<user>')
     .replace(/[A-Za-z]:\\Users\\[^\\\s"'<>]+/g, '<drive>\\Users\\<user>')
-    .replace(/(?:authorization\s*[:=]\s*bearer\s+)[^\s;,&"']+/gi, 'Authorization: Bearer [REDACTED]')
-    .replace(/(?:cookie|set-cookie|authorization|obstoken|pairingcode|passphrase|api[_-]?key|access[_-]?token|refresh[_-]?token|secret)\s*[:=]\s*[^\s;,&"'\n\r]+/gi, (m) => {
-      const sepIdx = m.search(/[:=]/);
-      return sepIdx >= 0 ? `${m.slice(0, sepIdx + 1)}[REDACTED]` : '[REDACTED]';
-    })
+    .replace(/(?:authorization\s*[:=]\s*bearer\s+)[^\s;,&"'\n\r]+/gi, 'Authorization: Bearer [REDACTED]')
+    // Redact entire Cookie / Set-Cookie header values (multi-cookie `;`-delimited lines!) before single-token fallback
+    .replace(/\b((?:set-)?cookie\s*[:=]\s*)[^\r\n"']+/gi, '$1[REDACTED]')
+    .replace(
+      /\b(MUSIC_U|__csrf|qm_keyst|qqmusic_key|p_skey|sessionid_ss|sessionid|sid_tt|sid_guard|KuGoo)\s*=\s*[^\s;,&"'\n\r]+/gi,
+      '$1=[REDACTED]'
+    )
+    .replace(
+      /(?:authorization|obstoken|pairingcode|passphrase|api[_-]?key|access[_-]?token|refresh[_-]?token|secret)\s*[:=]\s*[^\s;,&"'\n\r]+/gi,
+      (m) => {
+        const sepIdx = m.search(/[:=]/);
+        return sepIdx >= 0 ? `${m.slice(0, sepIdx + 1)}[REDACTED]` : '[REDACTED]';
+      }
+    )
     .replace(/([?&])(u|t|s|p|token|auth|password|passwd|apikey|api_key)=[^&\s"'<>]+/gi, '$1$2=[REDACTED]');
 }
 
@@ -369,9 +379,16 @@ export function resolveRebuildableCacheRoot(
   homeDir?: string
 ): string {
   if (platform === 'darwin') {
-    const baseHome = homeDir || process.env.HOME || '';
+    let baseHome = homeDir || process.env.HOME || '';
+    if (!baseHome) {
+      try {
+        baseHome = os.homedir() || '';
+      } catch {
+        baseHome = '';
+      }
+    }
     if (baseHome) {
-      return path.join(baseHome, 'Library', 'Caches', 'com.aurune.player');
+      return path.posix.join(baseHome.replace(/\\/g, '/'), 'Library', 'Caches', 'com.aurune.player');
     }
   }
   return userDataDir;

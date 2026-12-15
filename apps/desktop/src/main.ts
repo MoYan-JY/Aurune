@@ -105,6 +105,7 @@ import {
   launchDetachedPowerShellScriptVerified,
   parseUpdatedFromArgs,
   resolveMacAppBundlePath,
+  validateSwapReadyMarkerPath,
 } from './updater-install.js';
 import { compareSemVer, readLocalAppPatchVersion } from './updater-verify.js';
 import { resolveWindowsUserDataDir } from './updater-recovery.js';
@@ -363,12 +364,63 @@ let modBridgeSupervisor: ModCompanionBridgeSupervisor;
 let updaterCtrl: MeloUpdaterController;
 let appBootstrapReady = false;
 let pendingSwapReadyMarkerPath: string | null = null;
+let pendingPostUpdateCleanup: (() => void) | null = null;
 const pendingOpenFilePaths: string[] = [];
 const pendingOpenModPaths: string[] = [];
+const pendingOpenScenePaths: string[] = [];
 
 function isModPackageFilePath(rawPath: string): boolean {
   const lower = String(rawPath || '').trim().toLowerCase();
   return lower.endsWith('.aurunemod') || lower.endsWith('.melomod.json');
+}
+
+function isScenePackFilePath(rawPath: string): boolean {
+  const lower = String(rawPath || '').trim().toLowerCase();
+  return lower.endsWith('.meloscene');
+}
+
+/**
+ * Non-blocking bounded UTF-8 file reader for untrusted import packs (.meloscene / .melomod).
+ * Enforces regular-file check + hard size ceiling BEFORE reading and re-checks bytes read (TOCTOU-safe).
+ */
+async function readBoundedUtf8File(filePath: string, maxBytes: number): Promise<string> {
+  const fh = await fs.promises.open(filePath, 'r');
+  try {
+    const st = await fh.stat();
+    if (!st.isFile()) {
+      throw new Error('仅允许导入普通本地文件');
+    }
+    if (st.size > maxBytes) {
+      throw new Error(`文件体积超过安全上限（最大 ${Math.round(maxBytes / 1024)} KB）`);
+    }
+    const buf = Buffer.allocUnsafe(Math.min(st.size, maxBytes) + 1);
+    const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+    if (bytesRead > maxBytes) {
+      throw new Error(`文件体积超过安全上限（最大 ${Math.round(maxBytes / 1024)} KB）`);
+    }
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } finally {
+    await fh.close();
+  }
+}
+
+async function importScenePackFromLocalPath(
+  targetPath: string
+): Promise<{ imported: boolean; settings?: AppSettings; pack?: MeloScenePack; error?: string }> {
+  try {
+    const rawText = await readBoundedUtf8File(targetPath, MAX_MELOSCENE_BYTES);
+    const parsed = JSON.parse(rawText) as unknown;
+    const checked = validateMeloScenePack(parsed);
+    if (!checked.ok) {
+      return { imported: false, error: checked.error };
+    }
+    const res = await callCore<{ settings: AppSettings; pack: MeloScenePack }>('scene:import', {
+      pack: checked.data.pack,
+    });
+    return { imported: true, settings: res.settings, pack: res.pack };
+  } catch (err) {
+    return { imported: false, error: (err as Error).message };
+  }
 }
 
 function dispatchOpenModFile(rawPath: string): void {
@@ -379,6 +431,19 @@ function dispatchOpenModFile(rawPath: string): void {
     broadcastToMain('melomod:openFile', p);
   } else if (pendingOpenModPaths.length < 16) {
     pendingOpenModPaths.push(p);
+  }
+}
+
+function dispatchOpenSceneFile(rawPath: string): void {
+  const p = String(rawPath || '').trim();
+  if (!p || !isScenePackFilePath(p) || !fs.existsSync(p)) return;
+  if (appBootstrapReady && mainWindow && !mainWindow.isDestroyed()) {
+    showAndFocusMainWindow();
+    void importScenePackFromLocalPath(p).then((res) => {
+      broadcastToMain('scene:importedFromFile', res);
+    });
+  } else if (pendingOpenScenePaths.length < 8) {
+    pendingOpenScenePaths.push(p);
   }
 }
 const pendingDeepLinks: string[] = [];
@@ -823,7 +888,10 @@ function createMainWindow(): BrowserWindow {
     });
   });
 
+  let pendingHideAfterLeaveFullscreen = false;
+
   win.on('show', () => {
+    pendingHideAfterLeaveFullscreen = false;
     clampWindowToActiveDisplays(win);
     if (isMac) {
       try {
@@ -871,16 +939,21 @@ function createMainWindow(): BrowserWindow {
     if (process.platform === 'darwin' || closeToTrayEnabled) {
       e.preventDefault();
       // CRITICAL macOS AppKit fix: calling win.hide() while in native Space Fullscreen leaves a permanent
-      // black empty Space! Exit fullscreen first, then hide cleanly on leave-full-screen.
+      // black empty Space! Exit fullscreen first, then hide cleanly on leave-full-screen (deduped against rapid double clicks).
       if (process.platform === 'darwin' && win.isFullScreen()) {
-        win.once('leave-full-screen', () => {
-          if (!isQuitting && !win.isDestroyed()) {
-            win.hide();
-            windowMinimized = true;
-            broadcastToMain('window:state', { maximized: false, fullscreen: false, minimized: true });
-          }
-        });
-        win.setFullScreen(false);
+        if (!pendingHideAfterLeaveFullscreen) {
+          pendingHideAfterLeaveFullscreen = true;
+          win.once('leave-full-screen', () => {
+            const shouldHide = pendingHideAfterLeaveFullscreen;
+            pendingHideAfterLeaveFullscreen = false;
+            if (shouldHide && !isQuitting && !win.isDestroyed()) {
+              win.hide();
+              windowMinimized = true;
+              broadcastToMain('window:state', { maximized: false, fullscreen: false, minimized: true });
+            }
+          });
+          win.setFullScreen(false);
+        }
         return;
       }
       win.hide();
@@ -976,6 +1049,7 @@ function toggleMiniCapsuleWindow(forceOpen?: boolean): boolean {
     height: 76,
     x: display.x + display.width - 372,
     y: display.y + display.height - 100,
+    type: process.platform === 'darwin' ? 'panel' : undefined,
     frame: false,
     transparent: true,
     backgroundColor: '#00000000',
@@ -1240,8 +1314,14 @@ function resolveEffectiveDesktopVersion(): { semVer: string; displayVersion: str
     app.isPackaged && /^\d+\.\d+\.\d+/.test(app.getVersion())
       ? app.getVersion()
       : fallbackSemVer;
+  const baseDisplayVersion =
+    baseSemVer === fallbackSemVer
+      ? fallbackDisplayVersion
+      : baseSemVer.includes('beta')
+        ? `Beta v${baseSemVer.split('-')[0]}`
+        : `v${baseSemVer.split('-')[0]}`;
   if (!app.isPackaged) {
-    return { semVer: baseSemVer, displayVersion: fallbackDisplayVersion };
+    return { semVer: baseSemVer, displayVersion: baseDisplayVersion };
   }
   const installRoot =
     process.platform === 'darwin'
@@ -1253,14 +1333,14 @@ function resolveEffectiveDesktopVersion(): { semVer: string; displayVersion: str
       if (compareSemVer(localPatchVer.version, baseSemVer) >= 0) {
         return {
           semVer: localPatchVer.version,
-          displayVersion: localPatchVer.displayVersion || fallbackDisplayVersion,
+          displayVersion: localPatchVer.displayVersion || baseDisplayVersion,
         };
       }
     } catch {
       // Ignore malformed SemVer comparison
     }
   }
-  return { semVer: baseSemVer, displayVersion: fallbackDisplayVersion };
+  return { semVer: baseSemVer, displayVersion: baseDisplayVersion };
 }
 
 function registerIpcHandlers(): void {
@@ -1407,11 +1487,7 @@ function registerIpcHandlers(): void {
 
   ipcMain.on('overlay:command', (_ev, cmd: string, value?: number) => {
     if (cmd === 'showMain') {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.show();
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.focus();
-      }
+      showAndFocusMainWindow();
       return;
     }
     if (cmd === 'closeMini') {
@@ -1475,14 +1551,32 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle('system:clearCache', async () => {
     let freedBytes = 0;
+    const sumDirBytesSafe = (targetPath: string, depth = 0): number => {
+      if (depth > 8) return 0;
+      try {
+        const lst = fs.lstatSync(targetPath);
+        if (lst.isSymbolicLink()) return 0;
+        if (lst.isFile()) return lst.size;
+        if (lst.isDirectory()) {
+          let total = 0;
+          for (const child of fs.readdirSync(targetPath)) {
+            total += sumDirBytesSafe(path.join(targetPath, child), depth + 1);
+          }
+          return total;
+        }
+      } catch {
+        // ignore
+      }
+      return 0;
+    };
     const removeDirContents = (dirPath: string) => {
       if (!dirPath || !fs.existsSync(dirPath)) return;
       for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
         const full = path.join(dirPath, entry.name);
         try {
-          const st = fs.statSync(full);
-          if (st.isFile()) freedBytes += st.size;
+          const bytes = sumDirBytesSafe(full);
           fs.rmSync(full, { recursive: true, force: true });
+          freedBytes += bytes;
         } catch {
           // ignore locked cache files
         }
@@ -1497,7 +1591,10 @@ function registerIpcHandlers(): void {
     const cacheRoot = resolveRebuildableCacheRoot(userDataDir);
     removeDirContents(path.join(cacheRoot, 'transcode-cache'));
     removeDirContents(path.join(userDataDir, 'transcode-cache'));
-    removeDirContents(path.join(userDataDir, 'updates'));
+    const updaterStatus = updaterCtrl?.getState()?.status;
+    if (updaterStatus !== 'downloading' && updaterStatus !== 'verifying' && updaterStatus !== 'installing') {
+      removeDirContents(path.join(userDataDir, 'updates'));
+    }
     const mb = (freedBytes / (1024 * 1024)).toFixed(1);
     return { ok: true, freedBytes, message: `已清理缓存（释放 ${mb} MB 可重建文件，曲库与歌单完好无损）` };
   });
@@ -1813,40 +1910,16 @@ function registerIpcHandlers(): void {
   ipcMain.handle('scene:export', async (_ev, name: string, description?: string) => {
     const pack = await callCore<MeloScenePack>('scene:export', { name, description });
     if (!mainWindow) return { saved: false, pack };
+    const safeSceneFileName = `${name.replace(/[\\/:*?"<>|]/g, '_') || 'aurune-scene'}.meloscene`;
     const r = await dialog.showSaveDialog(mainWindow, {
       title: '导出 .meloscene 场景包',
-      defaultPath: `${name.replace(/[\\/:*?"<>|]/g, '_') || 'aurune-scene'}.meloscene`,
+      defaultPath: path.join(app.getPath('downloads'), safeSceneFileName),
       filters: [{ name: 'Aurune 场景包', extensions: ['meloscene'] }],
     });
     if (r.canceled || !r.filePath) return { saved: false, pack };
     fs.writeFileSync(r.filePath, JSON.stringify(pack, null, 2), 'utf8');
     return { saved: true, filePath: r.filePath, pack };
   });
-
-  /**
-   * Non-blocking bounded UTF-8 file reader for untrusted import packs (.meloscene / .melomod).
-   * Enforces regular-file check + hard size ceiling BEFORE reading and re-checks bytes read (TOCTOU-safe).
-   */
-  const readBoundedUtf8File = async (filePath: string, maxBytes: number): Promise<string> => {
-    const fh = await fs.promises.open(filePath, 'r');
-    try {
-      const st = await fh.stat();
-      if (!st.isFile()) {
-        throw new Error('仅允许导入普通本地文件');
-      }
-      if (st.size > maxBytes) {
-        throw new Error(`文件体积超过安全上限（最大 ${Math.round(maxBytes / 1024)} KB）`);
-      }
-      const buf = Buffer.allocUnsafe(Math.min(st.size, maxBytes) + 1);
-      const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-      if (bytesRead > maxBytes) {
-        throw new Error(`文件体积超过安全上限（最大 ${Math.round(maxBytes / 1024)} KB）`);
-      }
-      return buf.subarray(0, bytesRead).toString('utf8');
-    } finally {
-      await fh.close();
-    }
-  };
 
   ipcMain.handle('scene:import', async () => {
     // Always require OS native file dialog owned by main process; never accept arbitrary renderer paths
@@ -2526,9 +2599,10 @@ function registerIpcHandlers(): void {
           return { ok: false, jobId: 'fast_cancel', error: '主窗口不可用' };
         }
         const isWebm = params.defaultFileName.toLowerCase().endsWith('.webm');
+        const safeFastName = path.basename(params.defaultFileName || 'aurune-pv.mp4').replace(/[\\/:*?"<>|]/g, '_') || 'aurune-pv.mp4';
         const res = await dialog.showSaveDialog(mainWindow, {
           title: '保存动态歌词 PV（通道 A 免 FFmpeg 极速导出）',
-          defaultPath: params.defaultFileName || 'aurune-pv.mp4',
+          defaultPath: path.join(app.getPath('downloads'), safeFastName),
           filters: isWebm
             ? [{ name: 'WebM 视频', extensions: ['webm'] }]
             : [{ name: 'MP4 视频', extensions: ['mp4'] }],
@@ -2576,7 +2650,7 @@ function registerIpcHandlers(): void {
       const safeTitle = (trackMeta.title || 'Aurune-PV').replace(/[\\/:*?"<>|]/g, '_');
       const r = await dialog.showSaveDialog(mainWindow, {
         title: '保存专业级动态歌词 PV（通道 B FFmpeg 管道导出）',
-        defaultPath: `${safeTitle}-${request.aspectRatio.replace(':', 'x')}.${ext}`,
+        defaultPath: path.join(app.getPath('downloads'), `${safeTitle}-${request.aspectRatio.replace(':', 'x')}.${ext}`),
         filters: [
           ext === 'mov'
             ? { name: 'ProRes 4444 透明 MOV', extensions: ['mov'] }
@@ -2947,6 +3021,11 @@ function registerIpcHandlers(): void {
       await launchDetachedPowerShellScriptVerified(script, 'meloharbor-tx-recover');
       isQuitting = true;
       quitShutdownDone = true;
+      closeAllAuxiliaryWindows();
+      videoExportCtrl?.cancel();
+      wallpaperCtrl?.dispose();
+      hifiCtrl?.stop();
+      nativeCtrl?.dispose();
       modBridgeSupervisor?.stopAll(true);
       if (coreProc) {
         await Promise.race([
@@ -2977,11 +3056,16 @@ function registerIpcHandlers(): void {
         txDir: pending.txDir,
         targetAppPath: ownMacApp,
         backupDir: path.join(pending.txDir, 'backup'),
-        bakAppPath: `${ownMacApp}.bak`,
+        // Only allow full `.app.bak` Priority-1 restore for full_zip transactions; never let a stale `.app.bak` hijack delta_patch recovery!
+        bakAppPath: pending.mode === 'full_zip' ? `${ownMacApp}.bak` : '',
       });
       launchDetachedPosixShellScript(script, recoveryRoot, 'aurune-mac-recover');
       isQuitting = true;
       quitShutdownDone = true;
+      closeAllAuxiliaryWindows();
+      videoExportCtrl?.cancel();
+      hifiCtrl?.stop();
+      nativeCtrl?.dispose();
       modBridgeSupervisor?.stopAll(true);
       if (coreProc) {
         await Promise.race([
@@ -3044,6 +3128,14 @@ function registerIpcHandlers(): void {
         });
         fs.writeFileSync(targetMarker, payload, { encoding: 'utf8', flag: 'wx' });
         pendingSwapReadyMarkerPath = null;
+        if (pendingPostUpdateCleanup) {
+          const deferredCleanup = pendingPostUpdateCleanup;
+          pendingPostUpdateCleanup = null;
+          // Allow the external swap watchdog ~3s (12 polling ticks) to observe `renderer.ready` and commit `tx-meta.json` before pruning backups
+          setTimeout(() => {
+            if (!isQuitting) deferredCleanup();
+          }, 3000);
+        }
         return { ok: true, readyMarkerWritten: true };
       } catch {
         return { ok: false, readyMarkerWritten: false, reason: 'marker_write_failed' };
@@ -3326,12 +3418,14 @@ app.on('activate', () => {
   }
 });
 
-// macOS Finder double-click / Dock drag-and-drop audio or Mod files
+// macOS Finder double-click / Dock drag-and-drop audio, Mod, or .meloscene Scene Pack files
 app.on('open-file', (ev, filePath) => {
   ev.preventDefault();
   if (filePath) {
     if (isModPackageFilePath(filePath)) {
       dispatchOpenModFile(filePath);
+    } else if (isScenePackFilePath(filePath)) {
+      dispatchOpenSceneFile(filePath);
     } else {
       openFileBatchQueue.push(filePath);
     }
@@ -3350,8 +3444,12 @@ app.on('second-instance', (_ev, argv) => {
   showAndFocusMainWindow();
   if (Array.isArray(argv)) {
     for (const arg of argv.slice(1)) {
-      if (typeof arg === 'string' && !arg.startsWith('-') && isModPackageFilePath(arg)) {
-        dispatchOpenModFile(arg);
+      if (typeof arg === 'string' && !arg.startsWith('-')) {
+        if (isModPackageFilePath(arg)) {
+          dispatchOpenModFile(arg);
+        } else if (isScenePackFilePath(arg)) {
+          dispatchOpenSceneFile(arg);
+        }
       }
     }
   }
@@ -3639,6 +3737,10 @@ app.whenReady().then(async () => {
     onProgress: (p) => broadcastToMain('videoExport:progress', p),
   });
 
+  const effectiveVersion = resolveEffectiveDesktopVersion();
+  const currentSemVer = effectiveVersion.semVer;
+  const currentDisplayVersion = effectiveVersion.displayVersion;
+
   if (process.env.MELOHARBOR_WRITE_DIAGNOSTICS === '1') {
     try {
       const wpSt = wallpaperCtrl.getStatus();
@@ -3648,7 +3750,8 @@ app.whenReady().then(async () => {
         diagPath,
         JSON.stringify(
           {
-            appVersion: APP_VERSION,
+            appVersion: currentDisplayVersion,
+            semVer: currentSemVer,
             platform: process.platform,
             arch: process.arch,
             resourcesPath: process.resourcesPath,
@@ -3673,9 +3776,6 @@ app.whenReady().then(async () => {
   await spawnCoreService();
   await initCoreService();
 
-  const effectiveVersion = resolveEffectiveDesktopVersion();
-  const currentSemVer = effectiveVersion.semVer;
-  const currentDisplayVersion = effectiveVersion.displayVersion;
   if (process.platform === 'darwin') {
     try {
       const aboutIconPath = path.join(builtinAssetsDir, 'brand', 'aurune-icon-512.png');
@@ -3728,33 +3828,15 @@ app.whenReady().then(async () => {
   }
 
   // Capture and validate optional transactional swap readiness marker (ONLY written on 3-factor health confirmation!)
-  const normalizeRealDir = (dirPath: string): string => {
-    try {
-      return fs.realpathSync.native(dirPath).toLowerCase();
-    } catch {
-      return path.resolve(dirPath).toLowerCase();
-    }
-  };
   const swapReadyArg = process.argv.find((a) => a.startsWith('--swap-ready='));
   const rawSwapMarker =
     (swapReadyArg ? swapReadyArg.slice('--swap-ready='.length).trim() : '') ||
     process.env.AURUNE_SWAP_READY;
   delete process.env.AURUNE_SWAP_READY;
-  if (rawSwapMarker && path.basename(rawSwapMarker) === 'renderer.ready') {
-    const stageDirPath = path.dirname(rawSwapMarker);
-    const stageDirName = path.basename(stageDirPath);
-    const stageParent = normalizeRealDir(path.dirname(stageDirPath));
-    const allowedParents = new Set([
-      normalizeRealDir(updateRecoveryDir),
-      normalizeRealDir(os.tmpdir()),
-    ]);
-    if (
-      allowedParents.has(stageParent) &&
-      /^(?:meloharbor|mac)-(zip-stage|patch-stage|delta-stage)-[0-9]+$/.test(stageDirName)
-    ) {
-      pendingSwapReadyMarkerPath = rawSwapMarker;
-    }
-  }
+  pendingSwapReadyMarkerPath = validateSwapReadyMarkerPath(rawSwapMarker, [
+    updateRecoveryDir,
+    os.tmpdir(),
+  ]);
 
   updaterCtrl = new MeloUpdaterController({
     currentVersion: currentSemVer,
@@ -3769,6 +3851,7 @@ app.whenReady().then(async () => {
     updatedFromVersion: updateActuallySucceeded ? updateLaunchArgs.updatedFrom : null,
     updateFailedNotice,
     fetchImpl: (input, init) => net.fetch(input, init),
+    directFetchImpl: (input, init) => globalThis.fetch(input, init),
     getSettings: async () => {
       const s = await callCore<AppSettings>('settings:get');
       return { ...DEFAULT_UPDATE_SETTINGS, ...(s.desktop.updater ?? {}) };
@@ -3832,6 +3915,36 @@ app.whenReady().then(async () => {
   await updaterCtrl.syncInitialSettings();
   updaterCtrl.refreshPendingRecovery({ excludePids: [process.pid] });
 
+  // Arm post-update welcome cleanup BEFORE createMainWindow() so there is ZERO race with `app:confirmInteractiveReady`!
+  // CRITICAL TRANSACTIONAL SAFETY (BUG-19/BUG-29):
+  // - Only delete downloaded installers inside updatesCacheDir when the version ACTUALLY advanced!
+  // - When a transactional `--swap-ready` marker is pending, NEVER delete `.bak` or `cleanupTempDir`
+  //   on a blind 3s timer (which would destroy rollback/recovery on slow boots or white screens);
+  //   defer until `app:confirmInteractiveReady` writes `renderer.ready` and the watchdog commits!
+  if (updateActuallySucceeded || updateLaunchArgs.cleanupBak || updateLaunchArgs.cleanupTempDir) {
+    const ownMacAppForCleanup =
+      process.platform === 'darwin' ? resolveMacAppBundlePath(process.execPath) : null;
+    const allowedBakPaths = [
+      ownMacAppForCleanup ? `${ownMacAppForCleanup}.bak` : null,
+      `${process.execPath}.bak`,
+      process.env.PORTABLE_EXECUTABLE_FILE ? `${process.env.PORTABLE_EXECUTABLE_FILE}.bak` : null,
+    ];
+    const runPostUpdateCleanup = () => {
+      cleanupPostUpdateArtifacts({
+        updatesCacheDir: updateActuallySucceeded ? updatesCacheDir : null,
+        allowedTempRoots: [updatesCacheDir, updateRecoveryDir],
+        allowedBakPaths,
+        cleanupBak: updateLaunchArgs.cleanupBak,
+        cleanupTempDir: updateLaunchArgs.cleanupTempDir,
+      });
+    };
+    if (pendingSwapReadyMarkerPath) {
+      pendingPostUpdateCleanup = runPostUpdateCleanup;
+    } else {
+      setTimeout(runPostUpdateCleanup, 3000);
+    }
+  }
+
   mainWindow = createMainWindow();
   nativeCtrl.setupTray();
   nativeCtrl.attachPowerMonitor();
@@ -3875,15 +3988,23 @@ app.whenReady().then(async () => {
       const queued = pendingOpenFilePaths.splice(0, 200);
       void importAndPlayExternalFiles(queued);
     }
-    // Cold-start .aurunemod / .melomod.json CLI argument handling + queued open-file flush
+    // Cold-start .aurunemod / .melomod.json / .meloscene CLI argument handling + queued open-file flush
     for (const arg of process.argv.slice(1)) {
-      if (typeof arg === 'string' && !arg.startsWith('-') && isModPackageFilePath(arg) && fs.existsSync(arg)) {
-        if (!pendingOpenModPaths.includes(arg)) pendingOpenModPaths.push(arg);
+      if (typeof arg === 'string' && !arg.startsWith('-') && fs.existsSync(arg)) {
+        if (isModPackageFilePath(arg) && !pendingOpenModPaths.includes(arg)) {
+          pendingOpenModPaths.push(arg);
+        } else if (isScenePackFilePath(arg) && !pendingOpenScenePaths.includes(arg)) {
+          pendingOpenScenePaths.push(arg);
+        }
       }
     }
     if (pendingOpenModPaths.length > 0) {
       const queuedMods = pendingOpenModPaths.splice(0, 16);
       for (const mp of queuedMods) dispatchOpenModFile(mp);
+    }
+    if (pendingOpenScenePaths.length > 0) {
+      const queuedScenes = pendingOpenScenePaths.splice(0, 8);
+      for (const sp of queuedScenes) dispatchOpenSceneFile(sp);
     }
     if (pendingDeepLinks.length > 0) {
       const links = pendingDeepLinks.splice(0, 8);
@@ -3898,19 +4019,6 @@ app.whenReady().then(async () => {
       void modBridgeSupervisor?.syncAll();
     }
   });
-
-  // Post-update welcome cleanup (.bak + stale updates cache) after 3 seconds of healthy startup.
-  // CRITICAL: Only delete downloaded installers inside updatesCacheDir when the version ACTUALLY advanced!
-  if (updateActuallySucceeded || updateLaunchArgs.cleanupBak || updateLaunchArgs.cleanupTempDir) {
-    setTimeout(() => {
-      cleanupPostUpdateArtifacts({
-        updatesCacheDir: updateActuallySucceeded ? updatesCacheDir : null,
-        allowedTempRoots: [updatesCacheDir, updateRecoveryDir],
-        cleanupBak: updateLaunchArgs.cleanupBak,
-        cleanupTempDir: updateLaunchArgs.cleanupTempDir,
-      });
-    }, 3000);
-  }
 
   // Unobtrusive silent background update check 8 seconds after cold startup
   if (

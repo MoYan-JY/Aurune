@@ -730,7 +730,9 @@ export const MeCenterDrawer: React.FC = () => {
                                 ? '需伴生网关或桌面版'
                                 : capabilities.isAndroid
                                   ? '未登录 · Android Keystore 安全隔离'
-                                  : '未登录 · DPAPI 安全隔离'}
+                                  : capabilities.isMac
+                                    ? '未登录 · macOS Keychain 安全隔离'
+                                    : '未登录 · DPAPI 安全隔离'}
                           </div>
                         </div>
                         <div style={{ display: 'flex', gap: 5 }}>

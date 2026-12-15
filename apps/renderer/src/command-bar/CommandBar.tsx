@@ -145,13 +145,18 @@ export const CommandBar: React.FC = () => {
         : []),
       {
         id: 'perf-hud',
-        label: capabilities.isAndroid ? '开关实时性能诊断浮层' : '开关实时性能诊断浮层 (Ctrl+Shift+P)',
+        label: capabilities.isAndroid
+          ? '开关实时性能诊断浮层'
+          : capabilities.isMac
+            ? '开关实时性能诊断浮层 (⇧⌘P)'
+            : '开关实时性能诊断浮层 (Ctrl+Shift+P)',
         icon: <Activity size={14} color="#e5e5ea" />,
         run: () => setPerfHudOpen(!perfHudOpen),
       },
     ],
     [
       capabilities.isAndroid,
+      capabilities.isMac,
       updateVisualSettings,
       navigate,
       setSleepTimer,

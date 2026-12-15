@@ -34,10 +34,9 @@ FFmpeg（LGPL/GPL）与 mpv（LGPL/GPL）均未随 Aurune 打包、链接或分�
 
 5. 内置演示素材归属声明（assets/）
 --------------------------------------------------------------------------------
-本软件内置的少量离线演示素材（assets/brand/aurune-icon-*.png、
-assets/art/harbor.jpg、assets/art/tide.jpg、assets/media/*.wav、
-assets/media/灯塔来信.lrc、assets/media/港湾环游.mp4）均为 Aurune 项目
-原创绘制或程序化合成生成，仅供首次启动体验与自动化测试验证使用，随本项目一并
+本软件内置的少量离线视觉素材（assets/brand/aurune-icon-*.png、
+assets/art/harbor.jpg、assets/art/tide.jpg、assets/media/港湾环游.mp4）均为 Aurune 项目
+原创绘制或程序化合成生成，仅供背景视觉体验与自动化测试验证使用，随本项目一并
 依据 GPL-3.0 协议发布。
 
 6. 无担保声明（GPL-3.0 第 15–16 条）

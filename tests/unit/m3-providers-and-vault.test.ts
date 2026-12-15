@@ -4,6 +4,7 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { mergeTracksBySong, type Track } from '@meloharbor/shared';
 import { LibraryDatabase, LibraryScanner } from '@meloharbor/library';
+import { writeSyntheticWavFile } from '../helpers/synthetic-wav.js';
 import {
   KugouMusicProvider,
   MockMusicProvider,
@@ -182,7 +183,7 @@ describe('M3: Multi-Platform Gateway (NetEase -> KuGou -> QQ -> Qishui), DPAPI V
       expect(db.getTrackById('netease:1002')?.playability).toBe('trial_only');
 
       // 3. Local lossless priority matching
-      const demoWav = path.resolve('assets/media/灯塔来信.wav');
+      const demoWav = writeSyntheticWavFile(path.join(tmpDir, 'lossless-local.wav'), { durationSec: 1.0, baseFreqHz: 220 });
       db.upsertTrack({
         trackId: 'loc_lossless_match',
         source: 'local',

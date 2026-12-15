@@ -229,6 +229,8 @@ export class HiFiMpvController {
   private socket: net.Socket | null = null;
   private pipeName = '';
   private socketCleanupDir: string | null = null;
+  private activeExclusiveMode: boolean | null = null;
+  private activeAudioDeviceKey: string | null = null;
   private status: HiFiRuntimeStatus = {
     available: false,
     active: false,
@@ -292,7 +294,18 @@ export class HiFiMpvController {
     exclusiveMode: boolean;
     audioDevice?: string | null;
   }): Promise<boolean> {
-    if (this.child && !this.child.killed && this.socket && !this.socket.destroyed) {
+    const desiredDeviceKey =
+      process.platform === 'darwin'
+        ? sanitizeCoreAudioDeviceName(options.audioDevice)
+        : sanitizeWasapiDeviceName(options.audioDevice);
+    if (
+      this.child &&
+      !this.child.killed &&
+      this.socket &&
+      !this.socket.destroyed &&
+      this.activeExclusiveMode === options.exclusiveMode &&
+      this.activeAudioDeviceKey === desiredDeviceKey
+    ) {
       return true;
     }
 
@@ -306,6 +319,8 @@ export class HiFiMpvController {
     const ipcEndpoint = createPrivateMpvIpcEndpoint();
     this.pipeName = ipcEndpoint.socketPath;
     this.socketCleanupDir = ipcEndpoint.cleanupDir;
+    this.activeExclusiveMode = options.exclusiveMode;
+    this.activeAudioDeviceKey = desiredDeviceKey;
     const args = buildMpvExclusiveArgs({
       pipeName: this.pipeName,
       exclusiveMode: options.exclusiveMode,
@@ -365,7 +380,10 @@ export class HiFiMpvController {
     }
 
     this.stop();
-    this.status = { ...this.status, lastError: 'MPV Named Pipe IPC 连接超时' };
+    this.status = {
+      ...this.status,
+      lastError: process.platform === 'darwin' ? 'MPV Unix Socket IPC 连接超时' : 'MPV Named Pipe IPC 连接超时',
+    };
     this.onStatus({ ...this.status });
     return false;
   }
@@ -563,6 +581,8 @@ export class HiFiMpvController {
       killTimer.unref?.();
     }
     this.cleanupSocketDir();
+    this.activeExclusiveMode = null;
+    this.activeAudioDeviceKey = null;
     this.mpvAudioDelaySec = 0;
     this.isPaused = true;
     this.status = {

@@ -208,6 +208,11 @@ function openKugouAppQrLogin(
   vault: DpapiCredentialVault
 ): Promise<StoredProviderCredential | null> {
   const partition = getProviderPartitionName('kugou');
+  const kgSes = session.fromPartition(partition);
+  kgSes.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(isAllowedSessionPermission(permission, false));
+  });
+  kgSes.setPermissionCheckHandler((_wc, permission) => isAllowedSessionPermission(permission, false));
   const uuid = crypto.createHash('md5').update(`mh-kg-${crypto.randomUUID()}`).digest('hex');
   // Official KuGou Android/Gateway mid is the decimal BigInt representation of the 128-bit device UUID hash
   const mid = BigInt(`0x${uuid}`).toString(10);
@@ -392,6 +397,12 @@ function openKugouAppQrLogin(
       }
     };
 
+    qrWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    qrWin.webContents.on('will-redirect', (ev, url) => {
+      if (!isAllowedProviderLoginNavigation(url)) {
+        ev.preventDefault();
+      }
+    });
     qrWin.webContents.on('will-navigate', (ev, url) => {
       if (url.startsWith('https://meloharbor.local/refresh-qr')) {
         ev.preventDefault();
@@ -519,6 +530,11 @@ function openQishuiAppQrLogin(
   vault: DpapiCredentialVault
 ): Promise<StoredProviderCredential | null> {
   const partition = getProviderPartitionName('qishui');
+  const qsSes = session.fromPartition(partition);
+  qsSes.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(isAllowedSessionPermission(permission, false));
+  });
+  qsSes.setPermissionCheckHandler((_wc, permission) => isAllowedSessionPermission(permission, false));
   const deviceId = createQishuiDeviceId();
   let currentSession: QishuiSession | null = null;
   let revision = 0;
@@ -703,6 +719,12 @@ function openQishuiAppQrLogin(
       }
     };
 
+    qrWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    qrWin.webContents.on('will-redirect', (ev, url) => {
+      if (!isAllowedProviderLoginNavigation(url)) {
+        ev.preventDefault();
+      }
+    });
     qrWin.webContents.on('will-navigate', (ev, url) => {
       if (url.startsWith('https://meloharbor.local/refresh-qr')) {
         ev.preventDefault();

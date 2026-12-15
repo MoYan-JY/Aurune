@@ -49,7 +49,7 @@ export function isSafeExternalToolPath(
   if (/[\0\r\n"'`$;&|<>]/.test(trimmed)) return false;
   if (trimmed === tool) return true;
   if (/^(\\\\|\/\/)/.test(trimmed)) return false;
-  if (trimmed.indexOf(':', 2) !== -1) return false;
+  if (process.platform === 'win32' && trimmed.indexOf(':', 2) !== -1) return false;
   if (/(^|[\\/])\.\.([\\/]|$)/.test(trimmed)) return false;
   if (!path.isAbsolute(trimmed)) return false;
   const baseLower = path.basename(trimmed).toLowerCase();

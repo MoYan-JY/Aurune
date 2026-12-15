@@ -3,13 +3,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseV0SessionXml } from '@meloharbor/library';
+import { writeSyntheticWavFile } from '../helpers/synthetic-wav.js';
 
 describe('M0: Lossless read-only v0 session.xml migrator', () => {
   it('migrates all v0 settings, tracks, resume position, and leaves source XML untouched', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-v0-mig-'));
     try {
-      const demoWav = path.resolve('assets/media/灯塔来信.wav');
-      const demoWav2 = path.resolve('assets/media/薄暮航线.wav');
+      const demoWav = writeSyntheticWavFile(path.join(tmpDir, '灯塔来信.wav'), { durationSec: 0.5, baseFreqHz: 220 });
+      const demoWav2 = writeSyntheticWavFile(path.join(tmpDir, '薄暮航线.wav'), { durationSec: 0.5, baseFreqHz: 260 });
       const demoVideo = path.resolve('assets/media/港湾环游.mp4');
       const xmlPath = path.join(tmpDir, 'session.xml');
 
@@ -21,7 +22,7 @@ describe('M0: Lossless read-only v0 session.xml migrator', () => {
       fs.writeFileSync(xmlPath, xmlContent, 'utf8');
       const statBefore = fs.statSync(xmlPath);
 
-      const res = parseV0SessionXml(xmlPath, { fallbackDemoDir: path.resolve('assets/media') });
+      const res = parseV0SessionXml(xmlPath, { fallbackDemoDir: tmpDir });
       expect(res.found).toBe(true);
       expect(res.trackPaths).toEqual([demoWav, demoWav2]);
       expect(res.lastTrackPath).toBe(demoWav2);
@@ -49,6 +50,7 @@ describe('M0: Lossless read-only v0 session.xml migrator', () => {
   it('gracefully falls back to builtin_harbor when custom v0 wallpaper was moved', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-v0-missing-'));
     try {
+      const fallbackWav = writeSyntheticWavFile(path.join(tmpDir, '灯塔来信.wav'), { durationSec: 0.5, baseFreqHz: 220 });
       const xmlPath = path.join(tmpDir, 'session.xml');
       fs.writeFileSync(
         xmlPath,
@@ -59,13 +61,13 @@ describe('M0: Lossless read-only v0 session.xml migrator', () => {
         'utf8'
       );
 
-      const res = parseV0SessionXml(xmlPath, { fallbackDemoDir: path.resolve('assets/media') });
+      const res = parseV0SessionXml(xmlPath, { fallbackDemoDir: tmpDir });
       expect(res.found).toBe(true);
       expect(res.settingsPatch.visual.scene).toBe('darkroom');
       expect(res.settingsPatch.visual.backdropType).toBe('builtin_harbor');
       expect(res.settingsPatch.visual.backdropPath).toBe('');
       expect(res.settingsPatch.audio.playMode).toBe('repeat_all');
-      expect(res.trackPaths[0]).toBe(path.resolve('assets/media/灯塔来信.wav'));
+      expect(res.trackPaths[0]).toBe(path.resolve(fallbackWav));
       expect(res.warnings.length).toBeGreaterThan(0);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

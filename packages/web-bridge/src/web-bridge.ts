@@ -223,7 +223,6 @@ export class WebBridge implements MeloHarborBridge {
   public readonly adapters: WebPlatformAdapters;
   private readonly aiDj: AiDjService;
   private readonly listeners = new Map<string, Set<(payload: unknown) => void>>();
-  private readonly skipDemoSeed: boolean;
 
   private initPromise: Promise<void> | null = null;
   private gatewayBaseUrl = '';
@@ -255,7 +254,6 @@ export class WebBridge implements MeloHarborBridge {
     this.db = new WebDatabase(options?.dbName ?? 'aurune-web-db');
     this.media = new WebMediaStore(this.db);
     this.analyzer = new WebAudioAnalyzer(this.db, this.media);
-    this.skipDemoSeed = Boolean(options?.skipDemoSeed);
     this.gatewayBaseUrl = (options?.gatewayBaseUrl ?? '').trim().replace(/\/+$/, '');
 
     this.adapters = new WebPlatformAdapters((cmd, value) => {
@@ -309,9 +307,7 @@ export class WebBridge implements MeloHarborBridge {
         const savedGw = await this.db.getKv<string>('gateway_url');
         if (savedGw) this.gatewayBaseUrl = savedGw.trim().replace(/\/+$/, '');
       }
-      if (!this.skipDemoSeed) {
-        await this.media.seedBuiltinDemoTracksIfEmpty();
-      }
+      await this.db.purgeLegacyBuiltinDemoTracks();
     })();
     return this.initPromise;
   }

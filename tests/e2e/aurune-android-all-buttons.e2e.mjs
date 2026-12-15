@@ -22,11 +22,46 @@ const MIME = {
   '.lrc': 'text/plain; charset=utf-8',
 };
 
+function buildMinimalWavBytes() {
+  const sr = 22050;
+  const n = sr; // 1s mono
+  const dataBytes = n * 2;
+  const buf = Buffer.alloc(44 + dataBytes);
+  buf.write('RIFF', 0, 'ascii');
+  buf.writeUInt32LE(36 + dataBytes, 4);
+  buf.write('WAVE', 8, 'ascii');
+  buf.write('fmt ', 12, 'ascii');
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sr, 24);
+  buf.writeUInt32LE(sr * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36, 'ascii');
+  buf.writeUInt32LE(dataBytes, 40);
+  for (let i = 0; i < n; i++) {
+    buf.writeInt16LE(Math.round(Math.sin((2 * Math.PI * 220 * i) / sr) * 0.2 * 32767), 44 + i * 2);
+  }
+  return buf;
+}
+
+const E2E_WAV_BYTES = buildMinimalWavBytes();
+
 function startStaticServer(rootDir) {
   return new Promise((resolve) => {
     const server = http.createServer((req, res) => {
       const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
       let rel = decodeURIComponent(reqUrl.pathname);
+      if (rel === '/__e2e-phone-song.wav') {
+        res.writeHead(200, {
+          'Content-Type': 'audio/wav',
+          'Content-Length': String(E2E_WAV_BYTES.length),
+          'Accept-Ranges': 'bytes',
+        });
+        res.end(E2E_WAV_BYTES);
+        return;
+      }
       if (rel === '/' || rel === '') rel = '/index.html';
       const filePath = path.join(rootDir, rel);
       if (!filePath.startsWith(rootDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
@@ -87,7 +122,39 @@ function createFullAndroidMockScript() {
           requestAudioPermission: async () => { rec('lib.perm'); return { granted: true }; },
           scanMediaStore: async () => {
             rec('lib.scan');
-            return { tracks: [], streamBaseUrl: 'http://127.0.0.1:49999', capabilityToken: 'tok' };
+            const base = window.location.origin;
+            return {
+              tracks: [
+                {
+                  mediaStoreId: 'ms_e2e_1',
+                  contentUri: 'content://media/external/audio/media/1001',
+                  streamUrl: `${base}/__e2e-phone-song.wav`,
+                  title: '海港微风',
+                  artist: '手机本地曲库',
+                  album: 'Android 实测专辑',
+                  durationMs: 185000,
+                  sizeBytes: 4096000,
+                  mimeType: 'audio/wav',
+                  relativePath: 'Music/AuruneTest',
+                  lyricContent: '[00:00.00]海港微风拂过耳畔\n[00:02.00]音符在夜空中流转',
+                  lyricFormat: 'lrc',
+                },
+                {
+                  mediaStoreId: 'ms_e2e_2',
+                  contentUri: 'content://media/external/audio/media/1002',
+                  streamUrl: `${base}/__e2e-phone-song.wav`,
+                  title: '星夜巡航',
+                  artist: '手机本地曲库',
+                  album: 'Android 实测专辑',
+                  durationMs: 210000,
+                  sizeBytes: 4200000,
+                  mimeType: 'audio/wav',
+                  relativePath: 'Music/AuruneTest',
+                },
+              ],
+              streamBaseUrl: base,
+              capabilityToken: 'tok',
+            };
           },
           pickSafAudioFiles: async () => { rec('lib.saf'); return { tracks: [] }; },
           readSiblingLyric: async () => ({ found: false }),
@@ -256,6 +323,23 @@ async function run() {
     await page.goto(url, { waitUntil: 'networkidle' });
     await page.waitForSelector('[data-testid="mobile-bottom-nav"]', { state: 'visible', timeout: 15000 });
     await page.waitForTimeout(600);
+    if (await page.locator('[data-testid="android-privacy-accept-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="android-privacy-accept-btn"]', 'Android: Accept first-launch privacy consent modal');
+      await page.waitForTimeout(250);
+    }
+    // Verify fresh Android install starts cleanly with 0 built-in demo songs, then scan mock phone local audio!
+    assert.equal(fs.existsSync(path.join(ANDROID_WWW_DIR, 'demo', '灯塔来信.wav')), false, 'Built-in demo audio must NOT exist in apps/android/www/demo');
+    const initialAndroidTracks = await page.evaluate(async () => (await window.meloharbor.libraryListTracks()).total);
+    assert.equal(initialAndroidTracks, 0, `Fresh Android boot must start with 0 built-in songs, got ${initialAndroidTracks}`);
+    pass('Android: Clean fresh boot verified (0 built-in demo songs)');
+    await page.evaluate(async () => {
+      await window.meloharbor.libraryImportPaths(['__android_mediastore__']);
+    });
+    await page.waitForFunction(
+      () => document.querySelectorAll('[data-testid^="home-gallery-card-"]').length >= 2,
+      { timeout: 6000 }
+    );
+    pass('Android: Phone MediaStore local scan imported 2 user tracks');
 
     // 1.1 HomePage: Weather widget + Wrapped Modal + Gallery Tabs + Hero Buttons
     if (await page.locator('[data-testid="home-weather-refresh-btn"]').isVisible()) {
@@ -282,10 +366,10 @@ async function run() {
     assert.equal(await page.locator('[data-testid="harbor-wrapped-modal"]').isVisible(), false, 'Wrapped modal should close on back');
     pass('Wrapped: Closed cleanly via Android back');
 
-    // Home Gallery Tabs
+    // Home Gallery Tabs (最近播放 / 我的喜欢 paired with 今日推荐)
     const homeTabs = page.locator('[data-testid^="home-gallery-tab-"]');
     const tabCount = await homeTabs.count();
-    assert.ok(tabCount >= 3, `Expected >=3 home gallery tabs, got ${tabCount}`);
+    assert.ok(tabCount >= 2, `Expected >=2 home gallery tabs, got ${tabCount}`);
     for (let i = 0; i < tabCount; i++) {
       const t = homeTabs.nth(i);
       const txt = (await t.textContent())?.trim() || `tab-${i}`;
@@ -335,9 +419,9 @@ async function run() {
     await page.waitForSelector('[data-testid="master-fx-section"]', { state: 'visible' });
     for (const [presetId, expectedLabel] of [
       ['aurune_dome_atmos', 'Aurune 穹顶全景'],
-      ['aurune_harman_lab', 'Aurune 哈曼参考'],
+      ['aurune_harman_lab', 'Aurune 监听参考'],
       ['aurune_stage_x', 'Aurune 巨场影院 X'],
-      ['aurune_viper_pro', 'Aurune 毒蛇母带'],
+      ['aurune_viper_pro', 'Aurune 脉冲母带'],
       ['aurune_midnight_ref', 'Aurune 极夜监听'],
       ['aurune_speaker_max', 'Aurune 澎湃外放'],
     ]) {
@@ -406,7 +490,7 @@ async function run() {
     await clickVisible(page, '[data-testid="mobile-nav-library"]', 'BottomNav: Switch to Library');
     await page.waitForSelector('[data-testid="library-page"]', { state: 'visible' });
 
-    await page.fill('[data-testid="library-search-input"]', '灯塔');
+    await page.fill('[data-testid="library-search-input"]', '海港');
     await page.waitForTimeout(220);
     pass('Library: Search input typing');
     await page.fill('[data-testid="library-search-input"]', '');
@@ -571,6 +655,9 @@ async function run() {
     // 1.7 MeCenterDrawer: Profile + Rescan Covers + ALL 4 PLATFORMS QR/Auth!
     await clickVisible(page, '[data-testid="mobile-nav-me"]', 'BottomNav: Open Me Center Drawer');
     await page.waitForSelector('[data-testid="me-panel"]', { state: 'visible' });
+    if (await page.locator('[data-testid="me-profile-edit-btn"]').isVisible()) {
+      await clickVisible(page, '[data-testid="me-profile-edit-btn"]', 'MeCenter: Open profile editor');
+    }
     await page.fill('[data-testid="me-profile-nickname-input"]', 'MoYan全检');
     await page.fill('[data-testid="me-profile-signature-input"]', '所有按键全检通过');
     await clickVisible(page, '[data-testid="me-profile-save-btn"]', 'MeCenter: Save profile nickname & signature');
@@ -650,7 +737,7 @@ async function run() {
     console.log('\n=== PART 2: Android Tablet Landscape (1280x800) Walkthrough ===');
     const tabletCtx = await browser.newContext({
       viewport: { width: 1280, height: 800 },
-      isMobile: false,
+      isMobile: true,
       hasTouch: true,
       deviceScaleFactor: 2,
     });
@@ -666,31 +753,44 @@ async function run() {
     await tPage.goto(url, { waitUntil: 'networkidle' });
     await tPage.waitForSelector('[data-testid="home-page"]', { state: 'visible', timeout: 15000 });
     await tPage.waitForTimeout(500);
+    if (await tPage.locator('[data-testid="android-privacy-accept-btn"]').isVisible()) {
+      await tPage.locator('[data-testid="android-privacy-accept-btn"]').tap();
+      await tPage.waitForTimeout(200);
+    }
     const tabletRuntime = await tPage.evaluate(() => document.documentElement.dataset.auruneRuntime);
     assert.equal(tabletRuntime, 'android', 'Tablet Android must set data-aurune-runtime="android"');
     const tabletOverflow = await tPage.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     assert.ok(tabletOverflow <= 2, `Tablet horizontal overflow: ${tabletOverflow}px`);
     const landHeaderBox = await tPage.locator('[data-testid="app-header-bar"]').boundingBox();
     assert.ok(landHeaderBox && landHeaderBox.y >= 28, `Tablet Landscape header must clear Android status bar (>=28px), got y=${landHeaderBox?.y}`);
-    assert.equal(await tPage.locator('[data-testid="nav-command-bar"]').isVisible(), false, 'Desktop Ctrl+K must be hidden on Android tablet');
+    assert.equal(await tPage.locator('[data-testid="nav-command-bar"]').isVisible(), false, 'Desktop Ctrl+K must be hidden on pure-touch Android tablet');
     pass(`Tablet Landscape: Status bar cleared (header.y=${Math.round(landHeaderBox.y)}px) & Ctrl+K hidden`);
 
-    // Open Me Center on Tablet -> click KuGou QR -> verify perfectly centered!
-    await clickVisible(tPage, '[data-testid="nav-me-center"]', 'Tablet: Open Me Center');
+    // Open Me Center on Tablet -> tap KuGou QR -> verify perfectly centered!
+    await tPage.locator('[data-testid="nav-me-center"]').tap();
+    pass('Tablet: Open Me Center');
     await tPage.waitForSelector('[data-testid="me-panel"]', { state: 'visible' });
     const tLogins = tPage.locator('[data-testid="me-panel"] button:has-text("登录")');
     await tLogins.nth(1).scrollIntoViewIfNeeded();
-    await tLogins.nth(1).click();
+    await tLogins.nth(1).tap();
     await tPage.waitForSelector('[data-testid="android-provider-qr-modal"][data-provider="kugou"]', { state: 'visible' });
     const qrBox = await tPage.locator('[data-testid="android-qr-box"]').boundingBox();
     assert.ok(qrBox && qrBox.x > 400 && qrBox.x + qrBox.width < 900, `Tablet KuGou QR must be horizontally centered, got ${JSON.stringify(qrBox)}`);
     pass(`Tablet: KuGou QR perfectly centered (x=${Math.round(qrBox.x)}, w=${Math.round(qrBox.width)})`);
-    await clickVisible(tPage, '[data-testid="android-qr-cancel-btn"]', 'Tablet: Close KuGou QR cleanly');
+    await tPage.locator('[data-testid="android-qr-cancel-btn"]').tap();
+    pass('Tablet: Close KuGou QR cleanly');
 
-    await clickVisible(tPage, '[data-testid="nav-library"]', 'Tablet: Switch to Library');
-    await clickVisible(tPage, '[data-testid="nav-stage"]', 'Tablet: Switch to 3D Stage');
-    assert.equal(await tPage.locator('.mh-stage-desktop-hint').first().isVisible(), false, 'Desktop mouse hint (滚轮缩放) must be hidden on Android tablet');
+    await tPage.locator('[data-testid="nav-library"]').tap();
+    pass('Tablet: Switch to Library');
+    await tPage.locator('[data-testid="nav-stage"]').tap();
+    pass('Tablet: Switch to 3D Stage');
+    assert.equal(await tPage.locator('.mh-stage-desktop-hint').first().isVisible(), false, 'Desktop mouse hint (滚轮缩放) must be hidden on pure-touch Android tablet');
     pass('Tablet Landscape: 3D Stage hides desktop mouse hint');
+    // Verify adaptive peripheral detection: pressing a physical keyboard key enables Ctrl+K seamlessly!
+    await tPage.keyboard.press('Tab');
+    await tPage.waitForTimeout(100);
+    assert.equal(await tPage.locator('[data-testid="nav-command-bar"]').isVisible(), true, 'Connecting hardware keyboard on Android tablet should dynamically enable Ctrl+K');
+    pass('Tablet Landscape: Hardware keyboard dynamically enables Ctrl+K');
     await tabletCtx.close();
 
     // =========================================================================
@@ -699,7 +799,7 @@ async function run() {
     console.log('\n=== PART 3: Android Tablet Portrait (800x1280) Walkthrough ===');
     const portTabCtx = await browser.newContext({
       viewport: { width: 800, height: 1280 },
-      isMobile: false,
+      isMobile: true,
       hasTouch: true,
       deviceScaleFactor: 2,
     });
@@ -715,6 +815,14 @@ async function run() {
     await ptPage.goto(url, { waitUntil: 'networkidle' });
     await ptPage.waitForSelector('[data-testid="home-page"]', { state: 'visible', timeout: 15000 });
     await ptPage.waitForTimeout(500);
+    if (await ptPage.locator('[data-testid="android-privacy-accept-btn"]').isVisible()) {
+      await ptPage.locator('[data-testid="android-privacy-accept-btn"]').tap();
+      await ptPage.waitForTimeout(200);
+    }
+    await ptPage.evaluate(async () => {
+      await window.meloharbor.libraryImportPaths(['__android_mediastore__']);
+    });
+    await ptPage.waitForTimeout(300);
 
     const ptHeaderBox = await ptPage.locator('[data-testid="app-header-bar"]').boundingBox();
     assert.ok(ptHeaderBox && ptHeaderBox.y >= 28, `Portrait Tablet header must clear Android status bar (>=28px), got y=${ptHeaderBox?.y}`);
@@ -728,7 +836,8 @@ async function run() {
     pass(`Tablet Portrait: Status bar cleared (header.y=${Math.round(ptHeaderBox.y)}px) & 0 wrapped header buttons`);
 
     // Library on Portrait Tablet -> song titles must have generous full width (>=200px, zero 1-char truncation!)
-    await clickVisible(ptPage, '[data-testid="nav-library"]', 'Tablet Portrait: Switch to Library');
+    await ptPage.locator('[data-testid="nav-library"]').tap();
+    pass('Tablet Portrait: Switch to Library');
     await ptPage.waitForSelector('[data-testid="library-page"]', { state: 'visible' });
     await ptPage.waitForTimeout(300);
     const ptTrackMetrics = await ptPage.evaluate(() => {
@@ -743,12 +852,18 @@ async function run() {
     pass(`Tablet Portrait: Library track title width=${ptTrackMetrics.titleW}px (row=${ptTrackMetrics.rowW}px)`);
 
     // 3D Stage on Portrait Tablet -> no desktop hint, no colliding right directory rail, aligned 全景歌词 pill border!
-    await clickVisible(ptPage, '[data-testid="nav-stage"]', 'Tablet Portrait: Switch to 3D Stage');
+    await ptPage.locator('[data-testid="nav-stage"]').tap();
+    pass('Tablet Portrait: Switch to 3D Stage');
     await ptPage.waitForSelector('[data-testid="stage-page"]', { state: 'visible' });
     await ptPage.waitForTimeout(400);
-    assert.equal(await ptPage.locator('[data-testid="stage-directory-rail"]').isVisible(), false, 'Portrait Tablet must hide colliding stage-directory-rail');
+    const ptDirBox = await ptPage.locator('[data-testid="stage-directory-rail"]').boundingBox();
+    assert.ok(
+      ptDirBox && ptDirBox.height <= 38 && ptDirBox.y <= 140 && ptDirBox.x >= 600,
+      `Portrait Tablet stage-directory-rail must sit as a compact top-right chip (non-colliding), got ${JSON.stringify(ptDirBox)}`
+    );
     assert.equal(await ptPage.locator('.mh-stage-desktop-hint').first().isVisible(), false, 'Portrait Tablet must hide desktop mouse hint');
-    await clickVisible(ptPage, '[data-testid="stage-layout-toggle"]', 'Tablet Portrait: Toggle Vinyl / 全景歌词');
+    await ptPage.locator('[data-testid="stage-layout-toggle"]').tap();
+    pass('Tablet Portrait: Toggle Vinyl / 全景歌词');
     await ptPage.waitForTimeout(250);
     const pillAlign = await ptPage.evaluate(() => {
       const bar = document.querySelector('.mh-stage-toolbar');

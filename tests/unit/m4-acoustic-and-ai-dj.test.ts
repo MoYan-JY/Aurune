@@ -6,6 +6,7 @@ import { LibraryDatabase } from '@meloharbor/library';
 import { analyzePcmChannels, decodeWavFile } from '@meloharbor/audio-analysis';
 import { AiDjService, parseAiIntentOffline } from '@meloharbor/ai-dj';
 import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import { writeSyntheticWavFile } from '../helpers/synthetic-wav.js';
 
 function synthTone(
   sampleRate: number,
@@ -55,16 +56,26 @@ describe('M4: Acoustic DSP (LUFS / Vocalness), Offline Intent, Playability Gate 
     // Centered syllabic mid-band signal must score significantly higher Vocalness than wide ambient instrumental
     expect(pVocal.vocalness).toBeGreaterThan(pQuiet.vocalness + 0.25);
 
-    // Also decode and analyze real built-in MeloHarbor WAV track
-    const realPcm = decodeWavFile(path.resolve('assets/media/灯塔来信.wav'));
-    expect(realPcm).not.toBeNull();
-    const realProfile = analyzePcmChannels('demo_lighthouse', realPcm!.left, realPcm!.right, realPcm!.sampleRate, {
-      title: '灯塔来信',
-      artist: 'MeloHarbor 原创器乐',
-    });
-    expect(realProfile.vocalness).toBeLessThan(0.35);
-    expect(realProfile.bpm).toBeGreaterThanOrEqual(60);
-    expect(realProfile.bpm).toBeLessThanOrEqual(180);
+    // Also decode and analyze a real 16-bit stereo PCM WAV file written on disk
+    const wavTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-m4-wav-'));
+    try {
+      const realWavPath = writeSyntheticWavFile(path.join(wavTmp, 'wide-instrumental.wav'), {
+        durationSec: 4.0,
+        baseFreqHz: 185,
+        wideStereo: true,
+      });
+      const realPcm = decodeWavFile(realWavPath);
+      expect(realPcm).not.toBeNull();
+      const realProfile = analyzePcmChannels('test_instrumental', realPcm!.left, realPcm!.right, realPcm!.sampleRate, {
+        title: '港湾夜曲',
+        artist: 'Aurune 测试器乐',
+      });
+      expect(realProfile.vocalness).toBeLessThan(0.35);
+      expect(realProfile.bpm).toBeGreaterThanOrEqual(60);
+      expect(realProfile.bpm).toBeLessThanOrEqual(180);
+    } finally {
+      fs.rmSync(wavTmp, { recursive: true, force: true });
+    }
   });
 
   it('parses Chinese offline intents for single-next and multi-track journey curves', () => {
@@ -104,9 +115,9 @@ describe('M4: Acoustic DSP (LUFS / Vocalness), Offline Intent, Playability Gate 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mh-m4-ai-'));
     try {
       const db = new LibraryDatabase(path.join(tmpDir, 'ai.db'));
-      const demoWav = path.resolve('assets/media/灯塔来信.wav');
-      const demoWav2 = path.resolve('assets/media/薄暮航线.wav');
-      const demoWav3 = path.resolve('assets/media/山涧回声.wav');
+      const demoWav = writeSyntheticWavFile(path.join(tmpDir, 'vocal-track.wav'), { durationSec: 0.5, baseFreqHz: 220 });
+      const demoWav2 = writeSyntheticWavFile(path.join(tmpDir, 'inst-1.wav'), { durationSec: 0.5, baseFreqHz: 260 });
+      const demoWav3 = writeSyntheticWavFile(path.join(tmpDir, 'inst-2.wav'), { durationSec: 0.5, baseFreqHz: 310 });
 
       // Seed library with: current vocal song, 2 real playable low-vocal local tracks, 1 trial_only online track, 1 vip_required track, 1 missing local track
       db.upsertTrack({

@@ -675,7 +675,7 @@ describe('M37 Hybrid Daily Recommendations (Online Platforms + Library Curation)
     expect(Number(modalZMatch?.[1])).toBe(91);
     expect(homeSrc).not.toContain("window.addEventListener('keydown', onKeyDown, true)");
     // In App.tsx unified Escape/Back ladder, VipTrial & CommandBar MUST close BEFORE __auruneCloseHomeOverlay
-    const escBlock = appSrc.slice(appSrc.indexOf("if (e.key === 'Escape')"), appSrc.indexOf("if (e.key === 'Escape')") + 1900);
+    const escBlock = appSrc.slice(appSrc.indexOf("if (e.key === 'Escape')"), appSrc.indexOf("if (e.key === 'Escape')") + 3200);
     expect(escBlock.indexOf('vipTrialPromptOpen')).toBeGreaterThan(0);
     expect(escBlock.indexOf('closeHomeOverlay?.()')).toBeGreaterThan(escBlock.indexOf('vipTrialPromptOpen'));
     expect(escBlock.indexOf('closeHomeOverlay?.()')).toBeGreaterThan(escBlock.indexOf('commandBarOpen'));

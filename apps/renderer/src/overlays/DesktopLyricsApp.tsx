@@ -102,6 +102,11 @@ export const DesktopLyricsApp: React.FC = () => {
     };
   }, [data.fontFamily]);
 
+  const isMac =
+    typeof window !== 'undefined' &&
+    (window.meloharbor?.platform === 'darwin' ||
+      (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)));
+
   return (
     <div
       className={data.locked ? '' : 'app-drag'}
@@ -135,7 +140,7 @@ export const DesktopLyricsApp: React.FC = () => {
             color: '#e5e5ea',
           }}
         >
-          <span>拖动定位 · Ctrl+Alt+L 锁定穿透</span>
+          <span>拖动定位 · {isMac ? '⌥⌘L' : 'Ctrl+Alt+L'} 锁定穿透</span>
           <button
             className="mh-btn"
             style={{ padding: '2px 8px', fontSize: 11 }}
