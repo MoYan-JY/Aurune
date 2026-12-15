@@ -2,9 +2,11 @@
 
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
+import { applyCrispCanvas2dQuality, computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
 import { applyPortraitSafeThreeCamera, getInkColors, sampleLayerLyrics, type LyricLayerProps, shouldSkipPausedLyricLayerFrame } from './lyricLayerTypes';
+import { usePlayerStore } from '../../stores/usePlayerStore';
+import { resolveSmartDpr } from '../stagePerfGovernor';
 
 /**
  * lyric_diorama_ribbon — 「3D 镜台」Three.js 3D 景深点阵走廊 + 弧面粗黑体光晕歌词编舞层
@@ -103,11 +105,20 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       const t = forcedSec !== undefined ? forcedSec : (p.clock.getTimeSec() || simSec);
       const beat = computeBeatPulse(t, p.bpm);
 
-      const { width, height, dpr } = resizeCanvasToParent(textCanvas, p.qualityTier, p.surface);
+      const { width, height, dpr } = resizeCanvasToParent(textCanvas, p.qualityTier, p.surface, 'typography');
 
-      // 1. Render Three.js 3D dotted diorama corridor
+      // 1. Render Three.js 3D dotted diorama corridor (budgeted independently at 'stage_3d')
       if (renderer && scene && camera && corridorGroup && dotsMat) {
-        renderer.setPixelRatio(dpr);
+        const st = usePlayerStore.getState();
+        const glDpr = resolveSmartDpr(
+          p.qualityTier,
+          width,
+          window.devicePixelRatio || 1,
+          p.surface,
+          st.gpuInfo?.gpuClass,
+          { viewportH: height, layerRole: 'stage_3d', androidHealth: st.androidHealth, drsScale: st.stageDrsScale }
+        );
+        renderer.setPixelRatio(glDpr);
         renderer.setSize(width, height, false);
         applyPortraitSafeThreeCamera(camera, width, height, 1.25);
 
@@ -125,6 +136,7 @@ export const DioramaRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       // 2. Render curved 3D ribbon typography with coral glow ignition & horizontal blur exit
       const ctx = textCanvas.getContext('2d');
       if (!ctx) return;
+      applyCrispCanvas2dQuality(ctx);
       ctx.save();
       ctx.scale(dpr, dpr);
       ctx.clearRect(0, 0, width, height);

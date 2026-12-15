@@ -51,7 +51,7 @@ export const BlueprintCadLayer: React.FC<LyricLayerProps> = (props) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const p = latestRef.current;
-      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, 'typography');
       if (width < 4 || height < 4) return;
       const ctx = canvas.getContext('2d');
       if (!ctx) return;

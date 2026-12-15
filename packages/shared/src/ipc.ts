@@ -42,6 +42,7 @@ import type {
   QueueOrigin,
   QueueSnapshot,
   RelocateReport,
+  SavedWeatherLocation,
   SceneId,
   SleepTimerState,
   SongNote,
@@ -54,6 +55,8 @@ import type {
   TrackMoodTheme,
   TrueSyncModelStatus,
   TranscodeFallbackResult,
+  WeatherLocationCandidate,
+  WeatherLocationSearchInput,
   DisplayTopologyInfo,
   InstallFlavor,
   InstallLocationNotice,
@@ -212,7 +215,12 @@ export interface MeloHarborBridge {
   setGpuAcceleration: (enabled: boolean) => Promise<{ hardwareAcceleration: boolean }>;
   relaunchApp: () => Promise<void>;
   triggerMemoryTrim: () => Promise<{ trimmed: boolean }>;
-  getLocalWeather: (customCity?: string, forceRefresh?: boolean) => Promise<LocalWeatherInfo | null>;
+  getLocalWeather: (
+    customCity?: string,
+    forceRefresh?: boolean,
+    locationOverride?: SavedWeatherLocation | null
+  ) => Promise<LocalWeatherInfo | null>;
+  searchWeatherLocations: (input: WeatherLocationSearchInput) => Promise<WeatherLocationCandidate[]>;
 
   // Media URL builder & secure file dialogs
   toLocalMediaUrl: (filePath: string) => Promise<string>;

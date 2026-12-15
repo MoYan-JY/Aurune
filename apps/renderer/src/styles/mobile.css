@@ -7,6 +7,11 @@
   --mh-safe-bottom: env(safe-area-inset-bottom, 0px);
   --mh-safe-left: env(safe-area-inset-left, 0px);
   --mh-safe-right: env(safe-area-inset-right, 0px);
+  --mh-stable-safe-top: var(--mh-safe-top);
+  --mh-stable-safe-bottom: var(--mh-safe-bottom);
+  --mh-cutout-top: 0px;
+  --mh-cutout-left: 0px;
+  --mh-cutout-right: 0px;
   --mh-mobile-nav-height: 60px;
 }
 
@@ -122,6 +127,14 @@
   padding-bottom: calc(6px + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) !important;
   padding-left: calc(12px + max(var(--mh-safe-left), env(safe-area-inset-left, 0px))) !important;
   padding-right: calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+}
+
+/* Anti-jump vertical lock on Android Stage: while entering/exiting immersive fullscreen
+   (--mh-safe-top/bottom drop to 0px as OS bars hide), lock Stage shell padding to --mh-stable-safe-*
+   so 3D backdrop & lyric containers NEVER shift or flicker vertically! */
+:root[data-aurune-runtime="android"] .mh-app-shell[data-page="stage"] {
+  padding-top: calc(6px + max(var(--mh-stable-safe-top, var(--mh-safe-top)), env(safe-area-inset-top, 0px), 28px)) !important;
+  padding-bottom: calc(6px + max(var(--mh-stable-safe-bottom, var(--mh-safe-bottom)), env(safe-area-inset-bottom, 0px))) !important;
 }
 
 /* Hide desktop-only mouse/keyboard controls on pure-touch Android devices;
@@ -387,21 +400,47 @@
 
   .mh-weather-city-popover {
     position: fixed !important;
-    left: calc(16px + max(var(--mh-safe-left), env(safe-area-inset-left, 0px))) !important;
-    right: calc(16px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
-    top: calc(max(var(--mh-safe-top), env(safe-area-inset-top, 0px)) + 126px) !important;
+    left: calc(12px + max(var(--mh-safe-left), env(safe-area-inset-left, 0px))) !important;
+    right: calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+    top: calc(max(var(--mh-safe-top), env(safe-area-inset-top, 0px)) + 116px) !important;
     width: auto !important;
-    max-width: 420px !important;
+    max-width: 440px !important;
+    max-height: 70dvh !important;
+    overflow-y: auto !important;
     margin: 0 auto !important;
-    justify-content: space-between !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: stretch !important;
     z-index: 98 !important;
     box-sizing: border-box !important;
   }
 
+  .mh-weather-city-popover .mh-weather-city-row-dual {
+    display: grid !important;
+    grid-template-columns: 1fr 1fr !important;
+    gap: 6px !important;
+    width: 100% !important;
+  }
+
   .mh-weather-city-popover input {
-    flex: 1 !important;
-    width: auto !important;
     min-width: 0 !important;
+    box-sizing: border-box !important;
+  }
+
+  .mh-weather-candidate-list {
+    max-height: 220px !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch !important;
+  }
+
+  .mh-weather-candidate-list button {
+    min-height: 36px !important;
+  }
+}
+
+@media (max-width: 350px) {
+  .mh-weather-city-popover .mh-weather-city-row-dual {
+    grid-template-columns: 1fr !important;
   }
 }
 
@@ -423,6 +462,11 @@
   :root[data-aurune-runtime="android"] .mh-app-shell {
     padding-top: calc(6px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px), 28px)) !important;
     padding-bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 18px) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-app-shell[data-page="stage"] {
+    padding-top: calc(6px + max(var(--mh-stable-safe-top, var(--mh-safe-top)), env(safe-area-inset-top, 0px), 28px)) !important;
+    padding-bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-stable-safe-bottom, var(--mh-safe-bottom)), env(safe-area-inset-bottom, 0px)) + 18px) !important;
   }
 
   /* Move top page-nav & duplicate "我的" button into ergonomic thumb-zone bottom bar */
@@ -687,6 +731,13 @@
     pointer-events: auto;
     box-sizing: border-box;
     isolation: isolate;
+    transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  .mh-mobile-bottom-nav.mh-mobile-nav-hidden {
+    opacity: 0 !important;
+    transform: translateY(18px) !important;
+    pointer-events: none !important;
   }
 
   :root[data-aurune-runtime="android"] .mh-mobile-bottom-nav {
@@ -1125,6 +1176,7 @@
 
   :root[data-aurune-runtime="android"] .mh-app-shell[data-page="stage"] {
     padding-top: 6px !important;
+    padding-bottom: calc(4px + max(var(--mh-stable-safe-bottom, var(--mh-safe-bottom)), env(safe-area-inset-bottom, 0px))) !important;
   }
 
   [data-testid="app-header-bar"] {
@@ -1425,5 +1477,24 @@
     line-height: 1.2 !important;
     margin-top: 1px !important;
     flex-shrink: 0 !important;
+  }
+
+  /* Phone Landscape Weather Popovers: keep strictly inside short 390px viewport height */
+  .mh-weather-city-popover,
+  .mh-weather-forecast-popover {
+    position: fixed !important;
+    top: calc(max(var(--mh-safe-top), env(safe-area-inset-top, 0px)) + 52px) !important;
+    right: calc(14px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+    left: auto !important;
+    width: min(368px, calc(100vw - 28px - var(--mh-safe-left) - var(--mh-safe-right))) !important;
+    max-height: calc(100dvh - 68px - var(--mh-safe-top) - var(--mh-safe-bottom)) !important;
+    overflow-y: auto !important;
+    z-index: 98 !important;
+    box-sizing: border-box !important;
+  }
+
+  .mh-weather-candidate-list {
+    max-height: 112px !important;
+    overflow-y: auto !important;
   }
 }

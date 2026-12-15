@@ -14,7 +14,7 @@ import { AudioEnvelopeFilter, type StageAudioFrame } from '../../core/audioEnvel
 import { computeLineTimingRev, evaluateCanonicalLine, findClauseCharOffset, splitGraphemes } from '../../core/lyricTokenEngine';
 import { hexToRgba, parseHexRgb, resolveLyricTimeline, type StageModeRendererProps } from '../stageModeUtils';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
-import { resolveSmartDpr, resolveTargetFrameIntervalMs } from '../../stagePerfGovernor';
+import { resolveSmartDpr, resolveTargetFrameIntervalMs, type StageLayerRole } from '../../stagePerfGovernor';
 
 export interface CinemaPalette {
   accentHex: string;
@@ -57,10 +57,22 @@ export function buildCinemaPalette(themeAccent: string): CinemaPalette {
   };
 }
 
-export function resolveStageDpr(qualityTier: QualityTier, surface: StageSurfaceKind, viewportW = 1280): number {
+export function resolveStageDpr(
+  qualityTier: QualityTier,
+  surface: StageSurfaceKind,
+  viewportW = 1280,
+  viewportH = 720,
+  layerRole: StageLayerRole = 'stage_2d'
+): number {
   const raw = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-  const gpuClass = usePlayerStore.getState().gpuInfo?.gpuClass;
-  return resolveSmartDpr(qualityTier, viewportW, raw, surface, gpuClass);
+  const st = usePlayerStore.getState();
+  const gpuClass = st.gpuInfo?.gpuClass;
+  return resolveSmartDpr(qualityTier, viewportW, raw, surface, gpuClass, {
+    viewportH,
+    layerRole,
+    androidHealth: st.androidHealth,
+    drsScale: st.stageDrsScale,
+  });
 }
 
 const pausedFrameSignatureMap = new WeakMap<{ current: number }, string>();
@@ -85,6 +97,8 @@ export function shouldSkipCinemaFrame(
     onBattery: Boolean(st.gpuInfo?.onBattery),
     gpuClass: st.gpuInfo?.gpuClass,
     surface,
+    layerRole: 'stage_2d',
+    androidHealth: st.androidHealth,
     freezeOnPause,
   });
   if (!Number.isFinite(minInterval)) {
@@ -119,17 +133,25 @@ export function shouldSkipCinemaFrame(
 export function syncCanvasSize(
   canvas: HTMLCanvasElement,
   qualityTier: QualityTier,
-  surface: StageSurfaceKind
+  surface: StageSurfaceKind,
+  layerRole: StageLayerRole = 'stage_2d'
 ): { w: number; h: number; dpr: number } {
   const parent = canvas.parentElement;
   const w = Math.max(320, Math.round(parent?.clientWidth || canvas.clientWidth || window.innerWidth || 1280));
   const h = Math.max(180, Math.round(parent?.clientHeight || canvas.clientHeight || window.innerHeight || 720));
-  const dpr = resolveStageDpr(qualityTier, surface, w);
+  const dpr = resolveStageDpr(qualityTier, surface, w, h, layerRole);
   const pw = Math.round(w * dpr);
   const ph = Math.round(h * dpr);
   if (canvas.width !== pw || canvas.height !== ph) {
     canvas.width = pw;
     canvas.height = ph;
+  }
+  const ctx2d = canvas.getContext('2d');
+  if (ctx2d) {
+    ctx2d.imageSmoothingEnabled = true;
+    if ('imageSmoothingQuality' in ctx2d) {
+      ctx2d.imageSmoothingQuality = 'high';
+    }
   }
   return { w, h, dpr };
 }

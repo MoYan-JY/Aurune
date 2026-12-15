@@ -20,7 +20,7 @@ import {
 import { getCustomFontRevision } from '../utils/customFontLoader';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { beatClockPublisher, playbackClock, type PlaybackClock } from '../audio/playbackClock';
-import { resolveTargetFrameIntervalMs } from './stagePerfGovernor';
+import { resolveSmartDpr, resolveTargetFrameIntervalMs } from './stagePerfGovernor';
 
 export const PARTICLE_AUDIO_CALM_PROFILE = {
   bassGain: 0.88,
@@ -175,10 +175,34 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const isAndroidRuntime =
       typeof document !== 'undefined' && document.documentElement.dataset.auruneRuntime === 'android';
 
+    const initW = container.clientWidth || window.innerWidth || 393;
+    const initH = Math.max(1, container.clientHeight || window.innerHeight || 873);
+    const computeStageDpr = (w = initW, h = initH) => {
+      const raw = window.devicePixelRatio || 1;
+      if (isAndroidRuntime) {
+        const st = usePlayerStore.getState();
+        return resolveSmartDpr(qualityTier, w, raw, propsRef.current.surface, st.gpuInfo?.gpuClass, {
+          viewportH: h,
+          layerRole: 'stage_3d',
+          androidHealth: st.androidHealth,
+          drsScale: st.stageDrsScale,
+        });
+      }
+      if (qualityTier === 'ultra') return Math.min(raw, 1.75);
+      if (qualityTier === 'balanced') return Math.min(raw, 1.25);
+      return 1;
+    };
+    let currentDpr = computeStageDpr(initW, initH);
+    // Mobile smart AA: when DPR >= 1.65 natural pixel density already kills stair-stepping without MSAA overhead;
+    // when DPR < 1.65 (e.g., wide Android tablets) and not in eco, enable lightweight MSAA for clean 3D silhouettes.
+    const enableAntialias = isAndroidRuntime
+      ? currentDpr < 1.65 && qualityTier !== 'eco'
+      : qualityTier !== 'eco';
+
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isAndroidRuntime && qualityTier !== 'eco',
+        antialias: enableAntialias,
         alpha: true,
         powerPreference: isAndroidRuntime || qualityTier === 'eco' ? 'low-power' : 'high-performance',
       });
@@ -186,18 +210,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       return;
     }
 
-    const computeStageDpr = () => {
-      const raw = window.devicePixelRatio || 1;
-      if (isAndroidRuntime) {
-        return qualityTier === 'ultra' ? Math.min(raw, 1.25) : 1;
-      }
-      if (qualityTier === 'ultra') return Math.min(raw, 1.75);
-      if (qualityTier === 'balanced') return Math.min(raw, 1.25);
-      return 1;
-    };
-    const dpr = computeStageDpr();
+    const dpr = currentDpr;
     renderer.setPixelRatio(dpr);
-    renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    renderer.setSize(initW, initH);
     renderer.setClearColor(0x000000, propsRef.current.transparentBg ? 0 : 1);
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
@@ -331,7 +346,17 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     disposables.push(mainGeo, mainMat);
 
     // 2A. Dedicated HD 3D Waving Silk Album Cover + Shimmering Crest Micro-Particles (zero sandpaper holes!)
-    const coverSide = qualityTier === 'ultra' ? 320 : qualityTier === 'balanced' ? 224 : 144;
+    const coverSide = isAndroidRuntime
+      ? qualityTier === 'ultra'
+        ? 320
+        : qualityTier === 'balanced'
+          ? 240
+          : 180
+      : qualityTier === 'ultra'
+        ? 320
+        : qualityTier === 'balanced'
+          ? 224
+          : 144;
     const coverCount = coverSide * coverSide;
     const coverWorldSize = 8.4;
     const coverBasePos = new Float32Array(coverCount * 3);
@@ -1361,7 +1386,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
     const onResize = () => {
       const w = container.clientWidth || window.innerWidth;
       const h = Math.max(1, container.clientHeight || window.innerHeight);
-      const nextDpr = computeStageDpr();
+      const nextDpr = computeStageDpr(w, h);
+      currentDpr = nextDpr;
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setPixelRatio(nextDpr);
@@ -2787,9 +2813,21 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           onBattery: Boolean(stLive.gpuInfo?.onBattery),
           gpuClass: stLive.gpuInfo?.gpuClass,
           surface: propsRef.current.surface,
+          layerRole: 'stage_3d',
+          androidHealth: stLive.androidHealth,
           freezeOnPause: true,
         })
       );
+
+      // Live DRS / Thermal resolution adaptation on Android without tearing down WebGL context
+      if (isAndroidRuntime) {
+        const curW = container.clientWidth || window.innerWidth || 393;
+        const curH = Math.max(1, container.clientHeight || window.innerHeight || 873);
+        const desiredDpr = computeStageDpr(curW, curH);
+        if (Math.abs(desiredDpr - currentDpr) >= 0.02) {
+          onResize();
+        }
+      }
 
       // Complete 0-FPS freeze when paused or in still tier (no 4 FPS stutter!), while still
       // repainting instantaneously on seek, track/theme/preset/font change, resize, or 3D camera drag.

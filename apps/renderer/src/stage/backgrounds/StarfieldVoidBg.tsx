@@ -65,7 +65,7 @@ export const StarfieldVoidBg: React.FC<BackgroundLayerProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, 'background');
       ctx.save();
       ctx.scale(dpr, dpr);
 

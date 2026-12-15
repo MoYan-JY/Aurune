@@ -51,8 +51,10 @@ const api: MeloHarborBridge = {
   updateSmtc: (payload) => ipcRenderer.send('native:updateSmtc', payload),
   getTelemetry: () => ipcRenderer.invoke('system:getTelemetry'),
   triggerMemoryTrim: () => ipcRenderer.invoke('system:trimMemory'),
-  getLocalWeather: (customCity, forceRefresh) =>
-    ipcRenderer.invoke('system:getLocalWeather', customCity, forceRefresh),
+  getLocalWeather: (customCity, forceRefresh, locationOverride) =>
+    ipcRenderer.invoke('system:getLocalWeather', customCity, forceRefresh, locationOverride),
+  searchWeatherLocations: (input) =>
+    ipcRenderer.invoke('system:searchWeatherLocations', input),
 
   toLocalMediaUrl: (filePath) => ipcRenderer.invoke('media:toLocalUrl', filePath),
   pickFiles: (kind) => ipcRenderer.invoke('dialog:pickFiles', kind),

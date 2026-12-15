@@ -2,6 +2,8 @@
 
 import type { QualityTier } from '@meloharbor/shared';
 import { hexToRgb, type EditorialPaletteBundle } from '../../utils/coverPalette';
+import { usePlayerStore } from '../../stores/usePlayerStore';
+import { isAndroidRuntimeHost, resolveSmartDpr } from '../stagePerfGovernor';
 
 /** Unified normalized RGB [0..1] shader palette uniforms bridging Aurune EditorialPaletteBundle. */
 export interface StagePaletteUniforms {
@@ -288,18 +290,44 @@ function linkProgram(gl: WebGL2RenderingContext, vertSrc: string, fragSrc: strin
   return prog;
 }
 
-export function resolvePostDpr(qualityTier: QualityTier, explicitScale?: number): number {
+export function resolvePostDpr(
+  qualityTier: QualityTier,
+  explicitScale?: number,
+  logicalWidth?: number,
+  logicalHeight?: number
+): number {
   const baseDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
   if (explicitScale !== undefined && Number.isFinite(explicitScale)) {
-    return Math.max(0.5, Math.min(2.0, explicitScale));
+    return Math.max(0.5, Math.min(2.5, explicitScale));
+  }
+  if (isAndroidRuntimeHost()) {
+    const st = usePlayerStore.getState();
+    const w = logicalWidth || (typeof window !== 'undefined' ? window.innerWidth : 393) || 393;
+    const h = logicalHeight || (typeof window !== 'undefined' ? window.innerHeight : 873) || 873;
+    return resolveSmartDpr(qualityTier, w, baseDpr, 'main', st.gpuInfo?.gpuClass, {
+      viewportH: h,
+      layerRole: 'post',
+      androidHealth: st.androidHealth,
+      drsScale: st.stageDrsScale,
+    });
   }
   if (qualityTier === 'eco') return Math.min(1.0, baseDpr);
   if (qualityTier === 'balanced' || qualityTier === 'still') return Math.min(1.25, baseDpr);
   return Math.min(1.5, baseDpr);
 }
 
-export function resolveBloomPassCount(qualityTier: QualityTier, bloomStrength: number): number {
+export function resolveBloomPassCount(
+  qualityTier: QualityTier,
+  bloomStrength: number,
+  isAndroidOverride?: boolean
+): number {
   if (bloomStrength <= 0.001) return 0;
+  const android = isAndroidOverride ?? isAndroidRuntimeHost();
+  if (android) {
+    // Mobile bandwidth saving: balanced uses 1 crisp Kawase pass, ultra uses 2
+    if (qualityTier === 'ultra') return 2;
+    return 1;
+  }
   if (qualityTier === 'ultra') return 3;
   if (qualityTier === 'balanced') return 2;
   // eco & still: single lightweight downsample/upsample pass
@@ -530,7 +558,7 @@ export class StagePostComposer {
   ): boolean {
     if (!this.isReady()) return false;
     const gl = this.gl!;
-    const dpr = resolvePostDpr(params.qualityTier, params.dprScale);
+    const dpr = resolvePostDpr(params.qualityTier, params.dprScale, logicalWidth, logicalHeight);
     const pw = Math.max(32, Math.round(logicalWidth * dpr));
     const ph = Math.max(32, Math.round(logicalHeight * dpr));
     if (this.canvas.width !== pw || this.canvas.height !== ph) {

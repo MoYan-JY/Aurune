@@ -110,7 +110,11 @@ describe('M5 Local Time & Weather Engine', () => {
     const first = await fetchLocalWeather(undefined, false, mockFetch);
     expect(first).not.toBeNull();
     expect(first?.city).toBe('Qingdao');
-    expect(first?.region).toBe('Shandong');
+    expect(first?.region).toBe('山东');
+    expect(first?.country).toBe('中国');
+    expect(first?.countryCode).toBe('CN');
+    expect(first?.lat).toBeCloseTo(36.06488, 3);
+    expect(first?.lon).toBeCloseTo(120.38042, 3);
     expect(first?.temperatureC).toBe(12);
     expect(first?.tempMinC).toBe(6);
     expect(first?.tempMaxC).toBe(14);
@@ -222,5 +226,48 @@ describe('M5 Local Time & Weather Engine', () => {
     expect(wx?.dailyForecast?.[0]).toMatchObject({ date: '2026-12-11', dayLabel: '今天', tempMinC: -2, tempMaxC: 6 });
     expect(wx?.dailyForecast?.[1]).toMatchObject({ date: '2026-12-12', dayLabel: '明天', conditionText: '晴' });
     expect(wx?.dailyForecast?.[2]).toMatchObject({ date: '2026-12-13', dayLabel: '后天', icon: 'rain', precipitationProbabilityMax: 72 });
+  });
+
+  it('uses persisted SavedWeatherLocation coordinates directly without re-geocoding or IP lookup', async () => {
+    let forecastUrl = '';
+    const mockExactOnly = async (url: string): Promise<Response> => {
+      if (url.includes('geocoding-api.open-meteo.com')) {
+        throw new Error('Geocoding API MUST NOT be called when persisted lat/lon is provided');
+      }
+      if (url.includes('ipwho.is') || url.includes('bigdatacloud.net')) {
+        throw new Error('IP/reverse-geocode API MUST NOT be called when persisted lat/lon is provided');
+      }
+      if (url.includes('api.open-meteo.com/v1/forecast')) {
+        forecastUrl = url;
+        return new Response(
+          JSON.stringify({
+            current: { temperature_2m: 16.2, relative_humidity_2m: 62, apparent_temperature: 15.6, weather_code: 1, wind_speed_10m: 9, is_day: 1 },
+            daily: { temperature_2m_max: [19.4], temperature_2m_min: [11.2] },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const wx = await fetchLocalWeather(undefined, true, mockExactOnly, {
+      city: '波特蘭',
+      region: '俄勒岡州',
+      country: '美國',
+      countryCode: 'US',
+      lat: 45.52345,
+      lon: -122.67621,
+    });
+    expect(forecastUrl).toContain('latitude=45.5234');
+    expect(forecastUrl).toContain('longitude=-122.6762');
+    expect(wx).not.toBeNull();
+    expect(wx?.city).toBe('波特兰');
+    expect(wx?.region).toBe('俄勒冈州');
+    expect(wx?.country).toBe('美国');
+    expect(wx?.countryCode).toBe('US');
+    expect(wx?.lat).toBeCloseTo(45.52345, 4);
+    expect(wx?.lon).toBeCloseTo(-122.67621, 4);
+    expect(wx?.isCustomCity).toBe(true);
+    expect(wx?.source).toBe('open-meteo-coords');
   });
 });

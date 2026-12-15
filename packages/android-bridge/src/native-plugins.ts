@@ -100,7 +100,17 @@ export interface AuruneNetVaultPlugin {
 }
 
 export interface AuruneOverlayPlugin {
-  getSafeAreaInsets(): Promise<{ top: number; bottom: number; left: number; right: number }>;
+  getSafeAreaInsets(): Promise<{
+    top: number;
+    bottom: number;
+    left: number;
+    right: number;
+    stableTop?: number;
+    stableBottom?: number;
+    cutoutTop?: number;
+    cutoutLeft?: number;
+    cutoutRight?: number;
+  }>;
   checkOverlayPermission(): Promise<{ granted: boolean }>;
   requestOverlayPermission(): Promise<{ granted: boolean }>;
   toggleFloatingLyrics(options: { open?: boolean; locked?: boolean; fontSize?: number }): Promise<{ open: boolean; locked: boolean }>;
@@ -205,8 +215,10 @@ export interface AuruneUpdaterPlugin {
 export interface AuruneSystemPlugin {
   hapticFeedback(options: { style: 'light' | 'medium' | 'heavy' | 'tick' }): Promise<void>;
   setKeepScreenOn(options: { enabled: boolean }): Promise<void>;
+  setImmersiveMode?(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
   getDeviceHealth(): Promise<{
     batteryPercent: number;
+    isCharging?: boolean;
     lowPowerMode: boolean;
     thermalStatus: number; // 0=NONE, 1=LIGHT, 2=MODERATE, 3=SEVERE, 4=CRITICAL
   }>;

@@ -12,6 +12,7 @@ import {
   triggerPwaInstall,
 } from './bridge/initBridge';
 import { StageBackdrop } from './stage/StageBackdrop';
+import { resolveEffectiveVisualTier } from './stage/stagePerfGovernor';
 import { HomePage } from './pages/HomePage';
 import { LibraryPage } from './pages/LibraryPage';
 import { StagePage } from './pages/StagePage';
@@ -41,6 +42,8 @@ import {
   AndroidPrivacyConsentModal,
   hasAndroidPrivacyConsent,
 } from './components/AndroidPrivacyConsentModal';
+import { AndroidImmersiveMicroHud } from './components/AndroidImmersiveMicroHud';
+import { resolveAndroidImmersiveStageState } from './components/androidImmersiveMicroHudModel';
 import { getModRuntime, useModRuntimeSnapshot } from './mods/modRuntimeBridge';
 import { ModPermissionConfirmModal } from './mods/ModPermissionConfirmModal';
 import { ModSlotHost } from './mods/ModSlotHost';
@@ -340,23 +343,26 @@ export const App: React.FC = () => {
   const visualQualityTier = usePlayerStore((s) => s.settings.visual.qualityTier || 'balanced');
   const autoQualityTier = usePlayerStore((s) => s.settings.visual.autoQualityTier !== false);
   const gpuInfo = usePlayerStore((s) => s.gpuInfo);
+  const androidHealth = usePlayerStore((s) => s.androidHealth);
   const backdropLuminance = usePlayerStore((s) => s.backdropLuminance);
 
-  // Mirror active performance tier & hardware class onto <html> for zero-blur Ultrabook/No-GPU CSS optimizations
-  const effectivePerfTier =
-    gpuInfo?.isSoftwareRenderer && autoQualityTier
-      ? 'still'
-      : gpuInfo?.onBattery && autoQualityTier && (visualQualityTier === 'ultra' || visualQualityTier === 'balanced')
-        ? 'eco'
-        : visualQualityTier;
+  // Mirror active performance tier & hardware class onto <html> for zero-blur Ultrabook/No-GPU CSS optimizations.
+  // Android phones NEVER trigger laptop battery-eco merely for running unplugged; only native thermal/lowPowerMode governs them.
+  const effectivePerfTier = resolveEffectiveVisualTier({
+    qualityTier: visualQualityTier,
+    autoQualityTier,
+    isAndroid: isAndroidRuntime,
+    gpuInfo,
+    androidHealth,
+  });
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
     const root = document.documentElement;
     root.dataset.perfTier = effectivePerfTier;
     root.dataset.gpuClass = gpuInfo?.gpuClass || (gpuInfo?.isDiscrete ? 'discrete' : 'integrated');
-    root.dataset.onBattery = gpuInfo?.onBattery ? 'true' : 'false';
-  }, [effectivePerfTier, gpuInfo?.gpuClass, gpuInfo?.isDiscrete, gpuInfo?.onBattery]);
+    root.dataset.onBattery = !isAndroidRuntime && gpuInfo?.onBattery ? 'true' : 'false';
+  }, [effectivePerfTier, gpuInfo?.gpuClass, gpuInfo?.isDiscrete, gpuInfo?.onBattery, isAndroidRuntime]);
   const isAnyLightBackdrop =
     (stageArchitecture === 'layered_mix' &&
       (Boolean(getBackgroundLayerMeta(backgroundLayerId).lightSurface) ||
@@ -422,6 +428,7 @@ export const App: React.FC = () => {
   chromeVisibleRef.current = chromeVisible;
   const lastActivityRef = useRef(Date.now());
   const hoverHoldRef = useRef(false);
+  const manualImmersiveRef = useRef(false);
   const navTrackRef = useRef<HTMLDivElement | null>(null);
   const navBtnRefs = useRef<Record<'home' | 'library' | 'stage', HTMLButtonElement | null>>({
     home: null,
@@ -852,12 +859,53 @@ export const App: React.FC = () => {
     void syncCustomFontsToDocument(customFonts);
   }, [customFonts]);
 
+  const isAndroidDomRuntime =
+    typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android';
+  const isAndroidHost = isAndroidRuntime || isAndroidDomRuntime;
+  const hasBlockingOverlay =
+    scenePanelOpen ||
+    mePanelOpen ||
+    queueOpen ||
+    stageDirectoryOpen ||
+    commandBarOpen ||
+    aiDrawerOpen ||
+    lyricPosterOpen ||
+    stageWorkbenchOpen ||
+    stemPopoverOpen ||
+    soundscapePopoverOpen ||
+    immersivePopoverOpen ||
+    acousticLabOpen ||
+    songNotesModalOpen ||
+    wrappedModalOpen ||
+    batchEnrichModalOpen ||
+    updateModalOpen ||
+    vipTrialPromptOpen ||
+    modNavModalOpen ||
+    (isAndroidHost && !androidPrivacyPromptDismissed);
+
   useEffect(() => {
+    const isAndroidNow = () =>
+      isAndroidRuntime ||
+      (typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android');
     const isLandscapePhoneStage = () =>
       page === 'stage' &&
       typeof window !== 'undefined' &&
       window.innerWidth > window.innerHeight &&
       window.innerHeight <= 560;
+    const isTouchImmersiveStage = () =>
+      page === 'stage' && (isAndroidNow() || isLandscapePhoneStage());
+    const isStagePopoverDomOpen = () =>
+      typeof document !== 'undefined' &&
+      Boolean(
+        document.querySelector(
+          '[data-testid="stage-preset-popover"], [data-testid="stage-tools-popover"], .mh-stage-picker-overlay, .mh-liquid-popover'
+        )
+      );
+
+    if (page !== 'stage' || hasBlockingOverlay) {
+      manualImmersiveRef.current = false;
+      setChromeVisible(true);
+    }
 
     let tapStart: { x: number; y: number; time: number; wasChromeVisible: boolean; onStageCanvas: boolean } | null = null;
 
@@ -865,21 +913,27 @@ export const App: React.FC = () => {
       if (ev && 'pointerType' in ev && (ev as PointerEvent).pointerType !== 'mouse') {
         hoverHoldRef.current = false;
       }
+      manualImmersiveRef.current = false;
       lastActivityRef.current = Date.now();
       setChromeVisible(true);
     };
 
     const onPointerDown = (ev: PointerEvent) => {
+      // Ignore secondary touch fingers during multi-touch pinch/zoom so 3D gestures never toggle immersion
+      if (ev.isPrimary === false) {
+        tapStart = null;
+        return;
+      }
       if (ev.pointerType !== 'mouse') {
         hoverHoldRef.current = false;
       }
       const target = ev.target as HTMLElement | null;
       const onUiChrome = Boolean(
         target?.closest(
-          '[data-stage-ui="true"], [data-testid="app-header-bar"], [data-testid="player-bar"], [data-testid="mobile-bottom-nav"], button, input, select, textarea, a, .mh-liquid-popover, .mh-stage-picker-overlay'
+          '[data-stage-ui="true"], [data-testid="app-header-bar"], [data-testid="player-bar"], [data-testid="mobile-bottom-nav"], [data-testid="stage-directory-rail"], [data-testid="stage-cinema-dock"], [data-testid="stage-minimal-pill"], [data-testid="dock-collapsed-pill"], [data-testid="scene-panel"], [data-testid="me-panel"], [data-testid="queue-drawer"], [data-testid="ai-copilot-drawer"], [data-testid="command-bar"], [data-testid="stage-workbench-modal"], [data-testid="lyric-poster-modal"], [data-testid="song-notes-modal"], [data-testid="harbor-wrapped-modal"], [data-testid="acoustic-lab-modal"], [data-testid="update-modal"], [data-testid="vip-trial-modal"], [data-testid="android-privacy-consent-modal"], button, input, select, textarea, a, [role="slider"], [role="button"], [role="dialog"], .mh-liquid-popover, .mh-stage-picker-overlay, .mh-stage-toolbar'
         )
       );
-      if (isLandscapePhoneStage() && !onUiChrome) {
+      if (isTouchImmersiveStage() && !onUiChrome && !hasBlockingOverlay && !isStagePopoverDomOpen()) {
         tapStart = {
           x: ev.clientX,
           y: ev.clientY,
@@ -888,6 +942,7 @@ export const App: React.FC = () => {
           onStageCanvas: true,
         };
         if (!chromeVisibleRef.current) {
+          manualImmersiveRef.current = false;
           lastActivityRef.current = Date.now();
           setChromeVisible(true);
         }
@@ -905,11 +960,13 @@ export const App: React.FC = () => {
       const wasVisible = tapStart.wasChromeVisible;
       tapStart = null;
       if (dx < 14 && dy < 14 && dt < 360) {
-        if (wasVisible) {
-          // Single tap on empty stage canvas in landscape immediately enters pure immersive cinema mode
+        if (wasVisible && !hasBlockingOverlay && !isStagePopoverDomOpen()) {
+          // Single tap on empty stage canvas enters pure immersive mode (all Android form factors + landscape phone)
+          manualImmersiveRef.current = true;
           lastActivityRef.current = 0;
           setChromeVisible(false);
         } else {
+          manualImmersiveRef.current = false;
           lastActivityRef.current = Date.now();
           setChromeVisible(true);
         }
@@ -933,34 +990,21 @@ export const App: React.FC = () => {
     const timer = setInterval(() => {
       const isLayeredMixStage = page === 'stage' && stageArchitecture === 'layered_mix';
       const landscapeStage = isLandscapePhoneStage();
-      const stagePopoverOpen =
-        typeof document !== 'undefined' &&
-        Boolean(
-          document.querySelector(
-            '[data-testid="stage-preset-popover"], [data-testid="stage-tools-popover"], .mh-stage-picker-overlay'
-          )
-        );
-      const hold =
-        page !== 'stage' ||
+      const stagePopoverOpen = isStagePopoverDomOpen();
+      const hardHold = page !== 'stage' || hasBlockingOverlay || stagePopoverOpen;
+      if (hardHold) {
+        manualImmersiveRef.current = false;
+        setChromeVisible(true);
+        return;
+      }
+      if (manualImmersiveRef.current) {
+        setChromeVisible(false);
+        return;
+      }
+      const softHold =
         (!isLayeredMixStage && !landscapeStage && !playing) ||
-        (!isLayeredMixStage && !landscapeStage && hoverHoldRef.current) ||
-        stagePopoverOpen ||
-        scenePanelOpen ||
-        mePanelOpen ||
-        queueOpen ||
-        stageDirectoryOpen ||
-        commandBarOpen ||
-        aiDrawerOpen ||
-        lyricPosterOpen ||
-        stageWorkbenchOpen ||
-        stemPopoverOpen ||
-        soundscapePopoverOpen ||
-        immersivePopoverOpen ||
-        songNotesModalOpen ||
-        wrappedModalOpen ||
-        batchEnrichModalOpen ||
-        vipTrialPromptOpen;
-      if (hold) {
+        (!isLayeredMixStage && !landscapeStage && hoverHoldRef.current);
+      if (softHold) {
         setChromeVisible(true);
       } else {
         const idleMs = Date.now() - lastActivityRef.current;
@@ -983,35 +1027,62 @@ export const App: React.FC = () => {
       window.removeEventListener('wheel', wake);
       window.removeEventListener('keydown', wake);
     };
-  }, [page, stageArchitecture, playing, scenePanelOpen, mePanelOpen, queueOpen, stageDirectoryOpen, commandBarOpen, aiDrawerOpen, lyricPosterOpen, stageWorkbenchOpen, stemPopoverOpen, soundscapePopoverOpen, immersivePopoverOpen, songNotesModalOpen, wrappedModalOpen, batchEnrichModalOpen, vipTrialPromptOpen, autoHideSec]);
+  }, [page, stageArchitecture, playing, isAndroidRuntime, hasBlockingOverlay, autoHideSec]);
 
-  // Android Landscape Stage Native Immersive Fullscreen:
-  // Automatically hides Android status bar & navigation bar in landscape Stage (like YouTube/Bilibili fullscreen)
-  // and restores them cleanly when rotating back to portrait or navigating away from Stage.
+  const effectiveChromeVisible = wallpaperActive ? false : chromeVisible;
+  const { isAndroidImmersiveStage, wantSystemImmersive, showMicroHud, hideMobileBottomNav } =
+    resolveAndroidImmersiveStageState({
+      isAndroid: isAndroidHost,
+      page,
+      effectiveChromeVisible,
+      hasBlockingOverlay,
+      windowFullscreen,
+    });
+
+  // Unified Android Native Immersive Fullscreen (Portrait / Landscape / Foldable / Tablet):
+  // Hides Android status bar & navigation bar whenever Stage enters pure immersive mode,
+  // and immediately restores them when waking controls, opening any modal/drawer, or leaving Stage
+  // so the OS status bar and 12dp micro HUD NEVER double-display on any transition frame.
+  const lastImmersiveSentRef = useRef<boolean | null>(null);
   useEffect(() => {
-    const syncAndroidImmersive = () => {
-      const isAndroid =
-        typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android';
-      if (!isAndroid) return;
-      const isLandscape =
-        typeof window !== 'undefined' && window.innerWidth > window.innerHeight && window.innerHeight <= 560;
-      const wantImmersive = page === 'stage' && isLandscape;
+    const isAndroidNow =
+      isAndroidHost ||
+      (typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android');
+    if (!isAndroidNow) return;
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.auruneImmersive = wantSystemImmersive ? 'true' : 'false';
+    }
+    if (lastImmersiveSentRef.current !== wantSystemImmersive) {
+      lastImmersiveSentRef.current = wantSystemImmersive;
       const cap = (
         window as unknown as {
           Capacitor?: { Plugins?: { AuruneSystem?: { setImmersiveMode?: (opts: { enabled: boolean }) => Promise<unknown> } } };
         }
       ).Capacitor;
-      void cap?.Plugins?.AuruneSystem?.setImmersiveMode?.({ enabled: wantImmersive }).catch(() => {});
-    };
+      void cap?.Plugins?.AuruneSystem?.setImmersiveMode?.({ enabled: wantSystemImmersive }).catch(() => {});
+    }
+  }, [isAndroidHost, wantSystemImmersive]);
 
-    syncAndroidImmersive();
-    window.addEventListener('resize', syncAndroidImmersive);
-    window.addEventListener('orientationchange', syncAndroidImmersive);
-    return () => {
-      window.removeEventListener('resize', syncAndroidImmersive);
-      window.removeEventListener('orientationchange', syncAndroidImmersive);
+  useEffect(() => {
+    const onNativeImmersive = (ev: Event) => {
+      const enabled = Boolean((ev as CustomEvent<{ enabled?: boolean }>).detail?.enabled);
+      lastImmersiveSentRef.current = enabled;
     };
-  }, [page]);
+    window.addEventListener('aurune:nativeImmersiveChanged', onNativeImmersive);
+    return () => {
+      window.removeEventListener('aurune:nativeImmersiveChanged', onNativeImmersive);
+      if (!isAndroidHost) return;
+      if (typeof document !== 'undefined') {
+        document.documentElement.dataset.auruneImmersive = 'false';
+      }
+      const cap = (
+        window as unknown as {
+          Capacitor?: { Plugins?: { AuruneSystem?: { setImmersiveMode?: (opts: { enabled: boolean }) => Promise<unknown> } } };
+        }
+      ).Capacitor;
+      void cap?.Plugins?.AuruneSystem?.setImmersiveMode?.({ enabled: false }).catch(() => {});
+    };
+  }, [isAndroidHost]);
 
   useEffect(() => {
     const isSpaceKey = (e: KeyboardEvent) =>
@@ -1364,8 +1435,6 @@ export const App: React.FC = () => {
       void importDroppedPaths(audioPaths);
     }
   };
-
-  const effectiveChromeVisible = wallpaperActive ? false : chromeVisible;
 
   // Sync macOS native traffic-light buttons with 3D Stage auto-hide chrome visibility (never override AppKit in fullscreen)
   useEffect(() => {
@@ -1826,8 +1895,9 @@ export const App: React.FC = () => {
         return (
         <nav
           data-testid="mobile-bottom-nav"
-          className="mh-mobile-bottom-nav"
+          className={`mh-mobile-bottom-nav mh-chrome-fade ${hideMobileBottomNav ? 'mh-chrome-hidden mh-mobile-nav-hidden' : ''}`}
           aria-label="移动端主导航"
+          aria-hidden={hideMobileBottomNav}
           style={{ ['--mh-nav-idx' as string]: activeNavIdx }}
         >
           <span className="mh-mobile-nav-lens" aria-hidden="true" />
@@ -1879,6 +1949,14 @@ export const App: React.FC = () => {
         </nav>
         );
       })()}
+
+      {/* Android Immersive Stage 12dp / 46% Top-Corner Micro Clock & Ring Battery HUD */}
+      {isAndroidHost && (
+        <AndroidImmersiveMicroHud
+          visible={showMicroHud}
+          isLightStageSurface={isLightStageSurface}
+        />
+      )}
 
       {/* Drawers, Command Bar, Poster Modal & Diagnostics HUD */}
       <SectionErrorBoundary label="浮层面板" compact>

@@ -95,7 +95,7 @@ function findLatestMatching(dir, predicate) {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = (opts.version || rootPkg.version || '3.3.6-beta.0').trim();
+  const version = (opts.version || rootPkg.version || '3.3.7-beta.0').trim();
   const tag = opts.tag || `v${version}`;
   const selfHostOrigin = resolveSelfHostOrigin(opts.selfHostBase);
   if (!opts.baseUrls.length) {

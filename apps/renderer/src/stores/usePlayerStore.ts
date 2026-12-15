@@ -8,6 +8,7 @@ import { getModRuntime, resolveModLyricsFallback } from '../mods/modRuntimeBridg
 import type {
   AcousticProfile,
   AiProposal,
+  AndroidDeviceHealth,
   AppSettings,
   AudioAnalysisRuntimeStatus,
   BatchEnrichProgress,
@@ -137,7 +138,10 @@ interface PlayerStoreState {
     isSoftwareRenderer?: boolean;
     onBattery?: boolean;
     hardwareAcceleration?: boolean;
+    mobileHealth?: AndroidDeviceHealth;
   };
+  androidHealth: AndroidDeviceHealth | null;
+  stageDrsScale: number;
   capabilities: HostCapabilities;
   webPendingFolderCount: number;
 
@@ -366,6 +370,7 @@ interface PlayerStoreState {
   pickBackgroundImage: () => Promise<void>;
   pickCurrentTrackCover: () => Promise<void>;
   bumpBackdropToken: () => number;
+  setStageDrsScale: (scale: number) => void;
 
   // Library & Playlists & Queue
   refreshLibrary: () => Promise<void>;
@@ -1836,6 +1841,8 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     onBattery: false,
     hardwareAcceleration: true,
   },
+  androidHealth: null,
+  stageDrsScale: 1.0,
   capabilities: {
     runtime: 'electron',
     isMobileViewport: false,
@@ -2385,6 +2392,13 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     const next = get().backdropToken + 1;
     set({ backdropToken: next });
     return next;
+  },
+
+  setStageDrsScale: (scale) => {
+    const clamped = Math.max(0.75, Math.min(1.0, Math.round(scale * 100) / 100));
+    if (Math.abs(get().stageDrsScale - clamped) >= 0.005) {
+      set({ stageDrsScale: clamped });
+    }
   },
 
   bootstrap: async () => {
@@ -3030,11 +3044,39 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       gatewayBaseUrl: null,
     };
 
+    const isAndroidHost =
+      Boolean(resolvedCapabilities.isAndroid) ||
+      resolvedCapabilities.runtime === 'android' ||
+      boot.platform === 'android';
+    const initialAndroidHealth: AndroidDeviceHealth | null =
+      boot.gpuInfo?.mobileHealth
+        ? {
+            ...boot.gpuInfo.mobileHealth,
+            isCharging: Boolean(boot.gpuInfo.mobileHealth.isCharging),
+          }
+        : isAndroidHost
+          ? {
+              visibility: 'foreground',
+              gpuSuspended: false,
+              batteryPercent: 100,
+              isCharging: false,
+              lowPowerMode: false,
+              thermalStatus: 0,
+              effectiveTier: boot.gpuInfo?.recommendedTier || 'balanced',
+              maxDpr: 2.25,
+            }
+          : null;
+    const normalizedGpuInfo = isAndroidHost
+      ? { ...boot.gpuInfo, onBattery: false, mobileHealth: initialAndroidHealth ?? undefined }
+      : boot.gpuInfo;
+
     set({
       ready: true,
       settings,
       builtinAssets: boot.builtinAssets,
-      gpuInfo: boot.gpuInfo,
+      gpuInfo: normalizedGpuInfo,
+      androidHealth: initialAndroidHealth,
+      stageDrsScale: 1.0,
       capabilities: resolvedCapabilities,
       webPendingFolderCount: pendingFolders,
       windowMaximized: winState.maximized,
@@ -3135,20 +3177,102 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       });
     });
 
-    // Android native lifecycle visibility bridge (MainActivity onPause/onResume -> MobileQualityGovernor):
-    // 100% suspends WebGL2 3D rendering in background so background audio never stutters!
+    // Android native lifecycle & thermal/battery health bridge (MainActivity + AuruneSystemPlugin -> MobileQualityGovernor):
+    // 100% suspends WebGL2 3D rendering in background AND streams real thermalStatus / lowPowerMode / batteryPercent / isCharging
+    // so Perceptual Split-DPR, Thermal DRS, and Immersive Micro HUD stay crisp and accurate at 0ms cold-start!
     window.meloharbor.onEvent('android:health', (p) => {
-      const snap = p as {
-        suspended?: boolean;
-        gpuSuspended?: boolean;
-        visibility?: string;
-      } | null;
+      const snap = p as (Partial<AndroidDeviceHealth> & { suspended?: boolean }) | null;
       if (!snap) return;
-      const bg = Boolean(snap.gpuSuspended || snap.suspended || snap.visibility === 'background');
-      if (get().windowMinimized !== bg) {
-        set({ windowMinimized: bg });
-      }
+      const prev = get().androidHealth;
+      const bg =
+        snap.gpuSuspended !== undefined || snap.suspended !== undefined || snap.visibility !== undefined
+          ? Boolean(snap.gpuSuspended || snap.suspended || snap.visibility === 'background')
+          : Boolean(prev?.gpuSuspended);
+      const mergedHealth: AndroidDeviceHealth = {
+        visibility: bg ? 'background' : 'foreground',
+        gpuSuspended: bg,
+        batteryPercent:
+          typeof snap.batteryPercent === 'number' && Number.isFinite(snap.batteryPercent)
+            ? Math.max(0, Math.min(100, Math.round(snap.batteryPercent)))
+            : (prev?.batteryPercent ?? 100),
+        isCharging:
+          typeof snap.isCharging === 'boolean' ? snap.isCharging : (prev?.isCharging ?? false),
+        lowPowerMode:
+          typeof snap.lowPowerMode === 'boolean' ? snap.lowPowerMode : (prev?.lowPowerMode ?? false),
+        thermalStatus:
+          typeof snap.thermalStatus === 'number' && Number.isFinite(snap.thermalStatus)
+            ? Math.max(0, Math.min(4, Math.round(snap.thermalStatus)))
+            : (prev?.thermalStatus ?? 0),
+        effectiveTier: snap.effectiveTier ?? prev?.effectiveTier ?? get().settings.visual.qualityTier ?? 'balanced',
+        maxDpr:
+          typeof snap.maxDpr === 'number' && Number.isFinite(snap.maxDpr)
+            ? snap.maxDpr
+            : (prev?.maxDpr ?? 2.25),
+      };
+      set((s) => ({
+        windowMinimized: bg,
+        androidHealth: mergedHealth,
+        gpuInfo: {
+          ...s.gpuInfo,
+          onBattery: false,
+          mobileHealth: mergedHealth,
+        },
+      }));
     });
+
+    // Cold-start race elimination: actively seed initial batteryPercent / isCharging / lowPowerMode / thermalStatus
+    // right after listener registration so micro HUD & governor never wait for the first 1% battery change broadcast.
+    if (isAndroidHost && typeof window !== 'undefined') {
+      const cap = (
+        window as unknown as {
+          Capacitor?: {
+            Plugins?: {
+              AuruneSystem?: {
+                getDeviceHealth?: () => Promise<{
+                  batteryPercent?: number;
+                  isCharging?: boolean;
+                  lowPowerMode?: boolean;
+                  thermalStatus?: number;
+                }>;
+              };
+            };
+          };
+        }
+      ).Capacitor;
+      if (cap?.Plugins?.AuruneSystem?.getDeviceHealth) {
+        void cap.Plugins.AuruneSystem.getDeviceHealth()
+          .then((h) => {
+            if (!h) return;
+            const prev = get().androidHealth;
+            const seededHealth: AndroidDeviceHealth = {
+              visibility: prev?.visibility ?? 'foreground',
+              gpuSuspended: Boolean(prev?.gpuSuspended),
+              batteryPercent:
+                typeof h.batteryPercent === 'number' && Number.isFinite(h.batteryPercent)
+                  ? Math.max(0, Math.min(100, Math.round(h.batteryPercent)))
+                  : (prev?.batteryPercent ?? 100),
+              isCharging: typeof h.isCharging === 'boolean' ? h.isCharging : (prev?.isCharging ?? false),
+              lowPowerMode:
+                typeof h.lowPowerMode === 'boolean' ? h.lowPowerMode : (prev?.lowPowerMode ?? false),
+              thermalStatus:
+                typeof h.thermalStatus === 'number' && Number.isFinite(h.thermalStatus)
+                  ? Math.max(0, Math.min(4, Math.round(h.thermalStatus)))
+                  : (prev?.thermalStatus ?? 0),
+              effectiveTier: prev?.effectiveTier ?? get().settings.visual.qualityTier ?? 'balanced',
+              maxDpr: prev?.maxDpr ?? 2.25,
+            };
+            set((s) => ({
+              androidHealth: seededHealth,
+              gpuInfo: {
+                ...s.gpuInfo,
+                onBattery: false,
+                mobileHealth: seededHealth,
+              },
+            }));
+          })
+          .catch(() => undefined);
+      }
+    }
 
     window.meloharbor.onEvent('playback:command', (p) => {
       const payload = p as { command?: string; value?: number };
@@ -3473,8 +3597,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       }
     });
 
-    // Web / Chromium Battery Status API fallback for browser & PWA ultrabooks
+    // Web / Chromium Battery Status API fallback for browser & PWA ultrabooks ONLY.
+    // NEVER enable on Android phones/tablets — phones run unplugged by design, and forcing `onBattery: true`
+    // would falsely trap Android devices in laptop-battery Eco mode (0.9x blurry canvas)!
+    // Android uses native `android:health` (thermalStatus / lowPowerMode / batteryPercent <= 15%) instead.
     if (
+      !isAndroidHost &&
       typeof navigator !== 'undefined' &&
       typeof (navigator as Navigator & { getBattery?: () => Promise<{ charging: boolean; addEventListener: (ev: string, fn: () => void) => void }> }).getBattery === 'function'
     ) {

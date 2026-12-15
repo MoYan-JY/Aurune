@@ -393,7 +393,7 @@ export const FrostEtchLayer: React.FC<LyricLayerProps> = (props) => {
 
     const renderFrame = (forcedSec?: number) => {
       const p = latestRef.current;
-      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, gl ? 'stage_3d' : 'typography');
       const now = performance.now();
       const dt = forcedSec !== undefined ? 1 / 60 : Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;

@@ -40,7 +40,55 @@ class AuruneSystemPlugin : Plugin() {
     private var thermalListener: PowerManager.OnThermalStatusChangedListener? = null
     private var batteryReceiver: BroadcastReceiver? = null
     private var lastReportedBatteryPct: Int = -1
+    private var lastReportedIsCharging: Boolean? = null
     private var lastReportedLowPower: Boolean? = null
+
+    private data class BatteryStateSnapshot(
+        val batteryPercent: Int,
+        val isCharging: Boolean,
+        val lowPowerMode: Boolean
+    )
+
+    private fun readBatteryState(eventIntent: Intent? = null): BatteryStateSnapshot {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val batteryIntent: Intent? = if (eventIntent?.action == Intent.ACTION_BATTERY_CHANGED) {
+            eventIntent
+        } else {
+            runCatching {
+                context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+        }
+        val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
+        val intentPct = if (level >= 0 && scale > 0) {
+            ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        } else {
+            -1
+        }
+        val propPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        val pct = when {
+            intentPct in 0..100 -> intentPct
+            propPct in 0..100 -> propPct
+            else -> 100
+        }
+
+        val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val plugged = batteryIntent?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val bmCharging = runCatching { bm.isCharging }.getOrDefault(false)
+        val isCharging = when (eventIntent?.action) {
+            Intent.ACTION_POWER_CONNECTED -> true
+            Intent.ACTION_POWER_DISCONNECTED -> false
+            else -> status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                (status == BatteryManager.BATTERY_STATUS_FULL && plugged != 0) ||
+                bmCharging
+        }
+        return BatteryStateSnapshot(
+            batteryPercent = pct,
+            isCharging = isCharging,
+            lowPowerMode = pm.isPowerSaveMode
+        )
+    }
 
     override fun load() {
         super.load()
@@ -54,16 +102,20 @@ class AuruneSystemPlugin : Plugin() {
         }
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
-                val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-                val pct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
-                val low = pm.isPowerSaveMode
-                if (pct != lastReportedBatteryPct || low != lastReportedLowPower) {
-                    lastReportedBatteryPct = pct
-                    lastReportedLowPower = low
+                val state = readBatteryState(intent)
+                if (state.batteryPercent != lastReportedBatteryPct ||
+                    state.isCharging != lastReportedIsCharging ||
+                    state.lowPowerMode != lastReportedLowPower
+                ) {
+                    lastReportedBatteryPct = state.batteryPercent
+                    lastReportedIsCharging = state.isCharging
+                    lastReportedLowPower = state.lowPowerMode
                     notifyListeners(
                         "batteryChanged",
-                        JSObject().put("batteryPercent", pct).put("lowPowerMode", low)
+                        JSObject()
+                            .put("batteryPercent", state.batteryPercent)
+                            .put("isCharging", state.isCharging)
+                            .put("lowPowerMode", state.lowPowerMode)
                     )
                 }
             }
@@ -71,6 +123,8 @@ class AuruneSystemPlugin : Plugin() {
         batteryReceiver = receiver
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
         }
         runCatching {
@@ -151,16 +205,15 @@ class AuruneSystemPlugin : Plugin() {
 
     @PluginMethod
     fun getDeviceHealth(call: PluginCall) {
-        val bm = context.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val state = readBatteryState()
         val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
-        val batteryPct = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).coerceIn(0, 100)
-        val lowPower = pm.isPowerSaveMode
         val thermal = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) pm.currentThermalStatus else 0
 
         call.resolve(
             JSObject()
-                .put("batteryPercent", batteryPct)
-                .put("lowPowerMode", lowPower)
+                .put("batteryPercent", state.batteryPercent)
+                .put("isCharging", state.isCharging)
+                .put("lowPowerMode", state.lowPowerMode)
                 .put("thermalStatus", thermal)
         )
     }

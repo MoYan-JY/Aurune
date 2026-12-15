@@ -62,7 +62,7 @@ export const DirectorCutLayer: React.FC<LyricLayerProps> = (props) => {
       if (canvas) {
         const ctx = canvas.getContext('2d');
         if (ctx) {
-          const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+          const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, 'typography');
           ctx.save();
           ctx.scale(dpr, dpr);
           ctx.clearRect(0, 0, width, height);

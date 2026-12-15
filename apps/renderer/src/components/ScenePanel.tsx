@@ -14,12 +14,14 @@ import {
   Image as ImageIcon,
   Layers,
   Loader2,
+  MapPin,
   Monitor,
   Moon,
   Orbit,
   Palette,
   Radio,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Shield,
   ShieldCheck,
@@ -39,15 +41,21 @@ import type {
   ModCompanionBridgeStatus,
   ModLogEntry,
   ModSettingField,
+  ParsedLyrics,
   QualityTier,
+  SavedWeatherLocation,
   SceneId,
   SpatialInteractionMode,
+  TrueSyncModelStatus,
+  WeatherLocationCandidate,
 } from '@meloharbor/shared';
 import {
   ANDROID_APP_VERSION,
   AURUNE_MOD_CATEGORY_LABELS,
   BUILTIN_BACKGROUND_LAYERS,
   formatGpuClassLabel,
+  formatWeatherLocationLabel,
+  isValidSavedWeatherLocation,
   BUILTIN_LYRIC_LAYERS,
   LYRIC_LAYER_CATEGORIES,
   STAGE_LAYER_COMBINATION_COUNT,
@@ -69,10 +77,17 @@ import {
 import { MeloGlass } from '../glass/MeloGlass';
 import { OpenSourceNoticesCard } from './OpenSourceNoticesCard';
 import { MicroGuideCard } from './MicroGuideCard';
+import { AudioLatencyCalibrator } from '../lyrics/AudioLatencyCalibrator';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { SPATIAL_PRESET_CATALOG } from '../stage/spatialPresetCatalog';
+import {
+  computeAndroidResolutionSummary,
+  formatAndroidThermalLabel,
+  formatQualityTierLabel,
+  resolveEffectiveVisualTier,
+} from '../stage/stagePerfGovernor';
 import { canInstallPwa, subscribePwaState, triggerPwaInstall } from '../bridge/initBridge';
 import {
   formatFontSizeLabel,
@@ -137,6 +152,363 @@ const SwitchRow: React.FC<{
   </div>
 );
 
+/** Structured Country / Province-State / City weather location picker in Settings, synced with Home widget. */
+const WeatherLocationSettingsCard: React.FC = () => {
+  const weatherCity = usePlayerStore((s) => s.settings.desktop.weatherCity ?? '');
+  const weatherLocation = usePlayerStore((s) => s.settings.desktop.weatherLocation ?? null);
+  const weatherLocationEnabled = usePlayerStore((s) => Boolean(s.settings.desktop.weatherLocationEnabled));
+  const localWeather = usePlayerStore((s) => s.localWeather);
+  const updateDesktopSettings = usePlayerStore((s) => s.updateDesktopSettings);
+  const setLocalWeather = usePlayerStore((s) => s.setLocalWeather);
+  const pushToast = usePlayerStore((s) => s.pushToast);
+
+  const validSavedLoc = isValidSavedWeatherLocation(weatherLocation) ? weatherLocation : null;
+
+  const [countryDraft, setCountryDraft] = useState<string>(validSavedLoc?.country ?? '');
+  const [regionDraft, setRegionDraft] = useState<string>(validSavedLoc?.region ?? '');
+  const [cityDraft, setCityDraft] = useState<string>(validSavedLoc?.city ?? weatherCity ?? '');
+  const [candidates, setCandidates] = useState<WeatherLocationCandidate[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [userEdited, setUserEdited] = useState(false);
+  const searchSeqRef = useRef(0);
+
+  // Sync drafts whenever persisted weather location changes externally (e.g. from Home widget)
+  useEffect(() => {
+    setCountryDraft(validSavedLoc?.country ?? '');
+    setRegionDraft(validSavedLoc?.region ?? '');
+    setCityDraft(validSavedLoc?.city ?? weatherCity ?? '');
+    setCandidates([]);
+    setUserEdited(false);
+  }, [
+    weatherCity,
+    validSavedLoc?.city,
+    validSavedLoc?.region,
+    validSavedLoc?.country,
+    validSavedLoc?.lat,
+    validSavedLoc?.lon,
+  ]);
+
+  // Debounced live candidate search while editing
+  useEffect(() => {
+    if (!userEdited) {
+      setCandidates([]);
+      setSearching(false);
+      return;
+    }
+    const trimmedCity = cityDraft.trim();
+    if (!trimmedCity) {
+      setCandidates([]);
+      setSearching(false);
+      return;
+    }
+    const seq = ++searchSeqRef.current;
+    setSearching(true);
+    const timer = window.setTimeout(async () => {
+      try {
+        const list =
+          (await window.meloharbor.searchWeatherLocations?.({
+            city: trimmedCity,
+            region: regionDraft.trim() || undefined,
+            country: countryDraft.trim() || undefined,
+          })) ?? [];
+        if (searchSeqRef.current === seq) {
+          setCandidates(list.slice(0, 6));
+        }
+      } catch {
+        if (searchSeqRef.current === seq) setCandidates([]);
+      } finally {
+        if (searchSeqRef.current === seq) setSearching(false);
+      }
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [userEdited, cityDraft, regionDraft, countryDraft]);
+
+  const applyCandidate = useCallback(
+    async (cand: WeatherLocationCandidate) => {
+      const pinned: SavedWeatherLocation = {
+        city: cand.city,
+        region: cand.region || undefined,
+        country: cand.country || undefined,
+        countryCode: cand.countryCode || undefined,
+        lat: cand.lat,
+        lon: cand.lon,
+      };
+      setApplying(true);
+      setUserEdited(false);
+      setCandidates([]);
+      try {
+        await updateDesktopSettings({ weatherCity: pinned.city, weatherLocation: pinned });
+        const label = formatWeatherLocationLabel(pinned);
+        try {
+          const fresh = await window.meloharbor.getLocalWeather(pinned.city, true, pinned);
+          if (fresh) setLocalWeather(fresh);
+        } catch {
+          // Home widget will refresh on next mount/poll
+        }
+        pushToast(`已固定天气位置：${label}`, 'success');
+      } finally {
+        setApplying(false);
+      }
+    },
+    [pushToast, setLocalWeather, updateDesktopSettings]
+  );
+
+  const handleApplyManual = useCallback(async () => {
+    const trimmedCity = cityDraft.trim();
+    if (!trimmedCity) {
+      pushToast('请输入地级市、城市或区县名称', 'info');
+      return;
+    }
+    setApplying(true);
+    try {
+      let top: WeatherLocationCandidate | null = null;
+      if (window.meloharbor.searchWeatherLocations) {
+        const list = await window.meloharbor.searchWeatherLocations({
+          city: trimmedCity,
+          region: regionDraft.trim() || undefined,
+          country: countryDraft.trim() || undefined,
+        });
+        top = list[0] ?? null;
+      }
+      if (!top && candidates.length > 0) {
+        top = candidates[0];
+      }
+      if (top) {
+        await applyCandidate(top);
+        return;
+      }
+      const queryStr = [countryDraft.trim(), regionDraft.trim(), trimmedCity].filter(Boolean).join(' ');
+      setUserEdited(false);
+      setCandidates([]);
+      await updateDesktopSettings({ weatherCity: queryStr, weatherLocation: null });
+      try {
+        const fresh = await window.meloharbor.getLocalWeather(queryStr, true, null);
+        if (fresh) setLocalWeather(fresh);
+      } catch {
+        // ignore transient network failure
+      }
+      pushToast(`已设置天气位置：${queryStr}`, 'success');
+    } finally {
+      setApplying(false);
+    }
+  }, [applyCandidate, candidates, cityDraft, countryDraft, pushToast, regionDraft, setLocalWeather, updateDesktopSettings]);
+
+  const handleResetAutoLocate = useCallback(async () => {
+    setApplying(true);
+    setUserEdited(false);
+    setCandidates([]);
+    try {
+      await updateDesktopSettings({
+        weatherCity: '',
+        weatherLocation: null,
+        weatherLocationEnabled: true,
+      });
+      try {
+        const fresh = await window.meloharbor.getLocalWeather('', true, null);
+        if (fresh) setLocalWeather(fresh);
+      } catch {
+        // ignore transient network failure
+      }
+      pushToast('已切回自动定位（简体中文归属）', 'info');
+    } finally {
+      setApplying(false);
+    }
+  }, [pushToast, setLocalWeather, updateDesktopSettings]);
+
+  const statusText = validSavedLoc
+    ? `已固定：${formatWeatherLocationLabel(validSavedLoc)}`
+    : weatherCity.trim()
+      ? `已固定：${weatherCity.trim()}`
+      : weatherLocationEnabled
+        ? `自动定位中${localWeather?.city ? ` · ${formatWeatherLocationLabel(localWeather)}` : ''}`
+        : '未固定位置（可在下方指定城市或开启自动定位）';
+
+  const inputStyle: React.CSSProperties = {
+    flex: '1 1 130px',
+    minWidth: 0,
+    padding: '7px 10px',
+    borderRadius: 9,
+    border: '1px solid rgba(255,255,255,0.14)',
+    background: 'rgba(255,255,255,0.06)',
+    color: '#f7f4ee',
+    fontSize: 12,
+    outline: 'none',
+  };
+
+  return (
+    <div
+      data-testid="settings-weather-location-card"
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        padding: '12px 14px',
+        borderRadius: 12,
+        background: 'rgba(255,255,255,0.04)',
+        border: '1px solid rgba(255,255,255,0.075)',
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+        }}
+      >
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 13, color: '#f7f4ee' }}>
+          <MapPin size={13} color="var(--mh-accent)" />
+          固定天气位置（国家/地区 · 省/州 · 地级市/城市）
+        </span>
+        <span style={{ fontSize: 11, color: 'var(--mh-accent-soft)' }}>{statusText}</span>
+      </div>
+      <div style={{ fontSize: 11, color: 'var(--mh-mist)', lineHeight: 1.45 }}>
+        支持国内与全球重名城市精准区分（如 山东·青岛、云南·大理、US·Oregon·Portland），点选候选将锁定精确经纬度避免漂移，与主页天气组件双向同步。
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
+        <input
+          type="text"
+          data-testid="settings-weather-country-input"
+          value={countryDraft}
+          onChange={(e) => {
+            setCountryDraft(e.target.value);
+            setUserEdited(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleApplyManual();
+          }}
+          placeholder="国家/地区（选填，如 中国 / 美国 / 日本）"
+          style={inputStyle}
+        />
+        <input
+          type="text"
+          data-testid="settings-weather-region-input"
+          value={regionDraft}
+          onChange={(e) => {
+            setRegionDraft(e.target.value);
+            setUserEdited(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleApplyManual();
+          }}
+          placeholder="省 / 州（选填，如 山东 / 云南 / Oregon）"
+          style={inputStyle}
+        />
+      </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 7 }}>
+        <input
+          type="text"
+          data-testid="settings-weather-city-input"
+          value={cityDraft}
+          onChange={(e) => {
+            setCityDraft(e.target.value);
+            setUserEdited(true);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void handleApplyManual();
+          }}
+          placeholder="地级市 / 城市 / 区县（如 青岛 / 大理 / Portland）"
+          style={{ ...inputStyle, flex: '2 1 180px' }}
+        />
+        <button
+          type="button"
+          className="mh-btn mh-btn-accent"
+          data-testid="settings-weather-apply-btn"
+          disabled={applying}
+          style={{ fontSize: 11.5, padding: '6px 12px', flexShrink: 0 }}
+          onClick={() => void handleApplyManual()}
+        >
+          {applying ? <Loader2 size={12} className="mh-spin" /> : '应用位置'}
+        </button>
+        <button
+          type="button"
+          className="mh-btn mh-btn-ghost"
+          data-testid="settings-weather-autolocate-btn"
+          disabled={applying}
+          style={{ fontSize: 11.5, padding: '6px 10px', flexShrink: 0 }}
+          onClick={() => void handleResetAutoLocate()}
+        >
+          自动定位
+        </button>
+      </div>
+      {userEdited && (searching || candidates.length > 0) && (
+        <div
+          data-testid="settings-weather-candidate-list"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            maxHeight: 200,
+            overflowY: 'auto',
+            paddingTop: 4,
+            borderTop: '1px solid rgba(255,255,255,0.08)',
+          }}
+        >
+          {searching && candidates.length === 0 ? (
+            <div style={{ fontSize: 11, color: 'var(--mh-mist)', padding: '6px 4px', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Loader2 size={12} className="mh-spin" /> 正在检索全球匹配城市…
+            </div>
+          ) : (
+            candidates.map((cand, idx) => {
+              const sub = [cand.region, cand.country].filter(Boolean).join(' · ');
+              return (
+                <button
+                  key={`${cand.id}-${idx}`}
+                  type="button"
+                  data-testid={`settings-weather-candidate-${idx}`}
+                  onClick={() => void applyCandidate(cand)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    width: '100%',
+                    padding: '7px 10px',
+                    borderRadius: 8,
+                    border: '1px solid rgba(255,255,255,0.08)',
+                    background: 'rgba(255,255,255,0.04)',
+                    color: '#f7f4ee',
+                    fontSize: 12,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <span style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+                    <span style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {cand.city}
+                    </span>
+                    {sub && (
+                      <span style={{ fontSize: 10.5, color: 'var(--mh-mist)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {sub}
+                      </span>
+                    )}
+                  </span>
+                  {cand.levelLabel && (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        padding: '2px 7px',
+                        borderRadius: 999,
+                        background: 'rgba(var(--mh-accent-rgb), 0.16)',
+                        color: 'var(--mh-accent-soft)',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {cand.levelLabel}
+                    </span>
+                  )}
+                </button>
+              );
+            })
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 const formatCountdown = (ms: number) => {
   const total = Math.max(0, Math.round(ms / 1000));
   const h = Math.floor(total / 3600);
@@ -145,6 +517,290 @@ const formatCountdown = (ms: number) => {
   const mm = String(m).padStart(2, '0');
   const ss = String(s).padStart(2, '0');
   return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+};
+
+function formatTrueSyncStatusLabel(lyrics: ParsedLyrics | null, calibrating: boolean): string {
+  if (calibrating) return '音节校准中…';
+  if (!lyrics || lyrics.lines.length === 0) return '待同步';
+  const shiftMs = Math.round(lyrics.masterShiftMs ?? 0);
+  const shiftTag = Math.abs(shiftMs) >= 20 ? (shiftMs > 0 ? ` +${shiftMs}ms` : ` ${shiftMs}ms`) : '';
+  const srcTag =
+    lyrics.format === 'krc'
+      ? 'KRC'
+      : lyrics.format === 'yrc'
+        ? 'YRC'
+        : lyrics.format === 'qrc'
+          ? 'QRC'
+          : lyrics.format === 'ttml'
+            ? 'TTML'
+            : '跨源';
+  const hasWordTimings = lyrics.lines.some((l) => Array.isArray(l.words) && l.words.length >= 2);
+  switch (lyrics.syllableAlignedBy) {
+    case 'ctc_forced_align':
+      return `AI 音素对齐${shiftTag}`;
+    case 'amll_ttml':
+      return `AMLL 逐音节${shiftTag}`;
+    case 'cross_source_calibrated':
+      return `${srcTag} 已校偏${shiftTag || ' 0ms'}`;
+    case 'native_verbatim':
+      return `${srcTag} 逐字${shiftTag}`;
+    case 'formant_hpss_dp':
+      return `共振峰音节对齐${shiftTag}`;
+    default:
+      return hasWordTimings ? `逐字同步${shiftTag}` : '行级同步';
+  }
+}
+
+/** True-Sync v2.2 Syllable Synchronization Status & Calibration Card inside Settings → 音频工坊. */
+const TrueSyncSettingsCard: React.FC = () => {
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const lyrics = usePlayerStore((s) => s.lyrics);
+  const trackLyricOffsetMs = usePlayerStore((s) => s.trackLyricOffsetMs);
+  const trueSyncCalibrating = usePlayerStore((s) => s.trueSyncCalibrating);
+  const adjustTrackLyricOffset = usePlayerStore((s) => s.adjustTrackLyricOffset);
+  const recalibrateCurrentTrackLyrics = usePlayerStore((s) => s.recalibrateCurrentTrackLyrics);
+  const pushToast = usePlayerStore((s) => s.pushToast);
+
+  const [showCalibrator, setShowCalibrator] = useState(false);
+  const [ctcModelStatus, setCtcModelStatus] = useState<TrueSyncModelStatus | null>(null);
+  const [ctcModelBusy, setCtcModelBusy] = useState(false);
+
+  const statusLabel = formatTrueSyncStatusLabel(lyrics, trueSyncCalibrating);
+
+  useEffect(() => {
+    let cancelled = false;
+    void window.meloharbor?.trueSyncGetModelStatus?.()
+      .then((st) => {
+        if (!cancelled && st) setCtcModelStatus(st);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  return (
+    <div
+      data-testid="settings-true-sync-card"
+      style={{
+        borderTop: '1px solid rgba(255,255,255,0.12)',
+        paddingTop: 12,
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+      }}
+    >
+      <div className="mh-scene-group-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 0 }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <Cpu size={13} color="var(--mh-accent)" /> True-Sync v2.2 音节级歌词同步
+        </span>
+        <span
+          data-testid="settings-true-sync-status-badge"
+          style={{
+            fontSize: 11,
+            fontWeight: 600,
+            color:
+              trueSyncCalibrating || lyrics?.syllableAlignedBy === 'ctc_forced_align' || lyrics?.syllableAlignedBy === 'amll_ttml'
+                ? 'var(--mh-accent-soft)'
+                : 'rgba(240, 240, 244, 0.86)',
+            fontVariantNumeric: 'tabular-nums',
+          }}
+        >
+          {statusLabel}
+        </span>
+      </div>
+
+      {/* Telemetry summary */}
+      <div
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 4,
+          padding: '8px 10px',
+          borderRadius: 12,
+          background: 'rgba(255, 255, 255, 0.045)',
+          border: '1px solid rgba(255, 255, 255, 0.08)',
+          fontSize: 11.5,
+        }}
+      >
+        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10, color: 'rgba(255,252,244,0.9)' }}>
+          <span style={{ color: 'var(--mh-mist)', flexShrink: 0 }}>当前音轨</span>
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {currentTrack ? `${currentTrack.title} · ${currentTrack.artist}` : '未播放曲目'}
+          </span>
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
+          <span>自动母带校偏</span>
+          <span>
+            {Math.round(lyrics?.masterShiftMs ?? 0) >= 0
+              ? `+${Math.round(lyrics?.masterShiftMs ?? 0)}ms`
+              : `${Math.round(lyrics?.masterShiftMs ?? 0)}ms`}
+          </span>
+        </div>
+        {Boolean(lyrics?.audioClipStartMs) && (
+          <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
+            <span>试听片段起点偏移</span>
+            <span>+{Math.round(lyrics?.audioClipStartMs ?? 0)}ms</span>
+          </div>
+        )}
+      </div>
+
+      {/* Single-track ±25ms micro-trim & 1-click recalibrate */}
+      {currentTrack && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '8px 10px',
+            borderRadius: 12,
+            background: 'rgba(255, 255, 255, 0.045)',
+            border: '1px solid rgba(255, 255, 255, 0.08)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
+            <span style={{ color: 'rgba(255,252,244,0.88)' }}>当前曲目 ±25ms 精调</span>
+            <span style={{ color: trackLyricOffsetMs !== 0 ? 'var(--mh-accent-soft)' : 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
+              {trackLyricOffsetMs > 0 ? `+${trackLyricOffsetMs}ms` : `${trackLyricOffsetMs}ms`}
+            </span>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: trackLyricOffsetMs !== 0 ? '1fr 1fr auto' : '1fr 1fr', gap: 6 }}>
+            <button
+              type="button"
+              data-testid="settings-sync-trim-minus25"
+              className="mh-btn"
+              style={{ fontSize: 11, padding: '5px 8px', justifyContent: 'center' }}
+              onClick={() => void adjustTrackLyricOffset(-25)}
+              title="歌词延后 25ms"
+            >
+              -25ms 延后
+            </button>
+            <button
+              type="button"
+              data-testid="settings-sync-trim-plus25"
+              className="mh-btn"
+              style={{ fontSize: 11, padding: '5px 8px', justifyContent: 'center' }}
+              onClick={() => void adjustTrackLyricOffset(25)}
+              title="歌词提前 25ms"
+            >
+              +25ms 提前
+            </button>
+            {trackLyricOffsetMs !== 0 && (
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ padding: '5px 7px' }}
+                onClick={() => void adjustTrackLyricOffset(-trackLyricOffsetMs)}
+                title="重置单曲偏移"
+              >
+                <RotateCcw size={11} />
+              </button>
+            )}
+          </div>
+          <button
+            type="button"
+            data-testid="settings-sync-recalibrate-btn"
+            className="mh-btn"
+            style={{ justifyContent: 'center', fontSize: 11.5, padding: '6px 10px' }}
+            disabled={trueSyncCalibrating}
+            onClick={() => void recalibrateCurrentTrackLyrics()}
+          >
+            <RefreshCw size={12} />
+            {trueSyncCalibrating ? '正在重新校准当前音轨…' : '一键重新校准当前音轨'}
+          </button>
+        </div>
+      )}
+
+      {/* Main-chain Audio-Visual Latency Calibrator toggle */}
+      <button
+        type="button"
+        data-testid="settings-sync-open-calibrator-btn"
+        className={`mh-btn ${showCalibrator ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+        style={{ justifyContent: 'space-between', fontSize: 12, padding: '7px 10px' }}
+        onClick={() => setShowCalibrator((v) => !v)}
+      >
+        <span>主链声画延迟校准器（蓝牙 / 声卡设备补偿）</span>
+        <ChevronDown size={12} style={{ transform: showCalibrator ? 'rotate(180deg)' : 'none' }} />
+      </button>
+      {showCalibrator && <AudioLatencyCalibrator />}
+
+      {/* On-demand Offline AI Phoneme CTC Model Manager (never bundled in installer!) */}
+      {typeof window !== 'undefined' && window.meloharbor?.trueSyncGetModelStatus && (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+            padding: '8px 10px',
+            borderRadius: 12,
+            background: 'rgba(255, 255, 255, 0.04)',
+            border: '1px solid rgba(255, 255, 255, 0.09)',
+            fontSize: 11,
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ color: 'rgba(255,252,244,0.88)', fontWeight: 500 }}>离线 AI 音素模型（按需下载）</span>
+            <span style={{ color: ctcModelStatus?.installed ? '#8ef0b8' : 'var(--mh-mist)' }}>
+              {ctcModelStatus?.installed ? '已就绪' : '未安装'}
+            </span>
+          </div>
+          <div style={{ color: 'var(--mh-mist)', fontSize: 10.5, lineHeight: 1.45 }}>
+            {ctcModelStatus?.installed
+              ? `模型大小 ${((ctcModelStatus.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB · 后端 ${ctcModelStatus.runtimeKind}`
+              : '未下载时自动使用零模型共振峰+YIN基频+HPSS音节对齐引擎（主安装包零捆绑）。'}
+          </div>
+          <div style={{ display: 'flex', gap: 6 }}>
+            {!ctcModelStatus?.installed ? (
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ flex: 1, fontSize: 11, padding: '5px 8px', justifyContent: 'center' }}
+                disabled={ctcModelBusy}
+                onClick={async () => {
+                  if (!window.meloharbor?.trueSyncDownloadModel) return;
+                  setCtcModelBusy(true);
+                  try {
+                    const status = await window.meloharbor.trueSyncDownloadModel();
+                    setCtcModelStatus(status);
+                    pushToast(
+                      status.installed
+                        ? '离线 AI 音素模型下载并完成 SHA-256 校验'
+                        : status.lastError || '模型暂不可用，继续由零模型共振峰+HPSS引擎提供音节对齐',
+                      status.installed ? 'success' : 'warn'
+                    );
+                  } finally {
+                    setCtcModelBusy(false);
+                  }
+                }}
+              >
+                <Download size={11} /> {ctcModelBusy ? '下载校验中…' : '按需下载 INT8 模型'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="mh-btn mh-btn-ghost"
+                style={{ flex: 1, fontSize: 11, padding: '5px 8px', justifyContent: 'center', color: '#ff9b8f' }}
+                disabled={ctcModelBusy}
+                onClick={async () => {
+                  if (!window.meloharbor?.trueSyncRemoveModel) return;
+                  setCtcModelBusy(true);
+                  try {
+                    const status = await window.meloharbor.trueSyncRemoveModel();
+                    setCtcModelStatus(status);
+                    pushToast('已移除本地离线 AI 音素模型', 'info');
+                  } finally {
+                    setCtcModelBusy(false);
+                  }
+                }}
+              >
+                <Trash2 size={11} /> 清理本地模型
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
 };
 
 const ModSettingFieldRow: React.FC<{
@@ -379,6 +1035,8 @@ export const ScenePanel: React.FC = () => {
   const setAcousticLabOpen = usePlayerStore((s) => s.setAcousticLabOpen);
   const settings = usePlayerStore((s) => s.settings);
   const gpuInfo = usePlayerStore((s) => s.gpuInfo);
+  const androidHealth = usePlayerStore((s) => s.androidHealth);
+  const stageDrsScale = usePlayerStore((s) => s.stageDrsScale);
   const capabilities = usePlayerStore((s) => s.capabilities);
   const webPendingFolderCount = usePlayerStore((s) => s.webPendingFolderCount);
   const webSetGatewayUrl = usePlayerStore((s) => s.webSetGatewayUrl);
@@ -2156,117 +2814,198 @@ export const ScenePanel: React.FC = () => {
                   gap: 8,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                  <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>
-                    {capabilities.isAndroid ? '画质与能耗档位（移动端续航与温控优化）' : '画质与能耗档位（轻薄本 / 无GPU优化）'}
-                  </div>
-                  <span
-                    style={{
-                      fontSize: 10,
-                      padding: '2px 7px',
-                      borderRadius: 999,
-                      background:
-                        gpuInfo?.gpuClass === 'software'
-                          ? 'rgba(245, 158, 11, 0.22)'
-                          : gpuInfo?.onBattery
-                            ? 'rgba(52, 211, 153, 0.2)'
-                            : 'rgba(var(--mh-accent-rgb), 0.16)',
-                      color:
-                        gpuInfo?.gpuClass === 'software'
-                          ? '#fcd34d'
-                          : gpuInfo?.onBattery
-                            ? '#6ee7b7'
-                            : 'var(--mh-accent)',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {formatGpuClassLabel(gpuInfo?.gpuClass)}
-                    {gpuInfo?.onBattery ? ' · 电池续航' : ''}
-                  </span>
-                </div>
+                {(() => {
+                  const effectiveTierNow = resolveEffectiveVisualTier({
+                    qualityTier: visual.qualityTier,
+                    autoQualityTier: visual.autoQualityTier !== false,
+                    isAndroid: isAndroidRuntime,
+                    gpuInfo,
+                    androidHealth,
+                  });
+                  const androidRes = isAndroidRuntime
+                    ? computeAndroidResolutionSummary({
+                        qualityTier: effectiveTierNow,
+                        viewportW: typeof window !== 'undefined' ? window.innerWidth || 393 : 393,
+                        viewportH: typeof window !== 'undefined' ? window.innerHeight || 873 : 873,
+                        rawDpr: typeof window !== 'undefined' ? window.devicePixelRatio || 2 : 2,
+                        androidHealth,
+                        drsScale: stageDrsScale,
+                      })
+                    : null;
+                  const androidWarm = (androidHealth?.thermalStatus ?? 0) >= 2 || Boolean(androidHealth?.lowPowerMode);
+                  return (
+                    <>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <div style={{ fontSize: 12, fontWeight: 600, color: '#ffffff' }}>
+                          {isAndroidRuntime ? '画质与能耗档位（分层高清 + 智能控温）' : '画质与能耗档位（轻薄本 / 无GPU优化）'}
+                        </div>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            padding: '2px 7px',
+                            borderRadius: 999,
+                            background: isAndroidRuntime
+                              ? androidWarm
+                                ? 'rgba(245, 158, 11, 0.22)'
+                                : 'rgba(52, 211, 153, 0.18)'
+                              : gpuInfo?.gpuClass === 'software'
+                                ? 'rgba(245, 158, 11, 0.22)'
+                                : gpuInfo?.onBattery
+                                  ? 'rgba(52, 211, 153, 0.2)'
+                                  : 'rgba(var(--mh-accent-rgb), 0.16)',
+                            color: isAndroidRuntime
+                              ? androidWarm
+                                ? '#fcd34d'
+                                : '#6ee7b7'
+                              : gpuInfo?.gpuClass === 'software'
+                                ? '#fcd34d'
+                                : gpuInfo?.onBattery
+                                  ? '#6ee7b7'
+                                  : 'var(--mh-accent)',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {isAndroidRuntime
+                            ? `${formatAndroidThermalLabel(androidHealth)}${typeof androidHealth?.batteryPercent === 'number' ? ` · ${androidHealth.batteryPercent}%` : ''}`
+                            : `${formatGpuClassLabel(gpuInfo?.gpuClass)}${gpuInfo?.onBattery ? ' · 电池续航' : ''}`}
+                        </span>
+                      </div>
 
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
-                  {(
-                    [
-                      ['ultra', '极致 60'],
-                      ['balanced', '平衡 60'],
-                      ['eco', '轻薄省电 30'],
-                      ['still', '无GPU零动效'],
-                    ] as Array<[QualityTier, string]>
-                  ).map(([tier, label]) => (
-                    <button
-                      key={tier}
-                      className={`mh-btn ${visual.qualityTier === tier ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 11, padding: '6px 4px' }}
-                      onClick={() => void updateVisualSettings({ qualityTier: tier, autoQualityTier: false })}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
+                        {(
+                          isAndroidRuntime
+                            ? ([
+                                ['ultra', '极致原画'],
+                                ['balanced', '高清省电'],
+                                ['eco', '超长续航'],
+                                ['still', '零动效省电'],
+                              ] as Array<[QualityTier, string]>)
+                            : ([
+                                ['ultra', '极致 60'],
+                                ['balanced', '平衡 60'],
+                                ['eco', '轻薄省电 30'],
+                                ['still', '无GPU零动效'],
+                              ] as Array<[QualityTier, string]>)
+                        ).map(([tier, label]) => (
+                          <button
+                            key={tier}
+                            className={`mh-btn ${visual.qualityTier === tier ? 'mh-btn-active' : ''}`}
+                            style={{ fontSize: 11, padding: '6px 4px' }}
+                            onClick={() => void updateVisualSettings({ qualityTier: tier, autoQualityTier: false })}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
 
-                <SwitchRow
-                  testId="toggle-auto-quality-tier"
-                  title="智能适配核显、电池与掉帧自降载"
-                  desc="轻薄本离电自动降 30 FPS / 去毛玻璃；无GPU或软渲染自动启用零 WebGL 纯享舞台"
-                  on={visual.autoQualityTier !== false}
-                  onToggle={() => {
-                    const nextAuto = !(visual.autoQualityTier !== false);
-                    void updateVisualSettings({
-                      autoQualityTier: nextAuto,
-                      ...(nextAuto && gpuInfo?.recommendedTier ? { qualityTier: gpuInfo.recommendedTier } : {}),
-                    });
-                    pushToast(
-                      nextAuto
-                        ? `已开启智能硬件适配（当前推荐：${gpuInfo?.recommendedTier === 'still' ? '无GPU零动效' : gpuInfo?.recommendedTier === 'eco' ? '轻薄省电 30' : gpuInfo?.recommendedTier === 'balanced' ? '平衡 60' : '极致 60'}）`
-                        : '已关闭自动画质调控，保持当前手动档位',
-                      'info'
-                    );
-                  }}
-                />
+                      {isAndroidRuntime && androidRes && (
+                        <div
+                          data-testid="android-split-dpr-telemetry"
+                          style={{
+                            fontSize: 10.5,
+                            padding: '6px 8px',
+                            borderRadius: 8,
+                            background: 'rgba(var(--mh-accent-rgb), 0.1)',
+                            border: '1px solid rgba(var(--mh-accent-rgb), 0.22)',
+                            color: 'rgba(255, 250, 240, 0.9)',
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          分层清晰度：文字 <strong>{androidRes.typographyDpr.toFixed(2)}×</strong> · 舞台{' '}
+                          <strong>{androidRes.stage2dDpr.toFixed(2)}×</strong> · 3D{' '}
+                          <strong>{androidRes.stage3dDpr.toFixed(2)}×</strong> · 背景{' '}
+                          <strong>{androidRes.backgroundDpr.toFixed(2)}×</strong> ·{' '}
+                          {androidRes.targetFps > 0 ? `${androidRes.targetFps}fps` : '静态 0fps'}
+                          {stageDrsScale < 0.99 ? ` · DRS ${Math.round(stageDrsScale * 100)}%` : ''} · {androidRes.thermalLabel}
+                        </div>
+                      )}
 
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  <button
-                    type="button"
-                    data-testid="preset-ultrabook-eco"
-                    className={`mh-btn ${visual.qualityTier === 'eco' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 11, padding: '6px 8px' }}
-                    onClick={() => {
-                      void updateVisualSettings({
-                        qualityTier: 'eco',
-                        autoQualityTier: false,
-                        motion: Math.min(visual.motion, 0.78),
-                      });
-                      pushToast('已启用轻薄本静音省电（30 FPS · 单层背景 · 关闭实时毛玻璃）', 'success');
-                    }}
-                  >
-                    一键轻薄本静音省电
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="preset-zero-gpu-still"
-                    className={`mh-btn ${visual.qualityTier === 'still' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 11, padding: '6px 8px' }}
-                    onClick={() => {
-                      void updateVisualSettings({
-                        qualityTier: 'still',
-                        autoQualityTier: false,
-                        particlesEnabled: false,
-                      });
-                      pushToast('已启用无GPU极速纯享模式（0 WebGL · 0 实时模糊 · 极低 CPU）', 'success');
-                    }}
-                  >
-                    一键无GPU极速纯享
-                  </button>
-                </div>
+                      <SwitchRow
+                        testId="toggle-auto-quality-tier"
+                        title={isAndroidRuntime ? '智能温控与弹性动态分辨率（DRS）' : '智能适配核显、电池与掉帧自降载'}
+                        desc={
+                          isAndroidRuntime
+                            ? '正常离电保持视网膜级锐利歌词；仅在机身发热、系统省电或低电量（≤15%）时自动微调背景/3D 负载并流畅回升'
+                            : '轻薄本离电自动降 30 FPS / 去毛玻璃；无GPU或软渲染自动启用零 WebGL 纯享舞台'
+                        }
+                        on={visual.autoQualityTier !== false}
+                        onToggle={() => {
+                          const nextAuto = !(visual.autoQualityTier !== false);
+                          void updateVisualSettings({
+                            autoQualityTier: nextAuto,
+                            ...(nextAuto && gpuInfo?.recommendedTier ? { qualityTier: gpuInfo.recommendedTier } : {}),
+                          });
+                          pushToast(
+                            nextAuto
+                              ? `已开启智能硬件适配（当前推荐：${formatQualityTierLabel(gpuInfo?.recommendedTier || 'balanced', isAndroidRuntime)}）`
+                              : '已关闭自动画质调控，保持当前手动档位',
+                            'info'
+                          );
+                        }}
+                      />
 
-                <div style={{ fontSize: 10.5, color: 'var(--mh-text-muted)', lineHeight: 1.45 }}>
-                  {visual.qualityTier === 'still' || (gpuInfo?.isSoftwareRenderer && visual.autoQualityTier)
-                    ? '当前运行零 WebGL 纯 DOM 舞台：完全跳过显卡着色器与毛玻璃合成，无独显/核显电脑风扇静音无卡顿。'
-                    : visual.qualityTier === 'eco' || (gpuInfo?.onBattery && visual.autoQualityTier)
-                      ? '当前运行轻薄本低功耗策略：30 FPS 锁帧、高分屏 0.8x 智能缩放、关闭实时毛玻璃模糊、双层舞台降为单层渲染，暂停自动降 4 FPS。'
-                      : '暂停播放或切换后台时仍会自动降频休眠，兼顾流畅观感与笔记本散热。'}
-                </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                        <button
+                          type="button"
+                          data-testid="preset-ultrabook-eco"
+                          className={`mh-btn ${(isAndroidRuntime ? visual.qualityTier === 'balanced' && visual.autoQualityTier !== false : visual.qualityTier === 'eco') ? 'mh-btn-active' : ''}`}
+                          style={{ fontSize: 11, padding: '6px 8px' }}
+                          onClick={() => {
+                            if (isAndroidRuntime) {
+                              void updateVisualSettings({
+                                qualityTier: 'balanced',
+                                autoQualityTier: true,
+                              });
+                              pushToast('已启用移动端高清省电（锐利歌词高分渲染 · 背景低像素省电 · 40fps 控温）', 'success');
+                            } else {
+                              void updateVisualSettings({
+                                qualityTier: 'eco',
+                                autoQualityTier: false,
+                                motion: Math.min(visual.motion, 0.78),
+                              });
+                              pushToast('已启用轻薄本静音省电（30 FPS · 单层背景 · 关闭实时毛玻璃）', 'success');
+                            }
+                          }}
+                        >
+                          {isAndroidRuntime ? '一键高清省电（推荐）' : '一键轻薄本静音省电'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="preset-zero-gpu-still"
+                          className={`mh-btn ${visual.qualityTier === 'still' ? 'mh-btn-active' : ''}`}
+                          style={{ fontSize: 11, padding: '6px 8px' }}
+                          onClick={() => {
+                            void updateVisualSettings({
+                              qualityTier: 'still',
+                              autoQualityTier: false,
+                              particlesEnabled: false,
+                            });
+                            pushToast(
+                              isAndroidRuntime
+                                ? '已启用零动效省电模式（高清静态歌词 · 0 WebGL · 极致续航）'
+                                : '已启用无GPU极速纯享模式（0 WebGL · 0 实时模糊 · 极低 CPU）',
+                              'success'
+                            );
+                          }}
+                        >
+                          {isAndroidRuntime ? '一键零动效省电' : '一键无GPU极速纯享'}
+                        </button>
+                      </div>
+
+                      <div style={{ fontSize: 10.5, color: 'var(--mh-text-muted)', lineHeight: 1.45 }}>
+                        {isAndroidRuntime
+                          ? effectiveTierNow === 'still'
+                            ? '当前运行零动效省电舞台：高清静态歌词渲染，彻底关闭实时动画与着色器，显著延长手机续航。'
+                            : '已启用感知分层渲染（文字高 DPR 锐利显示 + 背景低像素柔焦省电 + 像素面积预算防平板爆显存），切后台自动 0% GPU 休眠。'
+                          : visual.qualityTier === 'still' || (gpuInfo?.isSoftwareRenderer && visual.autoQualityTier)
+                            ? '当前运行零 WebGL 纯 DOM 舞台：完全跳过显卡着色器与毛玻璃合成，无独显/核显电脑风扇静音无卡顿。'
+                            : visual.qualityTier === 'eco' || (gpuInfo?.onBattery && visual.autoQualityTier)
+                              ? '当前运行轻薄本低功耗策略：30 FPS 锁帧、高分屏 0.8x 智能缩放、关闭实时毛玻璃模糊、双层舞台降为单层渲染，暂停自动降 4 FPS。'
+                              : '暂停播放或切换后台时仍会自动降频休眠，兼顾流畅观感与笔记本散热。'}
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               {/* .meloscene Export / Import */}
@@ -2890,6 +3629,9 @@ export const ScenePanel: React.FC = () => {
                 </div>
               </div>
 
+              {/* True-Sync v2.2 Syllable Sync Status, ±25ms Trim, Calibrator & On-Demand AI CTC Model */}
+              <TrueSyncSettingsCard />
+
               {/* Sprint 2 (T2.1): Local FFmpeg & Optional ONNX Models Runtime Card (Desktop only) */}
               {capabilities.supportsFfmpegExport && (
               <div
@@ -3377,7 +4119,7 @@ export const ScenePanel: React.FC = () => {
                 <SwitchRow
                   testId="toggle-weather-location"
                   title="允许自动获取位置信息（天气定位）"
-                  desc="默认关闭（不联网获取 IP 位置）；开启后通过公开天气接口自动显示本地天气，也可在主页手动输入城市名"
+                  desc="默认关闭（不联网获取 IP 位置）；开启后通过公开天气接口自动显示本地天气，也可在下方或主页手动指定国家/省州/城市"
                   on={Boolean(desktop.weatherLocationEnabled)}
                   onToggle={() => {
                     const next = !desktop.weatherLocationEnabled;
@@ -3388,6 +4130,7 @@ export const ScenePanel: React.FC = () => {
                     );
                   }}
                 />
+                <WeatherLocationSettingsCard />
                 {capabilities.supportsProviders &&
                   hasActiveMeloModCapability(meloMods, meloModSafeMode, 'vip_cross_source_fallback') && (
                   <SwitchRow

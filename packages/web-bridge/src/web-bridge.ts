@@ -44,6 +44,7 @@ import type {
   QueueOrigin,
   QueueSnapshot,
   RelocateReport,
+  SavedWeatherLocation,
   SceneId,
   SleepTimerState,
   SmtcTrackPayload,
@@ -70,6 +71,8 @@ import type {
   VideoExportResult,
   WallpaperEngineItem,
   WallpaperRuntimeStatus,
+  WeatherLocationCandidate,
+  WeatherLocationSearchInput,
   WrappedPeriod,
 } from '@meloharbor/shared';
 import {
@@ -83,6 +86,7 @@ import {
   classifyGpuHardware,
   executeSafeModNetFetch,
   isAllowedModFetchUrl,
+  isValidSavedWeatherLocation,
   isZipMagic,
   MAX_AURUNEMOD_ARCHIVE_BYTES,
   MAX_MOD_CONFIG_STRING_LEN,
@@ -109,7 +113,7 @@ import { WebDatabase } from './db.js';
 import { WebMediaStore } from './media-store.js';
 import { WebAudioAnalyzer } from './analyzer.js';
 import { WebPlatformAdapters } from './doc-pip.js';
-import { fetchWebWeather } from './weather-web.js';
+import { fetchWebWeather, searchWebWeatherLocations } from './weather-web.js';
 import { md5Hex } from './md5.js';
 
 export interface CreateWebBridgeOptions {
@@ -566,20 +570,44 @@ export class WebBridge implements MeloHarborBridge {
     return { trimmed: true };
   }
 
-  public async getLocalWeather(customCity?: string, forceRefresh?: boolean): Promise<LocalWeatherInfo | null> {
+  public async getLocalWeather(
+    customCity?: string,
+    forceRefresh?: boolean,
+    locationOverride?: SavedWeatherLocation | null
+  ): Promise<LocalWeatherInfo | null> {
     await this.ensureReady();
+    const currentSettings = await this.getSettings();
     const targetCity = (customCity ?? '').trim();
-    if (!targetCity) {
-      const currentSettings = await this.getSettings();
+    const savedLoc = isValidSavedWeatherLocation(currentSettings.desktop.weatherLocation)
+      ? currentSettings.desktop.weatherLocation
+      : null;
+
+    let effectiveLocation: SavedWeatherLocation | null = null;
+    if (locationOverride === null) {
+      effectiveLocation = null;
+    } else if (isValidSavedWeatherLocation(locationOverride)) {
+      effectiveLocation = locationOverride;
+    } else if (savedLoc && (!targetCity || targetCity === savedLoc.city || targetCity === currentSettings.desktop.weatherCity.trim())) {
+      effectiveLocation = savedLoc;
+    }
+
+    if (!effectiveLocation && !targetCity) {
       if (currentSettings.desktop.weatherLocationEnabled !== true) {
         return null;
       }
     }
+
     return fetchWebWeather({
-      customCity: targetCity || undefined,
+      customCity: effectiveLocation ? undefined : (targetCity || undefined),
+      location: effectiveLocation,
       forceRefresh,
       gatewayBaseUrl: this.gatewayBaseUrl || null,
     });
+  }
+
+  public async searchWeatherLocations(input: WeatherLocationSearchInput): Promise<WeatherLocationCandidate[]> {
+    await this.ensureReady();
+    return searchWebWeatherLocations(input);
   }
 
   // ---- Media URL & File Dialogs ----

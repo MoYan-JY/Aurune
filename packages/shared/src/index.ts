@@ -20,3 +20,5 @@ export * from './verbatim-codec.js';
 export * from './lyric-time.js';
 export * from './vip-fallback.js';
 export * from './daily-recommend.js';
+export * from './zh-hans.js';
+export * from './weather-geo.js';

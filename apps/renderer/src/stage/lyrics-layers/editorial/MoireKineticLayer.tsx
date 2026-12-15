@@ -274,7 +274,7 @@ export const MoireKineticLayer: React.FC<LyricLayerProps> = (props) => {
 
     const renderFrame = (forcedSec?: number, exportFps = 60) => {
       const p = latestRef.current;
-      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, gl ? 'stage_3d' : 'typography');
       if (width < 4 || height < 4) return;
 
       const isExport = p.surface === 'video_export' || forcedSec !== undefined;
@@ -325,8 +325,10 @@ export const MoireKineticLayer: React.FC<LyricLayerProps> = (props) => {
         reducedMotion,
       });
 
-      const texW = Math.max(256, Math.min(1600, Math.round(width * Math.min(dpr, 1.5))));
-      const texH = Math.max(144, Math.min(900, Math.round(height * Math.min(dpr, 1.5))));
+      const texCapW = width >= height ? 1600 : 1080;
+      const texCapH = height > width ? 1600 : 960;
+      const texW = Math.max(256, Math.min(texCapW, Math.round(width * Math.min(dpr, 2.0))));
+      const texH = Math.max(144, Math.min(texCapH, Math.round(height * Math.min(dpr, 2.0))));
       if (offscreen.width !== texW || offscreen.height !== texH) {
         offscreen.width = texW;
         offscreen.height = texH;

@@ -631,6 +631,8 @@ export interface DesktopSettings {
   watchedFolders: string[];
   wallpaperEnginePath: string;
   weatherCity: string;
+  /** Structured pinned weather location with exact coordinates (prevents text-search drift on refresh) */
+  weatherLocation?: SavedWeatherLocation | null;
   /** Opt-in privacy toggle: whether automatic IP-based location lookup for weather is allowed (default false) */
   weatherLocationEnabled?: boolean;
   wallpaper?: WallpaperSettings;
@@ -1988,9 +1990,41 @@ export interface DailyWeatherForecastItem {
   precipitationProbabilityMax?: number;
 }
 
+export interface SavedWeatherLocation {
+  city: string;
+  region?: string;
+  country?: string;
+  countryCode?: string;
+  lat: number;
+  lon: number;
+}
+
+export interface WeatherLocationCandidate {
+  id: string;
+  city: string;
+  region: string;
+  country: string;
+  countryCode: string;
+  featureCode: string;
+  levelLabel: string;
+  population?: number;
+  lat: number;
+  lon: number;
+}
+
+export interface WeatherLocationSearchInput {
+  city: string;
+  region?: string;
+  country?: string;
+}
+
 export interface LocalWeatherInfo {
   city: string;
   region: string;
+  country?: string;
+  countryCode?: string;
+  lat?: number;
+  lon?: number;
   temperatureC: number;
   apparentTempC: number;
   tempMinC: number;

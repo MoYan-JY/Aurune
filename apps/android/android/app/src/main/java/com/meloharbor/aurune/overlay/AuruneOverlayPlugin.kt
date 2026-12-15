@@ -30,17 +30,28 @@ class AuruneOverlayPlugin : Plugin() {
         activity?.runOnUiThread {
             val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
             val rootView = activity?.window?.decorView
-            val insets = rootView?.let { ViewCompat.getRootWindowInsets(it) }
-                ?.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
-            val topDp = maxOf(ceil((insets?.top ?: 0) / density).toInt(), MainActivity.latestSafeTopDp)
-            val bottomDp = maxOf(ceil((insets?.bottom ?: 0) / density).toInt(), MainActivity.latestSafeBottomDp)
-            val leftDp = maxOf(ceil((insets?.left ?: 0) / density).toInt(), MainActivity.latestSafeLeftDp)
-            val rightDp = maxOf(ceil((insets?.right ?: 0) / density).toInt(), MainActivity.latestSafeRightDp)
+            val rootInsets = rootView?.let { ViewCompat.getRootWindowInsets(it) }
+            val liveBars = rootInsets?.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            // Prefer live root WindowInsets over cached values so Portrait->Landscape rotation
+            // NEVER leaks stale Portrait top/bottom insets into Landscape!
+            val topDp = if (liveBars != null) ceil(liveBars.top / density).toInt() else MainActivity.latestSafeTopDp
+            val bottomDp = if (liveBars != null) ceil(liveBars.bottom / density).toInt() else MainActivity.latestSafeBottomDp
+            val leftDp = if (liveBars != null) ceil(liveBars.left / density).toInt() else MainActivity.latestSafeLeftDp
+            val rightDp = if (liveBars != null) ceil(liveBars.right / density).toInt() else MainActivity.latestSafeRightDp
+            val stableTopDp = maxOf(MainActivity.latestStableSafeTopDp, topDp)
+            val stableBottomDp = maxOf(MainActivity.latestStableSafeBottomDp, bottomDp)
             val res = JSObject()
                 .put("top", topDp)
                 .put("bottom", bottomDp)
                 .put("left", leftDp)
                 .put("right", rightDp)
+                .put("stableTop", stableTopDp)
+                .put("stableBottom", stableBottomDp)
+                .put("cutoutTop", MainActivity.latestCutoutTopDp)
+                .put("cutoutLeft", MainActivity.latestCutoutLeftDp)
+                .put("cutoutRight", MainActivity.latestCutoutRightDp)
             call.resolve(res)
         } ?: call.resolve(
             JSObject()
@@ -48,6 +59,11 @@ class AuruneOverlayPlugin : Plugin() {
                 .put("bottom", MainActivity.latestSafeBottomDp)
                 .put("left", MainActivity.latestSafeLeftDp)
                 .put("right", MainActivity.latestSafeRightDp)
+                .put("stableTop", maxOf(MainActivity.latestStableSafeTopDp, MainActivity.latestSafeTopDp))
+                .put("stableBottom", maxOf(MainActivity.latestStableSafeBottomDp, MainActivity.latestSafeBottomDp))
+                .put("cutoutTop", MainActivity.latestCutoutTopDp)
+                .put("cutoutLeft", MainActivity.latestCutoutLeftDp)
+                .put("cutoutRight", MainActivity.latestCutoutRightDp)
         )
     }
 

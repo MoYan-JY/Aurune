@@ -7,8 +7,10 @@ import {
   getLocalDateKey,
   normalizeDailySeed,
   isAllowedModFetchUrl,
+  isValidSavedWeatherLocation,
   TRUE_SYNC_ALIGNER_VERSION,
   TRUE_SYNC_CACHE_PREFIX,
+  type AppSettings,
   type DailyRecommendationsResult,
   type DesktopLyricBroadcast,
   type HostCapabilities,
@@ -24,12 +26,15 @@ import {
   type ProviderDiagnosticReport,
   type ProviderId,
   type ProviderStreamResolution,
+  type SavedWeatherLocation,
   type SyllableSyncCacheEntry,
   type Track,
   type TranscodeFallbackResult,
   type UpdateChannel,
   type UpdateStateSnapshot,
   type VideoExportResult,
+  type WeatherLocationCandidate,
+  type WeatherLocationSearchInput,
 } from '@meloharbor/shared';
 import { autoParseLyrics, buildDedupeKey, hasVerbatimWordLyrics } from '@meloharbor/library/browser';
 import {
@@ -40,7 +45,13 @@ import {
   type ProviderQrSession,
   type QrAuthProviderId,
 } from '@meloharbor/providers';
-import { fetchWebWeather, WebBridge, type CreateWebBridgeOptions } from '@meloharbor/web-bridge';
+import {
+  fetchWebWeather,
+  searchWebWeatherLocations,
+  WebBridge,
+  type CreateWebBridgeOptions,
+  type WeatherJsonFetcher,
+} from '@meloharbor/web-bridge';
 import {
   resolveNativePlugins,
   type AuruneNativePluginsBundle,
@@ -306,6 +317,7 @@ export class AndroidBridge extends WebBridge {
     this.plugins.AuruneSystem?.addListener?.('batteryChanged', (data) => {
       const snap = this.governor.updateDeviceHealth({
         batteryPercent: typeof data.batteryPercent === 'number' ? data.batteryPercent : undefined,
+        isCharging: typeof data.isCharging === 'boolean' ? data.isCharging : undefined,
         lowPowerMode: typeof data.lowPowerMode === 'boolean' ? data.lowPowerMode : undefined,
       });
       this.emit('android:health', snap);
@@ -346,6 +358,21 @@ export class AndroidBridge extends WebBridge {
         style.setProperty('--mh-safe-bottom', `${Math.max(0, insets.bottom)}px`);
         style.setProperty('--mh-safe-left', `${Math.max(0, insets.left)}px`);
         style.setProperty('--mh-safe-right', `${Math.max(0, insets.right)}px`);
+        if (typeof insets.stableTop === 'number' && Number.isFinite(insets.stableTop)) {
+          style.setProperty('--mh-stable-safe-top', `${Math.max(0, insets.stableTop)}px`);
+        }
+        if (typeof insets.stableBottom === 'number' && Number.isFinite(insets.stableBottom)) {
+          style.setProperty('--mh-stable-safe-bottom', `${Math.max(0, insets.stableBottom)}px`);
+        }
+        if (typeof insets.cutoutTop === 'number' && Number.isFinite(insets.cutoutTop)) {
+          style.setProperty('--mh-cutout-top', `${Math.max(0, insets.cutoutTop)}px`);
+        }
+        if (typeof insets.cutoutLeft === 'number' && Number.isFinite(insets.cutoutLeft)) {
+          style.setProperty('--mh-cutout-left', `${Math.max(0, insets.cutoutLeft)}px`);
+        }
+        if (typeof insets.cutoutRight === 'number' && Number.isFinite(insets.cutoutRight)) {
+          style.setProperty('--mh-cutout-right', `${Math.max(0, insets.cutoutRight)}px`);
+        }
       })
       .catch(() => {
         // fallback to CSS env(safe-area-inset-*)
@@ -402,7 +429,11 @@ export class AndroidBridge extends WebBridge {
     void this.ensureAudioProxyConfig();
 
     const base = await super.getBootstrap();
-    const effectiveTier = this.governor.computeEffectiveTier();
+    if (base.settings?.visual?.autoQualityTier === false && base.settings?.visual?.qualityTier) {
+      this.governor.setUserPreferredTier(base.settings.visual.qualityTier);
+    }
+    const healthSnap = this.governor.getSnapshot();
+    const effectiveTier = healthSnap.effectiveTier;
     return {
       ...base,
       userDataDir: 'indexeddb://aurune-android-db',
@@ -412,9 +443,21 @@ export class AndroidBridge extends WebBridge {
       gpuInfo: {
         adapter: 'Android WebGL2 Mobile GPU',
         isDiscrete: false,
+        gpuClass: 'integrated' as const,
+        onBattery: false,
         recommendedTier: effectiveTier,
+        mobileHealth: healthSnap,
       },
     };
+  }
+
+  public override async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
+    const updated = await super.updateSettings(patch);
+    if (patch.visual?.qualityTier) {
+      const snap = this.governor.setUserPreferredTier(updated.visual.qualityTier);
+      this.emit('android:health', snap);
+    }
+    return updated;
   }
 
   // ---- Plugin 1: AuruneMediaPlugin (ForegroundService + MediaSession) ----
@@ -1390,49 +1433,88 @@ export class AndroidBridge extends WebBridge {
     return super.providerLogout(provider);
   }
 
-  public override async getLocalWeather(customCity?: string, forceRefresh?: boolean): Promise<LocalWeatherInfo | null> {
+  private createNativeWeatherFetcher(): WeatherJsonFetcher | null {
+    const netVault = this.plugins.AuruneNetVault;
+    if (!netVault) return null;
+    return async <T>(url: string, timeoutMs = 5500): Promise<T | null> => {
+      try {
+        const res = await netVault.nativeFetch({ url, method: 'GET', timeoutMs });
+        if (res.ok && res.bodyText) {
+          return JSON.parse(res.bodyText) as T;
+        }
+      } catch {
+        // fall back to WebView fetch below
+      }
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+        try {
+          const r = await fetch(url, { signal: ctrl.signal });
+          if (!r.ok) return null;
+          return (await r.json()) as T;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        return null;
+      }
+    };
+  }
+
+  public override async getLocalWeather(
+    customCity?: string,
+    forceRefresh?: boolean,
+    locationOverride?: SavedWeatherLocation | null
+  ): Promise<LocalWeatherInfo | null> {
     await this.ensureReady();
+    const currentSettings = await this.getSettings();
     const targetCity = (customCity ?? '').trim();
-    if (!targetCity) {
-      const currentSettings = await this.getSettings();
+    const savedLoc = isValidSavedWeatherLocation(currentSettings.desktop.weatherLocation)
+      ? currentSettings.desktop.weatherLocation
+      : null;
+
+    let effectiveLocation: SavedWeatherLocation | null = null;
+    if (locationOverride === null) {
+      effectiveLocation = null;
+    } else if (isValidSavedWeatherLocation(locationOverride)) {
+      effectiveLocation = locationOverride;
+    } else if (savedLoc && (!targetCity || targetCity === savedLoc.city || targetCity === currentSettings.desktop.weatherCity.trim())) {
+      effectiveLocation = savedLoc;
+    }
+
+    if (!effectiveLocation && !targetCity) {
       if (currentSettings.desktop.weatherLocationEnabled !== true) {
         return null;
       }
     }
-    const netVault = this.plugins.AuruneNetVault;
-    if (netVault) {
-      const nativeFetchJson = async <T>(url: string, timeoutMs = 5500): Promise<T | null> => {
-        try {
-          const res = await netVault.nativeFetch({ url, method: 'GET', timeoutMs });
-          if (res.ok && res.bodyText) {
-            return JSON.parse(res.bodyText) as T;
-          }
-        } catch {
-          // fall back to WebView fetch below
-        }
-        try {
-          const ctrl = new AbortController();
-          const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-          try {
-            const r = await fetch(url, { signal: ctrl.signal });
-            if (!r.ok) return null;
-            return (await r.json()) as T;
-          } finally {
-            clearTimeout(timer);
-          }
-        } catch {
-          return null;
-        }
-      };
 
+    const nativeFetchJson = this.createNativeWeatherFetcher();
+    if (nativeFetchJson) {
       const weather = await fetchWebWeather({
-        customCity: targetCity || undefined,
+        customCity: effectiveLocation ? undefined : (targetCity || undefined),
+        location: effectiveLocation,
         forceRefresh,
         customFetchJson: nativeFetchJson,
       });
       if (weather) return weather;
     }
-    return super.getLocalWeather(targetCity || undefined, forceRefresh);
+    return super.getLocalWeather(targetCity || undefined, forceRefresh, effectiveLocation);
+  }
+
+  public override async searchWeatherLocations(
+    input: WeatherLocationSearchInput
+  ): Promise<WeatherLocationCandidate[]> {
+    await this.ensureReady();
+    const nativeFetchJson = this.createNativeWeatherFetcher();
+    if (nativeFetchJson) {
+      try {
+        const rows = await searchWebWeatherLocations(input, { customFetchJson: nativeFetchJson });
+        if (rows.length > 0) return rows;
+      } catch {
+        // fallback below
+      }
+    }
+    return super.searchWeatherLocations(input);
   }
 
   // ---- Plugin 4: AuruneOverlayPlugin (Floating Touch-Through Lyrics + Widget) ----

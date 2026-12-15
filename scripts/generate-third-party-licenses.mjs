@@ -24,6 +24,7 @@ const RUNTIME_PACKAGES = [
   { name: 'ws', displayName: 'ws', purpose: 'Stage 开放网关 WebSocket（OBS 透明源与局域网遥控）' },
   { name: 'qrcode', displayName: 'node-qrcode', purpose: '局域网手机遥控扫码二维码生成' },
   { name: 'qishui-music-api', displayName: 'qishui-music-api', purpose: '汽水音乐车机授权协议接口适配' },
+  { name: 'chinese-s2t', displayName: 'chinese-s2t', purpose: '全量通用规范汉字繁转简地理名称归一化' },
 ];
 
 function compareSemverDesc(a, b) {
@@ -176,6 +177,14 @@ IN THE SOFTWARE.
               ? pkg.author.name
               : spec.displayName;
         licenseText = `Copyright (c) ${author} (Google LLC / BudouX Contributors)\nLicensed under the Apache License, Version 2.0.\n\n${apache2FullText}`;
+      } else if (licenseId === 'ISC') {
+        const author =
+          typeof pkg.author === 'string'
+            ? pkg.author
+            : pkg.author && pkg.author.name
+              ? pkg.author.name
+              : spec.displayName;
+        licenseText = `ISC License\n\nCopyright (c) ${author}\n\nPermission to use, copy, modify, and/or distribute this software for any\npurpose with or without fee is hereby granted, provided that the above\ncopyright notice and this permission notice appear in all copies.\n\nTHE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES\nWITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF\nMERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR\nANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES\nWHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN\nACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF\nOR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.`;
       } else {
         throw new Error(`Missing LICENSE file for ${spec.name}@${pkg.version} (${licenseId})`);
       }

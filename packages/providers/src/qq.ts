@@ -262,7 +262,7 @@ export class QQMusicProvider implements MusicProvider {
           const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
           const albumMid = s.albummid || s.album?.mid || '';
           const cover = albumMid
-            ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+            ? `https://y.gtimg.cn/music/photo_new/T002R800x800M000${albumMid}.jpg`
             : null;
           const hasFlac = Number(s.sizeflac ?? s.file?.size_flac ?? 0) > 0;
           return {
@@ -379,7 +379,7 @@ export class QQMusicProvider implements MusicProvider {
             const playability: PlayabilityState = payPlay ? 'vip_required' : 'playable';
             const albumMid = s.album?.mid || s.albummid || '';
             const cover = albumMid
-              ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+              ? `https://y.gtimg.cn/music/photo_new/T002R800x800M000${albumMid}.jpg`
               : null;
             const rawSec = Number(s.interval ?? 0);
             const durationMs = Number.isFinite(rawSec) && rawSec > 0 ? Math.round(rawSec * 1000) : 0;
@@ -490,7 +490,7 @@ export class QQMusicProvider implements MusicProvider {
               lossless: (s.file?.size_flac ?? 0) > 0,
             },
             coverCacheKey: albumMid
-              ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+              ? `https://y.gtimg.cn/music/photo_new/T002R800x800M000${albumMid}.jpg`
               : null,
             lyricRef: `provider:qq:${s.mid}`,
             playability,
@@ -552,7 +552,7 @@ export class QQMusicProvider implements MusicProvider {
               lossless: Number(s.sizeflac ?? 0) > 0,
             },
             coverCacheKey: albumMid
-              ? `https://y.gtimg.cn/music/photo_new/T002R500x500M000${albumMid}.jpg`
+              ? `https://y.gtimg.cn/music/photo_new/T002R800x800M000${albumMid}.jpg`
               : null,
             lyricRef: `provider:qq:${mid}`,
             playability,

@@ -4,6 +4,17 @@ import type { QualityTier } from './types.js';
 
 export type GpuHardwareClass = 'discrete' | 'integrated' | 'software';
 
+export interface AndroidDeviceHealth {
+  visibility: 'foreground' | 'background';
+  gpuSuspended: boolean;
+  batteryPercent: number;
+  isCharging?: boolean;
+  lowPowerMode: boolean;
+  thermalStatus: number; // 0=NONE, 1=LIGHT, 2=MODERATE, 3=SEVERE, 4=CRITICAL
+  effectiveTier: QualityTier;
+  maxDpr: number;
+}
+
 export interface GpuInfo {
   adapter: string;
   isDiscrete: boolean;
@@ -12,6 +23,7 @@ export interface GpuInfo {
   isSoftwareRenderer?: boolean;
   onBattery?: boolean;
   hardwareAcceleration?: boolean;
+  mobileHealth?: AndroidDeviceHealth;
 }
 
 export interface GpuClassifyInput {

@@ -204,7 +204,8 @@ function createMockPlugins(flavor: 'direct' | 'store' = 'direct') {
     AuruneSystem: {
       hapticFeedback: vi.fn(async () => undefined),
       setKeepScreenOn: vi.fn(async (opts: { enabled: boolean }) => ({ enabled: opts.enabled })),
-      getDeviceHealth: vi.fn(async () => ({ batteryPercent: 86, lowPowerMode: false, thermalStatus: 0 })),
+      setImmersiveMode: vi.fn(async (opts: { enabled: boolean }) => ({ enabled: opts.enabled })),
+      getDeviceHealth: vi.fn(async () => ({ batteryPercent: 86, isCharging: true, lowPowerMode: false, thermalStatus: 0 })),
       saveToGallery,
       shareMedia: vi.fn(async () => ({ shared: true })),
       openExternalApp,
@@ -243,7 +244,9 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(bridge).toBeInstanceOf(AndroidBridge);
 
     const boot = await bridge.getBootstrap();
-    expect(boot.appVersion).toBe('Beta v2.3.6');
+    expect(boot.appVersion).toBe('Beta v2.3.8');
+    expect(boot.gpuInfo?.mobileHealth?.batteryPercent).toBe(86);
+    expect(boot.gpuInfo?.mobileHealth?.isCharging).toBe(true);
     expect(boot.platform).toBe('android');
     expect(boot.capabilities.runtime).toBe('android');
     expect(boot.capabilities.isAndroid).toBe(true);
@@ -1014,5 +1017,29 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
 
     const queueDrawerTsx = fs.readFileSync(path.resolve('apps/renderer/src/components/QueueDrawer.tsx'), 'utf8');
     expect(queueDrawerTsx).toContain("ev.pointerType === 'touch'");
+  });
+
+  it('streams live isCharging & batteryPercent changes through MobileQualityGovernor and AndroidBridge', async () => {
+    const { plugins, emitNative } = createMockPlugins('direct');
+    const bridge = createAndroidBridge({ plugins, flavor: 'direct', skipDemoSeed: true, dbName: 'test-android-charging' });
+
+    const boot = await bridge.getBootstrap();
+    expect(boot.gpuInfo?.mobileHealth?.batteryPercent).toBe(86);
+    expect(boot.gpuInfo?.mobileHealth?.isCharging).toBe(true);
+
+    const emitted: Array<{ batteryPercent?: number; isCharging?: boolean; lowPowerMode?: boolean }> = [];
+    bridge.onEvent('android:health', (snap) => {
+      emitted.push(snap as { batteryPercent?: number; isCharging?: boolean; lowPowerMode?: boolean });
+    });
+
+    // Unplug charger & drop to 12%
+    emitNative('batteryChanged', { batteryPercent: 12, isCharging: false, lowPowerMode: false });
+    expect(emitted.at(-1)).toMatchObject({ batteryPercent: 12, isCharging: false, lowPowerMode: false });
+    expect(bridge.governor.getSnapshot()).toMatchObject({ batteryPercent: 12, isCharging: false, effectiveTier: 'eco' });
+
+    // Reconnect charger at 100%
+    emitNative('batteryChanged', { batteryPercent: 100, isCharging: true, lowPowerMode: false });
+    expect(emitted.at(-1)).toMatchObject({ batteryPercent: 100, isCharging: true, lowPowerMode: false });
+    expect(bridge.governor.getSnapshot()).toMatchObject({ batteryPercent: 100, isCharging: true, effectiveTier: 'balanced' });
   });
 });

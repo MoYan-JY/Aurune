@@ -11,6 +11,7 @@ import {
   wrapPoeticLines,
   type StageModeRendererProps,
 } from './stageModeUtils';
+import { resolveStageDpr } from './cinema/cinemaStageShared';
 
 /**
  * Clean-Room Original Mode: `tide_editorial` (潮汐诗稿)
@@ -68,13 +69,16 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, qualityTier === 'ultra' ? 1.5 : 1.25);
+    let dpr = 1;
     const resize = () => {
       const parent = canvas.parentElement;
       const w = Math.max(260, parent?.clientWidth || window.innerWidth);
       const h = Math.max(180, parent?.clientHeight || window.innerHeight);
+      dpr = resolveStageDpr(qualityTier, surface, w, h, 'stage_2d');
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(h * dpr);
+      ctx.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx) ctx.imageSmoothingQuality = 'high';
     };
     resize();
     window.addEventListener('resize', resize);

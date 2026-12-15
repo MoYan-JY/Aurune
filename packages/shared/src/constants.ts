@@ -28,13 +28,13 @@ import type {
 } from './types.js';
 
 export const APP_NAME = 'Aurune';
-export const APP_VERSION = 'Beta v3.3.6';
-export const APP_SEMVER = '3.3.6-beta.0';
+export const APP_VERSION = 'Beta v3.3.7';
+export const APP_SEMVER = '3.3.7-beta.0';
 export const MAC_APP_VERSION = APP_VERSION;
 export const MAC_APP_SEMVER = APP_SEMVER;
-export const ANDROID_APP_VERSION = 'Beta v2.3.6';
-export const ANDROID_APP_SEMVER = '2.3.6-beta.0';
-export const ANDROID_VERSION_CODE = 20306;
+export const ANDROID_APP_VERSION = 'Beta v2.3.8';
+export const ANDROID_APP_SEMVER = '2.3.8-beta.0';
+export const ANDROID_VERSION_CODE = 20308;
 export const LOCAL_PROTOCOL_SCHEME = 'meloharbor-local';
 
 /**
@@ -889,6 +889,7 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   watchedFolders: [],
   wallpaperEnginePath: '',
   weatherCity: '',
+  weatherLocation: null,
   weatherLocationEnabled: false,
   wallpaper: {
     displayId: null,

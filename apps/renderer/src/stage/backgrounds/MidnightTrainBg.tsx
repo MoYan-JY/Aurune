@@ -139,7 +139,7 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
 
       const now = performance.now();
       const isPlaying = forcedSec !== undefined || p.clock.isPlaying();
-      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, 'background');
       if (!isPlaying && forcedSec === undefined) {
         const key = `${width}x${height}|${p.transparentBg}|${wipesRef.current.length}`;
         lastTs = now;

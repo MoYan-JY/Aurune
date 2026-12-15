@@ -342,7 +342,7 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
 
     const renderFrame = (forcedSec?: number) => {
       const p = latestRef.current;
-      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+      const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, 'stage_3d');
       const now = performance.now();
       const isPlaying = p.clock.isPlaying();
       const dt =
@@ -362,7 +362,7 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
       if (!renderer || !scene || !camera || !ribbonMat || !ribbonMesh || contextLost) return;
 
       // Only resize WebGL backbuffer when dimensions or DPR actually change (fixes severe 60Hz stutter!)
-      const cappedDpr = Math.min(dpr, 1.35);
+      const cappedDpr = dpr;
       if (width !== lastW || height !== lastH || cappedDpr !== lastDpr) {
         lastW = width;
         lastH = height;

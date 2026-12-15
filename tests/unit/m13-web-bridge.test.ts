@@ -303,6 +303,7 @@ describe('M13-Web: Companion Gateway Security Defenses (CORS / SSRF / RateLimit 
     const token = box.seal({ netease: 'MUSIC_U=demo_cookie' });
     expect(token).not.toContain('MUSIC_U');
     expect(box.open(token)).toEqual({ netease: 'MUSIC_U=demo_cookie' });
-    expect(box.open(`${token.slice(0, -2)}AA`)).toBeNull();
+    const tamperedSuffix = token.endsWith('AAAA') ? 'BBBB' : 'AAAA';
+    expect(box.open(`${token.slice(0, -4)}${tamperedSuffix}`)).toBeNull();
   });
 });

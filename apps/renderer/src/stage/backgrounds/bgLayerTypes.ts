@@ -10,7 +10,7 @@ import type {
 import type { PlaybackClock } from '../../audio/playbackClock';
 import type { EditorialPaletteBundle } from '../../utils/coverPalette';
 import { usePlayerStore } from '../../stores/usePlayerStore';
-import { resolveSmartDpr } from '../stagePerfGovernor';
+import { resolveSmartDpr, type StageLayerRole } from '../stagePerfGovernor';
 
 export interface BackgroundLayerProps {
   layerId: BackgroundLayerId;
@@ -41,6 +41,19 @@ export function isAndroidBackgroundRuntime(): boolean {
 
 const imageCache = new Map<string, HTMLImageElement>();
 
+export function upgradeStageCoverUrl(url: string): string {
+  if (!url) return url;
+  // Upgrade legacy 300px/500px QQ covers to crisp 800x800 for full-screen stage vinyl/backdrops
+  if (/y\.gtimg\.cn\/music\/photo_new\/T002R(?:300x300|500x500)M000/i.test(url)) {
+    return url.replace(/T002R(?:300x300|500x500)M000/i, 'T002R800x800M000');
+  }
+  // Upgrade tiny Kugou 150px/240px covers to crisp 400px (with automatic fallback in useCachedCoverImage)
+  if (/kugou\.com\/stdmusic\/(?:150|240)\//i.test(url)) {
+    return url.replace(/\/stdmusic\/(?:150|240)\//i, '/stdmusic/400/');
+  }
+  return url;
+}
+
 export function useCachedCoverImage(url: string): HTMLImageElement | null {
   if (!url || typeof Image === 'undefined') return null;
   const existing = imageCache.get(url);
@@ -51,7 +64,14 @@ export function useCachedCoverImage(url: string): HTMLImageElement | null {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     img.referrerPolicy = 'no-referrer';
-    img.src = url;
+    const upgraded = upgradeStageCoverUrl(url);
+    if (upgraded !== url) {
+      img.onerror = () => {
+        img.onerror = null;
+        img.src = url;
+      };
+    }
+    img.src = upgraded;
     if (imageCache.size > 24) {
       const first = imageCache.keys().next().value;
       if (first) imageCache.delete(first);
@@ -61,16 +81,30 @@ export function useCachedCoverImage(url: string): HTMLImageElement | null {
   return imageCache.get(url) ?? null;
 }
 
+export function applyCrispCanvas2dQuality(ctx: CanvasRenderingContext2D): void {
+  ctx.imageSmoothingEnabled = true;
+  if ('imageSmoothingQuality' in ctx) {
+    ctx.imageSmoothingQuality = 'high';
+  }
+}
+
 export function resizeCanvasToParent(
   canvas: HTMLCanvasElement,
   qualityTier: QualityTier,
-  surface: StageSurfaceKind
+  surface: StageSurfaceKind,
+  layerRole: StageLayerRole = 'background'
 ): { width: number; height: number; dpr: number } {
   const rawDpr = window.devicePixelRatio || 1;
   const w = Math.max(320, Math.round(canvas.clientWidth || window.innerWidth || 1280));
   const h = Math.max(180, Math.round(canvas.clientHeight || window.innerHeight || 720));
-  const gpuClass = usePlayerStore.getState().gpuInfo?.gpuClass;
-  const maxDpr = resolveSmartDpr(qualityTier, w, rawDpr, surface, gpuClass);
+  const st = usePlayerStore.getState();
+  const gpuClass = st.gpuInfo?.gpuClass;
+  const maxDpr = resolveSmartDpr(qualityTier, w, rawDpr, surface, gpuClass, {
+    viewportH: h,
+    layerRole,
+    androidHealth: st.androidHealth,
+    drsScale: st.stageDrsScale,
+  });
   const pw = Math.round(w * maxDpr);
   const ph = Math.round(h * maxDpr);
   if (canvas.width !== pw || canvas.height !== ph) {
@@ -94,6 +128,7 @@ export function drawCoverFit(
   dw: number,
   dh: number
 ): void {
+  applyCrispCanvas2dQuality(ctx);
   const iw = img.naturalWidth || 1;
   const ih = img.naturalHeight || 1;
   const scale = Math.max(dw / iw, dh / ih);

@@ -11,6 +11,8 @@ import {
   type LyricLayerProps, shouldSkipPausedLyricLayerFrame
 } from '../lyricLayerTypes';
 import { AudioEnvelopeFilter } from '../../core';
+import { usePlayerStore } from '../../../stores/usePlayerStore';
+import { resolveSmartDpr } from '../../stagePerfGovernor';
 import { computeArmillaryRingTargets, slerpQuaternion, type Quat4 } from '../phase3Kernels';
 
 const RING_VERT = `
@@ -340,16 +342,26 @@ export const CelestialArmillaryLayer: React.FC<LyricLayerProps> = (props) => {
     let simSec = 0;
     let lastWidth = 0;
     let lastHeight = 0;
+    let lastDpr = 0;
 
     const renderFrame = (forcedSec?: number, exportFps = 60) => {
       if (!renderer || contextLost) return;
       const p = latestRef.current;
       const w = container.clientWidth || window.innerWidth || 1280;
       const h = container.clientHeight || window.innerHeight || 720;
-      const dpr = Math.min(window.devicePixelRatio || 1, p.qualityTier === 'eco' ? 1 : p.qualityTier === 'balanced' ? 1.25 : 1.5);
-      if (w !== lastWidth || h !== lastHeight) {
+      const st = usePlayerStore.getState();
+      const dpr = resolveSmartDpr(
+        p.qualityTier,
+        w,
+        window.devicePixelRatio || 1,
+        p.surface,
+        st.gpuInfo?.gpuClass,
+        { viewportH: h, layerRole: 'stage_3d', androidHealth: st.androidHealth, drsScale: st.stageDrsScale }
+      );
+      if (w !== lastWidth || h !== lastHeight || dpr !== lastDpr) {
         lastWidth = w;
         lastHeight = h;
+        lastDpr = dpr;
         renderer.setPixelRatio(dpr);
         renderer.setSize(w, h, false);
         applyPortraitSafeThreeCamera(camera, w, h, 1.18);

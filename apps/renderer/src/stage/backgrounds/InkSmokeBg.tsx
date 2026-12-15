@@ -219,7 +219,7 @@ export const InkSmokeBg: React.FC<BackgroundLayerProps> = ({
           canvas.height = ph;
         }
       } else {
-        const sized = resizeCanvasToParent(canvas, p.qualityTier, p.surface);
+        const sized = resizeCanvasToParent(canvas, p.qualityTier, p.surface, 'background');
         width = sized.width;
         height = sized.height;
         dpr = sized.dpr;

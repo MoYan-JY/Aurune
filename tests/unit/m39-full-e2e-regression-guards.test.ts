@@ -40,13 +40,30 @@ describe('M39: Full-System E2E Regression Guards (Hooks, Escape Hierarchy, Table
     expect(escBlock).toContain('__auruneCloseQrModal');
     expect(escBlock).toContain('__auruneCloseHomeOverlay');
 
-    // Stage popovers hook must also dismiss inline audio latency calibrator
+    // Stage popovers hook must close all remaining portaled stage popovers; True-Sync status pill now lives in Settings
     const stageSrc = fs.readFileSync(path.join(ROOT, 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
     const hookIdx = stageSrc.indexOf('win.__auruneCloseStagePopovers');
     expect(hookIdx).toBeGreaterThan(0);
     const hookBody = stageSrc.slice(hookIdx, hookIdx + 650);
-    expect(hookBody).toContain('showInlineCalibrator');
-    expect(hookBody).toContain('setShowInlineCalibrator(false)');
+    expect(hookBody).toContain('presetMenuOpen');
+    expect(hookBody).toContain('importMenuOpen');
+    expect(hookBody).toContain('toolsMenuOpen');
+    expect(stageSrc).not.toContain('data-testid="stage-sync-status-pill"');
+    expect(stageSrc).not.toContain('data-testid="stage-sync-popover"');
+
+    const scenePanelSrc = fs.readFileSync(path.join(ROOT, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    expect(scenePanelSrc).toContain('data-testid="settings-true-sync-card"');
+    expect(scenePanelSrc).toContain('data-testid="settings-true-sync-status-badge"');
+    expect(scenePanelSrc).toContain('<TrueSyncSettingsCard />');
+
+    // AudioLatencyCalibrator must swallow Escape and Arrow keys while active so it never closes Settings or seeks track
+    const calSrc = fs.readFileSync(path.join(ROOT, 'apps/renderer/src/lyrics/AudioLatencyCalibrator.tsx'), 'utf8');
+    const escCalIdx = calSrc.indexOf("else if (ev.key === 'Escape')");
+    expect(escCalIdx).toBeGreaterThan(0);
+    expect(calSrc.slice(escCalIdx, escCalIdx + 160)).toContain('ev.stopPropagation()');
+    const leftCalIdx = calSrc.indexOf("else if (ev.key === 'ArrowLeft')");
+    expect(leftCalIdx).toBeGreaterThan(0);
+    expect(calSrc.slice(leftCalIdx, leftCalIdx + 240)).toContain('ev.stopPropagation()');
   });
 
   it('Android peripheral detection uses primary (pointer: fine) rather than (any-pointer: fine) to avoid stylus false positives', () => {

@@ -6,7 +6,7 @@ import { usePlayerStore } from '../stores/usePlayerStore';
 import { DualVideoWallpaper } from './DualVideoWallpaper';
 import { StageHostCanvas, mapLocalWeatherToStageSignal } from './StageHostCanvas';
 import { AmbientSilkShader } from './AmbientSilkShader';
-import { StageFrameWatchdog, formatQualityTierLabel } from './stagePerfGovernor';
+import { StageFrameWatchdog, formatQualityTierLabel, resolveEffectiveVisualTier } from './stagePerfGovernor';
 
 /**
  * SINGLE SOURCE OF TRUTH shared between StageBackdrop and LyricStage!
@@ -46,6 +46,8 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
   const wallpaperOccluded = usePlayerStore((s) => s.wallpaperOccluded);
   const stageGatewayStatus = usePlayerStore((s) => s.stageGatewayStatus);
   const gpuInfo = usePlayerStore((s) => s.gpuInfo);
+  const androidHealth = usePlayerStore((s) => s.androidHealth);
+  const setStageDrsScale = usePlayerStore((s) => s.setStageDrsScale);
   const autoEcoOnObs = usePlayerStore(
     (s) => s.settings.desktop.stageGateway?.autoEcoOnObsConnect !== false
   );
@@ -53,11 +55,6 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
     autoEcoOnObs && stageGatewayStatus?.running && (stageGatewayStatus.obsClientCount ?? 0) > 0
   );
   const softwareZeroGpu = Boolean(gpuInfo?.isSoftwareRenderer && visual.autoQualityTier);
-  const batteryEcoActive = Boolean(
-    gpuInfo?.onBattery &&
-      visual.autoQualityTier &&
-      (visual.qualityTier === 'ultra' || visual.qualityTier === 'balanced')
-  );
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
   const sceneLiveScrubbing = usePlayerStore((s) => s.sceneLiveScrubbing);
   const mePanelOpen = usePlayerStore((s) => s.mePanelOpen);
@@ -76,11 +73,14 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       acousticLabOpen ||
       aiDrawerOpen);
   const renderPaused = windowMinimized || wallpaperOccluded || androidCoveredByUi;
-  const effectiveQualityTier = softwareZeroGpu
-    ? 'still'
-    : obsEcoActive || batteryEcoActive
-      ? 'eco'
-      : visual.qualityTier;
+  const effectiveQualityTier = resolveEffectiveVisualTier({
+    qualityTier: visual.qualityTier,
+    autoQualityTier: Boolean(visual.autoQualityTier),
+    isAndroid: isAndroidRuntime,
+    gpuInfo,
+    androidHealth,
+    obsEcoActive,
+  });
   const watchdogRef = useRef<StageFrameWatchdog | null>(null);
   const updateVisualSettings = usePlayerStore((s) => s.updateVisualSettings);
   const setBackdropLuminance = usePlayerStore((s) => s.setBackdropLuminance);
@@ -192,8 +192,15 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
   }, [hasCustomMedia, setBackdropLuminance]);
 
   // Ultrabook / Thermal Lag Auto-Downgrade Watchdog:
-  // If frame rate drops below ~22 FPS continuously while playing on stage with autoQualityTier enabled,
-  // gracefully step down 1 tier (ultra -> balanced -> eco -> still) to eliminate stutter & fan noise.
+  // Reset elastic DRS scale whenever user manually changes quality tier
+  useEffect(() => {
+    setStageDrsScale(1.0);
+  }, [setStageDrsScale, visual.qualityTier]);
+
+  // If frame rate drops continuously while playing on stage with autoQualityTier enabled:
+  // - Android: elastically adjusts DRS scale (1.0 -> 0.88 -> 0.78) on background/3D first while keeping lyrics sharp,
+  //   automatically recovers after 10s of smooth frames, and only steps down qualityTier if DRS floor still lags.
+  // - Desktop/Web: steps down 1 tier (ultra -> balanced -> eco -> still) to keep ultrabooks smooth and cool.
   useEffect(() => {
     if (
       page !== 'stage' ||
@@ -206,7 +213,9 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       return;
     }
     if (!watchdogRef.current) {
-      watchdogRef.current = new StageFrameWatchdog();
+      watchdogRef.current = new StageFrameWatchdog(
+        isAndroidRuntime ? { slowThresholdMs: 44, requiredSlowFrames: 55, recoveryDurationMs: 10000 } : undefined
+      );
     }
     const wd = watchdogRef.current;
     wd.reset();
@@ -221,20 +230,41 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       }
       if (prevTs > 0) {
         const dtMs = now - prevTs;
-        const nextTier = wd.recordFrame(now, dtMs, effectiveQualityTier);
-        if (nextTier) {
-          void updateVisualSettings({ qualityTier: nextTier });
-          pushToast(
-            `检测到画面帧率吃紧，已自动降载至「${formatQualityTierLabel(nextTier)}」以保持轻薄本流畅低温`,
-            'info'
+        if (isAndroidRuntime) {
+          const action = wd.recordMobileFrame(
+            now,
+            dtMs,
+            effectiveQualityTier,
+            usePlayerStore.getState().stageDrsScale
           );
+          if (action) {
+            if (typeof action.nextDrsScale === 'number') {
+              setStageDrsScale(action.nextDrsScale);
+            }
+            if (action.nextTier) {
+              void updateVisualSettings({ qualityTier: action.nextTier });
+              pushToast(
+                `检测到移动端持续掉帧，已自动切换至「${formatQualityTierLabel(action.nextTier, true)}」以保持流畅控温`,
+                'info'
+              );
+            }
+          }
+        } else {
+          const nextTier = wd.recordFrame(now, dtMs, effectiveQualityTier);
+          if (nextTier) {
+            void updateVisualSettings({ qualityTier: nextTier });
+            pushToast(
+              `检测到画面帧率吃紧，已自动降载至「${formatQualityTierLabel(nextTier, false)}」以保持轻薄本流畅低温`,
+              'info'
+            );
+          }
         }
       }
       prevTs = now;
     };
     rafId = requestAnimationFrame(sampleTick);
     return () => cancelAnimationFrame(rafId);
-  }, [effectiveQualityTier, page, playing, pushToast, renderPaused, updateVisualSettings, visual.autoQualityTier]);
+  }, [effectiveQualityTier, isAndroidRuntime, page, playing, pushToast, renderPaused, setStageDrsScale, updateVisualSettings, visual.autoQualityTier]);
 
   const isVideoBackdrop =
     hasCustomMedia &&

@@ -1,5 +1,5 @@
 ================================================================================
-Aurune (3.3.6-beta.0) — 第三方开源组件许可与版权原文清单
+Aurune (3.3.7-beta.0) — 第三方开源组件许可与版权原文清单
 THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
 ================================================================================
 
@@ -883,3 +883,25 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+================================================================================
+18. chinese-s2t (chinese-s2t@1.0.0) — ISC
+================================================================================
+Homepage: https://github.com/foru17/chinese-s2t#readme
+Purpose : 全量通用规范汉字繁转简地理名称归一化
+
+ISC License
+
+Copyright (c) @foru17 <meleilei@gmail.com>
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

@@ -845,7 +845,7 @@ async function main() {
   }
 
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const appVersion = versionOverride || rootPkg.version || '3.3.6-beta.0';
+  const appVersion = versionOverride || rootPkg.version || '3.3.7-beta.0';
   const shortVer = appVersion.split('-')[0];
   const displayVersion = appVersion.includes('beta') ? `Beta v${shortVer}` : `v${shortVer}`;
   const artifactVersionTag = appVersion.includes('beta') ? `Beta-v${shortVer}` : `v${shortVer}`;

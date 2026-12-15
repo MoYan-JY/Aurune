@@ -39,6 +39,7 @@ import {
   type ProviderAccountStatus,
   type ProviderId,
   type QualityTier,
+  type SavedWeatherLocation,
   type SleepTimerState,
   type SmtcTrackPayload,
   type StageGatewaySettings,
@@ -47,6 +48,7 @@ import {
   type UpdateSettings,
   type UserProfileSettings,
   type VideoExportRequest,
+  type WeatherLocationSearchInput,
 } from '@meloharbor/shared';
 import {
   APP_SEMVER,
@@ -54,6 +56,7 @@ import {
   DEFAULT_MAC_UPDATE_FEED_URLS,
   DEFAULT_UPDATE_SETTINGS,
   executeSafeModNetFetch,
+  isValidSavedWeatherLocation,
   LOCAL_PROTOCOL_SCHEME,
   MAC_APP_SEMVER,
   MAC_APP_VERSION,
@@ -74,7 +77,7 @@ import {
 } from './protocol-core.js';
 import { DpapiCredentialVault, getProviderPartitionName, type StoredProviderCredential } from './vault.js';
 import { clearProviderSessionPartition, openIsolatedProviderLogin } from './provider-login.js';
-import { fetchLocalWeather } from './weather.js';
+import { fetchLocalWeather, searchLocalWeatherLocations } from './weather.js';
 import { WindowsNativeController } from './windows-native.js';
 import { MacNativeController } from './macos-native.js';
 import { HiFiMpvController, isSafeMpvBinaryPath } from './hifi-engine.js';
@@ -1722,19 +1725,47 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     'system:getLocalWeather',
-    async (_ev, customCity?: string, forceRefresh?: boolean) => {
+    async (_ev, customCity?: string, forceRefresh?: boolean, locationOverride?: SavedWeatherLocation | null) => {
+      const currentSettings = await callCore<AppSettings>('settings:get');
       const targetCity = typeof customCity === 'string' ? customCity.trim() : '';
-      if (!targetCity) {
-        const currentSettings = await callCore<AppSettings>('settings:get');
+      const savedLoc = isValidSavedWeatherLocation(currentSettings.desktop.weatherLocation)
+        ? currentSettings.desktop.weatherLocation
+        : null;
+
+      let effectiveLocation: SavedWeatherLocation | null = null;
+      if (locationOverride === null) {
+        effectiveLocation = null;
+      } else if (isValidSavedWeatherLocation(locationOverride)) {
+        effectiveLocation = locationOverride;
+      } else if (
+        savedLoc &&
+        (!targetCity || targetCity === savedLoc.city || targetCity === (currentSettings.desktop.weatherCity || '').trim())
+      ) {
+        effectiveLocation = savedLoc;
+      }
+
+      if (!effectiveLocation && !targetCity) {
         if (currentSettings.desktop.weatherLocationEnabled !== true) {
           return null;
         }
       }
-      return fetchLocalWeather(targetCity || undefined, Boolean(forceRefresh), (url, init) =>
-        net.fetch(url, init)
+      return fetchLocalWeather(
+        effectiveLocation ? undefined : (targetCity || undefined),
+        Boolean(forceRefresh),
+        (url, init) => net.fetch(url, init),
+        effectiveLocation
       );
     }
   );
+
+  ipcMain.handle('system:searchWeatherLocations', async (_ev, input: WeatherLocationSearchInput) => {
+    const safeInput: WeatherLocationSearchInput = {
+      city: typeof input?.city === 'string' ? input.city : '',
+      region: typeof input?.region === 'string' ? input.region : undefined,
+      country: typeof input?.country === 'string' ? input.country : undefined,
+    };
+    return searchLocalWeatherLocations(safeInput, (url, init) => net.fetch(url, init), 8);
+  });
 
   ipcMain.handle('media:toLocalUrl', (_ev, filePath: string) => {
     if (!filePath || typeof filePath !== 'string') return '';

@@ -1,15 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-﻿import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Activity, Trash2, X } from 'lucide-react';
 import { formatGpuClassLabel, type PerformanceTelemetry } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import {
+  computeAndroidResolutionSummary,
+  formatAndroidThermalLabel,
+  formatQualityTierLabel,
+  resolveEffectiveVisualTier,
+} from '../stage/stagePerfGovernor';
 
 export const PerformanceHud: React.FC = () => {
   const open = usePlayerStore((s) => s.perfHudOpen);
   const setOpen = usePlayerStore((s) => s.setPerfHudOpen);
   const gpuInfo = usePlayerStore((s) => s.gpuInfo);
+  const androidHealth = usePlayerStore((s) => s.androidHealth);
+  const stageDrsScale = usePlayerStore((s) => s.stageDrsScale);
+  const capabilities = usePlayerStore((s) => s.capabilities);
+  const visual = usePlayerStore((s) => s.settings.visual);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [fps, setFps] = useState(60);
@@ -50,6 +60,25 @@ export const PerformanceHud: React.FC = () => {
 
   if (!open) return null;
 
+  const isAndroidRuntime = Boolean(capabilities.isAndroid || capabilities.runtime === 'android');
+  const effectiveTier = resolveEffectiveVisualTier({
+    qualityTier: visual.qualityTier,
+    autoQualityTier: visual.autoQualityTier !== false,
+    isAndroid: isAndroidRuntime,
+    gpuInfo,
+    androidHealth,
+  });
+  const androidRes = isAndroidRuntime
+    ? computeAndroidResolutionSummary({
+        qualityTier: effectiveTier,
+        viewportW: typeof window !== 'undefined' ? window.innerWidth || 393 : 393,
+        viewportH: typeof window !== 'undefined' ? window.innerHeight || 873 : 873,
+        rawDpr: typeof window !== 'undefined' ? window.devicePixelRatio || 2 : 2,
+        androidHealth,
+        drsScale: stageDrsScale,
+      })
+    : null;
+
   return (
     <MeloGlass
       dense
@@ -59,7 +88,7 @@ export const PerformanceHud: React.FC = () => {
         position: 'fixed',
         top: 66,
         left: 22,
-        width: 268,
+        width: isAndroidRuntime ? 284 : 268,
         zIndex: 75,
         padding: 14,
         fontSize: 12,
@@ -80,11 +109,37 @@ export const PerformanceHud: React.FC = () => {
           {fps} FPS ({frameMs} ms)
         </div>
         <div>画质档位</div>
-        <div style={{ textAlign: 'right' }}>{tel?.gpuTier ?? gpuInfo.recommendedTier}</div>
+        <div style={{ textAlign: 'right' }}>
+          {isAndroidRuntime
+            ? formatQualityTierLabel(effectiveTier, true)
+            : (tel?.gpuTier ?? gpuInfo.recommendedTier)}
+        </div>
         <div>硬件分级</div>
         <div style={{ textAlign: 'right' }}>{formatGpuClassLabel(gpuInfo.gpuClass)}</div>
-        <div>供电状态</div>
-        <div style={{ textAlign: 'right' }}>{gpuInfo.onBattery ? '电池续航省电' : '交流电源'}</div>
+        {isAndroidRuntime && androidRes ? (
+          <>
+            <div>温控与电量</div>
+            <div style={{ textAlign: 'right' }}>
+              {formatAndroidThermalLabel(androidHealth)}
+              {typeof androidHealth?.batteryPercent === 'number' ? ` · ${androidHealth.batteryPercent}%` : ''}
+            </div>
+            <div>分层 DPR</div>
+            <div style={{ textAlign: 'right', fontSize: 11 }}>
+              字 {androidRes.typographyDpr.toFixed(2)}× / 背 {androidRes.backgroundDpr.toFixed(2)}×
+            </div>
+            <div>舞台 / 3D DPR</div>
+            <div style={{ textAlign: 'right', fontSize: 11 }}>
+              2D {androidRes.stage2dDpr.toFixed(2)}× / 3D {androidRes.stage3dDpr.toFixed(2)}×
+            </div>
+            <div>动态分辨率 DRS</div>
+            <div style={{ textAlign: 'right' }}>{Math.round(stageDrsScale * 100)}%</div>
+          </>
+        ) : (
+          <>
+            <div>供电状态</div>
+            <div style={{ textAlign: 'right' }}>{gpuInfo.onBattery ? '电池续航省电' : '交流电源'}</div>
+          </>
+        )}
         <div>总工作集内存</div>
         <div style={{ textAlign: 'right' }}>{tel?.memoryRssMb ?? '--'} MB</div>
         <div>视频硬解活跃</div>

@@ -164,11 +164,15 @@ export const AudioLatencyCalibrator: React.FC = () => {
         recordTap();
       } else if (ev.key === 'ArrowLeft') {
         ev.preventDefault();
+        ev.stopPropagation();
         applyTrimMs(liveTrimRef.current - 10);
       } else if (ev.key === 'ArrowRight') {
         ev.preventDefault();
+        ev.stopPropagation();
         applyTrimMs(liveTrimRef.current + 10);
       } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
         stopSession();
       }
     };

@@ -6,6 +6,7 @@ export interface MobileHealthSnapshot {
   visibility: 'foreground' | 'background';
   gpuSuspended: boolean;
   batteryPercent: number;
+  isCharging: boolean;
   lowPowerMode: boolean;
   thermalStatus: number; // 0=NONE, 1=LIGHT, 2=MODERATE, 3=SEVERE, 4=CRITICAL
   effectiveTier: QualityTier;
@@ -24,6 +25,7 @@ export class MobileQualityGovernor {
   private visibility: 'foreground' | 'background' = 'foreground';
   private userPreferredTier: QualityTier = 'balanced';
   private batteryPercent = 100;
+  private isCharging = false;
   private lowPowerMode = false;
   private thermalStatus = 0;
   private readonly listeners = new Set<(snap: MobileHealthSnapshot) => void>();
@@ -56,11 +58,15 @@ export class MobileQualityGovernor {
 
   public updateDeviceHealth(patch: {
     batteryPercent?: number;
+    isCharging?: boolean;
     lowPowerMode?: boolean;
     thermalStatus?: number;
   }): MobileHealthSnapshot {
     if (typeof patch.batteryPercent === 'number' && Number.isFinite(patch.batteryPercent)) {
       this.batteryPercent = Math.max(0, Math.min(100, Math.round(patch.batteryPercent)));
+    }
+    if (typeof patch.isCharging === 'boolean') {
+      this.isCharging = patch.isCharging;
     }
     if (typeof patch.lowPowerMode === 'boolean') {
       this.lowPowerMode = patch.lowPowerMode;
@@ -94,6 +100,7 @@ export class MobileQualityGovernor {
       visibility: this.visibility,
       gpuSuspended: this.visibility === 'background',
       batteryPercent: this.batteryPercent,
+      isCharging: this.isCharging,
       lowPowerMode: this.lowPowerMode,
       thermalStatus: this.thermalStatus,
       effectiveTier: this.computeEffectiveTier(),

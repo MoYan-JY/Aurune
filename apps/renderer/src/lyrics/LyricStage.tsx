@@ -6,30 +6,24 @@ import {
   AlignCenter,
   BookOpen,
   ChevronDown,
-  Cpu,
   Disc3,
-  Download,
   Hand,
   Image as ImageIcon,
   ImagePlus,
   Orbit,
   Palette,
-  RefreshCw,
   Repeat,
   RotateCcw,
   Search,
   Sliders,
   Sparkles,
-  Trash2,
   Wand2,
   X,
 } from 'lucide-react';
 import type {
   LyricLayerCategory,
-  ParsedLyrics,
   SpatialInteractionMode,
   StageModeCategory,
-  TrueSyncModelStatus,
 } from '@meloharbor/shared';
 import {
   BUILTIN_BACKGROUND_LAYERS,
@@ -64,38 +58,6 @@ const INTERACTION_HINT: Record<SpatialInteractionMode, string> = {
   linked: '空间联动 · 按住拖动同轴旋转粒子与歌词 · 滚轮缩放 · 双击回正',
   particles_only: '歌词已锁定 · 按住拖动自由旋转粒子 · 单击触发光波 · 双击回正',
 };
-
-function formatTrueSyncPillLabel(lyrics: ParsedLyrics | null, calibrating: boolean): string {
-  if (calibrating) return '音节校准中…';
-  if (!lyrics || lyrics.lines.length === 0) return '待同步';
-  const shiftMs = Math.round(lyrics.masterShiftMs ?? 0);
-  const shiftTag = Math.abs(shiftMs) >= 20 ? (shiftMs > 0 ? ` +${shiftMs}ms` : ` ${shiftMs}ms`) : '';
-  const srcTag =
-    lyrics.format === 'krc'
-      ? 'KRC'
-      : lyrics.format === 'yrc'
-        ? 'YRC'
-        : lyrics.format === 'qrc'
-          ? 'QRC'
-          : lyrics.format === 'ttml'
-            ? 'TTML'
-            : '跨源';
-  const hasWordTimings = lyrics.lines.some((l) => Array.isArray(l.words) && l.words.length >= 2);
-  switch (lyrics.syllableAlignedBy) {
-    case 'ctc_forced_align':
-      return `AI 音素对齐${shiftTag}`;
-    case 'amll_ttml':
-      return `AMLL 逐音节${shiftTag}`;
-    case 'cross_source_calibrated':
-      return `${srcTag} 已校偏${shiftTag || ' 0ms'}`;
-    case 'native_verbatim':
-      return `${srcTag} 逐字${shiftTag}`;
-    case 'formant_hpss_dp':
-      return `共振峰音节对齐${shiftTag}`;
-    default:
-      return hasWordTimings ? `逐字同步${shiftTag}` : '行级同步';
-  }
-}
 
 export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible }) => {
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -162,7 +124,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const pushToast = usePlayerStore((s) => s.pushToast);
   const currentRhythmVerdict = usePlayerStore((s) => s.currentRhythmVerdict);
   const analyzingRhythmTrackId = usePlayerStore((s) => s.analyzingRhythmTrackId);
-  const trueSyncCalibrating = usePlayerStore((s) => s.trueSyncCalibrating);
   const recalibrateCurrentTrackLyrics = usePlayerStore((s) => s.recalibrateCurrentTrackLyrics);
 
   const [searchingLrc, setSearchingLrc] = useState(false);
@@ -172,42 +133,18 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const [presetCatFilter, setPresetCatFilter] = useState<StageModeCategory | 'all'>('all');
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
-  const [syncMenuOpen, setSyncMenuOpen] = useState(false);
-  const [showInlineCalibrator, setShowInlineCalibrator] = useState(false);
-  const [ctcModelStatus, setCtcModelStatus] = useState<TrueSyncModelStatus | null>(null);
-  const [ctcModelBusy, setCtcModelBusy] = useState(false);
   const activeDomLineRef = useRef<HTMLDivElement | null>(null);
   const domLyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const toolsActive = Boolean(visual.adaptiveCoverAccent || loopA !== null || trackLyricOffsetMs !== 0);
-  const syncPillLabel = formatTrueSyncPillLabel(lyrics, trueSyncCalibrating);
-
-  useEffect(() => {
-    if (!syncMenuOpen) return;
-    let cancelled = false;
-    const fetchStatus = async () => {
-      try {
-        const st = await window.meloharbor.trueSyncGetModelStatus?.();
-        if (!cancelled && st) setCtcModelStatus(st);
-      } catch {
-        // non-fatal
-      }
-    };
-    void fetchStatus();
-    return () => {
-      cancelled = true;
-    };
-  }, [syncMenuOpen]);
 
   // Desktop Escape & Android Hardware Back hook for portaled Stage toolbar popovers
   useEffect(() => {
     const win = window as unknown as { __auruneCloseStagePopovers?: () => boolean };
     win.__auruneCloseStagePopovers = () => {
-      if (presetMenuOpen || importMenuOpen || toolsMenuOpen || syncMenuOpen || showInlineCalibrator) {
+      if (presetMenuOpen || importMenuOpen || toolsMenuOpen) {
         setPresetMenuOpen(false);
         setImportMenuOpen(false);
         setToolsMenuOpen(false);
-        setSyncMenuOpen(false);
-        setShowInlineCalibrator(false);
         return true;
       }
       return false;
@@ -215,7 +152,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
     return () => {
       delete win.__auruneCloseStagePopovers;
     };
-  }, [presetMenuOpen, importMenuOpen, toolsMenuOpen, syncMenuOpen, showInlineCalibrator]);
+  }, [presetMenuOpen, importMenuOpen, toolsMenuOpen]);
 
   // Single source of truth with StageBackdrop -> ZERO duplicate lyrics ever!
   const lyricsRenderedInWebGL3D = isWebGL3DLyricsActive(visual);
@@ -306,7 +243,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
         if (presetMenuOpen) setPresetMenuOpen(false);
         if (importMenuOpen) setImportMenuOpen(false);
         if (toolsMenuOpen) setToolsMenuOpen(false);
-        if (syncMenuOpen) setSyncMenuOpen(false);
       }}
     >
       {/* MODE A: WebGL Native 3D Spatial Lyrics (rendered inside SpatialParticleUniverse!) */}
@@ -766,7 +702,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               setPresetMenuOpen((v) => !v);
               setImportMenuOpen(false);
               setToolsMenuOpen(false);
-              setSyncMenuOpen(false);
             }}
           >
             <Orbit size={13} color="var(--mh-accent)" />{' '}
@@ -838,7 +773,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             setImportMenuOpen((v) => !v);
             setPresetMenuOpen(false);
             setToolsMenuOpen(false);
-            setSyncMenuOpen(false);
           }}
         >
           <ImagePlus size={13} color="#e5e5ea" /> 自定义背景
@@ -875,36 +809,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           </button>
         )}
 
-        {/* 4.5 True-Sync v2.2 Minimalist Syllable Sync Status Pill */}
-        {currentTrack && (
-          <button
-            type="button"
-            data-testid="stage-sync-status-pill"
-            className={`mh-btn ${syncMenuOpen ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-            style={{
-              padding: '4px 9px',
-              fontSize: 11.5,
-              flexShrink: 0,
-              color:
-                trueSyncCalibrating || lyrics?.syllableAlignedBy === 'ctc_forced_align' || lyrics?.syllableAlignedBy === 'amll_ttml'
-                  ? 'var(--mh-accent-soft)'
-                  : 'rgba(240, 240, 244, 0.86)',
-              fontVariantNumeric: 'tabular-nums',
-            }}
-            onClick={(e) => {
-              e.stopPropagation();
-              setSyncMenuOpen((v) => !v);
-              setPresetMenuOpen(false);
-              setImportMenuOpen(false);
-              setToolsMenuOpen(false);
-            }}
-            title="True-Sync v2.2 音节级同步状态 · 点击管理一键校准、AI 模型、声画延迟校准器与 ±25ms 微调"
-          >
-            <Cpu size={12} color={trueSyncCalibrating ? 'var(--mh-accent)' : '#d8dce6'} />
-            <span>{syncPillLabel}</span>
-          </button>
-        )}
-
         <span style={{ width: 1, height: 16, background: 'rgba(255,255,255,0.16)', margin: '0 2px' }} />
 
         {/* 5. Consolidated Stage Tools Popover Button (取色 + 歌词偏移 -0.2s/+0.2s + A-B 复读) */}
@@ -918,7 +822,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             setToolsMenuOpen((v) => !v);
             setPresetMenuOpen(false);
             setImportMenuOpen(false);
-            setSyncMenuOpen(false);
           }}
           title="快捷工具：封面取色 · 歌词偏移 (-0.2s/+0.2s) · A-B 复读"
         >
@@ -1288,246 +1191,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     <RotateCcw size={13} /> 清除自定义背景
                   </button>
                 </>
-              )}
-            </div>
-          </div>,
-          document.body
-        )}
-
-      {syncMenuOpen &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            data-stage-ui="true"
-            className="mh-stage-picker-overlay"
-            style={{
-              position: 'fixed',
-              inset: 0,
-              zIndex: 140,
-              display: 'flex',
-              alignItems: 'flex-end',
-              justifyContent: 'center',
-              padding: '16px 12px max(156px, calc(env(safe-area-inset-bottom) + 148px))',
-              background: 'rgba(4, 4, 6, 0.36)',
-            }}
-            onClick={() => setSyncMenuOpen(false)}
-          >
-            <div
-              data-testid="stage-sync-popover"
-              className="mh-liquid-popover mh-stage-picker-card"
-              onClick={(e) => e.stopPropagation()}
-              style={{
-                width: 'min(316px, calc(100vw - 24px))',
-                maxHeight: 'calc(100dvh - 32px)',
-                overflowY: 'auto',
-                padding: 12,
-                borderRadius: 20,
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 8,
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>
-                <span style={{ fontSize: 12.5, fontWeight: 600, color: 'var(--mh-accent-soft)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                  <Cpu size={13} color="var(--mh-accent)" /> True-Sync v2.2 音节同步
-                </span>
-                <button
-                  type="button"
-                  className="mh-btn mh-btn-ghost"
-                  style={{ padding: 4 }}
-                  aria-label="关闭同步状态面板"
-                  onClick={() => setSyncMenuOpen(false)}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-
-              {/* Current sync telemetry */}
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 4,
-                  padding: '8px 10px',
-                  borderRadius: 12,
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  border: '1px solid rgba(255, 255, 255, 0.10)',
-                  fontSize: 11.5,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'rgba(255,252,244,0.9)' }}>
-                  <span>当前同步引擎</span>
-                  <span style={{ color: 'var(--mh-accent-soft)', fontWeight: 600 }}>{syncPillLabel}</span>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
-                  <span>自动母带校偏</span>
-                  <span>
-                    {Math.round(lyrics?.masterShiftMs ?? 0) >= 0
-                      ? `+${Math.round(lyrics?.masterShiftMs ?? 0)}ms`
-                      : `${Math.round(lyrics?.masterShiftMs ?? 0)}ms`}
-                  </span>
-                </div>
-                {Boolean(lyrics?.audioClipStartMs) && (
-                  <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
-                    <span>试听片段起点偏移</span>
-                    <span>+{Math.round(lyrics?.audioClipStartMs ?? 0)}ms</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Quick single-track ±25ms micro-trim */}
-              <div
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                  padding: '8px 10px',
-                  borderRadius: 12,
-                  background: 'rgba(255, 255, 255, 0.05)',
-                  border: '1px solid rgba(255, 255, 255, 0.10)',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5 }}>
-                  <span style={{ color: 'rgba(255,252,244,0.88)' }}>单曲 ±25ms 精调</span>
-                  <span style={{ color: trackLyricOffsetMs !== 0 ? 'var(--mh-accent-soft)' : 'var(--mh-mist)', fontVariantNumeric: 'tabular-nums' }}>
-                    {trackLyricOffsetMs > 0 ? `+${trackLyricOffsetMs}ms` : `${trackLyricOffsetMs}ms`}
-                  </span>
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr auto', gap: 5 }}>
-                  <button
-                    type="button"
-                    data-testid="stage-sync-trim-minus25"
-                    className="mh-btn"
-                    style={{ fontSize: 11, padding: '5px 8px', justifyContent: 'center' }}
-                    onClick={() => void adjustTrackLyricOffset(-25)}
-                    title="歌词延后 25ms"
-                  >
-                    -25ms 延后
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="stage-sync-trim-plus25"
-                    className="mh-btn"
-                    style={{ fontSize: 11, padding: '5px 8px', justifyContent: 'center' }}
-                    onClick={() => void adjustTrackLyricOffset(25)}
-                    title="歌词提前 25ms"
-                  >
-                    +25ms 提前
-                  </button>
-                  {trackLyricOffsetMs !== 0 && (
-                    <button
-                      type="button"
-                      className="mh-btn mh-btn-ghost"
-                      style={{ padding: '5px 7px' }}
-                      onClick={() => void adjustTrackLyricOffset(-trackLyricOffsetMs)}
-                      title="重置单曲偏移"
-                    >
-                      <RotateCcw size={11} />
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* 1-click recalibrate current track */}
-              <button
-                type="button"
-                data-testid="stage-sync-recalibrate-btn"
-                className="mh-btn"
-                style={{ justifyContent: 'center', fontSize: 12, padding: '7px 10px' }}
-                disabled={trueSyncCalibrating}
-                onClick={() => void recalibrateCurrentTrackLyrics()}
-              >
-                <RefreshCw size={13} />
-                {trueSyncCalibrating ? '正在重新校准当前音轨…' : '一键重新校准当前音轨'}
-              </button>
-
-              {/* Inline Audio-Visual Latency Calibrator toggle */}
-              <button
-                type="button"
-                data-testid="stage-sync-open-calibrator-btn"
-                className={`mh-btn ${showInlineCalibrator ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                style={{ justifyContent: 'space-between', fontSize: 12, padding: '7px 10px' }}
-                onClick={() => setShowInlineCalibrator((v) => !v)}
-              >
-                <span>打开主链声画延迟校准器</span>
-                <ChevronDown size={12} style={{ transform: showInlineCalibrator ? 'rotate(180deg)' : 'none' }} />
-              </button>
-              {showInlineCalibrator && <AudioLatencyCalibrator />}
-
-              {/* On-demand AI Phoneme CTC Model Manager (never bundled in installer!) */}
-              {typeof window !== 'undefined' && window.meloharbor?.trueSyncGetModelStatus && (
-                <div
-                  style={{
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 6,
-                    padding: '8px 10px',
-                    borderRadius: 12,
-                    background: 'rgba(255, 255, 255, 0.04)',
-                    border: '1px solid rgba(255, 255, 255, 0.09)',
-                    fontSize: 11,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ color: 'rgba(255,252,244,0.88)', fontWeight: 500 }}>离线 AI 音素模型（按需下载）</span>
-                    <span style={{ color: ctcModelStatus?.installed ? '#8ef0b8' : 'var(--mh-mist)' }}>
-                      {ctcModelStatus?.installed ? '已就绪' : '未安装'}
-                    </span>
-                  </div>
-                  <div style={{ color: 'var(--mh-mist)', fontSize: 10.5, lineHeight: 1.45 }}>
-                    {ctcModelStatus?.installed
-                      ? `模型大小 ${((ctcModelStatus.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1)} MB · 后端 ${ctcModelStatus.runtimeKind}`
-                      : '未下载时自动使用零模型共振峰+YIN基频+HPSS音节对齐引擎（主安装包零捆绑）。'}
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    {!ctcModelStatus?.installed ? (
-                      <button
-                        type="button"
-                        className="mh-btn mh-btn-ghost"
-                        style={{ flex: 1, fontSize: 11, padding: '5px 8px', justifyContent: 'center' }}
-                        disabled={ctcModelBusy}
-                        onClick={async () => {
-                          if (!window.meloharbor?.trueSyncDownloadModel) return;
-                          setCtcModelBusy(true);
-                          try {
-                            const status = await window.meloharbor.trueSyncDownloadModel();
-                            setCtcModelStatus(status);
-                            pushToast(
-                              status.installed
-                                ? '离线 AI 音素模型下载并完成 SHA-256 校验'
-                                : status.lastError || '模型暂不可用，继续由零模型共振峰+HPSS引擎提供音节对齐',
-                              status.installed ? 'success' : 'warn'
-                            );
-                          } finally {
-                            setCtcModelBusy(false);
-                          }
-                        }}
-                      >
-                        <Download size={11} /> {ctcModelBusy ? '下载校验中…' : '按需下载 INT8 模型'}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="mh-btn mh-btn-ghost"
-                        style={{ flex: 1, fontSize: 11, padding: '5px 8px', justifyContent: 'center', color: '#ff9b8f' }}
-                        disabled={ctcModelBusy}
-                        onClick={async () => {
-                          if (!window.meloharbor?.trueSyncRemoveModel) return;
-                          setCtcModelBusy(true);
-                          try {
-                            const status = await window.meloharbor.trueSyncRemoveModel();
-                            setCtcModelStatus(status);
-                            pushToast('已移除本地离线 AI 音素模型', 'info');
-                          } finally {
-                            setCtcModelBusy(false);
-                          }
-                        }}
-                      >
-                        <Trash2 size={11} /> 清理本地模型
-                      </button>
-                    )}
-                  </div>
-                </div>
               )}
             </div>
           </div>,

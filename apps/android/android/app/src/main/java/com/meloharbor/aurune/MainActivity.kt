@@ -14,6 +14,8 @@ import android.view.KeyboardShortcutGroup
 import android.view.KeyboardShortcutInfo
 import android.view.Menu
 import android.view.MotionEvent
+import android.view.RoundedCorner
+import android.view.WindowManager
 import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.activity.OnBackPressedCallback
@@ -30,6 +32,7 @@ import com.meloharbor.aurune.playback.MediaPlaybackService
 import com.meloharbor.aurune.system.AuruneSystemPlugin
 import com.meloharbor.aurune.updater.AuruneUpdaterPlugin
 import kotlin.math.ceil
+import kotlin.math.max
 
 /**
  * MainActivity:
@@ -70,6 +73,26 @@ class MainActivity : BridgeActivity() {
             private set
 
         @Volatile
+        var latestStableSafeTopDp: Int = 0
+            private set
+
+        @Volatile
+        var latestStableSafeBottomDp: Int = 0
+            private set
+
+        @Volatile
+        var latestCutoutTopDp: Int = 0
+            private set
+
+        @Volatile
+        var latestCutoutLeftDp: Int = 0
+            private set
+
+        @Volatile
+        var latestCutoutRightDp: Int = 0
+            private set
+
+        @Volatile
         var hasHardwareKeyboard: Boolean = false
             private set
 
@@ -81,6 +104,7 @@ class MainActivity : BridgeActivity() {
     private var inputManager: InputManager? = null
     private var lastEscapeKeyEventMs: Long = 0L
     private var immersiveFullscreen: Boolean = false
+    private var lastInsetOrientation: Int = Configuration.ORIENTATION_UNDEFINED
 
     private val inputDeviceListener = object : InputManager.InputDeviceListener {
         override fun onInputDeviceAdded(deviceId: Int) {
@@ -106,6 +130,17 @@ class MainActivity : BridgeActivity() {
         super.onCreate(savedInstanceState)
 
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             window.isNavigationBarContrastEnforced = false
         }
@@ -149,19 +184,70 @@ class MainActivity : BridgeActivity() {
         runCatching { inputManager?.registerInputDeviceListener(inputDeviceListener, null) }
         refreshPeripheralCapabilities()
 
-        // Continuously observe live system bar, display cutout, AND IME keyboard insets (Android 11-15 Edge-to-Edge!)
+        // Continuously observe live system bar, display cutout, rounded corners, AND IME keyboard insets (Android 11-15 Edge-to-Edge!)
         val contentRoot = findViewById<android.view.View>(android.R.id.content) ?: window.decorView
         ViewCompat.setOnApplyWindowInsetsListener(contentRoot) { v, insets ->
             val sysBars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
             )
+            val stableBars = insets.getInsetsIgnoringVisibility(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout())
             val imeInsets = insets.getInsets(WindowInsetsCompat.Type.ime())
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            val orientation = resources.configuration.orientation
+            if (orientation != lastInsetOrientation) {
+                lastInsetOrientation = orientation
+                latestStableSafeTopDp = 0
+                latestStableSafeBottomDp = 0
+            }
+
             latestSafeTopPx = sysBars.top
             latestSafeTopDp = ceil(sysBars.top / density).toInt()
             latestSafeBottomDp = ceil(sysBars.bottom / density).toInt()
             latestSafeLeftDp = ceil(sysBars.left / density).toInt()
             latestSafeRightDp = ceil(sysBars.right / density).toInt()
+
+            val computedStableTopDp = ceil(stableBars.top / density).toInt()
+            val computedStableBottomDp = ceil(stableBars.bottom / density).toInt()
+            if (computedStableTopDp > 0 || !immersiveFullscreen) {
+                latestStableSafeTopDp = max(computedStableTopDp, if (!immersiveFullscreen) latestSafeTopDp else latestStableSafeTopDp)
+            }
+            if (computedStableBottomDp > 0 || !immersiveFullscreen) {
+                latestStableSafeBottomDp = max(computedStableBottomDp, if (!immersiveFullscreen) latestSafeBottomDp else latestStableSafeBottomDp)
+            }
+
+            // Physical display cutout (including top-left / top-right corner punch-hole bounding rects!)
+            // + API 31+ top RoundedCorner horizontal bevel clearance
+            var cornerLeftPx = 0
+            var cornerRightPx = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val platformInsets = insets.toWindowInsets()
+                val topLeftRadius = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT)?.radius ?: 0
+                val topRightRadius = platformInsets?.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT)?.radius ?: 0
+                cornerLeftPx = ceil(topLeftRadius * 0.42f).toInt()
+                cornerRightPx = ceil(topRightRadius * 0.42f).toInt()
+            }
+            val displayCutoutCompat = insets.displayCutout
+            if (displayCutoutCompat != null) {
+                val screenW = resources.displayMetrics.widthPixels.coerceAtLeast(1)
+                val topBandPx = max(cutout.top, ceil(40f * density).toInt())
+                val padPx = ceil(4f * density).toInt()
+                for (rect in displayCutoutCompat.boundingRects) {
+                    if (rect.top < topBandPx && rect.width() < screenW / 2) {
+                        if (rect.left < screenW / 4) {
+                            cornerLeftPx = max(cornerLeftPx, rect.right + padPx)
+                        } else if (rect.right > (screenW * 3) / 4) {
+                            cornerRightPx = max(cornerRightPx, (screenW - rect.left) + padPx)
+                        }
+                    }
+                }
+            }
+            latestCutoutTopDp = ceil(cutout.top / density).toInt()
+            latestCutoutLeftDp = ceil(max(cutout.left, cornerLeftPx) / density).toInt()
+            latestCutoutRightDp = ceil(max(cutout.right, cornerRightPx) / density).toInt()
+
             // Apply bottom padding ONLY while soft keyboard is visible so Edge-to-Edge stays full-bleed otherwise
             if (v.paddingBottom != imeInsets.bottom) {
                 v.setPadding(0, 0, 0, imeInsets.bottom)
@@ -244,10 +330,22 @@ class MainActivity : BridgeActivity() {
         } else {
             controller.show(WindowInsetsCompat.Type.systemBars())
         }
+        pushSafeAreaInsetsToWebView()
     }
 
     private fun toggleImmersiveFullscreen() {
-        setImmersiveFullscreen(!immersiveFullscreen)
+        val next = !immersiveFullscreen
+        setImmersiveFullscreen(next)
+        val wv = bridge?.webView ?: return
+        val enabledStr = if (next) "true" else "false"
+        wv.post {
+            runCatching {
+                wv.evaluateJavascript(
+                    "(function(){try{window.dispatchEvent(new CustomEvent('aurune:nativeImmersiveChanged',{detail:{enabled:${enabledStr}}}));}catch(e){}})();",
+                    null
+                )
+            }
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -369,8 +467,14 @@ class MainActivity : BridgeActivity() {
         val bottom = latestSafeBottomDp.coerceAtLeast(0)
         val left = latestSafeLeftDp.coerceAtLeast(0)
         val right = latestSafeRightDp.coerceAtLeast(0)
+        val stableTop = max(latestStableSafeTopDp, top).coerceAtLeast(0)
+        val stableBottom = max(latestStableSafeBottomDp, bottom).coerceAtLeast(0)
+        val cutoutTop = latestCutoutTopDp.coerceAtLeast(0)
+        val cutoutLeft = latestCutoutLeftDp.coerceAtLeast(0)
+        val cutoutRight = latestCutoutRightDp.coerceAtLeast(0)
         val hwKb = if (hasHardwareKeyboard) "true" else "false"
         val ptr = if (hasPointerDevice) "true" else "false"
+        val imm = if (immersiveFullscreen) "true" else "false"
         val js = """
             (function(){
               var r = document.documentElement;
@@ -378,10 +482,16 @@ class MainActivity : BridgeActivity() {
               r.dataset.auruneRuntime = 'android';
               r.dataset.auruneHwKeyboard = '${hwKb}';
               r.dataset.aurunePointer = '${ptr}';
+              r.dataset.auruneImmersive = '${imm}';
               r.style.setProperty('--mh-safe-top', '${top}px');
               r.style.setProperty('--mh-safe-bottom', '${bottom}px');
               r.style.setProperty('--mh-safe-left', '${left}px');
               r.style.setProperty('--mh-safe-right', '${right}px');
+              r.style.setProperty('--mh-stable-safe-top', '${stableTop}px');
+              r.style.setProperty('--mh-stable-safe-bottom', '${stableBottom}px');
+              r.style.setProperty('--mh-cutout-top', '${cutoutTop}px');
+              r.style.setProperty('--mh-cutout-left', '${cutoutLeft}px');
+              r.style.setProperty('--mh-cutout-right', '${cutoutRight}px');
             })();
         """.trimIndent()
         wv.post { runCatching { wv.evaluateJavascript(js, null) } }
@@ -391,6 +501,9 @@ class MainActivity : BridgeActivity() {
         super.onConfigurationChanged(newConfig)
         refreshPeripheralCapabilities()
         ViewCompat.requestApplyInsets(window.decorView)
+        if (immersiveFullscreen) {
+            setImmersiveFullscreen(true)
+        }
         bridge?.webView?.postDelayed({ pushSafeAreaInsetsToWebView() }, 120L)
     }
 
@@ -398,6 +511,9 @@ class MainActivity : BridgeActivity() {
         super.onResume()
         refreshPeripheralCapabilities()
         ViewCompat.requestApplyInsets(window.decorView)
+        if (immersiveFullscreen) {
+            setImmersiveFullscreen(true)
+        }
         bridge?.webView?.apply {
             onResume()
             resumeTimers()
@@ -408,6 +524,9 @@ class MainActivity : BridgeActivity() {
         AuruneMediaPlugin.notifyVisibilityChanged("foreground")
         bridge?.webView?.postDelayed({
             refreshPeripheralCapabilities()
+            if (immersiveFullscreen) {
+                setImmersiveFullscreen(true)
+            }
             pushSafeAreaInsetsToWebView()
             AuruneMediaPlugin.notifyVisibilityChanged("foreground")
             bridge?.webView?.postInvalidate()

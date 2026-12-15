@@ -6,6 +6,7 @@ import { usePlayerStore } from '../../../stores/usePlayerStore';
 import { resolveLyricFontCss } from '@meloharbor/shared';
 import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import { AudioEnvelopeFilter } from '../../core';
+import { resolveSmartDpr } from '../../stagePerfGovernor';
 import { applyPortraitSafeThreeCamera, getInkColors, sampleLayerLyrics, type LyricLayerProps } from '../lyricLayerTypes';
 
 const OUTER_RING_COUNT = 96;
@@ -524,8 +525,15 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
       const p = latestRef.current;
       const w = container.clientWidth || window.innerWidth || 1280;
       const h = container.clientHeight || window.innerHeight || 720;
-      const dprCap = p.qualityTier === 'eco' ? 1 : p.qualityTier === 'balanced' ? 1.2 : 1.35;
-      const dpr = Math.min(window.devicePixelRatio || 1, dprCap);
+      const st = usePlayerStore.getState();
+      const dpr = resolveSmartDpr(
+        p.qualityTier,
+        w,
+        window.devicePixelRatio || 1,
+        p.surface,
+        st.gpuInfo?.gpuClass,
+        { viewportH: h, layerRole: 'stage_3d', androidHealth: st.androidHealth, drsScale: st.stageDrsScale }
+      );
       if (w !== lastW || h !== lastH || dpr !== lastDpr) {
         lastW = w;
         lastH = h;

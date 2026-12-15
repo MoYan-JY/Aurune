@@ -11,6 +11,7 @@ import {
   CloudSnow,
   CloudSun,
   Droplets,
+  Loader2,
   MapPin,
   Moon,
   RefreshCw,
@@ -18,7 +19,15 @@ import {
   Wind,
   X,
 } from 'lucide-react';
-import type { DailyWeatherForecastItem, LocalWeatherInfo, WeatherIconKind } from '@meloharbor/shared';
+import {
+  formatWeatherLocationLabel,
+  isValidSavedWeatherLocation,
+  type DailyWeatherForecastItem,
+  type LocalWeatherInfo,
+  type SavedWeatherLocation,
+  type WeatherIconKind,
+  type WeatherLocationCandidate,
+} from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function mapClientWmoCode(code: number): { conditionText: string; icon: WeatherIconKind } {
@@ -82,6 +91,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
   variant = 'stacked',
 }) => {
   const savedCity = usePlayerStore((s) => s.settings.desktop.weatherCity ?? '');
+  const savedLocation = usePlayerStore((s) => s.settings.desktop.weatherLocation ?? null);
   const weatherLocationEnabled = usePlayerStore((s) => Boolean(s.settings.desktop.weatherLocationEnabled));
   const updateDesktopSettings = usePlayerStore((s) => s.updateDesktopSettings);
   const setLocalWeather = usePlayerStore((s) => s.setLocalWeather);
@@ -92,12 +102,20 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
   const [loading, setLoading] = useState<boolean>(false);
   const [failed, setFailed] = useState<boolean>(false);
   const [editingCity, setEditingCity] = useState<boolean>(false);
+  const [countryDraft, setCountryDraft] = useState<string>('');
+  const [regionDraft, setRegionDraft] = useState<string>('');
   const [cityDraft, setCityDraft] = useState<string>('');
+  const [candidates, setCandidates] = useState<WeatherLocationCandidate[]>([]);
+  const [searchingCandidates, setSearchingCandidates] = useState<boolean>(false);
   const [forecastOpen, setForecastOpen] = useState<boolean>(false);
   const [fallbackForecast, setFallbackForecast] = useState<DailyWeatherForecastItem[]>([]);
   const [fallbackCityKey, setFallbackCityKey] = useState<string>('');
   const [loadingForecast, setLoadingForecast] = useState<boolean>(false);
   const weatherRootRef = useRef<HTMLDivElement | null>(null);
+  const searchSeqRef = useRef<number>(0);
+
+  const validSavedLoc = isValidSavedWeatherLocation(savedLocation) ? savedLocation : null;
+  const hasPinnedTarget = Boolean(validSavedLoc || savedCity.trim());
 
   // Live 1-second local clock (only runs when clock is visible)
   useEffect(() => {
@@ -139,69 +157,146 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
     };
   }, [forecastOpen, editingCity]);
 
-  const loadWeather = useCallback(async (cityOverride: string, forceRefresh = false) => {
-    const api = window.meloharbor;
-    if (!api?.getLocalWeather) {
-      setLoading(false);
+  // Debounced live structured candidate search (~280ms)
+  useEffect(() => {
+    if (!editingCity) {
+      setCandidates([]);
+      setSearchingCandidates(false);
       return;
     }
-    setLoading(true);
-    setFailed(false);
-    try {
-      const result = await api.getLocalWeather(cityOverride || undefined, forceRefresh);
-      if (result) {
-        setWeather(result);
-        setLocalWeather(result);
-        setFailed(false);
-      } else {
-        setFailed(true);
-      }
-    } catch {
-      setFailed(true);
-    } finally {
-      setLoading(false);
+    const city = cityDraft.trim();
+    const region = regionDraft.trim();
+    const country = countryDraft.trim();
+    if (!city) {
+      setCandidates([]);
+      setSearchingCandidates(false);
+      return;
     }
-  }, [setLocalWeather]);
+    const api = window.meloharbor;
+    if (!api?.searchWeatherLocations) return;
+
+    const seq = ++searchSeqRef.current;
+    setSearchingCandidates(true);
+    const timer = setTimeout(() => {
+      void api
+        .searchWeatherLocations({
+          city,
+          region: region || undefined,
+          country: country || undefined,
+        })
+        .then((rows) => {
+          if (searchSeqRef.current !== seq) return;
+          setCandidates(Array.isArray(rows) ? rows.slice(0, 6) : []);
+        })
+        .catch(() => {
+          if (searchSeqRef.current !== seq) return;
+          setCandidates([]);
+        })
+        .finally(() => {
+          if (searchSeqRef.current === seq) {
+            setSearchingCandidates(false);
+          }
+        });
+    }, 280);
+
+    return () => clearTimeout(timer);
+  }, [editingCity, cityDraft, regionDraft, countryDraft]);
+
+  const openCityEditor = useCallback(() => {
+    setForecastOpen(false);
+    setCityDraft(validSavedLoc?.city || savedCity || weather?.city || '');
+    setRegionDraft(validSavedLoc?.region || weather?.region || '');
+    setCountryDraft(validSavedLoc?.country || weather?.country || '');
+    setEditingCity((v) => !v);
+  }, [savedCity, validSavedLoc, weather]);
+
+  const loadWeather = useCallback(
+    async (
+      cityOverride: string,
+      forceRefresh = false,
+      locationOverride?: SavedWeatherLocation | null
+    ) => {
+      const api = window.meloharbor;
+      if (!api?.getLocalWeather) {
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      setFailed(false);
+      try {
+        const result = await api.getLocalWeather(
+          cityOverride || undefined,
+          forceRefresh,
+          locationOverride ?? undefined
+        );
+        if (result) {
+          setWeather(result);
+          setLocalWeather(result);
+          setFailed(false);
+        } else {
+          setFailed(true);
+        }
+      } catch {
+        setFailed(true);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [setLocalWeather]
+  );
+
+  const savedLocKey = validSavedLoc
+    ? `${validSavedLoc.city}|${validSavedLoc.region || ''}|${validSavedLoc.lat.toFixed(4)},${validSavedLoc.lon.toFixed(4)}`
+    : '';
 
   useEffect(() => {
     if (variant === 'clock') return;
-    if (!savedCity.trim() && !weatherLocationEnabled) {
+    if (!hasPinnedTarget && !weatherLocationEnabled) {
       setWeather(null);
       setLocalWeather(null);
       setLoading(false);
       setFailed(false);
       return;
     }
-    void loadWeather(savedCity, false);
+    void loadWeather(savedCity, false, validSavedLoc);
     const interval = setInterval(() => {
-      void loadWeather(savedCity, true);
+      void loadWeather(savedCity, true, validSavedLoc);
     }, 20 * 60 * 1000);
     return () => clearInterval(interval);
-  }, [variant, savedCity, weatherLocationEnabled, loadWeather, setLocalWeather]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [variant, savedCity, savedLocKey, weatherLocationEnabled, loadWeather, setLocalWeather]);
 
-  // Fallback multi-day Open-Meteo fetch if host weather cache hasn't been repacked with `dailyForecast` yet
+  // Fallback multi-day Open-Meteo fetch: strictly prefers exact `weather.lat / weather.lon` (ZERO name re-lookup drift!)
   useEffect(() => {
     if (!forecastOpen || !weather?.city) return;
     if (weather.dailyForecast && weather.dailyForecast.length > 0) return;
-    const cityKey = `${weather.city}::${weather.region || ''}`;
+    const cityKey = `${weather.city}::${weather.region || ''}::${weather.lat ?? ''},${weather.lon ?? ''}`;
     if (fallbackCityKey === cityKey && fallbackForecast.length > 0) return;
     let cancelled = false;
     setLoadingForecast(true);
     void (async () => {
       try {
-        const geoResp = await fetch(
-          `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(weather.city)}&count=5&language=zh&format=json`
-        );
-        if (!geoResp.ok) return;
-        const geoJson = (await geoResp.json()) as {
-          results?: Array<{ latitude: number; longitude: number; name?: string; admin1?: string }>;
-        };
-        const hit =
-          geoJson.results?.find((r) => weather.region && r.admin1?.includes(weather.region)) ||
-          geoJson.results?.[0];
-        if (!hit) return;
+        let targetLat = typeof weather.lat === 'number' && Number.isFinite(weather.lat) ? weather.lat : null;
+        let targetLon = typeof weather.lon === 'number' && Number.isFinite(weather.lon) ? weather.lon : null;
+
+        if (targetLat === null || targetLon === null) {
+          const api = window.meloharbor;
+          if (api?.searchWeatherLocations) {
+            const hits = await api.searchWeatherLocations({
+              city: weather.city,
+              region: weather.region || undefined,
+              country: weather.country || undefined,
+            });
+            if (hits[0]) {
+              targetLat = hits[0].lat;
+              targetLon = hits[0].lon;
+            }
+          }
+        }
+        if (targetLat === null || targetLon === null) return;
+
         const fcResp = await fetch(
-          `https://api.open-meteo.com/v1/forecast?latitude=${hit.latitude.toFixed(4)}&longitude=${hit.longitude.toFixed(4)}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=6`
+          `https://api.open-meteo.com/v1/forecast?latitude=${targetLat.toFixed(4)}&longitude=${targetLon.toFixed(4)}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=6`
         );
         if (!fcResp.ok) return;
         const fcJson = (await fcResp.json()) as {
@@ -247,30 +342,98 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
     };
   }, [forecastOpen, weather, fallbackCityKey, fallbackForecast.length]);
 
-  const handleSaveCity = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const target = cityDraft.trim();
+  const applyCandidate = async (cand: WeatherLocationCandidate) => {
     const api = window.meloharbor;
     if (!api?.getLocalWeather) return;
-
-    if (!target && !weatherLocationEnabled) {
-      await updateDesktopSettings({ weatherCity: '', weatherLocationEnabled: true });
-    }
-
+    const pinned: SavedWeatherLocation = {
+      city: cand.city,
+      region: cand.region || undefined,
+      country: cand.country || undefined,
+      countryCode: cand.countryCode || undefined,
+      lat: cand.lat,
+      lon: cand.lon,
+    };
     setLoading(true);
     try {
-      const result = await api.getLocalWeather(target || undefined, true);
+      const result = await api.getLocalWeather(cand.city, true, pinned);
       if (!result) {
-        pushToast(target ? `未找到城市「${target}」，请检查名称` : '自动定位失败，请手动输入城市', 'warn');
-        setLoading(false);
+        pushToast(`暂无法获取「${formatWeatherLocationLabel(cand)}」的天气数据`, 'warn');
         return;
       }
-      await updateDesktopSettings({ weatherCity: target });
+      await updateDesktopSettings({ weatherCity: cand.city, weatherLocation: pinned });
       setWeather(result);
       setLocalWeather(result);
       setFailed(false);
       setEditingCity(false);
-      pushToast(target ? `天气城市已切换为 ${result.city}` : `已开启自动定位：${result.city}`, 'success');
+      setCandidates([]);
+      pushToast(`天气位置已固定为 ${formatWeatherLocationLabel(cand)}`, 'success');
+    } catch {
+      pushToast('天气服务暂时不可用，请稍后重试', 'warn');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleSaveCity = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const city = cityDraft.trim();
+    const region = regionDraft.trim();
+    const country = countryDraft.trim();
+    const api = window.meloharbor;
+    if (!api?.getLocalWeather) return;
+
+    if (!city) {
+      await handleResetAutoCity();
+      return;
+    }
+
+    setLoading(true);
+    try {
+      // 1. Prefer structured candidate search so rank #1 locks exact coordinates (zero ambiguity!)
+      let picked: WeatherLocationCandidate | null = null;
+      if (api.searchWeatherLocations) {
+        const fresh = await api.searchWeatherLocations({
+          city,
+          region: region || undefined,
+          country: country || undefined,
+        });
+        if (Array.isArray(fresh) && fresh.length > 0) {
+          picked = fresh[0];
+        }
+      }
+      if (!picked && candidates.length > 0) {
+        picked = candidates[0];
+      }
+
+      if (picked) {
+        await applyCandidate(picked);
+        return;
+      }
+
+      // 2. Fallback to compound text query if structured search returned no candidates
+      const compoundQuery = [country, region, city].filter(Boolean).join(' ');
+      const result = await api.getLocalWeather(compoundQuery, true);
+      if (!result) {
+        pushToast(`未找到城市「${compoundQuery}」，请补充省/州或检查拼写`, 'warn');
+        return;
+      }
+      const nextLoc: SavedWeatherLocation | null =
+        typeof result.lat === 'number' && typeof result.lon === 'number'
+          ? {
+              city: result.city,
+              region: result.region || undefined,
+              country: result.country || undefined,
+              countryCode: result.countryCode || undefined,
+              lat: result.lat,
+              lon: result.lon,
+            }
+          : null;
+      await updateDesktopSettings({ weatherCity: result.city, weatherLocation: nextLoc });
+      setWeather(result);
+      setLocalWeather(result);
+      setFailed(false);
+      setEditingCity(false);
+      pushToast(`天气城市已切换为 ${formatWeatherLocationLabel(result)}`, 'success');
     } catch {
       pushToast('天气服务暂时不可用，请稍后重试', 'warn');
     } finally {
@@ -279,11 +442,244 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
   };
 
   const handleResetAutoCity = async () => {
+    setCountryDraft('');
+    setRegionDraft('');
     setCityDraft('');
+    setCandidates([]);
     setEditingCity(false);
-    await updateDesktopSettings({ weatherCity: '', weatherLocationEnabled: true });
-    await loadWeather('', true);
+    await updateDesktopSettings({
+      weatherCity: '',
+      weatherLocation: null,
+      weatherLocationEnabled: true,
+    });
+    await loadWeather('', true, null);
   };
+
+  const renderCityEditorPopover = (stackedInline = false) => (
+    <form
+      className="mh-weather-city-popover"
+      onSubmit={(e) => void handleSaveCity(e)}
+      style={{
+        position: stackedInline ? 'relative' : 'absolute',
+        ...(stackedInline ? { marginTop: 8 } : { top: 'calc(100% + 10px)', right: 0 }),
+        zIndex: 62,
+        width: 'clamp(290px, 24vw, 356px)',
+        padding: '12px 13px',
+        borderRadius: 16,
+        background: 'rgba(13, 12, 17, 0.94)',
+        backdropFilter: 'blur(20px)',
+        WebkitBackdropFilter: 'blur(20px)',
+        border: '1px solid rgba(var(--mh-accent-rgb), 0.44)',
+        boxShadow: '0 18px 46px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        textAlign: 'left',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+        <span style={{ fontSize: 11.5, fontWeight: 600, color: '#fffdf8', display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+          <MapPin size={12} color="var(--mh-accent)" /> 选择天气位置（支持全国与全球）
+        </span>
+        <button
+          type="button"
+          aria-label="取消"
+          onClick={() => setEditingCity(false)}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 3,
+            border: 'none',
+            background: 'transparent',
+            color: 'var(--mh-mist)',
+            cursor: 'pointer',
+          }}
+        >
+          <X size={13} />
+        </button>
+      </div>
+
+      {/* Row 1: Optional Country + Province/State compact dual fields */}
+      <div
+        className="mh-weather-city-row-dual"
+        style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}
+      >
+        <input
+          data-testid="home-weather-country-input"
+          className="mh-bare-input"
+          type="text"
+          value={countryDraft}
+          onChange={(e) => setCountryDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditingCity(false);
+          }}
+          placeholder="国家/地区（选填）"
+          aria-label="国家或地区（选填）"
+          style={{
+            minWidth: 0,
+            width: '100%',
+            padding: '6px 9px',
+            borderRadius: 10,
+            border: '1px solid rgba(255, 255, 255, 0.12)',
+            background: 'rgba(255, 255, 255, 0.05)',
+            color: '#fffdf8',
+            fontSize: 11.5,
+            outline: 'none',
+          }}
+        />
+        <input
+          data-testid="home-weather-region-input"
+          className="mh-bare-input"
+          type="text"
+          value={regionDraft}
+          onChange={(e) => setRegionDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditingCity(false);
+          }}
+          placeholder="省 / 州（选填）"
+          aria-label="省或州（选填）"
+          style={{
+            minWidth: 0,
+            width: '100%',
+            padding: '6px 9px',
+            borderRadius: 10,
+            border: '1px solid rgba(255, 255, 255, 0.12)',
+            background: 'rgba(255, 255, 255, 0.05)',
+            color: '#fffdf8',
+            fontSize: 11.5,
+            outline: 'none',
+          }}
+        />
+      </div>
+
+      {/* Row 2: Primary City Input (preserves data-testid="home-weather-city-input") + Actions */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <input
+          data-testid="home-weather-city-input"
+          className="mh-bare-input"
+          type="text"
+          value={cityDraft}
+          autoFocus
+          onChange={(e) => setCityDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') setEditingCity(false);
+          }}
+          placeholder="地级市 / 城市 / 区县，如 青岛 / Portland"
+          aria-label="地级市或城市"
+          style={{
+            flex: 1,
+            minWidth: 0,
+            padding: '7px 10px',
+            borderRadius: 10,
+            border: '1px solid rgba(var(--mh-accent-rgb), 0.36)',
+            background: 'rgba(255, 255, 255, 0.07)',
+            color: '#fffdf8',
+            fontSize: 12,
+            outline: 'none',
+          }}
+        />
+        <button
+          type="submit"
+          className="mh-btn mh-btn-gold"
+          style={{ padding: '6px 12px', fontSize: 11.5, borderRadius: 10, flexShrink: 0 }}
+          disabled={loading}
+        >
+          确定
+        </button>
+      </div>
+
+      {/* Live Debounced Candidate Picker */}
+      {(searchingCandidates || candidates.length > 0) && (
+        <div
+          data-testid="home-weather-candidate-list"
+          className="mh-weather-candidate-list"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 4,
+            maxHeight: 196,
+            overflowY: 'auto',
+            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+            paddingTop: 6,
+          }}
+        >
+          {searchingCandidates && candidates.length === 0 ? (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, color: 'var(--mh-mist)', padding: '4px 6px' }}>
+              <Loader2 size={12} className="mh-spin" /> 正在检索匹配城市…
+            </div>
+          ) : (
+            candidates.map((cand, idx) => (
+              <button
+                key={`${cand.id}-${idx}`}
+                type="button"
+                data-testid={`home-weather-candidate-${idx}`}
+                onClick={() => void applyCandidate(cand)}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  width: '100%',
+                  padding: '6px 8px',
+                  borderRadius: 9,
+                  border: '1px solid rgba(255, 255, 255, 0.06)',
+                  background: idx === 0 ? 'rgba(var(--mh-accent-rgb), 0.14)' : 'rgba(255, 255, 255, 0.035)',
+                  color: '#fffdf8',
+                  fontSize: 11.5,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 }}>
+                  {formatWeatherLocationLabel(cand)}
+                </span>
+                <span
+                  style={{
+                    flexShrink: 0,
+                    fontSize: 10,
+                    padding: '1px 6px',
+                    borderRadius: 999,
+                    background: 'rgba(var(--mh-accent-rgb), 0.18)',
+                    color: 'var(--mh-accent-soft)',
+                  }}
+                >
+                  {cand.levelLabel}
+                </span>
+              </button>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* Footer Actions: Auto-locate + helpful hint */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingTop: 2 }}>
+        <span style={{ fontSize: 10, color: 'var(--mh-text-muted)' }}>
+          重名城市可补填省/州或点选候选锁定坐标
+        </span>
+        {(hasPinnedTarget || !weatherLocationEnabled) && (
+          <button
+            type="button"
+            data-testid="home-weather-autolocate-btn"
+            onClick={() => void handleResetAutoCity()}
+            style={{
+              padding: '2px 7px',
+              borderRadius: 999,
+              border: '1px solid rgba(var(--mh-accent-rgb), 0.3)',
+              background: 'rgba(var(--mh-accent-rgb), 0.1)',
+              color: 'var(--mh-accent-soft)',
+              fontSize: 10.5,
+              cursor: 'pointer',
+              flexShrink: 0,
+            }}
+            title="清空固定城市并开启自动定位"
+          >
+            自动定位
+          </button>
+        )}
+      </div>
+    </form>
+  );
 
   const hh = String(now.getHours()).padStart(2, '0');
   const mm = String(now.getMinutes()).padStart(2, '0');
@@ -296,8 +692,9 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
     weekday: 'long',
   });
 
+  const weatherFullLabel = weather ? formatWeatherLocationLabel(weather) : '';
   const weatherTooltip = weather
-    ? `${weather.region ? `${weather.region} ` : ''}${weather.city} · ${weather.conditionText} ${weather.temperatureC}°C · 体感 ${weather.apparentTempC}°C · 湿度 ${weather.humidity}% · 风速 ${weather.windKmh} km/h`
+    ? `${weatherFullLabel} · ${weather.conditionText} ${weather.temperatureC}°C · 体感 ${weather.apparentTempC}°C · 湿度 ${weather.humidity}% · 风速 ${weather.windKmh} km/h`
     : '本地实时天气';
 
   if (variant === 'clock') {
@@ -361,7 +758,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
   }
 
   if (variant === 'weather') {
-    const curCityKey = weather ? `${weather.city}::${weather.region || ''}` : '';
+    const curCityKey = weather ? `${weather.city}::${weather.region || ''}::${weather.lat ?? ''},${weather.lon ?? ''}` : '';
     const forecastDays =
       weather?.dailyForecast && weather.dailyForecast.length > 0
         ? weather.dailyForecast
@@ -464,7 +861,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
                 disabled={loading}
                 onClick={(e) => {
                   e.stopPropagation();
-                  void loadWeather(savedCity, true);
+                  void loadWeather(savedCity, true, validSavedLoc);
                 }}
                 style={{
                   display: 'inline-flex',
@@ -487,10 +884,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
               <button
                 type="button"
                 data-testid="home-weather-city-btn"
-                onClick={() => {
-                  setCityDraft(savedCity);
-                  setEditingCity((v) => !v);
-                }}
+                onClick={openCityEditor}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -506,20 +900,20 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
                 <span>
                   {loading
                     ? '定位天气…'
-                    : !savedCity.trim() && !weatherLocationEnabled
+                    : !hasPinnedTarget && !weatherLocationEnabled
                       ? '设置天气城市'
                       : failed
                         ? '设置城市'
                         : '本地天气'}
                 </span>
               </button>
-              {(savedCity.trim() || weatherLocationEnabled) && (
+              {(hasPinnedTarget || weatherLocationEnabled) && (
                 <button
                   type="button"
                   data-testid="home-weather-refresh-btn"
                   aria-label="刷新本地天气"
                   disabled={loading}
-                  onClick={() => void loadWeather(savedCity, true)}
+                  onClick={() => void loadWeather(savedCity, true, validSavedLoc)}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -564,20 +958,19 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                 <MapPin size={13} color="var(--mh-accent)" />
-                <span style={{ fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {weather.city}
-                  {weather.region && weather.region !== weather.city ? ` · ${weather.region}` : ''}
+                <span
+                  data-testid="home-weather-forecast-location"
+                  style={{ fontSize: 13.5, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                >
+                  {weatherFullLabel}
                 </span>
               </div>
               <button
                 type="button"
                 data-testid="home-weather-city-btn"
                 className="mh-btn mh-btn-ghost"
-                style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, color: 'var(--mh-accent-soft)' }}
-                onClick={() => {
-                  setCityDraft(savedCity || weather.city);
-                  setEditingCity((v) => !v);
-                }}
+                style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999, color: 'var(--mh-accent-soft)', flexShrink: 0 }}
+                onClick={openCityEditor}
               >
                 切换城市
               </button>
@@ -684,7 +1077,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
                       type="button"
                       className="mh-btn mh-btn-ghost"
                       style={{ fontSize: 11, padding: '2px 8px', borderRadius: 999 }}
-                      onClick={() => void loadWeather(savedCity, true)}
+                      onClick={() => void loadWeather(savedCity, true, validSavedLoc)}
                     >
                       刷新预报
                     </button>
@@ -695,91 +1088,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
           </div>
         )}
 
-        {editingCity && (
-          <form
-            className="mh-weather-city-popover"
-            onSubmit={(e) => void handleSaveCity(e)}
-            style={{
-              position: 'absolute',
-              top: 'calc(100% + 10px)',
-              right: 0,
-              zIndex: 60,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '6px 10px 6px 14px',
-              borderRadius: 999,
-              background: 'rgba(12, 10, 8, 0.92)',
-              backdropFilter: 'blur(16px)',
-              WebkitBackdropFilter: 'blur(16px)',
-              border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
-              boxShadow: '0 14px 36px rgba(0, 0, 0, 0.56)',
-            }}
-          >
-            <input
-              data-testid="home-weather-city-input"
-              className="mh-bare-input"
-              type="text"
-              value={cityDraft}
-              autoFocus
-              onChange={(e) => setCityDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setEditingCity(false);
-              }}
-              placeholder="城市名，如 青岛 / 北京"
-              style={{
-                width: 140,
-                border: 'none',
-                background: 'transparent',
-                color: '#fffdf8',
-                fontSize: 12,
-                outline: 'none',
-              }}
-            />
-            <button
-              type="submit"
-              className="mh-btn mh-btn-gold"
-              style={{ padding: '4px 11px', fontSize: 11.5, borderRadius: 999 }}
-              disabled={loading}
-            >
-              确定
-            </button>
-            {(savedCity || !weatherLocationEnabled) && (
-              <button
-                type="button"
-                onClick={() => void handleResetAutoCity()}
-                style={{
-                  padding: '2px 6px',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--mh-accent-soft)',
-                  fontSize: 11,
-                  cursor: 'pointer',
-                }}
-                title="授权并自动定位当前城市"
-              >
-                自动定位
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="取消"
-              onClick={() => setEditingCity(false)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 2,
-                border: 'none',
-                background: 'transparent',
-                color: 'var(--mh-mist)',
-                cursor: 'pointer',
-              }}
-            >
-              <X size={13} />
-            </button>
-          </form>
-        )}
+        {editingCity && renderCityEditorPopover(false)}
       </div>
     );
   }
@@ -787,6 +1096,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
   if (variant === 'inline') {
     return (
       <div
+        ref={weatherRootRef}
         data-testid="home-time-weather-widget"
         style={{
           position: 'relative',
@@ -836,11 +1146,8 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
               <button
                 type="button"
                 data-testid="home-weather-city-btn"
-                title={weather.region ? `${weather.region} · 点击切换天气城市` : '点击切换天气城市'}
-                onClick={() => {
-                  setCityDraft(savedCity || weather.city);
-                  setEditingCity((v) => !v);
-                }}
+                title={`${weatherFullLabel} · 点击切换天气城市`}
+                onClick={openCityEditor}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -867,7 +1174,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
                 title="刷新本地天气"
                 aria-label="刷新本地天气"
                 disabled={loading}
-                onClick={() => void loadWeather(savedCity, true)}
+                onClick={() => void loadWeather(savedCity, true, validSavedLoc)}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -889,10 +1196,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
               <button
                 type="button"
                 data-testid="home-weather-city-btn"
-                onClick={() => {
-                  setCityDraft(savedCity);
-                  setEditingCity((v) => !v);
-                }}
+                onClick={openCityEditor}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -905,15 +1209,15 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
                   cursor: 'pointer',
                 }}
               >
-                <span>{loading ? '定位天气…' : (!savedCity.trim() && !weatherLocationEnabled) ? '设城市' : failed ? '设城市' : '本地天气'}</span>
+                <span>{loading ? '定位天气…' : (!hasPinnedTarget && !weatherLocationEnabled) ? '设城市' : failed ? '设城市' : '本地天气'}</span>
               </button>
-              {(savedCity.trim() || weatherLocationEnabled) && (
+              {(hasPinnedTarget || weatherLocationEnabled) && (
                 <button
                   type="button"
                   data-testid="home-weather-refresh-btn"
                   aria-label="刷新本地天气"
                   disabled={loading}
-                  onClick={() => void loadWeather(savedCity, true)}
+                  onClick={() => void loadWeather(savedCity, true, validSavedLoc)}
                   style={{
                     display: 'inline-flex',
                     alignItems: 'center',
@@ -931,97 +1235,14 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
           )}
         </div>
 
-        {editingCity && (
-          <form
-            className="mh-weather-city-popover"
-            onSubmit={(e) => void handleSaveCity(e)}
-            style={{
-              position: 'absolute',
-              top: 'calc(100% + 8px)',
-              right: 0,
-              zIndex: 40,
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              padding: '5px 8px 5px 12px',
-              borderRadius: 999,
-              background: 'rgba(12, 10, 8, 0.86)',
-              backdropFilter: 'blur(14px)',
-              WebkitBackdropFilter: 'blur(14px)',
-              border: '1px solid rgba(var(--mh-accent-rgb), 0.48)',
-              boxShadow: '0 12px 32px rgba(0, 0, 0, 0.5)',
-            }}
-          >
-            <input
-              data-testid="home-weather-city-input"
-              className="mh-bare-input"
-              type="text"
-              value={cityDraft}
-              autoFocus
-              onChange={(e) => setCityDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setEditingCity(false);
-              }}
-              placeholder="城市名，如 青岛 / 北京"
-              style={{
-                width: 132,
-                border: 'none',
-                background: 'transparent',
-                color: '#fffdf8',
-                fontSize: 11.5,
-                outline: 'none',
-              }}
-            />
-            <button
-              type="submit"
-              className="mh-btn mh-btn-gold"
-              style={{ padding: '3px 10px', fontSize: 11, borderRadius: 999 }}
-              disabled={loading}
-            >
-              确定
-            </button>
-            {(savedCity || !weatherLocationEnabled) && (
-              <button
-                type="button"
-                onClick={() => void handleResetAutoCity()}
-                style={{
-                  padding: '2px 6px',
-                  border: 'none',
-                  background: 'transparent',
-                  color: 'var(--mh-accent-soft)',
-                  fontSize: 10.5,
-                  cursor: 'pointer',
-                }}
-                title="授权并自动定位当前城市"
-              >
-                自动定位
-              </button>
-            )}
-            <button
-              type="button"
-              aria-label="取消"
-              onClick={() => setEditingCity(false)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                padding: 2,
-                border: 'none',
-                background: 'transparent',
-                color: 'var(--mh-mist)',
-                cursor: 'pointer',
-              }}
-            >
-              <X size={12} />
-            </button>
-          </form>
-        )}
+        {editingCity && renderCityEditorPopover(false)}
       </div>
     );
   }
 
   return (
     <div
+      ref={weatherRootRef}
       data-testid="home-time-weather-widget"
       style={{
         display: 'flex',
@@ -1030,7 +1251,6 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
         textAlign: 'right',
       }}
     >
-      {/* Weightless Floating Local Clock — matches top-left airy hero typography with zero boxy container */}
       <div
         data-testid="home-local-clock"
         style={{
@@ -1065,7 +1285,6 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
         </span>
       </div>
 
-      {/* Crisp Floating Date + Time Period Line */}
       <div
         data-testid="home-local-date"
         style={{
@@ -1079,7 +1298,6 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
         {dateStr} · {periodLabel}
       </div>
 
-      {/* Ultra-slim Translucent Weather Capsule — seamlessly matches the Listening Summary pill right below */}
       <div
         data-testid="home-local-weather"
         title={weatherTooltip}
@@ -1119,11 +1337,8 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
             <button
               type="button"
               data-testid="home-weather-city-btn"
-              title={weather.region ? `${weather.region} · 点击切换天气城市` : '点击切换天气城市'}
-              onClick={() => {
-                setCityDraft(savedCity || weather.city);
-                setEditingCity((v) => !v);
-              }}
+              title={`${weatherFullLabel} · 点击切换天气城市`}
+              onClick={openCityEditor}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1145,7 +1360,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
               title="刷新本地天气"
               aria-label="刷新本地天气"
               disabled={loading}
-              onClick={() => void loadWeather(savedCity, true)}
+              onClick={() => void loadWeather(savedCity, true, validSavedLoc)}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1165,15 +1380,12 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
           <>
             <CloudSun size={13} color="var(--mh-accent)" />
             <span style={{ fontSize: 11.5, color: 'var(--mh-mist)' }}>
-              {loading ? '定位本地天气…' : (!savedCity.trim() && !weatherLocationEnabled) ? '天气未开启' : failed ? '暂未获取天气' : '本地天气'}
+              {loading ? '定位本地天气…' : (!hasPinnedTarget && !weatherLocationEnabled) ? '天气未开启' : failed ? '暂未获取天气' : '本地天气'}
             </span>
             <button
               type="button"
               data-testid="home-weather-city-btn"
-              onClick={() => {
-                setCityDraft(savedCity);
-                setEditingCity((v) => !v);
-              }}
+              onClick={openCityEditor}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -1188,13 +1400,13 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
             >
               <MapPin size={10} /> 设城市
             </button>
-            {(savedCity.trim() || weatherLocationEnabled) && (
+            {(hasPinnedTarget || weatherLocationEnabled) && (
               <button
                 type="button"
                 data-testid="home-weather-refresh-btn"
                 aria-label="刷新本地天气"
                 disabled={loading}
-                onClick={() => void loadWeather(savedCity, true)}
+                onClick={() => void loadWeather(savedCity, true, validSavedLoc)}
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
@@ -1212,87 +1424,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
         )}
       </div>
 
-      {/* Sleek Floating City Picker Capsule (only expands when user clicks the city name) */}
-      {editingCity && (
-        <form
-          onSubmit={(e) => void handleSaveCity(e)}
-          style={{
-            marginTop: 7,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '5px 8px 5px 12px',
-            borderRadius: 999,
-            background: 'rgba(12, 10, 8, 0.56)',
-            backdropFilter: 'blur(10px)',
-            WebkitBackdropFilter: 'blur(10px)',
-            border: '1px solid rgba(var(--mh-accent-rgb), 0.42)',
-            boxShadow: '0 10px 28px rgba(0, 0, 0, 0.36)',
-          }}
-        >
-          <input
-            data-testid="home-weather-city-input"
-            type="text"
-            value={cityDraft}
-            autoFocus
-            onChange={(e) => setCityDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setEditingCity(false);
-            }}
-            placeholder="城市名，如 青岛 / 北京"
-            style={{
-              width: 132,
-              border: 'none',
-              background: 'transparent',
-              color: '#fffdf8',
-              fontSize: 11.5,
-              outline: 'none',
-            }}
-          />
-          <button
-            type="submit"
-            className="mh-btn mh-btn-gold"
-            style={{ padding: '3px 10px', fontSize: 11, borderRadius: 999 }}
-            disabled={loading}
-          >
-            确定
-          </button>
-          {(savedCity || !weatherLocationEnabled) && (
-            <button
-              type="button"
-              onClick={() => void handleResetAutoCity()}
-              style={{
-                padding: '2px 6px',
-                border: 'none',
-                background: 'transparent',
-                color: 'var(--mh-accent-soft)',
-                fontSize: 10.5,
-                cursor: 'pointer',
-              }}
-              title="授权并自动定位当前城市"
-            >
-              自动定位
-            </button>
-          )}
-          <button
-            type="button"
-            aria-label="取消"
-            onClick={() => setEditingCity(false)}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              padding: 2,
-              border: 'none',
-              background: 'transparent',
-              color: 'var(--mh-mist)',
-              cursor: 'pointer',
-            }}
-          >
-            <X size={12} />
-          </button>
-        </form>
-      )}
+      {editingCity && renderCityEditorPopover(true)}
     </div>
   );
 };

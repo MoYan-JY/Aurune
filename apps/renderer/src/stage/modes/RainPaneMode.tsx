@@ -12,6 +12,7 @@ import {
   wrapPoeticLines,
   type StageModeRendererProps,
 } from './stageModeUtils';
+import { resolveStageDpr } from './cinema/cinemaStageShared';
 
 const RAIN_VERT = `
 attribute vec2 aPos;
@@ -217,15 +218,21 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       }
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, qualityTier === 'ultra' ? 1.5 : 1.25);
+    let dpr = 1;
     const resize = () => {
       const parent = txtCanvas.parentElement;
       const w = Math.max(240, parent?.clientWidth || window.innerWidth);
       const h = Math.max(180, parent?.clientHeight || window.innerHeight);
-      glCanvas.width = Math.round(w * (qualityTier === 'eco' ? 0.65 : 0.85));
-      glCanvas.height = Math.round(h * (qualityTier === 'eco' ? 0.65 : 0.85));
+      // Perceptual Split-DPR: rain glass shader stays soft/low-power ('background'), lyric overlay stays razor-sharp ('typography')!
+      const bgScale = resolveStageDpr(qualityTier, surface, w, h, 'background');
+      const glScale = Math.min(qualityTier === 'eco' ? 0.65 : 0.9, bgScale);
+      dpr = resolveStageDpr(qualityTier, surface, w, h, 'typography');
+      glCanvas.width = Math.round(w * glScale);
+      glCanvas.height = Math.round(h * glScale);
       txtCanvas.width = Math.round(w * dpr);
       txtCanvas.height = Math.round(h * dpr);
+      ctx2d.imageSmoothingEnabled = true;
+      if ('imageSmoothingQuality' in ctx2d) ctx2d.imageSmoothingQuality = 'high';
       if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
     };
     resize();
