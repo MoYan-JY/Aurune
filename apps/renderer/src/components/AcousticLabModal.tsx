@@ -41,10 +41,12 @@ import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
 type LabTab = 'console' | 'device_autoeq' | 'abx' | 'recipes';
 
 const FLAGSHIP_IDS: FlagshipMasterFxPresetId[] = [
-  'aurune_dome_atmos',
-  'aurune_harman_lab',
-  'aurune_stage_x',
   'aurune_viper_pro',
+  'aurune_dome_atmos',
+  'aurune_aurora_orbit',
+  'aurune_velvet_vocal',
+  'aurune_stage_x',
+  'aurune_harman_lab',
   'aurune_midnight_ref',
   'aurune_speaker_max',
 ];
@@ -258,10 +260,11 @@ export const AcousticLabModal: React.FC = () => {
   };
 
   const handleExportRecipe = () => {
+    const presetLabel = MASTER_FX_PRESETS.find((p) => p.id === canonicalPreset)?.name ?? canonicalPreset;
     const json = serializeAuruneFxPackage({
       name: recipeName.trim() || 'Aurune 旗舰配方',
       author: 'Aurune Acoustic Lab',
-      description: `Preset=${canonicalPreset}, Device=${masterFx.outputDevice || 'over_ear'}`,
+      description: `Preset=${presetLabel}, Device=${masterFx.outputDevice || 'over_ear'}`,
       settings: masterFx,
     });
     setRecipeJsonText(json);
@@ -359,8 +362,8 @@ export const AcousticLabModal: React.FC = () => {
   const engineBadgeText = `${platformTag} · ${engineTag} · ${srTag} · ${latencyTag}`;
   const engineSubtitleText =
     isAndroidRuntime || telemetry.engineBackend === 'webaudio_native_cpp'
-      ? '原生 C++ 硬件加速链 · <110Hz 单声道锁定 · M/S 扩散空间卷积 · 软削波真峰值限幅 (-1.0 dBTP)'
-      : '对称全通相位对齐 LR4 · Sub/Mid 双瞬态重击 · 7.1.4 扩散穹顶 BRIR · 4× 真峰值限幅 (-1.0 dBTP)';
+      ? '原生 C++ 硬件加速链 · 微细节上行解析 · 伴奏 3D 环游 · 8 通道 Hadamard FDN 厅堂卷积 · 真峰值限幅 (-1.0 dBTP)'
+      : '4 段微细节上行压缩 · 伴奏侧链人声避让 · 伴奏 3D 双耳环游 · 8 通道 Hadamard FDN 厅堂 BRIR · 4× 真峰值限幅 (-1.0 dBTP)';
 
   return (
     <div
@@ -415,7 +418,7 @@ export const AcousticLabModal: React.FC = () => {
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 15.5, fontWeight: 700, color: '#fffdf8', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span>Aurune 声学实验室 · AAE-2 旗舰声学引擎</span>
+                <span>Aurune 声学实验室 · AAE-3 旗舰声学引擎</span>
                 <span
                   data-testid="acoustic-lab-engine-badge"
                   style={{
@@ -429,6 +432,24 @@ export const AcousticLabModal: React.FC = () => {
                 >
                   {engineBadgeText}
                 </span>
+                {telemetry.neural4StemActive && (
+                  <span
+                    data-testid="acoustic-lab-stemv3-badge"
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(102, 226, 255, 0.16)',
+                      border: '1px solid rgba(102, 226, 255, 0.45)',
+                      color: '#9feaff',
+                    }}
+                  >
+                    AI 4 轨实时分离 · StemNet-v3 Pro
+                    {telemetry.neural4StemWorkerMs && telemetry.neural4StemWorkerMs > 0
+                      ? ` (${telemetry.neural4StemWorkerMs.toFixed(1)}ms)`
+                      : ''}
+                  </span>
+                )}
               </div>
               <div style={{ fontSize: 11, color: 'rgba(235, 228, 214, 0.68)', marginTop: 2 }}>
                 {engineSubtitleText}
@@ -590,7 +611,7 @@ export const AcousticLabModal: React.FC = () => {
               color: '#f5dfa6',
             }}
           >
-            Hi-Fi {usePlayerStore.getState().capabilities.isMac ? 'CoreAudio' : 'WASAPI'} 独占模式已开启：AAE-2 声学引擎已自动零开销旁路，确保原码无损直出。
+            Hi-Fi {usePlayerStore.getState().capabilities.isMac ? 'CoreAudio' : 'WASAPI'} 独占模式已开启：AAE-3 声学引擎已自动零开销旁路，确保原码无损直出。
           </div>
         )}
 
@@ -598,7 +619,7 @@ export const AcousticLabModal: React.FC = () => {
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', borderBottom: '1px solid rgba(255,255,255,0.1)', paddingBottom: 10 }}>
           {(
             [
-              { id: 'console', label: '6 大旗舰音效 & 实时声学仪表' },
+              { id: 'console', label: '8 大原创旗舰音效 & 实时声学仪表' },
               { id: 'device_autoeq', label: '6 种输出设备补偿 & AutoEQ' },
               { id: 'abx', label: `ABX 盲听打分 (${abxTrials.length})` },
               { id: 'recipes', label: '.aurunefx 配方导入/导出' },
@@ -881,7 +902,11 @@ export const AcousticLabModal: React.FC = () => {
                   { label: '双极瞬态起音 Attack', value: adv.transientAttack, min: -0.5, max: 1.0, disp: `${adv.transientAttack >= 0 ? '+' : ''}${Math.round(adv.transientAttack * 100)}%`, onChange: (v: number) => patchAdvanced({ transientAttack: v }) },
                   { label: '动态去齿音 5.5–8.5k', value: adv.deEsserAmount, min: 0, max: 1, disp: `${Math.round(adv.deEsserAmount * 100)}%`, onChange: (v: number) => patchAdvanced({ deEsserAmount: v }) },
                   { label: '人声 Mid 前景聚焦', value: adv.vocalFocus, min: 0, max: 1, disp: `${Math.round(adv.vocalFocus * 100)}%`, onChange: (v: number) => patchAdvanced({ vocalFocus: v }) },
-                  { label: '250Hz 动态去浑浊', value: adv.mudControl, min: 0, max: 1, disp: `${Math.round(adv.mudControl * 100)}%`, onChange: (v: number) => patchAdvanced({ mudControl: v }) },
+                  { label: '250Hz 动态去浑浊', value: adv.mudControl, min: 0, max: 1, step: 0.01, disp: `${Math.round(adv.mudControl * 100)}%`, onChange: (v: number) => patchAdvanced({ mudControl: v }) },
+                  { label: '微细节上行提亮', value: adv.upwardDetailLift ?? 0, min: 0, max: 1, step: 0.01, disp: `${Math.round((adv.upwardDetailLift ?? 0) * 100)}%`, onChange: (v: number) => patchAdvanced({ upwardDetailLift: v }) },
+                  { label: '人声侧链动态避让', value: adv.vocalPocketDucking ?? 0, min: 0, max: 1, step: 0.01, disp: `${Math.round((adv.vocalPocketDucking ?? 0) * 100)}%`, onChange: (v: number) => patchAdvanced({ vocalPocketDucking: v }) },
+                  { label: '分轨三维声场分离', value: adv.stemSpatialSeparation ?? 0, min: 0, max: 1, step: 0.01, disp: `${Math.round((adv.stemSpatialSeparation ?? 0) * 100)}%`, onChange: (v: number) => patchAdvanced({ stemSpatialSeparation: v }) },
+                  { label: '3D 伴奏环游速度', value: adv.orbitSpeedHz ?? 0, min: 0, max: 0.4, step: 0.01, disp: (adv.orbitSpeedHz ?? 0) > 0.005 ? `${(adv.orbitSpeedHz ?? 0).toFixed(2)} Hz` : '关闭', onChange: (v: number) => patchAdvanced({ orbitSpeedHz: v }) },
                 ] as const
               ).map((s) => (
                 <label key={s.label} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -893,7 +918,7 @@ export const AcousticLabModal: React.FC = () => {
                     type="range"
                     min={s.min}
                     max={s.max}
-                    step={0.01}
+                    step={'step' in s ? s.step : 0.01}
                     value={s.value}
                     onChange={(e) => s.onChange(Number(e.target.value))}
                     style={{ width: '100%', accentColor: 'var(--mh-accent)' }}
@@ -948,8 +973,15 @@ export const AcousticLabModal: React.FC = () => {
         {tab === 'device_autoeq' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div>
-              <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fff8eb', marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Headphones size={14} color="var(--mh-accent)" /> 输出设备 DDC 声学失真校正（6 种常见发声设备）
+              <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fff8eb', marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <Headphones size={14} color="var(--mh-accent)" /> 输出设备 DDC-v3 混合逆声学校正（512-Tap 最小相位 FIR + 10 段参量 + 动态物理层）
+                </span>
+                <span style={{ fontSize: 10.5, color: 'var(--mh-accent-soft)', opacity: 0.85, fontWeight: 500 }}>
+                  {OUTPUT_DEVICE_PROFILES[0]?.trainerDevice?.includes('Blackwell') || OUTPUT_DEVICE_PROFILES[0]?.trainerDevice?.includes('H100')
+                    ? `Colab ${OUTPUT_DEVICE_PROFILES[0].trainerDevice} · ${OUTPUT_DEVICE_PROFILES[0].epochs} Epochs`
+                    : 'AuruneDDC-v3 Pro · 支持原声直通下独立生效'}
+                </span>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(245px, 1fr))', gap: 8 }}>
                 {OUTPUT_DEVICE_PROFILES.map((dev) => {
@@ -969,11 +1001,36 @@ export const AcousticLabModal: React.FC = () => {
                         border: active ? '1px solid rgba(var(--mh-accent-rgb), 0.68)' : '1px solid rgba(255,255,255,0.09)',
                       }}
                     >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
                         <span style={{ fontSize: 12.5, fontWeight: 600, color: active ? '#fff8e8' : '#eae2d3' }}>{dev.name}</span>
                         {active && <Check size={14} color="var(--mh-accent)" />}
                       </div>
-                      <div style={{ fontSize: 10.5, color: 'rgba(235,228,214,0.65)', marginTop: 4 }}>{dev.subtitle}</div>
+                      <div style={{ fontSize: 10.5, color: 'rgba(235,228,214,0.68)', marginTop: 4, lineHeight: 1.45 }}>{dev.subtitle}</div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+                        <span style={{ fontSize: 9.5, padding: '1px 6px', borderRadius: 999, background: 'rgba(255,255,255,0.06)', color: 'rgba(246,228,188,0.88)' }}>
+                          {dev.firTaps}-Tap FIR + {dev.filters.length} 段 IIR
+                        </span>
+                        {dev.physics.virtualBassHarmonic > 0.05 && (
+                          <span style={{ fontSize: 9.5, padding: '1px 6px', borderRadius: 999, background: 'rgba(230,195,122,0.14)', color: '#f6e4bc' }}>
+                            虚拟基频 2f0/3f0
+                          </span>
+                        )}
+                        {dev.physics.excursionProtection > 0.2 && (
+                          <span style={{ fontSize: 9.5, padding: '1px 6px', borderRadius: 999, background: 'rgba(139,200,255,0.13)', color: '#b9dfff' }}>
+                            {Math.round(dev.subProtectionHz)}Hz 冲程保护
+                          </span>
+                        )}
+                        {dev.physics.vocalUnmasking > 0.2 && (
+                          <span style={{ fontSize: 9.5, padding: '1px 6px', borderRadius: 999, background: 'rgba(158,232,190,0.13)', color: '#b2f0cd' }}>
+                            噪声反掩蔽
+                          </span>
+                        )}
+                        {dev.physics.pinnaCrossfeed > 0.08 && (
+                          <span style={{ fontSize: 9.5, padding: '1px 6px', borderRadius: 999, background: 'rgba(195,166,255,0.14)', color: '#dccbff' }}>
+                            耳廓微互馈
+                          </span>
+                        )}
+                      </div>
                     </button>
                   );
                 })}
@@ -1069,7 +1126,10 @@ export const AcousticLabModal: React.FC = () => {
                   >
                     正在试听：候选 {slot}
                     <div style={{ fontSize: 11, fontWeight: 400, color: 'rgba(235,228,214,0.65)', marginTop: 4 }}>
-                      {abxRevealed ? (slot === 'A' ? abxPair[0] : abxPair[1]) : '盲听加密中 · 等响度锁定'}
+                      {abxRevealed
+                        ? (MASTER_FX_PRESETS.find((p) => p.id === (slot === 'A' ? abxPair[0] : abxPair[1]))?.name ??
+                          (slot === 'A' ? abxPair[0] : abxPair[1]))
+                        : '盲听加密中 · 等响度锁定'}
                     </div>
                   </button>
                 );

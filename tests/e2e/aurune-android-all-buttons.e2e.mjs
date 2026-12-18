@@ -418,11 +418,13 @@ async function run() {
     await page.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'visible' });
     await page.waitForSelector('[data-testid="master-fx-section"]', { state: 'visible' });
     for (const [presetId, expectedLabel] of [
-      ['aurune_dome_atmos', 'Aurune 穹顶全景'],
-      ['aurune_harman_lab', 'Aurune 监听参考'],
-      ['aurune_stage_x', 'Aurune 巨场影院 X'],
-      ['aurune_viper_pro', 'Aurune 脉冲母带'],
-      ['aurune_midnight_ref', 'Aurune 极夜监听'],
+      ['aurune_viper_pro', 'Aurune 棱镜母带'],
+      ['aurune_dome_atmos', 'Aurune 穹顶声景'],
+      ['aurune_aurora_orbit', 'Aurune 极光环游'],
+      ['aurune_velvet_vocal', 'Aurune 丝绒人声'],
+      ['aurune_stage_x', 'Aurune 音乐厅堂'],
+      ['aurune_harman_lab', 'Aurune 净耳参考'],
+      ['aurune_midnight_ref', 'Aurune 极夜护耳'],
       ['aurune_speaker_max', 'Aurune 澎湃外放'],
     ]) {
       await clickVisible(page, `[data-testid="master-fx-preset-${presetId}"]`, `AAE-2: Select preset ${presetId}`);

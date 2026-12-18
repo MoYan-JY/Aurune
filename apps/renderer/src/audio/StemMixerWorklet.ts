@@ -5,6 +5,11 @@ import {
   AURUNE_VOCAL_NET_CONFIG,
   AURUNE_VOCAL_NET_WEIGHTS_B64,
 } from './auruneVocalNetWeights';
+import {
+  AuruneStemNetV3Bus,
+  buildStemMixerRecipe,
+  NEUTRAL_STEM_SPATIAL_RECIPE,
+} from './AuruneStemNetV3Engine';
 
 /**
  * Sprint 2 (T2.3) + v2.6.0 Neural AuruneVocalNet-v2 Hybrid Real-Time 4-Stem AudioWorklet Engine:
@@ -1392,6 +1397,8 @@ export class NativeStemMixerBus {
 
   private workletNode: AudioWorkletNode | null = null;
   private workletLoading = false;
+  private readonly stemV3Bus: AuruneStemNetV3Bus | null;
+  private stemV3Ready = false;
 
   private readonly nativeInput: GainNode;
   private readonly nativeOut: GainNode;
@@ -1400,7 +1407,7 @@ export class NativeStemMixerBus {
   private readonly bassGain: GainNode;
   private readonly otherGain: GainNode;
 
-  private activeEngine: 'none' | 'worklet' | 'native' = 'none';
+  private activeEngine: 'none' | 'stem_v3' | 'worklet' | 'native' = 'none';
   private wetOutputConnected = false;
   private disconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private lastEnabled = false;
@@ -1419,6 +1426,18 @@ export class NativeStemMixerBus {
 
     this.wetBusGain = ctx.createGain();
     this.wetBusGain.gain.value = 0.0;
+
+    // Blackwell 96GB AuruneStemNet-v3 Pro true 4-stem engine (Desktop/Web; lazy-loaded on first use)
+    this.stemV3Bus = this.isAndroid
+      ? null
+      : new AuruneStemNetV3Bus(ctx, (st) => {
+          if (st.ready && !this.stemV3Ready) {
+            this.stemV3Ready = true;
+            if (this.lastEnabled) {
+              this.applyConfig(this.lastEnabled, this.lastGains);
+            }
+          }
+        });
 
     this.nativeInput = ctx.createGain();
     this.nativeOut = ctx.createGain();
@@ -1548,7 +1567,18 @@ export class NativeStemMixerBus {
   }
 
   private disconnectActiveEngine(): void {
-    if (this.activeEngine === 'worklet' && this.workletNode) {
+    if (this.activeEngine === 'stem_v3' && this.stemV3Bus) {
+      try {
+        this.input.disconnect(this.stemV3Bus.input);
+      } catch {
+        // ignore
+      }
+      try {
+        this.stemV3Bus.output.disconnect(this.wetBusGain);
+      } catch {
+        // ignore
+      }
+    } else if (this.activeEngine === 'worklet' && this.workletNode) {
       try {
         this.input.disconnect(this.workletNode);
       } catch {
@@ -1596,6 +1626,7 @@ export class NativeStemMixerBus {
     if (!useMatrix) {
       this.dryBypassGain.gain.setTargetAtTime(1.0, now, tau);
       this.wetBusGain.gain.setTargetAtTime(0.0, now, tau);
+      this.stemV3Bus?.applyRecipe(NEUTRAL_STEM_SPATIAL_RECIPE);
       if (this.workletNode) {
         try {
           this.workletNode.port.postMessage({ type: 'setConfig', enabled: false, gains });
@@ -1630,11 +1661,19 @@ export class NativeStemMixerBus {
     if (!this.isAndroid && !this.workletNode) {
       this.ensureWorkletLoaded();
     }
+    if (this.stemV3Bus) {
+      this.stemV3Bus.applyRecipe(buildStemMixerRecipe(true, gains));
+    }
 
-    const desiredEngine: 'worklet' | 'native' = this.workletNode ? 'worklet' : 'native';
+    const desiredEngine: 'stem_v3' | 'worklet' | 'native' =
+      this.stemV3Bus && this.stemV3Ready ? 'stem_v3' : this.workletNode ? 'worklet' : 'native';
     if (this.activeEngine !== desiredEngine) {
       this.disconnectActiveEngine();
-      if (desiredEngine === 'worklet' && this.workletNode) {
+      if (desiredEngine === 'stem_v3' && this.stemV3Bus) {
+        this.input.connect(this.stemV3Bus.input);
+        this.stemV3Bus.output.connect(this.wetBusGain);
+        this.activeEngine = 'stem_v3';
+      } else if (desiredEngine === 'worklet' && this.workletNode) {
         this.input.connect(this.workletNode);
         this.workletNode.connect(this.wetBusGain);
         this.activeEngine = 'worklet';
@@ -1669,5 +1708,25 @@ export class NativeStemMixerBus {
     this.drumsGain.gain.setTargetAtTime(Math.max(0, Math.min(1.8, gains.drums ?? 1)), now, tau);
     this.bassGain.gain.setTargetAtTime(Math.max(0, Math.min(1.8, gains.bass ?? 1)), now, tau);
     this.otherGain.gain.setTargetAtTime(Math.max(0, Math.min(1.8, gains.other ?? 1)), now, tau);
+  }
+
+  public dispose(): void {
+    if (this.disconnectTimer) {
+      clearTimeout(this.disconnectTimer);
+      this.disconnectTimer = null;
+    }
+    this.disconnectActiveEngine();
+    try {
+      this.stemV3Bus?.dispose();
+    } catch {
+      // ignore
+    }
+    try {
+      this.workletNode?.disconnect();
+      this.input.disconnect();
+      this.output.disconnect();
+    } catch {
+      // ignore
+    }
   }
 }

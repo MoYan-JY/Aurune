@@ -11,6 +11,7 @@ import {
   type LyricLayerProps, shouldSkipPausedLyricLayerFrame
 } from '../lyricLayerTypes';
 import { AudioEnvelopeFilter } from '../../core';
+import { beatClockPublisher } from '../../../audio/playbackClock';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
 import { resolveSmartDpr } from '../../stagePerfGovernor';
 import { computeArmillaryRingTargets, slerpQuaternion, type Quat4 } from '../phase3Kernels';
@@ -382,12 +383,17 @@ export const CelestialArmillaryLayer: React.FC<LyricLayerProps> = (props) => {
       lastSimSec = tSec;
 
       const reducedMotion = p.motion < 0.35;
+      const rtMetrics = !isExport && p.clock.isPlaying() ? usePlayerStore.getState().sampleAudioMetrics?.() : null;
       const env = audioFilter.update({
         dtSec: dt,
         timeSec: tSec,
         bpm: p.bpm,
         chorusEnergy: p.chorusEnergy,
+        fftBins: rtMetrics?.bins ?? null,
+        sampleRate: rtMetrics?.sampleRate,
+        fftSize: rtMetrics?.fftSize,
         stems: p.sampleStemEnergies?.(),
+        beatClock: !isExport && p.clock.isPlaying() ? beatClockPublisher.sample(p.clock) : null,
         deterministicSynthetic: isExport,
       });
 
@@ -405,11 +411,12 @@ export const CelestialArmillaryLayer: React.FC<LyricLayerProps> = (props) => {
       const [ar, ag, ab] = parseHexRgb(ink.accent);
       const slerpStep = isExport ? 1 : 1 - Math.exp(-dt / 0.14); // ~420ms gyro settle
 
-      // Pulse central volumetric star core on beat
-      const coreScale = 0.92 + env.beatImpulse * 0.22 + p.chorusEnergy * 0.16;
+      // Pulse central volumetric star core gently with the groove
+      const armBeat = Math.max(env.beatImpulse, (env.bassFlux ?? 0) * 0.72);
+      const coreScale = 0.92 + armBeat * 0.16 + env.bass * 0.07 + p.chorusEnergy * 0.12;
       coreMesh.scale.setScalar(coreScale);
       coreMat.uniforms.uTime.value = simSec;
-      coreMat.uniforms.uBeat.value = env.beatImpulse;
+      coreMat.uniforms.uBeat.value = armBeat * 0.72;
       (coreMat.uniforms.uAccent.value as THREE.Color).setRGB(ar / 255, ag / 255, ab / 255);
 
       for (let i = 0; i < rings.length; i++) {

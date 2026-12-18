@@ -38,6 +38,9 @@ apps/android/android/capacitor-cordova-android-plugins/build/
 apps/android/android/local.properties
 tools/aurune-acoustic-trainer/dataset_cache/
 tools/aurune-acoustic-trainer/__pycache__/
+tools/**/trained-h100/*.pt
+tools/**/trained-h100/*.onnx
+tools/**/trained-h100/*.ts
 **/__pycache__/
 *.pyc
 .DS_Store

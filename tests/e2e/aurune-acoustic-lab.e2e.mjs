@@ -17,10 +17,12 @@ fs.mkdirSync(DESKTOP_SHOT_DIR, { recursive: true });
 fs.mkdirSync(WEB_SHOT_DIR, { recursive: true });
 
 const FLAGSHIP_PRESETS = [
-  'aurune_dome_atmos',
-  'aurune_harman_lab',
-  'aurune_stage_x',
   'aurune_viper_pro',
+  'aurune_dome_atmos',
+  'aurune_aurora_orbit',
+  'aurune_velvet_vocal',
+  'aurune_stage_x',
+  'aurune_harman_lab',
   'aurune_midnight_ref',
   'aurune_speaker_max',
 ];

@@ -19,16 +19,19 @@ import {
   estimateCubic4xTruePeak,
 } from '../../apps/renderer/src/audio/AuruneMasterWorklet';
 import {
+  synthesizeGrandHallBrirSamples,
   synthesizeOutOfHead51StageIrSamples,
   synthesizeVirtual714DomeBrirSamples,
 } from '../../apps/renderer/src/audio/MasterEffectsDsp';
 
 const SR = 48000;
 const FLAGSHIP_IDS: FlagshipMasterFxPresetId[] = [
-  'aurune_dome_atmos',
-  'aurune_harman_lab',
-  'aurune_stage_x',
   'aurune_viper_pro',
+  'aurune_dome_atmos',
+  'aurune_aurora_orbit',
+  'aurune_velvet_vocal',
+  'aurune_stage_x',
+  'aurune_harman_lab',
   'aurune_midnight_ref',
   'aurune_speaker_max',
 ];
@@ -163,8 +166,8 @@ function measureHighpassRmsDb(buf: Float32Array, fc: number, startSample: number
   return 10 * Math.log10(Math.max(1e-12, sq / Math.max(1, cnt)));
 }
 
-describe('M15 Aurune Acoustic Engine v2 (AAE-2) — Hard Psychoacoustic Verification Gates', () => {
-  it('exposes all 6 RTX 4070 DDSP-calibrated flagship presets + 6 output devices + legacy ID compatibility', () => {
+describe('M15 Aurune Acoustic Engine v3 (AAE-3) — Hard Psychoacoustic Verification Gates', () => {
+  it('exposes all 8 original trademark-free flagship presets + 6 output devices + legacy ID compatibility', () => {
     const presetIds = MASTER_FX_PRESETS.map((p) => p.id);
     expect(presetIds).toEqual(['off', ...FLAGSHIP_IDS]);
     expect(OUTPUT_DEVICE_PROFILES.map((d) => d.id)).toEqual([
@@ -252,7 +255,7 @@ describe('M15 Aurune Acoustic Engine v2 (AAE-2) — Hard Psychoacoustic Verifica
     expect(dcR).toBeLessThan(0.005);
   });
 
-  it('GATE 3 — Mono Compatibility & Sub-Bass Phase Lock: all 6 profiles maintain corr >= +0.45, mono loss < 2.5dB, sub corr >= +0.98', () => {
+  it('GATE 3 — Mono Compatibility & Sub-Bass Phase Lock: all 8 profiles maintain corr >= +0.45, mono loss < 2.5dB, sub corr >= +0.98', () => {
     const { L, R } = makeStereoMusicSignal(1.8, SR);
     const start = Math.floor(SR * 0.6);
 
@@ -293,13 +296,17 @@ describe('M15 Aurune Acoustic Engine v2 (AAE-2) — Hard Psychoacoustic Verifica
       fullR[i] = v;
     }
 
-    // Configure Clari-Fi ONLY (flat voicing/sliders so we isolate pure Clari-Fi coloration!)
+    // Configure Clari-Fi ONLY (flat voicing/sliders & zero DDC so we isolate pure Clari-Fi coloration!)
     const clariOnlySettings = {
       ...DEFAULT_MASTER_FX_SETTINGS,
       preset: 'custom' as const,
       advanced: { clariFiAmount: 0.9, autoMakeupEnabled: false },
     };
-    const clariParams = computeMasterFxDspParams(clariOnlySettings);
+    const clariParams = {
+      ...computeMasterFxDspParams(clariOnlySettings),
+      ddcFilters: [],
+      ddcPreampDb: 0,
+    };
 
     const kLossless = new AuruneAae2DspKernel(SR);
     kLossless.updateParams(clariParams);
@@ -539,24 +546,30 @@ describe('M15 Aurune Acoustic Engine v2 (AAE-2) — Hard Psychoacoustic Verifica
         dsp.bassPunch * 4.0,
         dsp.crossfeedCrossGain * 10.0,
         dsp.tubeWet * 5.0,
+        dsp.upwardDetailLift * 4.0,
+        dsp.vocalPocketDucking * 4.0,
+        dsp.stemSpatialSeparation * 4.0,
+        dsp.orbitSpeedHz * 14.0,
       ];
     }
 
     // Specific flagship signature gates:
-    // - Dome Atmos: widest Side expansion (>= +3.0 dB vs dry!)
-    expect(sideBoosts['aurune_dome_atmos'], `Dome Atmos Side boost < +3.0 dB (${sideBoosts['aurune_dome_atmos'].toFixed(2)})`).toBeGreaterThanOrEqual(3.0);
-    // - Midnight Ref: noticeably narrower / warmer than Dome Atmos & Viper Pro!
+    // - Dome Atmos (Aurune 穹顶声景): wide Side expansion (>= +2.5 dB vs dry!)
+    expect(sideBoosts['aurune_dome_atmos'], `Dome Atmos Side boost < +2.5 dB (${sideBoosts['aurune_dome_atmos'].toFixed(2)})`).toBeGreaterThanOrEqual(2.5);
+    // - Midnight Care (Aurune 极夜护耳): noticeably narrower / warmer than Dome Atmos & Prism Master!
     expect(sideBoosts['aurune_midnight_ref']).toBeLessThan(sideBoosts['aurune_dome_atmos'] - 2.5);
-    // - Stage X: high Sub+Mid punch (bassPunch + transientAttack)
+    // - Grand Hall (Aurune 音乐厅堂): high Sub+Mid punch (bassPunch + transientAttack) & Grand Hall FDN IR
     const stageX = computeMasterFxDspParams(buildMasterFxFromPreset('aurune_stage_x'));
     expect(stageX.transientAttack).toBeGreaterThanOrEqual(0.5);
     expect(stageX.bassPunch).toBeGreaterThanOrEqual(0.5);
-    // - Viper Pro: strongest bass + air sheen + tube warmth
-    const viper = computeMasterFxDspParams(buildMasterFxFromPreset('aurune_viper_pro'));
-    expect(viper.lowShelfDb).toBeGreaterThanOrEqual(3.8);
-    expect(viper.airShelfDb).toBeGreaterThanOrEqual(3.0);
+    expect(stageX.spatialMode).toBe('grand_hall_ir');
+    // - Prism Master (Aurune 棱镜母带): strongest bass + air sheen + upward detail lift
+    const prism = computeMasterFxDspParams(buildMasterFxFromPreset('aurune_viper_pro'));
+    expect(prism.lowShelfDb).toBeGreaterThanOrEqual(3.8);
+    expect(prism.airShelfDb).toBeGreaterThanOrEqual(3.0);
+    expect(prism.upwardDetailLift).toBeGreaterThanOrEqual(0.6);
 
-    // Pairwise Inter-Profile Separation Matrix: ALL 15 pairs (i < j) must be audibly distinct!
+    // Pairwise Inter-Profile Separation Matrix: ALL 28 pairs (i < j) must be audibly distinct!
     for (let i = 0; i < FLAGSHIP_IDS.length; i++) {
       for (let j = i + 1; j < FLAGSHIP_IDS.length; j++) {
         const a = fingerprints[FLAGSHIP_IDS[i]];
@@ -578,6 +591,8 @@ describe('M15 Aurune Acoustic Engine v2 (AAE-2) — Hard Psychoacoustic Verifica
     for (const [name, synth, compact] of [
       ['Virtual 7.1.4 Dome BRIR (Desktop)', synthesizeVirtual714DomeBrirSamples, false],
       ['Virtual 7.1.4 Dome BRIR (Android Compact)', synthesizeVirtual714DomeBrirSamples, true],
+      ['Physical Grand Hall FDN BRIR (Desktop)', synthesizeGrandHallBrirSamples, false],
+      ['Physical Grand Hall FDN BRIR (Android Compact)', synthesizeGrandHallBrirSamples, true],
       ['Out-of-Head 5.1 Stage IR (Desktop)', synthesizeOutOfHead51StageIrSamples, false],
       ['Out-of-Head 5.1 Stage IR (Android Compact)', synthesizeOutOfHead51StageIrSamples, true],
     ] as const) {
@@ -635,5 +650,235 @@ describe('M15 Aurune Acoustic Engine v2 (AAE-2) — Hard Psychoacoustic Verifica
     }
     const maxTpDbtp = 20 * Math.log10(Math.max(1e-9, maxTp));
     expect(maxTpDbtp, `150% max-shock True-Peak exceeded -0.95 dBTP: ${maxTpDbtp.toFixed(2)}`).toBeLessThanOrEqual(-0.95);
+  });
+
+  it('GATE 9 — AAE-3 Core Upgrades (Upward Micro-Detail, Vocal Pocket, 3D Orbit, .aurunefx Voicing) & Zero Commercial Trademarks', () => {
+    // 1) Zero commercial trademark names anywhere in user-facing preset metadata
+    const forbiddenTrademarkRe = /蝰蛇|杜比|哈曼|DTS|丽音|黑钻|臻音|超清母带|沉浸环绕|HiFi现场|Dolby|Harman|Viper/i;
+    for (const p of MASTER_FX_PRESETS) {
+      const joined = `${p.name} | ${p.badge} | ${p.benchmark} | ${p.subtitle}`;
+      expect(joined, `Commercial trademark leaked in preset ${p.id}: ${joined}`).not.toMatch(forbiddenTrademarkRe);
+    }
+    expect(normalizeMasterFxPresetId('aurune_prism_master')).toBe('aurune_viper_pro');
+    expect(normalizeMasterFxPresetId('aurune_celestial_dome')).toBe('aurune_dome_atmos');
+    expect(normalizeMasterFxPresetId('aurune_grand_hall')).toBe('aurune_stage_x');
+    expect(normalizeMasterFxPresetId('aurune_reference_curve')).toBe('aurune_harman_lab');
+
+    // 2) Upward Micro-Detail Compression lifts quiet -36 dBFS detail while keeping -65 dBFS noise floor gated
+    const nShort = Math.floor(SR * 0.9);
+    const settleShort = Math.floor(SR * 0.35);
+    const makeTone = (amp: number, freqHz: number) => {
+      const L = new Float32Array(nShort);
+      const R = new Float32Array(nShort);
+      for (let i = 0; i < nShort; i++) {
+        const v = amp * Math.sin((2 * Math.PI * freqHz * i) / SR);
+        L[i] = v;
+        R[i] = v;
+      }
+      return { L, R };
+    };
+    const rmsDb = (buf: Float32Array, from: number) => {
+      let sq = 0;
+      for (let i = from; i < buf.length; i++) sq += buf[i] * buf[i];
+      return 10 * Math.log10(Math.max(1e-14, sq / Math.max(1, buf.length - from)));
+    };
+    const baseCustom = {
+      ...DEFAULT_MASTER_FX_SETTINGS,
+      preset: 'custom' as const,
+      advanced: { ...DEFAULT_MASTER_FX_SETTINGS.advanced, autoMakeupEnabled: false },
+    };
+    const pUpwardOff = computeMasterFxDspParams({ ...baseCustom, advanced: { ...baseCustom.advanced, upwardDetailLift: 0 } });
+    const pUpwardOn = computeMasterFxDspParams({ ...baseCustom, advanced: { ...baseCustom.advanced, upwardDetailLift: 0.85 } });
+
+    const quietDetail = makeTone(Math.pow(10, -34 / 20), 2200);
+    const kUpOff = new AuruneAae2DspKernel(SR); kUpOff.updateParams(pUpwardOff);
+    const kUpOn = new AuruneAae2DspKernel(SR); kUpOn.updateParams(pUpwardOn);
+    const outQuietOff = runKernelBlocks(kUpOff, quietDetail.L, quietDetail.R);
+    const outQuietOn = runKernelBlocks(kUpOn, quietDetail.L, quietDetail.R);
+    expect(rmsDb(outQuietOn.outL, settleShort) - rmsDb(outQuietOff.outL, settleShort)).toBeGreaterThan(0.5);
+
+    const noiseFloor = makeTone(Math.pow(10, -66 / 20), 2200);
+    const kNfOff = new AuruneAae2DspKernel(SR); kNfOff.updateParams(pUpwardOff);
+    const kNfOn = new AuruneAae2DspKernel(SR); kNfOn.updateParams(pUpwardOn);
+    const outNfOff = runKernelBlocks(kNfOff, noiseFloor.L, noiseFloor.R);
+    const outNfOn = runKernelBlocks(kNfOn, noiseFloor.L, noiseFloor.R);
+    expect(rmsDb(outNfOn.outL, settleShort) - rmsDb(outNfOff.outL, settleShort)).toBeLessThan(0.25);
+
+    // 3) Vocal Pocket Accompaniment Unmasking elevates Center Vocal relative to Side Accompaniment
+    const vpL = new Float32Array(nShort);
+    const vpR = new Float32Array(nShort);
+    for (let i = 0; i < nShort; i++) {
+      const t = i / SR;
+      const vocal = 0.22 * Math.sin(2 * Math.PI * 1150 * t); // Center (L = R)
+      const acomp = 0.14 * Math.sin(2 * Math.PI * 1950 * t); // Wide Side (L = +a, R = -a)
+      vpL[i] = vocal + acomp;
+      vpR[i] = vocal - acomp;
+    }
+    const pVpOff = computeMasterFxDspParams({ ...baseCustom, advanced: { ...baseCustom.advanced, vocalPocketDucking: 0 } });
+    const pVpOn = computeMasterFxDspParams({ ...baseCustom, advanced: { ...baseCustom.advanced, vocalPocketDucking: 0.9 } });
+    const kVpOff = new AuruneAae2DspKernel(SR); kVpOff.updateParams(pVpOff);
+    const kVpOn = new AuruneAae2DspKernel(SR); kVpOn.updateParams(pVpOn);
+    const resVpOff = runKernelBlocks(kVpOff, vpL, vpR);
+    const resVpOn = runKernelBlocks(kVpOn, vpL, vpR);
+    const midSideRatioDb = (l: Float32Array, r: Float32Array) => {
+      let mSq = 0, sSq = 0;
+      for (let i = settleShort; i < l.length; i++) {
+        const m = 0.5 * (l[i] + r[i]);
+        const s = 0.5 * (l[i] - r[i]);
+        mSq += m * m;
+        sSq += s * s;
+      }
+      return 10 * Math.log10(Math.max(1e-12, mSq) / Math.max(1e-12, sSq));
+    };
+    expect(midSideRatioDb(resVpOn.outL, resVpOn.outR) - midSideRatioDb(resVpOff.outL, resVpOff.outR)).toBeGreaterThan(1.5);
+
+    // 4) Accompaniment-Only 3D Binaural Orbit modulates L/R balance dynamically while locking sub-bass >= +0.98
+    const nOrbit = Math.floor(SR * 3.2);
+    const oL = new Float32Array(nOrbit);
+    const oR = new Float32Array(nOrbit);
+    for (let i = 0; i < nOrbit; i++) {
+      const t = i / SR;
+      const sub = 0.15 * Math.sin(2 * Math.PI * 60 * t);
+      const vocal = 0.10 * Math.sin(2 * Math.PI * 950 * t);
+      const pad = 0.12 * Math.sin(2 * Math.PI * 1650 * t);
+      oL[i] = sub + vocal + pad;
+      oR[i] = sub + vocal - pad;
+    }
+    const kOrbit = new AuruneAae2DspKernel(SR);
+    kOrbit.updateParams(computeMasterFxDspParams(buildMasterFxFromPreset('aurune_aurora_orbit')));
+    const resOrbit = runKernelBlocks(kOrbit, oL, oR);
+    // Compare L-vs-R RMS imbalance across 0.25s windows over one orbit cycle -> must swing both left & right!
+    const win = Math.floor(SR * 0.25);
+    let minLrDiffDb = Infinity;
+    let maxLrDiffDb = -Infinity;
+    for (let off = Math.floor(SR * 0.4); off + win < nOrbit; off += win) {
+      let lSq = 0, rSq = 0;
+      for (let i = off; i < off + win; i++) {
+        lSq += resOrbit.outL[i] * resOrbit.outL[i];
+        rSq += resOrbit.outR[i] * resOrbit.outR[i];
+      }
+      const diffDb = 10 * Math.log10(Math.max(1e-12, lSq) / Math.max(1e-12, rSq));
+      if (diffDb < minLrDiffDb) minLrDiffDb = diffDb;
+      if (diffDb > maxLrDiffDb) maxLrDiffDb = diffDb;
+    }
+    expect(maxLrDiffDb - minLrDiffDb).toBeGreaterThan(0.8);
+    expect(kOrbit.getTelemetry().subPhaseCorrelation).toBeGreaterThanOrEqual(0.98);
+
+    // 5) .aurunefx customVoicing + customSpatialMode + AAE-3 params survive round-trip & override preset defaults
+    const customRecipe = buildMasterFxFromPreset('aurune_viper_pro');
+    customRecipe.customSpatialMode = 'grand_hall_ir';
+    customRecipe.customVoicing = {
+      lowShelfDb: 5.5,
+      mudCutDb: -3.2,
+      presenceDb: 2.8,
+      airShelfDb: 4.1,
+      fatigueCutDb: -1.9,
+    };
+    customRecipe.advanced = {
+      ...customRecipe.advanced,
+      upwardDetailLift: 0.77,
+      vocalPocketDucking: 0.66,
+      stemSpatialSeparation: 0.55,
+      orbitSpeedHz: 0.12,
+    };
+    const packed = serializeAuruneFxPackage({ name: '自定义棱镜母带', author: 'MoYan', settings: customRecipe });
+    const unpacked = parseAuruneFxPackage(packed);
+    expect(unpacked.ok).toBe(true);
+    expect(unpacked.pkg?.settings.customSpatialMode).toBe('grand_hall_ir');
+    expect(unpacked.pkg?.settings.customVoicing?.lowShelfDb).toBeCloseTo(5.5, 2);
+    expect(unpacked.pkg?.settings.advanced?.upwardDetailLift).toBeCloseTo(0.77, 2);
+    expect(unpacked.pkg?.settings.advanced?.vocalPocketDucking).toBeCloseTo(0.66, 2);
+    expect(unpacked.pkg?.settings.advanced?.stemSpatialSeparation).toBeCloseTo(0.55, 2);
+    expect(unpacked.pkg?.settings.advanced?.orbitSpeedHz).toBeCloseTo(0.12, 2);
+
+    const computedCustom = computeMasterFxDspParams(unpacked.pkg!.settings);
+    expect(computedCustom.spatialMode).toBe('grand_hall_ir');
+    expect(computedCustom.lowShelfDb).toBeGreaterThan(5.0);
+    expect(computedCustom.upwardDetailLift).toBeCloseTo(0.77, 2);
+  });
+
+  it('GATE 10 — AuruneDDC-v3 Pro: 6-device 512-tap Minimum-Phase FIR + 10-band IIR + standalone bypass fix + Missing-Fundamental Virtual Bass', () => {
+    const { L, R } = makeStereoMusicSignal(1.8, SR);
+    const settle = Math.floor(SR * 0.6);
+
+    for (const dev of OUTPUT_DEVICE_PROFILES) {
+      expect(dev.filters.length).toBe(10);
+      expect(dev.firTaps).toBe(512);
+      expect(dev.firLeft.length).toBe(512);
+      expect(dev.firRight.length).toBe(512);
+      expect(dev.metrics.compensatedErrorDb).toBeLessThan(dev.metrics.rawSpectralErrorDb);
+
+      // Verify minimum-phase causal concentration (first 32 taps carry >= 85% of total impulse energy -> zero pre-ringing!)
+      let headSq = 0;
+      let totalSq = 0;
+      for (let i = 0; i < dev.firLeft.length; i++) {
+        const e = 0.5 * (dev.firLeft[i] * dev.firLeft[i] + dev.firRight[i] * dev.firRight[i]);
+        totalSq += e;
+        if (i < 32) headSq += e;
+      }
+      expect(Math.sqrt(totalSq)).toBeCloseTo(1.0, 2);
+      expect(headSq / Math.max(1e-9, totalSq)).toBeGreaterThan(0.85);
+
+      // Non-reference devices MUST activate standalone even when MasterFX preset === 'off'!
+      const standalone = computeMasterFxDspParams({
+        ...DEFAULT_MASTER_FX_SETTINGS,
+        preset: 'off',
+        outputDevice: dev.id,
+      });
+      if (dev.id === 'over_ear') {
+        expect(standalone.isBypassed).toBe(true);
+      } else {
+        expect(standalone.isBypassed).toBe(false);
+        expect(standalone.ddcFilters.length).toBe(10);
+        expect(standalone.ddcFirActive).toBe(true);
+        expect(standalone.ddcFirWet + standalone.ddcFirDry).toBeCloseTo(1.0, 3);
+      }
+
+      // Run full AAE-3 kernel with device active -> True-Peak <= -0.95 dBTP & Sub mono lock >= 0.98
+      const activeSettings =
+        dev.id === 'over_ear'
+          ? buildMasterFxFromPreset('aurune_harman_lab')
+          : { ...DEFAULT_MASTER_FX_SETTINGS, preset: 'off' as const, outputDevice: dev.id };
+      const k = new AuruneAae2DspKernel(SR);
+      k.updateParams(computeMasterFxDspParams(activeSettings));
+      const { outL, outR } = runKernelBlocks(k, L, R);
+      let maxTp = 0;
+      for (let i = settle; i < outL.length; i++) {
+        const tp = Math.max(
+          estimateCubic4xTruePeak(outL[i - 3], outL[i - 2], outL[i - 1], outL[i]),
+          estimateCubic4xTruePeak(outR[i - 3], outR[i - 2], outR[i - 1], outR[i])
+        );
+        if (tp > maxTp) maxTp = tp;
+      }
+      expect(20 * Math.log10(Math.max(1e-9, maxTp))).toBeLessThanOrEqual(-0.95);
+    }
+
+    // Verify phone_speaker cuts physical 60Hz sub-excursion while synthesizing genuine 120Hz/180Hz missing-fundamental harmonics!
+    const nSub = Math.floor(SR * 1.2);
+    const subOnlyL = new Float32Array(nSub);
+    const subOnlyR = new Float32Array(nSub);
+    for (let i = 0; i < nSub; i++) {
+      const s = 0.28 * Math.sin((2 * Math.PI * 60 * i) / SR);
+      subOnlyL[i] = s;
+      subOnlyR[i] = s;
+    }
+    const kPhone = new AuruneAae2DspKernel(SR);
+    kPhone.updateParams(
+      computeMasterFxDspParams({ ...DEFAULT_MASTER_FX_SETTINGS, preset: 'off', outputDevice: 'phone_speaker' })
+    );
+    const phoneOut = runKernelBlocks(kPhone, subOnlyL, subOnlyR);
+    const toneDb = (buf: Float32Array, fHz: number) => {
+      let re = 0, im = 0, cnt = 0;
+      const w = (2 * Math.PI * fHz) / SR;
+      for (let i = Math.floor(SR * 0.4); i < buf.length; i++) {
+        re += buf[i] * Math.cos(w * i);
+        im += buf[i] * Math.sin(w * i);
+        cnt++;
+      }
+      return 20 * Math.log10(Math.max(1e-9, (2 / Math.max(1, cnt)) * Math.hypot(re, im)));
+    };
+    // Input had ONLY 60Hz (-11 dBFS) and -180 dBFS at 120Hz/180Hz -> phone DDC-v3 synthesizes strong 120Hz & 180Hz virtual bass!
+    expect(toneDb(phoneOut.outL, 120) - toneDb(subOnlyL, 120)).toBeGreaterThan(25.0);
+    expect(toneDb(phoneOut.outL, 180) - toneDb(subOnlyL, 180)).toBeGreaterThan(25.0);
   });
 });

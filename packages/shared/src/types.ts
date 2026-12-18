@@ -408,6 +408,8 @@ export type FlagshipMasterFxPresetId =
   | 'aurune_harman_lab'
   | 'aurune_stage_x'
   | 'aurune_viper_pro'
+  | 'aurune_aurora_orbit'
+  | 'aurune_velvet_vocal'
   | 'aurune_midnight_ref'
   | 'aurune_speaker_max';
 
@@ -416,7 +418,11 @@ export type LegacyMasterFxPresetId =
   | 'pulse_bass'
   | 'harman_target'
   | 'class_a_tube'
-  | 'bs2b_studio';
+  | 'bs2b_studio'
+  | 'aurune_prism_master'
+  | 'aurune_celestial_dome'
+  | 'aurune_grand_hall'
+  | 'aurune_reference_curve';
 
 export type MasterFxPresetId =
   | 'off'
@@ -436,6 +442,9 @@ export type SpatialEngineMode =
   | 'off'
   | 'dome_714_brir'
   | 'stage_51_ooh'
+  | 'grand_hall_ir'
+  | 'aurora_3d_orbit'
+  | 'velvet_vocal_stage'
   | 'bs2b_nearfield'
   | 'diff_haas'
   | 'speaker_xtc';
@@ -480,6 +489,14 @@ export interface MasterFxAdvancedParams {
   autoMakeupEnabled: boolean;
   /** 4x oversampled lookahead true-peak ceiling (-2.0..-0.5 dBTP, default -1.0) */
   truePeakCeilingDb: number;
+  /** AAE-3: 4-band Upward Micro-Detail Compression / OTT weak-detail lift (0..1, noise-gated above -54 dBFS) */
+  upwardDetailLift?: number;
+  /** AAE-3: Sidechain Vocal Pocket dynamic accompaniment unmasking at 1.6-3.8kHz + optical vocal polish (0..1) */
+  vocalPocketDucking?: number;
+  /** AAE-3: Stem-aware 3D spatial object separation (locks vocals front-center & bass mono while elevating/widening accompaniment, 0..1) */
+  stemSpatialSeparation?: number;
+  /** AAE-3: Accompaniment-only 3D binaural orbit sweep rate in Hz (0 = static; 0.08..0.28 = silky rear-arc surround with locked front vocals) */
+  orbitSpeedHz?: number;
   /** 4-band Linkwitz-Riley multiband dynamics parameters [Sub, LowMid, Vocal, Air] */
   multiband?: [
     MultibandBandDynamics,
@@ -563,6 +580,10 @@ export interface MasterFxTelemetrySnapshot {
   /** 24-band pre/post normalized display spectrum (0..1) */
   preSpectrum: number[];
   postSpectrum: number[];
+  /** True when Blackwell-trained AuruneStemNet-v3 Pro 4-stem real-time neural separator is active */
+  neural4StemActive?: boolean;
+  /** Dedicated Worker inference time per 5.33ms hop (ms) */
+  neural4StemWorkerMs?: number;
 }
 
 export interface AuruneFxRecipePackage {

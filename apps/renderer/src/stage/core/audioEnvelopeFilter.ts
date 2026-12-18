@@ -20,6 +20,10 @@ export interface StageAudioFrame {
   beatImpulse: number;
   /** Snare / clap transient impulse [0..1], peaks at onset then decays exponentially. */
   snareImpulse: number;
+  /** DC-removed adaptive low-end rhythmic swell [0..1] (0 at steady plateau, 1 at kick/bassline peaks). */
+  bassFlux?: number;
+  /** Adaptive full-band rhythmic drive [0..1] (high peak-to-valley contrast across quiet & loud tracks). */
+  energyFlux?: number;
   bpm: number;
   /** Beat-locked phase in [0, 1). */
   beatPhase: number;
@@ -39,6 +43,17 @@ export interface AudioEnvelopeSampleInput {
   stems?: StemEnergySnapshot | null;
   /** Optional raw FFT magnitude bins (0..255) from `AudioCraftEngine.sampleRealtimeMetrics()`. */
   fftBins?: Uint8Array | null;
+  /** Optional WebAudio sampleRate (defaults to 48000) for accurate frequency-mapped FFT bins. */
+  sampleRate?: number;
+  /** Optional AnalyserNode fftSize (defaults to fftBins.length * 2) for Android 512 vs Desktop 2048 parity. */
+  fftSize?: number;
+  /** Optional pre-analyzed TrackBeatGrid pulse sample from `beatClockPublisher.sample()`. */
+  beatClock?: {
+    beatPulse: number;
+    downbeatPulse: number;
+    drumPulse: number;
+    active: boolean;
+  } | null;
   /** Optional live stereo time-domain waveforms. */
   waveLeft?: Float32Array;
   waveRight?: Float32Array;
@@ -124,27 +139,43 @@ export function synthesizeDeterministicAudioBands(
   return { subBass, bass, mid, vocal, high, beatPhase, kickPulse, snarePulse };
 }
 
-function extractBandsFromFft(bins: Uint8Array): {
+function extractBandsFromFft(
+  bins: Uint8Array,
+  sampleRate = 48000,
+  fftSize?: number
+): {
   subBass: number;
   bass: number;
   mid: number;
   vocal: number;
   high: number;
 } {
-  const avgRange = (start: number, end: number): number => {
-    const s = Math.max(0, Math.min(bins.length - 1, start));
-    const e = Math.max(s + 1, Math.min(bins.length, end));
+  const len = bins.length;
+  const safeSr = Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : 48000;
+  const safeFft = Number.isFinite(fftSize) && (fftSize ?? 0) >= 64 ? (fftSize as number) : len * 2;
+  const binHz = safeSr / safeFft;
+
+  const sampleHzBand = (loHz: number, hiHz: number, peakBlend = 0.35): number => {
+    const s = Math.max(1, Math.min(len - 1, Math.round(loHz / binHz)));
+    const e = Math.max(s + 1, Math.min(len, Math.round(hiHz / binHz) + 1));
     let sum = 0;
-    for (let i = s; i < e; i++) sum += bins[i];
-    return sum / ((e - s) * 255);
+    let peak = 0;
+    for (let i = s; i < e; i++) {
+      const v = bins[i] / 255;
+      sum += v;
+      if (v > peak) peak = v;
+    }
+    const mean = sum / Math.max(1, e - s);
+    return clamp01(mean * (1 - peakBlend) + peak * peakBlend);
   };
-  // Assumes standard 2048 FFT @ ~44.1-48kHz (~21-23Hz/bin)
+
+  // True frequency-mapped bands — accurate across BOTH Desktop (2048 FFT) and Android (512 FFT)
   return {
-    subBass: clamp01(avgRange(1, 5) * 1.12),
-    bass: clamp01(avgRange(4, 14) * 1.15),
-    mid: clamp01(avgRange(12, 92) * 1.18),
-    vocal: clamp01(avgRange(36, 155) * 1.24),
-    high: clamp01(avgRange(170, 520) * 1.38),
+    subBass: clamp01(sampleHzBand(28, 95, 0.48) * 1.12),
+    bass: clamp01(sampleHzBand(40, 185, 0.42) * 1.15),
+    mid: clamp01(sampleHzBand(260, 2100, 0.25) * 1.16),
+    vocal: clamp01(sampleHzBand(750, 3400, 0.28) * 1.22),
+    high: clamp01(sampleHzBand(3200, 12000, 0.34) * 1.35),
   };
 }
 
@@ -188,11 +219,20 @@ export class AudioEnvelopeFilter {
 
   private beatImpulse = 0;
   private snareImpulse = 0;
+  private bassFlux = 0;
+  private energyFlux = 0;
   private lowBaseline = 0.2;
+  private lowFloor = 0.14;
+  private lowFluxPeak = 0.16;
   private snareBaseline = 0.18;
+  private energyBaseline = 0.22;
+  private energyFluxPeak = 0.16;
   private lastBeatTriggerSec = -10;
   private lastSnareTriggerSec = -10;
   private lastBeatIndex = -1;
+  private prevLowEnergy = 0;
+  private silentDurationSec = 0;
+  private hasSeenLiveSignal = false;
 
   private synthWaveL: Float32Array | null = null;
   private synthWaveR: Float32Array | null = null;
@@ -200,7 +240,7 @@ export class AudioEnvelopeFilter {
   constructor(config: AudioEnvelopeFilterConfig = {}) {
     this.attackTau = config.attackTauSec ?? 0.016;
     this.decayTau = config.decayTauSec ?? 0.19;
-    this.impulseDecayTau = config.impulseDecayTauSec ?? 0.092;
+    this.impulseDecayTau = config.impulseDecayTauSec ?? 0.115;
     this.cooldownSec = config.transientCooldownSec ?? 0.11;
   }
 
@@ -213,11 +253,20 @@ export class AudioEnvelopeFilter {
     this.chorus = 0;
     this.beatImpulse = 0;
     this.snareImpulse = 0;
+    this.bassFlux = 0;
+    this.energyFlux = 0;
     this.lowBaseline = 0.2;
+    this.lowFloor = 0.14;
+    this.lowFluxPeak = 0.16;
     this.snareBaseline = 0.18;
+    this.energyBaseline = 0.22;
+    this.energyFluxPeak = 0.16;
     this.lastBeatTriggerSec = -10;
     this.lastSnareTriggerSec = -10;
     this.lastBeatIndex = -1;
+    this.prevLowEnergy = 0;
+    this.silentDurationSec = 0;
+    this.hasSeenLiveSignal = false;
   }
 
   public update(input: AudioEnvelopeSampleInput): StageAudioFrame {
@@ -239,15 +288,16 @@ export class AudioEnvelopeFilter {
     let usingSynthetic = Boolean(input.deterministicSynthetic);
 
     if (!usingSynthetic) {
+      let liveDetected = false;
       if (input.fftBins && input.fftBins.length >= 64) {
-        const fftBands = extractBandsFromFft(input.fftBins);
+        const fftBands = extractBandsFromFft(input.fftBins, input.sampleRate, input.fftSize);
         const sum = fftBands.subBass + fftBands.bass + fftBands.mid + fftBands.vocal + fftBands.high;
         if (sum > 0.025) {
           rawBands = fftBands;
-        } else {
-          usingSynthetic = true;
+          liveDetected = true;
         }
-      } else if (input.stems) {
+      }
+      if (!liveDetected && input.stems) {
         const stemSum =
           (input.stems.vocals || 0) +
           (input.stems.drums || 0) +
@@ -255,11 +305,21 @@ export class AudioEnvelopeFilter {
           (input.stems.other || 0);
         if (stemSum > 0.025) {
           rawBands = extractBandsFromStems(input.stems);
+          liveDetected = true;
+        }
+      }
+      if (liveDetected) {
+        this.hasSeenLiveSignal = true;
+        this.silentDurationSec = 0;
+      } else {
+        this.silentDurationSec += dt;
+        // Brief dramatic silence (<0.42s) inside a live song stays quiet rather than faking metronome hits;
+        // sustained zero FFT (e.g. Windows Hi-Fi MPV or silent preview) seamlessly falls back to BPM-locked pulse.
+        if (this.hasSeenLiveSignal && this.silentDurationSec < 0.42) {
+          rawBands = { subBass: 0, bass: 0, mid: 0, vocal: 0, high: 0 };
         } else {
           usingSynthetic = true;
         }
-      } else {
-        usingSynthetic = true;
       }
     }
 
@@ -275,6 +335,8 @@ export class AudioEnvelopeFilter {
       this.beatImpulse =
         synth.beatPhase < 0.04 ? clamp01(0.75 + targetChorus * 0.25) : clamp01(synth.kickPulse * 0.85);
       this.snareImpulse = clamp01(synth.snarePulse * 0.88);
+      this.bassFlux = clamp01(synth.kickPulse * 0.92 + targetChorus * 0.14);
+      this.energyFlux = clamp01(synth.kickPulse * 0.65 + synth.snarePulse * 0.35 + targetChorus * 0.18);
       this.lastBeatIndex = Math.floor((timeSec * bpm) / 60);
     } else {
       // Fast-Attack / Slow-Decay asymmetric smoothing
@@ -295,40 +357,94 @@ export class AudioEnvelopeFilter {
       this.lastBeatIndex = beatIndex;
 
       if (usingSynthetic) {
-        // Deterministic beat & snare impulses locked cleanly to BPM
-        if (beatWrapped || synth.beatPhase < 0.04) {
-          this.beatImpulse = Math.max(this.beatImpulse, clamp01(0.75 + targetChorus * 0.25));
+        // Prefer analyzed TrackBeatGrid if active (e.g. Hi-Fi MPV with analyzed beat grid!), else BPM synthesis
+        if (input.beatClock?.active) {
+          const gridBeat = clamp01(
+            Math.max(input.beatClock.beatPulse, input.beatClock.downbeatPulse * 1.08, input.beatClock.drumPulse * 0.92)
+          );
+          this.beatImpulse = Math.max(this.beatImpulse, gridBeat);
+          this.snareImpulse = Math.max(this.snareImpulse, clamp01(input.beatClock.drumPulse * 0.85));
+          this.bassFlux = asymmetricSmooth(this.bassFlux, gridBeat, dt, 0.018, 0.14);
+          this.energyFlux = asymmetricSmooth(this.energyFlux, clamp01(gridBeat * 0.82 + targetChorus * 0.2), dt, 0.025, 0.18);
         } else {
-          this.beatImpulse = Math.max(this.beatImpulse, synth.kickPulse * 0.85);
+          if (beatWrapped || synth.beatPhase < 0.04) {
+            this.beatImpulse = Math.max(this.beatImpulse, clamp01(0.75 + targetChorus * 0.25));
+          } else {
+            this.beatImpulse = Math.max(this.beatImpulse, synth.kickPulse * 0.85);
+          }
+          this.snareImpulse = Math.max(this.snareImpulse, synth.snarePulse * 0.88);
+          this.bassFlux = asymmetricSmooth(this.bassFlux, clamp01(synth.kickPulse * 0.92), dt, 0.018, 0.14);
+          this.energyFlux = asymmetricSmooth(
+            this.energyFlux,
+            clamp01(synth.kickPulse * 0.68 + synth.snarePulse * 0.34),
+            dt,
+            0.024,
+            0.17
+          );
         }
-        this.snareImpulse = Math.max(this.snareImpulse, synth.snarePulse * 0.88);
       } else {
-        // Live spectral flux transient detection against rolling baseline
-        const lowEnergy = rawBands.subBass * 0.6 + rawBands.bass * 0.4;
+        // Adaptive spectral-flux transient & DC-removed dynamic contrast detector:
+        // Works equally well on quiet acoustic ballads AND loud brickwall-mastered EDM!
+        const lowEnergy = rawBands.subBass * 0.62 + rawBands.bass * 0.38;
         const snareEnergy = rawBands.high * 0.58 + rawBands.mid * 0.42;
+        const totalEnergy =
+          rawBands.subBass * 0.30 + rawBands.bass * 0.28 + rawBands.mid * 0.24 + rawBands.high * 0.18;
 
-        const baseAlpha = 1 - Math.exp(-dt / 0.35);
-        const lowFlux = lowEnergy - this.lowBaseline;
-        const snareFlux = snareEnergy - this.snareBaseline;
+        const baseAlpha = 1 - Math.exp(-dt / 0.34);
+        const floorAlpha = lowEnergy < this.lowFloor ? 1 - Math.exp(-dt / 0.12) : 1 - Math.exp(-dt / 1.15);
+        const lowFlux = Math.max(0, lowEnergy - this.lowBaseline);
+        const lowDeriv = Math.max(0, lowEnergy - this.prevLowEnergy);
+        const lowRelFlux = lowFlux / Math.max(0.11, this.lowBaseline);
+        const snareFlux = Math.max(0, snareEnergy - this.snareBaseline);
+        const snareRelFlux = snareFlux / Math.max(0.10, this.snareBaseline);
+        const rawEnergyDelta = Math.max(0, totalEnergy - this.energyBaseline * 0.88);
+
         this.lowBaseline += (lowEnergy - this.lowBaseline) * baseAlpha;
+        this.lowFloor += (lowEnergy - this.lowFloor) * floorAlpha;
         this.snareBaseline += (snareEnergy - this.snareBaseline) * baseAlpha;
+        this.energyBaseline += (totalEnergy - this.energyBaseline) * (1 - Math.exp(-dt / 0.45));
+        this.prevLowEnergy = lowEnergy;
 
-        if (
-          lowFlux > 0.13 &&
-          lowEnergy > 0.34 &&
-          timeSec - this.lastBeatTriggerSec >= this.cooldownSec
-        ) {
-          this.beatImpulse = clamp01(0.65 + lowFlux * 1.8);
+        // Auto-gain peak normalization (slow decay ~2.2s) removes DC plateau so beat valleys dip cleanly and peaks soar!
+        const rawBassExcess = Math.max(0, lowEnergy - this.lowFloor * 0.985);
+        this.lowFluxPeak = Math.max(0.09, Math.max(rawBassExcess, this.lowFluxPeak * Math.exp(-dt / 2.2)));
+        const normBassFlux = clamp01((rawBassExcess / this.lowFluxPeak) * 0.98 + lowDeriv * 1.45);
+
+        this.energyFluxPeak = Math.max(0.08, Math.max(rawEnergyDelta, this.energyFluxPeak * Math.exp(-dt / 2.2)));
+        const normEnergyFlux = clamp01(rawEnergyDelta / this.energyFluxPeak);
+
+        this.bassFlux = asymmetricSmooth(this.bassFlux, normBassFlux, dt, 0.012, 0.115);
+        this.energyFlux = asymmetricSmooth(this.energyFlux, normEnergyFlux, dt, 0.018, 0.145);
+
+        // Adaptive kick trigger: fires on crisp absolute flux OR relative surge above DC plateau
+        const kickTriggered =
+          lowEnergy > 0.11 &&
+          (lowFlux > 0.055 || (lowRelFlux > 0.18 && lowFlux > 0.032) || (lowDeriv > 0.065 && lowFlux > 0.024));
+        if (kickTriggered && timeSec - this.lastBeatTriggerSec >= this.cooldownSec) {
+          const punch = clamp01(0.48 + lowFlux * 2.4 + lowRelFlux * 0.52 + lowDeriv * 1.3);
+          this.beatImpulse = Math.max(this.beatImpulse, punch);
           this.lastBeatTriggerSec = timeSec;
+        } else if (normBassFlux > 0.42) {
+          // Continuous proportional micro-pulse so basslines & acoustic strums breathe smoothly between hard kicks
+          this.beatImpulse = Math.max(this.beatImpulse, clamp01(normBassFlux * 0.46));
         }
 
-        if (
-          snareFlux > 0.12 &&
-          snareEnergy > 0.28 &&
-          timeSec - this.lastSnareTriggerSec >= this.cooldownSec
-        ) {
-          this.snareImpulse = clamp01(0.58 + snareFlux * 1.9);
+        const snareTriggered =
+          snareEnergy > 0.10 &&
+          (snareFlux > 0.055 || (snareRelFlux > 0.22 && snareFlux > 0.03));
+        if (snareTriggered && timeSec - this.lastSnareTriggerSec >= this.cooldownSec) {
+          const snap = clamp01(0.45 + snareFlux * 2.5 + snareRelFlux * 0.45);
+          this.snareImpulse = Math.max(this.snareImpulse, snap);
           this.lastSnareTriggerSec = timeSec;
+        }
+
+        // Fuse optional pre-analyzed TrackBeatGrid pulses when available (adds rock-solid downbeat lock!)
+        if (input.beatClock?.active) {
+          this.beatImpulse = Math.max(
+            this.beatImpulse,
+            clamp01(input.beatClock.beatPulse * 0.72 + input.beatClock.downbeatPulse * 0.28)
+          );
+          this.snareImpulse = Math.max(this.snareImpulse, clamp01(input.beatClock.drumPulse * 0.65));
         }
       }
     }
@@ -366,6 +482,8 @@ export class AudioEnvelopeFilter {
       high: this.high,
       beatImpulse: clamp01(this.beatImpulse),
       snareImpulse: clamp01(this.snareImpulse),
+      bassFlux: clamp01(this.bassFlux),
+      energyFlux: clamp01(this.energyFlux),
       bpm,
       beatPhase: synth.beatPhase,
       chorusEnergy: this.chorus,

@@ -10,6 +10,7 @@ export * from './merge.js';
 export * from './mp4-duration-fix.js';
 export * from './pv-sync-audit.js';
 export * from './aurune-trained-profiles.js';
+export * from './aurune-ddc-v3-profiles.js';
 export * from './master-fx.js';
 export * from './meloscene.js';
 export * from './aurunemod-archive.js';

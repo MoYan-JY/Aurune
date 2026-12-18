@@ -1,31 +1,89 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import {
+  AURUNE_DDC_V3_PROFILES,
   computeMasterFxDspParams,
   DEFAULT_MASTER_FX_SETTINGS,
   type ComputedMasterFxDspParams,
   type MasterAudioFxSettings,
   type MasterFxTelemetrySnapshot,
+  type OutputDeviceProfileId,
   type SpatialEngineMode,
 } from '@meloharbor/shared';
 import {
   AAE2_WORKLET_PROCESSOR_NAME,
   ensureAuruneMasterWorkletLoaded,
 } from './AuruneMasterWorklet';
+import {
+  AuruneStemNetV3Bus,
+  buildStemSpatialRecipeFromMasterFx,
+  NEUTRAL_STEM_SPATIAL_RECIPE,
+  type StemNetV3Status,
+} from './AuruneStemNetV3Engine';
 
 const CUSTOM_IR_STORAGE_KEY = 'aurune_custom_convolver_ir_v1';
 const MAX_PERSIST_IR_BYTES = 1024 * 1024; // Persist <= 1MB raw WAV/IRS in localStorage
 const MAX_CONVOLVER_DURATION_SEC = 8; // Safety cap so accidental multi-minute WAV never stalls mobile FFT
-const NATIVE_DDC_SLOTS = 8;
+const NATIVE_DDC_SLOTS = 16;
 
 function isAndroidMobileRuntime(): boolean {
-  if (typeof document !== 'undefined' && document.documentElement?.dataset?.runtime === 'android') {
+  if (
+    typeof document !== 'undefined' &&
+    (document.documentElement?.dataset?.auruneRuntime === 'android' ||
+      document.documentElement?.dataset?.runtime === 'android')
+  ) {
     return true;
   }
   if (typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent || '')) {
     return true;
   }
   return false;
+}
+
+function buildDdcV3FirBuffer(ctx: AudioContext, deviceId: OutputDeviceProfileId): AudioBuffer {
+  const prof = AURUNE_DDC_V3_PROFILES[deviceId] ?? AURUNE_DDC_V3_PROFILES.over_ear;
+  const srcSr = prof.sampleRate || 48000;
+  const dstSr = Math.max(22050, ctx.sampleRate || 48000);
+  const srcL = prof.firLeft;
+  const srcR = prof.firRight;
+  const srcLen = Math.max(2, Math.min(srcL.length, srcR.length));
+  const dstLen = Math.max(16, Math.round((srcLen * dstSr) / srcSr));
+  const buf = ctx.createBuffer(2, dstLen, dstSr);
+  const outL = buf.getChannelData(0);
+  const outR = buf.getChannelData(1);
+
+  if (dstLen === srcLen) {
+    for (let i = 0; i < dstLen; i++) {
+      outL[i] = srcL[i] ?? 0;
+      outR[i] = srcR[i] ?? 0;
+    }
+  } else {
+    const ratio = (srcLen - 1) / Math.max(1, dstLen - 1);
+    for (let i = 0; i < dstLen; i++) {
+      const pos = i * ratio;
+      const idx = Math.min(srcLen - 2, Math.floor(pos));
+      const frac = pos - idx;
+      outL[i] = (srcL[idx] ?? 0) * (1 - frac) + (srcL[idx + 1] ?? 0) * frac;
+      outR[i] = (srcR[idx] ?? 0) * (1 - frac) + (srcR[idx + 1] ?? 0) * frac;
+    }
+  }
+
+  let energySq = 0;
+  for (let i = 0; i < dstLen; i++) {
+    energySq += 0.5 * (outL[i] * outL[i] + outR[i] * outR[i]);
+  }
+  const l2 = Math.sqrt(energySq);
+  if (l2 > 1e-6) {
+    const inv = 1 / l2;
+    for (let i = 0; i < dstLen; i++) {
+      outL[i] *= inv;
+      outR[i] *= inv;
+    }
+  } else {
+    outL[0] = 1;
+    outR[0] = 1;
+  }
+  return buf;
 }
 
 function dbToLin(db: number): number {
@@ -184,17 +242,140 @@ function applySchroederAllPassDiffuser(
 }
 
 /**
- * Pure deterministic Virtual 7.1.4 Dome BRIR sample synthesizer (`aurune_dome_atmos`):
+ * 8-Channel Orthogonal Walsh-Hadamard Feedback Delay Network (FDN) reverberator core.
+ * Generates ultra-dense, metallic-free physical acoustic tails with frequency-dependent air absorption
+ * and clean 110Hz sub-bass highpass, strictly starting at `startSample` (zero pre-delay contamination).
+ */
+function renderHadamard8FdnTail(
+  length: number,
+  startSample: number,
+  sampleRate: number,
+  rt60LowSec: number,
+  rt60HighSec: number,
+  seedInit: number
+): [Float32Array, Float32Array] {
+  const outL = new Float32Array(length);
+  const outR = new Float32Array(length);
+  if (startSample >= length) return [outL, outR];
+
+  // 8 mutually prime physical room-mode delay lengths (ms)
+  const delayMs = [17.3, 21.7, 26.9, 32.3, 38.9, 45.7, 53.3, 61.9];
+  const delays = delayMs.map((ms) => Math.max(16, Math.round((ms / 1000) * sampleRate)));
+  const lines = delays.map((d) => new Float64Array(d));
+  const ptrs = new Int32Array(8);
+  const lpStates = new Float64Array(8);
+
+  const gLow = new Float64Array(8);
+  const dampCoef = new Float64Array(8);
+  for (let k = 0; k < 8; k++) {
+    const tauSec = delays[k] / sampleRate;
+    const gl = Math.pow(10, (-3 * tauSec) / Math.max(0.08, rt60LowSec));
+    const gh = Math.pow(10, (-3 * tauSec) / Math.max(0.05, Math.min(rt60LowSec, rt60HighSec)));
+    gLow[k] = Math.min(0.992, gl);
+    // One-pole lowpass damping in feedback loop so highs decay at rt60HighSec
+    const ratio = Math.max(0.15, Math.min(0.96, gh / Math.max(1e-5, gl)));
+    dampCoef[k] = Math.max(0.05, Math.min(0.78, (1 - ratio) * 0.85));
+  }
+
+  // Deterministic diffused impulse injection during early 40ms window
+  let seed = seedInit >>> 0;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  };
+  const exciteLen = Math.min(length - startSample, Math.floor(0.036 * sampleRate));
+
+  const x = new Float64Array(8);
+  const h = new Float64Array(8);
+  const norm = 1 / Math.sqrt(8); // 0.35355339 — strictly unitary 8x8 Walsh-Hadamard
+
+  // Strictly orthogonal stereo output taps (wL · wR === 0) for wide Listener Envelopment (IACC_late < 0.20)
+  const wL = [0.46, 0.0, -0.39, 0.0, 0.33, 0.0, -0.27, 0.0];
+  const wR = [0.0, 0.46, 0.0, -0.39, 0.0, 0.33, 0.0, -0.27];
+
+  // Clean 110Hz one-pole highpass on stereo tail so sub-bass never muddies
+  const hpAlpha = Math.exp((-2 * Math.PI * 110) / sampleRate);
+  let hpPrevInL = 0;
+  let hpPrevOutL = 0;
+  let hpPrevInR = 0;
+  let hpPrevOutR = 0;
+
+  const fadeInSamples = Math.max(1, Math.floor(0.022 * sampleRate));
+  const fadeOutSamples = Math.max(1, Math.floor(0.035 * sampleRate));
+
+  for (let i = startSample; i < length; i++) {
+    const rel = i - startSample;
+    const exciteEnv = rel < exciteLen ? Math.pow(1 - rel / exciteLen, 1.8) * 0.42 : 0;
+
+    // Read & air-damp each of the 8 FDN delay lines
+    for (let k = 0; k < 8; k++) {
+      const raw = lines[k][ptrs[k]];
+      const d = dampCoef[k];
+      lpStates[k] = raw * (1 - d) + lpStates[k] * d;
+      x[k] = lpStates[k] * gLow[k];
+    }
+
+    // Fast 8-point Walsh-Hadamard orthogonal butterfly (H8 / sqrt(8))
+    const a0 = x[0] + x[1], a1 = x[0] - x[1];
+    const a2 = x[2] + x[3], a3 = x[2] - x[3];
+    const a4 = x[4] + x[5], a5 = x[4] - x[5];
+    const a6 = x[6] + x[7], a7 = x[6] - x[7];
+
+    const b0 = a0 + a2, b1 = a1 + a3, b2 = a0 - a2, b3 = a1 - a3;
+    const b4 = a4 + a6, b5 = a5 + a7, b6 = a4 - a6, b7 = a5 - a7;
+
+    h[0] = (b0 + b4) * norm;
+    h[1] = (b1 + b5) * norm;
+    h[2] = (b2 + b6) * norm;
+    h[3] = (b3 + b7) * norm;
+    h[4] = (b0 - b4) * norm;
+    h[5] = (b1 - b5) * norm;
+    h[6] = (b2 - b6) * norm;
+    h[7] = (b3 - b7) * norm;
+
+    let sL = 0;
+    let sR = 0;
+    for (let k = 0; k < 8; k++) {
+      const inj = exciteEnv > 0 ? nextRand() * exciteEnv : 0;
+      const val = h[k] + inj;
+      lines[k][ptrs[k]] = val;
+      ptrs[k] = ptrs[k] + 1 >= delays[k] ? 0 : ptrs[k] + 1;
+      sL += val * wL[k];
+      sR += val * wR[k];
+    }
+
+    // 110Hz clean highpass + smooth fade-in / fade-out envelope
+    const hpL = hpAlpha * (hpPrevOutL + sL - hpPrevInL);
+    hpPrevInL = sL;
+    hpPrevOutL = hpL;
+    const hpR = hpAlpha * (hpPrevOutR + sR - hpPrevInR);
+    hpPrevInR = sR;
+    hpPrevOutR = hpR;
+
+    const fadeIn = Math.min(1, rel / fadeInSamples);
+    const rem = length - 1 - i;
+    const fadeOut = rem < fadeOutSamples ? rem / fadeOutSamples : 1;
+    const env = fadeIn * fadeOut;
+
+    outL[i] = hpL * env;
+    outR[i] = hpR * env;
+  }
+
+  return [outL, outR];
+}
+
+/**
+ * Pure deterministic Virtual 7.1.4 Dome BRIR sample synthesizer (`aurune_dome_atmos` / `aurune_aurora_orbit`):
  * - Strictly ZERO samples for t < 14ms (zero metallic comb filtering!)
- * - 14–58ms decorrelated early reflections diffused via 3-stage Schroeder all-pass filters
- * - Desktop: 0.68s velvet high-frequency-damped scoring-stage tail; Android compact: 0.26s low-CPU tail
+ * - 14–58ms decorrelated dome early reflections diffused via 3-stage Schroeder all-pass filters
+ * - True 8-Channel Orthogonal Hadamard FDN velvet scoring-stage tail (Desktop: 0.72s; Android compact: 0.28s)
  */
 export function synthesizeVirtual714DomeBrirSamples(
   sampleRate: number,
   options?: { compact?: boolean }
 ): [Float32Array, Float32Array] {
   const rate = Math.max(22050, sampleRate);
-  const durationSec = options?.compact ? 0.26 : 0.68;
+  const durationSec = options?.compact ? 0.28 : 0.72;
   const length = Math.max(2048, Math.floor(rate * durationSec));
   const preDelaySamples = Math.floor(0.014 * rate); // Strictly 14ms silent pre-delay!
 
@@ -219,15 +400,20 @@ export function synthesizeVirtual714DomeBrirSamples(
     [57.8, 0.11],
   ];
 
-  let seed = 0x714d0ae1;
-  const nextRand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return (seed / 0xffffffff) * 2 - 1;
-  };
+  const tailStart = Math.max(preDelaySamples, Math.floor(0.016 * rate));
+  const [fdnL, fdnR] = renderHadamard8FdnTail(
+    length,
+    tailStart,
+    rate,
+    options?.compact ? 0.26 : 0.66,
+    options?.compact ? 0.14 : 0.32,
+    0x714d0ae1
+  );
 
   for (let ch = 0; ch < 2; ch++) {
     const data = ch === 0 ? left : right;
     const taps = ch === 0 ? leftTaps : rightTaps;
+    const fdn = ch === 0 ? fdnL : fdnR;
     for (const [ms, amp] of taps) {
       const idx = Math.max(preDelaySamples, Math.floor((ms / 1000) * rate));
       if (idx < length - 2) {
@@ -245,18 +431,9 @@ export function synthesizeVirtual714DomeBrirSamples(
       0.62
     );
 
-    // Velvet high-frequency-damped tail starting smoothly after 16ms
-    const tailStart = Math.max(preDelaySamples, Math.floor(0.016 * rate));
-    let lp1 = 0;
-    let lp2 = 0;
+    // Blend 8-channel orthogonal Hadamard FDN velvet tail after 16ms
     for (let i = tailStart; i < length; i++) {
-      const p = (i - tailStart) / Math.max(1, length - tailStart);
-      const fadeIn = Math.min(1, (i - tailStart) / (rate * 0.024));
-      const env = fadeIn * Math.pow(1 - p, options?.compact ? 2.4 : 2.8);
-      const damp = 0.58 + 0.34 * p;
-      lp1 = lp1 * damp + nextRand() * (1 - damp);
-      lp2 = lp2 * (0.45 + 0.35 * p) + lp1 * (0.55 - 0.35 * p);
-      data[i] += lp2 * env * 0.16;
+      data[i] += fdn[i] * 0.28;
     }
 
     // Enforce strict mathematical zero before 14ms pre-delay
@@ -268,10 +445,105 @@ export function synthesizeVirtual714DomeBrirSamples(
 
 /**
  * Synthesizes a cinema-grade Virtual 7.1.4 Dome BRIR (14ms pre-delay, 3-stage Schroeder diffused,
- * Parseval L2 normalized) for `aurune_dome_atmos`.
+ * 8-Channel Hadamard FDN tail, Parseval L2 normalized) for `aurune_dome_atmos` & `aurune_aurora_orbit`.
  */
 export function createVirtual714DomeBrir(ctx: AudioContext, options?: { compact?: boolean }): AudioBuffer {
   const [left, right] = synthesizeVirtual714DomeBrirSamples(ctx.sampleRate, options);
+  const buffer = ctx.createBuffer(2, left.length, ctx.sampleRate);
+  buffer.getChannelData(0).set(left);
+  buffer.getChannelData(1).set(right);
+  return normalizeImpulseBuffer(ctx, buffer, 0.90);
+}
+
+/**
+ * Pure deterministic Physical Concert Hall BRIR synthesizer (`aurune_stage_x` — Aurune 音乐厅堂):
+ * - Strictly ZERO samples for t < 16ms (clean direct vocal separation, zero comb coloration)
+ * - 8 binaural lateral/canopy/balcony early reflections (16–52ms) diffused by 3-stage Schroeder APF
+ * - True 8-Channel Orthogonal Hadamard FDN velvet hall decay (Desktop: 1.55s; Android compact: 0.52s)
+ *   with natural warm high-frequency air absorption and clean 110Hz sub-bass rolloff
+ */
+export function synthesizeGrandHallBrirSamples(
+  sampleRate: number,
+  options?: { compact?: boolean }
+): [Float32Array, Float32Array] {
+  const rate = Math.max(22050, sampleRate);
+  const durationSec = options?.compact ? 0.52 : 1.55;
+  const length = Math.max(4096, Math.floor(rate * durationSec));
+  const preDelaySamples = Math.floor(0.016 * rate); // Strictly 16ms concert-hall pre-delay!
+
+  const left = new Float32Array(length);
+  const right = new Float32Array(length);
+
+  // Binaural concert-hall early reflection pairs (lateral walls, overhead canopy, side galleries)
+  const leftTaps: Array<[number, number]> = [
+    [16.4, 0.36],
+    [21.8, -0.31],
+    [26.5, 0.27],
+    [32.1, -0.24],
+    [37.9, 0.21],
+    [43.4, -0.18],
+    [48.7, 0.14],
+    [54.2, -0.11],
+  ];
+  const rightTaps: Array<[number, number]> = [
+    [17.5, -0.35],
+    [20.4, 0.30],
+    [28.1, -0.26],
+    [33.8, 0.23],
+    [36.4, -0.20],
+    [45.2, 0.17],
+    [50.6, -0.13],
+    [56.1, 0.10],
+  ];
+
+  const tailStart = Math.max(preDelaySamples, Math.floor(0.020 * rate));
+  const [fdnL, fdnR] = renderHadamard8FdnTail(
+    length,
+    tailStart,
+    rate,
+    options?.compact ? 0.48 : 1.42,
+    options?.compact ? 0.24 : 0.64,
+    0x6a11f0c5
+  );
+
+  for (let ch = 0; ch < 2; ch++) {
+    const data = ch === 0 ? left : right;
+    const taps = ch === 0 ? leftTaps : rightTaps;
+    const fdn = ch === 0 ? fdnL : fdnR;
+
+    for (const [ms, amp] of taps) {
+      const idx = Math.max(preDelaySamples, Math.floor((ms / 1000) * rate));
+      if (idx < length - 2) {
+        data[idx] += amp;
+        data[idx + 1] += amp * 0.32;
+      }
+    }
+
+    const apDelaysMs = ch === 0 ? [4.1, 6.7, 10.3] : [4.7, 7.3, 11.1];
+    applySchroederAllPassDiffuser(
+      data,
+      preDelaySamples,
+      apDelaysMs.map((ms) => (ms / 1000) * rate),
+      0.64
+    );
+
+    for (let i = tailStart; i < length; i++) {
+      data[i] += fdn[i] * 0.44;
+    }
+
+    // Strict zero before 16ms pre-delay
+    data.fill(0, 0, preDelaySamples);
+  }
+
+  return [left, right];
+}
+
+/**
+ * Synthesizes a golden-hall physical BRIR (16ms pre-delay, 8-ch Hadamard FDN, Parseval L2 normalized)
+ * for `aurune_stage_x` (Aurune 音乐厅堂).
+ */
+export function createGrandHallBrir(ctx: AudioContext, options?: { compact?: boolean }): AudioBuffer {
+  const [left, right] = synthesizeGrandHallBrirSamples(ctx.sampleRate, options);
   const buffer = ctx.createBuffer(2, left.length, ctx.sampleRate);
   buffer.getChannelData(0).set(left);
   buffer.getChannelData(1).set(right);
@@ -407,6 +679,13 @@ interface NativeCppDspChain {
   msMidGain: GainNode;
   msSideGain: GainNode;
   msSideNeg: GainNode;
+  sideDryGain: GainNode;
+  sideOrbitWetGain: GainNode;
+  orbitLfo: OscillatorNode | null;
+  orbitLfoDelayL: GainNode | null;
+  orbitLfoDelayR: GainNode | null;
+  orbitLfoAmpL: GainNode | null;
+  orbitLfoAmpR: GainNode | null;
   crossfeedLtoR: GainNode;
   crossfeedRtoL: GainNode;
   haasWet: GainNode;
@@ -590,8 +869,69 @@ function buildNativeCppDspChain(ctx: AudioContext): NativeCppDspChain {
   msMidGain.connect(dryMidGain);
   dryMidGain.connect(merger, 0, 0);
   dryMidGain.connect(merger, 0, 1);
-  msSideGain.connect(merger, 0, 0);
-  msSideNeg.connect(merger, 0, 1);
+
+  // Accompaniment Side (>=110Hz): direct path + parallel 3D Binaural Orbit path (zero delay when orbitSpeedHz === 0!)
+  const sideDryGain = ctx.createGain();
+  sideDryGain.gain.value = 1.0;
+  const sideDryNeg = ctx.createGain();
+  sideDryNeg.gain.value = -1.0;
+  msSideGain.connect(sideDryGain);
+  sideDryGain.connect(sideDryNeg);
+  sideDryGain.connect(merger, 0, 0);
+  sideDryNeg.connect(merger, 0, 1);
+
+  const sideOrbitWetGain = ctx.createGain();
+  sideOrbitWetGain.gain.value = 0.0;
+  let orbitLfo: OscillatorNode | null = null;
+  let orbitLfoDelayL: GainNode | null = null;
+  let orbitLfoDelayR: GainNode | null = null;
+  let orbitLfoAmpL: GainNode | null = null;
+  let orbitLfoAmpR: GainNode | null = null;
+
+  if (typeof ctx.createOscillator === 'function' && typeof ctx.createDelay === 'function') {
+    const orbitDelayL = ctx.createDelay(0.01);
+    orbitDelayL.delayTime.value = 0.00045;
+    const orbitDelayR = ctx.createDelay(0.01);
+    orbitDelayR.delayTime.value = 0.00045;
+    const orbitGainL = ctx.createGain();
+    orbitGainL.gain.value = 1.0;
+    const orbitGainR = ctx.createGain();
+    orbitGainR.gain.value = -1.0;
+
+    msSideGain.connect(sideOrbitWetGain);
+    sideOrbitWetGain.connect(orbitDelayL);
+    sideOrbitWetGain.connect(orbitDelayR);
+    orbitDelayL.connect(orbitGainL);
+    orbitDelayR.connect(orbitGainR);
+    orbitGainL.connect(merger, 0, 0);
+    orbitGainR.connect(merger, 0, 1);
+
+    orbitLfo = ctx.createOscillator();
+    orbitLfo.type = 'sine';
+    orbitLfo.frequency.value = 0.14;
+    orbitLfoDelayL = ctx.createGain();
+    orbitLfoDelayL.gain.value = 0;
+    orbitLfoDelayR = ctx.createGain();
+    orbitLfoDelayR.gain.value = 0;
+    orbitLfoAmpL = ctx.createGain();
+    orbitLfoAmpL.gain.value = 0;
+    orbitLfoAmpR = ctx.createGain();
+    orbitLfoAmpR.gain.value = 0;
+
+    orbitLfo.connect(orbitLfoDelayL);
+    orbitLfo.connect(orbitLfoDelayR);
+    orbitLfo.connect(orbitLfoAmpL);
+    orbitLfo.connect(orbitLfoAmpR);
+    orbitLfoDelayL.connect(orbitDelayL.delayTime);
+    orbitLfoDelayR.connect(orbitDelayR.delayTime);
+    orbitLfoAmpL.connect(orbitGainL.gain);
+    orbitLfoAmpR.connect(orbitGainR.gain);
+    try {
+      orbitLfo.start();
+    } catch {
+      // ignore in mocked AudioContext
+    }
+  }
 
   // Subtle BS2B Headphone Crossfeed (0.28ms lowpassed L->R and R->L for Midnight Nearfield)
   const cfLpL = ctx.createBiquadFilter();
@@ -668,6 +1008,13 @@ function buildNativeCppDspChain(ctx: AudioContext): NativeCppDspChain {
     msMidGain,
     msSideGain,
     msSideNeg,
+    sideDryGain,
+    sideOrbitWetGain,
+    orbitLfo,
+    orbitLfoDelayL,
+    orbitLfoDelayR,
+    orbitLfoAmpL,
+    orbitLfoAmpR,
     crossfeedLtoR,
     crossfeedRtoL,
     haasWet,
@@ -694,11 +1041,27 @@ export class MasterEffectsDsp {
   private readonly bypassGain: GainNode;
   private readonly fxBusGain: GainNode;
 
-  // Core AAE-2 Worklet (Desktop/Web) vs Native C++ WebAudio DSP Chain (Android / Fallback)
+  // Core AAE-3 Worklet + Blackwell-trained AuruneStemNet-v3 Pro 4-Stem Bus (Desktop/Web) vs Native C++ Chain (Android)
   private workletNode: AudioWorkletNode | null = null;
+  private readonly stemV3Bus: AuruneStemNetV3Bus | null;
+  private stemV3Status: StemNetV3Status = {
+    ready: false,
+    active: false,
+    version: 'AuruneStemNet-v3-Pro',
+    valMeanSdrDb: 3.81,
+    workerMsPerFrame: 0,
+  };
   private readonly nativeChain: NativeCppDspChain;
   private readonly nativeChainBusGain: GainNode;
   private readonly postCoreBus: GainNode;
+  private readonly postDdcFirBus: GainNode;
+  private readonly ddcFirConvolver: ConvolverNode;
+  private readonly ddcFirDryGain: GainNode;
+  private readonly ddcFirWetGain: GainNode;
+  private readonly ddcFirBuffers: Record<OutputDeviceProfileId, AudioBuffer>;
+  private activeDdcFirDevice: OutputDeviceProfileId = 'over_ear';
+  private ddcFirWetConnected = false;
+  private ddcFirDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly msSplitter: ChannelSplitterNode;
   private readonly postSpatialBus: GainNode;
   private readonly postCustomBus: GainNode;
@@ -720,13 +1083,14 @@ export class MasterEffectsDsp {
   private readonly postTimeBuf = new Float32Array(256);
   private nativeTelemetryTimer: ReturnType<typeof setInterval> | null = null;
 
-  // Built-in Spatial BRIR Convolver (switches seamlessly between 7.1.4 Dome BRIR & 5.1 OOH Stage IR)
+  // Built-in Spatial BRIR Convolver (switches seamlessly between 7.1.4 Dome BRIR, Physical Grand Hall BRIR & 5.1 OOH Stage IR)
   private readonly spatialConvolver: ConvolverNode;
   private readonly spatialDryGain: GainNode;
   private readonly spatialWetGain: GainNode;
   private readonly dome714Ir: AudioBuffer;
   private readonly stage51Ir: AudioBuffer;
-  private activeSpatialIrKind: 'dome' | 'stage' = 'dome';
+  private readonly grandHallIr: AudioBuffer;
+  private activeSpatialIrKind: 'dome' | 'stage' | 'hall' = 'dome';
 
   // Custom User .wav / .irs Convolver
   private readonly customConvolver: ConvolverNode;
@@ -764,6 +1128,23 @@ export class MasterEffectsDsp {
     this.input.connect(this.bypassGain);
     this.bypassGain.connect(this.output);
 
+    // Dedicated Blackwell 96GB AuruneStemNet-v3 Pro 4-stem real-time spatial bus (Desktop/Web only; zero-CPU when idle)
+    this.stemV3Bus = this.isAndroid
+      ? null
+      : new AuruneStemNetV3Bus(ctx, (st) => {
+          const prevActive = this.stemV3Status.active;
+          this.stemV3Status = st;
+          this.latestTelemetry = {
+            ...this.latestTelemetry,
+            neural4StemActive: st.active && !this.lastComputedParams.isBypassed,
+            neural4StemWorkerMs: st.workerMsPerFrame,
+          };
+          if (prevActive !== st.active) {
+            this.postParamsToWorklet(this.lastComputedParams);
+            this.emitTelemetry(this.latestTelemetry);
+          }
+        });
+
     // Native C++ WebAudio DSP chain (primary engine on Android; seamless fallback on Desktop/Web until Worklet loads).
     // Starts DISCONNECTED from input & output -> 0% audio-thread CPU while MasterFX is off!
     this.nativeChain = buildNativeCppDspChain(ctx);
@@ -771,6 +1152,27 @@ export class MasterEffectsDsp {
     this.nativeChainBusGain.gain.value = 1;
     this.postCoreBus = ctx.createGain();
     this.nativeChain.output.connect(this.nativeChainBusGain);
+
+    // AuruneDDC-v3 512-Tap Stereo Minimum-Phase FIR Acoustic Linearizer (0% idle CPU when bypassed)
+    this.ddcFirBuffers = {
+      in_ear: buildDdcV3FirBuffer(ctx, 'in_ear'),
+      over_ear: buildDdcV3FirBuffer(ctx, 'over_ear'),
+      laptop_speaker: buildDdcV3FirBuffer(ctx, 'laptop_speaker'),
+      phone_speaker: buildDdcV3FirBuffer(ctx, 'phone_speaker'),
+      desktop_monitors: buildDdcV3FirBuffer(ctx, 'desktop_monitors'),
+      car_audio: buildDdcV3FirBuffer(ctx, 'car_audio'),
+    };
+    this.postDdcFirBus = ctx.createGain();
+    this.ddcFirDryGain = ctx.createGain();
+    this.ddcFirDryGain.gain.value = 1;
+    this.ddcFirWetGain = ctx.createGain();
+    this.ddcFirWetGain.gain.value = 0;
+    this.ddcFirConvolver = ctx.createConvolver();
+    this.ddcFirConvolver.normalize = false;
+    this.ddcFirConvolver.buffer = this.ddcFirBuffers.over_ear;
+    this.ddcFirConvolver.connect(this.ddcFirWetGain);
+    this.postCoreBus.connect(this.ddcFirDryGain);
+    this.ddcFirDryGain.connect(this.postDdcFirBus);
 
     // Lightweight Analysers for on-demand Native C++ telemetry (no per-frame work unless subscribed)
     this.preAnalyser = ctx.createAnalyser();
@@ -787,6 +1189,7 @@ export class MasterEffectsDsp {
     // - Side (accompaniment): 1.55x through 140Hz HPF -> lush, enveloping 3D soundstage with tight sub-bass!
     this.dome714Ir = createVirtual714DomeBrir(ctx, { compact: this.isAndroid });
     this.stage51Ir = createOutOfHead51StageIr(ctx, { compact: this.isAndroid });
+    this.grandHallIr = createGrandHallBrir(ctx, { compact: this.isAndroid });
 
     this.postSpatialBus = ctx.createGain();
     this.spatialDryGain = ctx.createGain();
@@ -853,7 +1256,7 @@ export class MasterEffectsDsp {
     this.spatialWetGain = ctx.createGain();
     this.spatialWetGain.gain.value = 0;
 
-    this.postCoreBus.connect(this.spatialDryGain);
+    this.postDdcFirBus.connect(this.spatialDryGain);
     this.spatialDryGain.connect(this.postSpatialBus);
     msMerger.connect(this.spatialConvolver);
     this.spatialConvolver.connect(this.spatialWetGain);
@@ -905,6 +1308,8 @@ export class MasterEffectsDsp {
           this.latestTelemetry = {
             ...msg.snapshot,
             sampleRate: msg.snapshot.sampleRate || this.ctx.sampleRate || 48000,
+            neural4StemActive: this.stemV3Status.active && !this.lastComputedParams.isBypassed,
+            neural4StemWorkerMs: this.stemV3Status.workerMsPerFrame,
           };
           this.emitTelemetry(this.latestTelemetry);
         }
@@ -913,6 +1318,10 @@ export class MasterEffectsDsp {
         // Fail-safe recovery: if AudioWorklet ever errors (e.g. device sample-rate switch),
         // immediately restore the 100% Native C++ WebAudio chain so playback NEVER goes silent!
         try {
+          if (this.stemV3Bus) {
+            this.input.disconnect(this.stemV3Bus.input);
+            this.stemV3Bus.output.disconnect(node);
+          }
           this.input.disconnect(node);
         } catch {
           // ignore
@@ -940,6 +1349,38 @@ export class MasterEffectsDsp {
     }
   }
 
+  private setDdcFirWetConnected(wantConnected: boolean): void {
+    if (this.ddcFirDisconnectTimer) {
+      clearTimeout(this.ddcFirDisconnectTimer);
+      this.ddcFirDisconnectTimer = null;
+    }
+    if (wantConnected) {
+      if (!this.ddcFirWetConnected) {
+        this.postCoreBus.connect(this.ddcFirConvolver);
+        this.ddcFirWetGain.connect(this.postDdcFirBus);
+        this.ddcFirWetConnected = true;
+      }
+      return;
+    }
+    if (this.ddcFirWetConnected) {
+      this.ddcFirDisconnectTimer = setTimeout(() => {
+        this.ddcFirDisconnectTimer = null;
+        if (!this.lastComputedParams.isBypassed && this.lastComputedParams.ddcFirActive) return;
+        try {
+          this.postCoreBus.disconnect(this.ddcFirConvolver);
+        } catch {
+          // ignore
+        }
+        try {
+          this.ddcFirWetGain.disconnect(this.postDdcFirBus);
+        } catch {
+          // ignore
+        }
+        this.ddcFirWetConnected = false;
+      }, 180);
+    }
+  }
+
   private setSpatialWetConnected(wantConnected: boolean): void {
     if (this.spatialDisconnectTimer) {
       clearTimeout(this.spatialDisconnectTimer);
@@ -947,7 +1388,7 @@ export class MasterEffectsDsp {
     }
     if (wantConnected) {
       if (!this.spatialWetConnected) {
-        this.postCoreBus.connect(this.msSplitter);
+        this.postDdcFirBus.connect(this.msSplitter);
         this.spatialWetGain.connect(this.postSpatialBus);
         this.spatialWetConnected = true;
       }
@@ -958,7 +1399,7 @@ export class MasterEffectsDsp {
         this.spatialDisconnectTimer = null;
         if (!this.lastComputedParams.isBypassed && this.lastComputedParams.cinemaReverbWet > 0.001) return;
         try {
-          this.postCoreBus.disconnect(this.msSplitter);
+          this.postDdcFirBus.disconnect(this.msSplitter);
         } catch {
           // ignore
         }
@@ -1006,6 +1447,18 @@ export class MasterEffectsDsp {
 
   private disconnectActiveFxCore(): void {
     if (this.fxSourceKind === 'worklet' && this.workletNode) {
+      if (this.stemV3Bus) {
+        try {
+          this.input.disconnect(this.stemV3Bus.input);
+        } catch {
+          // ignore
+        }
+        try {
+          this.stemV3Bus.output.disconnect(this.workletNode);
+        } catch {
+          // ignore
+        }
+      }
       try {
         this.input.disconnect(this.workletNode);
       } catch {
@@ -1038,6 +1491,7 @@ export class MasterEffectsDsp {
     }
 
     if (p.isBypassed) {
+      this.setDdcFirWetConnected(false);
       this.setSpatialWetConnected(false);
       this.setCustomWetConnected(false);
       if (this.fxOutputConnected || this.fxSourceKind !== 'none') {
@@ -1058,12 +1512,17 @@ export class MasterEffectsDsp {
       return;
     }
 
-    // Active FX: connect EXCLUSIVELY workletNode OR nativeChain (never both running simultaneously!)
+    // Active FX: connect EXCLUSIVELY workletNode (+ AuruneStemNet-v3 Pro bus) OR nativeChain
     const desiredSource: 'worklet' | 'native' = this.workletNode ? 'worklet' : 'native';
     if (this.fxSourceKind !== desiredSource) {
       this.disconnectActiveFxCore();
       if (desiredSource === 'worklet' && this.workletNode) {
-        this.input.connect(this.workletNode);
+        if (this.stemV3Bus) {
+          this.input.connect(this.stemV3Bus.input);
+          this.stemV3Bus.output.connect(this.workletNode);
+        } else {
+          this.input.connect(this.workletNode);
+        }
         this.workletNode.connect(this.postCoreBus);
         this.nativeChainBusGain.gain.setTargetAtTime(0, this.ctx.currentTime, 0.01);
         this.fxSourceKind = 'worklet';
@@ -1080,7 +1539,8 @@ export class MasterEffectsDsp {
       this.fxOutputConnected = true;
     }
 
-    // Only connect spatial & custom FFT convolvers when their wet send is actually > 0
+    // Only connect DDC 512-tap FIR, spatial & custom FFT convolvers when their wet send is actually > 0
+    this.setDdcFirWetConnected(Boolean(p.ddcFirActive && p.ddcFirWet > 0.005));
     this.setSpatialWetConnected(p.cinemaReverbWet > 0.001);
     this.setCustomWetConnected(p.customConvolverWet > 0.001);
   }
@@ -1268,11 +1728,27 @@ export class MasterEffectsDsp {
     }
   }
 
+  private selectDdcFirDevice(deviceId: OutputDeviceProfileId): void {
+    if (deviceId !== this.activeDdcFirDevice) {
+      this.activeDdcFirDevice = deviceId;
+      const nextBuf = this.ddcFirBuffers[deviceId] ?? this.ddcFirBuffers.over_ear;
+      if (nextBuf) {
+        this.ddcFirConvolver.buffer = nextBuf;
+      }
+    }
+  }
+
   private selectSpatialIr(mode: SpatialEngineMode): void {
-    const desired: 'dome' | 'stage' = mode === 'dome_714_brir' ? 'dome' : 'stage';
+    const desired: 'dome' | 'stage' | 'hall' =
+      mode === 'grand_hall_ir'
+        ? 'hall'
+        : mode === 'dome_714_brir' || mode === 'aurora_3d_orbit'
+          ? 'dome'
+          : 'stage';
     if (desired !== this.activeSpatialIrKind) {
       this.activeSpatialIrKind = desired;
-      this.spatialConvolver.buffer = desired === 'dome' ? this.dome714Ir : this.stage51Ir;
+      this.spatialConvolver.buffer =
+        desired === 'hall' ? this.grandHallIr : desired === 'dome' ? this.dome714Ir : this.stage51Ir;
     }
   }
 
@@ -1296,32 +1772,75 @@ export class MasterEffectsDsp {
       }
     }
 
-    // 2. 5-Band Mastering Voicing EQ (ISO 226 is already folded into lowShelfDb & airShelfDb!)
+    // 2. 5-Band Mastering Voicing EQ + AAE-3 Micro-Detail Lift, Vocal Pocket & DDC-v3 Physics
+    const ddcPh = p.ddcPhysics;
+    const upwardLift = Math.max(0, Math.min(1, p.upwardDetailLift ?? 0));
+    const vocalPocket = Math.max(0, Math.min(1, p.vocalPocketDucking ?? 0));
+    const stemSpatial = Math.max(0, Math.min(1, p.stemSpatialSeparation ?? 0));
+    const orbitHz = Math.max(0, Math.min(0.6, p.orbitSpeedHz ?? 0));
+
     const lowDb = p.lowShelfDb + p.bassPunch * 1.1;
-    const presDb = p.presenceDb + p.vocalFocus * 1.45;
-    const airDb = p.airShelfDb;
-    const fatDb = p.fatigueCutDb - p.deEsserAmount * 1.15;
+    const mudDb = p.mudCutDb - vocalPocket * 0.85 - (ddcPh?.mudDeBoom ?? 0) * 1.35;
+    const presDb = p.presenceDb + p.vocalFocus * 1.45 + vocalPocket * 1.15 + (ddcPh?.vocalUnmasking ?? 0) * 1.25;
+    const airDb = p.airShelfDb + upwardLift * 1.25;
+    const fatDb = p.fatigueCutDb - p.deEsserAmount * 1.15 - (ddcPh?.earCanalDeEss ?? 0) * 1.35;
 
     c.lowShelf.gain.setTargetAtTime(Math.max(-10, Math.min(11, lowDb)), now, tau);
-    c.mudCut.gain.setTargetAtTime(Math.max(-7, Math.min(2, p.mudCutDb)), now, tau);
-    c.presence.gain.setTargetAtTime(Math.max(-6, Math.min(8, presDb)), now, tau);
+    c.mudCut.gain.setTargetAtTime(Math.max(-7.5, Math.min(2, mudDb)), now, tau);
+    c.presence.gain.setTargetAtTime(Math.max(-6, Math.min(8.5, presDb)), now, tau);
     c.fatigueCut.gain.setTargetAtTime(Math.max(-8, Math.min(0, fatDb)), now, tau);
-    c.airShelf.gain.setTargetAtTime(Math.max(-7, Math.min(9, airDb)), now, tau);
+    c.airShelf.gain.setTargetAtTime(Math.max(-7, Math.min(9.5, airDb)), now, tau);
 
-    // 3. Parallel Harmonics (Sub-Bass, Class-A Tube, Air/Clari-Fi)
-    c.subExciterWet.gain.setTargetAtTime(Math.min(0.62, p.bassExciterWet * 0.68), now, tau);
+    // 3. Parallel Harmonics (Sub-Bass + DDC Virtual Bass, Class-A Tube, Air/Clari-Fi + Upward Micro-Detail Sheen)
+    c.subExciterWet.gain.setTargetAtTime(
+      Math.min(0.68, (p.bassExciterWet + (ddcPh?.virtualBassHarmonic ?? 0) * 0.75) * 0.68),
+      now,
+      tau
+    );
     c.tubeWet.gain.setTargetAtTime(Math.min(0.45, p.tubeWet * 0.42), now, tau);
-    c.airExciterWet.gain.setTargetAtTime(Math.min(0.42, (p.airExciterWet + p.clariFiAmount * 0.25) * 0.45), now, tau);
+    c.airExciterWet.gain.setTargetAtTime(
+      Math.min(0.48, (p.airExciterWet + p.clariFiAmount * 0.25 + upwardLift * 0.18) * 0.48),
+      now,
+      tau
+    );
 
-    // 4. Mid/Side Widening + BS2B Crossfeed + Haas Surround
-    const sideGain = Math.max(0.2, Math.min(2.35, p.msSideGain));
-    const midAnchor = 1.0 + Math.max(0, sideGain - 1.0) * 0.08 + p.vocalFocus * 0.08;
-    const cf = Math.max(0, Math.min(0.28, p.crossfeedCrossGain));
+    // 4. Mid/Side Widening + BS2B/Pinna Crossfeed + Haas Surround + Accompaniment-Only 3D Binaural Orbit
+    const sideGain = Math.max(
+      0.2,
+      Math.min(
+        2.35,
+        p.msSideGain * (1 + stemSpatial * 0.12 - vocalPocket * 0.08 + (ddcPh?.nearfieldWidth ?? 0) * 0.5)
+      )
+    );
+    const midAnchor = 1.0 + Math.max(0, sideGain - 1.0) * 0.08 + p.vocalFocus * 0.08 + vocalPocket * 0.10;
+    const cf = Math.max(0, Math.min(0.32, p.crossfeedCrossGain + (ddcPh?.pinnaCrossfeed ?? 0) * 0.48));
     c.msMidGain.gain.setTargetAtTime(midAnchor * (1.0 - cf * 0.25), now, tau);
     c.msSideGain.gain.setTargetAtTime(sideGain * (1.0 - cf * 0.45), now, tau);
     c.crossfeedLtoR.gain.setTargetAtTime(cf, now, tau);
     c.crossfeedRtoL.gain.setTargetAtTime(cf, now, tau);
-    c.haasWet.gain.setTargetAtTime(Math.min(0.22, p.diffSurround * 0.24), now, tau);
+    c.haasWet.gain.setTargetAtTime(Math.min(0.26, (p.diffSurround + stemSpatial * 0.14) * 0.25), now, tau);
+
+    // Accompaniment-Only 3D Binaural Orbit (Vocals & <110Hz Sub stay 100% locked front-center!)
+    const orbitActive = orbitHz > 0.005 && c.orbitLfo !== null;
+    if (orbitActive && c.orbitLfo && c.orbitLfoDelayL && c.orbitLfoDelayR && c.orbitLfoAmpL && c.orbitLfoAmpR) {
+      const orbitDepth = Math.max(0.25, Math.min(1.0, stemSpatial > 0.05 ? stemSpatial : 0.72));
+      c.sideDryGain.gain.setTargetAtTime(0.28, now, tau);
+      c.sideOrbitWetGain.gain.setTargetAtTime(0.84, now, tau);
+      c.orbitLfo.frequency.setTargetAtTime(orbitHz, now, tau);
+      c.orbitLfoDelayL.gain.setTargetAtTime(0.00032 * orbitDepth, now, tau);
+      c.orbitLfoDelayR.gain.setTargetAtTime(-0.00032 * orbitDepth, now, tau);
+      c.orbitLfoAmpL.gain.setTargetAtTime(0.36 * orbitDepth, now, tau);
+      c.orbitLfoAmpR.gain.setTargetAtTime(0.36 * orbitDepth, now, tau);
+    } else {
+      c.sideDryGain.gain.setTargetAtTime(1.0, now, tau);
+      c.sideOrbitWetGain.gain.setTargetAtTime(0.0, now, tau);
+      if (c.orbitLfoDelayL && c.orbitLfoDelayR && c.orbitLfoAmpL && c.orbitLfoAmpR) {
+        c.orbitLfoDelayL.gain.setTargetAtTime(0, now, tau);
+        c.orbitLfoDelayR.gain.setTargetAtTime(0, now, tau);
+        c.orbitLfoAmpL.gain.setTargetAtTime(0, now, tau);
+        c.orbitLfoAmpR.gain.setTargetAtTime(0, now, tau);
+      }
+    }
 
     // 5. Auto-balanced makeup gain + gentle mastering compression (prevents loudness jumps!)
     const eqEnergyOffsetDb = -(
@@ -1331,15 +1850,42 @@ export class MasterEffectsDsp {
       p.bassExciterWet * 1.1 +
       p.tubeWet * 0.7
     );
-    const targetMakeupDb = Math.max(-5.5, Math.min(3.5, eqEnergyOffsetDb + (p.strictLoudnessLock ? 0 : p.vividHeadroomDb * 0.65)));
+    const targetMakeupDb = Math.max(
+      -5.5,
+      Math.min(3.5, eqEnergyOffsetDb + (p.strictLoudnessLock ? 0 : p.vividHeadroomDb * 0.65))
+    );
     c.makeupGain.gain.setTargetAtTime(dbToLin(targetMakeupDb), now, tau);
 
-    // Tight punchy compression scaled by transientAttack / bassPunch
-    const punch = Math.max(0, p.transientAttack) + p.bassPunch * 0.5;
-    c.compressor.threshold.setTargetAtTime(Math.max(-12, -5.5 - punch * 2.5), now, tau);
+    // Tight punchy compression scaled by transientAttack / bassPunch / upwardDetailLift
+    const punch = Math.max(0, p.transientAttack) + p.bassPunch * 0.5 + upwardLift * 0.35;
+    c.compressor.threshold.setTargetAtTime(Math.max(-13, -5.5 - punch * 2.5), now, tau);
     c.compressor.ratio.setTargetAtTime(Math.min(6, 2.5 + punch * 1.8), now, tau);
     c.compressor.attack.setTargetAtTime(p.transientAttack > 0.2 ? 0.012 : 0.004, now, tau);
     c.compressor.release.setTargetAtTime(0.075, now, tau);
+  }
+
+  private postParamsToWorklet(p: ComputedMasterFxDspParams): boolean {
+    if (!this.workletNode) return false;
+    // When AuruneStemNet-v3 Pro is live, hand off 3D orbit cleanly to true separated stems (no double orbit!)
+    // and keep AAE-3 worklet vocal pocket as gentle finishing polish instead of double-ducking.
+    const neuralLive = Boolean(this.stemV3Bus?.isNeuralActive());
+    const workletParams: ComputedMasterFxDspParams = neuralLive
+      ? {
+          ...p,
+          orbitSpeedHz: 0,
+          vocalPocketDucking: Number((p.vocalPocketDucking * 0.35).toFixed(3)),
+        }
+      : p;
+    try {
+      this.workletNode.port.postMessage({
+        type: 'params',
+        params: workletParams,
+        abBypassActive: Boolean(this.settings.abBypass),
+      });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   private applyAudioParams(): void {
@@ -1352,15 +1898,15 @@ export class MasterEffectsDsp {
     });
     this.lastComputedParams = p;
 
-    // Push full 6-stage AAE-2 parameters into AudioWorklet thread (Desktop/Web)
+    // Sync Blackwell-trained AuruneStemNet-v3 Pro 4-stem bus (Desktop/Web; 0% CPU when bypassed or neutral)
+    if (this.stemV3Bus) {
+      const recipe = p.isBypassed ? NEUTRAL_STEM_SPATIAL_RECIPE : buildStemSpatialRecipeFromMasterFx(p);
+      this.stemV3Bus.applyRecipe(recipe);
+    }
+
+    // Push full AAE-3 parameters into AudioWorklet thread (Desktop/Web)
     if (this.workletNode) {
-      try {
-        this.workletNode.port.postMessage({
-          type: 'params',
-          params: p,
-          abBypassActive: Boolean(this.settings.abBypass),
-        });
-      } catch {
+      if (!this.postParamsToWorklet(p)) {
         // Worklet port closed -> fail back to Native C++ chain immediately
         this.workletNode = null;
         if (this.fxSourceKind === 'worklet') {
@@ -1380,6 +1926,8 @@ export class MasterEffectsDsp {
     if (p.isBypassed) {
       this.bypassGain.gain.setTargetAtTime(1, now, tau);
       this.fxBusGain.gain.setTargetAtTime(0, now, tau);
+      this.ddcFirWetGain.gain.setTargetAtTime(0, now, tau);
+      this.ddcFirDryGain.gain.setTargetAtTime(1, now, tau);
       this.spatialWetGain.gain.setTargetAtTime(0, now, tau);
       this.spatialDryGain.gain.setTargetAtTime(1, now, tau);
       this.customWetGain.gain.setTargetAtTime(0, now, tau);
@@ -1387,10 +1935,14 @@ export class MasterEffectsDsp {
       return;
     }
 
+    this.selectDdcFirDevice(p.outputDevice);
     this.selectSpatialIr(p.spatialMode);
 
     this.bypassGain.gain.setTargetAtTime(0, now, tau);
     this.fxBusGain.gain.setTargetAtTime(1, now, tau);
+
+    this.ddcFirDryGain.gain.setTargetAtTime(p.ddcFirDry, now, tau);
+    this.ddcFirWetGain.gain.setTargetAtTime(p.ddcFirWet, now, tau);
 
     this.spatialDryGain.gain.setTargetAtTime(p.cinemaReverbDry, now, tau);
     this.spatialWetGain.gain.setTargetAtTime(p.cinemaReverbWet, now, tau);
@@ -1405,6 +1957,10 @@ export class MasterEffectsDsp {
       clearTimeout(this.fxDisconnectTimer);
       this.fxDisconnectTimer = null;
     }
+    if (this.ddcFirDisconnectTimer) {
+      clearTimeout(this.ddcFirDisconnectTimer);
+      this.ddcFirDisconnectTimer = null;
+    }
     if (this.spatialDisconnectTimer) {
       clearTimeout(this.spatialDisconnectTimer);
       this.spatialDisconnectTimer = null;
@@ -1414,6 +1970,17 @@ export class MasterEffectsDsp {
       this.customDisconnectTimer = null;
     }
     this.telemetryListeners.clear();
+    try {
+      this.nativeChain.orbitLfo?.stop();
+      this.nativeChain.orbitLfo?.disconnect();
+    } catch {
+      // ignore
+    }
+    try {
+      this.stemV3Bus?.dispose();
+    } catch {
+      // ignore
+    }
     try {
       this.workletNode?.disconnect();
       this.input.disconnect();

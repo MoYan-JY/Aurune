@@ -77,6 +77,10 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
       "iso226Loudness": 0.4,
       "autoMakeupEnabled": true,
       "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.45,
+      "vocalPocketDucking": 0.34,
+      "stemSpatialSeparation": 0.9,
+      "orbitSpeedHz": 0.0,
       "multiband": [
         {
           "thresholdDb": -15,
@@ -153,6 +157,10 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
       "iso226Loudness": 0.58,
       "autoMakeupEnabled": true,
       "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.32,
+      "vocalPocketDucking": 0.16,
+      "stemSpatialSeparation": 0.18,
+      "orbitSpeedHz": 0.0,
       "multiband": [
         {
           "thresholdDb": -16,
@@ -200,7 +208,7 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
     "trainedAt": "2026-12-06T11:00:44.815641Z",
     "trainerDevice": "NVIDIA GeForce RTX 4070 Laptop GPU",
     "epochs": 55,
-    "spatialMode": "stage_51_ooh",
+    "spatialMode": "grand_hall_ir",
     "voicing": {
       "lowShelfDb": 4.21,
       "mudCutDb": -2.94,
@@ -211,24 +219,28 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
     "coreParams": {
       "bassBoost": 0.57,
       "clarity": 0.795,
-      "stereoWidth": 0.97,
-      "tubeWarmth": 0.184,
+      "stereoWidth": 0.92,
+      "tubeWarmth": 0.22,
       "crossfeed": 0.023,
-      "surroundReverb": 0.417
+      "surroundReverb": 0.62
     },
     "advanced": {
       "clariFiAmount": 0.59,
-      "transientAttack": 0.98,
-      "transientSustain": -0.08,
+      "transientAttack": 0.88,
+      "transientSustain": -0.05,
       "bassPunch": 0.712,
-      "deEsserAmount": 0.1,
-      "vocalFocus": 0.496,
-      "mudControl": 0.085,
-      "spatialHeight": 0.58,
-      "diffSurround": 0.8,
+      "deEsserAmount": 0.14,
+      "vocalFocus": 0.56,
+      "mudControl": 0.22,
+      "spatialHeight": 0.74,
+      "diffSurround": 0.64,
       "iso226Loudness": 0.36,
       "autoMakeupEnabled": true,
       "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.48,
+      "vocalPocketDucking": 0.32,
+      "stemSpatialSeparation": 0.78,
+      "orbitSpeedHz": 0.0,
       "multiband": [
         {
           "thresholdDb": -14,
@@ -305,6 +317,10 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
       "iso226Loudness": 0.42,
       "autoMakeupEnabled": true,
       "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.84,
+      "vocalPocketDucking": 0.28,
+      "stemSpatialSeparation": 0.38,
+      "orbitSpeedHz": 0.0,
       "multiband": [
         {
           "thresholdDb": -13,
@@ -381,6 +397,10 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
       "iso226Loudness": 0.92,
       "autoMakeupEnabled": true,
       "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.22,
+      "vocalPocketDucking": 0.2,
+      "stemSpatialSeparation": 0.1,
+      "orbitSpeedHz": 0.0,
       "multiband": [
         {
           "thresholdDb": -18,
@@ -457,6 +477,10 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
       "iso226Loudness": 0.72,
       "autoMakeupEnabled": true,
       "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.66,
+      "vocalPocketDucking": 0.44,
+      "stemSpatialSeparation": 0.26,
+      "orbitSpeedHz": 0.0,
       "multiband": [
         {
           "thresholdDb": -12,
@@ -497,6 +521,118 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
       "sibilanceIndexDb": 1.735,
       "mudIndexDb": -2.662,
       "transientRetention": 1.0051
+    }
+  },
+  "aurune_aurora_orbit": {
+    "id": "aurune_aurora_orbit",
+    "trainedAt": "2026-12-18T00:00:00.000000Z",
+    "trainerDevice": "Aurune AAE-3 Spatial Lab",
+    "epochs": 155,
+    "spatialMode": "aurora_3d_orbit",
+    "voicing": {
+      "lowShelfDb": 3.9,
+      "mudCutDb": -2.4,
+      "presenceDb": 2.8,
+      "airShelfDb": 4.8,
+      "fatigueCutDb": -0.35
+    },
+    "coreParams": {
+      "bassBoost": 0.48,
+      "clarity": 0.78,
+      "stereoWidth": 0.92,
+      "tubeWarmth": 0.22,
+      "crossfeed": 0.0,
+      "surroundReverb": 0.44
+    },
+    "advanced": {
+      "clariFiAmount": 0.62,
+      "transientAttack": 0.36,
+      "transientSustain": 0.12,
+      "bassPunch": 0.44,
+      "deEsserAmount": 0.18,
+      "vocalFocus": 0.74,
+      "mudControl": 0.34,
+      "spatialHeight": 0.86,
+      "diffSurround": 0.62,
+      "iso226Loudness": 0.42,
+      "autoMakeupEnabled": true,
+      "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.5,
+      "vocalPocketDucking": 0.42,
+      "stemSpatialSeparation": 0.94,
+      "orbitSpeedHz": 0.14,
+      "multiband": [
+        { "thresholdDb": -15, "ratio": 2.2, "attackMs": 14, "releaseMs": 120, "gainDb": 0.65 },
+        { "thresholdDb": -18, "ratio": 2.1, "attackMs": 15, "releaseMs": 125, "gainDb": -0.55 },
+        { "thresholdDb": -16, "ratio": 1.9, "attackMs": 9, "releaseMs": 95, "gainDb": 0.85 },
+        { "thresholdDb": -19, "ratio": 2.0, "attackMs": 5, "releaseMs": 75, "gainDb": 1.65 }
+      ]
+    },
+    "metrics": {
+      "loudnessDeltaLu": 0.04,
+      "truePeakDbtp": -1.32,
+      "monoCorrelation": 0.54,
+      "subCorrelation": 1.0,
+      "sideBoostDb": 3.4,
+      "sibilanceIndexDb": 1.2,
+      "mudIndexDb": -2.8,
+      "transientRetention": 1.02
+    }
+  },
+  "aurune_velvet_vocal": {
+    "id": "aurune_velvet_vocal",
+    "trainedAt": "2026-12-18T00:00:00.000000Z",
+    "trainerDevice": "Aurune AAE-3 Spatial Lab",
+    "epochs": 155,
+    "spatialMode": "velvet_vocal_stage",
+    "voicing": {
+      "lowShelfDb": 2.6,
+      "mudCutDb": -3.1,
+      "presenceDb": 4.1,
+      "airShelfDb": 3.9,
+      "fatigueCutDb": -0.65
+    },
+    "coreParams": {
+      "bassBoost": 0.34,
+      "clarity": 0.74,
+      "stereoWidth": 0.78,
+      "tubeWarmth": 0.38,
+      "crossfeed": 0.04,
+      "surroundReverb": 0.16
+    },
+    "advanced": {
+      "clariFiAmount": 0.66,
+      "transientAttack": 0.28,
+      "transientSustain": 0.16,
+      "bassPunch": 0.28,
+      "deEsserAmount": 0.22,
+      "vocalFocus": 0.88,
+      "mudControl": 0.52,
+      "spatialHeight": 0.36,
+      "diffSurround": 0.28,
+      "iso226Loudness": 0.48,
+      "autoMakeupEnabled": true,
+      "truePeakCeilingDb": -1.0,
+      "upwardDetailLift": 0.58,
+      "vocalPocketDucking": 0.9,
+      "stemSpatialSeparation": 0.65,
+      "orbitSpeedHz": 0.0,
+      "multiband": [
+        { "thresholdDb": -16, "ratio": 2.0, "attackMs": 16, "releaseMs": 130, "gainDb": 0.35 },
+        { "thresholdDb": -18, "ratio": 2.3, "attackMs": 14, "releaseMs": 120, "gainDb": -0.95 },
+        { "thresholdDb": -15, "ratio": 2.1, "attackMs": 8, "releaseMs": 90, "gainDb": 1.65 },
+        { "thresholdDb": -19, "ratio": 2.0, "attackMs": 5, "releaseMs": 75, "gainDb": 1.35 }
+      ]
+    },
+    "metrics": {
+      "loudnessDeltaLu": 0.02,
+      "truePeakDbtp": -1.35,
+      "monoCorrelation": 0.68,
+      "subCorrelation": 1.0,
+      "sideBoostDb": 1.85,
+      "sibilanceIndexDb": 0.75,
+      "mudIndexDb": -3.4,
+      "transientRetention": 1.01
     }
   }
 };

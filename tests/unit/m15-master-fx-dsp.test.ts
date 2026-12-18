@@ -10,14 +10,16 @@ import {
 import { normalizeImpulseBuffer } from '../../apps/renderer/src/audio/MasterEffectsDsp';
 
 describe('M15 Aurune SoundCraft Master FX DSP', () => {
-  it('defines all 6 flagship acoustic presets + bypass with complete bounded parameters', () => {
+  it('defines all 8 flagship acoustic presets + bypass with complete bounded parameters', () => {
     const ids = MASTER_FX_PRESETS.map((p) => p.id);
     expect(ids).toEqual([
       'off',
-      'aurune_dome_atmos',
-      'aurune_harman_lab',
-      'aurune_stage_x',
       'aurune_viper_pro',
+      'aurune_dome_atmos',
+      'aurune_aurora_orbit',
+      'aurune_velvet_vocal',
+      'aurune_stage_x',
+      'aurune_harman_lab',
       'aurune_midnight_ref',
       'aurune_speaker_max',
     ]);

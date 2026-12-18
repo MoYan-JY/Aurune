@@ -49,6 +49,8 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
     let lastTrackId = '';
     let lastLineIdx = -999;
     let lineEnterSec = 0;
+    let smoothBeat = 0;
+    let smoothSnare = 0;
     let rafId = 0;
 
     const starRng = createSeededRng(202604);
@@ -82,6 +84,17 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
+      const rawBeat = Math.max(audio.beatImpulse, (audio.bassFlux ?? 0) * 0.72);
+      const rawSnare = Math.max(audio.snareImpulse, (audio.energyFlux ?? 0) * 0.6);
+      if (dtSec > 0) {
+        const bAlpha = rawBeat > smoothBeat ? 1 - Math.exp(-dtSec / 0.048) : 1 - Math.exp(-dtSec / 0.24);
+        const sAlpha = rawSnare > smoothSnare ? 1 - Math.exp(-dtSec / 0.052) : 1 - Math.exp(-dtSec / 0.22);
+        smoothBeat += (rawBeat - smoothBeat) * bAlpha;
+        smoothSnare += (rawSnare - smoothSnare) * sAlpha;
+      }
+      const beatPulse = smoothBeat;
+      const snarePulse = smoothSnare;
+
       // 1. Twilight Violet -> Rose Summer Night Sky
       if (!p.transparentBg) {
         const sky = ctx.createLinearGradient(0, 0, 0, h);
@@ -91,27 +104,28 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
         ctx.fillStyle = sky;
         ctx.fillRect(0, 0, w, h);
 
-        // Twinkling stars + shooting stars
+        // Smooth rhythm-breathing stars + steady shooting stars (zero time*audio phase jitter!)
         for (let i = 0; i < stars.length; i++) {
           const s = stars[i];
-          const tw = 0.35 + 0.65 * Math.sin(timeSec * 3.1 + s.phase);
-          ctx.fillStyle = `rgba(255, 248, 255, ${(tw * 0.72).toFixed(3)})`;
+          const tw = 0.38 + 0.62 * Math.sin(timeSec * 2.6 + s.phase);
+          const alpha = Math.min(1, tw * (0.66 + beatPulse * 0.26 + snarePulse * 0.14));
+          ctx.fillStyle = `rgba(255, 248, 255, ${alpha.toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(s.nx * w, s.ny * h, s.r, 0, Math.PI * 2);
+          ctx.arc(s.nx * w, s.ny * h, s.r * (0.94 + beatPulse * 0.32), 0, Math.PI * 2);
           ctx.fill();
         }
 
-        // Diagonal shooting stars
+        // Diagonal shooting stars glowing gently with beats (constant velocity -> never stutters!)
         for (let m = 0; m < 3; m++) {
           const phase = ((timeSec * 0.42 + m * 0.37) % 1);
           const mx = w * (0.18 + m * 0.32) - phase * 180;
           const my = h * (0.05 + m * 0.14) + phase * 320;
-          const alpha = Math.sin(phase * Math.PI) * 0.65;
+          const alpha = Math.min(1, Math.sin(phase * Math.PI) * (0.62 + beatPulse * 0.28));
           ctx.strokeStyle = `rgba(255, 245, 255, ${alpha.toFixed(3)})`;
-          ctx.lineWidth = 1.6;
+          ctx.lineWidth = 1.5 + beatPulse * 0.65;
           ctx.beginPath();
           ctx.moveTo(mx, my);
-          ctx.lineTo(mx + 34, my - 60);
+          ctx.lineTo(mx + 34 + beatPulse * 10, my - 60 - beatPulse * 16);
           ctx.stroke();
         }
       }
@@ -158,29 +172,33 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
       }
       ctx.restore();
 
-      // 3. Physics Gravity Weeping-Willow Fireworks (2 overlapping periodic bursts)
+      // 3. Physics Gravity Weeping-Willow Fireworks (beat-synced glow & gentle breathing bloom)
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       const sparkCount = p.qualityTier === 'eco' ? 18 : p.qualityTier === 'balanced' ? 28 : 40;
-      for (let b = 0; b < 2; b++) {
-        const cycle = 2.6;
-        const raw = timeSec + b * 1.3;
+      const beatCycleSec = Math.max(1.8, Math.min(2.8, (240 / Math.max(65, audio.bpm || 112))));
+      const burstLayers = audio.chorusEnergy > 0.62 ? 3 : 2;
+      const burstScale = (Math.min(w, h) / 760) * (1 + beatPulse * 0.14 + audio.bass * 0.08);
+      for (let b = 0; b < burstLayers; b++) {
+        const cycle = beatCycleSec;
+        const raw = timeSec + b * (cycle / burstLayers);
         const burstIdx = Math.floor(raw / cycle);
         const age = raw % cycle;
         const bRng = createSeededRng(burstIdx * 911 + b * 37);
-        const bx = w * (0.24 + bRng() * 0.52);
-        const by = h * (0.18 + bRng() * 0.32);
-        const sparks = computeWeepingWillowBurst(bx, by, age, burstIdx * 101 + b, sparkCount, Math.min(w, h) / 760);
+        const bx = w * (0.20 + bRng() * 0.60);
+        const by = h * (0.16 + bRng() * 0.34);
+        const sparks = computeWeepingWillowBurst(bx, by, age, burstIdx * 101 + b, sparkCount, burstScale);
         for (const sp of sparks) {
-          ctx.strokeStyle = `rgba(255, 220, 128, ${(sp.alpha * 0.72).toFixed(3)})`;
-          ctx.lineWidth = 1.5;
+          const spAlpha = Math.min(1, sp.alpha * (0.72 + beatPulse * 0.28 + snarePulse * 0.12));
+          ctx.strokeStyle = `rgba(255, 220, 128, ${spAlpha.toFixed(3)})`;
+          ctx.lineWidth = 1.45 + beatPulse * 0.6;
           ctx.beginPath();
           ctx.moveTo(sp.x, sp.y);
           for (const tp of sp.trail) ctx.lineTo(tp.x, tp.y);
           ctx.stroke();
-          ctx.fillStyle = `rgba(255, 248, 214, ${sp.alpha.toFixed(3)})`;
+          ctx.fillStyle = `rgba(255, 248, 214, ${Math.min(1, sp.alpha * (0.9 + beatPulse * 0.2)).toFixed(3)})`;
           ctx.beginPath();
-          ctx.arc(sp.x, sp.y, 1.8, 0, Math.PI * 2);
+          ctx.arc(sp.x, sp.y, 1.8 + beatPulse * 0.75, 0, Math.PI * 2);
           ctx.fill();
         }
       }

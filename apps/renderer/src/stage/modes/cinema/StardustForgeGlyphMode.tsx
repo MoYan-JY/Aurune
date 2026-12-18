@@ -63,6 +63,9 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
     let lastTrackId = '';
     let lastLineIdx = -999;
     let lineEnterSec = 0;
+    let groovePhase = 0;
+    let smoothBeat = 0;
+    let smoothHigh = 0;
     let lastLayoutPoses: RecordedGlyphPose[] = [];
     let rafId = 0;
 
@@ -84,6 +87,21 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
       const rect = computeSafeStageRect(w, h);
       const isDeterministicSnapshot = p.surface === 'video_export' || overrideTimeSec !== undefined;
       const chorusBoost = audio.chorusEnergy > 0.55 ? (audio.chorusEnergy - 0.55) / 0.45 : 0;
+      const rawBeat = Math.max(audio.beatImpulse, (audio.bassFlux ?? 0) * 0.72);
+      const rawHigh = Math.max(audio.snareImpulse, audio.high * 0.65);
+      if (dtSec > 0) {
+        const bAlpha = rawBeat > smoothBeat ? 1 - Math.exp(-dtSec / 0.048) : 1 - Math.exp(-dtSec / 0.24);
+        const hAlpha = rawHigh > smoothHigh ? 1 - Math.exp(-dtSec / 0.052) : 1 - Math.exp(-dtSec / 0.22);
+        smoothBeat += (rawBeat - smoothBeat) * bAlpha;
+        smoothHigh += (rawHigh - smoothHigh) * hAlpha;
+        groovePhase += dtSec * (1.0 + smoothBeat * 0.32 + audio.bass * 0.14);
+      } else if (overrideTimeSec !== undefined) {
+        smoothBeat = rawBeat;
+        smoothHigh = rawHigh;
+        groovePhase = timeSec;
+      }
+      const beatPulse = smoothBeat;
+      const highShimmer = smoothHigh;
       const dens = qualityDensityFactor(p.qualityTier) * Math.max(0.45, p.tuning.density);
 
       const activeIdx = Math.max(0, lyric.activeIdx);
@@ -161,21 +179,22 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
         ambientTintHex: '#8ecbff',
       });
 
-      // Chorus Phase-2: Slanted fast silver meteor streaks crossing deep backdrop
-      if (!p.transparentBg && chorusBoost > 0.22) {
+      // Beat-reactive & Chorus Phase-2: Slanted smooth silver meteor streaks (monotonic groovePhase -> zero jitter!)
+      const meteorEnergy = Math.max(chorusBoost, beatPulse * 0.68);
+      if (!p.transparentBg && meteorEnergy > 0.24) {
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
-        const meteors = Math.max(4, Math.round(8 * dens));
+        const meteors = Math.max(4, Math.round((5 + beatPulse * 3) * dens));
         for (let m = 0; m < meteors; m++) {
-          const prog = (timeSec * 0.72 + hashUnit(2809 + m * 11.7)) % 1;
+          const prog = (groovePhase * 0.68 + hashUnit(2809 + m * 11.7)) % 1;
           const sx = w * (0.15 + hashUnit(2809 + m * 5.3) * 0.85) - prog * w * 0.45;
           const sy = -20 + prog * h * 0.85;
-          const ma = Math.sin(prog * Math.PI) * chorusBoost * 0.55 * p.tuning.glow;
+          const ma = Math.sin(prog * Math.PI) * meteorEnergy * 0.54 * p.tuning.glow;
           ctx.strokeStyle = `rgba(220, 244, 255, ${ma.toFixed(3)})`;
-          ctx.lineWidth = 1.25;
+          ctx.lineWidth = 1.2 + beatPulse * 0.48;
           ctx.beginPath();
           ctx.moveTo(sx, sy);
-          ctx.lineTo(sx + 56, sy - 46);
+          ctx.lineTo(sx + 54 + beatPulse * 14, sy - 44 - beatPulse * 11);
           ctx.stroke();
         }
         ctx.restore();
@@ -288,17 +307,22 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
               const nx = asset.contourPoints[k * 3];
               const ny = asset.contourPoints[k * 3 + 1];
               const ew = asset.contourPoints[k * 3 + 2];
-              const ph = timeSec * 2.2 + k * 0.47 + i * 1.7;
-              const drift = (6.8 + gravityRipple) * (0.65 + 0.35 * ew);
-              const px = gx + nx * drawSize + Math.cos(ph) * drift;
-              const py = gy + ny * drawSize + Math.sin(ph * 1.15) * drift;
-              const tw = (0.45 + 0.55 * Math.sin(timeSec * 3.8 + k * 1.3)) * arrivalAlpha * p.tuning.glow;
+              const ph = groovePhase * 2.1 + k * 0.47 + i * 1.7;
+              const beatBloom = beatPulse * 4.8 * p.tuning.intensity + audio.bass * 1.6;
+              const drift = (6.4 + beatBloom + gravityRipple) * (0.65 + 0.35 * ew);
+              const px = gx + nx * drawSize * (1 + beatPulse * 0.022) + Math.cos(ph) * drift;
+              const py = gy + ny * drawSize * (1 + beatPulse * 0.022) + Math.sin(ph * 1.15) * drift;
+              const tw =
+                Math.min(1, (0.44 + 0.56 * Math.sin(timeSec * 3.2 + k * 1.3)) * (0.86 + beatPulse * 0.30 + highShimmer * 0.16)) *
+                arrivalAlpha *
+                p.tuning.glow;
               ctx.fillStyle =
                 k % 4 === 0
-                  ? hexToRgba(pal.accentHex, tw * 0.85)
-                  : `rgba(218, 240, 255, ${(tw * 0.82).toFixed(3)})`;
+                  ? hexToRgba(pal.accentHex, Math.min(1, tw * 0.88))
+                  : `rgba(218, 240, 255, ${Math.min(1, tw * 0.85).toFixed(3)})`;
+              const starRadius = (ew > 0.7 ? 1.55 : 1.15) * (1 + beatPulse * 0.32 + highShimmer * 0.15);
               ctx.beginPath();
-              ctx.arc(px, py, ew > 0.7 ? 1.55 : 1.15, 0, Math.PI * 2);
+              ctx.arc(px, py, starRadius, 0, Math.PI * 2);
               ctx.fill();
             }
             ctx.restore();
@@ -358,19 +382,20 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
             }
           }
 
-          // Stage ⑤ Sung: 4..6 subtle rising silver-gold star motes evaporating from stroke edges
+          // Stage ⑤ Sung: 5..6 subtle rising silver-gold star motes breathing smoothly with rhythm
           if (cs.isSung && !cs.isActive && asset.pointCount > 0) {
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            for (let m = 0; m < 5; m++) {
-              const phase = (timeSec * 0.48 + hashUnit(activeIdx * 29 + i * 11 + m * 7)) % 1;
+            const moteCount = beatPulse > 0.55 ? 6 : 5;
+            for (let m = 0; m < moteCount; m++) {
+              const phase = (groovePhase * 0.46 + hashUnit(activeIdx * 29 + i * 11 + m * 7)) % 1;
               const pt = Math.floor(hashUnit(i * 19 + m * 13) * asset.pointCount);
-              const mx = gx + asset.contourPoints[pt * 3] * drawSize;
-              const my = gy + asset.contourPoints[pt * 3 + 1] * drawSize - phase * 38;
-              const ma = Math.sin(phase * Math.PI) * 0.65 * p.tuning.glow;
+              const mx = gx + asset.contourPoints[pt * 3] * drawSize + Math.sin(phase * 6.2 + m) * beatPulse * 3.6;
+              const my = gy + asset.contourPoints[pt * 3 + 1] * drawSize - phase * (38 + beatPulse * 12);
+              const ma = Math.min(1, Math.sin(phase * Math.PI) * (0.65 + beatPulse * 0.24) * p.tuning.glow);
               ctx.fillStyle = m % 2 === 0 ? hexToRgba(pal.accentHex, ma) : `rgba(235, 248, 255, ${ma.toFixed(3)})`;
               ctx.beginPath();
-              ctx.arc(mx, my, 1.35, 0, Math.PI * 2);
+              ctx.arc(mx, my, 1.35 + beatPulse * 0.45, 0, Math.PI * 2);
               ctx.fill();
             }
             ctx.restore();

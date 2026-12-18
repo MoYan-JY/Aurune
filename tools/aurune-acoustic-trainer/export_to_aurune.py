@@ -100,6 +100,8 @@ export const AURUNE_TRAINED_PROFILES: Record<FlagshipMasterFxPresetId, TrainedAc
             "createdAt": prof["trainedAt"],
             "settings": {
                 "preset": pid,
+                "customSpatialMode": prof["spatialMode"],
+                "customVoicing": prof["voicing"],
                 "outputDevice": "over_ear",
                 "effectIntensity": 1.0,
                 "strictLoudnessLock": False,

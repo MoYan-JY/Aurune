@@ -32,11 +32,54 @@ export function getAudioCraftEngine(): AudioCraftEngine | null {
 }
 
 export interface RealtimeAudioMetrics {
-  bass: number; // 0..1
-  mid: number; // 0..1
-  treble: number; // 0..1
+  bass: number; // 0..1 (35-185Hz tight kick/bass)
+  mid: number; // 0..1 (220-2400Hz vocals/harmony)
+  treble: number; // 0..1 (2800-12000Hz snare/air)
   energy: number; // 0..1
   bins: Uint8Array;
+  subBass?: number; // 0..1 (28-95Hz sub kick body)
+  sampleRate?: number;
+  fftSize?: number;
+}
+
+/**
+ * Pure sample-rate & fftSize-aware band extractor so BOTH Desktop (2048 FFT, ~23Hz/bin)
+ * and Android (512 FFT, ~93.75Hz/bin) separate tight kick/sub-bass from vocals & hi-hats cleanly.
+ */
+export function computeFrequencyMappedBands(
+  bins: Uint8Array,
+  sampleRate = 48000,
+  fftSize = 2048
+): { subBass: number; bass: number; mid: number; treble: number; energy: number } {
+  const len = bins.length;
+  if (len === 0) {
+    return { subBass: 0, bass: 0, mid: 0, treble: 0, energy: 0 };
+  }
+  const safeSr = Number.isFinite(sampleRate) && sampleRate >= 8000 ? sampleRate : 48000;
+  const safeFft = Number.isFinite(fftSize) && fftSize >= 64 ? fftSize : len * 2;
+  const binHz = safeSr / safeFft;
+
+  const sampleBand = (loHz: number, hiHz: number, peakBlend = 0.35): number => {
+    const i0 = Math.max(1, Math.min(len - 1, Math.round(loHz / binHz)));
+    const i1 = Math.max(i0 + 1, Math.min(len, Math.round(hiHz / binHz) + 1));
+    let sum = 0;
+    let peak = 0;
+    for (let i = i0; i < i1; i++) {
+      const v = bins[i] / 255;
+      sum += v;
+      if (v > peak) peak = v;
+    }
+    const mean = sum / Math.max(1, i1 - i0);
+    // Blend mean with band peak so punchy narrowband kicks/snares aren't washed out by wide bins
+    return Math.min(1, mean * (1 - peakBlend) + peak * peakBlend);
+  };
+
+  const subBass = sampleBand(28, 95, 0.48);
+  const bass = sampleBand(38, 185, 0.42);
+  const mid = sampleBand(260, 2400, 0.25);
+  const treble = sampleBand(2800, 12000, 0.32);
+  const energy = Math.min(1, subBass * 0.24 + bass * 0.36 + mid * 0.26 + treble * 0.14);
+  return { subBass, bass, mid, treble, energy };
 }
 
 export interface AudioDeckCallbacks {
@@ -267,13 +310,13 @@ export class AudioCraftEngine {
     this.limiterNode = limiter;
 
     const analyser = ctx.createAnalyser();
-    // 512-point FFT on Android cuts real-time audio-thread FFT cost by 4x while keeping smooth bass/mid/high metering!
+    // 512-point FFT on Android cuts real-time audio-thread FFT cost by 4x; 0.45 smoothing preserves crisp 30-60ms kick/snare transients!
     analyser.fftSize = isAndroid ? 512 : 2048;
-    analyser.smoothingTimeConstant = 0.78;
+    analyser.smoothingTimeConstant = 0.45;
     this.analyserNode = analyser;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
-    // Chain: ReplayGain -> NativeStemMixerBus -> EQ[0..9] -> MasterEffectsDsp -> ChorusExpander -> AcousticChamber -> BinauralHRTF -> SoundscapeMixer -> MasterGain -> Limiter -> Analyser -> Destination
+    // Chain: ReplayGain -> NativeStemMixerBus -> EQ[0..9] -> MasterEffectsDsp -> ChorusExpander -> AcousticChamber -> BinauralHRTF -> SoundscapeMixer -> PlayPauseFade -> Limiter -> Analyser (pre-volume!) -> MasterGain -> Destination
     const nativeStemBus = new NativeStemMixerBus(ctx);
     this.nativeStemBus = nativeStemBus;
     const stemInitial = this.settings.stemMixer ?? DEFAULT_APP_SETTINGS.audio.stemMixer!;
@@ -311,11 +354,11 @@ export class AudioCraftEngine {
     chamberDsp.output.connect(binauralEngine.input);
     binauralEngine.output.connect(soundscape.musicInput);
     soundscape.musicOutput.connect(playPauseFadeGain);
-    playPauseFadeGain.connect(masterGain);
-    masterGain.connect(limiter);
+    playPauseFadeGain.connect(limiter);
     ritualSynth.output.connect(limiter);
     limiter.connect(analyser);
-    analyser.connect(ctx.destination);
+    analyser.connect(masterGain);
+    masterGain.connect(ctx.destination);
 
     this.androidDryBypassActive = false;
     this.syncImmersiveEngines();
@@ -1753,7 +1796,7 @@ export class AudioCraftEngine {
    * Android Zero-Overhead Direct Dry Audio Path:
    * When EQ / StemMixer / MasterFX / AcousticChamber / Binaural / Soundscape are all OFF,
    * bypass all 20+ intermediate Biquad/Convolver/Worklet/Compressor nodes on Android WebView
-   * (`replayGain -> playPauseFadeGain -> masterGain -> analyser -> destination`) so the
+   * (`replayGain -> playPauseFadeGain -> analyser (pre-volume) -> masterGain -> destination`) so the
    * WebAudio real-time thread uses <15% CPU and NEVER starves/silences during heavy stage switches!
    */
   private syncAndroidDryBypass(): void {
@@ -1792,13 +1835,13 @@ export class AudioCraftEngine {
 
     try {
       this.replayGainNode.disconnect();
-      this.masterGainNode.disconnect();
+      this.playPauseFadeGain.disconnect();
       if (wantBypass) {
         this.replayGainNode.connect(this.playPauseFadeGain);
-        this.masterGainNode.connect(this.analyserNode);
+        this.playPauseFadeGain.connect(this.analyserNode);
       } else {
         this.replayGainNode.connect(this.nativeStemBus.input);
-        this.masterGainNode.connect(this.limiterNode);
+        this.playPauseFadeGain.connect(this.limiterNode);
       }
       this.androidDryBypassActive = wantBypass;
     } catch {
@@ -1879,23 +1922,32 @@ export class AudioCraftEngine {
   }
 
   public sampleRealtimeMetrics(): RealtimeAudioMetrics {
-    if (!this.analyserNode || (typeof document !== 'undefined' && document.hidden)) {
-      return { bass: 0, mid: 0, treble: 0, energy: 0, bins: this.freqBins };
+    if (!this.analyserNode || this.settings.muted || (typeof document !== 'undefined' && document.hidden)) {
+      return {
+        bass: 0,
+        mid: 0,
+        treble: 0,
+        energy: 0,
+        subBass: 0,
+        bins: this.freqBins,
+        sampleRate: this.ctx?.sampleRate ?? 48000,
+        fftSize: this.analyserNode?.fftSize ?? this.freqBins.length * 2,
+      };
     }
     this.analyserNode.getByteFrequencyData(this.freqBins);
-    const len = this.freqBins.length;
-    let bassSum = 0;
-    let midSum = 0;
-    let trebleSum = 0;
-    for (let i = 0; i < 16 && i < len; i++) bassSum += this.freqBins[i];
-    for (let i = 16; i < 120 && i < len; i++) midSum += this.freqBins[i];
-    for (let i = 120; i < 360 && i < len; i++) trebleSum += this.freqBins[i];
-
-    const bass = bassSum / (16 * 255);
-    const mid = midSum / (104 * 255);
-    const treble = trebleSum / (240 * 255);
-    const energy = Math.min(1, bass * 0.48 + mid * 0.36 + treble * 0.16);
-    return { bass, mid, treble, energy, bins: this.freqBins };
+    const sampleRate = this.ctx?.sampleRate ?? 48000;
+    const fftSize = this.analyserNode.fftSize;
+    const bands = computeFrequencyMappedBands(this.freqBins, sampleRate, fftSize);
+    return {
+      bass: bands.bass,
+      mid: bands.mid,
+      treble: bands.treble,
+      energy: bands.energy,
+      subBass: bands.subBass,
+      bins: this.freqBins,
+      sampleRate,
+      fftSize,
+    };
   }
 
   /**
@@ -2446,6 +2498,7 @@ export class AudioCraftEngine {
     this.chorusExpander = null;
     this.ritualSynth?.dispose();
     this.ritualSynth = null;
+    this.nativeStemBus?.dispose();
     this.nativeStemBus = null;
     try {
       this.stereoSplitter?.disconnect();

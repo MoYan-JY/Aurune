@@ -11,6 +11,9 @@ uniform float uOverlayDim;
 uniform float uPixelRatio;
 uniform float uBass;
 uniform float uEnergy;
+uniform float uBeat;
+uniform float uBassDrive;
+uniform float uFlux;
 uniform float uCoverMode;
 uniform vec3 uShockOrigin;
 uniform float uShockRadius;
@@ -24,51 +27,58 @@ varying float vPointSize;
 void main() {
   vec3 pos = position;
 
-  // Coherent, music-tempo-locked spatial wave (neighboring particles glide in graceful unison — zero chaotic jitter!)
+  // Smooth, non-vertigo music-locked radial breathing & cohesive harmonic wave
   float radialLen = length(pos);
   if (uCoverMode < 0.5 && radialLen > 0.05) {
     float angle = atan(pos.y, pos.x);
-    float ripple = sin(radialLen * 0.44 - uRhythmPhase * 1.15 + angle * 2.0);
-    float sway = cos(uRhythmPhase * 0.72 - radialLen * 0.22 + aPhase * 0.14);
     vec3 dir = pos / radialLen;
-    pos += dir * ripple * (0.02 + uBass * 0.14 + uEnergy * 0.055) * uSwayAmp;
-    pos.y += sway * (0.018 + uEnergy * 0.048 + uBass * 0.04) * uSwayAmp;
+    float beatDrive = (uBeat * 0.18 + uBassDrive * 0.11) * uSwayAmp;
+    float ripple = sin(radialLen * 0.50 - uRhythmPhase * 1.12 + angle * 2.0);
+    float crestWave = sin(radialLen * 0.72 - uRhythmPhase * 1.45 + aPhase * 0.18);
+    float sway = cos(uRhythmPhase * 0.72 - radialLen * 0.22 + aPhase * 0.16);
+    // Gentle outward rhythmic breath + cohesive acoustic wave (calm Z-axis prevents motion sickness)
+    pos += dir * (beatDrive * (0.45 + 0.45 * smoothstep(0.5, 5.5, radialLen)) + ripple * (0.022 + uBeat * 0.11 + uBassDrive * 0.075 + uEnergy * 0.04) * uSwayAmp);
+    pos.y += (sway * (0.018 + uFlux * 0.07 + uBassDrive * 0.05 + uEnergy * 0.038) + crestWave * uBeat * 0.05) * uSwayAmp;
+    pos.z += crestWave * (uBeat * 0.055 + uBassDrive * 0.035) * uSwayAmp;
   }
 
   float sDist = distance(pos, uShockOrigin);
   float sWave = exp(-pow(abs(sDist - uShockRadius) * 1.05, 2.0)) * uShockStrength;
   if (sWave > 0.001 && sDist > 0.001) {
-    pos += normalize(pos - uShockOrigin) * sWave * 0.68;
+    pos += normalize(pos - uShockOrigin) * sWave * 0.52;
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float depthScale = 410.0 / max(1.6, -mvPosition.z);
-  // Serene slow optical shimmer locked gently to song rhythm (never rapid noisy strobing)
-  float twinkleSpeed = 0.36 + uEnergy * 0.20;
-  float twinkle = mix(0.86 + (0.14 + uBass * 0.06) * sin(uTime * twinkleSpeed + aPhase), 1.0, uCoverMode);
-  float baseMul = mix(1.0 + (uBass * 0.28 + uEnergy * 0.12) * uSwayAmp, 1.55 + uBass * 0.06, uCoverMode);
-  float size = aSize * (baseMul + sWave * 0.80) * twinkle;
+  // Constant-frequency optical shimmer (NEVER multiply uTime by varying audio -> zero phase-jump strobing!)
+  float twinkle = mix(0.84 + (0.12 + uBeat * 0.10 + uFlux * 0.08) * sin(uTime * 0.62 + aPhase), 1.0, uCoverMode);
+  float baseMul = mix(
+    1.0 + (uBeat * 0.28 + uBassDrive * 0.15 + uFlux * 0.11 + uBass * 0.12 + uEnergy * 0.08) * uSwayAmp,
+    1.55 + uBeat * 0.10 + uBass * 0.05,
+    uCoverMode
+  );
+  float size = aSize * (baseMul + sWave * 0.62) * twinkle;
 
   // Vivid anti-aliased stardust orbs clearly visible across all 3D stage formations
   float rawPointPx = size * depthScale * uPixelRatio;
   float minPointPx = max(3.6, 3.0 * uPixelRatio);
-  float finalPointPx = clamp(rawPointPx, minPointPx, 42.0);
+  float finalPointPx = clamp(rawPointPx, minPointPx, 44.0);
   float subpixelCoverage = clamp(rawPointPx / minPointPx, 0.68, 1.0);
   float areaFade = mix(subpixelCoverage, 1.0, uCoverMode);
 
   gl_PointSize = finalPointPx;
   gl_Position = projectionMatrix * mvPosition;
 
-  float rhythmTint = clamp(sWave * 0.76 + (uBass * 0.22 + uEnergy * 0.12) * uSwayAmp, 0.0, 0.88);
-  vColor = mix(aColor, vec3(1.0, 0.96, 0.88), mix(rhythmTint, clamp(sWave * 0.78, 0.0, 0.9), uCoverMode));
+  float rhythmTint = clamp(sWave * 0.68 + (uBeat * 0.28 + uFlux * 0.16 + uBassDrive * 0.12 + uEnergy * 0.08) * uSwayAmp, 0.0, 0.86);
+  vColor = mix(aColor, vec3(1.0, 0.96, 0.88), mix(rhythmTint, clamp(sWave * 0.72 + uBeat * 0.08, 0.0, 0.86), uCoverMode));
   float depthFade = smoothstep(68.0, 4.2, -mvPosition.z);
   float overlaySoftener = mix(1.0, 0.78, uOverlayDim);
   vAlpha = mix(
-    clamp((0.52 + 0.42 * twinkle + uBass * 0.14) * depthFade * areaFade * overlaySoftener, 0.28, 0.96),
+    clamp((0.48 + 0.34 * twinkle + uBeat * 0.18 + uBassDrive * 0.10 + uFlux * 0.08) * depthFade * areaFade * overlaySoftener, 0.28, 0.96),
     0.96,
     uCoverMode
   );
-  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBass * 0.26 + uEnergy * 0.14) * uSwayAmp, 0.0, 1.0);
+  vGlow = clamp(sWave + (1.0 - uCoverMode) * (uBeat * 0.38 + uBassDrive * 0.18 + uFlux * 0.18 + uEnergy * 0.10) * uSwayAmp, 0.0, 1.0);
   vCoverMode = uCoverMode;
   vPointSize = finalPointPx;
 }
@@ -113,6 +123,7 @@ void main() {
 export const BLACKHOLE_CORE_FRAG = `
 uniform float uTime;
 uniform float uBass;
+uniform float uBeat;
 uniform float uTransparentBg;
 uniform vec3 uAccent;
 varying vec2 vUv;
@@ -135,10 +146,11 @@ void main() {
   float wellMask = smoothstep(0.46, 0.08, r);
   float wellAlpha = wellMask * mix(0.76, 0.46, uTransparentBg);
 
-  // Incandescent double photon ring & gravitational lensing bloom
-  float innerRing = exp(-pow((r - 0.41) * 14.5, 2.0)) * (0.85 + 0.35 * plasma + uBass * 0.22) * doppler;
-  float outerLens = exp(-pow((r - 0.51) * 7.2, 2.0)) * (0.48 + 0.28 * swirl2) * doppler;
-  float corona = smoothstep(0.98, 0.38, r) * (0.24 + 0.14 * plasma);
+  // Incandescent double photon ring & gravitational lensing bloom breathing smoothly with drum rhythm
+  float ringRadius = 0.41 + uBeat * 0.015;
+  float innerRing = exp(-pow((r - ringRadius) * 14.2, 2.0)) * (0.85 + 0.35 * plasma + uBass * 0.20 + uBeat * 0.34) * doppler;
+  float outerLens = exp(-pow((r - (0.51 + uBeat * 0.02)) * 7.1, 2.0)) * (0.48 + 0.28 * swirl2 + uBeat * 0.22) * doppler;
+  float corona = smoothstep(0.98, 0.38, r) * (0.24 + 0.14 * plasma + uBeat * 0.12);
 
   // Faint golden dust wisps curving softly across the translucent dark core
   float innerVeil = wellMask * (0.06 + 0.07 * plasma) * smoothstep(0.04, 0.38, r);
@@ -161,6 +173,7 @@ void main() {
 export const BLACKHOLE_DISK_FRAG = `
 uniform float uTime;
 uniform float uBass;
+uniform float uBeat;
 uniform vec3 uAccent;
 varying vec2 vUv;
 
@@ -173,7 +186,7 @@ void main() {
   // Multi-arm logarithmic spiral plasma bands
   float spiralA = 0.5 + 0.5 * sin(ang * 2.0 - log(max(r, 0.05)) * 9.5 - uTime * 0.48);
   float spiralB = 0.5 + 0.5 * sin(ang * 4.0 - log(max(r, 0.05)) * 14.0 - uTime * 0.32 + 1.4);
-  float rings = 0.5 + 0.5 * sin(r * 34.0 - uTime * 0.4);
+  float rings = 0.5 + 0.5 * sin(r * 34.0 - uTime * 0.4 - uBeat * 0.55);
   float density = (0.45 + 0.55 * spiralA) * (0.62 + 0.38 * spiralB) * (0.72 + 0.28 * rings);
 
   // Radial envelope: luminous inner ISCO edge fading smoothly to gossamer outer wisps
@@ -190,8 +203,8 @@ void main() {
     ? mix(colMid, colInner, (heat - 0.55) / 0.45)
     : mix(colOuter, colMid, heat / 0.55);
 
-  float alpha = innerFade * outerFade * density * doppler * (0.46 + uBass * 0.16);
-  gl_FragColor = vec4(col * (0.95 + heat * 0.45), clamp(alpha, 0.0, 0.72));
+  float alpha = innerFade * outerFade * density * doppler * (0.45 + uBass * 0.14 + uBeat * 0.18);
+  gl_FragColor = vec4(col * (0.95 + heat * 0.45 + uBeat * 0.22), clamp(alpha, 0.0, 0.78));
 }
 `;
 
@@ -201,6 +214,8 @@ uniform float uTime;
 uniform float uMotion;
 uniform float uBass;
 uniform float uMid;
+uniform float uBeat;
+uniform float uFlux;
 uniform float uHalfSize;
 uniform float uVinylFade;
 uniform vec3 uShockOrigin;
@@ -217,11 +232,12 @@ void main() {
   vPlaneUv = uvPlane;
 
   float distC = length(uvPlane);
-  float beatAmp = 0.08 + uBass * 0.40 + uMid * 0.14;
-  float waveA = sin(uvPlane.x * 3.1 - uTime * 1.55 * uMotion + uvPlane.y * 0.9) * beatAmp;
-  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.56);
-  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.032 + uBass * 0.18);
-  float waveZ = waveA + waveB + radialRipple;
+  float beatAmp = 0.08 + uBass * 0.26 + uBeat * 0.20 + uMid * 0.10;
+  float waveA = sin(uvPlane.x * 3.1 - uTime * 1.35 * uMotion + uvPlane.y * 0.9) * beatAmp;
+  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.02 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.52);
+  float radialRipple = sin(distC * 5.2 - uTime * 1.95 * uMotion) * (0.028 + uBass * 0.12 + uBeat * 0.16);
+  float beatPushZ = exp(-distC * distC * 1.8) * uBeat * 0.14;
+  float waveZ = waveA + waveB + radialRipple + beatPushZ;
   vWaveZ = waveZ;
 
   vec3 localPos = vec3(position.x, position.y + 0.34, position.z + waveZ);
@@ -291,6 +307,8 @@ uniform float uTime;
 uniform float uMotion;
 uniform float uBass;
 uniform float uMid;
+uniform float uBeat;
+uniform float uFlux;
 uniform float uPixelRatio;
 uniform float uViewportHeight;
 uniform float uCellWorld;
@@ -309,17 +327,18 @@ void main() {
 
   // Smooth continuous flat-plane acoustic silk wave matching the HD silk mesh beneath
   float distC = length(uvPlane);
-  float beatAmp = 0.08 + uBass * 0.40 + uMid * 0.14;
-  float waveA = sin(uvPlane.x * 3.1 - uTime * 1.55 * uMotion + uvPlane.y * 0.9) * beatAmp;
-  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.12 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.56);
-  float radialRipple = sin(distC * 5.6 - uTime * 2.25 * uMotion) * (0.032 + uBass * 0.18);
-  float waveZ = waveA + waveB + radialRipple;
+  float beatAmp = 0.08 + uBass * 0.26 + uBeat * 0.20 + uMid * 0.10;
+  float waveA = sin(uvPlane.x * 3.1 - uTime * 1.35 * uMotion + uvPlane.y * 0.9) * beatAmp;
+  float waveB = cos(uvPlane.y * 2.6 + uTime * 1.02 * uMotion - uvPlane.x * 0.7) * (beatAmp * 0.52);
+  float radialRipple = sin(distC * 5.2 - uTime * 1.95 * uMotion) * (0.028 + uBass * 0.12 + uBeat * 0.16);
+  float beatPushZ = exp(-distC * distC * 1.8) * uBeat * 0.14;
+  float waveZ = waveA + waveB + radialRipple + beatPushZ;
 
-  // Delicate crest-lifted shimmering stardust motes drifting gracefully off the HD waving silk cover
+  // Delicate crest-lifted shimmering stardust motes floating gracefully off the HD waving silk cover
   float edgeMask = smoothstep(0.62, 1.02, max(abs(uvPlane.x), abs(uvPlane.y)));
-  float lift = (0.04 + edgeMask * 0.18 + clamp(waveZ * 0.35, 0.0, 0.24)) * (0.5 + aSeed * 0.7);
-  float driftX = sin(uTime * 0.62 * uMotion + aSeed * 6.2831) * (0.02 + edgeMask * 0.16);
-  float driftY = cos(uTime * 0.54 * uMotion + aSeed * 6.2831) * (0.02 + edgeMask * 0.16);
+  float lift = (0.04 + edgeMask * 0.20 + uBeat * 0.16 + uFlux * 0.08 + clamp(waveZ * 0.34, 0.0, 0.22)) * (0.5 + aSeed * 0.72);
+  float driftX = sin(uTime * 0.62 * uMotion + aSeed * 6.2831) * (0.02 + edgeMask * 0.15 + uBeat * 0.06);
+  float driftY = cos(uTime * 0.54 * uMotion + aSeed * 6.2831) * (0.02 + edgeMask * 0.15 + uBeat * 0.06);
   vec3 localPos = vec3(position.x + driftX, position.y + 0.34 + driftY, position.z + waveZ + lift);
 
   float swayAng = sin(uTime * 0.26 * uMotion) * 0.05;
@@ -342,16 +361,16 @@ void main() {
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.4, -mvPosition.z);
   float cellPx = (uCellWorld / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  float crestBoost = 1.0 + clamp(waveZ * 0.14, -0.04, 0.12);
+  float crestBoost = 1.0 + clamp(waveZ * 0.14, -0.04, 0.14) + uBeat * 0.22 + uFlux * 0.12;
   float sizeScale = 1.48 * crestBoost + sWave * 0.55;
-  // Thin delicate luminous sparks over the crisp HD cover (only ~18% crest/border particles sparkle brightly -> zero grain!)
-  float isSpark = step(0.82 - edgeMask * 0.35 - sWave * 0.4, aSeed);
-  gl_PointSize = isSpark > 0.5 ? clamp(cellPx * sizeScale, 1.8, 9.5) : 0.0;
+  // Luminous sparks bloom smoothly across wave crests & edges with the rhythm (zero grain at rest!)
+  float isSpark = step(0.82 - edgeMask * 0.35 - sWave * 0.4 - uBeat * 0.12 - uFlux * 0.07, aSeed);
+  gl_PointSize = isSpark > 0.5 ? clamp(cellPx * sizeScale, 1.8, 10.5) : 0.0;
   gl_Position = projectionMatrix * mvPosition;
 
-  float waveSheen = clamp(waveZ * 0.22, 0.0, 0.18);
-  vColor = mix(aColor * 1.15, vec3(1.0, 0.97, 0.9), clamp(0.28 + sWave * 0.6, 0.0, 0.85));
-  vSparkle = isSpark * clamp(0.45 + sWave + waveSheen + 0.35 * sin(uTime * 1.6 + aSeed * 12.56), 0.0, 1.0);
+  float waveSheen = clamp(waveZ * 0.22 + uBeat * 0.18, 0.0, 0.30);
+  vColor = mix(aColor * (1.15 + uBeat * 0.14), vec3(1.0, 0.97, 0.9), clamp(0.28 + sWave * 0.6 + uBeat * 0.14, 0.0, 0.86));
+  vSparkle = isSpark * clamp(0.45 + sWave + waveSheen + uFlux * 0.15 + 0.32 * sin(uTime * 1.5 + aSeed * 12.56), 0.0, 1.0);
 }
 `;
 
@@ -376,6 +395,7 @@ void main() {
 export const SOLAR_STAR_FRAG = `
 uniform float uTime;
 uniform float uBass;
+uniform float uBeat;
 uniform float uPhase;
 uniform vec3 uColorCore;
 uniform vec3 uColorCorona;
@@ -388,14 +408,14 @@ void main() {
 
   float ang = atan(p.y, p.x);
   float rays = 0.78
-    + 0.14 * sin(ang * 7.0 + uTime * 0.9 + uPhase)
-    + 0.08 * cos(ang * 13.0 - uTime * 1.35 + uPhase * 2.0);
-  float core = smoothstep(0.32, 0.04, r);
-  float photosphere = smoothstep(0.46, 0.18, r);
-  float corona = exp(-r * 3.1) * rays * (0.82 + uBass * 0.26);
-  float outerHalo = pow(smoothstep(1.0, 0.22, r), 2.4) * 0.36 * rays;
+    + (0.14 + uBeat * 0.06) * sin(ang * 7.0 + uTime * 0.9 + uPhase)
+    + (0.08 + uBeat * 0.04) * cos(ang * 13.0 - uTime * 1.35 + uPhase * 2.0);
+  float core = smoothstep(0.32 + uBeat * 0.02, 0.04, r);
+  float photosphere = smoothstep(0.46 + uBeat * 0.03, 0.18, r);
+  float corona = exp(-r * (3.1 - uBeat * 0.28)) * rays * (0.82 + uBass * 0.24 + uBeat * 0.32);
+  float outerHalo = pow(smoothstep(1.0, 0.22, r), 2.4) * (0.36 + uBeat * 0.16) * rays;
 
-  vec3 col = uColorCore * (core * 1.45 + photosphere * 0.65)
+  vec3 col = uColorCore * (core * (1.45 + uBeat * 0.18) + photosphere * 0.65)
     + uColorCorona * (corona * 1.15 + outerHalo);
   float alpha = clamp(core + corona * 0.88 + outerHalo * 0.65, 0.0, 0.98) * smoothstep(1.0, 0.82, r);
   gl_FragColor = vec4(col, alpha);
@@ -411,6 +431,7 @@ attribute vec3 aColor;
 attribute float aCharIndex;
 uniform float uTime;
 uniform float uBass;
+uniform float uBeat;
 uniform float uMid;
 uniform float uProgress; // -1 -> 0 assembling from dust; 0 dynamic singing calligraphy; 0 -> +1 multi-style 3D dissolve!
 uniform float uDissolveStyle; // 0: right wind, 1: left wind, 2: radial burst, 3: 3D vortex spiral, 4: starlight rain, 5: phoenix wave shear
@@ -441,11 +462,11 @@ void main() {
   vKeep = 1.0;
 
   vec3 pos = position;
-  // Refined dignified singing motion: keep character baseline crisp & level with whisper-gentle buoyancy & micro-breath
-  float globalFloatY = sin(uTime * 1.15) * 0.018;
-  float subtleWaveY = sin(position.x * 0.42 - uTime * 1.45) * (0.005 + uBass * 0.007);
-  float subtleWaveZ = cos(position.x * 0.36 - uTime * 1.15) * (0.010 + uBass * 0.018);
-  float beatBreath = 1.0 + uBass * 0.011 + sin(uTime * 1.35) * 0.003;
+  // Refined dignified singing motion with gentle groove breath & floating ember sparks (100% legible!)
+  float globalFloatY = sin(uTime * 1.15) * 0.016 + uBeat * 0.011;
+  float subtleWaveY = sin(position.x * 0.42 - uTime * 1.35) * (0.005 + uBass * 0.008 + uBeat * 0.009);
+  float subtleWaveZ = cos(position.x * 0.36 - uTime * 1.12) * (0.010 + uBass * 0.016 + uBeat * 0.020);
+  float beatBreath = 1.0 + uBass * 0.011 + uBeat * 0.016 + sin(uTime * 1.35) * 0.003;
   pos.x = pos.x * beatBreath + uXShift;
   pos.y = pos.y * beatBreath + globalFloatY + subtleWaveY;
   pos.z += subtleWaveZ;
@@ -564,23 +585,23 @@ void main() {
     float unsungDrift = (1.0 - charProg) * 0.065;
     float charFlash = mix(hasCharTiming * fallbackFlash, exactCs.y, useExact);
 
-    pos.x += breath * 0.002 + aScatter.x * unsungDrift + isEdgeEmber * emberPhase * aScatter.x * 0.42;
-    pos.y += cos(uTime * 1.4 + randNoise * 14.0) * 0.002 + aScatter.y * unsungDrift * 0.65 + charFlash * 0.025 + isEdgeEmber * emberPhase * (0.38 + uBass * 0.18);
-    pos.z += aScatter.z * unsungDrift * 0.8 + charFlash * 0.08 + isEdgeEmber * emberPhase * 0.20;
+    pos.x += breath * 0.002 + aScatter.x * unsungDrift + isEdgeEmber * emberPhase * aScatter.x * (0.42 + uBeat * 0.16);
+    pos.y += cos(uTime * 1.4 + randNoise * 14.0) * 0.002 + aScatter.y * unsungDrift * 0.65 + charFlash * 0.025 + isEdgeEmber * emberPhase * (0.39 + uBass * 0.18 + uBeat * 0.24);
+    pos.z += aScatter.z * unsungDrift * 0.8 + charFlash * 0.08 + isEdgeEmber * emberPhase * (0.20 + uBeat * 0.12);
     float baseSteadyAlpha = mix(0.42, 0.98, charProg);
-    alpha = mix(baseSteadyAlpha, (1.0 - emberPhase) * 0.68, isEdgeEmber);
-    heat = isEdgeEmber * emberPhase * 0.78 + glint * 0.18 + charFlash * 0.72;
-    sizeMul = mix(0.84, 1.04, charProg) + charFlash * 0.24 + glint * 0.10;
+    alpha = mix(baseSteadyAlpha, (1.0 - emberPhase) * (0.68 + uBeat * 0.14), isEdgeEmber);
+    heat = isEdgeEmber * emberPhase * (0.78 + uBeat * 0.14) + glint * 0.18 + charFlash * 0.72 + uBeat * 0.08;
+    sizeMul = mix(0.84, 1.04, charProg) + charFlash * 0.24 + glint * 0.10 + uBeat * 0.08;
   }
 
   vec4 mvPosition = modelViewMatrix * vec4(pos, 1.0);
   float dist = max(1.6, -mvPosition.z);
   float basePx = (0.027 / (1.01905 * dist)) * uViewportHeight * uPixelRatio;
-  gl_PointSize = clamp(basePx * sizeMul * (1.0 + uBass * 0.06), 1.25, 6.8);
+  gl_PointSize = clamp(basePx * sizeMul * (1.0 + uBass * 0.06 + uBeat * 0.09), 1.25, 7.2);
   gl_Position = projectionMatrix * mvPosition;
 
   vec3 emberCol = vec3(1.0, 0.84, 0.48);
-  vColor = mix(aColor * (1.06 + uBass * 0.16 + glint * 0.24), emberCol, clamp(heat, 0.0, 1.0));
+  vColor = mix(aColor * (1.06 + uBass * 0.14 + uBeat * 0.14 + glint * 0.24), emberCol, clamp(heat, 0.0, 1.0));
   vAlpha = alpha;
   vHeat = heat;
   vGlint = glint;

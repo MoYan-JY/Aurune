@@ -9,7 +9,7 @@
 
 import { resolveLyricFontCss, type QualityTier, type StageSurfaceKind } from '@meloharbor/shared';
 import { getCustomFontRevision } from '../../../utils/customFontLoader';
-import type { PlaybackClock } from '../../../audio/playbackClock';
+import { beatClockPublisher, type PlaybackClock } from '../../../audio/playbackClock';
 import { AudioEnvelopeFilter, type StageAudioFrame } from '../../core/audioEnvelopeFilter';
 import { computeLineTimingRev, evaluateCanonicalLine, findClauseCharOffset, splitGraphemes } from '../../core/lyricTokenEngine';
 import { hexToRgba, parseHexRgb, resolveLyricTimeline, type StageModeRendererProps } from '../stageModeUtils';
@@ -208,6 +208,8 @@ export function sampleCinemaAudio(
       high: 0,
       beatImpulse: 0,
       snareImpulse: 0,
+      bassFlux: 0,
+      energyFlux: 0,
       bpm: 112,
       beatPhase: 0,
       chorusEnergy: 0,
@@ -218,16 +220,26 @@ export function sampleCinemaAudio(
   const energy = metrics?.energy ?? 0.38;
   const bass = metrics?.bass ?? energy * 0.9;
   const treble = metrics?.treble ?? energy * 0.7;
+  const resolvedBpm =
+    store.currentBeatGrid?.bpm ??
+    store.currentRhythmVerdict?.bpmUsed ??
+    store.currentAcoustic?.bpm ??
+    112;
   const chorusEnergy = Math.min(1, (chorusActive ? 0.86 : 0.24) * Math.max(0.35, intensity));
+  const beatClock = surface === 'video_export' ? null : beatClockPublisher.sample();
 
   return filter.update({
     timeSec,
     dtSec,
-    bpm: 112,
+    bpm: resolvedBpm,
     chorusEnergy,
     deterministicSynthetic: surface === 'video_export',
     includeWaveform: options?.includeWaveform,
     waveformSize: options?.waveformSize,
+    fftBins: surface === 'video_export' ? null : (metrics?.bins ?? null),
+    sampleRate: metrics?.sampleRate,
+    fftSize: metrics?.fftSize,
+    beatClock,
     stems: {
       vocals: Math.min(1, energy * 1.08),
       bass: Math.min(1, bass),

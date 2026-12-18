@@ -191,9 +191,10 @@ export class AuruneAae2DspKernel {
   private bypassMix = 1.0; // 1 = bypass, 0 = active (25ms smooth crossfade)
   private hasProcessedAudio = false;
 
-  // Stage 1: 5 voicing + 12 DDC/AutoEQ biquads
+  // Stage 1: 5 voicing + 16 DDC/AutoEQ biquads + pre-HPF missing-fundamental sub tap
   private readonly voicingFilters: BiquadState[] = Array.from({ length: 5 }, makeBiquad);
-  private readonly ddcFilters: BiquadState[] = Array.from({ length: 12 }, makeBiquad);
+  private readonly ddcFilters: BiquadState[] = Array.from({ length: 16 }, makeBiquad);
+  private readonly ddcRawSubLp = makeBiquad();
   private ddcPreampGain = 1.0;
 
   // Stage 2: HF-Restore detectors (4th-order 15.2kHz HPF cleanly rejects 8kHz band) & harmonic HPF
@@ -260,6 +261,16 @@ export class AuruneAae2DspKernel {
   private bs2bLpR = 0;
   private bs2bDelaySamples = 13;
   private haasDelaySamples = 22;
+
+  // AAE-3: Vocal Pocket sidechain envelopes + Accompaniment-only 3D Binaural ITD/ILD Orbit ring
+  private vocMidEnv = 0;
+  private vocSideEnv = 0;
+  private readonly orbitBufL = new Float64Array(128);
+  private readonly orbitBufR = new Float64Array(128);
+  private orbitWrite = 0;
+  private orbitPhase = 0;
+  private orbitShadowL = 0;
+  private orbitShadowR = 0;
 
   // Stage 5: Dual-Mode Loudness Auto-Makeup
   // (a) Strict A/B Equal-Loudness K-Weighting (ITU-R BS.1770)
@@ -350,7 +361,8 @@ export class AuruneAae2DspKernel {
     setBiquadCoeffs(this.cfAirHpB, 'highpass', 15200, 0, Q_BUTTER, this.sampleRate);
     setBiquadCoeffs(this.cfHarmHp, 'highpass', 14500, 0, Q_BUTTER, this.sampleRate);
 
-    // Sub-harmonic bandpass (55-260Hz) & De-Esser detector (6.8kHz)
+    // Sub-harmonic bandpass (55-260Hz), pre-HPF missing-fundamental tap (118Hz) & De-Esser detector (6.8kHz)
+    setBiquadCoeffs(this.ddcRawSubLp, 'lowpass', 118, 0, Q_BUTTER, this.sampleRate);
     setBiquadCoeffs(this.subHarmHp, 'highpass', 55, 0, Q_BUTTER, this.sampleRate);
     setBiquadCoeffs(this.subHarmLp, 'lowpass', 260, 0, Q_BUTTER, this.sampleRate);
     setBiquadCoeffs(this.deEssBp, 'bandpass', 6800, 0, 1.45, this.sampleRate);
@@ -464,22 +476,36 @@ export class AuruneAae2DspKernel {
       mb ? mb[3].ratio : 1,
     ];
 
+    const hasDdc = Boolean(p?.ddcFilters && p.ddcFilters.length > 0);
+    const ddcPh = hasDdc ? p?.ddcPhysics : undefined;
+    const ddcVb = ddcPh?.virtualBassHarmonic ?? 0;
+    const ddcExc = ddcPh?.excursionProtection ?? 0;
     const bassWet = p?.bassExciterWet ?? 0;
     const bassPunch = p?.bassPunch ?? 0;
     const airWet = p?.airExciterWet ?? 0;
     const tubeWet = p?.tubeWet ?? 0;
     const tubeDry = p?.tubeDry ?? 1;
     const msMid = p?.msMidGain ?? 1;
-    const msSide = p?.msSideGain ?? 1;
+    const msSide = Math.min(2.35, (p?.msSideGain ?? 1) * (1 + (ddcPh?.nearfieldWidth ?? 0) * 0.52));
     const cfAmt = p?.clariFiAmount ?? 0;
     const transAtk = p?.transientAttack ?? 0;
     const transSus = p?.transientSustain ?? 0;
-    const deEssAmt = p?.deEsserAmount ?? 0;
-    const vocFocus = p?.vocalFocus ?? 0;
-    const mudCtrl = p?.mudControl ?? 0;
-    const cfDirect = p?.crossfeedDirectGain ?? 1;
-    const cfCross = p?.crossfeedCrossGain ?? 0;
+    const deEssAmt = Math.min(0.55, (p?.deEsserAmount ?? 0) + (ddcPh?.earCanalDeEss ?? 0) * 0.65);
+    const vocFocus = Math.min(1.15, (p?.vocalFocus ?? 0) + (ddcPh?.vocalUnmasking ?? 0) * 0.45);
+    const mudCtrl = Math.min(1.15, (p?.mudControl ?? 0) + (ddcPh?.mudDeBoom ?? 0) * 0.65);
+    const cfCross = Math.min(0.48, (p?.crossfeedCrossGain ?? 0) + (ddcPh?.pinnaCrossfeed ?? 0) * 0.52);
+    const cfDirect = Math.min(1, p?.crossfeedDirectGain ?? 1) * (1 - (ddcPh?.pinnaCrossfeed ?? 0) * 0.18);
     const diffSurround = p?.diffSurround ?? 0;
+    const upwardLift = p?.upwardDetailLift ?? 0;
+    const vocalPocket = p?.vocalPocketDucking ?? 0;
+    const stemSpatial = p?.stemSpatialSeparation ?? 0;
+    const orbitHz = p?.orbitSpeedHz ?? 0;
+    const vocAtkAlpha = 1 - Math.exp(-1 / (sr * 0.012));
+    const vocRelAlpha = 1 - Math.exp(-1 / (sr * 0.088));
+    const shadowAlpha = 1 - Math.exp((-2 * Math.PI * 2400) / sr);
+    const orbitStep = (2 * Math.PI * orbitHz) / sr;
+    const maxItdSamples = Math.min(40, sr * 0.00055);
+    const orbitBaseDel = Math.min(56, Math.max(8, sr * 0.00065));
     const autoMakeupOn = p?.autoMakeupEnabled ?? true;
     const strictLock = Boolean(p?.strictLoudnessLock);
     const vividLin = strictLock ? 1.0 : Math.pow(10, (p?.vividHeadroomDb ?? 0) / 20);
@@ -595,11 +621,20 @@ export class AuruneAae2DspKernel {
         const over = this.bandEnv[0] / mbThresh[0] - 1;
         subComp = 1 / (1 + invMbSlope[0] * over);
       }
+      if (ddcExc > 0.01) {
+        const excCeil = 0.34 - 0.15 * ddcExc;
+        if (this.bandEnv[0] > excCeil) {
+          subComp *= excCeil / (excCeil + (this.bandEnv[0] - excCeil) * (0.55 + 0.45 * ddcExc));
+        }
+      }
       lastSubComp = subComp;
       let subHarm = 0;
-      if (bassWet > 0.005) {
-        const sh = Math.tanh(2.6 * subMono + 0.62 * subMono * subMono);
-        subHarm = tickBiquadL(this.subHarmLp, tickBiquadL(this.subHarmHp, sh)) * bassWet * 0.65;
+      if (bassWet > 0.005 || ddcVb > 0.005) {
+        const rawSub = ddcVb > 0.005 ? tickBiquadL(this.ddcRawSubLp, 0.5 * (dryL + dryR)) : 0;
+        const driveSig = subMono * bassWet + rawSub * ddcVb * 1.15;
+        const effWet = Math.min(0.85, bassWet + ddcVb * 0.72);
+        const sh = Math.tanh(2.6 * driveSig + 0.68 * driveSig * Math.abs(driveSig));
+        subHarm = tickBiquadL(this.subHarmLp, tickBiquadL(this.subHarmHp, sh)) * effWet * 0.65;
       }
       const b0L = (subMono * subPunchGain * subComp + subHarm) * mbLinGains[0];
       const b0R = b0L; // Exact Sub-Mono Lock -> phase correlation = +1.000!
@@ -607,13 +642,18 @@ export class AuruneAae2DspKernel {
       blockSubLL += b0L * b0L;
       blockSubRR += b0R * b0R;
 
-      // Band 1: Low-Mid (110-450Hz) — Dynamic Anti-Mud Comp + Class-A Asymmetric Tube
+      // Band 1: Low-Mid (110-450Hz) — Dynamic Anti-Mud Comp + AAE-3 Upward Detail Lift + Class-A Asymmetric Tube
       const lmEnvIn = Math.max(Math.abs(lmL), Math.abs(lmR));
       this.bandEnv[1] += (lmEnvIn > this.bandEnv[1] ? 0.003 : 0.0004) * (lmEnvIn - this.bandEnv[1]);
       let lmComp = 1.0;
       if (invMbSlope[1] > 0 && this.bandEnv[1] > mbThresh[1]) {
         const over = this.bandEnv[1] / mbThresh[1] - 1;
         lmComp = 1 / (1 + invMbSlope[1] * over);
+      }
+      if (upwardLift > 0.01 && this.bandEnv[1] > 0.0022 && this.bandEnv[1] < 0.14) {
+        const uGate = Math.min(1, (this.bandEnv[1] - 0.0022) / 0.004);
+        const uDef = (0.14 - this.bandEnv[1]) / 0.14;
+        lmComp *= Math.min(1.22, 1.0 + uGate * uDef * upwardLift * 0.24);
       }
       lastLmComp = lmComp;
       let b1L = lmL * lmComp;
@@ -627,9 +667,28 @@ export class AuruneAae2DspKernel {
       b1L *= mbLinGains[1];
       b1R *= mbLinGains[1];
 
-      // Band 2: Vocal / Mid-High (450-4500Hz) — Mid Foreground Focus + 3ms/35ms Percussion Transient Shaper
-      const vM = 0.5 * (vocL + vocR) * (1 + vocFocus * 0.24);
-      const vS = 0.5 * (vocL - vocR);
+      // Band 2: Vocal / Mid-High (450-4500Hz) — Center Vocal Polish + AAE-3 Sidechain Vocal Pocket + Transient Shaper
+      const rawVM = 0.5 * (vocL + vocR);
+      const rawVS = 0.5 * (vocL - vocR);
+      const rawVMAbs = Math.abs(rawVM);
+      const rawVSAbs = Math.abs(rawVS);
+      this.vocMidEnv += (rawVMAbs > this.vocMidEnv ? vocAtkAlpha : vocRelAlpha) * (rawVMAbs - this.vocMidEnv);
+      this.vocSideEnv += (rawVSAbs > this.vocSideEnv ? vocAtkAlpha : vocRelAlpha) * (rawVSAbs - this.vocSideEnv);
+      const vocConf = this.vocMidEnv / (this.vocMidEnv + this.vocSideEnv * 1.15 + 1e-4);
+
+      let vM = rawVM * (1 + vocFocus * 0.24 + vocalPocket * vocConf * 0.28);
+      if (vocalPocket > 0.02) {
+        // Silky LA-2A optical 2nd-harmonic vocal polish strictly on centered vocal component
+        const optSat = Math.tanh(1.55 * vM + 0.24 * vM * vM);
+        const optWet = vocalPocket * vocConf * 0.18;
+        vM = vM * (1 - optWet * 0.5) + optSat * optWet;
+      }
+      // Sidechain Vocal Pocket: carves accompaniment Side clash band when lead vocal is singing!
+      const pocketDuck =
+        vocalPocket > 0.01 && this.vocMidEnv > 0.014
+          ? 1.0 - Math.min(0.38, vocalPocket * vocConf * Math.min(1, this.vocMidEnv * 8.0) * 0.38)
+          : 1.0;
+      const vS = rawVS * pocketDuck;
       let b2L = vM + vS;
       let b2R = vM - vS;
       const midAbs = Math.max(Math.abs(b2L), Math.abs(b2R));
@@ -652,11 +711,16 @@ export class AuruneAae2DspKernel {
         const over = this.bandEnv[2] / mbThresh[2] - 1;
         vocComp = 1 / (1 + invMbSlope[2] * over);
       }
+      if (upwardLift > 0.01 && this.bandEnv[2] > 0.0022 && this.bandEnv[2] < 0.14) {
+        const uGate = Math.min(1, (this.bandEnv[2] - 0.0022) / 0.004);
+        const uDef = (0.14 - this.bandEnv[2]) / 0.14;
+        vocComp *= Math.min(1.38, 1.0 + uGate * uDef * upwardLift * 0.48);
+      }
       lastVocComp = vocComp;
       b2L *= vocComp * mbLinGains[2];
       b2R *= vocComp * mbLinGains[2];
 
-      // Band 3: Air (>4500Hz) — Sparkle Transient Shaper + Rational De-Esser (thresh 0.115) + Sheen + HF-Restore
+      // Band 3: Air (>4500Hz) — Sparkle Transient Shaper + Rational De-Esser + Upward Detail Lift + Sheen + HF-Restore
       const airAbs = Math.max(Math.abs(airL), Math.abs(airR));
       this.airFastEnv += airFastAlpha * (airAbs - this.airFastEnv);
       this.airSlowEnv += airSlowAlpha * (airAbs - this.airSlowEnv);
@@ -683,13 +747,18 @@ export class AuruneAae2DspKernel {
       }
       lastDeRed = deEssReduce;
 
-      // Air Band Comp + Sheen Harmonics + HF-Restore Add
+      // Air Band Comp + AAE-3 Upward Micro-Detail Lift + Sheen Harmonics + HF-Restore Add
       const airEnvIn = Math.max(Math.abs(b3L), Math.abs(b3R));
       this.bandEnv[3] += (airEnvIn > this.bandEnv[3] ? 0.006 : 0.0008) * (airEnvIn - this.bandEnv[3]);
       let airComp = 1.0;
       if (invMbSlope[3] > 0 && this.bandEnv[3] > mbThresh[3]) {
         const over = this.bandEnv[3] / mbThresh[3] - 1;
         airComp = 1 / (1 + invMbSlope[3] * over);
+      }
+      if (upwardLift > 0.01 && this.bandEnv[3] > 0.0018 && this.bandEnv[3] < 0.13) {
+        const uGate = Math.min(1, (this.bandEnv[3] - 0.0018) / 0.0035);
+        const uDef = (0.13 - this.bandEnv[3]) / 0.13;
+        airComp *= Math.min(1.46, 1.0 + uGate * uDef * upwardLift * 0.62);
       }
       lastAirComp = airComp;
       b3L *= airComp;
@@ -707,16 +776,63 @@ export class AuruneAae2DspKernel {
       const lmSAbove140 = tickBiquadL(this.sideHp140, lmS);
       const lmSBelow140 = lmS - lmSAbove140;
       const lmSWide = lmSBelow140 + lmSAbove140 * msSide;
-      const lmOutL = lmM * msMid + lmSWide;
-      const lmOutR = lmM * msMid - lmSWide;
 
       const hiL = b2L + b3L;
       const hiR = b2R + b3R;
       const hiM = 0.5 * (hiL + hiR) * msMid;
       const hiS = 0.5 * (hiL - hiR) * msSide;
 
-      const sumL = b0L + lmOutL + (hiM + hiS);
-      const sumR = b0R + lmOutR + (hiM - hiS);
+      // AAE-3 Stem-Aware 3D Accompaniment Binaural ITD/ILD Orbit (vocals & sub-bass stay 100% locked front-center!)
+      const anchorM = b0L + lmM * msMid + hiM;
+      let accL = lmSWide + hiS;
+      let accR = -lmSWide - hiS;
+      if (orbitHz > 0.005 || stemSpatial > 0.05) {
+        this.orbitBufL[this.orbitWrite] = accL;
+        this.orbitBufR[this.orbitWrite] = accR;
+        let az = 0;
+        if (orbitHz > 0.005) {
+          this.orbitPhase += orbitStep;
+          if (this.orbitPhase >= Math.PI * 2) this.orbitPhase -= Math.PI * 2;
+          az = Math.sin(this.orbitPhase); // -1..+1 silky rear/side 3D sweep
+        }
+        const itdSpread = orbitHz > 0.005 ? az * maxItdSamples : stemSpatial * maxItdSamples * 0.42;
+        const dL = Math.max(1, Math.min(120, orbitBaseDel + itdSpread));
+        const dR = Math.max(1, Math.min(120, orbitBaseDel - itdSpread));
+        const iL0 = (this.orbitWrite - Math.floor(dL)) & 127;
+        const iL1 = (iL0 - 1) & 127;
+        const fL = dL - Math.floor(dL);
+        const delAccL = this.orbitBufL[iL0] * (1 - fL) + this.orbitBufL[iL1] * fL;
+
+        const iR0 = (this.orbitWrite - Math.floor(dR)) & 127;
+        const iR1 = (iR0 - 1) & 127;
+        const fR = dR - Math.floor(dR);
+        const delAccR = this.orbitBufR[iR0] * (1 - fR) + this.orbitBufR[iR1] * fR;
+
+        this.orbitShadowL += shadowAlpha * (delAccL - this.orbitShadowL);
+        this.orbitShadowR += shadowAlpha * (delAccR - this.orbitShadowR);
+
+        if (orbitHz > 0.005) {
+          // Far-ear head-shadow LPF + ILD azimuth panning strictly on accompaniment!
+          const lNear = 1.0 - 0.24 * az;
+          const rNear = 1.0 + 0.24 * az;
+          const lShad = Math.max(0, az) * 0.45;
+          const rShad = Math.max(0, -az) * 0.45;
+          const orbL = (delAccL * (1 - lShad) + this.orbitShadowL * lShad) * lNear;
+          const orbR = (delAccR * (1 - rShad) + this.orbitShadowR * rShad) * rNear;
+          const wetO = 0.72 * Math.max(0.5, stemSpatial);
+          accL = accL * (1 - wetO) + orbL * wetO;
+          accR = accR * (1 - wetO) + orbR * wetO;
+        } else {
+          // Static elevated 3D binaural depth cue on accompaniment (zero phase collapse on anchor!)
+          const wetS = stemSpatial * 0.32;
+          accL = accL * (1 - wetS) + delAccL * wetS;
+          accR = accR * (1 - wetS) + delAccR * wetS;
+        }
+        this.orbitWrite = (this.orbitWrite + 1) & 127;
+      }
+
+      const sumL = anchorM + accL;
+      const sumR = anchorM + accR;
 
       // ---- Stage 4: BS2B Crossfeed (0.28ms + 700Hz LP) + Differential Haas Micro-Surround ----
       this.bs2bBufL[this.bs2bWrite] = sumL;
@@ -1015,7 +1131,8 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     this.bypassMix = 1.0;
     this.hasProcessedAudio = false;
     this.voicing = Array.from({ length: 5 }, makeBiquad);
-    this.ddc = Array.from({ length: 12 }, makeBiquad);
+    this.ddc = Array.from({ length: 16 }, makeBiquad);
+    this.ddcRawSubLp = makeBiquad();
     this.ddcPreamp = 1.0;
 
     this.cfMidBp = makeBiquad(); this.cfAirHpA = makeBiquad(); this.cfAirHpB = makeBiquad(); this.cfHarmHp = makeBiquad();
@@ -1044,6 +1161,7 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     setBiquadCoeffs(this.cfHarmHp, 'highpass', 14500, 0, QB, this.sr);
 
     this.subHarmHp = makeBiquad(); this.subHarmLp = makeBiquad(); this.deEssBp = makeBiquad();
+    setBiquadCoeffs(this.ddcRawSubLp, 'lowpass', 118, 0, QB, this.sr);
     setBiquadCoeffs(this.subHarmHp, 'highpass', 55, 0, QB, this.sr);
     setBiquadCoeffs(this.subHarmLp, 'lowpass', 260, 0, QB, this.sr);
     setBiquadCoeffs(this.deEssBp, 'bandpass', 6800, 0, 1.45, this.sr);
@@ -1067,6 +1185,11 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     this.bs2bW = 0; this.bs2bLpL = 0; this.bs2bLpR = 0;
     this.bs2bDel = Math.max(4, Math.min(128, Math.round(this.sr * 0.00028)));
     this.haasDel = Math.max(8, Math.min(192, Math.round(this.sr * 0.00046)));
+
+    // AAE-3: Vocal Pocket sidechain & Accompaniment-only 3D Binaural ITD/ILD Orbit ring
+    this.vocMidEnv = 0; this.vocSideEnv = 0;
+    this.orbitBufL = new Float64Array(128); this.orbitBufR = new Float64Array(128);
+    this.orbitWrite = 0; this.orbitPhase = 0; this.orbitShadowL = 0; this.orbitShadowR = 0;
 
     this.kwInPow = 1e-6; this.kwOutPow = 1e-6;
     this.midInPow = 1e-6; this.midOutPow = 1e-6;
@@ -1176,13 +1299,31 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     const mbT = [mb ? Math.pow(10, mb[0].thresholdDb / 20) : 0.16, mb ? Math.pow(10, mb[1].thresholdDb / 20) : 0.13, mb ? Math.pow(10, mb[2].thresholdDb / 20) : 0.14, mb ? Math.pow(10, mb[3].thresholdDb / 20) : 0.10];
     const mbR = [mb ? mb[0].ratio : 1, mb ? mb[1].ratio : 1, mb ? mb[2].ratio : 1, mb ? mb[3].ratio : 1];
 
+    const hasDdc = Boolean(p && p.ddcFilters && p.ddcFilters.length > 0);
+    const ddcPh = hasDdc && p ? p.ddcPhysics : null;
+    const ddcVb = ddcPh ? (ddcPh.virtualBassHarmonic || 0) : 0;
+    const ddcExc = ddcPh ? (ddcPh.excursionProtection || 0) : 0;
     const bassWet = p ? p.bassExciterWet : 0, bassPunch = p ? (p.bassPunch || 0) : 0, airWet = p ? p.airExciterWet : 0;
     const tubeWet = p ? p.tubeWet : 0, tubeDry = p ? p.tubeDry : 1;
-    const msMid = p ? p.msMidGain : 1, msSide = p ? p.msSideGain : 1;
+    const msMid = p ? p.msMidGain : 1;
+    const msSide = Math.min(2.35, (p ? p.msSideGain : 1) * (1 + (ddcPh ? (ddcPh.nearfieldWidth || 0) : 0) * 0.52));
     const cfAmt = p ? p.clariFiAmount : 0, transAtk = p ? p.transientAttack : 0, transSus = p ? p.transientSustain : 0;
-    const deEssAmt = p ? p.deEsserAmount : 0, vocFocus = p ? p.vocalFocus : 0, mudCtrl = p ? p.mudControl : 0;
-    const cfDirect = p ? p.crossfeedDirectGain : 1, cfCross = p ? p.crossfeedCrossGain : 0;
+    const deEssAmt = Math.min(0.55, (p ? p.deEsserAmount : 0) + (ddcPh ? (ddcPh.earCanalDeEss || 0) : 0) * 0.65);
+    const vocFocus = Math.min(1.15, (p ? p.vocalFocus : 0) + (ddcPh ? (ddcPh.vocalUnmasking || 0) : 0) * 0.45);
+    const mudCtrl = Math.min(1.15, (p ? p.mudControl : 0) + (ddcPh ? (ddcPh.mudDeBoom || 0) : 0) * 0.65);
+    const cfCross = Math.min(0.48, (p ? p.crossfeedCrossGain : 0) + (ddcPh ? (ddcPh.pinnaCrossfeed || 0) : 0) * 0.52);
+    const cfDirect = Math.min(1, p ? p.crossfeedDirectGain : 1) * (1 - (ddcPh ? (ddcPh.pinnaCrossfeed || 0) : 0) * 0.18);
     const diffSurround = p ? p.diffSurround : 0, autoMake = p ? p.autoMakeupEnabled : true;
+    const upwardLift = p ? (p.upwardDetailLift || 0) : 0;
+    const vocalPocket = p ? (p.vocalPocketDucking || 0) : 0;
+    const stemSpatial = p ? (p.stemSpatialSeparation || 0) : 0;
+    const orbitHz = p ? (p.orbitSpeedHz || 0) : 0;
+    const vocAtkAlpha = 1 - Math.exp(-1 / (sr * 0.012));
+    const vocRelAlpha = 1 - Math.exp(-1 / (sr * 0.088));
+    const shadowAlpha = 1 - Math.exp((-2 * Math.PI * 2400) / sr);
+    const orbitStep = (2 * Math.PI * orbitHz) / sr;
+    const maxItdSamples = Math.min(40, sr * 0.00055);
+    const orbitBaseDel = Math.min(56, Math.max(8, sr * 0.00065));
     const strictLock = Boolean(p && p.strictLoudnessLock);
     const vividLin = strictLock ? 1.0 : Math.pow(10, (p && p.vividHeadroomDb ? p.vividHeadroomDb : 0) / 20);
     const staticMake = autoMake && p ? p.makeupGain : 1;
@@ -1249,16 +1390,31 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
         if (sd > 0) sPunch = Math.min(1.95, 1.0 + Math.min(1.8, sd) * bassPunch * 0.68);
       }
       this.bandEnv[0] += (sAbs > this.bandEnv[0] ? 0.004 : 0.0005) * (sAbs - this.bandEnv[0]);
-      const sComp = invSl[0] > 0 && this.bandEnv[0] > mbT[0] ? 1 / (1 + invSl[0] * (this.bandEnv[0] / mbT[0] - 1)) : 1.0;
+      let sComp = invSl[0] > 0 && this.bandEnv[0] > mbT[0] ? 1 / (1 + invSl[0] * (this.bandEnv[0] / mbT[0] - 1)) : 1.0;
+      if (ddcExc > 0.01) {
+        const excCeil = 0.34 - 0.15 * ddcExc;
+        if (this.bandEnv[0] > excCeil) {
+          sComp *= excCeil / (excCeil + (this.bandEnv[0] - excCeil) * (0.55 + 0.45 * ddcExc));
+        }
+      }
       lastSC = sComp;
-      const sHarm = bassWet > 0.005 ? tickL(this.subHarmLp, tickL(this.subHarmHp, Math.tanh(2.6 * subM + 0.62 * subM * subM))) * bassWet * 0.65 : 0;
+      let sHarm = 0;
+      if (bassWet > 0.005 || ddcVb > 0.005) {
+        const rawSub = ddcVb > 0.005 ? tickL(this.ddcRawSubLp, 0.5 * (dryL + dryR)) : 0;
+        const driveSig = subM * bassWet + rawSub * ddcVb * 1.15;
+        const effWet = Math.min(0.85, bassWet + ddcVb * 0.72);
+        sHarm = tickL(this.subHarmLp, tickL(this.subHarmHp, Math.tanh(2.6 * driveSig + 0.68 * driveSig * Math.abs(driveSig)))) * effWet * 0.65;
+      }
       const b0 = (subM * sPunch * sComp + sHarm) * mbG[0];
       sLR += b0 * b0; sLL += b0 * b0; sRR += b0 * b0;
 
-      // Band 1: Low-Mid (110-450Hz)
+      // Band 1: Low-Mid (110-450Hz) + AAE-3 Upward Detail Lift
       const lmAbs = Math.max(Math.abs(lmL), Math.abs(lmR));
       this.bandEnv[1] += (lmAbs > this.bandEnv[1] ? 0.003 : 0.0004) * (lmAbs - this.bandEnv[1]);
-      const lmComp = invSl[1] > 0 && this.bandEnv[1] > mbT[1] ? 1 / (1 + invSl[1] * (this.bandEnv[1] / mbT[1] - 1)) : 1.0;
+      let lmComp = invSl[1] > 0 && this.bandEnv[1] > mbT[1] ? 1 / (1 + invSl[1] * (this.bandEnv[1] / mbT[1] - 1)) : 1.0;
+      if (upwardLift > 0.01 && this.bandEnv[1] > 0.0022 && this.bandEnv[1] < 0.14) {
+        lmComp *= Math.min(1.22, 1.0 + Math.min(1, (this.bandEnv[1] - 0.0022) / 0.004) * ((0.14 - this.bandEnv[1]) / 0.14) * upwardLift * 0.24);
+      }
       lastLC = lmComp;
       let b1L = lmL * lmComp, b1R = lmR * lmComp;
       if (tubeWet > 0.005) {
@@ -1267,8 +1423,19 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       }
       b1L *= mbG[1]; b1R *= mbG[1];
 
-      // Band 2: Vocal / Mid-High (450-4500Hz) + 3ms/35ms Transient Shaper
-      const vM = 0.5 * (vocL + vocR) * (1 + vocFocus * 0.24), vS = 0.5 * (vocL - vocR);
+      // Band 2: Vocal / Mid-High (450-4500Hz) + Optical Vocal Polish + AAE-3 Sidechain Vocal Pocket + Transient Shaper
+      const rawVM = 0.5 * (vocL + vocR), rawVS = 0.5 * (vocL - vocR);
+      const rVMA = Math.abs(rawVM), rVSA = Math.abs(rawVS);
+      this.vocMidEnv += (rVMA > this.vocMidEnv ? vocAtkAlpha : vocRelAlpha) * (rVMA - this.vocMidEnv);
+      this.vocSideEnv += (rVSA > this.vocSideEnv ? vocAtkAlpha : vocRelAlpha) * (rVSA - this.vocSideEnv);
+      const vocConf = this.vocMidEnv / (this.vocMidEnv + this.vocSideEnv * 1.15 + 1e-4);
+      let vM = rawVM * (1 + vocFocus * 0.24 + vocalPocket * vocConf * 0.28);
+      if (vocalPocket > 0.02) {
+        const optWet = vocalPocket * vocConf * 0.18;
+        vM = vM * (1 - optWet * 0.5) + Math.tanh(1.55 * vM + 0.24 * vM * vM) * optWet;
+      }
+      const pDuck = vocalPocket > 0.01 && this.vocMidEnv > 0.014 ? 1.0 - Math.min(0.38, vocalPocket * vocConf * Math.min(1, this.vocMidEnv * 8.0) * 0.38) : 1.0;
+      const vS = rawVS * pDuck;
       let b2L = vM + vS, b2R = vM - vS;
       const mAbs = Math.max(Math.abs(b2L), Math.abs(b2R));
       this.midFastEnv += midFastAlpha * (mAbs - this.midFastEnv);
@@ -1281,11 +1448,14 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       b2L *= mTG; b2R *= mTG;
       const vAbs = Math.max(Math.abs(b2L), Math.abs(b2R));
       this.bandEnv[2] += (vAbs > this.bandEnv[2] ? 0.0045 : 0.0006) * (vAbs - this.bandEnv[2]);
-      const vComp = invSl[2] > 0 && this.bandEnv[2] > mbT[2] ? 1 / (1 + invSl[2] * (this.bandEnv[2] / mbT[2] - 1)) : 1.0;
+      let vComp = invSl[2] > 0 && this.bandEnv[2] > mbT[2] ? 1 / (1 + invSl[2] * (this.bandEnv[2] / mbT[2] - 1)) : 1.0;
+      if (upwardLift > 0.01 && this.bandEnv[2] > 0.0022 && this.bandEnv[2] < 0.14) {
+        vComp *= Math.min(1.38, 1.0 + Math.min(1, (this.bandEnv[2] - 0.0022) / 0.004) * ((0.14 - this.bandEnv[2]) / 0.14) * upwardLift * 0.48);
+      }
       lastVC = vComp;
       b2L *= vComp * mbG[2]; b2R *= vComp * mbG[2];
 
-      // Band 3: Air (>4500Hz) + Rational De-Esser (thresh 0.115) + Sheen + HF-Restore
+      // Band 3: Air (>4500Hz) + Rational De-Esser + AAE-3 Upward Detail Lift + Sheen + HF-Restore
       const aAbs = Math.max(Math.abs(airL), Math.abs(airR));
       this.airFastEnv += airFastAlpha * (aAbs - this.airFastEnv);
       this.airSlowEnv += airSlowAlpha * (aAbs - this.airSlowEnv);
@@ -1305,7 +1475,10 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       lastDR = deRed;
       const aeAbs = Math.max(Math.abs(b3L), Math.abs(b3R));
       this.bandEnv[3] += (aeAbs > this.bandEnv[3] ? 0.006 : 0.0008) * (aeAbs - this.bandEnv[3]);
-      const aComp = invSl[3] > 0 && this.bandEnv[3] > mbT[3] ? 1 / (1 + invSl[3] * (this.bandEnv[3] / mbT[3] - 1)) : 1.0;
+      let aComp = invSl[3] > 0 && this.bandEnv[3] > mbT[3] ? 1 / (1 + invSl[3] * (this.bandEnv[3] / mbT[3] - 1)) : 1.0;
+      if (upwardLift > 0.01 && this.bandEnv[3] > 0.0018 && this.bandEnv[3] < 0.13) {
+        aComp *= Math.min(1.46, 1.0 + Math.min(1, (this.bandEnv[3] - 0.0018) / 0.0035) * ((0.13 - this.bandEnv[3]) / 0.13) * upwardLift * 0.62);
+      }
       lastAC = aComp;
       b3L *= aComp; b3R *= aComp;
       if (airWet > 0.005) {
@@ -1314,15 +1487,48 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       }
       b3L = (b3L + cAddL) * mbG[3]; b3R = (b3R + cAddR) * mbG[3];
 
-      // M/S Widening strictly >=140Hz
+      // M/S Widening strictly >=140Hz + AAE-3 Stem-Aware Accompaniment 3D Binaural ITD/ILD Orbit
       const lmM = 0.5 * (b1L + b1R), lmS = 0.5 * (b1L - b1R);
       const lmSAbove = tickL(this.sideHp140, lmS);
       const lmSWide = (lmS - lmSAbove) + lmSAbove * msSide;
-      const lmOL = lmM * msMid + lmSWide, lmOR = lmM * msMid - lmSWide;
 
       const hiL = b2L + b3L, hiR = b2R + b3R;
       const hiM = 0.5 * (hiL + hiR) * msMid, hiS = 0.5 * (hiL - hiR) * msSide;
-      const sumL = b0 + lmOL + (hiM + hiS), sumR = b0 + lmOR + (hiM - hiS);
+      const anchorM = b0 + lmM * msMid + hiM;
+      let accL = lmSWide + hiS, accR = -lmSWide - hiS;
+      if (orbitHz > 0.005 || stemSpatial > 0.05) {
+        this.orbitBufL[this.orbitWrite] = accL; this.orbitBufR[this.orbitWrite] = accR;
+        let az = 0;
+        if (orbitHz > 0.005) {
+          this.orbitPhase += orbitStep;
+          if (this.orbitPhase >= Math.PI * 2) this.orbitPhase -= Math.PI * 2;
+          az = Math.sin(this.orbitPhase);
+        }
+        const itdSp = orbitHz > 0.005 ? az * maxItdSamples : stemSpatial * maxItdSamples * 0.42;
+        const dL = Math.max(1, Math.min(120, orbitBaseDel + itdSp));
+        const dR = Math.max(1, Math.min(120, orbitBaseDel - itdSp));
+        const iL0 = (this.orbitWrite - Math.floor(dL)) & 127, fL = dL - Math.floor(dL);
+        const delAccL = this.orbitBufL[iL0] * (1 - fL) + this.orbitBufL[(iL0 - 1) & 127] * fL;
+        const iR0 = (this.orbitWrite - Math.floor(dR)) & 127, fR = dR - Math.floor(dR);
+        const delAccR = this.orbitBufR[iR0] * (1 - fR) + this.orbitBufR[(iR0 - 1) & 127] * fR;
+        this.orbitShadowL += shadowAlpha * (delAccL - this.orbitShadowL);
+        this.orbitShadowR += shadowAlpha * (delAccR - this.orbitShadowR);
+        if (orbitHz > 0.005) {
+          const lNear = 1.0 - 0.24 * az, rNear = 1.0 + 0.24 * az;
+          const lShad = Math.max(0, az) * 0.45, rShad = Math.max(0, -az) * 0.45;
+          const orbL = (delAccL * (1 - lShad) + this.orbitShadowL * lShad) * lNear;
+          const orbR = (delAccR * (1 - rShad) + this.orbitShadowR * rShad) * rNear;
+          const wetO = 0.72 * Math.max(0.5, stemSpatial);
+          accL = accL * (1 - wetO) + orbL * wetO;
+          accR = accR * (1 - wetO) + orbR * wetO;
+        } else {
+          const wetS = stemSpatial * 0.32;
+          accL = accL * (1 - wetS) + delAccL * wetS;
+          accR = accR * (1 - wetS) + delAccR * wetS;
+        }
+        this.orbitWrite = (this.orbitWrite + 1) & 127;
+      }
+      const sumL = anchorM + accL, sumR = anchorM + accR;
 
       this.bs2bL[this.bs2bW] = sumL; this.bs2bR[this.bs2bW] = sumR;
       const cfI = (this.bs2bW - this.bs2bDel) & 255;

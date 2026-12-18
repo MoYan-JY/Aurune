@@ -64,6 +64,10 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
     let lastTrackId = '';
     let lastLineIdx = -999;
     let lineEnterSec = 0;
+    let beatTravelAccum = 0;
+    let beatSpinAccum = 0;
+    let smoothBeat = 0;
+    let smoothSnare = 0;
     let outgoingLine: { text: string; idx: number; exitStartSec: number } | null = null;
     let rafId = 0;
 
@@ -169,7 +173,22 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
       const fov = Math.min(w, h) * 0.92;
       const cosRoll = Math.cos(cam.rollRad);
       const sinRoll = Math.sin(cam.rollRad);
-      const travelZ = cam.pos[2] * 0.85 + timeSec * 125;
+      const rawBeat = Math.max(audio.beatImpulse, (audio.bassFlux ?? 0) * 0.72);
+      const rawSnare = Math.max(audio.snareImpulse, (audio.energyFlux ?? 0) * 0.6);
+      if (dtSec > 0) {
+        const bAlpha = rawBeat > smoothBeat ? 1 - Math.exp(-dtSec / 0.048) : 1 - Math.exp(-dtSec / 0.24);
+        const sAlpha = rawSnare > smoothSnare ? 1 - Math.exp(-dtSec / 0.052) : 1 - Math.exp(-dtSec / 0.22);
+        smoothBeat += (rawBeat - smoothBeat) * bAlpha;
+        smoothSnare += (rawSnare - smoothSnare) * sAlpha;
+        beatTravelAccum += dtSec * (smoothBeat * 115 + audio.bass * 45) * Math.max(0.35, p.tuning.speed);
+        beatSpinAccum += dtSec * (smoothBeat * 0.42 + smoothSnare * 0.24) * Math.max(0.35, p.tuning.speed);
+      } else if (overrideTimeSec !== undefined) {
+        smoothBeat = rawBeat;
+        smoothSnare = rawSnare;
+      }
+      const beatPulse = smoothBeat;
+      const snarePulse = smoothSnare;
+      const travelZ = cam.pos[2] * 0.85 + timeSec * 125 + beatTravelAccum;
 
       // 1. Original Aurune Deep Cosmic-Cyber Portal Backdrop (Distinct from silk ribbon!)
       if (!p.transparentBg) {
@@ -180,21 +199,21 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, w, h);
 
-        // Subtle dual aurora nebula glow flanking horizon wings
-        const leftGlow = ctx.createRadialGradient(w * 0.18, h * 0.42, 10, w * 0.18, h * 0.42, w * 0.36);
-        leftGlow.addColorStop(0, hexToRgba(pal.accentHex, 0.14 + audio.bass * 0.08));
+        // Dual aurora nebula glow flanking horizon wings blooming smoothly with kicks & snare shimmer
+        const leftGlow = ctx.createRadialGradient(w * 0.18, h * 0.42, 10, w * 0.18, h * 0.42, w * (0.35 + beatPulse * 0.06));
+        leftGlow.addColorStop(0, hexToRgba(pal.accentHex, 0.14 + audio.bass * 0.07 + beatPulse * 0.10));
         leftGlow.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = leftGlow;
         ctx.fillRect(0, 0, w, h);
 
-        const rightGlow = ctx.createRadialGradient(w * 0.82, h * 0.56, 10, w * 0.82, h * 0.56, w * 0.36);
-        rightGlow.addColorStop(0, `rgba(56, 189, 248, ${(0.11 + audio.mid * 0.08).toFixed(3)})`);
+        const rightGlow = ctx.createRadialGradient(w * 0.82, h * 0.56, 10, w * 0.82, h * 0.56, w * (0.35 + snarePulse * 0.05));
+        rightGlow.addColorStop(0, `rgba(56, 189, 248, ${(0.11 + audio.mid * 0.06 + snarePulse * 0.09).toFixed(3)})`);
         rightGlow.addColorStop(1, 'rgba(0,0,0,0)');
         ctx.fillStyle = rightGlow;
         ctx.fillRect(0, 0, w, h);
       }
 
-      // 2. Receding Holographic Hexagonal Depth Portals (Original Aurune Architecture)
+      // 2. Receding Holographic Hexagonal Depth Portals (breathing gently on beats!)
       ctx.save();
       const portalCount = p.qualityTier === 'eco' ? 6 : 10;
       const portalGap = tunnelDepth / portalCount;
@@ -202,14 +221,14 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
         const relZ = ((i * portalGap - travelZ) % tunnelDepth + tunnelDepth) % tunnelDepth;
         if (relZ < 110 || relZ > tunnelDepth - 80) continue;
         const persp = fov / relZ;
-        const rad = 520 * persp;
+        const rad = (520 + beatPulse * 28 + audio.bass * 12) * persp;
         if (rad > Math.max(w, h) * 1.4) continue;
         const alpha = smoothstep(110, 420, relZ) * (1 - smoothstep(tunnelDepth * 0.52, tunnelDepth - 80, relZ));
-        const rot = cam.rollRad * 0.6 + i * 0.12 + timeSec * 0.06;
+        const rot = cam.rollRad * 0.6 + i * 0.12 + timeSec * 0.06 + beatSpinAccum * 0.08;
         ctx.strokeStyle = i % 2 === 0
-          ? hexToRgba(pal.accentHex, alpha * (0.28 + audio.beatImpulse * 0.18))
-          : `rgba(125, 211, 252, ${(alpha * 0.22).toFixed(3)})`;
-        ctx.lineWidth = Math.max(0.8, Math.min(2.2, persp * 1.8));
+          ? hexToRgba(pal.accentHex, alpha * (0.28 + beatPulse * 0.24))
+          : `rgba(125, 211, 252, ${(alpha * (0.22 + snarePulse * 0.18)).toFixed(3)})`;
+        ctx.lineWidth = Math.max(0.8, Math.min(2.6, persp * (1.8 + beatPulse * 0.65)));
         ctx.beginPath();
         for (let v = 0; v <= 6; v++) {
           const a = rot + (v / 6) * Math.PI * 2;
@@ -222,30 +241,33 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
       }
       ctx.restore();
 
-      // 3. Warp Star Streaks & Dual-Wing 3D Point-Cloud Geometric Solids
+      // 3. Warp Star Streaks & Dual-Wing 3D Point-Cloud Geometric Solids (comfortable groove pulse!)
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
 
       const starLimit = p.qualityTier === 'eco' ? 32 : warpStars.length;
+      const starTailLen = 75 + beatPulse * 68 + audio.bass * 24;
       for (let s = 0; s < starLimit; s++) {
         const st = warpStars[s];
         const relZ = ((st.baseZ - travelZ * 1.35) % tunnelDepth + tunnelDepth) % tunnelDepth;
         if (relZ < 90 || relZ > tunnelDepth - 100) continue;
         const p1 = fov / relZ;
-        const p2 = fov / (relZ + 75);
-        const wx = Math.cos(st.angle) * st.radius - cam.pos[0] * 0.4;
-        const wy = Math.sin(st.angle) * st.radius * 0.72 - cam.pos[1] * 0.4;
+        const p2 = fov / (relZ + starTailLen);
+        const radBeat = st.radius * (1 + beatPulse * 0.03);
+        const wx = Math.cos(st.angle) * radBeat - cam.pos[0] * 0.4;
+        const wy = Math.sin(st.angle) * radBeat * 0.72 - cam.pos[1] * 0.4;
         const alpha = smoothstep(90, 320, relZ) * (1 - smoothstep(tunnelDepth * 0.5, tunnelDepth - 100, relZ));
         ctx.strokeStyle = st.tint
-          ? hexToRgba(pal.accentHex, alpha * 0.52)
-          : `rgba(214, 236, 255, ${(alpha * 0.48).toFixed(3)})`;
-        ctx.lineWidth = Math.max(0.8, p1 * 1.1);
+          ? hexToRgba(pal.accentHex, Math.min(1, alpha * (0.50 + beatPulse * 0.28)))
+          : `rgba(214, 236, 255, ${Math.min(1, alpha * (0.46 + snarePulse * 0.26)).toFixed(3)})`;
+        ctx.lineWidth = Math.max(0.8, p1 * (1.1 + beatPulse * 0.42));
         ctx.beginPath();
         ctx.moveTo(cx + wx * p1, cy + wy * p1);
         ctx.lineTo(cx + wx * p2, cy + wy * p2);
         ctx.stroke();
       }
 
+      const solidBeatScale = 1 + beatPulse * 0.12 + audio.bass * 0.06;
       for (const inst of instances) {
         const relZ = ((inst.baseZ - travelZ) % tunnelDepth + tunnelDepth) % tunnelDepth;
         if (relZ < 110 || relZ > tunnelDepth - 80) continue;
@@ -253,14 +275,15 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
         if (depthFog <= 0.02) continue;
 
         const pts = solidsMap[inst.kind];
-        const rx = timeSec * inst.rotSpeedX + inst.phase;
-        const ry = timeSec * inst.rotSpeedY + inst.phase * 0.7;
+        const rx = timeSec * inst.rotSpeedX + beatSpinAccum * 0.22 + inst.phase;
+        const ry = timeSec * inst.rotSpeedY + beatSpinAccum * 0.28 * (inst.rotSpeedY >= 0 ? 1 : -1) + inst.phase * 0.7;
         const cxR = Math.cos(rx);
         const sxR = Math.sin(rx);
         const cyR = Math.cos(ry);
         const syR = Math.sin(ry);
+        const liveScale = inst.scale * solidBeatScale;
 
-        ctx.fillStyle = `rgba(232, 242, 255, ${(depthFog * (0.62 + audio.beatImpulse * 0.22)).toFixed(3)})`;
+        ctx.fillStyle = `rgba(232, 242, 255, ${Math.min(1, depthFog * (0.60 + beatPulse * 0.26 + snarePulse * 0.12)).toFixed(3)})`;
         for (let i = 0; i < pts.length; i++) {
           const pt = pts[i];
           const x1 = pt.x * cyR - pt.z * syR;
@@ -268,9 +291,9 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
           const y2 = pt.y * cxR - z1 * sxR;
           const z2 = pt.y * sxR + z1 * cxR;
 
-          const wx = inst.x + x1 * inst.scale - cam.pos[0];
-          const wy = inst.y + y2 * inst.scale - cam.pos[1];
-          const wz = relZ + z2 * inst.scale;
+          const wx = inst.x + x1 * liveScale - cam.pos[0];
+          const wy = inst.y + y2 * liveScale - cam.pos[1];
+          const wz = relZ + z2 * liveScale;
           if (wz < 45) continue;
 
           const persp = fov / wz;
@@ -278,7 +301,7 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
           const sy = wy * persp;
           const px = cx + sx * cosRoll - sy * sinRoll;
           const py = cy + sx * sinRoll + sy * cosRoll;
-          const dotR = Math.max(1.1, Math.min(3.0, persp * 1.65));
+          const dotR = Math.max(1.2, Math.min(3.8, persp * (1.7 + beatPulse * 0.65 + snarePulse * 0.28)));
           ctx.fillRect(px - dotR * 0.5, py - dotR * 0.5, dotR, dotR);
         }
       }

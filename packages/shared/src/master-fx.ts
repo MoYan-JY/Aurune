@@ -1,5 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+import {
+  AURUNE_DDC_V3_PROFILES,
+  type TrainedDdcPhysicsParams,
+  type TrainedDdcV3Profile,
+} from './aurune-ddc-v3-profiles.js';
 import { AURUNE_TRAINED_PROFILES } from './aurune-trained-profiles.js';
 import type {
   AuruneFxRecipePackage,
@@ -48,7 +53,30 @@ export interface OutputDeviceProfileDefinition {
   filters: ParametricFilterBand[];
   /** Extra high-pass protection for tiny phone/laptop speakers */
   subProtectionHz: number;
+  /** K-weighted loudness-neutral DDC preamp offset (dB) */
+  preampDb: number;
+  /** Minimum-phase stereo FIR tap count (512 @ 48kHz = 10.67ms) */
+  firTaps: number;
+  /** Trained nonlinear excursion, virtual-bass & anti-masking physics parameters */
+  physics: TrainedDdcPhysicsParams;
+  /** Training provenance & psychoacoustic validation metrics */
+  trainerDevice: string;
+  epochs: number;
+  metrics: TrainedDdcV3Profile['metrics'];
+  firLeft: readonly number[];
+  firRight: readonly number[];
 }
+
+export const NEUTRAL_DDC_PHYSICS: TrainedDdcPhysicsParams = {
+  virtualBassHarmonic: 0,
+  excursionProtection: 0,
+  earCanalDeEss: 0,
+  pinnaCrossfeed: 0,
+  nearfieldWidth: 0,
+  vocalUnmasking: 0,
+  mudDeBoom: 0,
+  firWet: 0,
+};
 
 export const DEFAULT_MASTER_FX_ADVANCED: MasterFxAdvancedParams = {
   clariFiAmount: 0,
@@ -63,6 +91,10 @@ export const DEFAULT_MASTER_FX_ADVANCED: MasterFxAdvancedParams = {
   iso226Loudness: 0,
   autoMakeupEnabled: true,
   truePeakCeilingDb: -1.0,
+  upwardDetailLift: 0,
+  vocalPocketDucking: 0,
+  stemSpatialSeparation: 0,
+  orbitSpeedHz: 0,
   multiband: [
     { thresholdDb: -16, ratio: 1.0, attackMs: 14, releaseMs: 120, gainDb: 0 },
     { thresholdDb: -18, ratio: 1.0, attackMs: 16, releaseMs: 130, gainDb: 0 },
@@ -102,6 +134,10 @@ export const LEGACY_MASTER_FX_PRESET_MAP: Record<LegacyMasterFxPresetId, Flagshi
   harman_target: 'aurune_harman_lab',
   class_a_tube: 'aurune_midnight_ref',
   bs2b_studio: 'aurune_midnight_ref',
+  aurune_prism_master: 'aurune_viper_pro',
+  aurune_celestial_dome: 'aurune_dome_atmos',
+  aurune_grand_hall: 'aurune_stage_x',
+  aurune_reference_curve: 'aurune_harman_lab',
 };
 
 export function normalizeMasterFxPresetId(
@@ -116,80 +152,35 @@ export function normalizeMasterFxPresetId(
   return 'off';
 }
 
-export const OUTPUT_DEVICE_PROFILES: readonly OutputDeviceProfileDefinition[] = [
-  {
-    id: 'in_ear',
-    name: '入耳式耳机 (IEM)',
-    shortName: '入耳耳机',
-    subtitle: '贴合耳道声学耦合 · 温和柔化 6.5kHz 刺耳共振',
-    subProtectionHz: 20,
-    filters: [
-      { type: 'lowshelf', freqHz: 65, gainDb: 0.8, q: 0.7 },
-      { type: 'peaking', freqHz: 3200, gainDb: 0.5, q: 1.1 },
-      { type: 'peaking', freqHz: 6500, gainDb: -1.2, q: 2.2 },
-    ],
-  },
-  {
-    id: 'over_ear',
-    name: '头戴式大耳 (Over-Ear)',
-    shortName: '头戴大耳',
-    subtitle: '中性参考基准 · 仅做微幅 35Hz 下潜补齐',
-    subProtectionHz: 18,
-    filters: [
-      { type: 'lowshelf', freqHz: 45, gainDb: 0.5, q: 0.7 },
-    ],
-  },
-  {
-    id: 'laptop_speaker',
-    name: '笔记本扬声器',
-    shortName: '笔记本外放',
-    subtitle: '切除 95Hz 以下机械过载 · 补偿中频厚度与人声清晰度',
-    subProtectionHz: 95,
-    filters: [
-      { type: 'highpass', freqHz: 95, gainDb: 0, q: 0.72 },
-      { type: 'peaking', freqHz: 180, gainDb: 2.4, q: 1.2 },
-      { type: 'peaking', freqHz: 1200, gainDb: -1.4, q: 1.5 },
-      { type: 'highshelf', freqHz: 8500, gainDb: 1.5, q: 0.75 },
-    ],
-  },
-  {
-    id: 'phone_speaker',
-    name: '手机 / 平板外放',
-    shortName: '手机外放',
-    subtitle: '125Hz 防破音保护 · 强化基频缺失谐波与中高频穿透',
-    subProtectionHz: 125,
-    filters: [
-      { type: 'highpass', freqHz: 125, gainDb: 0, q: 0.75 },
-      { type: 'peaking', freqHz: 230, gainDb: 2.8, q: 1.3 },
-      { type: 'peaking', freqHz: 2600, gainDb: 1.2, q: 1.1 },
-      { type: 'peaking', freqHz: 5200, gainDb: -1.6, q: 2.0 },
-    ],
-  },
-  {
-    id: 'desktop_monitors',
-    name: '桌面有源音箱',
-    shortName: '桌面音箱',
-    subtitle: '抑制 160Hz 桌面边界反射驻波 · 呈现开阔中轴结像',
-    subProtectionHz: 28,
-    filters: [
-      { type: 'peaking', freqHz: 165, gainDb: -1.8, q: 1.8 },
-      { type: 'highshelf', freqHz: 11000, gainDb: 0.8, q: 0.7 },
-    ],
-  },
-  {
-    id: 'car_audio',
-    name: '车载音响系统',
-    shortName: '车载音响',
-    subtitle: '抵消胎噪与路噪掩蔽 · 紧实低频并聚焦前排人声',
-    subProtectionHz: 32,
-    filters: [
-      { type: 'lowshelf', freqHz: 70, gainDb: 2.0, q: 0.75 },
-      { type: 'peaking', freqHz: 240, gainDb: -2.0, q: 1.4 },
-      { type: 'peaking', freqHz: 2400, gainDb: 1.4, q: 1.0 },
-      { type: 'highshelf', freqHz: 9500, gainDb: 1.2, q: 0.7 },
-    ],
-  },
+const CANONICAL_OUTPUT_DEVICE_ORDER: readonly OutputDeviceProfileId[] = [
+  'in_ear',
+  'over_ear',
+  'laptop_speaker',
+  'phone_speaker',
+  'desktop_monitors',
+  'car_audio',
 ] as const;
+
+export const OUTPUT_DEVICE_PROFILES: readonly OutputDeviceProfileDefinition[] =
+  CANONICAL_OUTPUT_DEVICE_ORDER.map((id) => {
+    const p = AURUNE_DDC_V3_PROFILES[id];
+    return {
+      id: p.id,
+      name: p.name,
+      shortName: p.shortName,
+      subtitle: p.subtitle,
+      subProtectionHz: p.subProtectionHz,
+      preampDb: p.preampDb,
+      firTaps: p.firTaps,
+      filters: p.filters.map((f) => ({ ...f })),
+      physics: { ...p.physics },
+      trainerDevice: p.trainerDevice,
+      epochs: p.epochs,
+      metrics: { ...p.metrics },
+      firLeft: p.firLeft,
+      firRight: p.firRight,
+    };
+  });
 
 export function getOutputDeviceProfile(id?: OutputDeviceProfileId | null): OutputDeviceProfileDefinition {
   return OUTPUT_DEVICE_PROFILES.find((d) => d.id === id) ?? OUTPUT_DEVICE_PROFILES[1]; // default over_ear
@@ -216,47 +207,11 @@ export const MASTER_FX_PRESETS: readonly MasterFxPresetDefinition[] = [
     advanced: { ...DEFAULT_MASTER_FX_ADVANCED },
   },
   {
-    id: 'aurune_dome_atmos',
-    name: 'Aurune 穹顶全景',
-    badge: '7.1.4 穹顶',
-    benchmark: '全景声空间标杆',
-    subtitle: '虚拟 7.1.4 (+35°仰角) BRIR · 人声前景锁中 · 动态去齿音',
-    accentColor: '#e6c37a',
-    spatialMode: AURUNE_TRAINED_PROFILES.aurune_dome_atmos.spatialMode,
-    params: { ...AURUNE_TRAINED_PROFILES.aurune_dome_atmos.coreParams },
-    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_dome_atmos.voicing },
-    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_dome_atmos.advanced },
-  },
-  {
-    id: 'aurune_harman_lab',
-    name: 'Aurune 监听参考',
-    badge: '参考曲线',
-    benchmark: '工作室参考曲线',
-    subtitle: '精密参考曲线 · 压缩高频谐波重建 · ISO 226 等响度',
-    accentColor: '#86d9b4',
-    spatialMode: AURUNE_TRAINED_PROFILES.aurune_harman_lab.spatialMode,
-    params: { ...AURUNE_TRAINED_PROFILES.aurune_harman_lab.coreParams },
-    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_harman_lab.voicing },
-    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_harman_lab.advanced },
-  },
-  {
-    id: 'aurune_stage_x',
-    name: 'Aurune 巨场影院 X',
-    badge: '5.1 外部化',
-    benchmark: '影院瞬态标杆',
-    subtitle: 'Out-of-Head 5.1 控制室早反射 · 双极瞬态重击 · 极速收放',
-    accentColor: '#7ebdff',
-    spatialMode: AURUNE_TRAINED_PROFILES.aurune_stage_x.spatialMode,
-    params: { ...AURUNE_TRAINED_PROFILES.aurune_stage_x.coreParams },
-    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_stage_x.voicing },
-    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_stage_x.advanced },
-  },
-  {
     id: 'aurune_viper_pro',
-    name: 'Aurune 脉冲母带',
-    badge: '母带解析',
-    benchmark: '高解析脉冲标杆',
-    subtitle: '脉冲重低音 · 差动环绕 · 甲类胆机 · .irs 卷积 & 4× 真峰值限幅',
+    name: 'Aurune 棱镜母带',
+    badge: '极微解析',
+    benchmark: 'Aurune AAE-3 极微解析母带',
+    subtitle: '4 段向上微细节提亮 · 深度次低音脉冲 · 丝滑空气泛音与零削波限幅',
     accentColor: '#ff9676',
     spatialMode: AURUNE_TRAINED_PROFILES.aurune_viper_pro.spatialMode,
     params: { ...AURUNE_TRAINED_PROFILES.aurune_viper_pro.coreParams },
@@ -264,11 +219,71 @@ export const MASTER_FX_PRESETS: readonly MasterFxPresetDefinition[] = [
     advanced: { ...AURUNE_TRAINED_PROFILES.aurune_viper_pro.advanced },
   },
   {
+    id: 'aurune_dome_atmos',
+    name: 'Aurune 穹顶声景',
+    badge: '三维全景',
+    benchmark: 'Aurune AAE-3 穹顶三维声场',
+    subtitle: '分轨三维对象摆位 · 头顶仰角声场与物理早反射 · 主唱前中锁焦',
+    accentColor: '#e6c37a',
+    spatialMode: AURUNE_TRAINED_PROFILES.aurune_dome_atmos.spatialMode,
+    params: { ...AURUNE_TRAINED_PROFILES.aurune_dome_atmos.coreParams },
+    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_dome_atmos.voicing },
+    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_dome_atmos.advanced },
+  },
+  {
+    id: 'aurune_aurora_orbit',
+    name: 'Aurune 极光环游',
+    badge: '伴奏环绕',
+    benchmark: 'Aurune AAE-3 伴奏三维环游',
+    subtitle: '主唱稳锁正前绝不晃晕 · 伴奏双声源经双耳 HRTF 沿脑后弧线柔顺环绕',
+    accentColor: '#66e2ff',
+    spatialMode: AURUNE_TRAINED_PROFILES.aurune_aurora_orbit.spatialMode,
+    params: { ...AURUNE_TRAINED_PROFILES.aurune_aurora_orbit.coreParams },
+    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_aurora_orbit.voicing },
+    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_aurora_orbit.advanced },
+  },
+  {
+    id: 'aurune_velvet_vocal',
+    name: 'Aurune 丝绒人声',
+    badge: '贴耳人声',
+    benchmark: 'Aurune AAE-3 贴耳人声提纯',
+    subtitle: '分轨人声提纯与顺滑光电压缩 · 伴奏中频动态让位 · 主唱如耳畔清唱',
+    accentColor: '#f7a8d8',
+    spatialMode: AURUNE_TRAINED_PROFILES.aurune_velvet_vocal.spatialMode,
+    params: { ...AURUNE_TRAINED_PROFILES.aurune_velvet_vocal.coreParams },
+    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_velvet_vocal.voicing },
+    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_velvet_vocal.advanced },
+  },
+  {
+    id: 'aurune_stage_x',
+    name: 'Aurune 音乐厅堂',
+    badge: '实感厅堂',
+    benchmark: 'Aurune AAE-3 物理厅堂声学',
+    subtitle: '8 路 FDN 物理音乐厅卷积 · 底鼓贝斯干脆锁中 · 伴奏环抱大厅空气感',
+    accentColor: '#7ebdff',
+    spatialMode: AURUNE_TRAINED_PROFILES.aurune_stage_x.spatialMode,
+    params: { ...AURUNE_TRAINED_PROFILES.aurune_stage_x.coreParams },
+    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_stage_x.voicing },
+    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_stage_x.advanced },
+  },
+  {
+    id: 'aurune_harman_lab',
+    name: 'Aurune 净耳参考',
+    badge: '平衡基准',
+    benchmark: 'Aurune AAE-3 录音室平衡基准',
+    subtitle: '平直自然声学参考曲线 · 轻度弱音解析提亮 · 压缩高频泛音重建',
+    accentColor: '#86d9b4',
+    spatialMode: AURUNE_TRAINED_PROFILES.aurune_harman_lab.spatialMode,
+    params: { ...AURUNE_TRAINED_PROFILES.aurune_harman_lab.coreParams },
+    voicing: { ...AURUNE_TRAINED_PROFILES.aurune_harman_lab.voicing },
+    advanced: { ...AURUNE_TRAINED_PROFILES.aurune_harman_lab.advanced },
+  },
+  {
     id: 'aurune_midnight_ref',
-    name: 'Aurune 极夜监听',
+    name: 'Aurune 极夜护耳',
     badge: '深夜护耳',
-    benchmark: '近场监听标杆',
-    subtitle: '精密 BS2B 双耳互馈 · 低音量等响度补偿 · 柔化疲劳带久听不累',
+    benchmark: 'Aurune AAE-3 深夜低音量监听',
+    subtitle: '精密 BS2B 双耳自然互馈 · 低音量温润补偿 · 柔化疲劳带久听不累',
     accentColor: '#c3a6ff',
     spatialMode: AURUNE_TRAINED_PROFILES.aurune_midnight_ref.spatialMode,
     params: { ...AURUNE_TRAINED_PROFILES.aurune_midnight_ref.coreParams },
@@ -278,9 +293,9 @@ export const MASTER_FX_PRESETS: readonly MasterFxPresetDefinition[] = [
   {
     id: 'aurune_speaker_max',
     name: 'Aurune 澎湃外放',
-    badge: '小喇叭增强',
-    benchmark: '心理声学外放标杆',
-    subtitle: '基频缺失 2/3/4 次谐波合成 · 串扰抵消 · 多段防破音限幅',
+    badge: '外放增强',
+    benchmark: 'Aurune AAE-3 扬声器声学补偿',
+    subtitle: '基频缺失 2/3/4 次谐波合成 · 外放串扰抵消 · 人声抗掩蔽零破音',
     accentColor: '#f5d26a',
     spatialMode: AURUNE_TRAINED_PROFILES.aurune_speaker_max.spatialMode,
     params: { ...AURUNE_TRAINED_PROFILES.aurune_speaker_max.coreParams },
@@ -376,15 +391,29 @@ export interface ComputedMasterFxDspParams {
   iso226Loudness: number;
   autoMakeupEnabled: boolean;
   truePeakCeilingDb: number;
+  /** AAE-3: 4-band Upward Micro-Detail Compression / weak-detail lift (0..1) */
+  upwardDetailLift: number;
+  /** AAE-3: Sidechain Vocal Pocket accompaniment ducking + optical vocal polish (0..1) */
+  vocalPocketDucking: number;
+  /** AAE-3: Stem-aware 3D spatial object separation (0..1) */
+  stemSpatialSeparation: number;
+  /** AAE-3: Accompaniment-only 3D binaural orbit rate in Hz (0..0.35) */
+  orbitSpeedHz: number;
   multiband: [
     MultibandBandDynamics,
     MultibandBandDynamics,
     MultibandBandDynamics,
     MultibandBandDynamics,
   ];
-  /** Device + AutoEQ DDC parametric filters */
+  /** Device + AutoEQ DDC parametric filters (up to 16 high-precision bands) */
   ddcFilters: ParametricFilterBand[];
   ddcPreampDb: number;
+  /** AuruneDDC-v3 512-tap stereo minimum-phase FIR convolver blend */
+  ddcFirActive: boolean;
+  ddcFirWet: number;
+  ddcFirDry: number;
+  /** AuruneDDC-v3 dynamic transducer excursion, virtual-bass & anti-masking physics */
+  ddcPhysics: TrainedDdcPhysicsParams;
   /** Static loudness-matched output compensation gain (linear) */
   makeupGain: number;
 }
@@ -432,6 +461,7 @@ export function computeMasterFxDspParams(
   const surround = clamp01(s.surroundReverb);
   const customConvActive = s.convolverEnabled && hasCustomIr && clamp01(s.convolverMix) > 0.005;
   const autoEqActive = Boolean(s.autoEqEnabled && Array.isArray(s.autoEqFilters) && s.autoEqFilters.length > 0);
+  const ddcExplicitDeviceActive = outputDevice !== 'over_ear';
 
   const isNeutralSliders =
     bass < 0.005 &&
@@ -445,7 +475,7 @@ export function computeMasterFxDspParams(
     hifiBypass ||
     abBypass ||
     (effectIntensity < 0.005 && !customConvActive && !autoEqActive) ||
-    (resolvedPreset === 'off' && isNeutralSliders && !customConvActive && !autoEqActive)
+    (resolvedPreset === 'off' && isNeutralSliders && !customConvActive && !autoEqActive && !ddcExplicitDeviceActive)
   ) {
     return {
       isBypassed: true,
@@ -484,9 +514,17 @@ export function computeMasterFxDspParams(
       iso226Loudness: 0,
       autoMakeupEnabled: true,
       truePeakCeilingDb: -1.0,
+      upwardDetailLift: 0,
+      vocalPocketDucking: 0,
+      stemSpatialSeparation: 0,
+      orbitSpeedHz: 0,
       multiband: DEFAULT_MASTER_FX_ADVANCED.multiband!,
       ddcFilters: [],
       ddcPreampDb: 0,
+      ddcFirActive: false,
+      ddcFirWet: 0,
+      ddcFirDry: 1,
+      ddcPhysics: { ...NEUTRAL_DDC_PHYSICS },
       makeupGain: 1,
     };
   }
@@ -509,19 +547,21 @@ export function computeMasterFxDspParams(
   let airShelfDb: number;
   let fatigueCutDb: number;
 
-  if (presetDef && presetDef.id !== 'off') {
+  // Explicit customVoicing (e.g. imported .aurunefx or user-trained profile) takes priority over built-in preset voicing!
+  if (s.customVoicing) {
+    const cv = s.customVoicing;
+    const fb = presetDef && presetDef.id !== 'off' ? presetDef.voicing : null;
+    lowShelfDb = ((cv.lowShelfDb ?? fb?.lowShelfDb ?? bass * 5.6 + tube * 1.4) + isoLowBoostDb) * effectIntensity;
+    mudCutDb = (cv.mudCutDb ?? fb?.mudCutDb ?? -(bass * 1.8)) * effectIntensity;
+    presenceDb = (cv.presenceDb ?? fb?.presenceDb ?? clarity * 2.2 + tube * 0.3) * effectIntensity;
+    airShelfDb = ((cv.airShelfDb ?? fb?.airShelfDb ?? clarity * 3.8 - tube * 0.6) + isoAirBoostDb) * effectIntensity;
+    fatigueCutDb = (cv.fatigueCutDb ?? fb?.fatigueCutDb ?? -(tube * 0.8)) * effectIntensity;
+  } else if (presetDef && presetDef.id !== 'off') {
     lowShelfDb = (presetDef.voicing.lowShelfDb + isoLowBoostDb) * effectIntensity;
     mudCutDb = presetDef.voicing.mudCutDb * effectIntensity;
     presenceDb = presetDef.voicing.presenceDb * effectIntensity;
     airShelfDb = (presetDef.voicing.airShelfDb + isoAirBoostDb) * effectIntensity;
     fatigueCutDb = presetDef.voicing.fatigueCutDb * effectIntensity;
-  } else if (s.customVoicing) {
-    const cv = s.customVoicing;
-    lowShelfDb = ((cv.lowShelfDb ?? bass * 5.6 + tube * 1.4) + isoLowBoostDb) * effectIntensity;
-    mudCutDb = (cv.mudCutDb ?? -(bass * 1.8)) * effectIntensity;
-    presenceDb = (cv.presenceDb ?? clarity * 2.2 + tube * 0.3) * effectIntensity;
-    airShelfDb = ((cv.airShelfDb ?? clarity * 3.8 - tube * 0.6) + isoAirBoostDb) * effectIntensity;
-    fatigueCutDb = (cv.fatigueCutDb ?? -(tube * 0.8)) * effectIntensity;
   } else {
     lowShelfDb = (bass * 5.6 + tube * 1.4 + isoLowBoostDb) * effectIntensity;
     mudCutDb = -(bass * 1.8) * effectIntensity;
@@ -564,12 +604,18 @@ export function computeMasterFxDspParams(
   const customConvolverWet = customConvActive ? Math.sin(customMix * Math.PI * 0.5) : 0;
   const customConvolverDry = customConvActive ? Math.cos(customMix * Math.PI * 0.5) : 1;
 
-  // Device + AutoEQ DDC filter cascade
+  // Device + AutoEQ DDC filter cascade + 512-tap Minimum-Phase FIR + Transducer Physics
   const devProfile = getOutputDeviceProfile(outputDevice);
-  const ddcFilters: ParametricFilterBand[] = [...devProfile.filters];
-  let ddcPreampDb = 0;
+  const ddcScale = clampRange(Math.min(1.15, effectIntensity), 0, 1.15);
+  const ddcFilters: ParametricFilterBand[] = devProfile.filters.map((f) => ({
+    type: f.type,
+    freqHz: f.freqHz,
+    gainDb: f.type === 'highpass' || f.type === 'lowpass' ? 0 : Number((f.gainDb * ddcScale).toFixed(2)),
+    q: f.q,
+  }));
+  let ddcPreampDb = clampRange(devProfile.preampDb * Math.min(1.0, effectIntensity), -12, 4);
   if (autoEqActive && s.autoEqFilters) {
-    for (const band of s.autoEqFilters.slice(0, 10)) {
+    for (const band of s.autoEqFilters.slice(0, 6)) {
       ddcFilters.push({
         type: band.type,
         freqHz: clampRange(band.freqHz, 20, 20000),
@@ -577,8 +623,26 @@ export function computeMasterFxDspParams(
         q: clampRange(band.q, 0.2, 12),
       });
     }
-    ddcPreampDb = clampRange(s.autoEqPreampDb ?? 0, -18, 6);
+    ddcPreampDb = clampRange(ddcPreampDb + (s.autoEqPreampDb ?? 0), -18, 6);
   }
+  const ddcFirWet = Number(
+    clamp01((devProfile.firLeft.length >= 128 ? devProfile.physics.firWet : 0) * Math.min(1.0, effectIntensity)).toFixed(4)
+  );
+  const ddcFirDry = Number((1 - ddcFirWet).toFixed(4));
+  const ddcFirActive = ddcFirWet > 0.005;
+  const ddcPhysics: TrainedDdcPhysicsParams =
+    outputDevice === 'over_ear' && resolvedPreset === 'custom' && adv.autoMakeupEnabled === false
+      ? { ...NEUTRAL_DDC_PHYSICS }
+      : {
+          virtualBassHarmonic: Number((devProfile.physics.virtualBassHarmonic * ddcScale).toFixed(4)),
+          excursionProtection: Number(clamp01(devProfile.physics.excursionProtection * ddcScale).toFixed(4)),
+          earCanalDeEss: Number((devProfile.physics.earCanalDeEss * ddcScale).toFixed(4)),
+          pinnaCrossfeed: Number((devProfile.physics.pinnaCrossfeed * ddcScale).toFixed(4)),
+          nearfieldWidth: Number((devProfile.physics.nearfieldWidth * ddcScale).toFixed(4)),
+          vocalUnmasking: Number((devProfile.physics.vocalUnmasking * ddcScale).toFixed(4)),
+          mudDeBoom: Number((devProfile.physics.mudDeBoom * ddcScale).toFixed(4)),
+          firWet: ddcFirWet,
+        };
 
   // Static loudness-matched makeup gain estimate (refined in real-time by Stage 5 Auto-Makeup)
   const estimatedBoostDb =
@@ -597,9 +661,11 @@ export function computeMasterFxDspParams(
   if (!strictLoudnessLock && presetDef && presetDef.id !== 'off') {
     if (presetDef.id === 'aurune_midnight_ref') baseVividDb = -0.2;
     else if (presetDef.id === 'aurune_harman_lab') baseVividDb = 0.75;
-    else if (presetDef.id === 'aurune_dome_atmos') baseVividDb = 0.95;
+    else if (presetDef.id === 'aurune_dome_atmos') baseVividDb = 1.0;
+    else if (presetDef.id === 'aurune_aurora_orbit') baseVividDb = 1.05;
+    else if (presetDef.id === 'aurune_velvet_vocal') baseVividDb = 0.95;
     else if (presetDef.id === 'aurune_stage_x') baseVividDb = 1.15;
-    else if (presetDef.id === 'aurune_viper_pro') baseVividDb = 1.35;
+    else if (presetDef.id === 'aurune_viper_pro') baseVividDb = 1.45;
     else if (presetDef.id === 'aurune_speaker_max') baseVividDb = 1.55;
   }
   const vividHeadroomDb = Number(clampRange(baseVividDb * Math.min(1.25, effectIntensity), -0.5, 1.8).toFixed(2));
@@ -613,6 +679,10 @@ export function computeMasterFxDspParams(
   const mudControl = clampRange(adv.mudControl * Math.min(1.25, effectIntensity), 0, 1.0);
   const diffSurround = clampRange(adv.diffSurround * effectIntensity, 0, 1.0);
   const clariFiAmount = clampRange(adv.clariFiAmount * Math.min(1.2, effectIntensity), 0, 1.0);
+  const upwardDetailLift = clampRange((adv.upwardDetailLift ?? 0) * Math.min(1.25, effectIntensity), 0, 1.0);
+  const vocalPocketDucking = clampRange((adv.vocalPocketDucking ?? 0) * Math.min(1.25, effectIntensity), 0, 1.0);
+  const stemSpatialSeparation = clampRange((adv.stemSpatialSeparation ?? 0) * Math.min(1.2, effectIntensity), 0, 1.0);
+  const orbitSpeedHz = clampRange(adv.orbitSpeedHz ?? 0, 0, 0.35);
 
   const mb = (adv.multiband ?? DEFAULT_MASTER_FX_ADVANCED.multiband!).map((b) => ({
     thresholdDb: clampRange(b.thresholdDb, -36, 0),
@@ -626,9 +696,9 @@ export function computeMasterFxDspParams(
     isBypassed: false,
     resolvedPreset,
     spatialMode:
-      presetDef?.spatialMode ??
       s.customSpatialMode ??
-      (crossfeed > 0.4 ? 'bs2b_nearfield' : surround > 0.2 ? 'stage_51_ooh' : 'off'),
+      presetDef?.spatialMode ??
+      (crossfeed > 0.4 ? 'bs2b_nearfield' : surround > 0.2 ? 'grand_hall_ir' : 'off'),
     outputDevice,
     effectIntensity: Number(effectIntensity.toFixed(2)),
     strictLoudnessLock,
@@ -662,9 +732,17 @@ export function computeMasterFxDspParams(
     iso226Loudness: Number(clamp01(adv.iso226Loudness).toFixed(4)),
     autoMakeupEnabled: Boolean(adv.autoMakeupEnabled ?? true),
     truePeakCeilingDb: Number(clampRange(adv.truePeakCeilingDb ?? -1.0, -2.0, -0.5).toFixed(2)),
+    upwardDetailLift: Number(upwardDetailLift.toFixed(4)),
+    vocalPocketDucking: Number(vocalPocketDucking.toFixed(4)),
+    stemSpatialSeparation: Number(stemSpatialSeparation.toFixed(4)),
+    orbitSpeedHz: Number(orbitSpeedHz.toFixed(4)),
     multiband: mb,
     ddcFilters,
     ddcPreampDb: Number(ddcPreampDb.toFixed(2)),
+    ddcFirActive,
+    ddcFirWet,
+    ddcFirDry,
+    ddcPhysics,
     makeupGain: Number(makeupGain.toFixed(4)),
   };
 }
@@ -808,8 +886,46 @@ export function parseAuruneFxPackage(rawJson: string): {
         }))
       : [];
 
+    const validSpatialModes = new Set<SpatialEngineMode>([
+      'off',
+      'dome_714_brir',
+      'stage_51_ooh',
+      'grand_hall_ir',
+      'aurora_3d_orbit',
+      'velvet_vocal_stage',
+      'bs2b_nearfield',
+      'diff_haas',
+      'speaker_xtc',
+    ]);
+    const customSpatialMode =
+      typeof raw.customSpatialMode === 'string' && validSpatialModes.has(raw.customSpatialMode as SpatialEngineMode)
+        ? (raw.customSpatialMode as SpatialEngineMode)
+        : undefined;
+    const rawVoicing = raw.customVoicing && typeof raw.customVoicing === 'object' ? raw.customVoicing : undefined;
+    const customVoicing = rawVoicing
+      ? {
+          ...(typeof rawVoicing.lowShelfDb === 'number' ? { lowShelfDb: clampRange(rawVoicing.lowShelfDb, -8, 9.5) } : {}),
+          ...(typeof rawVoicing.mudCutDb === 'number' ? { mudCutDb: clampRange(rawVoicing.mudCutDb, -5.5, 0) } : {}),
+          ...(typeof rawVoicing.presenceDb === 'number' ? { presenceDb: clampRange(rawVoicing.presenceDb, -5, 5.8) } : {}),
+          ...(typeof rawVoicing.airShelfDb === 'number' ? { airShelfDb: clampRange(rawVoicing.airShelfDb, -5.5, 7.2) } : {}),
+          ...(typeof rawVoicing.fatigueCutDb === 'number' ? { fatigueCutDb: clampRange(rawVoicing.fatigueCutDb, -5.5, 0) } : {}),
+        }
+      : undefined;
+    const safeMultiband =
+      Array.isArray(raw.advanced?.multiband) && raw.advanced.multiband.length === 4
+        ? (raw.advanced.multiband.map((b) => ({
+            thresholdDb: clampRange(Number(b?.thresholdDb ?? -16), -36, 0),
+            ratio: clampRange(Number(b?.ratio ?? 2.0), 1, 8),
+            attackMs: clampRange(Number(b?.attackMs ?? 12), 1, 60),
+            releaseMs: clampRange(Number(b?.releaseMs ?? 110), 20, 400),
+            gainDb: clampRange(Number(b?.gainDb ?? 0), -6, 6),
+          })) as [MultibandBandDynamics, MultibandBandDynamics, MultibandBandDynamics, MultibandBandDynamics])
+        : undefined;
+
     const sanitized: MasterAudioFxSettings = {
       preset,
+      customSpatialMode,
+      customVoicing,
       outputDevice: dev,
       effectIntensity: clampRange(Number(raw.effectIntensity ?? 1.0), 0, 1.5),
       strictLoudnessLock: Boolean(raw.strictLoudnessLock),
@@ -842,6 +958,11 @@ export function parseAuruneFxPackage(rawJson: string): {
             iso226Loudness: clamp01(Number(raw.advanced.iso226Loudness ?? 0)),
             autoMakeupEnabled: raw.advanced.autoMakeupEnabled !== false,
             truePeakCeilingDb: clampRange(Number(raw.advanced.truePeakCeilingDb ?? -1.0), -2.0, -0.5),
+            upwardDetailLift: clamp01(Number(raw.advanced.upwardDetailLift ?? 0)),
+            vocalPocketDucking: clamp01(Number(raw.advanced.vocalPocketDucking ?? 0)),
+            stemSpatialSeparation: clamp01(Number(raw.advanced.stemSpatialSeparation ?? 0)),
+            orbitSpeedHz: clampRange(Number(raw.advanced.orbitSpeedHz ?? 0), 0, 0.35),
+            ...(safeMultiband ? { multiband: safeMultiband } : {}),
           }
         : undefined,
     };

@@ -120,13 +120,15 @@ function loadMacAppIcon(assetsDir?: string): Electron.NativeImage | null {
 }
 
 const FLAGSHIP_AAE_PRESETS: Array<{ id: MasterFxPresetId; label: string }> = [
-  { id: 'off', label: '关闭声学引擎（原生直通）' },
-  { id: 'aurune_dome_atmos', label: '穹顶全景声 (Dome 3D)' },
-  { id: 'aurune_harman_lab', label: '监听参考实验室 (Studio Ref)' },
-  { id: 'aurune_stage_x', label: '宽广舞台厅堂 (Stage X)' },
-  { id: 'aurune_viper_pro', label: '深潜脉冲重低音 (Pulse Master)' },
-  { id: 'aurune_midnight_ref', label: '午夜胆机暖韵 (Midnight Ref)' },
-  { id: 'aurune_speaker_max', label: '扬声器立体声增强 (Speaker Max)' },
+  { id: 'off', label: '原声直通 (Direct)' },
+  { id: 'aurune_viper_pro', label: 'Aurune 棱镜母带 (Prism Master)' },
+  { id: 'aurune_dome_atmos', label: 'Aurune 穹顶声景 (Celestial Dome)' },
+  { id: 'aurune_aurora_orbit', label: 'Aurune 极光环游 (Aurora Orbit)' },
+  { id: 'aurune_velvet_vocal', label: 'Aurune 丝绒人声 (Velvet Vocal)' },
+  { id: 'aurune_stage_x', label: 'Aurune 音乐厅堂 (Grand Hall)' },
+  { id: 'aurune_harman_lab', label: 'Aurune 净耳参考 (Pure Reference)' },
+  { id: 'aurune_midnight_ref', label: 'Aurune 极夜护耳 (Midnight Care)' },
+  { id: 'aurune_speaker_max', label: 'Aurune 澎湃外放 (Speaker Boost)' },
 ];
 
 /**
