@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -837,7 +838,7 @@ describe('M27 Aurune True-Sync v2.2 — Full Syllable-Level Synchronization Quan
     }
 
     // Check usePlayerStore has ZERO playbackClock.getTimeSec() calls anywhere
-    const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts');
     expect(storeSrc).not.toContain('playbackClock.getTimeSec(');
     expect(storeSrc).toContain('playbackClock.getAudibleTimeSec(');
     // Desktop lyrics silent 1.5s phase anchor heartbeat present
@@ -913,7 +914,7 @@ describe('M27 Aurune True-Sync v2.2 — Full Syllable-Level Synchronization Quan
     expect(ctcRes.lyrics.lines[0].words?.map((w) => w.text).join('')).toBe('(Yeah)');
 
     // 10D. Desktop main.ts audio:fetchForVocalAlign enforces FFmpeg protocol_whitelist and redirect checks
-    const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/desktop/src/main.ts'), 'utf8');
+    const mainSrc = readModularSource(REPO_ROOT, 'apps/desktop/src/main.ts');
     expect(mainSrc).toContain('-protocol_whitelist');
     expect(mainSrc).toContain('已拒绝 HTTPS 降级重定向');
     expect(mainSrc).toContain('已拦截回环代理的跨主机非安全重定向');

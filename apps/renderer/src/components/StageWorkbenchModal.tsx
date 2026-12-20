@@ -35,6 +35,7 @@ import {
   type WeatherIconKind,
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { StageHostCanvas, mapLocalWeatherToStageSignal } from '../stage/StageHostCanvas';
 import { listRegisteredStageModes } from '../stage/registry';
@@ -238,7 +239,8 @@ export const StageWorkbenchModal: React.FC = () => {
     };
   }, [weatherSim, localWeather, visual.weatherSyncEnabled]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   const effectiveAccent =
     visual.aiThemeEnabled && currentMoodTheme?.dark?.accent
@@ -310,6 +312,7 @@ export const StageWorkbenchModal: React.FC = () => {
   return (
     <div
       data-testid="stage-workbench-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       onClick={() => setOpen(false)}
       style={{
         position: 'fixed',
@@ -325,6 +328,7 @@ export const StageWorkbenchModal: React.FC = () => {
     >
       <MeloGlass
         dense
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: 'min(1240px, 95vw)',

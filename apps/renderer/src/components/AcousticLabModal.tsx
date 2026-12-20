@@ -34,6 +34,7 @@ import {
   type OutputDeviceProfileId,
 } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { applyModAudioPresetToHost, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
@@ -179,7 +180,8 @@ export const AcousticLabModal: React.FC = () => {
     });
   }, [open]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   const patchMasterFx = (patch: Partial<MasterAudioFxSettings>) => {
     void updateAudioSettings({
@@ -344,15 +346,20 @@ export const AcousticLabModal: React.FC = () => {
       : capabilities.runtime === 'electron'
         ? '桌面端'
         : 'Web 浏览器';
-  const engineTag =
-    isAndroidRuntime || telemetry.engineBackend === 'webaudio_native_cpp'
+  const isRustWasm = telemetry.engineBackend === 'audioworklet_rust_wasm';
+  const engineTag = isRustWasm
+    ? 'Rust SIMD WASM'
+    : isAndroidRuntime || telemetry.engineBackend === 'webaudio_native_cpp'
       ? '原生 C++ DSP'
       : telemetry.engineBackend === 'audioworklet_aae2'
         ? '64-bit Worklet'
         : 'WebAudio DSP';
   const srTag = formatSampleRateKhz(telemetry.sampleRate);
-  const latencyTag =
-    isAndroidRuntime || telemetry.engineBackend === 'webaudio_native_cpp'
+  const latencyTag = isRustWasm
+    ? telemetry.latencyMs > 0.1
+      ? `${telemetry.latencyMs.toFixed(1)}ms · 零GC`
+      : 'SIMD128 就绪'
+    : isAndroidRuntime || telemetry.engineBackend === 'webaudio_native_cpp'
       ? telemetry.latencyMs > 0.1
         ? `${telemetry.latencyMs.toFixed(1)}ms · 零欠载`
         : '低功耗零欠载'
@@ -360,14 +367,16 @@ export const AcousticLabModal: React.FC = () => {
         ? `${telemetry.latencyMs.toFixed(1)}ms`
         : '就绪';
   const engineBadgeText = `${platformTag} · ${engineTag} · ${srTag} · ${latencyTag}`;
-  const engineSubtitleText =
-    isAndroidRuntime || telemetry.engineBackend === 'webaudio_native_cpp'
+  const engineSubtitleText = isRustWasm
+    ? 'Rust SIMD128 WASM 64-bit 引擎 · AAE-4 4段微细节解析 · DDC-v4 512-Tap 最小相位 FIR · 4× 真峰值限幅 (-1.0 dBTP)'
+    : isAndroidRuntime || telemetry.engineBackend === 'webaudio_native_cpp'
       ? '原生 C++ 硬件加速链 · 微细节上行解析 · 伴奏 3D 环游 · 8 通道 Hadamard FDN 厅堂卷积 · 真峰值限幅 (-1.0 dBTP)'
       : '4 段微细节上行压缩 · 伴奏侧链人声避让 · 伴奏 3D 双耳环游 · 8 通道 Hadamard FDN 厅堂 BRIR · 4× 真峰值限幅 (-1.0 dBTP)';
 
   return (
     <div
       data-testid="acoustic-lab-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       onClick={() => setOpen(false)}
       style={{
         position: 'fixed',
@@ -383,6 +392,7 @@ export const AcousticLabModal: React.FC = () => {
     >
       <MeloGlass
         dense
+        className={`mh-presence-modal-steady${isExiting ? ' is-exiting' : ''}`}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: 'min(920px, 96vw)',
@@ -418,7 +428,7 @@ export const AcousticLabModal: React.FC = () => {
             </div>
             <div style={{ minWidth: 0 }}>
               <div style={{ fontSize: 15.5, fontWeight: 700, color: '#fffdf8', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <span>Aurune 声学实验室 · AAE-3 旗舰声学引擎</span>
+                <span>Aurune 声学实验室 · AAE-4 旗舰声学引擎</span>
                 <span
                   data-testid="acoustic-lab-engine-badge"
                   style={{
@@ -611,7 +621,7 @@ export const AcousticLabModal: React.FC = () => {
               color: '#f5dfa6',
             }}
           >
-            Hi-Fi {usePlayerStore.getState().capabilities.isMac ? 'CoreAudio' : 'WASAPI'} 独占模式已开启：AAE-3 声学引擎已自动零开销旁路，确保原码无损直出。
+            Hi-Fi {usePlayerStore.getState().capabilities.isMac ? 'CoreAudio' : 'WASAPI'} 独占模式已开启：AAE-4 声学引擎已自动零开销旁路，确保原码无损直出。
           </div>
         )}
 
@@ -640,8 +650,8 @@ export const AcousticLabModal: React.FC = () => {
 
         {/* TAB 1: CONSOLE */}
         {tab === 'console' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            {/* 6 Flagship Presets + Bypass */}
+          <div key="console" className="mh-tab-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            {/* 8 Flagship Presets + Bypass */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(245px, 1fr))', gap: 8 }}>
               {MASTER_FX_PRESETS.map((preset) => {
                 const active = canonicalPreset === preset.id;
@@ -651,6 +661,7 @@ export const AcousticLabModal: React.FC = () => {
                     key={preset.id}
                     type="button"
                     data-testid={`acoustic-lab-preset-${preset.id}`}
+                    className="mh-lab-preset-card"
                     onClick={() => selectPreset(preset.id)}
                     style={{
                       textAlign: 'left',
@@ -971,7 +982,7 @@ export const AcousticLabModal: React.FC = () => {
 
         {/* TAB 2: OUTPUT DEVICES & AUTOEQ */}
         {tab === 'device_autoeq' && (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div key="device_autoeq" className="mh-tab-fade-in" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div>
               <div style={{ fontSize: 12.5, fontWeight: 600, color: '#fff8eb', marginBottom: 8, display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -1100,7 +1111,7 @@ export const AcousticLabModal: React.FC = () => {
 
         {/* TAB 3: BLIND ABX LISTENING TUNER */}
         {tab === 'abx' && (
-          <div data-testid="acoustic-lab-abx-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+          <div key="abx" className="mh-tab-fade-in" data-testid="acoustic-lab-abx-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <div style={{ fontSize: 12, color: 'rgba(235,228,214,0.8)', lineHeight: 1.55 }}>
               系统已严格锁定等响度输出并隐藏两款候选音效名称。播放你最熟悉的歌曲，点击切换「试听 A / 试听 B」，只凭真实耳朵投票，连续完成 10–30 组后导出日志交给 <code style={{ color: '#f3d48c' }}>tools/aurune-acoustic-trainer/abx_tuner.py</code> 即可收敛专属于你的个人黄金声学模型。
             </div>
@@ -1164,7 +1175,7 @@ export const AcousticLabModal: React.FC = () => {
 
         {/* TAB 4: .AURUNEFX RECIPES */}
         {tab === 'recipes' && (
-          <div data-testid="acoustic-lab-recipe-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div key="recipes" className="mh-tab-fade-in" data-testid="acoustic-lab-recipe-panel" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <input
                 type="text"

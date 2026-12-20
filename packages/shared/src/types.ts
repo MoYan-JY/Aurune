@@ -558,7 +558,7 @@ export interface MasterAudioFxSettings {
 export interface MasterFxTelemetrySnapshot {
   active: boolean;
   abBypassActive: boolean;
-  engineBackend: 'audioworklet_aae2' | 'webaudio_native_cpp' | 'webaudio_fallback';
+  engineBackend: 'audioworklet_rust_wasm' | 'audioworklet_aae2' | 'webaudio_native_cpp' | 'webaudio_fallback';
   /** Actual active AudioContext sample rate (Hz), e.g. 48000 or 44100 */
   sampleRate?: number;
   latencyMs: number;

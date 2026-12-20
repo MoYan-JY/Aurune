@@ -86,6 +86,25 @@ async function readJsonBody(req: http.IncomingMessage, maxBytes = 256 * 1024): P
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
 }
 
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+};
+
+function sanitizeStreamContentType(raw: string | null): string {
+  const base = (raw || '').split(';')[0].trim().toLowerCase();
+  if (
+    base.startsWith('audio/') ||
+    base === 'video/mp4' ||
+    base === 'application/ogg' ||
+    base === 'application/octet-stream'
+  ) {
+    return base;
+  }
+  return 'application/octet-stream';
+}
+
 function writeJson(
   res: http.ServerResponse,
   status: number,
@@ -94,6 +113,7 @@ function writeJson(
 ): void {
   const data = Buffer.from(JSON.stringify(body), 'utf8');
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': String(data.length),
     'Cache-Control': 'no-store',
@@ -381,8 +401,9 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
               return;
             }
             const passHeaders: Record<string, string> = {
-              'Content-Type': upstream.headers.get('content-type') || 'audio/mpeg',
+              'Content-Type': sanitizeStreamContentType(upstream.headers.get('content-type')),
               'Accept-Ranges': 'bytes',
+              'X-Content-Type-Options': 'nosniff',
             };
             for (const h of ['content-length', 'content-range']) {
               const v = upstream.headers.get(h);
@@ -428,7 +449,10 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
           if (cookie.trim()) session[pid] = cookie.trim();
           else delete session[pid];
           const sealed = cookieBox.seal(session);
-          const secureFlag = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+          const isHttps =
+            Boolean((req.socket as { encrypted?: boolean }).encrypted) ||
+            (isTrustedLocalProxy && req.headers['x-forwarded-proto'] === 'https');
+          const secureFlag = isHttps ? '; Secure' : '';
           res.setHeader(
             'Set-Cookie',
             `aurune_gw_session=${encodeURIComponent(sealed)}; HttpOnly; SameSite=Lax; Path=/${secureFlag}`
@@ -470,8 +494,10 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
         if (fs.existsSync(targetFile)) {
           const ext = path.extname(targetFile).toLowerCase();
           res.writeHead(200, {
+            ...SECURITY_HEADERS,
             'Content-Type': MIME_MAP[ext] || 'application/octet-stream',
             'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=3600',
+            ...(ext === '.svg' ? { 'Content-Security-Policy': "default-src 'none'; sandbox" } : {}),
           });
           if (req.method === 'HEAD') {
             res.end();

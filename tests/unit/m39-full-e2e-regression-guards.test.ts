@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 // Regression guards for real production bugs uncovered during full-system multi-platform E2E audits:
 // 1. AvatarCropModal React Error #310 (hook called after early `if (!imageSrc) return null`)
 // 2. Desktop/Web Escape key hierarchy closing all portaled popovers before navigating away from Stage
@@ -51,7 +52,7 @@ describe('M39: Full-System E2E Regression Guards (Hooks, Escape Hierarchy, Table
     expect(stageSrc).not.toContain('data-testid="stage-sync-status-pill"');
     expect(stageSrc).not.toContain('data-testid="stage-sync-popover"');
 
-    const scenePanelSrc = fs.readFileSync(path.join(ROOT, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const scenePanelSrc = readModularSource(ROOT, 'apps/renderer/src/components/ScenePanel.tsx');
     expect(scenePanelSrc).toContain('data-testid="settings-true-sync-card"');
     expect(scenePanelSrc).toContain('data-testid="settings-true-sync-status-badge"');
     expect(scenePanelSrc).toContain('<TrueSyncSettingsCard />');

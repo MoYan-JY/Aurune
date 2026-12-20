@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -136,10 +137,7 @@ describe('v3.1 Real-Audio Vocal-Onset Aligner & 18-Item Stage Polish Regression 
     expect(dockSrc).toContain('width: 344');
     expect(dockSrc).toContain('isLightDockSurface');
 
-    const sceneSrc = readFileSync(
-      resolve(process.cwd(), 'apps/renderer/src/components/ScenePanel.tsx'),
-      'utf8'
-    );
+    const sceneSrc = readModularSource(process.cwd(), 'apps/renderer/src/components/ScenePanel.tsx');
     expect(sceneSrc).toContain('✓ 当前');
 
     // 3. Victoria Harbour replaces Kowloon Walled City

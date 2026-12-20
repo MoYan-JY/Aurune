@@ -87,6 +87,8 @@ const persistedLibraryView: PersistedLibraryViewState = {
 const libraryScrollOffsets = new Map<string, number>();
 const persistedPlaylistTracksCache = new Map<string, Track[]>();
 const MAX_CACHED_PLAYLISTS = 40;
+/** Phones (portrait) + touch phones in landscape share the compact tap-to-play library layout. */
+const LIBRARY_COMPACT_QUERY = '(max-width: 768px), (max-height: 540px) and (orientation: landscape) and (pointer: coarse)';
 
 function safeDecodeModPlaylistName(playlistId: string): string {
   const raw = playlistId.startsWith('modpl:') ? playlistId.slice('modpl:'.length) : playlistId;
@@ -418,13 +420,13 @@ export const LibraryPage: React.FC = () => {
   } | null>(null);
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(max-width: 768px)').matches
+      ? window.matchMedia(LIBRARY_COMPACT_QUERY).matches
       : false
   );
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mq = window.matchMedia('(max-width: 768px)');
+    const mq = window.matchMedia(LIBRARY_COMPACT_QUERY);
     const onChange = () => setIsCompactViewport(mq.matches);
     onChange();
     mq.addEventListener?.('change', onChange);
@@ -1027,7 +1029,9 @@ export const LibraryPage: React.FC = () => {
           <div style={{ padding: 36, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
             {tab === 'playlists' && selectedPlaylistId
               ? '该歌单暂无可播放曲目'
-              : '暂无曲目，可点击左下角导入本地音频或登录多平台同步歌单'}
+              : isCompactViewport
+                ? '暂无曲目，可点击上方「导入」扫描手机本地音乐，或在「我的」中登录多平台同步歌单'
+                : '暂无曲目，可点击左下角导入本地音频或登录多平台同步歌单'}
           </div>
         );
       }

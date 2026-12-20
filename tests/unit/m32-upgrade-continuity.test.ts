@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
@@ -743,8 +744,8 @@ describe('M32 P0 Upgrade Continuity, Failure Recovery & Release Feed Gates', () 
     }
 
     // 2. 3-factor health check static gate in main.ts & App.tsx
-    const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'main.ts'), 'utf8');
-    expect(mainSrc).toContain("ipcMain.handle(\n    'app:confirmInteractiveReady'");
+    const mainSrc = readModularSource(REPO_ROOT, 'apps/desktop/src/main.ts');
+    expect(mainSrc).toMatch(/ipcMain\.handle\(\s*'app:confirmInteractiveReady'/);
     expect(mainSrc).toContain("callCore('db:healthCheck')");
     expect(mainSrc).not.toContain("fs.writeFileSync(marker, 'ready'");
 

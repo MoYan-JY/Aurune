@@ -244,7 +244,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(bridge).toBeInstanceOf(AndroidBridge);
 
     const boot = await bridge.getBootstrap();
-    expect(boot.appVersion).toBe('Beta v2.3.9');
+    expect(boot.appVersion).toBe('Beta v2.4.0');
     expect(boot.gpuInfo?.mobileHealth?.batteryPercent).toBe(86);
     expect(boot.gpuInfo?.mobileHealth?.isCharging).toBe(true);
     expect(boot.platform).toBe('android');

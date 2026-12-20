@@ -5,9 +5,10 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { LYRIC_FONT_CATALOG, resolveLyricFontCss } from '@meloharbor/shared';
+import { readModularSource } from '../helpers/read-module-tree';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const readRepo = (rel: string) => fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+const readRepo = (rel: string) => readModularSource(REPO_ROOT, rel);
 
 describe('M33 Global Lyric Font Wiring Regression Guard', () => {
   it('ensures NO cinema stage mode prepends hardcoded system fonts ahead of lyricState.fontCss', () => {

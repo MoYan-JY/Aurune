@@ -1101,9 +1101,23 @@ class PsychoacousticDdcLoss(nn.Module):
             smr = (ear_erb_2k - (noise_erb + 8.5)) * voc_zone
             unmask_loss = F.relu(-smr).mean() * 0.65
 
-        # 5. Ear-Canal Sibilance Comfort Guard (5.8 - 8.5 kHz overshoot = 0) & Mud De-Boom (140 - 300 Hz)
-        sib_zone = ((centers >= 5800.0) & (centers <= 8500.0)).float().unsqueeze(0)
-        sib_overshoot = F.relu((ear_erb_2k - ref_erb_2k - 0.35) * sib_zone).mean()
+        # 5. Ear-Canal Sibilance & Harshness Comfort Guard (2.5-8.5 kHz ZERO piercing overshoot!) & Mud De-Boom
+        harsh_zone = ((centers >= 2500.0) & (centers <= 5500.0)).float().unsqueeze(0)
+        harsh_overshoot = F.relu((ear_erb_2k - ref_erb_2k - 0.55) * harsh_zone).mean()
+        sib_zone = ((centers >= 5500.0) & (centers <= 9500.0)).float().unsqueeze(0)
+        sib_overshoot = F.relu((ear_erb_2k - ref_erb_2k - 0.15) * sib_zone).mean()
+        # Also penalize excessive positive treble EQ boost in the raw DDC transfer function itself (prevents >+1.6 dB bright peaks!)
+        H_tot_L: torch.Tensor = ddc_diag["H_tot_L"]  # type: ignore[assignment]
+        H_tot_R: torch.Tensor = ddc_diag["H_tot_R"]  # type: ignore[assignment]
+        f_lin = torch.linspace(0.0, SR * 0.5, N_FREQ, device=x_mix.device)
+        h_db = 10.0 * torch.log10(0.5 * (H_tot_L.real.pow(2) + H_tot_L.imag.pow(2) + H_tot_R.real.pow(2) + H_tot_R.imag.pow(2)) + 1e-8)
+        tf_harsh_mask = ((f_lin >= 2400.0) & (f_lin <= 5500.0)).float()
+        tf_treble_mask = (f_lin >= 5500.0).float()
+        tf_bright_guard = (
+            F.relu(h_db - 1.1) * tf_harsh_mask
+        ).mean() * 2.8 + (
+            F.relu(h_db - 1.5) * tf_treble_mask
+        ).mean() * 2.6
         mud_zone = ((centers >= 135.0) & (centers <= 290.0)).float().unsqueeze(0)
         mud_overshoot = F.relu((ear_erb_2k - ref_erb_2k - 0.45) * mud_zone).mean()
 
@@ -1135,7 +1149,9 @@ class PsychoacousticDdcLoss(nn.Module):
             + 1.25 * excursion_loss
             + 0.90 * pitch_loss
             + 1.10 * unmask_loss
-            + 1.35 * sib_overshoot
+            + 3.20 * sib_overshoot
+            + 2.60 * harsh_overshoot
+            + tf_bright_guard
             + 1.15 * mud_overshoot
             + mono_penalty
             + width_loss

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -625,7 +626,7 @@ export default defineAuruneMod({
     const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/App.tsx'), 'utf8');
     expect(appSrc).toContain('Unified Theme Token Pipeline');
     expect(appSrc).toContain('mod-nav-tab-');
-    const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts');
     expect(storeSrc).toContain('playExternalModStream');
     expect(storeSrc).toContain('importExternalModTracks');
     expect(storeSrc).toContain("cats.includes('stage_theme')");

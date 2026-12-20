@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
@@ -192,18 +193,12 @@ describe('v3.1 Ultrabook & GPU-less / Software-Rendering Optimization Suite', ()
     );
     expect(glassSrc).toContain("const isLowPowerTier = qualityTier === 'eco' || qualityTier === 'still'");
 
-    const mainSrc = readFileSync(
-      resolve(process.cwd(), 'apps/desktop/src/main.ts'),
-      'utf8'
-    );
+    const mainSrc = readModularSource(process.cwd(), 'apps/desktop/src/main.ts');
     expect(mainSrc).toContain('classifyGpuHardware');
     expect(mainSrc).toContain("powerMonitor.on('on-battery'");
     expect(mainSrc).toContain("system:powerState");
 
-    const sceneSrc = readFileSync(
-      resolve(process.cwd(), 'apps/renderer/src/components/ScenePanel.tsx'),
-      'utf8'
-    );
+    const sceneSrc = readModularSource(process.cwd(), 'apps/renderer/src/components/ScenePanel.tsx');
     expect(sceneSrc).toContain('preset-ultrabook-eco');
     expect(sceneSrc).toContain('preset-zero-gpu-still');
     expect(sceneSrc).toContain('toggle-auto-quality-tier');

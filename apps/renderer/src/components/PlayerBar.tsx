@@ -3,13 +3,13 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
-  ChevronLeft,
-  ChevronRight,
+  ChevronUp,
   FlaskConical,
   Headphones,
   Heart,
   ListMusic,
   ListOrdered,
+  Music2,
   Pause,
   Play,
   Puzzle,
@@ -17,6 +17,8 @@ import {
   Repeat1,
   RotateCcw,
   Shuffle,
+  SkipBack,
+  SkipForward,
   Sliders,
   Volume2,
   VolumeX,
@@ -27,6 +29,9 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { tapHaptic, useCompactPhoneMode } from '../hooks/useMobileUx';
+
+const MINI_TRAY_STORAGE_KEY = 'aurune.android.miniPlayerTray.v1';
 
 function formatTime(sec: number): string {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -94,6 +99,28 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
 
   const touchStartRef = React.useRef<{ x: number; y: number; ignored: boolean } | null>(null);
 
+  // Compact mini-player + persisted tool tray state (Android phone + Mobile Web portrait phone)
+  // 'portrait' = mini player + collapsible tray, 'landscape' = single-row cinema dock with inline tools
+  const compactMode = useCompactPhoneMode();
+  const compactPhone = compactMode !== null;
+  const [trayPref, setTrayOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(MINI_TRAY_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const setTrayOpenPersist = (next: boolean) => {
+    setTrayOpen(next);
+    try {
+      localStorage.setItem(MINI_TRAY_STORAGE_KEY, next ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  };
+  const trayOpen = compactMode === 'landscape' || trayPref;
+  const toggleTray = () => setTrayOpenPersist(!trayPref);
+
   const cycleMode = () => {
     const idx = MODE_ORDER.indexOf(audio.playMode);
     const next = MODE_ORDER[(idx + 1) % MODE_ORDER.length];
@@ -118,9 +145,371 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
     const dx = t.clientX - start.x;
     const dy = t.clientY - start.y;
     if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+      if (compactPhone) tapHaptic('light');
       void stepTrack(dx < 0 ? 1 : -1);
+      return;
+    }
+    // Compact mini player: vertical swipe up opens the tool tray, swipe down collapses it
+    if (compactMode === 'portrait' && Math.abs(dy) >= 28 && Math.abs(dy) > Math.abs(dx) * 1.4) {
+      const wantOpen = dy < 0;
+      if (wantOpen !== trayOpen) {
+        tapHaptic('light');
+        setTrayOpenPersist(wantOpen);
+      }
     }
   };
+
+  // ===========================================================================
+  // Android Portrait Phone: compact "Mini Player" + collapsible tool tray
+  // (Desktop / Web / Android landscape & tablets keep the classic bar below untouched)
+  // ===========================================================================
+  if (compactPhone) {
+    const progressPct = durationSec > 0 ? Math.min(100, Math.max(0, (positionSec / durationSec) * 100)) : 0;
+    const stemActive = stemPopoverOpen || Boolean(audio.stemMixer?.enabled);
+    const soundscapeActive =
+      soundscapePopoverOpen ||
+      Boolean(
+        audio.soundscape &&
+          (audio.soundscape.reverbRoom !== 'off' ||
+            Object.values(audio.soundscape.ambientMix).some((v) => v > 0.01))
+      );
+    const labActive =
+      acousticLabOpen || Boolean(audio.masterFx && audio.masterFx.preset !== 'off' && !audio.masterFx.abBypass);
+    const immersiveActive =
+      immersivePopoverOpen ||
+      Boolean(audio.masterFx && (audio.masterFx.preset !== 'off' || audio.masterFx.convolverEnabled)) ||
+      Boolean(
+        audio.immersive &&
+          (audio.immersive.binaural?.enabled ||
+            audio.immersive.chamber?.mode !== 'off' ||
+            audio.immersive.ritual?.breathingSleepEnabled)
+      );
+    const tool = (
+      key: string,
+      opts: {
+        testId?: string;
+        label: string;
+        short: string;
+        active?: boolean;
+        disabled?: boolean;
+        onClick: () => void;
+        icon: React.ReactNode;
+      }
+    ) => (
+      <button
+        key={key}
+        type="button"
+        data-testid={opts.testId}
+        className={`mh-mini-tool ${opts.active ? 'is-active' : ''}`}
+        disabled={opts.disabled}
+        onClick={() => {
+          tapHaptic('light');
+          opts.onClick();
+        }}
+        title={opts.label}
+        aria-label={opts.label}
+        aria-pressed={opts.active ? true : undefined}
+        tabIndex={trayOpen ? 0 : -1}
+      >
+        <span className="mh-mini-tool-icon">{opts.icon}</span>
+        <span className="mh-mini-tool-label">{opts.short}</span>
+      </button>
+    );
+    const artistLine = currentTrack?.artist?.trim() || (currentTrack ? '未知歌手' : '轻点曲目开始聆听');
+
+    return (
+      <div
+        className={`mh-playerbar-wrap mh-mini-player-wrap mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+        style={{ width: '100%', margin: '0 auto' }}
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+      >
+        <MeloGlass
+          data-testid="player-bar"
+          className={`mh-mini-player ${trayOpen ? 'is-tray-open' : ''} ${playing ? 'is-playing' : ''} ${compactMode === 'landscape' ? 'is-landscape' : 'is-portrait'}`}
+          interactive={false}
+        >
+          {/* Edge-to-edge hairline seek bar (grows on touch for precise scrubbing) */}
+          <div className="mh-mini-seek-wrap">
+            <input
+              data-testid="seek-slider"
+              className="mh-mini-seek"
+              type="range"
+              min={0}
+              max={Math.max(1, durationSec)}
+              step={0.1}
+              value={Math.min(positionSec, Math.max(1, durationSec))}
+              onChange={(e) => seekTo(Number(e.target.value))}
+              aria-label="播放进度"
+              style={{ ['--mh-mini-p' as string]: `${progressPct}%` }}
+            />
+            {loopA !== null && durationSec > 0 && (
+              <span className="mh-mini-loop-mark" style={{ left: `${(loopA / durationSec) * 100}%` }} />
+            )}
+            {loopB !== null && durationSec > 0 && (
+              <span className="mh-mini-loop-mark is-b" style={{ left: `${(loopB / durationSec) * 100}%` }} />
+            )}
+          </div>
+
+          <div className="mh-mini-body">
+          <div data-testid="player-bar-row" className="mh-mini-row">
+            <div
+              className="mh-playerbar-info mh-mini-info"
+              role="button"
+              tabIndex={0}
+              onClick={() => navigate('stage')}
+              title="进入 3D 舞台"
+            >
+              <div className={`mh-mini-cover ${playing ? 'is-playing' : ''}`}>
+                {currentCoverUrl ? (
+                  <img
+                    key={`cover-${currentTrack?.trackId || 'none'}`}
+                    src={currentCoverUrl}
+                    alt={currentTrack?.title || '专辑封面'}
+                    className="mh-track-crossfade"
+                  />
+                ) : (
+                  <Music2 size={18} />
+                )}
+                {playing && (
+                  <span className="mh-mini-eq" aria-hidden="true">
+                    <i />
+                    <i />
+                    <i />
+                  </span>
+                )}
+              </div>
+              <div className="mh-mini-meta">
+                <span
+                  key={`title-${currentTrack?.trackId || 'no-track'}`}
+                  data-testid="player-bar-title"
+                  className="mh-mini-title mh-track-crossfade"
+                >
+                  {currentTrack?.title || '未选择曲目'}
+                </span>
+                <span className="mh-mini-sub">
+                  <span className="mh-mini-artist">{artistLine}</span>
+                  <span className="mh-mini-dot">·</span>
+                  <span data-testid="player-bar-time" className="mh-mini-time">
+                    {formatTime(positionSec)} / {formatTime(durationSec)}
+                  </span>
+                  {Math.abs((audio.playbackRate || 1) - 1) > 0.01 && (
+                    <button
+                      type="button"
+                      data-testid="player-bar-speed-reset"
+                      className="mh-mini-speed"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void updateAudioSettings({ playbackRate: 1 });
+                      }}
+                      title="当前为倍速播放，点击一键恢复 1.00x 原速"
+                    >
+                      {(audio.playbackRate || 1).toFixed(2)}x ✕
+                    </button>
+                  )}
+                </span>
+              </div>
+            </div>
+
+            <div data-testid="player-bar-transport" className="mh-mini-transport">
+              <button
+                type="button"
+                data-testid="btn-prev"
+                className="mh-mini-btn"
+                onClick={() => {
+                  tapHaptic('light');
+                  void stepTrack(-1);
+                }}
+                title="上一首"
+                aria-label="上一首"
+              >
+                <SkipBack size={19} fill="currentColor" />
+              </button>
+              <button
+                type="button"
+                data-testid="btn-play-toggle"
+                className={`mh-mini-play ${playing ? 'is-playing' : ''}`}
+                onClick={() => {
+                  tapHaptic('medium');
+                  void togglePlay();
+                }}
+                title={playing ? '暂停' : '播放'}
+                aria-label={playing ? '暂停' : '播放'}
+              >
+                {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" style={{ marginLeft: 2 }} />}
+                <span className="mh-sr-only">{playing ? '暂停' : '播放'}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="btn-next"
+                className="mh-mini-btn"
+                onClick={() => {
+                  tapHaptic('light');
+                  void stepTrack(1);
+                }}
+                title="下一首"
+                aria-label="下一首"
+              >
+                <SkipForward size={19} fill="currentColor" />
+              </button>
+              <button
+                type="button"
+                data-testid="btn-mobile-player-tray"
+                className={`mh-mini-tray-toggle ${trayOpen ? 'is-open' : ''}`}
+                onClick={() => {
+                  tapHaptic('light');
+                  toggleTray();
+                }}
+                title={trayOpen ? '收起播放工具' : '展开播放工具'}
+                aria-label={trayOpen ? '收起播放工具' : '展开播放工具'}
+                aria-expanded={trayOpen}
+              >
+                <ChevronUp size={18} />
+              </button>
+            </div>
+          </div>
+
+          {/* Collapsible tool tray (swipe up on the player to open, swipe down to close) */}
+          <div className="mh-mini-tray" aria-hidden={!trayOpen}>
+            <div className="mh-mini-tray-inner">
+              <div className="mh-mini-tools" data-testid="player-bar-tools">
+                {tool('mode', {
+                  short: '模式',
+                  testId: 'btn-play-mode',
+                  label: `播放模式：${MODE_LABEL[audio.playMode]}（点击切换）`,
+                  active: audio.playMode !== 'sequence',
+                  onClick: cycleMode,
+                  icon:
+                    audio.playMode === 'repeat_one' ? (
+                      <Repeat1 size={17} />
+                    ) : audio.playMode === 'shuffle' ? (
+                      <Shuffle size={17} />
+                    ) : audio.playMode === 'repeat_all' ? (
+                      <Repeat size={17} />
+                    ) : (
+                      <ListOrdered size={17} />
+                    ),
+                })}
+                {tool('translation', {
+                  short: '翻译',
+                  testId: 'btn-toggle-translation',
+                  label: translatingLyrics ? '正在匹配中文歌词翻译…' : showTranslation ? '歌词翻译：已开启' : '歌词翻译：已关闭',
+                  active: showTranslation,
+                  onClick: () => void toggleLyricTranslation(),
+                  icon: <span className="mh-mini-tool-glyph">{translatingLyrics ? '…' : '译'}</span>,
+                })}
+                {tool('fav', {
+                  short: '喜欢',
+                  testId: 'btn-toggle-favorite',
+                  label: currentTrack?.isFavorite ? '取消喜欢' : '喜欢',
+                  active: Boolean(currentTrack?.isFavorite),
+                  disabled: !currentTrack,
+                  onClick: () => {
+                    if (!currentTrack) return;
+                    void toggleFavorite(currentTrack.trackId, currentTrack);
+                  },
+                  icon: (
+                    <Heart
+                      size={17}
+                      fill={currentTrack?.isFavorite ? 'currentColor' : 'none'}
+                      color={currentTrack?.isFavorite ? '#ff7a8a' : undefined}
+                    />
+                  ),
+                })}
+                {tool('replay', {
+                  short: '重听',
+                  label: '单句重听',
+                  onClick: replayCurrentLine,
+                  icon: <RotateCcw size={17} />,
+                })}
+                {tool('stem', {
+                  short: '分轨',
+                  testId: 'btn-toggle-stem-mixer',
+                  label: '分轨：四轨人声分离与练唱升降调工坊',
+                  active: stemActive,
+                  onClick: () => setStemPopoverOpen(!stemPopoverOpen),
+                  icon: <Sliders size={17} />,
+                })}
+                {tool('soundscape', {
+                  short: '声景',
+                  testId: 'btn-toggle-soundscape',
+                  label: '声景：港湾声景配方与空间混响',
+                  active: soundscapeActive,
+                  onClick: () => setSoundscapePopoverOpen(!soundscapePopoverOpen),
+                  icon: <Waves size={17} />,
+                })}
+                {tool('lab', {
+                  short: '实验室',
+                  testId: 'btn-open-acoustic-lab',
+                  label: 'Aurune 声学实验室',
+                  active: labActive,
+                  onClick: () => setAcousticLabOpen(!acousticLabOpen),
+                  icon: <FlaskConical size={17} />,
+                })}
+                {tool('immersive', {
+                  short: '音效',
+                  testId: 'btn-toggle-immersive-audio',
+                  label: '大师音效与沉浸声场',
+                  active: immersiveActive,
+                  onClick: () => setImmersivePopoverOpen(!immersivePopoverOpen),
+                  icon: <Headphones size={17} />,
+                })}
+                {hasPlayerModTools &&
+                  tool('mods', {
+                  short: '扩展',
+                    testId: 'btn-toggle-mod-tools',
+                    label: '扩展 Mod 工具',
+                    active: modToolsOpen,
+                    onClick: () => setModToolsOpen((v) => !v),
+                    icon: <Puzzle size={17} />,
+                  })}
+                {tool('queue', {
+                  short: '队列',
+                  testId: 'btn-toggle-queue',
+                  label: '播放队列',
+                  active: queueOpen,
+                  onClick: () => setQueueOpen(!queueOpen),
+                  icon: <ListMusic size={17} />,
+                })}
+              </div>
+            </div>
+          </div>
+          </div>
+        </MeloGlass>
+        {hasPlayerModTools &&
+          modToolsOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div style={{ position: 'fixed', inset: 0, zIndex: 120 }} onClick={() => setModToolsOpen(false)}>
+              <div
+                className="mh-liquid-popover"
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  position: 'fixed',
+                  right: 12,
+                  left: 12,
+                  bottom: 'calc(var(--mh-mobile-nav-height, 0px) + var(--mh-safe-bottom, 0px) + 150px)',
+                  maxHeight: '52dvh',
+                  overflow: 'hidden',
+                  padding: 12,
+                  borderRadius: 18,
+                  display: 'flex',
+                  flexDirection: 'column',
+                }}
+              >
+                <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                  <ModSlotHost slot="player.tools" />
+                </div>
+              </div>
+            </div>,
+            document.body
+          )}
+      </div>
+    );
+  }
+
+  const desktopProgressPct = durationSec > 0 ? Math.min(100, Math.max(0, (positionSec / durationSec) * 100)) : 0;
+  const desktopVolPct = audio.muted ? 0 : Math.min(100, Math.max(0, Math.round(audio.volume * 100)));
 
   return (
     <div
@@ -129,28 +518,36 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
-      <MeloGlass data-testid="player-bar" style={{ padding: '8px 18px 10px' }}>
-        {/* Progress Slider with Magnetic Scrub Bar expansion & optional A-B Loop indicator */}
-        <div className="mh-scrub-bar" style={{ marginBottom: 4 }}>
+      <MeloGlass
+        data-testid="player-bar"
+        className={`mh-studio-player-bar${playing ? ' is-playing' : ''}`}
+        style={{ padding: '7px 18px 10px' }}
+      >
+        {/* Progressive Hairline Scrub Bar (Opus 5.5 tactile parity) + optional A-B Loop markers */}
+        <div className="mh-scrub-bar" style={{ marginBottom: 5 }}>
           <input
             data-testid="seek-slider"
-            className="mh-slider"
+            className="mh-slider mh-studio-seek"
             type="range"
             min={0}
             max={Math.max(1, durationSec)}
             step={0.1}
             value={Math.min(positionSec, Math.max(1, durationSec))}
             onChange={(e) => seekTo(Number(e.target.value))}
-            style={{ width: '100%' }}
+            style={{
+              width: '100%',
+              ['--mh-seek-p' as string]: `${desktopProgressPct.toFixed(2)}%`,
+            }}
           />
           {loopA !== null && durationSec > 0 && (
             <span
               style={{
                 position: 'absolute',
                 left: `${(loopA / durationSec) * 100}%`,
-                top: -3,
-                width: 3,
+                top: 2,
+                width: 2.5,
                 height: 10,
+                borderRadius: 1,
                 background: '#d1d1d6',
                 pointerEvents: 'none',
               }}
@@ -161,9 +558,10 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               style={{
                 position: 'absolute',
                 left: `${(loopB / durationSec) * 100}%`,
-                top: -3,
-                width: 3,
+                top: 2,
+                width: 2.5,
                 height: 10,
+                borderRadius: 1,
                 background: '#ffffff',
                 pointerEvents: 'none',
               }}
@@ -181,78 +579,94 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             gap: 10,
           }}
         >
-          {/* Left (1fr): Breathing Album Cover + Cross-Dissolving Track Title & Clock */}
+          {/* Left (1fr): Sculpted Cover Tile (with live 3-bar EQ) + Editorial 2-Line Track Meta */}
           <div
             className="mh-playerbar-info"
-            style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, cursor: 'pointer' }}
+            style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, cursor: 'pointer' }}
             onClick={() => navigate('stage')}
           >
-            {currentCoverUrl && (
-              <img
-                key={`cover-${currentTrack?.trackId || 'none'}`}
-                src={currentCoverUrl}
-                alt={currentTrack?.title || '专辑封面'}
-                className={`mh-cover-breathing mh-track-crossfade ${playing ? 'is-playing' : ''}`}
-                style={{
-                  width: 34,
-                  height: 34,
-                  borderRadius: 8,
-                  objectFit: 'cover',
-                  border: '1px solid rgba(var(--mh-accent-rgb), 0.35)',
-                  flexShrink: 0,
-                }}
-              />
-            )}
-            <span
-              key={`title-${currentTrack?.trackId || 'no-track'}`}
-              data-testid="player-bar-title"
-              className="mh-track-crossfade"
-              style={{
-                fontSize: 'clamp(13.5px, 0.94vw, 16px)',
-                fontWeight: 500,
-                color: '#f5f5f7',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                maxWidth: 'clamp(130px, 14vw, 230px)',
-              }}
-            >
-              {currentTrack?.title || '未选择曲目'}
-            </span>
-            <span
-              data-testid="player-bar-time"
-              style={{ fontSize: 'clamp(11px, 0.8vw, 13.5px)', color: 'var(--mh-mist)', whiteSpace: 'nowrap' }}
-            >
-              {formatTime(positionSec)} / {formatTime(durationSec)}
-            </span>
-            {Math.abs((audio.playbackRate || 1) - 1) > 0.01 && (
-              <button
-                type="button"
-                data-testid="player-bar-speed-reset"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void updateAudioSettings({ playbackRate: 1 });
-                }}
-                title="当前为倍速播放，点击一键恢复 1.00x 原速"
-                style={{
-                  fontSize: 10.5,
-                  fontWeight: 700,
-                  padding: '2px 7px',
-                  borderRadius: 999,
-                  border: '1px solid rgba(var(--mh-accent-rgb), 0.68)',
-                  background: 'rgba(var(--mh-accent-rgb), 0.22)',
-                  color: 'var(--mh-accent-soft)',
-                  whiteSpace: 'nowrap',
-                  cursor: 'pointer',
-                  flexShrink: 0,
-                }}
-              >
-                {(audio.playbackRate || 1).toFixed(2)}x ✕
-              </button>
-            )}
+            <div className={`mh-studio-cover${playing ? ' is-playing' : ''}`}>
+              {currentCoverUrl ? (
+                <img
+                  key={`cover-${currentTrack?.trackId || 'none'}`}
+                  src={currentCoverUrl}
+                  alt={currentTrack?.title || '专辑封面'}
+                  className="mh-track-crossfade"
+                />
+              ) : (
+                <Music2 size={16} strokeWidth={1.75} />
+              )}
+              {playing && (
+                <span className="mh-mini-eq" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </span>
+              )}
+            </div>
+            <div className="mh-studio-meta">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
+                <span
+                  key={`title-${currentTrack?.trackId || 'no-track'}`}
+                  data-testid="player-bar-title"
+                  className="mh-track-crossfade"
+                  style={{
+                    fontSize: 'clamp(13.5px, 0.94vw, 15.5px)',
+                    fontWeight: 600,
+                    color: '#fbf7ef',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                    maxWidth: 'clamp(130px, 15vw, 240px)',
+                    lineHeight: 1.25,
+                  }}
+                >
+                  {currentTrack?.title || '未选择曲目'}
+                </span>
+                {Math.abs((audio.playbackRate || 1) - 1) > 0.01 && (
+                  <button
+                    type="button"
+                    data-testid="player-bar-speed-reset"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void updateAudioSettings({ playbackRate: 1 });
+                    }}
+                    title="当前为倍速播放，点击一键恢复 1.00x 原速"
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: '1.5px 6px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(var(--mh-accent-rgb), 0.62)',
+                      background: 'rgba(var(--mh-accent-rgb), 0.2)',
+                      color: 'var(--mh-accent-soft)',
+                      whiteSpace: 'nowrap',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {(audio.playbackRate || 1).toFixed(2)}x ✕
+                  </button>
+                )}
+              </div>
+              <div className="mh-studio-sub">
+                {currentTrack?.artist && (
+                  <>
+                    <span className="mh-studio-artist">{currentTrack.artist}</span>
+                    <span style={{ opacity: 0.48, flexShrink: 0 }}>·</span>
+                  </>
+                )}
+                <span
+                  data-testid="player-bar-time"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                >
+                  {formatTime(positionSec)} / {formatTime(durationSec)}
+                </span>
+              </div>
+            </div>
           </div>
 
-          {/* Center (auto, mathematically dead-center!): [Mode] [<] [Icon-Only Gold Circle Play/Pause] [>] [译] */}
+          {/* Center (auto, mathematically dead-center!): [Mode] [Prev] [Sculpted Gold Play Orb] [Next] [译] */}
           <div
             data-testid="player-bar-transport"
             style={{
@@ -287,14 +701,14 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               onClick={() => void stepTrack(-1)}
               title="上一首"
             >
-              <ChevronLeft size={19} />
+              <SkipBack size={16} />
             </button>
             <button
               data-testid="btn-play-toggle"
-              className="mh-btn mh-btn-gold"
+              className="mh-btn mh-btn-gold mh-studio-play"
               style={{
-                width: 36,
-                height: 36,
+                width: 38,
+                height: 38,
                 padding: 0,
                 borderRadius: '50%',
                 justifyContent: 'center',
@@ -305,9 +719,9 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               aria-label={playing ? '暂停' : '播放'}
             >
               {playing ? (
-                <Pause size={16} fill="#000000" />
+                <Pause size={16} fill="#19130a" stroke="none" />
               ) : (
-                <Play size={16} fill="#000000" style={{ marginLeft: 2 }} />
+                <Play size={16} fill="#19130a" stroke="none" style={{ marginLeft: 2 }} />
               )}
               <span className="mh-sr-only">{playing ? '暂停' : '播放'}</span>
             </button>
@@ -318,7 +732,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               onClick={() => void stepTrack(1)}
               title="下一首"
             >
-              <ChevronRight size={19} />
+              <SkipForward size={16} />
             </button>
             <button
               data-testid="btn-toggle-translation"
@@ -389,7 +803,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               }`}
               style={{ width: 30, height: 30, padding: 0, justifyContent: 'center', flexShrink: 0 }}
               onClick={() => setAcousticLabOpen(!acousticLabOpen)}
-              title="Aurune 声学实验室 · AAE-2 六大旗舰音效 / 等响度 A-B (B) / 设备补偿"
+              title="Aurune 声学实验室 · AAE-4 八大原创旗舰音效 / 等响度 A-B (B) / 设备补偿"
               aria-label="Aurune 声学实验室"
             >
               <FlaskConical size={15} />
@@ -500,6 +914,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
             >
               <ListMusic size={15} />
             </button>
+            <span className="mh-studio-divider mh-playerbar-vol" aria-hidden="true" />
             <button
               className="mh-btn mh-btn-ghost mh-playerbar-vol"
               style={{ width: 28, height: 28, padding: 0, justifyContent: 'center', flexShrink: 0 }}
@@ -510,14 +925,18 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               {audio.muted || audio.volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
             </button>
             <input
-              className="mh-slider mh-playerbar-vol"
+              className="mh-slider mh-playerbar-vol mh-studio-vol"
               type="range"
               min={0}
               max={1}
               step={0.01}
               value={audio.muted ? 0 : audio.volume}
               onChange={(e) => void updateAudioSettings({ muted: false, volume: Number(e.target.value) })}
-              style={{ width: 'clamp(52px, 4.6vw, 84px)', flexShrink: 0 }}
+              style={{
+                width: 'clamp(54px, 4.8vw, 86px)',
+                flexShrink: 0,
+                ['--mh-vol-p' as string]: `${desktopVolPct}%`,
+              }}
               title={`音量 ${Math.round(audio.volume * 100)}%`}
             />
           </div>

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -21,7 +22,7 @@ import {
 const REPO_ROOT = path.resolve(__dirname, '../..');
 
 function readRepoFile(relPath: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+  return readModularSource(REPO_ROOT, relPath);
 }
 
 function makeTrack(
@@ -838,7 +839,7 @@ describe('M35 Playback Queue Rules (Rules 1-6) & Up-Next Single Source of Truth'
 
       expect(storeSrc).toContain('function clearPendingBackendCurrentQueueItem(');
       expect(storeSrc).toContain('if (snap.queueEpoch < latest.queueEpoch)');
-      expect(storeSrc).toContain('let reorderQueueInFlight = false;');
+      expect(storeSrc).toMatch(/(?:let )?reorderQueueInFlight\s*[:=]\s*false/);
       expect(storeSrc).toContain('pruneMovedPlayNextIfAboveCurrent(');
       expect(storeSrc).toContain("latestPlanned?.kind !== 'slot'");
 

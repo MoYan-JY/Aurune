@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import type { ProviderId } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { AvatarCropModal } from './AvatarCropModal';
 import { PlatformLogoBadge } from './PlatformBadge';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -90,7 +91,8 @@ export const MeCenterDrawer: React.FC = () => {
     clearMeCenterTarget();
   }, [open, meCenterTarget, clearMeCenterTarget]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 185);
+  if (!shouldRender) return null;
 
   const favCount = tracks.filter((t) => t.isFavorite).length;
 
@@ -129,6 +131,7 @@ export const MeCenterDrawer: React.FC = () => {
     <MeloGlass
       dense
       data-testid="me-panel"
+      className={`mh-presence-drawer${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         top: 66,

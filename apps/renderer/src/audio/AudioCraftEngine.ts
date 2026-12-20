@@ -1742,9 +1742,15 @@ export class AudioCraftEngine {
     const imm = this.settings.immersive ?? DEFAULT_APP_SETTINGS.audio.immersive!;
     const masterFx = this.settings.masterFx ?? DEFAULT_APP_SETTINGS.audio.masterFx!;
     const hifiBypass = Boolean(this.settings.hifi?.enabled);
+    const autoEqActive = Boolean(
+      masterFx.autoEqEnabled && Array.isArray(masterFx.autoEqFilters) && masterFx.autoEqFilters.length > 0
+    );
+    const ddcDeviceActive = Boolean(masterFx.outputDevice && masterFx.outputDevice !== 'over_ear');
     const masterFxActive =
       masterFx.preset !== 'off' ||
       masterFx.convolverEnabled ||
+      autoEqActive ||
+      ddcDeviceActive ||
       masterFx.bassBoost > 0.005 ||
       masterFx.clarity > 0.005 ||
       Math.abs(masterFx.stereoWidth - 0.5) > 0.005 ||
@@ -1810,9 +1816,15 @@ export class AudioCraftEngine {
     const eqActive =
       Boolean(this.settings.eqEnabled) &&
       (this.settings.eqBands ?? []).some((b) => Math.abs(Number(b) || 0) > 0.05);
+    const autoEqActive = Boolean(
+      masterFx.autoEqEnabled && Array.isArray(masterFx.autoEqFilters) && masterFx.autoEqFilters.length > 0
+    );
+    const ddcDeviceActive = Boolean(masterFx.outputDevice && masterFx.outputDevice !== 'over_ear');
     const masterFxActive =
       masterFx.preset !== 'off' ||
       masterFx.convolverEnabled ||
+      autoEqActive ||
+      ddcDeviceActive ||
       masterFx.bassBoost > 0.005 ||
       masterFx.clarity > 0.005 ||
       Math.abs(masterFx.stereoWidth - 0.5) > 0.005 ||

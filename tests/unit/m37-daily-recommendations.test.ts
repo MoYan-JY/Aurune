@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -613,7 +614,7 @@ describe('M37 Hybrid Daily Recommendations (Online Platforms + Library Curation)
   it('HomePage, App, CoreService, AndroidBridge & Store uphold all cross-platform, Android Back, cover proxy, and zero-ghost contracts', () => {
     const homeSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/pages/HomePage.tsx'), 'utf8');
     const appSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/App.tsx'), 'utf8');
-    const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts');
     const coreSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/core-service/src/index.ts'), 'utf8');
     const androidSrc = fs.readFileSync(path.join(REPO_ROOT, 'packages/android-bridge/src/android-bridge.ts'), 'utf8');
 
@@ -696,7 +697,7 @@ describe('M37 Hybrid Daily Recommendations (Online Platforms + Library Curation)
     expect(cssSrc).toContain("[data-light-backdrop='true'] .mh-liquid-surface .mh-btn:not(.mh-btn-gold)");
     expect(storeSrc).toMatch(/logoutProvider:[\s\S]{0,400}cancelPendingVipAutoPlay\(\)[\s\S]{0,120}dailyRecommendReqSeq \+= 1/);
     expect(storeSrc).toMatch(/logoutAllAccounts:[\s\S]{0,450}cancelPendingVipAutoPlay\(\)[\s\S]{0,160}dailyRecommendations:\s*null/);
-    const scenePanelSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const scenePanelSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx');
     expect(scenePanelSrc).toContain('logoutAllAccounts()');
     expect(coreSrc).toContain('getAccountEpochSignature()');
     expect(coreSrc).toContain('coreShuttingDown');
@@ -712,7 +713,7 @@ describe('M37 Hybrid Daily Recommendations (Online Platforms + Library Curation)
       'packages/web-bridge/src/web-bridge.ts',
       'packages/android-bridge/src/android-bridge.ts',
     ]) {
-      const src = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const src = readModularSource(REPO_ROOT, rel);
       expect(src, `${rel} must wire daily recommendations`).toMatch(/providerGetDailyRecommendations|provider:getDailyRecommendations/);
     }
   });

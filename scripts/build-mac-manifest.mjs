@@ -25,7 +25,7 @@ const rootDir = path.resolve(__dirname, '..');
  * - In CI (`--unsigned`), writes ONLY `manifest-mac.json` for a Draft Release — NEVER requires
  *   uploading the offline Ed25519 private key into GitHub Secrets!
  * - Locally, sign with:
- *     node scripts/build-mac-manifest.mjs --release-dir release-mac --tag mac-v3.3.8-beta.0 \
+ *     node scripts/build-mac-manifest.mjs --release-dir release-mac --tag mac-v3.4.0-beta.0 \
  *       --private-key-file "/path/to/offline-keys/meloharbor-update-private.pem"
  */
 function parseArgs(argv) {
@@ -108,7 +108,7 @@ export function defaultMacBaseUrls(tag, selfHostOverride = '') {
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-  const version = opts.version || rootPkg.version || '3.3.8-beta.0';
+  const version = opts.version || rootPkg.version || '3.4.0-beta.0';
   const shortVer = version.split('-')[0];
   const isPrerelease = version.includes('-');
   const displayVersion = opts.displayVersion || (isPrerelease ? `Beta v${shortVer}` : `v${shortVer}`);

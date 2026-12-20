@@ -391,6 +391,18 @@ async function run() {
     await clickVisible(page, '[data-testid="btn-play-toggle"]', 'PlayerBar: Play/Pause toggle');
     await clickVisible(page, '[data-testid="btn-next"]', 'PlayerBar: Next track');
     await clickVisible(page, '[data-testid="btn-prev"]', 'PlayerBar: Previous track');
+    // Android portrait compact Mini Player: expand the collapsible labelled tool tray first
+    if (await page.locator('[data-testid="btn-mobile-player-tray"]').isVisible()) {
+      if (!(await page.locator('[data-testid="btn-toggle-translation"]').isVisible())) {
+        await clickVisible(page, '[data-testid="btn-mobile-player-tray"]', 'MiniPlayer: Expand tool tray');
+        await page.waitForTimeout(400);
+      }
+      assert.equal(
+        await page.locator('[data-testid="btn-mobile-player-tray"]').getAttribute('aria-expanded'),
+        'true',
+        'Mini player tool tray should report aria-expanded=true after expanding'
+      );
+    }
     await clickVisible(page, '[data-testid="btn-toggle-translation"]', 'PlayerBar: Translation toggle');
     await clickVisible(page, '[data-testid="btn-toggle-favorite"]', 'PlayerBar: Favorite heart toggle');
 

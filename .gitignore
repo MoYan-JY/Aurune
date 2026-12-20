@@ -41,7 +41,12 @@ tools/aurune-acoustic-trainer/__pycache__/
 tools/**/trained-h100/*.pt
 tools/**/trained-h100/*.onnx
 tools/**/trained-h100/*.ts
+tools/**/trained-v4/*.pt
+tools/**/trained-v4/*.onnx
+tools/**/trained-v4/*.ts
 **/__pycache__/
 *.pyc
+**/.DS_Store
 .DS_Store
 Thumbs.db
+crates/*/target/

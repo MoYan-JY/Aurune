@@ -50,6 +50,7 @@ import { ModSlotHost } from './mods/ModSlotHost';
 import { getAudioCraftEngine } from './audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from './audio/playbackClock';
 import { usePlayerStore } from './stores/usePlayerStore';
+import { scrollActivePageToTop, tapHaptic, useAndroidSheetSwipeDismiss } from './hooks/useMobileUx';
 import { extractCoverAccentColor } from './utils/coverPalette';
 
 function isTextEditableElement(el: EventTarget | null): boolean {
@@ -862,6 +863,22 @@ export const App: React.FC = () => {
   const isAndroidDomRuntime =
     typeof document !== 'undefined' && document.documentElement?.dataset?.auruneRuntime === 'android';
   const isAndroidHost = isAndroidRuntime || isAndroidDomRuntime;
+  // Android portrait bottom sheets: drag the grab-handle down to dismiss
+  useAndroidSheetSwipeDismiss(isAndroidHost);
+  const handleMobileNavTap = (target: 'home' | 'library' | 'stage' | 'me') => {
+    tapHaptic('light');
+    if (target === 'me') {
+      setMePanelOpen(!mePanelOpen);
+      return;
+    }
+    // Re-tapping the active tab scrolls its content back to the top (native tab-bar convention)
+    if (page === target && !mePanelOpen) {
+      scrollActivePageToTop();
+      return;
+    }
+    setMePanelOpen(false);
+    navigate(target);
+  };
   const hasBlockingOverlay =
     scenePanelOpen ||
     mePanelOpen ||
@@ -1905,10 +1922,8 @@ export const App: React.FC = () => {
             type="button"
             data-testid="mobile-nav-home"
             className={`mh-mobile-nav-btn ${page === 'home' && !mePanelOpen ? 'is-active' : ''}`}
-            onClick={() => {
-              setMePanelOpen(false);
-              navigate('home');
-            }}
+            aria-current={page === 'home' && !mePanelOpen ? 'page' : undefined}
+            onClick={() => handleMobileNavTap('home')}
           >
             <Home size={19} />
             <span>主页</span>
@@ -1917,10 +1932,8 @@ export const App: React.FC = () => {
             type="button"
             data-testid="mobile-nav-library"
             className={`mh-mobile-nav-btn ${page === 'library' && !mePanelOpen ? 'is-active' : ''}`}
-            onClick={() => {
-              setMePanelOpen(false);
-              navigate('library');
-            }}
+            aria-current={page === 'library' && !mePanelOpen ? 'page' : undefined}
+            onClick={() => handleMobileNavTap('library')}
           >
             <Library size={19} />
             <span>曲库</span>
@@ -1929,10 +1942,8 @@ export const App: React.FC = () => {
             type="button"
             data-testid="mobile-nav-stage"
             className={`mh-mobile-nav-btn ${page === 'stage' && !mePanelOpen ? 'is-active' : ''}`}
-            onClick={() => {
-              setMePanelOpen(false);
-              navigate('stage');
-            }}
+            aria-current={page === 'stage' && !mePanelOpen ? 'page' : undefined}
+            onClick={() => handleMobileNavTap('stage')}
           >
             <Orbit size={19} />
             <span>舞台</span>
@@ -1941,7 +1952,8 @@ export const App: React.FC = () => {
             type="button"
             data-testid="mobile-nav-me"
             className={`mh-mobile-nav-btn ${mePanelOpen ? 'is-active' : ''}`}
-            onClick={() => setMePanelOpen(!mePanelOpen)}
+            aria-current={mePanelOpen ? 'page' : undefined}
+            onClick={() => handleMobileNavTap('me')}
           >
             <User size={19} />
             <span>我的</span>
@@ -2285,6 +2297,7 @@ export const App: React.FC = () => {
 
       {/* Toast Notifications & 6s Unplayable Auto-Skip Countdown Pill (Transparent Black-Gold Glass) */}
       <div
+        className="mh-toast-stack"
         style={{
           position: 'fixed',
           top: 64,
@@ -2303,6 +2316,7 @@ export const App: React.FC = () => {
           <div
             key={t.id}
             className="mh-liquid-surface mh-toast-pill"
+            data-tone={t.tone || 'info'}
             onClick={() => dismissToast(t.id)}
             style={{
               position: 'relative',

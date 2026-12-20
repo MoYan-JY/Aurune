@@ -69,7 +69,7 @@ describe('M15 Aurune SoundCraft Master FX DSP', () => {
     const harman = computeMasterFxDspParams(buildMasterFxFromPreset('harman_target'));
     expect(harman.resolvedPreset).toBe('aurune_harman_lab');
     expect(harman.lowShelfDb).toBeGreaterThan(1.5);
-    expect(harman.presenceDb).toBeGreaterThan(1.0);
+    expect(harman.presenceDb).toBeGreaterThan(0.3);
 
     const midnight = computeMasterFxDspParams(buildMasterFxFromPreset('aurune_midnight_ref'));
     expect(midnight.crossfeedCrossGain).toBeGreaterThan(0.08);

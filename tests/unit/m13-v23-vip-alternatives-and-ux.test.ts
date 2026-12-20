@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -81,9 +82,11 @@ function makeTrack(overrides: Partial<Track>): Track {
 }
 
 describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune Version Bump', () => {
-  it('exposes Aurune Beta v3.3.8 / 3.3.8-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v3.3.7', () => {
-    expect(APP_VERSION).toBe('Beta v3.3.8');
-    expect(APP_SEMVER).toBe('3.3.8-beta.0');
+  it('exposes Aurune Beta v3.4.0 / 3.4.0-beta.0 and sorts strictly newer than Beta v2.2.0..Beta v3.3.8', () => {
+    expect(APP_VERSION).toBe('Beta v3.4.0');
+    expect(APP_SEMVER).toBe('3.4.0-beta.0');
+    expect(compareSemVer('3.3.8-beta.0', APP_SEMVER)).toBe(-1);
+    expect(compareSemVer('3.3.7-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.3.6-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.3.5-beta.0', APP_SEMVER)).toBe(-1);
     expect(compareSemVer('3.3.4-beta.0', APP_SEMVER)).toBe(-1);
@@ -559,8 +562,8 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(DEFAULT_VISUAL_SETTINGS.adaptiveCoverAccent).toBe(false);
 
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
-    const panelSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const storeSrc = readModularSource(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts');
+    const panelSrc = readModularSource(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx');
     const dockSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/StageControlDock.tsx'), 'utf8');
     const layeredSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/LayeredStageHost.tsx'), 'utf8');
     const silkSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/AmbientSilkShader.tsx'), 'utf8');
@@ -599,10 +602,10 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
     const canvasesSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/spatial/canvases.ts'), 'utf8');
     const lyricStageSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
-    const panelSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const panelSrc = readModularSource(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx');
     const audioSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/AudioCraftEngine.ts'), 'utf8');
     const masterFxSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/MasterEffectsDsp.ts'), 'utf8');
-    const mainSrc = fs.readFileSync(path.join(repoRoot, 'apps/desktop/src/main.ts'), 'utf8');
+    const mainSrc = readModularSource(repoRoot, 'apps/desktop/src/main.ts');
 
     // Grounded black shadow under 3D lyrics & custom font family wiring
     expect(canvasesSrc).toContain("ctx.shadowColor = 'rgba(0, 0, 0, 0.86)'");
@@ -675,7 +678,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     const binauralSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/BinauralSpatialEngine.ts'), 'utf8');
     const chamberSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/AcousticChamberDsp.ts'), 'utf8');
     const soundscapeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/audio/SoundscapeMixer.ts'), 'utf8');
-    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts');
     const universeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/SpatialParticleUniverse.tsx'), 'utf8');
     const echoSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/modes/EchoScrollMode.tsx'), 'utf8');
 
@@ -783,13 +786,13 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
 
     // 3. Pre-play analysis executes BEFORE audioEngine.loadAndPlay & particle field uses curated sparse coherent shaders
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts');
     const universeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/SpatialParticleUniverse.tsx'), 'utf8');
     const shadersSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/spatial/shaders.ts'), 'utf8');
     const lyricStageSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
 
     const verdictPos = storeSrc.indexOf('const prePlayVerdict = analyzeTrackRhythmAndEmotion(');
-    const loadPlayPos = storeSrc.indexOf('const engineEpoch = await audioEngine.loadAndPlay(');
+    const loadPlayPos = storeSrc.search(/const engineEpoch = await (?:rt\.)?audioEngine\.loadAndPlay\(/);
     expect(verdictPos).toBeGreaterThan(0);
     expect(loadPlayPos).toBeGreaterThan(verdictPos);
     expect(lyricStageSrc).toContain('stage-rhythm-verdict-pill');
@@ -802,7 +805,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
 
     // 4. TideEditorial outline watermark style supports both current (`contrast_outline`) & original (`classic_subtle`) + `hidden` in Settings
     const tideSrc2 = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stage/modes/TideEditorialMode.tsx'), 'utf8');
-    const panelSrc2 = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const panelSrc2 = readModularSource(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx');
     expect(DEFAULT_VISUAL_SETTINGS.editorialWatermarkStyle).toBe('contrast_outline');
     expect(tideSrc2).toContain("watermarkStyle === 'classic_subtle'");
     expect(tideSrc2).toContain("watermarkStyle !== 'hidden'");
@@ -1267,7 +1270,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
 
     // 8. Store & Modal wiring guards (zero-shift button suspend, stale request seq guard, auto-skip race guard)
     const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts');
     const modalSrc = fs.readFileSync(
       path.join(repoRoot, 'apps/renderer/src/components/VipTrialAlternativeModal.tsx'),
       'utf8'
@@ -1277,7 +1280,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(storeSrc).toContain('cancelVipAlternativeAutoPlay:');
     expect(storeSrc).toContain('triggeredByAutoPlay: true');
     expect(storeSrc).toContain('(st.vipTrialPrompt.autoPlay || st.vipTrialPrompt.autoPlayCancelledReason)');
-    expect(storeSrc).toContain('const myReqSeq = ++pendingPlayRequestSeq;');
+    expect(storeSrc).toMatch(/const myReqSeq = \+\+(?:rt\.)?pendingPlayRequestSeq;/);
     expect(modalSrc).toContain('data-testid="vip-modal-autoplay-bar"');
     expect(modalSrc).toContain('data-testid="vip-modal-autoplay-now-btn"');
     expect(modalSrc).toContain('data-testid="vip-modal-cancel-autoplay-btn"');
@@ -1488,7 +1491,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(localAltRes.candidates[0].matchScore).toBeGreaterThanOrEqual(95);
 
     // 5. Store & Modal wiring guards for full unplayable takeover, 5s no-match skip, pendingListPlay skip, loop guard & interaction cancel
-    const storeSrc = fs.readFileSync(path.join(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(repoRoot, 'apps/renderer/src/stores/usePlayerStore.ts');
     const modalSrc = fs.readFileSync(
       path.join(repoRoot, 'apps/renderer/src/components/VipTrialAlternativeModal.tsx'),
       'utf8'
@@ -1528,7 +1531,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
     expect(webBridgeSrc).toContain('buildCrossPlatformMergeKey(cand) === srcMergeKey');
 
     // 7. Round-2 orthogonal audit: Desktop/Android strict Mod isolation + SMTC sync + LIVE behavioral execution
-    const mainSrc = fs.readFileSync(path.join(repoRoot, 'apps/desktop/src/main.ts'), 'utf8');
+    const mainSrc = readModularSource(repoRoot, 'apps/desktop/src/main.ts');
     expect(mainSrc).toContain('skipSilentFallback: !hasVipMod || Boolean(options?.skipSilentFallback)');
     expect(storeSrc).toContain('const syncPausedTrackOverlays = (');
     expect(storeSrc).toContain('syncPausedTrackOverlays(track, estDurSec);');
@@ -1680,10 +1683,7 @@ describe('M13 v2.4.x — Non-VIP Trial Alternatives, Calmed Particles & Aurune V
 
     // (c) ScenePanel Mod cards default to collapsed with per-Mod expand/collapse toggle,
     //     reset cleanly on panel close, flush active input drafts before collapsing, and surface urgent bridge status inline
-    const scenePanelSrc = fs.readFileSync(
-      path.join(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx'),
-      'utf8'
-    );
+    const scenePanelSrc = readModularSource(repoRoot, 'apps/renderer/src/components/ScenePanel.tsx');
     expect(scenePanelSrc).toContain('const [expandedModIds, setExpandedModIds] = useState<Record<string, boolean>>({});');
     expect(scenePanelSrc).toContain('data-testid={`mod-expand-toggle-${mod.id}`}');
     expect(scenePanelSrc).toContain('data-testid={`mod-expand-body-${mod.id}`}');

@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { Award, Clock, Copy, Download, Moon, Music, Sparkles, X } from 'lucide-react';
 import { ANDROID_APP_VERSION, APP_VERSION, type HarborWrappedSummary, type SceneId, type WrappedPeriod } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 const SCENE_NAME: Record<SceneId, string> = {
@@ -236,7 +237,8 @@ export const HarborWrappedModal: React.FC = () => {
       .finally(() => setLoading(false));
   }, [open, period]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   const maxHour = Math.max(1, ...(summary?.hourlyDistribution ?? [1]));
   const maxBpm = Math.max(1, ...(summary?.bpmDistribution.map((b) => b.count) ?? [1]));
@@ -269,6 +271,7 @@ export const HarborWrappedModal: React.FC = () => {
   return (
     <div
       data-testid="harbor-wrapped-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -284,6 +287,7 @@ export const HarborWrappedModal: React.FC = () => {
     >
       <MeloGlass
         dense
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{ width: 'min(860px, 95vw)', maxHeight: '88vh', padding: 24 }}
         onClick={(e) => e.stopPropagation()}
       >

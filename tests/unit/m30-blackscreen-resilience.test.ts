@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -23,7 +24,7 @@ const React = rendererRequire('react') as {
 };
 
 function readRepoFile(relPath: string): string {
-  return fs.readFileSync(path.join(REPO_ROOT, relPath), 'utf8');
+  return readModularSource(REPO_ROOT, relPath);
 }
 
 describe('M30 Black-Screen Resilience, Retryable Stage Chunks, & inLibrary Isolation', () => {

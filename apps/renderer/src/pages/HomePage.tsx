@@ -668,7 +668,8 @@ export const HomePage: React.FC = () => {
 
           {/* Equal-Height Cover Gallery Body (3 Spacious Cards on Desktop / 5 Swipeable on Mobile) */}
           <div
-            className="mh-home-gallery-body"
+            key={activeTab}
+            className="mh-home-gallery-body mh-tab-fade-in"
             style={{
               flex: 1,
               height: 'clamp(146px, 17.5vh, 196px)',

@@ -163,6 +163,20 @@ function tickBiquadR(s: BiquadState, x: number): number {
 }
 
 /**
+ * 2x Linear-Upsampled Anti-Aliasing Soft Saturator (unity small-signal gain, bounded even-harmonic warmth).
+ * Eliminates Nyquist foldback metallic harshness when saturating >3kHz vocal/air harmonics at 48kHz.
+ */
+function sat2x(prev: number, cur: number, drive: number, even: number): number {
+  const invD = 1 / Math.max(0.25, drive);
+  const mid = 0.5 * (prev + cur);
+  const m2 = (mid * mid) / (1 + Math.abs(mid) * 2.0);
+  const c2 = (cur * cur) / (1 + Math.abs(cur) * 2.0);
+  const y0 = Math.tanh(drive * (mid + even * m2)) * invD;
+  const y1 = Math.tanh(drive * (cur + even * c2)) * invD;
+  return 0.5 * (y0 + y1);
+}
+
+/**
  * 4x Cubic-Hermite inter-sample True-Peak estimator over 4 consecutive samples (y0, y1, y2, y3).
  * Checks sub-sample instants t = 0.25, 0.50, 0.75 between y1 and y2.
  */
@@ -225,12 +239,23 @@ export class AuruneAae2DspKernel {
   // >=140Hz Side-only highpass so 110-140Hz upper-bass never gets widened out of center
   private readonly sideHp140 = makeBiquad();
 
-  // Sub-harmonic filter & De-esser sidechain bandpass
+  // Sub-harmonic filter & Dual-Zone De-Esser (6.8kHz) + Ear-Fatigue Harshness Guard (3.8kHz)
   private readonly subHarmHp = makeBiquad();
   private readonly subHarmLp = makeBiquad();
   private readonly deEssBp = makeBiquad();
+  private readonly harshBp = makeBiquad();
   private deEssEnv = 0;
+  private harshEnv = 0;
   private lastDeEssGrDb = 0;
+
+  // 2x Oversampling previous-sample history (zero aliasing foldback on HF/vocal/tube saturation!)
+  private cfPrevL = 0;
+  private cfPrevR = 0;
+  private tubePrevL = 0;
+  private tubePrevR = 0;
+  private vocPrevM = 0;
+  private airPrevL = 0;
+  private airPrevR = 0;
 
   // 4-Band dynamic envelopes & GR tracking
   private readonly bandEnv = new Float64Array(4);
@@ -366,6 +391,7 @@ export class AuruneAae2DspKernel {
     setBiquadCoeffs(this.subHarmHp, 'highpass', 55, 0, Q_BUTTER, this.sampleRate);
     setBiquadCoeffs(this.subHarmLp, 'lowpass', 260, 0, Q_BUTTER, this.sampleRate);
     setBiquadCoeffs(this.deEssBp, 'bandpass', 6800, 0, 1.45, this.sampleRate);
+    setBiquadCoeffs(this.harshBp, 'bandpass', 3800, 0, 1.35, this.sampleRate);
 
     // Stage 5A: ITU-R BS.1770 K-weighting filters (Strict A/B Lock mode)
     setBiquadCoeffs(this.kwInHp, 'highpass', 60, 0, Q_BUTTER, this.sampleRate);
@@ -446,7 +472,8 @@ export class AuruneAae2DspKernel {
     const airFastAlpha = 1 - Math.exp(-1 / (sr * 0.0012));
     const airSlowAlpha = 1 - Math.exp(-1 / (sr * 0.022));
 
-    const deEssAlpha = 1 - Math.exp(-1 / (sr * 0.003));
+    const deEssAtkAlpha = 1 - Math.exp(-1 / (sr * 0.0025));
+    const deEssRelAlpha = 1 - Math.exp(-1 / (sr * 0.048));
     const limRelAlpha = 1 - Math.exp(-1 / (sr * 0.065));
     const bs2bLpAlpha = 1 - Math.exp((-2 * Math.PI * 700) / sr);
     // 1.8Hz ultra-subsonic DC blocker (-0.035dB @ 20Hz, 0.000dB @ 50Hz+, total DC protection)
@@ -569,14 +596,17 @@ export class AuruneAae2DspKernel {
         const gate = hfRatioDb >= -16.5 ? 0 : Math.max(0, Math.min(1, (-16.5 - hfRatioDb) / 8.0));
         this.cfActivity += cfAlpha * (gate * cfAmt - this.cfActivity);
         if (this.cfActivity > 0.005) {
-          const hL = Math.tanh(2.6 * midHfL + 0.72 * midHfL * midHfL);
-          const hR = Math.tanh(2.6 * midHfR + 0.72 * midHfR * midHfR);
-          clariAddL = tickBiquadL(this.cfHarmHp, hL) * this.cfActivity * 0.45;
-          clariAddR = tickBiquadR(this.cfHarmHp, hR) * this.cfActivity * 0.45;
+          // Pure 2nd-harmonic (2f0) HF restoration: zero odd-harmonic (3f0/5f0) Nyquist foldback aliasing!
+          const hL = (midHfL * midHfL) / (1 + Math.abs(midHfL) * 1.5);
+          const hR = (midHfR * midHfR) / (1 + Math.abs(midHfR) * 1.5);
+          clariAddL = tickBiquadL(this.cfHarmHp, hL) * this.cfActivity * 3.8;
+          clariAddR = tickBiquadR(this.cfHarmHp, hR) * this.cfActivity * 3.8;
         }
       } else {
         this.cfActivity *= 0.999;
       }
+      this.cfPrevL = midHfL;
+      this.cfPrevR = midHfR;
 
       // ---- Stage 3: Symmetric 2-Tier All-Pass Phase-Aligned LR4 Split (110 / 450 / 4500 Hz) ----
       // Tier 1: LR4(450Hz)
@@ -659,10 +689,15 @@ export class AuruneAae2DspKernel {
       let b1L = lmL * lmComp;
       let b1R = lmR * lmComp;
       if (tubeWet > 0.005) {
-        const satL = Math.tanh(1.95 * (b1L + 0.2 * b1L * b1L));
-        const satR = Math.tanh(1.95 * (b1R + 0.2 * b1R * b1R));
+        const satL = sat2x(this.tubePrevL, b1L, 1.45, 0.16);
+        const satR = sat2x(this.tubePrevR, b1R, 1.45, 0.16);
+        this.tubePrevL = b1L;
+        this.tubePrevR = b1R;
         b1L = b1L * tubeDry + satL * tubeWet;
         b1R = b1R * tubeDry + satR * tubeWet;
+      } else {
+        this.tubePrevL = b1L;
+        this.tubePrevR = b1R;
       }
       b1L *= mbLinGains[1];
       b1R *= mbLinGains[1];
@@ -676,21 +711,36 @@ export class AuruneAae2DspKernel {
       this.vocSideEnv += (rawVSAbs > this.vocSideEnv ? vocAtkAlpha : vocRelAlpha) * (rawVSAbs - this.vocSideEnv);
       const vocConf = this.vocMidEnv / (this.vocMidEnv + this.vocSideEnv * 1.15 + 1e-4);
 
-      let vM = rawVM * (1 + vocFocus * 0.24 + vocalPocket * vocConf * 0.28);
+      let vM = rawVM * (1 + vocFocus * 0.16 + vocalPocket * vocConf * 0.18);
       if (vocalPocket > 0.02) {
-        // Silky LA-2A optical 2nd-harmonic vocal polish strictly on centered vocal component
-        const optSat = Math.tanh(1.55 * vM + 0.24 * vM * vM);
-        const optWet = vocalPocket * vocConf * 0.18;
-        vM = vM * (1 - optWet * 0.5) + optSat * optWet;
+        // Silky 2x-oversampled LA-2A optical 2nd-harmonic vocal polish strictly on centered vocal component (zero shouty crunch)
+        const optSat = sat2x(this.vocPrevM, vM, 1.25, 0.12);
+        this.vocPrevM = vM;
+        const optWet = vocalPocket * vocConf * 0.14;
+        vM = vM * (1 - optWet * 0.65) + optSat * optWet * 0.65;
+      } else {
+        this.vocPrevM = vM;
       }
       // Sidechain Vocal Pocket: carves accompaniment Side clash band when lead vocal is singing!
       const pocketDuck =
         vocalPocket > 0.01 && this.vocMidEnv > 0.014
-          ? 1.0 - Math.min(0.38, vocalPocket * vocConf * Math.min(1, this.vocMidEnv * 8.0) * 0.38)
+          ? 1.0 - Math.min(0.32, vocalPocket * vocConf * Math.min(1, this.vocMidEnv * 8.0) * 0.32)
           : 1.0;
       const vS = rawVS * pocketDuck;
       let b2L = vM + vS;
       let b2R = vM - vS;
+      // Dynamic 3.8kHz Ear-Fatigue Harshness Guard (strictly silent on smooth audio; tames shouty chorus spikes!)
+      if (deEssAmt > 0.01) {
+        const hshL = tickBiquadL(this.harshBp, b2L);
+        const hshR = tickBiquadR(this.harshBp, b2R);
+        const hshAbs = Math.max(Math.abs(hshL), Math.abs(hshR));
+        this.harshEnv += (hshAbs > this.harshEnv ? deEssAtkAlpha : deEssRelAlpha) * (hshAbs - this.harshEnv);
+        if (this.harshEnv > 0.072) {
+          const harshRed = Math.min(0.28, (deEssAmt * 0.72 * (this.harshEnv - 0.072)) / (this.harshEnv + 0.06));
+          b2L -= hshL * harshRed;
+          b2R -= hshR * harshRed;
+        }
+      }
       const midAbs = Math.max(Math.abs(b2L), Math.abs(b2R));
       this.midFastEnv += midFastAlpha * (midAbs - this.midFastEnv);
       this.midSlowEnv += midSlowAlpha * (midAbs - this.midSlowEnv);
@@ -734,20 +784,20 @@ export class AuruneAae2DspKernel {
       let b3L = airL * airTransGain;
       let b3R = airR * airTransGain;
 
-      // Rational 5.5-8.5kHz Dynamic De-Esser (threshold 0.115: zero dulling on normal music!)
+      // Smooth 5.5-8.5kHz Dynamic De-Esser (threshold 0.042, 2.5ms atk / 48ms rel: catches vocal sibilance & harsh hi-hats!)
       const sibL = tickBiquadL(this.deEssBp, b3L);
       const sibR = tickBiquadR(this.deEssBp, b3R);
       const sibAbs = Math.max(Math.abs(sibL), Math.abs(sibR));
-      this.deEssEnv += deEssAlpha * (sibAbs - this.deEssEnv);
+      this.deEssEnv += (sibAbs > this.deEssEnv ? deEssAtkAlpha : deEssRelAlpha) * (sibAbs - this.deEssEnv);
       let deEssReduce = 0;
-      if (deEssAmt > 0.01 && this.deEssEnv > 0.115) {
-        deEssReduce = Math.min(0.32, (deEssAmt * 0.58 * (this.deEssEnv - 0.115)) / (this.deEssEnv + 0.08));
+      if (deEssAmt > 0.01 && this.deEssEnv > 0.042) {
+        deEssReduce = Math.min(0.48, (deEssAmt * 0.92 * (this.deEssEnv - 0.042)) / (this.deEssEnv + 0.045));
         b3L -= sibL * deEssReduce;
         b3R -= sibR * deEssReduce;
       }
       lastDeRed = deEssReduce;
 
-      // Air Band Comp + AAE-3 Upward Micro-Detail Lift + Sheen Harmonics + HF-Restore Add
+      // Air Band Comp + AAE-3 Upward Micro-Detail Lift + 2x Oversampled Anti-Aliasing Silky Sheen + HF-Restore Add
       const airEnvIn = Math.max(Math.abs(b3L), Math.abs(b3R));
       this.bandEnv[3] += (airEnvIn > this.bandEnv[3] ? 0.006 : 0.0008) * (airEnvIn - this.bandEnv[3]);
       let airComp = 1.0;
@@ -758,14 +808,23 @@ export class AuruneAae2DspKernel {
       if (upwardLift > 0.01 && this.bandEnv[3] > 0.0018 && this.bandEnv[3] < 0.13) {
         const uGate = Math.min(1, (this.bandEnv[3] - 0.0018) / 0.0035);
         const uDef = (0.13 - this.bandEnv[3]) / 0.13;
-        airComp *= Math.min(1.46, 1.0 + uGate * uDef * upwardLift * 0.62);
+        airComp *= Math.min(1.28, 1.0 + uGate * uDef * upwardLift * 0.36);
       }
       lastAirComp = airComp;
       b3L *= airComp;
       b3R *= airComp;
       if (airWet > 0.005) {
-        b3L += Math.tanh(1.8 * b3L + 0.18 * b3L * b3L) * airWet * 0.30;
-        b3R += Math.tanh(1.8 * b3R + 0.18 * b3R * b3R) * airWet * 0.30;
+        // 2x oversampled silky air polish (softly rounds peak transients + adds clean sheen without Nyquist foldback buzz)
+        const sAirL = sat2x(this.airPrevL, b3L, 1.22, 0.10);
+        const sAirR = sat2x(this.airPrevR, b3R, 1.22, 0.10);
+        this.airPrevL = b3L;
+        this.airPrevR = b3R;
+        const mixA = Math.min(0.32, airWet * 0.35);
+        b3L = b3L * (1 - mixA) + sAirL * (1.0 + airWet * 0.14) * mixA + b3L * airWet * 0.06;
+        b3R = b3R * (1 - mixA) + sAirR * (1.0 + airWet * 0.14) * mixA + b3R * airWet * 0.06;
+      } else {
+        this.airPrevL = b3L;
+        this.airPrevR = b3R;
       }
       b3L = (b3L + clariAddL) * mbLinGains[3];
       b3R = (b3R + clariAddR) * mbLinGains[3];
@@ -1109,6 +1168,15 @@ function tickR(s, x) {
   s.z2R = s.b2 * x - s.a2 * y;
   return y;
 }
+function sat2x(prev, cur, drive, even) {
+  const invD = 1 / Math.max(0.25, drive);
+  const mid = 0.5 * (prev + cur);
+  const m2 = (mid * mid) / (1 + Math.abs(mid) * 2.0);
+  const c2 = (cur * cur) / (1 + Math.abs(cur) * 2.0);
+  const y0 = Math.tanh(drive * (mid + even * m2)) * invD;
+  const y1 = Math.tanh(drive * (cur + even * c2)) * invD;
+  return 0.5 * (y0 + y1);
+}
 function cubic4xTp(y0, y1, y2, y3) {
   let m = Math.max(Math.abs(y1), Math.abs(y2));
   const c0 = y1, c1 = 0.5 * (y2 - y0);
@@ -1123,13 +1191,31 @@ function cubic4xTp(y0, y1, y2, y3) {
 }
 
 class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
     this.sr = Math.max(22050, sampleRate || 48000);
     this.params = null;
     this.abBypassActive = false;
     this.bypassMix = 1.0;
     this.hasProcessedAudio = false;
+
+    // Optional single-threaded Rust SIMD128 WASM backend (AAE-4 + DDC-v4 512-tap FIR, zero GC!)
+    this.wasmReady = false;
+    this.wasmSimd128 = false;
+    this.wasmExp = null;
+    this.wasmMaxFrames = 4096;
+    this.wasmMemBuf = null;
+    this.wasmInL = null;
+    this.wasmInR = null;
+    this.wasmOutL = null;
+    this.wasmOutR = null;
+    this.wasmParams = null;
+    this.wasmDdc = null;
+    this.wasmFirL = null;
+    this.wasmFirR = null;
+    this.wasmTel = null;
+    this.pendingWasmParamsMsg = null;
+
     this.voicing = Array.from({ length: 5 }, makeBiquad);
     this.ddc = Array.from({ length: 16 }, makeBiquad);
     this.ddcRawSubLp = makeBiquad();
@@ -1160,11 +1246,12 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     setBiquadCoeffs(this.cfAirHpB, 'highpass', 15200, 0, QB, this.sr);
     setBiquadCoeffs(this.cfHarmHp, 'highpass', 14500, 0, QB, this.sr);
 
-    this.subHarmHp = makeBiquad(); this.subHarmLp = makeBiquad(); this.deEssBp = makeBiquad();
+    this.subHarmHp = makeBiquad(); this.subHarmLp = makeBiquad(); this.deEssBp = makeBiquad(); this.harshBp = makeBiquad();
     setBiquadCoeffs(this.ddcRawSubLp, 'lowpass', 118, 0, QB, this.sr);
     setBiquadCoeffs(this.subHarmHp, 'highpass', 55, 0, QB, this.sr);
     setBiquadCoeffs(this.subHarmLp, 'lowpass', 260, 0, QB, this.sr);
     setBiquadCoeffs(this.deEssBp, 'bandpass', 6800, 0, 1.45, this.sr);
+    setBiquadCoeffs(this.harshBp, 'bandpass', 3800, 0, 1.35, this.sr);
 
     this.kwInHp = makeBiquad(); this.kwInHs = makeBiquad(); this.kwOutHp = makeBiquad(); this.kwOutHs = makeBiquad();
     setBiquadCoeffs(this.kwInHp, 'highpass', 60, 0, QB, this.sr); setBiquadCoeffs(this.kwInHs, 'highshelf', 1680, 4.0, QB, this.sr);
@@ -1175,7 +1262,9 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     setBiquadCoeffs(this.midOutHp, 'highpass', 200, 0, QB, this.sr); setBiquadCoeffs(this.midOutLp, 'lowpass', 3200, 0, QB, this.sr);
 
     this.bandEnv = new Float64Array(4); this.bandGrDb = new Float64Array(4);
-    this.deEssEnv = 0; this.lastDeEssGrDb = 0;
+    this.deEssEnv = 0; this.harshEnv = 0; this.lastDeEssGrDb = 0;
+    this.cfPrevL = 0; this.cfPrevR = 0; this.tubePrevL = 0; this.tubePrevR = 0;
+    this.vocPrevM = 0; this.airPrevL = 0; this.airPrevR = 0;
     this.subFastEnv = 0; this.subSlowEnv = 0;
     this.midFastEnv = 0; this.midSlowEnv = 0;
     this.airFastEnv = 0; this.airSlowEnv = 0;
@@ -1211,9 +1300,21 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
 
     this.port.onmessage = (ev) => {
       const msg = ev.data;
-      if (msg && msg.type === 'params') {
+      if (!msg) return;
+      if (msg.type === 'initWasm' && (msg.wasmModule || msg.wasmBytes)) {
+        this.tryInitWasm(msg.wasmModule || null, msg.wasmBytes || null);
+        return;
+      }
+      if (msg.type === 'params') {
         this.params = msg.params;
         this.abBypassActive = Boolean(msg.abBypassActive);
+        if (msg.packedParams) {
+          if (this.wasmReady) {
+            this.applyWasmParams(msg.packedParams, msg.packedDdc, msg.numDdc || 0, msg.firL || null, msg.firR || null);
+          } else {
+            this.pendingWasmParamsMsg = msg;
+          }
+        }
         if (this.params && !this.params.isBypassed) {
           if (!this.hasProcessedAudio) this.bypassMix = 0.0;
           setBiquadCoeffs(this.voicing[0], 'lowshelf', 80, this.params.lowShelfDb, 0.72, this.sr);
@@ -1230,6 +1331,142 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
         }
       }
     };
+
+    const procOpts = options && options.processorOptions ? options.processorOptions : null;
+    if (procOpts && (procOpts.wasmModule || procOpts.wasmBytes)) {
+      this.tryInitWasm(procOpts.wasmModule || null, procOpts.wasmBytes || null);
+    } else {
+      this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+    }
+  }
+
+  ensureWasmViews() {
+    if (!this.wasmExp) return false;
+    const buf = this.wasmExp.memory.buffer;
+    if (this.wasmMemBuf === buf && this.wasmInL) return true;
+    this.wasmMemBuf = buf;
+    const maxF = this.wasmMaxFrames;
+    this.wasmInL = new Float32Array(buf, this.wasmExp.aurune_dsp_in_l_ptr(), maxF);
+    this.wasmInR = new Float32Array(buf, this.wasmExp.aurune_dsp_in_r_ptr(), maxF);
+    this.wasmOutL = new Float32Array(buf, this.wasmExp.aurune_dsp_out_l_ptr(), maxF);
+    this.wasmOutR = new Float32Array(buf, this.wasmExp.aurune_dsp_out_r_ptr(), maxF);
+    this.wasmParams = new Float64Array(buf, this.wasmExp.aurune_dsp_params_ptr(), 56);
+    this.wasmDdc = new Float64Array(buf, this.wasmExp.aurune_dsp_ddc_filters_ptr(), 64);
+    this.wasmFirL = new Float32Array(buf, this.wasmExp.aurune_dsp_ddc_fir_l_ptr(), 512);
+    this.wasmFirR = new Float32Array(buf, this.wasmExp.aurune_dsp_ddc_fir_r_ptr(), 512);
+    this.wasmTel = new Float64Array(buf, this.wasmExp.aurune_dsp_telemetry_ptr(), 72);
+    return true;
+  }
+
+  finishWasmInstance(inst) {
+    try {
+      const exp = inst && inst.exports;
+      if (!exp || typeof exp.aurune_dsp_process !== 'function' || exp.aurune_dsp_abi_version() !== 1) {
+        this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+        return false;
+      }
+      this.wasmExp = exp;
+      this.wasmSimd128 = exp.aurune_dsp_has_simd128() === 1;
+      this.wasmMaxFrames = exp.aurune_dsp_max_block_frames() || 4096;
+      exp.aurune_dsp_init(this.sr);
+      this.ensureWasmViews();
+      this.wasmReady = true;
+      if (this.pendingWasmParamsMsg) {
+        const pm = this.pendingWasmParamsMsg;
+        this.pendingWasmParamsMsg = null;
+        this.applyWasmParams(pm.packedParams, pm.packedDdc, pm.numDdc || 0, pm.firL || null, pm.firR || null);
+      }
+      this.port.postMessage({ type: 'wasmReady', ready: true, simd128: this.wasmSimd128 });
+      return true;
+    } catch {
+      this.wasmReady = false;
+      this.wasmExp = null;
+      this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+      return false;
+    }
+  }
+
+  tryInitWasm(precompiledModule, rawBytes) {
+    if (this.wasmReady) return true;
+    if (typeof WebAssembly === 'undefined') {
+      this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+      return false;
+    }
+    // Preferred zero-stall path: pre-compiled WebAssembly.Module transferred from main thread
+    if (precompiledModule && typeof WebAssembly.Module === 'function' && precompiledModule instanceof WebAssembly.Module) {
+      try {
+        const inst = new WebAssembly.Instance(precompiledModule, {});
+        return this.finishWasmInstance(inst);
+      } catch {
+        if (typeof WebAssembly.instantiate === 'function') {
+          WebAssembly.instantiate(precompiledModule, {})
+            .then((inst) => {
+              this.finishWasmInstance(inst);
+            })
+            .catch(() => {
+              this.wasmReady = false;
+              this.wasmExp = null;
+              this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+            });
+          return true;
+        }
+        // Fall through to async instantiate from rawBytes if available
+      }
+    }
+    if (!rawBytes) {
+      this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+      return false;
+    }
+    const bytes = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
+    // Async non-blocking instantiate on audio thread (avoids 4KB sync-compile cap & audio glitches!)
+    if (typeof WebAssembly.instantiate === 'function') {
+      WebAssembly.instantiate(bytes, {})
+        .then((res) => {
+          const inst = res && res.instance ? res.instance : res;
+          this.finishWasmInstance(inst);
+        })
+        .catch(() => {
+          this.wasmReady = false;
+          this.wasmExp = null;
+          this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+        });
+      return true;
+    }
+    try {
+      const mod = new WebAssembly.Module(bytes);
+      const inst = new WebAssembly.Instance(mod, {});
+      return this.finishWasmInstance(inst);
+    } catch {
+      this.wasmReady = false;
+      this.wasmExp = null;
+      this.port.postMessage({ type: 'wasmReady', ready: false, simd128: false });
+      return false;
+    }
+  }
+
+  applyWasmParams(packedParams, packedDdc, numDdc, firL, firR) {
+    if (!this.wasmReady || !this.ensureWasmViews()) return;
+    const pArr = packedParams instanceof Float64Array ? packedParams : new Float64Array(packedParams);
+    this.wasmParams.set(pArr.subarray(0, 56), 0);
+    const clampedDdc = Math.max(0, Math.min(16, numDdc | 0));
+    if (packedDdc && clampedDdc > 0) {
+      const dArr = packedDdc instanceof Float64Array ? packedDdc : new Float64Array(packedDdc);
+      this.wasmDdc.set(dArr.subarray(0, clampedDdc * 4), 0);
+    }
+    let firLen = -1;
+    if (firL && firR) {
+      const fl = firL instanceof Float32Array ? firL : new Float32Array(firL);
+      const fr = firR instanceof Float32Array ? firR : new Float32Array(firR);
+      const n = Math.min(512, fl.length, fr.length);
+      if (n >= 2) {
+        this.wasmFirL.set(fl.subarray(0, n), 0);
+        this.wasmFirR.set(fr.subarray(0, n), 0);
+        firLen = n;
+      } else {
+        firLen = 0;
+      }
+    }
+    this.wasmExp.aurune_dsp_apply_params(clampedDdc, firLen);
   }
 
   process(inputs, outputs) {
@@ -1240,8 +1477,20 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     const inR = inp.length > 1 ? inp[1] : inp[0];
     const outL = out[0];
     const outR = out.length > 1 ? out[1] : out[0];
-    const len = inL.length;
+    if (!inL || !inR || !outL || !outR || inL.length === 0 || outL.length === 0) return true;
+    const len = Math.min(inL.length, inR.length, outL.length, outR.length);
     this.hasProcessedAudio = true;
+
+    // Fast path: single-threaded Rust SIMD128 WASM (AAE-4 + 512-tap DDC-v4 FIR, zero GC!)
+    if (this.wasmReady && len <= this.wasmMaxFrames && this.ensureWasmViews()) {
+      this.wasmInL.set(inL.length === len ? inL : inL.subarray(0, len), 0);
+      this.wasmInR.set(inR.length === len ? inR : inR.subarray(0, len), 0);
+      this.wasmExp.aurune_dsp_process(len);
+      outL.set(this.wasmOutL.subarray(0, len), 0);
+      if (outR !== outL) outR.set(this.wasmOutR.subarray(0, len), 0);
+      this.maybeEmitWasmTelemetry();
+      return true;
+    }
 
     const p = this.params;
     const bypassed = !p || p.isBypassed;
@@ -1286,7 +1535,8 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
     const midSlowAlpha = 1 - Math.exp(-1 / (sr * 0.035));
     const airFastAlpha = 1 - Math.exp(-1 / (sr * 0.0012));
     const airSlowAlpha = 1 - Math.exp(-1 / (sr * 0.022));
-    const deEssAlpha = 1 - Math.exp(-1 / (sr * 0.003));
+    const deEssAtkAlpha = 1 - Math.exp(-1 / (sr * 0.0025));
+    const deEssRelAlpha = 1 - Math.exp(-1 / (sr * 0.048));
     const limRelAlpha = 1 - Math.exp(-1 / (sr * 0.065));
     const bs2bAlpha = 1 - Math.exp((-2 * Math.PI * 700) / sr);
     const dcR = 1 - (2 * Math.PI * 1.8) / sr;
@@ -1364,10 +1614,13 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
         const gate = rDb >= -16.5 ? 0 : Math.max(0, Math.min(1, (-16.5 - rDb) / 8.0));
         this.cfActivity += cfAlpha * (gate * cfAmt - this.cfActivity);
         if (this.cfActivity > 0.005) {
-          cAddL = tickL(this.cfHarmHp, Math.tanh(2.6 * midL + 0.72 * midL * midL)) * this.cfActivity * 0.45;
-          cAddR = tickR(this.cfHarmHp, Math.tanh(2.6 * midR + 0.72 * midR * midR)) * this.cfActivity * 0.45;
+          const hL = (midL * midL) / (1 + Math.abs(midL) * 1.5);
+          const hR = (midR * midR) / (1 + Math.abs(midR) * 1.5);
+          cAddL = tickL(this.cfHarmHp, hL) * this.cfActivity * 3.8;
+          cAddR = tickR(this.cfHarmHp, hR) * this.cfActivity * 3.8;
         }
       } else { this.cfActivity *= 0.999; }
+      this.cfPrevL = midL; this.cfPrevR = midR;
 
       // Symmetric 2-tier Phase-Aligned LR4 Tree
       const lowBrL = tickL(this.lrMidLpB, tickL(this.lrMidLpA, xL)), lowBrR = tickR(this.lrMidLpB, tickR(this.lrMidLpA, xR));
@@ -1418,9 +1671,11 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       lastLC = lmComp;
       let b1L = lmL * lmComp, b1R = lmR * lmComp;
       if (tubeWet > 0.005) {
-        b1L = b1L * tubeDry + Math.tanh(1.95 * (b1L + 0.2 * b1L * b1L)) * tubeWet;
-        b1R = b1R * tubeDry + Math.tanh(1.95 * (b1R + 0.2 * b1R * b1R)) * tubeWet;
-      }
+        const sL = sat2x(this.tubePrevL, b1L, 1.45, 0.16), sR = sat2x(this.tubePrevR, b1R, 1.45, 0.16);
+        this.tubePrevL = b1L; this.tubePrevR = b1R;
+        b1L = b1L * tubeDry + sL * tubeWet;
+        b1R = b1R * tubeDry + sR * tubeWet;
+      } else { this.tubePrevL = b1L; this.tubePrevR = b1R; }
       b1L *= mbG[1]; b1R *= mbG[1];
 
       // Band 2: Vocal / Mid-High (450-4500Hz) + Optical Vocal Polish + AAE-3 Sidechain Vocal Pocket + Transient Shaper
@@ -1429,14 +1684,25 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       this.vocMidEnv += (rVMA > this.vocMidEnv ? vocAtkAlpha : vocRelAlpha) * (rVMA - this.vocMidEnv);
       this.vocSideEnv += (rVSA > this.vocSideEnv ? vocAtkAlpha : vocRelAlpha) * (rVSA - this.vocSideEnv);
       const vocConf = this.vocMidEnv / (this.vocMidEnv + this.vocSideEnv * 1.15 + 1e-4);
-      let vM = rawVM * (1 + vocFocus * 0.24 + vocalPocket * vocConf * 0.28);
+      let vM = rawVM * (1 + vocFocus * 0.16 + vocalPocket * vocConf * 0.18);
       if (vocalPocket > 0.02) {
-        const optWet = vocalPocket * vocConf * 0.18;
-        vM = vM * (1 - optWet * 0.5) + Math.tanh(1.55 * vM + 0.24 * vM * vM) * optWet;
-      }
-      const pDuck = vocalPocket > 0.01 && this.vocMidEnv > 0.014 ? 1.0 - Math.min(0.38, vocalPocket * vocConf * Math.min(1, this.vocMidEnv * 8.0) * 0.38) : 1.0;
+        const optWet = vocalPocket * vocConf * 0.14;
+        const optSat = sat2x(this.vocPrevM, vM, 1.25, 0.12);
+        this.vocPrevM = vM;
+        vM = vM * (1 - optWet * 0.65) + optSat * optWet * 0.65;
+      } else { this.vocPrevM = vM; }
+      const pDuck = vocalPocket > 0.01 && this.vocMidEnv > 0.014 ? 1.0 - Math.min(0.32, vocalPocket * vocConf * Math.min(1, this.vocMidEnv * 8.0) * 0.32) : 1.0;
       const vS = rawVS * pDuck;
       let b2L = vM + vS, b2R = vM - vS;
+      if (deEssAmt > 0.01) {
+        const hshL = tickL(this.harshBp, b2L), hshR = tickR(this.harshBp, b2R);
+        const hshA = Math.max(Math.abs(hshL), Math.abs(hshR));
+        this.harshEnv += (hshA > this.harshEnv ? deEssAtkAlpha : deEssRelAlpha) * (hshA - this.harshEnv);
+        if (this.harshEnv > 0.072) {
+          const hRed = Math.min(0.28, (deEssAmt * 0.72 * (this.harshEnv - 0.072)) / (this.harshEnv + 0.06));
+          b2L -= hshL * hRed; b2R -= hshR * hRed;
+        }
+      }
       const mAbs = Math.max(Math.abs(b2L), Math.abs(b2R));
       this.midFastEnv += midFastAlpha * (mAbs - this.midFastEnv);
       this.midSlowEnv += midSlowAlpha * (mAbs - this.midSlowEnv);
@@ -1466,10 +1732,11 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       }
       let b3L = airL * aTG, b3R = airR * aTG;
       const sibL = tickL(this.deEssBp, b3L), sibR = tickR(this.deEssBp, b3R);
-      this.deEssEnv += deEssAlpha * (Math.max(Math.abs(sibL), Math.abs(sibR)) - this.deEssEnv);
+      const sibA = Math.max(Math.abs(sibL), Math.abs(sibR));
+      this.deEssEnv += (sibA > this.deEssEnv ? deEssAtkAlpha : deEssRelAlpha) * (sibA - this.deEssEnv);
       let deRed = 0;
-      if (deEssAmt > 0.01 && this.deEssEnv > 0.115) {
-        deRed = Math.min(0.32, (deEssAmt * 0.58 * (this.deEssEnv - 0.115)) / (this.deEssEnv + 0.08));
+      if (deEssAmt > 0.01 && this.deEssEnv > 0.042) {
+        deRed = Math.min(0.48, (deEssAmt * 0.92 * (this.deEssEnv - 0.042)) / (this.deEssEnv + 0.045));
         b3L -= sibL * deRed; b3R -= sibR * deRed;
       }
       lastDR = deRed;
@@ -1477,14 +1744,17 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
       this.bandEnv[3] += (aeAbs > this.bandEnv[3] ? 0.006 : 0.0008) * (aeAbs - this.bandEnv[3]);
       let aComp = invSl[3] > 0 && this.bandEnv[3] > mbT[3] ? 1 / (1 + invSl[3] * (this.bandEnv[3] / mbT[3] - 1)) : 1.0;
       if (upwardLift > 0.01 && this.bandEnv[3] > 0.0018 && this.bandEnv[3] < 0.13) {
-        aComp *= Math.min(1.46, 1.0 + Math.min(1, (this.bandEnv[3] - 0.0018) / 0.0035) * ((0.13 - this.bandEnv[3]) / 0.13) * upwardLift * 0.62);
+        aComp *= Math.min(1.28, 1.0 + Math.min(1, (this.bandEnv[3] - 0.0018) / 0.0035) * ((0.13 - this.bandEnv[3]) / 0.13) * upwardLift * 0.36);
       }
       lastAC = aComp;
       b3L *= aComp; b3R *= aComp;
       if (airWet > 0.005) {
-        b3L += Math.tanh(1.8 * b3L + 0.18 * b3L * b3L) * airWet * 0.30;
-        b3R += Math.tanh(1.8 * b3R + 0.18 * b3R * b3R) * airWet * 0.30;
-      }
+        const sAirL = sat2x(this.airPrevL, b3L, 1.22, 0.10), sAirR = sat2x(this.airPrevR, b3R, 1.22, 0.10);
+        this.airPrevL = b3L; this.airPrevR = b3R;
+        const mixA = Math.min(0.32, airWet * 0.35);
+        b3L = b3L * (1 - mixA) + sAirL * (1.0 + airWet * 0.14) * mixA + b3L * airWet * 0.06;
+        b3R = b3R * (1 - mixA) + sAirR * (1.0 + airWet * 0.14) * mixA + b3R * airWet * 0.06;
+      } else { this.airPrevL = b3L; this.airPrevR = b3R; }
       b3L = (b3L + cAddL) * mbG[3]; b3R = (b3R + cAddR) * mbG[3];
 
       // M/S Widening strictly >=140Hz + AAE-3 Stem-Aware Accompaniment 3D Binaural ITD/ILD Orbit
@@ -1628,6 +1898,48 @@ class AuruneAAE2WorkletProcessor extends AudioWorkletProcessor {
 
     this.maybeEmitTelemetry();
     return true;
+  }
+
+  maybeEmitWasmTelemetry() {
+    this.frameCounter++;
+    if (this.frameCounter < 20) return;
+    this.frameCounter = 0;
+    if (!this.wasmReady || !this.ensureWasmViews()) return;
+    this.wasmExp.aurune_dsp_read_telemetry();
+    const t = this.wasmTel;
+    const pre = new Array(24);
+    const post = new Array(24);
+    for (let b = 0; b < 24; b++) {
+      pre[b] = Number((t[17 + b] || 0).toFixed(3));
+      post[b] = Number((t[41 + b] || 0).toFixed(3));
+    }
+    this.port.postMessage({
+      type: 'telemetry',
+      snapshot: {
+        active: t[0] > 0.5,
+        abBypassActive: this.abBypassActive,
+        engineBackend: 'audioworklet_rust_wasm',
+        sampleRate: Math.round(t[2] || this.sr),
+        latencyMs: Number((t[3] || 0).toFixed(2)),
+        bandGrDb: [
+          Number((t[4] || 0).toFixed(2)),
+          Number((t[5] || 0).toFixed(2)),
+          Number((t[6] || 0).toFixed(2)),
+          Number((t[7] || 0).toFixed(2)),
+        ],
+        deEsserGrDb: Number((t[8] || 0).toFixed(2)),
+        limiterGrDb: Number((t[9] || 0).toFixed(2)),
+        phaseCorrelation: Number((t[10] || 1).toFixed(3)),
+        subPhaseCorrelation: Number((t[11] || 1).toFixed(3)),
+        clariFiActivity: Number((t[12] || 0).toFixed(3)),
+        inputRmsDbfs: Number((t[13] || -60).toFixed(1)),
+        outputRmsDbfs: Number((t[14] || -60).toFixed(1)),
+        autoMakeupDb: Number((t[15] || 0).toFixed(2)),
+        truePeakDbtp: Number((t[16] || -60).toFixed(2)),
+        preSpectrum: pre,
+        postSpectrum: post,
+      },
+    });
   }
 
   maybeEmitTelemetry() {

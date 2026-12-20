@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 // M41 — Android High-Clarity Low-Power Perceptual Split-DPR, Pixel Budget & Thermal DRS Verification
 // Quantitative forward & reverse test matrix covering:
 // 1. Unplugged Android phones NEVER falsely forced into laptop battery-eco (0.9x blurry canvas)
@@ -115,7 +116,7 @@ describe('M41: Android Perceptual Split-DPR, Pixel Budget & Thermal DRS', () => 
     ).toBe('eco');
 
     // Source verification: navigator.getBattery() in usePlayerStore is strictly guarded by `!isAndroidHost`
-    const storeSrc = fs.readFileSync(path.join(ROOT, 'apps/renderer/src/stores/usePlayerStore.ts'), 'utf8');
+    const storeSrc = readModularSource(ROOT, 'apps/renderer/src/stores/usePlayerStore.ts');
     const batIdx = storeSrc.indexOf('getBattery');
     expect(batIdx).toBeGreaterThan(0);
     const batContext = storeSrc.slice(Math.max(0, batIdx - 320), batIdx + 120);
@@ -407,7 +408,7 @@ describe('M41: Android Perceptual Split-DPR, Pixel Budget & Thermal DRS', () => 
     );
 
     // Android ScenePanel exposes mobile-native copy & live Split-DPR telemetry
-    const sceneSrc = fs.readFileSync(path.join(ROOT, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+    const sceneSrc = readModularSource(ROOT, 'apps/renderer/src/components/ScenePanel.tsx');
     expect(sceneSrc).toContain('android-split-dpr-telemetry');
     expect(sceneSrc).toContain('高清省电');
     expect(sceneSrc).toContain('极致原画');

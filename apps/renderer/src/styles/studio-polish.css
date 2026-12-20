@@ -1,0 +1,665 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* ==========================================================================
+   Aurune Studio Polish Layer (Windows Desktop · Web Desktop · Mobile Web · Cross-Platform Modals)
+   Built in complete aesthetic harmony with `mobile-polish.css` (Warm-Obsidian Tactile Luxury):
+   - Warm espresso-obsidian surfaces with whisper-thin 9% hairline borders & top catchlights
+   - Calm champagne-gold accent restraint (hero play orb, active lenses, glowing tone dots)
+   - Sculpted Desktop/Web Studio PlayerBar with progressive hairline scrub bar & live mini EQ
+   - Editorial calm Library rows (quiet actions revealed smoothly on row hover)
+   - Opaque warm-obsidian toasts with glowing tone dots across Desktop & Web
+   - Extends compact Mini Player & calm floating tab bar polish to Mobile Web portrait phones
+   - 100% preserves `mobile-polish.css` (imported after this file) on Android phones
+   ========================================================================== */
+
+:root {
+  --mh-studio-dock-bg: linear-gradient(
+    168deg,
+    rgba(36, 32, 27, 0.90) 0%,
+    rgba(17, 16, 20, 0.93) 54%,
+    rgba(11, 11, 14, 0.96) 100%
+  );
+  --mh-studio-card-bg: linear-gradient(
+    165deg,
+    rgba(31, 28, 24, 0.80) 0%,
+    rgba(15, 14, 18, 0.86) 56%,
+    rgba(10, 10, 14, 0.90) 100%
+  );
+  --mh-studio-sheet-bg: linear-gradient(
+    180deg,
+    rgba(29, 25, 22, 0.96) 0%,
+    rgba(18, 17, 21, 0.97) 36%,
+    rgba(12, 12, 15, 0.985) 100%
+  );
+  --mh-studio-popover-bg: linear-gradient(
+    168deg,
+    rgba(33, 29, 25, 0.96) 0%,
+    rgba(17, 16, 20, 0.975) 58%,
+    rgba(12, 12, 15, 0.985) 100%
+  );
+  --mh-studio-hairline: rgba(255, 255, 255, 0.09);
+  --mh-studio-specular: inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  --mh-studio-text-dim: rgba(235, 228, 214, 0.56);
+}
+
+/* ==========================================================================
+   1. CALM HEADER NAVIGATION LENS (Desktop / Web / Android Landscape)
+   ========================================================================== */
+.mh-nav-morph-pill {
+  border-radius: 13px;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--mh-accent-rgb), 0.22) 0%,
+    rgba(var(--mh-accent-rgb), 0.09) 100%
+  );
+  border: 1px solid rgba(var(--mh-accent-rgb), 0.34);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 6px 18px rgba(0, 0, 0, 0.28),
+    0 0 18px rgba(var(--mh-accent-rgb), 0.12);
+}
+
+[data-testid='app-header-bar'] .mh-btn:not(.mh-btn-gold) {
+  border-color: rgba(255, 255, 255, 0.09);
+}
+
+/* ==========================================================================
+   2. SCULPTED STUDIO PLAYER BAR (Windows Desktop & Web Desktop / Tablets)
+   ========================================================================== */
+.mh-playerbar-wrap {
+  container-type: inline-size;
+  container-name: mh-studio-bar;
+}
+
+[data-testid='player-bar'].mh-studio-player-bar,
+[data-testid='player-bar'].mh-studio-player-bar.melo-glass {
+  background: var(--mh-studio-dock-bg) !important;
+  backdrop-filter: blur(22px) saturate(148%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(148%) !important;
+  border: 1px solid rgba(255, 255, 255, 0.105) !important;
+  border-radius: 22px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.11),
+    0 18px 46px rgba(0, 0, 0, 0.52),
+    0 2px 10px rgba(0, 0, 0, 0.32) !important;
+  transition:
+    border-color 280ms var(--ease-spring-fluid),
+    box-shadow 320ms var(--ease-spring-fluid) !important;
+}
+
+[data-testid='player-bar'].mh-studio-player-bar.is-playing,
+[data-testid='player-bar'].mh-studio-player-bar.melo-glass.is-playing {
+  border-color: rgba(var(--mh-accent-rgb), 0.28) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 18px 48px rgba(0, 0, 0, 0.56),
+    0 0 32px rgba(var(--mh-accent-rgb), 0.12) !important;
+}
+
+/* Progressive Hairline Scrub Bar (mirrors Opus 5.5's mh-mini-seek craft) */
+.mh-studio-player-bar .mh-scrub-bar {
+  position: relative;
+  height: 14px;
+  display: flex;
+  align-items: center;
+  padding: 0;
+  margin-bottom: 5px !important;
+}
+
+.mh-studio-player-bar .mh-scrub-bar:hover .mh-studio-seek,
+.mh-studio-player-bar .mh-scrub-bar:focus-within .mh-studio-seek {
+  transform: none;
+}
+
+.mh-studio-player-bar input[type='range'].mh-studio-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 14px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  border-radius: 0;
+  outline: none;
+  cursor: pointer;
+}
+
+.mh-studio-player-bar input[type='range'].mh-studio-seek::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(var(--mh-accent-rgb), 0.94) 0%,
+    var(--mh-accent-soft, var(--mh-accent)) var(--mh-seek-p, 0%),
+    rgba(255, 255, 255, 0.13) var(--mh-seek-p, 0%),
+    rgba(255, 255, 255, 0.13) 100%
+  );
+  transition: height 180ms var(--ease-spring-fluid);
+}
+
+.mh-studio-player-bar input[type='range'].mh-studio-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4.5px;
+  border-radius: 50%;
+  background: #fff7e6;
+  border: none;
+  box-shadow:
+    0 0 0 3px rgba(var(--mh-accent-rgb), 0.26),
+    0 2px 8px rgba(0, 0, 0, 0.5);
+  transform: scale(0.68);
+  opacity: 0.72;
+  transition:
+    transform 220ms var(--ease-spring-snappy),
+    opacity 180ms ease,
+    margin-top 180ms var(--ease-spring-fluid),
+    box-shadow 220ms ease;
+}
+
+.mh-studio-player-bar .mh-scrub-bar:hover input[type='range'].mh-studio-seek::-webkit-slider-runnable-track,
+.mh-studio-player-bar input[type='range'].mh-studio-seek:active::-webkit-slider-runnable-track,
+.mh-studio-player-bar input[type='range'].mh-studio-seek:focus-visible::-webkit-slider-runnable-track {
+  height: 5px;
+}
+
+.mh-studio-player-bar .mh-scrub-bar:hover input[type='range'].mh-studio-seek::-webkit-slider-thumb,
+.mh-studio-player-bar input[type='range'].mh-studio-seek:active::-webkit-slider-thumb,
+.mh-studio-player-bar input[type='range'].mh-studio-seek:focus-visible::-webkit-slider-thumb {
+  transform: scale(1);
+  opacity: 1;
+  margin-top: -3.5px;
+  box-shadow:
+    0 0 0 5px rgba(var(--mh-accent-rgb), 0.30),
+    0 3px 10px rgba(0, 0, 0, 0.55);
+}
+
+/* Volume slider with matching progressive champagne track */
+.mh-studio-player-bar input[type='range'].mh-studio-vol {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  background: transparent;
+  border-radius: 0;
+  cursor: pointer;
+}
+
+.mh-studio-player-bar input[type='range'].mh-studio-vol::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(var(--mh-accent-rgb), 0.92) 0%,
+    var(--mh-accent-soft, var(--mh-accent)) var(--mh-vol-p, 80%),
+    rgba(255, 255, 255, 0.14) var(--mh-vol-p, 80%),
+    rgba(255, 255, 255, 0.14) 100%
+  );
+  transition: height 160ms var(--ease-spring-fluid);
+}
+
+.mh-studio-player-bar input[type='range'].mh-studio-vol::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 11px;
+  height: 11px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: #fff7e6;
+  border: none;
+  box-shadow: 0 0 0 2.5px rgba(var(--mh-accent-rgb), 0.25), 0 2px 6px rgba(0, 0, 0, 0.45);
+  transition: transform 200ms var(--ease-spring-snappy), box-shadow 200ms ease;
+}
+
+.mh-studio-player-bar input[type='range'].mh-studio-vol:hover::-webkit-slider-thumb,
+.mh-studio-player-bar input[type='range'].mh-studio-vol:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  box-shadow: 0 0 0 4px rgba(var(--mh-accent-rgb), 0.3), 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+/* Studio Cover Art Tile + Live 3-Bar Mini EQ */
+.mh-studio-cover {
+  position: relative;
+  flex: 0 0 38px;
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mh-accent-soft, var(--mh-accent));
+  background: linear-gradient(145deg, rgba(var(--mh-accent-rgb), 0.26), rgba(var(--mh-accent-rgb), 0.06));
+  box-shadow:
+    0 6px 14px rgba(0, 0, 0, 0.42),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  transform: scale(0.95);
+  transition:
+    transform 380ms var(--ease-spring-snappy),
+    box-shadow 300ms ease;
+}
+
+.mh-studio-cover.is-playing {
+  transform: scale(1);
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.46),
+    0 0 16px rgba(var(--mh-accent-rgb), 0.16),
+    inset 0 0 0 1px rgba(var(--mh-accent-rgb), 0.34);
+}
+
+.mh-studio-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mh-studio-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mh-studio-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--mh-studio-text-dim);
+  white-space: nowrap;
+}
+
+.mh-studio-artist {
+  min-width: 0;
+  max-width: clamp(70px, 9vw, 150px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Sculpted Radial-Gold Play/Pause Orb (Opus 5.5 signature) */
+.mh-studio-player-bar .mh-studio-play {
+  width: 38px !important;
+  height: 38px !important;
+  border: none !important;
+  color: #19130a !important;
+  background: radial-gradient(
+    circle at 32% 26%,
+    #fff4da 0%,
+    var(--mh-accent-soft, var(--mh-accent)) 46%,
+    var(--mh-accent) 100%
+  ) !important;
+  box-shadow:
+    0 6px 18px rgba(var(--mh-accent-rgb), 0.36),
+    inset 0 1px 0 rgba(255, 255, 255, 0.62) !important;
+  transition:
+    transform 220ms var(--ease-spring-snappy),
+    box-shadow 260ms var(--ease-spring-fluid),
+    filter 200ms ease !important;
+}
+
+@media (hover: hover) {
+  .mh-studio-player-bar .mh-studio-play:hover {
+    transform: scale(1.06) !important;
+    box-shadow:
+      0 8px 24px rgba(var(--mh-accent-rgb), 0.48),
+      inset 0 1px 0 rgba(255, 255, 255, 0.72) !important;
+    filter: brightness(1.04);
+  }
+}
+
+.mh-studio-player-bar .mh-studio-play:active {
+  transform: scale(0.91) !important;
+}
+
+.mh-studio-player-bar.is-playing .mh-studio-play {
+  box-shadow:
+    0 6px 24px rgba(var(--mh-accent-rgb), 0.50),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65) !important;
+}
+
+.mh-studio-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.10);
+  flex-shrink: 0;
+}
+
+.mh-studio-player-bar .mh-playerbar-utils .mh-btn-ghost,
+.mh-studio-player-bar [data-testid='player-bar-transport'] .mh-btn-ghost {
+  border-radius: 10px !important;
+}
+
+.mh-studio-player-bar .mh-playerbar-utils .mh-btn-active,
+.mh-studio-player-bar [data-testid='player-bar-transport'] .mh-btn-active {
+  background: rgba(var(--mh-accent-rgb), 0.16) !important;
+  border-color: rgba(var(--mh-accent-rgb), 0.36) !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10) !important;
+}
+
+/* Overflow-proof progressive compression when user narrows Desktop window or playerBarWidthPct (58%-75%) */
+@container mh-studio-bar (max-width: 900px) {
+  .mh-studio-player-bar .mh-playerbar-utils {
+    gap: 2px !important;
+  }
+  .mh-studio-player-bar .mh-playerbar-utils .mh-btn {
+    width: 28px !important;
+    height: 28px !important;
+  }
+  .mh-studio-player-bar [data-testid='player-bar-transport'] {
+    gap: 5px !important;
+  }
+  .mh-studio-player-bar input[type='range'].mh-studio-vol {
+    width: 46px !important;
+  }
+}
+
+@container mh-studio-bar (max-width: 780px) {
+  .mh-studio-player-bar .mh-studio-artist,
+  .mh-studio-player-bar .mh-studio-sub > span:nth-child(2),
+  .mh-studio-player-bar .mh-studio-divider,
+  .mh-studio-player-bar input[type='range'].mh-studio-vol {
+    display: none !important;
+  }
+}
+
+/* ==========================================================================
+   3. HOME PAGE & LIBRARY PAGE — CALM WARM-OBSIDIAN CARDS & EDITORIAL ROWS
+   ========================================================================== */
+:root:not([data-aurune-runtime='android']) .mh-home-status-pill {
+  background: linear-gradient(165deg, rgba(28, 24, 21, 0.76), rgba(14, 14, 18, 0.84)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.095) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 8px 24px rgba(0, 0, 0, 0.36) !important;
+}
+
+:root:not([data-aurune-runtime='android']) .mh-home-gallery-panel,
+:root:not([data-aurune-runtime='android']) .mh-home-daily-card {
+  background: var(--mh-studio-card-bg) !important;
+  backdrop-filter: blur(22px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(145%) !important;
+  border: 1px solid var(--mh-studio-hairline) !important;
+  border-radius: 22px !important;
+  box-shadow:
+    var(--mh-studio-specular),
+    0 14px 36px rgba(0, 0, 0, 0.42) !important;
+}
+
+/* Library main obsidian shell */
+:root:not([data-aurune-runtime='android']) [data-testid='library-page'] > .melo-glass {
+  background: var(--mh-studio-card-bg) !important;
+  backdrop-filter: blur(24px) saturate(145%) !important;
+  -webkit-backdrop-filter: blur(24px) saturate(145%) !important;
+  border: 1px solid var(--mh-studio-hairline) !important;
+  border-radius: 22px !important;
+  box-shadow:
+    var(--mh-studio-specular),
+    0 18px 46px rgba(0, 0, 0, 0.48) !important;
+}
+
+/* Library search bar: calm obsidian input with warm champagne focus halo */
+[data-testid='library-search-input'] {
+  transition:
+    border-color 220ms var(--ease-spring-fluid),
+    background 220ms var(--ease-spring-fluid),
+    box-shadow 240ms var(--ease-spring-fluid) !important;
+}
+
+[data-testid='library-search-input']:focus {
+  border-color: rgba(var(--mh-accent-rgb), 0.46) !important;
+  background: rgba(255, 255, 255, 0.065) !important;
+  box-shadow: 0 0 0 3px rgba(var(--mh-accent-rgb), 0.14) !important;
+}
+
+/* Editorial Track Rows: quiet at rest, crisp warmth & bright actions on hover */
+:root:not([data-aurune-runtime='android']) .mh-track-row-glow {
+  transition:
+    background 200ms var(--ease-spring-fluid),
+    border-color 200ms var(--ease-spring-fluid),
+    box-shadow 220ms var(--ease-spring-fluid);
+}
+
+@media (hover: hover) {
+  :root:not([data-aurune-runtime='android']) .mh-track-row-glow:hover {
+    background: rgba(255, 255, 255, 0.06) !important;
+    border-color: rgba(var(--mh-accent-rgb), 0.24) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  }
+  :root:not([data-aurune-runtime='android']) .mh-track-row-glow .mh-track-col-actions {
+    opacity: 0.66;
+    transition: opacity 180ms ease;
+  }
+  :root:not([data-aurune-runtime='android']) .mh-track-row-glow:hover .mh-track-col-actions,
+  :root:not([data-aurune-runtime='android']) .mh-track-row-glow:focus-within .mh-track-col-actions {
+    opacity: 1;
+  }
+}
+
+/* ==========================================================================
+   4. UNIFIED WARM-OBSIDIAN SHEETS, MODALS, DRAWERS & POPOVERS (ALL PLATFORMS)
+   ========================================================================== */
+:root:not([data-aurune-runtime='android']) [data-testid='scene-panel'],
+:root:not([data-aurune-runtime='android']) [data-testid='me-panel'],
+:root:not([data-aurune-runtime='android']) [data-testid='queue-drawer'],
+:root:not([data-aurune-runtime='android']) [data-testid='ai-copilot-drawer'] {
+  background: var(--mh-studio-sheet-bg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.095) !important;
+  border-top-color: rgba(var(--mh-accent-rgb), 0.24) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 26px 72px rgba(0, 0, 0, 0.64) !important;
+}
+
+:root:not([data-aurune-runtime='android']) [data-testid='stem-mixer-popover'],
+:root:not([data-aurune-runtime='android']) [data-testid='soundscape-popover'],
+:root:not([data-aurune-runtime='android']) [data-testid='immersive-audio-popover'],
+.mh-weather-city-popover {
+  background: var(--mh-studio-popover-bg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.10) !important;
+  border-top-color: rgba(var(--mh-accent-rgb), 0.26) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 22px 58px rgba(0, 0, 0, 0.62) !important;
+}
+
+/* Cross-platform Studio Modals (including Android tablets/phones!) */
+[data-testid='acoustic-lab-modal'] > .melo-glass,
+[data-testid='harbor-wrapped-modal'] > .melo-glass,
+[data-testid='batch-enrich-modal'] > .melo-glass,
+[data-testid='song-notes-modal'] > .melo-glass,
+[data-testid='stage-workbench-modal'] > .melo-glass,
+[data-testid='lyric-poster-modal'] > .melo-glass {
+  background: var(--mh-studio-sheet-bg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.10) !important;
+  border-top-color: rgba(var(--mh-accent-rgb), 0.28) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 28px 80px rgba(0, 0, 0, 0.70) !important;
+}
+
+/* ==========================================================================
+   5. DESKTOP & WEB TOASTS — OPUS 5.5 WARM-OBSIDIAN CARDS WITH GLOWING TONE DOTS
+   ========================================================================== */
+:root:not([data-aurune-runtime='android']) .mh-toast-pill {
+  padding: 10px 18px 10px 32px !important;
+  border-radius: 15px !important;
+  background: linear-gradient(165deg, rgba(35, 31, 27, 0.96), rgba(16, 15, 19, 0.98)) !important;
+  border: 1px solid rgba(255, 255, 255, 0.115) !important;
+  box-shadow:
+    0 16px 40px rgba(0, 0, 0, 0.52),
+    inset 0 1px 0 rgba(255, 255, 255, 0.09) !important;
+  text-shadow: none !important;
+}
+
+:root:not([data-aurune-runtime='android']) .mh-toast-pill::before {
+  content: '' !important;
+  position: absolute !important;
+  inset: auto !important;
+  left: 14px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  width: 7px !important;
+  height: 7px !important;
+  border-radius: 50% !important;
+  background: var(--mh-accent) !important;
+  box-shadow: 0 0 10px rgba(var(--mh-accent-rgb), 0.65) !important;
+}
+
+:root:not([data-aurune-runtime='android']) .mh-toast-pill[data-tone='success']::before {
+  background: #7fd8a4 !important;
+  box-shadow: 0 0 10px rgba(127, 216, 164, 0.65) !important;
+}
+
+:root:not([data-aurune-runtime='android']) .mh-toast-pill[data-tone='warn']::before {
+  background: #f5a576 !important;
+  box-shadow: 0 0 10px rgba(245, 165, 118, 0.65) !important;
+}
+
+:root:not([data-aurune-runtime='android']) .mh-toast-pill::after {
+  display: none !important;
+}
+
+/* ==========================================================================
+   6. MOBILE WEB PORTRAIT & TOUCH-LANDSCAPE PARITY (Opus 5.5 Mini Player & Calm Tab Bar)
+   ========================================================================== */
+:root:not([data-aurune-runtime='android']) {
+  --mh-ui-ease-out: cubic-bezier(0.19, 1, 0.22, 1);
+  --mh-ui-ease-sheet: cubic-bezier(0.22, 1, 0.36, 1);
+  --mh-ui-ease-spring: cubic-bezier(0.22, 1.06, 0.36, 1);
+  --mh-ui-sheet-bg: linear-gradient(180deg, #1b1815 0%, #121114 34%, #0c0c0f 100%);
+  --mh-ui-card-bg: linear-gradient(165deg, rgba(40, 35, 30, 0.95) 0%, rgba(19, 18, 22, 0.97) 52%, rgba(12, 12, 15, 0.98) 100%);
+  --mh-ui-hairline: rgba(255, 255, 255, 0.08);
+  --mh-ui-text-dim: rgba(235, 228, 214, 0.56);
+}
+
+:root:not([data-aurune-runtime='android']) [data-testid='player-bar'].mh-mini-player,
+:root:not([data-aurune-runtime='android']) [data-testid='player-bar'].mh-mini-player.melo-glass {
+  position: relative;
+  padding: 0 !important;
+  border-radius: 24px !important;
+  overflow: hidden !important;
+  background: var(--mh-ui-card-bg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 14px 32px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.3) !important;
+  transition: box-shadow 260ms ease, border-color 260ms ease;
+}
+
+:root:not([data-aurune-runtime='android']) [data-testid='player-bar'].mh-mini-player.is-playing {
+  border-color: rgba(var(--mh-accent-rgb), 0.26) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 14px 34px rgba(0, 0, 0, 0.54),
+    0 0 28px rgba(var(--mh-accent-rgb), 0.12) !important;
+}
+
+:root:not([data-aurune-runtime='android']) [data-testid='player-bar'].mh-mini-player.is-landscape,
+:root:not([data-aurune-runtime='android']) [data-testid='player-bar'].mh-mini-player.is-landscape.melo-glass {
+  border-radius: 20px !important;
+}
+
+:root:not([data-aurune-runtime='android']) [data-testid='player-bar'].mh-mini-player .melo-glass-ripple {
+  display: none !important;
+}
+
+@media (max-width: 768px) and (orientation: portrait) {
+  :root:not([data-aurune-runtime='android']) {
+    --mh-mobile-nav-height: 58px;
+  }
+
+  /* Calm floating tab bar on Mobile Web (matches Opus 5.5 Android bar, removes harsh specular line) */
+  :root:not([data-aurune-runtime='android']) .mh-mobile-bottom-nav {
+    height: 58px !important;
+    padding: 4px !important;
+    background: linear-gradient(180deg, rgba(31, 28, 25, 0.97) 0%, rgba(14, 14, 17, 0.985) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.1),
+      0 16px 36px rgba(0, 0, 0, 0.62),
+      0 2px 10px rgba(0, 0, 0, 0.35) !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-mobile-bottom-nav::before {
+    display: none !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-mobile-nav-lens {
+    top: 4px !important;
+    bottom: 4px !important;
+    left: 4px !important;
+    width: calc((100% - 8px) / 4) !important;
+    background: linear-gradient(180deg, rgba(var(--mh-accent-rgb), 0.22) 0%, rgba(var(--mh-accent-rgb), 0.1) 100%) !important;
+    border: 1px solid rgba(var(--mh-accent-rgb), 0.32) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 20px rgba(var(--mh-accent-rgb), 0.16) !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-mobile-nav-btn {
+    gap: 3px !important;
+    color: rgba(235, 228, 214, 0.5) !important;
+    font-size: 10.5px !important;
+    font-weight: 500 !important;
+    letter-spacing: 0.4px !important;
+    text-shadow: none !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-mobile-nav-btn.is-active {
+    color: var(--mh-accent-soft, var(--mh-accent)) !important;
+    font-weight: 600 !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-app-shell {
+    padding-bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 20px) !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-home-page {
+    padding-bottom: 28px !important;
+  }
+
+  /* Mobile Web segmented settings bar (matches Opus 5.5 Android segmented control) */
+  :root:not([data-aurune-runtime='android']) .mh-scene-nav {
+    padding: 4px !important;
+    margin-bottom: 10px !important;
+    border-bottom: none !important;
+    border-radius: 14px !important;
+    background: rgba(255, 255, 255, 0.04) !important;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.065) !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-scene-nav button {
+    border-radius: 10px !important;
+    min-height: 36px !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    transform: none !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-scene-nav button::before {
+    display: none !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-scene-nav button.is-active {
+    background: linear-gradient(160deg, rgba(var(--mh-accent-rgb), 0.22), rgba(var(--mh-accent-rgb), 0.11)) !important;
+    box-shadow: inset 0 0 0 1px rgba(var(--mh-accent-rgb), 0.42), 0 4px 12px rgba(0, 0, 0, 0.28) !important;
+  }
+}
+
+/* ==========================================================================
+   7. ECO / STILL ZERO-GPU & REDUCE MOTION SAFETY GUARDS
+   ========================================================================== */
+html[data-perf-tier='eco'] [data-testid='player-bar'].mh-studio-player-bar,
+html[data-perf-tier='still'] [data-testid='player-bar'].mh-studio-player-bar,
+html[data-perf-tier='eco'] .mh-home-gallery-panel,
+html[data-perf-tier='still'] .mh-home-gallery-panel,
+html[data-perf-tier='eco'] .mh-home-daily-card,
+html[data-perf-tier='still'] .mh-home-daily-card,
+html[data-perf-tier='eco'] [data-testid='library-page'] > .melo-glass,
+html[data-perf-tier='still'] [data-testid='library-page'] > .melo-glass {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

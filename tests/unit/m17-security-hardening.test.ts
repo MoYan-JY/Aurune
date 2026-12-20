@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -228,7 +229,7 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
       }
 
       // Source invariant: media:toLocalUrl handler in main.ts MUST NOT call allowLocalFile!
-      const mainSrc = fs.readFileSync(path.resolve('apps/desktop/src/main.ts'), 'utf8');
+      const mainSrc = readModularSource(process.cwd(), 'apps/desktop/src/main.ts');
       const handlerMatch = mainSrc.match(/ipcMain\.handle\('media:toLocalUrl'[\s\S]*?\}\);/);
       expect(handlerMatch).not.toBeNull();
       expect(handlerMatch![0]).not.toContain('allowLocalFile(');
@@ -331,7 +332,7 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
     expect(isSafeFfmpegBinaryPath('ffmpeg')).toBe(true);
 
     // Main process IPC handlers must reject renderer-supplied arbitrary binary paths
-    const mainSrc = fs.readFileSync(path.resolve('apps/desktop/src/main.ts'), 'utf8');
+    const mainSrc = readModularSource(process.cwd(), 'apps/desktop/src/main.ts');
     const mpvHandler = mainSrc.match(/ipcMain\.handle\('hifi:probeMpv'[\s\S]*?\}\);/);
     const ffHandler = mainSrc.match(/ipcMain\.handle\('analysis:setFfmpegPath'[\s\S]*?\}\);/);
     expect(mpvHandler?.[0]).toContain('渲染进程不允许指定外部 mpv');
@@ -640,7 +641,7 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
     ).toBe(false);
 
     // Main process scene:import MUST NOT call blocking fs.readFileSync and MUST use bounded async read!
-    const mainSrc = fs.readFileSync(path.resolve('apps/desktop/src/main.ts'), 'utf8');
+    const mainSrc = readModularSource(process.cwd(), 'apps/desktop/src/main.ts');
     const sceneImportIdx = mainSrc.indexOf("ipcMain.handle('scene:import'");
     expect(sceneImportIdx).toBeGreaterThan(-1);
     const sceneImportBlock = mainSrc.slice(sceneImportIdx, sceneImportIdx + 1200);
@@ -953,7 +954,7 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
       const libPageSrc = fs.readFileSync(path.resolve('apps/renderer/src/pages/LibraryPage.tsx'), 'utf8');
       expect(libPageSrc).toContain('const playlistsHydrated = ready || playlists.length > 0;');
 
-      const scenePanelSrc = fs.readFileSync(path.resolve('apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+      const scenePanelSrc = readModularSource(process.cwd(), 'apps/renderer/src/components/ScenePanel.tsx');
       expect(scenePanelSrc).toContain('if (!open || !sleepTimer.active) return;');
 
       const androidBridgeSrc = fs.readFileSync(path.resolve('packages/android-bridge/src/android-bridge.ts'), 'utf8');
@@ -961,5 +962,81 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('Round 5: closes renderer arbitrary file-write IPC, HTTPS vocal-align SSRF/OOM, web-server SVG/MIME/headers, CSP defense-in-depth, and SPDX/Android notices compliance', async () => {
+    // 1. Desktop IPC: videoExport & saveDataUrlPng strictly reject renderer-controlled paths / non-PNG payloads
+    const mediaIpc = fs.readFileSync(
+      path.resolve('apps/desktop/src/ipc/register-media-export-ipc.ts'),
+      'utf8'
+    );
+    expect(mediaIpc).not.toContain('let targetPath = params.explicitPath');
+    expect(mediaIpc).not.toContain('let targetPath = request.outputPath');
+    expect(mediaIpc).toContain('PNG_MAGIC');
+    expect(mediaIpc).toContain('MAX_PNG_DATA_URL_BYTES');
+    expect(mediaIpc).toContain('MAX_FAST_MP4_BYTES');
+
+    // 2. Desktop IPC: audio:fetchForVocalAlign enforces public HTTPS anti-SSRF + bounded streaming reader
+    const vocalIpc = fs.readFileSync(
+      path.resolve('apps/desktop/src/ipc/register-audio-vocal-ipc.ts'),
+      'utf8'
+    );
+    expect(vocalIpc).toContain('isSafePublicHttpsUrl');
+    expect(vocalIpc).toContain('readBoundedResponseBytes');
+    expect(vocalIpc).not.toContain('const ab = await resp.arrayBuffer();');
+
+    // 3. Renderer CSP defense-in-depth (object-src 'none', base-uri 'self', form-action 'self', zero 'unsafe-eval')
+    const indexHtml = fs.readFileSync(path.resolve('apps/renderer/index.html'), 'utf8');
+    expect(indexHtml).toContain("object-src 'none'");
+    expect(indexHtml).toContain("base-uri 'self'");
+    expect(indexHtml).toContain("form-action 'self'");
+    expect(indexHtml).toContain("'wasm-unsafe-eval'");
+    expect(indexHtml).not.toContain("'unsafe-eval'");
+
+    // 4. Companion web-server LIVE HTTP check: SVG sandbox CSP + X-Content-Type-Options + X-Frame-Options + trusted proxy Secure cookie
+    const tmpStatic = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-sec-web-'));
+    let srv: ReturnType<typeof createAuruneWebServer> | null = null;
+    try {
+      fs.writeFileSync(path.join(tmpStatic, 'test.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>', 'utf8');
+      srv = createAuruneWebServer({
+        port: 0,
+        host: '127.0.0.1',
+        corsAllowedOrigins: ['http://127.0.0.1:5180'],
+        cookieSecret: 'sec-round5-test-secret',
+        staticDir: tmpStatic,
+        rateLimitPerMin: 60,
+      });
+      await new Promise<void>((resolve) => srv!.listen(0, '127.0.0.1', () => resolve()));
+      const addr = srv.address();
+      const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+      const svgRes = await fetch(`http://127.0.0.1:${port}/test.svg`);
+      expect(svgRes.status).toBe(200);
+      expect(svgRes.headers.get('content-security-policy')).toContain('sandbox');
+      expect(svgRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(svgRes.headers.get('x-frame-options')).toBe('DENY');
+
+      const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`);
+      expect(healthRes.status).toBe(200);
+      expect(healthRes.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(healthRes.headers.get('referrer-policy')).toBe('no-referrer');
+
+      const webSrvSrc = fs.readFileSync(path.resolve('apps/web-server/src/server.ts'), 'utf8');
+      expect(webSrvSrc).toContain('sanitizeStreamContentType');
+      expect(webSrvSrc).toContain('isTrustedLocalProxy && req.headers[\'x-forwarded-proto\'] === \'https\'');
+    } finally {
+      if (srv) await new Promise<void>((resolve) => srv!.close(() => resolve()));
+      fs.rmSync(tmpStatic, { recursive: true, force: true });
+    }
+
+    // 5. Open-source license & SPDX compliance: global.css SPDX + Android THIRD-PARTY-LICENSES includes chinese-s2t (ISC)
+    const globalCssHead = fs.readFileSync(path.resolve('apps/renderer/src/styles/global.css'), 'utf8').slice(0, 120);
+    expect(globalCssHead).toContain('SPDX-License-Identifier: GPL-3.0-only');
+    const androidLicenses = fs.readFileSync(
+      path.resolve('apps/android/android/app/src/main/assets/notices/THIRD-PARTY-LICENSES.txt'),
+      'utf8'
+    );
+    expect(androidLicenses).toContain('chinese-s2t');
+    expect(androidLicenses).toContain('aurune-dsp');
   });
 });

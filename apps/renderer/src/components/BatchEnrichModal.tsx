@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Disc3, FileText, Sparkles, Square, Wand2, X } from 'lucide-react';
 import type { BatchEnrichPreview } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 export const BatchEnrichModal: React.FC = () => {
@@ -29,7 +30,8 @@ export const BatchEnrichModal: React.FC = () => {
     }
   }, [open, progress?.done]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   const running = Boolean(progress?.running);
   const pct =
@@ -60,6 +62,7 @@ export const BatchEnrichModal: React.FC = () => {
   return (
     <div
       data-testid="batch-enrich-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -75,6 +78,7 @@ export const BatchEnrichModal: React.FC = () => {
     >
       <MeloGlass
         dense
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{ width: 'min(560px, 94vw)', padding: 22 }}
         onClick={(e) => e.stopPropagation()}
       >

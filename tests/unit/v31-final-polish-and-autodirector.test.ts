@@ -26,9 +26,10 @@ import {
 } from '../../apps/renderer/src/utils/customFontLoader';
 import { computeDuetLineAlignments } from '../../apps/renderer/src/stage/modes/stageModeUtils';
 import { extractCalligraphicStrokesFromBitmap } from '../../apps/renderer/src/stage/modes/cinema/cinemaModeKernels';
+import { readModularSource } from '../helpers/read-module-tree';
 
 const REPO_ROOT = resolve(__dirname, '../..');
-const readRepoFile = (rel: string) => readFileSync(resolve(REPO_ROOT, rel), 'utf8');
+const readRepoFile = (rel: string) => readModularSource(REPO_ROOT, rel);
 
 describe('v3.1 Final Polish, GPU <20% Optimization, Pause-Freeze, 33 Fonts & Auto-Stage Director', () => {
   it('expands lyric font library by >= 20 new fonts (total 33) incl. >= 10 handwriting styles while preserving system_sans default', () => {

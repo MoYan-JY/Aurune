@@ -7,9 +7,10 @@ import type { ParsedLyrics } from '@meloharbor/shared';
 import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock';
 import { alignLyricsWithAudioUrl } from '../../apps/renderer/src/lyrics/vocalOnsetAligner';
 import { resolveLyricTimeline } from '../../apps/renderer/src/stage/modes/stageModeUtils';
+import { readModularSource } from '../helpers/read-module-tree';
 
 const REPO_ROOT = resolve(__dirname, '../..');
-const readRepoFile = (rel: string) => readFileSync(resolve(REPO_ROOT, rel), 'utf8');
+const readRepoFile = (rel: string) => readModularSource(REPO_ROOT, rel);
 
 describe('Track-Switch Zero-Stall & Lyric Sync Integrity', () => {
   it('PlaybackClock hard-snaps immediately from outgoing song timestamp to 0 on track switch without leaking stale position', () => {
@@ -117,14 +118,14 @@ describe('Track-Switch Zero-Stall & Lyric Sync Integrity', () => {
     const playItemBody = storeSrc.slice(playItemStart, playItemEnd);
 
     expect(playItemBody).toContain('cancelPendingVocalAlignment();');
-    expect(playItemBody).toContain('const myEpoch = audioEngine.beginTrackSwitch(');
+    expect(playItemBody).toMatch(/const myEpoch = (?:rt\.)?audioEngine\.beginTrackSwitch\(/);
     expect(playItemBody).toContain('lyrics: null,');
     expect(playItemBody).toContain('trackLyricOffsetMs: 0,');
     expect(playItemBody).toContain('activeLyricIndex: -1,');
     expect(playItemBody).toContain('expectedEpoch: myEpoch,');
 
     // 2. NEVER blocks audio playback with a 1500ms analysisRequestTrack race before loadAndPlay
-    const loadPlayIdx = playItemBody.indexOf('const engineEpoch = await audioEngine.loadAndPlay(');
+    const loadPlayIdx = playItemBody.search(/const engineEpoch = await (?:rt\.)?audioEngine\.loadAndPlay\(/);
     const preLoadSlice = playItemBody.slice(0, loadPlayIdx);
     expect(preLoadSlice).not.toContain('setTimeout(() => resolve(null), 1500)');
     expect(preLoadSlice).not.toContain('await Promise.all([\n      resolvePlayableUrl');
@@ -154,8 +155,8 @@ describe('Track-Switch Zero-Stall & Lyric Sync Integrity', () => {
     const listStart = storeSrc.indexOf('playTrackFromList: async (');
     const listEnd = storeSrc.indexOf('enqueuePlayNext: async (');
     const listBody = storeSrc.slice(listStart, listEnd);
-    expect(listBody).toContain('const myRequestId = ++pendingPlayRequestSeq;');
-    expect(listBody).toContain('if (pendingPlayRequestSeq !== myRequestId) return;');
+    expect(listBody).toMatch(/const myRequestId = \+\+(?:rt\.)?pendingPlayRequestSeq;/);
+    expect(listBody).toMatch(/if \((?:rt\.)?pendingPlayRequestSeq !== myRequestId\) return;/);
     expect(storeSrc).toContain('pendingStepQueueItemId');
 
     // 7. translateCurrentTrackLyrics guards both epoch & trackId
@@ -170,12 +171,12 @@ describe('Track-Switch Zero-Stall & Lyric Sync Integrity', () => {
     const modEnd = storeSrc.indexOf('importExternalModTracks: async (');
     const modBody = storeSrc.slice(modStart, modEnd);
     expect(modBody).toContain('cancelPendingVocalAlignment();');
-    expect(modBody).toContain('const myEpoch = audioEngine.beginTrackSwitch(');
+    expect(modBody).toMatch(/const myEpoch = (?:rt\.)?audioEngine\.beginTrackSwitch\(/);
     expect(modBody).toContain('expectedEpoch: myEpoch,');
     expect(modBody).not.toContain('set({ playbackEpoch: engineEpoch })');
 
     // 9. Crossfade failed-URL branch immediately stops outgoing deck instead of leaving old audio playing
-    expect(playItemBody).toContain('if (!resolved.url) {\n      audioEngine.pause(true);');
+    expect(playItemBody).toMatch(/if \(!resolved\.url\) \{\r?\n\s*(?:rt\.)?audioEngine\.pause\(true\);/);
   });
 
   it('AudioCraftEngine prevents outgoing-deck clock leaks, reuses preloaded standby Deck B, and guards superseded aborts & crossfade timers', () => {

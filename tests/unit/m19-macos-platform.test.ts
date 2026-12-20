@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -912,7 +913,7 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
     });
 
     it('configures calibrated traffic lights, pure-GPU main window (no vibrancy conflict), AboutPanel, export bounds, panel lyrics, and swap-ready guards in main.ts & App.tsx', () => {
-      const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'main.ts'), 'utf8');
+      const mainSrc = readModularSource(REPO_ROOT, 'apps/desktop/src/main.ts');
       expect(mainSrc).toContain('trafficLightPosition: isMac ? { x: 20, y: 29 } : undefined');
       expect(mainSrc).not.toContain("vibrancy: isMac ? 'under-window' : undefined");
       expect(mainSrc).not.toContain("visualEffectState: isMac ? 'active' : undefined");
@@ -1171,7 +1172,7 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
           () => {},
           {
             detectPython: async () => ({ bin: '/opt/homebrew/bin/python3', prefixArgs: [], versionTuple: [3, 12, 8] }),
-            isPortFreeFn: async () => true,
+            isPortFree: async () => true,
             execFileFn: async (_file, args) => {
               if (args.includes('-c')) {
                 checkCount += 1;
@@ -1973,10 +1974,10 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
     });
 
     it('BUG-16/17/18/19/21/23/25: enforces deferred transactional cleanup, .meloscene open-file, panel miniWindow, safe Downloads save dialogs, Hi-Fi restart-on-change, IME guards & zero Windows wording leaks on macOS', () => {
-      const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'main.ts'), 'utf8');
+      const mainSrc = readModularSource(REPO_ROOT, 'apps/desktop/src/main.ts');
       // BUG-19 & BUG-29: transactional cleanup MUST be armed BEFORE createMainWindow() and wait for app:confirmInteractiveReady
       expect(mainSrc).toContain('pendingPostUpdateCleanup = runPostUpdateCleanup');
-      expect(mainSrc).toContain('const deferredCleanup = pendingPostUpdateCleanup');
+      expect(mainSrc).toMatch(/const deferredCleanup = (?:ctx\.consumePendingPostUpdateCleanup\(\)|pendingPostUpdateCleanup)/);
       expect(mainSrc.indexOf('pendingPostUpdateCleanup = runPostUpdateCleanup')).toBeLessThan(
         mainSrc.lastIndexOf('mainWindow = createMainWindow();')
       );
@@ -2008,7 +2009,7 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       expect(lyricsOvSrc).toContain("isMac ? '⌥⌘L' : 'Ctrl+Alt+L'");
       const libSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'pages', 'LibraryPage.tsx'), 'utf8');
       expect(libSrc).toContain('macOS Keychain 钥匙串');
-      const storeSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'stores', 'usePlayerStore.ts'), 'utf8');
+      const storeSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts');
       expect(storeSrc).toContain('已开启 Hi-Fi CoreAudio 独占直通');
 
       // BUG-25: App.tsx single-key IME guard + provider-login.ts SEC-MAC-6 on QR windows
@@ -2505,11 +2506,11 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       expect(posterSrc).toContain('VideoToolbox 硬编就绪');
       expect(posterSrc).toContain('通道 B · VideoToolbox 硬编 MP4');
 
-      const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'desktop', 'src', 'main.ts'), 'utf8');
+      const mainSrc = readModularSource(REPO_ROOT, 'apps/desktop/src/main.ts');
       expect(mainSrc).toContain('let pendingHideAfterLeaveFullscreen = false;');
       expect(mainSrc).toContain('if (!pendingHideAfterLeaveFullscreen)');
 
-      const sceneSrc = fs.readFileSync(path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'ScenePanel.tsx'), 'utf8');
+      const sceneSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx');
       expect(sceneSrc).toContain('遵循 macOS 原生规范');
       expect(sceneSrc).toContain('系统未能修改登录项');
 
@@ -2678,10 +2679,7 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
     });
 
     it('I3-03: usePlayerStore system:powerState ignores suspend/resume events without onBattery so MacBook battery tier is never falsely clobbered', () => {
-      const storeSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'stores', 'usePlayerStore.ts'),
-        'utf8'
-      );
+      const storeSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/stores/usePlayerStore.ts');
       expect(storeSrc).toContain("if (typeof ev?.onBattery !== 'boolean') return;");
     });
 
@@ -2733,10 +2731,7 @@ describe('M19 — macOS Platform Architecture & Four Security Domains (v3.2)', (
       );
       expect(meSrc).toContain('未登录 · macOS Keychain 安全隔离');
 
-      const sceneSrc = fs.readFileSync(
-        path.join(REPO_ROOT, 'apps', 'renderer', 'src', 'components', 'ScenePanel.tsx'),
-        'utf8'
-      );
+      const sceneSrc = readModularSource(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx');
       expect(sceneSrc).toContain("capabilities.isMac ? 'macOS Keychain' : 'DPAPI'");
 
       const libSrc = fs.readFileSync(

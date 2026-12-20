@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 // Copyright © 2026 MoYan
 // M38 — Cross-Platform Online Updater: China Self-Host First, Smart Mirror Routing & Resilience
 
@@ -763,7 +764,7 @@ describe('M38 — Cross-Platform Online Updater: China Self-Host First, Smart Mi
       expect(updateModalTsx).toContain('update-modal-retry-download-btn');
       expect(updateModalTsx).toContain('正在连接镜像节点');
 
-      const scenePanelTsx = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+      const scenePanelTsx = readModularSource(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx');
       expect(scenePanelTsx).toContain('android-custom-feed-toggle');
     });
 
@@ -1229,7 +1230,7 @@ describe('M38 — Cross-Platform Online Updater: China Self-Host First, Smart Mi
       expect(pluginKt).toContain('MAX_SIG_BYTES = 4096');
       expect(pluginKt).toContain('返回异常 HTML 页面（非更新清单）');
 
-      const scenePanel = fs.readFileSync(path.join(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx'), 'utf8');
+      const scenePanel = readModularSource(REPO_ROOT, 'apps/renderer/src/components/ScenePanel.tsx');
       expect(scenePanel).toContain('updater-retry-download-btn');
       expect(scenePanel).toContain('android-retry-download-btn');
 

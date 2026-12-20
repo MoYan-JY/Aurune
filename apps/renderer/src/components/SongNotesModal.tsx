@@ -4,6 +4,7 @@ import React, { useEffect, useState } from 'react';
 import { BookOpen, Clock, Download, Edit3, Plus, Sparkles, Trash2, X } from 'lucide-react';
 import type { SongNote } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { playbackClock } from '../audio/playbackClock';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
@@ -58,7 +59,8 @@ export const SongNotesModal: React.FC = () => {
     void loadNotes(scope);
   }, [open, targetTrack?.trackId, scope]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   const handleAdd = async () => {
     if (!targetTrack || !content.trim() || busy) return;
@@ -112,6 +114,7 @@ export const SongNotesModal: React.FC = () => {
   return (
     <div
       data-testid="song-notes-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -127,6 +130,7 @@ export const SongNotesModal: React.FC = () => {
     >
       <MeloGlass
         dense
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{ width: 'min(740px, 94vw)', maxHeight: '86vh', padding: 22 }}
         onClick={(e) => e.stopPropagation()}
       >

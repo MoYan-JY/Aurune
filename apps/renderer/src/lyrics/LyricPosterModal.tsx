@@ -33,6 +33,7 @@ import {
 } from '@meloharbor/shared';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { MeloGlass } from '../glass/MeloGlass';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { MicroGuideCard } from '../components/MicroGuideCard';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { ensureCustomFontLoadedById } from '../utils/customFontLoader';
@@ -542,7 +543,8 @@ export const LyricPosterModal: React.FC = () => {
     };
   }, [open, activeTab, selectedIndices, currentTrack, lines, currentCoverUrl, activeVideoRef, customPosterBgUrl, timeStampMode, posterCreatedAt, lyricFontCss]);
 
-  if (!open) return null;
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
+  if (!shouldRender) return null;
 
   const toggleIndex = (idx: number) => {
     setSelectedIndices((prev) => {
@@ -974,6 +976,7 @@ export const LyricPosterModal: React.FC = () => {
   return (
     <div
       data-testid="lyric-poster-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -989,6 +992,7 @@ export const LyricPosterModal: React.FC = () => {
     >
       <MeloGlass
         dense
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{ width: 920, maxWidth: '95vw', maxHeight: '90vh', padding: 22 }}
         onClick={(e) => e.stopPropagation()}
       >

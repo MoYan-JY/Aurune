@@ -1,0 +1,1223 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* ==========================================================================
+   Aurune Android UI Polish Layer (Portrait Phone · Android runtime only)
+   - Compact Mini Player + collapsible labelled tool tray
+   - Refined floating tab bar (calm accent lens, icon pop, no specular strip)
+   - Opaque native bottom sheets with rise animation, grab handle & pull-to-dismiss
+   - Tactile press feedback, page enter motion, tidier settings grids
+   Desktop / Web / Android landscape & tablets are untouched (all rules are scoped to
+   :root[data-aurune-runtime="android"] inside the portrait phone media query, except
+   the Mini Player classes which only exist on Android portrait phones).
+   ========================================================================== */
+
+:root[data-aurune-runtime="android"] {
+  --mh-ui-ease-out: cubic-bezier(0.19, 1, 0.22, 1);
+  --mh-ui-ease-sheet: cubic-bezier(0.22, 1, 0.36, 1);
+  --mh-ui-ease-spring: cubic-bezier(0.22, 1.06, 0.36, 1);
+  --mh-ui-sheet-bg: linear-gradient(180deg, #1b1815 0%, #121114 34%, #0c0c0f 100%);
+  --mh-ui-card-bg: linear-gradient(165deg, rgba(40, 35, 30, 0.95) 0%, rgba(19, 18, 22, 0.97) 52%, rgba(12, 12, 15, 0.98) 100%);
+  --mh-ui-hairline: rgba(255, 255, 255, 0.08);
+  --mh-ui-text-dim: rgba(235, 228, 214, 0.56);
+}
+
+/* Suppress oversized desktop mouse ripple rings inside Android touch sheets/drawers */
+:root[data-aurune-runtime="android"] [data-testid="scene-panel"] .melo-glass-ripple,
+:root[data-aurune-runtime="android"] [data-testid="me-panel"] .melo-glass-ripple,
+:root[data-aurune-runtime="android"] [data-testid="queue-drawer"] .melo-glass-ripple,
+:root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"] .melo-glass-ripple,
+:root[data-aurune-runtime="android"] [data-testid="player-bar"].mh-mini-player .melo-glass-ripple {
+  display: none !important;
+}
+
+:root[data-aurune-runtime="android"] * {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* --------------------------------------------------------------------------
+   Mini Player (rendered by PlayerBar only on Android portrait phones)
+   -------------------------------------------------------------------------- */
+.mh-mini-player-wrap {
+  max-width: 100% !important;
+  width: 100% !important;
+}
+
+:root[data-aurune-runtime="android"] [data-testid="player-bar"].mh-mini-player,
+:root[data-aurune-runtime="android"] [data-testid="player-bar"].mh-mini-player.melo-glass {
+  position: relative;
+  padding: 0 !important;
+  border-radius: 24px !important;
+  overflow: hidden !important;
+  background: var(--mh-ui-card-bg) !important;
+  border: 1px solid rgba(255, 255, 255, 0.11) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 14px 32px rgba(0, 0, 0, 0.52),
+    0 2px 8px rgba(0, 0, 0, 0.3) !important;
+  transition: box-shadow 260ms ease, border-color 260ms ease;
+}
+
+:root[data-aurune-runtime="android"] [data-testid="player-bar"].mh-mini-player.is-playing {
+  border-color: rgba(var(--mh-accent-rgb), 0.26) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 14px 34px rgba(0, 0, 0, 0.54),
+    0 0 28px rgba(var(--mh-accent-rgb), 0.12) !important;
+}
+
+/* Hairline seek bar */
+.mh-mini-seek-wrap {
+  position: absolute;
+  left: 18px;
+  right: 18px;
+  top: 0;
+  height: 16px;
+  z-index: 4;
+}
+
+input[type='range'].mh-mini-seek {
+  -webkit-appearance: none;
+  appearance: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  outline: none;
+  cursor: pointer;
+}
+
+input[type='range'].mh-mini-seek::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(var(--mh-accent-rgb), 0.95) 0%,
+    var(--mh-accent-soft, var(--mh-accent)) var(--mh-mini-p, 0%),
+    rgba(255, 255, 255, 0.12) var(--mh-mini-p, 0%),
+    rgba(255, 255, 255, 0.12) 100%
+  );
+  transition: height 160ms ease;
+}
+
+input[type='range'].mh-mini-seek::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: #fff6e2;
+  border: none;
+  box-shadow: 0 0 0 4px rgba(var(--mh-accent-rgb), 0.28), 0 2px 8px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  transform: scale(0.4);
+  transition: opacity 160ms ease, transform 200ms var(--mh-ui-ease-spring, ease);
+}
+
+input[type='range'].mh-mini-seek:active::-webkit-slider-runnable-track,
+input[type='range'].mh-mini-seek:focus-visible::-webkit-slider-runnable-track {
+  height: 6px;
+}
+
+input[type='range'].mh-mini-seek:active::-webkit-slider-thumb,
+input[type='range'].mh-mini-seek:focus-visible::-webkit-slider-thumb {
+  opacity: 1;
+  transform: scale(1);
+  margin-top: -3.5px;
+}
+
+.mh-mini-loop-mark {
+  position: absolute;
+  top: 3px;
+  width: 2px;
+  height: 9px;
+  border-radius: 1px;
+  background: #d1d1d6;
+  pointer-events: none;
+}
+
+.mh-mini-loop-mark.is-b {
+  background: #ffffff;
+}
+
+/* Main row */
+.mh-mini-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 13px 8px 10px 10px;
+}
+
+.mh-mini-info {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  flex: 1 1 auto;
+  min-width: 0;
+  cursor: pointer;
+  border-radius: 14px;
+  outline: none;
+  transition: opacity 140ms ease;
+}
+
+.mh-mini-info:active {
+  opacity: 0.72;
+}
+
+.mh-mini-cover {
+  position: relative;
+  flex: 0 0 46px;
+  width: 46px;
+  height: 46px;
+  border-radius: 13px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--mh-accent-soft, var(--mh-accent));
+  background: linear-gradient(145deg, rgba(var(--mh-accent-rgb), 0.34), rgba(var(--mh-accent-rgb), 0.08));
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.42), inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  transform: scale(0.94);
+  transition: transform 420ms var(--mh-ui-ease-spring, ease);
+}
+
+.mh-mini-cover.is-playing {
+  transform: scale(1);
+}
+
+.mh-mini-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mh-mini-eq {
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  display: flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 12px;
+  padding: 2px 3px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.58);
+}
+
+.mh-mini-eq i {
+  display: block;
+  width: 2px;
+  height: 3px;
+  border-radius: 1px;
+  background: var(--mh-accent);
+  animation: mhMiniEq 900ms ease-in-out infinite;
+}
+
+.mh-mini-eq i:nth-child(2) {
+  animation-delay: -300ms;
+}
+
+.mh-mini-eq i:nth-child(3) {
+  animation-delay: -600ms;
+}
+
+@keyframes mhMiniEq {
+  0%,
+  100% {
+    height: 3px;
+  }
+  50% {
+    height: 8px;
+  }
+}
+
+.mh-mini-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.mh-mini-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: 0.1px;
+  color: #fbf7ef;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mh-mini-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 1.2;
+  color: var(--mh-ui-text-dim, rgba(235, 228, 214, 0.56));
+  white-space: nowrap;
+}
+
+.mh-mini-artist {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mh-mini-dot {
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+
+.mh-mini-time {
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-mini-speed {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(var(--mh-accent-rgb), 0.6);
+  background: rgba(var(--mh-accent-rgb), 0.2);
+  color: var(--mh-accent-soft, var(--mh-accent));
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* Transport */
+.mh-mini-transport {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-shrink: 0;
+}
+
+.mh-mini-btn,
+.mh-mini-play,
+.mh-mini-tray-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 160ms var(--mh-ui-ease-spring, ease), background 160ms ease, color 160ms ease;
+}
+
+.mh-mini-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: transparent;
+  color: rgba(250, 245, 235, 0.88);
+}
+
+.mh-mini-btn:active {
+  transform: scale(0.84);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.mh-mini-play {
+  width: 46px;
+  height: 46px;
+  margin: 0 1px;
+  border-radius: 50%;
+  color: #19130a;
+  background: radial-gradient(circle at 32% 26%, #fff4da 0%, var(--mh-accent-soft, var(--mh-accent)) 46%, var(--mh-accent) 100%);
+  box-shadow: 0 6px 18px rgba(var(--mh-accent-rgb), 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.mh-mini-play.is-playing {
+  box-shadow: 0 6px 22px rgba(var(--mh-accent-rgb), 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.mh-mini-play:active {
+  transform: scale(0.88);
+}
+
+.mh-mini-tray-toggle {
+  width: 32px;
+  height: 44px;
+  border-radius: 12px;
+  background: transparent;
+  color: rgba(235, 228, 214, 0.55);
+}
+
+.mh-mini-tray-toggle svg {
+  transition: transform 320ms var(--mh-ui-ease-spring, ease);
+}
+
+.mh-mini-tray-toggle.is-open {
+  color: var(--mh-accent-soft, var(--mh-accent));
+}
+
+.mh-mini-tray-toggle.is-open svg {
+  transform: rotate(180deg);
+}
+
+.mh-mini-tray-toggle:active {
+  transform: scale(0.86);
+}
+
+/* Collapsible tray */
+.mh-mini-tray {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 320ms var(--mh-ui-ease-out, ease), visibility 0s linear 320ms;
+}
+
+.mh-mini-player.is-tray-open .mh-mini-tray {
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition: grid-template-rows 340ms var(--mh-ui-ease-out, ease), visibility 0s linear 0s;
+}
+
+.mh-mini-tray-inner {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.mh-mini-tools {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px 2px;
+  margin: 0 10px;
+  padding: 8px 0 11px;
+  border-top: 1px solid var(--mh-ui-hairline, rgba(255, 255, 255, 0.08));
+  opacity: 0;
+  translate: 0 -6px;
+  transition: opacity 200ms ease, translate 280ms var(--mh-ui-ease-out, ease);
+}
+
+.mh-mini-player.is-tray-open .mh-mini-tools {
+  opacity: 1;
+  translate: 0 0;
+  transition-delay: 60ms;
+}
+
+.mh-mini-tool {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-height: 52px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 14px;
+  background: transparent;
+  color: rgba(240, 233, 220, 0.78);
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, transform 140ms ease;
+}
+
+.mh-mini-tool:active:not(:disabled) {
+  transform: scale(0.9);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.mh-mini-tool:disabled {
+  opacity: 0.38;
+}
+
+.mh-mini-tool-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 30px;
+  border-radius: 11px;
+  transition: background 180ms ease, box-shadow 180ms ease;
+}
+
+.mh-mini-tool-glyph {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.mh-mini-tool-label {
+  font-size: 10.5px;
+  line-height: 1;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+.mh-mini-tool.is-active {
+  color: var(--mh-accent-soft, var(--mh-accent));
+}
+
+.mh-mini-tool.is-active .mh-mini-tool-icon {
+  background: rgba(var(--mh-accent-rgb), 0.16);
+  box-shadow: inset 0 0 0 1px rgba(var(--mh-accent-rgb), 0.38);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mh-mini-eq i {
+    animation: none;
+    height: 6px;
+  }
+  .mh-mini-tray,
+  .mh-mini-player.is-tray-open .mh-mini-tray,
+  .mh-mini-tools {
+    transition: none !important;
+  }
+}
+
+/* ==========================================================================
+   PORTRAIT PHONE (Android) — global polish
+   ========================================================================== */
+@media (max-width: 768px) and (orientation: portrait) {
+  :root[data-aurune-runtime="android"] {
+    --mh-mobile-nav-height: 58px;
+  }
+
+  /* ---- Floating tab bar ---- */
+  :root[data-aurune-runtime="android"] .mh-mobile-bottom-nav {
+    height: 58px !important;
+    padding: 4px !important;
+    background: linear-gradient(180deg, rgba(31, 28, 25, 0.97) 0%, rgba(14, 14, 17, 0.985) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, 0.1),
+      0 16px 36px rgba(0, 0, 0, 0.62),
+      0 2px 10px rgba(0, 0, 0, 0.35) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-mobile-bottom-nav::before {
+    display: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-mobile-nav-lens {
+    top: 4px !important;
+    bottom: 4px !important;
+    left: 4px !important;
+    width: calc((100% - 8px) / 4) !important;
+    background: linear-gradient(180deg, rgba(var(--mh-accent-rgb), 0.22) 0%, rgba(var(--mh-accent-rgb), 0.1) 100%) !important;
+    border: 1px solid rgba(var(--mh-accent-rgb), 0.32) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 0 20px rgba(var(--mh-accent-rgb), 0.16) !important;
+    transition: transform 420ms var(--mh-ui-ease-spring) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-mobile-nav-btn {
+    gap: 3px !important;
+    color: rgba(235, 228, 214, 0.5) !important;
+    font-size: 10.5px !important;
+    font-weight: 500 !important;
+    letter-spacing: 0.4px !important;
+    text-shadow: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-mobile-nav-btn svg {
+    transition: transform 220ms var(--mh-ui-ease-spring);
+  }
+
+  :root[data-aurune-runtime="android"] .mh-mobile-nav-btn.is-active {
+    color: var(--mh-accent-soft, var(--mh-accent)) !important;
+    font-weight: 600 !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-mobile-nav-btn.is-active svg {
+    color: var(--mh-accent-soft, var(--mh-accent)) !important;
+    filter: drop-shadow(0 0 6px rgba(var(--mh-accent-rgb), 0.4)) !important;
+    animation: mhNavIconPop 460ms var(--mh-ui-ease-spring) both;
+  }
+
+  @keyframes mhNavIconPop {
+    0% {
+      transform: scale(0.8) translateY(2px);
+    }
+    55% {
+      transform: scale(1.14) translateY(-1px);
+    }
+    100% {
+      transform: scale(1) translateY(0);
+    }
+  }
+
+  /* ---- Player dock spacing above the tab bar ---- */
+  :root[data-aurune-runtime="android"] .mh-app-shell {
+    padding-bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 20px) !important;
+  }
+
+  /* ---- Native bottom sheets: opaque surface, rise animation, grab handle ---- */
+  :root[data-aurune-runtime="android"] [data-testid="scene-panel"],
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"],
+  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"],
+  :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"] {
+    background: var(--mh-ui-sheet-bg) !important;
+    border-top: 1px solid rgba(var(--mh-accent-rgb), 0.24) !important;
+    box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+    border-radius: 26px 26px 0 0 !important;
+    animation: mhSheetRise 400ms var(--mh-ui-ease-sheet) backwards !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="scene-panel"].is-closing,
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"].is-exiting {
+    animation: mhSheetSink 190ms ease-in forwards !important;
+    pointer-events: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-sheet-dragging="true"] {
+    animation: none !important;
+  }
+
+  @keyframes mhSheetRise {
+    from {
+      translate: 0 100%;
+    }
+    to {
+      translate: 0 0;
+    }
+  }
+
+  @keyframes mhSheetSink {
+    from {
+      translate: 0 0;
+      opacity: 1;
+    }
+    to {
+      translate: 0 70%;
+      opacity: 0;
+    }
+  }
+
+  /* Me Center: floating card with dimmed surroundings + gentle rise & silky exit */
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"] {
+    background: var(--mh-ui-sheet-bg) !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    border-top-color: rgba(var(--mh-accent-rgb), 0.26) !important;
+    border-radius: 26px !important;
+    box-shadow:
+      0 0 0 100vmax rgba(3, 3, 6, 0.55),
+      0 18px 48px rgba(0, 0, 0, 0.6),
+      inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+    animation: mhMeRise 360ms var(--mh-ui-ease-sheet) backwards !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"].is-exiting {
+    animation: mhMeSink 180ms cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+    pointer-events: none !important;
+  }
+
+  @keyframes mhMeRise {
+    from {
+      translate: 0 24px;
+      opacity: 0;
+    }
+    to {
+      translate: 0 0;
+      opacity: 1;
+    }
+  }
+
+  @keyframes mhMeSink {
+    from {
+      translate: 0 0;
+      opacity: 1;
+    }
+    to {
+      translate: 0 20px;
+      opacity: 0;
+    }
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="scene-panel"]::before,
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"]::before,
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"]::before {
+    width: 38px !important;
+    height: 5px !important;
+    background: rgba(255, 255, 255, 0.26) !important;
+    margin: 0 auto 10px !important;
+  }
+
+  /* Bottom sheet scrim: soft fade */
+  :root[data-aurune-runtime="android"] .mh-mobile-sheet-backdrop {
+    background: rgba(3, 3, 6, 0.6) !important;
+    animation: mhScrimIn 260ms ease-out backwards;
+  }
+
+  @keyframes mhScrimIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  /* ---- Library: edge fade on horizontally scrollable pill rows ---- */
+  :root[data-aurune-runtime="android"] .mh-library-nav-list,
+  :root[data-aurune-runtime="android"] .mh-library-actions {
+    -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+    mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 26px), transparent 100%);
+    padding-right: 20px !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="library-page"] > .melo-glass {
+    border-radius: 22px !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  }
+
+}
+
+/* ==========================================================================
+   SHARED PHONE POLISH (Android portrait + landscape phones)
+   ========================================================================== */
+@media (max-width: 768px) and (orientation: portrait), (max-height: 540px) and (orientation: landscape) {
+  /* ---- Tactile press feedback (touch only; uses `scale` so it never fights positional transforms) ---- */
+  :root[data-aurune-runtime="android"]:not([data-aurune-pointer="true"]) .mh-btn {
+    transition: scale 140ms var(--mh-ui-ease-spring), filter 140ms ease, background 160ms ease, border-color 160ms ease, color 160ms ease;
+  }
+
+  :root[data-aurune-runtime="android"]:not([data-aurune-pointer="true"]) .mh-btn:active:not(:disabled) {
+    scale: 0.95;
+    filter: brightness(1.15);
+    transition-duration: 70ms;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid^="home-gallery-card-"],
+  :root[data-aurune-runtime="android"] .mh-home-daily-item,
+  :root[data-aurune-runtime="android"] .mh-track-row-glow {
+    transition: scale 160ms var(--mh-ui-ease-spring), filter 160ms ease;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid^="home-gallery-card-"]:active,
+  :root[data-aurune-runtime="android"] .mh-home-daily-item:active,
+  :root[data-aurune-runtime="android"] .mh-track-row-glow:active {
+    scale: 0.975;
+    filter: brightness(1.12);
+  }
+
+  /* ---- Page enter motion (Home / Library remount on tab switch) ---- */
+  :root[data-aurune-runtime="android"] .mh-home-page,
+  :root[data-aurune-runtime="android"] [data-testid="library-page"] {
+    animation: mhPageEnter 380ms var(--mh-ui-ease-out) backwards;
+  }
+
+  @keyframes mhPageEnter {
+    from {
+      opacity: 0;
+      translate: 0 12px;
+    }
+    to {
+      opacity: 1;
+      translate: 0 0;
+    }
+  }
+
+  /* ---- Home: calmer cards & clearer tab indicator ---- */
+  :root[data-aurune-runtime="android"] .mh-home-gallery-panel,
+  :root[data-aurune-runtime="android"] .mh-home-daily-card {
+    background: linear-gradient(165deg, rgba(30, 27, 24, 0.9) 0%, rgba(14, 14, 17, 0.93) 100%) !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 10px 26px rgba(0, 0, 0, 0.38) !important;
+    border-radius: 22px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-home-tab-bar button,
+  :root[data-aurune-runtime="android"] [data-testid^="home-gallery-tab-"] {
+    font-size: 12.5px !important;
+  }
+
+  /* ---- Toasts: readable opaque cards with a tone dot (no see-through pills over content) ---- */
+  :root[data-aurune-runtime="android"] .mh-toast-stack {
+    top: calc(max(var(--mh-safe-top), env(safe-area-inset-top, 0px), 28px) + 58px) !important;
+    width: calc(100vw - 32px) !important;
+    max-width: 440px !important;
+    gap: 8px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-toast-pill {
+    max-width: 100% !important;
+    box-sizing: border-box !important;
+    padding: 11px 16px 11px 34px !important;
+    border-radius: 16px !important;
+    font-size: 12.5px !important;
+    line-height: 1.5 !important;
+    text-align: left !important;
+    text-shadow: none !important;
+    background: linear-gradient(165deg, rgba(36, 32, 28, 0.98), rgba(17, 16, 20, 0.985)) !important;
+    border: 1px solid rgba(255, 255, 255, 0.12) !important;
+    box-shadow: 0 14px 34px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.08) !important;
+    animation: mhToastIn 360ms var(--mh-ui-ease-spring) backwards;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-toast-pill::before {
+    inset: auto !important;
+    left: 15px !important;
+    top: 17px !important;
+    width: 8px !important;
+    height: 8px !important;
+    border-radius: 50% !important;
+    background: var(--mh-accent) !important;
+    box-shadow: 0 0 10px rgba(var(--mh-accent-rgb), 0.6) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-toast-pill[data-tone="warn"]::before {
+    background: #f5a576 !important;
+    box-shadow: 0 0 10px rgba(245, 165, 118, 0.6) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-toast-pill[data-tone="success"]::before {
+    background: #7fd8a4 !important;
+    box-shadow: 0 0 10px rgba(127, 216, 164, 0.6) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-toast-pill::after {
+    display: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="auto-skip-countdown-pill"] {
+    width: 100% !important;
+    box-sizing: border-box !important;
+    justify-content: space-between !important;
+    padding: 12px 14px !important;
+    border-radius: 18px !important;
+    text-shadow: none !important;
+    background: linear-gradient(160deg, rgba(52, 32, 20, 0.98), rgba(18, 14, 12, 0.985)) !important;
+    border: 1px solid rgba(241, 165, 118, 0.42) !important;
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.58) !important;
+    animation: mhToastIn 360ms var(--mh-ui-ease-spring) backwards;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="auto-skip-countdown-pill"]::before,
+  :root[data-aurune-runtime="android"] [data-testid="auto-skip-countdown-pill"]::after {
+    display: none !important;
+  }
+
+  @keyframes mhToastIn {
+    from {
+      opacity: 0;
+      translate: 0 -10px;
+      scale: 0.96;
+    }
+    to {
+      opacity: 1;
+      translate: 0 0;
+      scale: 1;
+    }
+  }
+
+  /* ---- Settings sheet: full-height engine grid (no nested scroll) & readable chips ---- */
+  :root[data-aurune-runtime="android"] .mh-layered-engine-grid {
+    max-height: none !important;
+    overflow: visible !important;
+    gap: 6px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-layered-bg-grid {
+    gap: 6px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-layered-cat-row {
+    flex-wrap: nowrap !important;
+    overflow-x: auto !important;
+    gap: 6px !important;
+    scrollbar-width: none;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-layered-cat-row::-webkit-scrollbar {
+    display: none;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-layered-engine-grid .mh-btn,
+  :root[data-aurune-runtime="android"] .mh-layered-bg-grid .mh-btn,
+  :root[data-aurune-runtime="android"] .mh-layered-cat-row .mh-btn {
+    min-height: 36px !important;
+    padding: 6px 10px !important;
+    font-size: 12px !important;
+    border-radius: 11px !important;
+    background: rgba(255, 255, 255, 0.045) !important;
+    border: 1px solid rgba(255, 255, 255, 0.08) !important;
+    color: rgba(240, 233, 220, 0.86) !important;
+    flex-shrink: 0 !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-layered-cat-row .mh-btn {
+    min-height: 30px !important;
+    padding: 4px 12px !important;
+    border-radius: 999px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-layered-engine-grid .mh-btn.mh-btn-active,
+  :root[data-aurune-runtime="android"] .mh-layered-bg-grid .mh-btn.mh-btn-active,
+  :root[data-aurune-runtime="android"] .mh-layered-cat-row .mh-btn.mh-btn-active {
+    background: rgba(var(--mh-accent-rgb), 0.18) !important;
+    border-color: rgba(var(--mh-accent-rgb), 0.5) !important;
+    color: var(--mh-accent-soft, var(--mh-accent)) !important;
+  }
+
+  /* Settings tab bar: crisp uniform segmented control */
+  :root[data-aurune-runtime="android"] .mh-scene-nav {
+    padding: 4px !important;
+    margin-bottom: 10px !important;
+    border-bottom: none !important;
+    border-radius: 14px !important;
+    background: rgba(255, 255, 255, 0.04) !important;
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.065) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-scene-nav button {
+    border-radius: 10px !important;
+    min-height: 36px !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    transform: none !important;
+    transition: background 220ms var(--mh-ui-ease-out), color 180ms ease, box-shadow 220ms ease !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-scene-nav button::before {
+    display: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-scene-nav button.is-active {
+    background: linear-gradient(160deg, rgba(var(--mh-accent-rgb), 0.22), rgba(var(--mh-accent-rgb), 0.11)) !important;
+    box-shadow: inset 0 0 0 1px rgba(var(--mh-accent-rgb), 0.42), 0 4px 12px rgba(0, 0, 0, 0.28) !important;
+  }
+
+  /* Portrait Home bottom breathing room so lower Daily-Rec CTA is never tucked behind Mini Player */
+  :root[data-aurune-runtime="android"] .mh-home-page {
+    padding-bottom: 28px !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-aurune-runtime="android"] .mh-home-page,
+  :root[data-aurune-runtime="android"] [data-testid="library-page"],
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"],
+  :root[data-aurune-runtime="android"] [data-testid="scene-panel"],
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"],
+  :root[data-aurune-runtime="android"] .mh-mobile-nav-btn.is-active svg {
+    animation: none !important;
+  }
+}
+
+/* ==========================================================================
+   PHONE LANDSCAPE (Android) — cinema dock player, side sheets, readable library
+   ========================================================================== */
+
+/* Single-row landscape mini player: [cover + meta] [transport] | [inline tools] */
+.mh-mini-player.is-landscape .mh-mini-body {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.mh-mini-player.is-landscape .mh-mini-row {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 11px 4px 7px 9px;
+}
+
+.mh-mini-player.is-landscape .mh-mini-info {
+  min-width: 120px;
+}
+
+.mh-mini-player.is-landscape .mh-mini-cover {
+  flex-basis: 40px;
+  width: 40px;
+  height: 40px;
+  border-radius: 11px;
+}
+
+.mh-mini-player.is-landscape .mh-mini-tray-toggle {
+  display: none;
+}
+
+.mh-mini-player.is-landscape .mh-mini-tray {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  visibility: visible;
+  transition: none;
+}
+
+.mh-mini-player.is-landscape .mh-mini-tray-inner {
+  overflow: visible;
+}
+
+.mh-mini-player.is-landscape .mh-mini-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin: 4px 8px 0 0;
+  padding: 0 0 0 8px;
+  border-top: 0;
+  border-left: 1px solid var(--mh-ui-hairline, rgba(255, 255, 255, 0.08));
+  opacity: 1;
+  translate: none;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mh-mini-player.is-landscape .mh-mini-tools::-webkit-scrollbar {
+  display: none;
+}
+
+.mh-mini-player.is-landscape .mh-mini-tool {
+  flex: 0 0 40px;
+  width: 40px;
+  min-height: 40px;
+  padding: 0;
+}
+
+.mh-mini-player.is-landscape .mh-mini-tool-label {
+  display: none;
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  :root[data-aurune-runtime="android"] .mh-mini-player-wrap {
+    max-width: min(1180px, 100%) !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="player-bar"].mh-mini-player,
+  :root[data-aurune-runtime="android"] [data-testid="player-bar"].mh-mini-player.melo-glass {
+    border-radius: 20px !important;
+  }
+
+  /* ---- Header: calmer chrome ---- */
+  :root[data-aurune-runtime="android"] [data-testid="app-header-bar"] .mh-nav-tab-btn {
+    min-width: 52px;
+    justify-content: center;
+  }
+
+  /* ---- Side sheets (Me / Queue / AI / Stem / Soundscape / Immersive) ---- */
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"],
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"],
+  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"],
+  :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"] {
+    position: fixed !important;
+    top: calc(8px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px))) !important;
+    bottom: calc(8px + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) !important;
+    right: calc(10px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+    left: auto !important;
+    width: min(440px, 56vw) !important;
+    max-width: calc(100vw - 20px) !important;
+    height: auto !important;
+    max-height: none !important;
+    transform: none !important;
+    z-index: 95 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    box-sizing: border-box !important;
+    border-radius: 22px !important;
+    background: var(--mh-ui-sheet-bg) !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    border-left-color: rgba(var(--mh-accent-rgb), 0.26) !important;
+    box-shadow: -20px 0 50px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+    animation: mhSideIn 360ms var(--mh-ui-ease-sheet) backwards !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"] {
+    overflow-y: auto !important;
+    overscroll-behavior: contain;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"] {
+    box-shadow:
+      0 0 0 100vmax rgba(3, 3, 6, 0.5),
+      -20px 0 50px rgba(0, 0, 0, 0.55),
+      inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"] > div:last-child,
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"] > div:last-child,
+  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"] > div:last-child {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    display: flex !important;
+    flex-direction: column !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"].is-exiting,
+  :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"].is-exiting {
+    animation: mhSideOut 185ms cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+    pointer-events: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] [data-sheet-dragging="true"] {
+    animation: none !important;
+  }
+
+  /* Tap-outside scrim for side sheets */
+  :root[data-aurune-runtime="android"] .mh-mobile-sheet-backdrop {
+    display: block !important;
+    position: fixed;
+    inset: 0;
+    z-index: 86;
+    background: rgba(3, 3, 6, 0.5);
+    pointer-events: auto;
+    animation: mhLandScrimIn 240ms ease-out backwards;
+  }
+
+  @keyframes mhSideIn {
+    from {
+      translate: 110% 0;
+    }
+    to {
+      translate: 0 0;
+    }
+  }
+
+  @keyframes mhSideOut {
+    from {
+      translate: 0 0;
+      opacity: 1;
+    }
+    to {
+      translate: 60% 0;
+      opacity: 0;
+    }
+  }
+
+  @keyframes mhLandScrimIn {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+
+  /* Settings dialog: opaque surface */
+  :root[data-aurune-runtime="android"] [data-testid="scene-panel"] {
+    background: var(--mh-ui-sheet-bg) !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    border-radius: 22px !important;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
+  }
+
+  /* ---- Library: narrower rail + readable 3-column track rows ---- */
+  :root[data-aurune-runtime="android"] [data-testid="library-page"] > .melo-glass {
+    padding: 10px 12px !important;
+    border-radius: 20px !important;
+    border: 1px solid rgba(255, 255, 255, 0.09) !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-library-shell {
+    grid-template-columns: 158px minmax(0, 1fr) !important;
+    gap: 12px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-library-title {
+    display: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-library-sidebar {
+    padding-right: 10px !important;
+    gap: 4px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-library-nav-list button,
+  :root[data-aurune-runtime="android"] .mh-library-actions button {
+    padding: 7px 10px !important;
+    font-size: 12.5px !important;
+    white-space: nowrap !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-track-row-glow {
+    grid-template-columns: 34px minmax(0, 1fr) auto !important;
+    gap: 8px !important;
+    padding: 0 10px !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-track-col-artist,
+  :root[data-aurune-runtime="android"] .mh-track-col-album,
+  :root[data-aurune-runtime="android"] .mh-track-col-spec,
+  :root[data-aurune-runtime="android"] .mh-track-col-dur {
+    display: none !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-track-mobile-artist {
+    display: block !important;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-track-col-actions {
+    gap: 2px !important;
+  }
+
+  /* ---- Home: single-row swipeable shelves (no half-cut second row) ---- */
+  :root[data-aurune-runtime="android"] [data-testid="home-cover-gallery"] {
+    display: flex !important;
+    flex-direction: row !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    gap: 8px !important;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="home-cover-gallery"]::-webkit-scrollbar,
+  :root[data-aurune-runtime="android"] .mh-home-daily-ribbon::-webkit-scrollbar {
+    display: none;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="home-cover-gallery"] [data-testid^="home-gallery-card-"] {
+    flex: 0 0 calc((100% - 16px) / 3) !important;
+    width: auto !important;
+    scroll-snap-align: start;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-home-daily-ribbon {
+    display: flex !important;
+    flex-direction: row !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    gap: 8px !important;
+    height: 100% !important;
+    scroll-snap-type: x mandatory;
+    scrollbar-width: none;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-home-daily-item {
+    flex: 0 0 calc(50% - 4px) !important;
+    width: auto !important;
+    scroll-snap-align: start;
+  }
+
+  :root[data-aurune-runtime="android"] .mh-home-daily-header > div:first-child {
+    overflow: hidden !important;
+  }
+
+  /* ---- Stage: floating toolbar edge padding ---- */
+  :root[data-aurune-runtime="android"] .mh-stage-toolbar {
+    scroll-padding-inline: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root[data-aurune-runtime="android"] [data-testid="scene-panel"],
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"],
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"],
+  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"],
+  :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"],
+  :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"] {
+    animation: none !important;
+  }
+}

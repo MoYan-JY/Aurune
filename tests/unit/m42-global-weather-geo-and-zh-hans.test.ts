@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -451,10 +452,7 @@ describe('M42 Global Weather Geolocation & Traditional-to-Simplified Normalizati
     expect(widgetSrc).toContain('__auruneCloseWeatherPopover');
     expect(widgetSrc).toContain('formatWeatherLocationLabel');
 
-    const scenePanelSrc = fs.readFileSync(
-      path.join(ROOT_DIR, 'apps', 'renderer', 'src', 'components', 'ScenePanel.tsx'),
-      'utf8'
-    );
+    const scenePanelSrc = readModularSource(ROOT_DIR, 'apps/renderer/src/components/ScenePanel.tsx');
     expect(scenePanelSrc).toContain('data-testid="settings-weather-location-card"');
     expect(scenePanelSrc).toContain('data-testid="settings-weather-country-input"');
     expect(scenePanelSrc).toContain('data-testid="settings-weather-region-input"');
@@ -468,10 +466,7 @@ describe('M42 Global Weather Geolocation & Traditional-to-Simplified Normalizati
     expect(androidBridgeSrc).toContain('searchWeatherLocations');
     expect(androidBridgeSrc).toContain('weatherLocation');
 
-    const desktopMainSrc = fs.readFileSync(
-      path.join(ROOT_DIR, 'apps', 'desktop', 'src', 'main.ts'),
-      'utf8'
-    );
+    const desktopMainSrc = readModularSource(ROOT_DIR, 'apps/desktop/src/main.ts');
     expect(desktopMainSrc).toContain('system:searchWeatherLocations');
   });
 });

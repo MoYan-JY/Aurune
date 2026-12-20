@@ -14,6 +14,16 @@ import {
   AAE2_WORKLET_PROCESSOR_NAME,
   ensureAuruneMasterWorkletLoaded,
 } from './AuruneMasterWorklet';
+import { decodeAuruneDspWasmBytes } from './auruneDspWasmBinary';
+import {
+  compileAuruneDspWasmModule,
+  isAuruneDspWasmSupported,
+  packMasterFxParamsToAbi,
+  resampleDdcFirTaps,
+  WASM_DDC_FILTER_STRIDE,
+  WASM_MAX_DDC_FILTERS,
+  WASM_PARAM_COUNT,
+} from './AuruneDspWasmRuntime';
 import {
   AuruneStemNetV3Bus,
   buildStemSpatialRecipeFromMasterFx,
@@ -105,9 +115,10 @@ function createClassATubeCurve(samples = 1024): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(samples * 4));
   for (let i = 0; i < samples; i++) {
     const x = (i / (samples - 1)) * 2 - 1;
-    // Warm even-order Class-A triode saturation curve
-    const y = Math.tanh(x * 1.65 + 0.24 * x * x) - 0.08 * x;
-    curve[i] = Math.max(-1, Math.min(1, y * 0.92));
+    // Silky even-order Class-A triode saturation (unity small-signal gain, zero harsh odd-harmonic buzz)
+    const even = (x * x) / (1 + Math.abs(x) * 2.0);
+    const y = Math.tanh(1.38 * (x + 0.14 * even)) / 1.38;
+    curve[i] = Math.max(-1, Math.min(1, y));
   }
   return curve;
 }
@@ -116,8 +127,9 @@ function createAirExciterCurve(samples = 1024): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(samples * 4));
   for (let i = 0; i < samples; i++) {
     const x = (i / (samples - 1)) * 2 - 1;
-    // Clean upper-harmonic sheen without harsh clipping
-    curve[i] = Math.tanh(x * 2.4) * 0.85;
+    // Ultra-clean silky air sheen (prevents >4.5kHz sandpaper distortion)
+    const even = (x * x) / (1 + Math.abs(x) * 2.0);
+    curve[i] = Math.max(-1, Math.min(1, Math.tanh(1.22 * (x + 0.09 * even)) / 1.22));
   }
   return curve;
 }
@@ -1067,7 +1079,13 @@ export class MasterEffectsDsp {
   private readonly postCustomBus: GainNode;
 
   // Dynamic zero-CPU pull-graph routing flags (disconnected = 0% audio-thread CPU when idle!)
+  private disposed = false;
   private fxSourceKind: 'none' | 'native' | 'worklet' = 'none';
+  private workletReadySettled = false;
+  private workletWasmActive = false;
+  private workletWasmFirDevice: OutputDeviceProfileId | null = null;
+  private readonly wasmPackedParams = new Float64Array(WASM_PARAM_COUNT);
+  private readonly wasmPackedDdc = new Float64Array(WASM_MAX_DDC_FILTERS * WASM_DDC_FILTER_STRIDE);
   private fxOutputConnected = false;
   private spatialWetConnected = false;
   private customWetConnected = false;
@@ -1096,6 +1114,8 @@ export class MasterEffectsDsp {
   private readonly customConvolver: ConvolverNode;
   private readonly customDryGain: GainNode;
   private readonly customWetGain: GainNode;
+  // Post-convolution 4x oversampled soft-knee True-Peak safety ceiling (strictly unity below -2.2 dBFS; zero clipping after DDC FIR + Spatial BRIR!)
+  private readonly postSafetyShaper: WaveShaperNode;
 
   private settings: MasterAudioFxSettings = { ...DEFAULT_MASTER_FX_SETTINGS };
   private lastComputedParams: ComputedMasterFxDspParams = computeMasterFxDspParams(DEFAULT_MASTER_FX_SETTINGS);
@@ -1280,30 +1300,93 @@ export class MasterEffectsDsp {
     this.customDryGain.connect(this.postCustomBus);
     this.customConvolver.connect(this.customWetGain);
 
-    this.postCustomBus.connect(this.fxBusGain);
+    this.postSafetyShaper = ctx.createWaveShaper();
+    this.postSafetyShaper.curve = createSoftCeilingLimiterCurve(0.89125, 4096);
+    this.postSafetyShaper.oversample = this.isAndroid ? '2x' : '4x';
+
+    this.postCustomBus.connect(this.postSafetyShaper);
+    this.postSafetyShaper.connect(this.fxBusGain);
     // NOTE: fxBusGain -> output stays disconnected while bypassed -> true 0% pull-graph CPU!
     this.output.connect(this.postAnalyser);
 
-    // On Android, strictly stay on 100% Native C++ WebAudio DSP (never spawn JS AudioWorkletNode!)
-    if (!this.isAndroid) {
+    // Unified Rust SIMD128 WASM AudioWorklet across Windows / Web / Android!
+    // On Android, ONLY boot AudioWorklet when Rust SIMD128 WASM is supported (zero mobile JS fallback risk);
+    // otherwise stay cleanly on the 100% Native C++ WebAudio hardware-accelerated graph.
+    if (!this.isAndroid || isAuruneDspWasmSupported()) {
       void this.initWorklet();
     }
     // Auto-restore persisted custom .wav/.irs impulse response from localStorage
     void this.restorePersistedCustomIr();
   }
 
+  private isWorkletActiveInGraph(): boolean {
+    if (!this.workletNode || !this.workletReadySettled) return false;
+    return !this.isAndroid || this.workletWasmActive;
+  }
+
   private async initWorklet(): Promise<void> {
-    if (this.isAndroid) return;
-    const ok = await ensureAuruneMasterWorkletLoaded(this.ctx);
-    if (!ok) return;
+    const wasmSupported = isAuruneDspWasmSupported();
+    if (this.isAndroid && !wasmSupported) return;
+    const [ok, compiledMod] = await Promise.all([
+      ensureAuruneMasterWorkletLoaded(this.ctx),
+      wasmSupported ? compileAuruneDspWasmModule() : Promise.resolve(null),
+    ]);
+    if (this.disposed || !ok) return;
+    if (this.isAndroid && !compiledMod) {
+      // Android requires validated + compiled Rust SIMD128 WASM (never JS worklet!)
+      return;
+    }
     try {
-      const node = new AudioWorkletNode(this.ctx, AAE2_WORKLET_PROCESSOR_NAME, {
-        numberOfInputs: 1,
-        numberOfOutputs: 1,
-        outputChannelCount: [2],
-      });
+      const createNode = (opts?: Record<string, unknown>) =>
+        new AudioWorkletNode(this.ctx, AAE2_WORKLET_PROCESSOR_NAME, {
+          numberOfInputs: 1,
+          numberOfOutputs: 1,
+          outputChannelCount: [2],
+          processorOptions: opts,
+        });
+      let node: AudioWorkletNode;
+      if (compiledMod) {
+        try {
+          // Fast zero-copy path: transfer pre-compiled WebAssembly.Module without cloning 92KB raw bytes
+          node = createNode({ wasmModule: compiledMod });
+        } catch {
+          // Safari/WebKit or restricted WebViews may reject structured-cloning WebAssembly.Module;
+          // decode raw WASM bytes lazily only on fallback so async WebAssembly.instantiate still runs Rust SIMD128!
+          const wasmBytesCopy = decodeAuruneDspWasmBytes().slice();
+          node = createNode({ wasmBytes: wasmBytesCopy });
+        }
+      } else {
+        const wasmBytesCopy = wasmSupported ? decodeAuruneDspWasmBytes().slice() : undefined;
+        node = createNode(wasmBytesCopy ? { wasmBytes: wasmBytesCopy } : undefined);
+      }
       node.port.onmessage = (ev: MessageEvent) => {
-        const msg = ev.data as { type?: string; snapshot?: MasterFxTelemetrySnapshot } | null;
+        if (this.disposed || this.workletNode !== node) return;
+        const msg = ev.data as
+          | { type?: string; snapshot?: MasterFxTelemetrySnapshot; ready?: boolean; simd128?: boolean }
+          | null;
+        if (msg?.type === 'wasmReady') {
+          const ready = Boolean(msg.ready);
+          this.workletReadySettled = true;
+          if (!ready && this.isAndroid) {
+            // Android never falls back to JS AudioWorklet; keep Native C++ WebAudio active!
+            try {
+              node.disconnect();
+            } catch {
+              // ignore
+            }
+            this.workletNode = null;
+            this.workletWasmActive = false;
+            this.applyAudioParams();
+            return;
+          }
+          this.workletWasmActive = ready;
+          this.workletWasmFirDevice = null;
+          if (this.isWorkletActiveInGraph()) {
+            this.stopNativeTelemetryTimer();
+          }
+          this.applyAudioParams();
+          return;
+        }
         if (msg?.type === 'telemetry' && msg.snapshot) {
           this.latestTelemetry = {
             ...msg.snapshot,
@@ -1333,17 +1416,27 @@ export class MasterEffectsDsp {
         }
         if (this.workletNode === node) {
           this.workletNode = null;
+          this.workletReadySettled = false;
+          this.workletWasmActive = false;
+          this.workletWasmFirDevice = null;
           if (this.fxSourceKind === 'worklet') {
             this.fxSourceKind = 'none';
           }
           this.nativeChainBusGain.gain.setTargetAtTime(1, this.ctx.currentTime, 0.01);
           this.applyAudioParams();
+          if (this.telemetryListeners.size > 0) {
+            this.startNativeTelemetryTimer();
+          }
         }
       };
       this.workletNode = node;
-      this.stopNativeTelemetryTimer();
-      // Only attach worklet to the audio graph if MasterFX is currently active (0% idle CPU when bypassed!)
-      this.applyAudioParams();
+      // Wait for `wasmReady` handshake (<1ms with pre-compiled WebAssembly.Module) before
+      // switching graph routing, preventing any startup double-FIR or JS->WASM switch transient.
+      if (!wasmSupported) {
+        this.workletReadySettled = true;
+        this.stopNativeTelemetryTimer();
+        this.applyAudioParams();
+      }
     } catch {
       // Keep Native C++ DSP chain active if AudioWorkletNode fails
     }
@@ -1365,7 +1458,7 @@ export class MasterEffectsDsp {
     if (this.ddcFirWetConnected) {
       this.ddcFirDisconnectTimer = setTimeout(() => {
         this.ddcFirDisconnectTimer = null;
-        if (!this.lastComputedParams.isBypassed && this.lastComputedParams.ddcFirActive) return;
+        if (!this.lastComputedParams.isBypassed && !this.workletWasmActive && this.lastComputedParams.ddcFirActive) return;
         try {
           this.postCoreBus.disconnect(this.ddcFirConvolver);
         } catch {
@@ -1512,8 +1605,9 @@ export class MasterEffectsDsp {
       return;
     }
 
-    // Active FX: connect EXCLUSIVELY workletNode (+ AuruneStemNet-v3 Pro bus) OR nativeChain
-    const desiredSource: 'worklet' | 'native' = this.workletNode ? 'worklet' : 'native';
+    // Active FX: connect EXCLUSIVELY workletNode (+ AuruneStemNet-v3 Pro bus) OR nativeChain.
+    // Wait until wasmReady handshake settles so there is zero double-FIR or JS->WASM switch transient.
+    const desiredSource: 'worklet' | 'native' = this.isWorkletActiveInGraph() ? 'worklet' : 'native';
     if (this.fxSourceKind !== desiredSource) {
       this.disconnectActiveFxCore();
       if (desiredSource === 'worklet' && this.workletNode) {
@@ -1539,8 +1633,10 @@ export class MasterEffectsDsp {
       this.fxOutputConnected = true;
     }
 
-    // Only connect DDC 512-tap FIR, spatial & custom FFT convolvers when their wet send is actually > 0
-    this.setDdcFirWetConnected(Boolean(p.ddcFirActive && p.ddcFirWet > 0.005));
+    // When Rust SIMD128 WASM is active, DDC-v4 512-tap FIR runs natively inside Stage 7 of the WASM kernel
+    // (avoiding double-convolution and saving an extra WebAudio FFT ConvolverNode!).
+    const needWebAudioDdcFir = !this.workletWasmActive && Boolean(p.ddcFirActive && p.ddcFirWet > 0.005);
+    this.setDdcFirWetConnected(needWebAudioDdcFir);
     this.setSpatialWetConnected(p.cinemaReverbWet > 0.001);
     this.setCustomWetConnected(p.customConvolverWet > 0.001);
   }
@@ -1556,9 +1652,9 @@ export class MasterEffectsDsp {
   }
 
   private startNativeTelemetryTimer(): void {
-    if (this.nativeTelemetryTimer || this.workletNode) return;
+    if (this.nativeTelemetryTimer || this.isWorkletActiveInGraph()) return;
     this.nativeTelemetryTimer = setInterval(() => {
-      if (this.telemetryListeners.size === 0 || this.workletNode) {
+      if (this.telemetryListeners.size === 0 || this.isWorkletActiveInGraph()) {
         this.stopNativeTelemetryTimer();
         return;
       }
@@ -1637,7 +1733,7 @@ export class MasterEffectsDsp {
   public subscribeTelemetry(cb: (snap: MasterFxTelemetrySnapshot) => void): () => void {
     this.telemetryListeners.add(cb);
     cb(this.latestTelemetry);
-    if (!this.workletNode) {
+    if (!this.isWorkletActiveInGraph()) {
       this.startNativeTelemetryTimer();
     }
     return () => {
@@ -1867,7 +1963,7 @@ export class MasterEffectsDsp {
   private postParamsToWorklet(p: ComputedMasterFxDspParams): boolean {
     if (!this.workletNode) return false;
     // When AuruneStemNet-v3 Pro is live, hand off 3D orbit cleanly to true separated stems (no double orbit!)
-    // and keep AAE-3 worklet vocal pocket as gentle finishing polish instead of double-ducking.
+    // and keep AAE-4 worklet vocal pocket as gentle finishing polish instead of double-ducking.
     const neuralLive = Boolean(this.stemV3Bus?.isNeuralActive());
     const workletParams: ComputedMasterFxDspParams = neuralLive
       ? {
@@ -1876,12 +1972,39 @@ export class MasterEffectsDsp {
           vocalPocketDucking: Number((p.vocalPocketDucking * 0.35).toFixed(3)),
         }
       : p;
+    const abBypass = Boolean(this.settings.abBypass);
+    const numDdc = packMasterFxParamsToAbi(
+      workletParams,
+      abBypass,
+      this.wasmPackedParams,
+      this.wasmPackedDdc,
+      { enableInternalDdcFir: this.workletWasmActive }
+    );
+
+    let firL: Float32Array | undefined;
+    let firR: Float32Array | undefined;
+    let nextFirDevice: OutputDeviceProfileId | null = null;
+    if (this.workletWasmActive && workletParams.ddcFirActive && this.workletWasmFirDevice !== workletParams.outputDevice) {
+      const taps = resampleDdcFirTaps(workletParams.outputDevice, this.ctx.sampleRate || 48000);
+      firL = taps.left;
+      firR = taps.right;
+      nextFirDevice = workletParams.outputDevice;
+    }
+
     try {
       this.workletNode.port.postMessage({
         type: 'params',
         params: workletParams,
-        abBypassActive: Boolean(this.settings.abBypass),
+        packedParams: this.wasmPackedParams,
+        packedDdc: this.wasmPackedDdc,
+        numDdc,
+        firL,
+        firR,
+        abBypassActive: abBypass,
       });
+      if (nextFirDevice !== null) {
+        this.workletWasmFirDevice = nextFirDevice;
+      }
       return true;
     } catch {
       return false;
@@ -1904,19 +2027,25 @@ export class MasterEffectsDsp {
       this.stemV3Bus.applyRecipe(recipe);
     }
 
-    // Push full AAE-3 parameters into AudioWorklet thread (Desktop/Web)
-    if (this.workletNode) {
+    // Push full AAE-4 parameters into AudioWorklet thread (Rust SIMD128 WASM on Windows/Web/Android)
+    if (this.isWorkletActiveInGraph() && this.workletNode) {
       if (!this.postParamsToWorklet(p)) {
         // Worklet port closed -> fail back to Native C++ chain immediately
         this.workletNode = null;
+        this.workletReadySettled = false;
+        this.workletWasmActive = false;
+        this.workletWasmFirDevice = null;
         if (this.fxSourceKind === 'worklet') {
           this.fxSourceKind = 'none';
         }
         this.nativeChainBusGain.gain.setTargetAtTime(1, now, 0.01);
         this.applyNativeCppParams(p, now, tau);
+        if (this.telemetryListeners.size > 0) {
+          this.startNativeTelemetryTimer();
+        }
       }
     } else if (!p.isBypassed) {
-      // Update 100% Native C++ WebAudio DSP chain (Android / Fallback)
+      // Update 100% Native C++ WebAudio DSP chain (Android pre-WASM / Fallback)
       this.applyNativeCppParams(p, now, tau);
     }
 
@@ -1932,6 +2061,20 @@ export class MasterEffectsDsp {
       this.spatialDryGain.gain.setTargetAtTime(1, now, tau);
       this.customWetGain.gain.setTargetAtTime(0, now, tau);
       this.customDryGain.gain.setTargetAtTime(1, now, tau);
+      if (this.latestTelemetry.active || this.latestTelemetry.abBypassActive !== Boolean(this.settings.abBypass)) {
+        this.latestTelemetry = {
+          ...this.latestTelemetry,
+          active: false,
+          abBypassActive: Boolean(this.settings.abBypass),
+          bandGrDb: [0, 0, 0, 0],
+          deEsserGrDb: 0,
+          limiterGrDb: 0,
+          clariFiActivity: 0,
+          autoMakeupDb: 0,
+          neural4StemActive: false,
+        };
+        this.emitTelemetry(this.latestTelemetry);
+      }
       return;
     }
 
@@ -1941,8 +2084,14 @@ export class MasterEffectsDsp {
     this.bypassGain.gain.setTargetAtTime(0, now, tau);
     this.fxBusGain.gain.setTargetAtTime(1, now, tau);
 
-    this.ddcFirDryGain.gain.setTargetAtTime(p.ddcFirDry, now, tau);
-    this.ddcFirWetGain.gain.setTargetAtTime(p.ddcFirWet, now, tau);
+    if (this.workletWasmActive) {
+      // Rust SIMD128 WASM already applied Stage 7 DDC-v4 512-tap FIR -> WebAudio DDC convolver stays dry 1:0
+      this.ddcFirDryGain.gain.setTargetAtTime(1, now, tau);
+      this.ddcFirWetGain.gain.setTargetAtTime(0, now, tau);
+    } else {
+      this.ddcFirDryGain.gain.setTargetAtTime(p.ddcFirDry, now, tau);
+      this.ddcFirWetGain.gain.setTargetAtTime(p.ddcFirWet, now, tau);
+    }
 
     this.spatialDryGain.gain.setTargetAtTime(p.cinemaReverbDry, now, tau);
     this.spatialWetGain.gain.setTargetAtTime(p.cinemaReverbWet, now, tau);
@@ -1952,6 +2101,7 @@ export class MasterEffectsDsp {
   }
 
   public dispose(): void {
+    this.disposed = true;
     this.stopNativeTelemetryTimer();
     if (this.fxDisconnectTimer) {
       clearTimeout(this.fxDisconnectTimer);
@@ -1982,7 +2132,13 @@ export class MasterEffectsDsp {
       // ignore
     }
     try {
-      this.workletNode?.disconnect();
+      if (this.workletNode) {
+        this.workletNode.port.onmessage = null;
+        this.workletNode.onprocessorerror = null;
+        this.workletNode.port.close();
+        this.workletNode.disconnect();
+        this.workletNode = null;
+      }
       this.input.disconnect();
       this.output.disconnect();
     } catch {

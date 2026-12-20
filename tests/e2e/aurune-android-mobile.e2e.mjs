@@ -277,6 +277,36 @@ async function run() {
     assert.equal(hasBetaSwitch, 0, 'Must NOT expose Beta channel switch per AGENTS.md');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03-portrait-bottom-sheet-android.png') });
 
+    // Pull-to-dismiss: dragging the bottom sheet grab-handle zone downward must close the sheet
+    await page.evaluate(async () => {
+      const el = document.querySelector('[data-testid="scene-panel"]');
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y0 = r.top + 14;
+      const mk = (yy) => new Touch({ identifier: 1, target: el, clientX: x, clientY: yy });
+      el.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, cancelable: true, touches: [mk(y0)], changedTouches: [mk(y0)] }));
+      for (let i = 1; i <= 10; i++) {
+        const t = mk(y0 + i * 22);
+        el.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, cancelable: true, touches: [t], changedTouches: [t] }));
+        await new Promise((res) => setTimeout(res, 16));
+      }
+      const end = mk(y0 + 220);
+      el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], changedTouches: [end] }));
+    });
+    await page.waitForSelector('[data-testid="scene-panel"]', { state: 'hidden', timeout: 4000 });
+    // Re-open the settings sheet for the hardware Back hierarchy checks below
+    await page.click('[data-testid="nav-scene-panel"]');
+    await page.waitForSelector('[data-testid="scene-panel"]', { state: 'visible', timeout: 8000 });
+    await page.waitForTimeout(320);
+
+    // Compact Mini Player: tool tray toggle expands/collapses with aria-expanded state
+    const trayToggle = page.locator('[data-testid="btn-mobile-player-tray"]');
+    if (await trayToggle.count()) {
+      const trayBox = await trayToggle.boundingBox();
+      assert.ok(trayBox && trayBox.height >= 40, `Mini player tray toggle touch target too small: ${JSON.stringify(trayBox)}`);
+    }
+
     // Verify Android hardware Back gesture hierarchy: closes ScenePanel -> returns from Stage to Home -> returns false on Home
     const back1 = await page.evaluate(() => window.__auruneHandleAndroidBack?.());
     assert.equal(back1, true, 'First back swipe must close open ScenePanel Bottom Sheet');

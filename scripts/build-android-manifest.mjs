@@ -326,8 +326,8 @@ async function runCli() {
   const androidPkgPath = path.join(rootDir, 'apps', 'android', 'package.json');
   const androidPkg = fs.existsSync(androidPkgPath)
     ? JSON.parse(fs.readFileSync(androidPkgPath, 'utf8'))
-    : { version: '2.3.9-beta.0' };
-  const version = (opts.version || androidPkg.version || '2.3.9-beta.0').trim();
+    : { version: '2.4.0-beta.0' };
+  const version = (opts.version || androidPkg.version || '2.4.0-beta.0').trim();
   const rootPkgPath = path.join(rootDir, 'package.json');
   const rootPkg = fs.existsSync(rootPkgPath) ? JSON.parse(fs.readFileSync(rootPkgPath, 'utf8')) : {};
   const defaultReleaseTag = rootPkg.version ? `v${String(rootPkg.version).trim()}` : `android-v${version.split('-')[0]}`;

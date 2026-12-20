@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import { readModularSource } from '../helpers/read-module-tree';
 
 import fs from 'node:fs';
 import http from 'node:http';
@@ -883,10 +884,7 @@ print(json.dumps({
         path.resolve(process.cwd(), 'apps', 'renderer', 'src', 'audio', 'AudioCraftEngine.ts'),
         'utf8'
       );
-      const storeSrc = fs.readFileSync(
-        path.resolve(process.cwd(), 'apps', 'renderer', 'src', 'stores', 'usePlayerStore.ts'),
-        'utf8'
-      );
+      const storeSrc = readModularSource(process.cwd(), 'apps/renderer/src/stores/usePlayerStore.ts');
       expect(engineSrc).toContain('rethrowOnPlayError');
       expect(engineSrc).toContain('suppressErrorToast');
       expect(storeSrc).toContain('rethrowOnPlayError');
