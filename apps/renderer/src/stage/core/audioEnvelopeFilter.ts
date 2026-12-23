@@ -230,6 +230,7 @@ export class AudioEnvelopeFilter {
   private lastBeatTriggerSec = -10;
   private lastSnareTriggerSec = -10;
   private lastBeatIndex = -1;
+  private filteredLow = 0;
   private prevLowEnergy = 0;
   private silentDurationSec = 0;
   private hasSeenLiveSignal = false;
@@ -264,6 +265,7 @@ export class AudioEnvelopeFilter {
     this.lastBeatTriggerSec = -10;
     this.lastSnareTriggerSec = -10;
     this.lastBeatIndex = -1;
+    this.filteredLow = 0;
     this.prevLowEnergy = 0;
     this.silentDurationSec = 0;
     this.hasSeenLiveSignal = false;
@@ -384,8 +386,22 @@ export class AudioEnvelopeFilter {
         }
       } else {
         // Adaptive spectral-flux transient & DC-removed dynamic contrast detector:
-        // Works equally well on quiet acoustic ballads AND loud brickwall-mastered EDM!
-        const lowEnergy = rawBands.subBass * 0.62 + rawBands.bass * 0.38;
+        // Works equally well on quiet acoustic ballads AND loud brickwall-mastered EDM,
+        // while pre-filtering coarse mobile FFTs (<=1024-pt) to eliminate 15-30Hz sub-bass window beating!
+        const rawLowEnergy = rawBands.subBass * 0.62 + rawBands.bass * 0.38;
+        const effectiveFft = input.fftBins
+          ? Number.isFinite(input.fftSize) && (input.fftSize ?? 0) >= 64
+            ? (input.fftSize as number)
+            : input.fftBins.length * 2
+          : 2048;
+        const isCoarseFft = effectiveFft <= 1024;
+        const lowPreTau = isCoarseFft ? 0.024 : 0.01;
+        const lowPreAlpha = 1 - Math.exp(-dt / lowPreTau);
+        this.filteredLow =
+          this.prevLowEnergy === 0 && this.filteredLow === 0
+            ? rawLowEnergy
+            : this.filteredLow + (rawLowEnergy - this.filteredLow) * lowPreAlpha;
+        const lowEnergy = this.filteredLow;
         const snareEnergy = rawBands.high * 0.58 + rawBands.mid * 0.42;
         const totalEnergy =
           rawBands.subBass * 0.30 + rawBands.bass * 0.28 + rawBands.mid * 0.24 + rawBands.high * 0.18;
@@ -408,25 +424,38 @@ export class AudioEnvelopeFilter {
         // Auto-gain peak normalization (slow decay ~2.2s) removes DC plateau so beat valleys dip cleanly and peaks soar!
         const rawBassExcess = Math.max(0, lowEnergy - this.lowFloor * 0.985);
         this.lowFluxPeak = Math.max(0.09, Math.max(rawBassExcess, this.lowFluxPeak * Math.exp(-dt / 2.2)));
-        const normBassFlux = clamp01((rawBassExcess / this.lowFluxPeak) * 0.98 + lowDeriv * 1.45);
+        const derivWeight = isCoarseFft ? 0.45 : 0.95;
+        const normBassFlux = clamp01((rawBassExcess / this.lowFluxPeak) * 0.98 + lowDeriv * derivWeight);
 
         this.energyFluxPeak = Math.max(0.08, Math.max(rawEnergyDelta, this.energyFluxPeak * Math.exp(-dt / 2.2)));
         const normEnergyFlux = clamp01(rawEnergyDelta / this.energyFluxPeak);
 
-        this.bassFlux = asymmetricSmooth(this.bassFlux, normBassFlux, dt, 0.012, 0.115);
-        this.energyFlux = asymmetricSmooth(this.energyFlux, normEnergyFlux, dt, 0.018, 0.145);
+        this.bassFlux = asymmetricSmooth(
+          this.bassFlux,
+          normBassFlux,
+          dt,
+          isCoarseFft ? 0.032 : 0.016,
+          isCoarseFft ? 0.145 : 0.115
+        );
+        this.energyFlux = asymmetricSmooth(
+          this.energyFlux,
+          normEnergyFlux,
+          dt,
+          isCoarseFft ? 0.036 : 0.02,
+          isCoarseFft ? 0.175 : 0.145
+        );
 
         // Adaptive kick trigger: fires on crisp absolute flux OR relative surge above DC plateau
         const kickTriggered =
           lowEnergy > 0.11 &&
           (lowFlux > 0.055 || (lowRelFlux > 0.18 && lowFlux > 0.032) || (lowDeriv > 0.065 && lowFlux > 0.024));
         if (kickTriggered && timeSec - this.lastBeatTriggerSec >= this.cooldownSec) {
-          const punch = clamp01(0.48 + lowFlux * 2.4 + lowRelFlux * 0.52 + lowDeriv * 1.3);
+          const punch = clamp01(0.48 + lowFlux * 2.4 + lowRelFlux * 0.52 + lowDeriv * (isCoarseFft ? 0.75 : 1.15));
           this.beatImpulse = Math.max(this.beatImpulse, punch);
           this.lastBeatTriggerSec = timeSec;
-        } else if (normBassFlux > 0.42) {
+        } else if (normBassFlux > 0.45) {
           // Continuous proportional micro-pulse so basslines & acoustic strums breathe smoothly between hard kicks
-          this.beatImpulse = Math.max(this.beatImpulse, clamp01(normBassFlux * 0.46));
+          this.beatImpulse = Math.max(this.beatImpulse, clamp01(normBassFlux * (isCoarseFft ? 0.34 : 0.44)));
         }
 
         const snareTriggered =

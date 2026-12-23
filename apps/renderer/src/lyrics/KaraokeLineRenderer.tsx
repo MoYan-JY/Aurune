@@ -65,6 +65,7 @@ export const KaraokeLineRenderer: React.FC<KaraokeLineRendererProps> = ({
     if (!active || graphemes.length === 0) return;
 
     let rafId = 0;
+    const prevKeys = new Array<string>(graphemes.length).fill('');
 
     const paint = () => {
       const effectiveMs = getEffectiveMsRef.current
@@ -82,13 +83,19 @@ export const KaraokeLineRenderer: React.FC<KaraokeLineRendererProps> = ({
         const onset = cs ? cs.onsetPulse01 : 0;
 
         if (p >= 0.995) {
+          const liftStr = onset > 0.02 ? (-onset * 2.2).toFixed(2) : '';
+          const key = liftStr ? `s:${liftStr}` : 's';
+          if (prevKeys[i] === key) continue;
+          prevKeys[i] = key;
           el.style.backgroundImage = 'none';
           el.style.webkitBackgroundClip = '';
           el.style.backgroundClip = '';
           el.style.color = sungColor;
-          el.style.transform = onset > 0.02 ? `translateY(${(-onset * 2.2).toFixed(2)}px)` : '';
+          el.style.transform = liftStr ? `translateY(${liftStr}px)` : '';
           el.style.filter = `drop-shadow(0 0 8px ${accentColor})`;
         } else if (p <= 0.005) {
+          if (prevKeys[i] === 'u') continue;
+          prevKeys[i] = 'u';
           el.style.backgroundImage = 'none';
           el.style.webkitBackgroundClip = '';
           el.style.backgroundClip = '';
@@ -97,13 +104,17 @@ export const KaraokeLineRenderer: React.FC<KaraokeLineRendererProps> = ({
           el.style.filter = '';
         } else {
           const pct = (p * 100).toFixed(1);
+          const liftStr = (-(0.8 + onset * 2.6)).toFixed(2);
+          const glowStr = (6 + onset * 8).toFixed(1);
+          const key = `a:${pct}:${liftStr}:${glowStr}`;
+          if (prevKeys[i] === key) continue;
+          prevKeys[i] = key;
           el.style.backgroundImage = `linear-gradient(90deg, ${accentColor} 0%, ${sungColor} ${pct}%, ${unsungColor} ${pct}%, ${unsungColor} 100%)`;
           el.style.webkitBackgroundClip = 'text';
           el.style.backgroundClip = 'text';
           el.style.color = 'transparent';
-          const lift = -(0.8 + onset * 2.6);
-          el.style.transform = `translateY(${lift.toFixed(2)}px)`;
-          el.style.filter = `drop-shadow(0 0 ${(6 + onset * 8).toFixed(1)}px ${accentColor})`;
+          el.style.transform = `translateY(${liftStr}px)`;
+          el.style.filter = `drop-shadow(0 0 ${glowStr}px ${accentColor})`;
         }
       }
     };

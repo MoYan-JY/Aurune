@@ -116,7 +116,8 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
         camera.setTarget(
           {
             pos: [activeNode.worldX + centerOffsetX + driftX * (isPortrait ? 0.35 : 1), activeNode.worldY + driftY, 0],
-            zoom: Math.max(0.24, baseZoom * (1.02 + audio.beatImpulse * 0.068 + audio.vocal * 0.025)),
+            // Keep lyric camera zoom rock-steady (beat energy expresses on wireframe stars & glow without shaking text!)
+            zoom: Math.max(0.24, baseZoom * (1.02 + audio.chorusEnergy * 0.02)),
             rollRad: isPortrait ? targetRoll * 0.45 : targetRoll,
             mode: 'bouncy',
           },
@@ -202,7 +203,7 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
           if (node.isPullQuote) {
             // Subtle large background magazine pull-quote echoing current line without obscuring hero text
             const isMatchingPull = node.lineIndex === activeIdx;
-            const pulseScale = isMatchingPull ? 1 + audio.beatImpulse * 0.035 : 1;
+            const pulseScale = isMatchingPull ? 1 + audio.chorusEnergy * 0.025 : 1;
             ctx.translate(node.worldX, node.worldY);
             ctx.scale(pulseScale, pulseScale);
             ctx.fillStyle = isMatchingPull
@@ -248,7 +249,7 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
                 // Fast elastic impact: shoots up to 1.24x and hops upward -10px, then settles crisply to 1.0
                 const springWave = Math.exp(-age * 4.2) * Math.sin(age * 11.5);
                 const impactKick = Math.exp(-age * 6.5);
-                popScale = 1.0 + impactKick * 0.24 + springWave * 0.08 + (isCaret ? audio.beatImpulse * 0.08 : 0);
+                popScale = 1.0 + impactKick * 0.24 + springWave * 0.08 + (isCaret ? 0.04 : 0);
                 popOffsetY = -impactKick * sz * 0.22 + springWave * sz * 0.05;
                 popTiltRad = ((c % 2 === 0 ? 1 : -1) * impactKick * 0.095) * motionActive;
               } else {

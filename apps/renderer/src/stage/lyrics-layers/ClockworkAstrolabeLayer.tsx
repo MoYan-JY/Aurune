@@ -2,7 +2,8 @@
 
 import React, { useEffect, useRef } from 'react';
 import { computeEscapementStepCurve } from '@meloharbor/shared';
-import { computeBeatPulse, resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
+import { resizeCanvasToParent } from '../backgrounds/bgLayerTypes';
+import { shouldSkipThrottledFrame } from '../stagePerfGovernor';
 import { hexToRgba } from '../modes/stageModeUtils';
 import { getInkColors, sampleLayerLyrics, type LyricLayerProps } from './lyricLayerTypes';
 import { usePlayerStore } from '../../stores/usePlayerStore';
@@ -102,7 +103,6 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
     let simSec = 0;
     let phaseSec = 0;
     let lastClockSec: number | null = null;
-    let smoothBeat = 0;
     let smoothLineIdx = 0;
     let lineIdxInitialized = false;
     let lastTrackKey = '';
@@ -149,9 +149,6 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
         lastClockSec = null;
       }
 
-      const rawBeat = computeBeatPulse(t, p.bpm);
-      smoothBeat =
-        forcedSec !== undefined ? rawBeat : smoothBeat + (rawBeat - smoothBeat) * (1 - Math.exp(-dt * 8.5));
       const ink = getInkColors(p.lightSurface, p.palette, p.themeAccent);
 
       // Left-edge mechanical horology center (compact on portrait phones so right-side lyrics never clip!)
@@ -301,7 +298,7 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
           const alpha = (0.12 + focus * 0.88) * edgeFade;
           if (alpha < 0.015) continue;
 
-          const scale = (0.58 + focus * 0.42) * (1 + focus * (smoothBeat * 0.014 + p.chorusEnergy * 0.03));
+          const scale = (0.58 + focus * 0.42) * (1 + focus * (p.chorusEnergy * 0.03));
           const scaledMaxW = maxTextW / Math.max(0.4, scale);
 
           ctx.save();
@@ -383,8 +380,8 @@ export const ClockworkAstrolabeLayer: React.FC<LyricLayerProps> = (props) => {
           lastPausedSig = sig;
         } else if (playing) {
           lastPausedSig = '';
-          const minMs = p.qualityTier === 'eco' ? 33 : 20; // Silky 50/30fps -> <10% GPU
-          if (lastPaintedMs > 0 && nowMs - lastPaintedMs < minMs) return;
+          const minMs = p.qualityTier === 'eco' ? 33.3 : 20; // VSync-safe 50/30fps -> <10% GPU
+          if (shouldSkipThrottledFrame(nowMs, lastPaintedMs, minMs)) return;
         }
         lastPaintedMs = nowMs;
         renderFrame();

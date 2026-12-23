@@ -112,49 +112,66 @@ export const StemMixerPopover: React.FC = () => {
         background: 'rgba(10, 9, 8, 0.84)',
         display: 'flex',
         flexDirection: 'column',
+        gap: 12,
+        boxSizing: 'border-box',
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: 1, minHeight: 0, overflowY: 'auto' }}>
-        <MicroGuideCard guideKey="stem_mixer" compact />
-        {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            {stem.preset === 'ktv' && stem.enabled ? (
-              <MicOff size={16} color="var(--mh-accent)" />
-            ) : (
-              <Mic size={16} color="var(--mh-accent)" />
-            )}
-            <div>
-              <div style={{ fontSize: 15, fontWeight: 600, color: '#fffdf8' }}>
-                四轨分轨与练唱扒谱工坊
-              </div>
-              <div style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
-                {hasDemucsModel && stem.useOnnxDemucs
-                  ? 'Demucs ONNX 25s 滑窗分轨'
-                  : 'AuruneVocalNet v2 神经网络人声分离（RTX 4070 训练 · 实时消人声/提纯）'}
-              </div>
+      {/* Pinned Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+          {stem.preset === 'ktv' && stem.enabled ? (
+            <MicOff size={16} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+          ) : (
+            <Mic size={16} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+          )}
+          <div style={{ minWidth: 0 }}>
+            <div style={{ fontSize: 15, fontWeight: 600, color: '#fffdf8' }}>
+              四轨分轨与练唱扒谱工坊
+            </div>
+            <div style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>
+              {hasDemucsModel && stem.useOnnxDemucs
+                ? 'Demucs ONNX 25s 滑窗分轨'
+                : 'AuruneVocalNet v2 神经网络人声分离（实时消人声/提纯）'}
             </div>
           </div>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              data-testid="stem-enable-toggle"
-              className={`mh-btn ${stem.enabled ? 'mh-btn-gold' : 'mh-btn-ghost'}`}
-              style={{ fontSize: 11, padding: '4px 10px' }}
-              onClick={() => setStemPatch({ enabled: !stem.enabled })}
-            >
-              {stem.enabled ? '已开启' : '启用分轨'}
-            </button>
-            <button
-              data-testid="stem-close-btn"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 4 }}
-              onClick={() => setOpen(false)}
-            >
-              <X size={15} />
-            </button>
-          </div>
         </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+          <button
+            data-testid="stem-enable-toggle"
+            className={`mh-btn ${stem.enabled ? 'mh-btn-gold' : 'mh-btn-ghost'}`}
+            style={{ fontSize: 11, padding: '4px 10px' }}
+            onClick={() => setStemPatch({ enabled: !stem.enabled })}
+          >
+            {stem.enabled ? '已开启' : '启用分轨'}
+          </button>
+          <button
+            data-testid="stem-close-btn"
+            className="mh-btn mh-btn-ghost"
+            style={{ padding: 4 }}
+            onClick={() => setOpen(false)}
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        data-testid="stem-mixer-scroll-body"
+        style={{
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          flex: '1 1 auto',
+          minHeight: 0,
+          overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          WebkitOverflowScrolling: 'touch',
+          touchAction: 'pan-y',
+          paddingRight: 2,
+        }}
+      >
+        <MicroGuideCard guideKey="stem_mixer" compact />
 
         {/* 4 Presets */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>

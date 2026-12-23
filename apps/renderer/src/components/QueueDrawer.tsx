@@ -310,8 +310,8 @@ export const QueueDrawer: React.FC = () => {
         padding: 18,
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', height: '100%', minHeight: 0 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, flexShrink: 0 }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'nowrap' }}>
               <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff', whiteSpace: 'nowrap', flexShrink: 0 }}>
@@ -426,14 +426,18 @@ export const QueueDrawer: React.FC = () => {
 
         <div
           ref={setQueueListEl}
+          data-testid="queue-drawer-scroll-body"
           onScroll={(e) => {
             if (!open || !queueScrollRestoredRef.current || queueItems.length === 0) return;
             persistedQueueDrawerScrollTop = e.currentTarget.scrollTop;
           }}
           style={{
-            flex: 1,
+            flex: '1 1 auto',
             minHeight: 0,
             overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
             display: 'flex',
             flexDirection: 'column',
             gap: 4,

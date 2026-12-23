@@ -124,56 +124,82 @@ export const SongNotesModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
       onClick={close}
     >
       <MeloGlass
         dense
+        interactive={false}
         className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
-        style={{ width: 'min(740px, 94vw)', maxHeight: '86vh', padding: 22 }}
+        style={{
+          width: 'min(740px, 100%)',
+          maxHeight: 'min(88dvh, 100%)',
+          padding: 'clamp(14px, 2.8vw, 22px)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          boxSizing: 'border-box',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, maxHeight: 'calc(86vh - 44px)' }}>
-          {/* Header */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <BookOpen size={18} color="var(--mh-accent)" />
-              <div>
-                <div style={{ fontSize: 17, fontWeight: 600, color: '#fffdf8' }}>私密歌曲笔记 · 听歌日记</div>
-                <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
-                  {targetTrack ? `当前关联：《${targetTrack.title}》 — ${targetTrack.artist}` : '浏览全部歌曲批注'}
-                </div>
+        {/* Pinned Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <BookOpen size={18} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 17, fontWeight: 600, color: '#fffdf8' }}>私密歌曲笔记 · 听歌日记</div>
+              <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                {targetTrack ? `当前关联：《${targetTrack.title}》 — ${targetTrack.artist}` : '浏览全部歌曲批注'}
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <button
-                className={`mh-btn ${scope === 'track' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                style={{ fontSize: 11, padding: '4px 10px' }}
-                onClick={() => setScope('track')}
-              >
-                当前歌曲
-              </button>
-              <button
-                className={`mh-btn ${scope === 'all' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                style={{ fontSize: 11, padding: '4px 10px' }}
-                onClick={() => setScope('all')}
-              >
-                全部日记
-              </button>
-              <button
-                data-testid="notes-export-md-btn"
-                className="mh-btn mh-btn-gold"
-                style={{ fontSize: 11, padding: '5px 11px' }}
-                onClick={() => void handleExportMd()}
-              >
-                <Download size={12} /> 导出 Markdown
-              </button>
-              <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={close}>
-                <X size={16} />
-              </button>
-            </div>
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            <button
+              className={`mh-btn ${scope === 'track' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ fontSize: 11, padding: '4px 10px' }}
+              onClick={() => setScope('track')}
+            >
+              当前歌曲
+            </button>
+            <button
+              className={`mh-btn ${scope === 'all' ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+              style={{ fontSize: 11, padding: '4px 10px' }}
+              onClick={() => setScope('all')}
+            >
+              全部日记
+            </button>
+            <button
+              data-testid="notes-export-md-btn"
+              className="mh-btn mh-btn-gold"
+              style={{ fontSize: 11, padding: '5px 11px' }}
+              onClick={() => void handleExportMd()}
+            >
+              <Download size={12} /> 导出 Markdown
+            </button>
+            <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={close}>
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        {/* Scrollable Composer + Notes Body (prevents 390px landscape from squashing notes list to 0px) */}
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            paddingRight: 4,
+          }}
+        >
 
           {/* Composer */}
           {targetTrack && (
@@ -260,7 +286,7 @@ export const SongNotesModal: React.FC = () => {
           )}
 
           {/* Notes List */}
-          <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, paddingRight: 4 }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {notes.length === 0 ? (
               <div style={{ padding: 34, textAlign: 'center', color: 'var(--mh-text-muted)', fontSize: 13 }}>
                 <Sparkles size={20} color="var(--mh-accent)" style={{ marginBottom: 8, opacity: 0.7 }} />

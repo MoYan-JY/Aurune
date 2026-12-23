@@ -568,7 +568,7 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
             const shift = shifts[c % shifts.length] * 0.6;
             const cx = startX + c * step + shift;
             const lift = isActiveChar ? -4 * (0.4 + 0.6 * Math.sin(charProg * Math.PI)) : 0;
-            const scale = isActiveChar ? 1.08 + audio.beatImpulse * 0.04 : 1;
+            const scale = isActiveChar ? 1.09 : 1;
 
             ctx.save();
             ctx.translate(cx, y + lift);

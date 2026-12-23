@@ -192,34 +192,62 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
       onClick={onCancel}
     >
       <MeloGlass
         dense
-        style={{ width: 340, maxWidth: '100%', padding: 20 }}
+        interactive={false}
+        style={{
+          width: 340,
+          maxWidth: '100%',
+          maxHeight: 'min(90dvh, 100%)',
+          padding: 'clamp(14px, 3vw, 20px)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          boxSizing: 'border-box',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 14, alignItems: 'center' }}>
-          <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <div style={{ fontSize: 15, fontWeight: 600, color: '#fffdf8' }}>裁剪个人头像 (1:1)</div>
-            <button className="mh-btn mh-btn-ghost" style={{ padding: 4 }} onClick={onCancel}>
-              <X size={16} />
-            </button>
-          </div>
+        <div style={{ width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+          <div style={{ fontSize: 15, fontWeight: 600, color: '#fffdf8' }}>裁剪个人头像 (1:1)</div>
+          <button className="mh-btn mh-btn-ghost" style={{ padding: 4 }} onClick={onCancel}>
+            <X size={16} />
+          </button>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            alignItems: 'center',
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+          }}
+        >
 
           <canvas
             ref={canvasRef}
             width={PREVIEW_SIZE}
             height={PREVIEW_SIZE}
             style={{
-              width: PREVIEW_SIZE,
-              height: PREVIEW_SIZE,
+              width: 'min(240px, 44dvh, 100%)',
+              height: 'min(240px, 44dvh, 100%)',
+              aspectRatio: '1 / 1',
               borderRadius: 16,
               border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
               cursor: 'grab',
               touchAction: 'none',
+              flexShrink: 0,
             }}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
@@ -277,21 +305,21 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
           <div style={{ fontSize: 11, color: 'var(--mh-mist)', textAlign: 'center' }}>
             1.0x 满幅 0 裁切 · 拖动调整构图 · 滚轮或滑块缩放 · 输出 256×256
           </div>
+        </div>
 
-          <div style={{ width: '100%', display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-            <button className="mh-btn" style={{ fontSize: 12 }} onClick={onCancel}>
-              取消
-            </button>
-            <button
-              data-testid="avatar-crop-confirm-btn"
-              className="mh-btn mh-btn-gold"
-              style={{ fontSize: 12, padding: '6px 14px' }}
-              disabled={!loaded || saving}
-              onClick={() => void handleConfirm()}
-            >
-              <Check size={13} /> {saving ? '保存中…' : '确认裁剪并保存'}
-            </button>
-          </div>
+        <div style={{ width: '100%', display: 'flex', justifyContent: 'flex-end', gap: 8, flexShrink: 0 }}>
+          <button className="mh-btn" style={{ fontSize: 12 }} onClick={onCancel}>
+            取消
+          </button>
+          <button
+            data-testid="avatar-crop-confirm-btn"
+            className="mh-btn mh-btn-gold"
+            style={{ fontSize: 12, padding: '6px 14px' }}
+            disabled={!loaded || saving}
+            onClick={() => void handleConfirm()}
+          >
+            <Check size={13} /> {saving ? '保存中…' : '确认裁剪并保存'}
+          </button>
         </div>
       </MeloGlass>
     </div>,

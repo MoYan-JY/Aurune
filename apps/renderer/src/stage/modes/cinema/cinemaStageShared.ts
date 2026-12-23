@@ -14,7 +14,12 @@ import { AudioEnvelopeFilter, type StageAudioFrame } from '../../core/audioEnvel
 import { computeLineTimingRev, evaluateCanonicalLine, findClauseCharOffset, splitGraphemes } from '../../core/lyricTokenEngine';
 import { hexToRgba, parseHexRgb, resolveLyricTimeline, type StageModeRendererProps } from '../stageModeUtils';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
-import { resolveSmartDpr, resolveTargetFrameIntervalMs, type StageLayerRole } from '../../stagePerfGovernor';
+import {
+  resolveSmartDpr,
+  resolveTargetFrameIntervalMs,
+  shouldSkipThrottledFrame,
+  type StageLayerRole,
+} from '../../stagePerfGovernor';
 
 export interface CinemaPalette {
   accentHex: string;
@@ -123,7 +128,7 @@ export function shouldSkipCinemaFrame(
     return false;
   }
   pausedFrameSignatureMap.delete(lastPaintedRef);
-  if (minInterval > 0 && lastPaintedRef.current > 0 && nowMs - lastPaintedRef.current < minInterval) {
+  if (shouldSkipThrottledFrame(nowMs, lastPaintedRef.current, minInterval)) {
     return true;
   }
   lastPaintedRef.current = nowMs;
@@ -330,6 +335,52 @@ export function getCachedStageCover(url: string): HTMLImageElement | null {
   return coverCache.get(url) ?? null;
 }
 
+const liquidSilkPhaseMap = new WeakMap<
+  CanvasRenderingContext2D,
+  { lastTimeSec: number; phase: number; smoothBass: number; smoothMid: number }
+>();
+
+/**
+ * Computes monotonically integrated silk wave phase so audio bass fluctuations NEVER cause
+ * timeSec * audio.bass backward phase jumps (a major source of backdrop shaking at high timestamps!).
+ */
+export function advanceLiquidSilkPhase(
+  ctx: CanvasRenderingContext2D,
+  timeSec: number,
+  bass: number,
+  mid: number
+): { phase: number; smoothBass: number; smoothMid: number } {
+  const safeTime = Number.isFinite(timeSec) ? Math.max(0, timeSec) : 0;
+  const safeBass = Number.isFinite(bass) ? Math.max(0, Math.min(1, bass)) : 0;
+  const safeMid = Number.isFinite(mid) ? Math.max(0, Math.min(1, mid)) : 0;
+  const prev = liquidSilkPhaseMap.get(ctx);
+  if (!prev) {
+    const init = {
+      lastTimeSec: safeTime,
+      phase: safeTime * 0.28,
+      smoothBass: safeBass,
+      smoothMid: safeMid,
+    };
+    liquidSilkPhaseMap.set(ctx, init);
+    return { phase: init.phase, smoothBass: init.smoothBass, smoothMid: init.smoothMid };
+  }
+  const dt = safeTime - prev.lastTimeSec;
+  if (dt < -0.05 || dt > 1.0) {
+    // Seek or track switch: cleanly re-anchor without sudden jump
+    prev.lastTimeSec = safeTime;
+    prev.phase = safeTime * 0.28;
+    prev.smoothBass = safeBass;
+    prev.smoothMid = safeMid;
+  } else if (dt > 0) {
+    const smoothAlpha = 1 - Math.exp(-dt / 0.18);
+    prev.smoothBass += (safeBass - prev.smoothBass) * smoothAlpha;
+    prev.smoothMid += (safeMid - prev.smoothMid) * smoothAlpha;
+    prev.phase += dt * (0.26 + prev.smoothBass * 0.14);
+    prev.lastTimeSec = safeTime;
+  }
+  return { phase: prev.phase, smoothBass: prev.smoothBass, smoothMid: prev.smoothMid };
+}
+
 /**
  * Pseudo-3D Liquid Silk Backdrop (shared by Sonnet / Liquid Silk / Poster Atlas / Poetic Oblique / Ring / Tunnel).
  * Produces deep obsidian shadows, warm amber/accent marbled folds, and a razor-smooth specular S-ridge.
@@ -353,7 +404,7 @@ export function drawLiquidSilkBackdrop(
 
   const intensity = options.intensity ?? 1;
   const darkness = options.darkness ?? 1;
-  const t = timeSec * (0.26 + audio.bass * 0.14);
+  const { phase: t, smoothMid } = advanceLiquidSilkPhase(ctx, timeSec, audio.bass, audio.mid);
 
   // Base obsidian canvas
   ctx.fillStyle = pal.bgDeep;
@@ -365,7 +416,7 @@ export function drawLiquidSilkBackdrop(
     const phase = t * (0.7 + i * 0.25) + i * 2.15;
     const cx = w * (0.5 + Math.sin(phase) * 0.34);
     const cy = h * (0.5 + Math.cos(phase * 0.82 + i) * 0.28);
-    const rad = Math.max(w, h) * (0.48 + 0.14 * Math.sin(t + i) + audio.mid * 0.08 * intensity);
+    const rad = Math.max(w, h) * (0.48 + 0.14 * Math.sin(t + i) + smoothMid * 0.06 * intensity);
     const grad = ctx.createRadialGradient(cx, cy, rad * 0.04, cx, cy, rad);
     if (i === 0) {
       grad.addColorStop(0, hexToRgba(pal.accentHex, 0.42 * darkness));

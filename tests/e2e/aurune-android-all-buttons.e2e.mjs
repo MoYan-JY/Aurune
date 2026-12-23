@@ -8,6 +8,8 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 
 const ANDROID_WWW_DIR = path.resolve('apps/android/www');
+const SCREENSHOT_DIR = path.resolve('tests/e2e/screenshots-android');
+fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
 const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -230,21 +232,29 @@ function createFullAndroidMockScript() {
             await new Promise((r) => setTimeout(r, 260));
             return {
               status: 'available',
-              currentVersion: '1.2.0-beta.0',
-              currentVersionCode: 10200,
-              availableVersion: '1.2.1-beta.0',
-              availableVersionCode: 10201,
-              displayVersion: 'Beta v1.2.1',
-              highlights: ['增量热更验证：仅更新变动文件'],
+              currentVersion: '2.3.8-beta.0',
+              currentVersionCode: 20308,
+              availableVersion: '2.4.0-beta.0',
+              availableVersionCode: 20400,
+              displayVersion: 'Beta v2.4.0',
+              pubDate: '2026-12-22T08:00:00Z',
+              highlights: [
+                'AAE-4 温润发烧 8 套旗舰音色（Blackwell 96GB · 360 Epoch 重训）全面实装：齿音全员压制 -0.53~-2.65 dB、互调失真低于 -54 dB、真峰值 -1.27 dBTP、低频相位 1.000',
+                'DDC-v4 6 款输出设备防刺耳声学校正（Blackwell 96GB · 120 Epoch · 6686 款 AutoEq）：512-Tap 最小相位 FIR 与 10 段 RBJ 线性化',
+                '全新 Rust SIMD128 WASM 声学引擎（aurune-dsp）下沉实时音频管线，移动/桌面/Web 听感 100% 统一且功耗更低',
+                '保留并精修暖曜石全界面高定质感、紧凑悬浮 Mini 播控条与 120Hz 丝滑双阶段动效（横竖屏零溢出）',
+                '全面安全与开源合规加固，支持 v2.3.8/v2.3.9 增量 WebPatch 热更新及 API 26/28/35 双签名无缝覆盖安装',
+                '安卓端全弹窗/抽屉/浮层横竖屏滚动引擎重构：锁定头部与底部操作栏，彻底修复长更新说明无法下滑与按钮裁切问题',
+              ],
               flavor: 'direct',
               updateMode: 'delta_patch',
-              patchFileName: 'Aurune-Android-Beta-v1.2.1-web-patch.zip',
-              patchSize: 420000,
+              patchFileName: 'Aurune-Android-Beta-v2.4.0-web-patch.zip',
+              patchSize: 6680000,
               patchSha256: 'a'.repeat(64),
-              patchUrls: ['http://127.0.0.1:18899/Aurune-Android-Beta-v1.2.1-web-patch.zip'],
-              patchFileCount: 8,
-              apkFileName: 'Aurune-Android-Beta-v1.2.1-direct-arm64-v8a.apk',
-              apkUrl: 'http://127.0.0.1:18899/Aurune-Android-Beta-v1.2.1-direct-arm64-v8a.apk',
+              patchUrls: ['http://127.0.0.1:18899/Aurune-Android-Beta-v2.4.0-web-patch.zip'],
+              patchFileCount: 71,
+              apkFileName: 'Aurune-Android-Beta-v2.4.0-direct-arm64-v8a.apk',
+              apkUrl: 'http://127.0.0.1:18899/Aurune-Android-Beta-v2.4.0-direct-arm64-v8a.apk',
               apkSha256: 'b'.repeat(64),
               apkSize: 12000000,
             };
@@ -287,6 +297,78 @@ async function clickVisible(page, selector, label) {
   await loc.click();
   await page.waitForTimeout(180);
   pass(label);
+}
+
+async function assertInViewport(page, selector, viewportW, viewportH, label) {
+  const box = await page.locator(selector).first().boundingBox();
+  assert.ok(box && box.width > 0 && box.height > 0, `${label}: element "${selector}" missing valid boundingBox`);
+  assert.ok(
+    box.x >= -2 && box.y >= -2 && box.x + box.width <= viewportW + 2 && box.y + box.height <= viewportH + 2,
+    `${label}: "${selector}" clipped outside ${viewportW}x${viewportH} viewport -> ${JSON.stringify(box)}`
+  );
+  return box;
+}
+
+async function assertScrollBodyWorks(page, selector, label, { requireOverflow = false, verifyWheel = false } = {}) {
+  const metrics = await page.evaluate((sel) => {
+    const el = document.querySelector(sel);
+    if (!el) return { found: false };
+    const cs = window.getComputedStyle(el);
+    const before = el.scrollTop;
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight);
+    el.scrollTop = el.scrollHeight;
+    const afterDown = el.scrollTop;
+    el.scrollTop = 0;
+    const rect = el.getBoundingClientRect();
+    return {
+      found: true,
+      overflowY: cs.overflowY,
+      scrollHeight: Math.round(el.scrollHeight),
+      clientHeight: Math.round(el.clientHeight),
+      maxScroll: Math.round(maxScroll),
+      before: Math.round(before),
+      afterDown: Math.round(afterDown),
+      cx: rect.left + rect.width / 2,
+      cy: rect.top + rect.height / 2,
+    };
+  }, selector);
+  assert.ok(metrics.found, `${label}: scroll container "${selector}" not found`);
+  assert.ok(
+    metrics.overflowY === 'auto' || metrics.overflowY === 'scroll',
+    `${label}: "${selector}" must have overflow-y auto/scroll, got ${metrics.overflowY}`
+  );
+  if (requireOverflow) {
+    assert.ok(
+      metrics.maxScroll >= 16,
+      `${label}: expected "${selector}" to overflow and scroll (maxScroll>=16), got ${JSON.stringify(metrics)}`
+    );
+  }
+  if (metrics.maxScroll >= 4) {
+    assert.ok(
+      metrics.afterDown >= Math.min(metrics.maxScroll - 2, 4),
+      `${label}: "${selector}" failed to scroll down! metrics=${JSON.stringify(metrics)}`
+    );
+  }
+  let wheelScrolled = 0;
+  if (verifyWheel && metrics.maxScroll >= 16) {
+    await page.mouse.move(metrics.cx, metrics.cy);
+    await page.mouse.wheel(0, 220);
+    await page.waitForTimeout(140);
+    wheelScrolled = await page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      const top = Math.round(el?.scrollTop ?? 0);
+      if (el) el.scrollTop = 0;
+      return top;
+    }, selector);
+    assert.ok(
+      wheelScrolled >= 12,
+      `${label}: real browser wheel input was blocked on "${selector}"! wheelScrolled=${wheelScrolled}px, metrics=${JSON.stringify(metrics)}`
+    );
+  }
+  pass(
+    `${label} (clientH=${metrics.clientHeight}px, scrollH=${metrics.scrollHeight}px, scrolled=${metrics.afterDown}px${verifyWheel && metrics.maxScroll >= 16 ? `, realWheel=${wheelScrolled}px` : ''})`
+  );
+  return metrics;
 }
 
 async function run() {
@@ -429,6 +511,7 @@ async function run() {
     await clickVisible(page, '[data-testid="btn-toggle-immersive-audio"]', 'PlayerBar: Open ImmersiveAudioPopover');
     await page.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'visible' });
     await page.waitForSelector('[data-testid="master-fx-section"]', { state: 'visible' });
+    await assertScrollBodyWorks(page, '[data-testid="immersive-audio-scroll-body"]', 'Portrait ImmersiveAudioPopover: Scroll body functional');
     for (const [presetId, expectedLabel] of [
       ['aurune_viper_pro', 'Aurune 棱镜母带'],
       ['aurune_dome_atmos', 'Aurune 穹顶声景'],
@@ -465,6 +548,12 @@ async function run() {
     await page.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'visible' });
     await clickVisible(page, '[data-testid="master-fx-toggle-finetune"]', 'SoundCraft: Expand fine-tune sliders');
     await page.waitForSelector('[data-testid="master-fx-finetune-sliders"]', { state: 'visible' });
+    await assertScrollBodyWorks(
+      page,
+      '[data-testid="immersive-audio-scroll-body"]',
+      'Portrait ImmersiveAudioPopover (expanded): Scrolls cleanly to bottom controls',
+      { requireOverflow: true }
+    );
     await page.locator('[data-testid="master-fx-slider-bassBoost"]').evaluate((el) => {
       const input = el;
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
@@ -640,7 +729,24 @@ async function run() {
     pass('Settings/System: Check Update button shows rotating loading spinner immediately on click');
     await page.waitForSelector('[data-testid="update-modal"]', { state: 'visible', timeout: 6000 });
     await page.waitForSelector('[data-testid="update-delta-badge"]', { state: 'visible' });
-    pass('UpdaterModal: Displays Ed25519 incremental delta_patch badge');
+    await page.waitForTimeout(260);
+    // Regression: duplicate changelogMarkdown must NOT render when identical to highlights
+    assert.equal(
+      await page.locator('[data-testid="update-changelog-markdown"]').count(),
+      0,
+      'UpdateModal must deduplicate identical changelogMarkdown bullets on Android'
+    );
+    // Regression: pinned footer & primary CTA must sit 100% inside 390x844 portrait viewport BEFORE scrolling!
+    await assertInViewport(page, '[data-testid="update-modal-close-btn"]', 390, 844, 'Portrait UpdateModal close btn');
+    await assertInViewport(page, '[data-testid="update-modal-footer"]', 390, 844, 'Portrait UpdateModal pinned footer');
+    await assertInViewport(page, '[data-testid="update-modal-download-btn"]', 390, 844, 'Portrait UpdateModal primary download CTA');
+    await assertScrollBodyWorks(
+      page,
+      '[data-testid="update-modal-scroll-body"]',
+      'Portrait UpdateModal: Release notes body scrolls cleanly with pinned footer'
+    );
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '05-portrait-update-modal.png') });
+    pass('UpdaterModal: Displays Ed25519 incremental delta_patch badge & zero-clipping pinned footer');
     await clickVisible(page, '[data-testid="update-modal-download-btn"]', 'UpdaterModal: One-click incremental download & stage');
     await page.waitForSelector('[data-testid="update-modal-install-btn"]', { state: 'visible', timeout: 6000 });
     await clickVisible(page, '[data-testid="update-modal-install-btn"]', 'UpdaterModal: Apply staged incremental web patch');
@@ -897,6 +1003,216 @@ async function run() {
     assert.ok(pillAlign && pillAlign.dy <= 1.5 && pillAlign.topGap >= 2 && pillAlign.bottomGap >= 2, `Portrait Stage 全景歌词 border must stay vertically centered inside toolbar, got ${JSON.stringify(pillAlign)}`);
     pass(`Tablet Portrait: 3D Stage uncluttered & 全景歌词 border aligned (dy=${pillAlign.dy.toFixed(1)}px)`);
     await portTabCtx.close();
+
+    // =========================================================================
+    // PART 4: PHONE LANDSCAPE (844x390) — UPDATE MODAL & ALL POPOVERS SCROLLING
+    // =========================================================================
+    console.log('\n=== PART 4: Phone Landscape (844x390) Modal & Popover Scroll Verification ===');
+    const landPhoneCtx = await browser.newContext({
+      viewport: { width: 844, height: 390 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 2,
+    });
+    const lpPage = await landPhoneCtx.newPage();
+    await lpPage.addInitScript(createFullAndroidMockScript());
+    lpPage.on('console', (m) => {
+      if (m.type() === 'error' && !/Failed to load resource|net::ERR_|wttr\.in|open-meteo/i.test(m.text())) {
+        consoleErrors.push(`[phone-land] ${m.text()}`);
+      }
+    });
+    lpPage.on('pageerror', (e) => pageErrors.push(`[phone-land] ${e.message}`));
+
+    await lpPage.goto(url, { waitUntil: 'networkidle' });
+    await lpPage.waitForSelector('[data-testid="home-page"]', { state: 'visible', timeout: 15000 });
+    await lpPage.waitForTimeout(450);
+    if (await lpPage.locator('[data-testid="android-privacy-accept-btn"]').isVisible()) {
+      // Also verify first-launch privacy consent modal keeps accept button inside 390px landscape viewport!
+      await assertInViewport(lpPage, '[data-testid="android-privacy-accept-btn"]', 844, 390, 'Landscape PrivacyConsent accept btn');
+      await lpPage.locator('[data-testid="android-privacy-accept-btn"]').click();
+      await lpPage.waitForTimeout(220);
+      pass('Phone Landscape: AndroidPrivacyConsentModal accept CTA fits cleanly inside 390px height');
+    }
+    await lpPage.evaluate(async () => {
+      await window.meloharbor.libraryImportPaths(['__android_mediastore__']);
+    });
+    await lpPage.waitForTimeout(300);
+
+    // 4.1 Open Settings -> System -> Check Update -> verify UpdateModal scrolls & keeps footer 100% inside 390px!
+    await clickVisible(lpPage, '[data-testid="nav-scene-panel"]', 'Phone Landscape: Open ScenePanel');
+    await lpPage.waitForSelector('[data-testid="scene-panel"]', { state: 'visible' });
+    await lpPage.waitForTimeout(250);
+    await clickVisible(lpPage, '[data-testid="panel-tab-system"]', 'Phone Landscape: Settings System tab');
+    await lpPage.waitForSelector('[data-testid="updater-check-btn"]', { state: 'visible' });
+    await lpPage.locator('[data-testid="updater-check-btn"]').scrollIntoViewIfNeeded();
+    await lpPage.locator('[data-testid="updater-check-btn"]').click();
+    await lpPage.waitForSelector('[data-testid="update-modal"]', { state: 'visible', timeout: 6000 });
+    await lpPage.waitForTimeout(280);
+    assert.equal(
+      await lpPage.locator('[data-testid="update-changelog-markdown"]').count(),
+      0,
+      'Landscape UpdateModal must deduplicate identical changelogMarkdown'
+    );
+    await assertInViewport(lpPage, '[data-testid="update-modal-close-btn"]', 844, 390, 'Landscape UpdateModal close btn');
+    await assertInViewport(lpPage, '[data-testid="update-modal-footer"]', 844, 390, 'Landscape UpdateModal pinned footer');
+    await assertInViewport(lpPage, '[data-testid="update-modal-download-btn"]', 844, 390, 'Landscape UpdateModal primary download CTA');
+    await assertScrollBodyWorks(
+      lpPage,
+      '[data-testid="update-modal-scroll-body"]',
+      'Phone Landscape UpdateModal: Long 6-bullet release notes scroll cleanly via real wheel inside 390px',
+      { requireOverflow: true, verifyWheel: true }
+    );
+    await lpPage.screenshot({ path: path.join(SCREENSHOT_DIR, '06-landscape-update-modal.png') });
+    await clickVisible(lpPage, '[data-testid="update-modal-close-btn"]', 'Phone Landscape: Close UpdateModal');
+    await lpPage.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await lpPage.waitForTimeout(250);
+
+    // 4.2 Open ImmersiveAudioPopover & AcousticLabModal in 844x390 landscape
+    await clickVisible(lpPage, '[data-testid="btn-toggle-immersive-audio"]', 'Phone Landscape: Open ImmersiveAudioPopover');
+    await lpPage.waitForSelector('[data-testid="immersive-audio-popover"]', { state: 'visible' });
+    await lpPage.waitForTimeout(220);
+    await assertScrollBodyWorks(
+      lpPage,
+      '[data-testid="immersive-audio-scroll-body"]',
+      'Phone Landscape ImmersiveAudioPopover: Scroll body overflows & scrolls cleanly',
+      { requireOverflow: true }
+    );
+    await clickVisible(lpPage, '[data-testid="master-fx-open-lab-btn"]', 'Phone Landscape: Open AcousticLabModal');
+    await lpPage.waitForSelector('[data-testid="acoustic-lab-modal"]', { state: 'visible' });
+    await lpPage.waitForTimeout(220);
+    await assertInViewport(lpPage, '[data-testid="acoustic-lab-close-btn"]', 844, 390, 'Landscape AcousticLab close btn');
+    await assertScrollBodyWorks(
+      lpPage,
+      '[data-testid="acoustic-lab-scroll-body"]',
+      'Phone Landscape AcousticLabModal: Scroll body overflows & scrolls cleanly',
+      { requireOverflow: true }
+    );
+    await clickVisible(lpPage, '[data-testid="acoustic-lab-close-btn"]', 'Phone Landscape: Close AcousticLabModal');
+
+    // 4.3 Open SoundscapePopover & StemMixerPopover in 844x390 landscape
+    await clickVisible(lpPage, '[data-testid="btn-toggle-soundscape"]', 'Phone Landscape: Open SoundscapePopover');
+    await lpPage.waitForSelector('[data-testid="soundscape-popover"]', { state: 'visible' });
+    await lpPage.waitForTimeout(200);
+    await assertScrollBodyWorks(
+      lpPage,
+      '[data-testid="soundscape-scroll-body"]',
+      'Phone Landscape SoundscapePopover: Scroll body works cleanly',
+      { requireOverflow: true }
+    );
+    await lpPage.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await lpPage.waitForTimeout(220);
+
+    await clickVisible(lpPage, '[data-testid="btn-toggle-stem-mixer"]', 'Phone Landscape: Open StemMixerPopover');
+    await lpPage.waitForSelector('[data-testid="stem-mixer-popover"]', { state: 'visible' });
+    await lpPage.waitForTimeout(200);
+    await assertInViewport(lpPage, '[data-testid="stem-close-btn"]', 844, 390, 'Landscape StemMixer close btn');
+    await assertScrollBodyWorks(
+      lpPage,
+      '[data-testid="stem-mixer-scroll-body"]',
+      'Phone Landscape StemMixerPopover: Scroll body works cleanly'
+    );
+    await clickVisible(lpPage, '[data-testid="stem-close-btn"]', 'Phone Landscape: Close StemMixerPopover');
+
+    // 4.4 Open Library -> BatchEnrichModal in 844x390 landscape -> verify footer button sits inside 390px!
+    await clickVisible(lpPage, '[data-testid="nav-library"]', 'Phone Landscape: Switch to Library');
+    await lpPage.waitForSelector('[data-testid="library-page"]', { state: 'visible' });
+    if (await lpPage.locator('[data-testid="library-batch-enrich-btn"]').isVisible()) {
+      await clickVisible(lpPage, '[data-testid="library-batch-enrich-btn"]', 'Phone Landscape: Open BatchEnrichModal');
+      await lpPage.waitForSelector('[data-testid="batch-enrich-modal"]', { state: 'visible' });
+      await lpPage.waitForTimeout(220);
+      await assertInViewport(lpPage, '[data-testid="batch-enrich-start-btn"]', 844, 390, 'Landscape BatchEnrich start CTA');
+      await clickVisible(lpPage, '[data-testid="batch-enrich-modal"] button[title="关闭窗口"]', 'Phone Landscape: Close BatchEnrichModal');
+    }
+
+    // 4.5 Open AI Copilot Drawer in 844x390 landscape -> submit prompt -> verify proposal body scrolls cleanly!
+    await clickVisible(lpPage, '[data-testid="nav-ai-copilot"]', 'Phone Landscape: Open AI Copilot Drawer');
+    await lpPage.waitForSelector('[data-testid="ai-copilot-drawer"]', { state: 'visible' });
+    await lpPage.fill('[data-testid="ai-prompt-input"]', '推荐深夜舒缓歌单');
+    await clickVisible(lpPage, '[data-testid="ai-submit-btn"]', 'Phone Landscape AI Copilot: Submit prompt');
+    await lpPage.waitForTimeout(350);
+    await assertInViewport(lpPage, '[data-testid="ai-copilot-drawer"]', 844, 390, 'Landscape AiCopilotDrawer');
+    await assertScrollBodyWorks(
+      lpPage,
+      '[data-testid="ai-copilot-scroll-body"]',
+      'Phone Landscape AiCopilotDrawer: Proposal body scrolls cleanly'
+    );
+    await lpPage.evaluate(() => window.__auruneHandleAndroidBack?.());
+    await lpPage.waitForTimeout(220);
+
+    // 4.6 Switch to 3D Stage -> open Stage Preset Picker & Stage Tools Popover in 844x390 landscape!
+    await clickVisible(lpPage, '[data-testid="nav-stage"]', 'Phone Landscape: Switch to 3D Stage');
+    await lpPage.waitForSelector('[data-testid="stage-page"]', { state: 'visible' });
+    await lpPage.waitForTimeout(500);
+    if (await lpPage.locator('[data-testid="stage-preset-picker-btn"]').isVisible()) {
+      await clickVisible(lpPage, '[data-testid="stage-preset-picker-btn"]', 'Phone Landscape Stage: Open StagePresetPopover');
+      await lpPage.waitForSelector('[data-testid="stage-preset-popover"]', { state: 'visible' });
+      await lpPage.waitForTimeout(200);
+      await assertInViewport(lpPage, '[data-testid="stage-preset-popover"]', 844, 390, 'Landscape StagePresetPopover');
+      await assertInViewport(lpPage, '[data-testid="stage-popover-tab-layered"]', 844, 390, 'Landscape StagePresetPopover pinned tab');
+      await assertScrollBodyWorks(
+        lpPage,
+        '[data-testid="stage-preset-scroll-body"]',
+        'Phone Landscape StagePresetPopover: Inner stage grid scrolls via real wheel keeping tabs pinned',
+        { requireOverflow: true, verifyWheel: true }
+      );
+      await lpPage.locator('[data-testid="stage-preset-popover"] button[aria-label="关闭舞台模式菜单"]').click();
+      await lpPage.waitForTimeout(180);
+    }
+    if (await lpPage.locator('[data-testid="stage-tools-menu-btn"]').isVisible()) {
+      await clickVisible(lpPage, '[data-testid="stage-tools-menu-btn"]', 'Phone Landscape Stage: Open StageToolsPopover');
+      await lpPage.waitForSelector('[data-testid="stage-tools-popover"]', { state: 'visible' });
+      await lpPage.waitForTimeout(200);
+      await assertInViewport(lpPage, '[data-testid="stage-tools-popover"]', 844, 390, 'Landscape StageToolsPopover');
+      await lpPage.locator('[data-testid="stage-tools-popover"] button[aria-label="关闭舞台工具菜单"]').click();
+      await lpPage.waitForTimeout(180);
+    }
+
+    await landPhoneCtx.close();
+
+    // =========================================================================
+    // PART 5: EXTREME SHORT LANDSCAPE (667x320) — STRESS TEST FOR SMALL PHONES
+    // =========================================================================
+    console.log('\n=== PART 5: Extreme Short Landscape (667x320) UpdateModal Stress Test ===');
+    const tinyCtx = await browser.newContext({
+      viewport: { width: 667, height: 320 },
+      isMobile: true,
+      hasTouch: true,
+      deviceScaleFactor: 2,
+    });
+    const tinyPage = await tinyCtx.newPage();
+    await tinyPage.addInitScript(createFullAndroidMockScript());
+    tinyPage.on('console', (m) => {
+      if (m.type() === 'error' && !/Failed to load resource|net::ERR_|wttr\.in|open-meteo/i.test(m.text())) {
+        consoleErrors.push(`[tiny-land] ${m.text()}`);
+      }
+    });
+    tinyPage.on('pageerror', (e) => pageErrors.push(`[tiny-land] ${e.message}`));
+
+    await tinyPage.goto(url, { waitUntil: 'networkidle' });
+    await tinyPage.waitForSelector('[data-testid="home-page"]', { state: 'visible', timeout: 15000 });
+    await tinyPage.waitForTimeout(350);
+    if (await tinyPage.locator('[data-testid="android-privacy-accept-btn"]').isVisible()) {
+      await assertInViewport(tinyPage, '[data-testid="android-privacy-accept-btn"]', 667, 320, 'Tiny 320px PrivacyConsent CTA');
+      await tinyPage.locator('[data-testid="android-privacy-accept-btn"]').click();
+      await tinyPage.waitForTimeout(200);
+    }
+    await clickVisible(tinyPage, '[data-testid="nav-scene-panel"]', 'Tiny 320px: Open ScenePanel');
+    await tinyPage.waitForSelector('[data-testid="scene-panel"]', { state: 'visible' });
+    await clickVisible(tinyPage, '[data-testid="panel-tab-system"]', 'Tiny 320px: Settings System tab');
+    await tinyPage.locator('[data-testid="updater-check-btn"]').scrollIntoViewIfNeeded();
+    await tinyPage.locator('[data-testid="updater-check-btn"]').click();
+    await tinyPage.waitForSelector('[data-testid="update-modal"]', { state: 'visible', timeout: 6000 });
+    await tinyPage.waitForTimeout(260);
+    await assertInViewport(tinyPage, '[data-testid="update-modal-close-btn"]', 667, 320, 'Tiny 320px UpdateModal close btn');
+    await assertInViewport(tinyPage, '[data-testid="update-modal-footer"]', 667, 320, 'Tiny 320px UpdateModal pinned footer');
+    await assertInViewport(tinyPage, '[data-testid="update-modal-download-btn"]', 667, 320, 'Tiny 320px UpdateModal download CTA');
+    await assertScrollBodyWorks(
+      tinyPage,
+      '[data-testid="update-modal-scroll-body"]',
+      'Tiny 667x320 UpdateModal: Scrolls cleanly via real wheel with pinned header & footer',
+      { requireOverflow: true, verifyWheel: true }
+    );
+    await tinyCtx.close();
 
     assert.equal(consoleErrors.length, 0, `Console errors:\n${consoleErrors.join('\n')}`);
     assert.equal(pageErrors.length, 0, `Page errors:\n${pageErrors.join('\n')}`);

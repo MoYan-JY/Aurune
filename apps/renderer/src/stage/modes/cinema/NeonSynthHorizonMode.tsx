@@ -270,7 +270,7 @@ export const NeonSynthHorizonMode: React.FC<StageModeRendererProps> = (props) =>
         }
         const fitScale = Math.min(1, (w * 0.86) / Math.max(1, totalW));
 
-        ctx.translate(w * 0.5 + vhsShiftX, horizonY + h * 0.14);
+        ctx.translate(w * 0.5, horizonY + h * 0.14);
         ctx.scale(fitScale, fitScale);
 
         let cursorX = -totalW * 0.5;
@@ -282,7 +282,7 @@ export const NeonSynthHorizonMode: React.FC<StageModeRendererProps> = (props) =>
           const px = Math.round(basePx * (isHero ? 1.38 : 1.0));
           const isLit = st.isActive || st.isSung;
           const zoomIn = isLit ? easeOutExpo(Math.min(1, st.sinceActivationMs / 240)) : 0;
-          const scale = isLit ? 0.68 + zoomIn * 0.32 + (st.isActive ? audio.beatImpulse * 0.08 : 0) : 0.86;
+          const scale = isLit ? 0.68 + zoomIn * 0.32 + (st.isActive ? 0.035 : 0) : 0.86;
           const zLiftY = isLit ? (1 - zoomIn) * -36 * motionScale : -18;
 
           ctx.save();
@@ -291,12 +291,13 @@ export const NeonSynthHorizonMode: React.FC<StageModeRendererProps> = (props) =>
           ctx.font = `italic 900 ${px}px ${lyricState.fontCss}`;
 
           if (isLit) {
-            // Dual magenta/cyan neon offset edge outline
+            // Dual magenta/cyan neon offset edge outline (VHS tracking shimmer stays purely on decorative ghost strokes!)
+            const ghostShift = vhsShiftX * 0.55;
             ctx.lineWidth = 3.2;
             ctx.strokeStyle = 'rgba(255, 42, 152, 0.86)';
-            ctx.strokeText(tok.text, -2.5, 2.5);
+            ctx.strokeText(tok.text, -2.5 - ghostShift, 2.5);
             ctx.strokeStyle = 'rgba(52, 242, 255, 0.88)';
-            ctx.strokeText(tok.text, 2.2, -1.8);
+            ctx.strokeText(tok.text, 2.2 + ghostShift, -1.8);
 
             // Liquid chrome horizon gradient fill (sky blue -> chrome white -> horizon dark -> neon gold/pink)
             const chromeGrad = ctx.createLinearGradient(0, -px * 0.52, 0, px * 0.52);

@@ -462,11 +462,12 @@ void main() {
   vKeep = 1.0;
 
   vec3 pos = position;
-  // Refined dignified singing motion with gentle groove breath & floating ember sparks (100% legible!)
-  float globalFloatY = sin(uTime * 1.15) * 0.016 + uBeat * 0.011;
-  float subtleWaveY = sin(position.x * 0.42 - uTime * 1.35) * (0.005 + uBass * 0.008 + uBeat * 0.009);
-  float subtleWaveZ = cos(position.x * 0.36 - uTime * 1.12) * (0.010 + uBass * 0.016 + uBeat * 0.020);
-  float beatBreath = 1.0 + uBass * 0.011 + uBeat * 0.016 + sin(uTime * 1.35) * 0.003;
+  // Rock-steady legible calligraphy baseline: gentle continuous buoyancy ONLY (zero audio-beat text shake!)
+  // Musical rhythm expresses cleanly through luminous glow, color warmth, and floating edge ember sparks.
+  float globalFloatY = sin(uTime * 1.15) * 0.014;
+  float subtleWaveY = sin(position.x * 0.42 - uTime * 1.35) * 0.004;
+  float subtleWaveZ = cos(position.x * 0.36 - uTime * 1.12) * 0.008;
+  float beatBreath = 1.0 + sin(uTime * 1.35) * 0.003;
   pos.x = pos.x * beatBreath + uXShift;
   pos.y = pos.y * beatBreath + globalFloatY + subtleWaveY;
   pos.z += subtleWaveZ;

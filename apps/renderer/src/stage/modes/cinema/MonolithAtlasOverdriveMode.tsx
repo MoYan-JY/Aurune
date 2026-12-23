@@ -181,7 +181,7 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
       const camSafety = { motion: p.motion, reducedMotion, maxDutchRollDeg: 96, maxCruiseRollDeg: 96 };
       const targetX = activeRoom.worldX + focusBox.centerX * 0.22;
       const targetY = activeRoom.worldY + focusBox.centerY * 0.22;
-      const zoomMul = choreo.cameraMove === 0 ? 1.0 : choreo.cameraMove === 1 ? 0.94 : 0.97 + audio.beatImpulse * 0.04;
+      const zoomMul = choreo.cameraMove === 0 ? 1.0 : choreo.cameraMove === 1 ? 0.94 : 0.98 + audio.chorusEnergy * 0.02;
       const targetZoom = Math.max(0.32, Math.min(1.52, fit.targetZoom * zoomMul));
       // Target roll smoothly aligns screen to current 90° architectural room!
       const subtleTilt = reducedMotion ? 0 : choreo.tiltSign * 0.045;

@@ -129,7 +129,9 @@ export const ModPermissionConfirmModal: React.FC<{
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
         background: 'rgba(6, 6, 8, 0.72)',
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
@@ -140,15 +142,17 @@ export const ModPermissionConfirmModal: React.FC<{
         style={{
           width: '100%',
           maxWidth: 520,
+          maxHeight: 'min(90dvh, 100%)',
           borderRadius: 22,
-          padding: '20px 22px 18px',
+          padding: '18px 20px 16px',
           display: 'flex',
           flexDirection: 'column',
-          gap: 13,
+          gap: 12,
           color: '#fffdf8',
+          boxSizing: 'border-box',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <div
               style={{
@@ -266,8 +270,12 @@ export const ModPermissionConfirmModal: React.FC<{
             display: 'flex',
             flexDirection: 'column',
             gap: 8,
-            maxHeight: '40vh',
+            flex: '1 1 auto',
+            minHeight: 0,
             overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
           }}
         >
           <div style={{ fontSize: 11.5, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -510,7 +518,7 @@ export const ModPermissionConfirmModal: React.FC<{
           )}
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 10, flexWrap: 'wrap', flexShrink: 0 }}>
           <button
             type="button"
             data-testid="mod-permission-cancel-btn"

@@ -139,7 +139,7 @@ export const VortexWallWhippanMode: React.FC<StageModeRendererProps> = (props) =
       }
 
       camRig.setTarget(
-        { pos: [targetYaw * 1000, targetPitchY, 0], zoom: 1 + audio.beatImpulse * 0.04, rollRad: targetRoll, mode: 'bouncy' },
+        { pos: [targetYaw * 1000, targetPitchY, 0], zoom: 1 + audio.chorusEnergy * 0.02, rollRad: targetRoll, mode: 'bouncy' },
         camSafety
       );
 

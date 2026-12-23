@@ -224,7 +224,7 @@ export const StarfieldVoidBg: React.FC<BackgroundLayerProps> = ({
           lastPausedSig = sig;
         } else if (playing) {
           lastPausedSig = '';
-          if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+          if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 30.5) return;
         }
         lastPaintedMs = nowMs;
         renderFrame();

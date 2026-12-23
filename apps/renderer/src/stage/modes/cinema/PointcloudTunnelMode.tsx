@@ -447,7 +447,7 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
           const isActiveChar = Boolean(cs?.isActive);
           const isSung = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
           const vocalLift = isActiveChar ? -8 * Math.sin(clamp01(charProg) * Math.PI * 0.75 + 0.25) : isSung ? -2 : 0;
-          const vocalScale = isActiveChar ? 1.12 + audio.beatImpulse * 0.04 : 1;
+          const vocalScale = isActiveChar ? 1.12 : 1;
 
           const fx = baseCharX + dx;
           const fy = dy + vocalLift;

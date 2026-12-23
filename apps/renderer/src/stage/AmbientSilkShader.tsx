@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import type { QualityTier } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { shouldSkipThrottledFrame } from './stagePerfGovernor';
 
 interface AmbientSilkShaderProps {
   active: boolean;
@@ -41,7 +42,11 @@ void main() {
 
 // Original GPU Silk Fluid Shader driven by 4 cover-extracted palette colors + audio warmth
 const FRAG_SRC = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying vec2 v_uv;
 uniform float u_time;
 uniform float u_energy;
@@ -51,7 +56,10 @@ uniform vec3 u_c2;
 uniform vec3 u_c3;
 
 float hash(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  // FP16-safe hash (avoids sin()*43758.5453 overflow/quantization flicker on Android Adreno/Mali GPUs)
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
 }
 
 float noise(vec2 p) {
@@ -81,7 +89,7 @@ void main() {
   float t = u_time * 0.14;
   vec2 q = vec2(fbm(uv * 2.1 + vec2(t, t * 0.6)), fbm(uv * 2.1 + vec2(4.2 - t * 0.5, 1.3)));
   vec2 r = vec2(fbm(uv * 2.6 + 1.8 * q + vec2(1.7, 9.2) + t * 0.4), fbm(uv * 2.4 + 1.6 * q - t * 0.35));
-  float f = fbm(uv * 1.9 + r + u_energy * 0.28);
+  float f = fbm(uv * 1.9 + r + u_energy * 0.12);
 
   vec3 col = mix(u_c0, u_c1, smoothstep(0.15, 0.62, f));
   col = mix(col, u_c2, smoothstep(0.35, 0.85, length(q)));
@@ -269,9 +277,10 @@ export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
     let lastTs = 0;
     let lastClockMs = performance.now();
     let simTimeSec = 0;
+    let smoothEnergy = 0.12;
     let renderedVersion = -1;
     let pausedPainted = false;
-    const minFrameMs = qualityTier === 'eco' ? 33.3 : 30;
+    const minFrameMs = qualityTier === 'eco' ? 31.0 : 28.0;
 
     const resize = () => {
       // Smooth fluid shader upscales cleanly via GPU bilinear filtering; capping internal buffer slashes GPU load
@@ -293,16 +302,17 @@ export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
       const livePlaying = usePlayerStore.getState().playing;
 
       // Complete pause-freeze: once the paused frame is painted (and palette hasn't changed), 0% GPU!
+      let frameDtSec = 0.016;
       if (!livePlaying) {
         lastClockMs = now;
         if (pausedPainted && !versionChanged) return;
         pausedPainted = true;
       } else {
         pausedPainted = false;
-        if (!versionChanged && now - lastTs < minFrameMs) return;
-        const dtSec = Math.min(0.05, Math.max(0.001, (now - lastClockMs) / 1000));
+        if (!versionChanged && shouldSkipThrottledFrame(now, lastTs, minFrameMs)) return;
+        frameDtSec = Math.min(0.05, Math.max(0.001, (now - lastClockMs) / 1000));
         lastClockMs = now;
-        simTimeSec += dtSec * Math.max(0.15, motion);
+        simTimeSec += frameDtSec * Math.max(0.15, motion);
       }
       lastTs = now;
 
@@ -318,8 +328,10 @@ export const AmbientSilkShader: React.FC<AmbientSilkShaderProps> = ({
       }
 
       const audio = livePlaying ? sampleAudioMetrics() : { energy: 0.12, bass: 0, mid: 0, treble: 0 };
+      const energyAlpha = livePlaying ? 1 - Math.exp(-frameDtSec / 0.24) : 0.2;
+      smoothEnergy += (audio.energy - smoothEnergy) * energyAlpha;
       gl.uniform1f(uTime, simTimeSec);
-      gl.uniform1f(uEnergy, audio.energy);
+      gl.uniform1f(uEnergy, smoothEnergy);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
 

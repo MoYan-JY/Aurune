@@ -208,7 +208,7 @@ export const ScenePanel: React.FC = () => {
           flexDirection: 'column',
         }}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', height: '100%', minHeight: 0 }}>
           <div
             className="mh-scene-header"
             style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 18 }}

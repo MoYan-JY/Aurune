@@ -154,7 +154,7 @@ export const MonetCanvasBg: React.FC<BackgroundLayerProps> = ({
     const loop = (nowMs = performance.now()) => {
       if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
-        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 30.5) return;
         lastPaintedMs = nowMs;
         renderFrame();
       }

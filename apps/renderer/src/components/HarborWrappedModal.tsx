@@ -281,68 +281,94 @@ export const HarborWrappedModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
       onClick={() => setOpen(false)}
     >
       <MeloGlass
         dense
+        interactive={false}
         className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
-        style={{ width: 'min(860px, 95vw)', maxHeight: '88vh', padding: 24 }}
+        style={{
+          width: 'min(860px, 100%)',
+          maxHeight: 'min(90dvh, 100%)',
+          padding: 'clamp(14px, 2.8vw, 24px)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 14,
+          boxSizing: 'border-box',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxHeight: 'calc(88vh - 48px)', overflowY: 'auto', paddingRight: 4 }}>
-          {/* Header & Period Switcher */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              {userAvatarUrl ? (
-                <img
-                  src={userAvatarUrl}
-                  alt={userProfile?.nickname || '头像'}
-                  style={{
-                    width: 36,
-                    height: 36,
-                    borderRadius: '50%',
-                    objectFit: 'cover',
-                    border: '1.5px solid rgba(var(--mh-accent-rgb), 0.65)',
-                  }}
-                />
-              ) : (
-                <Award size={20} color="var(--mh-accent)" />
-              )}
-              <div>
-                <div style={{ fontSize: 18, fontWeight: 600, color: '#fffdf8' }}>
-                  {userProfile?.nickname ? `${userProfile.nickname} 的港湾时光年鉴` : '港湾时光年鉴 · Harbor Wrapped'}
-                </div>
-                <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
-                  纯本地聆听档案实时凝练 · 零账号 Cookie / IP 隐私泄露
-                </div>
+        {/* Pinned Header & Period Switcher */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            {userAvatarUrl ? (
+              <img
+                src={userAvatarUrl}
+                alt={userProfile?.nickname || '头像'}
+                style={{
+                  width: 36,
+                  height: 36,
+                  borderRadius: '50%',
+                  objectFit: 'cover',
+                  border: '1.5px solid rgba(var(--mh-accent-rgb), 0.65)',
+                  flexShrink: 0,
+                }}
+              />
+            ) : (
+              <Award size={20} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+            )}
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 18, fontWeight: 600, color: '#fffdf8' }}>
+                {userProfile?.nickname ? `${userProfile.nickname} 的港湾时光年鉴` : '港湾时光年鉴 · Harbor Wrapped'}
+              </div>
+              <div style={{ fontSize: 11, color: 'var(--mh-mist)' }}>
+                纯本地聆听档案实时凝练 · 零账号 Cookie / IP 隐私泄露
               </div>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              {(
-                [
-                  ['month', '月度'],
-                  ['quarter', '季度'],
-                  ['year', '年度'],
-                  ['all', '全部'],
-                ] as Array<[WrappedPeriod, string]>
-              ).map(([p, label]) => (
-                <button
-                  key={p}
-                  data-testid={`wrapped-period-${p}`}
-                  className={`mh-btn ${period === p ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                  style={{ fontSize: 11.5, padding: '4px 10px' }}
-                  onClick={() => setPeriod(p)}
-                >
-                  {label}
-                </button>
-              ))}
-              <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
-                <X size={16} />
-              </button>
-            </div>
           </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+            {(
+              [
+                ['month', '月度'],
+                ['quarter', '季度'],
+                ['year', '年度'],
+                ['all', '全部'],
+              ] as Array<[WrappedPeriod, string]>
+            ).map(([p, label]) => (
+              <button
+                key={p}
+                data-testid={`wrapped-period-${p}`}
+                className={`mh-btn ${period === p ? 'mh-btn-active' : 'mh-btn-ghost'}`}
+                style={{ fontSize: 11.5, padding: '4px 10px' }}
+                onClick={() => setPeriod(p)}
+              >
+                {label}
+              </button>
+            ))}
+            <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 16,
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            paddingRight: 4,
+          }}
+        >
 
           {loading || !summary ? (
             <div style={{ padding: 48, textAlign: 'center', color: 'var(--mh-mist)' }}>正在汇聚星港聆听记忆…</div>

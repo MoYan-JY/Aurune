@@ -171,7 +171,9 @@ export class RootErrorBoundary extends React.Component<
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
-          padding: 24,
+          padding:
+            'calc(14px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(14px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(14px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(14px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+          boxSizing: 'border-box',
           background:
             'radial-gradient(circle at 50% 34%, rgba(230, 195, 122, 0.14) 0%, #0b0c10 52%, #050507 100%)',
           color: '#f6f1e6',
@@ -181,18 +183,21 @@ export class RootErrorBoundary extends React.Component<
       >
         <div
           style={{
-            width: 'min(620px, 94vw)',
+            width: 'min(620px, 100%)',
+            maxHeight: 'min(90dvh, 100%)',
             borderRadius: 22,
-            padding: '26px 28px',
+            padding: 'clamp(16px, 3vw, 26px)',
             background: 'linear-gradient(155deg, rgba(24, 21, 18, 0.94), rgba(10, 10, 13, 0.96))',
             border: '1px solid rgba(230, 195, 122, 0.38)',
             boxShadow: '0 24px 64px rgba(0, 0, 0, 0.72)',
             display: 'flex',
             flexDirection: 'column',
-            gap: 14,
+            gap: 12,
+            overflow: 'hidden',
+            boxSizing: 'border-box',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
             <span
               style={{
                 width: 10,
@@ -208,7 +213,7 @@ export class RootErrorBoundary extends React.Component<
             </div>
           </div>
 
-          <div style={{ fontSize: 13, lineHeight: 1.6, color: 'rgba(240, 232, 218, 0.78)' }}>
+          <div style={{ fontSize: 13, lineHeight: 1.6, color: 'rgba(240, 232, 218, 0.78)', flexShrink: 0 }}>
             音频内核与播放状态保持完好，诊断记录已写入本地日志。你可以立即恢复界面，或切换到静谧安全舞台继续聆听。
           </div>
 
@@ -222,8 +227,13 @@ export class RootErrorBoundary extends React.Component<
               color: '#f2c89b',
               fontSize: 11.5,
               lineHeight: 1.5,
+              flex: '1 1 auto',
+              minHeight: 56,
               maxHeight: 170,
-              overflow: 'auto',
+              overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              WebkitOverflowScrolling: 'touch',
+              touchAction: 'pan-y',
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
               fontFamily: 'Consolas, Menlo, monospace',
@@ -232,7 +242,7 @@ export class RootErrorBoundary extends React.Component<
             {snippet}
           </pre>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 4 }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, marginTop: 4, flexShrink: 0 }}>
             <button
               type="button"
               data-testid="root-error-recover-btn"

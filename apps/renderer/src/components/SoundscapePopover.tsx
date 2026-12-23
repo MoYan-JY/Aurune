@@ -84,47 +84,58 @@ export const SoundscapePopover: React.FC = () => {
         right: 26,
         bottom: 98,
         width: 416,
-        maxHeight: 'calc(100vh - 156px)',
+        maxWidth: 'calc(100vw - 24px)',
+        maxHeight: 'calc(100dvh - 156px)',
         zIndex: 74,
         padding: 16,
         background: 'rgba(10, 9, 8, 0.82)',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 12,
+        boxSizing: 'border-box',
       }}
     >
+      {/* Pinned Header */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <Volume2 size={16} color="var(--mh-accent)" />
+          <span style={{ fontSize: 15, fontWeight: 600, color: '#ffffff' }}>港湾声景与空间混响</span>
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <button
+            data-testid="soundscape-reset-btn"
+            className="mh-btn mh-btn-ghost"
+            style={{ fontSize: 11, padding: '3px 8px' }}
+            onClick={resetAllSoundscape}
+          >
+            一键归零
+          </button>
+          <button
+            className="mh-btn mh-btn-ghost"
+            style={{ padding: 4 }}
+            onClick={() => setOpen(false)}
+            title="关闭声景浮层"
+          >
+            <X size={15} />
+          </button>
+        </div>
+      </div>
+
       <div
+        data-testid="soundscape-scroll-body"
         style={{
           display: 'flex',
           flexDirection: 'column',
           gap: 12,
-          maxHeight: 'calc(100vh - 190px)',
+          flex: '1 1 auto',
+          minHeight: 0,
           overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          WebkitOverflowScrolling: 'touch',
+          touchAction: 'pan-y',
           paddingRight: 2,
         }}
       >
-        {/* Header */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Volume2 size={16} color="var(--mh-accent)" />
-            <span style={{ fontSize: 15, fontWeight: 600, color: '#ffffff' }}>港湾声景与空间混响</span>
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-            <button
-              data-testid="soundscape-reset-btn"
-              className="mh-btn mh-btn-ghost"
-              style={{ fontSize: 11, padding: '3px 8px' }}
-              onClick={resetAllSoundscape}
-            >
-              一键归零
-            </button>
-            <button
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 4 }}
-              onClick={() => setOpen(false)}
-              title="关闭声景浮层"
-            >
-              <X size={15} />
-            </button>
-          </div>
-        </div>
 
         {/* Weather-Aware Smart Recipe Recommendation */}
         {weatherRec && (

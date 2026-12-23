@@ -210,9 +210,11 @@ input[type='range'].mh-mini-seek:focus-visible::-webkit-slider-thumb {
 .mh-mini-eq i {
   display: block;
   width: 2px;
-  height: 3px;
+  height: 8px;
   border-radius: 1px;
   background: var(--mh-accent);
+  transform-origin: bottom center;
+  will-change: transform;
   animation: mhMiniEq 900ms ease-in-out infinite;
 }
 
@@ -227,10 +229,10 @@ input[type='range'].mh-mini-seek:focus-visible::-webkit-slider-thumb {
 @keyframes mhMiniEq {
   0%,
   100% {
-    height: 3px;
+    transform: scaleY(0.375);
   }
   50% {
-    height: 8px;
+    transform: scaleY(1);
   }
 }
 
@@ -1029,8 +1031,18 @@ input[type='range'].mh-mini-seek:focus-visible::-webkit-slider-thumb {
   :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"],
   :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"],
   :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"] {
-    overflow-y: auto !important;
+    overflow: hidden !important;
     overscroll-behavior: contain;
+  }
+
+  :root[data-aurune-runtime="android"] [data-testid="immersive-audio-popover"] > .melo-glass {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    max-height: 100% !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 22px !important;
   }
 
   :root[data-aurune-runtime="android"] [data-testid="me-panel"] {
@@ -1040,10 +1052,12 @@ input[type='range'].mh-mini-seek:focus-visible::-webkit-slider-thumb {
       inset 0 1px 0 rgba(255, 255, 255, 0.07) !important;
   }
 
-  :root[data-aurune-runtime="android"] [data-testid="me-panel"] > div:last-child,
-  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"] > div:last-child,
-  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"] > div:last-child {
-    flex: 1 1 0% !important;
+  :root[data-aurune-runtime="android"] [data-testid="me-panel"] > .melo-glass-content,
+  :root[data-aurune-runtime="android"] [data-testid="queue-drawer"] > .melo-glass-content,
+  :root[data-aurune-runtime="android"] [data-testid="ai-copilot-drawer"] > .melo-glass-content,
+  :root[data-aurune-runtime="android"] [data-testid="stem-mixer-popover"] > .melo-glass-content,
+  :root[data-aurune-runtime="android"] [data-testid="soundscape-popover"] > .melo-glass-content {
+    flex: 1 1 auto !important;
     min-height: 0 !important;
     height: auto !important;
     display: flex !important;

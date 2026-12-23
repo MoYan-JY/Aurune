@@ -6,7 +6,7 @@ import { usePlayerStore } from '../../../stores/usePlayerStore';
 import { resolveLyricFontCss } from '@meloharbor/shared';
 import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import { AudioEnvelopeFilter } from '../../core';
-import { resolveSmartDpr } from '../../stagePerfGovernor';
+import { resolveSmartDpr, shouldSkipThrottledFrame } from '../../stagePerfGovernor';
 import { applyPortraitSafeThreeCamera, getInkColors, sampleLayerLyrics, type LyricLayerProps } from '../lyricLayerTypes';
 
 const OUTER_RING_COUNT = 96;
@@ -566,7 +566,8 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
       let hasLiveFft = false;
       if (fftBins) {
         let probeSum = 0;
-        for (let k = 1; k < 200; k += 3) probeSum += fftBins[k];
+        const probeEnd = Math.min(fftBins.length, 200);
+        for (let k = 1; k < probeEnd; k += 3) probeSum += fftBins[k];
         if (probeSum > 24) {
           seenLiveAudio = true;
           hasLiveFft = true;
@@ -591,22 +592,41 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
       const liveWave: Float32Array | null = isPlaying ? (env.waveLeft ?? null) : null;
 
       // Instantaneous spectral flux & volume-independent AGC peak follower so BOTH quiet ballads & loud EDM
-      // punch sharply on beat even behind WebAudio's post-volume AnalyserNode (smoothingTimeConstant=0.78)
+      // punch sharply on beat even behind WebAudio's post-volume AnalyserNode (smoothingTimeConstant=0.72..0.78)
+      const binScale = fftBins ? fftBins.length / 1024 : 1;
       if (hasLiveFft && fftBins && dt > 0) {
+        const maxIdx = fftBins.length - 1;
+        const subEnd = Math.max(2, Math.min(maxIdx, Math.round(10 * binScale)));
         let subSum = 0;
-        for (let b = 1; b <= 10; b++) subSum += fftBins[b];
-        const subNow = subSum / (10 * 255);
+        for (let b = 1; b <= subEnd; b++) subSum += fftBins[b];
+        const subNow = subSum / (subEnd * 255);
 
+        const midStart = Math.max(2, Math.min(maxIdx, Math.round(18 * binScale)));
+        const midEnd = Math.max(midStart + 1, Math.min(fftBins.length, Math.round(96 * binScale)));
+        const midStep = Math.max(1, Math.round(2 * binScale));
         let midSum = 0;
-        for (let b = 18; b < 96; b += 2) midSum += fftBins[b];
-        const midNow = midSum / (39 * 255);
+        let midCount = 0;
+        for (let b = midStart; b < midEnd; b += midStep) {
+          midSum += fftBins[b];
+          midCount++;
+        }
+        const midNow = midSum / (Math.max(1, midCount) * 255);
 
+        const highStart = Math.max(midEnd, Math.min(maxIdx, Math.round(96 * binScale)));
+        const highEnd = Math.max(highStart + 1, Math.min(fftBins.length, Math.round(260 * binScale)));
+        const highStep = Math.max(1, Math.round(4 * binScale));
         let highSum = 0;
-        for (let b = 96; b < 260; b += 4) highSum += fftBins[b];
-        const highNow = highSum / (41 * 255);
+        let highCount = 0;
+        for (let b = highStart; b < highEnd; b += highStep) {
+          highSum += fftBins[b];
+          highCount++;
+        }
+        const highNow = highSum / (Math.max(1, highCount) * 255);
 
+        const peakEnd = Math.max(2, Math.min(fftBins.length, Math.round(320 * binScale)));
+        const peakStep = Math.max(1, Math.round(2 * binScale));
         let framePeak = 0;
-        for (let b = 1; b < 320; b += 2) {
+        for (let b = 1; b < peakEnd; b += peakStep) {
           const v = fftBins[b] / 255;
           if (v > framePeak) framePeak = v;
         }
@@ -684,9 +704,10 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
         if (hasLiveFft && fftBins) {
           let maxBin = 0;
           let sumBin = 0;
-          const bEnd = Math.min(fftBins.length, meta.binEnd);
-          const count = Math.max(1, bEnd - meta.binStart);
-          for (let b = meta.binStart; b < bEnd; b++) {
+          const bStart = Math.max(1, Math.min(fftBins.length - 1, Math.floor(meta.binStart * binScale)));
+          const bEnd = Math.max(bStart + 1, Math.min(fftBins.length, Math.ceil(meta.binEnd * binScale)));
+          const count = Math.max(1, bEnd - bStart);
+          for (let b = bStart; b < bEnd; b++) {
             const val = fftBins[b];
             if (val > maxBin) maxBin = val;
             sumBin += val;
@@ -780,7 +801,7 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
         const sym = u <= 0.5 ? u * 2 : (1 - u) * 2;
         const fftRipple =
           hasLiveFft && fftBins
-            ? ((fftBins[Math.min(360, Math.max(2, Math.floor(2 + sym * 160)))] / 255) - 0.18) * 1.15
+            ? ((fftBins[Math.min(fftBins.length - 1, Math.max(1, Math.floor((2 + sym * 160) * binScale)))] / 255) - 0.18) * 1.15
             : 0;
         const wSample = liveWave && liveWave.length > 0 ? liveWave[Math.floor(u * (liveWave.length - 1))] ?? 0 : 0;
         const rIn = 3.58 + fftRipple * 0.42 + wSample * 0.3 + beatPunch * 0.14;
@@ -808,8 +829,9 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
 
       stageGroup.rotation.y = spinAngle;
       if (dt > 0) {
+        // Keep the 3D camera rock-steady (decoupled from beatPunch) so floating lyrics never bob vertically
         camera.position.x = Math.sin(simSec * 0.16 * motionScale) * 0.85;
-        camera.position.y = 3.65 + Math.cos(simSec * 0.2 * motionScale) * 0.24 + beatPunch * 0.16;
+        camera.position.y = 3.65 + Math.cos(simSec * 0.2 * motionScale) * 0.24;
         camera.lookAt(0, 0.85, 0);
       }
 
@@ -942,8 +964,8 @@ export const FerrofluidPulseLayer: React.FC<LyricLayerProps> = (props) => {
           lastPausedSig = sig;
         } else if (playing) {
           lastPausedSig = '';
-          const minMs = p.qualityTier === 'eco' ? 33 : 16;
-          if (lastPaintedMs > 0 && nowMs - lastPaintedMs < minMs) return;
+          const minMs = p.qualityTier === 'eco' ? 33.3 : 16.7;
+          if (shouldSkipThrottledFrame(nowMs, lastPaintedMs, minMs)) return;
         }
         lastPaintedMs = nowMs;
         renderFrame();

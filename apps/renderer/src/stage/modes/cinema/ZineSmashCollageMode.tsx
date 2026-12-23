@@ -134,7 +134,7 @@ export const ZineSmashCollageMode: React.FC<StageModeRendererProps> = (props) =>
       const camSafety = { motion: p.motion, reducedMotion, maxDutchRollDeg: 22 };
       const targetAngle = reducedMotion ? 0 : activeWallNode.angleRad * 0.55;
       const swoopDip = lineAgeSec < 0.34 ? Math.sin(clamp01(lineAgeSec / 0.34) * Math.PI) * (choreo.cameraMove === 0 ? -0.18 : 0.14) : 0;
-      const targetZoom = 1.0 + swoopDip + audio.beatImpulse * 0.04;
+      const targetZoom = 1.0 + swoopDip + audio.chorusEnergy * 0.015;
 
       if (activeIdx !== lastLineIdx) {
         if (lastLineIdx !== -999 && !reducedMotion && !isDeterministic) {

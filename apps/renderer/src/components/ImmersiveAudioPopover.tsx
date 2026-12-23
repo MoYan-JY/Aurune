@@ -226,37 +226,59 @@ export const ImmersiveAudioPopover: React.FC = () => {
         bottom: 'calc(96px + var(--mh-safe-bottom, 0px))',
         width: 454,
         maxWidth: 'calc(100vw - 24px)',
-        overflowY: 'auto',
+        display: 'flex',
+        flexDirection: 'column',
+        overflow: 'hidden',
         zIndex: 96,
       }}
     >
       <MeloGlass
+        interactive={false}
         style={{
+          flex: '1 1 auto',
+          minHeight: 0,
+          maxHeight: '100%',
           borderRadius: 20,
           padding: 16,
           background: 'rgba(13, 12, 11, 0.88)',
           border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
           boxShadow: '0 24px 64px rgba(0, 0, 0, 0.62)',
+          display: 'flex',
+          flexDirection: 'column',
+          boxSizing: 'border-box',
         }}
       >
-        {/* Header */}
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <Headphones size={16} color="var(--mh-accent)" />
-            <span style={{ fontSize: 14, fontWeight: 600, color: '#fffdf8' }}>
+        {/* Pinned Header */}
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+            <Headphones size={16} color="var(--mh-accent)" style={{ flexShrink: 0 }} />
+            <span style={{ fontSize: 14, fontWeight: 600, color: '#fffdf8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               Aurune SoundCraft · 大师音效 & 沉浸声场
             </span>
           </div>
           <button
             type="button"
             className="mh-btn mh-btn-ghost"
-            style={{ padding: 5 }}
+            style={{ padding: 5, flexShrink: 0 }}
             onClick={() => setOpen(false)}
             aria-label="关闭沉浸听音面板"
           >
             <X size={15} />
           </button>
         </div>
+
+        <div
+          data-testid="immersive-audio-scroll-body"
+          style={{
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            paddingRight: 2,
+          }}
+        >
 
         {hifiEnabled && (
           <div
@@ -977,6 +999,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
               Camelot 同调交互微声
             </label>
           </div>
+        </div>
         </div>
       </MeloGlass>
     </div>

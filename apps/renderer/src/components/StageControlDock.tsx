@@ -331,8 +331,11 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               top: 'calc(50% + 22px)',
               width: 344,
               maxWidth: 'calc(100vw - 32px)',
-              maxHeight: 'calc(100vh - 96px)',
+              maxHeight: 'calc(100dvh - 96px)',
               overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              WebkitOverflowScrolling: 'touch',
+              touchAction: 'pan-y',
               padding: 16,
               borderRadius: 22,
               background: isLightDockSurface

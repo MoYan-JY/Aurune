@@ -52,7 +52,8 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
     let cachedLineKey = '';
     let cachedTokens: LyricToken[] = [];
     let cachedLayout: PackedLyricLayout | null = null;
-    let prevBeatImpulse = 0;
+    let beatArmed = true;
+    let lastBeatImpulseSec = -10;
     let lastViewportW = 0;
     let lastViewportH = 0;
 
@@ -207,11 +208,14 @@ export const KineticHudLayer: React.FC<LyricLayerProps> = (props) => {
         );
       }
 
-      // Trigger subtle spring zoom punch on fresh kick transient
-      if (audio.beatImpulse > 0.68 && prevBeatImpulse <= 0.68 && !reducedMotion) {
-        cameraRig.applyImpulse({ zoomVel: 0.42 + audio.chorusEnergy * 0.32 }, { reducedMotion, motion: p.motion });
+      // Trigger subtle spring zoom punch on fresh kick transient (hysteresis + 480ms cooldown prevents audio tremor!)
+      if (audio.beatImpulse < 0.42) {
+        beatArmed = true;
+      } else if (beatArmed && audio.beatImpulse > 0.72 && t - lastBeatImpulseSec >= 0.48 && !reducedMotion) {
+        beatArmed = false;
+        lastBeatImpulseSec = t;
+        cameraRig.applyImpulse({ zoomVel: 0.16 + audio.chorusEnergy * 0.12 }, { reducedMotion, motion: p.motion });
       }
-      prevBeatImpulse = audio.beatImpulse;
 
       const cam = cameraRig.step(dt, { reducedMotion, motion: p.motion });
       const layout = cachedLayout;

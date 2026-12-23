@@ -139,6 +139,24 @@ export function resolveTargetFrameIntervalMs(
   return 0;
 }
 
+/**
+ * VSync phase-jitter tolerance (ms) for frame-interval throttlers:
+ * Prevents 60Hz (16.67ms) vs 16.7ms, 120Hz (25.0ms) vs 25ms, and 30fps (33.33ms) vs 33.3ms
+ * knife-edge aliasing where tiny +-1.5ms rAF jitter causes alternating frame drops & judder!
+ */
+export const VSYNC_FRAME_TOLERANCE_MS = 2.0;
+
+export function shouldSkipThrottledFrame(
+  nowMs: number,
+  lastPaintedMs: number,
+  minIntervalMs: number
+): boolean {
+  if (!(minIntervalMs > 0) || !(lastPaintedMs > 0)) return false;
+  if (!Number.isFinite(minIntervalMs)) return true;
+  const effectiveThreshold = Math.max(0, minIntervalMs - VSYNC_FRAME_TOLERANCE_MS);
+  return nowMs - lastPaintedMs < effectiveThreshold;
+}
+
 function roundDpr(v: number): number {
   return Math.round(v * 100) / 100;
 }
@@ -178,7 +196,8 @@ export function resolveSmartDpr(
     const lowPower = Boolean(health?.lowPowerMode) || (health?.batteryPercent ?? 100) <= 15;
     const drs = Math.max(0.75, Math.min(1.0, Number.isFinite(options?.drsScale) ? options!.drsScale! : 1.0));
 
-    // 1. Typography / 2D Lyric overlay layers: ultra-low GPU fill cost, #1 driver of perceived sharpness!
+    // 1. Typography / 2D Lyric overlay layers: #1 driver of perceived sharpness, with a 3K-tablet pixel ceiling (~4.1M px)
+    // so 393x873 phones keep 2.4-2.75x retina clarity and 1280x800 tablets keep 2.0x, while 3048x2032 3K tablets never exceed 24MB/frame!
     if (role === 'typography') {
       let cap = qualityTier === 'ultra' ? 2.75 : qualityTier === 'balanced' ? 2.4 : 1.85;
       if (thermal >= 3) {
@@ -186,7 +205,9 @@ export function resolveSmartDpr(
       } else if (thermal >= 2 || lowPower) {
         cap = Math.min(cap, 1.85);
       }
-      return roundDpr(Math.max(Math.min(1.0, safeRaw), Math.min(safeRaw, cap)));
+      const maxTypoPixels = qualityTier === 'eco' ? 2_400_000 : 4_200_000;
+      const budgetDpr = Math.sqrt(maxTypoPixels / area);
+      return roundDpr(Math.max(Math.min(1.0, safeRaw), Math.min(safeRaw, cap, budgetDpr)));
     }
 
     // 2. Full-screen ambient background shaders: soft low-frequency visuals, biggest GPU power sink -> cap strictly!

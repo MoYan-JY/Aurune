@@ -544,7 +544,7 @@ export const HalftonePaperBg: React.FC<BackgroundLayerProps> = ({
     const loop = (nowMs = performance.now()) => {
       if (latestPropsRef.current.active && latestPropsRef.current.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
-        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 30.5) return;
         lastPaintedMs = nowMs;
         renderFrame();
       }

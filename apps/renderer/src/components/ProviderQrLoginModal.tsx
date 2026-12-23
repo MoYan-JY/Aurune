@@ -322,7 +322,9 @@ export const ProviderQrLoginModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(14px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(14px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(14px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(14px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
         background: 'rgba(5, 6, 9, 0.90)',
       }}
       onClick={(e) => {
@@ -335,8 +337,12 @@ export const ProviderQrLoginModal: React.FC = () => {
         style={{
           position: 'relative',
           width: 'min(372px, 100%)',
-          maxHeight: '92vh',
+          maxHeight: 'min(92dvh, 100%)',
           overflowY: 'auto',
+          overscrollBehavior: 'contain',
+          WebkitOverflowScrolling: 'touch',
+          touchAction: 'pan-y',
+          boxSizing: 'border-box',
           padding: '24px 22px 20px',
           borderRadius: 24,
           background:

@@ -411,7 +411,7 @@ export const LetterpressMatrixLayer: React.FC<LyricLayerProps> = (props) => {
           // 2) Pressed inked impression with underdamped spring + ink roller clip sweep
           if (isLit) {
             pctx.globalAlpha = 1;
-            const stampScale = kin.scale + audio.beatImpulse * 0.025;
+            const stampScale = kin.scale;
             pctx.scale(stampScale, stampScale);
 
             pctx.save();

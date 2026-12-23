@@ -13,6 +13,7 @@ import {
   type StageModeRendererProps,
 } from './stageModeUtils';
 import { resolveStageDpr } from './cinema/cinemaStageShared';
+import { shouldSkipThrottledFrame } from '../stagePerfGovernor';
 
 const RAIN_VERT = `
 attribute vec2 aPos;
@@ -25,7 +26,11 @@ void main() {
 
 // 100% Original Clean-Room Rain-Glass Frosted Refraction & Harbor Bokeh Shader
 const RAIN_FRAG = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
 precision mediump float;
+#endif
 varying vec2 vUv;
 uniform float uTime;
 uniform vec2 uRes;
@@ -241,6 +246,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
     let rafId = 0;
     let lastTs = 0;
     let chorusEnergy = 0;
+    let smoothBass = 0;
     let prevActiveIdx = -999;
     let lineFade = 1;
     const startTs = performance.now();
@@ -251,9 +257,12 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       const st = usePlayerStore.getState();
       const rawAudio = sampleAudioMetrics();
       const beatFx = beatClockPublisher.sample(p.clock);
+      const targetBass = Math.min(1, rawAudio.bass + beatFx.beatPulse * 0.16 + beatFx.downbeatPulse * 0.12);
+      const bassAlpha = dt > 0 ? 1 - Math.exp(-dt / 0.14) : 1;
+      smoothBass += (targetBass - smoothBass) * bassAlpha;
       const audio = {
         ...rawAudio,
-        bass: Math.min(1, rawAudio.bass + beatFx.beatPulse * 0.22 + beatFx.downbeatPulse * 0.16),
+        bass: smoothBass,
       };
 
       const timeline = resolveLyricTimeline({
@@ -438,7 +447,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
         lastTs = now;
         return;
       }
-      if (now - lastTs < minFrameMs) return;
+      if (shouldSkipThrottledFrame(now, lastTs, minFrameMs)) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
       if (!frozen) {

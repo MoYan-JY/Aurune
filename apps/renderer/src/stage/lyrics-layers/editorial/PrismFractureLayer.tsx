@@ -308,7 +308,8 @@ export const PrismFractureLayer: React.FC<LyricLayerProps> = (props) => {
     let cachedSiteCount = 0;
     let baseSites: VoronoiSite[] = [];
     const packedSites = new Float32Array(MAX_SITES * 4);
-    let prevBeat = 0;
+    let beatArmed = true;
+    let lastBeatImpulseSec = -10;
 
     const renderFrame = (forcedSec?: number) => {
       const p = latestRef.current;
@@ -379,11 +380,14 @@ export const PrismFractureLayer: React.FC<LyricLayerProps> = (props) => {
         }
       }
 
-      // Beat impact zoom punch (1.0 -> 1.055 -> 1.0)
-      if (audio.beatImpulse > 0.7 && prevBeat <= 0.7 && !reducedMotion) {
-        springRig.applyImpulse({ zoomVel: 0.48 }, { reducedMotion, motion: p.motion });
+      // Beat impact zoom punch (hysteresis + 480ms cooldown prevents audio threshold chatter on mobile!)
+      if (audio.beatImpulse < 0.42) {
+        beatArmed = true;
+      } else if (beatArmed && audio.beatImpulse > 0.74 && t - lastBeatImpulseSec >= 0.48 && !reducedMotion) {
+        beatArmed = false;
+        lastBeatImpulseSec = t;
+        springRig.applyImpulse({ zoomVel: 0.18 }, { reducedMotion, motion: p.motion });
       }
-      prevBeat = audio.beatImpulse;
       const rigState = springRig.step(dt, { reducedMotion, motion: p.motion });
 
       // Exit shatter burst at end of line (> 90% progress)

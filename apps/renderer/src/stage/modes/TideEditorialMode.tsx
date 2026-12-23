@@ -12,6 +12,7 @@ import {
   type StageModeRendererProps,
 } from './stageModeUtils';
 import { resolveStageDpr } from './cinema/cinemaStageShared';
+import { shouldSkipThrottledFrame } from '../stagePerfGovernor';
 
 /**
  * Clean-Room Original Mode: `tide_editorial` (潮汐诗稿)
@@ -86,6 +87,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
     let rafId = 0;
     let lastTs = 0;
     let chorusEnergy = 0;
+    let smoothBass = 0;
     let prevIdx = -999;
     let turnProgress = 1;
     const startTs = performance.now();
@@ -97,9 +99,12 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       const st = usePlayerStore.getState();
       const rawAudio = sampleAudioMetrics();
       const beatFx = beatClockPublisher.sample(p.clock);
+      const targetBass = Math.min(1, rawAudio.bass + beatFx.beatPulse * 0.18 + beatFx.downbeatPulse * 0.12);
+      const bassAlpha = dt > 0 ? 1 - Math.exp(-dt / 0.14) : 1;
+      smoothBass += (targetBass - smoothBass) * bassAlpha;
       const audio = {
         ...rawAudio,
-        bass: Math.min(1, rawAudio.bass + beatFx.beatPulse * 0.26 + beatFx.downbeatPulse * 0.18),
+        bass: smoothBass,
       };
 
       const timeline = resolveLyricTimeline({
@@ -368,7 +373,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
         lastTs = now;
         return;
       }
-      if (now - lastTs < minFrameMs) return;
+      if (shouldSkipThrottledFrame(now, lastTs, minFrameMs)) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
       if (!frozen) {

@@ -154,6 +154,12 @@ export function useAndroidSheetSwipeDismiss(enabled: boolean): void {
       const rect = found.getBoundingClientRect();
       const t = e.touches[0];
       if (t.clientY - rect.top > HANDLE_ZONE_PX) return;
+      // Never hijack downward pull when an inner scrollable region has scrolled down (user is scrolling back up!)
+      let cursor: HTMLElement | null = target;
+      while (cursor && cursor !== found) {
+        if (cursor.scrollTop > 2) return;
+        cursor = cursor.parentElement;
+      }
       const entry = SHEET_CLOSERS.find(([sel]) => found.matches(sel));
       if (!entry) return;
       sheet = found;

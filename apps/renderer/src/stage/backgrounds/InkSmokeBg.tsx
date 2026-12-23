@@ -199,7 +199,7 @@ export const InkSmokeBg: React.FC<BackgroundLayerProps> = ({
         pausedPaintedKey = key;
       } else {
         pausedPaintedKey = '';
-        if (forcedSec === undefined && lastPaintedMs > 0 && now - lastPaintedMs < 32) {
+        if (forcedSec === undefined && lastPaintedMs > 0 && now - lastPaintedMs < 30.5) {
           return;
         }
         lastPaintedMs = now;

@@ -38,6 +38,7 @@ export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
     const lastNowRef = { current: 0 };
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
+    let smoothMid = 0;
     let rafId = 0;
 
     const render = (nowMs: number) => {
@@ -77,7 +78,9 @@ export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
         const rawBaseFont = Math.round(Math.min(w, h) * 0.082 * p.tuning.fontScale);
         const charStep = Math.min(rawBaseFont * 1.08, (w * 0.82) / Math.max(1, chars.length));
         const baseFont = Math.max(13, Math.min(rawBaseFont, Math.floor(charStep * 0.94)));
-        const waveAmp = (14 + audio.mid * 16) * (p.motion > 0.2 ? 1 : 0.15);
+        const midAlpha = dtSec > 0 ? 1 - Math.exp(-dtSec / 0.22) : 1;
+        smoothMid += (audio.mid - smoothMid) * midAlpha;
+        const waveAmp = (14 + smoothMid * 10) * (p.motion > 0.2 ? 1 : 0.15);
 
         const poses = computeSilkWaveGlyphPoses(chars, w * 0.5, w < h ? h * 0.44 : h * 0.5, charStep, timeSec, waveAmp);
         const progressFloat = lyricState.activeCharFloat;
@@ -92,7 +95,7 @@ export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
 
           const isCurrent = cs ? cs.isActive : Math.abs(i - progressFloat) < 0.7;
           const pop = easeOutBack(localReveal, 1.35);
-          const activeScale = pop * (isCurrent ? 1.18 + audio.beatImpulse * 0.06 : 1.0);
+          const activeScale = pop * (isCurrent ? 1.18 : 1.0);
           const alpha = clamp01(localReveal * exitFade);
           const glowStrength = (isCurrent ? 1.65 : 0.58) * p.tuning.glow * alpha;
 

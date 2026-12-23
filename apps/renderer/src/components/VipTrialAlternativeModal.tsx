@@ -214,25 +214,35 @@ export const VipTrialAlternativeModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
       onClick={closeVipTrialPrompt}
     >
       <MeloGlass
         dense
-        style={{ width: 'min(580px, 94vw)', maxHeight: '84vh', padding: 22 }}
+        interactive={false}
+        style={{
+          width: 'min(580px, 100%)',
+          maxHeight: 'min(88dvh, 100%)',
+          padding: 'clamp(14px, 3vw, 22px)',
+          display: 'flex',
+          flexDirection: 'column',
+          boxSizing: 'border-box',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
         <div
-          style={{ display: 'flex', flexDirection: 'column', gap: 14 }}
+          style={{ display: 'flex', flexDirection: 'column', gap: 12, flex: '1 1 auto', minHeight: 0 }}
           onPointerDownCapture={handleModalPointerDownCapture}
           onPointerMove={handleModalPointerMove}
           onWheel={handleModalUserInteraction}
           onTouchMove={handleModalUserInteraction}
         >
-          {/* Header */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          {/* Pinned Header */}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
               <div
                 style={{
                   width: 38,
@@ -248,7 +258,7 @@ export const VipTrialAlternativeModal: React.FC = () => {
               >
                 <Crown size={18} color="var(--mh-accent)" />
               </div>
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 16, fontWeight: 600, color: '#fffdf8' }}>
                   {isGeneralUnplayable
                     ? '无版权 / 无可用音源 · 跨源替代检索'
@@ -263,12 +273,28 @@ export const VipTrialAlternativeModal: React.FC = () => {
               type="button"
               data-testid="vip-trial-close-btn"
               className="mh-btn mh-btn-ghost"
-              style={{ padding: 5 }}
+              style={{ padding: 5, flexShrink: 0 }}
               onClick={closeVipTrialPrompt}
             >
               <X size={16} />
             </button>
           </div>
+
+          {/* Scrollable Middle Body */}
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              flex: '1 1 auto',
+              minHeight: 0,
+              overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              WebkitOverflowScrolling: 'touch',
+              touchAction: 'pan-y',
+              paddingRight: 2,
+            }}
+          >
 
           {/* High-Similarity (>=95%) 5s Idle Auto-Play Countdown Strip */}
           {showAutoPlayBar && autoPlay && (
@@ -497,9 +523,6 @@ export const VipTrialAlternativeModal: React.FC = () => {
               display: 'flex',
               flexDirection: 'column',
               gap: 8,
-              maxHeight: '42vh',
-              overflowY: 'auto',
-              paddingRight: 2,
             }}
           >
             {loading ? (
@@ -671,15 +694,18 @@ export const VipTrialAlternativeModal: React.FC = () => {
               </div>
             )}
           </div>
+          </div>
 
-          {/* Footer */}
+          {/* Pinned Footer */}
           <div
             style={{
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
               gap: 10,
-              paddingTop: 6,
+              flexShrink: 0,
+              paddingTop: 8,
               borderTop: '1px solid rgba(255, 255, 255, 0.08)',
             }}
           >

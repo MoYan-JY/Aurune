@@ -10,7 +10,7 @@ import {
 } from '../lyricLayerTypes';
 import { AudioEnvelopeFilter, evaluateTokenStates, tokenizeSampledLyricState, type LyricToken } from '../../core';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
-import { resolveSmartDpr, resolveTargetFrameIntervalMs } from '../../stagePerfGovernor';
+import { resolveSmartDpr, resolveTargetFrameIntervalMs, shouldSkipThrottledFrame } from '../../stagePerfGovernor';
 import {
   buildUkiyoeScreenPanels,
   computeGoldLeafSheen,
@@ -509,7 +509,7 @@ export const UkiyoeScreenLayer: React.FC<LyricLayerProps> = (props) => {
             androidHealth: stLive.androidHealth,
             freezeOnPause: true,
           });
-          if (minInterval > 0 && lastPaintedMs > 0 && nowMs - lastPaintedMs < minInterval) return;
+          if (shouldSkipThrottledFrame(nowMs, lastPaintedMs, minInterval)) return;
         }
         lastPaintedMs = nowMs;
         renderFrame();

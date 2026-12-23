@@ -32,21 +32,28 @@ export interface PlaybackClockUpdateOptions {
 export class PlaybackClock {
   private positionSec = 0;
   private rawPositionSec = 0;
-  private rawUpdatedAtPerfMs = 0;
+  private rawUpdatedAtPerfMs = -1;
   private repeatedSinceLastFresh = 0;
   private lastFrameDtSec = 1 / 60;
   private pllFreqTrim = 0;
   private lastEmittedPosSec = 0;
-  private lastQueryPerfMs = 0;
+  private lastEmittedAudiblePosSec = 0;
+  private lastQueryPerfMs = -1;
+  private lastAudibleQueryPerfMs = -1;
   private durationSec = 0;
   private playing = false;
   private playbackRate = 1.0;
   private outputLatencySec = 0;
-  private updatedAtPerfMs = 0;
+  private updatedAtPerfMs = -1;
   private listeners = new Set<PlaybackClockListener>();
 
   public setOutputLatencySec(latencySec: number): void {
     this.outputLatencySec = Number.isFinite(latencySec) && latencySec > 0 ? Math.min(1.5, latencySec) : 0;
+    if (!this.playing) {
+      this.lastEmittedAudiblePosSec =
+        this.outputLatencySec > 0 ? Math.max(0, this.positionSec - this.outputLatencySec) : this.positionSec;
+      this.lastAudibleQueryPerfMs = this.updatedAtPerfMs;
+    }
   }
 
   public getOutputLatencySec(): number {
@@ -77,50 +84,78 @@ export class PlaybackClock {
     if (options?.playbackRate !== undefined && Number.isFinite(options.playbackRate) && options.playbackRate > 0) {
       this.playbackRate = Math.max(0.25, Math.min(4.0, options.playbackRate));
     }
-    if (options?.outputLatencySec !== undefined && Number.isFinite(options.outputLatencySec)) {
-      this.outputLatencySec = Math.max(0, Math.min(1.5, options.outputLatencySec));
-    }
+    const incomingLatencySec =
+      options?.outputLatencySec !== undefined && Number.isFinite(options.outputLatencySec)
+        ? Math.max(0, Math.min(1.5, options.outputLatencySec))
+        : null;
     const rateChanged = Math.abs(this.playbackRate - prevRate) > 0.005;
 
-    const dtFrameSec = this.updatedAtPerfMs > 0 ? Math.max(0, (now - this.updatedAtPerfMs) / 1000) : 0;
+    const dtFrameSec = this.updatedAtPerfMs >= 0 ? Math.max(0, (now - this.updatedAtPerfMs) / 1000) : 0;
     const projected =
-      this.playing && this.updatedAtPerfMs > 0
+      this.playing && this.updatedAtPerfMs >= 0
         ? this.positionSec + Math.min(0.28, dtFrameSec) * prevRate * (1 + this.pllFreqTrim)
         : safePos;
     const rawErr = safePos - projected;
 
-    // Hard-Snap on pause, seek, track switch, rate change, duration change, or large discontinuity (> 120ms)
-    if (
+    const isRepeatedQuantizedTick =
+      playing &&
+      this.playing &&
+      !forceSnap &&
+      this.updatedAtPerfMs >= 0 &&
+      !rateChanged &&
+      Math.abs(safeDur - this.durationSec) <= 0.25 &&
+      Math.abs(safePos - this.rawPositionSec) < 0.0005;
+
+    const willHardSnap =
       !playing ||
       forceSnap ||
       !this.playing ||
-      this.updatedAtPerfMs <= 0 ||
+      this.updatedAtPerfMs < 0 ||
       rateChanged ||
       Math.abs(safeDur - this.durationSec) > 0.25 ||
-      Math.abs(rawErr) > 0.12
-    ) {
+      (!isRepeatedQuantizedTick && Math.abs(rawErr) > 0.55);
+
+    if (incomingLatencySec !== null) {
+      if (willHardSnap) {
+        this.outputLatencySec = incomingLatencySec;
+      } else {
+        // Slew-limit ALL live outputLatency changes during continuous playback (including first 0 -> N ms
+        // measurement or mid-song Bluetooth connect) at <= 12% of frame dt so audible lyrics NEVER freeze or jump backwards!
+        const maxLatStep = Math.max(0.0005, Math.min(0.004, dtFrameSec * 0.12));
+        const latDiff = incomingLatencySec - this.outputLatencySec;
+        this.outputLatencySec += Math.max(-maxLatStep, Math.min(maxLatStep, latDiff));
+      }
+    }
+
+    // Hard-Snap on pause, seek, track switch, rate change, duration change, or large fresh discontinuity (> 550ms)
+    if (willHardSnap) {
       this.positionSec = safePos;
       this.rawPositionSec = safePos;
       this.rawUpdatedAtPerfMs = now;
       this.repeatedSinceLastFresh = 0;
       this.pllFreqTrim = 0;
       this.lastEmittedPosSec = safePos;
+      this.lastEmittedAudiblePosSec = this.outputLatencySec > 0 ? Math.max(0, safePos - this.outputLatencySec) : safePos;
       this.lastQueryPerfMs = now;
+      this.lastAudibleQueryPerfMs = now;
       this.durationSec = safeDur;
       this.playing = playing;
       this.updatedAtPerfMs = now;
-    } else if (Math.abs(safePos - this.rawPositionSec) < 0.0005) {
-      // Quantized HTMLMediaElement.currentTime repeated on high-refresh 60Hz/120Hz/240Hz rAF:
+    } else if (isRepeatedQuantizedTick) {
+      // Quantized HTMLMediaElement.currentTime repeated on high-refresh 60Hz/120Hz/240Hz rAF
+      // (Android Chromium WebView updates currentTime every ~200-250ms):
       // Coast smoothly on the 2nd-order PLL clock with strict monotonicity!
       this.durationSec = safeDur;
       this.repeatedSinceLastFresh += 1;
-      if (now - this.rawUpdatedAtPerfMs > 340) {
-        // Genuine audio buffer stall >340ms: re-anchor cleanly
+      if (now - this.rawUpdatedAtPerfMs > 650) {
+        // Genuine audio buffer stall >650ms: re-anchor cleanly
         this.positionSec = safePos;
         this.rawUpdatedAtPerfMs = now;
         this.pllFreqTrim = 0;
         this.lastEmittedPosSec = safePos;
+        this.lastEmittedAudiblePosSec = this.outputLatencySec > 0 ? Math.max(0, safePos - this.outputLatencySec) : safePos;
         this.lastQueryPerfMs = now;
+        this.lastAudibleQueryPerfMs = now;
         this.updatedAtPerfMs = now;
       } else {
         const clamped = safeDur > 0 ? Math.min(safeDur, projected) : projected;
@@ -183,7 +218,7 @@ export class PlaybackClock {
    * Raw media decoder timeline (for progress bar UI, A-B loops, and deterministic 0-latency video export).
    */
   public getRawMediaTimeSec(perfNowMs?: number): number {
-    if (!this.playing || this.updatedAtPerfMs <= 0) {
+    if (!this.playing || this.updatedAtPerfMs < 0) {
       return this.positionSec;
     }
     const now =
@@ -206,12 +241,28 @@ export class PlaybackClock {
 
   /**
    * Acoustic Ear-Time Clock: exact timestamp of the audio wave reaching the listener's ears
-   * (`rawMediaTime - outputLatencySec`). Used universally by ALL lyric renderers for <= +-15ms sync!
+   * (`rawMediaTime - outputLatencySec`). Enforces strict forward monotonicity during continuous
+   * playback so Android output-latency fluctuations NEVER twitch karaoke highlights backwards!
    */
   public getAudibleTimeSec(perfNowMs?: number): number {
-    const raw = this.getRawMediaTimeSec(perfNowMs);
-    if (this.outputLatencySec <= 0) return raw;
-    return Math.max(0, raw - this.outputLatencySec);
+    const now =
+      perfNowMs !== undefined && Number.isFinite(perfNowMs)
+        ? perfNowMs
+        : typeof performance !== 'undefined'
+          ? performance.now()
+          : Date.now();
+    const raw = this.getRawMediaTimeSec(now);
+    const candidate = this.outputLatencySec > 0 ? Math.max(0, raw - this.outputLatencySec) : raw;
+    if (!this.playing || this.updatedAtPerfMs < 0) {
+      return candidate;
+    }
+    if (now >= this.lastAudibleQueryPerfMs) {
+      const mono = Math.max(this.lastEmittedAudiblePosSec, candidate);
+      this.lastEmittedAudiblePosSec = mono;
+      this.lastAudibleQueryPerfMs = now;
+      return mono;
+    }
+    return candidate;
   }
 
   /** Alias for raw media time (backwards-compatible with progress/seek callers). */
@@ -228,8 +279,14 @@ export class PlaybackClock {
   }
 
   public getSnapshot(perfNowMs?: number): PlaybackClockSnapshot {
-    const raw = this.getRawMediaTimeSec(perfNowMs);
-    const audible = this.outputLatencySec > 0 ? Math.max(0, raw - this.outputLatencySec) : raw;
+    const now =
+      perfNowMs !== undefined && Number.isFinite(perfNowMs)
+        ? perfNowMs
+        : typeof performance !== 'undefined'
+          ? performance.now()
+          : Date.now();
+    const raw = this.getRawMediaTimeSec(now);
+    const audible = this.getAudibleTimeSec(now);
     return {
       positionSec: raw,
       audiblePositionSec: audible,
@@ -237,7 +294,7 @@ export class PlaybackClock {
       playing: this.playing,
       playbackRate: this.playbackRate,
       outputLatencySec: this.outputLatencySec,
-      updatedAtPerfMs: this.updatedAtPerfMs,
+      updatedAtPerfMs: Math.max(0, this.updatedAtPerfMs),
     };
   }
 

@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { resizeCanvasToParent } from '../../backgrounds/bgLayerTypes';
+import { shouldSkipThrottledFrame } from '../../stagePerfGovernor';
 import { hexToRgba } from '../../modes/stageModeUtils';
 import {
   applyPortraitSafeThreeCamera,
@@ -519,8 +520,8 @@ export const MobiusRibbonLayer: React.FC<LyricLayerProps> = (props) => {
           lastPausedSig = sig;
         } else if (playing) {
           lastPausedSig = '';
-          const minMs = p.qualityTier === 'eco' ? 33 : 20;
-          if (lastPaintedMs > 0 && nowMs - lastPaintedMs < minMs) return;
+          const minMs = p.qualityTier === 'eco' ? 33.3 : 20;
+          if (shouldSkipThrottledFrame(nowMs, lastPaintedMs, minMs)) return;
         }
         lastPaintedMs = nowMs;
         renderFrame();

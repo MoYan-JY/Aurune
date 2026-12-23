@@ -21,7 +21,7 @@ import { getCustomFontRevision } from '../utils/customFontLoader';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { beatClockPublisher, playbackClock, type PlaybackClock } from '../audio/playbackClock';
 import { AudioEnvelopeFilter } from './core/audioEnvelopeFilter';
-import { resolveSmartDpr, resolveTargetFrameIntervalMs } from './stagePerfGovernor';
+import { resolveSmartDpr, resolveTargetFrameIntervalMs, shouldSkipThrottledFrame } from './stagePerfGovernor';
 
 export const PARTICLE_AUDIO_CALM_PROFILE = {
   bassGain: 0.88,
@@ -1750,12 +1750,19 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         : 1.0;
 
       // Silky elastic groove envelopes driven to GPU shaders (musical swell + exhale — never jerky or dizzying!)
+      // Android mobile uses slightly silkier attack/release time constants to keep 3D particle motion plush & jitter-free.
       const beatTarget = Math.min(0.95, liveBeatRaw * intensityScale * Math.max(0.75, liveEmotionPulseMul));
       const bassDriveTarget = Math.min(0.95, liveBassDriveRaw * intensityScale * Math.max(0.75, liveEmotionPulseMul));
       const fluxTarget = Math.min(0.95, liveFluxRaw * intensityScale * Math.max(0.75, liveEmotionPulseMul));
-      const beatAlpha = beatTarget > smoothBeat ? 1 - Math.exp(-dt / 0.048) : 1 - Math.exp(-dt / 0.24);
-      const driveAlpha = bassDriveTarget > smoothBassDrive ? 1 - Math.exp(-dt / 0.055) : 1 - Math.exp(-dt / 0.26);
-      const fluxAlpha = fluxTarget > smoothFlux ? 1 - Math.exp(-dt / 0.050) : 1 - Math.exp(-dt / 0.22);
+      const beatAtkTau = isAndroidRuntime ? 0.085 : 0.048;
+      const beatRelTau = isAndroidRuntime ? 0.28 : 0.24;
+      const driveAtkTau = isAndroidRuntime ? 0.095 : 0.055;
+      const driveRelTau = isAndroidRuntime ? 0.30 : 0.26;
+      const fluxAtkTau = isAndroidRuntime ? 0.085 : 0.050;
+      const fluxRelTau = isAndroidRuntime ? 0.26 : 0.22;
+      const beatAlpha = beatTarget > smoothBeat ? 1 - Math.exp(-dt / beatAtkTau) : 1 - Math.exp(-dt / beatRelTau);
+      const driveAlpha = bassDriveTarget > smoothBassDrive ? 1 - Math.exp(-dt / driveAtkTau) : 1 - Math.exp(-dt / driveRelTau);
+      const fluxAlpha = fluxTarget > smoothFlux ? 1 - Math.exp(-dt / fluxAtkTau) : 1 - Math.exp(-dt / fluxRelTau);
       smoothBeat += (beatTarget - smoothBeat) * beatAlpha;
       smoothBassDrive += (bassDriveTarget - smoothBassDrive) * driveAlpha;
       smoothFlux += (fluxTarget - smoothFlux) * fluxAlpha;
@@ -1787,10 +1794,12 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           chorusLift * 0.38 +
           beatLift * 0.28
       );
-      smoothBass +=
-        (targetBass - smoothBass) * (targetBass > smoothBass ? calm.bassAttack : calm.bassRelease);
-      smoothMid += (targetMid - smoothMid) * (targetMid > smoothMid ? 0.10 : 0.055);
-      smoothEnergy += (targetEnergy - smoothEnergy) * calm.energySmooth;
+      const dt60 = Math.max(0.15, Math.min(2.4, dt * 60));
+      const normAlpha = (k: number) => 1 - Math.pow(1 - k, dt60);
+      const bassRate = targetBass > smoothBass ? (isAndroidRuntime ? calm.bassAttack * 0.65 : calm.bassAttack) : calm.bassRelease;
+      smoothBass += (targetBass - smoothBass) * normAlpha(bassRate);
+      smoothMid += (targetMid - smoothMid) * normAlpha(targetMid > smoothMid ? (isAndroidRuntime ? 0.075 : 0.10) : 0.055);
+      smoothEnergy += (targetEnergy - smoothEnergy) * normAlpha(calm.energySmooth);
 
       const audio = {
         ...rawAudio,
@@ -1828,10 +1837,11 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         sharedUniforms.uShockStrength.value = Math.min(0.24, (0.12 + liveBeatRaw * 0.12) * intensityScale);
       }
 
-      // ZERO hover parallax! Smoothly eases ONLY to user's deliberate drag/wheel targets!
-      state.pCurYaw += (state.pTargetYaw - state.pCurYaw) * 0.085;
-      state.pCurPitch += (state.pTargetPitch - state.pCurPitch) * 0.085;
-      state.pCurZ += (state.pTargetZ - state.pCurZ) * 0.085;
+      // ZERO hover parallax! Smoothly eases ONLY to user's deliberate drag/wheel targets (dt-normalized across 30/60/90/120Hz)!
+      const dragEase = normAlpha(0.085);
+      state.pCurYaw += (state.pTargetYaw - state.pCurYaw) * dragEase;
+      state.pCurPitch += (state.pTargetPitch - state.pCurPitch) * dragEase;
+      state.pCurZ += (state.pTargetZ - state.pCurZ) * dragEase;
 
       // Keep camera-Z & distant starfield rock-steady (prevents vestibular zoom-pumping dizziness!)
       particleGroup.rotation.y = state.pCurYaw;
@@ -1842,12 +1852,13 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       bgPoints.rotation.x = state.pCurPitch * 0.2 + Math.sin(t * 0.22) * (0.005 + smoothEnergy * 0.006);
       bgPoints.scale.setScalar(1);
 
-      const lyricPanEase = state.draggingTarget === 'lyrics' ? 0.28 : 0.14;
+      const lyricPanEase = normAlpha(state.draggingTarget === 'lyrics' ? 0.28 : 0.14);
+      const lyricRotEase = normAlpha(0.09);
       state.lCurX += (state.lTargetX - state.lCurX) * lyricPanEase;
       state.lCurY += (state.lTargetY - state.lCurY) * lyricPanEase;
-      state.lCurYaw += (state.lTargetYaw - state.lCurYaw) * 0.09;
-      state.lCurPitch += (state.lTargetPitch - state.lCurPitch) * 0.09;
-      state.lCurZ += (state.lTargetZ - state.lCurZ) * 0.09;
+      state.lCurYaw += (state.lTargetYaw - state.lCurYaw) * lyricRotEase;
+      state.lCurPitch += (state.lTargetPitch - state.lCurPitch) * lyricRotEase;
+      state.lCurZ += (state.lTargetZ - state.lCurZ) * lyricRotEase;
 
       lyricsGroup.rotation.y = state.lCurYaw;
       lyricsGroup.rotation.x = state.lCurPitch;
@@ -1855,7 +1866,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       if (sharedUniforms.uShockStrength.value > 0.004) {
         sharedUniforms.uShockRadius.value += dt * 6.2;
-        sharedUniforms.uShockStrength.value *= 0.955;
+        sharedUniforms.uShockStrength.value *= Math.pow(0.955, dt60);
       } else {
         sharedUniforms.uShockStrength.value = 0;
       }
@@ -2028,27 +2039,42 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             tz = rz;
           }
 
+          // Sub-stepped dt-normalized spring integration (refresh-rate invariant across 30/40/60/90/120Hz Android & Desktop!)
           const stiffness = isThreeBody ? 0.14 : 0.078;
           const damping = isThreeBody ? 0.78 : 0.83;
-          velPos[i3] += (tx - curPos[i3]) * stiffness;
-          velPos[i3 + 1] += (ty - curPos[i3 + 1]) * stiffness;
-          velPos[i3 + 2] += (tz - curPos[i3 + 2]) * stiffness;
-
-          velPos[i3] *= damping;
-          velPos[i3 + 1] *= damping;
-          velPos[i3 + 2] *= damping;
-
-          curPos[i3] += velPos[i3];
-          curPos[i3 + 1] += velPos[i3 + 1];
-          curPos[i3 + 2] += velPos[i3 + 2];
+          const springSteps = dt60 > 1.05 ? 2 : 1;
+          const hStep = dt60 / springSteps;
+          const stiffH = stiffness * hStep;
+          const dampH = Math.pow(damping, hStep);
+          let vx = velPos[i3];
+          let vy = velPos[i3 + 1];
+          let vz = velPos[i3 + 2];
+          let px = curPos[i3];
+          let py = curPos[i3 + 1];
+          let pz = curPos[i3 + 2];
+          for (let s = 0; s < springSteps; s++) {
+            vx = (vx + (tx - px) * stiffH) * dampH;
+            vy = (vy + (ty - py) * stiffH) * dampH;
+            vz = (vz + (tz - pz) * stiffH) * dampH;
+            px += vx * hStep;
+            py += vy * hStep;
+            pz += vz * hStep;
+          }
+          velPos[i3] = vx;
+          velPos[i3 + 1] = vy;
+          velPos[i3 + 2] = vz;
+          curPos[i3] = px;
+          curPos[i3 + 1] = py;
+          curPos[i3 + 2] = pz;
 
           if (colorLerpActive) {
+            const colorEase = normAlpha(0.085);
             const dr = targetCol[i3] - curCol[i3];
             const dg = targetCol[i3 + 1] - curCol[i3 + 1];
             const db = targetCol[i3 + 2] - curCol[i3 + 2];
-            curCol[i3] += dr * 0.085;
-            curCol[i3 + 1] += dg * 0.085;
-            curCol[i3 + 2] += db * 0.085;
+            curCol[i3] += dr * colorEase;
+            curCol[i3 + 1] += dg * colorEase;
+            curCol[i3 + 2] += db * colorEase;
             const d = Math.abs(dr) + Math.abs(dg) + Math.abs(db);
             if (d > maxColorDelta) maxColorDelta = d;
           }
@@ -2332,7 +2358,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           editorialMainMesh.position.set(
             Math.sin(t * 0.65) * 0.06,
             0.05 + Math.cos(t * 0.9) * 0.045 + (1 - easeOut) * -lineShiftDir * 0.35,
-            0.65 + audio.bass * 0.14 + transitionPop * 0.25
+            0.65 + chorusEnergy * 0.10 + transitionPop * 0.25
           );
           editorialMainMesh.rotation.set(
             lineShiftDir * (1 - easeOut) * 0.16,
@@ -2340,7 +2366,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             Math.sin(t * 0.55) * 0.008
           );
           editorialMainMesh.scale.setScalar(
-            (0.94 + 0.06 * easeOut + audio.bass * 0.03 + transitionPop * 0.045) * portraitFit
+            (0.94 + 0.06 * easeOut + transitionPop * 0.045) * portraitFit
           );
           editorialMainMat.opacity = 0.35 + 0.65 * easeOut;
 
@@ -2666,7 +2692,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                 -contDelta * lineStepY * (isPortraitView ? Math.max(0.72, portraitFit) : 1.0) +
                 focusSmooth * Math.sin(t * 0.55) * 0.02;
               const inactiveZ = -0.82 - Math.pow(absD, 1.28) * 1.05;
-              const activeZ = 0.68 + audio.bass * 0.07 + chorusEnergy * 0.18;
+              // Keep active lyric depth rock-steady against audio.bass so perspective text NEVER vibrates/shimmers!
+              const activeZ = 0.68 + chorusEnergy * 0.18;
               const posZ = inactiveZ + (activeZ - inactiveZ) * focusSmooth;
 
               const inactiveScale = Math.max(0.48, 0.72 - absD * 0.075) * Math.min(1.18, lyricScaleBoost);
@@ -2795,7 +2822,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               : -2.42
             : -delta * lineStepY + (isActive ? Math.sin(t * 0.5) * 0.018 : 0);
           const targetZ = isActive
-            ? 0.65 + audio.bass * 0.08 + chorusEnergy * 0.18 + transitionPop * 0.32
+            ? 0.65 + chorusEnergy * 0.18 + transitionPop * 0.32
             : -0.8 - Math.pow(absD, 1.3) * 1.1;
           const baseScale = isActive
             ? (isVinylMode || showAstrolabeStage ? 0.94 : 1.08) * lyricScaleBoost
@@ -2813,8 +2840,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
                   : 0.24
                 : Math.max(0.1, 0.64 - absD * 0.14);
 
-          slot.currentY += (targetY - slot.currentY) * 0.17;
-          slot.currentZ += (targetZ - slot.currentZ) * 0.16;
+          slot.currentY += (targetY - slot.currentY) * normAlpha(0.17);
+          slot.currentZ += (targetZ - slot.currentZ) * normAlpha(0.16);
           const scaleAlpha = 1 - Math.exp(-12.0 * dt);
           const opacityAlpha = 1 - Math.exp(-10.5 * dt);
           slot.currentScale += (targetScale - slot.currentScale) * scaleAlpha;
@@ -2955,7 +2982,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       }
 
       lastStillSig = '';
-      if (dynamicMinFrameMs > 0 && lastRender > 0 && now - lastRender < dynamicMinFrameMs) return;
+      if (shouldSkipThrottledFrame(now, lastRender, dynamicMinFrameMs)) return;
       const dt = Math.min(0.05, Math.max(0.001, (now - (lastRender || now)) / 1000));
       lastRender = now;
       simTimeSec += dt;

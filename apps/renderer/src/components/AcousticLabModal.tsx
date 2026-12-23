@@ -387,29 +387,32 @@ export const AcousticLabModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 'calc(14px + var(--mh-safe-top, 0px)) 14px calc(14px + var(--mh-safe-bottom, 0px))',
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
     >
       <MeloGlass
         dense
+        interactive={false}
         className={`mh-presence-modal-steady${isExiting ? ' is-exiting' : ''}`}
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 'min(920px, 96vw)',
-          maxHeight: '88vh',
-          overflowY: 'auto',
+          width: 'min(920px, 100%)',
+          maxHeight: 'min(90dvh, 100%)',
           borderRadius: 22,
-          padding: 20,
+          padding: 'clamp(14px, 2.6vw, 20px)',
           background: 'rgba(13, 12, 11, 0.92)',
           border: '1px solid rgba(var(--mh-accent-rgb), 0.38)',
           boxShadow: '0 28px 80px rgba(0, 0, 0, 0.72)',
           display: 'flex',
           flexDirection: 'column',
-          gap: 14,
+          gap: 12,
+          boxSizing: 'border-box',
         }}
       >
-        {/* Header Bar */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+        {/* Pinned Header Bar */}
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 0%', minWidth: 0 }}>
             <div
               style={{
@@ -510,6 +513,22 @@ export const AcousticLabModal: React.FC = () => {
           </div>
         </div>
 
+        {/* Scrollable Lab Content */}
+        <div
+          data-testid="acoustic-lab-scroll-body"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 14,
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            paddingRight: 2,
+          }}
+        >
         {/* Global Effect Intensity (0%-150%) + Loudness Alignment Mode Bar */}
         <div
           data-testid="acoustic-lab-intensity-bar"
@@ -1226,6 +1245,7 @@ export const AcousticLabModal: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
       </MeloGlass>
     </div>
   );

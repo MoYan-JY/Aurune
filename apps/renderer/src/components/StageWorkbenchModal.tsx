@@ -323,34 +323,42 @@ export const StageWorkbenchModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 24,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
     >
       <MeloGlass
         dense
-        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
+        interactive={false}
+        className={`mh-presence-modal mh-workbench-modal-card${isExiting ? ' is-exiting' : ''}`}
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: 'min(1240px, 95vw)',
-          height: 'min(760px, 88vh)',
-          padding: 18,
+          width: 'min(1240px, 100%)',
+          height: 'min(760px, 100%)',
+          maxHeight: 'min(90dvh, 100%)',
+          padding: 'clamp(12px, 2vw, 18px)',
           overflow: 'hidden',
+          display: 'flex',
+          flexDirection: 'column',
+          boxSizing: 'border-box',
         }}
       >
         <div
+          className="mh-workbench-grid"
           style={{
             display: 'grid',
             gridTemplateColumns: '1.3fr 1fr',
             gap: 18,
             width: '100%',
-            height: '100%',
+            flex: '1 1 auto',
             minHeight: 0,
             overflow: 'hidden',
           }}
         >
         {/* Left: Live StageHostCanvas Workbench Preview + Simulation Controls */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="mh-workbench-col-left" style={{ display: 'flex', flexDirection: 'column', gap: 10, minHeight: 0 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Sliders size={16} color="var(--mh-accent)" />
               <span style={{ fontSize: 16, fontWeight: 600, color: '#fffdf8' }}>
@@ -399,10 +407,11 @@ export const StageWorkbenchModal: React.FC = () => {
           {/* Live Preview Stage Container */}
           <div
             data-testid="workbench-preview-viewport"
+            className="mh-workbench-preview"
             style={{
               position: 'relative',
               flex: 1,
-              minHeight: 320,
+              minHeight: 200,
               borderRadius: 18,
               overflow: 'hidden',
               border: '1px solid rgba(var(--mh-accent-rgb), 0.34)',
@@ -520,8 +529,12 @@ export const StageWorkbenchModal: React.FC = () => {
 
           <div
             style={{
-              flex: 1,
+              flex: '1 1 auto',
+              minHeight: 0,
               overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              WebkitOverflowScrolling: 'touch',
+              touchAction: 'pan-y',
               paddingRight: 4,
               display: 'flex',
               flexDirection: 'column',

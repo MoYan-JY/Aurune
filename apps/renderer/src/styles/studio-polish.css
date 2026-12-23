@@ -466,6 +466,8 @@
 }
 
 /* Cross-platform Studio Modals (including Android tablets/phones!) */
+[data-testid='update-modal'] > .melo-glass,
+[data-testid='vip-trial-modal'] > .melo-glass,
 [data-testid='acoustic-lab-modal'] > .melo-glass,
 [data-testid='harbor-wrapped-modal'] > .melo-glass,
 [data-testid='batch-enrich-modal'] > .melo-glass,

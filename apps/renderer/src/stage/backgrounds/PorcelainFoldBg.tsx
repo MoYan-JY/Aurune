@@ -76,7 +76,7 @@ vec3 silkHeightField(vec2 p, float t, float energyFlow) {
     valueNoise(p * 1.45 + vec2(4.2 - t * 0.18, 1.7 + t * 0.16))
   );
   vec2 r = vec2(
-    fbm2(p * 1.65 + 1.85 * q + vec2(1.7, 9.2) + t * (0.24 + energyFlow * 0.08)),
+    fbm2(p * 1.65 + 1.85 * q + vec2(1.7, 9.2) + t * 0.24 + vec2(energyFlow * 0.08, 0.0)),
     fbm2(p * 1.65 + 1.75 * q + vec2(8.3, 2.8) - t * 0.19)
   );
   float baseF = fbm2(p * 1.32 + 1.42 * r + vec2(0.0, energyFlow * 0.12));
@@ -502,7 +502,7 @@ export const PorcelainFoldBg: React.FC<BackgroundLayerProps> = ({
         } else if (playing) {
           lastPausedSig = '';
           // Silky fluid silk runs identically at 30 FPS while halving GPU usage
-          if (lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+          if (lastPaintedMs > 0 && nowMs - lastPaintedMs < 30.5) return;
         }
         lastPaintedMs = nowMs;
         renderFrame();

@@ -412,7 +412,7 @@ export const CinemaFilmStripMode: React.FC<StageModeRendererProps> = (props) => 
           const isLit = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
 
           const riseY = (1 - charEase) * 24 - (isCur ? 6 * Math.sin(clamp01(charProg) * Math.PI * 0.8 + 0.2) : 0);
-          const popScale = isCur ? 1.11 + audio.beatImpulse * 0.04 : 0.92 + 0.08 * charEase;
+          const popScale = isCur ? 1.12 : 0.92 + 0.08 * charEase;
           const charX = cursorX + cw * 0.5;
 
           ctx.save();

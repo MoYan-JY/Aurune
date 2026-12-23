@@ -986,25 +986,36 @@ export const LyricPosterModal: React.FC = () => {
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
       onClick={() => !exporting && setOpen(false)}
     >
       <MeloGlass
         dense
+        interactive={false}
         className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
-        style={{ width: 920, maxWidth: '95vw', maxHeight: '90vh', padding: 22 }}
+        style={{
+          width: 'min(920px, 100%)',
+          maxHeight: 'min(90dvh, 100%)',
+          padding: 'clamp(14px, 2.8vw, 22px)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          boxSizing: 'border-box',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Header with Studio Tabs */}
+        {/* Pinned Modal Header with Studio Tabs */}
         <div
           style={{
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
-            gap: 14,
-            marginBottom: 16,
+            gap: 12,
             flexWrap: 'wrap',
+            flexShrink: 0,
           }}
         >
           <div>
@@ -1059,9 +1070,21 @@ export const LyricPosterModal: React.FC = () => {
           </div>
         </div>
 
+        {/* Scrollable Studio Body */}
+        <div
+          style={{
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            paddingRight: 2,
+          }}
+        >
         {/* TAB 1: STATIC LYRIC POSTER CARD */}
         {activeTab === 'poster' ? (
-          <div style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 22, alignItems: 'start' }}>
+          <div className="mh-poster-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 320px', gap: 22, alignItems: 'start' }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                 <button
@@ -1205,13 +1228,12 @@ export const LyricPosterModal: React.FC = () => {
           /* TAB 2: DUAL-CHANNEL PV VIDEO EXPORT (T3.2 + E7) */
           <div
             data-testid="video-export-panel"
+            className="mh-poster-grid"
             style={{
               display: 'grid',
               gridTemplateColumns: '1fr 340px',
               gap: 20,
               alignItems: 'start',
-              maxHeight: '72vh',
-              overflowY: 'auto',
               paddingRight: 4,
             }}
           >
@@ -1792,6 +1814,7 @@ export const LyricPosterModal: React.FC = () => {
           </div>
         )}
         <ModSlotHost slot="lyric.tab" style={{ marginTop: 12 }} />
+        </div>
       </MeloGlass>
     </div>
   );

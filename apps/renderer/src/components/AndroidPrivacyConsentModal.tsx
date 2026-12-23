@@ -30,7 +30,9 @@ export const AndroidPrivacyConsentModal: React.FC<{
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(14px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(14px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(14px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(14px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
         background: 'rgba(6, 6, 8, 0.72)',
         backdropFilter: 'blur(16px)',
         WebkitBackdropFilter: 'blur(16px)',
@@ -41,15 +43,18 @@ export const AndroidPrivacyConsentModal: React.FC<{
         style={{
           width: '100%',
           maxWidth: 440,
+          maxHeight: 'min(90dvh, 100%)',
           borderRadius: 22,
-          padding: '22px 22px 18px',
+          padding: '20px 20px 16px',
           display: 'flex',
           flexDirection: 'column',
-          gap: 14,
+          gap: 12,
           color: '#fffdf8',
+          boxSizing: 'border-box',
+          overflow: 'hidden',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexShrink: 0 }}>
           <div
             style={{
               width: 36,
@@ -80,8 +85,12 @@ export const AndroidPrivacyConsentModal: React.FC<{
             fontSize: 12.5,
             lineHeight: 1.65,
             color: 'rgba(255, 252, 244, 0.86)',
-            maxHeight: '44vh',
+            flex: '1 1 auto',
+            minHeight: 0,
             overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
             padding: '10px 12px',
             borderRadius: 14,
             background: 'rgba(255, 255, 255, 0.04)',
@@ -110,7 +119,7 @@ export const AndroidPrivacyConsentModal: React.FC<{
           </ul>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, marginTop: 2 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, marginTop: 2, flexShrink: 0 }}>
           <button
             type="button"
             data-testid="android-privacy-offline-btn"

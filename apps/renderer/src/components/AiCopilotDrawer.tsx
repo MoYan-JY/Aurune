@@ -104,8 +104,8 @@ export const AiCopilotDrawer: React.FC = () => {
         padding: 18,
       }}
     >
-      <div style={{ display: 'flex', flexDirection: 'column', height: '100%', gap: 12 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+      <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, height: '100%', gap: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
             <Sparkles size={17} color="#ffffff" />
             <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff', whiteSpace: 'nowrap' }}>AI 听歌副驾 3.0</span>
@@ -151,7 +151,7 @@ export const AiCopilotDrawer: React.FC = () => {
         </div>
 
         {/* Prompt Input */}
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
           <input
             data-testid="ai-prompt-input"
             value={prompt}
@@ -180,7 +180,7 @@ export const AiCopilotDrawer: React.FC = () => {
         </div>
 
         {/* Quick Prompts */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, flexShrink: 0 }}>
           {QUICK_PROMPTS.map((q) => (
             <button
               key={q}
@@ -224,7 +224,21 @@ export const AiCopilotDrawer: React.FC = () => {
         )}
 
         {/* Proposal Body */}
-        <div style={{ flex: 1, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div
+          data-testid="ai-copilot-scroll-body"
+          style={{
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+            paddingRight: 2,
+          }}
+        >
           {aiLoading && (
             <div style={{ padding: 26, textAlign: 'center', color: '#f5f5f7', fontSize: 13 }}>
               正在结合声学特征与可播性门控为您甄选…

@@ -1385,7 +1385,7 @@ export const HomePage: React.FC = () => {
             }}
           >
             {/* Modal Header */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexShrink: 0 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
                 <div
                   style={{
@@ -1433,7 +1433,7 @@ export const HomePage: React.FC = () => {
             </div>
 
             {/* Modal Action Bar */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, flexShrink: 0 }}>
               <div style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                 {dailyItems.length > 0 && (
                   <button
@@ -1471,9 +1471,12 @@ export const HomePage: React.FC = () => {
             {/* Modal Track List */}
             <div
               style={{
-                flex: 1,
+                flex: '1 1 auto',
                 minHeight: 0,
                 overflowY: 'auto',
+                overscrollBehavior: 'contain',
+                WebkitOverflowScrolling: 'touch',
+                touchAction: 'pan-y',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 6,

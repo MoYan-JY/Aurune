@@ -12,6 +12,7 @@ import {
   type StageModeRendererProps,
 } from './stageModeUtils';
 import { resolveStageDpr } from './cinema/cinemaStageShared';
+import { shouldSkipThrottledFrame } from '../stagePerfGovernor';
 
 /**
  * Clean-Room Original Mode: `echo_scroll` (流光叠影)
@@ -281,7 +282,7 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
         lastTs = now;
         return;
       }
-      if (now - lastTs < minFrameMs) return;
+      if (shouldSkipThrottledFrame(now, lastTs, minFrameMs)) return;
       const dt = Math.min(0.05, Math.max(0.008, (now - (lastTs || now)) / 1000));
       lastTs = now;
       if (!frozen) {

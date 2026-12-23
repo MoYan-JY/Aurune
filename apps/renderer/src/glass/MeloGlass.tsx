@@ -161,12 +161,50 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
   const isRangeInput = (target: EventTarget | null) =>
     target instanceof HTMLInputElement && target.type === 'range';
 
+  // Forward flex-column/row container props onto `.melo-glass-content` so any `<MeloGlass>` with
+  // `display: 'flex'` + `maxHeight` preserves bounded `flex: 1; minHeight: 0; overflowY: 'auto'` scrolling!
+  const isFlexContainer = style?.display === 'flex' || style?.display === 'inline-flex';
+  const {
+    gap: forwardedGap,
+    rowGap: forwardedRowGap,
+    columnGap: forwardedColumnGap,
+    flexWrap: forwardedFlexWrap,
+    alignItems: forwardedAlignItems,
+    alignContent: forwardedAlignContent,
+    justifyContent: forwardedJustifyContent,
+    ...outerFlexStyle
+  } = style ?? {};
+  const resolvedOuterStyle: React.CSSProperties = isFlexContainer ? outerFlexStyle : (style ?? {});
+  const contentStyle: React.CSSProperties = isFlexContainer
+    ? {
+        position: 'relative',
+        zIndex: 1,
+        display: 'flex',
+        flexDirection: style?.flexDirection ?? 'row',
+        flex: '1 1 auto',
+        minHeight: 0,
+        minWidth: 0,
+        width: '100%',
+        ...(forwardedGap !== undefined ? { gap: forwardedGap } : {}),
+        ...(forwardedRowGap !== undefined ? { rowGap: forwardedRowGap } : {}),
+        ...(forwardedColumnGap !== undefined ? { columnGap: forwardedColumnGap } : {}),
+        ...(forwardedFlexWrap !== undefined ? { flexWrap: forwardedFlexWrap } : {}),
+        ...(forwardedAlignItems !== undefined ? { alignItems: forwardedAlignItems } : {}),
+        ...(forwardedAlignContent !== undefined ? { alignContent: forwardedAlignContent } : {}),
+        ...(forwardedJustifyContent !== undefined ? { justifyContent: forwardedJustifyContent } : {}),
+      }
+    : {
+        position: 'relative',
+        zIndex: 1,
+        height: '100%',
+      };
+
   return (
     <div
       ref={cardRef}
       className={`melo-glass ${useDispersion ? 'glass-dispersion' : ''} ${className}`}
       style={{
-        ...style,
+        ...resolvedOuterStyle,
         ['--mh-smoke-alpha' as string]: smokeAlpha.toFixed(3),
         ['--mh-glass-blur' as string]: `${blurPx}px`,
       }}
@@ -226,7 +264,7 @@ export const MeloGlass: React.FC<MeloGlassProps> = ({
           aria-hidden="true"
         />
       ))}
-      <div style={{ position: 'relative', zIndex: 1, height: '100%' }}>{children}</div>
+      <div className="melo-glass-content" style={contentStyle}>{children}</div>
     </div>
   );
 };

@@ -290,7 +290,7 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
             const isSung = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
             const cx = baseX + (c + 0.5) * step + textBoil.dx * boilSign;
             const cy = y + textBoil.dy * boilSign;
-            const popScale = isCurrentChar ? 1.12 + audio.beatImpulse * 0.04 : 1;
+            const popScale = isCurrentChar ? 1.12 : 1;
 
             ctx.save();
             ctx.translate(cx, cy);

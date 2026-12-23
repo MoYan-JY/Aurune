@@ -310,9 +310,16 @@ export class AudioCraftEngine {
     this.limiterNode = limiter;
 
     const analyser = ctx.createAnalyser();
-    // 512-point FFT on Android cuts real-time audio-thread FFT cost by 4x; 0.45 smoothing preserves crisp 30-60ms kick/snare transients!
-    analyser.fftSize = isAndroid ? 512 : 2048;
-    analyser.smoothingTimeConstant = 0.45;
+    // Android uses 1024-point FFT (~21.3ms window, 46.9Hz/bin) + 0.72 smoothing so 40-90Hz sub-bass spans >1 full
+    // waveform cycle across multiple bins (eliminates 512-FFT 10.67ms single-bin AM beating jitter on mobile!).
+    // Desktop/Web keeps 2048-point FFT + 0.45 smoothing for crisp 30-60ms kick/snare transients.
+    if (isAndroid) {
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.72;
+    } else {
+      analyser.fftSize = 2048;
+      analyser.smoothingTimeConstant = 0.45;
+    }
     this.analyserNode = analyser;
     this.freqBins = new Uint8Array(new ArrayBuffer(analyser.frequencyBinCount));
 
@@ -648,10 +655,16 @@ export class AudioCraftEngine {
           const rawTotalDelta = ctx.currentTime - ts.contextTime;
           if (rawTotalDelta > 0.005 && rawTotalDelta < 0.35) {
             const clampedTotal = Math.max(baseLat, Math.min(0.22, rawTotalDelta));
-            this.smoothedTimestampLatencySec =
-              this.smoothedTimestampLatencySec < 0
-                ? clampedTotal
-                : this.smoothedTimestampLatencySec + (clampedTotal - this.smoothedTimestampLatencySec) * 0.06;
+            if (this.smoothedTimestampLatencySec < 0) {
+              this.smoothedTimestampLatencySec = clampedTotal;
+            } else {
+              const deltaLat = clampedTotal - this.smoothedTimestampLatencySec;
+              // Deadband +-2ms & calm EMA on Android absorb AAudio callback jitter so audible lyric clock never wobbles!
+              if (Math.abs(deltaLat) > 0.002) {
+                const alpha = this.isAndroidRuntime ? 0.015 : 0.04;
+                this.smoothedTimestampLatencySec += deltaLat * alpha;
+              }
+            }
             measuredOutLat = Math.max(0.008, this.smoothedTimestampLatencySec - baseLat);
           }
         }

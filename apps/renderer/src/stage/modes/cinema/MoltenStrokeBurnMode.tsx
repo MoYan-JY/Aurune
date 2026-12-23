@@ -62,6 +62,7 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
     let lastTrackId = '';
     let lastLineIdx = -999;
     let lineEnterSec = 0;
+    let sparkPhase = 0;
     let lastLayoutPoses: RecordedGlyphPose[] = [];
     let rafId = 0;
 
@@ -83,6 +84,11 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
       const rect = computeSafeStageRect(w, h);
       const isDeterministicSnapshot = p.surface === 'video_export' || overrideTimeSec !== undefined;
       const chorusBoost = audio.chorusEnergy > 0.55 ? (audio.chorusEnergy - 0.55) / 0.45 : 0;
+      if (isDeterministicSnapshot) {
+        sparkPhase = timeSec * 1.65;
+      } else {
+        sparkPhase += dtSec * (1.5 + chorusBoost * 0.9);
+      }
       const dens = qualityDensityFactor(p.qualityTier) * Math.max(0.45, p.tuning.density);
 
       const activeIdx = Math.max(0, lyric.activeIdx);
@@ -366,7 +372,7 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
             ctx.globalCompositeOperation = 'lighter';
             for (let sp = 0; sp < sparkCount; sp++) {
               const sSeed = activeIdx * 101 + i * 37 + sp * 9.3;
-              const age = (timeSec * (1.5 + chorusBoost * 0.9) + hashUnit(sSeed)) % 1;
+              const age = (sparkPhase + hashUnit(sSeed)) % 1;
               const ptIdx = Math.floor(hashUnit(sSeed + 1.9) * asset.pointCount);
               const bx = gx + asset.contourPoints[ptIdx * 3] * drawSize;
               const by = gy + asset.contourPoints[ptIdx * 3 + 1] * drawSize;

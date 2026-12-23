@@ -138,7 +138,7 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
         camera.setTarget(
           {
             pos: [focusX, focusY, 0],
-            zoom: fit.targetZoom * (0.98 + audio.beatImpulse * 0.03 * p.tuning.intensity),
+            zoom: fit.targetZoom * (0.98 + audio.chorusEnergy * 0.02 * p.tuning.intensity),
             rollRad: subtleRoll,
             mode: 'smooth',
           },

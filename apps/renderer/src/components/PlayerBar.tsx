@@ -486,18 +486,30 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   position: 'fixed',
-                  right: 12,
-                  left: 12,
-                  bottom: 'calc(var(--mh-mobile-nav-height, 0px) + var(--mh-safe-bottom, 0px) + 150px)',
-                  maxHeight: '52dvh',
+                  right: 'calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px)))',
+                  left: 'calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+                  bottom: compactMode === 'landscape'
+                    ? 'calc(max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px)) + 76px)'
+                    : 'calc(var(--mh-mobile-nav-height, 0px) + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px)) + 148px)',
+                  maxHeight: compactMode === 'landscape' ? 'calc(100dvh - 104px)' : '52dvh',
                   overflow: 'hidden',
                   padding: 12,
                   borderRadius: 18,
                   display: 'flex',
                   flexDirection: 'column',
+                  boxSizing: 'border-box',
                 }}
               >
-                <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                <div
+                  style={{
+                    flex: '1 1 auto',
+                    minHeight: 0,
+                    overflowY: 'auto',
+                    overscrollBehavior: 'contain',
+                    WebkitOverflowScrolling: 'touch',
+                    touchAction: 'pan-y',
+                  }}
+                >
                   <ModSlotHost slot="player.tools" />
                 </div>
               </div>
@@ -895,7 +907,16 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                           flexDirection: 'column',
                         }}
                       >
-                        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                        <div
+                          style={{
+                            flex: '1 1 auto',
+                            minHeight: 0,
+                            overflowY: 'auto',
+                            overscrollBehavior: 'contain',
+                            WebkitOverflowScrolling: 'touch',
+                            touchAction: 'pan-y',
+                          }}
+                        >
                           <ModSlotHost slot="player.tools" />
                         </div>
                       </div>

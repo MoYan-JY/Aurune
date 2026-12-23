@@ -3294,13 +3294,42 @@ export const LibraryPage: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              padding: 12,
+              padding:
+                'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+              boxSizing: 'border-box',
             }}
             onClick={() => setAddMenuTrackId(null)}
           >
-            <MeloGlass dense style={{ width: 320, maxWidth: '100%', padding: 18 }} onClick={(e) => e.stopPropagation()}>
-              <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 12 }}>加入自建歌单</div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 260, overflowY: 'auto' }}>
+            <MeloGlass
+              dense
+              interactive={false}
+              style={{
+                width: 320,
+                maxWidth: '100%',
+                maxHeight: 'min(84dvh, 100%)',
+                padding: 18,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                boxSizing: 'border-box',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div style={{ fontSize: 15, fontWeight: 600, flexShrink: 0 }}>加入自建歌单</div>
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  flex: '1 1 auto',
+                  minHeight: 0,
+                  maxHeight: 260,
+                  overflowY: 'auto',
+                  overscrollBehavior: 'contain',
+                  WebkitOverflowScrolling: 'touch',
+                  touchAction: 'pan-y',
+                }}
+              >
                 {(() => {
                   const eligiblePlaylists = playlists.filter(
                     (p) => p.kind === 'custom' && (addMenuTrackId.startsWith('mod:') || !p.playlistId.startsWith('modpl:'))
@@ -3361,23 +3390,39 @@ export const LibraryPage: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            padding:
+              'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+            boxSizing: 'border-box',
           }}
           onClick={() => setConfirmPurge(null)}
         >
-          <MeloGlass dense style={{ width: 410, maxWidth: '92vw', padding: 22 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 16, fontWeight: 600, color: '#ffffff', marginBottom: 10 }}>
+          <MeloGlass
+            dense
+            interactive={false}
+            style={{
+              width: 'min(410px, 100%)',
+              maxHeight: 'min(86dvh, 100%)',
+              padding: 20,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              boxSizing: 'border-box',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ fontSize: 16, fontWeight: 600, color: '#ffffff', flexShrink: 0 }}>
               {confirmPurge.kind === 'empty_all'
                 ? '确认清空「已删除」？'
                 : confirmPurge.kind === 'track'
                   ? `彻底移除《${confirmPurge.track.title}》？`
                   : `彻底移除歌单「${confirmPurge.playlist.name}」？`}
             </div>
-            <div style={{ fontSize: 12.5, lineHeight: 1.65, color: 'var(--mh-mist)', marginBottom: 18 }}>
+            <div style={{ fontSize: 12.5, lineHeight: 1.65, color: 'var(--mh-mist)', flex: '1 1 auto', minHeight: 0, overflowY: 'auto' }}>
               {confirmPurge.kind === 'empty_all'
                 ? `将永久清除「已删除」中的 ${deletedTracks.length} 首歌曲与 ${deletedPlaylists.length} 个歌单记录（不会删除磁盘上的本地音频文件）。后续若再次同步到曾删除过的歌曲/歌单，系统仍会自动归入「已删除」。`
                 : '将从「已删除」中永久移除该记录（不会删除磁盘上的本地音频文件）。后续若再次同步到此项，系统仍会自动归入「已删除」，届时您仍可点击恢复。'}
             </div>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexShrink: 0 }}>
               <button className="mh-btn" onClick={() => setConfirmPurge(null)}>
                 取消
               </button>
@@ -3422,14 +3467,43 @@ export const LibraryPage: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            padding:
+              'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+            boxSizing: 'border-box',
           }}
           onClick={() => setEditingTrack(null)}
         >
-          <MeloGlass dense style={{ width: 420, maxWidth: '92vw', maxHeight: '86dvh', overflowY: 'auto', padding: 22 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ fontSize: 17, fontWeight: 600, marginBottom: 14, color: '#ffffff' }}>
+          <MeloGlass
+            dense
+            interactive={false}
+            style={{
+              width: 'min(420px, 100%)',
+              maxHeight: 'min(88dvh, 100%)',
+              padding: 20,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              boxSizing: 'border-box',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ fontSize: 17, fontWeight: 600, color: '#ffffff', flexShrink: 0 }}>
               编辑标签与封面
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div
+              style={{
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 10,
+                flex: '1 1 auto',
+                minHeight: 0,
+                overflowY: 'auto',
+                overscrollBehavior: 'contain',
+                WebkitOverflowScrolling: 'touch',
+                touchAction: 'pan-y',
+                paddingRight: 2,
+              }}
+            >
               <label style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
                 歌曲名
                 <input
@@ -3501,6 +3575,12 @@ export const LibraryPage: React.FC = () => {
             onClick={(e) => e.stopPropagation()}
             style={{
               width: '100vw',
+              maxHeight: '82dvh',
+              overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              WebkitOverflowScrolling: 'touch',
+              touchAction: 'pan-y',
+              boxSizing: 'border-box',
               borderRadius: '22px 22px 0 0',
               background: 'linear-gradient(160deg, rgba(22, 19, 16, 0.98), rgba(10, 10, 14, 0.99))',
               borderTop: '1px solid rgba(var(--mh-accent-rgb), 0.36)',

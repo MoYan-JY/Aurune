@@ -231,18 +231,28 @@ export const CommandBar: React.FC = () => {
         display: 'flex',
         alignItems: 'flex-start',
         justifyContent: 'center',
-        paddingTop: '11vh',
+        padding:
+          'calc(min(11dvh, 72px) + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(14px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
       onClick={() => setOpen(false)}
     >
       <MeloGlass
         dense
+        interactive={false}
         data-testid="command-bar"
         className={`mh-presence-modal ${isExiting ? 'is-exiting' : ''}`}
-        style={{ width: 620, maxWidth: '92vw', padding: 16 }}
+        style={{
+          width: 'min(620px, 100%)',
+          maxHeight: '100%',
+          padding: 16,
+          display: 'flex',
+          flexDirection: 'column',
+          boxSizing: 'border-box',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingBottom: 12, borderBottom: '1px solid rgba(255,255,255,0.12)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingBottom: 12, borderBottom: '1px solid rgba(255,255,255,0.12)', flexShrink: 0 }}>
           <Command size={16} color="#ffffff" />
           <input
             ref={inputRef}
@@ -282,7 +292,21 @@ export const CommandBar: React.FC = () => {
           <span style={{ fontSize: 11, color: 'var(--mh-mist)', opacity: 0.7 }}>ESC 关闭</span>
         </div>
 
-        <div style={{ maxHeight: 420, overflowY: 'auto', marginTop: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
+        <div
+          style={{
+            flex: '1 1 auto',
+            minHeight: 0,
+            maxHeight: 420,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            marginTop: 10,
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 6,
+          }}
+        >
           {/* Direct AI Copilot Action */}
           {query.trim().length > 0 && (
             <button

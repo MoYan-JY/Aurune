@@ -39,6 +39,21 @@ function formatSpeed(bps: number): string {
   return `${(bps / 1024).toFixed(0)} KB/s`;
 }
 
+function normalizeReleaseLines(lines: string[]): string {
+  return lines
+    .map((line) => line.replace(/^\s*(?:[-*•·]+|\d+[.)、])\s*/, '').trim())
+    .filter(Boolean)
+    .join('\n')
+    .replace(/\s+/g, ' ');
+}
+
+export function hasDistinctChangelogMarkdown(highlights: string[], markdown?: string): boolean {
+  const md = (markdown || '').trim();
+  if (!md) return false;
+  if (highlights.length === 0) return true;
+  return normalizeReleaseLines(md.split(/\r?\n/)) !== normalizeReleaseLines(highlights);
+}
+
 export const UpdateModal: React.FC = () => {
   const open = usePlayerStore((s) => s.updateModalOpen);
   const setOpen = usePlayerStore((s) => s.setUpdateModalOpen);
@@ -72,21 +87,27 @@ export const UpdateModal: React.FC = () => {
   } = updaterState;
 
   const isBusy = status === 'checking' || status === 'downloading' || status === 'verifying' || status === 'installing';
+  const showChangelogMarkdown = Boolean(
+    availableRelease &&
+      hasDistinctChangelogMarkdown(availableRelease.highlights, availableRelease.changelogMarkdown)
+  );
 
   return (
     <div
       data-testid="update-modal"
-      className={`mh-presence-modal ${isExiting ? 'is-exiting' : ''}`}
+      className={`mh-presence-scrim ${isExiting ? 'is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 96,
-        background: 'rgba(3, 5, 8, 0.72)',
+        background: 'rgba(3, 5, 8, 0.74)',
         backdropFilter: 'blur(12px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: 20,
+        padding:
+          'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+        boxSizing: 'border-box',
       }}
       onClick={() => {
         if (!availableRelease?.forceUpdate) setOpen(false);
@@ -94,75 +115,102 @@ export const UpdateModal: React.FC = () => {
     >
       <MeloGlass
         dense
-        style={{ width: 'min(560px, 94vw)', maxHeight: '86dvh', padding: 24, display: 'flex', flexDirection: 'column' }}
+        interactive={false}
+        className={`mh-presence-modal mh-update-modal-card ${isExiting ? 'is-exiting' : ''}`}
+        style={{
+          width: 'min(560px, 100%)',
+          maxHeight: 'min(86dvh, 100%)',
+          padding: 'clamp(14px, 3vw, 22px)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 12,
+          boxSizing: 'border-box',
+        }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0, overflowY: 'auto' }}>
-          {/* Header */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <div
-                style={{
-                  width: 38,
-                  height: 38,
-                  borderRadius: 12,
-                  background: 'rgba(var(--mh-accent-rgb), 0.16)',
-                  border: '1px solid rgba(var(--mh-accent-rgb), 0.42)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-              >
-                {status === 'checking' || status === 'downloading' || status === 'verifying' || updateActionPending ? (
-                  <Loader2 size={18} color="var(--mh-accent)" className="mh-spin" />
-                ) : (
-                  <Sparkles size={18} color="var(--mh-accent)" />
+        {/* Pinned Header */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 12, flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <div
+              style={{
+                width: 38,
+                height: 38,
+                borderRadius: 12,
+                background: 'rgba(var(--mh-accent-rgb), 0.16)',
+                border: '1px solid rgba(var(--mh-accent-rgb), 0.42)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              {status === 'checking' || status === 'downloading' || status === 'verifying' || updateActionPending ? (
+                <Loader2 size={18} color="var(--mh-accent)" className="mh-spin" />
+              ) : (
+                <Sparkles size={18} color="var(--mh-accent)" />
+              )}
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <div style={{ fontSize: 17, fontWeight: 600, color: '#fffdf8', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                {status === 'ready_to_install'
+                  ? '更新包已就绪'
+                  : status === 'up_to_date'
+                    ? '当前已是最新版本'
+                    : availableRelease
+                      ? `发现新版本 ${availableRelease.displayVersion}`
+                      : '在线检查更新'}
+                {availableRelease?.forceUpdate && (
+                  <span
+                    style={{
+                      fontSize: 10,
+                      padding: '2px 7px',
+                      borderRadius: 999,
+                      background: 'rgba(255, 110, 110, 0.2)',
+                      border: '1px solid rgba(255, 120, 120, 0.5)',
+                      color: '#ffb4b4',
+                    }}
+                  >
+                    安全必升
+                  </span>
                 )}
               </div>
-              <div>
-                <div style={{ fontSize: 17, fontWeight: 600, color: '#fffdf8', display: 'flex', alignItems: 'center', gap: 8 }}>
-                  {status === 'ready_to_install'
-                    ? '更新包已就绪'
-                    : status === 'up_to_date'
-                      ? '当前已是最新版本'
-                      : availableRelease
-                        ? `发现新版本 ${availableRelease.displayVersion}`
-                        : '在线检查更新'}
-                  {availableRelease?.forceUpdate && (
-                    <span
-                      style={{
-                        fontSize: 10,
-                        padding: '2px 7px',
-                        borderRadius: 999,
-                        background: 'rgba(255, 110, 110, 0.2)',
-                        border: '1px solid rgba(255, 120, 120, 0.5)',
-                        color: '#ffb4b4',
-                      }}
-                    >
-                      安全必升
-                    </span>
-                  )}
-                </div>
-                <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', marginTop: 2, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                  <span>当前：{currentDisplayVersion}</span>
-                  <span>·</span>
-                  <span>{runtimeLabel}</span>
-                  <span>·</span>
-                  <span>正式版（公开发布最新）</span>
-                </div>
+              <div style={{ fontSize: 11.5, color: 'var(--mh-mist)', marginTop: 2, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                <span>当前：{currentDisplayVersion}</span>
+                <span>·</span>
+                <span>{runtimeLabel}</span>
+                <span>·</span>
+                <span>正式版（公开发布最新）</span>
               </div>
             </div>
-            {!availableRelease?.forceUpdate && (
-              <button
-                data-testid="update-modal-close-btn"
-                className="mh-btn mh-btn-ghost"
-                style={{ padding: 5 }}
-                onClick={() => setOpen(false)}
-              >
-                <X size={17} />
-              </button>
-            )}
           </div>
+          {!availableRelease?.forceUpdate && (
+            <button
+              data-testid="update-modal-close-btn"
+              className="mh-btn mh-btn-ghost"
+              style={{ padding: 5, flexShrink: 0 }}
+              onClick={() => setOpen(false)}
+            >
+              <X size={17} />
+            </button>
+          )}
+        </div>
+
+        {/* Scrollable Middle Body (smooth touch pan-y on portrait & phone landscape) */}
+        <div
+          data-testid="update-modal-scroll-body"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 12,
+            flex: '1 1 auto',
+            minHeight: 0,
+            overflowY: 'auto',
+            overscrollBehavior: 'contain',
+            WebkitOverflowScrolling: 'touch',
+            touchAction: 'pan-y',
+            paddingRight: 2,
+          }}
+        >
 
           {/* Version Comparison & Highlights */}
           {availableRelease && (
@@ -225,11 +273,10 @@ export const UpdateModal: React.FC = () => {
                 </ul>
               )}
 
-              {availableRelease.changelogMarkdown && (
+              {showChangelogMarkdown && availableRelease.changelogMarkdown && (
                 <div
+                  data-testid="update-changelog-markdown"
                   style={{
-                    maxHeight: 150,
-                    overflowY: 'auto',
                     padding: '8px 10px',
                     borderRadius: 10,
                     background: 'rgba(0, 0, 0, 0.28)',
@@ -243,7 +290,7 @@ export const UpdateModal: React.FC = () => {
                 </div>
               )}
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 11, color: 'rgba(230, 195, 122, 0.78)' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, fontSize: 11, color: 'rgba(230, 195, 122, 0.78)' }}>
                 <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                   <ShieldCheck size={13} /> Ed25519 数字签名 + SHA-256 全文件校验保护
                 </span>
@@ -424,9 +471,22 @@ export const UpdateModal: React.FC = () => {
               {error}
             </div>
           )}
+        </div>
 
-          {/* Footer Action Buttons */}
-          <div style={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+        {/* Pinned Footer Action Buttons (always reachable without scrolling) */}
+        <div
+          data-testid="update-modal-footer"
+          style={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+            flexShrink: 0,
+            paddingTop: 10,
+            borderTop: '1px solid rgba(255, 255, 255, 0.08)',
+          }}
+        >
             {status === 'downloading' && (
               <button
                 data-testid="update-modal-cancel-btn"
@@ -564,7 +624,6 @@ export const UpdateModal: React.FC = () => {
               </button>
             )}
           </div>
-        </div>
       </MeloGlass>
     </div>
   );
