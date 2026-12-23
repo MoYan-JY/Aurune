@@ -442,12 +442,12 @@ async function initCore(params: {
   const profileDir = path.join(userDataDir, 'profile');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   // Older installers may skip their backup. Take a verified one-time snapshot before opening
-  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.4.0 installs).
+  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.4.1 installs).
   ensurePreUpgradeDbSnapshot({
     userDataDir,
     dbPath,
     currentSemVer: APP_SEMVER,
-    snapshotFileName: 'aurune-before-3.4.0.db',
+    snapshotFileName: 'aurune-before-3.4.1.db',
   });
   db = new LibraryDatabase(dbPath);
   db.setKv(DB_APP_VERSION_KV_KEY, APP_SEMVER);

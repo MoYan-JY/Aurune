@@ -253,7 +253,7 @@ function main() {
         '  node scripts/sign-mac-manifest-offline.mjs \\',
         '    --manifest "<path-to-manifest-mac.json>" \\',
         '    --private-key-file "D:\\AI-My Player\\MeloHarbor-Release-Keys\\meloharbor-update-private.pem" \\',
-        '    [--out "<path-to-manifest-mac.sig>"] [--tag "mac-v3.4.0-beta.0"]',
+        '    [--out "<path-to-manifest-mac.sig>"] [--tag "mac-v3.4.1-beta.0"]',
       ].join('\n')
     );
     process.exit(1);

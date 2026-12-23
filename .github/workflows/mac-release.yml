@@ -20,9 +20,9 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Immutable macOS Release tag (e.g. mac-v3.4.0-beta.0; leave blank to derive from package.json)'
+        description: 'Immutable macOS Release tag (e.g. mac-v3.4.1-beta.0; leave blank to derive from package.json)'
         required: false
-        default: 'mac-v3.4.0-beta.0'
+        default: 'mac-v3.4.1-beta.0'
       arch:
         description: 'Target architecture (both | arm64 | x64)'
         required: true

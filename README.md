@@ -6,13 +6,13 @@
 <br />
 
 [![Latest Release](https://img.shields.io/github/v/release/MoYan-JY/Aurune?include_prereleases&label=Latest%20Release&color=e6c37a&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.4.0-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.4.0-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.4.0-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
+[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.4.1-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.4.1-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.4.1-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
 [![Rust WASM DSP](https://img.shields.io/badge/Rust%20DSP-SIMD128%20WASM-dea584?style=flat-square&logo=rust&logoColor=0f172a)](#-二aae-4-旗舰声学引擎ddc-v4-设备校正与-rust-simd128-内核)
-[![Stages](https://img.shields.io/badge/Stages-61%20Presets%20%2B%2029%C3%978%20Mix-ec4899?style=flat-square)](#-三沉浸式电影舞台律动粒子与-true-sync-v22-逐字引擎)
+[![Stages](https://img.shields.io/badge/Stages-61%20Presets%20%2B%2030%C3%978%20Mix-ec4899?style=flat-square)](#-三沉浸式电影舞台律动粒子与-true-sync-v22-逐字引擎)
 [![Mod SDK v2](https://img.shields.io/badge/Mod%20Framework-v2.1%20SDK-7c3aed?style=flat-square)](./Aurune-Mod-SDK/README.md)
-[![Tests](https://img.shields.io/badge/Tests-494%20Vitest%20%2B%206%20Cargo%20%2B%205%20E2E-10b981?style=flat-square)](#-八开发者工程指南架构本地开发测试与-gpu-训练)
+[![Tests](https://img.shields.io/badge/Tests-523%20Vitest%20%2B%206%20Cargo%20%2B%205%20E2E-10b981?style=flat-square)](#-八开发者工程指南架构本地开发测试与-gpu-训练)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
 
 <p align="center">
@@ -237,9 +237,9 @@ Aurune 完整自研了从**云端 PyTorch 可微 DSP 离线训练**到**客户�
 
 | 平台 | 当前版本 | 核心技术栈 | 平台专属原生能力 |
 | --- | --- | --- | --- |
-| **Windows 10/11 (x64)** | **`Beta v3.4.0`** | Electron 45 + React 19 + Rust SIMD128 WASM + SQLite WAL + `koffi` FFI | AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2 完整音节级同步、暖曜石 Studio 播控条与 120Hz 动效、原生动态歌词桌面壁纸、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选本机 mpv WASAPI Hi-Fi、6 项 Electron Security Fuses 硬加固、7.89 MB 文件级差量热更新与 2.68 MB Aurune Lite 单文件壳体 |
-| **Android (arm64-v8a)** | **`Beta v2.4.0`**<br />(`versionCode 20400`) | Capacitor 7 + Kotlin 原生插件 + Rust SIMD128 WASM + 原生 WebAudio | 暖曜石紧凑悬浮 Mini 播控条与横竖屏自适应、刘海屏全出血沉浸与微距 HUD、Perceptual Split-DPR 与 Thermal DRS 温控治理、AAE-4 + DDC-v4 统一听感、True-Sync v2.2、61+29 套舞台与 33 款字体、系统媒体通知/锁屏/悬浮歌词、隐私同意门禁、常量时间本地流媒体鉴权、API 26/28/35 双签名轮换无缝覆盖、`direct`（6.68 MB WebPatch 热更 + 全 6 类 Mod）与 `store`（商店合规纯声明式 Mod）双渠道 |
-| **Web / PWA** | **`Beta v3.4.0`** | React 19 + Rust SIMD128 WASM + IndexedDB + Service Worker PWA | **[GitHub Pages 在线免装直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2、全套电影舞台、移动网页竖/横屏紧凑 Mini 播控条与全 6 类 Mod 沙箱；另提供自托管 `apps/web-server` 安全伴生服务端 |
+| **Windows 10/11 (x64)** | **`Beta v3.4.1`** | Electron 45 + React 19 + Rust SIMD128 WASM + SQLite WAL + `koffi` FFI | AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2 完整音节级同步、暖曜石 Studio 播控条与 120Hz 动效、社区共创「逐字追镜 v2」（`@clean1215`）等 61+30×8 舞台、原生动态歌词桌面壁纸、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选本机 mpv WASAPI Hi-Fi、6 项 Electron Security Fuses 硬加固、7.90 MB 文件级差量热更新与 2.69 MB Aurune Lite 单文件壳体 |
+| **Android (arm64-v8a)** | **`Beta v2.4.1`**<br />(`versionCode 20401`) | Capacitor 7 + Kotlin 原生插件 + Rust SIMD128 WASM + 原生 WebAudio | 暖曜石紧凑悬浮 Mini 播控条与横竖屏自适应、刘海屏全出血沉浸与微距 HUD、3K 平板像素预算与 VSync 抗抖动锁帧、250ms 量化时钟防回弹、AAE-4 + DDC-v4 统一听感、True-Sync v2.2、61+30×8 套舞台（含「逐字追镜 v2」）与 33 款字体、系统媒体通知/锁屏/悬浮歌词、隐私同意门禁、常量时间本地流媒体鉴权、API 26/28/35 双签名轮换无缝覆盖、`direct`（6.69 MB WebPatch 热更 + 全 6 类 Mod）与 `store`（商店合规纯声明式 Mod）双渠道 |
+| **Web / PWA** | **`Beta v3.4.1`** | React 19 + Rust SIMD128 WASM + IndexedDB + Service Worker PWA | **[GitHub Pages 在线免装直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2、全套电影舞台与 30×8 混搭、移动网页竖/横屏紧凑 Mini 播控条与全 6 类 Mod 沙箱；另提供自托管 `apps/web-server` 安全伴生服务端 |
 | **macOS (arm64 / x64)** | 独立发布流水线 | Electron 45 + Apple Silicon / Intel 双架构构建 + 离线 Ed25519 签发 | 完整独立的 `manifest-mac.json/.sig`、`.dmg` / `.zip` / `app_patch` 打包脚本、Apple Developer 签名公证与 GitHub Actions 流水线（详见 [`docs/macos-build-guide.md`](./docs/macos-build-guide.md)） |
 
 <table>
@@ -307,14 +307,14 @@ node bin/aurune-mod.mjs pack ./my-first-widget -o ./my-first-widget.aurunemod
 
 | 平台 | 分发形态 | 文件名 | 大小与说明 |
 | --- | --- | --- | --- |
-| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.4.0.exe` | 125.83 MB · 白名单安全卸载（零误删），支持应用内 7.89 MB 文件级差量热更新 |
-| **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.4.0-Windows-Portable.zip` | 156.53 MB · 解压即用，目录可写时支持应用内 7.89 MB 差量热更新 |
-| **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.4.0-Portable.exe` | 114.33 MB · 单文件随身携带，支持应用内全量原子升级 |
-| **Windows x64** | **轻量单文件壳（Lite）** | `Aurune-Lite-Beta-v3.4.0.exe` | 2.68 MB · 固定 Origin 本地服务 + 真 RFC 8032 Ed25519 防降级签名热更 |
-| **Windows x64** | **文件级差量热更包** | `Aurune-AppPatch-Beta-v3.4.0.zip` | 7.89 MB · 仅含应用代码层（剔除 `.map`），逐文件比对哈希零冗余写入，异常全量回滚 |
-| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.4.0-direct-arm64-v8a.apk` | 11.91 MB · API 26/28/35 双签名轮换无缝覆盖，支持全 6 类 Mod 与应用内自动更新 |
-| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.4.0-store-arm64-v8a.apk` | 11.90 MB · 编译期严格剔除 APK 自安装权限，收敛为纯声明式 Mod |
-| **Android arm64** | **Web 增量热更包** | `Aurune-Android-Beta-v2.4.0-web-patch.zip` | 6.68 MB · v2.3.8 / v2.3.9 用户直接在应用内完成秒级增量热更，无需重装整包 |
+| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.4.1.exe` | 125.83 MB · 白名单安全卸载（零误删），支持应用内 7.90 MB 文件级差量热更新 |
+| **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.4.1-Windows-Portable.zip` | 156.54 MB · 解压即用，目录可写时支持应用内 7.90 MB 差量热更新 |
+| **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.4.1-Portable.exe` | 114.33 MB · 单文件随身携带，支持应用内全量原子升级 |
+| **Windows x64** | **轻量单文件壳（Lite）** | `Aurune-Lite-Beta-v3.4.1.exe` | 2.69 MB · 固定 Origin 本地服务 + 真 RFC 8032 Ed25519 防降级签名热更 |
+| **Windows x64** | **文件级差量热更包** | `Aurune-AppPatch-Beta-v3.4.1.zip` | 7.90 MB · 仅含应用代码层（剔除 `.map`），逐文件比对哈希零冗余写入，异常全量回滚 |
+| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.4.1-direct-arm64-v8a.apk` | 11.91 MB · API 26/28/35 双签名轮换无缝覆盖，支持全 6 类 Mod 与应用内自动更新 |
+| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.4.1-store-arm64-v8a.apk` | 11.91 MB · 编译期严格剔除 APK 自安装权限，收敛为纯声明式 Mod |
+| **Android arm64** | **Web 增量热更包** | `Aurune-Android-Beta-v2.4.1-web-patch.zip` | 6.69 MB · v2.3.8 / v2.3.9 / v2.4.0 用户直接在应用内完成秒级增量热更，无需重装整包 |
 
 ### 四层容灾高速更新管线
 所有桌面与移动客户端均内置 **四层国内优先容灾路由**（`aurune.pages.dev/dl` 自建主站 → `gh-proxy.org` 国内镜像 → `dl.moyan-aurune.workers.dev` Cloudflare 边缘节点 → GitHub Releases 官方源），支持 **HTTP 206 断点续传、卡顿自动切源、VPN Fake-IP 安全 DNS 识别**，并强制通过**客户端内置 Ed25519 公钥验签 + 流式 SHA-256 校验**（未通过签名的清单直接拒绝，校验失败立刻销毁 `.part` 临时文件）。
@@ -328,7 +328,7 @@ node bin/aurune-mod.mjs pack ./my-first-widget -o ./my-first-widget.aurunemod
 - **IPC 权限最小化与防 SSRF / OOM**：
   - 视频导出与 PNG 截图保存彻底收口为原生系统保存对话框路径（禁止渲染层传入任意路径），并施加 512 MB / 32 MB 体积封顶与 PNG 8 字节文件头魔数校验；
   - 远端音频与人声下载通道实施请求前与重定向后双阶段公网 HTTPS 防 SSRF 校验及 65 MB 流式防 OOM 限额；
-  - 升级前自动执行 WAL 安全的 SQLite 一次性数据库快照（`aurune-before-3.4.0.db`），NSIS 卸载严格采用生成白名单，零递归误删用户目录。
+  - 升级前自动执行 WAL 安全的 SQLite 一次性数据库快照（`aurune-before-3.4.1.db`），NSIS 卸载严格采用生成白名单，零递归误删用户目录。
 - **Web 服务端与浏览器沙箱**：`apps/web-server` 全量注入 `nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、SVG 响应强制 `default-src 'none'; sandbox`、流媒体 `Content-Type` 白名单与受信任代理头检查；渲染层启用严格 CSP（锁定 `object-src 'none'`、`base-uri 'self'`、`form-action 'self'`，零 `unsafe-eval`）。
 - **隐私优先与零捆绑红线**：零后台遥测上传、地理定位默认关闭且由用户显式开关控制、Android 首次启动内置隐私同意门禁与本地流媒体常量时间令牌校验；全平台严格零捆绑 FFmpeg / mpv 可执行程序。
 
