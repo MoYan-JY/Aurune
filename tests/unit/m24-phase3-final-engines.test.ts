@@ -40,8 +40,8 @@ import {
   solveCadDimensionAnnotations,
 } from '../../apps/renderer/src/stage/lyrics-layers/phase3Kernels';
 
-describe('M24 Phase 3 — Final 8 Kinetic Lyric Engines, 6-Group Catalog (8×29=232) & Full Export/OBS Audit', () => {
-  it('registers all 29 lyric layers across 6 valid categories with 8×29=232 orthogonal combinations', () => {
+describe('M24 Phase 3 — Final 8 Kinetic Lyric Engines, 6-Group Catalog (8×30=240) & Full Export/OBS Audit', () => {
+  it('registers all 30 lyric layers across 6 valid categories with 8×30=240 orthogonal combinations', () => {
     const phase3Ids = [
       'lyric_moire_kinetic',
       'lyric_blueprint_cad',
@@ -54,9 +54,9 @@ describe('M24 Phase 3 — Final 8 Kinetic Lyric Engines, 6-Group Catalog (8×29=
     ] as const;
 
     expect(BUILTIN_BACKGROUND_LAYERS).toHaveLength(8);
-    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(29);
-    expect(BUILTIN_LYRIC_LAYER_IDS).toHaveLength(29);
-    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(232);
+    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(30);
+    expect(BUILTIN_LYRIC_LAYER_IDS).toHaveLength(30);
+    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(240);
     expect(LYRIC_LAYER_CATEGORIES).toHaveLength(6);
 
     for (const id of phase3Ids) {
@@ -67,7 +67,7 @@ describe('M24 Phase 3 — Final 8 Kinetic Lyric Engines, 6-Group Catalog (8×29=
       expect(isBackgroundLayerId(meta.recommendedBgId)).toBe(true);
     }
 
-    // Every single one of the 29 layers has a valid category and recommendedBgId
+    // Every single one of the 30 layers has a valid category and recommendedBgId
     const validCategories = new Set(LYRIC_LAYER_CATEGORIES.map((c) => c.id));
     let categoryTotal = 0;
     for (const cat of LYRIC_LAYER_CATEGORIES) {
@@ -75,8 +75,8 @@ describe('M24 Phase 3 — Final 8 Kinetic Lyric Engines, 6-Group Catalog (8×29=
       expect(items.length).toBeGreaterThan(0);
       categoryTotal += items.length;
     }
-    expect(categoryTotal).toBe(29);
-    expect(getLyricLayersByCategory('all')).toHaveLength(29);
+    expect(categoryTotal).toBe(30);
+    expect(getLyricLayersByCategory('all')).toHaveLength(30);
 
     for (const layer of BUILTIN_LYRIC_LAYERS) {
       expect(validCategories.has(getLyricLayerCategory(layer))).toBe(true);

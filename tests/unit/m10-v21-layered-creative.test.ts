@@ -31,15 +31,15 @@ import {
 } from '../../apps/renderer/src/utils/coverPalette';
 
 describe('M10 v2.1.0 — Dual-Layer Stage Matrix, 5 Visual Originals & 4 Immersive Audio Engines', () => {
-  it('registers 8 independent background layers and all builtin lyric choreography layers (8x29=232 combos)', () => {
+  it('registers 8 independent background layers and all builtin lyric choreography layers (8x30=240 combos)', () => {
     expect(BUILTIN_BACKGROUND_LAYERS).toHaveLength(8);
-    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(29);
-    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(232);
+    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(30);
+    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(240);
 
     const bgIds = new Set(BUILTIN_BACKGROUND_LAYERS.map((b) => b.id));
     const lyricIds = new Set(BUILTIN_LYRIC_LAYERS.map((l) => l.id));
     expect(bgIds.size).toBe(8);
-    expect(lyricIds.size).toBe(29);
+    expect(lyricIds.size).toBe(30);
 
     expect(isBackgroundLayerId('bg_midnight_train')).toBe(true);
     expect(isBackgroundLayerId('bg_unknown')).toBe(false);

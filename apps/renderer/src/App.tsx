@@ -338,6 +338,7 @@ export const App: React.FC = () => {
   const wallpaperActive = usePlayerStore((s) => Boolean(s.wallpaperStatus?.active));
   const stageChromeStyle = usePlayerStore((s) => s.settings.visual.stageChromeStyle || 'classic_bar');
   const stageArchitecture = usePlayerStore((s) => s.settings.visual.stageArchitecture || 'preset');
+  const dockCollapsed = usePlayerStore((s) => Boolean(s.settings.visual.dockCollapsed));
   const startidePreset = usePlayerStore((s) => s.settings.visual.startidePreset || 'nebula_vortex');
   const backgroundLayerId = usePlayerStore((s) => s.settings.visual.backgroundLayerId || 'bg_porcelain_fold');
   const lyricLayerId = usePlayerStore((s) => s.settings.visual.lyricLayerId || 'lyric_diorama_ribbon');
@@ -2168,30 +2169,43 @@ export const App: React.FC = () => {
       <AcousticLabModal />
 
       {/* Mod Framework v2.1 Floating Nav Page Launcher & Multi-Tab Modal (synced with 3D Stage auto-hide chrome) */}
-      {!wallpaperActive && effectiveChromeVisible && modSnapshot.navPages.length > 0 && !modNavModalOpen && (
-        <button
-          type="button"
-          data-testid="mod-nav-page-launcher"
-          className="mh-btn mh-liquid-surface"
-          onClick={() => setModNavModalOpen(true)}
-          style={{
-            position: 'fixed',
-            right: 20,
-            bottom: hideBottomPlayerBar ? 22 : 108,
-            zIndex: 68,
-            padding: '7px 14px',
-            borderRadius: 999,
-            fontSize: 12,
-          }}
-        >
-          <Sparkles size={13} color="var(--mh-accent)" />
-          <span>
-            {modSnapshot.navPages.length > 1
-              ? `Mod 扩展 (${modSnapshot.navPages.length})`
-              : modSnapshot.navPages[0]?.title || 'Mod 扩展'}
-          </span>
-        </button>
-      )}
+      {!wallpaperActive && effectiveChromeVisible && modSnapshot.navPages.length > 0 && !modNavModalOpen && (() => {
+        const isCinemaDockStage =
+          page === 'stage' && stageArchitecture === 'layered_mix' && stageChromeStyle === 'cinema_dock';
+        const isMinimalPillStage =
+          page === 'stage' && stageArchitecture === 'layered_mix' && stageChromeStyle === 'minimal_pill';
+        const modLauncherRight = isCinemaDockStage && !dockCollapsed ? 378 : 22;
+        const modLauncherBottom = hideBottomPlayerBar
+          ? (isCinemaDockStage && dockCollapsed) || isMinimalPillStage
+            ? 72
+            : 24
+          : 108;
+        return (
+          <button
+            type="button"
+            data-testid="mod-nav-page-launcher"
+            className="mh-btn mh-liquid-surface"
+            onClick={() => setModNavModalOpen(true)}
+            style={{
+              position: 'fixed',
+              right: modLauncherRight,
+              bottom: modLauncherBottom,
+              zIndex: 68,
+              padding: '7px 14px',
+              borderRadius: 999,
+              fontSize: 12,
+              transition: 'right 260ms cubic-bezier(0.22, 1, 0.36, 1), bottom 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+            }}
+          >
+            <Sparkles size={13} color="var(--mh-accent)" />
+            <span>
+              {modSnapshot.navPages.length > 1
+                ? `Mod 扩展 (${modSnapshot.navPages.length})`
+                : modSnapshot.navPages[0]?.title || 'Mod 扩展'}
+            </span>
+          </button>
+        );
+      })()}
       {pendingModInspect && (
         <ModPermissionConfirmModal
           inspected={pendingModInspect}
@@ -2233,7 +2247,9 @@ export const App: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              padding: 20,
+              padding:
+                'calc(12px + max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px))) calc(12px + max(var(--mh-safe-right, 0px), env(safe-area-inset-right, 0px))) calc(12px + max(var(--mh-safe-bottom, 0px), env(safe-area-inset-bottom, 0px))) calc(12px + max(var(--mh-safe-left, 0px), env(safe-area-inset-left, 0px)))',
+              boxSizing: 'border-box',
               background: 'rgba(6, 6, 8, 0.65)',
               backdropFilter: 'blur(12px)',
             }}
@@ -2246,13 +2262,14 @@ export const App: React.FC = () => {
               style={{
                 width: '100%',
                 maxWidth: 640,
-                maxHeight: '80vh',
+                maxHeight: 'min(86dvh, 100%)',
                 overflow: 'hidden',
                 borderRadius: 22,
                 padding: 18,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 12,
+                boxSizing: 'border-box',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
@@ -2287,7 +2304,17 @@ export const App: React.FC = () => {
                   })}
                 </div>
               )}
-              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
+              <div
+                style={{
+                  flex: '1 1 auto',
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  overscrollBehavior: 'contain',
+                  WebkitOverflowScrolling: 'touch',
+                  touchAction: 'pan-y',
+                  paddingRight: 2,
+                }}
+              >
                 <ModSlotHost slot="nav.page" modIdFilter={selectedNav?.modId} />
               </div>
             </div>

@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { computeBeatPulse, isAndroidBackgroundRuntime, resizeCanvasToParent, type BackgroundLayerProps } from './bgLayerTypes';
 import { hexToRgba } from '../modes/stageModeUtils';
+import { resolveTargetFrameIntervalMs, shouldSkipThrottledFrame } from '../stagePerfGovernor';
 
 interface LightRibbon {
   yFrac: number;
@@ -21,17 +22,16 @@ interface RainDrop {
   drift: number;
 }
 
-interface FogWipeStamp {
+interface NormalizedPoint {
   x: number;
   y: number;
-  bornSec: number;
-  radius: number;
 }
 
-const FOG_RECONDENSE_SEC = 8.0;
+const UI_CHROME_SELECTOR =
+  'button, input, select, textarea, a, [role="slider"], [role="button"], [role="dialog"], [data-stage-ui="true"], [data-testid="app-header-bar"], [data-testid="player-bar"], [data-testid="mobile-bottom-nav"], [data-testid="stage-directory-rail"], [data-testid="stage-song-directory"], [data-testid="stage-cinema-dock"], [data-testid="stage-minimal-pill"], [data-testid="dock-collapsed-pill"], [data-testid="scene-panel"], [data-testid="me-panel"], [data-testid="queue-drawer"], [data-testid="ai-copilot-drawer"], [data-testid="command-bar"], [data-testid="mod-nav-page-launcher"], [data-testid="mod-nav-page-modal"], .mh-liquid-popover, .mh-stage-picker-overlay, .mh-stage-toolbar';
 
 /**
- * bg_midnight_train — 【视觉独创 2】「雨夜车窗」BPM 流速光带 + 本地天气雨雪 + 鼠标实时擦雾 8s 复凝
+ * bg_midnight_train — 【视觉独创 2】「雨夜车窗」BPM 流速光带 + 本地天气雨雪 + 左键按住擦雾、右键清空笔迹
  */
 export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
   active,
@@ -48,7 +48,9 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fogCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const wipesRef = useRef<FogWipeStamp[]>([]);
+  const wipeMaskCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const hasWipesRef = useRef<boolean>(false);
+  const wipeVersionRef = useRef<number>(0);
   const lastFoleyMsRef = useRef<number>(0);
   const latestRef = useRef({
     active,
@@ -99,36 +101,254 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
     let simSec = 0;
     let lastTs = performance.now();
     let pausedPaintedKey = '';
+    let fogPaintedKey = '';
+    let isLeftDrawing = false;
+    let strokeStarted = false;
+    let lastPoint: NormalizedPoint | null = null;
+    let suppressNextContextMenu = false;
 
-    // Global passive pointer listener so user can wipe window fog even when lyric overlays sit above canvas!
-    const handlePointerMove = (e: PointerEvent) => {
-      const p = latestRef.current;
-      if (!p.active || p.surface === 'video_export') return;
+    const bokehCache = new Map<string, HTMLCanvasElement>();
+    const getBokehSprite = (color: string): HTMLCanvasElement => {
+      let sprite = bokehCache.get(color);
+      if (sprite) return sprite;
+      const r = 22;
+      const size = r * 2;
+      sprite = document.createElement('canvas');
+      sprite.width = size;
+      sprite.height = size;
+      const bctx = sprite.getContext('2d');
+      if (bctx) {
+        const g = bctx.createRadialGradient(r, r, 0, r, r, r);
+        g.addColorStop(0, hexToRgba(color, 0.24));
+        g.addColorStop(1, hexToRgba(color, 0));
+        bctx.fillStyle = g;
+        bctx.beginPath();
+        bctx.arc(r, r, r, 0, Math.PI * 2);
+        bctx.fill();
+      }
+      if (bokehCache.size >= 12) bokehCache.clear();
+      bokehCache.set(color, sprite);
+      return sprite;
+    };
+
+    const isInteractiveUiTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      return Boolean(target.closest(UI_CHROME_SELECTOR));
+    };
+
+    const ensureMaskCanvas = (fogW: number, fogH: number): HTMLCanvasElement => {
+      let mask = wipeMaskCanvasRef.current;
+      if (!mask) {
+        mask = document.createElement('canvas');
+        mask.width = fogW;
+        mask.height = fogH;
+        wipeMaskCanvasRef.current = mask;
+        return mask;
+      }
+      if (mask.width !== fogW || mask.height !== fogH) {
+        let prev: HTMLCanvasElement | null = null;
+        if (hasWipesRef.current && mask.width > 0 && mask.height > 0) {
+          prev = document.createElement('canvas');
+          prev.width = mask.width;
+          prev.height = mask.height;
+          prev.getContext('2d')?.drawImage(mask, 0, 0);
+        }
+        mask.width = fogW;
+        mask.height = fogH;
+        if (prev) {
+          mask.getContext('2d')?.drawImage(prev, 0, 0, fogW, fogH);
+        }
+      }
+      return mask;
+    };
+
+    const stampStroke = (from: NormalizedPoint, to: NormalizedPoint) => {
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      if (e.clientX < rect.left || e.clientX > rect.right || e.clientY < rect.top || e.clientY > rect.bottom) {
-        return;
+      const fogW = Math.max(160, Math.round(rect.width * 0.5));
+      const fogH = Math.max(90, Math.round(rect.height * 0.5));
+      const mask = ensureMaskCanvas(fogW, fogH);
+      const mctx = mask.getContext('2d');
+      if (!mctx) return;
+
+      const x0 = from.x * fogW;
+      const y0 = from.y * fogH;
+      const x1 = to.x * fogW;
+      const y1 = to.y * fogH;
+      const dx = x1 - x0;
+      const dy = y1 - y0;
+      const dist = Math.hypot(dx, dy);
+      const brushRadius = 28;
+      const steps = Math.max(1, Math.min(80, Math.ceil(dist / 6)));
+
+      for (let i = 0; i <= steps; i++) {
+        const ratio = steps === 0 ? 1 : i / steps;
+        const wx = x0 + dx * ratio;
+        const wy = y0 + dy * ratio;
+        const g = mctx.createRadialGradient(wx, wy, 2, wx, wy, brushRadius);
+        g.addColorStop(0, 'rgba(0,0,0,0.85)');
+        g.addColorStop(0.55, 'rgba(0,0,0,0.45)');
+        g.addColorStop(1, 'rgba(0,0,0,0)');
+        mctx.fillStyle = g;
+        mctx.beginPath();
+        mctx.arc(wx, wy, brushRadius, 0, Math.PI * 2);
+        mctx.fill();
       }
-      const nx = (e.clientX - rect.left) / Math.max(1, rect.width);
-      const ny = (e.clientY - rect.top) / Math.max(1, rect.height);
-      wipesRef.current.push({
-        x: nx,
-        y: ny,
-        bornSec: simSec,
-        radius: e.buttons > 0 ? 64 : 44,
-      });
-      if (wipesRef.current.length > 90) {
-        wipesRef.current.splice(0, wipesRef.current.length - 90);
+      hasWipesRef.current = true;
+      wipeVersionRef.current += 1;
+    };
+
+    const clearWipes = () => {
+      const mask = wipeMaskCanvasRef.current;
+      if (mask) {
+        const mctx = mask.getContext('2d');
+        mctx?.clearRect(0, 0, mask.width, mask.height);
       }
+      hasWipesRef.current = false;
+      fogPaintedKey = '';
+      wipeVersionRef.current += 1;
+    };
+
+    const pointInCanvas = (e: { clientX: number; clientY: number }): NormalizedPoint | null => {
+      const canvas = canvasRef.current;
+      if (!canvas) return null;
+      const rect = canvas.getBoundingClientRect();
+      if (
+        rect.width <= 0 ||
+        rect.height <= 0 ||
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      ) {
+        return null;
+      }
+      return {
+        x: (e.clientX - rect.left) / rect.width,
+        y: (e.clientY - rect.top) / rect.height,
+      };
+    };
+
+    const triggerFoley = () => {
       const nowMs = performance.now();
-      if (nowMs - lastFoleyMsRef.current > 420 && e.buttons > 0) {
+      if (nowMs - lastFoleyMsRef.current > 420) {
         lastFoleyMsRef.current = nowMs;
-        p.onFoley?.('fog_wipe');
+        latestRef.current.onFoley?.('fog_wipe');
       }
     };
 
+    const handlePointerDown = (e: PointerEvent) => {
+      const p = latestRef.current;
+      if (!p.active || p.surface === 'video_export') return;
+      if (isInteractiveUiTarget(e.target)) return;
+      const pt = pointInCanvas(e);
+      if (!pt) return;
+
+      // Secondary finger tap on touchscreens clears all fog wipe strokes (mirrors right-click on desktop)
+      if (e.pointerType !== 'mouse' && e.isPrimary === false) {
+        isLeftDrawing = false;
+        strokeStarted = false;
+        lastPoint = null;
+        if (hasWipesRef.current) {
+          clearWipes();
+          renderFrame();
+        }
+        return;
+      }
+
+      // Right-click clears all fog wipe strokes immediately
+      if (e.button === 2) {
+        if (hasWipesRef.current) {
+          clearWipes();
+          suppressNextContextMenu = true;
+          renderFrame();
+        }
+        return;
+      }
+
+      // Left button (or primary touch/pen) arms fog wiping; actual stroke starts on drag so plain clicks/taps leave zero stray dots
+      if (e.button !== 0) return;
+      // On touchscreens, ignore presses within 44px of viewport edges (system gesture / bezel / chrome zones)
+      if (e.pointerType !== 'mouse') {
+        const canvas = canvasRef.current;
+        const rect = canvas?.getBoundingClientRect();
+        if (rect) {
+          const edgeMargin = 44;
+          if (
+            e.clientX - rect.left < edgeMargin ||
+            rect.right - e.clientX < edgeMargin ||
+            e.clientY - rect.top < edgeMargin ||
+            rect.bottom - e.clientY < edgeMargin
+          ) {
+            return;
+          }
+        }
+      }
+      isLeftDrawing = true;
+      strokeStarted = false;
+      lastPoint = pt;
+    };
+
+    const handlePointerMove = (e: PointerEvent) => {
+      if (!isLeftDrawing) return;
+      const p = latestRef.current;
+      if (!p.active || p.surface === 'video_export') return;
+      if (e.pointerType === 'mouse' && (e.buttons & 1) !== 1) {
+        isLeftDrawing = false;
+        strokeStarted = false;
+        lastPoint = null;
+        return;
+      }
+      const pt = pointInCanvas(e);
+      if (!pt) {
+        lastPoint = null;
+        return;
+      }
+      if (!strokeStarted && lastPoint) {
+        const canvas = canvasRef.current;
+        const rect = canvas?.getBoundingClientRect();
+        const movePx = rect
+          ? Math.hypot((pt.x - lastPoint.x) * rect.width, (pt.y - lastPoint.y) * rect.height)
+          : 0;
+        const dragThresholdPx = e.pointerType === 'mouse' ? 4 : 28;
+        if (movePx < dragThresholdPx) return;
+        strokeStarted = true;
+      }
+      stampStroke(lastPoint ?? pt, pt);
+      lastPoint = pt;
+      triggerFoley();
+      if (!p.clock.isPlaying()) {
+        renderFrame();
+      }
+    };
+
+    const stopDrawing = () => {
+      isLeftDrawing = false;
+      strokeStarted = false;
+      lastPoint = null;
+    };
+
+    const handleContextMenu = (e: MouseEvent) => {
+      const p = latestRef.current;
+      if (!p.active || p.surface === 'video_export') return;
+      const shouldClear = suppressNextContextMenu || (hasWipesRef.current && !isInteractiveUiTarget(e.target) && Boolean(pointInCanvas(e)));
+      if (!shouldClear) return;
+      suppressNextContextMenu = false;
+      if (hasWipesRef.current) {
+        clearWipes();
+        renderFrame();
+      }
+      e.preventDefault();
+      e.stopPropagation();
+    };
+
+    window.addEventListener('pointerdown', handlePointerDown, { passive: true });
     window.addEventListener('pointermove', handlePointerMove, { passive: true });
+    window.addEventListener('pointerup', stopDrawing, { passive: true });
+    window.addEventListener('pointercancel', stopDrawing, { passive: true });
+    window.addEventListener('blur', stopDrawing);
+    window.addEventListener('contextmenu', handleContextMenu, { capture: true });
 
     const renderFrame = (forcedSec?: number) => {
       const canvas = canvasRef.current;
@@ -141,7 +361,7 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
       const isPlaying = forcedSec !== undefined || p.clock.isPlaying();
       const { width, height, dpr } = resizeCanvasToParent(canvas, p.qualityTier, p.surface, 'background');
       if (!isPlaying && forcedSec === undefined) {
-        const key = `${width}x${height}|${p.transparentBg}|${wipesRef.current.length}`;
+        const key = `${width}x${height}|${p.transparentBg}|${wipeVersionRef.current}`;
         lastTs = now;
         if (pausedPaintedKey === key) return;
         pausedPaintedKey = key;
@@ -173,22 +393,19 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
       ctx.fillStyle = sky;
       ctx.fillRect(0, 0, width, height);
 
-      // Subtle coastal skyline silhouette rushing past at BPM pace
-      const scrollPx = (t * 68 * bpmRatio * p.motion) % width;
+      // Subtle coastal skyline silhouette rushing past at BPM pace (clean per-building rects — zero wrap-around diagonal flicker)
+      const skylineSpan = Math.max(1, width * 2);
+      const scrollPx = ((t * 68 * bpmRatio * p.motion) % skylineSpan + skylineSpan) % skylineSpan;
+      const horizonY = height * 0.72;
+      const bw = width / 12;
       ctx.fillStyle = 'rgba(5, 8, 15, 0.82)';
-      ctx.beginPath();
-      ctx.moveTo(0, height * 0.72);
-      for (let i = 0; i <= 20; i++) {
-        const bx = ((i * (width / 10) - scrollPx) % (width * 2) + width * 2) % (width * 2) - width * 0.5;
+      ctx.fillRect(0, horizonY, width, height - horizonY);
+      for (let i = 0; i < 20; i++) {
+        const bx = ((i * (width / 10) - scrollPx) % skylineSpan + skylineSpan) % skylineSpan - width * 0.5;
+        if (bx + bw < 0 || bx > width) continue;
         const bh = 36 + ((i * 29) % 88);
-        ctx.lineTo(bx, height * 0.72 - bh);
-        ctx.lineTo(bx + width / 12, height * 0.72 - bh);
+        ctx.fillRect(bx, horizonY - bh, bw, bh + 1);
       }
-      ctx.lineTo(width, height * 0.72);
-      ctx.lineTo(width, height);
-      ctx.lineTo(0, height);
-      ctx.closePath();
-      ctx.fill();
 
       // 2. Speeding city neon light ribbons synced to BPM
       ctx.save();
@@ -198,6 +415,7 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
         const x = width * (1.15 - prog);
         const y = rib.yFrac * height;
         const len = rib.length * (0.85 + bpmRatio * 0.35 + p.chorusEnergy * 0.45);
+        if (x + len < -24 || x > width + 24) continue;
         const g = ctx.createLinearGradient(x, y, x + len, y);
         const col = rib.hue === '#e6c37a' ? p.themeAccent || '#e6c37a' : rib.hue;
         g.addColorStop(0, hexToRgba(col, 0));
@@ -211,61 +429,52 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
         ctx.lineTo(x + len, y);
         ctx.stroke();
 
-        // Soft circular bokeh halo
-        const bokeh = ctx.createRadialGradient(x + len * 0.3, y, 0, x + len * 0.3, y, 22);
-        bokeh.addColorStop(0, hexToRgba(col, 0.24));
-        bokeh.addColorStop(1, hexToRgba(col, 0));
-        ctx.fillStyle = bokeh;
-        ctx.beginPath();
-        ctx.arc(x + len * 0.3, y, 22, 0, Math.PI * 2);
-        ctx.fill();
+        // Pre-cached soft circular bokeh halo (zero per-frame createRadialGradient allocation)
+        const bokehSprite = getBokehSprite(col);
+        ctx.drawImage(bokehSprite, x + len * 0.3 - 22, y - 22, 44, 44);
       }
       ctx.restore();
 
-      // 3. Frosted condensation fog layer with interactive wipe clearings (8s smooth re-condensation)
-      if (!fogCanvasRef.current) {
-        fogCanvasRef.current = document.createElement('canvas');
-      }
-      const fogW = Math.max(160, Math.round(width * 0.5));
-      const fogH = Math.max(90, Math.round(height * 0.5));
-      const fogCanvas = fogCanvasRef.current;
-      if (fogCanvas.width !== fogW || fogCanvas.height !== fogH) {
-        fogCanvas.width = fogW;
-        fogCanvas.height = fogH;
-      }
-      const fctx = fogCanvas.getContext('2d');
-      if (fctx) {
-        fctx.clearRect(0, 0, fogW, fogH);
-        const fogGrad = fctx.createLinearGradient(0, 0, 0, fogH);
+      // 3. Frosted condensation fog layer with interactive wipe mask (left-hold to wipe, right-click to clear)
+      if (!hasWipesRef.current) {
+        const fogGrad = ctx.createLinearGradient(0, 0, 0, height);
         fogGrad.addColorStop(0, 'rgba(198, 214, 232, 0.20)');
         fogGrad.addColorStop(0.55, 'rgba(182, 200, 220, 0.14)');
         fogGrad.addColorStop(1, 'rgba(170, 190, 214, 0.24)');
-        fctx.fillStyle = fogGrad;
-        fctx.fillRect(0, 0, fogW, fogH);
-
-        // Prune expired wipes (> 8s) and erase fresh wipes smoothly
-        const activeWipes: FogWipeStamp[] = [];
-        fctx.save();
-        fctx.globalCompositeOperation = 'destination-out';
-        for (const w of wipesRef.current) {
-          const age = Math.max(0, simSec - w.bornSec);
-          if (age >= FOG_RECONDENSE_SEC) continue;
-          activeWipes.push(w);
-          const clearStrength = Math.pow(1 - age / FOG_RECONDENSE_SEC, 1.35);
-          const wx = w.x * fogW;
-          const wy = w.y * fogH;
-          const wr = w.radius * 0.55;
-          const eraseG = fctx.createRadialGradient(wx, wy, 2, wx, wy, wr);
-          eraseG.addColorStop(0, `rgba(0,0,0,${clearStrength.toFixed(3)})`);
-          eraseG.addColorStop(1, 'rgba(0,0,0,0)');
-          fctx.fillStyle = eraseG;
-          fctx.beginPath();
-          fctx.arc(wx, wy, wr, 0, Math.PI * 2);
-          fctx.fill();
+        ctx.fillStyle = fogGrad;
+        ctx.fillRect(0, 0, width, height);
+      } else {
+        if (!fogCanvasRef.current) {
+          fogCanvasRef.current = document.createElement('canvas');
         }
-        fctx.restore();
-        wipesRef.current = activeWipes;
+        const fogW = Math.max(160, Math.round(width * 0.5));
+        const fogH = Math.max(90, Math.round(height * 0.5));
+        const fogCanvas = fogCanvasRef.current;
+        if (fogCanvas.width !== fogW || fogCanvas.height !== fogH) {
+          fogCanvas.width = fogW;
+          fogCanvas.height = fogH;
+          fogPaintedKey = '';
+        }
+        const fogKey = `${fogW}x${fogH}|${wipeVersionRef.current}`;
+        if (fogPaintedKey !== fogKey) {
+          const fctx = fogCanvas.getContext('2d');
+          if (fctx) {
+            fctx.clearRect(0, 0, fogW, fogH);
+            const fogGrad = fctx.createLinearGradient(0, 0, 0, fogH);
+            fogGrad.addColorStop(0, 'rgba(198, 214, 232, 0.20)');
+            fogGrad.addColorStop(0.55, 'rgba(182, 200, 220, 0.14)');
+            fogGrad.addColorStop(1, 'rgba(170, 190, 214, 0.24)');
+            fctx.fillStyle = fogGrad;
+            fctx.fillRect(0, 0, fogW, fogH);
 
+            const mask = ensureMaskCanvas(fogW, fogH);
+            fctx.save();
+            fctx.globalCompositeOperation = 'destination-out';
+            fctx.drawImage(mask, 0, 0, fogW, fogH);
+            fctx.restore();
+            fogPaintedKey = fogKey;
+          }
+        }
         ctx.drawImage(fogCanvas, 0, 0, width, height);
       }
 
@@ -321,9 +530,18 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
     let lastPaintedMs = 0;
     const isAndroid = isAndroidBackgroundRuntime();
     const loop = (nowMs = performance.now()) => {
-      if (latestRef.current.active && latestRef.current.surface !== 'video_export') {
+      const p = latestRef.current;
+      if (p.active && p.surface !== 'video_export') {
         rafId = requestAnimationFrame(loop);
-        if (isAndroid && lastPaintedMs > 0 && nowMs - lastPaintedMs < 32) return;
+        const isPlaying = p.clock.isPlaying();
+        const minIntervalMs = resolveTargetFrameIntervalMs(p.qualityTier, {
+          playing: isPlaying,
+          surface: p.surface,
+          layerRole: 'background',
+          isAndroid,
+          hidden: typeof document !== 'undefined' && document.hidden,
+        });
+        if (isPlaying && shouldSkipThrottledFrame(nowMs, lastPaintedMs, minIntervalMs)) return;
         lastPaintedMs = nowMs;
         renderFrame();
       }
@@ -342,7 +560,13 @@ export const MidnightTrainBg: React.FC<BackgroundLayerProps> = ({
 
     return () => {
       cancelAnimationFrame(rafId);
+      clearWipes();
+      window.removeEventListener('pointerdown', handlePointerDown);
       window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', stopDrawing);
+      window.removeEventListener('pointercancel', stopDrawing);
+      window.removeEventListener('blur', stopDrawing);
+      window.removeEventListener('contextmenu', handleContextMenu, { capture: true });
       window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
     };
   }, [active, surface]);

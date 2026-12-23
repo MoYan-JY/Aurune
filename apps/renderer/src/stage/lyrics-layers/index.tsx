@@ -15,6 +15,7 @@ import { MovableSundialLayer } from './MovableSundialLayer';
 import { PrismFractureLayer } from './editorial/PrismFractureLayer';
 import { MobiusRibbonLayer } from './spatial3d/MobiusRibbonLayer';
 import { OrigamiFoldLayer } from './spatial3d/OrigamiFoldLayer';
+import { TrackingTypeLayer } from './spatial3d/TrackingTypeLayer';
 import { SplitFlapLayer } from './spatial3d/SplitFlapLayer';
 import { ZineCollageLayer } from './experimental/ZineCollageLayer';
 import { LetterpressMatrixLayer } from './editorial/LetterpressMatrixLayer';
@@ -64,6 +65,8 @@ export const StageLyricLayerHost: React.FC<LyricLayerProps> = (props) => {
       return <MobiusRibbonLayer {...props} />;
     case 'lyric_origami_fold':
       return <OrigamiFoldLayer {...props} />;
+    case 'lyric_tracking_type':
+      return <TrackingTypeLayer {...props} />;
     case 'lyric_split_flap':
       return <SplitFlapLayer {...props} />;
     case 'lyric_zine_collage':

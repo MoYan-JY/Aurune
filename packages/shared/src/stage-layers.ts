@@ -3,8 +3,8 @@
 /**
  * Aurune — Orthogonal Dual-Layer Stage Matrix & Creative DSP Pure Math (100% Clean-Room)
  *
- * Decouples 8 independent Background Layers from 29 independent Lyric Choreography Layers
- * (8 × 29 = 232 live combinations across 6 aesthetic families), plus pure deterministic math
+ * Decouples 8 independent Background Layers from 30 independent Lyric Choreography Layers
+ * (8 × 30 = 240 live combinations across 6 aesthetic families), plus pure deterministic math
  * kernels shared across renderer stages, audio engines, and Vitest unit verification.
  */
 
@@ -51,6 +51,7 @@ export const BUILTIN_LYRIC_LAYER_IDS = [
   'lyric_celestial_armillary',
   'lyric_retro_vhs_arcade',
   'lyric_ukiyoe_screen',
+  'lyric_tracking_type',
 ] as const;
 
 export type LyricLayerId = (typeof BUILTIN_LYRIC_LAYER_IDS)[number];
@@ -74,7 +75,7 @@ export const LYRIC_LAYER_CATEGORIES: readonly LyricLayerCategoryMeta[] = [
   { id: 'classic', label: '经典舞台', shortLabel: '经典', description: 'Aurune 经典 11 套原创与典藏歌词编舞' },
   { id: 'editorial', label: '先锋排版', shortLabel: '排版', description: '活字印局 · 碎镜折光 · 光栅视错 · 经纬蓝图' },
   { id: 'optical', label: '物理光学', shortLabel: '光学', description: '雨漪砚池 · 冰霜刻痕 · 焦散潜影 · 磁流雕塑 · 暗房显影' },
-  { id: 'spatial3d', label: '3D 装置', shortLabel: '3D', description: '莫比乌斯星轨 · 浑天星仪 · 折纸建筑 · 机械翻牌' },
+  { id: 'spatial3d', label: '3D 装置', shortLabel: '3D', description: '莫比乌斯星轨 · 浑天星仪 · 折纸建筑 · 机械翻牌 · 逐字追镜' },
   { id: 'diorama', label: '环境叙事', shortLabel: '叙事', description: '夜行电车 · 霓虹音像店 · 浮世折屏' },
   { id: 'experimental', label: '实验波普', shortLabel: '实验', description: '剪报拼贴 · 声纹织锦' },
 ] as const;
@@ -462,10 +463,20 @@ export const BUILTIN_LYRIC_LAYERS: readonly LyricLayerMeta[] = [
     lightSurface: true,
     recommendedBgId: 'bg_ink_smoke',
   },
+  {
+    id: 'lyric_tracking_type',
+    name: '逐字追镜 · Tracking Type',
+    shortName: '逐字追镜',
+    sub: '逐字随唱入场 · 大字纵排与横句交错 · 透视镜头跟随长音推近、拉远',
+    engine: 'canvas2d',
+    category: 'spatial3d',
+    isOriginal: true,
+    recommendedBgId: 'bg_midnight_train',
+  },
 ] as const;
 
 export const STAGE_LAYER_COMBINATION_COUNT =
-  BUILTIN_BACKGROUND_LAYERS.length * BUILTIN_LYRIC_LAYERS.length; // 8 * 29 = 232
+  BUILTIN_BACKGROUND_LAYERS.length * BUILTIN_LYRIC_LAYERS.length; // 8 * 30 = 240
 
 export function getLyricLayerCategory(meta: LyricLayerMeta): LyricLayerCategory {
   return meta.category ?? 'classic';

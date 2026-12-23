@@ -105,7 +105,7 @@ function layeredCand(
 
 /**
  * Full-coverage archetype pools covering 100% of all 61 built-in preset stages,
- * 100% of all 29 dual-layer lyric choreography stages, and all 8 background layers.
+ * 100% of all 30 dual-layer lyric choreography stages, and all 8 background layers.
  */
 const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]> = {
   rain_snow_melancholic: [
@@ -216,6 +216,7 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     presetCand('dna_helix', '#88c8ff', '双链律动'),
     presetCand('hyper_brush_poster', '#ffb84d', '潮流泼彩'),
     presetCand('gravity_drop_typography', '#ffd166', '节拍重锤'),
+    layeredCand('lyric_tracking_type', 'bg_midnight_train', 'kinetic_editorial', '#a2ddea', '逐字追镜'),
     layeredCand('lyric_prism_editorial', 'bg_prism_planes', 'kinetic_editorial', '#f2b868', '错落刊印宋'),
     layeredCand('lyric_diorama_ribbon', 'bg_porcelain_fold', 'oblique_ring_scanner', '#ff78b8', '纵深霓虹廊'),
     layeredCand('lyric_origami_fold', 'bg_prism_planes', 'origami_prism_theatre', '#a5b4fc', '折纸建筑'),
@@ -337,7 +338,7 @@ function stableSeedHash(text: string): number {
 
 /**
  * Music-Aware Full-Catalog Auto-Stage Director v2:
- * - Covers 100% of all 61 built-in presets + 100% of all 29 dual-layer stages (90 distinct stages)
+ * - Covers 100% of all 61 built-in presets + 100% of all 30 dual-layer stages (91 distinct stages)
  * - Uses sliding-window history (`recentStageKeys`) + cross-archetype discovery blending so
  *   playlists NEVER get stuck cycling inside 3–4 repetitive modes
  * - Preserves deterministic behavior when `rotationNonce` is omitted, and smooth full-library
@@ -456,7 +457,7 @@ export function selectAutoStageForTrack(input: AutoStageDirectorInput): AutoStag
       }
     }
 
-    // 2. Full global catalog (all 61 presets + all 29 layered stages) unseen stages
+    // 2. Full global catalog (all 61 presets + all 30 layered stages) unseen stages
     const globalCatalog = listAllAutoStageCandidates(allowLayered);
     const globalUnseen = globalCatalog.filter((c) => !recentSet.has(c.key) && !isImmediateRepeat(c));
 

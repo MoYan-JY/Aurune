@@ -152,9 +152,6 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {layer.shortName}
                         </span>
-                        {layer.category && layer.category !== 'classic' && (
-                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
-                        )}
                       </button>
                     );
                   })}

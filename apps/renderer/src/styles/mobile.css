@@ -877,6 +877,12 @@
     z-index: 75 !important;
   }
 
+  /* Keep Mod floating launcher pill cleanly above portrait PlayerBar / Stage Dock Mini-Bar */
+  [data-testid="mod-nav-page-launcher"] {
+    right: 14px !important;
+    bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 136px) !important;
+  }
+
   .mh-home-tab-bar::-webkit-scrollbar,
   [data-testid="home-cover-gallery"]::-webkit-scrollbar,
   .mh-stage-toolbar::-webkit-scrollbar {
@@ -907,14 +913,28 @@
     background: linear-gradient(160deg, rgba(22, 19, 16, 0.96), rgba(9, 10, 14, 0.97)) !important;
   }
 
-  [data-testid="me-panel"] > div:last-child,
-  [data-testid="queue-drawer"] > div:last-child,
-  [data-testid="ai-copilot-drawer"] > div:last-child {
-    flex: 1 1 0% !important;
+  [data-testid="me-panel"] > .melo-glass-content,
+  [data-testid="scene-panel"] > .melo-glass-content,
+  [data-testid="queue-drawer"] > .melo-glass-content,
+  [data-testid="ai-copilot-drawer"] > .melo-glass-content,
+  [data-testid="stem-mixer-popover"] > .melo-glass-content,
+  [data-testid="soundscape-popover"] > .melo-glass-content {
+    flex: 1 1 auto !important;
     min-height: 0 !important;
     height: auto !important;
     display: flex !important;
     flex-direction: column !important;
+  }
+
+  [data-testid="immersive-audio-popover"] > .melo-glass {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    max-height: 100% !important;
+    border-radius: 22px 22px 0 0 !important;
+    background: transparent !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 14px 16px 0 !important;
   }
 
   [data-testid="scene-panel"],
@@ -1001,9 +1021,20 @@
   }
 
   [data-testid="updater-toast-banner"] {
-    bottom: calc(var(--mh-mobile-nav-height) + var(--mh-safe-bottom) + 92px) !important;
+    bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 96px) !important;
     left: 12px !important;
     right: 12px !important;
+    max-width: calc(100vw - 24px) !important;
+    box-sizing: border-box !important;
+  }
+
+  [data-testid="updater-recovery-banner"] {
+    bottom: calc(var(--mh-mobile-nav-height) + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)) + 148px) !important;
+    left: 12px !important;
+    right: 12px !important;
+    max-width: calc(100vw - 24px) !important;
+    flex-wrap: wrap !important;
+    box-sizing: border-box !important;
   }
 
   /* Portrait Phone Library: convert 204px desktop sidebar into top horizontal pill bar so song rows get 100% width! */
@@ -1064,9 +1095,29 @@
     display: none !important;
   }
 
-  /* Portrait Phone Harbor Wrapped: stack 2-column chart grid into 1 full-width column (zero clipped counts!) */
-  .mh-wrapped-grid-2 {
+  /* Portrait Phone Harbor Wrapped, Stage Workbench & Lyric Poster: stack 2-column grids into scrollable 1-column layout */
+  .mh-wrapped-grid-2,
+  .mh-poster-grid {
     grid-template-columns: 1fr !important;
+  }
+
+  .mh-workbench-modal-card {
+    height: auto !important;
+    max-height: min(90dvh, 100%) !important;
+  }
+
+  .mh-workbench-grid {
+    grid-template-columns: 1fr !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
+  }
+
+  .mh-workbench-preview {
+    min-height: 200px !important;
+    height: 220px !important;
+    flex: 0 0 auto !important;
   }
 
   /* Portrait Phone Library Track Rows: collapse 7-col desktop table into crisp 3-col mobile row (Title+Artist 100% readable!) */
@@ -1118,15 +1169,18 @@
   [data-testid="stage-preset-popover"] {
     width: min(740px, calc(100vw - 28px - max(var(--mh-safe-left), env(safe-area-inset-left, 0px)) - max(var(--mh-safe-right), env(safe-area-inset-right, 0px)))) !important;
     max-height: calc(100dvh - 18px - max(var(--mh-safe-top), env(safe-area-inset-top, 0px)) - max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) !important;
+    overflow: hidden !important;
     padding: 9px 12px !important;
     gap: 6px !important;
     border-radius: 16px !important;
     box-sizing: border-box !important;
   }
 
-  .mh-stage-picker-card {
+  .mh-stage-picker-card:not([data-testid="stage-preset-popover"]) {
     max-height: calc(100dvh - 18px - max(var(--mh-safe-top), env(safe-area-inset-top, 0px)) - max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) !important;
     overflow-y: auto !important;
+    overscroll-behavior: contain;
+    touch-action: pan-y;
     box-sizing: border-box !important;
   }
 
@@ -1163,8 +1217,54 @@
     border-radius: 10px !important;
   }
 
+  .mh-scene-overlay {
+    padding: calc(8px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px)))
+      calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px)))
+      calc(8px + max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px)))
+      calc(12px + max(var(--mh-safe-left), env(safe-area-inset-left, 0px))) !important;
+    box-sizing: border-box !important;
+  }
+
   [data-testid="scene-panel"] {
-    max-height: calc(100dvh - 16px - max(var(--mh-safe-top), env(safe-area-inset-top, 0px)) - max(var(--mh-safe-bottom), env(safe-area-inset-bottom, 0px))) !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    padding: 12px 14px !important;
+    box-sizing: border-box !important;
+  }
+
+  .mh-update-modal-card {
+    padding: 12px 16px !important;
+    max-height: 100% !important;
+  }
+
+  /* Landscape update pills: dock cleanly below top header so they NEVER block bottom 3D Stage toolbar or Mini Player! */
+  [data-testid="updater-toast-banner"] {
+    top: calc(46px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px))) !important;
+    bottom: auto !important;
+    right: calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+    left: auto !important;
+    max-width: calc(100vw - 24px) !important;
+    padding: 5px 10px 5px 12px !important;
+    font-size: 11.5px !important;
+  }
+
+  [data-testid="updater-recovery-banner"] {
+    top: calc(88px + max(var(--mh-safe-top), env(safe-area-inset-top, 0px))) !important;
+    bottom: auto !important;
+    right: calc(12px + max(var(--mh-safe-right), env(safe-area-inset-right, 0px))) !important;
+    left: auto !important;
+    max-width: calc(100vw - 24px) !important;
+    padding: 5px 10px 5px 12px !important;
+    font-size: 11.5px !important;
+  }
+
+  .mh-workbench-col-left {
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mh-workbench-preview {
+    min-height: 140px !important;
   }
 
   .mh-app-shell,

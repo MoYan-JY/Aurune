@@ -725,7 +725,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               pushToast('已关闭自动搭配，保持当前舞台与主题色', 'info');
             }
           }}
-          title="开启后将从全部 61 套一体舞台与 29 套双层混搭舞台中，按曲风、节奏与意境智能轮换匹配且不轻易重复"
+          title={`开启后将从全部 ${STAGE_MODE_MANIFEST.length} 套一体舞台与 ${BUILTIN_LYRIC_LAYERS.length} 套双层混搭舞台中，按曲风、节奏与意境智能轮换匹配且不轻易重复`}
         >
           <Sparkles size={13} color={visual.autoStageMatch ? 'var(--mh-accent)' : '#e5e5ea'} />
           自动搭配
@@ -854,7 +854,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           className="mh-btn mh-btn-ghost"
           style={{ padding: '4px 8px', fontSize: 12, color: 'var(--mh-accent-soft)' }}
           onClick={() => setStageWorkbenchOpen(true)}
-          title="打开视觉调参实验台（41 套一体舞台与 232 种混搭精调、语境模拟与 .meloscene 导出）"
+          title={`打开视觉调参实验台（${STAGE_MODE_MANIFEST.length} 套一体舞台与 ${STAGE_LAYER_COMBINATION_COUNT} 种混搭精调、语境模拟与 .meloscene 导出）`}
         >
           <Sliders size={13} color="var(--mh-accent)" /> 实验台
         </button>
@@ -946,7 +946,18 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   一体舞台效果 ({STAGE_MODE_MANIFEST.length} 套)
                 </button>
               </div>
-              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingRight: 2 }}>
+              <div
+                data-testid="stage-preset-scroll-body"
+                style={{
+                  flex: '1 1 auto',
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  overscrollBehavior: 'contain',
+                  WebkitOverflowScrolling: 'touch',
+                  touchAction: 'pan-y',
+                  paddingRight: 2,
+                }}
+              >
               {presetMenuTab === 'layered' ? (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
@@ -975,7 +986,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                     {getLyricLayersByCategory(layeredCatFilter).map((layer) => {
                       const active =
                         visual.stageArchitecture === 'layered_mix' && visual.lyricLayerId === layer.id;
-                      const isPhaseNew = layer.category && layer.category !== 'classic';
                       return (
                         <button
                           key={layer.id}
@@ -995,9 +1005,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                         >
                           <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
                             {layer.shortName}
-                            {isPhaseNew && (
-                              <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>NEW</span>
-                            )}
                           </span>
                           <span style={{ fontSize: 10, color: 'var(--mh-mist)', lineHeight: 1.3 }}>{layer.sub}</span>
                         </button>
@@ -1221,13 +1228,17 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(296px, calc(100vw - 24px))',
-                maxHeight: 'calc(100dvh - 32px)',
+                maxHeight: '100%',
                 overflowY: 'auto',
+                overscrollBehavior: 'contain',
+                WebkitOverflowScrolling: 'touch',
+                touchAction: 'pan-y',
                 padding: 12,
                 borderRadius: 20,
                 display: 'flex',
                 flexDirection: 'column',
                 gap: 8,
+                boxSizing: 'border-box',
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 4px' }}>

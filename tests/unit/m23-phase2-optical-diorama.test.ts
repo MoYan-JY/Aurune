@@ -33,7 +33,7 @@ import {
 } from '../../apps/renderer/src/stage/lyrics-layers/phase2Kernels';
 
 describe('M23 Phase 2 — 5 Flagship Optical, Physical & Diorama Kinetic Engines', () => {
-  it('registers all 5 Phase 2 lyric layers cleanly (8×29=232 orthogonal combinations)', () => {
+  it('registers all 5 Phase 2 lyric layers cleanly (8×30=240 orthogonal combinations)', () => {
     const phase2Ids = [
       'lyric_letterpress_matrix',
       'lyric_raindrop_ink_pond',
@@ -42,8 +42,8 @@ describe('M23 Phase 2 — 5 Flagship Optical, Physical & Diorama Kinetic Engines
       'lyric_oscilloscope_vector',
     ] as const;
 
-    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(29);
-    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(232);
+    expect(BUILTIN_LYRIC_LAYERS).toHaveLength(30);
+    expect(STAGE_LAYER_COMBINATION_COUNT).toBe(240);
 
     for (const id of phase2Ids) {
       expect(isLyricLayerId(id)).toBe(true);
