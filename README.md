@@ -457,6 +457,7 @@ node Aurune-Mod-SDK/bin/aurune-mod.mjs pack Aurune-Mod-SDK/examples/02-focus-pom
 - **Copyleft 条款**：您可以依据 GPL-3.0 协议自由使用、学习、修改与再分发本项目；任何修改或衍生分发均须保留本协议、标注修改说明，并以相同的 **GPL-3.0** 协议公开对应源代码（详阅 [NOTICE](./NOTICE)）。
 - **第三方依赖许可**：全部运行时第三方依赖（MIT / Apache-2.0 / ISC 等 GPL-3.0 兼容协议）及 `aurune-dsp` 声明汇总于 **[THIRD-PARTY-LICENSES.txt](./THIRD-PARTY-LICENSES.txt)** 并随安装包分发；`Aurune-Mod-SDK` 采用宽松 **MIT** 协议，方便社区开发者自由创作与分发 Mod。
 - **外部工具零捆绑红线**：`FFmpeg` 与 `mpv` 严禁且未随任何安装包打包分发，仅在用户本机已安装时通过外部进程按需调用。
+- **社区共创鸣谢**：特别感谢 **[@clean1215](https://github.com/clean1215)** 共同创作并贡献 3D 动态歌词舞台引擎 **「逐字追镜 v2（`lyric_tracking_type`）」**。
 - **无担保与第三方免责**：本软件按“原样”（AS IS）提供，不附带任何明示或默示担保；第三方流媒体平台名称与商标仅用于说明个人账号兼容能力，归各自权利人所有。详情请参阅 **[DISCLAIMER.md](./DISCLAIMER.md)**。
 
 ---
