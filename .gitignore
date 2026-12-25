@@ -16,6 +16,8 @@ tests/e2e/screenshots*/
 .qa-userdata/
 *.tsbuildinfo
 *.log
+.env
+.env.*
 *.pem
 *.key
 *.jks

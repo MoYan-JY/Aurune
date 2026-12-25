@@ -7,7 +7,8 @@
  * - Zero DOM, zero window/document, zero Node.js, zero localStorage, zero cookies
  * - Unconfigurably blocks `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `importScripts`, `indexedDB`,
  *   `postMessage`, `Worker`, `SharedWorker`, `BroadcastChannel`, `caches`, `WebTransport`, `FileReaderSync`,
- *   `navigator.sendBeacon`, and `navigator.storage`
+ *   `navigator.sendBeacon`, and `navigator.storage` — on `self` AND on its prototypes, where browsers actually
+ *   define most of them (otherwise `Object.getPrototypeOf(self).fetch` would still reach the network)
  * - Separate lexical closure isolates internal RPC/postMessage internals from user Mod code
  * - Supports ESM-style `export default`, `export { X as default }`, CommonJS `module.exports`, or `defineAuruneMod({...})`
  */
@@ -36,6 +37,16 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
       throw new Error("Aurune Mod Sandbox: direct " + name + " is blocked. Use ctx APIs with declared permissions.");
     };
   };
+  // Replaces a global on the object itself and wherever its prototype chain defines it
+  const lockDown = function (target, name, value) {
+    const lock = function (obj) {
+      try { Object.defineProperty(obj, name, { value: value, configurable: false, writable: false }); } catch (_) {}
+    };
+    for (let p = Object.getPrototypeOf(target); p; p = Object.getPrototypeOf(p)) {
+      if (Object.prototype.hasOwnProperty.call(p, name)) lock(p);
+    }
+    lock(target);
+  };
   const blockedCtors = [
     "fetch",
     "XMLHttpRequest",
@@ -47,24 +58,31 @@ export function buildModWorkerBootstrapSource(modId: string, scriptCode: string)
     "SharedWorker",
     "BroadcastChannel",
     "WebTransport",
-    "FileReaderSync"
+    "WebSocketStream",
+    "FileReaderSync",
+    "FontFace",
+    "Notification",
+    "webkitRequestFileSystem",
+    "webkitRequestFileSystemSync",
+    "webkitResolveLocalFileSystemURL",
+    "webkitResolveLocalFileSystemSyncURL"
   ];
   for (let i = 0; i < blockedCtors.length; i++) {
     const name = blockedCtors[i];
-    try { Object.defineProperty(self, name, { value: blockedApi(name), configurable: false, writable: false }); } catch (_) {}
+    lockDown(self, name, blockedApi(name));
   }
-  const blockedValues = ["indexedDB", "caches"];
+  const blockedValues = ["indexedDB", "caches", "fonts"];
   for (let i = 0; i < blockedValues.length; i++) {
     const name = blockedValues[i];
-    try { Object.defineProperty(self, name, { value: undefined, configurable: false, writable: false }); } catch (_) {}
+    lockDown(self, name, undefined);
   }
   try {
     if (typeof self.navigator === "object" && self.navigator) {
       if ("sendBeacon" in self.navigator) {
-        try { Object.defineProperty(self.navigator, "sendBeacon", { value: blockedApi("navigator.sendBeacon"), configurable: false, writable: false }); } catch (_) {}
+        lockDown(self.navigator, "sendBeacon", blockedApi("navigator.sendBeacon"));
       }
       if ("storage" in self.navigator) {
-        try { Object.defineProperty(self.navigator, "storage", { value: undefined, configurable: false, writable: false }); } catch (_) {}
+        lockDown(self.navigator, "storage", undefined);
       }
     }
   } catch (_) {}

@@ -18,7 +18,7 @@ function makeCinemaLoader<TModule extends Record<string, unknown>, TKey extends 
 }
 
 /**
- * Dynamic chunk loaders for all 42 Cinema Stage modes (A19).
+ * Dynamic chunk loaders for every Cinema Stage mode (A19).
  * Used by both React.lazy (on-demand Web/Desktop loading) and preload/test resolution.
  */
 export const CINEMA_STAGE_MODE_LOADERS: Partial<Record<BuiltinStageModeId, StageModeLoader>> = {
@@ -38,7 +38,6 @@ export const CINEMA_STAGE_MODE_LOADERS: Partial<Record<BuiltinStageModeId, Stage
   frost_aurora_pane: makeCinemaLoader(() => import('./FrostAuroraPaneMode'), 'FrostAuroraPaneMode'),
   vinyl_chronicle: makeCinemaLoader(() => import('./VinylChronicleMode'), 'VinylChronicleMode'),
   cinema_film_strip: makeCinemaLoader(() => import('./CinemaFilmStripMode'), 'CinemaFilmStripMode'),
-  neon_synth_horizon: makeCinemaLoader(() => import('./NeonSynthHorizonMode'), 'NeonSynthHorizonMode'),
   cathedral_stained_glass: makeCinemaLoader(
     () => import('./CathedralStainedGlassMode'),
     'CathedralStainedGlassMode'
@@ -51,10 +50,6 @@ export const CINEMA_STAGE_MODE_LOADERS: Partial<Record<BuiltinStageModeId, Stage
   origami_prism_theatre: makeCinemaLoader(
     () => import('./OrigamiPrismTheatreMode'),
     'OrigamiPrismTheatreMode'
-  ),
-  oscilloscope_bloom_lab: makeCinemaLoader(
-    () => import('./OscilloscopeBloomLabMode'),
-    'OscilloscopeBloomLabMode'
   ),
   stroke_trace_ignition: makeCinemaLoader(
     () => import('./StrokeTraceIgnitionMode'),
@@ -104,14 +99,28 @@ export const CINEMA_STAGE_MODE_LOADERS: Partial<Record<BuiltinStageModeId, Stage
   ),
   vortex_wall_whippan: makeCinemaLoader(() => import('./VortexWallWhippanMode'), 'VortexWallWhippanMode'),
   hyper_brush_poster: makeCinemaLoader(() => import('./HyperBrushPosterMode'), 'HyperBrushPosterMode'),
-  origami_kinetic_monolith: makeCinemaLoader(
-    () => import('./OrigamiKineticMonolithMode'),
-    'OrigamiKineticMonolithMode'
-  ),
-  kaleidoscope_prism_pv: makeCinemaLoader(
-    () => import('./KaleidoscopePrismPvMode'),
-    'KaleidoscopePrismPvMode'
-  ),
+  glyph_jumpcut_poster: makeCinemaLoader(() => import('./GlyphJumpcutPosterMode'), 'GlyphJumpcutPosterMode'),
+  elastic_fullbleed_type: makeCinemaLoader(() => import('./ElasticFullbleedTypeMode'), 'ElasticFullbleedTypeMode'),
+  sdf_isoline_morph: makeCinemaLoader(() => import('./SdfIsolineMorphMode'), 'SdfIsolineMorphMode'),
+  inflated_pearl_glyph: makeCinemaLoader(() => import('./InflatedPearlGlyphMode'), 'InflatedPearlGlyphMode'),
+  needle_field_glyph: makeCinemaLoader(() => import('./NeedleFieldGlyphMode'), 'NeedleFieldGlyphMode'),
+  ridge_line_glyph: makeCinemaLoader(() => import('./MovableTypeMode'), 'MovableTypeMode'),
+  glyph_mosaic_swarm: makeCinemaLoader(() => import('./GlyphMosaicSwarmMode'), 'GlyphMosaicSwarmMode'),
+  cross_stitch_glyph: makeCinemaLoader(() => import('./CrossStitchGlyphMode'), 'CrossStitchGlyphMode'),
+  blossom_branch: makeCinemaLoader(() => import('./BlossomBranchMode'), 'BlossomBranchMode'),
+  watercolor_reserve: makeCinemaLoader(() => import('./WatercolorReserveMode'), 'WatercolorReserveMode'),
+  metro_route: makeCinemaLoader(() => import('./MetroRouteMode'), 'MetroRouteMode'),
+  pool_ripple: makeCinemaLoader(() => import('./PoolRippleMode'), 'PoolRippleMode'),
+  tape_rush: makeCinemaLoader(() => import('./TapeRushMode'), 'TapeRushMode'),
+  depth_walk: makeCinemaLoader(() => import('./DepthWalkMode'), 'DepthWalkMode'),
+  sticker_pop: makeCinemaLoader(() => import('./StickerPopMode'), 'StickerPopMode'),
+  coaster_type: makeCinemaLoader(() => import('./CoasterTypeMode'), 'CoasterTypeMode'),
+  block_tower: makeCinemaLoader(() => import('./BlockTowerMode'), 'BlockTowerMode'),
+  bokeh_focus: makeCinemaLoader(() => import('./BokehFocusMode'), 'BokehFocusMode'),
+  retro_trails: makeCinemaLoader(() => import('./RetroTrailsMode'), 'RetroTrailsMode'),
+  slice_type: makeCinemaLoader(() => import('./SliceTypeMode'), 'SliceTypeMode'),
+  comic_panels: makeCinemaLoader(() => import('./ComicPanelsMode'), 'ComicPanelsMode'),
+  slow_journal: makeCinemaLoader(() => import('./SlowJournalMode'), 'SlowJournalMode'),
 };
 
 export const CINEMA_STAGE_MODE_COMPONENTS: Partial<

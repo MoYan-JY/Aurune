@@ -33,7 +33,11 @@ import type {
   WallpaperRuntimeStatus,
 } from '@meloharbor/shared';
 import {
-  BUILTIN_STAGE_MODE_IDS,
+  buildScenePatch,
+  currentSceneId,
+  pickRandomScene,
+  pushRecentScene,
+  resolveRandomPool,
   DEFAULT_APP_SETTINGS,
   DEFAULT_MASTER_FX_SETTINGS,
   TRUE_SYNC_ALIGNER_VERSION,
@@ -555,12 +559,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
         minSimilarity: options?.minSimilarity,
       },
     });
-    if (!options?.silentToast) {
-      get().pushToast(
-        `${cleanReason}（${Math.round(delayMs / 1000)} 秒后无操作将自动跳过《${title}》）`,
-        'warn'
-      );
-    }
+    // No message here: the countdown pill (or the VIP dialog) already says why and when, with a way to stop it
 
     rt.autoSkipTimer = setTimeout(() => {
       rt.autoSkipTimer = null;
@@ -761,6 +760,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       PlayerStoreState,
       | 'pushToast'
       | 'dismissToast'
+      | 'holdToasts'
       | 'setBackdropLuminance'
       | 'setAdaptiveCoverHex'
       | 'setLocalWeather'
@@ -1854,6 +1854,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
     window.meloharbor.onEvent('library:changed', () => {
       void get().refreshLibrary();
     });
+
+    const sync = get().syncStatus;
+    if (sync?.enabled && sync.endpointUrl && sync.autoSyncOnStartup) {
+      // After startup work has settled. Failures show up in the sync card instead of interrupting playback.
+      setTimeout(() => void get().runCloudSync().catch(() => undefined), 8000);
+    }
 
     window.meloharbor.onEvent('queue:changed', (p) => {
       const q = p as { queueEpoch: number; items: QueueItem[]; currentQueueItemId: string | null };
@@ -3465,10 +3471,12 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       curBeforeCommit.currentTrack &&
       curBeforeCommit.currentTrack.trackId !== track.trackId
     ) {
-      const pool = BUILTIN_STAGE_MODE_IDS.filter((id) => id !== visualNowAtSwitch.startidePreset);
-      if (pool.length > 0) {
-        const picked = pool[Math.floor(Math.random() * pool.length)];
-        void get().updateVisualSettings({ startidePreset: picked });
+      const picked = pickRandomScene(resolveRandomPool(visualNowAtSwitch), currentSceneId(visualNowAtSwitch));
+      if (picked) {
+        void get().updateVisualSettings({
+          ...buildScenePatch(picked),
+          recentScenes: pushRecentScene(visualNowAtSwitch.recentScenes, picked),
+        });
       }
     }
 
@@ -3839,6 +3847,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
   },
 
   clearQueue: async () => {
+    const before = get();
     rt.pendingPlayRequestSeq += 1;
     clearPendingBackendCurrentQueueItem();
     cancelPendingAutoSkip(true);
@@ -3863,7 +3872,50 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       trueSyncCalibrating: false,
     });
     void rt.preloadStandbyTrigger?.();
-    get().pushToast('待播队列已清空（您的本地曲库与歌单保持完整）', 'info');
+    const removed = before.queueItems;
+    // Songs streamed by a Mod live only in this window's queue and cannot be put back from here
+    const canUndo = removed.length > 0 && !removed.some((q) => q.queueItemId.startsWith('modq_'));
+    get().pushToast(
+      '待播队列已清空，曲库和歌单不受影响',
+      'info',
+      canUndo
+        ? {
+            label: '撤销',
+            run: () =>
+              void get()
+                .restoreQueueItems(removed)
+                .then(() => {
+                  if (before.playing && !get().playing) void get().togglePlay();
+                }),
+          }
+        : undefined
+    );
+  },
+
+  restoreQueueItems: async (items, at) => {
+    if (items.length === 0) return;
+    const wasEmpty = get().queueItems.length === 0;
+    let snap: Awaited<ReturnType<typeof window.meloharbor.queueSetTracks>>;
+    if (wasEmpty) {
+      snap = await window.meloharbor.queueSetTracks(
+        items.map((q) => q.trackId),
+        get().currentTrack?.trackId ?? null,
+        items[0].origin
+      );
+    } else {
+      snap = await window.meloharbor.queueEnqueue(items.map((q) => q.trackId), 'end', items[0].origin);
+      const last = snap.items.length - 1;
+      if (items.length === 1 && at !== undefined && at < last) {
+        snap = await window.meloharbor.queueReorder(last, Math.max(0, at));
+      }
+    }
+    set((s) => ({
+      queueEpoch: snap.queueEpoch,
+      queueItems: snap.items,
+      currentQueueItemId: wasEmpty ? snap.currentQueueItemId : s.currentQueueItemId,
+      aiProposal: null,
+    }));
+    recomputePlannedNext({ forceReplan: true, triggerPreload: true });
   },
 
   removeQueueItem: async (queueItemId) => {
@@ -4246,6 +4298,7 @@ export const usePlayerStore = create<PlayerStoreState>((set, get) => {
       | 'refreshTrackNotes'
       | 'refreshNavidromeStatus'
       | 'refreshSyncStatus'
+      | 'runCloudSync'
     >),
 
     ...(createModsSlice(set, get, sliceCallbacks) as Pick<

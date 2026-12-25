@@ -894,7 +894,7 @@ export class MeloUpdaterController {
 
       try {
         const manifest = winner.manifest;
-        const release = winner.release;
+        let release = winner.release;
         if (!release) {
           return this.setState({
             status: 'up_to_date',
@@ -918,6 +918,14 @@ export class MeloUpdaterController {
             progress: null,
             error: null,
           });
+        }
+
+        // Versions older than the publisher's minimum have to update, whatever the release says.
+        if (
+          release.minRequiredVersion &&
+          compareSemVer(this.opts.currentVersion, release.minRequiredVersion) < 0
+        ) {
+          release = { ...release, forceUpdate: true };
         }
 
         if (!options?.manual && !release.forceUpdate && cfg.skippedVersion === release.version) {
@@ -1487,7 +1495,17 @@ export class MeloUpdaterController {
       });
     };
 
-    this.downloadInFlight = run().finally(() => {
+    const settled = run().catch((err: unknown) =>
+      // Without this the state stays on "verifying" and neither checking nor retrying works until a restart.
+      // A verified `.part` is kept, so retrying does not download it again.
+      this.setState({
+        status: 'error',
+        downloadedFilePath: null,
+        progress: null,
+        error: `保存更新文件失败，请稍后重试：${err instanceof Error ? err.message : String(err)}`,
+      })
+    );
+    this.downloadInFlight = settled.finally(() => {
       this.downloadInFlight = null;
       this.downloadAbort = null;
     });

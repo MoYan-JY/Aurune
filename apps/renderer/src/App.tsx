@@ -27,6 +27,7 @@ import { PerformanceHud } from './components/PerformanceHud';
 import { CommandBar } from './command-bar/CommandBar';
 import { LyricPosterModal } from './lyrics/LyricPosterModal';
 import { StageWorkbenchModal } from './components/StageWorkbenchModal';
+import { goToAdjacentScene, rerollScene } from './components/scene-library/sceneActions';
 import { StemMixerPopover } from './components/StemMixerPopover';
 import { SoundscapePopover } from './components/SoundscapePopover';
 import { ImmersiveAudioPopover } from './components/ImmersiveAudioPopover';
@@ -49,6 +50,11 @@ import { ModPermissionConfirmModal } from './mods/ModPermissionConfirmModal';
 import { ModSlotHost } from './mods/ModSlotHost';
 import { getAudioCraftEngine } from './audio/AudioCraftEngine';
 import { beatClockPublisher, playbackClock } from './audio/playbackClock';
+import { useAnimatedPresence, useRetainedPresence } from './hooks/useAnimatedPresence';
+import { ToastList } from './components/ToastList';
+import { HoverTips } from './components/ui/HoverTips';
+import { ContextMenuHost, closeContextMenu } from './components/ui/ContextMenu';
+import { ShortcutSheet } from './components/ui/ShortcutSheet';
 import { usePlayerStore } from './stores/usePlayerStore';
 import { scrollActivePageToTop, tapHaptic, useAndroidSheetSwipeDismiss } from './hooks/useMobileUx';
 import { extractCoverAccentColor } from './utils/coverPalette';
@@ -79,7 +85,7 @@ function isArrowNavControl(el: EventTarget | null): boolean {
   if (el instanceof HTMLInputElement) return true;
   return Boolean(
     el.closest(
-      'input,textarea,select,[contenteditable=""],[contenteditable="true"],[role="slider"],[role="listbox"],[role="menu"],[role="tablist"],[role="radiogroup"],[role="combobox"]'
+      'input,textarea,select,[data-arrow-nav],[contenteditable=""],[contenteditable="true"],[role="slider"],[role="listbox"],[role="menu"],[role="tablist"],[role="radiogroup"],[role="combobox"]'
     )
   );
 }
@@ -91,6 +97,9 @@ function hexToRgbTuple(hex: string): [number, number, number] {
   if (Number.isNaN(n)) return [230, 195, 122];
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
+
+/** Left-to-right order of the main navigation. */
+const PAGE_ORDER = ['home', 'library', 'stage'];
 
 const UnplayableAutoSkipPill: React.FC = () => {
   const pendingAutoSkip = usePlayerStore((s) => s.pendingAutoSkip);
@@ -111,7 +120,7 @@ const UnplayableAutoSkipPill: React.FC = () => {
   return (
     <div
       data-testid="auto-skip-countdown-pill"
-      className="mh-liquid-surface"
+      className="mh-liquid-surface mh-pop-in"
       style={{
         pointerEvents: 'auto',
         display: 'flex',
@@ -162,6 +171,11 @@ const UnplayableAutoSkipPill: React.FC = () => {
 export const App: React.FC = () => {
   const bootstrap = usePlayerStore((s) => s.bootstrap);
   const page = usePlayerStore((s) => s.page);
+  // Which way the navigation moved, so the new page can come in from that side (0 = first page shown)
+  const [pageNav, setPageNav] = useState<{ page: typeof page; dir: -1 | 0 | 1 }>({ page, dir: 0 });
+  if (pageNav.page !== page) {
+    setPageNav({ page, dir: PAGE_ORDER.indexOf(page) > PAGE_ORDER.indexOf(pageNav.page) ? 1 : -1 });
+  }
   const playing = usePlayerStore((s) => s.playing);
   const scenePanelOpen = usePlayerStore((s) => s.scenePanelOpen);
   const sceneLiveScrubbing = usePlayerStore((s) => s.sceneLiveScrubbing);
@@ -202,9 +216,11 @@ export const App: React.FC = () => {
   const [androidPrivacyPromptDismissed, setAndroidPrivacyPromptDismissed] = useState<boolean>(() =>
     hasAndroidPrivacyConsent()
   );
+  const privacyPrompt = useAnimatedPresence(isAndroidRuntime && !androidPrivacyPromptDismissed, 175);
   const meloMods = usePlayerStore((s) => s.meloMods);
   const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
   const pendingModInspect = usePlayerStore((s) => s.pendingModInspect);
+  const shownModInspect = useRetainedPresence(pendingModInspect);
   const setPendingModInspect = usePlayerStore((s) => s.setPendingModInspect);
   const inspectAndPromptModFile = usePlayerStore((s) => s.inspectAndPromptModFile);
   const refreshMeloMods = usePlayerStore((s) => s.refreshMeloMods);
@@ -213,6 +229,7 @@ export const App: React.FC = () => {
   const modCurrentTrack = usePlayerStore((s) => s.currentTrack);
   const modSnapshot = useModRuntimeSnapshot();
   const [modNavModalOpen, setModNavModalOpen] = useState(false);
+  const modNavPresence = useAnimatedPresence(modNavModalOpen, 175);
   const [activeModNavId, setActiveModNavId] = useState<string>('');
   const [modInstalling, setModInstalling] = useState(false);
   const modNavModalOpenRef = useRef(false);
@@ -401,7 +418,6 @@ export const App: React.FC = () => {
   const glassBlur = usePlayerStore((s) => s.settings.visual.glassBlur);
   const lyricFontFamily = usePlayerStore((s) => s.settings.visual.lyricFontFamily);
   const customFonts = usePlayerStore((s) => s.settings.visual.customFonts);
-  const toasts = usePlayerStore((s) => s.toasts);
 
   const navigate = usePlayerStore((s) => s.navigate);
   const setScenePanelOpen = usePlayerStore((s) => s.setScenePanelOpen);
@@ -423,7 +439,6 @@ export const App: React.FC = () => {
   const togglePlay = usePlayerStore((s) => s.togglePlay);
   const replayCurrentLine = usePlayerStore((s) => s.replayCurrentLine);
   const importDroppedPaths = usePlayerStore((s) => s.importDroppedPaths);
-  const dismissToast = usePlayerStore((s) => s.dismissToast);
 
   const [chromeVisible, setChromeVisible] = useState(true);
   const chromeVisibleRef = useRef(true);
@@ -444,6 +459,23 @@ export const App: React.FC = () => {
   });
 
   const appReady = usePlayerStore((s) => s.ready);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const shortcutsOpenRef = useRef(false);
+  shortcutsOpenRef.current = shortcutsOpen;
+
+  // Popovers grow out of the button that opened them: remember where the last press was
+  useEffect(() => {
+    const onDown = (e: PointerEvent) => {
+      document.documentElement.style.setProperty('--mh-from-x', `${Math.round(e.clientX)}px`);
+    };
+    const openShortcuts = () => setShortcutsOpen(true);
+    window.addEventListener('pointerdown', onDown, { capture: true, passive: true });
+    window.addEventListener('aurune:open-shortcuts', openShortcuts);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('aurune:open-shortcuts', openShortcuts);
+    };
+  }, []);
 
   useEffect(() => {
     void bootstrap();
@@ -611,6 +643,8 @@ export const App: React.FC = () => {
         }
         return true;
       }
+      if (closeContextMenu()) return true;
+      if (shortcutsOpenRef.current) { setShortcutsOpen(false); return true; }
       if (win.__auruneCloseQrModal?.()) return true;
       if (win.__auruneCloseQuickSearch?.()) return true;
       if (win.__auruneCloseWeatherPopover?.()) return true;
@@ -1234,6 +1268,13 @@ export const App: React.FC = () => {
         }
       }
 
+      // A menu or the shortcut table is always the topmost layer
+      if (e.key === 'Escape' && (closeContextMenu() || shortcutsOpenRef.current)) {
+        e.preventDefault();
+        setShortcutsOpen(false);
+        return;
+      }
+
       if (e.key === 'Escape') {
         if (
           target?.closest?.('[data-testid="header-quick-search"]') ||
@@ -1316,6 +1357,12 @@ export const App: React.FC = () => {
         Boolean(typeof document !== 'undefined' && document.querySelector('[data-testid="home-daily-modal"]'));
 
       if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === '?') {
+          e.preventDefault();
+          setShortcutsOpen(!shortcutsOpenRef.current);
+          return;
+        }
+
         // Quick search shortcut '/' (ideal on Android keyboards where Ctrl+K may be intercepted by OEM shortcuts)
         if (e.key === '/' && !e.shiftKey) {
           e.preventDefault();
@@ -1361,6 +1408,20 @@ export const App: React.FC = () => {
       } else if (e.key.toLowerCase() === 'n' && !e.ctrlKey && !e.metaKey && !e.altKey && page === 'stage') {
         e.preventDefault();
         usePlayerStore.getState().openSongNotesModal();
+      } else if (
+        page === 'stage' &&
+        !anyOverlayOpen &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === '[' || e.key === ']' || e.key.toLowerCase() === 's')
+      ) {
+        // 舞台页：[ 上一个场景 · ] 下一个场景 · S 随机换一个
+        e.preventDefault();
+        if (e.repeat) return;
+        if (e.key === '[') goToAdjacentScene(-1);
+        else if (e.key === ']') goToAdjacentScene(1);
+        else rerollScene();
       } else if (e.key === 'F11') {
         e.preventDefault();
         void window.meloharbor.windowControl('fullscreen');
@@ -1515,6 +1576,7 @@ export const App: React.FC = () => {
       <div
         className="mh-app-shell"
         data-page={page}
+        data-nav-dir={pageNav.dir}
         style={{
           position: 'relative',
           zIndex: 10,
@@ -1564,7 +1626,7 @@ export const App: React.FC = () => {
               : 'none',
             textShadow: isLightStageSurface ? '0 1px 4px rgba(0, 0, 0, 0.45)' : 'none',
             transition:
-              'opacity 420ms cubic-bezier(0.22, 1, 0.36, 1), transform 420ms cubic-bezier(0.22, 1, 0.36, 1), background 240ms ease, border-color 240ms ease, box-shadow 240ms ease, padding 240ms ease',
+              'opacity var(--mh-chrome-ms, 260ms) var(--ease-spring-gentle), translate var(--mh-chrome-ms, 260ms) var(--ease-spring-gentle), background 240ms ease, border-color 240ms ease, box-shadow 240ms ease, padding 240ms ease',
           }}
         >
           <div
@@ -1989,12 +2051,16 @@ export const App: React.FC = () => {
         <UpdateModal />
         <VipTrialAlternativeModal />
         <PerformanceHud />
+        <ContextMenuHost />
+        <ShortcutSheet open={shortcutsOpen} isMac={isMac} onClose={() => setShortcutsOpen(false)} />
+        <HoverTips />
       </SectionErrorBoundary>
 
       {/* Gentle macOS /Volumes/ or /AppTranslocation/ drag-to-Applications guidance banner */}
       {!wallpaperActive && installLocationNotice && (
         <div
           data-testid="mac-install-location-banner"
+          className="mh-pop-in"
           style={{
             position: 'fixed',
             top: 66,
@@ -2035,7 +2101,7 @@ export const App: React.FC = () => {
       {!wallpaperActive && !updateModalOpen && updaterState?.pendingRecovery && (
         <div
           data-testid="updater-recovery-banner"
-          className="mh-liquid-surface"
+          className="mh-liquid-surface mh-pop-in mh-notice-rise"
           style={{
             position: 'fixed',
             bottom: 152,
@@ -2073,7 +2139,7 @@ export const App: React.FC = () => {
         (updaterState.status === 'available' || updaterState.status === 'ready_to_install') && (
           <div
             data-testid="updater-toast-banner"
-            className="mh-liquid-surface"
+            className="mh-liquid-surface mh-pop-in mh-notice-rise"
             style={{
               position: 'fixed',
               bottom: 102,
@@ -2121,7 +2187,7 @@ export const App: React.FC = () => {
       {!wallpaperActive && resolvingTrack && !vipTrialPromptOpen && (
         <div
           data-testid="resolving-track-pill"
-          className="mh-liquid-surface"
+          className="mh-liquid-surface mh-pop-in"
           style={{
             position: 'fixed',
             top: 66,
@@ -2149,8 +2215,9 @@ export const App: React.FC = () => {
       <ProviderQrLoginModal />
 
       {/* Android First-Launch Privacy Policy Consent Gate (blocks background network checks before consent) */}
-      {isAndroidRuntime && !androidPrivacyPromptDismissed && (
+      {privacyPrompt.shouldRender && (
         <AndroidPrivacyConsentModal
+          isExiting={privacyPrompt.isExiting}
           onAccept={() => {
             try {
               localStorage.setItem(ANDROID_PRIVACY_CONSENT_KEY, 'accepted');
@@ -2206,15 +2273,17 @@ export const App: React.FC = () => {
           </button>
         );
       })()}
-      {pendingModInspect && (
+      {shownModInspect.value && (
         <ModPermissionConfirmModal
-          inspected={pendingModInspect}
+          inspected={shownModInspect.value}
+          isExiting={shownModInspect.isExiting}
           existingMod={
-            meloMods.find((m) => m.id === pendingModInspect.manifest?.id) ?? null
+            meloMods.find((m) => m.id === shownModInspect.value?.manifest?.id) ?? null
           }
           installing={modInstalling}
           onCancel={() => setPendingModInspect(null)}
           onConfirm={async (importOptions) => {
+            if (!pendingModInspect) return;
             setModInstalling(true);
             try {
               const res = await window.meloharbor.meloModImport(
@@ -2234,12 +2303,13 @@ export const App: React.FC = () => {
           }}
         />
       )}
-      {modNavModalOpen && modSnapshot.navPages.length > 0 && (() => {
+      {modNavPresence.shouldRender && modSnapshot.navPages.length > 0 && (() => {
         const selectedNav =
           modSnapshot.navPages.find((p) => p.modId === activeModNavId) ?? modSnapshot.navPages[0];
         return (
           <div
             data-testid="mod-nav-page-modal"
+            className={`mh-presence-scrim${modNavPresence.isExiting ? ' is-exiting' : ''}`}
             style={{
               position: 'fixed',
               inset: 0,
@@ -2258,7 +2328,7 @@ export const App: React.FC = () => {
             }}
           >
             <div
-              className="mh-liquid-popover"
+              className={`mh-liquid-popover mh-presence-modal${modNavPresence.isExiting ? ' is-exiting' : ''}`}
               style={{
                 width: '100%',
                 maxWidth: 640,
@@ -2339,26 +2409,7 @@ export const App: React.FC = () => {
         }}
       >
         {!wallpaperActive && !vipTrialPromptOpen && <UnplayableAutoSkipPill />}
-        {toasts.map((t) => (
-          <div
-            key={t.id}
-            className="mh-liquid-surface mh-toast-pill"
-            data-tone={t.tone || 'info'}
-            onClick={() => dismissToast(t.id)}
-            style={{
-              position: 'relative',
-              overflow: 'hidden',
-              pointerEvents: 'auto',
-              padding: '9px 18px',
-              borderRadius: 999,
-              color: '#fffdf8',
-              fontSize: 13,
-              cursor: 'pointer',
-            }}
-          >
-            {t.message}
-          </div>
-        ))}
+        <ToastList />
       </div>
     </div>
   );

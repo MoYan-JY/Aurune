@@ -630,5 +630,16 @@ export function createProvidersAiOverlaysSlice(
     const st = await window.meloharbor.syncGetStatus().catch(() => null);
     if (st) set({ syncStatus: st });
   },
+
+  runCloudSync: async () => {
+    const res = await window.meloharbor.syncRunNow();
+    if (res.ok && res.pulled > 0) {
+      // Visual settings may have come from another device; without this the next change here would undo them.
+      const settings = await window.meloharbor.getSettings().catch(() => null);
+      if (settings) set({ settings });
+    }
+    await get().refreshSyncStatus();
+    return res;
+  },
   };
 }

@@ -23,6 +23,7 @@ import {
   Zap,
 } from 'lucide-react';
 import type { ModCanvasCommand, ModIconName, ModUiNode } from '@meloharbor/shared';
+import { RangeSlider } from '../components/RangeSlider';
 
 export function renderModIcon(name?: ModIconName, size = 13): React.ReactNode {
   switch (name) {
@@ -516,9 +517,7 @@ const RenderNode: React.FC<{ node: ModUiNode; onAction: (actionId: string, paylo
               {node.unit ?? ''}
             </span>
           </div>
-          <input
-            type="range"
-            className="mh-slider"
+          <RangeSlider
             min={node.min}
             max={node.max}
             step={node.step ?? 1}

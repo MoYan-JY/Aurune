@@ -23,9 +23,11 @@ import {
   hashSigned,
   hashUnit,
   type CrystalShardPose,
+  type GlyphLayoutBox,
   type GlyphShardPoly,
   type SafeStageRect,
 } from './glyphFxKernels';
+import type { SceneAtmosphere } from './sceneAtmosphere';
 
 export type GlyphSizeBucket = 64 | 96 | 128;
 
@@ -41,8 +43,8 @@ export interface CachedGlyphAsset {
   fillCanvas: HTMLCanvasElement | null;
   outlineCanvas: HTMLCanvasElement | null;
   /** 110..140 points [x0, y0, edgeW0, ...] normalized in [-0.5..0.5] relative to canvasSize */
-  contourPoints: Float32Array;
-  pointCount: number;
+  readonly contourPoints: Float32Array;
+  readonly pointCount: number;
   /** Lazy Zhang-Suen calligraphic stroke centerline extraction */
   strokes: CachedGlyphStrokes | null;
 }
@@ -71,81 +73,97 @@ export function qualityDensityFactor(qualityTier: QualityTier): number {
 }
 
 /**
+ * One CPU-side canvas for every glyph read-back. Reading pixels from a GPU-backed canvas stalls the
+ * whole frame (seconds for a long line on slow machines), so glyph bitmaps are never read directly.
+ */
+let glyphReadbackCanvas: HTMLCanvasElement | null = null;
+function readGlyphAlpha(char: string, weight: string, fontCss: string, size: number): Uint8ClampedArray | null {
+  glyphReadbackCanvas ??= createOffscreenCanvas(size, size);
+  const canvas = glyphReadbackCanvas;
+  const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+  if (!canvas || !ctx || typeof ctx.getImageData !== 'function') return null;
+  try {
+    if (canvas.width !== size) canvas.width = size;
+    if (canvas.height !== size) canvas.height = size;
+    ctx.clearRect(0, 0, size, size);
+    ctx.font = `${weight} ${size / 1.56}px ${fontCss}`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(char, size * 0.5, size * 0.5);
+    return ctx.getImageData(0, 0, size, size).data;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Extracts 110..140 real stroke contour points (70% crisp boundary pixels + 30% interior skeleton)
- * from a rendered glyph alpha buffer, with deterministic golden-angle scatter.
+ * from a glyph alpha buffer, with deterministic golden-angle scatter.
  */
 function extractRealContourPoints(
-  fillCanvas: HTMLCanvasElement | null,
+  data: Uint8ClampedArray | null,
+  sz: number,
   charSeed: number,
   targetCount = 128
 ): { points: Float32Array; count: number } {
   const out = new Float32Array(targetCount * 3);
-  if (fillCanvas) {
-    const ctx = fillCanvas.getContext('2d', { willReadFrequently: true });
-    const sz = fillCanvas.width;
-    if (ctx && typeof ctx.getImageData === 'function' && sz >= 16) {
-      try {
-        const img = ctx.getImageData(0, 0, sz, sz);
-        const data = img.data;
-        const edgePts: number[] = [];
-        const innerPts: number[] = [];
-        const step = sz >= 160 ? 2 : 1;
+  if (data && sz >= 16) {
+    const edgePts: number[] = [];
+    const innerPts: number[] = [];
+    const step = sz >= 160 ? 2 : 1;
 
-        for (let y = 1; y < sz - 1; y += step) {
-          for (let x = 1; x < sz - 1; x += step) {
-            const a = data[(y * sz + x) * 4 + 3];
-            if (a <= 115) continue;
-            const aL = data[(y * sz + (x - 1)) * 4 + 3];
-            const aR = data[(y * sz + (x + 1)) * 4 + 3];
-            const aU = data[((y - 1) * sz + x) * 4 + 3];
-            const aD = data[((y + 1) * sz + x) * 4 + 3];
-            const nx = (x + 0.5) / sz - 0.5;
-            const ny = (y + 0.5) / sz - 0.5;
-            if (aL < 65 || aR < 65 || aU < 65 || aD < 65) {
-              edgePts.push(nx, ny);
-            } else {
-              innerPts.push(nx, ny);
-            }
-          }
+    for (let y = 1; y < sz - 1; y += step) {
+      for (let x = 1; x < sz - 1; x += step) {
+        const a = data[(y * sz + x) * 4 + 3];
+        if (a <= 115) continue;
+        const aL = data[(y * sz + (x - 1)) * 4 + 3];
+        const aR = data[(y * sz + (x + 1)) * 4 + 3];
+        const aU = data[((y - 1) * sz + x) * 4 + 3];
+        const aD = data[((y + 1) * sz + x) * 4 + 3];
+        const nx = (x + 0.5) / sz - 0.5;
+        const ny = (y + 0.5) / sz - 0.5;
+        if (aL < 65 || aR < 65 || aU < 65 || aD < 65) {
+          edgePts.push(nx, ny);
+        } else {
+          innerPts.push(nx, ny);
         }
-
-        const edgeTotal = edgePts.length / 2;
-        const innerTotal = innerPts.length / 2;
-        if (edgeTotal + innerTotal >= 12) {
-          const wantEdge = Math.min(edgeTotal, Math.round(targetCount * 0.72));
-          const wantInner = Math.min(innerTotal, targetCount - wantEdge);
-          const golden = 0.61803398875;
-          let count = 0;
-
-          for (let i = 0; i < wantEdge; i++) {
-            const idx = Math.floor(((i * golden + hashUnit(charSeed + i * 0.37)) % 1) * edgeTotal);
-            out[count * 3] = edgePts[idx * 2];
-            out[count * 3 + 1] = edgePts[idx * 2 + 1];
-            out[count * 3 + 2] = 1.0;
-            count++;
-          }
-          for (let i = 0; i < wantInner; i++) {
-            const idx = Math.floor(((i * golden + hashUnit(charSeed + 91 + i * 0.53)) % 1) * innerTotal);
-            out[count * 3] = innerPts[idx * 2];
-            out[count * 3 + 1] = innerPts[idx * 2 + 1];
-            out[count * 3 + 2] = 0.45;
-            count++;
-          }
-          // Pad remaining slots cleanly from edgePts if glyph is very thin (e.g. "一" / "l")
-          let pad = 0;
-          while (count < targetCount && edgeTotal > 0) {
-            const idx = (pad * 7) % edgeTotal;
-            out[count * 3] = edgePts[idx * 2];
-            out[count * 3 + 1] = edgePts[idx * 2 + 1];
-            out[count * 3 + 2] = 0.9;
-            count++;
-            pad++;
-          }
-          return { points: out, count };
-        }
-      } catch {
-        // fallback below
       }
+    }
+
+    const edgeTotal = edgePts.length / 2;
+    const innerTotal = innerPts.length / 2;
+    if (edgeTotal + innerTotal >= 12) {
+      const wantEdge = Math.min(edgeTotal, Math.round(targetCount * 0.72));
+      const wantInner = Math.min(innerTotal, targetCount - wantEdge);
+      const golden = 0.61803398875;
+      let count = 0;
+
+      for (let i = 0; i < wantEdge; i++) {
+        const idx = Math.floor(((i * golden + hashUnit(charSeed + i * 0.37)) % 1) * edgeTotal);
+        out[count * 3] = edgePts[idx * 2];
+        out[count * 3 + 1] = edgePts[idx * 2 + 1];
+        out[count * 3 + 2] = 1.0;
+        count++;
+      }
+      for (let i = 0; i < wantInner; i++) {
+        const idx = Math.floor(((i * golden + hashUnit(charSeed + 91 + i * 0.53)) % 1) * innerTotal);
+        out[count * 3] = innerPts[idx * 2];
+        out[count * 3 + 1] = innerPts[idx * 2 + 1];
+        out[count * 3 + 2] = 0.45;
+        count++;
+      }
+      // Pad remaining slots cleanly from edgePts if glyph is very thin (e.g. "一" / "l")
+      let pad = 0;
+      while (count < targetCount && edgeTotal > 0) {
+        const idx = (pad * 7) % edgeTotal;
+        out[count * 3] = edgePts[idx * 2];
+        out[count * 3 + 1] = edgePts[idx * 2 + 1];
+        out[count * 3 + 2] = 0.9;
+        count++;
+        pad++;
+      }
+      return { points: out, count };
     }
   }
 
@@ -181,6 +199,12 @@ function ensureWebFontEpochTracker(): void {
   }
 }
 
+/** Changes whenever a bundled or user font finishes loading, so cached glyph bitmaps can be dropped. */
+export function currentGlyphFontRevision(): number {
+  ensureWebFontEpochTracker();
+  return getCustomFontRevision() * 1024 + webFontLoadEpoch;
+}
+
 /**
  * LRU 220-glyph offscreen asset cache shared across all 10 Glyph-FX modes.
  * Memory footprint < 18 MB VRAM; >98% hit rate per song.
@@ -189,17 +213,15 @@ function ensureWebFontEpochTracker(): void {
 export class GlyphAtlasCache {
   private readonly maxEntries: number;
   private readonly map = new Map<string, CachedGlyphAsset>();
-  private readonly strokeSampleCanvas: HTMLCanvasElement | null;
   private lastFontRev = -1;
 
   constructor(maxEntries = 220) {
     this.maxEntries = Math.max(32, maxEntries);
-    this.strokeSampleCanvas = createOffscreenCanvas(56, 56);
     ensureWebFontEpochTracker();
   }
 
   public get(char: string, fontCss: string, sizeBucket: GlyphSizeBucket, weight = '700'): CachedGlyphAsset {
-    const curFontRev = getCustomFontRevision() * 1024 + webFontLoadEpoch;
+    const curFontRev = currentGlyphFontRevision();
     if (this.lastFontRev !== curFontRev) {
       if (this.lastFontRev !== -1) this.map.clear();
       this.lastFontRev = curFontRev;
@@ -257,7 +279,10 @@ export class GlyphAtlasCache {
       }
     }
 
-    const contour = extractRealContourPoints(fillCanvas, charSeed, 128);
+    // Only a few modes need the contour, so it is traced the first time somebody asks for it
+    let contour: { points: Float32Array; count: number } | null = null;
+    const traceContour = () =>
+      (contour ??= extractRealContourPoints(readGlyphAlpha(safeChar, weight, fontCss, 112), 112, charSeed, 128));
 
     const asset: CachedGlyphAsset = {
       key,
@@ -269,8 +294,12 @@ export class GlyphAtlasCache {
       advanceRatio,
       fillCanvas,
       outlineCanvas,
-      contourPoints: contour.points,
-      pointCount: contour.count,
+      get contourPoints() {
+        return traceContour().points;
+      },
+      get pointCount() {
+        return traceContour().count;
+      },
       strokes: null,
     };
 
@@ -293,28 +322,19 @@ export class GlyphAtlasCache {
     const N = 56;
     const ink = new Uint8Array(N * N);
 
-    if (asset.fillCanvas && this.strokeSampleCanvas) {
-      const sCtx = this.strokeSampleCanvas.getContext('2d', { willReadFrequently: true });
-      if (sCtx && typeof sCtx.getImageData === 'function') {
-        try {
-          sCtx.clearRect(0, 0, N, N);
-          sCtx.drawImage(asset.fillCanvas, 0, 0, N, N);
-          const data = sCtx.getImageData(0, 0, N, N).data;
-          let count = 0;
-          for (let i = 0; i < N * N; i++) {
-            if (data[i * 4 + 3] > 92) {
-              ink[i] = 1;
-              count++;
-            }
-          }
-          if (count >= 8) {
-            // fontRatio = sizeBucket / canvasSize = 1 / 1.56 ≈ 0.641
-            asset.strokes = extractCalligraphicStrokesFromBitmap(ink, N, 0.641);
-            return asset.strokes;
-          }
-        } catch {
-          // fallback below
+    const data = asset.fillCanvas ? readGlyphAlpha(asset.char, asset.weight, asset.fontCss, N) : null;
+    if (data) {
+      let count = 0;
+      for (let i = 0; i < N * N; i++) {
+        if (data[i * 4 + 3] > 92) {
+          ink[i] = 1;
+          count++;
         }
+      }
+      if (count >= 8) {
+        // fontRatio = sizeBucket / canvasSize = 1 / 1.56 ≈ 0.641
+        asset.strokes = extractCalligraphicStrokesFromBitmap(ink, N, 0.641);
+        return asset.strokes;
       }
     }
 
@@ -379,92 +399,38 @@ export interface TheaterBackdropOptions {
   transparentBg?: boolean;
   glow: number;
   bass: number;
-  chorusBoost: number;
-  /** Giant subtle hollow echo text for L1 (e.g. activeText) */
-  echoText: string;
+  motion: number;
   fontCss: string;
   prevText?: string;
   nextText?: string;
   orientation?: 'horizontal' | 'vertical';
-  /** Optional custom accent tint override (e.g. cool ice-blue for lightning, crimson-ember for molten) */
-  ambientTintHex?: string;
-  /** Optional L1 giant echo tilt angle in radians */
-  echoAngleRad?: number;
+  /** The place this stage plays in; it answers to every sung letter */
+  atmosphere: SceneAtmosphere;
+  boxes: readonly GlyphLayoutBox[];
+  lineIndex: number;
+  effectiveMs: number;
 }
 
 /**
- * Renders L0 (deep dark cinema curtain) + L1 (3.1x subtle hollow watermark + minimalist corner viewfinder)
- * + L2 (restrained prev/next spatial lyric queue strictly inside safe margins).
- * Strictly obeys: ZERO distracting props (no gears, no jellyfish, no books!), 100% transparentBg support!
+ * Paints the place a letter-effect stage plays in, tells it where the letters stand, and adds the
+ * quiet previous / next line. With `transparentBg` only the two lines remain.
  */
 export function drawTheaterStageL0L1L2(ctx: CanvasRenderingContext2D, opts: TheaterBackdropOptions): void {
-  const { w, h, rect, timeSec, accentHex, transparentBg, glow, bass, chorusBoost } = opts;
-  const tintHex = opts.ambientTintHex || accentHex;
-
-  // L0: High-fashion deep cinema obsidian curtain (completely skipped when transparentBg === true)
-  if (!transparentBg) {
-    const bg = ctx.createRadialGradient(rect.cx, rect.cy, 24, w * 0.5, h * 0.5, Math.max(w, h) * 0.82);
-    bg.addColorStop(0, '#0d111b');
-    bg.addColorStop(0.55, '#070910');
-    bg.addColorStop(1, '#040509');
-    ctx.fillStyle = bg;
-    ctx.fillRect(0, 0, w, h);
-
-    // Subtle 8%~14% themeAccent ambient theater wash
-    const washR = Math.max(w, h) * (0.48 + bass * 0.06);
-    const wash = ctx.createRadialGradient(
-      rect.cx + Math.sin(timeSec * 0.25) * w * 0.05,
-      rect.cy + Math.cos(timeSec * 0.2) * h * 0.04,
-      12,
-      rect.cx,
-      rect.cy,
-      washR
-    );
-    wash.addColorStop(0, hexToRgba(tintHex, (0.095 + chorusBoost * 0.045) * Math.min(1.4, glow)));
-    wash.addColorStop(0.6, hexToRgba(accentHex, 0.03 * Math.min(1.4, glow)));
-    wash.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = wash;
-    ctx.fillRect(0, 0, w, h);
-  }
-
-  // L1: Giant 3.1x ultra-subtle hollow watermark echo + minimal cinema corner viewfinder ticks
-  if (opts.echoText) {
-    ctx.save();
-    const echoPx = Math.round(Math.min(w * 0.24, h * 0.34));
-    ctx.translate(rect.cx + Math.sin(timeSec * 0.18) * 18, rect.cy);
-    ctx.rotate(opts.echoAngleRad ?? -0.07);
-    ctx.font = `800 ${echoPx}px ${opts.fontCss}`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.strokeStyle = hexToRgba(tintHex, (0.055 + bass * 0.025 + chorusBoost * 0.03) * Math.min(1.3, glow));
-    ctx.lineWidth = 1.25;
-    ctx.strokeText(opts.echoText.slice(0, 6), 0, 0, w * 1.1);
-    ctx.restore();
-  }
-
-  // Minimalist cinema viewfinder 4 corners (restrained architectural frame, never crowds lyrics)
-  if (!transparentBg) {
-    ctx.save();
-    ctx.strokeStyle = hexToRgba(tintHex, 0.14);
-    ctx.lineWidth = 1;
-    const m = Math.min(w, h) * 0.038;
-    const arm = 14;
-    const corners: Array<[number, number, number, number]> = [
-      [rect.left - m * 0.4, rect.top - m * 0.2, 1, 1],
-      [rect.right + m * 0.4, rect.top - m * 0.2, -1, 1],
-      [rect.left - m * 0.4, rect.bottom + m * 0.2, 1, -1],
-      [rect.right + m * 0.4, rect.bottom + m * 0.2, -1, -1],
-    ];
-    ctx.beginPath();
-    for (let i = 0; i < corners.length; i++) {
-      const [x, y, sx, sy] = corners[i];
-      ctx.moveTo(x + sx * arm, y);
-      ctx.lineTo(x, y);
-      ctx.lineTo(x, y + sy * arm);
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
+  const { w, h, rect } = opts;
+  opts.atmosphere.paint(ctx, {
+    w,
+    h,
+    timeSec: opts.timeSec,
+    effectiveMs: opts.effectiveMs,
+    accentHex: opts.accentHex,
+    lineIndex: opts.lineIndex,
+    states: opts.boxes.map((b) => b.state),
+    transparentBg: opts.transparentBg,
+    bass: opts.bass,
+    glow: opts.glow,
+    motion: opts.motion,
+  });
+  opts.boxes.forEach((b, i) => opts.atmosphere.mark(ctx, i, b.x, b.y, b.fontPx));
 
   // L2: Restrained Prev / Next line queue (alpha 0.16..0.22, strictly inside SafeStageRect)
   const subPx = Math.max(13, Math.min(24, Math.round(Math.min(rect.width, rect.height) * 0.042)));
@@ -474,7 +440,7 @@ export function drawTheaterStageL0L1L2(ctx: CanvasRenderingContext2D, opts: Thea
   ctx.textBaseline = 'middle';
   const isVert = opts.orientation === 'vertical';
   if (opts.prevText) {
-    ctx.fillStyle = 'rgba(226, 232, 244, 0.17)';
+    ctx.fillStyle = 'rgba(232, 236, 244, 0.3)';
     if (isVert && !rect.isPortrait) {
       ctx.fillText(opts.prevText.slice(0, 14), rect.cx - rect.width * 0.28, rect.cy, rect.width * 0.34);
     } else {
@@ -482,7 +448,7 @@ export function drawTheaterStageL0L1L2(ctx: CanvasRenderingContext2D, opts: Thea
     }
   }
   if (opts.nextText) {
-    ctx.fillStyle = 'rgba(226, 232, 244, 0.21)';
+    ctx.fillStyle = 'rgba(232, 236, 244, 0.38)';
     if (isVert && !rect.isPortrait) {
       ctx.fillText(opts.nextText.slice(0, 14), rect.cx + rect.width * 0.28, rect.cy, rect.width * 0.34);
     } else {
@@ -490,6 +456,32 @@ export function drawTheaterStageL0L1L2(ctx: CanvasRenderingContext2D, opts: Thea
     }
   }
   ctx.restore();
+}
+
+/** The sung line leaves softly: it drifts a little and is gone before the new line needs the room. */
+export function drawOutgoingLine(
+  ctx: CanvasRenderingContext2D,
+  morpher: CrossLineGlyphMorpher,
+  timeSec: number,
+  glyph: (char: string) => CachedGlyphAsset,
+  options: { dx: number; dy: number; tintHex: string; scratch: GlyphInteriorMaskScratch }
+): void {
+  const out = morpher.getOutgoing();
+  const u = (timeSec - out.exitStartSec) / 0.6;
+  if (!(u >= 0 && u < 1)) return;
+  const drift = 1 - (1 - u) * (1 - u);
+  for (const g of out.poses) {
+    if (!g.char.trim()) continue;
+    ctx.save();
+    ctx.translate(g.x + options.dx * drift, g.y + options.dy * drift);
+    ctx.rotate(g.rot);
+    drawHdrGlyphImage(ctx, glyph(g.char), 'fill', 0, 0, g.fontPx, {
+      alpha: (1 - u) ** 2 * 0.5,
+      tintHex: options.tintHex,
+      scratch: options.scratch,
+    });
+    ctx.restore();
+  }
 }
 
 // ============================================================================

@@ -17,12 +17,10 @@ import {
   computeSafeStageRect,
   evalCharIgniteAgeSec,
   evalGlyphEntryEase,
-  evalKatanaSliceOffsets,
   type GlyphLayoutTemplate,
 } from './glyphFxKernels';
 import {
   drawHdrGlyphImage,
-  drawSlicedGlyphStrip,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
@@ -125,9 +123,9 @@ export const SplitShutterCinemaMode: React.FC<StageModeRendererProps> = (props) 
       }
 
       // Silky mechanical shutter open-in offset during first 280ms of each line
-      const shutterOpenT = quinticEaseOut(clamp01(lineAgeSec / 0.28));
+      const shutterOpenT = quinticEaseOut(clamp01(lineAgeSec / 0.7));
       const shutterGapPx = (1 - shutterOpenT) * (reducedMotion ? 0 : 72);
-      const splitLayout = buildSplitShutterPanels(panelVariant, w, h, maxOnset * p.tuning.intensity);
+      const splitLayout = buildSplitShutterPanels(panelVariant, w, h, maxOnset * p.tuning.intensity * 0.25);
 
       // Oversized hero typography deliberately crossing panel blade seams!
       const templates: readonly GlyphLayoutTemplate[] = [
@@ -151,10 +149,10 @@ export const SplitShutterCinemaMode: React.FC<StageModeRendererProps> = (props) 
         variant: choreo.layoutVariant,
         baseFontPx: basePx,
         slashAngleRad: choreo.tiltSign * 0.14,
-        scaleJitter: 0.22,
+        scaleJitter: 0.1,
         posJitterPx: 10,
         letterGapEm: 0.10,
-        heroScale: 1.95,
+        heroScale: 1.55,
         advanceRatios: assets.map((a) => a.advanceRatio),
       });
 
@@ -205,17 +203,6 @@ export const SplitShutterCinemaMode: React.FC<StageModeRendererProps> = (props) 
             ctx.stroke();
           }
 
-          // Subtle giant echo watermark inside each panel
-          ctx.save();
-          ctx.translate(rect.cx + sDx * 0.4, rect.cy + sDy * 0.4);
-          ctx.rotate(-0.08 * choreo.tiltSign);
-          ctx.font = `900 ${Math.round(Math.min(w * 0.22, h * 0.32))}px ${lyric.fontCss}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.strokeStyle = isInverted ? 'rgba(10, 12, 20, 0.08)' : hexToRgba(pal.accentHex, 0.08);
-          ctx.lineWidth = 1.4;
-          ctx.strokeText(lyric.activeText.slice(0, 6), 0, 0, w * 1.05);
-          ctx.restore();
         }
 
         // Draw all characters in this panel's high-contrast ink polarity!
@@ -237,7 +224,7 @@ export const SplitShutterCinemaMode: React.FC<StageModeRendererProps> = (props) 
             ctx.translate(gx, gy);
             ctx.rotate(box.baseRot);
             drawHdrGlyphImage(ctx, asset, 'outline', 0, 0, box.fontPx, {
-              alpha: (isInverted ? 0.44 : 0.36) * entry,
+              alpha: (isInverted ? 0.62 : 0.52) * entry,
               tintHex: isInverted ? '#101420' : '#d0e2f8',
               scratch,
             });
@@ -247,21 +234,10 @@ export const SplitShutterCinemaMode: React.FC<StageModeRendererProps> = (props) 
 
           const tail = opticalDecayTail(sinceIgnite, 0.028, 0.28);
           const popScale = 1 + (weight.scaleMul - 1) * tail;
-          const chromaPx = 18 * tail * p.tuning.intensity * Math.max(0.4, p.tuning.blur);
+          const chromaPx = 5 * tail * p.tuning.intensity * Math.max(0.4, p.tuning.blur);
 
           if (!isInverted && weight.tier === 'sustained' && sinceIgnite > 0.14 && (cs.isActive || sinceIgnite < 1.1)) {
             drawSustainedSyllableHalo(ctx, gx, gy, box.fontPx * 0.58, sinceIgnite - 0.14, pal.accentHex, p.tuning.glow);
-          }
-
-          // 6-strip micro-slice snap right on onset (<0.18s)
-          if (sinceIgnite >= 0 && sinceIgnite < 0.16 && !reducedMotion) {
-            const offsets = evalKatanaSliceOffsets(6, sinceIgnite, cs.isSung, cs.isActive, 1, 20 * p.tuning.intensity);
-            drawSlicedGlyphStrip(ctx, asset, 'fill', gx, gy, box.fontPx * popScale, box.baseRot + 0.35, offsets, {
-              alpha: entry,
-              tintHex: isInverted ? '#090b12' : '#ffffff',
-              scratch,
-            });
-            continue;
           }
 
           ctx.save();
@@ -304,8 +280,8 @@ export const SplitShutterCinemaMode: React.FC<StageModeRendererProps> = (props) 
       ctx.globalCompositeOperation = 'lighter';
       for (let b = 0; b < splitLayout.blades.length; b++) {
         const bl = splitLayout.blades[b];
-        ctx.strokeStyle = hexToRgba(pal.accentHex, (0.55 + maxOnset * 0.42) * p.tuning.glow);
-        ctx.lineWidth = 5.5 + maxOnset * 4.5;
+        ctx.strokeStyle = hexToRgba(pal.accentHex, (0.35 + maxOnset * 0.15) * p.tuning.glow);
+        ctx.lineWidth = 3 + maxOnset * 1.2;
         ctx.beginPath();
         ctx.moveTo(bl.x0, bl.y0);
         ctx.lineTo(bl.x1, bl.y1);

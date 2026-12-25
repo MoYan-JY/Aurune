@@ -5,7 +5,9 @@ import {
   ArrowDown,
   ArrowUp,
   GripVertical,
+  ListMusic,
   ListOrdered,
+  LocateFixed,
   Repeat,
   Repeat1,
   Shuffle,
@@ -18,6 +20,9 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { PlatformLogoBadge, getTrackModBadgeLabel } from './PlatformBadge';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { TrackCover } from './ui/TrackCover';
+import { openTrackMenu } from './ui/trackMenu';
+import { useFlipRows } from '../hooks/useFlipRows';
 
 const MODE_ORDER: PlayMode[] = ['sequence', 'repeat_all', 'repeat_one', 'shuffle'];
 const MODE_LABEL: Record<PlayMode, string> = {
@@ -30,6 +35,23 @@ const MODE_LABEL: Record<PlayMode, string> = {
 interface QueueDragState {
   fromIdx: number;
   overIdx: number;
+  /** Height of the lifted row with its gap: how far the others move aside */
+  gap: number;
+  /** The order this drag started from; a newer one is already sorted, so nothing moves aside any more */
+  epoch: number;
+}
+
+/** How far a row steps aside while another one is dragged from `from` to `over`. */
+export function rowShift(idx: number, from: number, over: number, gap: number): number {
+  if (idx === from) return 0;
+  if (from < over && idx > from && idx <= over) return -gap;
+  if (from > over && idx >= over && idx < from) return gap;
+  return 0;
+}
+
+function formatTotal(ms: number): string {
+  const min = Math.round(ms / 60000);
+  return min < 60 ? `${min} 分钟` : `${Math.floor(min / 60)} 小时 ${min % 60} 分钟`;
 }
 
 let persistedQueueDrawerScrollTop = 0;
@@ -37,6 +59,7 @@ let persistedQueueDrawerScrollTop = 0;
 export const QueueDrawer: React.FC = () => {
   const open = usePlayerStore((s) => s.queueOpen);
   const setOpen = usePlayerStore((s) => s.setQueueOpen);
+  const navigate = usePlayerStore((s) => s.navigate);
   const queueItems = usePlayerStore((s) => s.queueItems);
   const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
   const queueEpoch = usePlayerStore((s) => s.queueEpoch);
@@ -47,6 +70,8 @@ export const QueueDrawer: React.FC = () => {
 
   const playQueueItem = usePlayerStore((s) => s.playQueueItem);
   const removeQueueItem = usePlayerStore((s) => s.removeQueueItem);
+  const restoreQueueItems = usePlayerStore((s) => s.restoreQueueItems);
+  const playing = usePlayerStore((s) => s.playing);
   const reorderQueue = usePlayerStore((s) => s.reorderQueue);
   const clearQueue = usePlayerStore((s) => s.clearQueue);
   const updateAudioSettings = usePlayerStore((s) => s.updateAudioSettings);
@@ -89,6 +114,30 @@ export const QueueDrawer: React.FC = () => {
     }
   };
 
+  const totalMs = useMemo(() => queueItems.reduce((sum, q) => sum + (q.track?.durationMs ?? 0), 0), [queueItems]);
+
+  const removeWithUndo = async (item: (typeof queueItems)[number], idx: number) => {
+    await removeQueueItem(item.queueItemId);
+    // A song streamed by a Mod exists only in the queue it was in
+    const canUndo = !queueItems.some((q) => q.queueItemId.startsWith('modq_'));
+    pushToast(
+      `已移出《${item.track?.title || '该曲目'}》`,
+      'info',
+      canUndo ? { label: '撤销', run: () => void restoreQueueItems([item], idx) } : undefined
+    );
+  };
+
+  const locateCurrent = () => {
+    const idx = queueItems.findIndex((q) => q.queueItemId === currentQueueItemId);
+    const row = rowRefs.current[idx];
+    if (!row) return;
+    row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    row.classList.remove('is-located');
+    void row.offsetWidth;
+    row.classList.add('is-located');
+  };
+
+  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
   const [dragState, setDragState] = useState<QueueDragState | null>(null);
   const [queueListEl, setQueueListEl] = useState<HTMLDivElement | null>(null);
   const queueScrollRestoredRef = useRef(false);
@@ -106,12 +155,16 @@ export const QueueDrawer: React.FC = () => {
     timer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
 
+  const rowKeys = useMemo(() => queueItems.map((q) => q.queueItemId), [queueItems]);
+  const skipFlipRef = useFlipRows(rowRefs, rowKeys, shouldRender);
+
   /** Lift / drop the dragged row purely via inline transform — no React render. */
   const applyDragTransform = (offsetY: number | null) => {
     const el = draggedElRef.current;
     if (!el) return;
     if (offsetY === null) {
       el.style.transform = '';
+      el.style.transition = '';
       el.style.willChange = '';
     } else {
       el.style.transform = `translate3d(0, ${offsetY}px, 0) scale(1.02)`;
@@ -187,6 +240,7 @@ export const QueueDrawer: React.FC = () => {
           ctx.timer = null;
         }
         ctx.activated = true;
+        lift(ctx.fromIdx);
       }
       ev.preventDefault();
 
@@ -203,7 +257,7 @@ export const QueueDrawer: React.FC = () => {
         const overIdx = computeOverIdx(move.clientY, cur.fromIdx);
         if (overIdx !== cur.overIdx) {
           cur.overIdx = overIdx;
-          setDragState({ fromIdx: cur.fromIdx, overIdx });
+          setDragState((d) => (d ? { ...d, overIdx } : d));
         }
       });
     };
@@ -217,20 +271,38 @@ export const QueueDrawer: React.FC = () => {
         rafRef.current = null;
       }
       pendingMoveRef.current = null;
-      applyDragTransform(null);
       activeDragRef.current = null;
-      if (ctx.activated) {
-        suppressClickRef.current = true;
-        setTimeout(() => {
-          suppressClickRef.current = false;
-        }, 120);
-        if (ctx.overIdx !== ctx.fromIdx) {
-          void reorderQueue(ctx.fromIdx, ctx.overIdx).then((res) => {
-            notifyReorderOutcome(res);
-          });
-        }
+      if (!ctx.activated) {
+        setDragState(null);
+        return;
       }
-      setDragState(null);
+      suppressClickRef.current = true;
+      setTimeout(() => {
+        suppressClickRef.current = false;
+      }, 120);
+      // The row glides into the gap that is open for it, and only then the list takes the new order
+      const bounds = staticBoundsRef.current;
+      const from = bounds[ctx.fromIdx];
+      const to = bounds[ctx.overIdx];
+      const el = draggedElRef.current;
+      const moved = ctx.overIdx !== ctx.fromIdx;
+      if (el && from && to) {
+        const slot = !moved ? 0 : ctx.overIdx > ctx.fromIdx ? to.bottom - from.bottom : to.top - from.top;
+        el.style.transition = 'transform 170ms cubic-bezier(0.22, 1, 0.36, 1)';
+        el.style.transform = `translate3d(0, ${slot}px, 0)`;
+      }
+      setTimeout(() => {
+        const settle = () => {
+          applyDragTransform(null);
+          setDragState(null);
+          skipFlipRef.current = false;
+        };
+        if (!moved) return settle();
+        skipFlipRef.current = true;
+        void reorderQueue(ctx.fromIdx, ctx.overIdx)
+          .then((res) => notifyReorderOutcome(res))
+          .finally(settle);
+      }, 170);
     };
 
     window.addEventListener('pointermove', onPointerMove, { passive: false });
@@ -244,9 +316,21 @@ export const QueueDrawer: React.FC = () => {
         window.cancelAnimationFrame(rafRef.current);
         rafRef.current = null;
       }
-      applyDragTransform(null);
     };
   }, [queueItems.length, reorderQueue, pushToast]);
+
+  // The new order is on screen: the dropped row is in its place, so the offset it was held at has to go
+  // in the same frame
+  useLayoutEffect(() => {
+    if (!activeDragRef.current) applyDragTransform(null);
+  }, [queueItems]);
+
+  const lift = (idx: number) => {
+    const b = staticBoundsRef.current;
+    const gap = (b[idx]?.bottom ?? 0) - (b[idx]?.top ?? 0) + 4;
+    applyDragTransform(0);
+    setDragState({ fromIdx: idx, overIdx: idx, gap, epoch: usePlayerStore.getState().queueEpoch });
+  };
 
   const startRowPress = (idx: number, e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || queueItems.length < 2) return;
@@ -275,21 +359,18 @@ export const QueueDrawer: React.FC = () => {
     draggedElRef.current = rowRefs.current[idx] ?? null;
 
     if (isGrip) {
-      applyDragTransform(0);
-      setDragState({ fromIdx: idx, overIdx: idx });
+      lift(idx);
     } else {
       // 160ms tactile long-press lifts the song card for smooth up/down reordering
       ctx.timer = setTimeout(() => {
         if (activeDragRef.current !== ctx) return;
         ctx.activated = true;
         ctx.timer = null;
-        applyDragTransform(0);
-        setDragState({ fromIdx: idx, overIdx: idx });
+        lift(idx);
       }, 160);
     }
   };
 
-  const { shouldRender, isExiting } = useAnimatedPresence(open, 180);
   if (!shouldRender) return null;
 
   return (
@@ -346,20 +427,33 @@ export const QueueDrawer: React.FC = () => {
               </button>
             </div>
             <div style={{ fontSize: 11, color: 'var(--mh-mist)', marginTop: 2 }}>
-              {queueItems.length} 首待播 · 长按上下拖拽调序 · 锁 #{queueEpoch}
+              {queueItems.length > 0
+                ? `${queueItems.length} 首 · 共 ${formatTotal(totalMs)}${queueItems.length > 1 ? ' · 按住拖动可调序' : ''}`
+                : '还没有歌'}
             </div>
           </div>
           <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
             <button
+              type="button"
+              className="mh-btn mh-btn-ghost"
+              style={{ padding: 5 }}
+              disabled={!queueItems.some((q) => q.queueItemId === currentQueueItemId)}
+              onClick={locateCurrent}
+              title="定位正在播放的歌"
+              aria-label="定位正在播放的歌"
+            >
+              <LocateFixed size={14} />
+            </button>
+            <button
               data-testid="clear-queue-btn"
               className="mh-btn mh-btn-ghost"
-              style={{ fontSize: 11, color: '#f3a48e', padding: '5px 8px' }}
-              onClick={() => void clearQueue()}
+              style={{ fontSize: 11, color: '#f3a48e', padding: '5px 8px', opacity: queueItems.length === 0 ? 0.45 : 1 }}
+              onClick={() => (queueItems.length === 0 ? pushToast('队列里还没有歌', 'info') : void clearQueue())}
               title="清空待播队列（绝不删除本地曲库与歌单）"
             >
               清空
             </button>
-            <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
+            <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} aria-label="关闭播放队列" onClick={() => setOpen(false)}>
               <X size={16} />
             </button>
           </div>
@@ -427,6 +521,7 @@ export const QueueDrawer: React.FC = () => {
         <div
           ref={setQueueListEl}
           data-testid="queue-drawer-scroll-body"
+          className="mh-scroll-fade"
           onScroll={(e) => {
             if (!open || !queueScrollRestoredRef.current || queueItems.length === 0) return;
             persistedQueueDrawerScrollTop = e.currentTarget.scrollTop;
@@ -445,8 +540,23 @@ export const QueueDrawer: React.FC = () => {
           }}
         >
           {queueItems.length === 0 ? (
-            <div style={{ padding: 28, textAlign: 'center', fontSize: 12, color: 'var(--mh-text-muted)' }}>
-              当前队列为空，您的曲库与歌单完好无损。
+            <div className="mh-empty-state">
+              <span className="mh-empty-state-icon" aria-hidden="true">
+                <ListMusic size={26} strokeWidth={1.6} />
+              </span>
+              <strong>队列还是空的</strong>
+              <span>当前队列为空，您的曲库与歌单完好无损。</span>
+              <button
+                type="button"
+                className="mh-btn"
+                style={{ marginTop: 8, borderRadius: 999, fontSize: 12.5 }}
+                onClick={() => {
+                  setOpen(false);
+                  navigate('library');
+                }}
+              >
+                去曲库挑歌
+              </button>
             </div>
           ) : (
             queueItems.map((item, idx) => {
@@ -459,10 +569,8 @@ export const QueueDrawer: React.FC = () => {
               const isQueuedPin = !active && !isPlannedNext && contiguousPinnedIdSet.has(item.queueItemId);
               const isAi = item.origin === 'ai_single' || item.origin === 'ai_journey';
               const isDragged = dragState?.fromIdx === idx;
-              const isDropTarget =
-                dragState !== null && dragState.overIdx === idx && dragState.fromIdx !== idx;
-              const dropIndicatorTop = isDropTarget && dragState.fromIdx > idx;
-              const dropIndicatorBottom = isDropTarget && dragState.fromIdx < idx;
+              const aside = dragState !== null && !isDragged && dragState.epoch === queueEpoch;
+              const shift = aside ? rowShift(idx, dragState.fromIdx, dragState.overIdx, dragState.gap) : 0;
 
               return (
                 <div
@@ -472,36 +580,28 @@ export const QueueDrawer: React.FC = () => {
                   }}
                   data-testid={`queue-item-${idx}`}
                   data-dragging={isDragged ? 'true' : 'false'}
-                  className="mh-track-row-glow"
+                  className={`mh-track-row-glow mh-queue-row${active ? ' is-current' : ''}`}
                   onPointerDown={(e) => startRowPress(idx, e)}
+                  onContextMenu={(e) => {
+                    if (!item.track || activeDragRef.current?.activated) return;
+                    openTrackMenu(e, item.track, {
+                      onPlay: () => void playQueueItem(item.queueItemId, true, 0, { fromQueueDrawer: true }),
+                      extra: [
+                        {
+                          id: 'queue-remove',
+                          label: '移出队列',
+                          icon: <Trash2 size={14} />,
+                          danger: true,
+                          separated: true,
+                          run: () => void removeWithUndo(item, idx),
+                        },
+                      ],
+                    });
+                  }}
                   style={{
-                    position: 'relative',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 7,
-                    padding: '8px 9px',
-                    borderRadius: 10,
-                    background: isDragged
-                      ? 'rgba(var(--mh-accent-rgb), 0.24)'
-                      : active
-                        ? 'rgba(var(--mh-accent-rgb), 0.16)'
-                        : 'rgba(255,255,255,0.03)',
-                    borderColor: isDragged
-                      ? 'rgba(var(--mh-accent-rgb), 0.85)'
-                      : active
-                        ? 'rgba(var(--mh-accent-rgb), 0.42)'
-                        : 'transparent',
-                    boxShadow: isDragged
-                      ? '0 14px 32px rgba(0, 0, 0, 0.65), 0 0 22px rgba(var(--mh-accent-rgb), 0.34)'
-                      : dropIndicatorTop
-                        ? 'inset 0 2.5px 0 rgba(var(--mh-accent-rgb), 0.96)'
-                        : dropIndicatorBottom
-                          ? 'inset 0 -2.5px 0 rgba(var(--mh-accent-rgb), 0.96)'
-                          : undefined,
-                    willChange: isDragged ? 'transform' : undefined,
-                    zIndex: isDragged ? 25 : 1,
-                    cursor: isDragged ? 'grabbing' : 'grab',
-                    transition: isDragged ? 'none' : 'background 150ms ease, box-shadow 150ms ease',
+                    // The lifted row is moved by hand, see applyDragTransform
+                    ...(isDragged ? null : { transform: shift ? `translate3d(0, ${shift}px, 0)` : undefined }),
+                    ...(aside ? { transition: 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)' } : null),
                   }}
                 >
                   <span
@@ -519,8 +619,20 @@ export const QueueDrawer: React.FC = () => {
                     <GripVertical size={13} />
                   </span>
 
+                  <TrackCover track={item.track} size={36}>
+                    {active && (
+                      <span className="mh-row-play-mark">
+                        <span className={`mh-mini-eq${playing ? '' : ' is-paused'}`}>
+                          <i />
+                          <i />
+                          <i />
+                        </span>
+                      </span>
+                    )}
+                  </TrackCover>
+
                   <div
-                    style={{ flex: 1, minWidth: 0 }}
+                    style={{ flex: 1, minWidth: 0, cursor: 'pointer' }}
                     onClick={() => {
                       if (!suppressClickRef.current) {
                         void playQueueItem(item.queueItemId, true, 0, { fromQueueDrawer: true });
@@ -599,7 +711,7 @@ export const QueueDrawer: React.FC = () => {
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
+                  <div className="mh-queue-row-actions">
                     <button
                       className="mh-btn mh-btn-ghost"
                       style={{ padding: 3 }}
@@ -629,7 +741,7 @@ export const QueueDrawer: React.FC = () => {
                       style={{ padding: 3 }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void removeQueueItem(item.queueItemId);
+                        void removeWithUndo(item, idx);
                       }}
                       title="移出队列"
                     >

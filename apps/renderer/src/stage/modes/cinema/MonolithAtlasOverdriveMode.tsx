@@ -10,7 +10,6 @@ import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
 import { clamp01 } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
-  drawLiquidSilkBackdrop,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
@@ -23,12 +22,12 @@ import {
   hashUnit,
 } from './glyphFxKernels';
 import {
-  drawDiamondStarburst,
   drawHdrGlyphImage,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 import {
   buildInterlockingMazeWorld,
   classifySyllableWeight,
@@ -61,6 +60,7 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('slabs');
     const camera = new SpringCameraRig('bouncy');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
@@ -111,10 +111,18 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
       ctx.clearRect(0, 0, w, h);
 
       // L0: Silky dark architectural liquid silk backdrop
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyric.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyric.activeIdx,
+        states: p.showLyrics ? lyric.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.85,
-        ridgeHighlight: 0.52,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       // Interlude showcase when no active lyric line
@@ -233,22 +241,6 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
         }
       }
 
-      // Layer 1 (0.52x Parallax): Giant 3.5x Hollow Architectural Echo Watermark
-      if (layout.echoAnchor) {
-        const echo = layout.echoAnchor;
-        ctx.save();
-        ctx.translate(rect.cx - (cam.pos[0] - activeRoom.worldX) * cam.zoom * 0.52, rect.cy - (cam.pos[1] - activeRoom.worldY) * cam.zoom * 0.52);
-        ctx.rotate(cam.rollRad * 0.48 + echo.rotationRad);
-        ctx.scale(cam.zoom * 0.95, cam.zoom * 0.95);
-        ctx.font = `900 ${Math.round(echo.fontSizePx * 2.9)}px ${lyric.fontCss}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.strokeStyle = hexToRgba(pal.accentHex, (0.075 + chorusBoost * 0.05) * Math.min(1.4, p.tuning.glow));
-        ctx.lineWidth = 1.6 / Math.max(0.4, cam.zoom);
-        ctx.strokeText(echo.text, 0, 0);
-        ctx.restore();
-      }
-
       // Layer 2 (1.0x World Camera Space): Full-Song 90° Architectural Maze Corridors + Active Monolith
       ctx.save();
       ctx.translate(rect.cx, rect.cy);
@@ -278,7 +270,7 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
         ctx.font = `800 54px ${lyric.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.strokeStyle = hexToRgba('#d8e6ff', 0.14);
+        ctx.strokeStyle = hexToRgba('#d8e6ff', 0.07);
         ctx.lineWidth = 1.2 / Math.max(0.4, cam.zoom);
         ctx.strokeText(rn.text.slice(0, 12), 0, 0);
         ctx.restore();
@@ -297,7 +289,7 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
         activeX: focusBox.centerX,
         activeY: focusBox.centerY,
         labelRight: `ROT ${Math.round((roomAngle * 180) / Math.PI)}° · GRID ${choreo.layoutVariant + 1}/5`,
-        showCrosshair: true,
+        showCrosshair: false,
         viewportW: w,
         viewportH: h,
       });
@@ -368,6 +360,7 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
               ? box.y + ((c + 0.5) / charCountInTok) * box.height
               : box.centerY;
 
+          atmosphere.mark(ctx, globalCharIdx, cx, cy, box.fontSizePx);
           const asset = atlas.get(cs.char, lyric.fontCss, bucket, isHero ? '900' : '700');
           const sinceIgnite = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
           const weight = classifySyllableWeight(Math.max(40, cs.endMs - cs.startMs));
@@ -383,9 +376,9 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
 
           // Heavy 1.62x -> 1.0x quintic architectural monolith slam + ±20px cyan/magenta RGB tear!
           const slamTail = opticalDecayTail(sinceIgnite, 0.028, 0.26);
-          const peakScale = weight.tier === 'rapid' ? 1.24 : isHero ? 1.62 : weight.scaleMul;
+          const peakScale = weight.tier === 'rapid' ? 1.1 : isHero ? 1.22 : Math.min(1.16, weight.scaleMul);
           const curScale = 1 + (peakScale - 1) * slamTail;
-          const chromaPx = (isHero ? 20 : 14) * slamTail * p.tuning.intensity * Math.max(0.35, p.tuning.blur);
+          const chromaPx = (isHero ? 5 : 3) * slamTail * p.tuning.intensity * Math.max(0.35, p.tuning.blur);
 
           // Sustained long-syllable secondary glowing architectural halo (>460ms)
           if (weight.tier === 'sustained' && sinceIgnite > 0.14 && (cs.isActive || sinceIgnite < 1.1)) {
@@ -421,7 +414,7 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
             const tk = 8 / Math.max(0.4, cam.zoom);
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            ctx.strokeStyle = hexToRgba('#ffffff', slamTail * 0.88);
+            ctx.strokeStyle = hexToRgba('#ffffff', slamTail * 0.4);
             ctx.lineWidth = 1.5 / Math.max(0.4, cam.zoom);
             ctx.beginPath();
             ctx.moveTo(cx - halfR, cy - halfR + tk); ctx.lineTo(cx - halfR, cy - halfR); ctx.lineTo(cx - halfR + tk, cy - halfR);
@@ -429,9 +422,6 @@ export const MonolithAtlasOverdriveMode: React.FC<StageModeRendererProps> = (pro
             ctx.moveTo(cx - halfR, cy + halfR - tk); ctx.lineTo(cx - halfR, cy + halfR); ctx.lineTo(cx - halfR + tk, cy + halfR);
             ctx.moveTo(cx + halfR - tk, cy + halfR); ctx.lineTo(cx + halfR, cy + halfR); ctx.lineTo(cx + halfR, cy + halfR - tk);
             ctx.stroke();
-            if (isHero && slamTail > 0.45) {
-              drawDiamondStarburst(ctx, cx, cy, box.fontSizePx * 0.42, slamTail * p.tuning.glow, pal.accentHex, 8);
-            }
             ctx.restore();
           }
         }

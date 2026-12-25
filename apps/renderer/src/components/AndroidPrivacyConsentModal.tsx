@@ -16,10 +16,12 @@ export function hasAndroidPrivacyConsent(): boolean {
 export const AndroidPrivacyConsentModal: React.FC<{
   onAccept: () => void;
   onOfflineOnly: () => void;
-}> = ({ onAccept, onOfflineOnly }) => {
+  isExiting?: boolean;
+}> = ({ onAccept, onOfflineOnly, isExiting = false }) => {
   return (
     <div
       data-testid="android-privacy-consent-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="android-privacy-title"
@@ -39,7 +41,7 @@ export const AndroidPrivacyConsentModal: React.FC<{
       }}
     >
       <div
-        className="mh-liquid-surface"
+        className={`mh-liquid-surface mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{
           width: '100%',
           maxWidth: 440,

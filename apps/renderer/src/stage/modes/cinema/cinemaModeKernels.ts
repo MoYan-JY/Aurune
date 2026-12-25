@@ -494,7 +494,7 @@ export function projectObliqueCylinderGlyphs(
   pitchRad = 0.175
 ): CylindricalGlyphProjection[] {
   const out: CylindricalGlyphProjection[] = [];
-  const stepRad = Math.min(0.24, Math.max(0.11, 2.2 / Math.max(6, chars.length)));
+  const stepRad = Math.min(0.24, Math.max(0.168, 2.2 / Math.max(6, chars.length)));
   const sinP = Math.sin(pitchRad);
   const cosP = Math.cos(pitchRad);
 
@@ -515,7 +515,7 @@ export function projectObliqueCylinderGlyphs(
     const focusWeight = Math.exp(-Math.pow(theta / 0.16, 2));
     const isBackside = cosT < 0;
     const foreshorten = Math.max(0.16, Math.abs(cosT));
-    const scaleBoost = isBackside ? 0.78 : 1 + 0.45 * focusWeight;
+    const scaleBoost = isBackside ? 0.78 : 1 + 0.28 * focusWeight;
     const alpha = isBackside
       ? 0.14 + 0.14 * smoothstep(-1, 0, cosT)
       : 0.36 + 0.64 * Math.max(focusWeight, smoothstep(0, 0.6, cosT) * 0.65);
@@ -1006,150 +1006,4 @@ export function extractCalligraphicStrokesFromBitmap(
 
   const totalProgressLength = totalLength + Math.max(0, strokes.length - 1) * STROKE_PEN_LIFT;
   return { strokes, totalLength, totalProgressLength };
-}
-
-export interface MistThemePalette {
-  key: string;
-  h: number;
-  s: number;
-  baseStops: [string, string, string, string];
-  leftLamp: [string, string, string];
-  rightLamp: [string, string, string];
-  centerGlow: [string, string, string];
-  vignette: [string, string];
-  fogRadial: [string, string, string];
-  fogCloudBright: string;
-  fogCloudDeep: string;
-  fogCloudMid: string;
-  fogCloudZero: string;
-  grainBright: string;
-  grainDark: string;
-  meniscusHighlight: string;
-  bevelShadow: string;
-  trenchStops: [string, string, string];
-  tipCore: (alpha: number) => string;
-  tipMid: (alpha: number) => string;
-  tipZero: string;
-  dropShadow: string;
-  dropTopRefract: string;
-  dropMidGlass: string;
-  dropBottomCaustic: string;
-  dropRim: string;
-  trailChannel: (alpha: number) => string;
-  trailHighlight: (alpha: number) => string;
-  dripStroke: (alpha: number) => string;
-}
-
-function parseMistHexRgb(hex: string): [number, number, number] {
-  const clean = (hex || '#e6c37a').replace('#', '').trim();
-  const full =
-    clean.length === 3
-      ? `${clean[0]}${clean[0]}${clean[1]}${clean[1]}${clean[2]}${clean[2]}`
-      : clean.padEnd(6, '0').slice(0, 6);
-  const r = parseInt(full.slice(0, 2), 16);
-  const g = parseInt(full.slice(2, 4), 16);
-  const b = parseInt(full.slice(4, 6), 16);
-  return [
-    Number.isFinite(r) ? r : 230,
-    Number.isFinite(g) ? g : 195,
-    Number.isFinite(b) ? b : 122,
-  ];
-}
-
-function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
-  const rn = r / 255;
-  const gn = g / 255;
-  const bn = b / 255;
-  const max = Math.max(rn, gn, bn);
-  const min = Math.min(rn, gn, bn);
-  const l = (max + min) * 0.5;
-  const d = max - min;
-  if (d < 1e-5) return [0, 0, l];
-  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-  let h = 0;
-  if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) * 60;
-  else if (max === gn) h = ((bn - rn) / d + 2) * 60;
-  else h = ((rn - gn) / d + 4) * 60;
-  return [h, s, l];
-}
-
-function mistHsla(h: number, sPct: number, lPct: number, a: number): string {
-  const hh = ((h % 360) + 360) % 360;
-  const ss = Math.max(0, Math.min(100, sPct));
-  const ll = Math.max(0, Math.min(100, lPct));
-  const aa = Math.max(0, Math.min(1, a));
-  return `hsla(${hh.toFixed(1)}, ${ss.toFixed(1)}%, ${ll.toFixed(1)}%, ${aa.toFixed(3)})`;
-}
-
-/**
- * Derives a cohesive backlit frosted-glass + carved wet-calligraphy + refractive-raindrop palette
- * directly from the active `themeAccent` hex color so MistWindowInkMode seamlessly follows every theme.
- */
-export function deriveMistThemePalette(themeAccent: string): MistThemePalette {
-  const key = (themeAccent || '#e6c37a').trim().toLowerCase();
-  const [r, g, b] = parseMistHexRgb(key);
-  const [rawH, rawS] = rgbToHsl(r, g, b);
-  const isNeutral = rawS < 0.08;
-  const h = isNeutral ? 215 : rawH;
-  const s = isNeutral ? 14 : Math.max(30, Math.min(58, rawS * 78));
-
-  return {
-    key,
-    h,
-    s,
-    baseStops: [
-      mistHsla(h - 3, s * 0.88, 51, 1),
-      mistHsla(h + 2, s * 0.98, 59, 1),
-      mistHsla(h, s * 0.92, 54, 1),
-      mistHsla(h - 4, s * 0.84, 43, 1),
-    ],
-    leftLamp: [
-      mistHsla(h + 10, Math.min(82, s * 1.24), 79, 0.72),
-      mistHsla(h + 5, Math.min(76, s * 1.08), 66, 0.36),
-      mistHsla(h + 2, Math.min(70, s * 1.0), 62, 0),
-    ],
-    rightLamp: [
-      mistHsla(h + 7, Math.min(80, s * 1.2), 77, 0.64),
-      mistHsla(h + 3, Math.min(74, s * 1.05), 65, 0.3),
-      mistHsla(h, Math.min(68, s * 0.98), 60, 0),
-    ],
-    centerGlow: [
-      mistHsla(h + 6, Math.min(76, s * 1.08), 78, 0.38),
-      mistHsla(h + 2, Math.min(70, s * 0.96), 65, 0.14),
-      mistHsla(h - 5, s * 0.82, 26, 0.24),
-    ],
-    vignette: [
-      mistHsla(h - 4, s * 0.78, 24, 0.14),
-      mistHsla(h - 6, s * 0.76, 16, 0.44),
-    ],
-    fogRadial: [
-      mistHsla(h + 6, s * 0.62, 84, 0.36),
-      mistHsla(h, s * 0.54, 70, 0.46),
-      mistHsla(h - 5, s * 0.62, 36, 0.62),
-    ],
-    fogCloudBright: mistHsla(h + 6, s * 0.54, 91, 0.15),
-    fogCloudDeep: mistHsla(h - 4, s * 0.52, 54, 0.12),
-    fogCloudMid: mistHsla(h + 2, s * 0.52, 76, 0.05),
-    fogCloudZero: mistHsla(h + 2, s * 0.52, 76, 0),
-    grainBright: mistHsla(h + 6, s * 0.42, 94, 0.17),
-    grainDark: mistHsla(h - 5, s * 0.66, 26, 0.12),
-    meniscusHighlight: mistHsla(h + 8, Math.min(54, s * 0.76), 94, 0.9),
-    bevelShadow: mistHsla(h - 6, Math.min(78, s * 0.98), 16, 0.48),
-    trenchStops: [
-      mistHsla(h - 4, Math.min(78, s * 1.08), 24, 0.92),
-      mistHsla(h, Math.min(82, s * 1.14), 33, 0.85),
-      mistHsla(h - 5, Math.min(78, s * 1.08), 22, 0.94),
-    ],
-    tipCore: (alpha: number) => mistHsla(h + 6, s * 0.48, 96, alpha),
-    tipMid: (alpha: number) => mistHsla(h + 6, Math.min(82, s * 0.95), 80, alpha * 0.42),
-    tipZero: mistHsla(h + 6, Math.min(80, s * 0.9), 78, 0),
-    dropShadow: mistHsla(h - 6, Math.min(76, s * 0.9), 12, 0.44),
-    dropTopRefract: mistHsla(h - 5, Math.min(78, s * 0.94), 19, 0.56),
-    dropMidGlass: mistHsla(h, s * 0.56, 62, 0.22),
-    dropBottomCaustic: mistHsla(h + 8, Math.min(76, s * 0.88), 93, 0.95),
-    dropRim: mistHsla(h + 8, Math.min(58, s * 0.72), 96, 0.68),
-    trailChannel: (alpha: number) => mistHsla(h - 5, Math.min(78, s * 0.96), 20, alpha),
-    trailHighlight: (alpha: number) => mistHsla(h + 8, Math.min(56, s * 0.74), 95, alpha),
-    dripStroke: (alpha: number) => mistHsla(h + 6, Math.min(62, s * 0.78), 92, alpha),
-  };
 }

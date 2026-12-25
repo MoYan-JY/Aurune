@@ -815,53 +815,20 @@ input[type='range'].mh-mini-seek:focus-visible::-webkit-slider-thumb {
     }
   }
 
-  /* ---- Settings sheet: full-height engine grid (no nested scroll) & readable chips ---- */
-  :root[data-aurune-runtime="android"] .mh-layered-engine-grid {
+  /* ---- Settings sheet: the scene library scrolls with the sheet, no nested scroll ---- */
+  :root[data-aurune-runtime="android"] .mh-scene-scroll {
     max-height: none !important;
     overflow: visible !important;
-    gap: 6px !important;
   }
 
-  :root[data-aurune-runtime="android"] .mh-layered-bg-grid {
-    gap: 6px !important;
-  }
-
-  :root[data-aurune-runtime="android"] .mh-layered-cat-row {
-    flex-wrap: nowrap !important;
-    overflow-x: auto !important;
-    gap: 6px !important;
+  :root[data-aurune-runtime="android"] .mh-scene-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
     scrollbar-width: none;
   }
 
-  :root[data-aurune-runtime="android"] .mh-layered-cat-row::-webkit-scrollbar {
-    display: none;
-  }
-
-  :root[data-aurune-runtime="android"] .mh-layered-engine-grid .mh-btn,
-  :root[data-aurune-runtime="android"] .mh-layered-bg-grid .mh-btn,
-  :root[data-aurune-runtime="android"] .mh-layered-cat-row .mh-btn {
-    min-height: 36px !important;
-    padding: 6px 10px !important;
-    font-size: 12px !important;
-    border-radius: 11px !important;
-    background: rgba(255, 255, 255, 0.045) !important;
-    border: 1px solid rgba(255, 255, 255, 0.08) !important;
-    color: rgba(240, 233, 220, 0.86) !important;
-    flex-shrink: 0 !important;
-  }
-
-  :root[data-aurune-runtime="android"] .mh-layered-cat-row .mh-btn {
-    min-height: 30px !important;
-    padding: 4px 12px !important;
-    border-radius: 999px !important;
-  }
-
-  :root[data-aurune-runtime="android"] .mh-layered-engine-grid .mh-btn.mh-btn-active,
-  :root[data-aurune-runtime="android"] .mh-layered-bg-grid .mh-btn.mh-btn-active,
-  :root[data-aurune-runtime="android"] .mh-layered-cat-row .mh-btn.mh-btn-active {
-    background: rgba(var(--mh-accent-rgb), 0.18) !important;
-    border-color: rgba(var(--mh-accent-rgb), 0.5) !important;
-    color: var(--mh-accent-soft, var(--mh-accent)) !important;
+  :root[data-aurune-runtime="android"] .mh-scene-chips button {
+    flex: none;
   }
 
   /* Settings tab bar: crisp uniform segmented control */

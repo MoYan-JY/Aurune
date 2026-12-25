@@ -6,7 +6,6 @@ import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
 import { clamp01 } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
-  drawLiquidSilkBackdrop,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
@@ -29,6 +28,7 @@ import {
   pickGlyphSizeBucket,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 import {
   classifySyllableWeight,
   evalGravityDropGlyphPose,
@@ -61,6 +61,7 @@ export const GravityDropTypographyMode: React.FC<StageModeRendererProps> = (prop
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('strata');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const morpher = new CrossLineGlyphMorpher();
@@ -116,10 +117,18 @@ export const GravityDropTypographyMode: React.FC<StageModeRendererProps> = (prop
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyric.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyric.activeIdx,
+        states: p.showLyrics ? lyric.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.78,
-        ridgeHighlight: 0.48,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       if (!p.showLyrics || !lyric.activeLine || lyric.charStates.length === 0) {
@@ -273,6 +282,7 @@ export const GravityDropTypographyMode: React.FC<StageModeRendererProps> = (prop
         const cs = box.state;
         const asset = assets[i];
         if (!box.char.trim()) continue;
+        atmosphere.mark(ctx, i, box.x, evalCharDeckY(box) - box.fontPx * 0.46, box.fontPx);
 
         const since = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
         const weight = classifySyllableWeight(Math.max(40, cs.endMs - cs.startMs));

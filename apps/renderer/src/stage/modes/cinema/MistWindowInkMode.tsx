@@ -4,18 +4,9 @@ import React, { useEffect, useRef } from 'react';
 import { usePlayerStore } from '../../../stores/usePlayerStore';
 import { getCustomFontRevision } from '../../../utils/customFontLoader';
 import { AudioEnvelopeFilter } from '../../core/audioEnvelopeFilter';
-import { createSeededRng, hashLayoutSeed } from '../../core/layoutPacker';
-import type { StageModeRendererProps } from '../stageModeUtils';
-import {
-  clamp01,
-  computeGravityDripTracks,
-  deriveMistThemePalette,
-  extractCalligraphicStrokesFromBitmap,
-  splitClausePair,
-  STROKE_PEN_LIFT,
-  type CachedGlyphStrokes,
-  type MistThemePalette,
-} from './cinemaModeKernels';
+import { createSeededRng } from '../../core/layoutPacker';
+import { evaluateCanonicalLine, splitGraphemes } from '../../core/lyricTokenEngine';
+import { parseHexRgb, type StageModeRendererProps } from '../stageModeUtils';
 import {
   resolveCinemaFrameTime,
   sampleCinemaAudio,
@@ -23,227 +14,110 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { traceGlyphStrokes, type TracedGlyph } from './handwriting';
+import { drawMistFallback } from './mistWindowFallback';
+import { DROP_FLOATS, MistWindowRenderer, type MistFrame } from './mistWindowGl';
+import {
+  LIGHT_FLOATS,
+  SEGMENT_FLOATS,
+  lineClearness,
+  makeRunner,
+  mixTint,
+  placeLine,
+  runnerFall,
+  runnerPassed,
+  runnerX,
+  smooth01,
+  viewChanges,
+  viewLights,
+  viewOrder,
+  viewsAt,
+  writeLine,
+  type PlacedChar,
+  type Runner,
+  type TimedChar,
+  type WrittenLine,
+} from './mistWindowScene';
 
+/** The bundled brush face first: its skeleton is already half handwriting. The rest covers missing characters. */
 const HANDWRITTEN_FONT_STACK =
-  '"STXingkai", "华文行楷", "STKaiti", "KaiTi", "楷体", "FZShuTi", "方正舒体", "AuruneCalligraphy", "Segoe Script", "Bradley Hand", cursive';
+  '"AuruneCalligraphy", "STXingkai", "华文行楷", "STKaiti", "KaiTi", "楷体", "Segoe Script", "Bradley Hand", cursive';
 
-const GLYPH_STROKE_GRID = 56;
-const GLYPH_FONT_RATIO = 0.78;
-const glyphStrokeCache = new Map<string, CachedGlyphStrokes>();
-let strokeScratchCanvas: HTMLCanvasElement | null = null;
+const GRID = 120;
+const GRID_EM = 92;
+const isLatinWord = (ch: string) => /[A-Za-z\u00c0-\u024f]/.test(ch);
 
-/**
- * Extracts naturally ordered calligraphic strokes via Zhang-Suen skeletonization + distance transform
- * and caches per `(font, character)` so every handwritten glyph draws cleanly stroke-by-stroke at 60 FPS.
- */
-function getCalligraphicGlyphStrokes(ch: string, fontStack: string): CachedGlyphStrokes {
-  const cacheKey = `${fontStack}:${getCustomFontRevision()}:${ch}`;
-  const cached = glyphStrokeCache.get(cacheKey);
-  if (cached) return cached;
-
-  if (!strokeScratchCanvas) {
-    strokeScratchCanvas = document.createElement('canvas');
-    strokeScratchCanvas.width = GLYPH_STROKE_GRID;
-    strokeScratchCanvas.height = GLYPH_STROKE_GRID;
-  }
-  const sCtx = strokeScratchCanvas.getContext('2d', { willReadFrequently: true });
-  if (!sCtx) {
-    return { strokes: [], totalLength: 0, totalProgressLength: 0 };
-  }
-
-  const N = GLYPH_STROKE_GRID;
-  sCtx.clearRect(0, 0, N, N);
-  sCtx.fillStyle = '#ffffff';
-  sCtx.font = `400 ${Math.round(N * GLYPH_FONT_RATIO)}px ${fontStack}`;
-  sCtx.textAlign = 'center';
-  sCtx.textBaseline = 'middle';
-  sCtx.fillText(ch, N * 0.5, N * 0.5);
-
-  const img = sCtx.getImageData(0, 0, N, N).data;
-  const ink = new Uint8Array(N * N);
-  for (let i = 0; i < N * N; i++) {
-    ink[i] = img[i * 4 + 3] > 68 ? 1 : 0;
-  }
-
-  const res = extractCalligraphicStrokesFromBitmap(ink, N, GLYPH_FONT_RATIO);
-  if (glyphStrokeCache.size > 320) {
-    const firstKey = glyphStrokeCache.keys().next().value;
-    if (firstKey !== undefined) glyphStrokeCache.delete(firstKey);
-  }
-  glyphStrokeCache.set(cacheKey, res);
-  return res;
+interface TracedChar {
+  glyph: TracedGlyph | null;
+  /** Advance width in em */
+  advance: number;
 }
 
-/**
- * Paints ONLY the revealed individual stroke segments up to `charProg` using each stroke's
- * measured local brush width (preventing neighboring strokes from leaking early!) and returns
- * the exact live pen-tip coordinate in font-em units (including smooth air-lift glide between strokes).
- */
-function paintProgressiveStrokeMask(
-  rCtx: CanvasRenderingContext2D,
-  glyph: CachedGlyphStrokes,
-  charProg: number,
-  halfBox: number,
-  scaledFontPx: number
-): { tipEmX: number; tipEmY: number; penDown: boolean } {
-  let budget = clamp01(charProg) * glyph.totalProgressLength;
-  // Smooth end-seal over [0.90..1.0] guarantees bold brush heads & sharp 出锋 tails finish with ZERO snap
-  const endSeal = charProg > 0.9 ? 1 + ((charProg - 0.9) / 0.1) * 0.4 : 1;
+const traceCache = new Map<string, TracedChar>();
+let traceCanvas: HTMLCanvasElement | null = null;
 
-  let tipEmX = 0;
-  let tipEmY = 0;
-  let penDown = true;
-
-  rCtx.strokeStyle = '#ffffff';
-  rCtx.lineCap = 'round';
-  rCtx.lineJoin = 'round';
-
-  for (let sIdx = 0; sIdx < glyph.strokes.length; sIdx++) {
-    const st = glyph.strokes[sIdx];
-    const pts = st.points;
-    if (pts.length === 0) continue;
-
-    if (budget <= 0) break;
-
-    if (budget >= st.length) {
-      // Completed stroke: draw full stroke cleanly with measured local thickness
-      for (let k = 1; k < pts.length; k++) {
-        const p0 = pts[k - 1];
-        const p1 = pts[k];
-        const avgR = (p0.r + p1.r) * 0.5;
-        rCtx.lineWidth = Math.max(6.5, Math.min(scaledFontPx * 0.28, avgR * scaledFontPx * 2.48 * endSeal));
-        rCtx.beginPath();
-        rCtx.moveTo(halfBox + p0.x * scaledFontPx, halfBox + p0.y * scaledFontPx);
-        rCtx.lineTo(halfBox + p1.x * scaledFontPx, halfBox + p1.y * scaledFontPx);
-        rCtx.stroke();
-      }
-      const lastPt = pts[pts.length - 1];
-      tipEmX = lastPt.x;
-      tipEmY = lastPt.y;
-      budget -= st.length;
-
-      // Handle smooth lifted-fingertip glide between consecutive strokes
-      if (sIdx + 1 < glyph.strokes.length) {
-        if (budget < STROKE_PEN_LIFT) {
-          const liftT = clamp01(budget / STROKE_PEN_LIFT);
-          const nextStart = glyph.strokes[sIdx + 1].points[0];
-          tipEmX = lastPt.x + (nextStart.x - lastPt.x) * liftT;
-          tipEmY = lastPt.y + (nextStart.y - lastPt.y) * liftT;
-          penDown = false;
-          budget = 0;
-          break;
-        }
-        budget -= STROKE_PEN_LIFT;
-      }
-    } else {
-      // Actively drawing stroke: trace segment-by-segment right up to the live fingertip
-      let acc = 0;
-      tipEmX = pts[0].x;
-      tipEmY = pts[0].y;
-      for (let k = 1; k < pts.length; k++) {
-        const p0 = pts[k - 1];
-        const p1 = pts[k];
-        const segLen = Math.hypot(p1.x - p0.x, p1.y - p0.y);
-        const avgR = (p0.r + p1.r) * 0.5;
-        if (acc + segLen <= budget) {
-          const distToTip = budget - (acc + segLen);
-          const tipTaper = distToTip < 0.05 ? 0.84 + (distToTip / 0.05) * 0.16 : 1;
-          rCtx.lineWidth = Math.max(6, Math.min(scaledFontPx * 0.26, avgR * scaledFontPx * 2.42 * tipTaper * endSeal));
-          rCtx.beginPath();
-          rCtx.moveTo(halfBox + p0.x * scaledFontPx, halfBox + p0.y * scaledFontPx);
-          rCtx.lineTo(halfBox + p1.x * scaledFontPx, halfBox + p1.y * scaledFontPx);
-          rCtx.stroke();
-          acc += segLen;
-          tipEmX = p1.x;
-          tipEmY = p1.y;
-        } else {
-          const frac = segLen > 1e-4 ? clamp01((budget - acc) / segLen) : 0;
-          const ix = p0.x + (p1.x - p0.x) * frac;
-          const iy = p0.y + (p1.y - p0.y) * frac;
-          rCtx.lineWidth = Math.max(5.5, Math.min(scaledFontPx * 0.24, avgR * scaledFontPx * 2.1 * endSeal));
-          rCtx.beginPath();
-          rCtx.moveTo(halfBox + p0.x * scaledFontPx, halfBox + p0.y * scaledFontPx);
-          rCtx.lineTo(halfBox + ix * scaledFontPx, halfBox + iy * scaledFontPx);
-          rCtx.stroke();
-          tipEmX = ix;
-          tipEmY = iy;
-          break;
-        }
-      }
-      penDown = true;
-      budget = 0;
-      break;
-    }
+function traceChar(ch: string, fontStack: string): TracedChar {
+  const key = `${fontStack}:${getCustomFontRevision()}:${ch}`;
+  const known = traceCache.get(key);
+  if (known) return known;
+  if (!traceCanvas) {
+    traceCanvas = document.createElement('canvas');
+    traceCanvas.width = GRID;
+    traceCanvas.height = GRID;
   }
-
-  return { tipEmX, tipEmY, penDown };
+  const c = traceCanvas.getContext('2d', { willReadFrequently: true });
+  if (!c) return { glyph: null, advance: 1 };
+  c.clearRect(0, 0, GRID, GRID);
+  c.fillStyle = '#fff';
+  c.font = `400 ${GRID_EM}px ${fontStack}`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  c.fillText(ch, GRID / 2, GRID / 2);
+  const px = c.getImageData(0, 0, GRID, GRID).data;
+  const ink = new Uint8Array(GRID * GRID);
+  let any = false;
+  for (let i = 0; i < ink.length; i++) {
+    if (px[i * 4 + 3] <= 110) continue;
+    ink[i] = 1;
+    any = true;
+  }
+  const out: TracedChar = {
+    glyph: any ? traceGlyphStrokes(ink, GRID, GRID_EM, isLatinWord(ch)) : null,
+    advance: c.measureText(ch).width / GRID_EM,
+  };
+  if (traceCache.size > 600) traceCache.delete(traceCache.keys().next().value as string);
+  traceCache.set(key, out);
+  return out;
 }
 
-/**
- * Pre-bakes a theme-tinted backlit tactile frosted-glass condensation veil (soft billowing steam
- * clouds + dense velvety micro-granular water mist across the window pane).
- * Baked once per resize or theme color change so 60fps per-frame compositing stays ultra-light on GPU.
- */
-function bakeCondensationBase(fogCanvas: HTMLCanvasElement, w: number, h: number, pal: MistThemePalette): void {
-  const fCtx = fogCanvas.getContext('2d');
-  if (!fCtx) return;
-
-  fCtx.clearRect(0, 0, w, h);
-
-  // Theme-tinted backlit steamed-glass veil: luminous pale mist in the center, richer depth toward sash edges
-  const radGrad = fCtx.createRadialGradient(
-    w * 0.5,
-    h * 0.44,
-    Math.min(w, h) * 0.08,
-    w * 0.5,
-    h * 0.5,
-    Math.max(w, h) * 0.78
-  );
-  radGrad.addColorStop(0, pal.fogRadial[0]);
-  radGrad.addColorStop(0.52, pal.fogRadial[1]);
-  radGrad.addColorStop(1, pal.fogRadial[2]);
-  fCtx.fillStyle = radGrad;
-  fCtx.fillRect(0, 0, w, h);
-
-  // Soft uneven billowing steam density across the frosted window
-  const rng = createSeededRng(20260691);
-  for (let i = 0; i < 30; i++) {
-    const px = rng() * w;
-    const py = rng() * h;
-    const rad = (0.08 + rng() * 0.24) * Math.max(w, h);
-    const bright = rng() > 0.35;
-    const g = fCtx.createRadialGradient(px, py, 2, px, py, rad);
-    g.addColorStop(0, bright ? pal.fogCloudBright : pal.fogCloudDeep);
-    g.addColorStop(0.55, pal.fogCloudMid);
-    g.addColorStop(1, pal.fogCloudZero);
-    fCtx.fillStyle = g;
-    fCtx.beginPath();
-    fCtx.arc(px, py, rad, 0, Math.PI * 2);
-    fCtx.fill();
-  }
-
-  // Fine velvety frosted-glass micro-granulation (high-frequency micro-condensation dew texture)
-  for (let i = 0; i < 4200; i++) {
-    const mx = rng() * w;
-    const my = rng() * h;
-    const mr = 0.32 + rng() * 0.78;
-    const bright = rng() > 0.46;
-    fCtx.fillStyle = bright ? pal.grainBright : pal.grainDark;
-    fCtx.beginPath();
-    fCtx.arc(mx, my, mr, 0, Math.PI * 2);
-    fCtx.fill();
-  }
+/** Returns true when there was work to do. */
+function prepareChar(ch: string, fontStack: string): boolean {
+  if (traceCache.has(`${fontStack}:${getCustomFontRevision()}:${ch}`)) return false;
+  traceChar(ch, fontStack);
+  return true;
 }
 
-/**
- * Cinema Stage Mode 06: `mist_window_ink` (霜窗笔迹)
- * Photorealistic warm backlit steamed-glass window with tactile fingertip-carved wet calligraphy:
- * - Warm honey-amber tungsten glow softly diffused through fine micro-granular glass condensation
- * - Clean 2-line calligraphic composition (completed previous line above + active stroke-by-stroke line below)
- * - 3-pass optical embossed wet-glass stroke rendering: recessed warm caramel-amber carved trench,
- *   upper-left condensation bevel shadow, and crisp glistening pale-gold bottom-right wet meniscus highlight
- * - Sparse translucent edge water trails along the left & right window flanks + full pause-freeze.
- */
+interface GlassLine extends WrittenLine {
+  key: string;
+  placed: PlacedChar[];
+  drips: Runner[];
+}
+
+/** Small rain that has settled on the outer face: a dusting of specks and a few hundred droplets. */
+function restingDrops(w: number, h: number, density: number): { data: Float32Array; count: number } {
+  const rand = createSeededRng(90210);
+  const area = (w * h) / (1280 * 720);
+  const count = Math.round(Math.min(2200, 1050 * Math.max(0.35, area)) * Math.max(0.25, density));
+  const data = new Float32Array(count * DROP_FLOATS);
+  const unit = Math.max(0.9, Math.min(1.5, Math.min(w, h) / 720));
+  for (let i = 0; i < count; i++) {
+    const big = rand();
+    const r = (big > 0.985 ? 3.8 + rand() * 1.8 : big > 0.8 ? 2 + rand() * 1.6 : 1 + rand() * 0.8) * unit;
+    data.set([rand() * w, rand() * h, r, rand() * 0.25, rand(), 0.55 + rand() * 0.45], i * DROP_FLOATS);
+  }
+  return { data, count };
+}
+
 export const MistWindowInkMode: React.FC<StageModeRendererProps> = (props) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const propsRef = useRef(props);
@@ -256,695 +130,319 @@ export const MistWindowInkMode: React.FC<StageModeRendererProps> = (props) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const fogBaseCanvas = document.createElement('canvas');
-    const fogLiveCanvas = document.createElement('canvas');
-    // Reusable single-glyph progressive stroke-mask & optical bevel tint buffers (ZERO per-frame alloc!)
-    const glyphRevealCanvas = document.createElement('canvas');
-    glyphRevealCanvas.width = 256;
-    glyphRevealCanvas.height = 256;
-    const glyphRevealCtx = glyphRevealCanvas.getContext('2d');
-    const glyphTintCanvas = document.createElement('canvas');
-    glyphTintCanvas.width = 256;
-    glyphTintCanvas.height = 256;
-    const glyphTintCtx = glyphTintCanvas.getContext('2d');
-    let bakedW = 0;
-    let bakedH = 0;
-    let bakedAccentKey = '';
-    let activePalette = deriveMistThemePalette(propsRef.current.themeAccent);
-
+    let renderer = MistWindowRenderer.create();
     const audioFilter = new AudioEnvelopeFilter();
     const lastNowRef = { current: 0 };
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
     let lastTrackId = '';
-    let lastLineIdx = -999;
-    let lineStartSec = 0;
     let rafId = 0;
+    let fontRev = 0;
+    let gone = false;
 
-    const rng = createSeededRng(202606);
+    const lines = new Map<string, GlassLine>();
+    const runners = new Map<string, Runner>();
+    const askedFonts = new Set<string>();
+    const lights = [new Float32Array(160 * LIGHT_FLOATS), new Float32Array(160 * LIGHT_FLOATS)];
+    let changes: number[] = [0];
+    let order = viewOrder(1);
+    let outsideKey = '';
+    let trails = new Float32Array(2400 * SEGMENT_FLOATS);
+    let drops = new Float32Array(1600 * DROP_FLOATS);
+    let trailCount = 0;
+    let dropCount = 0;
 
-    // Clinging optical dew beads naturally distributed along left & right glass borders (keeps lyric center clean!)
-    const staticBeads = Array.from({ length: 56 }, (_, idx) => {
-      const onLeft = idx % 2 === 0;
-      const nx = onLeft ? 0.015 + rng() * 0.22 : 0.765 + rng() * 0.22;
-      const isHero = idx < 16;
-      return {
-        nx,
-        ny: 0.04 + rng() * 0.92,
-        r: isHero ? 2.8 + rng() * 2.2 : 1.15 + rng() * 1.5,
-      };
-    });
+    const addTrail = (ax: number, ay: number, bx: number, by: number, r: number, strength: number, face: 1 | 2) => {
+      if ((trailCount + 1) * SEGMENT_FLOATS > trails.length) {
+        const more = new Float32Array(trails.length * 2);
+        more.set(trails);
+        trails = more;
+      }
+      trails.set([ax, ay, bx, by, r, r, 0, 0.5, strength, face], trailCount * SEGMENT_FLOATS);
+      trailCount++;
+    };
+    const addDrop = (x: number, y: number, r: number, stretch: number, seed: number, alpha: number) => {
+      if (r < 0.4 || alpha < 0.02) return;
+      if ((dropCount + 1) * DROP_FLOATS > drops.length) {
+        const more = new Float32Array(drops.length * 2);
+        more.set(drops);
+        drops = more;
+      }
+      drops.set([x, y, r, stretch, seed, alpha], dropCount * DROP_FLOATS);
+      dropCount++;
+    };
 
-    // Vivid, unmistakable gravity-driven sliding raindrops framing both sides & outer mid-pane
-    // with long cleared wet tracks carving cleanly through the steamed glass
-    const streamSpecs: Array<{ x: number; hero: boolean }> = [
-      { x: 0.042, hero: true },
-      { x: 0.092, hero: true },
-      { x: 0.148, hero: true },
-      { x: 0.212, hero: true },
-      { x: 0.285, hero: false },
-      { x: 0.352, hero: false },
-      { x: 0.118, hero: false },
-      { x: 0.648, hero: false },
-      { x: 0.715, hero: false },
-      { x: 0.788, hero: true },
-      { x: 0.852, hero: true },
-      { x: 0.908, hero: true },
-      { x: 0.958, hero: true },
-      { x: 0.882, hero: false },
-    ];
-    const slidingDrops = streamSpecs.map((spec) => ({
-      nx: spec.x + (rng() - 0.5) * 0.014,
-      ny: rng(),
-      r: spec.hero ? 4.4 + rng() * 2.8 : 3.1 + rng() * 1.7,
-      speed: spec.hero ? 0.032 + rng() * 0.028 : 0.02 + rng() * 0.022,
-      wiggleFreq: 1.5 + rng() * 1.4,
-      wiggleAmp: 1.6 + rng() * 2.8,
-      phase: rng() * Math.PI * 2,
-    }));
+    /** The track of a drop. Rain on the outer face also shows the drop and the beads it leaves; on the inner one only the wet line is seen. */
+    const drawRunner = (run: Runner, nowSec: number, dryTime: number, face: 1 | 2) => {
+      const age = nowSec - run.bornSec;
+      if (age <= 0) return;
+      const fall = runnerFall(run, nowSec);
+      const step = Math.max(5, run.r * 1.7);
+      let px = runnerX(run, 0);
+      let pd = 0;
+      for (let d = step; d <= fall + step; d += step) {
+        const to = Math.min(d, fall);
+        if (to - pd < 0.3) break;
+        const x = runnerX(run, to);
+        const left = 1 - (nowSec - runnerPassed(run, to)) / dryTime;
+        if (left > 0.05) addTrail(px, run.y0 + pd, x, run.y0 + to, run.r * (0.62 + 0.2 * Math.sin(to / (run.r * 2.7) + run.phase)), Math.min(1, left * 1.35), face);
+        px = x;
+        pd = to;
+      }
+      if (face === 1) return;
+      for (const b of run.beads) {
+        if (b.d > fall - run.r) break;
+        const since = nowSec - runnerPassed(run, b.d);
+        const left = 1 - since / (dryTime * 1.7);
+        if (left <= 0) continue;
+        const pull = smooth01(since / 0.5);
+        addDrop(runnerX(run, b.d) + b.dx, run.y0 + b.d, Math.max(0.9, b.r) * (0.6 + 0.4 * pull) * Math.sqrt(left), 0.1, b.d % 1, 1);
+      }
+      const speed = (fall - runnerFall(run, nowSec - 0.12)) / 0.12;
+      const grown = smooth01(age / 0.7);
+      addDrop(runnerX(run, fall), run.y0 + fall, run.r * (0.35 + 0.65 * grown), Math.min(1, 0.22 + speed / (run.r * 34)), 0.31, 1);
+    };
+
+    const runnerFor = (key: string, make: () => Runner) => {
+      let r = runners.get(key);
+      if (!r) {
+        r = make();
+        if (runners.size > 160) runners.delete(runners.keys().next().value as string);
+        runners.set(key, r);
+      }
+      return r;
+    };
+
+    const fallRain = (nowSec: number, w: number, h: number, density: number) => {
+      const unit = Math.max(0.9, Math.min(1.5, Math.min(w, h) / 720));
+      const slots = Math.round(Math.min(34, Math.max(7, (w / 1280) * 18 + 4)) * density);
+      for (let i = 0; i < slots; i++) {
+        const own = createSeededRng(i * 5741 + 11);
+        const period = 17 + own() * 13;
+        const shift = own() * period;
+        const turn = Math.floor((nowSec + shift) / period);
+        const born = turn * period - shift;
+        const run = runnerFor(`rain|${i}|${turn}|${Math.round(w)}x${Math.round(h)}`, () => {
+          const rand = createSeededRng(i * 7919 + turn * 104729 + 5);
+          const size = rand();
+          const r = (size > 0.8 ? 5.2 + rand() * 1.8 : 3 + rand() * 1.8) * unit;
+          const x = ((i + 0.1 + rand() * 0.8) / slots) * w;
+          const y = rand() < 0.45 ? -r * 2 : rand() * h * 0.5;
+          return makeRunner(i * 31 + turn * 977 + 3, x, y, r, born, h - y + r * 5, period);
+        });
+        drawRunner(run, nowSec, 5.5, 2);
+      }
+      // New rain lands, sits for a while and is gone
+      const landing = Math.round(70 * density * Math.max(0.5, (w * h) / (1280 * 720)));
+      for (let i = 0; i < landing; i++) {
+        const own = createSeededRng(i * 3571 + 29);
+        const period = 7 + own() * 12;
+        const at = nowSec / period + own();
+        const turn = Math.floor(at);
+        const age = (at - turn) * period;
+        const rand = createSeededRng(i * 1613 + turn * 7307);
+        const x = rand() * w;
+        const y = rand() * h;
+        const r = (2 + rand() * rand() * 4.2) * unit;
+        const pop = age < 0.09 ? 0.5 + age * 8 : 1 + 0.2 * Math.exp(-(age - 0.09) * 12);
+        addDrop(x, y, r * pop * (1 - smooth01((age - period + 2.5) / 2.5)), 0.12, rand(), 1);
+      }
+    };
+
+    const glassLine = (
+      lineIdx: number,
+      chars: TimedChar[],
+      timingRev: string,
+      font: string,
+      w: number,
+      h: number,
+      scale: number
+    ): GlassLine => {
+      const key = `${lineIdx}|${timingRev}|${chars.map((c) => c.char).join('')}|${font}|${getCustomFontRevision()}|${fontRev}|${w}x${h}|${scale}`;
+      const known = lines.get(key);
+      if (known) return known;
+      const text = chars.map((c) => c.char).join('');
+      const ask = `${font}|${text}`;
+      if (!askedFonts.has(ask) && typeof document !== 'undefined' && document.fonts) {
+        askedFonts.add(ask);
+        const spec = `400 ${GRID_EM}px ${font}`;
+        if (!document.fonts.check(spec, text)) {
+          document.fonts
+            .load(spec, text)
+            .then(() => {
+              if (gone) return;
+              for (const c of chars) traceCache.delete(`${font}:${getCustomFontRevision()}:${c.char}`);
+              fontRev++;
+              lastPaintedRef.current = 0;
+            })
+            .catch(() => undefined);
+        }
+      }
+      const placed = placeLine(chars, lineIdx, w, h, scale, (ch) => traceChar(ch, font).advance);
+      const written = writeLine(placed, lineIdx, (ch) => traceChar(ch, font).glyph);
+      // A little water gathers under two or three strokes and runs off later
+      const rand = createSeededRng(lineIdx * 4099 + 7);
+      const drips = written.ends
+        .filter(() => rand() < 0.42)
+        .slice(0, 2)
+        .map((e, i) => {
+          const r = Math.max(1.6, e.width * (0.15 + rand() * 0.06));
+          return makeRunner(lineIdx * 131 + i, e.x, e.y + e.width * 0.3, r, e.atSec + 0.5 + rand() * 1.6, h * (0.08 + rand() * 0.2), 9);
+        });
+      const out: GlassLine = { ...written, key, placed, drips };
+      if (lines.size > 10) lines.delete(lines.keys().next().value as string);
+      lines.set(key, out);
+      return out;
+    };
 
     const renderFrame = (nowMs: number, overrideTimeSec?: number) => {
       const p = propsRef.current;
       if (!p.active) return;
-
+      const again = () => {
+        if (p.surface !== 'video_export' && overrideTimeSec === undefined) rafId = requestAnimationFrame((ts) => renderFrame(ts));
+      };
       if (overrideTimeSec === undefined && shouldSkipCinemaFrame(p.surface, p.qualityTier, nowMs, lastPaintedRef, true)) {
-        rafId = requestAnimationFrame((ts) => renderFrame(ts));
+        again();
         return;
       }
 
       const { w, h, dpr } = syncCanvasSize(canvas, p.qualityTier, p.surface);
-      const frame = resolveCinemaFrameTime(
-        p.surface,
-        p.clock,
-        nowMs,
-        lastNowRef,
-        simElapsedRef,
-        p.tuning.speed
-      );
+      const frame = resolveCinemaFrameTime(p.surface, p.clock, nowMs, lastNowRef, simElapsedRef, p.tuning.speed);
       const timeSec = overrideTimeSec ?? frame.timeSec;
-      const dtSec = frame.dtSec;
-      const audio = sampleCinemaAudio(audioFilter, timeSec, dtSec, p.chorusActive, p.tuning.intensity, p.surface);
+      const audio = sampleCinemaAudio(audioFilter, timeSec, frame.dtSec, p.chorusActive, p.tuning.intensity, p.surface);
       const lyricState = sampleStageModeLyrics(p, timeSec);
-
-      const accentKey = (p.themeAccent || '#e6c37a').trim().toLowerCase();
-      if (accentKey !== bakedAccentKey) {
-        activePalette = deriveMistThemePalette(accentKey);
-      }
-      const pal = activePalette;
-
-      const fogW = Math.max(240, Math.round(w * 0.5));
-      const fogH = Math.max(160, Math.round(h * 0.5));
-      if (fogW !== bakedW || fogH !== bakedH || accentKey !== bakedAccentKey) {
-        bakedW = fogW;
-        bakedH = fogH;
-        bakedAccentKey = accentKey;
-        fogBaseCanvas.width = fogW;
-        fogBaseCanvas.height = fogH;
-        fogLiveCanvas.width = fogW;
-        fogLiveCanvas.height = fogH;
-        bakeCondensationBase(fogBaseCanvas, fogW, fogH, pal);
-      }
-
-      const lineIdx = Math.max(0, lyricState.activeIdx);
       if (lyricState.trackId !== lastTrackId) {
         lastTrackId = lyricState.trackId;
-        lastLineIdx = -999;
-        lineStartSec = timeSec;
-      }
-      if (lineIdx !== lastLineIdx) {
-        lastLineIdx = lineIdx;
-        lineStartSec = timeSec;
+        lines.clear();
       }
 
-      ctx.save();
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-      ctx.clearRect(0, 0, w, h);
+      trailCount = 0;
+      dropCount = 0;
+      const lowPower = p.qualityTier === 'still' || p.qualityTier === 'eco';
+      const density = Math.max(0, p.tuning.density) * (lowPower ? 0.7 : 1);
+      fallRain(timeSec, w, h, density);
 
-      // 1. Theme-Adaptive Backlit Frosted Glass Backdrop (soft ambient lamp halos diffused through steam)
-      if (!p.transparentBg) {
-        const baseGrad = ctx.createLinearGradient(0, 0, 0, h);
-        baseGrad.addColorStop(0, pal.baseStops[0]);
-        baseGrad.addColorStop(0.36, pal.baseStops[1]);
-        baseGrad.addColorStop(0.72, pal.baseStops[2]);
-        baseGrad.addColorStop(1, pal.baseStops[3]);
-        ctx.fillStyle = baseGrad;
-        ctx.fillRect(0, 0, w, h);
-
-        // Gentle ambient breathing drift (zero motion when paused because timeSec freezes!)
-        const driftX = Math.sin(timeSec * 0.16) * w * 0.014;
-        const driftY = Math.cos(timeSec * 0.13) * h * 0.012;
-        const glowBoost = 1 + audio.mid * 0.06;
-
-        // Upper-left theme-tinted backlit lamp halo
-        const leftLamp = ctx.createRadialGradient(
-          w * 0.17 + driftX,
-          h * 0.25 + driftY,
-          Math.min(w, h) * 0.02,
-          w * 0.17 + driftX,
-          h * 0.25 + driftY,
-          w * 0.38 * glowBoost
-        );
-        leftLamp.addColorStop(0, pal.leftLamp[0]);
-        leftLamp.addColorStop(0.42, pal.leftLamp[1]);
-        leftLamp.addColorStop(1, pal.leftLamp[2]);
-        ctx.fillStyle = leftLamp;
-        ctx.fillRect(0, 0, w, h);
-
-        // Upper-right theme-tinted lamp halo
-        const rightLamp = ctx.createRadialGradient(
-          w * 0.84 - driftX,
-          h * 0.27 - driftY,
-          Math.min(w, h) * 0.02,
-          w * 0.84 - driftX,
-          h * 0.27 - driftY,
-          w * 0.36 * glowBoost
-        );
-        rightLamp.addColorStop(0, pal.rightLamp[0]);
-        rightLamp.addColorStop(0.45, pal.rightLamp[1]);
-        rightLamp.addColorStop(1, pal.rightLamp[2]);
-        ctx.fillStyle = rightLamp;
-        ctx.fillRect(0, 0, w, h);
-
-        // Soft central backlit diffusion illuminating the carved lyrics
-        const centerGlow = ctx.createRadialGradient(
-          w * 0.5,
-          h * 0.49,
-          Math.min(w, h) * 0.04,
-          w * 0.5,
-          h * 0.5,
-          w * 0.48
-        );
-        centerGlow.addColorStop(0, pal.centerGlow[0]);
-        centerGlow.addColorStop(0.6, pal.centerGlow[1]);
-        centerGlow.addColorStop(1, pal.centerGlow[2]);
-        ctx.fillStyle = centerGlow;
-        ctx.fillRect(0, 0, w, h);
-
-        // Soft theme-harmonized corner vignette framing the glass pane
-        const vig = ctx.createRadialGradient(w * 0.5, h * 0.48, Math.min(w, h) * 0.25, w * 0.5, h * 0.5, Math.max(w, h) * 0.78);
-        vig.addColorStop(0, 'rgba(0, 0, 0, 0)');
-        vig.addColorStop(0.72, pal.vignette[0]);
-        vig.addColorStop(1, pal.vignette[1]);
-        ctx.fillStyle = vig;
-        ctx.fillRect(0, 0, w, h);
-      }
-
-      // 2. Prepare Live Steamed Condensation Overlay & Carve Clear Raindrop Tracks + Handwritten Strokes
-      const fogCtx = fogLiveCanvas.getContext('2d');
-      const sx = fogW / Math.max(1, w);
-      const sy = fogH / Math.max(1, h);
-
-      if (fogCtx && !p.transparentBg) {
-        fogCtx.globalCompositeOperation = 'source-over';
-        fogCtx.clearRect(0, 0, fogW, fogH);
-        fogCtx.drawImage(fogBaseCanvas, 0, 0);
-      }
-
-      const dropScale = p.qualityTier === 'eco' ? 0.55 : p.qualityTier === 'balanced' ? 0.8 : 1;
-      const activeSliding = Math.max(5, Math.round(slidingDrops.length * dropScale));
-      const liveDrops: Array<{
-        x: number;
-        y: number;
-        r: number;
-        trailPts: Array<{ x: number; y: number }>;
-      }> = [];
-
-      for (let i = 0; i < activeSliding; i++) {
-        const sd = slidingDrops[i];
-        const rawT = timeSec * sd.speed + sd.ny;
-        // Organic stick-slip gravity glide down wet frosted glass
-        const stickSlip = rawT + Math.sin(rawT * 9.2 + sd.phase) * 0.014;
-        const ny = ((stickSlip % 1.24) + 1.24) % 1.24 - 0.1;
-        const x = sd.nx * w + Math.sin(ny * sd.wiggleFreq * Math.PI * 2 + sd.phase) * sd.wiggleAmp;
-        const y = ny * h;
-
-        const trailPts: Array<{ x: number; y: number }> = [];
-        const trailSteps = 34;
-        for (let k = 0; k < trailSteps; k++) {
-          const tNy = ny - k * 0.016;
-          const tx =
-            sd.nx * w +
-            Math.sin(tNy * sd.wiggleFreq * Math.PI * 2 + sd.phase) * sd.wiggleAmp +
-            Math.cos(tNy * 15 + sd.phase) * 0.9;
-          trailPts.push({ x: tx, y: tNy * h });
-        }
-        liveDrops.push({ x, y, r: sd.r, trailPts });
-
-        if (fogCtx && !p.transparentBg) {
-          fogCtx.save();
-          fogCtx.globalCompositeOperation = 'destination-out';
-          fogCtx.lineCap = 'round';
-          fogCtx.lineJoin = 'round';
-          for (let k = 1; k < trailPts.length; k++) {
-            const fade = clamp01(1 - k / trailPts.length);
-            fogCtx.strokeStyle = `rgba(0, 0, 0, ${(fade * 0.92).toFixed(3)})`;
-            fogCtx.lineWidth = Math.max(1.8, sd.r * (0.72 + fade * 1.22) * sx);
-            fogCtx.beginPath();
-            fogCtx.moveTo(trailPts[k - 1].x * sx, trailPts[k - 1].y * sy);
-            fogCtx.lineTo(trailPts[k].x * sx, trailPts[k].y * sy);
-            fogCtx.stroke();
-          }
-          // Completely clear the condensation disk right beneath the sliding drop head
-          fogCtx.fillStyle = 'rgba(0, 0, 0, 0.96)';
-          fogCtx.beginPath();
-          fogCtx.ellipse(x * sx, y * sy, sd.r * 1.18 * sx, sd.r * 1.55 * sy, 0, 0, Math.PI * 2);
-          fogCtx.fill();
-          fogCtx.restore();
-        }
-      }
-
-      // 3. Plan Clean 2-Line Calligraphic Layout (Completed Previous Line Above + Stroke-by-Stroke Active Line Below)
-      const dripAnchors: Array<{ x: number; y: number; ageSec: number }> = [];
-      interface StrokeDrawJob {
-        ch: string;
-        cx: number;
-        cy: number;
-        fontSize: number;
-        charProg: number;
-        rowAlpha: number;
-        glyph: CachedGlyphStrokes;
-      }
-      const drawJobs: StrokeDrawJob[] = [];
-
-      // Default to authentic handwriting font when user hasn't picked a specific custom font; honor custom picks!
-      const chosenFontId = usePlayerStore.getState().settings.visual.lyricFontFamily || 'system_sans';
-      const effectiveFont = chosenFontId === 'system_sans' ? HANDWRITTEN_FONT_STACK : lyricState.fontCss;
-
+      // ---- lines on the glass: the one being sung, and the one that is closing over
+      const written: MistFrame['lines'] = [];
+      let breath: MistFrame['breath'] = [0, 0, 1, 0];
       if (p.showLyrics) {
-        const activeText = lyricState.activeText.trim() || lyricState.trackTitle;
-        const prevText = lyricState.prevText.trim();
-
-        interface RowSpec {
-          text: string;
-          isActiveRow: boolean;
-          rowAlpha: number;
-          seedIdx: number;
-        }
-        const rowSpecs: RowSpec[] = [];
-        if (prevText) {
-          rowSpecs.push({ text: prevText, isActiveRow: false, rowAlpha: 0.9, seedIdx: Math.max(0, lineIdx - 1) });
-          rowSpecs.push({ text: activeText, isActiveRow: true, rowAlpha: 1.0, seedIdx: lineIdx });
-        } else {
-          const [r1, r2] = Array.from(activeText).length > 12 ? splitClausePair(activeText) : [activeText, ''];
-          rowSpecs.push({ text: r1, isActiveRow: true, rowAlpha: 1.0, seedIdx: lineIdx });
-          if (r2) rowSpecs.push({ text: r2, isActiveRow: true, rowAlpha: 1.0, seedIdx: lineIdx });
-        }
-
-        const measureRowUnits = (txt: string) =>
-          Array.from(txt).reduce((acc, ch) => acc + (/[\u0020-\u007e]/.test(ch) ? 0.56 : 1.0), 0);
-        const longestUnits = Math.max(...rowSpecs.map((r) => measureRowUnits(r.text)), 5);
-        const fontSize = Math.round(
-          Math.min(
-            Math.min(w, h) * 0.088 * p.tuning.fontScale,
-            (w * 0.74) / (longestUnits * 1.04)
-          )
-        );
-        const blockCenterY = h * 0.47;
-        const lineAgeSec = Math.max(0, timeSec - lineStartSec);
-
-        // True-Sync v2.2: Lock every active handwritten glyph strictly to CanonicalCharTimeline `charStates[i]`!
-        const activeVisibleStates = lyricState.charStates.filter((cs) => cs.char.trim().length > 0);
-
-        let visibleCursor = 0;
-        for (let rIdx = 0; rIdx < rowSpecs.length; rIdx++) {
-          const spec = rowSpecs[rIdx];
-          const chars = Array.from(spec.text);
-          const rowRng = createSeededRng(hashLayoutSeed(spec.seedIdx, spec.text));
-          const rowY =
-            rowSpecs.length === 2
-              ? blockCenterY + (rIdx === 0 ? -fontSize * 0.72 : fontSize * 0.72)
-              : blockCenterY;
-
-          // Tight natural calligraphic kerning (~1.01 em for CJK, ~0.56 em for Latin/spaces) matching real handwriting
-          const advances = chars.map((ch) => fontSize * (/[\u0020-\u007e]/.test(ch) ? 0.56 : 1.01));
-          const totalRowW = advances.reduce((a, b) => a + b, 0);
-          let penX = w * 0.5 - totalRowW * 0.5;
-
-          for (let c = 0; c < chars.length; c++) {
-            const ch = chars[c];
-            const adv = advances[c];
-            const cx = penX + adv * 0.5;
-            penX += adv;
-            if (!ch.trim()) continue;
-
-            let charProg = 1.0;
-            if (spec.isActiveRow) {
-              const globalIdx = visibleCursor++;
-              if (activeVisibleStates.length > 0) {
-                const cs = activeVisibleStates[Math.min(activeVisibleStates.length - 1, globalIdx)];
-                charProg = cs ? clamp01(cs.progress01) : 0;
-              }
-              if (charProg <= 0.015) continue;
-            }
-
-            const jitterY = (rowRng() - 0.5) * fontSize * 0.032;
-            const cy = rowY + jitterY;
-            const glyph = getCalligraphicGlyphStrokes(ch, effectiveFont);
-
-            drawJobs.push({
-              ch,
-              cx,
-              cy,
-              fontSize,
-              charProg,
-              rowAlpha: spec.rowAlpha,
-              glyph,
-            });
-
-            // Wipe steamed condensation pixel-for-pixel along the real handwritten glyph's progressive strokes
-            if (fogCtx && !p.transparentBg) {
-              if (charProg >= 0.99) {
-                // Fast direct destination-out wipe for completed glyphs (zero redundant offscreen blits!)
-                fogCtx.save();
-                fogCtx.globalCompositeOperation = 'destination-out';
-                fogCtx.globalAlpha = 0.72 * spec.rowAlpha;
-                fogCtx.fillStyle = '#ffffff';
-                fogCtx.font = `400 ${Math.max(10, Math.round(fontSize * sy))}px ${effectiveFont}`;
-                fogCtx.textAlign = 'center';
-                fogCtx.textBaseline = 'middle';
-                fogCtx.fillText(ch, cx * sx, cy * sy);
-                fogCtx.restore();
-              } else if (glyphRevealCtx) {
-                const boxSize = 256;
-                const halfBox = boxSize * 0.5;
-                const maskScale = Math.min(1.6, (boxSize * 0.68) / Math.max(24, fontSize));
-                const scaledFontPx = Math.round(fontSize * maskScale);
-                glyphRevealCtx.save();
-                glyphRevealCtx.globalCompositeOperation = 'source-over';
-                glyphRevealCtx.clearRect(0, 0, boxSize, boxSize);
-                paintProgressiveStrokeMask(glyphRevealCtx, glyph, charProg, halfBox, scaledFontPx);
-                glyphRevealCtx.globalCompositeOperation = 'source-in';
-                glyphRevealCtx.fillStyle = '#ffffff';
-                glyphRevealCtx.font = `400 ${scaledFontPx}px ${effectiveFont}`;
-                glyphRevealCtx.textAlign = 'center';
-                glyphRevealCtx.textBaseline = 'middle';
-                glyphRevealCtx.fillText(ch, halfBox, halfBox);
-                glyphRevealCtx.restore();
-
-                const drawWorldSpan = boxSize / maskScale;
-                fogCtx.save();
-                fogCtx.globalCompositeOperation = 'destination-out';
-                fogCtx.globalAlpha = 0.72 * spec.rowAlpha;
-                fogCtx.drawImage(
-                  glyphRevealCanvas,
-                  (cx - drawWorldSpan * 0.5) * sx,
-                  (cy - drawWorldSpan * 0.5) * sy,
-                  drawWorldSpan * sx,
-                  drawWorldSpan * sy
-                );
-                fogCtx.restore();
-              }
-            }
-
-            if (spec.isActiveRow && charProg >= 0.96 && c % 4 === 2) {
-              dripAnchors.push({ x: cx, y: cy + fontSize * 0.4, ageSec: lineAgeSec });
-            }
-          }
-        }
-      }
-
-      // 4. Composite Live Steamed Condensation Pane Over Warm Backlit Frosted Glass
-      if (!p.transparentBg) {
-        ctx.save();
-        ctx.drawImage(fogLiveCanvas, 0, 0, w, h);
-        ctx.restore();
-      }
-
-      // 5. Render Optical Carved-in-Steam Wet-Glass Calligraphy (3-pass wet meniscus bevel + translucent amber trench!)
-      for (const job of drawJobs) {
-        const { cx, cy, fontSize, charProg, rowAlpha, glyph } = job;
-        let tipX = cx;
-        let tipY = cy;
-        let penDown = true;
-        const hasActiveTip = charProg > 0.015 && charProg < 0.99;
-        const bevel = Math.max(1.15, fontSize * 0.024);
-
-        if (charProg >= 0.99 || !glyphRevealCtx || !glyphTintCtx) {
-          // Fast native-DPI 3-pass embossed wet-glass rendering for completed glyphs (pixel-matched to active pass!)
-          ctx.save();
-          ctx.globalAlpha = rowAlpha;
-          ctx.font = `400 ${fontSize}px ${effectiveFont}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          if (p.transparentBg) {
-            ctx.fillStyle = pal.bevelShadow;
-            ctx.fillText(job.ch, cx + bevel * 0.9, cy + bevel * 1.1);
-            ctx.fillStyle = 'rgba(255, 250, 242, 0.95)';
-            ctx.fillText(job.ch, cx, cy);
-          } else {
-            // Pass A: Crisp glistening theme-tinted bottom-right wet water meniscus ridge
-            ctx.fillStyle = pal.meniscusHighlight;
-            ctx.fillText(job.ch, cx + bevel * 1.05, cy + bevel * 1.15);
-            // Pass B: Subtle upper-left recessed condensation bevel depth
-            ctx.fillStyle = pal.bevelShadow;
-            ctx.fillText(job.ch, cx - bevel * 0.6, cy - bevel * 0.65);
-            // Pass C: Deep translucent theme-tinted clear-glass carved trench interior
-            const trenchGrad = ctx.createLinearGradient(cx, cy - fontSize * 0.48, cx, cy + fontSize * 0.48);
-            trenchGrad.addColorStop(0, pal.trenchStops[0]);
-            trenchGrad.addColorStop(0.5, pal.trenchStops[1]);
-            trenchGrad.addColorStop(1, pal.trenchStops[2]);
-            ctx.fillStyle = trenchGrad;
-            ctx.fillText(job.ch, cx, cy);
-          }
-          ctx.restore();
-        } else {
-          const boxSize = 256;
-          const halfBox = boxSize * 0.5;
-          const maskScale = Math.min(1.6, (boxSize * 0.68) / Math.max(24, fontSize));
-          const scaledFontPx = Math.round(fontSize * maskScale);
-          const drawWorldSpan = boxSize / maskScale;
-          const drawLeft = cx - drawWorldSpan * 0.5;
-          const drawTop = cy - drawWorldSpan * 0.5;
-
-          // Build clean single-channel progressive glyph alpha mask (ZERO double-source-in!)
-          glyphRevealCtx.save();
-          glyphRevealCtx.globalCompositeOperation = 'source-over';
-          glyphRevealCtx.clearRect(0, 0, boxSize, boxSize);
-          const tip = paintProgressiveStrokeMask(glyphRevealCtx, glyph, charProg, halfBox, scaledFontPx);
-          tipX = cx + tip.tipEmX * fontSize;
-          tipY = cy + tip.tipEmY * fontSize;
-          penDown = tip.penDown;
-          // CRITICAL: Exactly ONE `source-in` fillText pass (never strokeText before fillText under source-in!)
-          glyphRevealCtx.globalCompositeOperation = 'source-in';
-          glyphRevealCtx.font = `400 ${scaledFontPx}px ${effectiveFont}`;
-          glyphRevealCtx.textAlign = 'center';
-          glyphRevealCtx.textBaseline = 'middle';
-          glyphRevealCtx.fillStyle = '#ffffff';
-          glyphRevealCtx.fillText(job.ch, halfBox, halfBox);
-          glyphRevealCtx.restore();
-
-          const blitTintedMask = (
-            fill: string | CanvasGradient,
-            offsetX: number,
-            offsetY: number,
-            alpha: number
-          ) => {
-            glyphTintCtx.save();
-            glyphTintCtx.globalCompositeOperation = 'source-over';
-            glyphTintCtx.clearRect(0, 0, boxSize, boxSize);
-            glyphTintCtx.drawImage(glyphRevealCanvas, 0, 0);
-            glyphTintCtx.globalCompositeOperation = 'source-in';
-            glyphTintCtx.fillStyle = fill;
-            glyphTintCtx.fillRect(0, 0, boxSize, boxSize);
-            glyphTintCtx.restore();
-
-            ctx.save();
-            ctx.globalAlpha = alpha;
-            ctx.drawImage(glyphTintCanvas, drawLeft + offsetX, drawTop + offsetY, drawWorldSpan, drawWorldSpan);
-            ctx.restore();
+        const chosenFontId = usePlayerStore.getState().settings.visual.lyricFontFamily || 'system_sans';
+        const font = chosenFontId === 'system_sans' ? HANDWRITTEN_FONT_STACK : lyricState.fontCss;
+        const { activeIdx, lines: all, effectiveMs } = lyricState;
+        const scale = p.tuning.fontScale;
+        const now = effectiveMs / 1000;
+        const timed = (idx: number): { chars: TimedChar[]; rev: string } => {
+          const c = idx === activeIdx ? { chars: lyricState.charStates, timingRev: lyricState.timingRev } : evaluateCanonicalLine(all[idx], effectiveMs, all[idx].text);
+          return {
+            chars: c.chars.map((s) => ({ char: s.char, startSec: s.startMs / 1000, endSec: s.endMs / 1000 })),
+            rev: c.timingRev,
           };
-
-          if (p.transparentBg) {
-            blitTintedMask(pal.bevelShadow, bevel * 0.9, bevel * 1.1, rowAlpha);
-            blitTintedMask('rgba(255, 250, 242, 0.95)', 0, 0, rowAlpha);
-          } else {
-            // Pass A: Crisp glistening theme-tinted bottom-right wet water meniscus ridge pushed aside by fingertip
-            blitTintedMask(pal.meniscusHighlight, bevel * 1.05, bevel * 1.15, rowAlpha);
-            // Pass B: Subtle upper-left recessed condensation bevel depth
-            blitTintedMask(pal.bevelShadow, -bevel * 0.6, -bevel * 0.65, rowAlpha);
-            // Pass C: Deep translucent theme-tinted clear-glass carved trench interior
-            const trenchGrad = glyphTintCtx.createLinearGradient(0, halfBox - scaledFontPx * 0.48, 0, halfBox + scaledFontPx * 0.48);
-            trenchGrad.addColorStop(0, pal.trenchStops[0]);
-            trenchGrad.addColorStop(0.5, pal.trenchStops[1]);
-            trenchGrad.addColorStop(1, pal.trenchStops[2]);
-            blitTintedMask(trenchGrad, 0, 0, rowAlpha);
+        };
+        const put = (line: GlassLine, at: number, clear: number) => {
+          written.push({ key: line.key, segments: line.segments, count: line.count, nowSec: at, clear });
+          if (clear > 0.4) for (const d of line.drips) drawRunner(d, at, 4, 1);
+        };
+        if (activeIdx < 0) {
+          // Before the first line the title is written on the glass
+          const at = all.length > 0 ? now : timeSec === 0 ? 1e6 : timeSec;
+          const chars = lyricState.charStates.map((s, i) => ({ char: s.char, startSec: 0.5 + i * 0.36, endSec: 0.5 + (i + 1) * 0.36 }));
+          put(glassLine(-1, chars, 'title', font, w, h, scale), at, 1);
+        } else {
+          for (const idx of [activeIdx - 1, activeIdx]) {
+            if (idx < 0) continue;
+            const next = all[idx + 1] ? all[idx + 1].startMs / 1000 : null;
+            const later = all[idx + 2] ? all[idx + 2].startMs / 1000 : null;
+            const clear = idx === activeIdx ? 1 : lineClearness(now, next, later);
+            if (clear <= 0.01) continue;
+            const { chars, rev } = timed(idx);
+            const line = glassLine(idx, chars, rev, font, w, h, scale);
+            put(line, now, clear);
+            if (idx === activeIdx && line.placed.length > 0) {
+              const first = line.placed[0];
+              const last = line.placed[line.placed.length - 1];
+              const since = now - first.startSec;
+              const amount = smooth01((since + 0.2) / 0.5) * Math.exp(-Math.max(0, since) * 0.7);
+              breath = [(first.x + last.x) / 2, (first.y + last.y) / 2, Math.max(w * 0.2, first.size * 3), amount];
+            }
           }
         }
+      }
 
-        // Restrained theme-tinted wet-fingertip dew glint right at the active writing stroke head
-        if (hasActiveTip) {
-          ctx.save();
-          const tipRad = Math.max(7, fontSize * (penDown ? 0.11 : 0.08));
-          const tipAlpha = penDown ? 0.68 : 0.34;
-          const tipGrad = ctx.createRadialGradient(tipX, tipY, 0.6, tipX, tipY, tipRad);
-          tipGrad.addColorStop(0, pal.tipCore(tipAlpha));
-          tipGrad.addColorStop(0.45, pal.tipMid(tipAlpha));
-          tipGrad.addColorStop(1, pal.tipZero);
-          ctx.fillStyle = tipGrad;
-          ctx.beginPath();
-          ctx.arc(tipX, tipY, tipRad, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+      // Read one character of the coming line per frame, so that its start does not cost a visible hitch
+      if (p.showLyrics && p.surface !== 'video_export') {
+        const coming = lyricState.nextLine?.text;
+        if (coming) {
+          const chosen = usePlayerStore.getState().settings.visual.lyricFontFamily || 'system_sans';
+          const font = chosen === 'system_sans' ? HANDWRITTEN_FONT_STACK : lyricState.fontCss;
+          for (const ch of splitGraphemes(coming)) if (ch.trim() && prepareChar(ch, font)) break;
         }
       }
 
-      // 6. Photorealistic Theme-Tinted 3D Optical Lens Raindrops & Vivid Wet Tracks
-      const traceDropPath = (x: number, y: number, r: number, elongated: boolean) => {
-        if (!elongated) {
-          ctx.beginPath();
-          ctx.ellipse(x, y, r, r * 1.1, 0, 0, Math.PI * 2);
-          return;
-        }
-        // True gravity-pulled teardrop Bezier silhouette (tapered wet tail above, plump lower bulb)
-        const topY = y - r * 1.85;
-        const botY = y + r * 1.28;
-        ctx.beginPath();
-        ctx.moveTo(x, topY);
-        ctx.bezierCurveTo(x + r * 0.38, y - r * 0.9, x + r * 1.12, y - r * 0.05, x + r * 1.0, y + r * 0.45);
-        ctx.bezierCurveTo(x + r * 0.92, botY, x - r * 0.92, botY, x - r * 1.0, y + r * 0.45);
-        ctx.bezierCurveTo(x - r * 1.12, y - r * 0.05, x - r * 0.38, y - r * 0.9, x, topY);
-        ctx.closePath();
+      const [ar, ag, ab] = parseHexRgb(p.themeAccent);
+      const accent = [ar / 255, ag / 255, ab / 255] as const;
+      // Another place to look out on every half minute or so, always together with a new line
+      const songKey = `${lyricState.trackId}|${lyricState.trackTitle}|${lyricState.lines.length}`;
+      if (songKey !== outsideKey) {
+        outsideKey = songKey;
+        changes = viewChanges(lyricState.lines.map((l) => l.startMs / 1000));
+        order = viewOrder(Array.from(lyricState.trackTitle).reduce((s, c) => (s * 31 + (c.codePointAt(0) ?? 0)) % 1000003, 7));
+      }
+      const viewSec = lyricState.lines.length > 0 ? lyricState.effectiveMs / 1000 : timeSec;
+      const shown = viewsAt(Math.max(0, viewSec), changes, order);
+      const mistFrame: MistFrame = {
+        w,
+        h,
+        accent,
+        timeSec,
+        views: shown.map((v, i) => ({
+          kind: v.kind,
+          gain: v.gain,
+          lights: lights[i],
+          lightCount: viewLights(v.kind, timeSec, v.sinceSec, accent, lights[i], lowPower, w / h),
+        })),
+        tint: mixTint(shown).map((c, i) => c * 0.88 + accent[i] * 0.12) as [number, number, number],
+        lines: written,
+        trails,
+        trailCount,
+        drops,
+        dropCount,
+        breath,
+        fog: 0.86 + Math.min(2, p.tuning.blur) * 0.13,
+        lamp: (0.82 + 0.2 * p.tuning.glow) * (1 + (audio.bass * 0.1 + audio.chorusEnergy * 0.08) * p.tuning.intensity),
+        transparent: Boolean(p.transparentBg),
       };
 
-      const drawRefractiveRaindrop = (x: number, y: number, r: number, elongated: boolean) => {
-        const ry = elongated ? r * 1.48 : r * 1.1;
-        // Distinct lower-right 3D contact shadow so the water bead visibly protrudes off the glass
-        ctx.save();
-        ctx.fillStyle = pal.dropShadow;
-        ctx.beginPath();
-        ctx.ellipse(x + r * 0.24, y + ry * 0.34, r * 1.02, ry * 0.88, 0, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
-
-        // Optical water-lens refraction dome (dark inverted upper refraction -> clear core -> luminous lower caustic)
-        const lensGrad = ctx.createRadialGradient(
-          x - r * 0.2,
-          y - ry * 0.28,
-          r * 0.08,
-          x,
-          y + ry * 0.22,
-          ry * 1.24
-        );
-        lensGrad.addColorStop(0, pal.dropTopRefract);
-        lensGrad.addColorStop(0.54, pal.dropMidGlass);
-        lensGrad.addColorStop(0.86, pal.dropBottomCaustic);
-        lensGrad.addColorStop(1, pal.dropRim);
-        ctx.fillStyle = lensGrad;
-        traceDropPath(x, y, r, elongated);
-        ctx.fill();
-
-        // Crisp glistening surface-tension meniscus rim
-        ctx.strokeStyle = pal.dropRim;
-        ctx.lineWidth = Math.max(0.75, r * 0.16);
-        ctx.stroke();
-
-        // Bright upper-left specular catchlight + subtle lower-belly caustic focus dot
-        if (r >= 1.45) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-          ctx.beginPath();
-          ctx.ellipse(
-            x - r * 0.3,
-            y - ry * (elongated ? 0.16 : 0.28),
-            Math.max(0.65, r * 0.24),
-            Math.max(0.5, r * 0.16),
-            -0.45,
-            0,
-            Math.PI * 2
-          );
-          ctx.fill();
-        }
-        if (elongated && r >= 2.6) {
-          ctx.fillStyle = 'rgba(255, 255, 255, 0.78)';
-          ctx.beginPath();
-          ctx.arc(x + r * 0.12, y + ry * 0.44, Math.max(0.7, r * 0.18), 0, Math.PI * 2);
-          ctx.fill();
-        }
-      };
-
-      // Occasional glossy gravity dew beads trickling down from completed wet calligraphy strokes
-      const drips = computeGravityDripTracks(dripAnchors, lineIdx * 17 + 7);
-      ctx.save();
-      for (const dr of drips) {
-        ctx.strokeStyle = pal.trailChannel(0.32 * dr.alpha);
-        ctx.lineWidth = Math.max(1.4, dr.width * 0.65);
-        ctx.lineCap = 'round';
-        ctx.beginPath();
-        ctx.moveTo(dr.x, dr.yStart);
-        ctx.lineTo(dr.x, dr.yEnd);
-        ctx.stroke();
-
-        ctx.strokeStyle = pal.dripStroke(0.52 * dr.alpha);
-        ctx.lineWidth = Math.max(0.85, dr.width * 0.28);
-        ctx.beginPath();
-        ctx.moveTo(dr.x + 0.9, dr.yStart);
-        ctx.lineTo(dr.x + 0.9, dr.yEnd);
-        ctx.stroke();
-
-        drawRefractiveRaindrop(dr.x, dr.yEnd, Math.max(2.3, dr.width * 0.78), true);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (renderer?.lost) {
+        renderer.dispose();
+        renderer = null;
       }
-
-      const staticCount = Math.round(staticBeads.length * dropScale);
-      for (let i = 0; i < staticCount; i++) {
-        const b = staticBeads[i];
-        drawRefractiveRaindrop(b.nx * w, b.ny * h, b.r, false);
+      if (renderer) {
+        const cut = p.surface === 'video_export' ? 1 : lowPower ? 0.62 : p.qualityTier === 'balanced' ? 0.8 : 1;
+        const pw = Math.max(2, Math.round(canvas.width * cut));
+        const ph = Math.max(2, Math.round(canvas.height * cut));
+        renderer.render(mistFrame, pw, ph, `${w}x${h}|${density}`, () => restingDrops(w, h, density));
+        ctx.drawImage(renderer.canvas, 0, 0, canvas.width, canvas.height);
+      } else {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        drawMistFallback(ctx, mistFrame);
       }
-
-      for (const sd of liveDrops) {
-        // 2-pass vivid carved clear-glass wet channel + glistening highlight rim behind every sliding drop
-        for (let k = 1; k < sd.trailPts.length; k++) {
-          const fade = clamp01(1 - k / sd.trailPts.length);
-          const p0 = sd.trailPts[k - 1];
-          const p1 = sd.trailPts[k];
-
-          // Recessed clear-glass moisture channel exposed through mist
-          ctx.strokeStyle = pal.trailChannel(fade * 0.42);
-          ctx.lineWidth = Math.max(1.3, sd.r * (0.42 + fade * 0.52));
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(p0.x, p0.y);
-          ctx.lineTo(p1.x, p1.y);
-          ctx.stroke();
-
-          // Luminous side meniscus wet-sheen highlight edge
-          ctx.strokeStyle = pal.trailHighlight(fade * 0.56);
-          ctx.lineWidth = Math.max(0.95, sd.r * 0.24 * fade);
-          ctx.beginPath();
-          ctx.moveTo(p0.x + sd.r * 0.22, p0.y);
-          ctx.lineTo(p1.x + sd.r * 0.22, p1.y);
-          ctx.stroke();
-
-          // Clinging residual water micro-beads left behind inside the freshly wiped trail
-          if (k % 5 === 2 && fade > 0.18) {
-            drawRefractiveRaindrop(
-              p1.x + (k % 2 === 0 ? 0.6 : -0.6),
-              p1.y,
-              Math.max(1.35, sd.r * 0.34 * fade),
-              false
-            );
-          }
-        }
-        drawRefractiveRaindrop(sd.x, sd.y, sd.r, true);
-      }
-      ctx.restore();
-
-      ctx.restore();
-      if (p.surface !== 'video_export' && overrideTimeSec === undefined) {
-        rafId = requestAnimationFrame((ts) => renderFrame(ts));
-      }
+      again();
     };
 
     const onExportFrame = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ timeMs?: number }>).detail;
-      if (detail && typeof detail.timeMs === 'number') {
-        renderFrame(detail.timeMs, detail.timeMs / 1000);
-      }
+      const detail = (ev as CustomEvent<{ clockMs?: number }>).detail;
+      if (detail && typeof detail.clockMs === 'number') renderFrame(detail.clockMs, detail.clockMs / 1000);
     };
     window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
 
     rafId = requestAnimationFrame((ts) => renderFrame(ts));
     return () => {
+      gone = true;
       cancelAnimationFrame(rafId);
       window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+      renderer?.dispose();
     };
   }, [props.active, props.surface, props.clock]);
 

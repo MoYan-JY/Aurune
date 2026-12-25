@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_STAGE_MODE_IDS,
   BUILTIN_STAGE_MODE_META,
+  MODE_SCENE_ENTRIES,
   NEW_V28_STAGE_MODE_IDS,
   STAGE_MODE_CATEGORIES,
   isBuiltinStageModeId,
@@ -91,15 +92,15 @@ function polygonArea(verts: ReadonlyArray<readonly [number, number]>): number {
   return Math.abs(sum) * 0.5;
 }
 
-describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in stages)', () => {
-  it('registers all 10 Glyph-FX modes with exact IDs, V2.8 badges, .meloscene validation & 61-mode registry parity', () => {
+describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 79 built-in stages)', () => {
+  it('registers all 10 Glyph-FX modes with exact IDs, V2.8 badges, .meloscene validation & 79-mode registry parity', () => {
     expect(NEW_V28_STAGE_MODE_IDS).toEqual(EXPECTED_GLYPH_FX_IDS);
-    expect(BUILTIN_STAGE_MODE_IDS).toHaveLength(61);
-    expect(BUILTIN_STAGE_MODE_META).toHaveLength(61);
+    expect(BUILTIN_STAGE_MODE_IDS).toHaveLength(79);
+    expect(BUILTIN_STAGE_MODE_META).toHaveLength(79);
 
     const consistency = assertStageRegistryConsistency();
     expect(consistency.ok).toBe(true);
-    expect(consistency.count).toBe(61);
+    expect(consistency.count).toBe(79);
     expect(consistency.missing).toEqual([]);
 
     const validCats = new Set(STAGE_MODE_CATEGORIES.map((c) => c.id));
@@ -110,7 +111,8 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
       expect(meta.isNewInV28).toBe(true);
       expect(meta.supportsLyrics).toBe(true);
       expect(meta.engine).toBe('canvas2d');
-      expect(meta.lightSurface).toBeFalsy();
+      // The only one of them on a light ground: the bars above it have to turn dark
+      expect(Boolean(meta.lightSurface), id).toBe(id === 'molten_stroke_burn');
       expect(validCats.has(meta.category)).toBe(true);
 
       const entry = getStageModeEntry(id);
@@ -198,21 +200,27 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
     expect(enHero[enChars.length - 1]).toBe(true); // 'Thunder'
   });
 
-  it('verifies all 10 Glyph-FX math/physics kernels: determinism, gapless 14-shard area=1.0, 45ms cascade & zero NaN', () => {
-    // 1. 3-beat burst curve: 0..55ms incandescent flash peak -> elastic settle
-    const burstPeak = evalThreeBeatBurst(0.03, 0.9, 1.32, 10);
-    const burstLate = evalThreeBeatBurst(0.45, 0, 1.32, 10);
-    expect(burstPeak.scale).toBeGreaterThan(1.22);
-    expect(burstPeak.flash01).toBeGreaterThan(0.75);
-    expect(burstLate.flash01).toBe(0);
-    expect(burstLate.scale).toBeCloseTo(1.03, 2);
+  it('verifies all 10 Glyph-FX math/physics kernels: determinism, gapless 14-shard area=1.0, calm pacing & zero NaN', () => {
+    // 1. One soft breath per letter: it opens over 0.2 s, never flashes, and settles just above 1
+    const burst = (t: number) => evalThreeBeatBurst(t, 0.9, 1.32, 10);
+    let peak = 0;
+    for (let t = 0; t < 2; t += 1 / 60) {
+      const now = burst(t);
+      peak = Math.max(peak, now.scale);
+      expect(now.flash01).toBeLessThan(0.5);
+      expect(Math.abs(burst(t + 1 / 60).scale - now.scale)).toBeLessThan(0.02);
+    }
+    expect(peak).toBeGreaterThan(1.06);
+    expect(peak).toBeLessThan(1.16);
+    expect(burst(1.3).flash01).toBe(0);
+    expect(burst(1.8).scale).toBeCloseTo(1.03, 2);
 
-    // 2. Katana 8-slice spring: unsung ±34px alternating -> locked 0 after 260ms
+    // 2. Katana 8-slice spring: unsung ±34px alternating -> locked 0 after 500ms
     const katanaUnsung = evalKatanaSliceOffsets(8, -1, false, false, 1, 34);
     expect(katanaUnsung).toHaveLength(8);
     expect(katanaUnsung[0]).toBeGreaterThan(25);
     expect(katanaUnsung[1]).toBeLessThan(-25);
-    const katanaLocked = evalKatanaSliceOffsets(8, 0.35, true, false, 1, 34);
+    const katanaLocked = evalKatanaSliceOffsets(8, 0.55, true, false, 1, 34);
     expect(katanaLocked.every((v) => v === 0)).toBe(true);
 
     // 3. Crystal 14-shard convex polygon tiling: EXACTLY 14 gapless polygons covering area === 1.000!
@@ -224,7 +232,7 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
     expect(totalArea).toBeCloseTo(1.0, 6);
     const shardUnsung = evalCrystalShardPose(shardsA[0], -1, false, false, 2.0, 1);
     expect(Math.hypot(shardUnsung.dx, shardUnsung.dy)).toBeGreaterThan(14);
-    const shardAssembled = evalCrystalShardPose(shardsA[0], 0.3, true, false, 2.0, 1);
+    const shardAssembled = evalCrystalShardPose(shardsA[0], 0.6, true, false, 2.0, 1);
     expect(shardAssembled.dx).toBe(0);
     expect(shardAssembled.dy).toBe(0);
     expect(shardAssembled.assembled01).toBe(1);
@@ -232,25 +240,26 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
     // 4. Laser 14-strip zipper & top-down lock
     const laserZipStart = evalLaserScanlineStrip(0, 14, 0, 0, -1, false, false, 1.0, 0.5, false);
     expect(Math.abs(laserZipStart.offsetX)).toBeGreaterThan(120);
-    const laserTopHit = evalLaserScanlineStrip(0, 14, 1.0, 0, 0.04, false, true, 1.0, 0.5, false);
-    const laserBotWait = evalLaserScanlineStrip(13, 14, 1.0, 0, 0.04, false, true, 1.0, 0.5, false);
+    const laserTopHit = evalLaserScanlineStrip(0, 14, 1.0, 0, 0.08, false, true, 1.0, 0.5, false);
+    const laserBotWait = evalLaserScanlineStrip(13, 14, 1.0, 0, 0.08, false, true, 1.0, 0.5, false);
     expect(laserTopHit.isSolid).toBe(true);
     expect(laserBotWait.isSolid).toBe(false);
 
-    // 5. Mirror 7-layer perspective corridor & exact 45ms/layer cascade delay
-    const m0Early = evalMirrorCascadeLayer(0, 7, 0, 0.04, false, true, 1);
-    const m4Early = evalMirrorCascadeLayer(4, 7, 0, 0.04, false, true, 1);
-    const m4Later = evalMirrorCascadeLayer(4, 7, 0, 0.24, false, true, 1);
+    // 5. Mirror 7-layer perspective corridor & 90ms/layer cascade delay
+    const m0Early = evalMirrorCascadeLayer(0, 7, 0, 0.12, false, true, 1);
+    const m4Early = evalMirrorCascadeLayer(4, 7, 0, 0.12, false, true, 1);
+    const m4Later = evalMirrorCascadeLayer(4, 7, 0, 0.5, false, true, 1);
     expect(m0Early.waveFlash01).toBeGreaterThan(0.2);
-    expect(m4Early.waveFlash01).toBe(0); // 4 * 45ms = 180ms hasn't arrived yet!
-    expect(m4Later.waveFlash01).toBeGreaterThan(0.25); // arrived at 240ms!
+    expect(m4Early.waveFlash01).toBe(0); // 4 * 90ms = 360ms hasn't arrived yet
+    expect(m4Later.waveFlash01).toBeGreaterThan(0.25); // arrived by 500ms
 
     // 6. Phantom kinetic jelly squash-stretch + hero stamp wipe
-    const jStretch = evalPhantomJellyPose(0.05, false, true, true, 1);
-    expect(jStretch.scaleY).toBeGreaterThan(1.15);
-    expect(jStretch.scaleX).toBeLessThan(0.96);
-    expect(jStretch.offsetY).toBeLessThan(-10);
-    const jDone = evalPhantomJellyPose(0.4, true, false, true, 1);
+    const jStretch = evalPhantomJellyPose(0.09, false, true, true, 1);
+    expect(jStretch.scaleY).toBeGreaterThan(1.03);
+    expect(jStretch.scaleY).toBeLessThan(1.1);
+    expect(jStretch.scaleX).toBeLessThan(1);
+    expect(jStretch.offsetY).toBeLessThan(-3);
+    const jDone = evalPhantomJellyPose(0.7, true, false, true, 1);
     expect(jDone.stampWipe01).toBe(1);
 
     // 7. 10-segment fractal lightning + 3 branches (deterministic)
@@ -319,12 +328,13 @@ describe('v2.8 Glyph-FX 十绝 (10 Per-Glyph Visual-Impact Modes -> 61 built-in 
     }
 
     const lyricStageSrc = readFileSync(resolve(process.cwd(), 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
-    expect(lyricStageSrc).toContain('isNewInV28');
+    expect(lyricStageSrc).toContain('<SceneLibrary');
     const workbenchSrc = readFileSync(
       resolve(process.cwd(), 'apps/renderer/src/components/StageWorkbenchModal.tsx'),
       'utf8'
     );
-    expect(workbenchSrc).toContain('isNewInV28');
+    expect(workbenchSrc).toContain('<SceneLibrary');
+    expect(MODE_SCENE_ENTRIES.find((e) => e.id === 'katana_slice_glyph')?.badge).toBe('V2.8');
   });
 
   it('smoke-renders all 10 Glyph-FX modes on mock Canvas2D (landscape, portrait, transparentBg, pause 0-draw, export determinism)', async () => {

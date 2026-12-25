@@ -76,7 +76,13 @@ function startStaticServer(rootDir) {
 async function launchChromiumBrowser() {
   const launchOpts = {
     headless: true,
-    args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--enable-webgl'],
+    args: [
+      '--autoplay-policy=no-user-gesture-required',
+      '--use-gl=angle',
+      '--enable-webgl',
+      // Servers without a GPU: plain ANGLE picks a backend that is missing there
+      ...(process.platform === 'linux' ? ['--use-angle=swiftshader'] : []),
+    ],
   };
   try {
     return await chromium.launch(launchOpts);
@@ -180,6 +186,23 @@ async function run() {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01-web-home-clean-empty.png') });
     console.log('[WEB-E2E] Clean empty-library Home & graceful transport verified');
 
+    // Without a GPU, automatic quality replaces the live stage with a still picture; pick a tier by hand so
+    // the stage checks below have something to look at.
+    const softwareRendering = await page.evaluate(async () => {
+      const { gpuInfo, settings } = await window.meloharbor.getBootstrap();
+      if (!gpuInfo.isSoftwareRenderer) return false;
+      await window.meloharbor.updateSettings({
+        visual: { ...settings.visual, autoQualityTier: false, qualityTier: 'eco' },
+      });
+      return true;
+    });
+    if (softwareRendering) {
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForFunction(() => !document.body.classList.contains('mh-booting'), { timeout: 15000 });
+      await page.waitForSelector('[data-testid="home-enter-stage-btn"]', { timeout: 15000 });
+      await page.waitForTimeout(600);
+    }
+
     // 3. Enter 3D Stage & verify 8x11 Dual-Layer Stage switching (both layers!)
     await page.click('[data-testid="home-enter-stage-btn"]');
     await page.waitForSelector('[data-testid="stage-page"]', { timeout: 8000 });
@@ -209,8 +232,7 @@ async function run() {
         await layeredBtn.click();
         await page.waitForTimeout(450);
       }
-      await page.keyboard.press('Escape');
-      await page.waitForTimeout(250);
+      // Closes the workbench. The settings panel closed itself when it opened; a second Escape leaves the stage.
       await page.keyboard.press('Escape');
       await page.waitForTimeout(450);
       const layeredCount = await page.locator('[data-testid="layered-stage-host"]').count();
@@ -222,6 +244,9 @@ async function run() {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02-web-stage-8x11.png') });
 
     // Switch back to Home so classic bottom PlayerBar is visible for StemMixer & Immersive Audio popovers
+    // The stage hides its header after 5 idle seconds, so move the mouse first, as a person would.
+    await page.mouse.move(700, 420);
+    await page.mouse.move(720, 440);
     await page.click('[data-testid="nav-home"]');
     await page.waitForSelector('[data-testid="home-page"]', { timeout: 6000 });
     await page.waitForTimeout(300);
@@ -270,7 +295,7 @@ async function run() {
     // Reload browser page to prove IndexedDB persistence of nickname + avatar Blob!
     console.log('[WEB-E2E] Reloading page to verify IndexedDB persistence...');
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.click('#mh-boot-splash');
+    await page.waitForFunction(() => !document.body.classList.contains('mh-booting'), { timeout: 15000 });
     await page.waitForSelector('[data-testid="home-hero-title"]', { timeout: 15000 });
     await page.waitForTimeout(600);
 

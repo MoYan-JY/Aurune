@@ -27,13 +27,14 @@ import {
   CrossLineGlyphMorpher,
   drawFractalLightningArc,
   drawHdrGlyphImage,
-  drawShockwaveRing,
+  drawOutgoingLine,
   drawTheaterStageL0L1L2,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 03 · 雷弧跃字 (`arc_lightning_glyph`)
@@ -53,6 +54,7 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('stormDeck');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const morpher = new CrossLineGlyphMorpher();
@@ -82,7 +84,6 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
       const lyric = sampleStageModeLyrics(p, timeSec);
       const rect = computeSafeStageRect(w, h);
       const isDeterministicSnapshot = p.surface === 'video_export' || overrideTimeSec !== undefined;
-      const chorusBoost = audio.chorusEnergy > 0.55 ? (audio.chorusEnergy - 0.55) / 0.45 : 0;
 
       const activeIdx = Math.max(0, lyric.activeIdx);
       if (lyric.trackId !== lastTrackId) {
@@ -154,54 +155,24 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: '#52c8ff',
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
-      // L3: High-Voltage Chain Discharge shattering outgoing line into radial electric filaments!
       if (p.showLyrics) {
-        const out = morpher.getOutgoing();
-        const exitAge = timeSec >= out.exitStartSec ? timeSec - out.exitStartSec : -1;
-        if (out.poses.length > 0 && exitAge >= 0 && exitAge < 0.46) {
-          const u = clamp01(exitAge / 0.46);
-          const alpha = (1 - u) * p.tuning.glow;
-          for (let k = 1; k < out.poses.length; k++) {
-            drawFractalLightningArc(
-              ctx,
-              out.poses[k - 1].x,
-              out.poses[k - 1].y,
-              out.poses[k].x,
-              out.poses[k].y,
-              activeIdx * 71 + k * 13,
-              timeSec,
-              alpha * 0.9,
-              '#66ddff',
-              22
-            );
-          }
-          // Outward radial shatter filaments from each outgoing glyph
-          ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          for (let k = 0; k < out.poses.length; k++) {
-            const op = out.poses[k];
-            for (let r = 0; r < 4; r++) {
-              const ang = (r / 4) * Math.PI * 2 + hashUnit(k * 17 + r * 5) * 0.9;
-              const dist = 18 + u * 110;
-              ctx.strokeStyle = hexToRgba('#78e2ff', alpha * 0.65);
-              ctx.lineWidth = 1.2;
-              ctx.beginPath();
-              ctx.moveTo(op.x + Math.cos(ang) * (dist * 0.45), op.y + Math.sin(ang) * (dist * 0.45));
-              ctx.lineTo(op.x + Math.cos(ang) * dist, op.y + Math.sin(ang) * dist);
-              ctx.stroke();
-            }
-          }
-          ctx.restore();
-        }
+        drawOutgoingLine(ctx, morpher, timeSec, (ch) => atlas.get(ch, lyric.fontCss, bucket, '700'), {
+          dx: 0,
+          dy: -16,
+          tintHex: '#a9c4ff',
+          scratch,
+        });
       }
 
       // L4 + L5: Active Line — High-Voltage Fractal Arcs + RGB Overload + Contour-Crawling Sparks
@@ -219,8 +190,8 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
         for (let i = 0; i < layout.boxes.length; i++) {
           const curBox = layout.boxes[i];
           const age = evalCharIgniteAgeSec(curBox.state, lyric.effectiveMs);
-          if (age < 0 || age > 0.28 || !curBox.char.trim()) continue;
-          const strikeAlpha = clamp01(1 - age / 0.28) * Math.max(0.95, p.tuning.glow);
+          if (age < 0 || age > 0.6 || !curBox.char.trim()) continue;
+          const strikeAlpha = Math.pow(clamp01(1 - age / 0.6), 1.5) * 0.6 * p.tuning.glow;
           const prevBox = i > 0 ? layout.boxes[i - 1] : null;
           const fromX = prevBox ? prevBox.x : curBox.x;
           const fromY = prevBox ? prevBox.y : rect.top;
@@ -237,26 +208,9 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
             '#a26bff',
             22 * p.tuning.intensity
           );
-          if (chorusBoost > 0.2) {
-            // Chorus Phase-2: Twin intertwined dragon-lightning bolt + 96px EMP shockwave ring!
-            drawFractalLightningArc(
-              ctx,
-              fromX,
-              fromY,
-              curBox.x,
-              curBox.y,
-              activeIdx * 97 + i * 41 + 7,
-              timeSec + 0.03,
-              strikeAlpha * 0.92,
-              '#4ce8ff',
-              28 * p.tuning.intensity
-            );
-            drawShockwaveRing(ctx, curBox.x, curBox.y, 18 + (age / 0.28) * 96, strikeAlpha * 0.78, '#5ce2ff', 2.0);
-          }
         }
 
-        const q12 = Math.floor(timeSec * 12);
-        const q15 = Math.floor(timeSec * 15);
+        const crawl = Math.floor(timeSec * 5);
 
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -270,15 +224,12 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
           const burst = evalThreeBeatBurst(sinceIgnite, cs.onsetPulse01, 1.32, 6);
 
           // Flicker drop-in from ±90px during entry
-          const entryY = (i % 2 === 0 ? -90 : 90) * (1 - entry);
-          const entryFlicker = entry < 0.9 ? (hashUnit(q12 * 13 + i * 7) > 0.25 ? 1 : 0.35) : 1;
+          const entryY = (i % 2 === 0 ? -14 : 14) * (1 - entry);
 
-          // Stage ② Unsung: Cold indigo-cyan hollow glyph with 12fps ±1.5px ionized micro-jitter
+          // Stage ② Unsung: Cold indigo-cyan hollow glyph 
           if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
-            const jx = hashSigned(q12 * 19 + i * 11) * 1.5;
-            const jy = hashSigned(q12 * 23 + i * 17) * 1.5;
-            drawHdrGlyphImage(ctx, asset, 'outline', box.x + jx, box.y + entryY + jy, box.fontPx, {
-              alpha: 0.36 * entry * entryFlicker,
+            drawHdrGlyphImage(ctx, asset, 'outline', box.x, box.y + entryY, box.fontPx, {
+              alpha: 0.5 * entry,
               tintHex: '#7ec8ff',
               scratch,
             });
@@ -286,29 +237,8 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
           }
 
           // Stage ④ & ⑤: Active Overload / Sung Plasma
-          const shockDecay = sinceIgnite >= 0 && sinceIgnite < 0.22 ? Math.exp(-sinceIgnite * 12) : 0;
-          const vibX = hashSigned(q15 * 31 + i * 7) * 5 * shockDecay * p.tuning.intensity;
-          const vibY = hashSigned(q15 * 37 + i * 13) * 5 * shockDecay * p.tuning.intensity;
-          const gx = box.x + vibX;
-          const gy = box.y + entryY + burst.liftY + vibY;
-
-          // ±14px -> 0px Cyan & Electric Violet 3-channel overload chromatic split!
-          const chromaPx = 14 * shockDecay * Math.max(0.45, p.tuning.blur) * p.tuning.intensity;
-          if (chromaPx > 0.6) {
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            drawHdrGlyphImage(ctx, asset, 'outline', gx - chromaPx, gy, box.fontPx * burst.scale, {
-              alpha: 0.78 * shockDecay,
-              tintHex: '#3ce8ff',
-              scratch,
-            });
-            drawHdrGlyphImage(ctx, asset, 'outline', gx + chromaPx, gy, box.fontPx * burst.scale, {
-              alpha: 0.78 * shockDecay,
-              tintHex: '#b46eff',
-              scratch,
-            });
-            ctx.restore();
-          }
+          const gx = box.x;
+          const gy = box.y + entryY + burst.liftY;
 
           // Crisp incandescent white-blue plasma glyph core (sharp strokes, zero muddy whitewash!)
           drawHdrGlyphImage(ctx, asset, 'fill', gx, gy, box.fontPx * burst.scale, {
@@ -319,28 +249,28 @@ export const ArcLightningGlyphMode: React.FC<StageModeRendererProps> = (props) =
           });
 
           // EXCLUSIVE: Real contour-crawling micro-arcs hugging actual glyph stroke perimeter at 15fps!
-          if ((cs.isActive || (cs.isSung && audio.beatImpulse > 0.65)) && asset.pointCount >= 18) {
+          if (cs.isActive && asset.pointCount >= 18) {
             const drawSize = box.fontPx * 1.56 * burst.scale;
-            const arcChains = cs.isActive ? 3 : 1;
+            const arcChains = 1;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
             ctx.lineCap = 'round';
             for (let ch = 0; ch < arcChains; ch++) {
-              const startPt = Math.floor(hashUnit(q15 * 17 + i * 23 + ch * 41) * (asset.pointCount - 6));
+              const startPt = Math.floor(hashUnit(crawl * 17 + i * 23 + ch * 41) * (asset.pointCount - 6));
               const chainPts: Array<{ x: number; y: number }> = [];
               for (let k = 0; k < 6; k++) {
                 const idx = (startPt + k) % asset.pointCount;
-                const px = gx + asset.contourPoints[idx * 3] * drawSize + hashSigned(q15 + k * 7 + ch) * 3.5;
-                const py = gy + asset.contourPoints[idx * 3 + 1] * drawSize + hashSigned(q15 + k * 11 + ch) * 3.5;
+                const px = gx + asset.contourPoints[idx * 3] * drawSize + hashSigned(crawl + k * 7 + ch) * 3.5;
+                const py = gy + asset.contourPoints[idx * 3 + 1] * drawSize + hashSigned(crawl + k * 11 + ch) * 3.5;
                 chainPts.push({ x: px, y: py });
               }
               ctx.beginPath();
               ctx.moveTo(chainPts[0].x, chainPts[0].y);
               for (let k = 1; k < chainPts.length; k++) ctx.lineTo(chainPts[k].x, chainPts[k].y);
-              ctx.strokeStyle = hexToRgba('#4ce4ff', (cs.isActive ? 0.65 : 0.35) * p.tuning.glow);
+              ctx.strokeStyle = hexToRgba('#4ce4ff', 0.3 * p.tuning.glow);
               ctx.lineWidth = 2.8;
               ctx.stroke();
-              ctx.strokeStyle = `rgba(255, 255, 255, ${(cs.isActive ? 0.94 : 0.55).toFixed(3)})`;
+              ctx.strokeStyle = `rgba(255, 255, 255, ${(0.5).toFixed(3)})`;
               ctx.lineWidth = 1.05;
               ctx.stroke();
             }

@@ -95,7 +95,7 @@ export function sanitizeSyncPayload(input: unknown): Record<string, unknown> {
     if (typeof node === 'string') {
       let s = node;
       for (const pat of FORBIDDEN_VALUE_PATTERNS) {
-        s = s.replace(pat, '[REDACTED]');
+        s = s.replace(new RegExp(pat.source, 'gi'), '[REDACTED]');
       }
       return s;
     }

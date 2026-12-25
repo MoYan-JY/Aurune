@@ -11,7 +11,6 @@ import { clamp01, computePerTokenChromaPx, easeOutExpo } from './cinemaModeKerne
 import {
   buildCinemaPalette,
   drawCinemaWhisperPreview,
-  drawLiquidSilkBackdrop,
   drawSoftLuminousText,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
@@ -19,21 +18,7 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
-
-function drawFourPetalFlower(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, rot: number, alpha: number): void {
-  ctx.save();
-  ctx.translate(cx, cy);
-  ctx.rotate(rot);
-  ctx.strokeStyle = `rgba(242, 245, 252, ${alpha.toFixed(3)})`;
-  ctx.lineWidth = 1;
-  for (let i = 0; i < 4; i++) {
-    ctx.rotate(Math.PI * 0.5);
-    ctx.beginPath();
-    ctx.arc(r * 0.52, 0, r * 0.48, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
-}
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Cinema Stage Mode 01: `sonnet_blueprint` (商籁蓝图)
@@ -54,6 +39,7 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('blueprint');
     const camera = new SpringCameraRig('smooth');
     const lastNowRef = { current: 0 };
     const simElapsedRef = { current: 0 };
@@ -88,10 +74,18 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // 1. Bespoke Liquid Silk Backdrop
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyricState.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity,
-        ridgeHighlight: 0.58,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       // 2. Semantic Tokenization + Deterministic Interlocking BBox Layout
@@ -128,7 +122,7 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
             : states.reduce((acc, s, idx) => (s.isSung ? idx : acc), 0)
         );
         const focusBox = cachedLayout.boxes[Math.min(cachedLayout.boxes.length - 1, activeTokenIdx)];
-        const fit = fitCameraToBBox(cachedLayout.unionBBox, w, h, 0.22);
+        const fit = fitCameraToBBox(cachedLayout.unionBBox, w, h, w < h ? 0.84 : 0.56);
 
         const rng = createSeededRng(cachedLayout.seed);
         const subtleRoll = ((rng() - 0.5) * 0.095) * (p.chorusActive ? 1.25 : 0.75);
@@ -146,22 +140,6 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
         );
         const cam = camera.step(dtSec);
 
-        // Layer A: Parallax 3x Giant Hollow Stroke Echo Word
-        if (cachedLayout.echoAnchor) {
-          const echo = cachedLayout.echoAnchor;
-          ctx.save();
-          ctx.translate(w * 0.5 - cam.pos[0] * cam.zoom * 0.62, h * 0.5 - cam.pos[1] * cam.zoom * 0.62);
-          ctx.scale(cam.zoom * 0.92, cam.zoom * 0.92);
-          ctx.rotate(echo.rotationRad + cam.rollRad * 0.5);
-          ctx.font = `800 ${Math.round(echo.fontSizePx * echo.scale)}px ${lyricState.fontCss}`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.strokeStyle = `rgba(246, 248, 255, ${(0.11 + audio.chorusEnergy * 0.06).toFixed(3)})`;
-          ctx.lineWidth = 1.6;
-          ctx.strokeText(echo.text, echo.x, echo.y);
-          ctx.restore();
-        }
-
         // Layer B: World-space Camera Stage (Architectural Geometry + Interlocking Lyrics + HUD)
         ctx.save();
         ctx.translate(w * 0.5, h * 0.5);
@@ -169,105 +147,19 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
         ctx.scale(cam.zoom, cam.zoom);
         ctx.translate(-cam.pos[0], -cam.pos[1]);
 
-        const ub = cachedLayout.unionBBox;
-        const geoR = Math.max(ub.width, ub.height) * 0.52;
-
-        // Large concentric blueprint circles + translucent frosted triangle + rotating diamond
-        ctx.strokeStyle = 'rgba(242, 246, 255, 0.16)';
-        ctx.lineWidth = 1 / Math.max(0.5, cam.zoom);
-        ctx.beginPath();
-        ctx.arc(ub.centerX, ub.centerY, geoR * (0.94 + audio.bass * 0.05), 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(ub.centerX, ub.centerY, geoR * 0.72, timeSec * 0.18, timeSec * 0.18 + Math.PI * 1.45);
-        ctx.stroke();
-
-        // Frosted accent geometric triangle behind hero zone
-        ctx.save();
-        ctx.translate(ub.centerX + ub.width * 0.22, ub.centerY - ub.height * 0.08);
-        ctx.rotate(Math.sin(timeSec * 0.25) * 0.08);
-        ctx.fillStyle = `rgba(236, 240, 248, ${(0.12 + audio.beatImpulse * 0.05).toFixed(3)})`;
-        ctx.beginPath();
-        const triS = geoR * 0.44;
-        ctx.moveTo(0, -triS);
-        ctx.lineTo(triS * 0.92, triS * 0.74);
-        ctx.lineTo(-triS * 0.92, triS * 0.74);
-        ctx.closePath();
-        ctx.fill();
-        ctx.restore();
-
-        // Long horizon hairline + spinning 4-petal flowers
-        ctx.strokeStyle = 'rgba(244, 246, 252, 0.14)';
-        ctx.beginPath();
-        ctx.moveTo(ub.minX - 520, ub.maxY + 42);
-        ctx.lineTo(ub.maxX + 520, ub.maxY + 42);
-        ctx.stroke();
-
-        drawFourPetalFlower(ctx, ub.maxX + 46, ub.minY - 24, 16, timeSec * 0.7, 0.42);
-        drawFourPetalFlower(ctx, ub.minX - 42, ub.maxY + 18, 12, -timeSec * 0.55, 0.34);
-
-        // HUD anchors from layoutPacker (corner brackets, leader dots, step bars)
-        for (const hAnchor of cachedLayout.hudAnchors) {
-          ctx.strokeStyle = 'rgba(242, 246, 255, 0.36)';
-          ctx.fillStyle = 'rgba(242, 246, 255, 0.55)';
-          ctx.lineWidth = 1.1 / Math.max(0.5, cam.zoom);
-          const arm = 12;
-          if (hAnchor.kind === 'bracket_tl') {
-            ctx.beginPath();
-            ctx.moveTo(hAnchor.x, hAnchor.y + arm);
-            ctx.lineTo(hAnchor.x, hAnchor.y);
-            ctx.lineTo(hAnchor.x + arm, hAnchor.y);
-            ctx.stroke();
-          } else if (hAnchor.kind === 'bracket_tr') {
-            ctx.beginPath();
-            ctx.moveTo(hAnchor.x - arm, hAnchor.y);
-            ctx.lineTo(hAnchor.x, hAnchor.y);
-            ctx.lineTo(hAnchor.x, hAnchor.y + arm);
-            ctx.stroke();
-          } else if (hAnchor.kind === 'bracket_bl') {
-            ctx.beginPath();
-            ctx.moveTo(hAnchor.x, hAnchor.y - arm);
-            ctx.lineTo(hAnchor.x, hAnchor.y);
-            ctx.lineTo(hAnchor.x + arm, hAnchor.y);
-            ctx.stroke();
-          } else if (hAnchor.kind === 'bracket_br') {
-            ctx.beginPath();
-            ctx.moveTo(hAnchor.x - arm, hAnchor.y);
-            ctx.lineTo(hAnchor.x, hAnchor.y);
-            ctx.lineTo(hAnchor.x, hAnchor.y - arm);
-            ctx.stroke();
-          } else if (hAnchor.kind === 'leader_dot' && hAnchor.x2 !== undefined && hAnchor.y2 !== undefined) {
-            ctx.beginPath();
-            ctx.moveTo(hAnchor.x, hAnchor.y);
-            ctx.lineTo(hAnchor.x2, hAnchor.y2);
-            ctx.stroke();
-            ctx.beginPath();
-            ctx.arc(hAnchor.x2, hAnchor.y2, 3.2, 0, Math.PI * 2);
-            ctx.fill();
-          } else if (hAnchor.kind === 'step_bar') {
-            for (let s = 0; s < 4; s++) {
-              const sz = 2.5 + s * 1.4;
-              ctx.fillRect(hAnchor.x + s * 11, hAnchor.y + s * 6, sz, sz);
-            }
-          }
-        }
-
         // Draw every semantic token with anticipation dim -> Expo-out punch + Per-Token transient RGB CA
         for (let i = 0; i < cachedLayout.boxes.length; i++) {
           const box = cachedLayout.boxes[i];
           const st = states[i];
           if (!st) continue;
 
-          const isVisible = st.isSung || st.isActive || st.anticipationProgress > 0.01;
-          if (!isVisible) continue;
-
-          const isLit = st.isSung || st.isActive;
-          const enterP = isLit ? easeOutExpo(clamp01(st.sinceActivationMs / 220)) : 0;
+                    const isLit = st.isSung || st.isActive;
+          const enterP = isLit ? easeOutExpo(clamp01(st.sinceActivationMs / 520)) : 0;
           const scale = isLit ? 1 + (1 - enterP) * (box.token.tier === 'hero' ? 0.14 : 0.08) : 0.96;
           const slideY = isLit ? (1 - enterP) * 18 : 6;
-          const alpha = isLit ? 0.96 : 0.24 + 0.12 * st.anticipationProgress;
+          const alpha = isLit ? 0.96 : 0.36 + 0.12 * st.anticipationProgress;
           const chromaPx = isLit
-            ? computePerTokenChromaPx(st.sinceActivationMs, box.token.tier === 'hero', audio.beatImpulse) *
+            ? 0.3 * computePerTokenChromaPx(st.sinceActivationMs, box.token.tier === 'hero', audio.beatImpulse) *
               p.tuning.intensity *
               (p.motion > 0.25 ? 1 : 0.15)
             : 0;
@@ -279,16 +171,6 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
           ctx.translate(box.centerX, box.centerY + slideY);
           ctx.scale(scale, scale);
 
-          // Dotted hairline frame around secondary/bridge tokens when lit
-          if (isLit && box.token.tier !== 'hero') {
-            ctx.save();
-            ctx.setLineDash([3, 4]);
-            ctx.strokeStyle = 'rgba(244, 246, 252, 0.26)';
-            ctx.lineWidth = 1 / Math.max(0.5, cam.zoom);
-            ctx.strokeRect(-box.width * 0.54, -box.height * 0.54, box.width * 1.08, box.height * 1.08);
-            ctx.restore();
-          }
-
           ctx.font = `${box.token.tier === 'hero' ? 900 : 700} ${Math.round(box.fontSizePx)}px ${lyricState.fontCss}`;
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -298,6 +180,7 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
             const step = box.fontSizePx * 1.04;
             const startY = -((chars.length - 1) * step) * 0.5;
             for (let c = 0; c < chars.length; c++) {
+              atmosphere.mark(ctx, box.token.charStartIdx + c, 0, startY + c * step, box.fontSizePx);
               drawSoftLuminousText(ctx, chars[c], 0, startY + c * step, {
                 color: isLit ? pal.inkPrimary : pal.inkSecondary,
                 glowColor: hexToRgba(pal.accentHex, 0.9),
@@ -309,6 +192,10 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
               });
             }
           } else {
+            const count = Math.max(1, box.token.chars.length);
+            for (let c = 0; c < count; c++) {
+              atmosphere.mark(ctx, box.token.charStartIdx + c, ((c + 0.5) / count - 0.5) * box.width, 0, box.fontSizePx);
+            }
             drawSoftLuminousText(ctx, box.token.text, 0, 0, {
               color: isLit ? pal.inkPrimary : pal.inkSecondary,
               glowColor: hexToRgba(pal.accentHex, 0.9),
@@ -350,8 +237,13 @@ export const SonnetBlueprintMode: React.FC<StageModeRendererProps> = (props) => 
       }
     };
 
+    const onExportFrame = () => render(0);
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
   }, [props.active, props.surface, props.clock]);
 
   return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;

@@ -41,7 +41,7 @@ export interface AutoStageDirectorInput {
   recentStageKeys?: readonly string[] | null;
   /** Monotonic rotation nonce incremented on each track switch / re-trigger for broad exploration. */
   rotationNonce?: number | null;
-  /** Whether dual-layer mix stages (`layered_mix`) may be chosen alongside all 61 built-in presets (default: true). */
+  /** Whether dual-layer mix stages (`layered_mix`) may be chosen alongside all 79 built-in presets (default: true). */
   includeLayeredMix?: boolean;
   gpuClass?: GpuHardwareClass | null;
 }
@@ -104,11 +104,13 @@ function layeredCand(
 }
 
 /**
- * Full-coverage archetype pools covering 100% of all 61 built-in preset stages,
+ * Full-coverage archetype pools covering 100% of all 79 built-in preset stages,
  * 100% of all 30 dual-layer lyric choreography stages, and all 8 background layers.
  */
 const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]> = {
   rain_snow_melancholic: [
+    presetCand('bokeh_focus', '#ffb066', '焦外夜语'),
+    presetCand('slow_journal', '#8fb0cc', '慢页诗刊'),
     presetCand('mist_window_ink', '#7cb8e8', '霜蓝雨夜'),
     presetCand('frost_aurora_pane', '#7ee2f2', '极光冰蓝'),
     presetCand('rain_pane', '#6fa8dc', '细雨青灰'),
@@ -121,6 +123,10 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     presetCand('crystal_shard_morph', '#9be4ff', '霜晶碎雪'),
     presetCand('stardust_forge_glyph', '#96c8ff', '寒星浮尘'),
     presetCand('minimal_still', '#9cb4cc', '静谧留白'),
+    presetCand('sdf_isoline_morph', '#8cc4ee', '字场微澜'),
+    presetCand('ridge_line_glyph', '#a6bedc', '百变活字'),
+    presetCand('watercolor_reserve', '#8ab4dc', '水彩留白'),
+    presetCand('depth_walk', '#ffb35c', '字阵穿行'),
     layeredCand('lyric_raindrop_ink_pond', 'bg_ink_smoke', 'mist_window_ink', '#7cb8e8', '雨漪砚池'),
     layeredCand('lyric_frost_etch', 'bg_midnight_train', 'frost_aurora_pane', '#82dff5', '冰霜刻痕'),
     layeredCand('lyric_midnight_commuter', 'bg_midnight_train', 'rain_pane', '#7aa4d6', '夜行电车'),
@@ -128,10 +134,14 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     layeredCand('lyric_poetic_drift', 'bg_ink_smoke', 'liquid_silk_wave', '#88d4e8', '冰青晕环'),
   ],
   guofeng_poetic: [
+    presetCand('slow_journal', '#c8925a', '慢页诗刊'),
     presetCand('hyper_brush_poster', '#f2b84b', '泼彩狂飙'),
     presetCand('ink_splash_calligraphy', '#e6c37a', '狂草鎏金'),
     presetCand('stroke_trace_ignition', '#f2c86b', '笔锋流火'),
     presetCand('ink_lotus_pond', '#d8b370', '鎏金烟墨'),
+    presetCand('cross_stitch_glyph', '#e2a45c', '千针绣字'),
+    presetCand('glyph_mosaic_swarm', '#dcb56c', '万字成字'),
+    presetCand('blossom_branch', '#e89ab0', '枝头生字'),
     presetCand('ukiyoe_gold_screen', '#e6c37a', '描金屏风'),
     presetCand('poetic_oblique_duet', '#dfc48c', '宣纸暖金'),
     presetCand('tide_editorial', '#d4b483', '诗稿米金'),
@@ -147,7 +157,8 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     layeredCand('lyric_darkroom_silver', 'bg_monet_canvas', 'tyndall_carving', '#d9bc88', '暗房银盐'),
   ],
   retro_vinyl_cinema: [
-    presetCand('origami_kinetic_monolith', '#e6c37a', '暗金翻碑'),
+    presetCand('retro_trails', '#f2b23a', '复古彩轨'),
+    presetCand('slice_type', '#e8a41a', '切片合字'),
     presetCand('zine_smash_collage', '#f0b85c', '流金潮壁'),
     presetCand('molten_stroke_burn', '#ff8a42', '炽焰赤金'),
     presetCand('vinyl_chronicle', '#e2b46d', '暖琥珀金'),
@@ -161,6 +172,8 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     presetCand('duet_dialogue', '#dfa870', '对白剧场'),
     presetCand('echo_scroll', '#d6ae76', '复古卷轴'),
     presetCand('minimal_still', '#e6c37a', '黑金静帧'),
+    presetCand('glyph_jumpcut_poster', '#f08a4b', '一字一镜'),
+    presetCand('cross_stitch_glyph', '#d98a5c', '千针绣字'),
     layeredCand('lyric_retro_vhs_arcade', 'bg_starfield_void', 'kowloon_diorama', '#ff7b89', '霓虹音像店'),
     layeredCand('lyric_split_flap', 'bg_monet_canvas', 'cinema_film_strip', '#e6b868', '机械翻牌'),
     layeredCand('lyric_letterpress_matrix', 'bg_prism_planes', 'risograph_zine', '#e0b478', '活字印局'),
@@ -169,6 +182,8 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     layeredCand('lyric_zine_collage', 'bg_halftone_paper', 'zine_smash_collage', '#f0a65c', '剪报拼贴'),
   ],
   high_energy_cyber: [
+    presetCand('comic_panels', '#ffb020', '热血漫格'),
+    presetCand('slice_type', '#ff4c3c', '切片合字'),
     presetCand('monolith_atlas_overdrive', '#60e6ff', '巨构狂想'),
     presetCand('kinetic_billboard_rush', '#ff5ea8', '暴走巨屏'),
     presetCand('gravity_drop_typography', '#ffd166', '重锤诗塔'),
@@ -178,27 +193,33 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     presetCand('arc_lightning_glyph', '#6cd8ff', '高压电弧'),
     presetCand('phantom_trail_kinetic', '#ffd166', '幻影疾锋'),
     presetCand('laser_scanline_weave', '#5ce4ff', '激光织影'),
-    presetCand('neon_synth_horizon', '#f472b6', '霓虹洋红'),
     presetCand('cyber_terminal_matrix', '#52f2a8', '赛博翠绿'),
     presetCand('chroma_construct', '#60d5ff', '电光棱青'),
     presetCand('hanabi_pop_pv', '#ff7a90', '花火绯红'),
     presetCand('poster_atlas_wall', '#f2b84b', '巨幕炽金'),
-    presetCand('oscilloscope_bloom_lab', '#5ce6a0', '示波翠光'),
     presetCand('cyber_cube', '#4ce8ff', '赛博魔方'),
     presetCand('pointcloud_tunnel', '#64d8ff', '点阵穹廊'),
     presetCand('blackhole_accretion', '#ff9648', '黑洞吸积'),
     presetCand('sound_contour', '#58f0b8', '声浪等高线'),
     presetCand('dna_helix', '#74d8ff', '基因螺旋'),
     presetCand('quantum_sphere', '#80c8ff', '量子脉冲球'),
-    layeredCand('lyric_ferrofluid_pulse', 'bg_starfield_void', 'oscilloscope_bloom_lab', '#5ce6ff', '脉冲音柱'),
+    presetCand('needle_field_glyph', '#6fe0ff', '万针指字'),
+    presetCand('elastic_fullbleed_type', '#ff7d5c', '弹性满版'),
+    presetCand('glyph_jumpcut_poster', '#ff5c6c', '一字一镜'),
+    layeredCand('lyric_ferrofluid_pulse', 'bg_starfield_void', 'sound_contour', '#5ce6ff', '脉冲音柱'),
     layeredCand('lyric_kinetic_hud', 'bg_starfield_void', 'cyber_terminal_matrix', '#52f0c0', '脉冲准星HUD'),
-    layeredCand('lyric_oscilloscope_vector', 'bg_starfield_void', 'oscilloscope_bloom_lab', '#56f2a8', '声纹织锦'),
+    layeredCand('lyric_oscilloscope_vector', 'bg_starfield_void', 'sound_contour', '#56f2a8', '声纹织锦'),
     layeredCand('lyric_moire_kinetic', 'bg_halftone_paper', 'laser_scanline_weave', '#68d8ff', '光栅视错'),
     layeredCand('lyric_prism_fracture', 'bg_porcelain_fold', 'chroma_construct', '#ff64b4', '碎镜折光'),
     layeredCand('lyric_physics_sandbox', 'bg_monet_canvas', 'gravity_drop_typography', '#ffbe58', '引力沙盒'),
   ],
   upbeat_pop_kinetic: [
-    presetCand('kaleidoscope_prism_pv', '#f472b6', '星芒万花'),
+    presetCand('ridge_line_glyph', '#ffb454', '百变活字'),
+    presetCand('sticker_pop', '#ff6fa0', '贴纸乐园'),
+    presetCand('coaster_type', '#ffb65c', '过山飞字'),
+    presetCand('block_tower', '#f2a63c', '积木顶字'),
+    presetCand('comic_panels', '#ffc02e', '热血漫格'),
+    presetCand('retro_trails', '#ff9a3c', '复古彩轨'),
     presetCand('zine_smash_collage', '#ffd670', '流金潮壁'),
     presetCand('split_shutter_cinema', '#60d5ff', '裂幕快门'),
     presetCand('phantom_trail_kinetic', '#48d1ff', '电青残影'),
@@ -216,6 +237,12 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     presetCand('dna_helix', '#88c8ff', '双链律动'),
     presetCand('hyper_brush_poster', '#ffb84d', '潮流泼彩'),
     presetCand('gravity_drop_typography', '#ffd166', '节拍重锤'),
+    presetCand('inflated_pearl_glyph', '#ff8fb8', '鼓胀珠光'),
+    presetCand('elastic_fullbleed_type', '#ffc24d', '弹性满版'),
+    presetCand('metro_route', '#f2b83c', '一字一站'),
+    presetCand('tape_rush', '#ff5a1f', '斜带飞字'),
+    presetCand('pool_ripple', '#4cc8d4', '池影漾字'),
+    presetCand('glyph_jumpcut_poster', '#ffb03b', '一字一镜'),
     layeredCand('lyric_tracking_type', 'bg_midnight_train', 'kinetic_editorial', '#a2ddea', '逐字追镜'),
     layeredCand('lyric_prism_editorial', 'bg_prism_planes', 'kinetic_editorial', '#f2b868', '错落刊印宋'),
     layeredCand('lyric_diorama_ribbon', 'bg_porcelain_fold', 'oblique_ring_scanner', '#ff78b8', '纵深霓虹廊'),
@@ -225,6 +252,8 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     layeredCand('lyric_stem_terrarium', 'bg_ink_smoke', 'cover_particles', '#76e8b8', '四轨声场生态'),
   ],
   serene_cosmic: [
+    presetCand('bokeh_focus', '#ffc27a', '焦外夜语'),
+    presetCand('coaster_type', '#ffc88a', '过山飞字'),
     presetCand('orbital_cartography_pv', '#7ceeff', '星图测绘'),
     presetCand('stardust_forge_glyph', '#a8d8ff', '星尘银河'),
     presetCand('mirror_echo_cascade', '#82e4ff', '千镜深渊'),
@@ -242,6 +271,11 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     presetCand('lyric_dissolve', '#a6c8ff', '星屑消散'),
     presetCand('pointcloud_tunnel', '#84c8ff', '星河穹廊'),
     presetCand('cover_particles', '#d8c08a', '浮星封面'),
+    presetCand('needle_field_glyph', '#a8d4ff', '万针指字'),
+    presetCand('sdf_isoline_morph', '#9ad8e8', '字场相变'),
+    presetCand('glyph_mosaic_swarm', '#b4c4ff', '万字成字'),
+    presetCand('ridge_line_glyph', '#c4ccff', '百变活字'),
+    presetCand('watercolor_reserve', '#a4b0e8', '水彩留白'),
     layeredCand('lyric_celestial_armillary', 'bg_starfield_void', 'orbital_cartography_pv', '#92d8ff', '浑天星仪'),
     layeredCand('lyric_clockwork_astrolabe', 'bg_halftone_paper', 'astrolabe_clock', '#d8c088', '齿轮星轨盘'),
     layeredCand('lyric_mobius_ribbon', 'bg_porcelain_fold', 'aurora_ribbon', '#84e4d8', '莫比乌斯星轨'),
@@ -250,6 +284,7 @@ const ARCHETYPE_POOLS: Record<AutoStageArchetype, readonly AutoStageCandidate[]>
     layeredCand('lyric_blueprint_cad', 'bg_starfield_void', 'sonnet_blueprint', '#88d4ff', '天文蓝图'),
   ],
   zero_gpu_minimal: [
+    presetCand('slow_journal', '#c0935c', '慢页诗刊'),
     presetCand('minimal_still', '#e6c37a', '极简黑金'),
     presetCand('tide_editorial', '#d4b483', '诗稿米金'),
     presetCand('vinyl_chronicle', '#e2b46d', '暖琥珀金'),
@@ -338,7 +373,7 @@ function stableSeedHash(text: string): number {
 
 /**
  * Music-Aware Full-Catalog Auto-Stage Director v2:
- * - Covers 100% of all 61 built-in presets + 100% of all 30 dual-layer stages (91 distinct stages)
+ * - Covers 100% of all 79 built-in presets + 100% of all 30 dual-layer stages (112 distinct stages)
  * - Uses sliding-window history (`recentStageKeys`) + cross-archetype discovery blending so
  *   playlists NEVER get stuck cycling inside 3–4 repetitive modes
  * - Preserves deterministic behavior when `rotationNonce` is omitted, and smooth full-library
@@ -457,7 +492,7 @@ export function selectAutoStageForTrack(input: AutoStageDirectorInput): AutoStag
       }
     }
 
-    // 2. Full global catalog (all 61 presets + all 30 layered stages) unseen stages
+    // 2. Full global catalog (all 82 presets + all 30 layered stages) unseen stages
     const globalCatalog = listAllAutoStageCandidates(allowLayered);
     const globalUnseen = globalCatalog.filter((c) => !recentSet.has(c.key) && !isImmediateRepeat(c));
 

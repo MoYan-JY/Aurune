@@ -264,7 +264,7 @@ export const ScenePanel: React.FC = () => {
               </button>
             </div>
 
-            <div className="mh-scene-scroll-wrap">
+            <div className="mh-scene-scroll-wrap mh-scroll-fade">
               <div key={tab} className="mh-scene-scroll mh-tab-fade-in">
                 {tab === 'theme' && (
                   <ThemeSettingsTab

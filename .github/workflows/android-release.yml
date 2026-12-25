@@ -1,8 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 # Copyright (C) 2026 MoYan
-# Independent Android Cloud APK Build & Release Pipeline (AGENTS.md Section 1)
+# Independent Android Cloud Build Check (AGENTS.md Section 1 & 2)
+#
+# The Ed25519 update key and the Android signing certificates stay offline and are NEVER stored in GitHub
+# Secrets, so this pipeline signs and publishes nothing. It proves that a tag compiles and keeps a
+# debug-signed APK for testing. Official APKs, `manifest-android.json` and its `.sig` come from
+# `pnpm pack:android` on the maintainer's machine.
 
-name: Android Release (arm64-v8a)
+name: Android Build Check (arm64-v8a)
 
 on:
   push:
@@ -20,18 +25,13 @@ on:
           - store
           - both
       version_name:
-        description: 'Override versionName (e.g. 1.0.0-beta.0)'
+        description: 'Override versionName (e.g. 2.4.7-beta.0; blank = build.gradle default)'
         required: false
-        default: '1.0.0-beta.0'
-        type: string
-      version_code:
-        description: 'Override versionCode integer (e.g. 10000)'
-        required: false
-        default: '10000'
+        default: ''
         type: string
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android-apk:
@@ -81,101 +81,50 @@ jobs:
           npm install --no-audit --no-fund
           npx cap sync android
 
-      - name: Decode Optional Android Release Keystore (Secrets Only)
-        id: keystore
-        env:
-          KEYSTORE_B64: ${{ secrets.AURUNE_ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/aurune-release.jks"
-            echo "keystore_path=$RUNNER_TEMP/aurune-release.jks" >> "$GITHUB_OUTPUT"
-          else
-            echo "keystore_path=" >> "$GITHUB_OUTPUT"
-          fi
-
       - name: Resolve Version Metadata
         id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version_name }}
+          INPUT_FLAVOR: ${{ inputs.flavor }}
         run: |
-          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            VER="${GITHUB_REF_NAME#android-v}"
-          else
-            VER="${{ inputs.version_name }}"
+          set -euo pipefail
+          VER="$INPUT_VERSION"
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then VER="${GITHUB_REF_NAME#android-v}"; fi
+          if [ -z "$VER" ]; then
+            VER="$(sed -nE "s/^def auruneVersionNameProp.*'([^']+)'$/\1/p" apps/android/android/app/build.gradle)"
           fi
-          CODE="${{ inputs.version_code }}"
-          FLAVOR="${{ inputs.flavor }}"
-          if [ -z "$FLAVOR" ]; then FLAVOR="direct"; fi
-          if [ -z "$VER" ]; then VER="1.0.0-beta.0"; fi
-          if [ -z "$CODE" ]; then CODE="10000"; fi
+          if ! [[ "$VER" =~ ^([0-9]+)\.([0-9]{1,2})\.([0-9]{1,2})(-[0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::Unsupported Android version '$VER' (expected e.g. 2.4.7-beta.0)"
+            exit 1
+          fi
+          # Same rule as the official packages: 2.4.1 -> 20401. A lower code cannot be installed as an update.
+          CODE=$((10#${BASH_REMATCH[1]} * 10000 + 10#${BASH_REMATCH[2]} * 100 + 10#${BASH_REMATCH[3]}))
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          echo "flavor=$FLAVOR" >> "$GITHUB_OUTPUT"
+          echo "flavor=${INPUT_FLAVOR:-both}" >> "$GITHUB_OUTPUT"
 
-      - name: Compile Android APK (arm64-v8a)
+      - name: Compile Android (Debug APK + Release Code Shrinking)
         working-directory: apps/android/android
         env:
-          AURUNE_ANDROID_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
-          AURUNE_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.AURUNE_ANDROID_KEYSTORE_PASSWORD }}
-          AURUNE_ANDROID_KEY_ALIAS: ${{ secrets.AURUNE_ANDROID_KEY_ALIAS }}
-          AURUNE_ANDROID_KEY_PASSWORD: ${{ secrets.AURUNE_ANDROID_KEY_PASSWORD }}
+          FLAVOR: ${{ steps.meta.outputs.flavor }}
+          VER: ${{ steps.meta.outputs.version }}
+          CODE: ${{ steps.meta.outputs.code }}
         run: |
-          FLAVOR="${{ steps.meta.outputs.flavor }}"
-          VER="${{ steps.meta.outputs.version }}"
-          CODE="${{ steps.meta.outputs.code }}"
+          set -euo pipefail
           mkdir -p "$GITHUB_WORKSPACE/dist-android"
-
-          if [ "$FLAVOR" = "direct" ] || [ "$FLAVOR" = "both" ]; then
-            gradle assembleDirectRelease -PauruneVersionName="$VER" -PauruneVersionCode="$CODE" --no-daemon
-            APK_SRC=$(find app/build/outputs/apk/direct/release -name "*.apk" | head -n 1)
-            cp "$APK_SRC" "$GITHUB_WORKSPACE/dist-android/Aurune-Android-${VER}-direct-arm64-v8a.apk"
-          fi
-
-          if [ "$FLAVOR" = "store" ] || [ "$FLAVOR" = "both" ]; then
-            gradle assembleStoreRelease -PauruneVersionName="$VER" -PauruneVersionCode="$CODE" --no-daemon
-            APK_SRC=$(find app/build/outputs/apk/store/release -name "*.apk" | head -n 1)
-            cp "$APK_SRC" "$GITHUB_WORKSPACE/dist-android/Aurune-Android-${VER}-store-arm64-v8a.apk"
-          fi
-
+          for NAME in Direct Store; do
+            LOWER="$(echo "$NAME" | tr '[:upper:]' '[:lower:]')"
+            if [ "$FLAVOR" != "both" ] && [ "$FLAVOR" != "$LOWER" ]; then continue; fi
+            gradle "assemble${NAME}Debug" "minify${NAME}ReleaseWithR8" \
+              -PauruneVersionName="$VER" -PauruneVersionCode="$CODE" --no-daemon
+            cp "app/build/outputs/apk/${LOWER}/debug/"*.apk \
+              "$GITHUB_WORKSPACE/dist-android/Aurune-Android-${VER}-${LOWER}-arm64-v8a-DEBUG.apk"
+          done
           ls -lh "$GITHUB_WORKSPACE/dist-android"
 
-      - name: Sign manifest-android.json (When Ed25519 Secret Present)
-        env:
-          AURUNE_UPDATE_PRIVATE_KEY: ${{ secrets.AURUNE_UPDATE_PRIVATE_KEY }}
-        run: |
-          if [ -z "$AURUNE_UPDATE_PRIVATE_KEY" ]; then
-            echo "AURUNE_UPDATE_PRIVATE_KEY secret not set; skipping manifest-android.json signing in CI."
-            exit 0
-          fi
-          VER="${{ steps.meta.outputs.version }}"
-          CODE="${{ steps.meta.outputs.code }}"
-          DIRECT_APK="$GITHUB_WORKSPACE/dist-android/Aurune-Android-${VER}-direct-arm64-v8a.apk"
-          if [ -f "$DIRECT_APK" ]; then
-            TAG_NAME="android-v${VER}"
-            node scripts/build-android-manifest.mjs \
-              --apk "$DIRECT_APK" \
-              --version "$VER" \
-              --version-code "$CODE" \
-              --tag "$TAG_NAME" \
-              --release-notes-url "https://github.com/MoYan-JY/Aurune/releases/tag/${TAG_NAME}" \
-              --out-dir "$GITHUB_WORKSPACE/dist-android"
-          fi
-
-      - name: Upload Android Build Artifacts
+      - name: Upload Test APKs (Debug-Signed, Not For Distribution)
         uses: actions/upload-artifact@v4
         with:
-          name: aurune-android-${{ steps.meta.outputs.flavor }}-${{ steps.meta.outputs.version }}
+          name: aurune-android-debug-${{ steps.meta.outputs.flavor }}-${{ steps.meta.outputs.version }}
           path: dist-android/*
           if-no-files-found: error
-
-      - name: Publish GitHub Release on android-v* Tag
-        if: startsWith(github.ref, 'refs/tags/android-v')
-        uses: softprops/action-gh-release@v2
-        with:
-          draft: false
-          prerelease: true
-          files: dist-android/*
-          body: |
-            ## Aurune Android Edition (${{ steps.meta.outputs.version }})
-            - Target ABI: `arm64-v8a` (Android 8.0+ / API 26–35)
-            - License: `GPL-3.0-only` (Copyright © 2026 · 作者：MoYan)
-            - Zero FFmpeg / mpv binary bundling
-            - Independent Ed25519 signed update manifest (`manifest-android.json` + `manifest-android.sig`)

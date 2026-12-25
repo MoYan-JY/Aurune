@@ -111,6 +111,8 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'es2022',
     sourcemap: false,
+    // 场景小图按需取，不拼进脚本里
+    assetsInlineLimit: (file) => (file.endsWith('.webp') ? false : undefined),
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {

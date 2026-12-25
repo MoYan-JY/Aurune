@@ -28,7 +28,7 @@ import type {
   TrackThemePalette,
   WrappedPeriod,
 } from '@meloharbor/shared';
-import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS, withCurrentScene } from '@meloharbor/shared';
 
 interface TrackRow {
   track_id: string;
@@ -265,6 +265,48 @@ export function ensurePreUpgradeDbSnapshot(opts: {
   }
 }
 
+type TombstoneEntity = 'track' | 'playlist' | 'song_note';
+
+/** Only locally created playlists are synced; provider playlists use `pl_qishui_…`, `netease_pl_…` etc. */
+const CUSTOM_PLAYLIST_ID_RE = /^pl_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Current time, but always later than `previous` so a local change wins even if another device's clock runs ahead. */
+function timestampAfter(previous: string | null | undefined): string {
+  const prev = previous ? Date.parse(previous) : NaN;
+  return new Date(Number.isFinite(prev) ? Math.max(Date.now(), prev + 1) : Date.now()).toISOString();
+}
+
+/** True when `a` is strictly newer than `b`. */
+function isNewer(a: string | null | undefined, b: string): boolean {
+  return Boolean(a) && Date.parse(a!) > Date.parse(b);
+}
+
+/**
+ * Re-inserts tracks that exist in the synced order but not on this device into the local order,
+ * each one directly after the track it followed. Returns the synced order unchanged if the local
+ * playlist was not edited, so the record hash stays identical on every device.
+ */
+export function mergeSyncedTrackOrder(synced: readonly string[], local: readonly string[]): string[] {
+  const localSet = new Set(local);
+  const known = synced.filter((id) => localSet.has(id));
+  if (known.length === local.length && known.every((id, i) => id === local[i])) return [...synced];
+
+  const missingAfter = new Map<string | null, string[]>();
+  let anchor: string | null = null;
+  for (const id of synced) {
+    if (localSet.has(id)) {
+      anchor = id;
+    } else {
+      const group = missingAfter.get(anchor) ?? [];
+      group.push(id);
+      missingAfter.set(anchor, group);
+    }
+  }
+  const out = [...(missingAfter.get(null) ?? [])];
+  for (const id of local) out.push(id, ...(missingAfter.get(id) ?? []));
+  return out;
+}
+
 export class LibraryDatabase {
   public readonly db: DatabaseSync;
   public readonly dbPath: string;
@@ -498,6 +540,13 @@ export class LibraryDatabase {
       );
 
       CREATE INDEX IF NOT EXISTS idx_playlist_items_pos ON playlist_items(playlist_id, position);
+
+      -- Full track order last agreed with the sync server, including tracks this device does not have.
+      CREATE TABLE IF NOT EXISTS sync_playlist_shadow (
+        playlist_id TEXT PRIMARY KEY,
+        track_ids_json TEXT NOT NULL,
+        FOREIGN KEY (playlist_id) REFERENCES playlists(playlist_id) ON DELETE CASCADE
+      );
 
       CREATE TABLE IF NOT EXISTS queue_items (
         queue_item_id TEXT PRIMARY KEY,
@@ -823,7 +872,7 @@ export class LibraryDatabase {
     if (!stored) return structuredClone(DEFAULT_APP_SETTINGS);
     const audioStored = stored.audio ?? ({} as Partial<AppSettings['audio']>);
     return {
-      visual: { ...DEFAULT_APP_SETTINGS.visual, ...(stored.visual ?? {}) },
+      visual: withCurrentScene({ ...DEFAULT_APP_SETTINGS.visual, ...(stored.visual ?? {}) }),
       audio: {
         ...DEFAULT_APP_SETTINGS.audio,
         ...audioStored,
@@ -1044,7 +1093,7 @@ export class LibraryDatabase {
     return Array.from(keys);
   }
 
-  private recordTombstones(entityType: 'track' | 'playlist', keys: string[], deletedAt: string): void {
+  private recordTombstones(entityType: TombstoneEntity, keys: string[], deletedAt: string): void {
     if (keys.length === 0) return;
     const stmt = this.db.prepare(
       `INSERT INTO deleted_tombstones (entity_type, match_key, deleted_at)
@@ -1056,7 +1105,7 @@ export class LibraryDatabase {
     }
   }
 
-  private clearTombstones(entityType: 'track' | 'playlist', keys: string[]): void {
+  private clearTombstones(entityType: TombstoneEntity, keys: string[]): void {
     if (keys.length === 0) return;
     const stmt = this.db.prepare(
       'DELETE FROM deleted_tombstones WHERE entity_type = ? AND match_key = ?'
@@ -1066,7 +1115,7 @@ export class LibraryDatabase {
     }
   }
 
-  private findTombstoneDeletedAt(entityType: 'track' | 'playlist', keys: string[]): string | null {
+  private findTombstoneDeletedAt(entityType: TombstoneEntity, keys: string[]): string | null {
     if (keys.length === 0) return null;
     const stmt = this.db.prepare(
       'SELECT deleted_at FROM deleted_tombstones WHERE entity_type = ? AND match_key = ?'
@@ -1441,7 +1490,8 @@ export class LibraryDatabase {
     for (const row of rows) {
       const fp = String(row.file_path || '').trim();
       if (!fp) continue;
-      const base = path.basename(fp);
+      // Paths may come from another OS (e.g. a Windows library opened elsewhere), so split on both separators.
+      const base = fp.split(/[\\/]/).pop() ?? '';
       if (!retiredBaseNames.has(base)) continue;
       // Never delete any audio file that genuinely exists on the user's disk!
       if (fs.existsSync(fp)) continue;
@@ -1840,8 +1890,15 @@ export class LibraryDatabase {
     return this.getPlaylistById(playlistId)!;
   }
 
+  private nextPlaylistTimestamp(playlistId: string): string {
+    const row = this.db.prepare('SELECT updated_at FROM playlists WHERE playlist_id = ?').get(playlistId) as
+      | { updated_at: string }
+      | undefined;
+    return timestampAfter(row?.updated_at);
+  }
+
   public renamePlaylist(playlistId: string, name: string): Playlist | null {
-    const now = new Date().toISOString();
+    const now = this.nextPlaylistTimestamp(playlistId);
     const res = this.db
       .prepare('UPDATE playlists SET name = ?, updated_at = ? WHERE playlist_id = ?')
       .run(name.trim() || '未命名歌单', now, playlistId);
@@ -1852,7 +1909,7 @@ export class LibraryDatabase {
   public softDeletePlaylist(playlistId: string): Playlist | null {
     const pl = this.getPlaylistById(playlistId);
     if (!pl) return null;
-    const deletedAt = pl.deletedAt || new Date().toISOString();
+    const deletedAt = pl.deletedAt || timestampAfter(pl.updatedAt);
     let queueRemoved = 0;
     this.db.exec('BEGIN');
     try {
@@ -1911,7 +1968,9 @@ export class LibraryDatabase {
     if (!pl) return null;
     this.db.exec('BEGIN');
     try {
-      this.db.prepare('UPDATE playlists SET deleted_at = NULL WHERE playlist_id = ?').run(playlistId);
+      this.db
+        .prepare('UPDATE playlists SET deleted_at = NULL, updated_at = ? WHERE playlist_id = ?')
+        .run(timestampAfter(pl.deletedAt), playlistId);
       this.clearTombstones('playlist', this.buildPlaylistTombstoneKeys(pl));
 
       // Restore soft-deleted tracks belonging to this playlist so all its songs return cleanly to All Songs & the playlist
@@ -1948,7 +2007,7 @@ export class LibraryDatabase {
 
   public permanentlyDeletePlaylist(playlistId: string): void {
     const pl = this.getPlaylistById(playlistId);
-    const now = pl?.deletedAt || new Date().toISOString();
+    const now = pl?.deletedAt || timestampAfter(pl?.updatedAt);
     let queueRemoved = 0;
     this.db.exec('BEGIN');
     try {
@@ -2009,7 +2068,9 @@ export class LibraryDatabase {
         this.clearTombstones('track', this.buildTrackTombstoneKeys(tr));
       }
       for (const pl of deletedPlaylists) {
-        this.db.prepare('UPDATE playlists SET deleted_at = NULL WHERE playlist_id = ?').run(pl.playlistId);
+        this.db
+          .prepare('UPDATE playlists SET deleted_at = NULL, updated_at = ? WHERE playlist_id = ?')
+          .run(timestampAfter(pl.deletedAt), pl.playlistId);
         this.clearTombstones('playlist', this.buildPlaylistTombstoneKeys(pl));
       }
       this.db.exec('COMMIT');
@@ -2155,7 +2216,9 @@ export class LibraryDatabase {
         const res = stmt.run(playlistId, tid, pos, now);
         if (res.changes > 0) pos += 1;
       }
-      this.db.prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?').run(now, playlistId);
+      this.db
+        .prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?')
+        .run(this.nextPlaylistTimestamp(playlistId), playlistId);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -2213,13 +2276,19 @@ export class LibraryDatabase {
         }
         stmt.run(playlistId, tid, pos++, now);
       }
+      this.dropFromPlaylistShadow(
+        playlistId,
+        prevRows.map((r) => r.track_id).filter((id) => !nextIdSet.has(id))
+      );
       // Reclaim orphaned non-favorite online tracks that were removed from this playlist and belong to no remaining active playlist
       for (const prev of prevRows) {
         if (!nextIdSet.has(prev.track_id)) {
           this.demoteOrphanedOnlineTrack(prev.track_id);
         }
       }
-      this.db.prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?').run(now, playlistId);
+      this.db
+        .prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?')
+        .run(this.nextPlaylistTimestamp(playlistId), playlistId);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -2230,9 +2299,15 @@ export class LibraryDatabase {
   public removeTrackFromPlaylist(playlistId: string, trackId: string): void {
     this.db.exec('BEGIN');
     try {
-      this.db
+      const res = this.db
         .prepare('DELETE FROM playlist_items WHERE playlist_id = ? AND track_id = ?')
         .run(playlistId, trackId);
+      if (res.changes > 0) {
+        this.dropFromPlaylistShadow(playlistId, [trackId]);
+        this.db
+          .prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?')
+          .run(this.nextPlaylistTimestamp(playlistId), playlistId);
+      }
       this.demoteOrphanedOnlineTrack(trackId);
       this.db.exec('COMMIT');
     } catch (err) {
@@ -2694,11 +2769,12 @@ export class LibraryDatabase {
 
   public saveTrackLyricPrefs(
     trackId: string,
-    patch: { offsetMs: number; preferredSource?: string | null }
+    patch: { offsetMs: number; preferredSource?: string | null; updatedAt?: string }
   ): TrackLyricPrefs {
-    const now = new Date().toISOString();
     const clampedOffset = Math.max(-15000, Math.min(15000, Math.round(patch.offsetMs)));
     const existing = this.getTrackLyricPrefs(trackId);
+    if (existing && patch.updatedAt && isNewer(existing.updatedAt, patch.updatedAt)) return existing;
+    const now = patch.updatedAt ?? timestampAfter(existing?.updatedAt);
     const preferredSource =
       patch.preferredSource !== undefined ? patch.preferredSource : (existing?.preferredSource ?? null);
 
@@ -3049,7 +3125,7 @@ export class LibraryDatabase {
           ? patch.moodTag.trim().slice(0, 32)
           : null
         : existing.mood_tag;
-    const now = new Date().toISOString();
+    const now = timestampAfter(existing.updated_at);
 
     this.db
       .prepare('UPDATE song_notes SET content = ?, mood_tag = ?, updated_at = ? WHERE note_id = ?')
@@ -3070,8 +3146,18 @@ export class LibraryDatabase {
     };
   }
 
+  private getSongNoteUpdatedAt(noteId: string): string | null {
+    const row = this.db.prepare('SELECT updated_at FROM song_notes WHERE note_id = ?').get(noteId) as
+      | { updated_at: string }
+      | undefined;
+    return row?.updated_at ?? null;
+  }
+
   public deleteSongNote(noteId: string): void {
+    const updatedAt = this.getSongNoteUpdatedAt(noteId);
+    if (updatedAt === null) return;
     this.db.prepare('DELETE FROM song_notes WHERE note_id = ?').run(noteId);
+    this.recordTombstones('song_note', [`id:${noteId}`], timestampAfter(updatedAt));
   }
 
   public exportSongNotesMarkdown(trackId?: string): string {
@@ -3377,8 +3463,197 @@ export class LibraryDatabase {
         name: p.name,
         description: p.description ?? null,
         updatedAt: p.updatedAt,
-        trackIds: items.map((i) => i.track_id),
+        trackIds: mergeSyncedTrackOrder(
+          this.getPlaylistShadow(p.playlistId) ?? [],
+          items.map((i) => i.track_id)
+        ),
       };
     });
+  }
+
+  // ---- Cloud sync: applying remote state without losing or re-stamping it ----
+
+  private getPlaylistShadow(playlistId: string): string[] | null {
+    const row = this.db
+      .prepare('SELECT track_ids_json FROM sync_playlist_shadow WHERE playlist_id = ?')
+      .get(playlistId) as { track_ids_json: string } | undefined;
+    return row ? (JSON.parse(row.track_ids_json) as string[]) : null;
+  }
+
+  private setPlaylistShadow(playlistId: string, trackIds: readonly string[]): void {
+    this.db
+      .prepare(
+        `INSERT INTO sync_playlist_shadow (playlist_id, track_ids_json) VALUES (?, ?)
+         ON CONFLICT(playlist_id) DO UPDATE SET track_ids_json = excluded.track_ids_json`
+      )
+      .run(playlistId, JSON.stringify(trackIds));
+  }
+
+  /** Tracks the user removed must not be mistaken for tracks this device merely lacks. */
+  private dropFromPlaylistShadow(playlistId: string, removedIds: readonly string[]): void {
+    if (removedIds.length === 0) return;
+    const shadow = this.getPlaylistShadow(playlistId);
+    if (!shadow) return;
+    const removed = new Set(removedIds);
+    this.setPlaylistShadow(playlistId, shadow.filter((id) => !removed.has(id)));
+  }
+
+  private writeSyncedPlaylistItems(playlistId: string, trackIds: readonly string[]): void {
+    const existsTrack = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? LIMIT 1');
+    const promoteLibrary = this.db.prepare('UPDATE tracks SET in_library = 1 WHERE track_id = ?');
+    const insert = this.db.prepare(
+      `INSERT OR IGNORE INTO playlist_items (playlist_id, track_id, position, added_at)
+       VALUES (?, ?, ?, ?)`
+    );
+    const now = new Date().toISOString();
+    this.db.prepare('DELETE FROM playlist_items WHERE playlist_id = ?').run(playlistId);
+    let pos = 0;
+    for (const tid of trackIds) {
+      if (!existsTrack.get(tid)) continue;
+      promoteLibrary.run(tid);
+      insert.run(playlistId, tid, pos++, now);
+    }
+  }
+
+  /**
+   * Applies a playlist received from sync. Keeps the sender's `updatedAt` and remembers tracks that
+   * are missing here, so this device never pushes a shortened copy back to the others.
+   * Returns false if the local version (or local deletion) is newer.
+   */
+  public applySyncedPlaylist(remote: {
+    playlistId: string;
+    name: string;
+    description: string | null;
+    trackIds: string[] | null;
+    updatedAt: string;
+  }): boolean {
+    const { playlistId, updatedAt } = remote;
+    const existing = this.getPlaylistById(playlistId);
+    if (existing && existing.kind !== 'custom') return false;
+    const deletedAt = this.findTombstoneDeletedAt('playlist', [`id:${playlistId}`]) ?? existing?.deletedAt;
+    if (isNewer(existing?.updatedAt, updatedAt) || isNewer(deletedAt, updatedAt)) return false;
+
+    if (existing?.deletedAt) this.restorePlaylist(playlistId);
+    this.clearTombstones('playlist', [`id:${playlistId}`]);
+
+    this.db.exec('BEGIN');
+    try {
+      this.createPlaylist({
+        playlistId,
+        name: remote.name,
+        description: remote.description,
+        isPrivate: existing?.isPrivate,
+      });
+      if (remote.trackIds) {
+        const previous = this.db
+          .prepare('SELECT track_id FROM playlist_items WHERE playlist_id = ?')
+          .all(playlistId) as Array<{ track_id: string }>;
+        this.writeSyncedPlaylistItems(playlistId, remote.trackIds);
+        this.setPlaylistShadow(playlistId, remote.trackIds);
+        const kept = new Set(remote.trackIds);
+        for (const { track_id } of previous) {
+          if (!kept.has(track_id)) this.demoteOrphanedOnlineTrack(track_id);
+        }
+      }
+      this.db.prepare('UPDATE playlists SET updated_at = ? WHERE playlist_id = ?').run(updatedAt, playlistId);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    return true;
+  }
+
+  /**
+   * Applies a playlist deletion received from sync. The playlist goes to Trash (restorable), and its
+   * tracks stay in this device's library. Returns false if the playlist was edited here afterwards.
+   */
+  public applySyncedPlaylistDeletion(playlistId: string, deletedAt: string): boolean {
+    const existing = this.getPlaylistById(playlistId);
+    if (existing && (existing.kind !== 'custom' || isNewer(existing.updatedAt, deletedAt))) return false;
+    this.db.prepare('UPDATE playlists SET deleted_at = ? WHERE playlist_id = ?').run(deletedAt, playlistId);
+    this.recordTombstones('playlist', [`id:${playlistId}`], deletedAt);
+    return true;
+  }
+
+  /** Applies a note received from sync. Returns false if it was deleted or edited here more recently. */
+  public applySyncedSongNote(note: Parameters<LibraryDatabase['addSongNote']>[0] & {
+    noteId: string;
+    updatedAt: string;
+  }): boolean {
+    const deletedAt = this.findTombstoneDeletedAt('song_note', [`id:${note.noteId}`]);
+    if (deletedAt && !isNewer(note.updatedAt, deletedAt)) return false;
+    if (isNewer(this.getSongNoteUpdatedAt(note.noteId), note.updatedAt)) return false;
+    if (!this.getTrackById(note.trackId)) return false;
+    this.addSongNote(note);
+    this.clearTombstones('song_note', [`id:${note.noteId}`]);
+    return true;
+  }
+
+  public applySyncedSongNoteDeletion(noteId: string, deletedAt: string): boolean {
+    if (isNewer(this.getSongNoteUpdatedAt(noteId), deletedAt)) return false;
+    this.db.prepare('DELETE FROM song_notes WHERE note_id = ?').run(noteId);
+    this.recordTombstones('song_note', [`id:${noteId}`], deletedAt);
+    return true;
+  }
+
+  /** Deletions that other devices still need to hear about. */
+  public listSyncDeletions(): Array<{ entity: 'playlist' | 'song_note'; id: string; deletedAt: string }> {
+    const rows = this.db
+      .prepare(
+        `SELECT t.entity_type, substr(t.match_key, 4) AS id, t.deleted_at, p.kind, p.deleted_at AS row_deleted_at
+         FROM deleted_tombstones t
+         LEFT JOIN playlists p ON t.entity_type = 'playlist' AND p.playlist_id = substr(t.match_key, 4)
+         WHERE t.entity_type IN ('playlist', 'song_note') AND t.match_key LIKE 'id:%'
+         ORDER BY t.entity_type, t.match_key`
+      )
+      .all() as Array<{
+      entity_type: 'playlist' | 'song_note';
+      id: string;
+      deleted_at: string;
+      kind: PlaylistKind | null;
+      row_deleted_at: string | null;
+    }>;
+    return rows
+      .filter((r) => {
+        if (r.entity_type === 'song_note') return true;
+        // Row still in Trash → trust its kind; row gone → only ids this app generates for custom playlists.
+        return r.kind ? r.kind === 'custom' && r.row_deleted_at !== null : CUSTOM_PLAYLIST_ID_RE.test(r.id);
+      })
+      .map((r) => ({ entity: r.entity_type, id: r.id, deletedAt: r.deleted_at }));
+  }
+
+  /** Remembers what the server now holds for a playlist, unless the user edited it during the sync. */
+  public confirmSyncedPlaylist(playlistId: string, updatedAt: string, trackIds: readonly string[]): void {
+    const existing = this.getPlaylistById(playlistId);
+    if (existing?.kind === 'custom' && existing.updatedAt === updatedAt) {
+      this.setPlaylistShadow(playlistId, trackIds);
+    }
+  }
+
+  /** Adds previously missing tracks to synced playlists once they have been imported on this device. */
+  public resolveMissingSyncedTracks(): void {
+    const rows = this.db.prepare('SELECT playlist_id FROM sync_playlist_shadow').all() as Array<{
+      playlist_id: string;
+    }>;
+    const existsTrack = this.db.prepare('SELECT 1 FROM tracks WHERE track_id = ? AND deleted_at IS NULL LIMIT 1');
+    for (const { playlist_id: playlistId } of rows) {
+      const local = (
+        this.db
+          .prepare('SELECT track_id FROM playlist_items WHERE playlist_id = ? ORDER BY position ASC')
+          .all(playlistId) as Array<{ track_id: string }>
+      ).map((r) => r.track_id);
+      const localSet = new Set(local);
+      const shadow = this.getPlaylistShadow(playlistId) ?? [];
+      if (!shadow.some((id) => !localSet.has(id) && existsTrack.get(id))) continue;
+      this.db.exec('BEGIN');
+      try {
+        this.writeSyncedPlaylistItems(playlistId, mergeSyncedTrackOrder(shadow, local));
+        this.db.exec('COMMIT');
+      } catch (err) {
+        this.db.exec('ROLLBACK');
+        throw err;
+      }
+    }
   }
 }

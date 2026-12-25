@@ -38,6 +38,7 @@ import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { applyModAudioPresetToHost, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
+import { RangeSlider } from './RangeSlider';
 
 type LabTab = 'console' | 'device_autoeq' | 'abx' | 'recipes';
 
@@ -412,7 +413,7 @@ export const AcousticLabModal: React.FC = () => {
         }}
       >
         {/* Pinned Header Bar */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', flexShrink: 0 }}>
+        <div className="mh-lab-head" style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, flex: '1 1 0%', minWidth: 0 }}>
             <div
               style={{
@@ -516,6 +517,7 @@ export const AcousticLabModal: React.FC = () => {
         {/* Scrollable Lab Content */}
         <div
           data-testid="acoustic-lab-scroll-body"
+          className="mh-scroll-fade"
           style={{
             display: 'flex',
             flexDirection: 'column',
@@ -548,7 +550,7 @@ export const AcousticLabModal: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
               <span style={{ fontWeight: 600, color: '#fff7e6', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Sliders size={13} color="var(--mh-accent)" />
-                音效强度
+                <span style={{ whiteSpace: 'nowrap' }}>音效强度</span>
                 <span style={{ fontSize: 10.5, fontWeight: 400, color: 'rgba(235, 228, 214, 0.65)' }}>
                   （等比缩放 EQ / 声场展宽 / 瞬态重击 / 谐波 / 空间湿声）
                 </span>
@@ -560,9 +562,8 @@ export const AcousticLabModal: React.FC = () => {
                 {Math.round((masterFx.effectIntensity ?? 1.0) * 100)}%
               </span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <input
-                type="range"
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              <RangeSlider
                 data-testid="acoustic-lab-intensity-slider"
                 min={0}
                 max={150}
@@ -572,7 +573,7 @@ export const AcousticLabModal: React.FC = () => {
                   const pct = Number(e.target.value);
                   patchMasterFx({ effectIntensity: Number((pct / 100).toFixed(2)) });
                 }}
-                style={{ flex: 1, accentColor: 'var(--mh-accent)', cursor: 'pointer' }}
+                style={{ flex: 1, cursor: 'pointer' }}
               />
               <div style={{ display: 'flex', gap: 4 }}>
                 {(
@@ -623,7 +624,7 @@ export const AcousticLabModal: React.FC = () => {
               data-testid="acoustic-lab-strict-loudness-toggle"
               checked={Boolean(masterFx.strictLoudnessLock)}
               onChange={(e) => patchMasterFx({ strictLoudnessLock: e.target.checked })}
-              style={{ accentColor: '#86d9b4' }}
+              style={{ ['--mh-check' as string]: '#86d9b4' }}
             />
             <span>严格等响度 A/B 锁定</span>
           </label>
@@ -944,14 +945,13 @@ export const AcousticLabModal: React.FC = () => {
                     <span>{s.label}</span>
                     <span style={{ color: '#f3d48c', fontVariantNumeric: 'tabular-nums' }}>{s.disp}</span>
                   </div>
-                  <input
-                    type="range"
+                  <RangeSlider
                     min={s.min}
                     max={s.max}
                     step={'step' in s ? s.step : 0.01}
                     value={s.value}
                     onChange={(e) => s.onChange(Number(e.target.value))}
-                    style={{ width: '100%', accentColor: 'var(--mh-accent)' }}
+                    style={{ width: '100%' }}
                   />
                 </label>
               ))}

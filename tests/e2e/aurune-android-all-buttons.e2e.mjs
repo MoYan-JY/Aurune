@@ -90,7 +90,14 @@ function startStaticServer(rootDir) {
 async function launchChromiumBrowser() {
   const launchOpts = {
     headless: true,
-    args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--enable-webgl', '--enable-unsafe-swiftshader'],
+    args: [
+      '--autoplay-policy=no-user-gesture-required',
+      '--use-gl=angle',
+      '--enable-webgl',
+      '--enable-unsafe-swiftshader',
+      // Servers without a GPU: plain ANGLE picks a backend that is missing there
+      ...(process.platform === 'linux' ? ['--use-angle=swiftshader'] : []),
+    ],
   };
   try {
     return await chromium.launch(launchOpts);
@@ -234,9 +241,9 @@ function createFullAndroidMockScript() {
               status: 'available',
               currentVersion: '2.3.8-beta.0',
               currentVersionCode: 20308,
-              availableVersion: '2.4.1-beta.0',
-              availableVersionCode: 20401,
-              displayVersion: 'Beta v2.4.1',
+              availableVersion: '2.4.7-beta.0',
+              availableVersionCode: 20407,
+              displayVersion: 'Beta v2.4.7',
               pubDate: '2026-12-22T08:00:00Z',
               highlights: [
                 'AAE-4 温润发烧 8 套旗舰音色（Blackwell 96GB · 360 Epoch 重训）全面实装：齿音全员压制 -0.53~-2.65 dB、互调失真低于 -54 dB、真峰值 -1.27 dBTP、低频相位 1.000',
@@ -248,13 +255,13 @@ function createFullAndroidMockScript() {
               ],
               flavor: 'direct',
               updateMode: 'delta_patch',
-              patchFileName: 'Aurune-Android-Beta-v2.4.1-web-patch.zip',
+              patchFileName: 'Aurune-Android-Beta-v2.4.7-web-patch.zip',
               patchSize: 6680000,
               patchSha256: 'a'.repeat(64),
-              patchUrls: ['http://127.0.0.1:18899/Aurune-Android-Beta-v2.4.1-web-patch.zip'],
+              patchUrls: ['http://127.0.0.1:18899/Aurune-Android-Beta-v2.4.7-web-patch.zip'],
               patchFileCount: 71,
-              apkFileName: 'Aurune-Android-Beta-v2.4.1-direct-arm64-v8a.apk',
-              apkUrl: 'http://127.0.0.1:18899/Aurune-Android-Beta-v2.4.1-direct-arm64-v8a.apk',
+              apkFileName: 'Aurune-Android-Beta-v2.4.7-direct-arm64-v8a.apk',
+              apkUrl: 'http://127.0.0.1:18899/Aurune-Android-Beta-v2.4.7-direct-arm64-v8a.apk',
               apkSha256: 'b'.repeat(64),
               apkSize: 12000000,
             };
@@ -696,10 +703,17 @@ async function run() {
       await page.waitForSelector('[data-testid="stage-workbench-modal"]', { state: 'visible' });
       await clickVisible(page, '[data-testid="workbench-arch-layered"]', 'Workbench: Switch to Layered architecture');
       await clickVisible(page, '[data-testid="workbench-arch-preset"]', 'Workbench: Switch back to Preset architecture');
+      await clickVisible(page, '[data-testid="workbench-tab-tune"]', 'Workbench: Open tuning tab');
       if (await page.locator('[data-testid="workbench-toggle-chorus"]').isVisible()) {
         await clickVisible(page, '[data-testid="workbench-toggle-chorus"]', 'Workbench: Toggle chorus fx');
       }
-      if (await page.locator('[data-testid="workbench-reset-tuning-btn"]').isVisible()) {
+      const resetBtn = page.locator('[data-testid="workbench-reset-tuning-btn"]');
+      if (await resetBtn.isVisible()) {
+        // Greyed out until a slider has been moved
+        if (await resetBtn.isDisabled()) {
+          await page.locator('[data-testid="stage-workbench-modal"] input[type="range"]').first().press('ArrowRight');
+          await page.waitForFunction(() => !document.querySelector('[data-testid="workbench-reset-tuning-btn"]')?.disabled);
+        }
         await clickVisible(page, '[data-testid="workbench-reset-tuning-btn"]', 'Workbench: Reset tuning');
       }
       await clickVisible(page, '[data-testid="workbench-close-btn"]', 'Workbench: Close button');
@@ -1143,7 +1157,10 @@ async function run() {
     await clickVisible(lpPage, '[data-testid="nav-stage"]', 'Phone Landscape: Switch to 3D Stage');
     await lpPage.waitForSelector('[data-testid="stage-page"]', { state: 'visible' });
     await lpPage.waitForTimeout(500);
+    // The landscape toolbar hides after a few idle seconds, which slow software rendering can exceed.
+    const wakeToolbar = () => lpPage.keyboard.press('Shift');
     if (await lpPage.locator('[data-testid="stage-preset-picker-btn"]').isVisible()) {
+      await wakeToolbar();
       await clickVisible(lpPage, '[data-testid="stage-preset-picker-btn"]', 'Phone Landscape Stage: Open StagePresetPopover');
       await lpPage.waitForSelector('[data-testid="stage-preset-popover"]', { state: 'visible' });
       await lpPage.waitForTimeout(200);
@@ -1159,6 +1176,7 @@ async function run() {
       await lpPage.waitForTimeout(180);
     }
     if (await lpPage.locator('[data-testid="stage-tools-menu-btn"]').isVisible()) {
+      await wakeToolbar();
       await clickVisible(lpPage, '[data-testid="stage-tools-menu-btn"]', 'Phone Landscape Stage: Open StageToolsPopover');
       await lpPage.waitForSelector('[data-testid="stage-tools-popover"]', { state: 'visible' });
       await lpPage.waitForTimeout(200);

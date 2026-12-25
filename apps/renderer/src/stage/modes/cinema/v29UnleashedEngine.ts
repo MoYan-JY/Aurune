@@ -337,11 +337,8 @@ export function drawSilkyMarqueeStreams(
   chorusBoost: number
 ): void {
   const safeTexts = texts.length > 0 ? texts : ['AURUNE · KINETIC UNLEASHED'];
-  const layers = [
-    { yFrac: 0.20, dir: -1, speedMul: 0.72, scaleH: 0.22, alpha: 0.085 + chorusBoost * 0.05 },
-    { yFrac: 0.50, dir: 1, speedMul: 1.05, scaleH: 0.30, alpha: 0.105 + chorusBoost * 0.065 },
-    { yFrac: 0.80, dir: -1, speedMul: 0.86, scaleH: 0.21, alpha: 0.08 + chorusBoost * 0.045 },
-  ];
+  // One band above the lyric; bands behind it only made the words hard to read
+  const layers = [{ yFrac: 0.17, dir: -1, speedMul: 0.72, scaleH: 0.17, alpha: 0.16 + chorusBoost * 0.05 }];
 
   ctx.save();
   ctx.textAlign = 'left';
@@ -356,8 +353,8 @@ export function drawSilkyMarqueeStreams(
     const startX = rawShift > 0 ? rawShift - spanW : rawShift;
     const y = h * cfg.yFrac;
 
-    ctx.strokeStyle = hexToRgba(l === 1 ? accentHex : '#9ae4ff', cfg.alpha);
-    ctx.lineWidth = l === 1 ? 1.8 : 1.25;
+    ctx.strokeStyle = hexToRgba(accentHex, cfg.alpha);
+    ctx.lineWidth = 1.4;
     for (let x = startX; x < w + spanW; x += spanW) {
       ctx.strokeText(phrase, x, y);
     }

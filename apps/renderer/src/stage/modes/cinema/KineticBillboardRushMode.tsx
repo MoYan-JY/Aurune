@@ -6,7 +6,6 @@ import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
 import { clamp01 } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
-  drawLiquidSilkBackdrop,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
@@ -28,6 +27,7 @@ import {
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 import {
   classifySyllableWeight,
   opticalDecayTail,
@@ -60,6 +60,7 @@ export const KineticBillboardRushMode: React.FC<StageModeRendererProps> = (props
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('cityBokeh');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const lastNowRef = { current: 0 };
@@ -100,19 +101,23 @@ export const KineticBillboardRushMode: React.FC<StageModeRendererProps> = (props
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyric.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyric.activeIdx,
+        states: p.showLyrics ? lyric.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.78,
-        ridgeHighlight: 0.58,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
-      // Layer 1: 3-Layer Counter-Scrolling 3.8x Giant Neon Marquee Streams
-      const marqueePool = [
-        lyric.activeText || lyric.trackTitle || 'AURUNE',
-        lyric.nextText || lyric.trackArtist || 'KINETIC UNLEASHED',
-        lyric.prevText || 'SHIBUYA HYPER SCREEN',
-      ];
-      drawSilkyMarqueeStreams(ctx, w, h, marqueePool, scrollAccumPx, pal.accentHex, lyric.fontCss, chorusBoost);
+      // One slow marquee line: the song title, or the line to come while a line is sung
+      const marqueePool = [lyric.nextText || lyric.trackTitle || 'AURUNE'];
+      drawSilkyMarqueeStreams(ctx, w, h, marqueePool, scrollAccumPx * 0.4, pal.accentHex, lyric.fontCss, chorusBoost);
 
       if (!p.showLyrics || !lyric.activeLine || lyric.charStates.length === 0) {
         drawUnleashedInterludeShowcase(ctx, w, h, lyric.trackTitle, lyric.trackArtist, timeSec, pal.accentHex, lyric.fontCss, 'billboard');
@@ -160,7 +165,7 @@ export const KineticBillboardRushMode: React.FC<StageModeRendererProps> = (props
 
       // Cut Mode 1 / 5: Mega 48%-screen-height active character close-up ghost blooming behind the billboard!
       const activeCharBox = layout.boxes.find((b) => b.state.isActive);
-      if (activeCharBox && activeCharBox.char.trim() && (cutMode === 1 || cutMode === 5 || chorusBoost > 0.22)) {
+      if (activeCharBox && activeCharBox.char.trim() && cutMode === 1) {
         const cAge = evalCharIgniteAgeSec(activeCharBox.state, lyric.effectiveMs);
         const tail = opticalDecayTail(cAge, 0.028, 0.34);
         const megaPx = Math.round(h * 0.48 * (1 + tail * 0.14));
@@ -168,7 +173,7 @@ export const KineticBillboardRushMode: React.FC<StageModeRendererProps> = (props
         ctx.save();
         ctx.globalCompositeOperation = 'lighter';
         drawHdrGlyphImage(ctx, megaAsset, 'outline', rect.cx + choreo.entrySide * 38, rect.cy, megaPx, {
-          alpha: (0.18 + tail * 0.28) * p.tuning.glow,
+          alpha: (0.1 + tail * 0.1) * p.tuning.glow,
           tintHex: pal.accentHex,
           scratch,
         });
@@ -210,7 +215,8 @@ export const KineticBillboardRushMode: React.FC<StageModeRendererProps> = (props
         const sinceIgnite = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
         const weight = classifySyllableWeight(Math.max(40, cs.endMs - cs.startMs));
         const jelly = evalPhantomJellyPose(sinceIgnite, cs.isSung, cs.isActive, box.isHero, choreo.tiltSign);
-        const gx = box.x + choreo.entrySide * 140 * (1 - entry);
+        atmosphere.mark(ctx, i, box.x, box.y, box.fontPx);
+        const gx = box.x + choreo.entrySide * 60 * (1 - entry);
         const gy = box.y + jelly.offsetY * (weight.tier === 'rapid' ? 0.6 : 1.15);
 
         if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
@@ -236,9 +242,9 @@ export const KineticBillboardRushMode: React.FC<StageModeRendererProps> = (props
           ctx.globalCompositeOperation = 'lighter';
           ctx.translate(gx, gy);
           ctx.rotate(box.baseRot);
-          ctx.fillStyle = hexToRgba(pal.accentHex, tail * 0.42 * p.tuning.glow);
+          ctx.fillStyle = hexToRgba(pal.accentHex, tail * 0.24 * p.tuning.glow);
           ctx.fillRect(-lbW * 0.5, -lbH * 0.5, lbW, lbH);
-          ctx.strokeStyle = hexToRgba('#ffffff', tail * 0.82);
+          ctx.strokeStyle = hexToRgba('#ffffff', tail * 0.3);
           ctx.lineWidth = 1.6;
           ctx.strokeRect(-lbW * 0.5, -lbH * 0.5, lbW, lbH);
           ctx.restore();
@@ -250,7 +256,7 @@ export const KineticBillboardRushMode: React.FC<StageModeRendererProps> = (props
             ctx,
             asset,
             box.fontPx,
-            Math.min(5, weight.trailCount),
+            Math.min(2, weight.trailCount),
             (frac) => ({
               x: gx - frac * 18 * choreo.entrySide,
               y: gy + frac * 12,

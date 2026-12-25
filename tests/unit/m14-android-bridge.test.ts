@@ -244,7 +244,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(bridge).toBeInstanceOf(AndroidBridge);
 
     const boot = await bridge.getBootstrap();
-    expect(boot.appVersion).toBe('Beta v2.4.1');
+    expect(boot.appVersion).toBe('Beta v2.4.7');
     expect(boot.gpuInfo?.mobileHealth?.batteryPercent).toBe(86);
     expect(boot.gpuInfo?.mobileHealth?.isCharging).toBe(true);
     expect(boot.platform).toBe('android');
@@ -470,7 +470,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
     expect(isAllowedAndroidUpdateUrl('http://127.0.0.1:8080/a.apk', true)).toBe(true);
     expect(isAllowedAndroidUpdateUrl('http://evil.example.com/a.apk', true)).toBe(false);
     expect(isAllowedAndroidUpdateUrl('https://user:pass@github.com/a.apk', true)).toBe(false);
-    expect(isSafeApkFileName('Aurune-Android-2.4.1-direct-arm64-v8a.apk')).toBe(true);
+    expect(isSafeApkFileName('Aurune-Android-2.4.7-direct-arm64-v8a.apk')).toBe(true);
     expect(isSafeApkFileName('../evil.apk')).toBe(false);
     expect(isSafeApkFileName('not-apk.exe')).toBe(false);
     expect(isValidSha256Hex('a'.repeat(64))).toBe(true);
@@ -504,7 +504,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
 
     const directDecision = resolveAndroidUpdateDecision({
       flavor: 'direct',
-      currentVersionCode: 20401,
+      currentVersionCode: 20407,
       release: parsed.release!,
       artifact: parsed.artifact!,
     });
@@ -512,7 +512,7 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
 
     const storeDecision = resolveAndroidUpdateDecision({
       flavor: 'store',
-      currentVersionCode: 20401,
+      currentVersionCode: 20407,
       release: parsed.release!,
       artifact: parsed.artifact!,
     });
@@ -546,17 +546,17 @@ describe('M14: Android Edition Bridge, MobileQualityGovernor & Independent Ed255
   it('signs and verifies manifest-android.json via build-android-manifest.mjs and audits Kotlin/Gradle compliance', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aurune-android-manifest-'));
     try {
-      const dummyApk = path.join(tmpDir, 'Aurune-Android-2.4.1-beta.0-direct-arm64-v8a.apk');
-      fs.writeFileSync(dummyApk, Buffer.from('PK\x03\x04aurune-dummy-apk-payload-2.4.1'));
+      const dummyApk = path.join(tmpDir, 'Aurune-Android-2.4.7-beta.0-direct-arm64-v8a.apk');
+      fs.writeFileSync(dummyApk, Buffer.from('PK\x03\x04aurune-dummy-apk-payload-2.4.7'));
       const { privateKey } = crypto.generateKeyPairSync('ed25519');
       const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 
       const out = buildAndSignAndroidManifest({
         apkPath: dummyApk,
-        version: '2.4.1-beta.0',
-        versionCode: 20401,
-        displayVersion: 'Beta v2.4.1',
-        baseUrls: ['https://github.com/MoYan-JY/MeloHarbor/releases/download/android-v2.4.1'],
+        version: '2.4.7-beta.0',
+        versionCode: 20407,
+        displayVersion: 'Beta v2.4.7',
+        baseUrls: ['https://github.com/MoYan-JY/MeloHarbor/releases/download/android-v2.4.7'],
         highlights: ['Android 原生端首发'],
         privateKeyPem: privPem,
         outDir: tmpDir,

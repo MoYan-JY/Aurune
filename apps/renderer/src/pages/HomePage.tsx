@@ -9,7 +9,7 @@ import {
   Heart,
   ImagePlus,
   ListPlus,
-  Loader2,
+  Pause,
   Play,
   RefreshCw,
   Sparkles,
@@ -20,6 +20,9 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { LocalTimeWeatherWidget } from '../components/LocalTimeWeatherWidget';
 import { PlatformLogoBadge, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { ModSlotHost } from '../mods/ModSlotHost';
+import { FavoriteHeart } from '../components/FavoriteHeart';
+import { HomeHeroLine } from '../components/HomeHeroLine';
+import { openTrackMenu } from '../components/ui/trackMenu';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 type HomeGalleryTab = 'recent' | 'favorites';
@@ -155,19 +158,26 @@ export const HomePage: React.FC = () => {
   }, []);
 
   // Auto-refresh today's hybrid daily recommendations on midnight rollover or empty->populated library transition
+  // An empty answer for the same day and library stays empty: ask again only once, or it would never stop asking
+  const dailyAskedRef = useRef('');
   useEffect(() => {
     if (!ready || dailyRecommendationsLoading) return;
+    const ask = `${todayKey}|${tracks.length}`;
     if (!dailyRecommendations) {
-      if (tracks.length > 0) {
+      if (tracks.length > 0 && dailyAskedRef.current !== ask) {
+        dailyAskedRef.current = ask;
         void loadDailyRecommendations();
       }
       return;
     }
+    if (dailyAskedRef.current === ask) return;
     if (dailyRecommendations.dateKey !== todayKey) {
+      dailyAskedRef.current = ask;
       void loadDailyRecommendations({ forceRefresh: true });
       return;
     }
     if (dailyRecommendations.items.length === 0 && tracks.length > 0) {
+      dailyAskedRef.current = ask;
       void loadDailyRecommendations({ forceRefresh: true });
     }
   }, [ready, todayKey, tracks.length, dailyRecommendations, dailyRecommendationsLoading, loadDailyRecommendations]);
@@ -309,10 +319,6 @@ export const HomePage: React.FC = () => {
     { id: 'recent', label: '最近播放' },
     { id: 'favorites', label: '我的喜欢' },
   ];
-
-  const heroSubtitle = currentTrack
-    ? `${currentTrack.title} · ${currentTrack.artist}${currentTrack.audioSpec?.lossless ? ` · ${currentTrack.audioSpec.codec} 无损` : ''}`
-    : 'Aurune 原创空间声场 · 无损声学空间';
 
   const mergedGalleryPool = useMemo(
     () => mergeTracksBySong(activeTab === 'favorites' ? favoriteTracks : tracks),
@@ -464,41 +470,51 @@ export const HomePage: React.FC = () => {
             pointerEvents: 'auto',
           }}
         >
-          {/* Iconic Centered Brand Hero Headline (scales proportionally from 1280p to 2K/4K!) */}
-          <h1
-            data-testid="home-hero-title"
-            style={{
-              margin: '0 0 clamp(8px, 1.1vh, 16px)',
-              fontSize: 'clamp(44px, 4.1vw, 82px)',
-              fontWeight: 600,
-              lineHeight: 1.06,
-              letterSpacing: '0.09em',
-              color: '#fffdf8',
-              textShadow: '0 10px 40px rgba(0, 0, 0, 0.8), 0 0 32px rgba(var(--mh-accent-rgb), 0.2)',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Aurune
-          </h1>
-
-          {/* Clean Active Track / Soundstage Subtitle */}
-          <div
-            className="mh-home-hero-subtitle"
-            style={{
-              fontSize: 'clamp(13.5px, 0.98vw, 18.5px)',
-              lineHeight: 1.44,
-              color: 'rgba(236, 228, 214, 0.88)',
-              letterSpacing: 0.45,
-              textShadow: '0 2px 14px rgba(0, 0, 0, 0.78)',
-              marginBottom: 'clamp(14px, 1.9vh, 26px)',
-              maxWidth: 'min(780px, 84vw)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            {heroSubtitle}
-          </div>
+          {currentTrack ? (
+            <div className="mh-hero-now">
+              <button
+                type="button"
+                data-testid="home-hero-cover"
+                className={`mh-hero-art${playing ? ' is-playing' : ''}`}
+                onClick={() => void togglePlay()}
+                title={playing ? '暂停 (Space)' : '播放 (Space)'}
+                aria-label={playing ? '暂停' : '播放'}
+              >
+                {currentCoverUrl && !brokenCoverUrls[currentCoverUrl] ? (
+                  <img
+                    key={currentCoverUrl}
+                    src={currentCoverUrl}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={() => setBrokenCoverUrls((prev) => ({ ...prev, [currentCoverUrl]: true }))}
+                  />
+                ) : (
+                  <Disc3 size={44} color="var(--mh-accent)" strokeWidth={1.2} />
+                )}
+                <span className="mh-hero-art-mark">
+                  {playing ? <Pause size={22} fill="currentColor" /> : <Play size={22} fill="currentColor" />}
+                </span>
+              </button>
+              <div key={currentTrack.trackId} className="mh-hero-text">
+                <h1
+                  data-testid="home-hero-title"
+                  className="mh-hero-song"
+                  data-long={currentTrack.title.length > 22 ? 'very' : currentTrack.title.length > 10 ? 'yes' : undefined}
+                >
+                  {currentTrack.title}
+                </h1>
+                <div className="mh-home-hero-subtitle">{currentTrack.artist}</div>
+                <HomeHeroLine />
+              </div>
+            </div>
+          ) : (
+            <>
+              <h1 data-testid="home-hero-title" className="mh-hero-brand">
+                Aurune
+              </h1>
+              <div className="mh-home-hero-subtitle">导入一首歌，从这里开始听</div>
+            </>
+          )}
 
           {/* Symmetrical 3-Action Pill Row: 背景图 · [进入 3D 空间舞台] · 年鉴 */}
           <div className="mh-home-actions" style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 'clamp(14px, 1.45vw, 24px)' }}>
@@ -633,6 +649,7 @@ export const HomePage: React.FC = () => {
                     )}
                     {active && (
                       <span
+                        className={`mh-tab-line is-from-${tab.id === 'favorites' ? 'left' : 'right'}`}
                         style={{
                           position: 'absolute',
                           left: 0,
@@ -741,6 +758,12 @@ export const HomePage: React.FC = () => {
                         const listIds = buildHomePlayOrder(t);
                         void playTrackFromList(listIds, t.trackId, 'manual', true, [t]);
                       }}
+                      onContextMenu={(e) =>
+                        !isCompactHome &&
+                        openTrackMenu(e, t, {
+                          onPlay: () => void playTrackFromList(buildHomePlayOrder(t), t.trackId, 'manual', false, [t]),
+                        })
+                      }
                       style={{
                         position: 'relative',
                         padding: 8,
@@ -1090,19 +1113,13 @@ export const HomePage: React.FC = () => {
             }}
           >
             {dailyRecommendationsLoading && dailyRibbonItems.length === 0 ? (
-              <div
-                style={{
-                  height: '100%',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: 8,
-                  color: 'var(--mh-accent-soft)',
-                  fontSize: 12.5,
-                }}
-              >
-                <Loader2 size={15} className="mh-spin" />
-                <span>正在为您采撷今日专属歌单…</span>
+              <div className="mh-daily-ghost" role="status" aria-label="正在为您采撷今日专属歌单…">
+                {[0, 1, 2, 3].map((i) => (
+                  <div key={i} style={{ '--i': i } as React.CSSProperties}>
+                    <i />
+                    <span />
+                  </div>
+                ))}
               </div>
             ) : dailyRibbonItems.length === 0 ? (
               <div
@@ -1329,11 +1346,7 @@ export const HomePage: React.FC = () => {
                           transition: 'opacity 150ms ease, background 150ms ease',
                         }}
                       >
-                        <Heart
-                          size={12.5}
-                          color={t.isFavorite ? '#fb7185' : 'rgba(236, 228, 216, 0.8)'}
-                          fill={t.isFavorite ? '#fb7185' : 'none'}
-                        />
+                        <FavoriteHeart trackId={t.trackId} active={Boolean(t.isFavorite)} size={12.5} activeColor="#fb7185" idleColor="rgba(236, 228, 216, 0.8)" />
                       </button>
                     </div>
                   );
@@ -1687,11 +1700,7 @@ export const HomePage: React.FC = () => {
                         void toggleFavorite(t.trackId, t);
                       }}
                     >
-                      <Heart
-                        size={14}
-                        color={t.isFavorite ? '#fb7185' : 'rgba(236, 228, 216, 0.8)'}
-                        fill={t.isFavorite ? '#fb7185' : 'none'}
-                      />
+                      <FavoriteHeart trackId={t.trackId} active={Boolean(t.isFavorite)} size={14} activeColor="#fb7185" idleColor="rgba(236, 228, 216, 0.8)" />
                     </button>
                   </div>
                 );

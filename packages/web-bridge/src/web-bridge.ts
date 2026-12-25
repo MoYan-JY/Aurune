@@ -96,6 +96,7 @@ import {
   parseAuruneModArchive,
   patchMp4Duration,
   resolveModTrustTier,
+  pickShareableVisual,
   TRUE_SYNC_ALIGNER_VERSION,
   TRUE_SYNC_CACHE_PREFIX,
   validateAuruneModManifest,
@@ -108,6 +109,7 @@ import {
   computeSyncBuckets,
   validateSyncEndpointUrl,
   type SyncRecord,
+  type SyncWireHashes,
 } from '@meloharbor/sync-protocol';
 import { WebDatabase } from './db.js';
 import { WebMediaStore } from './media-store.js';
@@ -680,7 +682,7 @@ export class WebBridge implements MeloHarborBridge {
     await this.ensureReady();
     const settings = await this.db.getSettings();
     const safeName = (name || '我的 Aurune 氛围').trim();
-    const { backdropPath: _strippedBackdrop, ...visualWithoutPath } = settings.visual;
+    const visualWithoutPath = pickShareableVisual(settings.visual);
     const pack: MeloScenePack = {
       format: 'meloharbor.scene',
       version: '1.0',
@@ -2362,20 +2364,7 @@ export class WebBridge implements MeloHarborBridge {
     const token = await this.db.getKv<string>('sync_token');
     const lastSyncedAt = await this.db.getKv<string>('sync_last_at');
     const lastResult = await this.db.getKv<string>('sync_last_result');
-    const notes = await this.db.listSongNotes();
-    const records: SyncRecord[] = notes.map((n) => ({
-      key: `song_note:${n.noteId}`,
-      namespace: 'song_note',
-      updatedAt: n.updatedAt,
-      payload: {
-        noteId: n.noteId,
-        trackId: n.trackId,
-        timestampSec: n.timestampSec,
-        lyricExcerpt: n.lyricExcerpt,
-        content: n.content,
-        moodTag: n.moodTag ?? null,
-      },
-    }));
+    const records = await this.buildNoteSyncRecords();
     const localBucketDigest = computeRootDigest(computeSyncBuckets(records));
     const e2eePass = await this.db.getKv<string>('sync_e2ee_passphrase');
     return {
@@ -2389,6 +2378,7 @@ export class WebBridge implements MeloHarborBridge {
       lastSyncedAt,
       lastResult,
       syncing: false,
+      autoSyncOnStartup: Boolean(settings.desktop.sync?.autoSyncOnStartup),
     };
   }
 
@@ -2412,6 +2402,8 @@ export class WebBridge implements MeloHarborBridge {
       } else {
         await this.db.deleteKv('sync_e2ee_passphrase');
       }
+      // Re-check everything on the server, so a passphrase that does not match is reported.
+      await this.db.deleteKv('sync_wire_hashes');
     }
     const { authToken: _ignored, e2eePassphrase: _ignoredPass, ...syncPatch } = patch;
     await this.db.updateSettings({
@@ -2440,6 +2432,38 @@ export class WebBridge implements MeloHarborBridge {
     return this.syncGetStatus();
   }
 
+  /** Notes and note deletions, using the same record keys and payload as the desktop app. */
+  private async buildNoteSyncRecords(): Promise<SyncRecord[]> {
+    const [notes, tombstones] = await Promise.all([this.db.listSongNotes(), this.db.getSongNoteTombstones()]);
+    return [
+      ...notes.map(
+        (n): SyncRecord => ({
+          key: `note:${n.noteId}`,
+          namespace: 'song_note',
+          updatedAt: n.updatedAt,
+          payload: {
+            noteId: n.noteId,
+            trackId: n.trackId,
+            timestampSec: n.timestampSec,
+            lyricExcerpt: n.lyricExcerpt,
+            content: n.content,
+            moodTag: n.moodTag ?? null,
+            createdAt: n.createdAt,
+          },
+        })
+      ),
+      ...Object.entries(tombstones).map(
+        ([noteId, deletedAt]): SyncRecord => ({
+          key: `note:${noteId}`,
+          namespace: 'song_note',
+          updatedAt: deletedAt,
+          deleted: true,
+          payload: {},
+        })
+      ),
+    ];
+  }
+
   public async syncRunNow(): Promise<SyncRunResult> {
     await this.ensureReady();
     const st = await this.syncGetStatus();
@@ -2463,28 +2487,35 @@ export class WebBridge implements MeloHarborBridge {
         deviceId: st.deviceId || 'aurune-web',
         authToken: token,
         e2eePassphrase: e2eePassphrase || null,
+        wireHashes: await this.db.getKv<SyncWireHashes>('sync_wire_hashes'),
       });
-      const notes = await this.db.listSongNotes();
-      const localItems: SyncRecord[] = notes.map((n) => ({
-        key: `song_note:${n.noteId}`,
-        namespace: 'song_note',
-        updatedAt: n.updatedAt,
-        payload: {
-          noteId: n.noteId,
-          trackId: n.trackId,
-          timestampSec: n.timestampSec,
-          lyricExcerpt: n.lyricExcerpt,
-          content: n.content,
-          moodTag: n.moodTag ?? null,
-        },
-      }));
-      const res = await client.runSync(localItems);
+      const res = await client.runSync(await this.buildNoteSyncRecords());
+      // This edition only syncs notes. Deletions first: older clients stored a note under a second key.
+      const pulledNotes = res.pulled.filter((r) => r.namespace === 'song_note');
+      for (const rec of pulledNotes.filter((r) => r.deleted)) {
+        await this.db.applySyncedSongNoteDeletion(rec.key.slice(rec.key.indexOf(':') + 1), rec.updatedAt);
+      }
+      for (const rec of pulledNotes.filter((r) => !r.deleted)) {
+        const p = rec.payload as Partial<SongNote>;
+        if (!p.noteId || !p.trackId || !p.content) continue;
+        await this.db.applySyncedSongNote({
+          noteId: String(p.noteId),
+          trackId: String(p.trackId),
+          timestampSec: Number(p.timestampSec || 0),
+          lyricExcerpt: String(p.lyricExcerpt || ''),
+          content: String(p.content),
+          moodTag: p.moodTag ?? null,
+          createdAt: p.createdAt || rec.updatedAt,
+          updatedAt: rec.updatedAt,
+        });
+      }
+      await this.db.setKv('sync_wire_hashes', res.wireHashes);
       await this.db.setKv('sync_last_at', res.syncedAt);
-      await this.db.setKv('sync_last_result', `已推送 ${res.pushed.length} 条，拉取 ${res.pulled.length} 条`);
+      await this.db.setKv('sync_last_result', `已推送 ${res.pushed.length} 条，拉取 ${pulledNotes.length} 条`);
       return {
         ok: res.ok,
         pushed: res.pushed.length,
-        pulled: res.pulled.length,
+        pulled: pulledNotes.length,
         divergentBuckets: res.divergentBuckets,
         localDigest: res.localDigest,
         remoteDigest: res.remoteDigest,

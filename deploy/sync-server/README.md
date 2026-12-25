@@ -9,7 +9,7 @@
 
 ## 协议接口（HTTP + JSON）
 
-所有 `/v1/*` 接口在配置 `SYNC_AUTH_TOKEN` 后均需携带 `Authorization: Bearer <token>` 请求头：
+除健康检查外，所有 `/v1/*` 接口都要携带 `Authorization: Bearer <token>` 请求头。没有配置 `SYNC_AUTH_TOKEN` 时，模板 A 拒绝启动，模板 B 返回 `503`：
 
 | 端点 | 方法 | 说明 |
 |---|---|---|
@@ -24,10 +24,24 @@
 
 ```bash
 cd deploy/sync-server/node-sqlite
-SYNC_PORT=8788 SYNC_AUTH_TOKEN="your-strong-random-token" SYNC_DB_PATH="./sync.db" node server.mjs
+export SYNC_AUTH_TOKEN="$(openssl rand -hex 32)"
+echo "$SYNC_AUTH_TOKEN"   # 记下来，每台设备都要填同一个
+SYNC_PORT=8788 SYNC_DB_PATH="./sync.db" node server.mjs
 ```
 
-随后在 Aurune 客户端「空间调景与设置 → 系统与 AI → 256 桶云同步」填入 `http://<你的IP>:8788` 与同一 Token（保存在本机系统加密保险库）即可启用。
+服务默认只监听 `127.0.0.1`。Aurune 客户端**只接受 `https://` 地址**，所以需要在前面加一层 HTTPS 反向代理，例如用 Caddy（自动申请证书）：
+
+```text
+sync.example.com {
+    reverse_proxy 127.0.0.1:8788
+}
+```
+
+没有公网 IP 时，可以改用 Cloudflare Tunnel 等能提供 HTTPS 域名的隧道。
+
+随后在 Aurune 客户端「空间调景与设置 → 系统与 AI → 256 桶云同步」填入 `https://sync.example.com` 与同一 Token（保存在本机系统加密保险库）即可启用。
+
+> 只在可信的本机环境调试、确实不需要 Token 时，可以设置 `SYNC_ALLOW_NO_AUTH=1` 启动。此时任何能访问该端口的人都能读取和修改你的数据。
 
 ---
 

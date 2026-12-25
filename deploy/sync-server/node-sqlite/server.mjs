@@ -1,16 +1,26 @@
 #!/usr/bin/env node
 /**
- * MeloHarbor v2.0 Self-Hosted 256-Bucket XOR Merkle Sync Server (Zero-Dependency Node 22 + node:sqlite).
+ * Aurune Self-Hosted 256-Bucket XOR Merkle Sync Server (Zero-Dependency Node 22 + node:sqlite).
  * Clean-room implementation. Copyright: .
  */
+import crypto from 'node:crypto';
 import http from 'node:http';
 import { DatabaseSync } from 'node:sqlite';
 
 const PORT = Number(process.env.SYNC_PORT || 8788);
 const HOST = process.env.SYNC_HOST || '127.0.0.1';
 const AUTH_TOKEN = (process.env.SYNC_AUTH_TOKEN || '').trim();
+const ALLOW_NO_AUTH = process.env.SYNC_ALLOW_NO_AUTH === '1';
 const DB_PATH = process.env.SYNC_DB_PATH || './meloharbor-sync.db';
 const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MB cap
+
+if (!AUTH_TOKEN && !ALLOW_NO_AUTH) {
+  console.error(
+    '[Aurune Sync] SYNC_AUTH_TOKEN is not set, so anyone who can reach this port could read and change your data.\n' +
+      'Set SYNC_AUTH_TOKEN (for example: openssl rand -hex 32), or SYNC_ALLOW_NO_AUTH=1 if you accept that.'
+  );
+  process.exit(1);
+}
 
 const ALLOWED_NAMESPACES = new Set([
   'visual_settings',
@@ -70,6 +80,14 @@ function hasForbiddenKey(node) {
   return false;
 }
 
+function isAuthorized(header) {
+  if (!AUTH_TOKEN) return true;
+  const digest = (v) => crypto.createHash('sha256').update(v).digest();
+  return crypto.timingSafeEqual(digest(String(header || '')), digest(`Bearer ${AUTH_TOKEN}`));
+}
+
+const isEncrypted = (payload) => Boolean(payload && payload.__e2ee);
+
 function computeRecordHash(rec) {
   return fnv1a32(
     JSON.stringify(
@@ -102,12 +120,12 @@ function computeBuckets() {
 function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     let size = 0;
-    const chunks = [];
+    let chunks = [];
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > MAX_BODY_BYTES) {
+        chunks = [];
         reject(Object.assign(new Error('Payload too large'), { status: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
@@ -115,7 +133,7 @@ function readJsonBody(req) {
     req.on('end', () => {
       try {
         const text = Buffer.concat(chunks).toString('utf8');
-        resolve(text ? JSON.parse(text) : {});
+        resolve((text ? JSON.parse(text) : null) ?? {});
       } catch {
         reject(Object.assign(new Error('Invalid JSON'), { status: 400 }));
       }
@@ -125,7 +143,9 @@ function readJsonBody(req) {
 }
 
 function sendJson(res, status, data) {
-  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
+  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+  if (status === 413) headers.Connection = 'close';
+  res.writeHead(status, headers);
   res.end(JSON.stringify(data));
 }
 
@@ -136,11 +156,8 @@ const server = http.createServer(async (req, res) => {
       return sendJson(res, 200, { ok: true, protocol: 'meloharbor-merkle-256' });
     }
 
-    if (AUTH_TOKEN) {
-      const auth = String(req.headers.authorization || '');
-      if (auth !== `Bearer ${AUTH_TOKEN}`) {
-        return sendJson(res, 401, { error: 'Unauthorized' });
-      }
+    if (!isAuthorized(req.headers.authorization)) {
+      return sendJson(res, 401, { error: 'Unauthorized' });
     }
 
     if (url.pathname === '/v1/buckets' && req.method === 'GET') {
@@ -173,7 +190,9 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const records = Array.isArray(body.records) ? body.records : [];
       let accepted = 0;
-      const getExisting = db.prepare('SELECT updated_at, record_hash FROM sync_records WHERE record_key = ?');
+      const getExisting = db.prepare(
+        'SELECT updated_at, record_hash, payload_json FROM sync_records WHERE record_key = ?'
+      );
       const upsert = db.prepare(`
         INSERT INTO sync_records (record_key, namespace, bucket, updated_at, deleted, payload_json, record_hash)
         VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -188,7 +207,8 @@ const server = http.createServer(async (req, res) => {
       db.exec('BEGIN');
       try {
         for (const rec of records) {
-          if (!rec || typeof rec.key !== 'string' || !ALLOWED_NAMESPACES.has(rec.namespace)) continue;
+          if (!rec || typeof rec.key !== 'string' || typeof rec.updatedAt !== 'string') continue;
+          if (!ALLOWED_NAMESPACES.has(rec.namespace)) continue;
           if (hasForbiddenKey(rec.payload)) {
             db.exec('ROLLBACK');
             return sendJson(res, 400, { error: 'Rejected credential field in sync payload' });
@@ -197,7 +217,14 @@ const server = http.createServer(async (req, res) => {
           const existing = getExisting.get(rec.key);
           const incTime = Date.parse(rec.updatedAt) || 0;
           const curTime = existing ? Date.parse(existing.updated_at) || 0 : -1;
-          if (!existing || incTime > curTime || (incTime === curTime && hash > (existing.record_hash >>> 0))) {
+          let wins = !existing || incTime > curTime;
+          if (!wins && incTime === curTime) {
+            // Same edit: the encrypted copy replaces a readable one, never the other way round.
+            const incEncrypted = isEncrypted(rec.payload);
+            const curEncrypted = isEncrypted(JSON.parse(existing.payload_json));
+            wins = incEncrypted === curEncrypted ? hash > existing.record_hash >>> 0 : incEncrypted;
+          }
+          if (wins) {
             upsert.run(
               rec.key,
               rec.namespace,
@@ -225,5 +252,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`[MeloHarbor Sync] listening on http://${HOST}:${PORT} (db=${DB_PATH})`);
+  console.log(`[Aurune Sync] listening on http://${HOST}:${PORT} (db=${DB_PATH})`);
 });

@@ -40,12 +40,12 @@ import {
 describe('v2.6 Cinema Stage Modes (12 bespoke integrated stage effects)', () => {
   it('registers all 12 v2.6 cinema stage modes in shared manifest and renderer registry', () => {
     expect(NEW_V26_STAGE_MODE_IDS.length).toBe(12);
-    expect(BUILTIN_STAGE_MODE_IDS.length).toBe(61);
-    expect(BUILTIN_STAGE_MODE_META.length).toBe(61);
+    expect(BUILTIN_STAGE_MODE_IDS.length).toBe(79);
+    expect(BUILTIN_STAGE_MODE_META.length).toBe(79);
 
     const consistency = assertStageRegistryConsistency();
     expect(consistency.ok).toBe(true);
-    expect(consistency.count).toBe(61);
+    expect(consistency.count).toBe(79);
     expect(consistency.missing).toEqual([]);
 
     for (const id of NEW_V26_STAGE_MODE_IDS) {

@@ -1107,7 +1107,8 @@
   }
 
   .mh-workbench-grid {
-    grid-template-columns: 1fr !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: max-content minmax(380px, 1fr);
     overflow-y: auto !important;
     -webkit-overflow-scrolling: touch;
     overscroll-behavior: contain;
@@ -1182,16 +1183,6 @@
     overscroll-behavior: contain;
     touch-action: pan-y;
     box-sizing: border-box !important;
-  }
-
-  .mh-stage-picker-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
-    gap: 5px !important;
-  }
-
-  .mh-stage-picker-bg-grid {
-    grid-template-columns: repeat(8, minmax(0, 1fr)) !important;
-    gap: 4px !important;
   }
 
   [data-testid="stage-cinema-dock"] {

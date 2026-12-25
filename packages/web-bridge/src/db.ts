@@ -20,7 +20,7 @@ import type {
   TrackMoodTheme,
   WrappedPeriod,
 } from '@meloharbor/shared';
-import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
+import { DEFAULT_APP_SETTINGS, withCurrentScene } from '@meloharbor/shared';
 import { buildDedupeKey, LibrarySearchIndex } from '@meloharbor/library/browser';
 
 export type WebStoreName =
@@ -486,10 +486,11 @@ export class WebDatabase {
   public async getSettings(): Promise<AppSettings> {
     const saved = await this.getKv<Partial<AppSettings>>('app_settings');
     if (!saved) return structuredClone(DEFAULT_APP_SETTINGS);
-    return deepMerge(
+    const merged = deepMerge(
       structuredClone(DEFAULT_APP_SETTINGS) as unknown as Record<string, unknown>,
       saved as unknown as Record<string, unknown>
     ) as unknown as AppSettings;
+    return { ...merged, visual: withCurrentScene(merged.visual) };
   }
 
   public async updateSettings(patch: Partial<AppSettings>): Promise<AppSettings> {
@@ -1766,7 +1767,43 @@ export class WebDatabase {
   }
 
   public async deleteSongNote(noteId: string): Promise<void> {
+    const existing = await this.getRow<SongNote>('song_notes', noteId);
+    if (!existing) return;
+    // Always later than the note's last edit, so the deletion wins on other devices.
+    const deletedAt = new Date(Math.max(Date.now(), (Date.parse(existing.updatedAt) || 0) + 1)).toISOString();
     await this.deleteRow('song_notes', noteId);
+    await this.recordSongNoteTombstone(noteId, deletedAt);
+  }
+
+  /** Deleted note ids → deletion time, kept so cloud sync can tell other devices. */
+  public async getSongNoteTombstones(): Promise<Record<string, string>> {
+    return (await this.getKv<Record<string, string>>('sync_note_tombstones')) ?? {};
+  }
+
+  private async recordSongNoteTombstone(noteId: string, deletedAt: string): Promise<void> {
+    await this.setKv('sync_note_tombstones', { ...(await this.getSongNoteTombstones()), [noteId]: deletedAt });
+  }
+
+  /** Applies a note deletion received from sync unless the note was edited here afterwards. */
+  public async applySyncedSongNoteDeletion(noteId: string, deletedAt: string): Promise<void> {
+    const existing = await this.getRow<SongNote>('song_notes', noteId);
+    if (existing && Date.parse(existing.updatedAt) > Date.parse(deletedAt)) return;
+    if (existing) await this.deleteRow('song_notes', noteId);
+    await this.recordSongNoteTombstone(noteId, deletedAt);
+  }
+
+  /** Applies a new or edited note received from sync unless this device has a newer version or deletion. */
+  public async applySyncedSongNote(note: SongNote): Promise<void> {
+    const existing = await this.getRow<SongNote>('song_notes', note.noteId);
+    const incoming = Date.parse(note.updatedAt) || 0;
+    if (existing && (Date.parse(existing.updatedAt) || 0) > incoming) return;
+    const tombstones = await this.getSongNoteTombstones();
+    if (tombstones[note.noteId]) {
+      if (Date.parse(tombstones[note.noteId]) >= incoming) return;
+      const { [note.noteId]: _revived, ...rest } = tombstones;
+      await this.setKv('sync_note_tombstones', rest);
+    }
+    await this.putRow('song_notes', { ...existing, ...note } as unknown as Record<string, unknown>);
   }
 
   public async exportSongNotesMarkdown(trackId?: string): Promise<string> {

@@ -7,7 +7,6 @@ import { clamp01, computeSilkWaveGlyphPoses, easeOutBack } from './cinemaModeKer
 import {
   buildCinemaPalette,
   drawCinemaWhisperPreview,
-  drawLiquidSilkBackdrop,
   drawSoftLuminousText,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
@@ -15,11 +14,12 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Cinema Stage Mode 08: `liquid_silk_wave` (流光缎影)
- * Ultra-minimal luxury liquid silk stage: pseudo-3D dark gold/accent folded silk backdrop
- * with razor-smooth S-curve specular ridge, bold sans glyphs riding an undulating Bezier
+ * Ultra-minimal luxury liquid silk stage: long folds of accent-tinted silk that lift
+ * under each sung letter, bold sans glyphs riding an undulating Bezier
  * wave curve with tangent tilt & tail cadence drops, luminous pop-in bloom, and defocus dissolve.
  */
 export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
@@ -40,6 +40,7 @@ export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
     const lastPaintedRef = { current: 0 };
     let smoothMid = 0;
     let rafId = 0;
+    const atmosphere = new SceneAtmosphere('silkFolds');
 
     const render = (nowMs: number) => {
       const p = propsRef.current;
@@ -64,12 +65,19 @@ export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // 1. Ultra-smooth Pseudo-3D Folded Silk Ridge Backdrop
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      // 1. Folds of silk that lift under every sung letter
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyricState.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity,
-        ridgeHighlight: 1.05,
-        darkness: 1.0,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       // 2. Undulating S-Wave Curved Path Lyrics with Luminous Pop-in & Tail Defocus Dissolve
@@ -90,14 +98,15 @@ export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
         for (let i = 0; i < poses.length; i++) {
           const pose = poses[i];
           const cs = lyricState.charStates[i];
+          atmosphere.mark(ctx, i, pose.x, pose.y, baseFont);
           const localReveal = cs ? cs.progress01 : clamp01(progressFloat - i);
           if (localReveal <= 0.01) continue;
 
           const isCurrent = cs ? cs.isActive : Math.abs(i - progressFloat) < 0.7;
-          const pop = easeOutBack(localReveal, 1.35);
-          const activeScale = pop * (isCurrent ? 1.18 : 1.0);
+          const pop = easeOutBack(localReveal, 0.5);
+          const activeScale = pop * (isCurrent ? 1.06 : 1.0);
           const alpha = clamp01(localReveal * exitFade);
-          const glowStrength = (isCurrent ? 1.65 : 0.58) * p.tuning.glow * alpha;
+          const glowStrength = (isCurrent ? 0.8 : 0.3) * p.tuning.glow * alpha;
 
           ctx.save();
           ctx.translate(pose.x, pose.y);
@@ -134,8 +143,13 @@ export const LiquidSilkWaveMode: React.FC<StageModeRendererProps> = (props) => {
       }
     };
 
+    const onExportFrame = () => render(0);
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
   }, [props.active, props.surface, props.clock]);
 
   return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;

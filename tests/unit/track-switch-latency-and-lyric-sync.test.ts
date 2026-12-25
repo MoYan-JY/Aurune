@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 import { readdirSync, readFileSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ParsedLyrics } from '@meloharbor/shared';
 import { PlaybackClock } from '../../apps/renderer/src/audio/playbackClock';
@@ -219,7 +219,6 @@ describe('Track-Switch Zero-Stall & Lyric Sync Integrity', () => {
       'PointcloudTunnelMode.tsx',
       'InkLotusPondMode.tsx',
       'FrostAuroraPaneMode.tsx',
-      'OscilloscopeBloomLabMode.tsx',
       'CinemaFilmStripMode.tsx',
       'CyberTerminalMatrixMode.tsx',
       'HanabiPopPvMode.tsx',
@@ -283,7 +282,13 @@ describe('Track-Switch Zero-Stall & Lyric Sync Integrity', () => {
     const modeFiles = walkTsx(join(REPO_ROOT, 'apps', 'renderer', 'src', 'stage', 'modes'));
     expect(modeFiles.length).toBeGreaterThanOrEqual(47);
     for (const file of modeFiles) {
-      const src = readFileSync(file, 'utf8');
+      const own = readFileSync(file, 'utf8');
+      // Scenes of the「字形幻变」series mount through one shared canvas component
+      const src = own.includes('createMetamorphMode(')
+        ? readFileSync(join(dirname(file), 'MetamorphStage.tsx'), 'utf8')
+        : own.includes('createTypeStage(') // and so do those of「百变活字」
+          ? readFileSync(join(dirname(file), 'typeStage.tsx'), 'utf8')
+          : own;
       expect(
         /position:\s*['"](absolute|relative|fixed)['"]/.test(src),
         `${basename(file)} must declare explicit CSS position so custom-backdrop-layer never covers it`

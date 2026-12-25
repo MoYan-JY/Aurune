@@ -290,7 +290,7 @@ export const HarborWrappedModal: React.FC = () => {
       <MeloGlass
         dense
         interactive={false}
-        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
+        className={`mh-presence-modal mh-modal-corner${isExiting ? ' is-exiting' : ''}`}
         style={{
           width: 'min(860px, 100%)',
           maxHeight: 'min(90dvh, 100%)',
@@ -303,7 +303,7 @@ export const HarborWrappedModal: React.FC = () => {
         onClick={(e) => e.stopPropagation()}
       >
         {/* Pinned Header & Period Switcher */}
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, flexShrink: 0 }}>
+        <div className="mh-modal-head" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10, flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
             {userAvatarUrl ? (
               <img
@@ -349,7 +349,12 @@ export const HarborWrappedModal: React.FC = () => {
                 {label}
               </button>
             ))}
-            <button className="mh-btn mh-btn-ghost" style={{ padding: 5 }} onClick={() => setOpen(false)}>
+            <button
+              className="mh-btn mh-btn-ghost mh-modal-close"
+              style={{ padding: 5 }}
+              aria-label="关闭时光年鉴"
+              onClick={() => setOpen(false)}
+            >
               <X size={16} />
             </button>
           </div>
@@ -397,7 +402,7 @@ export const HarborWrappedModal: React.FC = () => {
                     {summary.personaSubtitle} · 常驻舞台：{SCENE_NAME[summary.topScene]}
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, auto)', gap: 16 }}>
+                <div className="mh-wrapped-kpis">
                   <div>
                     <div style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>聆听时长</div>
                     <div style={{ fontSize: 19, fontWeight: 700, color: 'var(--mh-accent)' }}>{fmtHours(summary.totalListenedMs)}</div>
@@ -430,41 +435,30 @@ export const HarborWrappedModal: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12.5, fontWeight: 600, marginBottom: 12 }}>
                     <Moon size={14} color="var(--mh-accent)" /> 24 小时陪伴时钟分布（金色 = 深夜时段）
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 104, paddingBottom: 18 }}>
+                  {summary.totalPlays === 0 ? (
+                    <div className="mh-wrapped-quiet">
+                      <strong>这段时间还没有听歌记录</strong>
+                      <span>播放过的歌会按钟点落在这里，看得出你习惯在什么时候听歌。</span>
+                    </div>
+                  ) : (
+                  <div className="mh-wrapped-hours">
                     {summary.hourlyDistribution.map((cnt, hr) => {
                       const isNight = hr >= 22 || hr < 5;
-                      const pct = Math.max(8, Math.round((cnt / maxHour) * 100));
+                      const pct = cnt === 0 ? 3 : Math.max(10, Math.round((cnt / maxHour) * 100));
                       return (
                         <div
                           key={hr}
                           title={`${String(hr).padStart(2, '0')}:00 · ${cnt} 次`}
-                          style={{
-                            flex: 1,
-                            height: '100%',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            justifyContent: 'flex-end',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
+                          className={isNight ? 'is-night' : undefined}
+                          style={{ ['--h' as string]: `${pct}%`, ['--i' as string]: hr }}
                         >
-                          <div
-                            style={{
-                              width: '100%',
-                              height: `${pct}%`,
-                              borderRadius: '4px 4px 1px 1px',
-                              background: isNight
-                                ? 'linear-gradient(180deg, var(--mh-accent), rgba(var(--mh-accent-rgb), 0.35))'
-                                : 'rgba(255,255,255,0.28)',
-                            }}
-                          />
-                          <span style={{ fontSize: 9, color: 'var(--mh-text-muted)' }}>
-                            {hr % 4 === 0 ? `${hr}` : ''}
-                          </span>
+                          <i />
+                          <span>{hr % 4 === 0 ? hr : ''}</span>
                         </div>
                       );
                     })}
                   </div>
+                  )}
                 </div>
 
                 <div
@@ -488,7 +482,7 @@ export const HarborWrappedModal: React.FC = () => {
                         <div style={{ flex: 1, height: 7, borderRadius: 99, background: 'rgba(255,255,255,0.08)', overflow: 'hidden' }}>
                           <div
                             style={{
-                              width: `${Math.max(4, Math.round((b.count / maxBpm) * 100))}%`,
+                              width: `${b.count === 0 ? 0 : Math.max(4, Math.round((b.count / maxBpm) * 100))}%`,
                               height: '100%',
                               background: 'var(--mh-accent)',
                             }}
@@ -525,7 +519,7 @@ export const HarborWrappedModal: React.FC = () => {
               </div>
 
               {/* Top Tracks + Featured Song Notes */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
+              <div className="mh-wrapped-grid-2" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 14 }}>
                 <div
                   style={{
                     padding: 15,

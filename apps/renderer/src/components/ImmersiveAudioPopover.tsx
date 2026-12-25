@@ -22,6 +22,7 @@ import { MeloGlass } from '../glass/MeloGlass';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
+import { RangeSlider } from './RangeSlider';
 
 const BINAURAL_PRESETS: Array<{ id: BinauralPresetId; label: string; desc: string }> = [
   { id: 'livehouse_front', label: 'Livehouse 前排', desc: '主唱居中、乐队宽弧环绕' },
@@ -269,6 +270,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
 
         <div
           data-testid="immersive-audio-scroll-body"
+          className="mh-scroll-fade"
           style={{
             flex: '1 1 auto',
             minHeight: 0,
@@ -314,6 +316,8 @@ export const ImmersiveAudioPopover: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              whiteSpace: 'nowrap',
               gap: 8,
               marginBottom: 9,
             }}
@@ -341,7 +345,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
                 {activePresetLabel}
               </span>
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginLeft: 'auto' }}>
               <button
                 type="button"
                 data-testid="master-fx-open-lab-btn"
@@ -517,8 +521,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
                       {ctrl.display}
                     </span>
                   </div>
-                  <input
-                    type="range"
+                  <RangeSlider
                     data-testid={`master-fx-slider-${ctrl.key}`}
                     min={0}
                     max={1}
@@ -531,7 +534,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
                         [ctrl.key]: val,
                       });
                     }}
-                    style={{ width: '100%', accentColor: 'var(--mh-accent)' }}
+                    style={{ width: '100%' }}
                   />
                 </label>
               ))}
@@ -629,15 +632,14 @@ export const ImmersiveAudioPopover: React.FC = () => {
                 <span style={{ fontSize: 10.5, color: 'rgba(235, 228, 214, 0.72)', flexShrink: 0 }}>
                   卷积干湿比
                 </span>
-                <input
-                  type="range"
+                <RangeSlider
                   data-testid="master-fx-slider-convolverMix"
                   min={0}
                   max={1}
                   step={0.01}
                   value={masterFx.convolverMix}
                   onChange={(e) => patchMasterFx({ convolverMix: Number(e.target.value) })}
-                  style={{ flex: 1, accentColor: 'var(--mh-accent)' }}
+                  style={{ flex: 1 }}
                 />
                 <span style={{ fontSize: 10.5, color: '#f2d389', width: 34, textAlign: 'right' }}>
                   {Math.round(masterFx.convolverMix * 100)}%
@@ -690,7 +692,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
             </div>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6, marginBottom: 10 }}>
+          <div className="mh-option-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6, marginBottom: 10 }}>
             {BINAURAL_PRESETS.map((pr) => (
               <button
                 key={pr.id}
@@ -829,7 +831,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
             </span>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
+          <div className="mh-option-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, marginBottom: 10 }}>
             {CHAMBER_CARDS.map((ch) => (
               <button
                 key={ch.id}
@@ -847,10 +849,8 @@ export const ImmersiveAudioPopover: React.FC = () => {
 
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <span style={{ fontSize: 11, color: 'rgba(235,228,214,0.7)', whiteSpace: 'nowrap' }}>近场</span>
-            <input
+            <RangeSlider
               data-testid="chamber-distance-slider"
-              className="mh-slider"
-              type="range"
               min={0}
               max={1}
               step={0.02}
@@ -924,9 +924,7 @@ export const ImmersiveAudioPopover: React.FC = () => {
             当前宽度 {chorusPreview.stereoWidth.toFixed(2)}x · 空气感 +{chorusPreview.airShelfGainDb.toFixed(1)}dB · 暖低频 +
             {chorusPreview.warmBassGainDb.toFixed(1)}dB
           </div>
-          <input
-            className="mh-slider"
-            type="range"
+          <RangeSlider
             min={0}
             max={1}
             step={0.05}

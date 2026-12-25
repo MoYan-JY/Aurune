@@ -15,6 +15,7 @@ import {
   splitGraphemes,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { fieldAt, VoiceTracker } from './sceneAtmosphere';
 
 interface SkylineBuilding {
   nx: number;
@@ -51,7 +52,9 @@ function drawSkylineTower(
   horizonY: number,
   timeSec: number,
   audioBass: number,
-  chorusEnergy: number
+  chorusEnergy: number,
+  /** 0..1 how strongly the letters in front of this tower are sounding; its windows answer */
+  lit: number
 ): void {
   const x = b.nx * w;
   const bw = b.nw * w;
@@ -207,7 +210,7 @@ function drawSkylineTower(
     ctx.fillRect(x, topY, bw, bh);
     if (b.kind === 'the_center') {
       // Iconic color-cycling horizontal neon crown
-      const hue = Math.round((timeSec * 28) % 360);
+      const hue = Math.round((timeSec * 8) % 360);
       ctx.strokeStyle = `hsla(${hue}, 92%, 68%, 0.86)`;
       ctx.lineWidth = 2.2;
       for (let tier = 0; tier < 3; tier++) {
@@ -238,9 +241,9 @@ function drawSkylineTower(
     for (let c = 0; c < cols; c++) {
       const litRoll = rng();
       if (litRoll < 0.58) continue;
-      const shimmer = 0.45 + 0.55 * Math.sin(timeSec * 0.9 + (r * 7 + c * 13) * 0.6);
+      const shimmer = 0.45 + 0.55 * Math.sin(timeSec * 0.4 + (r * 7 + c * 13) * 0.6);
       ctx.fillStyle = litRoll > 0.84 ? b.accent : litRoll > 0.72 ? '#fde68a' : '#bae6fd';
-      ctx.globalAlpha = (0.28 + shimmer * 0.44);
+      ctx.globalAlpha = (0.16 + shimmer * 0.2 + lit * 0.6);
       ctx.fillRect(
         x + 4 + c * cellW + 1,
         topY + 14 + r * cellH + 1,
@@ -279,6 +282,7 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
     let lastLineIdx = -999;
     let lineSwitchSec = -10;
     let rafId = 0;
+    const tracker = new VoiceTracker();
 
     const starRng = createSeededRng(2026852);
     const stars = Array.from({ length: 54 }, () => ({
@@ -287,7 +291,7 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
       r: 0.7 + starRng() * 1.4,
       phase: starRng() * Math.PI * 2,
     }));
-    const rainDrops = Array.from({ length: 90 }, () => ({
+    const rainDrops = Array.from({ length: 28 }, () => ({
       nx: starRng(),
       ny: starRng(),
       speed: 0.65 + starRng() * 0.55,
@@ -331,6 +335,13 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const voices = tracker.listen(ctx, {
+        w,
+        h,
+        effectiveMs: lyricState.effectiveMs,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
+      });
 
       // 1. Deep Victoria Harbour Night Sky + Distant Stars
       if (!p.transparentBg) {
@@ -387,16 +398,14 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
         const beamOrigins = [
-          { nx: 0.264, color: 'rgba(56, 189, 248, 0.14)', phase: 0.2 },
-          { nx: 0.454, color: 'rgba(167, 243, 208, 0.13)', phase: 1.5 },
-          { nx: 0.581, color: 'rgba(244, 114, 182, 0.12)', phase: 2.8 },
-          { nx: 0.83, color: 'rgba(251, 191, 36, 0.11)', phase: 4.0 },
+          { nx: 0.264, color: 'rgba(56, 189, 248, 0.07)', phase: 0.2 },
+          { nx: 0.454, color: 'rgba(167, 243, 208, 0.06)', phase: 1.5 },
         ];
         const beamBoost = 0.75 + audio.mid * 0.55 + audio.chorusEnergy * 0.45;
         for (const bm of beamOrigins) {
           const bx = bm.nx * w;
           const by = horizonY - h * 0.26;
-          const sweepAngle = -Math.PI * 0.5 + Math.sin(timeSec * 0.42 + bm.phase) * 0.48;
+          const sweepAngle = -Math.PI * 0.5 + Math.sin(timeSec * 0.15 + bm.phase) * 0.48;
           const len = h * 0.62;
           const ex = bx + Math.cos(sweepAngle) * len;
           const ey = by + Math.sin(sweepAngle) * len;
@@ -418,21 +427,16 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
 
       // 4. Iconic Hong Kong Island Skyline (Two IFC, Bank of China, Central Plaza, HKCEC, The Center)
       for (const b of VICTORIA_HARBOUR_SKYLINE) {
-        drawSkylineTower(ctx, b, w, h, horizonY, timeSec, audio.bass, audio.chorusEnergy);
+        drawSkylineTower(ctx, b, w, h, horizonY, timeSec, audio.bass, audio.chorusEnergy, fieldAt(voices, (b.nx + b.nw * 0.5) * w, w * 0.08));
       }
 
-      // Waterfront Promenade Neon Badges (Victoria Harbour & Live Artist)
+      // The place name, small and quiet at the waterline
       ctx.save();
-      ctx.font = `700 ${Math.max(11, Math.round(h * 0.015))}px ${lyricState.fontCss}`;
+      ctx.font = `600 ${Math.max(10, Math.round(h * 0.013))}px ${lyricState.fontCss}`;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
-      ctx.fillStyle = 'rgba(125, 211, 252, 0.82)';
+      ctx.fillStyle = 'rgba(125, 211, 252, 0.4)';
       ctx.fillText('VICTORIA HARBOUR · 香江夜色', w * 0.03, horizonY - 6);
-      if (lyricState.trackArtist) {
-        ctx.textAlign = 'right';
-        ctx.fillStyle = 'rgba(253, 224, 71, 0.82)';
-        ctx.fillText(`NOW PLAYING · ${lyricState.trackArtist}`, w * 0.97, horizonY - 6);
-      }
       ctx.restore();
 
       // 5. Victoria Harbour Shimmering Water Surface & Skyline Light Reflections
@@ -456,14 +460,15 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
       for (const b of VICTORIA_HARBOUR_SKYLINE) {
         const bx = b.nx * w;
         const bw = b.nw * w;
+        const lit = fieldAt(voices, bx + bw * 0.5, w * 0.08);
         const reflectH = Math.min(h - horizonY - 12, b.nh * h * 0.72);
         for (let r = 0; r < rippleRows; r++) {
           const t = r / rippleRows;
           const ry = horizonY + 5 + t * reflectH;
-          const waveX = Math.sin(timeSec * 2.4 + r * 0.9 + b.windowSeed) * (4 + t * 14);
-          const barW = bw * (0.55 + 0.45 * Math.sin(timeSec * 1.8 + r * 1.3 + b.windowSeed));
+          const waveX = Math.sin(timeSec * 0.9 + r * 0.9 + b.windowSeed) * (4 + t * 14);
+          const barW = bw * (0.55 + 0.45 * Math.sin(timeSec * 0.7 + r * 1.3 + b.windowSeed));
           ctx.fillStyle = b.accent;
-          ctx.globalAlpha = (1 - t) * (0.28 + audio.mid * 0.14);
+          ctx.globalAlpha = (1 - t) * (0.12 + audio.mid * 0.06 + lit * 0.4);
           ctx.fillRect(bx + (bw - barW) * 0.5 + waveX, ry, barW, Math.max(1.5, 2.6 * (1 - t * 0.4)));
         }
       }
@@ -524,7 +529,7 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
         const glitchMs = (timeSec - lineSwitchSec) * 1000;
         const shifts = p.motion > 0.2 ? computeLedGlitchRowShifts(glitchMs, 6, lineIdx * 47) : [0, 0, 0, 0, 0, 0];
 
-        const centerY = h * 0.34;
+        const centerY = h * 0.23;
         const maxWidth = w * 0.78;
         const longestRow = Math.max(chars1.length, chars2.length, 4);
         const fontSize = Math.round(
@@ -540,8 +545,8 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
         ctx.save();
         const glassGrad = ctx.createLinearGradient(w * 0.5 - panelW * 0.5, centerY, w * 0.5 + panelW * 0.5, centerY);
         glassGrad.addColorStop(0, 'rgba(6, 14, 28, 0.06)');
-        glassGrad.addColorStop(0.14, 'rgba(6, 14, 28, 0.56)');
-        glassGrad.addColorStop(0.86, 'rgba(6, 14, 28, 0.56)');
+        glassGrad.addColorStop(0.14, 'rgba(6, 14, 28, 0.34)');
+        glassGrad.addColorStop(0.86, 'rgba(6, 14, 28, 0.34)');
         glassGrad.addColorStop(1, 'rgba(6, 14, 28, 0.06)');
         ctx.fillStyle = glassGrad;
         ctx.fillRect(w * 0.5 - panelW * 0.5, centerY - panelH * 0.5, panelW, panelH);
@@ -565,12 +570,13 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
             const charProg = cs ? cs.progress01 : 0;
             const isActiveChar = Boolean(cs?.isActive);
             const isSungOrActive = Boolean(cs && (cs.isSung || cs.progress01 > 0.04));
-            const shift = shifts[c % shifts.length] * 0.6;
+            const shift = shifts[c % shifts.length] * 0.12;
             const cx = startX + c * step + shift;
             const lift = isActiveChar ? -4 * (0.4 + 0.6 * Math.sin(charProg * Math.PI)) : 0;
             const scale = isActiveChar ? 1.09 : 1;
 
             ctx.save();
+            tracker.mark(ctx, globalIdx, cx, y, fontSize);
             ctx.translate(cx, y + lift);
             ctx.scale(scale, scale);
             if (isSungOrActive) {
@@ -579,11 +585,11 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
               drawSoftLuminousText(ctx, chars[c], 0, 0, {
                 color: coreColor,
                 glowColor,
-                glowStrength: (isActiveChar ? 1.35 : 0.65) * p.tuning.glow,
+                glowStrength: (isActiveChar ? 0.8 : 0.4) * p.tuning.glow,
                 alpha: 0.72 + 0.28 * charProg,
               });
             } else {
-              ctx.fillStyle = 'rgba(203, 218, 238, 0.42)';
+              ctx.fillStyle = 'rgba(203, 218, 238, 0.6)';
               ctx.fillText(chars[c], 0, 0);
             }
             ctx.restore();
@@ -627,7 +633,7 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
 
       // 8. Delicate Slanted Harbour Drizzle (Subtle Atmospheric Depth)
       if (p.motion > 0.15) {
-        const dropCount = p.qualityTier === 'eco' ? 30 : p.qualityTier === 'balanced' ? 56 : 90;
+        const dropCount = p.qualityTier === 'eco' ? 12 : p.qualityTier === 'balanced' ? 20 : 28;
         ctx.save();
         ctx.strokeStyle = 'rgba(205, 228, 255, 0.2)';
         ctx.lineWidth = 1;
@@ -650,9 +656,9 @@ export const KowloonDioramaMode: React.FC<StageModeRendererProps> = (props) => {
     };
 
     const onExportFrame = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ timeMs?: number }>).detail;
-      if (detail && typeof detail.timeMs === 'number') {
-        renderFrame(detail.timeMs, detail.timeMs / 1000);
+      const detail = (ev as CustomEvent<{ clockMs?: number }>).detail;
+      if (detail && typeof detail.clockMs === 'number') {
+        renderFrame(detail.clockMs, detail.clockMs / 1000);
       }
     };
     window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);

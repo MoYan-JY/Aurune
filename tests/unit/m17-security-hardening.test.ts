@@ -769,7 +769,7 @@ describe('M17 Security Hardening — All 5 High-Severity Findings Remediation Ga
           .on('error', reject);
       });
       expect(remoteHtmlRes.status).toBe(200);
-      expect(remoteHtmlRes.body).toContain('61 套 3D / 词境舞台模式');
+      expect(remoteHtmlRes.body).toContain('79 套 3D / 词境舞台模式');
     } finally {
       await gw.stop();
     }

@@ -56,7 +56,13 @@ function startStaticServer(rootDir) {
 async function launchChromiumBrowser() {
   const launchOpts = {
     headless: true,
-    args: ['--autoplay-policy=no-user-gesture-required', '--use-gl=angle', '--enable-webgl'],
+    args: [
+      '--autoplay-policy=no-user-gesture-required',
+      '--use-gl=angle',
+      '--enable-webgl',
+      // Servers without a GPU: plain ANGLE picks a backend that is missing there
+      ...(process.platform === 'linux' ? ['--use-angle=swiftshader'] : []),
+    ],
   };
   try {
     return await chromium.launch(launchOpts);
@@ -294,7 +300,8 @@ async function run() {
       const end = mk(y0 + 220);
       el.dispatchEvent(new TouchEvent('touchend', { bubbles: true, cancelable: true, touches: [], changedTouches: [end] }));
     });
-    await page.waitForSelector('[data-testid="scene-panel"]', { state: 'hidden', timeout: 4000 });
+    // Without a GPU the stage behind the sheet blocks the page for about 5 s when it resumes
+    await page.waitForSelector('[data-testid="scene-panel"]', { state: 'hidden', timeout: 12000 });
     // Re-open the settings sheet for the hardware Back hierarchy checks below
     await page.click('[data-testid="nav-scene-panel"]');
     await page.waitForSelector('[data-testid="scene-panel"]', { state: 'visible', timeout: 8000 });

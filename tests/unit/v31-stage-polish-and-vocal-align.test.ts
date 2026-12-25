@@ -148,14 +148,14 @@ describe('v3.1 Real-Audio Vocal-Onset Aligner & 18-Item Stage Polish Regression 
     expect(harbourSrc).toContain('VICTORIA HARBOUR');
     expect(harbourSrc).not.toContain('九龍城寨');
 
-    // 4. MistWindowInk uses handwritten cursive script & stroke-by-stroke fog clearing
+    // 4. MistWindowInk writes stroke by stroke with a finger instead of revealing a font glyph
     const mistSrc = readFileSync(
       resolve(process.cwd(), 'apps/renderer/src/stage/modes/cinema/MistWindowInkMode.tsx'),
       'utf8'
     );
     expect(mistSrc).toContain('HANDWRITTEN_FONT_STACK');
-    expect(mistSrc).toContain('getCalligraphicGlyphStrokes');
-    expect(mistSrc).toContain('destination-out');
+    expect(mistSrc).toContain('traceGlyphStrokes');
+    expect(mistSrc).toContain('writeLine(');
 
     // 5. RisographZine no longer jumps back to heroToken (first word) at end of line
     const risoSrc = readFileSync(

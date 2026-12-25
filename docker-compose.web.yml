@@ -17,6 +17,6 @@ services:
       STATIC_DIR: "/app/dist-web"
       # Replace with your own public HTTPS domain(s), comma-separated (NEVER use '*')
       CORS_ALLOWED_ORIGINS: "https://aurune.example.com,http://localhost:4290,http://127.0.0.1:4290"
-      # Provide a 32+ char random secret in production for AES-256-GCM HttpOnly session cookies
-      COOKIE_SECRET: "${AURUNE_COOKIE_SECRET:-change-me-to-a-32-char-random-secret}"
+      # Encrypts the HttpOnly session cookies. No default on purpose: a published default protects nothing.
+      COOKIE_SECRET: "${AURUNE_COOKIE_SECRET:?Set AURUNE_COOKIE_SECRET first, for example with: openssl rand -hex 32}"
       RATE_LIMIT_PER_MIN: "120"

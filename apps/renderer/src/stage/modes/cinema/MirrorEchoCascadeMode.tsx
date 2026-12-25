@@ -2,8 +2,7 @@
 
 import React, { useEffect, useRef } from 'react';
 import { AudioEnvelopeFilter } from '../../core/audioEnvelopeFilter';
-import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
-import { clamp01 } from './cinemaModeKernels';
+import { type StageModeRendererProps } from '../stageModeUtils';
 import {
   buildCinemaPalette,
   resolveCinemaFrameTime,
@@ -22,14 +21,15 @@ import {
 } from './glyphFxKernels';
 import {
   CrossLineGlyphMorpher,
-  drawDiamondStarburst,
   drawHdrGlyphImage,
+  drawOutgoingLine,
   drawTheaterStageL0L1L2,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 06 · 千镜叠字 (`mirror_echo_cascade`)
@@ -50,6 +50,7 @@ export const MirrorEchoCascadeMode: React.FC<StageModeRendererProps> = (props) =
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('stillLake');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const morpher = new CrossLineGlyphMorpher();
@@ -107,7 +108,7 @@ export const MirrorEchoCascadeMode: React.FC<StageModeRendererProps> = (props) =
       );
 
       const baseLayers = p.qualityTier === 'eco' ? 5 : p.qualityTier === 'balanced' ? 6 : 7;
-      const totalLayers = chorusBoost > 0.25 ? Math.min(9, baseLayers + 2) : baseLayers;
+      const totalLayers = Math.min(4, baseLayers);
 
       const basePx = Math.round(
         Math.min(rect.width * (rect.isPortrait ? 0.132 : 0.086), rect.height * 0.22) * p.tuning.fontScale
@@ -148,57 +149,24 @@ export const MirrorEchoCascadeMode: React.FC<StageModeRendererProps> = (props) =
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: '#82e4ff',
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
-      // Subtle 4 perspective rotating diamond mirror frames reinforcing Z-corridor depth
-      if (!p.transparentBg) {
-        ctx.save();
-        ctx.translate(rect.cx, rect.cy);
-        for (let f = 3; f >= 0; f--) {
-          const sc = 420 / (420 + f * 155);
-          const side = Math.min(rect.width, rect.height) * 0.72 * sc;
-          const rot = Math.PI * 0.25 + f * 0.09 * (activeIdx % 2 === 0 ? 1 : -1) + Math.sin(timeSec * 0.4 + f) * 0.03;
-          ctx.save();
-          ctx.rotate(rot);
-          ctx.strokeStyle = hexToRgba(f % 2 === 0 ? '#8ae6ff' : pal.accentHex, (0.09 + audio.bass * 0.05) * p.tuning.glow);
-          ctx.lineWidth = 0.9;
-          ctx.strokeRect(-side * 0.5, -side * 0.5, side, side);
-          ctx.restore();
-        }
-        ctx.restore();
-      }
-
-      // L3: Camera Fly-Through Outgoing Line (1.0x -> 3.6x with 4 transparent motion afterimages!)
       if (p.showLyrics) {
-        const out = morpher.getOutgoing();
-        const exitAge = timeSec >= out.exitStartSec ? timeSec - out.exitStartSec : -1;
-        if (out.poses.length > 0 && exitAge >= 0 && exitAge < 0.48) {
-          const u = clamp01(exitAge / 0.48);
-          for (let echo = 3; echo >= 0; echo--) {
-            const eu = Math.max(0, u - echo * 0.055);
-            const zoom = 1 + eu * eu * 2.6;
-            const alpha = (1 - eu) * (1 - eu) * (echo === 0 ? 0.75 : 0.24);
-            if (alpha <= 0.02) continue;
-            for (let k = 0; k < out.poses.length; k++) {
-              const op = out.poses[k];
-              const oAsset = atlas.get(op.char, lyric.fontCss, bucket, '700');
-              const px = rect.cx + (op.x - rect.cx) * zoom;
-              const py = rect.cy + (op.y - rect.cy) * zoom;
-              drawHdrGlyphImage(ctx, oAsset, echo === 0 ? 'fill' : 'outline', px, py, op.fontPx * zoom, {
-                alpha,
-                tintHex: echo % 2 === 0 ? '#ffffff' : '#7ae4ff',
-                scratch,
-              });
-            }
-          }
-        }
+        drawOutgoingLine(ctx, morpher, timeSec, (ch) => atlas.get(ch, lyric.fontCss, bucket, '700'), {
+          dx: 0,
+          dy: -14,
+          tintHex: '#a8e4f0',
+          scratch,
+        });
       }
 
       // L4 + L5: Active Line — 7/9-Layer Z-Corridor Cascade (Rendered Far -> Near, Active Chars Z-Ordered LAST!)
@@ -236,7 +204,7 @@ export const MirrorEchoCascadeMode: React.FC<StageModeRendererProps> = (props) =
             ctx.translate(px, py);
             ctx.rotate(pose.rotRad * (1.25 + chorusBoost * 0.45));
             drawHdrGlyphImage(ctx, asset, 'outline', 0, 0, box.fontPx * pose.scale, {
-              alpha: Math.min(0.92, pose.alpha * 1.45),
+              alpha: Math.min(0.5, pose.alpha * 0.6),
               tintHex: layerTint,
               glowHex: chorusDualTint,
               glowStrength: (pose.waveFlash01 * 0.95 + (cs.isActive ? 0.32 : 0.12)) * p.tuning.glow,
@@ -262,13 +230,13 @@ export const MirrorEchoCascadeMode: React.FC<StageModeRendererProps> = (props) =
           const prevBox = i > 0 ? layout.boxes[i - 1] : null;
           const preRipple = prevBox && prevBox.state.onsetPulse01 > 0.2 ? prevBox.state.onsetPulse01 * 0.22 : 0;
 
-          const lungeY = cs.isActive ? -12 * Math.max(pose0.waveFlash01, 0.35) : 0;
+          const lungeY = cs.isActive ? -4 * Math.max(pose0.waveFlash01, 0.35) : 0;
           const px = rect.cx + (box.x - rect.cx) * Math.min(1, entry * 1.05);
           const py = rect.cy + (box.y - rect.cy) * Math.min(1, entry * 1.05) + lungeY;
 
           if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
             drawHdrGlyphImage(ctx, asset, 'outline', px, py, box.fontPx * pose0.scale, {
-              alpha: (0.36 + preRipple) * entry,
+              alpha: (0.52 + preRipple * 0.5) * entry,
               tintHex: preRipple > 0.05 ? '#a4ecff' : '#d6e6f8',
               scratch,
             });
@@ -279,9 +247,6 @@ export const MirrorEchoCascadeMode: React.FC<StageModeRendererProps> = (props) =
               glowStrength: (cs.isActive ? 0.78 : 0.34) * p.tuning.glow,
               scratch,
             });
-            if (pose0.waveFlash01 > 0.22) {
-              drawDiamondStarburst(ctx, px, py - box.fontPx * 0.35, 24 * p.tuning.intensity, pose0.waveFlash01 * p.tuning.glow, '#8cf0ff', 4);
-            }
           }
         }
       }

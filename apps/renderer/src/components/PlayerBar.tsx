@@ -6,7 +6,6 @@ import {
   ChevronUp,
   FlaskConical,
   Headphones,
-  Heart,
   ListMusic,
   ListOrdered,
   Music2,
@@ -28,6 +27,10 @@ import type { PlayMode } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
+import { FavoriteHeart } from './FavoriteHeart';
+import { IconSwap } from './IconSwap';
+import { SeekPreview } from './ui/SeekPreview';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { tapHaptic, useCompactPhoneMode } from '../hooks/useMobileUx';
 
@@ -82,6 +85,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   const navigate = usePlayerStore((s) => s.navigate);
   const modSnapshot = useModRuntimeSnapshot();
   const [modToolsOpen, setModToolsOpen] = useState(false);
+  const modTools = useAnimatedPresence(modToolsOpen, 170);
   useEffect(() => {
     const win = window as unknown as { __auruneClosePlayerBarPopover?: () => boolean };
     win.__auruneClosePlayerBarPopover = () => {
@@ -120,6 +124,32 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
   };
   const trayOpen = compactMode === 'landscape' || trayPref;
   const toggleTray = () => setTrayOpenPersist(!trayPref);
+
+  // The wheel over the speaker or its slider turns the volume, 4 points a notch
+  const utilsRef = React.useRef<HTMLDivElement | null>(null);
+  const scrubRef = React.useRef<HTMLDivElement | null>(null);
+  const [volumeShown, setVolumeShown] = useState(false);
+  useEffect(() => {
+    const el = utilsRef.current;
+    if (!el) return;
+    let timer = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.target as Element).closest('.mh-playerbar-vol') || e.deltaY === 0) return;
+      e.preventDefault();
+      const st = usePlayerStore.getState();
+      const now = st.settings.audio.muted ? 0 : st.settings.audio.volume;
+      const next = Math.round(Math.max(0, Math.min(1, now + (e.deltaY < 0 ? 0.04 : -0.04))) * 100) / 100;
+      void st.updateAudioSettings({ volume: next, muted: next === 0 });
+      setVolumeShown(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setVolumeShown(false), 900);
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => {
+      window.clearTimeout(timer);
+      el.removeEventListener('wheel', onWheel);
+    };
+  }, [compactPhone]);
 
   const cycleMode = () => {
     const idx = MODE_ORDER.indexOf(audio.playMode);
@@ -336,7 +366,9 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 title={playing ? '暂停' : '播放'}
                 aria-label={playing ? '暂停' : '播放'}
               >
-                {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" style={{ marginLeft: 2 }} />}
+                <IconSwap id={playing ? 'pause' : 'play'}>
+                  {playing ? <Pause size={20} fill="currentColor" /> : <Play size={20} fill="currentColor" style={{ marginLeft: 2 }} />}
+                </IconSwap>
                 <span className="mh-sr-only">{playing ? '暂停' : '播放'}</span>
               </button>
               <button
@@ -379,16 +411,19 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                   label: `播放模式：${MODE_LABEL[audio.playMode]}（点击切换）`,
                   active: audio.playMode !== 'sequence',
                   onClick: cycleMode,
-                  icon:
-                    audio.playMode === 'repeat_one' ? (
-                      <Repeat1 size={17} />
-                    ) : audio.playMode === 'shuffle' ? (
-                      <Shuffle size={17} />
-                    ) : audio.playMode === 'repeat_all' ? (
-                      <Repeat size={17} />
-                    ) : (
-                      <ListOrdered size={17} />
-                    ),
+                  icon: (
+                    <IconSwap id={audio.playMode}>
+                      {audio.playMode === 'repeat_one' ? (
+                        <Repeat1 size={17} />
+                      ) : audio.playMode === 'shuffle' ? (
+                        <Shuffle size={17} />
+                      ) : audio.playMode === 'repeat_all' ? (
+                        <Repeat size={17} />
+                      ) : (
+                        <ListOrdered size={17} />
+                      )}
+                    </IconSwap>
+                  ),
                 })}
                 {tool('translation', {
                   short: '翻译',
@@ -409,11 +444,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                     void toggleFavorite(currentTrack.trackId, currentTrack);
                   },
                   icon: (
-                    <Heart
-                      size={17}
-                      fill={currentTrack?.isFavorite ? 'currentColor' : 'none'}
-                      color={currentTrack?.isFavorite ? '#ff7a8a' : undefined}
-                    />
+                    <FavoriteHeart trackId={currentTrack?.trackId} active={Boolean(currentTrack?.isFavorite)} size={17} activeColor="#ff7a8a" />
                   ),
                 })}
                 {tool('replay', {
@@ -477,12 +508,15 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
           </div>
         </MeloGlass>
         {hasPlayerModTools &&
-          modToolsOpen &&
+          modTools.shouldRender &&
           typeof document !== 'undefined' &&
           createPortal(
-            <div style={{ position: 'fixed', inset: 0, zIndex: 120 }} onClick={() => setModToolsOpen(false)}>
+            <div
+              style={{ position: 'fixed', inset: 0, zIndex: 120, pointerEvents: modTools.isExiting ? 'none' : 'auto' }}
+              onClick={() => setModToolsOpen(false)}
+            >
               <div
-                className="mh-liquid-popover"
+                className={`mh-liquid-popover mh-presence-popover${modTools.isExiting ? ' is-exiting' : ''}`}
                 onClick={(e) => e.stopPropagation()}
                 style={{
                   position: 'fixed',
@@ -536,7 +570,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
         style={{ padding: '7px 18px 10px' }}
       >
         {/* Progressive Hairline Scrub Bar (Opus 5.5 tactile parity) + optional A-B Loop markers */}
-        <div className="mh-scrub-bar" style={{ marginBottom: 5 }}>
+        <div ref={scrubRef} className="mh-scrub-bar" style={{ marginBottom: 5 }}>
           <input
             data-testid="seek-slider"
             className="mh-slider mh-studio-seek"
@@ -551,6 +585,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               ['--mh-seek-p' as string]: `${desktopProgressPct.toFixed(2)}%`,
             }}
           />
+          <SeekPreview barRef={scrubRef} />
           {loopA !== null && durationSec > 0 && (
             <span
               style={{
@@ -696,15 +731,17 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               onClick={cycleMode}
               title={`播放模式：${MODE_LABEL[audio.playMode]}（点击切换）`}
             >
-              {audio.playMode === 'repeat_one' ? (
-                <Repeat1 size={15} color="var(--mh-accent)" />
-              ) : audio.playMode === 'shuffle' ? (
-                <Shuffle size={15} color="var(--mh-accent)" />
-              ) : audio.playMode === 'repeat_all' ? (
-                <Repeat size={15} color="var(--mh-accent)" />
-              ) : (
-                <ListOrdered size={15} color="rgba(235,228,214,0.78)" />
-              )}
+              <IconSwap id={audio.playMode}>
+                {audio.playMode === 'repeat_one' ? (
+                  <Repeat1 size={15} color="var(--mh-accent)" />
+                ) : audio.playMode === 'shuffle' ? (
+                  <Shuffle size={15} color="var(--mh-accent)" />
+                ) : audio.playMode === 'repeat_all' ? (
+                  <Repeat size={15} color="var(--mh-accent)" />
+                ) : (
+                  <ListOrdered size={15} color="rgba(235,228,214,0.78)" />
+                )}
+              </IconSwap>
             </button>
             <button
               data-testid="btn-prev"
@@ -730,11 +767,13 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               title={playing ? '暂停 (Space)' : '播放 (Space)'}
               aria-label={playing ? '暂停' : '播放'}
             >
-              {playing ? (
-                <Pause size={16} fill="#19130a" stroke="none" />
-              ) : (
-                <Play size={16} fill="#19130a" stroke="none" style={{ marginLeft: 2 }} />
-              )}
+              <IconSwap id={playing ? 'pause' : 'play'}>
+                {playing ? (
+                  <Pause size={16} fill="#19130a" stroke="none" />
+                ) : (
+                  <Play size={16} fill="#19130a" stroke="none" style={{ marginLeft: 2 }} />
+                )}
+              </IconSwap>
               <span className="mh-sr-only">{playing ? '暂停' : '播放'}</span>
             </button>
             <button
@@ -773,7 +812,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
           </div>
 
           {/* Right (1fr): Ultra-clean Icon-Only Utility Dock (labels live cleanly inside hover tooltips!) */}
-          <div className="mh-playerbar-utils" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexWrap: 'nowrap', minWidth: 0 }}>
+          <div ref={utilsRef} className="mh-playerbar-utils" style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexWrap: 'nowrap', minWidth: 0 }}>
             <button
               data-testid="btn-toggle-stem-mixer"
               className={`mh-btn mh-btn-ghost ${stemPopoverOpen || audio.stemMixer?.enabled ? 'mh-btn-active' : ''}`}
@@ -865,11 +904,7 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               title={currentTrack?.isFavorite ? '取消收藏' : '收藏：加入「我喜欢的」与「全部歌曲」'}
               aria-label={currentTrack?.isFavorite ? '取消喜欢' : '喜欢'}
             >
-              <Heart
-                size={15}
-                fill={currentTrack?.isFavorite ? 'currentColor' : 'none'}
-                color={currentTrack?.isFavorite ? '#ff7a8a' : undefined}
-              />
+              <FavoriteHeart trackId={currentTrack?.trackId} active={Boolean(currentTrack?.isFavorite)} size={15} activeColor="#ff7a8a" />
             </button>
             {hasPlayerModTools && (
               <div style={{ position: 'relative', display: 'inline-flex' }}>
@@ -884,15 +919,15 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 >
                   <Puzzle size={15} />
                 </button>
-                {modToolsOpen &&
+                {modTools.shouldRender &&
                   typeof document !== 'undefined' &&
                   createPortal(
                     <div
-                      style={{ position: 'fixed', inset: 0, zIndex: 120 }}
+                      style={{ position: 'fixed', inset: 0, zIndex: 120, pointerEvents: modTools.isExiting ? 'none' : 'auto' }}
                       onClick={() => setModToolsOpen(false)}
                     >
                       <div
-                        className="mh-liquid-popover"
+                        className={`mh-liquid-popover mh-presence-popover${modTools.isExiting ? ' is-exiting' : ''}`}
                         onClick={(e) => e.stopPropagation()}
                         style={{
                           position: 'fixed',
@@ -943,8 +978,13 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
               title={audio.muted || audio.volume === 0 ? '音量：取消静音' : '音量：静音'}
               aria-label={audio.muted || audio.volume === 0 ? '取消静音' : '静音'}
             >
-              {audio.muted || audio.volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              <IconSwap id={audio.muted || audio.volume === 0 ? 'muted' : 'audible'}>
+                {audio.muted || audio.volume === 0 ? <VolumeX size={15} /> : <Volume2 size={15} />}
+              </IconSwap>
             </button>
+            <span className={`mh-vol-pct${volumeShown ? ' is-shown' : ''}`} aria-hidden="true">
+              {Math.round(desktopVolPct)}%
+            </span>
             <input
               className="mh-slider mh-playerbar-vol mh-studio-vol"
               type="range"
@@ -958,7 +998,8 @@ export const PlayerBar: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible 
                 flexShrink: 0,
                 ['--mh-vol-p' as string]: `${desktopVolPct}%`,
               }}
-              title={`音量 ${Math.round(audio.volume * 100)}%`}
+              aria-label="音量"
+              title={`音量 ${Math.round(audio.volume * 100)}%，也可以滚动滚轮`}
             />
           </div>
         </div>

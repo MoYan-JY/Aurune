@@ -7,7 +7,6 @@ import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
 import { clamp01 } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
-  drawLiquidSilkBackdrop,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
@@ -28,6 +27,7 @@ import {
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 import {
   buildZineCollageWorld,
   classifySyllableWeight,
@@ -62,6 +62,7 @@ export const ZineSmashCollageMode: React.FC<StageModeRendererProps> = (props) =>
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('cutPaper');
     const camera = new SpringCameraRig('bouncy');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
@@ -109,10 +110,18 @@ export const ZineSmashCollageMode: React.FC<StageModeRendererProps> = (props) =>
       ctx.clearRect(0, 0, w, h);
 
       // L0: Rich obsidian silk editorial backdrop + subtle diagonal gilded foil bands
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyric.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyric.activeIdx,
+        states: p.showLyrics ? lyric.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.8,
-        ridgeHighlight: 0.62,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       if (!p.showLyrics || !lyric.activeLine || lyric.charStates.length === 0) {
@@ -187,26 +196,10 @@ export const ZineSmashCollageMode: React.FC<StageModeRendererProps> = (props) =>
       ctx.scale(cam.zoom * 0.94, cam.zoom * 0.94);
       ctx.translate(-cam.pos[0] * 0.55, -cam.pos[1] * 0.55);
 
-      // Luminous silk stream weaving through poster anchors
-      ctx.strokeStyle = hexToRgba(pal.accentHex, 0.24 + chorusBoost * 0.16);
-      ctx.lineWidth = 2.4;
-      ctx.beginPath();
-      const nonPq = wallNodes.filter((n) => !n.isPullQuote);
-      for (let i = 0; i < nonPq.length; i++) {
-        const nx = nonPq[i].worldX * 0.55;
-        const ny = nonPq[i].worldY * 0.55;
-        if (i === 0) ctx.moveTo(nx, ny);
-        else {
-          const prev = nonPq[i - 1];
-          ctx.quadraticCurveTo((prev.worldX * 0.55 + nx) * 0.5, prev.worldY * 0.55 - 80, nx, ny);
-        }
-      }
-      ctx.stroke();
-
-      // Giant tilted hollow Pull-Quotes & neighboring magazine headlines
+      // Neighbouring lines as faint headlines
       for (let i = 0; i < wallNodes.length; i++) {
         const wn = wallNodes[i];
-        if (!wn.isPullQuote && wn.lineIndex === activeIdx) continue;
+        if (wn.isPullQuote || wn.lineIndex === activeIdx) continue;
         const dx = wn.worldX * 0.55 - cam.pos[0] * 0.55;
         const dy = wn.worldY * 0.55 - cam.pos[1] * 0.55;
         if (Math.hypot(dx, dy) > Math.max(w, h) * 1.15) continue;
@@ -218,7 +211,7 @@ export const ZineSmashCollageMode: React.FC<StageModeRendererProps> = (props) =>
         ctx.font = `900 ${fPx}px ${lyric.fontCss}`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.strokeStyle = hexToRgba(wn.isPullQuote ? pal.accentHex : '#e0e8f8', wn.isPullQuote ? 0.13 : 0.16);
+        ctx.strokeStyle = hexToRgba('#e0e8f8', 0.1);
         ctx.lineWidth = 1.6;
         ctx.strokeText(wn.text.slice(0, 10), 0, 0);
         ctx.restore();
@@ -285,6 +278,7 @@ export const ZineSmashCollageMode: React.FC<StageModeRendererProps> = (props) =>
         const i = drawOrder[ord];
         const box = layout.boxes[i];
         const cs = box.state;
+        atmosphere.mark(ctx, i, box.x, box.y, box.fontPx);
         if (!box.char.trim()) continue;
         const sinceIgnite = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
         if (!cs.isActive && !cs.isSung && sinceIgnite < 0) continue;

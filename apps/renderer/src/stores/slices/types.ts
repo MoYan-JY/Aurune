@@ -36,6 +36,7 @@ import type {
   SoundscapeSettings,
   StageGatewaySettings,
   StageGatewayStatus,
+  SyncRunResult,
   SyncStatus,
   Track,
   TrackBeatGrid,
@@ -71,6 +72,8 @@ export interface ToastNotice {
   id: string;
   message: string;
   tone: 'info' | 'success' | 'warn';
+  /** A button in the toast, such as 撤销 */
+  action?: { label: string; run: () => void };
 }
 
 export interface PlayerStoreState {
@@ -312,8 +315,9 @@ export interface PlayerStoreState {
   saveCalibratedDeviceLatencyMs: (latencyTrimMs: number) => Promise<void>;
   refreshTrackMoodTheme: (force?: boolean) => Promise<void>;
   setActiveVideoElementRef: (el: HTMLVideoElement | null) => void;
-  pushToast: (message: string, tone?: ToastNotice['tone']) => void;
+  pushToast: (message: string, tone?: ToastNotice['tone'], action?: ToastNotice['action']) => void;
   dismissToast: (id: string) => void;
+  holdToasts: (held: boolean) => void;
 
   // Settings & Visual
   updateVisualSettings: (patch: Partial<AppSettings['visual']>) => Promise<void>;
@@ -379,6 +383,8 @@ export interface PlayerStoreState {
   clearAbLoop: () => void;
   clearQueue: () => Promise<void>;
   removeQueueItem: (queueItemId: string) => Promise<void>;
+  /** Puts songs back that were just taken out of the queue; `at` is the place of a single song. */
+  restoreQueueItems: (items: QueueItem[], at?: number) => Promise<void>;
   reorderQueue: (fromIdx: number, toIdx: number) => Promise<{ pinnedMovedItem: boolean; movedTitle?: string } | void>;
   toggleFavorite: (trackId: string, trackHint?: Track) => Promise<void>;
 
@@ -423,6 +429,7 @@ export interface PlayerStoreState {
   refreshTrackNotes: (trackId?: string) => Promise<void>;
   refreshNavidromeStatus: () => Promise<void>;
   refreshSyncStatus: () => Promise<void>;
+  runCloudSync: () => Promise<SyncRunResult>;
   refreshMeloMods: () => Promise<void>;
   setPendingModInspect: (inspected: ModInspectResult | null) => void;
   inspectAndPromptModFile: (filePath?: string) => Promise<void>;

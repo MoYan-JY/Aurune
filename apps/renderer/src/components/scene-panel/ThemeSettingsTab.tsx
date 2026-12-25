@@ -15,6 +15,7 @@ import {
   removeCustomFontBinary,
 } from '../../utils/customFontLoader';
 import { SwitchRow, THEME_PRESETS, type ScenePanelScrubProps } from './shared';
+import { RangeSlider } from '../RangeSlider';
 
 export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
   scrubLabelProps,
@@ -504,9 +505,7 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                     <span>玻璃底色浓度</span>
                     <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round(visual.glassOpacity * 100)}%</span>
                   </span>
-                  <input
-                    className="mh-slider"
-                    type="range"
+                  <RangeSlider
                     min={0}
                     max={0.45}
                     step={0.01}
@@ -524,9 +523,7 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                     <span>玻璃光学模糊</span>
                     <span style={{ color: 'var(--mh-accent-soft)' }}>{visual.glassBlur}px</span>
                   </span>
-                  <input
-                    className="mh-slider"
-                    type="range"
+                  <RangeSlider
                     min={0}
                     max={36}
                     step={1}
@@ -544,10 +541,8 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                     <span>底部播放条长度</span>
                     <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round(visual.playerBarWidthPct ?? 82)}%</span>
                   </span>
-                  <input
+                  <RangeSlider
                     data-testid="playerbar-width-slider"
-                    className="mh-slider"
-                    type="range"
                     min={58}
                     max={96}
                     step={2}
@@ -690,10 +685,8 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                         <span>背景压暗（亮图护眼 / 增强歌词清晰度）</span>
                         <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round((visual.dim ?? 0.14) * 100)}%</span>
                       </span>
-                      <input
+                      <RangeSlider
                         data-testid="backdrop-dim-slider"
-                        className="mh-slider"
-                        type="range"
                         min={0}
                         max={0.85}
                         step={0.01}
@@ -714,10 +707,8 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                             {Math.round((visual.backdropBrightness ?? 1) * 100)}%
                           </span>
                         </span>
-                        <input
+                        <RangeSlider
                           data-testid="backdrop-brightness-slider"
-                          className="mh-slider"
-                          type="range"
                           min={0.3}
                           max={1.4}
                           step={0.02}
@@ -737,10 +728,8 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                             {Math.round((visual.backdropContrast ?? 1) * 100)}%
                           </span>
                         </span>
-                        <input
+                        <RangeSlider
                           data-testid="backdrop-contrast-slider"
-                          className="mh-slider"
-                          type="range"
                           min={0.6}
                           max={1.5}
                           step={0.02}
@@ -760,10 +749,8 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                             {Math.round((visual.backdropSaturation ?? 1) * 100)}%
                           </span>
                         </span>
-                        <input
+                        <RangeSlider
                           data-testid="backdrop-saturation-slider"
-                          className="mh-slider"
-                          type="range"
                           min={0}
                           max={1.8}
                           step={0.02}
@@ -781,10 +768,8 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                           <span>景深模糊</span>
                           <span style={{ color: 'var(--mh-accent-soft)' }}>{Math.round(visual.backdropBlur ?? 0)}px</span>
                         </span>
-                        <input
+                        <RangeSlider
                           data-testid="backdrop-blur-slider"
-                          className="mh-slider"
-                          type="range"
                           min={0}
                           max={28}
                           step={1}
@@ -804,10 +789,8 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                             {Math.round((visual.backdropScale ?? 1) * 100)}%
                           </span>
                         </span>
-                        <input
+                        <RangeSlider
                           data-testid="backdrop-scale-slider"
-                          className="mh-slider"
-                          type="range"
                           min={1}
                           max={1.5}
                           step={0.01}
@@ -827,9 +810,7 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                             {Math.round((visual.backdropFocusX ?? 0.5) * 100)}%
                           </span>
                         </span>
-                        <input
-                          className="mh-slider"
-                          type="range"
+                        <RangeSlider
                           min={0}
                           max={1}
                           step={0.01}
@@ -850,9 +831,7 @@ export const ThemeSettingsTab: React.FC<ScenePanelScrubProps> = ({
                           {Math.round((visual.backdropFocusY ?? 0.5) * 100)}%
                         </span>
                       </span>
-                      <input
-                        className="mh-slider"
-                        type="range"
+                      <RangeSlider
                         min={0}
                         max={1}
                         step={0.01}

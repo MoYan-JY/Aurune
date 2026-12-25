@@ -15,6 +15,7 @@ import {
   syncCanvasSize,
 } from './cinemaStageShared';
 import { computeByobuPanelMetrics } from './v27StageKernels';
+import { fieldAt, VoiceTracker } from './sceneAtmosphere';
 
 /**
  * v2.7 Cinema Stage Mode 08: `ukiyoe_gold_screen` (浮世金屏 · 祥云折画)
@@ -43,6 +44,7 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
     let rafId = 0;
+    const tracker = new VoiceTracker();
 
     const rng = createSeededRng(270808);
     const leaves = Array.from({ length: 28 }, () => ({
@@ -98,6 +100,13 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const voices = tracker.listen(ctx, {
+        w,
+        h,
+        effectiveMs: lyricState.effectiveMs,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
+      });
 
       // 1. Background: Six-Panel Antique Gold-Leaf Folding Byobu Screen + Ukiyo-e Waves, Peak & Clouds
       if (!p.transparentBg) {
@@ -116,9 +125,10 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
           ctx.lineTo(panel.x0, panel.bottomLeftY);
           ctx.closePath();
 
-          const sheen = panel.goldSheen;
+          // The leaf behind a sung letter catches the light
+          const sheen = Math.min(1.5, panel.goldSheen + fieldAt(voices, (panel.x0 + panel.x1) * 0.5, w * 0.1) * 0.55);
           const rHi = Math.min(255, Math.round(196 + sheen * 52));
-          const gHi = Math.min(255, Math.round(154 + sheen * 54));
+          const gHi = Math.min(255, Math.min(238, Math.round(154 + sheen * 54)));
           const bHi = Math.min(255, Math.round(72 + sheen * 44));
           const rLo = Math.round(128 + sheen * 34);
           const gLo = Math.round(96 + sheen * 28);
@@ -172,7 +182,7 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
         // Distant Ukiyo-e Mount Fuji silhouette (Prussian indigo + snow cap)
         const peakX = w * 0.34;
         const peakBaseY = h * 0.86;
-        const peakTopY = h * 0.46;
+        const peakTopY = h * 0.6;
         ctx.save();
         ctx.beginPath();
         ctx.moveTo(peakX - w * 0.26, peakBaseY);
@@ -190,14 +200,15 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
         // Layered Ukiyo-e Prussian-jade rolling waves along bottom border
         for (let layer = 0; layer < 3; layer++) {
           const waveY = h * (0.78 + layer * 0.06);
-          const amp = 14 + layer * 6 + audio.bass * 12 * motionScale;
+          const amp = 12 + layer * 4 + audio.bass * 5 * motionScale;
           ctx.beginPath();
           ctx.moveTo(0, h);
           for (let x = 0; x <= w + 24; x += 24) {
             const wy =
               waveY +
-              Math.sin(x * 0.012 + timeSec * (0.8 + layer * 0.25) * motionScale + layer * 1.6) * amp +
-              Math.cos(x * 0.025 - timeSec * 0.6 * motionScale) * (amp * 0.35);
+              Math.sin(x * 0.012 + timeSec * (0.4 + layer * 0.12) * motionScale + layer * 1.6) * amp +
+              Math.cos(x * 0.025 - timeSec * 0.6 * motionScale) * (amp * 0.35) -
+              fieldAt(voices, x, w * 0.06) * Math.min(w, h) * (0.045 - layer * 0.012) * motionScale;
             ctx.lineTo(x, wy);
           }
           ctx.lineTo(w, h);
@@ -270,16 +281,17 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
             const startMs = ct?.startMs ?? tok.startMs;
             const sinceMs = lyricState.effectiveMs - startMs;
             const isLit = sinceMs >= 0 || st.isSung;
-            const reveal = isLit ? easeOutExpo(clamp01(sinceMs / 180 + 0.15)) : 0;
+            const reveal = isLit ? easeOutExpo(clamp01(sinceMs / 420 + 0.1)) : 0;
 
             const gy = startY + c * px * 1.04;
             if (isHero && c === chars.length - 1) {
               sealX = colX - px * 0.68;
               sealY = gy + px * 0.16;
               hasLitHero = isLit;
-              sealPunch = sinceMs >= 0 && sinceMs < 220 ? 1.32 - easeOutExpo(sinceMs / 220) * 0.32 : 1;
+              sealPunch = sinceMs >= 0 && sinceMs < 420 ? 1.12 - easeOutExpo(sinceMs / 420) * 0.12 : 1;
             }
 
+            tracker.mark(ctx, tok.charStartIdx + c, colX, gy, px);
             ctx.save();
             ctx.translate(colX, gy);
             const inkScale = isLit ? 0.9 + reveal * 0.1 : 0.94;
@@ -301,7 +313,7 @@ export const UkiyoeGoldScreenMode: React.FC<StageModeRendererProps> = (props) =>
             } else {
               ctx.fillStyle = p.transparentBg
                 ? `rgba(248, 228, 186, ${(0.28 + st.anticipationProgress * 0.16).toFixed(3)})`
-                : `rgba(42, 30, 16, ${(0.24 + st.anticipationProgress * 0.14).toFixed(3)})`;
+                : `rgba(42, 30, 16, ${(0.46 + st.anticipationProgress * 0.14).toFixed(3)})`;
               ctx.fillText(chars[c], 0, 0);
             }
             ctx.restore();

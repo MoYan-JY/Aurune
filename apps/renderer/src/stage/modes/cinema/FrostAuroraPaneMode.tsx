@@ -5,7 +5,7 @@ import { AudioEnvelopeFilter } from '../../core/audioEnvelopeFilter';
 import { createSeededRng } from '../../core/layoutPacker';
 import { evaluateTokenStates, tokenizeLyricLine } from '../../core/lyricTokenEngine';
 import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
-import { clamp01 } from './cinemaModeKernels';
+import { clamp01, smoothstep } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
   drawCinemaWhisperPreview,
@@ -22,6 +22,7 @@ import {
   generateFrostCrystalBranches,
   type FrostBranchSegment,
 } from './v27StageKernels';
+import { fieldAt, VoiceTracker } from './sceneAtmosphere';
 
 interface MeltedLineRecord {
   text: string;
@@ -56,6 +57,7 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
     let rafId = 0;
+    const tracker = new VoiceTracker();
 
     let cachedFrostKey = '';
     let frostBranches: FrostBranchSegment[] = [];
@@ -134,6 +136,13 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const voices = tracker.listen(ctx, {
+        w,
+        h,
+        effectiveMs: lyricState.effectiveMs,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
+      });
 
       // 1. Arctic Night Sky + Dual Aurora Borealis Curtains + Warm Distant Cabin Bokeh
       if (!p.transparentBg) {
@@ -152,7 +161,11 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
           const stripW = w / ribbonSteps;
           for (let i = 0; i < ribbonSteps; i++) {
             const nx = (i + 0.5) / ribbonSteps;
-            const { ny, intensity } = computeAuroraRibbonY(nx, timeSec * motionScale, layer, audio.mid);
+            const ribbon = computeAuroraRibbonY(nx, timeSec * motionScale * 0.7, layer, audio.mid);
+            // The curtain above a sung letter brightens and hangs lower
+            const lit = fieldAt(voices, nx * w, Math.min(w, h) * 0.2);
+            const ny = ribbon.ny + lit * 0.05 * motionScale;
+            const intensity = ribbon.intensity * (0.7 + lit * 0.9);
             const bandH = h * (0.28 + intensity * 0.22);
             const topY = ny * h - bandH * 0.45;
             const grad = ctx.createLinearGradient(0, topY, 0, topY + bandH);
@@ -177,7 +190,7 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
           const lx = cl.nx * w;
           const ly = cl.ny * h;
           const g = ctx.createRadialGradient(lx, ly, 2, lx, ly, cl.r);
-          g.addColorStop(0, `rgba(255, 210, 146, ${(cl.alpha * (0.85 + audio.bass * 0.25)).toFixed(3)})`);
+          g.addColorStop(0, `rgba(255, 210, 146, ${(cl.alpha * 0.5 * (0.85 + audio.bass * 0.25)).toFixed(3)})`);
           g.addColorStop(1, 'rgba(255, 180, 100, 0)');
           ctx.fillStyle = g;
           ctx.fillRect(lx - cl.r, ly - cl.r, cl.r * 2, cl.r * 2);
@@ -187,8 +200,8 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
         // Translucent frosted glass veil (heavier around border, clearer at core)
         const frostVeil = ctx.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.2, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
         frostVeil.addColorStop(0, 'rgba(218, 236, 252, 0.08)');
-        frostVeil.addColorStop(0.7, 'rgba(205, 226, 246, 0.20)');
-        frostVeil.addColorStop(1, 'rgba(226, 242, 255, 0.36)');
+        frostVeil.addColorStop(0.7, 'rgba(205, 226, 246, 0.14)');
+        frostVeil.addColorStop(1, 'rgba(226, 242, 255, 0.3)');
         ctx.fillStyle = frostVeil;
         ctx.fillRect(0, 0, w, h);
       }
@@ -212,7 +225,11 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
       ctx.save();
       ctx.lineCap = 'round';
       for (const seg of frostBranches) {
-        const alpha = (0.34 - seg.depth * 0.055) * (0.9 + audio.high * 0.2);
+        // Frost belongs to the rim of the pane; the middle stays clear for the words
+        const rim = Math.min(seg.x1, w - seg.x1, seg.y1, h - seg.y1) / Math.min(w, h);
+        const keep = 1 - smoothstep(0.08, 0.3, rim);
+        if (keep <= 0.01) continue;
+        const alpha = (0.34 - seg.depth * 0.055) * (0.9 + audio.high * 0.2) * keep;
         ctx.strokeStyle = `rgba(226, 244, 255, ${clamp01(alpha).toFixed(3)})`;
         ctx.lineWidth = seg.thickness;
         ctx.beginPath();
@@ -294,10 +311,11 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
             const melt = evaluateFrostMeltFraction(elapsedMs, 380, 3600);
             const gx = cursorX + (c + 0.5) * charW;
             const gy = isHero ? -4 : 4;
+            tracker.mark(ctx, tok.charStartIdx + c, gx, gy, px);
 
             if (melt <= 0.03) {
               // Unmelted frosted crystal glyph placeholder
-              ctx.fillStyle = `rgba(220, 238, 255, ${(0.22 + st.anticipationProgress * 0.16).toFixed(3)})`;
+              ctx.fillStyle = `rgba(220, 238, 255, ${(0.42 + st.anticipationProgress * 0.16).toFixed(3)})`;
               ctx.fillText(chars[c], gx, gy);
             } else {
               // 1) Wet ice dark Beer-Lambert rim (upper-left)
@@ -316,8 +334,8 @@ export const FrostAuroraPaneMode: React.FC<StageModeRendererProps> = (props) => 
 
               drawSoftLuminousText(ctx, chars[c], gx, gy, {
                 color: '#ffffff',
-                glowColor: isHero ? 'rgba(92, 255, 214, 0.92)' : 'rgba(148, 224, 255, 0.85)',
-                glowStrength: (isHero ? 1.35 : 0.8) * melt * p.tuning.glow,
+                glowColor: isHero ? 'rgba(92, 255, 214, 0.6)' : 'rgba(148, 224, 255, 0.85)',
+                glowStrength: (isHero ? 0.8 : 0.6) * melt * p.tuning.glow,
                 alpha: 0.92,
               });
               ctx.fillStyle = auroraGrad;

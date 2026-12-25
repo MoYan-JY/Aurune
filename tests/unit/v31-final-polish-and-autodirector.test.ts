@@ -120,7 +120,7 @@ describe('v3.1 Final Polish, GPU <20% Optimization, Pause-Freeze, 33 Fonts & Aut
     expect(edmNext.stageKey).not.toBe(edm.stageKey);
     expect(edmNext.startidePreset).not.toBe(edm.startidePreset);
 
-    // Full-catalog coverage gate: Auto-Stage Director MUST reach 100% of all 61 presets, 29 lyric layers & 8 backgrounds!
+    // Full-catalog coverage gate: Auto-Stage Director MUST reach 100% of all 82 presets, 30 lyric layers & 8 backgrounds!
     const allCandidates = listAllAutoStageCandidates(true);
     const coveredPresets = new Set(allCandidates.filter((c) => c.stageArchitecture === 'preset').map((c) => c.preset));
     const coveredLyrics = new Set(
@@ -286,8 +286,9 @@ describe('v3.1 Final Polish, GPU <20% Optimization, Pause-Freeze, 33 Fonts & Aut
     const mist = readRepoFile('apps/renderer/src/stage/modes/cinema/MistWindowInkMode.tsx');
     expect(mist).not.toContain('cityBlocks');
     expect(mist).not.toContain('phraseHistory');
-    expect(mist).toContain('glyphRevealCanvas');
-    expect(mist).toContain("source-in");
+    // The only fillText is the hidden bitmap the strokes are read from
+    expect(mist.match(/fillText\(/g)).toHaveLength(1);
+    expect(mist).not.toContain('source-in');
     expect(mist).toContain("chosenFontId === 'system_sans' ? HANDWRITTEN_FONT_STACK : lyricState.fontCss");
 
     const poster = readRepoFile('apps/renderer/src/stage/modes/cinema/PosterAtlasWallMode.tsx');
@@ -319,12 +320,20 @@ describe('v3.1 Final Polish, GPU <20% Optimization, Pause-Freeze, 33 Fonts & Aut
     }
   });
 
-  it('enforces pause-skip across all 42 cinema modes and validates new fonts + autoStageMatch in .meloscene packs', () => {
+  it('enforces pause-skip across every cinema mode in use and validates new fonts + autoStageMatch in .meloscene packs', () => {
     const cinemaDir = resolve(REPO_ROOT, 'apps/renderer/src/stage/modes/cinema');
-    const modeFiles = readdirSync(cinemaDir).filter((f) => f.endsWith('Mode.tsx'));
-    expect(modeFiles.length).toBe(42);
+    // Only the scenes the app loads; drafts lying in the folder do not count
+    const registry = readFileSync(resolve(cinemaDir, 'index.ts'), 'utf8');
+    const modeFiles = readdirSync(cinemaDir).filter((f) => f.endsWith('Mode.tsx') && registry.includes(`/${f.slice(0, -4)}'`));
+    expect(modeFiles.length).toBeGreaterThanOrEqual(60);
     for (const f of modeFiles) {
-      const src = readFileSync(resolve(cinemaDir, f), 'utf8');
+      const own = readFileSync(resolve(cinemaDir, f), 'utf8');
+      // The「字形幻变」and「字景相生」series share one runtime, which owns the pause gate for all of their scenes
+      const src = own.includes('createMetamorphMode(')
+        ? readFileSync(resolve(cinemaDir, 'MetamorphStage.tsx'), 'utf8')
+        : own.includes('createTypeStage(') // the「百变活字」series likewise
+          ? readFileSync(resolve(cinemaDir, 'typeStage.tsx'), 'utf8')
+          : own;
       expect(src, `${f} must call shouldSkipCinemaFrame for 0% GPU pause-freeze`).toContain('shouldSkipCinemaFrame');
     }
 
@@ -494,7 +503,7 @@ describe('v3.1 Final Polish, GPU <20% Optimization, Pause-Freeze, 33 Fonts & Aut
     expect(duetSrc).not.toContain('line.speaker');
   });
 
-  it('extracts authentic Zhang-Suen calligraphic stroke-by-stroke paths in MistWindowInkMode with >=96% ink coverage and zero hollow source-in', () => {
+  it('extracts authentic Zhang-Suen calligraphic stroke-by-stroke paths with >=96% ink coverage', () => {
     const N = 56;
     const emScale = N * 0.78;
     const drawRect = (buf: Uint8Array, x0: number, y0: number, x1: number, y1: number) => {
@@ -584,43 +593,5 @@ describe('v3.1 Final Polish, GPU <20% Optimization, Pause-Freeze, 33 Fonts & Aut
     expect(yueRes.strokes.length).toBeGreaterThanOrEqual(3);
     expect(yueRes.strokes.length).toBeLessThanOrEqual(5);
     expect(measureCoverage(yueInk, yueRes)).toBeGreaterThanOrEqual(0.96);
-
-    // 5. Regression guard: ZERO strokeText under source-in + theme-adaptive wet-glass calligraphy + vivid sliding raindrops
-    const mistSrc = readRepoFile('apps/renderer/src/stage/modes/cinema/MistWindowInkMode.tsx');
-    expect(mistSrc).toContain('extractCalligraphicStrokesFromBitmap');
-    expect(mistSrc).toContain('paintProgressiveStrokeMask');
-    expect(mistSrc).toContain('lyricState.charStates');
-    expect(mistSrc).toContain('glyphTintCanvas');
-    expect(mistSrc).toContain('trenchGrad');
-    expect(mistSrc).toContain('deriveMistThemePalette');
-    expect(mistSrc).toContain('accentKey !== bakedAccentKey');
-    expect(mistSrc).toContain('traceDropPath');
-    expect(mistSrc).toContain('trailChannel');
-    expect(mistSrc).not.toContain('glyphRevealCtx.strokeText(');
-  });
-
-  it('adapts MistWindowInkMode backdrop, condensation veil, strokes & raindrops dynamically to themeAccent', async () => {
-    const { deriveMistThemePalette } = await import(
-      '../../apps/renderer/src/stage/modes/cinema/cinemaModeKernels'
-    );
-    const amber = deriveMistThemePalette('#e6c37a');
-    const sky = deriveMistThemePalette('#7cb8e8');
-    const emerald = deriveMistThemePalette('#34d399');
-    const rose = deriveMistThemePalette('#f472b6');
-
-    expect(amber.h).toBeGreaterThan(30);
-    expect(amber.h).toBeLessThan(50);
-    expect(sky.h).toBeGreaterThan(195);
-    expect(sky.h).toBeLessThan(220);
-    expect(emerald.h).toBeGreaterThan(145);
-    expect(emerald.h).toBeLessThan(170);
-    expect(rose.h).toBeGreaterThan(315);
-    expect(rose.h).toBeLessThan(345);
-
-    // Every theme produces a distinct frosted-glass backdrop, carved stroke trench, and optical raindrop tone
-    expect(sky.baseStops[1]).not.toBe(amber.baseStops[1]);
-    expect(sky.trenchStops[0]).not.toBe(amber.trenchStops[0]);
-    expect(sky.fogRadial[0]).not.toBe(emerald.fogRadial[0]);
-    expect(rose.dropTopRefract).not.toBe(sky.dropTopRefract);
   });
 });

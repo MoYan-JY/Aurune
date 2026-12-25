@@ -6,7 +6,6 @@ import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
 import { clamp01 } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
-  drawLiquidSilkBackdrop,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
@@ -19,13 +18,13 @@ import {
   evalGlyphEntryEase,
 } from './glyphFxKernels';
 import {
-  drawDiamondStarburst,
   drawHdrGlyphImage,
   drawShockwaveRing,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 import {
   classifySyllableWeight,
   computeOrbitalCartographyLayout,
@@ -56,6 +55,7 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('seaChart');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const lastNowRef = { current: 0 };
@@ -86,16 +86,24 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyric.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyric.activeIdx,
+        states: p.showLyrics ? lyric.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.72,
-        ridgeHighlight: 0.46,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       // Layer 1: Giant Counter-Rotating Celestial Protractor Astrolabe Rings
       const outerR = Math.min(rect.width, rect.height) * 0.48;
       const innerR = outerR * 0.70;
-      const spin = reducedMotion ? 0 : timeSec * 0.16;
+      const spin = reducedMotion ? 0 : timeSec * 0.04;
 
       ctx.save();
       ctx.translate(rect.cx, rect.cy);
@@ -176,10 +184,10 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
       const curPose = poses[activePoseIdx];
       const prevPose = activePoseIdx > 0 ? poses[activePoseIdx - 1] : null;
 
-      // Full-screen high-energy X/Y laser coordinate lock lines gliding smoothly in 95ms!
+      // Full-screen high-energy X/Y laser coordinate lock lines gliding from letter to letter
       if (curPose) {
         const curAge = evalCharIgniteAgeSec(curPose.state, lyric.effectiveMs);
-        const glideT = quinticEaseOut(clamp01(Math.max(0, curAge) / 0.095));
+        const glideT = quinticEaseOut(clamp01(Math.max(0, curAge) / 0.42));
         const lx = prevPose ? prevPose.x + (curPose.x - prevPose.x) * glideT : curPose.x;
         const ly = prevPose ? prevPose.y + (curPose.y - prevPose.y) * glideT : curPose.y;
         const laserTail = opticalDecayTail(curAge, 0.025, 0.34);
@@ -189,7 +197,7 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
         // Horizontal & Vertical full-screen tracking laser lines
         const hGrad = ctx.createLinearGradient(0, ly, w, ly);
         hGrad.addColorStop(0, 'rgba(110, 232, 255, 0)');
-        hGrad.addColorStop(Math.max(0.05, Math.min(0.95, lx / w)), hexToRgba('#78eeff', (0.68 + laserTail * 0.3) * p.tuning.glow));
+        hGrad.addColorStop(Math.max(0.05, Math.min(0.95, lx / w)), hexToRgba('#78eeff', (0.26 + laserTail * 0.1) * p.tuning.glow));
         hGrad.addColorStop(1, 'rgba(110, 232, 255, 0)');
         ctx.strokeStyle = hGrad;
         ctx.lineWidth = 1.4 + laserTail * 1.1;
@@ -200,7 +208,7 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
 
         const vGrad = ctx.createLinearGradient(lx, 0, lx, h);
         vGrad.addColorStop(0, 'rgba(110, 232, 255, 0)');
-        vGrad.addColorStop(Math.max(0.05, Math.min(0.95, ly / h)), hexToRgba(pal.accentHex, (0.64 + laserTail * 0.32) * p.tuning.glow));
+        vGrad.addColorStop(Math.max(0.05, Math.min(0.95, ly / h)), hexToRgba(pal.accentHex, (0.22 + laserTail * 0.1) * p.tuning.glow));
         vGrad.addColorStop(1, 'rgba(110, 232, 255, 0)');
         ctx.strokeStyle = vGrad;
         ctx.beginPath();
@@ -211,16 +219,7 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
         // Dual expanding compass measurement rings around locked glyph!
         const compR = curPose.fontPx * (0.68 + (1 - laserTail) * 0.42);
         drawShockwaveRing(ctx, lx, ly, compR, (0.42 + laserTail * 0.48) * p.tuning.glow, '#7ceeff', 1.4);
-        drawShockwaveRing(ctx, lx, ly, compR * 1.32, (0.24 + laserTail * 0.36) * p.tuning.glow, pal.accentHex, 1.0);
 
-        // Live top-right monospace astrolabe telemetry label
-        ctx.font = '600 11px "Cascadia Mono", "Consolas", monospace';
-        ctx.fillStyle = hexToRgba('#d8f4ff', 0.84);
-        ctx.textAlign = 'left';
-        ctx.textBaseline = 'bottom';
-        const tagX = Math.min(rect.right - 170, lx + curPose.fontPx * 0.65);
-        const tagY = Math.max(rect.top + 16, ly - curPose.fontPx * 0.55);
-        ctx.fillText(curPose.telemetryTag, tagX, tagY);
         ctx.restore();
       }
 
@@ -257,20 +256,15 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
         const bucket = pickGlyphSizeBucket(po.fontPx, p.qualityTier);
         const asset = atlas.get(po.char, lyric.fontCss, bucket, po.isHero ? '900' : '700');
 
-        const gx = rect.cx + (po.x - rect.cx) * entry;
-        const gy = rect.cy + (po.y - rect.cy) * entry;
+        atmosphere.mark(ctx, i, po.x, po.y, po.fontPx);
+        const gx = rect.cx + (po.x - rect.cx) * (0.85 + entry * 0.15);
+        const gy = rect.cy + (po.y - rect.cy) * (0.85 + entry * 0.15);
 
-        // Unsung: Cold-silver CAD outline + miniature target crosshair
+        // Unsung: quiet silver outline
         if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
           ctx.save();
           ctx.translate(gx, gy);
           ctx.rotate(po.rotRad);
-          ctx.strokeStyle = 'rgba(180, 214, 245, 0.28)';
-          ctx.lineWidth = 0.9;
-          ctx.beginPath();
-          ctx.moveTo(-8, 0); ctx.lineTo(8, 0);
-          ctx.moveTo(0, -8); ctx.lineTo(0, 8);
-          ctx.stroke();
           drawHdrGlyphImage(ctx, asset, 'outline', 0, 0, po.fontPx, {
             alpha: 0.36 * entry,
             tintHex: '#c8e4ff',
@@ -282,7 +276,7 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
 
         const tail = opticalDecayTail(sinceIgnite, 0.028, 0.30);
         const popScale = 1 + (weight.scaleMul - 1) * tail;
-        const chromaPx = 16 * tail * p.tuning.intensity * Math.max(0.4, p.tuning.blur);
+        const chromaPx = 4 * tail * p.tuning.intensity * Math.max(0.4, p.tuning.blur);
 
         if (weight.tier === 'sustained' && sinceIgnite > 0.14 && (cs.isActive || sinceIgnite < 1.1)) {
           drawSustainedSyllableHalo(ctx, gx, gy, po.fontPx * 0.62, sinceIgnite - 0.14, '#7ceeff', p.tuning.glow);
@@ -312,9 +306,6 @@ export const OrbitalCartographyPvMode: React.FC<StageModeRendererProps> = (props
           glowStrength: (cs.isActive ? 0.88 : 0.34) * p.tuning.glow,
           scratch,
         });
-        if (cs.isActive && tail > 0.35) {
-          drawDiamondStarburst(ctx, 0, 0, po.fontPx * 0.44, tail * p.tuning.glow, '#9cf4ff', 8);
-        }
         ctx.restore();
       }
 

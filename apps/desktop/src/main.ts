@@ -2135,6 +2135,8 @@ app.whenReady().then(async () => {
     defaultFeedUrls: process.platform === 'darwin' ? [...DEFAULT_MAC_UPDATE_FEED_URLS] : undefined,
     updatedFromVersion: updateActuallySucceeded ? updateLaunchArgs.updatedFrom : null,
     updateFailedNotice,
+    // Plain HTTP is only for automated tests, which run the unpackaged app.
+    allowLoopbackHttp: !app.isPackaged,
     fetchImpl: (input, init) => net.fetch(input, init),
     directFetchImpl: (input, init) => globalThis.fetch(input, init),
     getSettings: async () => {

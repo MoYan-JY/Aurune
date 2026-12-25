@@ -419,6 +419,7 @@ async function run() {
   await win.waitForSelector('[data-testid="stage-workbench-modal"]', { timeout: 5000 });
   await win.click('[data-testid="workbench-mode-rain_pane"]');
   await win.click('[data-testid="workbench-sim-chorus"]');
+  await win.click('[data-testid="workbench-tab-tune"]');
   await win.locator('[data-testid="workbench-slider-glow"]').fill('1.35');
   await win.click('[data-testid="workbench-save-snapshot-btn"]');
   await win.click('[data-testid="workbench-gen-aitheme-btn"]');

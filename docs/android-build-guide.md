@@ -31,20 +31,20 @@ Gradle 配置了两个互斥分发渠道，严格分离直装与商店合规权�
 
 ---
 
-## 3. 云端一键编译 APK（推荐，无需本机安装 Android SDK）
+## 3. 云端编译检查（无需本机安装 Android SDK）
 
-仓库已内置 GitHub Actions 流水线 `.github/workflows/android-release.yml`：
+仓库内置 GitHub Actions 流水线 `.github/workflows/android-release.yml`，只负责确认代码能编译，**不签名、不发布**：
 
-1. **手动触发构建**：在 GitHub 仓库 → **Actions** → **Android Release (arm64-v8a)** → 点击 **Run workflow**，选择 `flavor`（`direct` / `store` / `both`）即可自动产出 `.apk` Artifact。
-2. **推送独立安卓标签自动发版**（与桌面端发版互不阻塞）：
+1. **手动触发**：在 GitHub 仓库 → **Actions** → **Android Build Check (arm64-v8a)** → 点击 **Run workflow**，选择 `flavor`（`direct` / `store` / `both`）。
+2. **推送独立安卓标签时自动检查**（与桌面端发版互不阻塞）：
    ```bash
-   git tag android-v2.4.1
-   git push origin android-v2.4.1
+   git tag android-v2.4.1-beta.0
+   git push origin android-v2.4.1-beta.0
    ```
-3. **可选 CI 正式签名 Secrets**（绝不将 `.jks` 或 `.pem` 存入仓库）：
-   - `AURUNE_ANDROID_KEYSTORE_BASE64`：Release Keystore 的 Base64 编码
-   - `AURUNE_ANDROID_KEYSTORE_PASSWORD` / `AURUNE_ANDROID_KEY_ALIAS` / `AURUNE_ANDROID_KEY_PASSWORD`
-   - `AURUNE_UPDATE_PRIVATE_KEY`：离线 Ed25519 私钥（用于自动签发 `manifest-android.json` + `manifest-android.sig`）
+   `versionCode` 由版本号换算：`2.4.1` → `20401`。
+3. **产物**：名称带 `-DEBUG` 的调试签名 APK，仅供测试。它的签名与正式版不同，无法覆盖安装正式版。
+
+> **签名红线**：Ed25519 更新私钥与 Android 签名证书只能离线保存，**严禁写入 GitHub Secrets**。正式 APK、`manifest-android.json` 与 `.sig` 一律由维护者在本机运行 `pnpm pack:android` 生成，再手动上传到 Release。
 
 ---
 

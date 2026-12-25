@@ -18,6 +18,7 @@ import { MicroGuideCard } from './MicroGuideCard';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { STEM_PRESET_GAINS } from '../audio/StemMixerWorklet';
+import { RangeSlider } from './RangeSlider';
 
 const PRESET_LIST: Array<{ id: Exclude<StemPresetId, 'custom'>; label: string; desc: string }> = [
   { id: 'original', label: '原曲平衡', desc: '1:1 零染色直通' },
@@ -158,6 +159,7 @@ export const StemMixerPopover: React.FC = () => {
 
       <div
         data-testid="stem-mixer-scroll-body"
+        className="mh-scroll-fade"
         style={{
           display: 'flex',
           flexDirection: 'column',
@@ -174,7 +176,7 @@ export const StemMixerPopover: React.FC = () => {
         <MicroGuideCard guideKey="stem_mixer" compact />
 
         {/* 4 Presets */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
+        <div className="mh-option-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 6 }}>
           {PRESET_LIST.map((p) => (
             <button
               key={p.id}
@@ -211,10 +213,9 @@ export const StemMixerPopover: React.FC = () => {
                     {Math.round(val * 100)}%
                   </span>
                 </span>
-                <input
+                <RangeSlider
                   data-testid={`stem-fader-${ch.key}`}
-                  className="mh-slider"
-                  type="range"
+                  style={{ ['--mh-fill' as string]: ch.accent }}
                   min={0}
                   max={1.5}
                   step={0.02}
@@ -271,10 +272,8 @@ export const StemMixerPopover: React.FC = () => {
                 )}
               </div>
             </div>
-            <input
+            <RangeSlider
               data-testid="stem-pitch-slider"
-              className="mh-slider"
-              type="range"
               min={-6}
               max={6}
               step={1}
@@ -304,10 +303,8 @@ export const StemMixerPopover: React.FC = () => {
                 )}
               </div>
             </div>
-            <input
+            <RangeSlider
               data-testid="stem-speed-slider"
-              className="mh-slider"
-              type="range"
               min={0.5}
               max={1.5}
               step={0.05}

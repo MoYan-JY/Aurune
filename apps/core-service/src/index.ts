@@ -38,11 +38,11 @@ import type {
 import {
   computeRootDigest,
   computeSyncBuckets,
-  sanitizeSyncRecord,
   SyncProtocolClient,
   validateSyncEndpointUrl,
-  type SyncRecord,
+  type SyncWireHashes,
 } from '@meloharbor/sync-protocol';
+import { applySyncOutcome, buildLocalSyncRecords } from './sync-records.js';
 import {
   APP_SEMVER,
   buildCrossPlatformMergeKey,
@@ -53,6 +53,7 @@ import {
   normalizeDailySeed,
   TRUE_SYNC_ALIGNER_VERSION,
   TRUE_SYNC_CACHE_PREFIX,
+  pickShareableVisual,
   validateMeloScenePack,
   type DailyRecommendationsResult,
   type SyllableSyncCacheEntry,
@@ -152,174 +153,6 @@ function callMain<T>(method: string, params?: unknown): Promise<T> {
 function emitEvent(event: string, payload: unknown): void {
   const msg: CoreEventMessage = { event, payload };
   parentPort?.postMessage({ __event: true, ...msg });
-}
-
-function buildLocalSyncRecords(): SyncRecord[] {
-  const records: SyncRecord[] = [];
-  const settings = db.getSettings();
-  const { backdropPath: _omitLocalPath, ...safeVisual } = settings.visual;
-  const visualUpdatedAt = db.getKv<string>('syncVisualUpdatedAt') || new Date(0).toISOString();
-  records.push(
-    sanitizeSyncRecord({
-      key: 'visual:default',
-      namespace: 'visual_settings',
-      updatedAt: visualUpdatedAt,
-      payload: {
-        ...safeVisual,
-        backdropType:
-          safeVisual.backdropType === 'builtin_video' ? 'builtin_video' : 'builtin_harbor',
-      },
-    })
-  );
-
-  for (const theme of db.listAllTrackThemes()) {
-    records.push(
-      sanitizeSyncRecord({
-        key: `theme:${theme.trackId}`,
-        namespace: 'ai_theme',
-        updatedAt: theme.generatedAt,
-        payload: {
-          trackId: theme.trackId,
-          moodLabel: theme.moodLabel,
-          poetLine: theme.poetLine ?? null,
-          dark: theme.dark,
-          light: theme.light,
-          source: theme.source,
-          modelUsed: theme.modelUsed ?? null,
-          generatedAt: theme.generatedAt,
-        },
-      })
-    );
-  }
-
-  for (const pl of db.listCustomPlaylistsWithTrackIds()) {
-    records.push(
-      sanitizeSyncRecord({
-        key: `playlist:${pl.playlistId}`,
-        namespace: 'custom_playlist',
-        updatedAt: pl.updatedAt,
-        payload: {
-          playlistId: pl.playlistId,
-          name: pl.name,
-          description: pl.description,
-          trackIds: pl.trackIds,
-        },
-      })
-    );
-  }
-
-  for (const pref of db.listAllTrackLyricPrefs()) {
-    records.push(
-      sanitizeSyncRecord({
-        key: `lyric_offset:${pref.trackId}`,
-        namespace: 'lyric_offset',
-        updatedAt: pref.updatedAt,
-        payload: {
-          trackId: pref.trackId,
-          offsetMs: pref.offsetMs,
-          preferredSource: pref.preferredSource ?? null,
-        },
-      })
-    );
-  }
-
-  for (const note of db.listSongNotes()) {
-    records.push(
-      sanitizeSyncRecord({
-        key: `note:${note.noteId}`,
-        namespace: 'song_note',
-        updatedAt: note.updatedAt,
-        payload: {
-          noteId: note.noteId,
-          trackId: note.trackId,
-          timestampSec: note.timestampSec,
-          lyricExcerpt: note.lyricExcerpt,
-          content: note.content,
-          moodTag: note.moodTag ?? null,
-          createdAt: note.createdAt,
-        },
-      })
-    );
-  }
-
-  return records;
-}
-
-function applyPulledSyncRecords(pulled: SyncRecord[]): void {
-  for (const rec of pulled) {
-    if (rec.deleted) continue;
-    try {
-      if (rec.namespace === 'visual_settings') {
-        const cur = db.getSettings();
-        const p = rec.payload as Partial<AppSettings['visual']>;
-        db.updateSettings({
-          visual: {
-            ...cur.visual,
-            ...p,
-            backdropPath: cur.visual.backdropPath, // Never overwrite local machine paths
-          },
-        });
-        db.setKv('syncVisualUpdatedAt', rec.updatedAt);
-      } else if (rec.namespace === 'ai_theme') {
-        const p = rec.payload as unknown as TrackMoodTheme;
-        if (p.trackId && p.dark && p.light && db.getTrackById(p.trackId)) {
-          db.saveTrackTheme(p);
-        }
-      } else if (rec.namespace === 'custom_playlist') {
-        const p = rec.payload as {
-          playlistId?: string;
-          name?: string;
-          description?: string | null;
-          trackIds?: string[];
-        };
-        if (p.playlistId && p.name) {
-          db.createPlaylist({
-            playlistId: p.playlistId,
-            name: p.name,
-            kind: 'custom',
-            provider: 'local',
-            description: p.description ?? null,
-          });
-          if (Array.isArray(p.trackIds)) {
-            const validIds = p.trackIds.filter((id) => Boolean(db.getTrackById(id)));
-            db.replacePlaylistTracks(p.playlistId, validIds);
-          }
-        }
-      } else if (rec.namespace === 'lyric_offset') {
-        const p = rec.payload as { trackId?: string; offsetMs?: number; preferredSource?: string | null };
-        if (p.trackId && db.getTrackById(p.trackId)) {
-          db.saveTrackLyricPrefs(p.trackId, {
-            offsetMs: Number(p.offsetMs ?? 0),
-            preferredSource: p.preferredSource ?? null,
-          });
-        }
-      } else if (rec.namespace === 'song_note') {
-        const p = rec.payload as {
-          noteId?: string;
-          trackId?: string;
-          timestampSec?: number;
-          lyricExcerpt?: string;
-          content?: string;
-          moodTag?: string | null;
-          createdAt?: string;
-        };
-        if (p.noteId && p.trackId && p.content && db.getTrackById(p.trackId)) {
-          db.addSongNote({
-            noteId: p.noteId,
-            trackId: p.trackId,
-            timestampSec: Number(p.timestampSec || 0),
-            lyricExcerpt: String(p.lyricExcerpt || ''),
-            content: String(p.content),
-            moodTag: p.moodTag ?? null,
-            createdAt: p.createdAt || rec.updatedAt,
-            updatedAt: rec.updatedAt,
-          });
-        }
-      }
-    } catch {
-      // Isolate single record merge error
-    }
-  }
 }
 
 async function allowPathsInProtocol(pathsToAllow: Array<string | null | undefined>, isDir = false): Promise<void> {
@@ -442,12 +275,12 @@ async function initCore(params: {
   const profileDir = path.join(userDataDir, 'profile');
   fs.mkdirSync(profileDir, { recursive: true, mode: 0o700 });
   // Older installers may skip their backup. Take a verified one-time snapshot before opening
-  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.4.1 installs).
+  // an existing older-version schema (WAL-safe, and never falsely triggered on fresh 3.4.7 installs).
   ensurePreUpgradeDbSnapshot({
     userDataDir,
     dbPath,
     currentSemVer: APP_SEMVER,
-    snapshotFileName: 'aurune-before-3.4.1.db',
+    snapshotFileName: 'aurune-before-3.4.7.db',
   });
   db = new LibraryDatabase(dbPath);
   db.setKv(DB_APP_VERSION_KV_KEY, APP_SEMVER);
@@ -704,7 +537,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       const description = params.description ? sanitizePrivacyString(String(params.description)) : undefined;
       const settings = db.getSettings();
       // Strictly strip local private paths & account data — zero privacy leakage!
-      const { backdropPath, ...safeVisual } = settings.visual;
+      const { backdropPath } = settings.visual;
+      const safeVisual = pickShareableVisual(settings.visual);
       const pack: MeloScenePack = {
         format: 'meloharbor.scene',
         version: '1.0',
@@ -2453,7 +2287,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'sync:getStatus': {
       const settings = db.getSettings();
       const syncCfg = settings.desktop.sync ?? DEFAULT_APP_SETTINGS.desktop.sync!;
-      const records = buildLocalSyncRecords();
+      const records = buildLocalSyncRecords(db);
       const digest = computeRootDigest(computeSyncBuckets(records));
       const [hasAuthToken, e2eeEnabled] = await Promise.all([
         callMain<boolean>('vault:hasSyncToken').catch(() => false),
@@ -2470,6 +2304,7 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
         lastSyncedAt: lastSyncAt,
         lastResult: lastSyncResultText,
         syncing: syncInFlight,
+        autoSyncOnStartup: Boolean(syncCfg.autoSyncOnStartup),
       };
       return status;
     }
@@ -2488,6 +2323,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
       }
       if (patch.e2eePassphrase !== undefined) {
         await callMain<boolean>('vault:setSyncPassphrase', { passphrase: patch.e2eePassphrase });
+        // Re-check everything on the server, so a passphrase that does not match is reported.
+        db.setKv('syncWireHashes', {});
       }
       const [hasAuthToken, e2eeEnabled] = await Promise.all([
         callMain<boolean>('vault:hasSyncToken').catch(() => false),
@@ -2520,7 +2357,8 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
     case 'sync:runNow': {
       const settings = db.getSettings();
       const syncCfg = settings.desktop.sync ?? DEFAULT_APP_SETTINGS.desktop.sync!;
-      const localRecords = buildLocalSyncRecords();
+      if (syncCfg.endpointUrl && !syncInFlight) db.resolveMissingSyncedTracks();
+      const localRecords = buildLocalSyncRecords(db);
       const localDigest = computeRootDigest(computeSyncBuckets(localRecords));
       if (!syncCfg.endpointUrl) {
         return {
@@ -2558,9 +2396,11 @@ async function handleRpc(method: string, params: Record<string, unknown> = {}): 
           authToken,
           e2eePassphrase,
           deviceId: syncCfg.deviceId || 'meloharbor-desktop',
+          wireHashes: db.getKv<SyncWireHashes>('syncWireHashes'),
         });
         const outcome = await client.runSync(localRecords);
-        applyPulledSyncRecords(outcome.pulled);
+        applySyncOutcome(db, localRecords, outcome.pulled);
+        db.setKv('syncWireHashes', outcome.wireHashes);
         lastSyncAt = outcome.syncedAt;
         lastSyncResultText = `已同步${e2eePassphrase ? ' (E2EE 密文)' : ' (HTTPS)'}：差异桶 ${outcome.divergentBuckets} · 推送 ${outcome.pushed.length} · 拉取 ${outcome.pulled.length}`;
         emitEvent('library:changed', { cloudSynced: true });

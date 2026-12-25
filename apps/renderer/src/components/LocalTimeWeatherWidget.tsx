@@ -28,6 +28,7 @@ import {
   type WeatherIconKind,
   type WeatherLocationCandidate,
 } from '@meloharbor/shared';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function mapClientWmoCode(code: number): { conditionText: string; icon: WeatherIconKind } {
@@ -108,6 +109,8 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
   const [candidates, setCandidates] = useState<WeatherLocationCandidate[]>([]);
   const [searchingCandidates, setSearchingCandidates] = useState<boolean>(false);
   const [forecastOpen, setForecastOpen] = useState<boolean>(false);
+  const forecast = useAnimatedPresence(forecastOpen, 150);
+  const cityEditor = useAnimatedPresence(editingCity, 150);
   const [fallbackForecast, setFallbackForecast] = useState<DailyWeatherForecastItem[]>([]);
   const [fallbackCityKey, setFallbackCityKey] = useState<string>('');
   const [loadingForecast, setLoadingForecast] = useState<boolean>(false);
@@ -457,7 +460,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
 
   const renderCityEditorPopover = (stackedInline = false) => (
     <form
-      className="mh-weather-city-popover"
+      className={`mh-weather-city-popover mh-pop-in${cityEditor.isExiting ? ' is-exiting' : ''}`}
       onSubmit={(e) => void handleSaveCity(e)}
       style={{
         position: stackedInline ? 'relative' : 'absolute',
@@ -932,10 +935,10 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
         </div>
 
         {/* Collapsible Multi-Day Weather Forecast Popover (Collapsed by default!) */}
-        {forecastOpen && weather && (
+        {forecast.shouldRender && weather && (
           <div
             data-testid="home-weather-forecast-panel"
-            className="mh-weather-forecast-popover"
+            className={`mh-weather-forecast-popover mh-pop-in${forecast.isExiting ? ' is-exiting' : ''}`}
             style={{
               position: 'absolute',
               top: 'calc(100% + 10px)',
@@ -1088,7 +1091,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
           </div>
         )}
 
-        {editingCity && renderCityEditorPopover(false)}
+        {cityEditor.shouldRender && renderCityEditorPopover(false)}
       </div>
     );
   }
@@ -1235,7 +1238,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
           )}
         </div>
 
-        {editingCity && renderCityEditorPopover(false)}
+        {cityEditor.shouldRender && renderCityEditorPopover(false)}
       </div>
     );
   }
@@ -1424,7 +1427,7 @@ export const LocalTimeWeatherWidget: React.FC<{ variant?: 'stacked' | 'inline' |
         )}
       </div>
 
-      {editingCity && renderCityEditorPopover(true)}
+      {cityEditor.shouldRender && renderCityEditorPopover(true)}
     </div>
   );
 };

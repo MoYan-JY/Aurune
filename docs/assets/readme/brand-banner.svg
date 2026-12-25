@@ -76,7 +76,7 @@
 
   <!-- Subtitle -->
   <text x="600" y="228" text-anchor="middle" fill="#dfd7c7" fill-opacity="0.92" font-family="'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="400" letter-spacing="2.0">
-    True-Sync v2.2 音节级同步 · 61+29 套电影舞台 · AAE-4 Rust WASM 声学引擎 · 开放 Mod 框架 v2
+    True-Sync v2.2 音节级同步 · 79+30 套电影舞台 · AAE-4 Rust WASM 声学引擎 · 开放 Mod 框架 v2
   </text>
 
   <!-- Tagline -->

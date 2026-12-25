@@ -29,6 +29,7 @@ import {
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 const PHANTOM_TRAIL_PALETTE = ['#48d1ff', '#7c8dff', '#a875ff', '#ff94b8', '#ffd166', '#ffffff'] as const;
 
@@ -52,6 +53,7 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('lightTrails');
     const camRig = new SpringCameraRig('bouncy');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
@@ -82,7 +84,6 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
       const lyric = sampleStageModeLyrics(p, timeSec);
       const rect = computeSafeStageRect(w, h);
       const isDeterministicSnapshot = p.surface === 'video_export' || overrideTimeSec !== undefined;
-      const chorusBoost = audio.chorusEnergy > 0.55 ? (audio.chorusEnergy - 0.55) / 0.45 : 0;
 
       const activeIdx = Math.max(0, lyric.activeIdx);
       if (lyric.trackId !== lastTrackId) {
@@ -131,9 +132,9 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
           { motion: p.motion, maxDutchRollDeg: 11 }
         );
         camRig.step(dtSec, { motion: p.motion, maxDutchRollDeg: 11 });
-        camX = Math.max(-42, Math.min(42, camRig.state.pos[0] * 0.25));
-        camY = Math.max(-24, Math.min(24, camRig.state.pos[1] * 0.25));
-        camZoom = Math.max(0.92, Math.min(1.16, camRig.state.zoom));
+        camX = Math.max(-10, Math.min(10, camRig.state.pos[0] * 0.06));
+        camY = Math.max(-6, Math.min(6, camRig.state.pos[1] * 0.06));
+        camZoom = Math.max(0.97, Math.min(1.05, camRig.state.zoom));
         camRoll = camRig.state.rollRad;
       } else {
         const settle = Math.exp(-lineAgeSec * 9);
@@ -170,14 +171,15 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: pal.accentHex,
-        echoAngleRad: -0.09,
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
       // Apply SpringCameraRig director whip-pan & Dutch roll around safe center
@@ -190,10 +192,10 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
       // L3: High-speed directional whip-exit of outgoing line with 3 colored streak ghosts
       if (p.showLyrics && outgoingText) {
         const exitAge = timeSec >= outgoingExitSec ? timeSec - outgoingExitSec : -1;
-        if (exitAge >= 0 && exitAge < 0.36) {
-          const u = clamp01(exitAge / 0.36);
+        if (exitAge >= 0 && exitAge < 0.5) {
+          const u = clamp01(exitAge / 0.5);
           const dir = activeIdx % 2 === 0 ? -1 : 1;
-          const shift = dir * u * u * w * 0.42;
+          const shift = dir * u * u * w * 0.06;
           const alpha = (1 - u) * (1 - u);
           ctx.save();
           ctx.font = `900 ${Math.round(basePx * 1.1)}px ${lyric.fontCss}`;
@@ -201,13 +203,13 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
           ctx.textBaseline = 'middle';
           ctx.globalCompositeOperation = 'lighter';
           for (let g = 2; g >= 1; g--) {
-            ctx.fillStyle = hexToRgba(PHANTOM_TRAIL_PALETTE[g], alpha * 0.28);
+            ctx.fillStyle = hexToRgba(PHANTOM_TRAIL_PALETTE[g], alpha * 0.12);
             ctx.fillText(outgoingText, rect.cx + shift - dir * g * 24, rect.cy, rect.width * 0.88);
           }
-          ctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.72).toFixed(3)})`;
+          ctx.fillStyle = `rgba(255, 255, 255, ${(alpha * 0.4).toFixed(3)})`;
           ctx.fillText(outgoingText, rect.cx + shift, rect.cy, rect.width * 0.88);
           ctx.restore();
-        } else if (exitAge >= 0.36) {
+        } else if (exitAge >= 0.5) {
           outgoingText = '';
         }
       }
@@ -215,7 +217,7 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
       // L4 + L5: Active Line — 6-Layer Colored Afterimage Trails + Jelly Squash-Stretch + Slanted Hero Stamp!
       if (p.showLyrics && layout.boxes.length > 0) {
         const baseTrailLayers = p.qualityTier === 'eco' ? 4 : p.qualityTier === 'balanced' ? 5 : 6;
-        const trailLayers = chorusBoost > 0.25 ? Math.min(7, baseTrailLayers + 1) : baseTrailLayers;
+        const trailLayers = Math.min(3, baseTrailLayers);
 
         // Kinetic baseline momentum runner bar shooting forward under sung words
         const clampedF = Math.min(layout.boxes.length - 1, Math.max(0, lyric.activeCharFloat));
@@ -227,7 +229,7 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
           ctx.globalCompositeOperation = 'lighter';
           const barGrad = ctx.createLinearGradient(firstBox.x - 20, barY, headBox.x + 20, barY);
           barGrad.addColorStop(0, hexToRgba('#48d1ff', 0.25));
-          barGrad.addColorStop(0.55, hexToRgba('#a875ff', 0.62 * p.tuning.glow));
+          barGrad.addColorStop(0.55, hexToRgba('#a875ff', 0.3 * p.tuning.glow));
           barGrad.addColorStop(1, '#ffffff');
           ctx.fillStyle = barGrad;
           ctx.fillRect(
@@ -248,40 +250,6 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
         }
         drawOrder.push(...activeOrder);
 
-        // Pass 1 (Underlay): Draw ALL Hero Inverted Slanted Stamp Plates FIRST so adjacent Latin/CJK hero letters
-        // merge into one seamless neon kinetic ribbon and NEVER occlude neighboring letters!
-        for (let ord = 0; ord < drawOrder.length; ord++) {
-          const i = drawOrder[ord];
-          const box = layout.boxes[i];
-          const cs = box.state;
-          if (!box.char.trim() || !box.isHero) continue;
-          const entry = evalGlyphEntryEase(lineAgeSec, i, 0.32, 'back');
-          const sinceIgnite = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
-          if (!cs.isActive && !cs.isSung && sinceIgnite < 0) continue;
-          const tiltSign = i % 2 === 0 ? -1 : 1;
-          const jelly = evalPhantomJellyPose(sinceIgnite, cs.isSung, cs.isActive, box.isHero, tiltSign);
-          if (jelly.stampWipe01 <= 0.05 || (!cs.isActive && chorusBoost <= 0.15)) continue;
-          let enterDx = 0;
-          let enterDy = 0;
-          if (pvVariant === 0) enterDx = -220 * (1 - entry);
-          else if (pvVariant === 3) enterDx = (i < layout.boxes.length * 0.5 ? -160 : 160) * (1 - entry);
-          else enterDy = -110 * (1 - entry);
-          const gx = box.x + enterDx;
-          const gy = box.y + enterDy + jelly.offsetY;
-          const cardW = Math.max(box.advancePx * 1.24, box.fontPx * 0.44);
-          const cardH = box.fontPx * 1.08;
-          const wipeW = cardW * jelly.stampWipe01;
-          ctx.save();
-          ctx.translate(gx, gy);
-          ctx.rotate(box.baseRot + jelly.rotRad);
-          ctx.scale(jelly.scaleX, jelly.scaleY);
-          ctx.transform(1, 0, -0.14, 1, 0, 0);
-          ctx.fillStyle = cs.isActive ? '#ffffff' : pal.accentHex;
-          ctx.globalAlpha = 0.96 * clamp01(entry);
-          ctx.fillRect(-cardW * 0.5, -cardH * 0.5, wipeW, cardH);
-          ctx.restore();
-        }
-
         // Pass 2 (Foreground): Draw all glyphs & trails cleanly ON TOP of hero stamp underlay!
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -299,11 +267,11 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
           let enterDx = 0;
           let enterDy = 0;
           if (pvVariant === 0) {
-            enterDx = (box.isHero ? -220 : 220) * (1 - entry);
+            enterDx = (box.isHero ? -36 : 36) * (1 - entry);
           } else if (pvVariant === 3) {
-            enterDx = (i < layout.boxes.length * 0.5 ? -160 : 160) * (1 - entry);
+            enterDx = (i < layout.boxes.length * 0.5 ? -30 : 30) * (1 - entry);
           } else {
-            enterDy = (box.isHero ? -110 : 85) * (1 - entry);
+            enterDy = (box.isHero ? -20 : 16) * (1 - entry);
           }
 
           const gx = box.x + enterDx;
@@ -355,7 +323,7 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
             ctx.translate(gx, gy);
             ctx.rotate(box.baseRot + jelly.rotRad);
             drawHdrGlyphImage(ctx, asset, 'outline', 0, 0, box.fontPx, {
-              alpha: 0.36 * clamp01(entry),
+              alpha: 0.52 * clamp01(entry),
               tintHex: box.isHero ? pal.accentHex : '#d8e4f6',
               scratch,
             });
@@ -363,39 +331,17 @@ export const PhantomTrailKineticMode: React.FC<StageModeRendererProps> = (props)
             continue;
           }
 
-          // Chorus / Template 5: 2.8x Expanding Hollow Hero Shockwave Flash behind Hero Character!
-          if (box.isHero && sinceIgnite >= 0 && sinceIgnite < 0.32 && (pvVariant === 5 || chorusBoost > 0.2)) {
-            const waveU = sinceIgnite / 0.32;
-            const waveScale = 1.0 + waveU * 1.8;
-            drawHdrGlyphImage(ctx, asset, 'outline', gx, gy, box.fontPx * waveScale, {
-              alpha: (1 - waveU) * 0.58 * p.tuning.glow,
-              tintHex: pal.accentHex,
-              scratch,
-            });
-          }
-
-          // HERO INVERTED GLYPH INK (stamp plate already drawn cleanly in Pass 1 underlay!)
-          const showInvertedStamp = box.isHero && jelly.stampWipe01 > 0.05 && (cs.isActive || chorusBoost > 0.15);
           ctx.save();
           ctx.translate(gx, gy);
           ctx.rotate(box.baseRot + jelly.rotRad);
           ctx.scale(jelly.scaleX, jelly.scaleY);
 
-          if (showInvertedStamp) {
-            // Inverted razor-crisp obsidian character over high-contrast stamp card!
-            drawHdrGlyphImage(ctx, asset, 'fill', 0, 0, box.fontPx, {
-              alpha: 1,
-              tintHex: '#06080f',
-              scratch,
-            });
-          } else {
             drawHdrGlyphImage(ctx, asset, 'fill', 0, 0, box.fontPx, {
               alpha: 1,
               glowHex: cs.isActive ? '#56dcff' : pal.accentHex,
               glowStrength: (cs.isActive ? 1.15 : 0.38) * p.tuning.glow,
               scratch,
             });
-          }
           ctx.restore();
         }
       }

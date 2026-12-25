@@ -504,9 +504,9 @@ export const PointcloudTunnelMode: React.FC<StageModeRendererProps> = (props) =>
     };
 
     const onExportFrame = (ev: Event) => {
-      const detail = (ev as CustomEvent<{ timeMs?: number }>).detail;
-      if (detail && typeof detail.timeMs === 'number') {
-        renderFrame(detail.timeMs, detail.timeMs / 1000);
+      const detail = (ev as CustomEvent<{ clockMs?: number }>).detail;
+      if (detail && typeof detail.clockMs === 'number') {
+        renderFrame(detail.clockMs, detail.clockMs / 1000);
       }
     };
     window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);

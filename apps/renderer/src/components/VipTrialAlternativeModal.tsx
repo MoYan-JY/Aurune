@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Clock, Crown, Disc, Loader2, Play, ShieldCheck, SkipForward, Sparkles, UserCheck, X } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 import { PlatformLogoBadge } from './PlatformBadge';
+import { useRetainedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 
 function formatDuration(ms: number): string {
@@ -22,7 +23,9 @@ function formatDuration(ms: number): string {
  *   closes this modal and plays the next track unless the user interacts.
  */
 export const VipTrialAlternativeModal: React.FC = () => {
-  const prompt = usePlayerStore((s) => s.vipTrialPrompt);
+  const livePrompt = usePlayerStore((s) => s.vipTrialPrompt);
+  const isOpen = Boolean(livePrompt?.open);
+  const { value: prompt, isExiting } = useRetainedPresence(isOpen ? livePrompt : null);
   const pendingAutoSkip = usePlayerStore((s) => s.pendingAutoSkip);
   const closeVipTrialPrompt = usePlayerStore((s) => s.closeVipTrialPrompt);
   const suspendVipAlternativeAutoPlayTimer = usePlayerStore((s) => s.suspendVipAlternativeAutoPlayTimer);
@@ -46,7 +49,7 @@ export const VipTrialAlternativeModal: React.FC = () => {
       pendingAutoSkip &&
       (!pendingAutoSkip.trackId || pendingAutoSkip.trackId === prompt.track.trackId)
   );
-  const hasActiveCountdown = showAutoPlayBar || showAutoSkipBar;
+  const hasActiveCountdown = isOpen && (showAutoPlayBar || showAutoSkipBar);
 
   useEffect(() => {
     return () => {
@@ -205,6 +208,7 @@ export const VipTrialAlternativeModal: React.FC = () => {
   return (
     <div
       data-testid="vip-trial-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -223,6 +227,7 @@ export const VipTrialAlternativeModal: React.FC = () => {
       <MeloGlass
         dense
         interactive={false}
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{
           width: 'min(580px, 100%)',
           maxHeight: 'min(88dvh, 100%)',

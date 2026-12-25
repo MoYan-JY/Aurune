@@ -7,6 +7,7 @@ import { DEFAULT_APP_SETTINGS } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { RangeSlider } from './RangeSlider';
 import {
   AMBIENT_SOUND_CATALOG,
   SOUNDSCAPE_RECIPES,
@@ -123,6 +124,7 @@ export const SoundscapePopover: React.FC = () => {
 
       <div
         data-testid="soundscape-scroll-body"
+        className="mh-scroll-fade"
         style={{
           display: 'flex',
           flexDirection: 'column',
@@ -251,10 +253,8 @@ export const SoundscapePopover: React.FC = () => {
             ))}
           </div>
           {sc.reverbRoom !== 'off' && (
-            <input
+            <RangeSlider
               data-testid="reverb-wet-slider"
-              className="mh-slider"
-              type="range"
               min={0.05}
               max={0.75}
               step={0.01}
@@ -295,10 +295,8 @@ export const SoundscapePopover: React.FC = () => {
                   {AMBIENT_ICON[item.id]}
                   {item.label}
                 </span>
-                <input
+                <RangeSlider
                   data-testid={`ambient-slider-${item.id}`}
-                  className="mh-slider"
-                  type="range"
                   min={0}
                   max={1}
                   step={0.02}

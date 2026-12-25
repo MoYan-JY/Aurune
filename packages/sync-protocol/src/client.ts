@@ -8,9 +8,14 @@ import {
   diffSyncBuckets,
   parseBuckets,
   reconcileSyncRecords,
+  recordHash32,
   sanitizeSyncRecord,
+  SYNC_BUCKET_COUNT,
   type SyncRecord,
 } from './merkle.js';
+
+/** Hash of a record's plaintext next to the hash of the ciphertext the server stores for it. */
+export type SyncWireHashes = Record<string, { plain: number; wire: number }>;
 
 export interface SyncClientOptions {
   endpointUrl: string;
@@ -20,6 +25,11 @@ export interface SyncClientOptions {
   deviceId: string;
   fetchImpl?: typeof globalThis.fetch;
   timeoutMs?: number;
+  /**
+   * `wireHashes` from the previous run. The server only sees ciphertext, so without them every encrypted
+   * record looks changed and is downloaded again on each sync.
+   */
+  wireHashes?: SyncWireHashes | null;
   /** Test-only escape hatch allowing http://127.0.0.1 / localhost loopback mocks; NEVER enabled in production. */
   allowLoopbackHttp?: boolean;
 }
@@ -32,12 +42,19 @@ export interface SyncExchangeOutcome {
   localDigest: string;
   remoteDigest: string;
   syncedAt: string;
+  /** Store and pass to the next run; empty without end-to-end encryption. */
+  wireHashes: SyncWireHashes;
   error?: string;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const E2EE_MARKER = 'aes-256-gcm-v1';
 const E2EE_PBKDF2_ITERATIONS = 210_000;
+/** Self-hosted servers reject request bodies over 2 MB. */
+const MAX_PUSH_BYTES = 900_000;
+const MAX_PUSH_RECORDS = 500;
+/** Cloudflare D1 allows at most 100 bound parameters per query. */
+const MAX_DIFF_BUCKETS = 64;
 
 /**
  * Validates that a Cloud Sync endpoint uses HTTPS so private song notes and Bearer tokens
@@ -111,6 +128,81 @@ async function deriveAesKey(passphrase: string, salt: Uint8Array) {
   );
 }
 
+/** Derives each key once: PBKDF2 is deliberately slow and a sync can cover thousands of records. */
+class SyncKeyring {
+  private readonly keys = new Map<string, ReturnType<typeof deriveAesKey>>();
+  private readonly ownSalt = globalThis.crypto.getRandomValues(new Uint8Array(16));
+
+  constructor(private readonly passphrase: string) {}
+
+  private keyFor(salt: Uint8Array): ReturnType<typeof deriveAesKey> {
+    const id = bytesToBase64(salt);
+    let key = this.keys.get(id);
+    if (!key) {
+      key = deriveAesKey(this.passphrase, salt);
+      this.keys.set(id, key);
+    }
+    return key;
+  }
+
+  /** One random salt per keyring (one sync run); the IV is fresh for every record. */
+  async encrypt(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
+    const key = await this.keyFor(this.ownSalt);
+    const plainBytes = new TextEncoder().encode(JSON.stringify(payload));
+    const ctBuf = await globalThis.crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv).buffer as ArrayBuffer },
+      key,
+      new Uint8Array(plainBytes).buffer as ArrayBuffer
+    );
+    return {
+      __e2ee: E2EE_MARKER,
+      salt: bytesToBase64(this.ownSalt),
+      iv: bytesToBase64(iv),
+      ct: bytesToBase64(new Uint8Array(ctBuf)),
+    };
+  }
+
+  async decrypt(payload: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const key = await this.keyFor(base64ToBytes(String(payload.salt)));
+    let plainBuf: ArrayBuffer;
+    try {
+      plainBuf = await globalThis.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: new Uint8Array(base64ToBytes(String(payload.iv))).buffer as ArrayBuffer },
+        key,
+        new Uint8Array(base64ToBytes(String(payload.ct))).buffer as ArrayBuffer
+      );
+    } catch {
+      throw new Error('端到端解密失败：请确认当前设备与远端使用相同的同步加密口令');
+    }
+    const parsed = JSON.parse(new TextDecoder().decode(new Uint8Array(plainBuf))) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('端到端解密载荷结构无效');
+    }
+    return parsed as Record<string, unknown>;
+  }
+}
+
+/** Splits records into requests that stay below the server's body limit. */
+function chunkForPush(records: SyncRecord[]): SyncRecord[][] {
+  const chunks: SyncRecord[][] = [];
+  const encoder = new TextEncoder();
+  let current: SyncRecord[] = [];
+  let bytes = 0;
+  for (const rec of records) {
+    const size = encoder.encode(JSON.stringify(rec)).length + 1;
+    if (current.length > 0 && (bytes + size > MAX_PUSH_BYTES || current.length >= MAX_PUSH_RECORDS)) {
+      chunks.push(current);
+      current = [];
+      bytes = 0;
+    }
+    current.push(rec);
+    bytes += size;
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
 export function isEncryptedSyncPayload(payload: unknown): boolean {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return false;
   const rec = payload as Record<string, unknown>;
@@ -133,23 +225,7 @@ export async function encryptSyncPayloadE2EE(
   if (!passphrase || !passphrase.trim()) {
     throw new Error('端到端加密口令不能为空');
   }
-  const salt = new Uint8Array(16);
-  const iv = new Uint8Array(12);
-  globalThis.crypto.getRandomValues(salt);
-  globalThis.crypto.getRandomValues(iv);
-  const key = await deriveAesKey(passphrase, salt);
-  const plainBytes = new TextEncoder().encode(JSON.stringify(payload));
-  const ctBuf = await globalThis.crypto.subtle.encrypt(
-    { name: 'AES-GCM', iv: new Uint8Array(iv).buffer as ArrayBuffer },
-    key,
-    new Uint8Array(plainBytes).buffer as ArrayBuffer
-  );
-  return {
-    __e2ee: E2EE_MARKER,
-    salt: bytesToBase64(salt),
-    iv: bytesToBase64(iv),
-    ct: bytesToBase64(new Uint8Array(ctBuf)),
-  };
+  return new SyncKeyring(passphrase).encrypt(payload);
 }
 
 /**
@@ -163,25 +239,7 @@ export async function decryptSyncPayloadE2EE(
   if (!passphrase || !passphrase.trim()) {
     throw new Error('远端同步记录已启用端到端加密，请先输入您的同步加密口令');
   }
-  const salt = base64ToBytes(String(payload.salt));
-  const iv = base64ToBytes(String(payload.iv));
-  const ct = base64ToBytes(String(payload.ct));
-  const key = await deriveAesKey(passphrase, salt);
-  let plainBuf: ArrayBuffer;
-  try {
-    plainBuf = await globalThis.crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: new Uint8Array(iv).buffer as ArrayBuffer },
-      key,
-      new Uint8Array(ct).buffer as ArrayBuffer
-    );
-  } catch {
-    throw new Error('端到端解密失败：请确认当前设备与远端使用相同的同步加密口令');
-  }
-  const parsed = JSON.parse(new TextDecoder().decode(new Uint8Array(plainBuf))) as unknown;
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('端到端解密载荷结构无效');
-  }
-  return parsed as Record<string, unknown>;
+  return new SyncKeyring(passphrase).decrypt(payload);
 }
 
 export class SyncProtocolClient {
@@ -191,6 +249,7 @@ export class SyncProtocolClient {
   private readonly deviceId: string;
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly timeoutMs: number;
+  private readonly wireHashes: SyncWireHashes;
 
   constructor(options: SyncClientOptions) {
     this.baseUrl = validateSyncEndpointUrl(options.endpointUrl, {
@@ -201,6 +260,7 @@ export class SyncProtocolClient {
     this.deviceId = options.deviceId || 'meloharbor-desktop';
     this.fetchFn = options.fetchImpl ?? globalThis.fetch;
     this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.wireHashes = (this.e2eePassphrase && options.wireHashes) || {};
   }
 
   private buildHeaders(): Record<string, string> {
@@ -237,21 +297,40 @@ export class SyncProtocolClient {
     }
   }
 
+  /** The buckets the server would hold if it already had exactly these records. */
+  private computeExpectedRemoteBuckets(records: SyncRecord[], plainHashes: Map<string, number>): Uint32Array {
+    const buckets = new Uint32Array(SYNC_BUCKET_COUNT);
+    for (const rec of records) {
+      const plain = plainHashes.get(rec.key)!;
+      const known = this.wireHashes[rec.key];
+      const idx = bucketIndexForKey(rec.key);
+      buckets[idx] = (buckets[idx] ^ (known && known.plain === plain ? known.wire : plain)) >>> 0;
+    }
+    return buckets;
+  }
+
   public async runSync(localRecordsInput: SyncRecord[]): Promise<SyncExchangeOutcome> {
     const sanitizedLocal = localRecordsInput.map((r) => sanitizeSyncRecord(r));
     assertZeroCredentials(sanitizedLocal);
 
-    const localBuckets = computeSyncBuckets(sanitizedLocal);
-    const localDigest = computeRootDigest(localBuckets);
+    const plainHashes = new Map(sanitizedLocal.map((r) => [r.key, recordHash32(r)]));
+    const expectedBuckets = this.computeExpectedRemoteBuckets(sanitizedLocal, plainHashes);
+    const localDigest = computeRootDigest(computeSyncBuckets(sanitizedLocal));
 
     const remoteBucketResp = await this.requestJson<{ buckets: number[]; digest?: string }>(
       '/v1/buckets',
       'GET'
     );
     const remoteBuckets = parseBuckets(remoteBucketResp.buckets ?? []);
-    const remoteDigest = remoteBucketResp.digest || computeRootDigest(remoteBuckets);
 
-    const divergent = diffSyncBuckets(localBuckets, remoteBuckets);
+    const divergentSet = new Set(diffSyncBuckets(expectedBuckets, remoteBuckets));
+    if (this.e2eePassphrase) {
+      // Never seen as ciphertext: a matching bucket would mean the server still holds the readable copy.
+      for (const [key, plain] of plainHashes) {
+        if (this.wireHashes[key]?.plain !== plain) divergentSet.add(bucketIndexForKey(key));
+      }
+    }
+    const divergent = [...divergentSet].sort((a, b) => a - b);
     if (divergent.length === 0) {
       return {
         ok: true,
@@ -259,59 +338,82 @@ export class SyncProtocolClient {
         pushed: [],
         pulled: [],
         localDigest,
-        remoteDigest,
+        // The server's own digest covers ciphertext, so with E2EE it cannot be compared with ours.
+        remoteDigest: this.e2eePassphrase
+          ? localDigest
+          : remoteBucketResp.digest || computeRootDigest(remoteBuckets),
         syncedAt: new Date().toISOString(),
+        wireHashes: this.wireHashes,
       };
     }
 
-    const divergentSet = new Set<number>(divergent);
     const localSubset = sanitizedLocal.filter((r) => divergentSet.has(bucketIndexForKey(r.key)));
 
-    const diffResp = await this.requestJson<{ records: SyncRecord[] }>('/v1/diff', 'POST', {
-      buckets: divergent,
-    });
-    const remoteSubsetRaw = (diffResp.records ?? []).map((r) => sanitizeSyncRecord(r));
+    const remoteWire: SyncRecord[] = [];
+    for (let i = 0; i < divergent.length; i += MAX_DIFF_BUCKETS) {
+      const diffResp = await this.requestJson<{ records: SyncRecord[] }>('/v1/diff', 'POST', {
+        buckets: divergent.slice(i, i + MAX_DIFF_BUCKETS),
+      });
+      for (const r of diffResp.records ?? []) remoteWire.push(sanitizeSyncRecord(r));
+    }
+
+    const keyring = this.e2eePassphrase ? new SyncKeyring(this.e2eePassphrase) : null;
+    const nextWireHashes: SyncWireHashes = {};
+    for (const rec of sanitizedLocal) {
+      const known = this.wireHashes[rec.key];
+      if (known && !divergentSet.has(bucketIndexForKey(rec.key))) nextWireHashes[rec.key] = known;
+    }
+
     const remoteSubset: SyncRecord[] = [];
-    for (const r of remoteSubsetRaw) {
+    /** Uploaded before the user set a passphrase, so the server can still read them. */
+    const remotePlaintext: SyncRecord[] = [];
+    for (const r of remoteWire) {
+      let plain = r;
       if (isEncryptedSyncPayload(r.payload)) {
-        const decrypted = await decryptSyncPayloadE2EE(r.payload, this.e2eePassphrase ?? '');
-        remoteSubset.push(sanitizeSyncRecord({ ...r, payload: decrypted }));
-      } else {
-        remoteSubset.push(r);
+        if (!keyring) throw new Error('远端同步记录已启用端到端加密，请先输入您的同步加密口令');
+        plain = sanitizeSyncRecord({ ...r, payload: await keyring.decrypt(r.payload) });
+      } else if (keyring) {
+        remotePlaintext.push(r);
       }
+      remoteSubset.push(plain);
+      if (keyring) nextWireHashes[r.key] = { plain: recordHash32(plain), wire: recordHash32(r) };
     }
 
     const { toPush, toPull } = reconcileSyncRecords(localSubset, remoteSubset);
 
-    if (toPush.length > 0) {
-      assertZeroCredentials(toPush);
-      const wirePush: SyncRecord[] = this.e2eePassphrase
-        ? await Promise.all(
-            toPush.map(async (rec) => ({
-              ...rec,
-              payload: await encryptSyncPayloadE2EE(rec.payload, this.e2eePassphrase!),
-            }))
-          )
-        : toPush;
-      await this.requestJson<{ accepted: number }>('/v1/push', 'POST', {
-        deviceId: this.deviceId,
-        records: wirePush,
-      });
+    const pushedKeys = new Set(toPush.map((r) => r.key));
+    const outgoing = [...toPush, ...remotePlaintext.filter((r) => !pushedKeys.has(r.key))];
+    if (outgoing.length > 0) {
+      assertZeroCredentials(outgoing);
+      const wirePush: SyncRecord[] = [];
+      for (const rec of outgoing) {
+        if (!keyring) {
+          wirePush.push(rec);
+          continue;
+        }
+        const wire = { ...rec, payload: await keyring.encrypt(rec.payload) };
+        nextWireHashes[rec.key] = { plain: recordHash32(rec), wire: recordHash32(wire) };
+        wirePush.push(wire);
+      }
+      for (const records of chunkForPush(wirePush)) {
+        await this.requestJson<{ accepted: number }>('/v1/push', 'POST', { deviceId: this.deviceId, records });
+      }
     }
 
     const mergedMap = new Map<string, SyncRecord>();
     for (const r of sanitizedLocal) mergedMap.set(r.key, r);
     for (const r of toPull) mergedMap.set(r.key, r);
-    const finalLocalBuckets = computeSyncBuckets(Array.from(mergedMap.values()));
+    const finalDigest = computeRootDigest(computeSyncBuckets(Array.from(mergedMap.values())));
 
     return {
       ok: true,
       divergentBuckets: divergent.length,
       pushed: toPush,
       pulled: toPull,
-      localDigest: computeRootDigest(finalLocalBuckets),
-      remoteDigest: computeRootDigest(finalLocalBuckets),
+      localDigest: finalDigest,
+      remoteDigest: finalDigest,
       syncedAt: new Date().toISOString(),
+      wireHashes: nextWireHashes,
     };
   }
 }

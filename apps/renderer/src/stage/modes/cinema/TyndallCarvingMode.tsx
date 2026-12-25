@@ -15,7 +15,6 @@ import {
 import {
   buildCinemaPalette,
   drawCinemaWhisperPreview,
-  drawLiquidSilkBackdrop,
   drawSoftLuminousText,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
@@ -23,6 +22,7 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 interface MorphGlyph {
   char: string;
@@ -33,21 +33,6 @@ interface MorphGlyph {
   x1: number;
   y1: number;
   delay: number;
-}
-
-function drawStarburst(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, alpha: number): void {
-  if (alpha <= 0.02) return;
-  ctx.save();
-  ctx.globalCompositeOperation = 'lighter';
-  ctx.strokeStyle = `rgba(255, 250, 238, ${alpha.toFixed(3)})`;
-  ctx.lineWidth = 1.2;
-  ctx.beginPath();
-  ctx.moveTo(x - r, y);
-  ctx.lineTo(x + r, y);
-  ctx.moveTo(x, y - r * 0.85);
-  ctx.lineTo(x, y + r * 0.85);
-  ctx.stroke();
-  ctx.restore();
 }
 
 function drawVolumetricRig(
@@ -64,11 +49,11 @@ function drawVolumetricRig(
 
   if (rig === 'prism_rainbow') {
     const colors = [
-      'rgba(255, 92, 92, 0.20)',
-      'rgba(255, 206, 84, 0.22)',
-      'rgba(86, 232, 168, 0.20)',
-      'rgba(78, 178, 255, 0.22)',
-      'rgba(176, 108, 255, 0.18)',
+      'rgba(255, 92, 92, 0.10)',
+      'rgba(255, 206, 84, 0.10)',
+      'rgba(86, 232, 168, 0.10)',
+      'rgba(78, 178, 255, 0.10)',
+      'rgba(176, 108, 255, 0.09)',
     ];
     const sweepX = w * (0.42 + Math.sin(timeSec * 0.35) * 0.14);
     for (let i = 0; i < colors.length; i++) {
@@ -85,7 +70,7 @@ function drawVolumetricRig(
   } else if (rig === 'top_god_ray') {
     const gx = w * (0.5 + Math.sin(timeSec * 0.28) * 0.08);
     const grad = ctx.createLinearGradient(gx, 0, gx, h);
-    grad.addColorStop(0, `rgba(255, 244, 214, ${(0.34 + energy * 0.14).toFixed(3)})`);
+    grad.addColorStop(0, `rgba(255, 244, 214, ${(0.24 + energy * 0.06).toFixed(3)})`);
     grad.addColorStop(0.55, hexToRgba(accentHex, 0.16 + energy * 0.08));
     grad.addColorStop(1, 'rgba(0,0,0,0)');
     ctx.fillStyle = grad;
@@ -137,9 +122,9 @@ function drawVolumetricRig(
     const cx = w * 0.5;
     const cy = h * 0.5;
     const maxR = Math.min(w, h) * 0.44;
-    for (let i = 0; i < 6; i++) {
-      const f = ((timeSec * 0.22 + i / 6) % 1);
-      const alpha = Math.sin(f * Math.PI) * (0.28 + energy * 0.14);
+    for (let i = 0; i < 4; i++) {
+      const f = ((timeSec * 0.08 + i / 4) % 1);
+      const alpha = Math.sin(f * Math.PI) * (0.08 + energy * 0.03);
       ctx.strokeStyle = `rgba(255, 240, 206, ${alpha.toFixed(3)})`;
       ctx.lineWidth = 10 + f * 18;
       ctx.beginPath();
@@ -163,7 +148,7 @@ function drawVolumetricRig(
       const spread = 0.038;
       const len = Math.hypot(w, h) * 1.15;
       const grad = ctx.createLinearGradient(sx, sy, sx + Math.cos(ang) * len, sy + Math.sin(ang) * len);
-      grad.addColorStop(0, 'rgba(255, 246, 224, 0.26)');
+      grad.addColorStop(0, 'rgba(255, 246, 224, 0.14)');
       grad.addColorStop(0.65, hexToRgba(accentHex, 0.10));
       grad.addColorStop(1, 'rgba(0,0,0,0)');
       ctx.fillStyle = grad;
@@ -209,6 +194,7 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('forest');
     const lastNowRef = { current: 0 };
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
@@ -219,16 +205,6 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
     let prevPositions: Array<{ char: string; x: number; y: number }> = [];
     let rafId = 0;
 
-    // Pre-seed 90 floating dust motes
-    const dustRng = createSeededRng(202603);
-    const dust = Array.from({ length: 90 }, () => ({
-      nx: dustRng(),
-      ny: dustRng(),
-      vx: (dustRng() - 0.5) * 0.014,
-      vy: -0.008 - dustRng() * 0.015,
-      r: 0.9 + dustRng() * 1.9,
-      phase: dustRng() * Math.PI * 2,
-    }));
 
     const render = (nowMs: number) => {
       const p = propsRef.current;
@@ -254,11 +230,18 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // 1. Smoky Celestial Void Backdrop
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec * 0.65, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyricState.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.55,
-        ridgeHighlight: 0.16,
-        darkness: 0.45,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       const lineIdx = Math.max(0, lyricState.activeIdx);
@@ -268,23 +251,6 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
 
       // 2. Active Volumetric Lighting Rig
       drawVolumetricRig(ctx, w, h, rig, timeSec, pal.accentHex, audio.chorusEnergy + audio.bass * 0.4);
-
-      // 3. Floating Illuminated Dust Motes
-      const dustCount = p.qualityTier === 'eco' ? 35 : p.qualityTier === 'balanced' ? 60 : 90;
-      ctx.save();
-      ctx.globalCompositeOperation = 'lighter';
-      for (let i = 0; i < dustCount; i++) {
-        const d = dust[i];
-        const nx = (d.nx + d.vx * timeSec + 10) % 1;
-        const ny = (d.ny + d.vy * timeSec + 10) % 1;
-        const twinkle = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(timeSec * 2.2 + d.phase), 2);
-        const lit = rig === 'blinds_slats' ? evaluateBlindsLightFactor(nx, ny, timeSec) : 0.75;
-        ctx.fillStyle = `rgba(255, 248, 232, ${(twinkle * lit * 0.65).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(nx * w, ny * h, d.r, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.restore();
 
       // 4. Compute Current Glyph Layout + Trigger Constellation Filament Morph on Line Change
       const charStates = lyricState.charStates;
@@ -320,8 +286,8 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
           const mRng = createSeededRng(hashLayoutSeed(lineIdx, 'morph'));
           morphGlyphs = targetPos.map((tp, i) => {
             const src = prevPositions[i % prevPositions.length];
-            const midX = (src.x + tp.x) * 0.5 + (mRng() - 0.5) * w * 0.32;
-            const midY = (src.y + tp.y) * 0.5 + (mRng() - 0.5) * h * 0.32;
+            const midX = (src.x + tp.x) * 0.5 + (mRng() - 0.5) * w * 0.06;
+            const midY = (src.y + tp.y) * 0.5 + (mRng() - 0.5) * h * 0.06;
             return {
               char: tp.char,
               x0: src.x,
@@ -340,18 +306,6 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
       }
 
       if (p.showLyrics) {
-        // Giant faint hollow background echo word
-        ctx.save();
-        ctx.font = `300 ${Math.round(baseFont * 3.1)}px ${lyricState.fontCss}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.translate(w * 0.5, h * 0.48);
-        ctx.rotate(-0.14);
-        ctx.strokeStyle = 'rgba(255, 250, 240, 0.08)';
-        ctx.lineWidth = 1.2;
-        ctx.strokeText(lyricState.activeText.slice(0, 4), 0, 0);
-        ctx.restore();
-
         // Previous & next line quiet flanking echoes (3-line spatial queue)
         ctx.save();
         ctx.font = `300 ${Math.round(baseFont * 0.46)}px ${lyricState.fontCss}`;
@@ -367,29 +321,7 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
         }
         ctx.restore();
 
-        // Constellation Bezier Filament Morph Trails during line switch (first 0.75s)
         const transAge = timeSec - transitionStartSec;
-        if (transAge >= 0 && transAge < 0.78 && morphGlyphs.length > 0) {
-          ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          for (const mg of morphGlyphs) {
-            const localT = easeOutExpo(clamp01((transAge - mg.delay) / 0.58));
-            const trailAlpha = Math.sin(localT * Math.PI) * 0.55;
-            if (trailAlpha > 0.02) {
-              ctx.strokeStyle = `rgba(255, 250, 240, ${trailAlpha.toFixed(3)})`;
-              ctx.lineWidth = 1.1;
-              ctx.beginPath();
-              for (let s = 0; s <= 10; s++) {
-                const st = Math.max(0, localT - (1 - s / 10) * 0.38);
-                const pt = sampleQuadBezier(mg.x0, mg.y0, mg.cx, mg.cy, mg.x1, mg.y1, st);
-                if (s === 0) ctx.moveTo(pt.x, pt.y);
-                else ctx.lineTo(pt.x, pt.y);
-              }
-              ctx.stroke();
-            }
-          }
-          ctx.restore();
-        }
 
         // Main Carved-by-Light Glyphs locked 1:1 to CanonicalCharTimeline `charStates` (True-Sync v2.2: ZERO pre-lighting!)
         for (let i = 0; i < targetPos.length; i++) {
@@ -404,6 +336,7 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
             gy = pt.y;
           }
 
+          atmosphere.mark(ctx, i, tp.x, tp.y, baseFont * tp.scale);
           const cs = charStates[i];
           const isCurrent = Boolean(cs?.isActive);
           const isLit = Boolean(cs ? cs.isSung || cs.isActive || cs.progress01 > 0.005 : false);
@@ -420,53 +353,20 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
 
           if (!isLit) {
             // Unlit carved outline glyph waiting in shadow
-            ctx.strokeStyle = `rgba(235, 240, 248, ${(0.28 * beamLit).toFixed(3)})`;
+            ctx.strokeStyle = `rgba(235, 240, 248, ${(0.5 * beamLit).toFixed(3)})`;
             ctx.lineWidth = 1;
             ctx.strokeText(tp.char, gx, gy);
           } else {
             drawSoftLuminousText(ctx, tp.char, gx, gy, {
               color: '#fffdf8',
               glowColor: hexToRgba(pal.accentHex, 0.95),
-              glowStrength: (isCurrent ? 1.45 : 0.72) * beamLit * p.tuning.glow,
+              glowStrength: (isCurrent ? 1 : 0.6) * beamLit * p.tuning.glow,
               alpha: clamp01(0.45 + 0.55 * beamLit),
             });
-            if (isCurrent) {
-              drawStarburst(ctx, gx, gy - sz * 0.25, 16 + audio.beatImpulse * 14, 0.78 * beamLit);
-            }
           }
           ctx.restore();
         }
       }
-
-      // 5. Cinema Viewfinder Corners & Side Diamonds
-      ctx.save();
-      ctx.strokeStyle = 'rgba(240, 244, 250, 0.28)';
-      ctx.lineWidth = 1;
-      const m = 28;
-      const arm = 18;
-      const corners: Array<[number, number, number, number]> = [
-        [m, m, 1, 1],
-        [w - m, m, -1, 1],
-        [m, h - m, 1, -1],
-        [w - m, h - m, -1, -1],
-      ];
-      for (const [cx, cy, dx, dy] of corners) {
-        ctx.beginPath();
-        ctx.moveTo(cx + dx * arm, cy);
-        ctx.lineTo(cx, cy);
-        ctx.lineTo(cx, cy + dy * arm);
-        ctx.stroke();
-      }
-      for (const sx of [m + 4, w - m - 4]) {
-        ctx.beginPath();
-        ctx.moveTo(sx, h * 0.5 - 5);
-        ctx.lineTo(sx + 5, h * 0.5);
-        ctx.lineTo(sx, h * 0.5 + 5);
-        ctx.lineTo(sx - 5, h * 0.5);
-        ctx.closePath();
-        ctx.stroke();
-      }
-      ctx.restore();
 
       if (p.showLyrics) {
         drawCinemaWhisperPreview(ctx, w, h, lyricState.nextText, lyricState.fontCss, 0.22);
@@ -478,8 +378,13 @@ export const TyndallCarvingMode: React.FC<StageModeRendererProps> = (props) => {
       }
     };
 
+    const onExportFrame = () => render(0);
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
   }, [props.active, props.surface, props.clock]);
 
   return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;

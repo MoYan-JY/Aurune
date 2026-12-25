@@ -13,6 +13,8 @@ import {
   type StageModeRendererProps,
 } from './stageModeUtils';
 import { resolveStageDpr } from './cinema/cinemaStageShared';
+import { smoothstep } from './cinema/cinemaModeKernels';
+import { VoiceTracker } from './cinema/sceneAtmosphere';
 import { shouldSkipThrottledFrame } from '../stagePerfGovernor';
 
 const RAIN_VERT = `
@@ -41,6 +43,7 @@ uniform float uRainStrength;
 uniform float uGlow;
 uniform float uTransparent;
 uniform float uDaylight;
+uniform vec3 uVoice[6]; // x, y in stage units, strength
 
 float hash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -109,6 +112,14 @@ void main() {
   // Specular rim glints along falling droplets
   float dropSpec = clamp(length(refractA + refractB) * 1.9, 0.0, 1.0);
   col += mix(vec3(0.84, 0.92, 1.0), uAccent, 0.4) * dropSpec * (0.28 + uChorus * 0.22) * uGlow;
+
+  // A sung letter warms the pane: the city behind it shows through
+  float warm = 0.0;
+  for (int i = 0; i < 6; i++) {
+    vec2 d = (p - uVoice[i].xy) / 0.2;
+    warm = max(warm, uVoice[i].z * exp(-dot(d, d)));
+  }
+  col += mix(vec3(0.95, 0.72, 0.46), uAccent, 0.4) * warm * (0.2 + dropSpec * 0.5) * uGlow;
 
   // Subtle frosted glass vignette
   float vig = smoothstep(1.15, 0.22, length(p));
@@ -217,6 +228,7 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
               uGlow: gl.getUniformLocation(program, 'uGlow'),
               uTransparent: gl.getUniformLocation(program, 'uTransparent'),
               uDaylight: gl.getUniformLocation(program, 'uDaylight'),
+              uVoice: gl.getUniformLocation(program, 'uVoice'),
             };
           }
         }
@@ -243,6 +255,8 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
     resize();
     window.addEventListener('resize', resize);
 
+    const tracker = new VoiceTracker();
+    const voiceData = new Float32Array(18);
     let rafId = 0;
     let lastTs = 0;
     let chorusEnergy = 0;
@@ -285,8 +299,27 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
       const rainStrength = Math.min(1.5, rainWeatherBoost * (p.tuning.density ?? 1) * (p.tuning.intensity ?? 1));
       const speed = Math.max(0.15, p.motion * (p.tuning.speed ?? 1));
 
+      const paneW = txtCanvas.width / dpr;
+      const paneH = txtCanvas.height / dpr;
+      const voices = tracker
+        .listen(null, {
+          w: paneW,
+          h: paneH,
+          effectiveMs: timeline.effectiveMs,
+          lineIndex: timeline.activeIdx,
+          states: p.showLyrics ? timeline.charStates : [],
+        })
+        .sort((a, b) => b.force - a.force);
+
       if (gl && program) {
         gl.useProgram(program);
+        for (let i = 0; i < 6; i++) {
+          const v = voices[i];
+          voiceData[i * 3] = v ? (v.x - paneW * 0.5) / paneH : 0;
+          voiceData[i * 3 + 1] = v ? 0.5 - v.y / paneH : 0;
+          voiceData[i * 3 + 2] = v ? v.force : 0;
+        }
+        gl.uniform3fv(loc.uVoice, voiceData);
         const [r, g, b] = parseHexRgb(p.themeAccent);
         gl.uniform1f(loc.uTime, elapsed * speed);
         gl.uniform2f(loc.uRes, glCanvas.width, glCanvas.height);
@@ -388,10 +421,27 @@ export const RainPaneMode: React.FC<StageModeRendererProps> = ({
         ctx2d.fillText(seg, vw / 2, startY + idx * lineH + 2.5);
       });
 
-      ctx2d.fillStyle = `rgba(252, 248, 240, ${(0.3 + 0.7 * ease).toFixed(3)})`;
+      // Unsung letters are breath on the glass; each one clears as it is sung
+      const sung = timeline.charStates;
+      let ci = 0;
+      ctx2d.textAlign = 'left';
       wrapped.forEach((seg, idx) => {
-        ctx2d.fillText(seg, vw / 2, startY + idx * lineH);
+        const left = vw / 2 - ctx2d.measureText(seg).width / 2;
+        let before = '';
+        for (const ch of Array.from(seg)) {
+          const x = left + ctx2d.measureText(before).width;
+          before += ch;
+          if (!ch.trim()) continue;
+          while (ci < sung.length && !sung[ci].char.trim()) ci++;
+          const cs = activeLine ? sung[ci] : undefined;
+          if (cs) tracker.mark(null, ci, (x + left + ctx2d.measureText(before).width) / 2, startY + idx * lineH, baseFontPx);
+          ci++;
+          const clear = !cs || cs.isSung ? 1 : smoothstep(0, 1, cs.progress01);
+          ctx2d.fillStyle = `rgba(252, 248, 240, ${((0.42 + 0.58 * clear) * (0.3 + 0.7 * ease)).toFixed(3)})`;
+          ctx2d.fillText(ch, x, startY + idx * lineH);
+        }
       });
+      ctx2d.textAlign = 'center';
 
       // Bilingual translation or background harmony whisper (anchored strictly below last wrapped line)
       const lastLineBottomY = startY + (wrapped.length - 1) * lineH + baseFontPx * 0.56;

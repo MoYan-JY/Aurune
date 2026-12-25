@@ -4,7 +4,6 @@ import React, { useState } from 'react';
 import { Download, Film, FolderOpen, Image as ImageIcon, Layers, Sliders, Sparkles, Upload } from 'lucide-react';
 import type {
   BeatFxMode,
-  LyricLayerCategory,
   QualityTier,
   SceneId,
   SpatialInteractionMode,
@@ -13,8 +12,6 @@ import {
   BUILTIN_BACKGROUND_LAYERS,
   BUILTIN_LYRIC_LAYERS,
   formatGpuClassLabel,
-  getLyricLayersByCategory,
-  LYRIC_LAYER_CATEGORIES,
   STAGE_LAYER_COMBINATION_COUNT,
 } from '@meloharbor/shared';
 import { usePlayerStore } from '../../stores/usePlayerStore';
@@ -25,7 +22,9 @@ import {
   formatQualityTierLabel,
   resolveEffectiveVisualTier,
 } from '../../stage/stagePerfGovernor';
+import { BackgroundPicker, SceneLibrary } from '../scene-library/SceneLibrary';
 import { SwitchRow, type ScenePanelScrubProps } from './shared';
+import { RangeSlider } from '../RangeSlider';
 
 export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
   scrubLabelProps,
@@ -48,7 +47,6 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
   const setOpen = usePlayerStore((s) => s.setScenePanelOpen);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
-  const [panelLayeredCat, setPanelLayeredCat] = useState<LyricLayerCategory | 'all'>('all');
   const [showWeList, setShowWeList] = useState(false);
 
   const { visual } = settings;
@@ -116,65 +114,10 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
                     {visual.stageArchitecture === 'layered_mix' ? '已启用' : '一键启用'}
                   </button>
                 </div>
-                <div className="mh-layered-cat-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {LYRIC_LAYER_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      className={`mh-btn mh-btn-ghost ${panelLayeredCat === cat.id ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10, padding: '2px 7px' }}
-                      onClick={() => setPanelLayeredCat(panelLayeredCat === cat.id ? 'all' : cat.id)}
-                      title={cat.description}
-                    >
-                      {cat.shortLabel}
-                    </button>
-                  ))}
+                <div className="mh-scroll-fade mh-scene-scroll" style={{ maxHeight: 330, overflowY: 'auto', overscrollBehavior: 'contain' }}>
+                  <SceneLibrary kind="lyric" testIdPrefix="panel-layered-" tileMin={104} revealCurrent={false} />
                 </div>
-                <div className="mh-layered-engine-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5, maxHeight: 170, overflowY: 'auto' }}>
-                  {getLyricLayersByCategory(panelLayeredCat).map((layer) => {
-                    const isAct = visual.stageArchitecture === 'layered_mix' && visual.lyricLayerId === layer.id;
-                    return (
-                      <button
-                        key={layer.id}
-                        type="button"
-                        data-testid={`panel-layered-${layer.id}`}
-                        className={`mh-btn ${isAct ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ fontSize: 10.5, padding: '5px 7px', justifyContent: 'space-between' }}
-                        onClick={() =>
-                          void updateVisualSettings({
-                            stageArchitecture: 'layered_mix',
-                            lyricLayerId: layer.id,
-                            backgroundLayerId: layer.recommendedBgId,
-                          })
-                        }
-                        title={`${layer.name} · ${layer.sub}`}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {layer.shortName}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-                <div className="mh-layered-bg-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
-                  {BUILTIN_BACKGROUND_LAYERS.map((bg) => (
-                    <button
-                      key={bg.id}
-                      type="button"
-                      className={`mh-btn ${visual.stageArchitecture === 'layered_mix' && visual.backgroundLayerId === bg.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                      style={{ fontSize: 10, padding: '4px 3px', justifyContent: 'center' }}
-                      onClick={() =>
-                        void updateVisualSettings({
-                          stageArchitecture: 'layered_mix',
-                          backgroundLayerId: bg.id,
-                        })
-                      }
-                      title={`${bg.name} · ${bg.sub}`}
-                    >
-                      {bg.shortName}
-                    </button>
-                  ))}
-                </div>
+                <BackgroundPicker testIdPrefix="panel-bg-" tileMin={76} />
               </div>
 
               {(visual.scene === 'startide' || (visual.scene === 'harbor' && visual.overlayParticlesOnCustom)) && (
@@ -182,7 +125,7 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
                   <div>
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                       <span style={{ fontSize: 12, color: 'var(--mh-mist)' }}>
-                        经典 3D 粒子舞台（共 {SPATIAL_PRESET_CATALOG.length} 套）
+                        一体舞台（{SPATIAL_PRESET_CATALOG.length} 套）
                       </span>
                       <button
                         data-testid="panel-open-workbench-btn"
@@ -196,25 +139,8 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
                         <Sliders size={11} /> 调参实验台
                       </button>
                     </div>
-                    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 5 }}>
-                      {SPATIAL_PRESET_CATALOG.map((p) => (
-                        <button
-                          key={p.id}
-                          data-testid={`panel-preset-${p.id}`}
-                          className={`mh-btn ${visual.stageArchitecture !== 'layered_mix' && visual.startidePreset === p.id ? 'mh-btn-active' : ''}`}
-                          style={{ fontSize: 11, padding: '6px 8px', justifyContent: 'space-between' }}
-                          onClick={() =>
-                            void updateVisualSettings({
-                              stageArchitecture: 'preset',
-                              startidePreset: p.id,
-                              particlesEnabled: true,
-                            })
-                          }
-                        >
-                          <span>{p.name}</span>
-                          <span style={{ fontSize: 10, opacity: 0.68 }}>{p.sub.slice(0, 4)}</span>
-                        </button>
-                      ))}
+                    <div className="mh-scroll-fade mh-scene-scroll" style={{ maxHeight: 420, overflowY: 'auto', overscrollBehavior: 'contain' }}>
+                      <SceneLibrary kind="mode" testIdPrefix="panel-preset-" tileMin={104} revealCurrent={false} />
                     </div>
                   </div>
 
@@ -278,9 +204,7 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
                     <span>粒子动能速率</span>
                     <span>{visual.motion.toFixed(2)}x</span>
                   </span>
-                  <input
-                    className="mh-slider"
-                    type="range"
+                  <RangeSlider
                     min={0}
                     max={1.5}
                     step={0.05}
@@ -298,10 +222,8 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
                     <span>空间歌词字号</span>
                     <span>{visual.lyricSize}px</span>
                   </span>
-                  <input
+                  <RangeSlider
                     data-testid="lyric-size-slider"
-                    className="mh-slider"
-                    type="range"
                     min={28}
                     max={140}
                     step={2}
@@ -319,9 +241,7 @@ export const VisualSettingsTab: React.FC<ScenePanelScrubProps> = ({
                     <span>深空压暗强度</span>
                     <span>{Math.round(visual.dim * 100)}%</span>
                   </span>
-                  <input
-                    className="mh-slider"
-                    type="range"
+                  <RangeSlider
                     min={0}
                     max={0.85}
                     step={0.01}

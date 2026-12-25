@@ -44,6 +44,11 @@ jobs:
           node-version: 22
           cache: "pnpm"
 
+      - name: Setup Python 3.12 (for real companion bridge tests)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Install dependencies (skip Electron binary download)
         env:
           ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
@@ -53,6 +58,9 @@ jobs:
         run: |
           pnpm build:packages
           pnpm typecheck
+
+      - name: Run full Vitest suite (never deploy a commit that fails its tests)
+        run: pnpm test
 
       - name: Build Aurune Web Edition (dist-web/)
         run: pnpm build:web

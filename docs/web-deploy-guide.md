@@ -62,12 +62,15 @@ pnpm preview:web
 1. 准备一台带 Docker 的 Linux 服务器（或本地 NAS），拉取本仓库代码。
 2. 编辑 `docker-compose.web.yml` 中的环境变量：
    - `CORS_ALLOWED_ORIGINS`：填写真实访问域名（**严禁使用 `*`**）；
-   - `AURUNE_COOKIE_SECRET`：替换为 32 位以上随机字符串（用于 AES-256-GCM 加密 `HttpOnly` 会话 Cookie，服务端零落盘）。
-3. 启动容器：
+3. 生成会话密钥 `AURUNE_COOKIE_SECRET`（用于 AES-256-GCM 加密 `HttpOnly` 会话 Cookie，服务端零落盘）。**没有默认值，不设置就无法启动**。写进 `.env` 可以让重启后登录状态仍然有效；请勿提交该文件：
    ```bash
-   AURUNE_COOKIE_SECRET="$(openssl rand -hex 32)" docker compose -f docker-compose.web.yml up -d --build
+   echo "AURUNE_COOKIE_SECRET=$(openssl rand -hex 32)" >> .env
    ```
-4. 使用 Nginx / Caddy 为 `4290` 端口套上 HTTPS 证书，即可通过 `https://your-domain/` 访问一体托管的网页端，或在公网静态站的「设置 → 系统 → 可选自托管伴生网关」填入网关地址。
+4. 启动容器：
+   ```bash
+   docker compose -f docker-compose.web.yml up -d --build
+   ```
+5. 使用 Nginx / Caddy 为 `4290` 端口套上 HTTPS 证书，即可通过 `https://your-domain/` 访问一体托管的网页端，或在公网静态站的「设置 → 系统 → 可选自托管伴生网关」填入网关地址。
 
 ---
 

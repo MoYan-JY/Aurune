@@ -16,6 +16,7 @@ import { usePlayerStore } from '../../stores/usePlayerStore';
 import { MicroGuideCard } from '../MicroGuideCard';
 import { TrueSyncSettingsCard } from './TrueSyncSettingsCard';
 import { formatCountdown, SwitchRow } from './shared';
+import { RangeSlider } from '../RangeSlider';
 
 export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
   const settings = usePlayerStore((s) => s.settings);
@@ -104,7 +105,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
                   marginBottom: 18,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 }}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', whiteSpace: 'nowrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 9 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                     <Sparkles size={14} color="var(--mh-accent)" />
                     <span style={{ fontSize: 13, fontWeight: 600 }}>Aurune SoundCraft · 大师音效</span>
@@ -122,7 +123,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
                       </span>
                     )}
                   </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto' }}>
                     <button
                       type="button"
                       data-testid="scene-panel-open-acoustic-lab-btn"
@@ -149,7 +150,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
                     </button>
                   </div>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
+                <div className="mh-option-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
                   {MASTER_FX_PRESETS.map((p) => {
                     const curFx = { ...DEFAULT_MASTER_FX_SETTINGS, ...(audio.masterFx ?? {}) };
                     const active = curFx.preset === p.id;
@@ -183,7 +184,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
               <div>
                 <div className="mh-scene-group-title">在线播放音质</div>
                 <div className="mh-scene-group-desc">默认优先请求平台最高音质（Hi-Res / 母带 / 无损），无对应权益时自动平滑降级</div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
+                <div className="mh-option-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 }}>
                   {STREAM_QUALITY_OPTIONS.map((q) => {
                     const active = (audio.streamQuality || 'max') === q.id;
                     return (
@@ -346,9 +347,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
                         {(audio.eqBands[0] ?? 0).toFixed(1)} dB
                       </span>
                     </span>
-                    <input
-                      className="mh-slider"
-                      type="range"
+                    <RangeSlider
                       min={-12}
                       max={12}
                       step={0.5}
@@ -370,9 +369,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
                         {(audio.eqBands[9] ?? 0).toFixed(1)} dB
                       </span>
                     </span>
-                    <input
-                      className="mh-slider"
-                      type="range"
+                    <RangeSlider
                       min={-12}
                       max={12}
                       step={0.5}
@@ -394,9 +391,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
                   <span>播放倍速</span>
                   <span>{audio.playbackRate.toFixed(2)}x</span>
                 </span>
-                <input
-                  className="mh-slider"
-                  type="range"
+                <RangeSlider
                   min={0.5}
                   max={1.75}
                   step={0.05}
@@ -667,9 +662,7 @@ export const AudioSettingsTab: React.FC<{ open: boolean }> = ({ open }) => {
                     非专辑队列平滑 Crossfade（{audio.crossfadeSec.toFixed(1)}s）
                   </label>
                   {(audio.crossfadeEnabled || audio.autoMixEnabled) && (
-                    <input
-                      className="mh-slider"
-                      type="range"
+                    <RangeSlider
                       min={1}
                       max={10}
                       step={0.5}

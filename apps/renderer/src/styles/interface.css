@@ -1,0 +1,1585 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* ============================================================================
+ * Aurune interface layer: structure shared by every page (loaded last)
+ *   1 surfaces  2 header  3 side sheets  4 tooltip  5 menu  6 toast button  7 covers
+ *   8 library   9 queue  10 command bar  11 home hero  12 player bar  13 dialogs  14 calm modes
+ * ============================================================================ */
+
+:root {
+  --mh-line: rgba(255, 246, 228, 0.09);
+  --mh-line-strong: rgba(255, 246, 228, 0.16);
+  --mh-fill-1: rgba(255, 246, 228, 0.045);
+  --mh-fill-2: rgba(255, 246, 228, 0.085);
+  --mh-ink: #fbf7ef;
+  --mh-ink-2: rgba(238, 230, 216, 0.72);
+  --mh-ink-3: rgba(238, 230, 216, 0.5);
+  --mh-lib-cols: 36px minmax(0, 2.1fr) minmax(0, 1.1fr) minmax(0, 1.15fr) 76px 52px 168px;
+}
+
+/* ---- 1. Surfaces: without blur behind them, panels have to be solid or the page reads through ---- */
+html[data-perf-tier='eco'],
+html[data-perf-tier='still'] {
+  --mh-studio-sheet-bg: linear-gradient(180deg, #1f1b18 0%, #141317 36%, #0d0d10 100%);
+  --mh-studio-popover-bg: linear-gradient(168deg, #231f1b 0%, #131216 58%, #0d0d10 100%);
+}
+
+/* Glass over a picture that keeps changing: there is always some smoke in it, so a bright letter or
+   a flash passing underneath never swallows the labels. Scenes that are light throughout get the
+   dark set from global.css on top of this. */
+.mh-liquid-surface {
+  background:
+    linear-gradient(165deg, rgba(255, 255, 255, 0.1) 0%, rgba(255, 253, 248, 0.035) 28%, rgba(255, 255, 255, 0) 66%, rgba(255, 255, 255, 0.045) 100%),
+    rgba(16, 15, 20, max(0.7, var(--mh-smoke-alpha, 0))) !important;
+}
+
+:root [data-testid='command-bar'].melo-glass {
+  background: var(--mh-studio-sheet-bg) !important;
+  border: 1px solid var(--mh-line-strong) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.08),
+    0 30px 90px rgba(0, 0, 0, 0.66) !important;
+}
+
+/* The page behind the header stays the page: no box, only shade for the text */
+html:is([data-perf-tier='eco'], [data-perf-tier='still']) [data-testid='app-header-bar'][data-light-backdrop='false'] {
+  background: none !important;
+}
+
+.mh-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--mh-ink-2);
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, opacity 160ms ease;
+}
+
+.mh-icon-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .mh-icon-btn:not(:disabled):hover {
+    background: var(--mh-fill-2);
+    color: var(--mh-ink);
+  }
+}
+
+kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 19px;
+  padding: 1px 5px;
+  box-sizing: border-box;
+  border: 1px solid var(--mh-line-strong);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: rgba(255, 246, 228, 0.06);
+  color: var(--mh-ink-2);
+  font: 500 10.5px/15px var(--mh-font-ui, inherit);
+  white-space: nowrap;
+}
+
+/* ---- 2. Header: one switch for the pages, quiet tools on the right ---- */
+@media (min-width: 901px) {
+  :root:not([data-aurune-runtime='android']) .mh-nav-morph-track {
+    gap: 2px;
+    padding: 3px;
+    border-radius: 14px;
+    background: var(--mh-fill-1);
+    box-shadow: inset 0 0 0 1px var(--mh-line);
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-nav-morph-pill {
+    top: 3px;
+    bottom: 3px;
+    border-radius: 11px;
+    border: 0;
+    background: rgba(var(--mh-accent-rgb), 0.17);
+    box-shadow: inset 0 0 0 1px rgba(var(--mh-accent-rgb), 0.32);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    transition: transform 420ms var(--ease-spring-snappy), width 420ms var(--ease-spring-snappy);
+  }
+
+  :root:not([data-aurune-runtime='android']) [data-testid='app-header-bar'] .mh-nav-tab-btn {
+    padding: 6px 17px;
+    border: 0;
+    border-radius: 11px;
+    background: none;
+    box-shadow: none;
+    color: var(--mh-ink-2);
+    transform: none;
+    transition: color 200ms ease;
+  }
+
+  :root:not([data-aurune-runtime='android']) [data-testid='app-header-bar'] .mh-nav-tab-btn::before {
+    display: none;
+  }
+
+  :root:not([data-aurune-runtime='android']) [data-testid='app-header-bar'] .mh-nav-tab-btn:hover {
+    color: var(--mh-ink);
+  }
+
+  :root:not([data-aurune-runtime='android']) [data-testid='app-header-bar'] .mh-nav-tab-btn.mh-btn-active {
+    color: var(--mh-accent-soft);
+    font-weight: 600;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-header-right {
+    gap: 2px !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-header-right .mh-btn:not(.mh-btn-gold) {
+    min-height: 32px;
+    border-color: transparent !important;
+    border-radius: 10px !important;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+    color: var(--mh-ink-2) !important;
+    transform: none;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-header-right .mh-btn:not(.mh-btn-gold)::before {
+    display: none;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-header-right .mh-btn:not(.mh-btn-gold):hover {
+    background: var(--mh-fill-2);
+    color: var(--mh-ink) !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-header-right .mh-btn.mh-btn-active {
+    background: rgba(var(--mh-accent-rgb), 0.16);
+    color: var(--mh-accent-soft) !important;
+  }
+
+  .mh-header-right [title^='关闭'].mh-btn:hover,
+  .mh-header-right [aria-label='关闭'].mh-btn:hover {
+    background: rgba(214, 74, 60, 0.82) !important;
+    color: #fff !important;
+  }
+}
+
+/* ---- 3. Side sheets and player popovers sit on the same rails ---- */
+@media (min-width: 901px) {
+  :root:not([data-aurune-runtime='android'])
+    :is(
+      [data-testid='me-panel'],
+      [data-testid='queue-drawer'],
+      [data-testid='ai-copilot-drawer'],
+      [data-testid='immersive-audio-popover']
+    ) {
+    top: 72px !important;
+    right: 26px !important;
+    bottom: 116px !important;
+    width: 404px !important;
+    border-radius: 22px !important;
+  }
+
+  :root:not([data-aurune-runtime='android'])
+    :is([data-testid='stem-mixer-popover'], [data-testid='soundscape-popover']) {
+    right: 26px !important;
+    bottom: 116px !important;
+    width: 404px !important;
+    max-height: calc(100dvh - 188px) !important;
+    border-radius: 22px !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) [data-testid='immersive-audio-popover'] > .melo-glass {
+    border: 0 !important;
+    background: none !important;
+    box-shadow: none !important;
+  }
+
+  /* They grow out of the button that opened them: 26px + own width is how far their left edge is from the right */
+  :root:not([data-aurune-runtime='android'])
+    :is(
+      [data-testid='stem-mixer-popover'],
+      [data-testid='soundscape-popover'],
+      [data-testid='immersive-audio-popover']
+    ).mh-presence-popover {
+    transform-origin: calc(var(--mh-from-x, 100vw) - 100vw + 26px + 100%) calc(100% + 24px);
+    animation: mhGrowIn 340ms var(--ease-spring-fluid) backwards;
+  }
+
+  :root:not([data-aurune-runtime='android'])
+    :is(
+      [data-testid='stem-mixer-popover'],
+      [data-testid='soundscape-popover'],
+      [data-testid='immersive-audio-popover']
+    ).mh-presence-popover.is-exiting {
+    animation: mhGrowOut 170ms var(--ease-exit-swift) forwards;
+  }
+}
+
+@keyframes mhGrowIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.9);
+  }
+}
+
+@keyframes mhGrowOut {
+  to {
+    opacity: 0;
+    transform: translate3d(0, 10px, 0) scale(0.94);
+  }
+}
+
+/* ---- 4. Tooltip ---- */
+.mh-tip {
+  position: fixed;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: min(320px, calc(100vw - 16px));
+  padding: 6px 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--mh-line-strong);
+  border-radius: 10px;
+  background: #1c191a;
+  color: var(--mh-ink);
+  font-size: 12px;
+  line-height: 1.45;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  pointer-events: none;
+  visibility: hidden;
+}
+
+.mh-tip.is-placed {
+  visibility: visible;
+  animation: mhTipIn 150ms var(--ease-spring-fluid);
+}
+
+.mh-tip.is-placed.is-below {
+  --mh-tip-from: -4px;
+}
+
+@keyframes mhTipIn {
+  from {
+    opacity: 0;
+    translate: 0 var(--mh-tip-from, 4px);
+  }
+}
+
+.mh-tip-keys {
+  display: inline-flex;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+/* ---- 5. Right-click menu ---- */
+.mh-menu {
+  position: fixed;
+  z-index: 180;
+  width: 232px;
+  padding: 6px;
+  box-sizing: border-box;
+  border: 1px solid var(--mh-line-strong);
+  border-radius: 15px;
+  background: linear-gradient(168deg, #231f1c 0%, #161518 60%, #121114 100%);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  outline: none;
+  visibility: hidden;
+}
+
+.mh-menu.is-placed {
+  visibility: visible;
+  animation: mhMenuIn 190ms var(--ease-spring-fluid);
+}
+
+.mh-menu.is-exiting {
+  animation: mhMenuOut 130ms var(--ease-exit-swift) forwards;
+  pointer-events: none;
+}
+
+@keyframes mhMenuIn {
+  from {
+    opacity: 0;
+    scale: 0.92;
+  }
+}
+
+@keyframes mhMenuOut {
+  to {
+    opacity: 0;
+    scale: 0.97;
+  }
+}
+
+.mh-menu-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: 5px;
+  padding: 6px 10px 9px;
+  border-bottom: 1px solid var(--mh-line);
+}
+
+.mh-menu-head strong,
+.mh-menu-head span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mh-menu-head strong {
+  color: var(--mh-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mh-menu-head span {
+  color: var(--mh-ink-3);
+  font-size: 11.5px;
+}
+
+.mh-menu-line {
+  height: 1px;
+  margin: 5px 10px;
+  background: var(--mh-line);
+}
+
+.mh-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: none;
+  color: var(--mh-ink);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mh-menu-item.is-focused {
+  background: rgba(var(--mh-accent-rgb), 0.17);
+}
+
+.mh-menu-item.is-danger {
+  color: #f2a596;
+}
+
+.mh-menu-item.is-danger.is-focused {
+  background: rgba(226, 92, 74, 0.2);
+}
+
+.mh-menu-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.mh-menu-icon {
+  display: inline-flex;
+  flex-shrink: 0;
+  opacity: 0.72;
+}
+
+.mh-menu-item.is-on .mh-menu-icon {
+  color: var(--mh-accent);
+  opacity: 1;
+}
+
+.mh-menu-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.mh-menu-hint {
+  color: var(--mh-ink-3);
+  font-size: 11px;
+}
+
+/* ---- 6. Messages: as wide as they need, and solid, so the page cannot be read through them ---- */
+.mh-toast-stack {
+  width: min(600px, calc(100vw - 28px));
+}
+
+:root .mh-toast-stack .mh-toast-pill,
+:root .mh-toast-stack [data-testid='auto-skip-countdown-pill'] {
+  background: #1d1a1a !important;
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.5),
+    inset 0 0 0 1px var(--mh-line-strong) !important;
+}
+
+.mh-toast-pill {
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 768px) {
+  .mh-toast-stack .mh-toast-pill {
+    border-radius: 18px !important;
+  }
+}
+
+.mh-toast-pill:has(.mh-toast-action) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mh-toast-action {
+  margin: -3px -8px -3px 0;
+  padding: 4px 11px;
+  border: 0;
+  border-radius: 9px;
+  background: rgba(var(--mh-accent-rgb), 0.2);
+  color: var(--mh-accent-soft);
+  font: inherit;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* ---- 7. Covers in rows ---- */
+.mh-cover-tile {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 8px;
+  background: linear-gradient(
+    145deg,
+    hsl(var(--mh-cover-hue, 40) 24% 27%),
+    hsl(calc(var(--mh-cover-hue, 40) + 34) 26% 13%)
+  );
+  color: hsl(var(--mh-cover-hue, 40) 38% 74% / 0.7);
+}
+
+.mh-cover-tile img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: mhCoverIn 260ms ease-out;
+}
+
+@keyframes mhCoverIn {
+  from {
+    opacity: 0;
+  }
+}
+
+.mh-row-play {
+  display: block;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  cursor: pointer;
+  transition: scale 200ms var(--ease-spring-fluid);
+}
+
+.mh-row-play:active {
+  scale: 0.93;
+}
+
+.mh-row-play-mark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(10, 9, 11, 0.56);
+  color: #fffaf0;
+  opacity: 0;
+  transition: opacity 160ms ease;
+}
+
+.is-current .mh-row-play-mark {
+  opacity: 1;
+}
+
+.mh-row-play-mark .mh-mini-eq {
+  position: static;
+  height: 16px;
+  gap: 2.5px;
+  padding: 0;
+  background: none;
+}
+
+.mh-row-play-mark .mh-mini-eq i {
+  width: 2.5px;
+  height: 14px;
+}
+
+.mh-mini-eq.is-paused i {
+  animation-play-state: paused;
+}
+
+/* ---- 8. Library ---- */
+.mh-track-head {
+  display: grid;
+  grid-template-columns: var(--mh-lib-cols);
+  align-items: center;
+  gap: 10px;
+  height: 30px;
+  margin-top: 6px;
+  padding: 0 12px 5px 7px;
+  border-bottom: 1px solid var(--mh-line);
+  flex-shrink: 0;
+}
+
+.mh-track-head + [data-testid='virtual-track-list'] {
+  margin-top: 5px !important;
+}
+
+.mh-track-head > .mh-icon-btn {
+  width: 36px;
+  height: 24px;
+}
+
+.mh-track-head-col {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--mh-ink-3);
+  font: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.mh-track-head-col.is-right {
+  flex-direction: row-reverse;
+}
+
+.mh-track-col-spec {
+  text-transform: uppercase;
+}
+
+.mh-track-head-col svg {
+  opacity: 0;
+  transition: rotate 260ms var(--ease-spring-snappy), opacity 160ms ease;
+}
+
+.mh-track-head-col:hover {
+  color: var(--mh-ink);
+}
+
+.mh-track-head-col:hover svg {
+  opacity: 0.5;
+}
+
+.mh-track-head-col.is-on {
+  color: var(--mh-accent-soft);
+}
+
+.mh-track-head-col.is-on svg {
+  opacity: 1;
+}
+
+:root [data-testid='virtual-track-list']:is(:focus, :focus-visible) {
+  outline: none !important;
+  box-shadow: none !important;
+}
+
+/* Rows glide when the order or the search changes; `transform` holds their place in the list */
+:root .mh-lib-row.mh-lib-row {
+  transition:
+    transform 320ms var(--ease-spring-fluid),
+    background-color 160ms ease,
+    scale 160ms var(--ease-spring-fluid);
+}
+
+[data-fresh] .mh-lib-row {
+  animation: mhRowIn 340ms var(--ease-spring-fluid) backwards;
+  animation-delay: calc(min(var(--i, 0), 14) * 18ms);
+}
+
+@keyframes mhRowIn {
+  from {
+    opacity: 0;
+    translate: 0 9px;
+  }
+}
+
+/* The travelling rim of the old rows drew the eye to every row on the way to a song */
+.mh-lib-row::before,
+.mh-queue-row::before {
+  display: none;
+}
+
+:root .mh-lib-row.is-current,
+:root .mh-queue-row.is-current {
+  background: rgba(var(--mh-accent-rgb), 0.12);
+  border-color: transparent;
+}
+
+:root .mh-lib-row.is-picked {
+  background: var(--mh-fill-2);
+  box-shadow: inset 0 0 0 1px var(--mh-line-strong);
+}
+
+:root [data-testid='virtual-track-list']:focus-visible .mh-lib-row.is-picked {
+  box-shadow: inset 0 0 0 1.5px rgba(var(--mh-accent-rgb), 0.72);
+}
+
+@media (hover: hover) {
+  :root:not([data-aurune-runtime='android']) :is(.mh-lib-row, .mh-queue-row):hover {
+    background: var(--mh-fill-1) !important;
+    border-color: transparent !important;
+    box-shadow: none;
+  }
+
+  :root:not([data-aurune-runtime='android']) :is(.mh-lib-row, .mh-queue-row).is-current:hover {
+    background: rgba(var(--mh-accent-rgb), 0.17) !important;
+  }
+
+  .mh-lib-row:hover .mh-row-play-mark {
+    opacity: 1;
+  }
+
+  /* Tools appear with the pointer or the keyboard; what is switched on stays visible */
+  :root:not([data-aurune-runtime='android']) .mh-lib-row .mh-track-col-actions {
+    opacity: 1;
+  }
+
+  :root:not([data-aurune-runtime='android'])
+    .mh-lib-row:not(:hover, :focus-within, .is-picked)
+    .mh-track-col-actions
+    > .mh-btn:not(.mh-btn-active, :has(svg[fill]:not([fill='none']))) {
+    opacity: 0;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-lib-row .mh-track-col-actions > .mh-btn {
+    transition: opacity 150ms ease, background 150ms ease;
+  }
+}
+
+@media (min-width: 901px) {
+  :root:not([data-aurune-runtime='android']) .mh-library-nav-list {
+    gap: 2px !important;
+  }
+
+  :root:not([data-aurune-runtime='android']) :is(.mh-library-nav-list, .mh-library-actions) > .mh-btn {
+    position: relative;
+    justify-content: flex-start;
+    padding: 8px 12px !important;
+    border: 0;
+    border-radius: 11px;
+    background: none;
+    box-shadow: none;
+    color: var(--mh-ink-2);
+    font-size: 13px !important;
+    font-weight: 400;
+    transform: none;
+    transition: background 180ms ease, color 180ms ease, padding 260ms var(--ease-spring-snappy);
+  }
+
+  :root:not([data-aurune-runtime='android']) :is(.mh-library-nav-list, .mh-library-actions) > .mh-btn:hover:not(:disabled) {
+    background: var(--mh-fill-1);
+    color: var(--mh-ink);
+  }
+
+  /* The sheen of glass buttons becomes the mark at the left of the open list */
+  :root:not([data-aurune-runtime='android']) :is(.mh-library-nav-list, .mh-library-actions) > .mh-btn::before {
+    content: '';
+    position: absolute;
+    inset: 50% auto auto 0;
+    width: 3px;
+    height: 16px;
+    margin: -8px 0 0;
+    padding: 0;
+    border-radius: 3px;
+    background: var(--mh-accent);
+    -webkit-mask: none;
+    mask: none;
+    opacity: 0;
+    transform: none !important;
+    scale: 1 0.2;
+    transition: scale 280ms var(--ease-spring-snappy), opacity 180ms ease;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-library-nav-list > .mh-btn.mh-btn-active {
+    padding-left: 15px !important;
+    background: rgba(var(--mh-accent-rgb), 0.13);
+    color: var(--mh-accent-soft);
+    font-weight: 600;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-library-nav-list > .mh-btn.mh-btn-active::before {
+    opacity: 1;
+    scale: 1 1;
+  }
+
+  :root:not([data-aurune-runtime='android']) .mh-library-actions {
+    gap: 2px !important;
+    padding-top: 10px;
+    border-top: 1px solid var(--mh-line);
+  }
+}
+
+/* ---- 9. Queue ---- */
+.mh-queue-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 8px 6px 5px;
+  border-radius: 12px;
+  background: transparent;
+  cursor: grab;
+}
+
+.mh-queue-row[data-dragging='true'] {
+  z-index: 25;
+  background: #2b2520 !important;
+  box-shadow:
+    0 18px 38px rgba(0, 0, 0, 0.6),
+    inset 0 0 0 1px rgba(var(--mh-accent-rgb), 0.5) !important;
+  cursor: grabbing;
+}
+
+.mh-queue-row.is-located {
+  animation: mhLocated 1100ms ease-out;
+}
+
+@keyframes mhLocated {
+  0%,
+  45% {
+    box-shadow: inset 0 0 0 1.5px rgba(var(--mh-accent-rgb), 0.9);
+  }
+  100% {
+    box-shadow: inset 0 0 0 1.5px rgba(var(--mh-accent-rgb), 0);
+  }
+}
+
+.mh-queue-row-actions {
+  display: flex;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+@media (hover: hover) {
+  .mh-queue-row [data-drag-grip],
+  .mh-queue-row-actions {
+    opacity: 0.35;
+    transition: opacity 160ms ease;
+  }
+
+  .mh-queue-row:is(:hover, :focus-within, [data-dragging='true']) :is([data-drag-grip], .mh-queue-row-actions) {
+    opacity: 1;
+  }
+}
+
+/* ---- 10. Command bar ---- */
+.mh-cmd {
+  overflow: hidden;
+  border-radius: 20px !important;
+}
+
+.mh-cmd-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 17px 20px;
+  border-bottom: 1px solid var(--mh-line);
+  color: var(--mh-ink-3);
+  flex-shrink: 0;
+}
+
+.mh-cmd-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--mh-ink);
+  font: inherit;
+  font-size: 16.5px;
+}
+
+.mh-cmd-field input::placeholder {
+  color: var(--mh-ink-3);
+}
+
+.mh-cmd-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 440px;
+  padding: 6px 8px 10px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+}
+
+.mh-cmd-group {
+  padding: 11px 12px 5px;
+  color: var(--mh-ink-3);
+  font-size: 11.5px;
+}
+
+.mh-cmd-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 42px;
+  padding: 5px 12px;
+  box-sizing: border-box;
+  border-radius: 11px;
+  color: var(--mh-ink);
+  font-size: 13.5px;
+  cursor: pointer;
+  scroll-margin: 34px 0 10px;
+}
+
+.mh-cmd-item[aria-selected='true'] {
+  background: rgba(var(--mh-accent-rgb), 0.15);
+}
+
+.mh-cmd-icon {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  flex-shrink: 0;
+  color: var(--mh-ink-2);
+}
+
+.mh-cmd-item[aria-selected='true'] .mh-cmd-icon {
+  color: var(--mh-accent-soft);
+}
+
+.mh-cmd-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mh-cmd-hint {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--mh-ink-3);
+  font-size: 12px;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mh-cmd-enter {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--mh-accent);
+  opacity: 0;
+}
+
+.mh-cmd-hint ~ .mh-cmd-enter {
+  margin-left: 0;
+}
+
+.mh-cmd-item[aria-selected='true'] .mh-cmd-enter {
+  opacity: 0.85;
+}
+
+.mh-cmd-foot {
+  display: flex;
+  gap: 18px;
+  padding: 10px 20px;
+  border-top: 1px solid var(--mh-line);
+  color: var(--mh-ink-3);
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.mh-cmd-foot span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+@media (pointer: coarse) {
+  .mh-cmd-foot,
+  .mh-cmd-field kbd {
+    display: none;
+  }
+}
+
+/* ---- 11. Home: the song that is on ---- */
+.mh-hero-now {
+  display: flex;
+  align-items: center;
+  gap: clamp(22px, 2.2vw, 40px);
+  margin-bottom: clamp(18px, 2.8vh, 34px);
+  max-width: 100%;
+  text-align: left;
+}
+
+.mh-hero-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: clamp(118px, 17vh, 190px);
+  aspect-ratio: 1;
+  flex-shrink: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 20px;
+  background: linear-gradient(150deg, #2a241c, #110f12);
+  box-shadow:
+    0 24px 50px rgba(0, 0, 0, 0.5),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  scale: 0.965;
+  transition: scale 620ms var(--ease-spring-gentle), box-shadow 620ms ease;
+}
+
+.mh-hero-art.is-playing {
+  scale: 1;
+  box-shadow:
+    0 30px 66px rgba(0, 0, 0, 0.56),
+    0 0 60px rgba(var(--mh-accent-rgb), 0.16),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.mh-hero-art:active {
+  scale: 0.95;
+  transition-duration: 110ms;
+}
+
+.mh-hero-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  animation: mhArtIn 620ms var(--ease-spring-fluid);
+}
+
+@keyframes mhArtIn {
+  from {
+    opacity: 0;
+    scale: 1.12;
+  }
+}
+
+.mh-hero-art-mark {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(8, 7, 9, 0.42);
+  color: #fffaf0;
+  opacity: 0;
+  transition: opacity 200ms ease;
+}
+
+.mh-hero-art:is(:hover, :focus-visible) .mh-hero-art-mark {
+  opacity: 1;
+}
+
+.mh-hero-text {
+  min-width: 0;
+}
+
+.mh-hero-text > * {
+  animation: mhHeroTextIn 560ms var(--ease-spring-fluid) backwards;
+}
+
+.mh-hero-text > :nth-child(2) {
+  animation-delay: 70ms;
+}
+
+.mh-hero-text > :nth-child(3) {
+  animation-delay: 140ms;
+}
+
+@keyframes mhHeroTextIn {
+  from {
+    opacity: 0;
+    translate: 22px 0;
+  }
+}
+
+.mh-hero-brand,
+.mh-hero-song {
+  margin: 0;
+  color: #fffdf8;
+  font-weight: 600;
+}
+
+.mh-hero-brand {
+  margin-bottom: clamp(8px, 1.1vh, 16px);
+  font-size: clamp(44px, 4.1vw, 82px);
+  line-height: 1.06;
+  letter-spacing: 0.09em;
+  white-space: nowrap;
+}
+
+.mh-hero-song {
+  display: -webkit-box;
+  overflow: hidden;
+  padding-bottom: 0.08em;
+  font-size: clamp(38px, 3.9vw, 78px);
+  line-height: 1.14;
+  letter-spacing: 0.015em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow-wrap: anywhere;
+}
+
+.mh-hero-song[data-long='yes'] {
+  font-size: clamp(30px, 2.9vw, 56px);
+}
+
+.mh-hero-song[data-long='very'] {
+  font-size: clamp(24px, 2.2vw, 42px);
+}
+
+.mh-home-hero-subtitle {
+  overflow: hidden;
+  max-width: min(780px, 84vw);
+  color: rgba(238, 230, 216, 0.9);
+  font-size: clamp(14px, 1.06vw, 20px);
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.7);
+  white-space: nowrap;
+}
+
+.mh-hero-brand + .mh-home-hero-subtitle {
+  margin-bottom: clamp(14px, 1.9vh, 26px);
+}
+
+.mh-hero-line {
+  height: 1.7em;
+  margin-top: clamp(8px, 1.3vh, 16px);
+  max-width: min(640px, 60vw);
+  color: var(--mh-ink-3);
+  font-size: clamp(13px, 1vw, 18px);
+  line-height: 1.7;
+  text-shadow: 0 2px 12px rgba(0, 0, 0, 0.7);
+}
+
+.mh-hero-line span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  animation: mhHeroLine 460ms var(--ease-spring-fluid);
+}
+
+.mh-hero-line .is-sung {
+  color: var(--mh-accent-soft);
+}
+
+@keyframes mhHeroLine {
+  from {
+    opacity: 0;
+    translate: 0 0.55em;
+  }
+}
+
+.mh-tab-line {
+  transform-origin: 0 50%;
+  animation: mhTabLine 340ms var(--ease-spring-snappy);
+}
+
+.mh-tab-line.is-from-right {
+  transform-origin: 100% 50%;
+}
+
+@keyframes mhTabLine {
+  from {
+    scale: 0.1 1;
+    opacity: 0.4;
+  }
+}
+
+/* Cards arrive one after another when the page opens, the tab changes or a new batch comes in */
+[data-testid='home-cover-gallery'] > *,
+.mh-home-daily-ribbon > .mh-home-daily-item {
+  animation: mhCardUp 460ms var(--ease-spring-fluid) backwards;
+}
+
+[data-testid='home-cover-gallery'] > :nth-child(2),
+.mh-home-daily-ribbon > :nth-child(2) {
+  animation-delay: 55ms;
+}
+
+[data-testid='home-cover-gallery'] > :nth-child(3),
+.mh-home-daily-ribbon > :nth-child(3) {
+  animation-delay: 110ms;
+}
+
+[data-testid='home-cover-gallery'] > :nth-child(n + 4),
+.mh-home-daily-ribbon > :nth-child(n + 4) {
+  animation-delay: 165ms;
+}
+
+@keyframes mhCardUp {
+  from {
+    opacity: 0;
+    translate: 0 16px;
+    scale: 0.97;
+  }
+}
+
+.mh-daily-ghost {
+  display: grid;
+  grid-template: repeat(2, minmax(0, 1fr)) / repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 0.8vw, 11px);
+  height: 100%;
+}
+
+.mh-daily-ghost > div {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 6px 9px;
+  border-radius: 13px;
+  background: var(--mh-fill-1);
+  animation: mhGhost 1500ms ease-in-out calc(var(--i) * 160ms) infinite;
+}
+
+.mh-daily-ghost i {
+  height: 78%;
+  aspect-ratio: 1;
+  border-radius: 9px;
+  background: var(--mh-fill-2);
+}
+
+.mh-daily-ghost span {
+  width: 46%;
+  height: 11px;
+  border-radius: 6px;
+  background: var(--mh-fill-2);
+}
+
+@keyframes mhGhost {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.mh-ai-prompts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.mh-ai-prompt {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 42px;
+  padding: 9px 13px;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 12px;
+  background: var(--mh-fill-1);
+  color: var(--mh-ink-2);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: background 170ms ease, color 170ms ease;
+  animation: mhCardUp 420ms var(--ease-spring-fluid) calc(80ms + var(--i) * 55ms) backwards;
+}
+
+.mh-ai-prompt span {
+  flex: 1;
+}
+
+.mh-ai-prompt svg {
+  flex-shrink: 0;
+  color: var(--mh-accent);
+  opacity: 0.55;
+  transition: translate 240ms var(--ease-spring-snappy), opacity 170ms ease;
+}
+
+.mh-ai-prompt:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (hover: hover) {
+  .mh-ai-prompt:not(:disabled):hover {
+    background: rgba(var(--mh-accent-rgb), 0.13);
+    color: var(--mh-ink);
+  }
+
+  .mh-ai-prompt:not(:disabled):hover svg {
+    opacity: 1;
+    translate: 2px -2px;
+  }
+}
+
+/* ---- 12. Player bar ---- */
+.mh-seek-tip {
+  position: fixed;
+  z-index: 75;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  max-width: 340px;
+  padding: 5px 10px;
+  box-sizing: border-box;
+  border: 1px solid var(--mh-line-strong);
+  border-radius: 9px;
+  background: #1c191a;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.5);
+  color: var(--mh-ink);
+  font-size: 12px;
+  opacity: 0;
+  pointer-events: none;
+  scale: 0.94;
+  translate: -50% calc(-100% + 4px);
+  transition: opacity 130ms ease, scale 180ms var(--ease-spring-snappy), translate 180ms var(--ease-spring-snappy);
+}
+
+.mh-seek-tip.is-shown {
+  opacity: 1;
+  scale: 1;
+  translate: -50% -100%;
+}
+
+.mh-seek-tip b {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.mh-seek-tip span {
+  overflow: hidden;
+  color: var(--mh-ink-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mh-playerbar-utils {
+  position: relative;
+}
+
+.mh-vol-pct {
+  position: absolute;
+  right: 0;
+  bottom: calc(50% + 10px);
+  width: clamp(54px, 4.8vw, 86px);
+  line-height: 1;
+  color: var(--mh-accent-soft);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 200ms ease;
+}
+
+.mh-vol-pct.is-shown {
+  opacity: 1;
+}
+
+/* The song changes: the cover settles in, the words come up from below */
+.mh-studio-cover img.mh-track-crossfade {
+  animation: mhArtIn 480ms var(--ease-spring-fluid);
+}
+
+/* ---- 13. Dialogs ---- */
+.mh-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 170;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(5, 4, 6, 0.6);
+}
+
+.mh-sheet {
+  width: min(880px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  box-sizing: border-box;
+  border: 1px solid var(--mh-line-strong);
+  border-radius: 22px;
+  background: linear-gradient(180deg, #211d1a 0%, #151417 40%, #101013 100%);
+  box-shadow: 0 30px 90px rgba(0, 0, 0, 0.66);
+}
+
+.mh-sheet header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 18px 14px 24px;
+  color: var(--mh-ink);
+  font-size: 17px;
+}
+
+.mh-sheet header strong {
+  flex: 1;
+  font-weight: 600;
+}
+
+.mh-sheet-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 6px 34px;
+  padding: 2px 24px 26px;
+}
+
+.mh-sheet h3 {
+  margin: 8px 0 6px;
+  color: var(--mh-accent-soft);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mh-sheet-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  min-height: 34px;
+  color: var(--mh-ink-2);
+  font-size: 13px;
+}
+
+.mh-wrapped-kpis {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  gap: 22px;
+}
+
+.mh-wrapped-hours {
+  display: flex;
+  gap: 4px;
+  height: 118px;
+}
+
+.mh-wrapped-hours > div {
+  position: relative;
+  display: flex;
+  flex: 1;
+  align-items: flex-end;
+  height: calc(100% - 18px);
+}
+
+.mh-wrapped-hours i {
+  width: 100%;
+  height: var(--h);
+  border-radius: 4px 4px 1px 1px;
+  background: rgba(255, 246, 228, 0.26);
+  transform-origin: 50% 100%;
+  animation: mhBarUp 520ms var(--ease-spring-fluid) backwards;
+  animation-delay: calc(var(--i) * 14ms);
+}
+
+.mh-wrapped-hours .is-night i {
+  background: linear-gradient(180deg, var(--mh-accent), rgba(var(--mh-accent-rgb), 0.4));
+}
+
+.mh-wrapped-hours span {
+  position: absolute;
+  top: calc(100% + 5px);
+  left: 0;
+  color: var(--mh-ink-3);
+  font-size: 10px;
+  line-height: 1;
+}
+
+@keyframes mhBarUp {
+  from {
+    transform: scaleY(0);
+  }
+}
+
+.mh-wrapped-quiet {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 5px;
+  min-height: 104px;
+  color: var(--mh-ink-3);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.mh-wrapped-quiet strong {
+  color: var(--mh-ink-2);
+  font-weight: 600;
+}
+
+@media (max-width: 768px) {
+  /* The cross belongs in the corner of the dialog, not at the end of whatever row wrapped last */
+  .mh-modal-corner {
+    position: relative;
+  }
+
+  .mh-modal-corner .mh-modal-close {
+    position: absolute;
+    top: 12px;
+    right: 12px;
+    z-index: 3;
+  }
+
+  .mh-modal-corner .mh-modal-head > :first-child,
+  .mh-modal-corner .mh-workbench-col-left > :first-child {
+    padding-right: 38px;
+  }
+
+  .mh-wrapped-kpis {
+    width: 100%;
+    grid-template-columns: 1fr 1fr;
+    gap: 12px 22px;
+  }
+
+  /* The title takes a line of its own; the comparison button and the cross share the next one */
+  .mh-lab-head > :first-child {
+    flex: 1 1 100% !important;
+  }
+
+  .mh-lab-head {
+    position: relative;
+  }
+
+  .mh-lab-head > :first-child {
+    align-items: flex-start !important;
+    padding-right: 38px;
+  }
+
+  .mh-lab-head [data-testid='acoustic-lab-close-btn'] {
+    position: absolute;
+    top: -4px;
+    right: -4px;
+  }
+
+  .mh-lib-row.mh-lib-row {
+    grid-template-columns: 36px minmax(0, 1fr) auto !important;
+    gap: 12px !important;
+    padding: 0 6px !important;
+  }
+
+  .mh-hero-now {
+    display: block;
+    margin-bottom: 14px;
+    text-align: center;
+  }
+
+  .mh-hero-art {
+    display: none;
+  }
+
+  .mh-hero-song {
+    font-size: 32px !important;
+    letter-spacing: 0.02em !important;
+    white-space: normal !important;
+  }
+
+  .mh-hero-song[data-long] {
+    font-size: 24px !important;
+  }
+
+  .mh-hero-line {
+    margin-inline: auto;
+    max-width: 82vw;
+    margin-top: 3px;
+  }
+
+  .mh-cmd-field {
+    padding: 14px 16px;
+  }
+
+  .mh-cmd-hint {
+    max-width: 42%;
+  }
+}
+
+@media (max-height: 540px) and (orientation: landscape) {
+  .mh-hero-now {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+
+  .mh-hero-art,
+  .mh-hero-line {
+    display: none;
+  }
+
+  .mh-hero-text {
+    display: flex;
+    align-items: baseline;
+    gap: 12px;
+  }
+
+  .mh-hero-song {
+    -webkit-line-clamp: 1;
+  }
+}
+
+/* Between phone and desktop the row tools would push the title out */
+@media (max-width: 1180px) {
+  :root {
+    --mh-lib-cols: 36px minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr) 62px 46px 152px;
+  }
+}
+
+/* ---- 14. Calm modes ---- */
+html[data-perf-tier='still'] .mh-daily-ghost > div,
+html[data-perf-tier='still'] :is(.mh-hero-text > *, .mh-hero-line span, .mh-lib-row, .mh-wrapped-hours i) {
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mh-hero-art,
+  .mh-hero-art.is-playing {
+    scale: 1;
+  }
+
+  .mh-hero-text > *,
+  .mh-hero-line span,
+  .mh-hero-art img,
+  .mh-lib-row,
+  .mh-lib-row.mh-lib-row,
+  .mh-ai-prompt,
+  .mh-daily-ghost > div,
+  .mh-wrapped-hours i,
+  .mh-tab-line,
+  .mh-menu.is-placed,
+  .mh-tip.is-placed,
+  [data-testid='home-cover-gallery'] > *,
+  .mh-home-daily-ribbon > .mh-home-daily-item {
+    animation: none;
+    transition: none;
+  }
+
+  .mh-row-play:active,
+  .mh-hero-art:active {
+    scale: 1;
+  }
+}
+
+/* On a light scene a wide shadow is cut off at the edge of the stage and shows as a grey box */
+:root[data-light-stage='true'] :is(.mh-stage-toolbar, [data-testid='stage-directory-rail'], [data-testid='mod-nav-page-launcher']) {
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 3px 8px rgba(0, 0, 0, 0.24) !important;
+}

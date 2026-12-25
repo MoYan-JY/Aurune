@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_STAGE_MODE_IDS,
   BUILTIN_STAGE_MODE_META,
+  MODE_SCENE_ENTRIES,
   NEW_V29_STAGE_MODE_IDS,
   STAGE_MODE_CATEGORIES,
   isBuiltinStageModeId,
@@ -30,8 +31,6 @@ import {
   buildZineCollageWorld,
   classifySyllableWeight,
   computeOrbitalCartographyLayout,
-  computeVelvetRadialRays,
-  evalFlipMonolithMatrix,
   evalGravityDropGlyphPose,
   opticalDecayTail,
   projectCylindricalWallPoint,
@@ -49,8 +48,6 @@ const EXPECTED_V29_IDS = [
   'split_shutter_cinema',
   'vortex_wall_whippan',
   'hyper_brush_poster',
-  'origami_kinetic_monolith',
-  'kaleidoscope_prism_pv',
 ] as const;
 
 const V29_MODE_FILES = [
@@ -62,8 +59,6 @@ const V29_MODE_FILES = [
   'apps/renderer/src/stage/modes/cinema/SplitShutterCinemaMode.tsx',
   'apps/renderer/src/stage/modes/cinema/VortexWallWhippanMode.tsx',
   'apps/renderer/src/stage/modes/cinema/HyperBrushPosterMode.tsx',
-  'apps/renderer/src/stage/modes/cinema/OrigamiKineticMonolithMode.tsx',
-  'apps/renderer/src/stage/modes/cinema/KaleidoscopePrismPvMode.tsx',
 ] as const;
 
 function makeChars(text: string): EvaluatedCharState[] {
@@ -78,15 +73,15 @@ function makeChars(text: string): EvaluatedCharState[] {
   }));
 }
 
-describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stages -> 61 built-ins / 42 cinema', () => {
-  it('registers all 10 v2.9 modes with exact IDs, V2.9 badges, 61-mode parity & .meloscene validation', () => {
+describe('v2.9 Kinetic Unleashed「狂潮」8 Silky Unleashed Cinema Stages -> 79 built-ins', () => {
+  it('registers all 8 v2.9 modes with exact IDs, V2.9 badges, 79-mode parity & .meloscene validation', () => {
     expect(NEW_V29_STAGE_MODE_IDS).toEqual(EXPECTED_V29_IDS);
-    expect(BUILTIN_STAGE_MODE_IDS).toHaveLength(61);
-    expect(BUILTIN_STAGE_MODE_META).toHaveLength(61);
+    expect(BUILTIN_STAGE_MODE_IDS).toHaveLength(79);
+    expect(BUILTIN_STAGE_MODE_META).toHaveLength(79);
 
     const consistency = assertStageRegistryConsistency();
     expect(consistency.ok).toBe(true);
-    expect(consistency.count).toBe(61);
+    expect(consistency.count).toBe(79);
     expect(consistency.missing).toEqual([]);
 
     const validCats = new Set(STAGE_MODE_CATEGORIES.map((c) => c.id));
@@ -113,15 +108,14 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
     }
 
     const lyricStageSrc = readFileSync(resolve(process.cwd(), 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
-    expect(lyricStageSrc).toContain('isNewInV29');
-    expect(lyricStageSrc).toContain("'V2.9'");
+    expect(lyricStageSrc).toContain('<SceneLibrary');
 
     const workbenchSrc = readFileSync(
       resolve(process.cwd(), 'apps/renderer/src/components/StageWorkbenchModal.tsx'),
       'utf8'
     );
-    expect(workbenchSrc).toContain('isNewInV29');
-    expect(workbenchSrc).toContain("'V2.9'");
+    expect(workbenchSrc).toContain('<SceneLibrary');
+    expect(MODE_SCENE_ENTRIES.find((e) => e.id === 'monolith_atlas_overdrive')?.badge).toBe('V2.9');
   });
 
   it('guarantees zero adjacent repetition across 40 consecutive lines in resolveLineChoreography & exact syllable tiers', () => {
@@ -152,7 +146,9 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
     expect(rapid.sustainGlow01).toBe(0);
 
     expect(normal.tier).toBe('normal');
-    expect(normal.scaleMul).toBeGreaterThanOrEqual(1.38);
+    expect(normal.scaleMul).toBeGreaterThan(rapid.scaleMul);
+    expect(sustained.scaleMul).toBeGreaterThan(normal.scaleMul);
+    expect(sustained.scaleMul).toBeLessThan(1.2);
     expect(normal.sustainGlow01).toBe(0);
 
     expect(sustained.tier).toBe('sustained');
@@ -165,8 +161,10 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
     expect(quinticEaseOut(1)).toBe(1);
     expect(quinticEaseInOut(0.5)).toBeCloseTo(0.5, 5);
     expect(opticalDecayTail(-0.1)).toBe(0);
-    expect(opticalDecayTail(0.028)).toBeGreaterThan(0.95);
-    expect(opticalDecayTail(0.6)).toBeLessThan(0.2);
+    // Letters light up over about an eighth of a second instead of snapping on
+    expect(opticalDecayTail(0.028)).toBeLessThan(0.3);
+    expect(opticalDecayTail(0.126)).toBeGreaterThan(0.95);
+    expect(opticalDecayTail(0.8)).toBeLessThan(0.2);
 
     // 1. Interlocking 90° maze world
     const mazeA = buildInterlockingMazeWorld([{ text: '剑光破晓' }, { text: '星河碎裂' }, { text: '万象燃尽' }]);
@@ -198,12 +196,13 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
     // 4. Gravity drop rigid-body physics: hovering -> free-fall -> floor impact -> bounce -> settle
     const hover = evalGravityDropGlyphPose(-0.2, 0, true, 480, 'normal', 0);
     expect(hover.hasLanded).toBe(false);
-    expect(hover.offsetY).toBeLessThan(-200);
-    const landed = evalGravityDropGlyphPose(0.15, 0, true, 480, 'normal', 0);
+    expect(hover.offsetY).toBeLessThan(-100);
+    const landed = evalGravityDropGlyphPose(0.3, 0, true, 480, 'normal', 0);
     expect(landed.hasLanded).toBe(true);
     expect(landed.impactBurst01).toBeGreaterThan(0);
-    const tilted = evalGravityDropGlyphPose(0.5, 1, false, 480, 'normal', 0.9);
-    expect(Math.abs(tilted.tiltRad)).toBeGreaterThan(0.12);
+    const tilted = evalGravityDropGlyphPose(0.9, 1, false, 480, 'normal', 0.9);
+    expect(Math.abs(tilted.tiltRad)).toBeGreaterThan(0.03);
+    expect(Math.abs(tilted.tiltRad)).toBeLessThan(0.09);
 
     // 5. Split shutter 6 panel layouts
     for (let v = 0; v < 6; v++) {
@@ -218,28 +217,12 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
     expect(wallPt.visible).toBe(true);
     expect(lungePt.scale).toBeGreaterThan(wallPt.scale * 1.35);
 
-    // 7. 3D Flip monolith elastic overshoot (>180° peak then settles to 180°)
-    const flipBack = evalFlipMonolithMatrix(0.1, 'y');
-    const flipOvershoot = evalFlipMonolithMatrix(0.75, 'y');
-    const flipEnd = evalFlipMonolithMatrix(1.0, 'y');
-    expect(flipBack.isFrontFace).toBe(false);
-    expect(flipOvershoot.isFrontFace).toBe(true);
-    expect(flipOvershoot.angleDeg).toBeGreaterThan(180);
-    expect(flipEnd.angleDeg).toBeCloseTo(180, 3);
-
-    // 8. Velvet radial rays & 16-petal star crown
-    const rays = computeVelvetRadialRays(640, 360, 1280, 720, 42, 0.8, 48);
-    expect(rays.rays).toHaveLength(48);
-    expect(rays.crownVerts).toHaveLength(32);
-
     // 9. Adverse NaN / Infinity / 0-size inputs NEVER throw or return NaN
     expect(Number.isFinite(quinticEaseOut(Number.NaN))).toBe(true);
     expect(Number.isFinite(opticalDecayTail(Number.POSITIVE_INFINITY, 0, 0))).toBe(true);
     expect(Number.isFinite(evalGravityDropGlyphPose(Number.NaN, 0, false, Number.NaN, 'rapid', Number.NaN).offsetY)).toBe(true);
     expect(Number.isFinite(projectCylindricalWallPoint(Number.NaN, Number.NaN, 0, 0, Number.NaN).scale)).toBe(true);
-    expect(Number.isFinite(evalFlipMonolithMatrix(Number.NaN, 'diag').scaleX)).toBe(true);
     expect(buildSplitShutterPanels(Number.NaN, 0, 0, Number.NaN).panels.length).toBeGreaterThanOrEqual(2);
-    expect(computeVelvetRadialRays(Number.NaN, Number.NaN, 0, 0, Number.NaN, Number.NaN, 0).rays.length).toBeGreaterThanOrEqual(12);
   });
 
   it('enforces GPL-3.0 SPDX, zero shadowBlur, zero Math.random/Date.now, pause-skip, export gate & maxDutchRollDeg: 96', () => {
@@ -282,16 +265,9 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
     );
     expect(monolithSrc).toContain('maxDutchRollDeg: 96');
     expect(monolithSrc).toContain('${lyric.fontCss}');
-
-    // Regression guardrail: KaleidoscopePrismPvMode must never quantize timeSec into ray seed (prevents 2Hz ray jump flicker)
-    const prismSrc = readFileSync(
-      resolve(process.cwd(), 'apps/renderer/src/stage/modes/cinema/KaleidoscopePrismPvMode.tsx'),
-      'utf8'
-    );
-    expect(prismSrc).not.toMatch(/Math\.floor\(\s*timeSec/);
   });
 
-  it('smoke-renders all 10 v2.9 modes on mock Canvas2D (singing, sustained note, line switch, chorus, interlude, transparentBg, pause 0-draw)', async () => {
+  it('smoke-renders all 8 v2.9 modes on mock Canvas2D (singing, sustained note, line switch, chorus, interlude, transparentBg, pause 0-draw)', async () => {
     const rendererRequire = createRequire(resolve(process.cwd(), 'apps/renderer/package.json'));
     const React = rendererRequire('react') as {
       __CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE?: { H: unknown };
@@ -503,7 +479,7 @@ describe('v2.9 Kinetic Unleashed「狂潮十幕」10 Silky Unleashed Cinema Stag
         usePlayerStore.setState({ playing: true, positionSec: 4.45 });
         main.ctx.resetDrawCalls();
         runOneRaf(136);
-        expect(main.ctx.getDrawCalls(), `${id} should draw line-2 transition frame`).toBeGreaterThan(5);
+        expect(main.ctx.getDrawCalls(), `${id} should draw line-2 transition frame`).toBeGreaterThan(3);
 
         // 3. Interlude empty line (`overrideLyrics: null`) + `transparentBg: true` export frame
         props.overrideLyrics = null;

@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Activity, Check, Minus, Plus, RotateCcw } from 'lucide-react';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { RangeSlider } from '../components/RangeSlider';
 
 const REQUIRED_TAPS = 4;
 const MIN_TRIM_MS = -250;
@@ -304,15 +305,14 @@ export const AudioLatencyCalibrator: React.FC = () => {
             >
               <Minus size={11} /> 10
             </button>
-            <input
-              type="range"
+            <RangeSlider
               aria-label="声画延迟微调（毫秒）"
               min={MIN_TRIM_MS}
               max={MAX_TRIM_MS}
               step={10}
               value={rememberedTrimMs}
               onChange={(e) => applyTrimMs(Number(e.target.value))}
-              style={{ flex: 1, accentColor: 'var(--mh-accent)', cursor: 'pointer' }}
+              style={{ flex: 1, cursor: 'pointer' }}
             />
             <button
               type="button"

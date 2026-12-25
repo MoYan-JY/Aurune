@@ -112,6 +112,8 @@ function stepCriticallyDampedSpring(
   return [nextPos, nextVel];
 }
 import { computeFormationTargets, getThreeBodySunPos } from './spatial/formations';
+import { createWorldSky } from './spatial/worldSky';
+import { VoiceTracker, type Voice } from './modes/cinema/sceneAtmosphere';
 export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = ({
   preset,
   active,
@@ -241,6 +243,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
     const disposables: Array<{ dispose: () => void }> = [];
 
+    // The place this stage happens in, and the ear that tells it which letters are sounding
+    const worldSky = createWorldSky(qualityTier !== 'eco' && !(isAndroidRuntime && qualityTier !== 'ultra'));
+    scene.add(worldSky.mesh);
+    lyricsGroup.add(worldSky.shade);
+    disposables.push(worldSky);
+    const voiceTracker = new VoiceTracker();
+    const voicePoint = new THREE.Vector3();
+
     const sharedUniforms = {
       uTime: { value: 0 },
       uRhythmPhase: { value: 0 },
@@ -256,6 +266,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       uShockOrigin: { value: new THREE.Vector3(0, 0, 0) },
       uShockRadius: { value: 100 },
       uShockStrength: { value: 0 },
+      ...worldSky.voiceUniforms,
     };
 
     // 1. Quiet Distant Background Starfield (curated sparse anchor stars — never noisy clutter!)
@@ -571,6 +582,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
       colArr: Float32Array;
       charIdxArr: Float32Array;
       charCount: number;
+      /** Half the width of the sampled verse in world units */
+      halfW: number;
       progress: number;
       mode: 'idle' | 'entering' | 'steady' | 'dissolving';
     }
@@ -627,6 +640,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         colArr,
         charIdxArr,
         charCount: 0,
+        halfW: 0,
         progress: 0,
         mode: 'idle',
       });
@@ -2096,6 +2110,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
       // ---- 3D Spatial Lyrics + LARGE RIGHT-SIDE 3D VINYL COVER + TYPOGRAPHY PV STAGES + PURE LYRIC PARTICLE DISSOLVE ----
       lyricsGroup.visible = wantLyrics;
+      let voices: Voice[] = [];
+      worldSky.shade.visible = false;
       const showAstrolabeStage = wantLyrics && isAstrolabe;
       const showEditorialStage = wantLyrics && isEditorial;
       const isVinylMode =
@@ -2202,6 +2218,16 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
           if (lines[i].startMs <= effectiveMs) activeIdx = i;
           else break;
         }
+
+        const activeLyricLine = activeIdx >= 0 ? lines[activeIdx] : null;
+        const activeCanon = activeLyricLine ? evaluateCanonicalLine(activeLyricLine, effectiveMs, activeLyricLine.text) : null;
+        voices = voiceTracker.listen(null, {
+          w: 1,
+          h: 1,
+          effectiveMs,
+          lineIndex: activeIdx,
+          states: activeCanon?.chars ?? [],
+        });
 
         // Expressive Line-Change Transition Animation Trigger (physical glide + pitch settle + luminous pop!)
         const curTrackId = currentTrack?.trackId ?? '';
@@ -2430,6 +2456,9 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             (nextSlot.geo.getAttribute('aGlyphUv') as THREE.BufferAttribute).needsUpdate = true;
             (nextSlot.geo.getAttribute('aColor') as THREE.BufferAttribute).needsUpdate = true;
             (nextSlot.geo.getAttribute('aCharIndex') as THREE.BufferAttribute).needsUpdate = true;
+            let halfW = 0;
+            for (let i = 0; i < dissolveMaxPts; i++) halfW = Math.max(halfW, Math.abs(nextSlot.posArr[i * 3]));
+            nextSlot.halfW = halfW;
             nextSlot.mode = 'entering';
             nextSlot.progress = wasEmpty ? -0.32 : -0.95;
           }
@@ -2439,6 +2468,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
 
           for (let dsIdx = 0; dsIdx < dissolveSlots.length; dsIdx++) {
             const ds = dissolveSlots[dsIdx];
+            // Long verses shrink to the width of the screen instead of running off a portrait phone
+            ds.points.scale.setScalar(Math.min(1, (availLyricWorldW * 0.5) / Math.max(0.1, ds.halfW)));
             ds.mat.uniforms.uXShift.value = xShift;
             ds.mat.uniforms.uMid.value = audio.mid;
             if (dsIdx === activeDissolveSlot && activeDissolveLine && ds.charCount > 0) {
@@ -2489,6 +2520,17 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         }
 
         const useContinuousRing = !isLyricDissolve && !showEditorialStage;
+        if (!useContinuousRing && activeCanon) {
+          // These two set the whole line in the middle; letter places follow from its length
+          const widths = activeCanon.chars.map((c) => ((c.char.codePointAt(0) ?? 0) > 0x2e7f ? 0.62 : 0.34));
+          const full = widths.reduce((sum, v) => sum + v, 0);
+          const fit = Math.min(1, availLyricWorldW / Math.max(0.1, full)) / (halfVisW * 2);
+          let pen = 0.5 - full * fit * 0.5;
+          widths.forEach((v, i) => {
+            voiceTracker.mark(null, i, pen + v * fit * 0.5, 0.5, 0.06);
+            pen += v * fit;
+          });
+        }
 
         if (useContinuousRing) {
           // Unified Silk-Spring Continuous Ring Engine (powers `orbit_ring` 星轨环词 + ALL 3D spatial modes!):
@@ -2586,7 +2628,8 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             }
 
             // Silky fade at the two outer ends of the 9-line window so entering/exiting lines never pop
-            const edgeFade = Math.max(0, Math.min(1, (midSlot + 0.35 - absD) / 0.95));
+            // Only the neighbours stay in sight: a longer column hid the scene behind text nobody reads
+            const edgeFade = Math.max(0, Math.min(1, (1.95 - absD) / 0.75));
 
             // Smooth GPU color tint: warm mist silver (0.70) -> pure luminous white-gold (1.0)
             const tint = isHovered ? 1.0 : 0.70 + 0.30 * focusSmooth;
@@ -2700,7 +2743,7 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
               const activeScale = (isVinylMode || showAstrolabeStage ? 0.94 : 1.08) * lyricScaleBoost;
               const smoothScale = (inactiveScale + (activeScale - inactiveScale) * focusSmooth) * lyricPortraitFit;
 
-              const inactiveOpacity = Math.max(0.10, 0.54 - absD * 0.12);
+              const inactiveOpacity = Math.max(0.10, 0.62 - absD * 0.12);
               const smoothOpacity = (inactiveOpacity + (1.0 - inactiveOpacity) * focusSmooth) * edgeFade;
 
               slot.currentY = posY;
@@ -2738,11 +2781,38 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
             }
           }
 
+          // Where each letter of the sung line stands on the screen
+          const sungSlot = activeIdx >= 0 ? lyricSlots.find((s) => s.mesh.visible && s.lineIndex === activeIdx) : undefined;
+          if (sungSlot?.layoutMetrics && activeCanon) {
+            sungSlot.mesh.updateWorldMatrix(true, false);
+            const { charUvX, row1Band, row2Band } = sungSlot.layoutMetrics;
+            const skipped = activeCanon.chars.length - charUvX.length;
+            charUvX.forEach((span, i) => {
+              const band = span.lineRow === 0 ? row1Band : row2Band;
+              voicePoint.set(((span.leftUv + span.rightUv) * 0.5 - 0.5) * 10.6, ((band[0] + band[1]) * 0.5 - 0.5) * 2.12, 0);
+              voicePoint.applyMatrix4(sungSlot.mesh.matrixWorld).project(camera);
+              const index = span.lineRow === 1 && skipped > 0 ? i + skipped : i;
+              voiceTracker.mark(null, index, voicePoint.x * 0.5 + 0.5, voicePoint.y * 0.5 + 0.5, 0.06);
+            });
+            // Bright stages dim a little behind the words
+            const shadeStrength = isCoverRelief ? 0.62 : isBlackhole || isThreeBody ? 0.42 : 0;
+            if (shadeStrength > 0 && charUvX.length > 0) {
+              const left = Math.min(...charUvX.map((c) => c.leftUv));
+              const right = Math.max(...charUvX.map((c) => c.rightUv));
+              worldSky.shade.visible = true;
+              worldSky.shade.position.copy(sungSlot.mesh.position);
+              worldSky.shade.rotation.copy(sungSlot.mesh.rotation);
+              worldSky.shade.scale.set((right - left) * 10.6 * sungSlot.currentScale * 1.5, 2.3 * sungSlot.currentScale, 1);
+              (worldSky.shade.material as THREE.ShaderMaterial).uniforms.uStrength.value =
+                shadeStrength * Math.max(0, sungSlot.currentOpacity * 1.6 - 0.6);
+            }
+          }
+
           spotlightBeamMesh.visible = spotlightFocusPeak > 0.08;
           if (spotlightBeamMesh.visible) {
             spotlightBeamMesh.position.set(spotlightX, spotlightY, spotlightZ);
             spotlightBeamMesh.scale.set(spotlightScale * (0.72 + 0.28 * spotlightFocusPeak), 1, 1);
-            beamMat.opacity = spotlightFocusPeak * (0.75 + chorusEnergy * 0.25);
+            beamMat.opacity = spotlightFocusPeak * (0.42 + chorusEnergy * 0.16);
           }
         } else {
         spotlightBeamMesh.visible = false;
@@ -2871,6 +2941,14 @@ export const SpatialParticleUniverse: React.FC<SpatialParticleUniverseProps> = (
         }
       }
 
+      worldSky.update({
+        preset: activePreset,
+        visible: !isTransBg && Boolean(showBgParticles),
+        timeSec: t,
+        aspect: camera.aspect || 1,
+        glow: glowScale,
+        voices,
+      });
       renderer.render(scene, camera);
     };
 

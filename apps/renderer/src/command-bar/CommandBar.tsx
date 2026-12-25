@@ -3,24 +3,73 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
+  BookOpen,
+  CalendarDays,
   Check,
   Command,
+  CornerDownLeft,
   Flame,
+  FlaskConical,
+  Home,
+  ImageIcon,
+  Images,
+  Keyboard,
+  Library,
+  ListMusic,
   ListPlus,
   Monitor,
   Moon,
   Orbit,
   Search,
+  Shuffle,
+  Sliders,
+  SlidersHorizontal,
   Sparkles,
+  User,
   Waves,
 } from 'lucide-react';
+import { applyScene, rerollScene } from '../components/scene-library/sceneActions';
 import { pinyin } from 'pinyin-pro';
-import { mergeTracksBySong } from '@meloharbor/shared';
+import { LYRIC_SCENE_ENTRIES, MODE_SCENE_ENTRIES, mergeTracksBySong, type Track } from '@meloharbor/shared';
 import { MeloGlass } from '../glass/MeloGlass';
 import { PLATFORM_DISPLAY_NAME, PlatformLogoBadge, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { TrackCover } from '../components/ui/TrackCover';
+
+const pinyinCache = new Map<string, string>();
+
+/** Every word of the query has to be in the text, its pinyin or its pinyin initials. */
+export function matchesCommand(text: string, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const hay = text.toLowerCase();
+  if (words.every((w) => hay.includes(w))) return true;
+  if (!/[\u4e00-\u9fff]/.test(hay)) return false;
+  let sound = pinyinCache.get(hay);
+  if (sound === undefined) {
+    try {
+      const full = pinyin(hay, { toneType: 'none', type: 'array' }).join('');
+      const first = pinyin(hay, { pattern: 'first', toneType: 'none', type: 'array' }).join('');
+      sound = `${full} ${first}`.toLowerCase();
+    } catch {
+      sound = '';
+    }
+    pinyinCache.set(hay, sound);
+  }
+  return words.every((w) => hay.includes(w) || sound!.includes(w));
+}
+
+interface BarItem {
+  id: string;
+  group: string;
+  icon: React.ReactNode;
+  label: string;
+  hint?: string;
+  testId?: string;
+  track?: Track;
+  run: () => unknown;
+}
 
 export const CommandBar: React.FC = () => {
   const open = usePlayerStore((s) => s.commandBarOpen);
@@ -43,11 +92,14 @@ export const CommandBar: React.FC = () => {
   const modSnapshot = useModRuntimeSnapshot();
 
   const [query, setQuery] = useState('');
+  const [active, setActive] = useState(0);
+  const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (open) {
       setQuery('');
+      setActive(0);
       setTimeout(() => inputRef.current?.focus(), 30);
     }
   }, [open]);
@@ -60,26 +112,7 @@ export const CommandBar: React.FC = () => {
   const matchingTracks = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return tracks.slice(0, 5);
-    return tracks
-      .filter((t) => {
-        const hay = `${t.title} ${t.artist} ${t.album}`.toLowerCase();
-        if (hay.includes(q)) return true;
-        if (/[\u4e00-\u9fff]/.test(hay)) {
-          try {
-            return (
-              pinyin(hay, { pattern: 'first', toneType: 'none', type: 'array' })
-                .join('')
-                .toLowerCase()
-                .includes(q) ||
-              pinyin(hay, { toneType: 'none', type: 'array' }).join('').toLowerCase().includes(q)
-            );
-          } catch {
-            return false;
-          }
-        }
-        return false;
-      })
-      .slice(0, 6);
+    return tracks.filter((t) => matchesCommand(`${t.title} ${t.artist} ${t.album}`, q)).slice(0, 6);
   }, [query, tracks]);
 
   const capabilities = usePlayerStore((s) => s.capabilities);
@@ -121,6 +154,91 @@ export const CommandBar: React.FC = () => {
           navigate('stage');
         },
       },
+      {
+        id: 'scene-library',
+        label: '打开场景库：看图挑舞台、调参数',
+        icon: <Images size={14} color="#e5e5ea" />,
+        run: () => {
+          navigate('stage');
+          usePlayerStore.getState().setStageWorkbenchOpen(true);
+        },
+      },
+      {
+        id: 'scene-reroll',
+        label: '随机换一个舞台场景（舞台页按 S）',
+        icon: <Shuffle size={14} color="#e5e5ea" />,
+        run: () => {
+          navigate('stage');
+          rerollScene();
+        },
+      },
+      { id: 'go-home', label: '去主页', icon: <Home size={14} />, run: () => navigate('home') },
+      { id: 'go-library', label: '去曲库', icon: <Library size={14} />, run: () => navigate('library') },
+      { id: 'go-stage', label: '去 3D 舞台', icon: <Orbit size={14} />, run: () => navigate('stage') },
+      {
+        id: 'open-queue',
+        label: '打开播放队列',
+        icon: <ListMusic size={14} />,
+        run: () => usePlayerStore.getState().setQueueOpen(true),
+      },
+      {
+        id: 'open-settings',
+        label: '打开空间调景与设置',
+        icon: <SlidersHorizontal size={14} />,
+        run: () => usePlayerStore.getState().setScenePanelOpen(true),
+      },
+      {
+        id: 'open-me',
+        label: '打开我的：个人中心、主题与账号',
+        icon: <User size={14} />,
+        run: () => usePlayerStore.getState().setMePanelOpen(true),
+      },
+      {
+        id: 'open-acoustic',
+        label: '打开声学实验室：均衡器与音效',
+        icon: <FlaskConical size={14} />,
+        run: () => usePlayerStore.getState().setAcousticLabOpen(true),
+      },
+      {
+        id: 'open-stems',
+        label: '打开分轨工坊：人声分离与升降调',
+        icon: <Sliders size={14} />,
+        run: () => usePlayerStore.getState().setStemPopoverOpen(true),
+      },
+      {
+        id: 'open-soundscape',
+        label: '打开声景：雨声、海浪与空间混响',
+        icon: <Waves size={14} />,
+        run: () => usePlayerStore.getState().setSoundscapePopoverOpen(true),
+      },
+      {
+        id: 'open-notes',
+        label: '写这首歌的笔记',
+        icon: <BookOpen size={14} />,
+        run: () => usePlayerStore.getState().openSongNotesModal(),
+      },
+      {
+        id: 'open-poster',
+        label: '做一张歌词海报',
+        icon: <ImageIcon size={14} />,
+        run: () => usePlayerStore.getState().setLyricPosterOpen(true),
+      },
+      {
+        id: 'open-wrapped',
+        label: '打开时光年鉴：听歌统计',
+        icon: <CalendarDays size={14} />,
+        run: () => usePlayerStore.getState().setWrappedModalOpen(true),
+      },
+      ...(!capabilities.isAndroid
+        ? [
+            {
+              id: 'open-shortcuts',
+              label: '查看全部快捷键',
+              icon: <Keyboard size={14} />,
+              run: () => window.dispatchEvent(new Event('aurune:open-shortcuts')),
+            },
+          ]
+        : []),
       {
         id: 'sleep-30',
         label: '开启睡眠定时：30 分钟后 10 秒渐弱暂停',
@@ -208,11 +326,18 @@ export const CommandBar: React.FC = () => {
   const filteredActions = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return quickActions.slice(0, 5);
-    return quickActions.filter((a) => a.label.toLowerCase().includes(q));
+    return quickActions.filter((a) => matchesCommand(a.label, q)).slice(0, 8);
   }, [query, quickActions]);
 
+  const matchingScenes = useMemo(() => {
+    const q = query.trim();
+    if (!q) return [];
+    return [...LYRIC_SCENE_ENTRIES, ...MODE_SCENE_ENTRIES]
+      .filter((e) => matchesCommand(`${e.name} ${e.sub}`, q))
+      .slice(0, 5);
+  }, [query]);
+
   const { shouldRender, isExiting } = useAnimatedPresence(open, 170);
-  if (!shouldRender) return null;
 
   const looksLikeAiRequest =
     query.trim().length >= 3 &&
@@ -220,9 +345,89 @@ export const CommandBar: React.FC = () => {
       query.toLowerCase()
     );
 
+  const items = useMemo<BarItem[]>(() => {
+    const q = query.trim();
+    const playFrom = (t: Track) => {
+      const list = allLibraryOrderIds.includes(t.trackId) ? allLibraryOrderIds : [t.trackId, ...allLibraryOrderIds];
+      void playTrackFromList(list, t.trackId, 'manual', true);
+    };
+    const songs: BarItem[] = matchingTracks.map((t, idx) => ({
+      id: `track-${t.trackId}`,
+      group: q ? '歌曲' : '曲库里的歌',
+      icon: <TrackCover track={t} size={30} />,
+      label: t.title,
+      hint: `${t.artist} · ${getTrackModBadgeLabel(t) || PLATFORM_DISPLAY_NAME[t.source]}`,
+      testId: `command-bar-track-${idx}`,
+      track: t,
+      run: () => playFrom(t),
+    }));
+    const scenes: BarItem[] = matchingScenes.map((e) => ({
+      id: `scene-${e.id}`,
+      group: '舞台场景',
+      icon: <Orbit size={14} />,
+      label: e.name,
+      hint: e.sub,
+      testId: `command-bar-scene-${e.id}`,
+      run: () => {
+        navigate('stage');
+        applyScene(e.id);
+      },
+    }));
+    const mods: BarItem[] = filteredModActions.map((a) => ({
+      id: a.id,
+      group: 'Mod 扩展与命令',
+      icon: a.icon,
+      label: a.label,
+      hint: a.subtitle,
+      testId: `command-bar-${a.id}`,
+      run: a.run,
+    }));
+    const actions: BarItem[] = filteredActions.map((a) => ({ id: a.id, group: '操作', icon: a.icon, label: a.label, run: a.run }));
+    const ai: BarItem[] = q
+      ? [
+          {
+            id: 'ai',
+            group: 'AI 副驾',
+            icon: <Sparkles size={15} color="var(--mh-accent)" />,
+            label: `交给 AI 听歌副驾：「${q}」`,
+            testId: 'command-bar-ai-run',
+            run: () => askAiCopilot(q),
+          },
+        ]
+      : [];
+    const found = [...songs, ...scenes, ...actions, ...mods];
+    // A sentence for the assistant goes first; otherwise it is the last resort under what was found
+    return looksLikeAiRequest ? [...ai, ...found] : [...found, ...ai];
+  }, [
+    query,
+    matchingTracks,
+    matchingScenes,
+    filteredActions,
+    filteredModActions,
+    looksLikeAiRequest,
+    allLibraryOrderIds,
+    playTrackFromList,
+    askAiCopilot,
+    navigate,
+  ]);
+
+  const activeIdx = Math.min(active, items.length - 1);
+  useEffect(() => {
+    listRef.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [activeIdx, items]);
+
+  if (!shouldRender) return null;
+
+  const runItem = (it: BarItem | undefined) => {
+    if (!it) return;
+    setOpen(false);
+    void it.run();
+  };
+
   return (
     <div
       data-testid="command-bar-backdrop"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -241,161 +446,81 @@ export const CommandBar: React.FC = () => {
         dense
         interactive={false}
         data-testid="command-bar"
-        className={`mh-presence-modal ${isExiting ? 'is-exiting' : ''}`}
+        className={`mh-cmd mh-presence-modal ${isExiting ? 'is-exiting' : ''}`}
         style={{
-          width: 'min(620px, 100%)',
+          width: 'min(640px, 100%)',
           maxHeight: '100%',
-          padding: 16,
           display: 'flex',
           flexDirection: 'column',
           boxSizing: 'border-box',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, paddingBottom: 12, borderBottom: '1px solid rgba(255,255,255,0.12)', flexShrink: 0 }}>
-          <Command size={16} color="#ffffff" />
+        <div className="mh-cmd-field">
+          <Search size={17} />
           <input
             ref={inputRef}
             data-testid="command-bar-input"
+            className="mh-bare-input"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="mh-cmd-list"
+            aria-activedescendant={activeIdx >= 0 ? `mh-cmd-${activeIdx}` : undefined}
+            autoComplete="off"
+            spellCheck={false}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setActive(0);
+            }}
             onKeyDown={(e) => {
+              // The Enter that ends pinyin input belongs to the input method
+              if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === 'Escape') {
-                e.preventDefault();
                 e.stopPropagation();
                 setOpen(false);
+              } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                const n = items.length;
+                if (n > 0) setActive((activeIdx + (e.key === 'ArrowDown' ? 1 : -1) + n) % n);
+              } else if (e.key === 'Enter') {
+                runItem(items[activeIdx]);
+              } else {
                 return;
               }
-              if (e.key === 'Enter') {
-                if (looksLikeAiRequest || matchingTracks.length === 0) {
-                  if (query.trim()) void askAiCopilot(query.trim());
-                } else if (matchingTracks[0]) {
-                  const targetId = matchingTracks[0].trackId;
-                  const list = allLibraryOrderIds.includes(targetId)
-                    ? allLibraryOrderIds
-                    : [targetId, ...allLibraryOrderIds];
-                  void playTrackFromList(list, targetId, 'manual', true);
-                  setOpen(false);
-                }
-              }
+              e.preventDefault();
             }}
-            placeholder="搜歌 / 切场景 / 睡眠定时 / 或直接对 AI 说：等这首播完，接一首人声少一点的…"
-            style={{
-              flex: 1,
-              background: 'transparent',
-              border: 'none',
-              color: '#ffffff',
-              fontSize: 15,
-              outline: 'none',
-            }}
+            placeholder="搜歌、切场景、开功能，或直接对 AI 说"
           />
-          <span style={{ fontSize: 11, color: 'var(--mh-mist)', opacity: 0.7 }}>ESC 关闭</span>
+          {!capabilities.isAndroid && <kbd>Esc</kbd>}
         </div>
 
-        <div
-          style={{
-            flex: '1 1 auto',
-            minHeight: 0,
-            maxHeight: 420,
-            overflowY: 'auto',
-            overscrollBehavior: 'contain',
-            WebkitOverflowScrolling: 'touch',
-            touchAction: 'pan-y',
-            marginTop: 10,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 6,
-          }}
-        >
-          {/* Direct AI Copilot Action */}
-          {query.trim().length > 0 && (
-            <button
-              data-testid="command-bar-ai-run"
-              className="mh-btn mh-btn-active"
-              style={{ justifyContent: 'flex-start', padding: '10px 12px', textAlign: 'left' }}
-              onClick={() => void askAiCopilot(query.trim())}
-            >
-              <Sparkles size={15} color="#ffffff" />
-              <span>交给 AI 听歌副驾 2.0：「{query.trim()}」</span>
-            </button>
-          )}
-
-          {/* Matching Tracks with Platform Source Badges & Play Next Toggle */}
-          {matchingTracks.length > 0 && (
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--mh-mist)', padding: '4px 6px' }}>
-                <Search size={11} style={{ verticalAlign: -1, marginRight: 4 }} />
-                曲库直达
-              </div>
-              {matchingTracks.map((t, idx) => {
-                const playNextQid = playNextQueueIds[t.trackId];
-                const isPlayNext = Boolean(
-                  playNextQid &&
-                    playNextQid !== currentQueueItemId &&
-                    queueItems.some((q) => q.queueItemId === playNextQid)
-                );
-                return (
-                  <div
-                    key={t.trackId}
-                    data-testid={`command-bar-track-${idx}`}
-                    className="mh-track-row-glow"
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      padding: '4px 8px',
-                      borderRadius: 10,
-                    }}
-                  >
+        <div ref={listRef} id="mh-cmd-list" role="listbox" className="mh-cmd-list">
+          {items.map((it, idx) => {
+            const t = it.track;
+            const qid = t ? playNextQueueIds[t.trackId] : undefined;
+            const isPlayNext = Boolean(
+              qid && qid !== currentQueueItemId && queueItems.some((q) => q.queueItemId === qid)
+            );
+            return (
+              <React.Fragment key={it.id}>
+                {it.group !== items[idx - 1]?.group && <div className="mh-cmd-group">{it.group}</div>}
+                <div
+                  id={`mh-cmd-${idx}`}
+                  role="option"
+                  aria-selected={idx === activeIdx}
+                  data-testid={it.testId}
+                  className="mh-cmd-item"
+                  onPointerMove={(e) => e.pointerType === 'mouse' && idx !== activeIdx && setActive(idx)}
+                  onClick={() => runItem(it)}
+                >
+                  <span className="mh-cmd-icon">{it.icon}</span>
+                  <span className="mh-cmd-label">{it.label}</span>
+                  {t && <PlatformLogoBadge source={t.source} badgeLabel={getTrackModBadgeLabel(t)} size={14} />}
+                  {it.hint && <span className="mh-cmd-hint">{it.hint}</span>}
+                  {t && (
                     <button
                       type="button"
-                      style={{
-                        flex: 1,
-                        minWidth: 0,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 10,
-                        border: 'none',
-                        background: 'transparent',
-                        color: '#fffdf8',
-                        cursor: 'pointer',
-                        padding: '4px 2px',
-                        textAlign: 'left',
-                      }}
-                      onClick={() => {
-                        const list = allLibraryOrderIds.includes(t.trackId)
-                          ? allLibraryOrderIds
-                          : [t.trackId, ...allLibraryOrderIds];
-                        void playTrackFromList(list, t.trackId, 'manual', true);
-                        setOpen(false);
-                      }}
-                    >
-                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7, minWidth: 0 }}>
-                        <PlatformLogoBadge source={t.source} size={16} />
-                        <span
-                          style={{
-                            fontSize: 13,
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          {t.title}
-                        </span>
-                      </span>
-                      <span
-                        style={{
-                          fontSize: 11,
-                          color: 'var(--mh-text-muted)',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {t.artist} · {getTrackModBadgeLabel(t) || PLATFORM_DISPLAY_NAME[t.source]} · {t.audioSpec?.codec || 'AUDIO'}
-                      </span>
-                    </button>
-                    <button
-                      type="button"
+                      tabIndex={-1}
                       className={`mh-btn ${isPlayNext ? 'mh-btn-active' : 'mh-btn-ghost'}`}
                       style={{ padding: 5, flexShrink: 0 }}
                       title={isPlayNext ? '已设为下一首播放（点击取消）' : '下一首播放'}
@@ -404,73 +529,22 @@ export const CommandBar: React.FC = () => {
                         void enqueuePlayNext(t.trackId, t.title);
                       }}
                     >
-                      {isPlayNext ? (
-                        <Check size={12} color="var(--mh-accent)" />
-                      ) : (
-                        <ListPlus size={12} color="var(--mh-accent-soft)" />
-                      )}
+                      {isPlayNext ? <Check size={12} color="var(--mh-accent)" /> : <ListPlus size={12} />}
                     </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* Mod Nav Pages & Commands */}
-          {filteredModActions.length > 0 && (
-            <div data-testid="command-bar-mod-section">
-              <div style={{ fontSize: 11, color: 'var(--mh-mist)', padding: '4px 6px' }}>
-                <Sparkles size={11} style={{ verticalAlign: -1, marginRight: 4 }} />
-                Mod 扩展与命令
-              </div>
-              {filteredModActions.map((act) => (
-                <button
-                  key={act.id}
-                  data-testid={`command-bar-${act.id}`}
-                  className="mh-btn mh-btn-ghost"
-                  style={{ width: '100%', justifyContent: 'space-between', padding: '8px 10px' }}
-                  onClick={() => {
-                    act.run();
-                    setOpen(false);
-                  }}
-                >
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                    {act.icon}
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {act.label}
-                    </span>
-                  </span>
-                  {act.subtitle && (
-                    <span style={{ fontSize: 10.5, color: 'var(--mh-text-muted)', flexShrink: 0 }}>
-                      {act.subtitle}
-                    </span>
                   )}
-                </button>
-              ))}
-            </div>
-          )}
-
-          {/* Quick Controls */}
-          {filteredActions.length > 0 && (
-            <div>
-              <div style={{ fontSize: 11, color: 'var(--mh-mist)', padding: '4px 6px' }}>快捷控场</div>
-              {filteredActions.map((act) => (
-                <button
-                  key={act.id}
-                  className="mh-btn mh-btn-ghost"
-                  style={{ width: '100%', justifyContent: 'flex-start', padding: '8px 10px' }}
-                  onClick={() => {
-                    void act.run();
-                    setOpen(false);
-                  }}
-                >
-                  {act.icon}
-                  <span>{act.label}</span>
-                </button>
-              ))}
-            </div>
-          )}
+                  <CornerDownLeft className="mh-cmd-enter" size={13} aria-hidden="true" />
+                </div>
+              </React.Fragment>
+            );
+          })}
         </div>
+        {!capabilities.isAndroid && (
+          <div className="mh-cmd-foot">
+            <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+            <span><kbd>Enter</kbd> 执行</span>
+            <span><kbd>?</kbd> 在别处按，看全部快捷键</span>
+          </div>
+        )}
       </MeloGlass>
     </div>
   );

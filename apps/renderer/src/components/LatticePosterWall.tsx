@@ -5,6 +5,7 @@ import { Crosshair, Disc, Grid2X2, LayoutGrid, Lock, Play, Sparkles, Unlock, Zoo
 import { computeEffectiveLyricOffsetMs, type Playlist, type Track } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { KaraokeLineRenderer } from '../lyrics/KaraokeLineRenderer';
+import { RangeSlider } from './RangeSlider';
 
 interface LatticePosterWallProps {
   visible: boolean;
@@ -768,9 +769,8 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
         >
           <ZoomOut size={14} />
         </button>
-        <input
+        <RangeSlider
           data-testid="lattice-zoom-slider"
-          type="range"
           min={0.6}
           max={2.0}
           step={0.05}
@@ -780,7 +780,7 @@ export const LatticePosterWall: React.FC<LatticePosterWallProps> = ({
             setZoom(next);
             persistLattice({ zoom: next });
           }}
-          style={{ width: 96, accentColor: 'var(--mh-accent)' }}
+          style={{ width: 96 }}
         />
         <button
           className="mh-btn mh-btn-ghost"

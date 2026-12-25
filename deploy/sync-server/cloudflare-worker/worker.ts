@@ -1,5 +1,5 @@
 /**
- * MeloHarbor v2.0 Self-Hosted Cloudflare Workers + D1 256-Bucket XOR Merkle Sync Worker.
+ * Aurune Self-Hosted Cloudflare Workers + D1 256-Bucket XOR Merkle Sync Worker.
  * Clean-room implementation. Zero platform credentials accepted.
  */
 
@@ -63,6 +63,18 @@ function hasForbiddenKey(node: unknown): boolean {
   return false;
 }
 
+const isEncrypted = (payload: unknown): boolean =>
+  Boolean(payload && typeof payload === 'object' && (payload as Record<string, unknown>).__e2ee);
+
+async function isAuthorized(header: string | null, token: string): Promise<boolean> {
+  const digest = async (v: string) =>
+    new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(v)));
+  const [a, b] = await Promise.all([digest(header ?? ''), digest(`Bearer ${token}`)]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
+}
+
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
@@ -95,7 +107,13 @@ export default {
     }
 
     const expectedToken = (env.SYNC_AUTH_TOKEN || '').trim();
-    if (expectedToken && request.headers.get('Authorization') !== `Bearer ${expectedToken}`) {
+    if (!expectedToken) {
+      return jsonResponse(
+        { error: 'SYNC_AUTH_TOKEN is not configured. Run: wrangler secret put SYNC_AUTH_TOKEN' },
+        503
+      );
+    }
+    if (!(await isAuthorized(request.headers.get('Authorization'), expectedToken))) {
       return jsonResponse({ error: 'Unauthorized' }, 401);
     }
 
@@ -109,12 +127,11 @@ export default {
         ? body.buckets.map((n) => Number(n) & 0xff).filter((n) => Number.isInteger(n))
         : [];
       if (list.length === 0) return jsonResponse({ records: [] });
-      const placeholders = list.map(() => '?').join(',');
       const { results } = await env.SYNC_DB
         .prepare(
-          `SELECT record_key, namespace, updated_at, deleted, payload_json FROM sync_records WHERE bucket IN (${placeholders})`
+          `SELECT record_key, namespace, updated_at, deleted, payload_json FROM sync_records WHERE bucket IN (SELECT value FROM json_each(?))`
         )
-        .bind(...list)
+        .bind(JSON.stringify(list))
         .all<{
           record_key: string;
           namespace: string;
@@ -144,54 +161,94 @@ export default {
         }>;
       };
       const records = Array.isArray(body.records) ? body.records : [];
-      let accepted = 0;
-      for (const rec of records) {
-        if (!rec || typeof rec.key !== 'string' || !ALLOWED_NAMESPACES.has(rec.namespace)) continue;
-        if (hasForbiddenKey(rec.payload)) {
-          return jsonResponse({ error: 'Rejected credential field in sync payload' }, 400);
-        }
-        const hash = fnv1a32(
-          JSON.stringify(
-            canonicalize({
-              key: rec.key,
-              namespace: rec.namespace,
-              updatedAt: rec.updatedAt,
-              deleted: Boolean(rec.deleted),
-              payload: rec.payload ?? {},
-            })
+      const incoming = records.filter(
+        (rec) =>
+          rec &&
+          typeof rec.key === 'string' &&
+          typeof rec.updatedAt === 'string' &&
+          ALLOWED_NAMESPACES.has(rec.namespace)
+      );
+      if (incoming.some((rec) => hasForbiddenKey(rec.payload))) {
+        return jsonResponse({ error: 'Rejected credential field in sync payload' }, 400);
+      }
+
+      // One lookup and one write for the whole request: the free plan allows 50 D1 queries per request.
+      const current = new Map<string, { time: number; hash: number; encrypted: boolean }>();
+      if (incoming.length > 0) {
+        const { results } = await env.SYNC_DB
+          .prepare(
+            `SELECT record_key, updated_at, record_hash, json_extract(payload_json, '$.__e2ee') AS e2ee
+             FROM sync_records WHERE record_key IN (SELECT value FROM json_each(?))`
           )
-        );
-        const existing = await env.SYNC_DB
-          .prepare('SELECT updated_at, record_hash FROM sync_records WHERE record_key = ?')
-          .bind(rec.key)
-          .first<{ updated_at: string; record_hash: number }>();
-        const incTime = Date.parse(rec.updatedAt) || 0;
-        const curTime = existing ? Date.parse(existing.updated_at) || 0 : -1;
-        if (!existing || incTime > curTime || (incTime === curTime && hash > (existing.record_hash >>> 0))) {
-          await env.SYNC_DB
-            .prepare(
-              `INSERT INTO sync_records (record_key, namespace, bucket, updated_at, deleted, payload_json, record_hash)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(record_key) DO UPDATE SET
-                 namespace = excluded.namespace,
-                 bucket = excluded.bucket,
-                 updated_at = excluded.updated_at,
-                 deleted = excluded.deleted,
-                 payload_json = excluded.payload_json,
-                 record_hash = excluded.record_hash`
-            )
-            .bind(
-              rec.key,
-              rec.namespace,
-              fnv1a32(rec.key) & 0xff,
-              rec.updatedAt,
-              rec.deleted ? 1 : 0,
-              JSON.stringify(rec.payload ?? {}),
-              hash
-            )
-            .run();
-          accepted += 1;
+          .bind(JSON.stringify(incoming.map((rec) => rec.key)))
+          .all<{ record_key: string; updated_at: string; record_hash: number; e2ee: string | null }>();
+        for (const r of results) {
+          current.set(r.record_key, {
+            time: Date.parse(r.updated_at) || 0,
+            hash: Number(r.record_hash) >>> 0,
+            encrypted: Boolean(r.e2ee),
+          });
         }
+      }
+
+      const winners = new Map<string, Record<string, unknown>>();
+      let accepted = 0;
+      for (const rec of incoming) {
+        const payload = rec.payload ?? {};
+        const next = {
+          time: Date.parse(rec.updatedAt) || 0,
+          hash: fnv1a32(
+            JSON.stringify(
+              canonicalize({
+                key: rec.key,
+                namespace: rec.namespace,
+                updatedAt: rec.updatedAt,
+                deleted: Boolean(rec.deleted),
+                payload,
+              })
+            )
+          ),
+          encrypted: isEncrypted(payload),
+        };
+        const cur = current.get(rec.key);
+        // Same edit: the encrypted copy replaces a readable one, never the other way round.
+        const wins =
+          !cur ||
+          next.time > cur.time ||
+          (next.time === cur.time &&
+            (next.encrypted === cur.encrypted ? next.hash > cur.hash : next.encrypted));
+        if (!wins) continue;
+        current.set(rec.key, next);
+        winners.set(rec.key, {
+          key: rec.key,
+          namespace: rec.namespace,
+          bucket: fnv1a32(rec.key) & 0xff,
+          updatedAt: rec.updatedAt,
+          deleted: rec.deleted ? 1 : 0,
+          payload: JSON.stringify(payload),
+          hash: next.hash,
+        });
+        accepted += 1;
+      }
+
+      if (winners.size > 0) {
+        await env.SYNC_DB
+          .prepare(
+            `INSERT INTO sync_records (record_key, namespace, bucket, updated_at, deleted, payload_json, record_hash)
+             SELECT json_extract(value, '$.key'), json_extract(value, '$.namespace'), json_extract(value, '$.bucket'),
+                    json_extract(value, '$.updatedAt'), json_extract(value, '$.deleted'),
+                    json_extract(value, '$.payload'), json_extract(value, '$.hash')
+             FROM json_each(?) WHERE true
+             ON CONFLICT(record_key) DO UPDATE SET
+               namespace = excluded.namespace,
+               bucket = excluded.bucket,
+               updated_at = excluded.updated_at,
+               deleted = excluded.deleted,
+               payload_json = excluded.payload_json,
+               record_hash = excluded.record_hash`
+          )
+          .bind(JSON.stringify([...winners.values()]))
+          .run();
       }
       return jsonResponse({ accepted, ...(await computeBuckets(env.SYNC_DB)) });
     }

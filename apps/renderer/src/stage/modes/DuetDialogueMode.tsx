@@ -85,7 +85,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
         flexDirection: 'column',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: surface === 'workbench' ? '20px 24px' : '86px 72px 128px',
+        padding: surface === 'workbench' ? '20px 24px' : 'clamp(48px, 9vh, 86px) clamp(18px, 6vw, 72px) clamp(72px, 13vh, 128px)',
         pointerEvents: 'none',
         transition: 'background 450ms ease',
       }}
@@ -131,7 +131,8 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                     <div
                       className="mh-duet-bubble"
                       style={{
-                        maxWidth: isCenter ? '74%' : '64%',
+                        // A phone held upright gets wider bubbles, or verses break after two letters
+                        maxWidth: `max(${isCenter ? '74%' : '64%'}, min(300px, 94%))`,
                         textAlign: isCenter ? 'center' : isRight ? 'right' : 'left',
                         padding: isActive ? '16px 26px' : '11px 20px',
                         borderRadius: isRight ? '22px 22px 5px 22px' : isCenter ? '999px' : '22px 22px 22px 5px',
@@ -165,7 +166,7 @@ export const DuetDialogueMode: React.FC<StageModeRendererProps> = ({
                       <div
                         style={{
                           fontFamily: 'var(--mh-lyric-font, inherit)',
-                          fontSize: isActive ? baseFontPx : Math.max(15, Math.round(baseFontPx * 0.78)),
+                          fontSize: isActive ? `min(${baseFontPx}px, 7.4vw)` : `min(${Math.max(15, Math.round(baseFontPx * 0.78))}px, 5.8vw)`,
                           fontWeight: isActive ? 700 : 500,
                           lineHeight: 1.38,
                           textShadow: '0 2px 10px rgba(0, 0, 0, 0.88)',

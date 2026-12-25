@@ -27,9 +27,9 @@ import {
 } from './glyphFxKernels';
 import {
   CrossLineGlyphMorpher,
-  drawDiamondStarburst,
   drawHdrGlyphImage,
   drawShardPolygons,
+  drawOutgoingLine,
   drawTheaterStageL0L1L2,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
@@ -37,6 +37,7 @@ import {
   qualityDensityFactor,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 04 · 碎晶聚字 (`crystal_shard_morph`)
@@ -56,6 +57,7 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('iceCave');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const morpher = new CrossLineGlyphMorpher();
@@ -161,41 +163,24 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: '#a4e4ff',
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
-      // L3: Outgoing Line Shatters into 14 Spinning Crystal Polygons Flying Outward!
       if (p.showLyrics) {
-        const out = morpher.getOutgoing();
-        const exitAge = timeSec >= out.exitStartSec ? timeSec - out.exitStartSec : -1;
-        if (out.poses.length > 0 && exitAge >= 0 && exitAge < 0.52) {
-          const u = clamp01(exitAge / 0.52);
-          const alpha = (1 - u) * (1 - u);
-          for (let k = 0; k < out.poses.length; k++) {
-            const op = out.poses[k];
-            const oAsset = atlas.get(op.char, lyric.fontCss, bucket, '700');
-            const shards = shardSets[k % shardSets.length];
-            const shatterPoses = shards.map((sh) => ({
-              dx: sh.nx * (u * 135 + u * u * 90),
-              dy: sh.ny * (u * 120) - u * 24,
-              rotRad: sh.spinRad * u * 5.2,
-              assembled01: 0,
-              trailDx: 0,
-              trailDy: 0,
-            }));
-            drawShardPolygons(ctx, oAsset, 'fill', op.x, op.y, op.fontPx, shards, shatterPoses, {
-              alpha: alpha * 0.88,
-              edgeColor: 'rgba(230, 248, 255, 0.85)',
-              glow: p.tuning.glow,
-            });
-          }
-        }
+        drawOutgoingLine(ctx, morpher, timeSec, (ch) => atlas.get(ch, lyric.fontCss, bucket, '700'), {
+          dx: 0,
+          dy: 18,
+          tintHex: '#cfeeff',
+          scratch,
+        });
       }
 
       // L4 + L5: Active Line — 14-Shard Spiral Magnetic Diamond Assembly!
@@ -209,31 +194,7 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
         }
         drawOrder.push(...activeOrder);
 
-        // Inter-glyph icy diamond refraction ray from assembled glyph to next hovering shard cluster
-        const activeFloor = Math.floor(lyric.activeCharFloat);
-        if (activeFloor >= 0 && activeFloor + 1 < layout.boxes.length) {
-          const curB = layout.boxes[activeFloor];
-          const nxtB = layout.boxes[activeFloor + 1];
-          const age = evalCharIgniteAgeSec(curB.state, lyric.effectiveMs);
-          if (age >= 0.08 && age < 0.30 && nxtB.char.trim()) {
-            const rayA = Math.sin(clamp01((age - 0.08) / 0.22) * Math.PI) * 0.72 * p.tuning.glow;
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            const rGrad = ctx.createLinearGradient(curB.x, curB.y, nxtB.x, nxtB.y);
-            rGrad.addColorStop(0, `rgba(255, 255, 255, ${rayA.toFixed(3)})`);
-            rGrad.addColorStop(0.5, hexToRgba('#9ce8ff', rayA * 0.85));
-            rGrad.addColorStop(1, 'rgba(156, 232, 255, 0)');
-            ctx.strokeStyle = rGrad;
-            ctx.lineWidth = 1.6;
-            ctx.beginPath();
-            ctx.moveTo(curB.x, curB.y);
-            ctx.lineTo(nxtB.x, nxtB.y);
-            ctx.stroke();
-            ctx.restore();
-          }
-        }
-
-        const fleckCount = Math.max(5, Math.round((chorusBoost > 0.25 ? 18 : 10) * dens));
+        const fleckCount = Math.max(2, Math.round(4 * dens));
 
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -246,9 +207,11 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
           const sinceIgnite = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
           const burst = evalThreeBeatBurst(sinceIgnite, cs.onsetPulse01, 1.28, 7);
           const shards = shardSets[(activeIdx + i) % shardSets.length];
-          const poses = shards.map((sh) =>
-            evalCrystalShardPose(sh, sinceIgnite, cs.isSung, cs.isActive, timeSec, entry)
-          );
+          // The shards stay close to home, so a waiting line can already be read
+          const poses = shards.map((sh) => {
+            const s = evalCrystalShardPose(sh, sinceIgnite, cs.isSung, cs.isActive, timeSec, entry);
+            return { ...s, dx: s.dx * 0.05, dy: s.dy * 0.05, rotRad: s.rotRad * 0.04 };
+          });
 
           const avgAssembled = poses.reduce((acc, s) => acc + s.assembled01, 0) / shards.length;
           const gx = box.x;
@@ -257,8 +220,8 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
           if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
             // Stage ② Unsung: 14 hovering rotating crystal outline polygons with crisp 0.85px prism edges!
             drawShardPolygons(ctx, asset, 'outline', gx, gy, box.fontPx, shards, poses, {
-              alpha: 0.46 * entry,
-              edgeColor: 'rgba(206, 240, 255, 0.72)',
+              alpha: 0.62 * entry,
+              edgeColor: 'rgba(206, 240, 255, 0.05)',
               glow: p.tuning.glow,
             });
             continue;
@@ -268,7 +231,7 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
             // Stage ④a Spiral Magnetic Pull-In (0..145ms) with icy motion streaks!
             drawShardPolygons(ctx, asset, 'fill', gx, gy, box.fontPx * burst.scale, shards, poses, {
               alpha: 0.96,
-              edgeColor: 'rgba(245, 252, 255, 0.92)',
+              edgeColor: 'rgba(245, 252, 255, 0.3)',
               trailColor: hexToRgba('#8ae4ff', 0.52 * p.tuning.glow),
               glow: p.tuning.glow,
             });
@@ -276,7 +239,7 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
             // Stage ④b / ⑤ Seamlessly Assembled Flawless White Diamond Glyph + 45° Internal Specular Band!
             const sheenPhase = cs.isActive
               ? clamp01((sinceIgnite - 0.10) / 0.24)
-              : ((timeSec * 0.55 + i * 0.17) % 1);
+              : ((timeSec * 0.16 + i * 0.17) % 1);
             const drawSheen = cs.isActive || sheenPhase < 0.28;
 
             if (drawSheen && asset.fillCanvas) {
@@ -324,11 +287,8 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
           }
 
           // Diamond collision burst (0.08s..0.38s): 8-ray starburst + 10 spinning diamond flecks + chorus prism ray!
-          if (sinceIgnite >= 0.08 && sinceIgnite < 0.42) {
-            const bProg = clamp01((sinceIgnite - 0.08) / 0.34);
-            const starA = Math.sin(clamp01(bProg * 1.4) * Math.PI) * p.tuning.glow;
-            drawDiamondStarburst(ctx, gx, gy, box.fontPx * 0.62 * p.tuning.intensity, starA, '#a4ecff', 8);
-
+          if (sinceIgnite >= 0.08 && sinceIgnite < 0.95) {
+            const bProg = clamp01((sinceIgnite - 0.08) / 0.87);
             // 10 spinning tiny diamond flecks bursting outward from seams
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
@@ -339,7 +299,7 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
               const fx = gx + Math.cos(ang) * dist;
               const fy = gy + Math.sin(ang) * dist;
               const r = (2.4 + hashUnit(fSeed + 5.7) * 3.4) * (1 - bProg * 0.55);
-              const fa = (1 - bProg) * 0.95 * p.tuning.glow;
+              const fa = (1 - bProg) * 0.5 * p.tuning.glow;
               ctx.save();
               ctx.translate(fx, fy);
               ctx.rotate(bProg * 6.5 + f);
@@ -354,20 +314,6 @@ export const CrystalShardMorphMode: React.FC<StageModeRendererProps> = (props) =
               ctx.restore();
             }
 
-            // Chorus Phase-2: Slanted thin prismatic rainbow refraction ray cutting half-screen
-            if (chorusBoost > 0.22 && bProg < 0.55) {
-              const prismA = Math.sin((bProg / 0.55) * Math.PI) * chorusBoost * 0.55 * p.tuning.glow;
-              const cols = ['#74e8ff', '#b294ff', '#ffd87a'];
-              for (let c = 0; c < cols.length; c++) {
-                const off = (c - 1) * 4.5;
-                ctx.strokeStyle = hexToRgba(cols[c], prismA);
-                ctx.lineWidth = 2.0;
-                ctx.beginPath();
-                ctx.moveTo(gx - w * 0.28, gy + h * 0.22 + off);
-                ctx.lineTo(gx + w * 0.28, gy - h * 0.22 + off);
-                ctx.stroke();
-              }
-            }
             ctx.restore();
           }
         }

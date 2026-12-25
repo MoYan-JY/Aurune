@@ -24,8 +24,8 @@ import {
 } from './glyphFxKernels';
 import {
   CrossLineGlyphMorpher,
-  drawDiamondStarburst,
   drawHdrGlyphImage,
+  drawOutgoingLine,
   drawTheaterStageL0L1L2,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
@@ -33,6 +33,7 @@ import {
   qualityDensityFactor,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 01 · 笔锋流火 (`stroke_trace_ignition`)
@@ -52,6 +53,7 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('arcade');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const morpher = new CrossLineGlyphMorpher();
@@ -151,31 +153,24 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: chorusBoost > 0.2 ? '#7ad8ff' : pal.accentHex,
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
-      // L3: Cross-Line Glowing Stroke-Silk Comet Migration (±34% grand arcs into new glyphs!)
       if (p.showLyrics) {
-        const out = morpher.getOutgoing();
-        const exitAge = timeSec >= out.exitStartSec ? timeSec - out.exitStartSec : -1;
-        if (out.poses.length > 0 && exitAge >= 0 && exitAge < 0.48) {
-          morpher.drawCometMigrationArcs(
-            ctx,
-            layout.boxes,
-            exitAge,
-            0.48,
-            w,
-            h,
-            chorusBoost > 0.2 ? '#8ce2ff' : pal.accentHex,
-            p.tuning.glow
-          );
-        }
+        drawOutgoingLine(ctx, morpher, timeSec, (ch) => atlas.get(ch, lyric.fontCss, bucket, '700'), {
+          dx: 0,
+          dy: -18,
+          tintHex: '#f0c890',
+          scratch,
+        });
       }
 
       // L4 + L5: Active Line — Zhang-Suen Real Calligraphic Fire Stroke Tracing (Active Glyphs Z-Ordered LAST!)
@@ -200,7 +195,7 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
           if (!linkActive || !prevBox.char.trim() || !curBox.char.trim()) continue;
 
           const linkProg = curAge >= 0 ? clamp01(0.55 + (curAge / 0.14) * 0.45) : clamp01((prevP - 0.72) / 0.28 * 0.65);
-          const linkAlpha = Math.sin(linkProg * Math.PI) * 0.92 * p.tuning.glow;
+          const linkAlpha = Math.sin(linkProg * Math.PI) * 0.32 * p.tuning.glow;
           if (linkAlpha <= 0.03) continue;
 
           const ctrlX = (prevBox.x + curBox.x) * 0.5;
@@ -221,7 +216,7 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
         }
 
         const flameOuterHex = chorusBoost > 0.25 ? '#ff9f38' : pal.accentHex;
-        const sparkCount = Math.max(10, Math.round((chorusBoost > 0.25 ? 26 : 16) * dens));
+        const sparkCount = Math.max(3, Math.round(4 * dens));
 
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -265,18 +260,6 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
               glowStrength: 0.42 * p.tuning.glow,
               scratch,
             });
-            // 2 gentle rising gold motes from stroke tips
-            ctx.globalCompositeOperation = 'lighter';
-            for (let m = 0; m < 2; m++) {
-              const phase = (timeSec * 0.55 + hashUnit(activeIdx * 17 + i * 5 + m * 11)) % 1;
-              const mx = hashSigned(i * 13 + m * 7) * box.fontPx * 0.36;
-              const my = -phase * box.fontPx * 0.65;
-              const ma = Math.sin(phase * Math.PI) * 0.62 * p.tuning.glow;
-              ctx.fillStyle = hexToRgba(flameOuterHex, ma);
-              ctx.beginPath();
-              ctx.arc(mx, my, 1.5, 0, Math.PI * 2);
-              ctx.fill();
-            }
             ctx.restore();
             continue;
           }
@@ -286,7 +269,7 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
           const strokeData = atlas.getGlyphStrokesLazy(asset);
           const cursorLen = prog * strokeData.totalProgressLength;
           const finishBlend = clamp01((prog - 0.80) / 0.20);
-          const finishPop = prog >= 0.84 ? 1 + 0.26 * Math.sin(clamp01((prog - 0.84) / 0.16) * Math.PI) : 1;
+          const finishPop = prog >= 0.84 ? 1 + 0.05 * Math.sin(clamp01((prog - 0.84) / 0.16) * Math.PI) : 1;
           const curScale = Math.max(burst.scale, finishPop);
 
           ctx.save();
@@ -349,7 +332,7 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
                 hasTip = true;
 
                 const avgR = Math.max(0.055, drawnPts[Math.floor(drawnPts.length * 0.5)].r);
-                const pulse = 1 + 0.08 * Math.sin(timeSec * 14 + sIdx * 2.1);
+                const pulse = 1 + 0.08 * Math.sin(timeSec * 3 + sIdx * 2.1);
 
                 ctx.beginPath();
                 ctx.moveTo(drawnPts[0].x, drawnPts[0].y);
@@ -371,7 +354,7 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
 
           // Live Nib Fire Core + Anti-Tangent Curved Sparks!
           if (hasTip && prog < 0.96) {
-            const nibR = (16 + audio.bass * 9) * Math.min(1.4, p.tuning.glow);
+            const nibR = (9 + audio.bass * 3) * Math.min(1.4, p.tuning.glow);
             const nibGrad = ctx.createRadialGradient(tipX, tipY, 0, tipX, tipY, nibR);
             nibGrad.addColorStop(0, '#ffffff');
             nibGrad.addColorStop(0.32, 'rgba(255, 224, 138, 0.96)');
@@ -415,12 +398,6 @@ export const StrokeTraceIgnitionMode: React.FC<StageModeRendererProps> = (props)
               glowStrength: (0.85 + burst.glowBoost * 0.5) * p.tuning.glow,
               scratch,
             });
-          }
-
-          // 8-ray 26px diamond starburst at stroke completion / onset ignition!
-          const starAlpha = Math.max(burst.flash01 * 0.85, prog >= 0.82 ? Math.sin(clamp01((prog - 0.82) / 0.18) * Math.PI) : 0);
-          if (starAlpha > 0.06) {
-            drawDiamondStarburst(ctx, hasTip ? tipX : 0, hasTip ? tipY : 0, 28 * p.tuning.intensity, starAlpha * p.tuning.glow, flameOuterHex, 8);
           }
 
           ctx.restore();

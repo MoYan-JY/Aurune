@@ -119,7 +119,8 @@ export function registerSystemLibraryIpcHandlers(ctx: DesktopIpcContext): void {
     removeDirContents(path.join(cacheRoot, 'transcode-cache'));
     removeDirContents(path.join(userDataDir, 'transcode-cache'));
     const updaterStatus = ctx.getUpdaterCtrl()?.getState()?.status;
-    if (updaterStatus !== 'downloading' && updaterStatus !== 'verifying' && updaterStatus !== 'installing') {
+    const updateInUse = ['downloading', 'verifying', 'ready_to_install', 'installing'];
+    if (!updaterStatus || !updateInUse.includes(updaterStatus)) {
       removeDirContents(path.join(userDataDir, 'updates'));
     }
     const mb = (freedBytes / (1024 * 1024)).toFixed(1);
@@ -348,8 +349,7 @@ export function registerSystemLibraryIpcHandlers(ctx: DesktopIpcContext): void {
 
   // Library, Playlists, Trash, Queue, Lyrics, Theme & Wallpaper Engine Pass-through RPCs
   proxy('library:listTracks', 'library:listTracks', (query) => ({ query }));
-  proxy('library:importPaths', 'library:importPaths', (paths) => ({ paths }));
-  ipcMain.handle('library:importDroppedPaths', async (_ev, rawPaths: string[]) => {
+  const importAuthorizedPaths = async (_ev: unknown, rawPaths: string[]) => {
     if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
       return { added: 0, updated: 0, tracks: [], rejected: 0 };
     }
@@ -363,7 +363,9 @@ export function registerSystemLibraryIpcHandlers(ctx: DesktopIpcContext): void {
       paths: acceptedPaths,
     });
     return { ...res, rejected: rejectedPaths.length };
-  });
+  };
+  ipcMain.handle('library:importPaths', importAuthorizedPaths);
+  ipcMain.handle('library:importDroppedPaths', importAuthorizedPaths);
   proxy('library:deleteTrack', 'library:deleteTrack', (trackId) => ({ trackId }));
   proxy('library:deleteTracks', 'library:deleteTracks', (trackIds) => ({ trackIds }));
   proxy('library:listDeletedTracks', 'library:listDeletedTracks');

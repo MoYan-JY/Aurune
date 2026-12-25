@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { BUILTIN_STAGE_MODE_IDS, type StageModeTuning } from './stage-modes.js';
+import { BUILTIN_STAGE_MODE_IDS, currentStageModeId, type StageModeTuning } from './stage-modes.js';
 import { BUILTIN_BACKGROUND_LAYER_IDS, BUILTIN_LYRIC_LAYER_IDS } from './stage-layers.js';
 import { LYRIC_FONT_CATALOG } from './constants.js';
 import type {
@@ -106,6 +106,25 @@ const ALLOWED_VISUAL_KEYS = new Set([
   'recordShelf3D',
   'autoHideControlsSec',
 ]);
+
+/**
+ * 只属于本机的设置：导出时不写入；早期版本曾把前三项写进场景包，导入时跳过它们而不是拒收整包。
+ */
+const LOCAL_ONLY_VISUAL_KEYS: ReadonlySet<string> = new Set([
+  'customFonts',
+  'editorialWatermarkStyle',
+  'playerBarWidthPct',
+  'favoriteScenes',
+  'recentScenes',
+  'randomScenePool',
+]);
+
+/** 从视觉设置里取出可以写进 .meloscene 的字段，保证导出的包一定能被导入 */
+export function pickShareableVisual<T extends Partial<VisualSettings>>(
+  visual: T
+): Omit<T, 'backdropPath' | 'customFonts' | 'editorialWatermarkStyle' | 'playerBarWidthPct' | 'favoriteScenes' | 'recentScenes' | 'randomScenePool'> {
+  return Object.fromEntries(Object.entries(visual).filter(([key]) => ALLOWED_VISUAL_KEYS.has(key))) as T;
+}
 
 const HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 const MODE_KEY_RE = /^[a-zA-Z0-9_:-]{1,64}$/;
@@ -240,9 +259,11 @@ export function validateMeloScenePack(
   if (!isPlainRecord(raw.visual)) {
     return { ok: false, error: '无效的 .meloscene 场景包：visual 必须是对象' };
   }
-  const v = raw.visual;
+  // Packs made with a scene that has been taken out open with its stand-in
+  const v: Record<string, unknown> = { ...raw.visual };
+  if ('startidePreset' in v) v.startidePreset = currentStageModeId(v.startidePreset) ?? v.startidePreset;
   for (const key of Object.keys(v)) {
-    if (!ALLOWED_VISUAL_KEYS.has(key)) {
+    if (!ALLOWED_VISUAL_KEYS.has(key) && !LOCAL_ONLY_VISUAL_KEYS.has(key)) {
       return { ok: false, error: `无效的 .meloscene 场景包：存在未允许的字段 visual.${key}` };
     }
   }
@@ -393,8 +414,9 @@ export function validateMeloScenePack(
       return { ok: false, error: '字段 visual.modeTunings 必须是对象' };
     }
     const entries = Object.entries(v.modeTunings);
-    if (entries.length > 80) {
-      return { ok: false, error: '字段 visual.modeTunings 最多允许 80 项配置' };
+    // 一体舞台和歌词编舞层加起来已超过 100 套，每套都能各存一份参数
+    if (entries.length > 240) {
+      return { ok: false, error: '字段 visual.modeTunings 最多允许 240 项配置' };
     }
     const cleanTunings: Partial<Record<string, Partial<StageModeTuning>>> = {};
     const tuningBounds: Record<keyof StageModeTuning, [number, number]> = {

@@ -7,7 +7,6 @@ import { projectObliqueCylinderGlyphs } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
   drawCinemaWhisperPreview,
-  drawLiquidSilkBackdrop,
   drawSoftLuminousText,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
@@ -15,6 +14,7 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 interface SongStreamCache {
   key: string;
@@ -43,6 +43,7 @@ export const ObliqueRingScannerMode: React.FC<StageModeRendererProps> = (props) 
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('orrery');
     const lastNowRef = { current: 0 };
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
@@ -107,10 +108,18 @@ export const ObliqueRingScannerMode: React.FC<StageModeRendererProps> = (props) 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // 1. Liquid Silk Backdrop
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyricState.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity,
-        ridgeHighlight: 0.28,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       const cx = w * 0.5;
@@ -200,6 +209,7 @@ export const ObliqueRingScannerMode: React.FC<StageModeRendererProps> = (props) 
 
           ctx.save();
           ctx.translate(gp.screenX, gp.screenY + verticalSep);
+          if (localIdx >= 0 && !isBackside) atmosphere.mark(ctx, localIdx, 0, 0, baseFont);
           ctx.scale(clampedScaleX, clampedScaleY);
 
           const glow =
@@ -234,7 +244,7 @@ export const ObliqueRingScannerMode: React.FC<StageModeRendererProps> = (props) 
         ctx.rotate(ribbonTiltRad + Math.PI * 0.5);
         const beamLen = Math.min(w, h) * 0.58;
         const beamGrad = ctx.createLinearGradient(-beamLen * 0.5, 0, beamLen * 0.5, 0);
-        const centerBright = 0.62 + peakFocus * 0.38;
+        const centerBright = 0.22 + peakFocus * 0.12;
         beamGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
         beamGrad.addColorStop(0.42, `rgba(246, 248, 255, ${(centerBright * 0.55).toFixed(3)})`);
         beamGrad.addColorStop(0.5, `rgba(255, 255, 255, ${centerBright.toFixed(3)})`);

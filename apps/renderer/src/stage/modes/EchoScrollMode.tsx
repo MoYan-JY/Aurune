@@ -8,6 +8,7 @@ import { beatClockPublisher } from '../../audio/playbackClock';
 import {
   hexToRgba,
   resolveLyricTimeline,
+  fitPoeticFontPx,
   wrapPoeticLines,
   type StageModeRendererProps,
 } from './stageModeUtils';
@@ -166,7 +167,8 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
       const baseFontPx = Math.round(
         Math.max(24, Math.min(122, (st.settings.visual.lyricSize || 62) * 1.04 * (p.tuning.fontScale ?? 1)))
       );
-      const rowSpacing = Math.max(82, baseFontPx * 2.15);
+      // Narrow screens wrap most verses onto two rows, so the scroll needs more air between them
+      const rowSpacing = Math.max(82, baseFontPx * (vw < 640 ? 2.75 : 2.4));
 
       if (lines.length === 0) {
         const title = p.overrideTrack?.title || st.currentTrack?.title || '流光叠影';
@@ -201,13 +203,17 @@ export const EchoScrollMode: React.FC<StageModeRendererProps> = ({
 
         const scale = 0.72 + focus * 0.34 + (focus > 0.7 ? chorusEnergy * 0.05 : 0);
         const alpha = Math.max(0.12, Math.pow(1 - Math.min(1, absDist / 4.2), 1.55));
-        const fontPx = Math.round(baseFontPx * scale);
         const echoFontFamily = resolveLyricFontCss(
           st.settings.visual.lyricFontFamily,
           st.settings.visual.customFonts
         );
+        // Rows are broken once, at the largest size a verse reaches, so nothing re-wraps while it glides
+        const rowW = Math.min(vw * 0.84, 1180);
+        const peakFont = (px: number) => `700 ${px}px ${echoFontFamily}`;
+        const peakPx = fitPoeticFontPx(line.text, rowW, peakFont, Math.round(baseFontPx * 1.1), 2);
+        const wrapped = wrapPoeticLines(line.text, rowW, peakFont(peakPx), peakPx, 2);
+        const fontPx = Math.round((peakPx / 1.1) * scale);
         const font = `${focus > 0.5 ? 700 : 500} ${fontPx}px ${echoFontFamily}`;
-        const wrapped = wrapPoeticLines(line.text, Math.min(vw * 0.78, 960), font, fontPx, 2);
 
         ctx.save();
         ctx.textAlign = 'center';

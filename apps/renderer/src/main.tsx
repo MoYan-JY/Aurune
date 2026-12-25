@@ -7,6 +7,9 @@ import './styles/global.css';
 import './styles/mobile.css';
 import './styles/studio-polish.css';
 import './styles/mobile-polish.css';
+import './styles/scene-library.css';
+import './styles/motion.css';
+import './styles/interface.css';
 import { App } from './App';
 
 initBridge();

@@ -4,9 +4,36 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { computeAdaptiveMusicMotion, type VisualSettings } from '@meloharbor/shared';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { DualVideoWallpaper } from './DualVideoWallpaper';
-import { StageHostCanvas, mapLocalWeatherToStageSignal } from './StageHostCanvas';
+import { SceneCrossfade, resolveCrossfadeMode } from './SceneCrossfade';
+import { StageHostCanvas, mapLocalWeatherToStageSignal, preloadStageSurface } from './StageHostCanvas';
 import { AmbientSilkShader } from './AmbientSilkShader';
 import { StageFrameWatchdog, formatQualityTierLabel, resolveEffectiveVisualTier } from './stagePerfGovernor';
+
+/**
+ * Mean brightness of a picture, 0..1. A second copy is loaded for it, because the shown one may come
+ * from a place that does not allow its pixels to be read; then nothing is reported.
+ */
+function measureImage(src: string, report: (luminance: number) => void): void {
+  const probe = new Image();
+  probe.crossOrigin = 'anonymous';
+  probe.onload = () => {
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 16;
+      canvas.height = 9;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(probe, 0, 0, 16, 9);
+      const { data } = ctx.getImageData(0, 0, 16, 9);
+      let sum = 0;
+      for (let i = 0; i < data.length; i += 4) sum += 0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2];
+      report(sum / (16 * 9 * 255));
+    } catch {
+      // unreadable: the surfaces keep the shade they always have
+    }
+  };
+  probe.src = src;
+}
 
 /**
  * SINGLE SOURCE OF TRUTH shared between StageBackdrop and LyricStage!
@@ -98,6 +125,17 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
         ? adaptiveCoverHex
         : visual.themeAccent || '#e6c37a';
 
+  const stageArchitecture = visual.stageArchitecture || 'preset';
+  const sceneSwap = resolveCrossfadeMode({
+    lowPower:
+      isAndroidRuntime ||
+      softwareZeroGpu ||
+      obsEcoActive ||
+      renderPaused ||
+      stageWorkbenchOpen ||
+      effectiveQualityTier === 'eco' ||
+      effectiveQualityTier === 'still',
+  });
   const activeTuningKey =
     visual.stageArchitecture === 'layered_mix'
       ? `layered:${visual.lyricLayerId || 'lyric_diorama_ribbon'}`
@@ -190,6 +228,18 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
       setBackdropLuminance(0.16);
     }
   }, [hasCustomMedia, setBackdropLuminance]);
+
+  // A bright picture of the listener's own needs the dark controls as much as a bright scene does
+  useEffect(() => {
+    if (visual.backdropType !== 'image' || !resolvedMediaUrl) return;
+    let current = true;
+    measureImage(resolvedMediaUrl, (luminance) => {
+      if (current) setBackdropLuminance(luminance);
+    });
+    return () => {
+      current = false;
+    };
+  }, [visual.backdropType, resolvedMediaUrl, setBackdropLuminance]);
 
   // Ultrabook / Thermal Lag Auto-Downgrade Watchdog:
   // Reset elastic DRS scale whenever user manually changes quality tier
@@ -401,10 +451,11 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
         />
       )}
 
-      {/* Layer 4: Unified 61-Mode + Dual-Layer 29x8 StageHostCanvas (explicit positioned zIndex:4 ALWAYS above custom photo/video & dim veil!) */}
+      {/* Layer 4: Unified 80-Mode + Dual-Layer 29x8 StageHostCanvas (explicit positioned zIndex:4 ALWAYS above custom photo/video & dim veil!) */}
       {webglActive && (
         <div
           data-testid="stage-host-layer"
+          className={transparentParticleOverlay ? 'mh-stage-transparent' : undefined}
           style={{
             position: 'absolute',
             inset: 0,
@@ -412,33 +463,42 @@ export const StageBackdrop: React.FC<{ chromeVisible?: boolean }> = ({ chromeVis
             overflow: 'hidden',
           }}
         >
-          <StageHostCanvas
+          <SceneCrossfade
             key={`stage-host-${backdropToken}`}
-            surface="main"
-            modeId={visual.startidePreset}
-            stageArchitecture={visual.stageArchitecture || 'preset'}
-            backgroundLayerId={visual.backgroundLayerId || 'bg_porcelain_fold'}
-            lyricLayerId={visual.lyricLayerId || 'lyric_diorama_ribbon'}
-            active={!renderPaused && !stageWorkbenchOpen}
-            showLyrics={page === 'stage' || sceneLiveScrubbing}
-            particlesEnabled={visual.particlesEnabled !== false && !obsEcoActive}
-            interactionMode={visual.interactionMode || 'split'}
-            transparentBg={transparentParticleOverlay}
-            motion={effectiveStageMotion}
-            qualityTier={effectiveQualityTier}
-            coverImageUrl={currentCoverUrl || ''}
-            nextCoverImageUrl={nextCoverUrl}
-            themeAccent={effectiveAccent}
-            useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
-            chorusActive={chorusSignal}
-            weatherSignal={weatherSignal}
-            bpm={currentRhythmVerdict?.bpmUsed || currentBeatGrid?.bpm || 96}
-            camelotKey={currentBeatGrid?.camelotKey || null}
-            lyricSizePx={visual.lyricSize || 62}
-            tuning={activeTuning}
-            chromeVisible={chromeVisible}
-            zeroGpuBypass={softwareZeroGpu}
-          />
+            sceneKey={stageArchitecture === 'layered_mix' ? 'layered_mix' : visual.startidePreset}
+            scene={{ architecture: stageArchitecture, modeId: visual.startidePreset, tuning: activeTuning }}
+            mode={sceneSwap}
+            preload={(scene) => preloadStageSurface(scene.architecture, scene.modeId)}
+          >
+            {(scene) => (
+              <StageHostCanvas
+                surface="main"
+                modeId={scene.modeId}
+                stageArchitecture={scene.architecture}
+                backgroundLayerId={visual.backgroundLayerId || 'bg_porcelain_fold'}
+                lyricLayerId={visual.lyricLayerId || 'lyric_diorama_ribbon'}
+                active={!renderPaused && !stageWorkbenchOpen}
+                showLyrics={page === 'stage' || sceneLiveScrubbing}
+                particlesEnabled={visual.particlesEnabled !== false && !obsEcoActive}
+                interactionMode={visual.interactionMode || 'split'}
+                transparentBg={transparentParticleOverlay}
+                motion={effectiveStageMotion}
+                qualityTier={effectiveQualityTier}
+                coverImageUrl={currentCoverUrl || ''}
+                nextCoverImageUrl={nextCoverUrl}
+                themeAccent={effectiveAccent}
+                useCoverPalette={Boolean(visual.adaptiveCoverAccent && !visual.aiThemeEnabled)}
+                chorusActive={chorusSignal}
+                weatherSignal={weatherSignal}
+                bpm={currentRhythmVerdict?.bpmUsed || currentBeatGrid?.bpm || 96}
+                camelotKey={currentBeatGrid?.camelotKey || null}
+                lyricSizePx={visual.lyricSize || 62}
+                tuning={scene.tuning}
+                chromeVisible={chromeVisible}
+                zeroGpuBypass={softwareZeroGpu}
+              />
+            )}
+          </SceneCrossfade>
         </div>
       )}
     </div>

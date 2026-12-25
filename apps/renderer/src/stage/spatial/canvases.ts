@@ -42,7 +42,7 @@ export function sampleLyricTextToParticles(
   const canvas = document.createElement('canvas');
   canvas.width = W;
   canvas.height = H;
-  const ctx = canvas.getContext('2d');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return 0;
 
   // Responsive typographic sizing that scales genuinely up to cinema-large lyricSize (28..140px)

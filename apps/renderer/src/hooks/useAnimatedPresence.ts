@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 /**
  * Unified two-stage mount/unmount presence hook for drawers, modals, and popovers.
@@ -42,4 +42,18 @@ export function useAnimatedPresence(
   }, [open, shouldRender, exitDurationMs]);
 
   return { shouldRender, isExiting };
+}
+
+/**
+ * Presence for overlays that are open while a value is set: hands back the last value during the exit
+ * animation, so the content does not vanish before the overlay does.
+ */
+export function useRetainedPresence<T>(
+  value: T | null | undefined,
+  exitDurationMs = 175
+): { value: T | null; isExiting: boolean } {
+  const { shouldRender, isExiting } = useAnimatedPresence(value != null, exitDurationMs);
+  const lastRef = useRef<T | null>(value ?? null);
+  if (value != null) lastRef.current = value;
+  return { value: value ?? (shouldRender ? lastRef.current : null), isExiting: value == null && isExiting };
 }

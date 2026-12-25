@@ -3,6 +3,7 @@
 export * from './types.js';
 export * from './stage-modes.js';
 export * from './stage-layers.js';
+export * from './scene-library.js';
 export * from './open-source-notices.js';
 export * from './constants.js';
 export * from './ipc.js';

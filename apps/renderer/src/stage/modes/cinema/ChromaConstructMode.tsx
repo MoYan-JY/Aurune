@@ -321,8 +321,13 @@ export const ChromaConstructMode: React.FC<StageModeRendererProps> = (props) => 
       }
     };
 
+    const onExportFrame = () => render(0);
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
   }, [props.active, props.surface, props.clock]);
 
   return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;

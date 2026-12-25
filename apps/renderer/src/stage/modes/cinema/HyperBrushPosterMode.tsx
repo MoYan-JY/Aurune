@@ -10,7 +10,6 @@ import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
 import { clamp01 } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
-  drawLiquidSilkBackdrop,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
@@ -30,6 +29,7 @@ import {
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 import {
   classifySyllableWeight,
   opticalDecayTail,
@@ -63,6 +63,7 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('wetPaint');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const lastNowRef = { current: 0 };
@@ -96,10 +97,18 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyric.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyric.activeIdx,
+        states: p.showLyrics ? lyric.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.72,
-        ridgeHighlight: 0.48,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       if (!p.showLyrics || !lyric.activeLine || lyric.charStates.length === 0) {
@@ -120,20 +129,20 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
       const primaryBrushHex = brushHues[activeIdx % 4];
       const secondaryBrushHex = brushHues[(activeIdx + 2) % 4];
 
-      // 180ms sweeping half-screen dry-brush flying-white ribbon (Chorus upgrades to X dual-color cross-slash!)
-      const sweepProg = clamp01(lineAgeSec / 0.18);
+      // Slow sweeping half-screen dry-brush flying-white ribbon (Chorus upgrades to X dual-color cross-slash!)
+      const sweepProg = clamp01(lineAgeSec / 0.7);
       const slashAng = (choreo.tiltSign * (14 + (activeIdx % 3) * 4) * Math.PI) / 180;
       const halfSpan = Math.min(w * 0.44, 520);
       const bx0 = rect.cx - Math.cos(slashAng) * halfSpan * choreo.entrySide;
       const by0 = rect.cy - Math.sin(slashAng) * halfSpan * choreo.entrySide;
       const bx1 = rect.cx + Math.cos(slashAng) * halfSpan * choreo.entrySide;
       const by1 = rect.cy + Math.sin(slashAng) * halfSpan * choreo.entrySide;
-      const ribbonW = Math.min(rect.height * 0.42, 185);
+      const ribbonW = Math.min(rect.height * 0.3, 130);
 
       drawDryBrushRibbon(ctx, bx0, by0, bx1, by1, ribbonW, sweepProg, primaryBrushHex, activeIdx * 37 + 11);
 
       if (chorusBoost > 0.22) {
-        const crossProg = clamp01((lineAgeSec - 0.05) / 0.20);
+        const crossProg = clamp01((lineAgeSec - 0.2) / 0.8);
         const crossAng = -slashAng * 1.15;
         const cx0 = rect.cx - Math.cos(crossAng) * halfSpan * 0.92;
         const cy0 = rect.cy - Math.sin(crossAng) * halfSpan * 0.92;
@@ -209,6 +218,7 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
 
           const cx = box.direction === 'vertical' ? box.centerX : box.x + ((c + 0.5) / charCount) * box.width;
           const cy = box.direction === 'vertical' ? box.y + ((c + 0.5) / charCount) * box.height : box.centerY;
+          atmosphere.mark(ctx, box.token.charStartIdx + c, cx, cy, box.fontSizePx);
           const asset = atlas.get(cs.char, lyric.fontCss, bucket, '900');
           const since = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
           const weight = classifySyllableWeight(Math.max(40, cs.endMs - cs.startMs));
@@ -223,21 +233,21 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
           }
 
           const slamTail = opticalDecayTail(since, 0.026, 0.28);
-          const peakScale = weight.tier === 'rapid' ? 1.24 : 1.52;
+          const peakScale = weight.tier === 'rapid' ? 1.1 : 1.2;
           const curScale = 1 + (peakScale - 1) * slamTail;
 
-          // 8 radiating dry-brush ink splatters shooting out from glyph center on slam!
+          // A few dry-brush flicks leave the glyph as it lands
           if (slamTail > 0.08) {
             const splatU = 1 - slamTail;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
             ctx.lineCap = 'round';
-            for (let s = 0; s < 8; s++) {
+            for (let s = 0; s < 4; s++) {
               const sSeed = activeIdx * 67 + (box.token.charStartIdx + c) * 19 + s * 7.1;
-              const ang = (s / 8) * Math.PI * 2 + hashSigned(sSeed) * 0.35;
+              const ang = (s / 4) * Math.PI * 2 + 0.6 + hashSigned(sSeed) * 0.35;
               const r0 = box.fontSizePx * 0.24;
               const r1 = r0 + (42 + hashUnit(sSeed + 2.3) * 78) * splatU * p.tuning.intensity;
-              ctx.strokeStyle = hexToRgba(s % 2 === 0 ? primaryBrushHex : '#fff4d6', slamTail * 0.85 * p.tuning.glow);
+              ctx.strokeStyle = hexToRgba(s % 2 === 0 ? primaryBrushHex : '#fff4d6', slamTail * 0.4 * p.tuning.glow);
               ctx.lineWidth = Math.max(1.5, (5.5 - splatU * 3.2) * (isHero ? 1.25 : 0.9));
               ctx.beginPath();
               ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
@@ -253,7 +263,7 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
               ctx,
               asset,
               box.fontSizePx,
-              Math.min(5, weight.trailCount),
+              Math.min(2, weight.trailCount),
               (frac) => ({
                 x: cx - frac * 16 * choreo.entrySide,
                 y: cy - frac * 14,
@@ -279,7 +289,7 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
           });
         }
 
-        // HERO TOKEN: 160ms sweeping hand-drawn luminous focus circle encircling the hero phrase!
+        // HERO TOKEN: a hand-drawn luminous focus circle encircling the hero phrase!
         if (isHero && (ts.isActive || ts.isSung)) {
           const heroAge = (lyric.effectiveMs - box.token.startMs) / 1000;
           if (heroAge >= 0) {
@@ -289,7 +299,7 @@ export const HyperBrushPosterMode: React.FC<StageModeRendererProps> = (props) =>
               box.centerY,
               box.width * 0.62,
               box.height * 0.66,
-              clamp01(heroAge / 0.16),
+              clamp01(heroAge / 0.6),
               secondaryBrushHex,
               activeIdx * 31 + bIdx * 13
             );

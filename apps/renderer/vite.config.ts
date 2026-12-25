@@ -18,6 +18,8 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'chrome134',
     sourcemap: false,
+    // 场景小图按需取，不拼进脚本里
+    assetsInlineLimit: (file) => (file.endsWith('.webp') ? false : undefined),
   },
   server: {
     port: 5179,

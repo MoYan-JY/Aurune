@@ -16,6 +16,7 @@ import { WeatherLocationSettingsCard } from './WeatherLocationSettingsCard';
 import { ModCenterSection } from './ModCenterSection';
 import { HostUpdaterSection } from './HostUpdaterSection';
 import { SwitchRow } from './shared';
+import { RangeSlider } from '../RangeSlider';
 
 export interface SystemSettingsTabProps {
   open: boolean;
@@ -55,6 +56,7 @@ export const SystemSettingsTab: React.FC<SystemSettingsTabProps> = ({
   const configureStageGateway = usePlayerStore((s) => s.configureStageGateway);
   const rotateStageGatewayCode = usePlayerStore((s) => s.rotateStageGatewayCode);
   const refreshSyncStatus = usePlayerStore((s) => s.refreshSyncStatus);
+  const runCloudSync = usePlayerStore((s) => s.runCloudSync);
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const isAndroidRuntime = Boolean(capabilities.isAndroid || capabilities.runtime === 'android');
@@ -199,10 +201,8 @@ export const SystemSettingsTab: React.FC<SystemSettingsTabProps> = ({
                       <span>桌面悬浮歌词字号</span>
                       <span>{desktop.desktopLyricsFontSize}px</span>
                     </span>
-                    <input
+                    <RangeSlider
                       data-testid="desktop-lyric-size-slider"
-                      className="mh-slider"
-                      type="range"
                       min={22}
                       max={76}
                       step={2}
@@ -896,7 +896,7 @@ export const SystemSettingsTab: React.FC<SystemSettingsTabProps> = ({
                   placeholder={
                     syncStatus?.hasAuthToken
                       ? 'Bearer Token 已加密存储（留空不变）'
-                      : `可选 Bearer Token（${capabilities.isAndroid ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain' : 'DPAPI'} 加密）`
+                      : `访问 Token（服务端必填，${capabilities.isAndroid ? 'Android Keystore' : capabilities.isMac ? 'macOS Keychain' : 'DPAPI'} 加密）`
                   }
                   style={{
                     padding: 7,
@@ -966,8 +966,7 @@ export const SystemSettingsTab: React.FC<SystemSettingsTabProps> = ({
                     onClick={async () => {
                       setSyncBusy(true);
                       try {
-                        const res = await window.meloharbor.syncRunNow();
-                        await refreshSyncStatus();
+                        const res = await runCloudSync();
                         pushToast(
                           res.ok
                             ? `256 桶同步完成：差异桶 ${res.divergentBuckets} · 推 ${res.pushed} / 拉 ${res.pulled}`
@@ -982,6 +981,23 @@ export const SystemSettingsTab: React.FC<SystemSettingsTabProps> = ({
                     <RefreshCw size={12} /> 立即同步
                   </button>
                 </div>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11.5, cursor: 'pointer' }}>
+                  <input
+                    data-testid="sync-auto-startup-toggle"
+                    type="checkbox"
+                    checked={Boolean(syncStatus?.autoSyncOnStartup)}
+                    disabled={syncBusy || !syncStatus?.enabled}
+                    onChange={async (e) => {
+                      try {
+                        await window.meloharbor.syncConfigure({ autoSyncOnStartup: e.target.checked });
+                        await refreshSyncStatus();
+                      } catch (err) {
+                        pushToast(err instanceof Error ? err.message : '保存同步配置失败', 'warn');
+                      }
+                    }}
+                  />
+                  启动时自动同步一次
+                </label>
                 {syncStatus?.lastResult && (
                   <div style={{ fontSize: 10.5, color: 'var(--mh-accent-soft)' }}>{syncStatus.lastResult}</div>
                 )}

@@ -8,7 +8,6 @@ import { buildPosterAtlasWall, clamp01, type PosterAtlasClusterNode } from './ci
 import {
   buildCinemaPalette,
   drawCinemaWhisperPreview,
-  drawLiquidSilkBackdrop,
   drawSoftLuminousText,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
@@ -16,21 +15,7 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
-
-function drawWireframeStar(ctx: CanvasRenderingContext2D, cx: number, cy: number, outerR: number, points = 5): void {
-  const innerR = outerR * 0.42;
-  ctx.beginPath();
-  for (let i = 0; i < points * 2; i++) {
-    const r = i % 2 === 0 ? outerR : innerR;
-    const a = (i / (points * 2)) * Math.PI * 2 - Math.PI * 0.5;
-    const x = cx + Math.cos(a) * r;
-    const y = cy + Math.sin(a) * r;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
-  }
-  ctx.closePath();
-  ctx.stroke();
-}
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Cinema Stage Mode 09: `poster_atlas_wall` (巨幕诗墙)
@@ -53,6 +38,7 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('brickWall');
     const camera = new SpringCameraRig('bouncy');
     const lastNowRef = { current: 0 };
     const simElapsedRef = { current: 0 };
@@ -136,44 +122,19 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // 1. Liquid Silk Backdrop
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyricState.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity,
-        ridgeHighlight: 0.72,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
-
-      // 2. Dynamic Parallax 1px Wireframe Ornaments reacting to beat & spin
-      ctx.save();
-      ctx.translate(w * 0.5, h * 0.5);
-      ctx.rotate(cam.rollRad * 0.55);
-      ctx.scale(cam.zoom, cam.zoom);
-      ctx.translate(-cam.pos[0] * 0.76, -cam.pos[1] * 0.76);
-      ctx.strokeStyle = hexToRgba(pal.accentHex, 0.2 + audio.beatImpulse * 0.16);
-      ctx.lineWidth = 1.2 / Math.max(0.5, cam.zoom);
-      for (let i = 0; i < 6; i++) {
-        const ox = (i - 2.5) * 680;
-        const oy = (i % 2 === 0 ? -1 : 1) * 260;
-        ctx.save();
-        ctx.translate(ox - 260, oy - 80);
-        ctx.rotate(timeSec * 0.28 * (i % 2 === 0 ? 1 : -1) * motionActive);
-        drawWireframeStar(ctx, 0, 0, 62 + audio.beatImpulse * 12, 5);
-        ctx.restore();
-
-        ctx.beginPath();
-        ctx.arc(ox + 180, oy + 60, 290 + audio.bass * 18, 0.3 + timeSec * 0.12 * motionActive, Math.PI * 1.4 + timeSec * 0.12 * motionActive);
-        ctx.stroke();
-
-        // Zigzag equalizer peak line
-        const peakAmp = 44 + audio.mid * 30;
-        ctx.beginPath();
-        ctx.moveTo(ox + 140, oy + 210);
-        ctx.lineTo(ox + 185, oy + 210 - peakAmp);
-        ctx.lineTo(ox + 230, oy + 210);
-        ctx.lineTo(ox + 275, oy + 210 - peakAmp * 0.88);
-        ctx.lineTo(ox + 320, oy + 210);
-        ctx.stroke();
-      }
-      ctx.restore();
 
       // 3. Full-Song Spatial Typography Wall + Energetic Per-Character Spring Pop!
       if (p.showLyrics) {
@@ -185,6 +146,8 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
         ctx.translate(-cam.pos[0], -cam.pos[1]);
 
         for (const node of atlasNodes) {
+          // The wall itself is the background now; big quotes behind the lyric only made it hard to read
+          if (node.isPullQuote) continue;
           if (
             Math.abs(node.worldX - cam.pos[0]) > w / Math.max(0.3, cam.zoom) + 920 ||
             Math.abs(node.worldY - cam.pos[1]) > h / Math.max(0.3, cam.zoom) + 540
@@ -196,21 +159,11 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
           const isActiveLine = !node.isPullQuote && node.lineIndex === activeIdx;
 
           ctx.save();
-          ctx.font = `${node.isPullQuote ? 900 : 800} ${sz}px ${lyricState.fontCss}`;
+          ctx.font = `800 ${sz}px ${lyricState.fontCss}`;
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
 
-          if (node.isPullQuote) {
-            // Subtle large background magazine pull-quote echoing current line without obscuring hero text
-            const isMatchingPull = node.lineIndex === activeIdx;
-            const pulseScale = isMatchingPull ? 1 + audio.chorusEnergy * 0.025 : 1;
-            ctx.translate(node.worldX, node.worldY);
-            ctx.scale(pulseScale, pulseScale);
-            ctx.fillStyle = isMatchingPull
-              ? hexToRgba(pal.accentHex, 0.24)
-              : 'rgba(238, 240, 245, 0.14)';
-            ctx.fillText(node.text, 0, 0);
-          } else if (isActiveLine) {
+          if (isActiveLine) {
             // Energetic character-by-character spring pop locked 1:1 to CanonicalCharTimeline `charStates`!
             const charStates = lyricState.charStates;
             const chars = charStates.length > 0 ? charStates.map((cs) => cs.char) : Array.from(node.text);
@@ -245,19 +198,20 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
               let popOffsetY = 0;
               let popTiltRad = 0;
               if (isSung && cs) {
-                const age = Math.min(1.8, Math.max(0, (lyricState.effectiveMs - cs.startMs) / 260));
-                // Fast elastic impact: shoots up to 1.24x and hops upward -10px, then settles crisply to 1.0
+                const age = Math.min(1.8, Math.max(0, (lyricState.effectiveMs - cs.startMs) / 420));
+                // A small hop that settles softly
                 const springWave = Math.exp(-age * 4.2) * Math.sin(age * 11.5);
                 const impactKick = Math.exp(-age * 6.5);
-                popScale = 1.0 + impactKick * 0.24 + springWave * 0.08 + (isCaret ? 0.04 : 0);
-                popOffsetY = -impactKick * sz * 0.22 + springWave * sz * 0.05;
-                popTiltRad = ((c % 2 === 0 ? 1 : -1) * impactKick * 0.095) * motionActive;
+                popScale = 1.0 + impactKick * 0.1 + springWave * 0.03 + (isCaret ? 0.04 : 0);
+                popOffsetY = -impactKick * sz * 0.1 + springWave * sz * 0.02;
+                popTiltRad = ((c % 2 === 0 ? 1 : -1) * impactKick * 0.03) * motionActive;
               } else {
                 // Waiting characters sit slightly recessed & poised to spring up
-                popScale = 0.88;
+                popScale = 0.96;
                 popOffsetY = sz * 0.08;
               }
 
+              atmosphere.mark(ctx, c, cx + cw * 0.5, node.worldY, sz);
               ctx.save();
               ctx.translate(cx + cw * 0.5, node.worldY + popOffsetY);
               ctx.rotate(popTiltRad);
@@ -300,8 +254,8 @@ export const PosterAtlasWallMode: React.FC<StageModeRendererProps> = (props) => 
           } else {
             // Surrounding context lines softly dimmed so hero line explodes with clarity
             const distLines = Math.abs(node.lineIndex - activeIdx);
-            const alpha = node.lineIndex < 0 ? 0.42 : clamp01(0.46 - distLines * 0.06);
-            ctx.fillStyle = `rgba(236, 236, 232, ${Math.max(0.14, alpha).toFixed(3)})`;
+            const alpha = node.lineIndex < 0 ? 0.42 : clamp01(0.3 - distLines * 0.08);
+            ctx.fillStyle = `rgba(236, 236, 232, ${Math.max(0.08, alpha).toFixed(3)})`;
             ctx.fillText(node.text, node.worldX, node.worldY);
           }
           ctx.restore();

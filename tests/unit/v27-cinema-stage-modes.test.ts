@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BUILTIN_STAGE_MODE_IDS,
   BUILTIN_STAGE_MODE_META,
+  MODE_SCENE_ENTRIES,
   NEW_V27_STAGE_MODE_IDS,
   STAGE_MODE_CATEGORIES,
   isBuiltinStageModeId,
@@ -17,7 +18,6 @@ import {
   isValidStageComponent,
 } from '../../apps/renderer/src/stage/registry';
 import {
-  buildLissajousLabPoints,
   buildRoseWindowRings,
   computeAuroraRibbonY,
   computeByobuPanelMetrics,
@@ -28,22 +28,16 @@ import {
   computeOrigamiFlipProgress,
   computeReelChangeJitterPx,
   computeRoseStainedLightBeam,
-  computeSynthSunSlices,
-  computeVhsTrackingOffsetPx,
   computeVinylArcGlyphPoses,
   computeVinylTonearmAngleRad,
   computeVuNeedleAngleRad,
   decodeCipherText,
   evaluateFrostMeltFraction,
   evaluateOrigamiFoldLighting,
-  evaluatePhosphorDecayColor,
   evaluatePondRippleRing,
   evaluatePondWaveDisplacement,
   formatHexSpectrumRow,
   generateFrostCrystalBranches,
-  generateSynthMountainProfile,
-  projectSynthGridPoint,
-  sampleWaveformVoltageOffset,
 } from '../../apps/renderer/src/stage/modes/cinema/v27StageKernels';
 
 const V27_MODE_FILES = [
@@ -51,23 +45,21 @@ const V27_MODE_FILES = [
   'apps/renderer/src/stage/modes/cinema/FrostAuroraPaneMode.tsx',
   'apps/renderer/src/stage/modes/cinema/VinylChronicleMode.tsx',
   'apps/renderer/src/stage/modes/cinema/CinemaFilmStripMode.tsx',
-  'apps/renderer/src/stage/modes/cinema/NeonSynthHorizonMode.tsx',
   'apps/renderer/src/stage/modes/cinema/CathedralStainedGlassMode.tsx',
   'apps/renderer/src/stage/modes/cinema/CyberTerminalMatrixMode.tsx',
   'apps/renderer/src/stage/modes/cinema/UkiyoeGoldScreenMode.tsx',
   'apps/renderer/src/stage/modes/cinema/OrigamiPrismTheatreMode.tsx',
-  'apps/renderer/src/stage/modes/cinema/OscilloscopeBloomLabMode.tsx',
 ] as const;
 
-describe('v2.7 Cinema Stage Modes (10 bespoke integrated stages -> 61 total with v2.8 & v2.9)', () => {
-  it('registers all 10 v2.7 modes with 1:1 parity across shared manifest, categories & renderer registry', () => {
-    expect(NEW_V27_STAGE_MODE_IDS).toHaveLength(10);
-    expect(BUILTIN_STAGE_MODE_IDS).toHaveLength(61);
-    expect(BUILTIN_STAGE_MODE_META).toHaveLength(61);
+describe('v2.7 Cinema Stage Modes (8 bespoke integrated stages -> 79 total with later series)', () => {
+  it('registers all 8 v2.7 modes with 1:1 parity across shared manifest, categories & renderer registry', () => {
+    expect(NEW_V27_STAGE_MODE_IDS).toHaveLength(8);
+    expect(BUILTIN_STAGE_MODE_IDS).toHaveLength(79);
+    expect(BUILTIN_STAGE_MODE_META).toHaveLength(79);
 
     const consistency = assertStageRegistryConsistency();
     expect(consistency.ok).toBe(true);
-    expect(consistency.count).toBe(61);
+    expect(consistency.count).toBe(79);
     expect(consistency.missing).toEqual([]);
 
     const validCategories = new Set(STAGE_MODE_CATEGORIES.map((c) => c.id));
@@ -182,25 +174,6 @@ describe('v2.7 Cinema Stage Modes (10 bespoke integrated stages -> 61 total with
     expect(computeCountdownDialState(5.0).visible).toBe(false);
   });
 
-  it('5. Neon Synth Horizon: projects perspective grid monotonically, sculpts mountains & guards VHS glitch', () => {
-    const far = projectSynthGridPoint(1.5, 8.0, 360, 720, 1280);
-    const mid = projectSynthGridPoint(1.5, 4.0, 360, 720, 1280);
-    const near = projectSynthGridPoint(1.5, 1.5, 360, 720, 1280);
-    expect(far.sy).toBeLessThan(mid.sy);
-    expect(mid.sy).toBeLessThan(near.sy);
-    expect(near.depthScale).toBeGreaterThan(mid.depthScale);
-    expect(near.sx).toBeGreaterThan(far.sx);
-
-    const lowBass = generateSynthMountainProfile('left', 1.0, 0.1, 10);
-    const highBass = generateSynthMountainProfile('left', 1.0, 0.95, 10);
-    expect(lowBass[lowBass.length - 1].heightNorm).toBeCloseTo(0, 3);
-    expect(highBass[4].heightNorm).toBeGreaterThan(lowBass[4].heightNorm);
-
-    const slices = computeSynthSunSlices(300, 120, 1.5, 8);
-    expect(slices).toHaveLength(8);
-    expect(computeVhsTrackingOffsetPx(0.95, 1.23, 0.2)).toBe(0);
-  });
-
   it('6. Cathedral Stained Glass: constructs rotationally symmetric rose window petals & bounded beams', () => {
     const petals = buildRoseWindowRings(12, 260, 0);
     expect(petals).toHaveLength(12 + 12 + 24);
@@ -259,30 +232,6 @@ describe('v2.7 Cinema Stage Modes (10 bespoke integrated stages -> 61 total with
     expect(computeOrigamiFlipProgress(260, 0.5, 1)).toBeGreaterThan(1.0);
   });
 
-  it('10. Oscilloscope Bloom Lab: bounds XY Lissajous coordinates strictly & decays phosphor color cleanly', () => {
-    const extremeL = new Float32Array([5.0, -4.0, 0.5, 0.0, 1.2]);
-    const extremeR = new Float32Array([-3.0, 6.0, -0.5, 0.8, -1.5]);
-    const pts = buildLissajousLabPoints(extremeL, extremeR, 640, 360, 240, 180, 0.9, 64);
-    expect(pts).toHaveLength(5);
-    for (const pt of pts) {
-      expect(pt.x).toBeGreaterThanOrEqual(640 - 240);
-      expect(pt.x).toBeLessThanOrEqual(640 + 240);
-      expect(pt.y).toBeGreaterThanOrEqual(360 - 180);
-      expect(pt.y).toBeLessThanOrEqual(360 + 180);
-    }
-
-    const p0 = evaluatePhosphorDecayColor(0, 1.6);
-    const p1 = evaluatePhosphorDecayColor(0.5, 1.6);
-    const p2 = evaluatePhosphorDecayColor(1.5, 1.6);
-    expect(p0.alpha).toBe(1);
-    expect(p1.alpha).toBeLessThan(p0.alpha);
-    expect(p2.alpha).toBeLessThan(p1.alpha);
-    expect(p0.r).toBeGreaterThan(p1.r);
-
-    expect(sampleWaveformVoltageOffset(extremeL, 0, 10)).toBe(10);
-    expect(sampleWaveformVoltageOffset(extremeL, 0.25, 10)).toBe(-10);
-  });
-
   it('enforces SPDX GPL-3.0, zero 60Hz setState, zero shadowBlur, deterministic export & 41-mode filter UI', () => {
     const kernelSrc = readFileSync(
       resolve(process.cwd(), 'apps/renderer/src/stage/modes/cinema/v27StageKernels.ts'),
@@ -304,17 +253,16 @@ describe('v2.7 Cinema Stage Modes (10 bespoke integrated stages -> 61 total with
     }
 
     const lyricStageSrc = readFileSync(resolve(process.cwd(), 'apps/renderer/src/lyrics/LyricStage.tsx'), 'utf8');
-    expect(lyricStageSrc).toContain('stage-preset-cat-all');
-    expect(lyricStageSrc).toContain('STAGE_MODE_CATEGORIES');
-    expect(lyricStageSrc).toContain('p.isNewInV27');
+    expect(lyricStageSrc).toContain('categoryTestIdPrefix="stage-preset-cat-"');
 
     const workbenchSrc = readFileSync(
       resolve(process.cwd(), 'apps/renderer/src/components/StageWorkbenchModal.tsx'),
       'utf8'
     );
-    expect(workbenchSrc).toContain('workbench-mode-cat-all');
-    expect(workbenchSrc).toContain('STAGE_MODE_CATEGORIES');
-    expect(workbenchSrc).toContain('meta.isNewInV27');
+    expect(workbenchSrc).toContain("'workbench-mode-cat-'");
+    for (const id of NEW_V27_STAGE_MODE_IDS) {
+      expect(MODE_SCENE_ENTRIES.find((e) => e.id === id)?.badge).toBe('V2.7');
+    }
   });
 
   it('reverse audit: survives NaN/Infinity/zero-dimension/empty-buffer adverse inputs & enforces light-surface contrast', () => {
@@ -341,10 +289,6 @@ describe('v2.7 Cinema Stage Modes (10 bespoke integrated stages -> 61 total with
     expect(Number.isFinite(computeVinylTonearmAngleRad(Number.NaN))).toBe(true);
     expect(computeVinylArcGlyphPoses([], 0, 0, -10, Number.NaN)).toEqual([]);
 
-    const projNan = projectSynthGridPoint(Number.NaN, Number.NaN, Number.NaN, Number.NaN, 0);
-    expect(Number.isFinite(projNan.sx)).toBe(true);
-    expect(Number.isFinite(projNan.sy)).toBe(true);
-
     const roseNan = buildRoseWindowRings(0, -100, Number.NaN);
     expect(roseNan.length).toBeGreaterThanOrEqual(24);
     expect(Number.isFinite(roseNan[0].outerR)).toBe(true);
@@ -358,29 +302,12 @@ describe('v2.7 Cinema Stage Modes (10 bespoke integrated stages -> 61 total with
     const origamiNan = evaluateOrigamiFoldLighting(Number.NaN);
     expect(Number.isFinite(origamiNan.creaseAo)).toBe(true);
 
-    const lissNan = buildLissajousLabPoints(
-      [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY],
-      [Number.NaN, -10, 10],
-      640,
-      360,
-      200,
-      150,
-      Number.NaN
-    );
-    expect(lissNan).toHaveLength(3);
-    for (const pt of lissNan) {
-      expect(Number.isFinite(pt.x)).toBe(true);
-      expect(Number.isFinite(pt.y)).toBe(true);
-    }
-    expect(Number.isFinite(sampleWaveformVoltageOffset([Number.NaN], Number.NaN, Number.NaN))).toBe(true);
-
     // 2. Bright integrated stages declare lightSurface: true and App.tsx consumes resolveStageModeMeta().lightSurface
     expect(resolveStageModeMeta('origami_prism_theatre').lightSurface).toBe(true);
     expect(resolveStageModeMeta('ukiyoe_gold_screen').lightSurface).toBe(true);
     expect(resolveStageModeMeta('risograph_zine').lightSurface).toBe(true);
     expect(resolveStageModeMeta('chroma_construct').lightSurface).toBe(true);
     expect(resolveStageModeMeta('ink_lotus_pond').lightSurface).toBeFalsy();
-    expect(resolveStageModeMeta('oscilloscope_bloom_lab').lightSurface).toBeFalsy();
 
     const appSrc = readFileSync(resolve(process.cwd(), 'apps/renderer/src/App.tsx'), 'utf8');
     expect(appSrc).toContain('resolveStageModeMeta(startidePreset).lightSurface');

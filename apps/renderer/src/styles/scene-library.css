@@ -1,0 +1,488 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* 场景库（带实景小图的选择器）与切换场景的过渡 */
+
+/* ---- 1. 切换场景：新场景从画面中心晕开，旧场景留在底下直到被盖住 ---- */
+@property --mh-iris {
+  syntax: '<percentage>';
+  inherits: false;
+  initial-value: 0%;
+}
+
+.mh-scene-slot {
+  position: absolute;
+  inset: 0;
+}
+
+/* 只在过渡期间带这个类：遮罩用完就撤，平时不占显卡 */
+.mh-scene-slot.is-iris {
+  --mh-iris: 130%;
+  -webkit-mask-image: radial-gradient(circle farthest-corner at 50% 46%, #000 calc(var(--mh-iris) - 30%), transparent var(--mh-iris));
+  mask-image: radial-gradient(circle farthest-corner at 50% 46%, #000 calc(var(--mh-iris) - 30%), transparent var(--mh-iris));
+  animation: mhSceneIris 720ms cubic-bezier(0.33, 0, 0.2, 1) both;
+}
+
+.mh-scene-slot.is-fade {
+  animation: mhSceneFade 280ms ease-out backwards;
+}
+
+@keyframes mhSceneIris {
+  from {
+    --mh-iris: 0%;
+    scale: 1.035;
+  }
+  to {
+    --mh-iris: 130%;
+    scale: 1;
+  }
+}
+
+@keyframes mhSceneFade {
+  from {
+    opacity: 0;
+  }
+}
+
+/* 透明叠在照片上的场景没有自己的底，旧场景要自己淡出 */
+.mh-stage-transparent > .mh-scene-slot.is-leaving {
+  opacity: 0;
+  transition: opacity 420ms ease;
+  animation: mhSceneLeave 420ms ease both;
+}
+
+@keyframes mhSceneLeave {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+/* 调参台分页 */
+.mh-workbench-tabs {
+  display: flex;
+  gap: 18px;
+}
+
+.mh-workbench-tabs button {
+  position: relative;
+  padding: 5px 0 8px;
+  border: 0;
+  background: none;
+  color: var(--mh-mist);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+  transition: color 160ms ease;
+}
+
+.mh-workbench-tabs button::after {
+  position: absolute;
+  right: 0;
+  bottom: 2px;
+  left: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--mh-accent);
+  content: '';
+  scale: 0 1;
+  transition: scale 260ms var(--ease-spring-fluid);
+}
+
+.mh-workbench-tabs button[aria-selected='true'] {
+  color: #fffdf8;
+  font-weight: 600;
+}
+
+.mh-workbench-tabs button[aria-selected='true']::after {
+  scale: 1 1;
+}
+
+/* 调参台预览右下角的暂停按钮 */
+.mh-workbench-pause {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  z-index: 6;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 50%;
+  background: rgba(10, 10, 14, 0.6);
+  color: #fffdf8;
+  cursor: pointer;
+}
+
+/* ---- 2. 场景库 ---- */
+.mh-scene-library {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+/* 搜索和分类停在顶部，往下翻时随时能改 */
+.mh-scene-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-radius: 0 0 12px 12px;
+  background: rgba(20, 18, 20, 0.92);
+  box-shadow: 0 0 0 2px rgba(20, 18, 20, 0.92);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+.mh-scene-tile {
+  scroll-margin-top: 84px;
+}
+
+.mh-scene-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mh-scene-bar .mh-btn,
+.mh-scene-pool-bar .mh-btn {
+  flex: none;
+  padding: 5px 9px;
+  font-size: 11.5px;
+  white-space: nowrap;
+}
+
+.mh-scene-search {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--mh-mist);
+  transition: border-color 160ms ease;
+}
+
+.mh-scene-search:focus-within {
+  border-color: rgba(var(--mh-accent-rgb), 0.6);
+}
+
+.mh-scene-search svg {
+  flex: none;
+}
+
+.mh-scene-search input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
+  color: #fffdf8;
+  font: inherit;
+  font-size: 12px;
+}
+
+.mh-scene-search input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.mh-scene-search button {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+}
+
+.mh-scene-pool-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 10px;
+  background: rgba(var(--mh-accent-rgb), 0.1);
+  color: var(--mh-accent-soft);
+  font-size: 11.5px;
+}
+
+.mh-scene-pool-bar > span {
+  flex: 1 1 150px;
+}
+
+.mh-scene-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.mh-scene-chips i {
+  width: 1px;
+  height: 12px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.mh-scene-chips button {
+  padding: 3px 9px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--mh-mist);
+  font: inherit;
+  font-size: 11.5px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    color 160ms ease;
+}
+
+.mh-scene-chips button.is-on {
+  background: rgba(var(--mh-accent-rgb), 0.2);
+  color: var(--mh-accent-soft);
+}
+
+.mh-scene-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--mh-scene-tile-min)), 1fr));
+  gap: 9px 8px;
+}
+
+.mh-scene-tile {
+  position: relative;
+  min-width: 0;
+  /* 看不见的小图不参与排版和绘制 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 118px auto 88px;
+}
+
+.mh-scene-tile-main {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgba(244, 238, 224, 0.82);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mh-scene-tile-main:focus-visible {
+  outline: none;
+}
+
+.mh-scene-poster {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  aspect-ratio: 16 / 9;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.mh-scene-poster::after {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+  content: '';
+  transition: box-shadow 180ms ease;
+}
+
+.mh-scene-poster img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.mh-scene-poster-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--mh-accent-soft);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.mh-scene-live {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  animation: mhSceneFade 260ms ease-out 160ms backwards;
+}
+
+.mh-scene-tile-main:focus-visible .mh-scene-poster::after {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.85);
+}
+
+.mh-scene-tile.is-selected .mh-scene-poster::after,
+.mh-scene-tile.is-checked .mh-scene-poster::after {
+  box-shadow: inset 0 0 0 2px var(--mh-accent);
+}
+
+.mh-scene-name {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  padding: 5px 2px 0;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+.mh-scene-name > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mh-scene-name em {
+  flex: none;
+  margin-left: auto;
+  color: rgba(var(--mh-accent-rgb), 0.85);
+  font-size: 9px;
+  font-style: normal;
+  font-weight: 700;
+}
+
+.mh-scene-tile.is-selected .mh-scene-name {
+  color: var(--mh-accent-soft);
+  font-weight: 600;
+}
+
+.mh-scene-check {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.45);
+  color: #14100a;
+}
+
+.mh-scene-tile.is-checked .mh-scene-check {
+  border-color: var(--mh-accent);
+  background: var(--mh-accent);
+}
+
+.mh-scene-star {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.42);
+  color: rgba(255, 255, 255, 0.86);
+  cursor: pointer;
+  transition: opacity 140ms ease;
+}
+
+.mh-scene-star.is-on {
+  color: var(--mh-accent);
+}
+
+@media (hover: hover) {
+  .mh-scene-chips button:hover:not(.is-on) {
+    background: rgba(255, 255, 255, 0.07);
+  }
+
+  .mh-scene-tile:hover .mh-scene-tile-main {
+    color: #fffdf8;
+  }
+
+  .mh-scene-tile:not(.is-selected, .is-checked):hover .mh-scene-poster::after {
+    box-shadow: inset 0 0 0 1.5px rgba(var(--mh-accent-rgb), 0.6);
+  }
+
+  .mh-scene-star:not(.is-on) {
+    opacity: 0;
+  }
+
+  .mh-scene-tile:hover .mh-scene-star,
+  .mh-scene-star:focus-visible {
+    opacity: 1;
+  }
+}
+
+.mh-scene-empty {
+  padding: 26px 16px;
+  color: var(--mh-mist);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* 手机：一行三张，分类横向滑动 */
+@media (max-width: 600px) {
+  .mh-scene-grid {
+    --mh-scene-tile-min: 92px !important;
+  }
+
+  .mh-scene-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .mh-scene-chips button,
+  .mh-scene-chips i {
+    flex: none;
+  }
+}
+
+/* 触屏：点按区域放大 */
+@media (pointer: coarse) {
+  .mh-scene-star {
+    top: 0;
+    right: 0;
+    width: 32px;
+    height: 32px;
+    border-radius: 0 9px 0 12px;
+    background: none;
+    filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.8));
+  }
+
+  .mh-scene-search {
+    height: 38px;
+  }
+
+  .mh-scene-chips button {
+    padding: 7px 11px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mh-scene-live {
+    animation: none;
+  }
+}

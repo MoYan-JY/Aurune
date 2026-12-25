@@ -8,6 +8,7 @@ import { beatClockPublisher } from '../../audio/playbackClock';
 import {
   hexToRgba,
   resolveLyricTimeline,
+  fitPoeticFontPx,
   wrapPoeticLines,
   type StageModeRendererProps,
 } from './stageModeUtils';
@@ -268,7 +269,7 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
           ctx.strokeText(echoGlyph, vw * 0.52 + driftX, centerFrameY + 2.5);
           ctx.strokeStyle = hexToRgba(
             p.themeAccent,
-            Math.min(0.68, ((p.transparentBg ? 0.36 : 0.16) + chorusEnergy * 0.14) * (p.tuning.glow ?? 1))
+            Math.min(0.68, ((p.transparentBg ? 0.3 : 0.075) + chorusEnergy * 0.04) * (p.tuning.glow ?? 1))
           );
           ctx.lineWidth = p.transparentBg ? 1.9 : 1.5;
           ctx.strokeText(echoGlyph, vw * 0.52 + driftX, centerFrameY);
@@ -277,11 +278,15 @@ export const TideEditorialMode: React.FC<StageModeRendererProps> = ({
       }
 
       // Main balanced poetic typography with horizontal page-turn wipe
-      const fontPx = Math.round(
-        Math.max(24, Math.min(128, (st.settings.visual.lyricSize || 62) * 1.08 * (p.tuning.fontScale ?? 1)))
+      const maxTextW = Math.max(220, vw - padX * 2 - 96);
+      const fontPx = fitPoeticFontPx(
+        mainText,
+        maxTextW,
+        (px) => `700 ${px}px ${lyricFontFamily}`,
+        Math.round(Math.max(24, Math.min(128, (st.settings.visual.lyricSize || 62) * 1.08 * (p.tuning.fontScale ?? 1)))),
+        3
       );
       const mainFont = `700 ${fontPx}px ${lyricFontFamily}`;
-      const maxTextW = Math.max(220, vw - padX * 2 - 96);
       const linesWrapped = wrapPoeticLines(mainText, maxTextW, mainFont, fontPx, 3);
 
       ctx.save();

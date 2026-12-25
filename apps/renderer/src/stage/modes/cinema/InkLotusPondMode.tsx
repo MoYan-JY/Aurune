@@ -197,7 +197,7 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
 
       // Deterministic ambient rain drops + bass edge ripples
       const ambientDropTick = Math.floor(timeSec * (p.qualityTier === 'eco' ? 1.1 : 2.1));
-      if (ripples.length === 0 || (timeSec - ripples[ripples.length - 1].birthSec > 0.62 && p.qualityTier !== 'eco')) {
+      if (ripples.length === 0 || (timeSec - ripples[ripples.length - 1].birthSec > 1.6 && p.qualityTier !== 'eco')) {
         const dropRng = createSeededRng(270199 + ambientDropTick * 37);
         ripples.push({
           x: (0.12 + dropRng() * 0.76) * w,
@@ -274,7 +274,7 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.save();
       for (const src of ripples) {
         const age = timeSec - src.birthSec;
-        for (let ring = 0; ring < 3; ring++) {
+        for (let ring = 0; ring < 2; ring++) {
           const rState = evaluatePondRippleRing(age - ring * 0.16, Math.min(w, h) * 0.34, 118, 1.18);
           if (!rState.alive) continue;
           ctx.strokeStyle =
@@ -373,7 +373,25 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
           { lineIndex: lineIdx, chorusEnergy: audio.chorusEnergy }
         );
         const states = evaluateTokenStates(tokens, lyricState.effectiveMs, 220);
-        const isVertical = lineIdx % 2 === 0;
+        // Columns only while each token gets one of its own; longer lines flow like stepping stones
+        const isPortrait = w < h * 0.92;
+        const isVertical = lineIdx % 2 === 0 && tokens.length <= 5 && !/[A-Za-z]{2}/.test(lyricState.activeText);
+        const tokenPx = tokens.map((tok) => basePx * (tok.tier === 'hero' ? 1.38 : tok.tier === 'bridge' ? 0.84 : 1.04));
+        ctx.font = `700 100px ${calligFont}`;
+        const tokenW = tokens.map((tok, i) => Math.max(tokenPx[i] * 0.3, (ctx.measureText(tok.text).width / 100) * tokenPx[i]) + basePx * 0.16);
+        const fullW = tokenW.reduce((sum, v) => sum + v, 0);
+        const rowCount = Math.max(1, Math.min(isPortrait ? 3 : 2, Math.ceil(fullW / (w * 0.8))));
+        const rowOf: number[] = [];
+        const rowW = new Array<number>(rowCount).fill(0);
+        let walked = 0;
+        for (const tw of tokenW) {
+          const row = Math.min(rowCount - 1, Math.floor(((walked + tw * 0.5) / Math.max(1, fullW)) * rowCount));
+          rowOf.push(row);
+          rowW[row] += tw;
+          walked += tw;
+        }
+        const flowScale = Math.min(1, (w * 0.8) / Math.max(1, ...rowW));
+        const rowPen = rowW.map((v) => w * 0.5 - v * flowScale * 0.5);
         const lineRng = createSeededRng(hashLayoutSeed(lineIdx, lyricState.activeText));
 
         let sealX = w * 0.78;
@@ -388,21 +406,29 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
           const st = states[tIdx];
           const isHero = tok.tier === 'hero';
           const chars = Array.from(tok.text);
-          const isPortrait = w < h * 0.92;
-          const rawFontPx = Math.round(basePx * (isHero ? 1.38 : tok.tier === 'bridge' ? 0.84 : 1.04));
           const fontPx = isVertical
-            ? Math.max(14, Math.min(rawFontPx, Math.floor((h * (isPortrait ? 0.46 : 0.72)) / Math.max(1, chars.length * 1.05))))
-            : Math.max(14, Math.min(rawFontPx, Math.floor((w * 0.78) / Math.max(1, chars.length * 1.05 * Math.max(1, tokens.length * 0.65)))));
+            ? Math.max(14, Math.min(tokenPx[tIdx], (h * (isPortrait ? 0.46 : 0.62)) / Math.max(1, chars.length * 1.05), (w * 0.38) / Math.max(1, tokens.length - 1)))
+            : Math.max(12, tokenPx[tIdx] * flowScale);
 
           // Right-to-left classical vertical columns vs staggered horizontal river stones
           const colX = isVertical
             ? w * 0.74 - (tIdx / Math.max(1, tokens.length - 1 || 1)) * w * 0.48 + (lineRng() - 0.5) * 12
-            : w * 0.16 + ((tIdx + 0.5) / Math.max(1, tokens.length)) * w * 0.68;
+            : rowPen[rowOf[tIdx]] + tokenW[tIdx] * flowScale * 0.5;
+          rowPen[rowOf[tIdx]] += tokenW[tIdx] * flowScale;
           const baseY = isVertical
             ? h * (isPortrait ? 0.39 : 0.5) - ((chars.length - 1) * fontPx * 0.52) + (lineRng() - 0.5) * 20
-            : h * (isPortrait ? 0.42 : 0.48) + (tIdx % 2 === 0 ? -18 : 20) + (lineRng() - 0.5) * 14;
+            : h * (isPortrait ? 0.42 : 0.47) + (rowOf[tIdx] - (rowCount - 1) * 0.5) * basePx * 1.7 + (tIdx % 2 === 0 ? -0.09 : 0.09) * basePx;
 
           ctx.font = `${isHero ? 700 : 600} ${fontPx}px ${calligFont}`;
+
+          // Real advances, so Latin words are not spaced like Chinese characters
+          const adv = chars.map((ch) => Math.max(fontPx * 0.22, ctx.measureText(ch).width));
+          const wordW = adv.reduce((sum, v) => sum + v, 0);
+          let pen = -wordW * 0.5;
+          const charX = adv.map((v) => {
+            pen += v;
+            return pen - v * 0.5;
+          });
 
           for (let c = 0; c < chars.length; c++) {
             const charTiming = tok.chars[c];
@@ -418,7 +444,7 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
             const isLit = sinceMs >= 0 || st.isSung;
             const isActiveChar = sinceMs >= 0 && lyricState.effectiveMs <= charEnd + 120;
 
-            const gx = isVertical ? colX : colX + (c - (chars.length - 1) * 0.5) * fontPx * 1.02;
+            const gx = isVertical ? colX : colX + charX[c];
             const gy = isVertical ? baseY + c * fontPx * 1.05 : baseY;
 
             // Inject concentric water ripple right at glyph center when vocal strikes this character
@@ -440,7 +466,7 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
             const disp = evaluatePondWaveDisplacement(gx, gy, ripples, timeSec);
             const bloom = isLit ? easeOutExpo(Math.max(0.25, charProg)) : 0;
             const scale = isLit ? 0.84 + bloom * 0.16 + (isActiveChar ? 0.08 * audio.vocal : 0) : 0.94;
-            const alpha = isLit ? 0.96 : 0.22 + 0.14 * st.anticipationProgress;
+            const alpha = isLit ? 0.96 : 0.5 + 0.2 * st.anticipationProgress;
 
             ctx.save();
             ctx.translate(gx + disp.dx * 5 * motionScale, gy + disp.dy * 4 * motionScale);
@@ -453,9 +479,9 @@ export const InkLotusPondMode: React.FC<StageModeRendererProps> = (props) => {
             }
 
             drawSoftLuminousText(ctx, chars[c], 0, 0, {
-              color: isLit ? '#f6f2e8' : 'rgba(182, 198, 210, 0.36)',
+              color: isLit ? '#f6f2e8' : 'rgba(182, 198, 210, 0.8)',
               glowColor: isHero ? hexToRgba(pal.accentHex, 0.95) : 'rgba(202, 228, 245, 0.8)',
-              glowStrength: isLit ? (isActiveChar ? 1.35 : 0.45) * p.tuning.glow : 0,
+              glowStrength: isLit ? (isActiveChar ? 0.8 : 0.3) * p.tuning.glow : 0,
               alpha,
             });
             ctx.restore();

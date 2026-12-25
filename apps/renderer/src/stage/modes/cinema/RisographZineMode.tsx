@@ -20,6 +20,7 @@ import {
   splitGraphemes,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { VoiceTracker } from './sceneAtmosphere';
 
 /**
  * Cinema Stage Mode 07: `risograph_zine` (隐喻版画)
@@ -73,6 +74,7 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
     let rafId = 0;
+    const tracker = new VoiceTracker();
 
     const render = (nowMs: number) => {
       const p = propsRef.current;
@@ -106,6 +108,13 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const voices = tracker.listen(ctx, {
+        w,
+        h,
+        effectiveMs: lyricState.effectiveMs,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
+      });
 
       // 1. Risograph Paper / Darkroom Negative Base + Woven Linen Halftone Texture
       if (!p.transparentBg) {
@@ -165,7 +174,7 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
         ctx.moveTo(midX + br, midY);
         ctx.arc(midX, midY, br, 0, Math.PI * 2);
       }
-      ctx.fillStyle = invert ? 'rgba(230, 230, 226, 0.24)' : 'rgba(54, 56, 62, 0.58)';
+      ctx.fillStyle = invert ? 'rgba(230, 230, 226, 0.24)' : 'rgba(54, 56, 62, 0.3)';
       ctx.fill();
 
       // Reveal monochrome posterized cover art inside the metaballs
@@ -173,7 +182,7 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       if (coverImg && coverImg.complete && coverImg.naturalWidth > 0) {
         ctx.save();
         ctx.clip();
-        ctx.globalAlpha = invert ? 0.28 : 0.34;
+        ctx.globalAlpha = invert ? 0.16 : 0.18;
         ctx.filter = 'grayscale(100%) contrast(175%)';
         const scale = Math.max(w / coverImg.naturalWidth, h / coverImg.naturalHeight);
         const dw = coverImg.naturalWidth * scale;
@@ -185,13 +194,13 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.restore();
 
       // 3. 10fps Boiling Hand-Drawn Physics Manuscript Ornaments (Cherenkov Cones + Focus Circle + Bracket)
-      const boilAmp = p.motion > 0.2 ? 2.4 : 0;
+      const boilAmp = p.motion > 0.2 ? 0.9 : 0;
       const circleBoil = computeLineBoilOffset(timeSec, 901, boilAmp, 10);
       ctx.save();
       ctx.strokeStyle = inkCol;
 
       // Giant rough hand-drawn focus circle
-      ctx.lineWidth = Math.max(5, Math.min(w, h) * 0.009);
+      ctx.lineWidth = Math.max(1.5, Math.min(w, h) * 0.003);
       const fcX = w * 0.62 + circleBoil.dx;
       const fcY = h * 0.46 + circleBoil.dy;
       const fcR = Math.min(w, h) * (0.37 + audio.beatImpulse * 0.015);
@@ -208,23 +217,9 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.closePath();
       ctx.stroke();
 
-      // Right-hand Cherenkov Radiation Wavefront Cones + `cos θ = 1/(nβ)` formula
-      ctx.lineWidth = 2;
-      const chX = w * 0.87;
-      const chY = h * 0.25;
-      for (let r = 0; r < 5; r++) {
-        const jb = computeLineBoilOffset(timeSec, 2000 + r, boilAmp * 0.7, 10);
-        ctx.beginPath();
-        ctx.arc(chX - r * 26 + jb.dx, chY + jb.dy, 16 + r * 20, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.font = 'italic 700 13px serif';
-      ctx.fillStyle = inkCol;
-      ctx.fillText('cos θ = 1 / (nβ)', chX - 54, chY + 122);
-
       // Left Archive Bracket + Line Index / Timecode Stamp (`30 / 02:53`)
       const brX = w * 0.19;
-      ctx.lineWidth = 3.2;
+      ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.moveTo(brX + 16, h * 0.08);
       ctx.lineTo(brX, h * 0.08);
@@ -243,15 +238,20 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.fillText(stamp, 0, 0);
       ctx.restore();
 
-      // Splattered ink dots
-      const dotRng = createSeededRng(hashLayoutSeed(lineIdx, 'dots'));
+      // Each pressed letter lets a drop or two of ink fall below it, and the paper soaks it up
       ctx.fillStyle = inkCol;
-      for (let d = 0; d < 7; d++) {
-        const jb = computeLineBoilOffset(timeSec, 3200 + d, boilAmp, 10);
-        ctx.beginPath();
-        ctx.arc(w * (0.15 + dotRng() * 0.7) + jb.dx, h * (0.15 + dotRng() * 0.7) + jb.dy, 4 + dotRng() * 9, 0, Math.PI * 2);
-        ctx.fill();
+      for (const v of voices) {
+        const dropRng = createSeededRng(hashLayoutSeed(v.index, 'dots'));
+        const soak = Math.min(1, v.age / 0.5);
+        for (let d = 0; d < 2; d++) {
+          const r = v.size * (0.04 + dropRng() * 0.07) * soak * (1 + v.age * 0.12);
+          ctx.globalAlpha = v.force * 0.75;
+          ctx.beginPath();
+          ctx.arc(v.x + (dropRng() - 0.5) * v.size * 0.9, v.y + v.size * (0.72 + dropRng() * 0.5 * soak), r, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
+      ctx.globalAlpha = 1;
       ctx.restore();
 
       // 4. True Vocal-Order Per-Character Ink Press Typography locked 1:1 to CanonicalCharTimeline `charStates`
@@ -290,7 +290,8 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
             const isSung = Boolean(cs && (cs.isSung || cs.progress01 >= 0.04));
             const cx = baseX + (c + 0.5) * step + textBoil.dx * boilSign;
             const cy = y + textBoil.dy * boilSign;
-            const popScale = isCurrentChar ? 1.12 : 1;
+            const popScale = isCurrentChar ? 1.05 : 1;
+            tracker.mark(ctx, globalIdx, cx, cy, sz);
 
             ctx.save();
             ctx.translate(cx, cy);
@@ -335,8 +336,13 @@ export const RisographZineMode: React.FC<StageModeRendererProps> = (props) => {
       }
     };
 
+    const onExportFrame = () => render(0);
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
   }, [props.active, props.surface, props.clock]);
 
   return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;

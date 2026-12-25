@@ -18,7 +18,7 @@ import {
 import { playbackClock, type PlaybackClock } from '../audio/playbackClock';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { retryLazyImport } from './lazyImportSafe';
-import { getStageModeEntry, resolveStageModeComponent } from './registry';
+import { getLoadedStageModeComponent, getStageModeEntry, resolveStageModeComponent } from './registry';
 
 const loadSpatialParticleUniverse = () =>
   retryLazyImport(() => import('./SpatialParticleUniverse')).then((m) => ({
@@ -31,6 +31,23 @@ const loadLayeredStageHost = () =>
 
 const SpatialParticleUniverse = React.lazy(loadSpatialParticleUniverse);
 const LayeredStageHost = React.lazy(loadLayeredStageHost);
+
+/** `preloadStageSurface` 取回来的两种公共舞台 */
+const loadedShared: {
+  spatial?: Awaited<ReturnType<typeof loadSpatialParticleUniverse>>['default'];
+  layered?: Awaited<ReturnType<typeof loadLayeredStageHost>>['default'];
+} = {};
+
+/**
+ * 挂载时如果代码已经在手，就直接用它，换场景时不闪加载占位。
+ * 挂载之后不再改选，否则组件类型一变整个舞台会重来。
+ */
+function useLoadedOrLazy<L, C>(lazy: L, loaded: C | undefined): L | C {
+  const pinned = React.useRef<{ lazy: L; use: L | C } | null>(null);
+  // 3D 粒子舞台没有独立组件，lazy 可能就是 undefined，所以要先单独判空
+  if (pinned.current === null || pinned.current.lazy !== lazy) pinned.current = { lazy, use: loaded ?? lazy };
+  return pinned.current.use;
+}
 
 /**
  * 100% synchronous, zero-lazy, zero-WebGL cinematic stage fallback.
@@ -119,7 +136,7 @@ export async function preloadStageSurface(
   modeId: StartidePreset
 ): Promise<void> {
   if (stageArchitecture === 'layered_mix') {
-    await loadLayeredStageHost();
+    loadedShared.layered = (await loadLayeredStageHost()).default;
     return;
   }
   const entry = getStageModeEntry(modeId);
@@ -127,7 +144,7 @@ export async function preloadStageSurface(
     await resolveStageModeComponent(entry.meta.id);
     return;
   }
-  await loadSpatialParticleUniverse();
+  loadedShared.spatial = (await loadSpatialParticleUniverse()).default;
 }
 
 class StageLazyBoundary extends React.Component<
@@ -255,6 +272,14 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   chromeVisible = true,
   zeroGpuBypass = false,
 }) => {
+  const Layered = useLoadedOrLazy(LayeredStageHost, loadedShared.layered);
+  const Spatial = useLoadedOrLazy(SpatialParticleUniverse, loadedShared.spatial);
+  const entry = getStageModeEntry(modeId);
+  const DedicatedMode = useLoadedOrLazy(
+    entry.component,
+    entry.component && getLoadedStageModeComponent(entry.meta.id)
+  );
+
   const renderSafeInlineFallback = (fallbackAccent: string) => (
     <SafeInlineStageFallback
       showLyrics={showLyrics}
@@ -304,7 +329,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
         fallback={renderSafeInlineFallback(themeAccent)}
       >
         <React.Suspense fallback={renderSafeInlineFallback(themeAccent)}>
-          <LayeredStageHost
+          <Layered
             surface={surface}
             backgroundLayerId={backgroundLayerId}
             lyricLayerId={lyricLayerId}
@@ -333,7 +358,6 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
     );
   }
 
-  const entry = getStageModeEntry(modeId);
   const resolvedTuning = normalizeStageModeTuning({
     ...(entry.meta.defaultTuning ?? {}),
     ...(tuning ?? {}),
@@ -341,8 +365,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
   const effectiveAccent = entry.accentOverride || themeAccent;
   const effectivePresetId = entry.basePresetId || entry.meta.id;
 
-  if (entry.component) {
-    const DedicatedMode = entry.component;
+  if (DedicatedMode) {
     return (
       <StageLazyBoundary
         resetKey={effectivePresetId}
@@ -378,7 +401,7 @@ export const StageHostCanvas: React.FC<StageHostCanvasProps> = ({
       fallback={renderSafeInlineFallback(effectiveAccent)}
     >
       <React.Suspense fallback={renderSafeInlineFallback(effectiveAccent)}>
-        <SpatialParticleUniverse
+        <Spatial
           preset={effectivePresetId}
           active={active}
           showLyricsIn3D={showLyrics}

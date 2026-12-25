@@ -547,7 +547,6 @@ describe('M20 True-Sync Engine v1.0 — Full-Mode Verbatim Lyric Synchronization
       'apps/renderer/src/stage/modes/cinema/KowloonDioramaMode.tsx',
       'apps/renderer/src/stage/modes/cinema/HanabiPopPvMode.tsx',
       'apps/renderer/src/stage/modes/cinema/OrigamiPrismTheatreMode.tsx',
-      'apps/renderer/src/stage/modes/cinema/OscilloscopeBloomLabMode.tsx',
       'apps/renderer/src/stage/modes/cinema/PoeticObliqueDuetMode.tsx',
       'apps/renderer/src/stage/lyrics-layers/diorama/UkiyoeScreenLayer.tsx',
       'apps/renderer/src/stage/lyrics-layers/optical/FerrofluidPulseLayer.tsx',

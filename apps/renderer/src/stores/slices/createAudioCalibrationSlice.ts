@@ -20,43 +20,63 @@ import {
 } from './lyricHelpers';
 import type { PlayerStoreState, StoreGet, StoreSet, StoreSliceCallbacks } from './types';
 
+/** Side drawers and player popovers share the right edge, so opening one closes all the others. */
+const CLOSED_PANELS = {
+  scenePanelOpen: false,
+  sceneLiveScrubbing: false,
+  mePanelOpen: false,
+  queueOpen: false,
+  aiDrawerOpen: false,
+  stemPopoverOpen: false,
+  soundscapePopoverOpen: false,
+  immersivePopoverOpen: false,
+};
+
+const TOAST_MS = 3600;
+/** A toast with a button stays long enough to be read and reached. */
+const ACTION_TOAST_MS = 6500;
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
 export function createAudioCalibrationSlice(
   set: StoreSet,
   get: StoreGet,
   _cb: StoreSliceCallbacks
 ): Partial<PlayerStoreState> {
   return {
-  pushToast: (message, tone = 'info') => {
+  pushToast: (message, tone = 'info', action) => {
     const id = `t_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-    set((s) => ({ toasts: [...s.toasts.slice(-1), { id, message, tone }] }));
-    setTimeout(() => {
-      set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
-    }, 3600);
+    // Two at most. One that offers a way back outlives plain messages
+    set((s) => {
+      const kept = s.toasts.filter((t) => t.action).pop() ?? s.toasts[s.toasts.length - 1];
+      return { toasts: [...(kept ? [kept] : []), action ? { id, message, tone, action } : { id, message, tone }] };
+    });
+    toastTimers.set(id, setTimeout(() => get().dismissToast(id), action ? ACTION_TOAST_MS : TOAST_MS));
   },
 
-  dismissToast: (id) => set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
+  // A pointer on any toast stops them all: if one above it left, the one being reached for would slide away
+  holdToasts: (held) => {
+    toastTimers.forEach((timer) => clearTimeout(timer));
+    if (held) return;
+    for (const { id, action } of get().toasts) {
+      toastTimers.set(id, setTimeout(() => get().dismissToast(id), action ? TOAST_MS : TOAST_MS / 2));
+    }
+  },
+
+  dismissToast: (id) => {
+    clearTimeout(toastTimers.get(id));
+    toastTimers.delete(id);
+    set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
   setBackdropLuminance: (lum) => set({ backdropLuminance: lum }),
   setAdaptiveCoverHex: (hex) => set({ adaptiveCoverHex: hex }),
   setLocalWeather: (weather) => set({ localWeather: weather }),
   setStageWorkbenchOpen: (open) => set({ stageWorkbenchOpen: open }),
   setStemPopoverOpen: (open) =>
-    set((s) => ({
-      stemPopoverOpen: open,
-      soundscapePopoverOpen: open ? false : s.soundscapePopoverOpen,
-      immersivePopoverOpen: open ? false : s.immersivePopoverOpen,
-    })),
+    set(open ? { ...CLOSED_PANELS, stemPopoverOpen: true } : { stemPopoverOpen: false }),
   setSoundscapePopoverOpen: (open) =>
-    set((s) => ({
-      soundscapePopoverOpen: open,
-      stemPopoverOpen: open ? false : s.stemPopoverOpen,
-      immersivePopoverOpen: open ? false : s.immersivePopoverOpen,
-    })),
+    set(open ? { ...CLOSED_PANELS, soundscapePopoverOpen: true } : { soundscapePopoverOpen: false }),
   setImmersivePopoverOpen: (open) =>
-    set((s) => ({
-      immersivePopoverOpen: open,
-      stemPopoverOpen: open ? false : s.stemPopoverOpen,
-      soundscapePopoverOpen: open ? false : s.soundscapePopoverOpen,
-    })),
+    set(open ? { ...CLOSED_PANELS, immersivePopoverOpen: true } : { immersivePopoverOpen: false }),
   setAcousticLabOpen: (open) =>
     set((s) => ({
       acousticLabOpen: open,
@@ -368,44 +388,31 @@ export function createAudioCalibrationSlice(
     }),
 
   setScenePanelOpen: (open) =>
-    set((s) => ({
-      scenePanelOpen: open,
-      sceneLiveScrubbing: open ? s.sceneLiveScrubbing : false,
-      mePanelOpen: open ? false : s.mePanelOpen,
-      queueOpen: open ? false : s.queueOpen,
-      aiDrawerOpen: open ? false : s.aiDrawerOpen,
-    })),
+    set((s) =>
+      open
+        ? { ...CLOSED_PANELS, scenePanelOpen: true, sceneLiveScrubbing: s.sceneLiveScrubbing }
+        : { scenePanelOpen: false, sceneLiveScrubbing: false }
+    ),
 
   setSceneLiveScrubbing: (active) => set({ sceneLiveScrubbing: active }),
 
   setMePanelOpen: (open) =>
-    set((s) => ({
-      mePanelOpen: open,
-      meCenterTarget: open ? s.meCenterTarget : null,
-      scenePanelOpen: open ? false : s.scenePanelOpen,
-      queueOpen: open ? false : s.queueOpen,
-      aiDrawerOpen: open ? false : s.aiDrawerOpen,
-    })),
+    set(open ? { ...CLOSED_PANELS, mePanelOpen: true } : { mePanelOpen: false, meCenterTarget: null }),
 
   openScenePanel: (tab, options) =>
     set({
+      ...CLOSED_PANELS,
       scenePanelOpen: true,
       scenePanelTab: tab,
       scenePanelFocusAiApiKey: Boolean(options?.focusAiApiKey),
-      mePanelOpen: false,
-      queueOpen: false,
-      aiDrawerOpen: false,
     }),
 
   consumeScenePanelTab: () => set({ scenePanelTab: null, scenePanelFocusAiApiKey: false }),
 
   openMeCenter: (tab, options) =>
     set({
+      ...CLOSED_PANELS,
       mePanelOpen: true,
-      scenePanelOpen: false,
-  sceneLiveScrubbing: false,
-      queueOpen: false,
-      aiDrawerOpen: false,
       meCenterTarget: {
         tab,
         focusAiApiKey: Boolean(options?.focusAiApiKey),
@@ -416,23 +423,13 @@ export function createAudioCalibrationSlice(
   clearMeCenterTarget: () => set({ meCenterTarget: null }),
 
   setQueueOpen: (open) =>
-    set((s) => ({
-      queueOpen: open,
-      scenePanelOpen: open ? false : s.scenePanelOpen,
-      mePanelOpen: open ? false : s.mePanelOpen,
-      aiDrawerOpen: open ? false : s.aiDrawerOpen,
-    })),
+    set(open ? { ...CLOSED_PANELS, queueOpen: true } : { queueOpen: false }),
 
   setStageDirectoryOpen: (open) => set({ stageDirectoryOpen: open }),
 
   setCommandBarOpen: (open) => set({ commandBarOpen: open }),
   setAiDrawerOpen: (open) =>
-    set((s) => ({
-      aiDrawerOpen: open,
-      scenePanelOpen: open ? false : s.scenePanelOpen,
-      mePanelOpen: open ? false : s.mePanelOpen,
-      queueOpen: open ? false : s.queueOpen,
-    })),
+    set(open ? { ...CLOSED_PANELS, aiDrawerOpen: true } : { aiDrawerOpen: false }),
   setPerfHudOpen: (open) => set({ perfHudOpen: open }),
   setLyricPosterOpen: (open) => set({ lyricPosterOpen: open }),
 

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
+import { VOICE_FIELD_GLSL } from './worldSky';
+
 export const PARTICLE_VERT = `
+${VOICE_FIELD_GLSL}
+uniform vec3 uDust;
 attribute float aSize;
 attribute float aPhase;
 attribute vec3 aColor;
@@ -66,11 +70,16 @@ void main() {
   float subpixelCoverage = clamp(rawPointPx / minPointPx, 0.68, 1.0);
   float areaFade = mix(subpixelCoverage, 1.0, uCoverMode);
 
-  gl_PointSize = finalPointPx;
   gl_Position = projectionMatrix * mvPosition;
+  // Dust near a sung letter swells and warms, then goes back to rest with it
+  vec2 screenUv = gl_Position.xy / max(0.001, gl_Position.w) * 0.5 + 0.5;
+  float heard = voiceField(stagePoint(screenUv), 0.2) * (1.0 - uCoverMode);
+  finalPointPx = min(48.0, finalPointPx * (1.0 + heard * 0.9));
+  gl_PointSize = finalPointPx;
 
   float rhythmTint = clamp(sWave * 0.68 + (uBeat * 0.28 + uFlux * 0.16 + uBassDrive * 0.12 + uEnergy * 0.08) * uSwayAmp, 0.0, 0.86);
   vColor = mix(aColor, vec3(1.0, 0.96, 0.88), mix(rhythmTint, clamp(sWave * 0.72 + uBeat * 0.08, 0.0, 0.86), uCoverMode));
+  vColor = mix(vColor, uDust * (0.72 + heard * 0.5), (1.0 - uCoverMode) * 0.62);
   float depthFade = smoothstep(68.0, 4.2, -mvPosition.z);
   float overlaySoftener = mix(1.0, 0.78, uOverlayDim);
   vAlpha = mix(
@@ -670,10 +679,10 @@ void main() {
       float edgeGlow = exp(-pow((vUv.x - splitUv) * 32.0, 2.0)) * step(0.005, splitUv) * step(splitUv, 0.995);
 
       // Unsung syllables stay cool mist; sung syllables ignite in warm luminous gold
-      vec3 unsungCol = col * 0.50;
+      vec3 unsungCol = col * 0.80;
       vec3 sungCol = col * (1.06 + uAccentColor * 0.16) + uAccentColor * (edgeGlow * (0.34 + uOnsetPulse * 0.28));
       col = mix(col, mix(unsungCol, sungCol, sungMask), uSingActive);
-      alpha *= mix(1.0, mix(0.68, 1.0, sungMask), uSingActive);
+      alpha *= mix(1.0, mix(0.62, 1.0, sungMask), uSingActive);
     }
   }
 

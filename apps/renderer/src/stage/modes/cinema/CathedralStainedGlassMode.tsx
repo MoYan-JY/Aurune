@@ -17,6 +17,7 @@ import {
   syncCanvasSize,
 } from './cinemaStageShared';
 import { buildRoseWindowRings, computeRoseStainedLightBeam } from './v27StageKernels';
+import { fieldAt2, VoiceTracker } from './sceneAtmosphere';
 
 /**
  * v2.7 Cinema Stage Mode 06: `cathedral_stained_glass` (彩窗圣殿 · 玫瑰花窗)
@@ -46,6 +47,7 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
     let rafId = 0;
+    const tracker = new VoiceTracker();
 
     const rng = createSeededRng(270606);
     const goldMotes = Array.from({ length: 46 }, () => ({
@@ -82,9 +84,9 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
 
       const cx = w * 0.5;
       const cy = h * 0.49;
-      const breathScale = 1 + audio.beatImpulse * 0.025 * motionScale;
+      const breathScale = 1 + audio.beatImpulse * 0.008 * motionScale;
       const roseR = Math.min(w, h) * 0.44 * breathScale;
-      const rotationRad = timeSec * 0.08 * motionScale;
+      const rotationRad = timeSec * 0.03 * motionScale;
       const sunAzimuth = -0.68 + Math.sin(timeSec * 0.22 * motionScale) * 0.35;
 
       // Jewel-tone stained glass palette anchored to themeAccent
@@ -99,6 +101,13 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const voices = tracker.listen(ctx, {
+        w,
+        h,
+        effectiveMs: lyricState.effectiveMs,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
+      });
 
       // 1. Background: Gothic Stone Nave & Symmetrical Stained-Glass Rose Window
       if (!p.transparentBg) {
@@ -133,7 +142,10 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
           const [jr, jg, jb] = jewelPalette[colorIdx];
           const a0 = petal.angleRad - petal.spanRad * 0.46;
           const a1 = petal.angleRad + petal.spanRad * 0.46;
-          const litAlpha = clamp01((0.18 + beam * 0.56 + (p.chorusActive ? 0.16 : 0)) * p.tuning.glow);
+          // A pane is quiet until a letter near it is sung
+          const paneR = (petal.innerR + petal.outerR) * 0.5;
+          const sung = fieldAt2(voices, cx + Math.cos(petal.angleRad) * paneR, cy + Math.sin(petal.angleRad) * paneR, roseR * 0.42);
+          const litAlpha = clamp01((0.14 + beam * 0.2 + sung * 0.55) * p.tuning.glow);
 
           // Luminous jewel glass fill
           ctx.beginPath();
@@ -163,8 +175,8 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
 
         // Inner velvet oculus darkening behind typography for crisp contrast
         const coreShadow = ctx.createRadialGradient(0, 0, 12, 0, 0, roseR * 0.68);
-        coreShadow.addColorStop(0, 'rgba(8, 6, 12, 0.72)');
-        coreShadow.addColorStop(0.7, 'rgba(8, 6, 12, 0.42)');
+        coreShadow.addColorStop(0, 'rgba(8, 6, 12, 0.8)');
+        coreShadow.addColorStop(0.7, 'rgba(8, 6, 12, 0.5)');
         coreShadow.addColorStop(1, 'rgba(8, 6, 12, 0)');
         ctx.fillStyle = coreShadow;
         ctx.beginPath();
@@ -172,15 +184,25 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
         ctx.fill();
         ctx.restore();
 
+        // The nave falls into shade along the lyric, so long lines read as well as short ones
+        const shadeH = Math.min(w, h) * 0.17;
+        const shade = ctx.createLinearGradient(0, cy - shadeH, 0, cy + shadeH);
+        shade.addColorStop(0, 'rgba(8, 6, 12, 0)');
+        shade.addColorStop(0.32, 'rgba(8, 6, 12, 0.6)');
+        shade.addColorStop(0.68, 'rgba(8, 6, 12, 0.6)');
+        shade.addColorStop(1, 'rgba(8, 6, 12, 0)');
+        ctx.fillStyle = shade;
+        ctx.fillRect(0, cy - shadeH, w, shadeH * 2);
+
         // Diagonal Tyndall volumetric colored light beams streaming across the sanctuary
         ctx.save();
         ctx.globalCompositeOperation = 'screen';
-        const rayCount = p.qualityTier === 'eco' ? 3 : 6;
+        const rayCount = p.qualityTier === 'eco' ? 2 : 3;
         for (let r = 0; r < rayCount; r++) {
-          const offset = (r - (rayCount - 1) * 0.5) * (roseR * 0.34);
+          const offset = (r - (rayCount - 1) * 0.5) * (roseR * 0.68);
           const [jr, jg, jb] = jewelPalette[r % jewelPalette.length];
           const rayGrad = ctx.createLinearGradient(cx + offset - 80, cy - roseR * 0.6, cx + offset + 220, h);
-          const rayAlpha = (0.075 + audio.vocal * 0.065 + (p.chorusActive ? 0.06 : 0)) * p.tuning.glow;
+          const rayAlpha = (0.05 + audio.vocal * 0.03 + (p.chorusActive ? 0.02 : 0)) * p.tuning.glow;
           rayGrad.addColorStop(0, `rgba(${jr}, ${jg}, ${jb}, ${clamp01(rayAlpha).toFixed(3)})`);
           rayGrad.addColorStop(0.65, `rgba(${jr}, ${jg}, ${jb}, ${(rayAlpha * 0.35).toFixed(3)})`);
           rayGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
@@ -265,6 +287,10 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
           ctx.font = `700 ${px}px ${serifFont}`;
 
           const gx = cursorX + tw * 0.5;
+          const count = Math.max(1, tok.chars.length);
+          for (let c = 0; c < count; c++) {
+            tracker.mark(ctx, tok.charStartIdx + c, cursorX + ((c + 0.5) / count) * tw, 0, px);
+          }
           // Dark leaded stone carving relief shadow
           ctx.fillStyle = 'rgba(6, 4, 10, 0.76)';
           ctx.fillText(tok.text, gx + 2, 3);
@@ -279,13 +305,13 @@ export const CathedralStainedGlassMode: React.FC<StageModeRendererProps> = (prop
             drawSoftLuminousText(ctx, tok.text, gx, 0, {
               color: '#fffbf0',
               glowColor: `rgba(${jr}, ${jg}, ${jb}, 0.92)`,
-              glowStrength: (st.isActive ? 1.6 : 0.75) * p.tuning.glow,
+              glowStrength: (st.isActive ? 0.8 : 0.4) * p.tuning.glow,
               alpha: 0.98,
             });
             ctx.fillStyle = gildGrad;
             ctx.fillText(tok.text, gx, 0);
           } else {
-            ctx.fillStyle = `rgba(176, 166, 184, ${(0.28 + st.anticipationProgress * 0.16).toFixed(3)})`;
+            ctx.fillStyle = `rgba(176, 166, 184, ${(0.55 + st.anticipationProgress * 0.16).toFixed(3)})`;
             ctx.fillText(tok.text, gx, 0);
           }
           cursorX += tw;

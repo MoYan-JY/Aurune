@@ -1,0 +1,509 @@
+/* SPDX-License-Identifier: GPL-3.0-only */
+/* ============================================================================
+ * Aurune interaction layer: motion and control finish (loaded last)
+ *
+ * Uses the individual `scale` / `translate` / `rotate` properties on purpose: many controls are
+ * positioned with an inline `transform`, and these never overwrite it.
+ * ============================================================================ */
+
+/* ---- 1. Buttons without a design class: hover and press feedback ---- */
+:where(button:not([class])) {
+  transition:
+    scale 200ms var(--ease-spring-fluid),
+    filter 180ms ease,
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    opacity 180ms ease;
+}
+
+@media (hover: hover) {
+  button:not([class]):not(:disabled):hover {
+    filter: brightness(1.1);
+  }
+}
+
+button:not([class]):not(:disabled):active {
+  scale: 0.97;
+  filter: brightness(1.14);
+  transition-duration: 80ms;
+}
+
+/* ---- 2. Transport: the skip icons lean in the direction they skip ---- */
+[data-testid='btn-prev'] svg,
+[data-testid='btn-next'] svg {
+  transition: translate 260ms var(--ease-spring-snappy);
+}
+
+[data-testid='btn-prev']:active svg {
+  translate: -2.5px 0;
+  transition-duration: 70ms;
+}
+
+[data-testid='btn-next']:active svg {
+  translate: 2.5px 0;
+  transition-duration: 70ms;
+}
+
+/* ---- 3. Icons that change meaning in place (play/pause, play mode, mute) ---- */
+.mh-icon-swap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.mh-icon-swap.is-swapped {
+  animation: mhIconSwapIn 220ms var(--ease-spring-snappy) backwards;
+}
+
+@keyframes mhIconSwapIn {
+  from {
+    opacity: 0;
+    scale: 0.62;
+    rotate: -14deg;
+  }
+}
+
+/* ---- 4. Favorite heart: pop and one soft ring when a song is liked ---- */
+.mh-heart {
+  position: relative;
+  display: inline-flex;
+}
+
+.mh-heart svg {
+  transition: fill 160ms ease, color 160ms ease;
+}
+
+.mh-heart.is-popping svg {
+  animation: mhHeartPop 420ms var(--ease-spring-gentle);
+}
+
+.mh-heart.is-popping::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 50%;
+  border: 1.5px solid var(--mh-heart-ring, currentColor);
+  pointer-events: none;
+  animation: mhHeartRing 460ms var(--ease-spring-fluid) both;
+}
+
+@keyframes mhHeartPop {
+  0% {
+    scale: 0.6;
+  }
+  45% {
+    scale: 1.28;
+  }
+  100% {
+    scale: 1;
+  }
+}
+
+@keyframes mhHeartRing {
+  from {
+    opacity: 0.8;
+    scale: 0.5;
+  }
+  to {
+    opacity: 0;
+    scale: 1.7;
+  }
+}
+
+/* ---- 5. Sliders: filled up to the value; the thumb grows under the pointer and lights up while held ---- */
+input[type='range'].mh-range {
+  --mh-rail: rgba(255, 255, 255, 0.14);
+  height: 16px;
+  margin-block: -6px;
+  background: transparent;
+  border-radius: 0;
+}
+
+input[type='range'].mh-range::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    var(--mh-rail) var(--mh-fill-from, 0%),
+    var(--mh-fill, var(--mh-accent)) var(--mh-fill-from, 0%),
+    var(--mh-fill, var(--mh-accent-soft)) var(--mh-fill-to, 0%),
+    var(--mh-rail) var(--mh-fill-to, 0%)
+  );
+}
+
+input[type='range'].mh-range::-webkit-slider-thumb {
+  box-sizing: border-box;
+  width: 14px;
+  height: 14px;
+  margin-top: -5px;
+  background: #fff7e6;
+  border: none;
+  box-shadow:
+    0 0 0 3px rgba(var(--mh-accent-rgb), 0.26),
+    0 2px 7px rgba(0, 0, 0, 0.5);
+  transition: transform 200ms var(--ease-spring-snappy), box-shadow 200ms ease;
+}
+
+@media (hover: hover) {
+  input[type='range'].mh-range:hover {
+    --mh-rail: rgba(255, 255, 255, 0.22);
+  }
+
+  input[type='range'].mh-range:hover::-webkit-slider-thumb {
+    transform: scale(1.1);
+  }
+}
+
+input[type='range'].mh-range:active::-webkit-slider-thumb {
+  transform: scale(1.22);
+  box-shadow:
+    0 0 0 6px rgba(var(--mh-accent-rgb), 0.26),
+    0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+/* Keyboard focus shows on the thumb: a box around the thin track would run into the label above it */
+input[type='range'].mh-range:focus-visible {
+  outline: none !important;
+  box-shadow: none;
+}
+
+input[type='range'].mh-range:focus-visible::-webkit-slider-thumb {
+  box-shadow:
+    0 0 0 2px #14100a,
+    0 0 0 5px var(--mh-accent);
+}
+
+input[type='range'].mh-range:focus-visible::-moz-range-thumb {
+  box-shadow:
+    0 0 0 2px #14100a,
+    0 0 0 5px var(--mh-accent);
+}
+
+input[type='range'].mh-range:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Firefox (web edition) */
+input[type='range'].mh-range::-moz-range-track {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--mh-rail);
+}
+
+input[type='range'].mh-range::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: none;
+  border-radius: 50%;
+  background: #fff7e6;
+  box-shadow: 0 0 0 3px rgba(var(--mh-accent-rgb), 0.26);
+}
+
+/* ---- 6. Pages follow the navigation pill: forward from the right, back from the left ---- */
+:root .mh-app-shell[data-nav-dir='1'] {
+  --mh-page-from-x: 22px;
+}
+
+:root .mh-app-shell[data-nav-dir='-1'] {
+  --mh-page-from-x: -22px;
+}
+
+:root .mh-app-shell:is([data-nav-dir='1'], [data-nav-dir='-1']) :is(.mh-home-page, [data-testid='library-page']) {
+  animation: mhPageFollow 340ms var(--ease-spring-fluid) backwards;
+}
+
+/* Opacity only: the stage page holds fixed-position controls that a moving parent would drag along */
+:root .mh-app-shell[data-nav-dir='1'] [data-testid='stage-page'] {
+  animation: mhStageReveal 360ms ease-out backwards;
+}
+
+@keyframes mhPageFollow {
+  from {
+    opacity: 0;
+    translate: var(--mh-page-from-x, 0) 0;
+  }
+}
+
+@keyframes mhStageReveal {
+  from {
+    opacity: 0;
+  }
+}
+
+/* ---- 7. Auto-hiding header and player: slide off with the fade, return faster than they leave ---- */
+.mh-chrome-fade {
+  transition:
+    opacity var(--mh-chrome-ms, 260ms) var(--ease-spring-gentle),
+    transform var(--mh-chrome-ms, 260ms) var(--ease-spring-gentle),
+    translate var(--mh-chrome-ms, 260ms) var(--ease-spring-gentle);
+}
+
+.mh-chrome-hidden {
+  --mh-chrome-ms: 420ms;
+}
+
+[data-testid='app-header-bar'].mh-chrome-hidden {
+  translate: 0 -10px;
+}
+
+.mh-playerbar-wrap.mh-chrome-hidden {
+  translate: 0 12px;
+}
+
+/* ---- 8. Dropdowns and notices ---- */
+.mh-pop-in {
+  transform-origin: var(--mh-pop-origin, 50% 0);
+  animation: mhPopIn 220ms var(--ease-spring-fluid) backwards;
+}
+
+.mh-pop-in.is-exiting {
+  animation: mhPopOut 150ms var(--ease-exit-swift) forwards;
+  pointer-events: none;
+}
+
+/* Notices docked at the bottom come up instead of down */
+.mh-notice-rise {
+  --mh-pop-from-y: 12px;
+  --mh-pop-origin: 50% 100%;
+}
+
+@keyframes mhPopIn {
+  from {
+    opacity: 0;
+    translate: 0 var(--mh-pop-from-y, -8px);
+    scale: 0.97;
+  }
+}
+
+@keyframes mhPopOut {
+  to {
+    opacity: 0;
+    translate: 0 var(--mh-pop-from-y, -8px);
+    scale: 0.98;
+  }
+}
+
+/* A leaving overlay must not swallow the next click */
+.mh-presence-scrim.is-exiting * {
+  pointer-events: none !important;
+}
+
+/* ---- 9. Toasts: fade out and close their gap so the next one glides up ---- */
+.mh-toast-slot {
+  display: grid;
+  grid-template-rows: 1fr;
+  max-width: 100%;
+}
+
+.mh-toast-slot > div {
+  min-width: 0;
+  min-height: 0;
+}
+
+.mh-toast-slot.is-leaving {
+  pointer-events: none;
+  animation: mhToastLeave 220ms var(--ease-exit-swift) forwards;
+}
+
+.mh-toast-slot.is-leaving > div {
+  overflow: hidden;
+}
+
+.mh-toast-slot.is-leaving .mh-toast-pill {
+  pointer-events: none !important;
+}
+
+@keyframes mhToastLeave {
+  60% {
+    opacity: 0;
+  }
+  to {
+    opacity: 0;
+    translate: 0 -8px;
+    grid-template-rows: 0fr;
+    margin-bottom: -6px;
+  }
+}
+
+/* ---- 10. Checkboxes and the color swatch in the app's own colors ---- */
+input[type='checkbox'] {
+  -webkit-appearance: none;
+  appearance: none;
+  position: relative;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  border-radius: 5.5px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.06);
+  cursor: pointer;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    scale 200ms var(--ease-spring-fluid);
+}
+
+.mh-scene-scroll input[type='checkbox'] {
+  width: 17px;
+  height: 17px;
+}
+
+input[type='checkbox']::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 1.5px;
+  box-sizing: border-box;
+  width: 5px;
+  height: 9.5px;
+  border: solid #14100a;
+  border-width: 0 2px 2px 0;
+  rotate: 42deg;
+  scale: 0.4;
+  opacity: 0;
+  transition: scale 220ms var(--ease-spring-snappy), opacity 120ms ease;
+}
+
+input[type='checkbox']:checked {
+  border-color: transparent;
+  background-color: var(--mh-check, var(--mh-accent));
+  box-shadow: 0 0 12px rgba(var(--mh-accent-rgb), 0.24);
+}
+
+input[type='checkbox']:checked::after {
+  scale: 1;
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  input[type='checkbox']:not(:checked, :disabled):hover {
+    border-color: rgba(var(--mh-accent-rgb), 0.7);
+    background-color: rgba(var(--mh-accent-rgb), 0.1);
+  }
+}
+
+input[type='checkbox']:not(:disabled):active {
+  scale: 0.88;
+}
+
+input[type='checkbox']:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+input[type='color'] {
+  -webkit-appearance: none;
+  appearance: none;
+  padding: 0;
+  border: none;
+  border-radius: 9px;
+  overflow: hidden;
+  background: transparent;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.28), 0 2px 8px rgba(0, 0, 0, 0.4);
+  cursor: pointer;
+  transition: scale 200ms var(--ease-spring-fluid);
+}
+
+input[type='color']::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+input[type='color']::-webkit-color-swatch {
+  border: none;
+}
+
+input[type='color']:active {
+  scale: 0.94;
+}
+
+/* ---- 11. Choices in a grid read as tiles, also before one is picked ---- */
+.mh-option-grid > .mh-btn {
+  text-align: left;
+}
+
+.mh-option-grid > .mh-btn-ghost:not(.mh-btn-active) {
+  background: rgba(255, 255, 255, 0.035);
+  border-color: rgba(255, 255, 255, 0.075);
+}
+
+@media (hover: hover) {
+  .mh-option-grid > .mh-btn-ghost:not(.mh-btn-active, :disabled):hover {
+    background: rgba(var(--mh-accent-rgb), 0.1);
+    border-color: rgba(var(--mh-accent-rgb), 0.38);
+  }
+}
+
+/* ---- 12. Scroll areas fade at the bottom instead of cutting a row in half ---- */
+:root:not([data-aurune-runtime='android']) .mh-scroll-fade {
+  padding-bottom: 20px;
+  -webkit-mask-image: linear-gradient(180deg, #000 calc(100% - 24px), transparent 100%);
+  mask-image: linear-gradient(180deg, #000 calc(100% - 24px), transparent 100%);
+}
+
+/* The panel around this one is already drawn by the glass card inside it */
+:root:not([data-aurune-runtime='android']) [data-testid='immersive-audio-popover'] {
+  border-radius: 20px;
+}
+
+/* ---- 13. Empty queue ---- */
+.mh-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  margin: auto 0;
+  padding: 28px 20px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--mh-text-muted);
+}
+
+.mh-empty-state-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 6px;
+  border-radius: 50%;
+  color: var(--mh-accent);
+  background: radial-gradient(circle at 50% 35%, rgba(var(--mh-accent-rgb), 0.18), rgba(var(--mh-accent-rgb), 0.04));
+  box-shadow: inset 0 0 0 1px rgba(var(--mh-accent-rgb), 0.24);
+}
+
+.mh-empty-state strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: #fffdf8;
+}
+
+/* ---- 14. Calm modes: no travel, no zoom; colors and short fades stay ---- */
+@media (prefers-reduced-motion: reduce) {
+  button:not([class]):active,
+  input[type='checkbox']:active,
+  input[type='color']:active,
+  [data-testid='btn-prev']:active svg,
+  [data-testid='btn-next']:active svg,
+  [data-testid='app-header-bar'].mh-chrome-hidden,
+  .mh-playerbar-wrap.mh-chrome-hidden {
+    scale: none !important;
+    translate: none !important;
+  }
+
+  .mh-icon-swap.is-swapped,
+  .mh-heart.is-popping svg,
+  .mh-heart.is-popping::after,
+  .mh-pop-in {
+    animation: none !important;
+  }
+
+  .mh-heart.is-popping::after {
+    display: none;
+  }
+}

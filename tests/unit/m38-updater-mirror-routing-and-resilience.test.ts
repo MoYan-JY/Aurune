@@ -1168,7 +1168,7 @@ describe('M38 — Cross-Platform Online Updater: China Self-Host First, Smart Mi
       expect(s3.status).toBe('available');
     });
 
-    it('rejects SPA 200 text/html fallback cleanly without false Ed25519 alarm and verifies android-release CI uses --tag', async () => {
+    it('rejects SPA 200 text/html fallback cleanly without false Ed25519 alarm and keeps signing keys out of android-release CI', async () => {
       const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
       const pubPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
       const payload = Buffer.from('spa-fallback-recovery');
@@ -1217,10 +1217,14 @@ describe('M38 — Cross-Platform Online Updater: China Self-Host First, Smart Mi
       expect(spaSnap.error).toContain('HTML');
       expect(spaSnap.error).not.toContain('安全校验失败');
 
-      // 3) Verify android-release.yml CI uses --tag (4-tier China mirrors) instead of GitHub-only --base-urls
+      // 3) android-release.yml only compiles; signing keys stay offline and `--tag` (4-tier China mirrors)
+      //    belongs to the offline release script
       const androidCi = fs.readFileSync(path.join(REPO_ROOT, '.github/workflows/android-release.yml'), 'utf8');
-      expect(androidCi).toContain('--tag "$TAG_NAME"');
-      expect(androidCi).not.toContain('--base-urls "https://github.com/MoYan-JY/Aurune/releases/download/${TAG_NAME}"');
+      expect(androidCi).not.toContain('secrets.');
+      expect(androidCi).not.toContain('action-gh-release');
+      expect(androidCi).toContain('contents: read');
+      const offlineRelease = fs.readFileSync(path.join(REPO_ROOT, 'scripts/build-android-release.mjs'), 'utf8');
+      expect(offlineRelease).toContain("manifestArgs.push('--tag', opts.tag)");
 
       // 4) Verify Android Kotlin HTML guard + MAX_SIG_BYTES & ScenePanel retry buttons
       const pluginKt = fs.readFileSync(

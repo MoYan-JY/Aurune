@@ -20,31 +20,24 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type {
-  LyricLayerCategory,
-  SpatialInteractionMode,
-  StageModeCategory,
-} from '@meloharbor/shared';
+import type { SpatialInteractionMode } from '@meloharbor/shared';
 import {
-  BUILTIN_BACKGROUND_LAYERS,
   BUILTIN_LYRIC_LAYERS,
-  LYRIC_LAYER_CATEGORIES,
   STAGE_LAYER_COMBINATION_COUNT,
-  STAGE_MODE_CATEGORIES,
   STAGE_MODE_MANIFEST,
   computeEffectiveLyricMs,
   computeEffectiveLyricOffsetMs,
   getBackgroundLayerMeta,
   getLyricLayerMeta,
-  getLyricLayersByCategory,
 } from '@meloharbor/shared';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { playbackClock } from '../audio/playbackClock';
 import { KaraokeLineRenderer } from './KaraokeLineRenderer';
 import { AudioLatencyCalibrator } from './AudioLatencyCalibrator';
 import { isWebGL3DLyricsActive } from '../stage/StageBackdrop';
-import { listRegisteredStageModes } from '../stage/registry';
 import { MicroGuideCard } from '../components/MicroGuideCard';
+import { BackgroundPicker, SceneLibrary } from '../components/scene-library/SceneLibrary';
 import { isInstrumentalLyrics } from './instrumental';
 
 const INTERACTION_CYCLE: SpatialInteractionMode[] = ['split', 'linked', 'particles_only'];
@@ -119,7 +112,6 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const setStageWorkbenchOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const openScenePanel = usePlayerStore((s) => s.openScenePanel);
   const openSongNotesModal = usePlayerStore((s) => s.openSongNotesModal);
-  const meloMods = usePlayerStore((s) => s.meloMods);
   const translateCurrentTrackLyrics = usePlayerStore((s) => s.translateCurrentTrackLyrics);
   const pushToast = usePlayerStore((s) => s.pushToast);
   const currentRhythmVerdict = usePlayerStore((s) => s.currentRhythmVerdict);
@@ -129,10 +121,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
   const [searchingLrc, setSearchingLrc] = useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [presetMenuTab, setPresetMenuTab] = useState<'layered' | 'preset'>('layered');
-  const [layeredCatFilter, setLayeredCatFilter] = useState<LyricLayerCategory | 'all'>('all');
-  const [presetCatFilter, setPresetCatFilter] = useState<StageModeCategory | 'all'>('all');
   const [importMenuOpen, setImportMenuOpen] = useState(false);
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const presetMenu = useAnimatedPresence(presetMenuOpen, 170);
+  const importMenu = useAnimatedPresence(importMenuOpen, 170);
+  const toolsMenu = useAnimatedPresence(toolsMenuOpen, 170);
   const activeDomLineRef = useRef<HTMLDivElement | null>(null);
   const domLyricsScrollRef = useRef<HTMLDivElement | null>(null);
   const toolsActive = Boolean(visual.adaptiveCoverAccent || loopA !== null || trackLyricOffsetMs !== 0);
@@ -699,6 +692,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             style={{ padding: '4px 10px', fontSize: 12, color: 'var(--mh-accent-soft)', flexShrink: 0 }}
             onClick={(e) => {
               e.stopPropagation();
+              if (!presetMenuOpen) setPresetMenuTab(visual.stageArchitecture === 'layered_mix' ? 'layered' : 'preset');
               setPresetMenuOpen((v) => !v);
               setImportMenuOpen(false);
               setToolsMenuOpen(false);
@@ -879,12 +873,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
       )}
 
       {/* Portal-rendered Stage Mode Picker & Custom Background Menus (NEVER clipped by mobile overflow-x: auto toolbar!) */}
-      {presetMenuOpen &&
+      {presetMenu.shouldRender &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             data-stage-ui="true"
-            className="mh-stage-picker-overlay"
+            className={`mh-stage-picker-overlay mh-presence-scrim${presetMenu.isExiting ? ' is-exiting' : ''}`}
             style={{
               position: 'fixed',
               inset: 0,
@@ -899,11 +893,11 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           >
             <div
               data-testid="stage-preset-popover"
-              className="mh-liquid-popover mh-stage-picker-card"
+              className={`mh-liquid-popover mh-stage-picker-card mh-presence-popover${presetMenu.isExiting ? ' is-exiting' : ''}`}
               onClick={(e) => e.stopPropagation()}
               style={{
-                width: 'min(448px, calc(100vw - 24px))',
-                maxHeight: 'min(62vh, calc(100dvh - 180px))',
+                width: 'min(640px, calc(100vw - 24px))',
+                maxHeight: 'min(66vh, calc(100dvh - 180px))',
                 overflow: 'hidden',
                 padding: 12,
                 borderRadius: 20,
@@ -958,173 +952,35 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
                   paddingRight: 2,
                 }}
               >
-              {presetMenuTab === 'layered' ? (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    <button
-                      type="button"
-                      className={`mh-btn mh-btn-ghost ${layeredCatFilter === 'all' ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10.5, padding: '3px 8px' }}
-                      onClick={() => setLayeredCatFilter('all')}
-                    >
-                      全部 ({BUILTIN_LYRIC_LAYERS.length})
-                    </button>
-                    {LYRIC_LAYER_CATEGORIES.map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        className={`mh-btn mh-btn-ghost ${layeredCatFilter === cat.id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 10.5, padding: '3px 8px' }}
-                        onClick={() => setLayeredCatFilter(cat.id)}
-                        title={cat.description}
-                      >
-                        {cat.shortLabel}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="mh-stage-picker-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                    {getLyricLayersByCategory(layeredCatFilter).map((layer) => {
-                      const active =
-                        visual.stageArchitecture === 'layered_mix' && visual.lyricLayerId === layer.id;
-                      return (
-                        <button
-                          key={layer.id}
-                          type="button"
-                          data-testid={`stage-layered-lyric-${layer.id}`}
-                          className={`mh-btn ${active ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                          style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '7px 9px', gap: 2, textAlign: 'left' }}
-                          onClick={() => {
-                            void updateVisualSettings({
-                              stageArchitecture: 'layered_mix',
-                              lyricLayerId: layer.id,
-                              backgroundLayerId: layer.recommendedBgId,
-                              stageChromeStyle: 'cinema_dock',
-                            });
-                            setPresetMenuOpen(false);
-                          }}
-                        >
-                          <span style={{ fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                            {layer.shortName}
-                          </span>
-                          <span style={{ fontSize: 10, color: 'var(--mh-mist)', lineHeight: 1.3 }}>{layer.sub}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div style={{ borderTop: '1px solid rgba(255,255,255,0.1)', paddingTop: 6 }}>
-                    <div style={{ fontSize: 11, color: 'var(--mh-accent-soft)', marginBottom: 5, fontWeight: 600 }}>
-                      正交背景材质（{BUILTIN_BACKGROUND_LAYERS.length} 套热切 · 替代纯黑底）
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <SceneLibrary
+                    kind={presetMenuTab === 'layered' ? 'lyric' : 'mode'}
+                    testIdPrefix={presetMenuTab === 'layered' ? 'stage-layered-lyric-' : 'stage-preset-'}
+                    categoryTestIdPrefix="stage-preset-cat-"
+                    extraPatch={(entry) => (entry.kind === 'lyric' ? { stageChromeStyle: 'cinema_dock' } : undefined)}
+                    onPicked={() => setPresetMenuOpen(false)}
+                  />
+                  {presetMenuTab === 'layered' && (
+                    <div>
+                      <div style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', marginBottom: 7, fontWeight: 600 }}>
+                        背景材质
+                      </div>
+                      <BackgroundPicker testIdPrefix="stage-layered-bg-" tileMin={118} />
                     </div>
-                    <div className="mh-stage-picker-bg-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
-                      {BUILTIN_BACKGROUND_LAYERS.map((bg) => (
-                        <button
-                          key={bg.id}
-                          type="button"
-                          className={`mh-btn ${visual.stageArchitecture === 'layered_mix' && visual.backgroundLayerId === bg.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                          style={{ fontSize: 10.5, padding: '5px 4px', justifyContent: 'center' }}
-                          onClick={() => {
-                            void updateVisualSettings({
-                              stageArchitecture: 'layered_mix',
-                              backgroundLayerId: bg.id,
-                            });
-                          }}
-                          title={`${bg.name} · ${bg.sub}`}
-                        >
-                          {bg.shortName}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                  )}
                 </div>
-              ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  <button
-                    type="button"
-                    data-testid="stage-preset-cat-all"
-                    className={`mh-btn mh-btn-ghost ${presetCatFilter === 'all' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 10.5, padding: '3px 8px' }}
-                    onClick={() => setPresetCatFilter('all')}
-                  >
-                    全部 ({STAGE_MODE_MANIFEST.length})
-                  </button>
-                  {STAGE_MODE_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      data-testid={`stage-preset-cat-${cat.id}`}
-                      className={`mh-btn mh-btn-ghost ${presetCatFilter === cat.id ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10.5, padding: '3px 8px' }}
-                      onClick={() => setPresetCatFilter(cat.id)}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="mh-stage-picker-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                  {STAGE_MODE_MANIFEST.filter((p) => presetCatFilter === 'all' || p.category === presetCatFilter).map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      data-testid={`stage-preset-${p.id}`}
-                      className={`mh-btn ${visual.stageArchitecture !== 'layered_mix' && visual.startidePreset === p.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                      style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '8px 10px', gap: 2, textAlign: 'left' }}
-                      onClick={() => {
-                        void updateVisualSettings({ stageArchitecture: 'preset', startidePreset: p.id, particlesEnabled: true });
-                        setPresetMenuOpen(false);
-                      }}
-                    >
-                      <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                        {p.name}
-                        {(p.isNewInV29 || p.isNewInV28 || p.isNewInV27 || p.isNewInV26 || p.isNewInV15) && (
-                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>
-                            {p.isNewInV29 ? 'V2.9' : p.isNewInV28 ? 'V2.8' : p.isNewInV27 ? 'V2.7' : p.isNewInV26 ? 'V2.6' : 'V1.5'}
-                          </span>
-                        )}
-                      </span>
-                      <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{p.sub}</span>
-                    </button>
-                  ))}
-                  {listRegisteredStageModes()
-                    .filter((entry) => entry.isDynamic && (presetCatFilter === 'all' || entry.meta.category === presetCatFilter))
-                    .map((entry) => (
-                      <button
-                        key={`${entry.meta.id}-${meloMods.length}`}
-                        type="button"
-                        data-testid={`stage-preset-${entry.meta.id}`}
-                        className={`mh-btn ${visual.stageArchitecture !== 'layered_mix' && visual.startidePreset === entry.meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ flexDirection: 'column', alignItems: 'flex-start', padding: '8px 10px', gap: 2, textAlign: 'left' }}
-                        onClick={() => {
-                          void updateVisualSettings({
-                            stageArchitecture: 'preset',
-                            startidePreset: entry.meta.id,
-                            particlesEnabled: true,
-                          });
-                          setPresetMenuOpen(false);
-                        }}
-                      >
-                        <span style={{ fontSize: 12.5, fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                          {entry.meta.name}
-                          <span style={{ fontSize: 9, color: '#8ef0b8', fontWeight: 700 }}>MOD</span>
-                        </span>
-                        <span style={{ fontSize: 10.5, color: 'var(--mh-mist)' }}>{entry.meta.sub}</span>
-                      </button>
-                    ))}
-                </div>
-              </div>
-              )}
               </div>
             </div>
           </div>,
           document.body
         )}
 
-      {importMenuOpen &&
+      {importMenu.shouldRender &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             data-stage-ui="true"
-            className="mh-stage-picker-overlay"
+            className={`mh-stage-picker-overlay mh-presence-scrim${importMenu.isExiting ? ' is-exiting' : ''}`}
             style={{
               position: 'fixed',
               inset: 0,
@@ -1138,7 +994,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
             onClick={() => setImportMenuOpen(false)}
           >
             <div
-              className="mh-liquid-popover mh-stage-picker-card"
+              className={`mh-liquid-popover mh-stage-picker-card mh-presence-popover${importMenu.isExiting ? ' is-exiting' : ''}`}
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(260px, calc(100vw - 24px))',
@@ -1204,12 +1060,12 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           document.body
         )}
 
-      {toolsMenuOpen &&
+      {toolsMenu.shouldRender &&
         typeof document !== 'undefined' &&
         createPortal(
           <div
             data-stage-ui="true"
-            className="mh-stage-picker-overlay"
+            className={`mh-stage-picker-overlay mh-presence-scrim${toolsMenu.isExiting ? ' is-exiting' : ''}`}
             style={{
               position: 'fixed',
               inset: 0,
@@ -1224,7 +1080,7 @@ export const LyricStage: React.FC<{ chromeVisible: boolean }> = ({ chromeVisible
           >
             <div
               data-testid="stage-tools-popover"
-              className="mh-liquid-popover mh-stage-picker-card"
+              className={`mh-liquid-popover mh-stage-picker-card mh-presence-popover${toolsMenu.isExiting ? ' is-exiting' : ''}`}
               onClick={(e) => e.stopPropagation()}
               style={{
                 width: 'min(296px, calc(100vw - 24px))',

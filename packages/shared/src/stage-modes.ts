@@ -47,12 +47,10 @@ export const NEW_V27_STAGE_MODE_IDS = [
   'frost_aurora_pane',
   'vinyl_chronicle',
   'cinema_film_strip',
-  'neon_synth_horizon',
   'cathedral_stained_glass',
   'cyber_terminal_matrix',
   'ukiyoe_gold_screen',
   'origami_prism_theatre',
-  'oscilloscope_bloom_lab',
 ] as const;
 
 export const NEW_V28_STAGE_MODE_IDS = [
@@ -77,8 +75,44 @@ export const NEW_V29_STAGE_MODE_IDS = [
   'split_shutter_cinema',
   'vortex_wall_whippan',
   'hyper_brush_poster',
-  'origami_kinetic_monolith',
-  'kaleidoscope_prism_pv',
+] as const;
+
+/** 「字形幻变 · Glyph Metamorphosis」: per-glyph kinetic stages on one shared runtime */
+export const METAMORPH_STAGE_MODE_IDS = [
+  'glyph_jumpcut_poster',
+  'elastic_fullbleed_type',
+  'sdf_isoline_morph',
+  'inflated_pearl_glyph',
+  'needle_field_glyph',
+  'ridge_line_glyph',
+  'glyph_mosaic_swarm',
+  'cross_stitch_glyph',
+] as const;
+
+/** 「字景相生 · Living Scenes」: stages in which every syllable moves the picture behind it */
+export const LIVING_STAGE_MODE_IDS = [
+  'blossom_branch',
+  'watercolor_reserve',
+  'metro_route',
+  'pool_ripple',
+] as const;
+
+/** 「巨字行镜 · Kinetic Type」: big words are the set of the stage */
+export const KINETIC_TYPE_STAGE_MODE_IDS = [
+  'tape_rush',
+  'depth_walk',
+] as const;
+
+/** 「百变活字 · Movable Type」: whole words, set differently in every sentence, each arriving in its own way */
+export const MOVABLE_TYPE_STAGE_MODE_IDS = [
+  'sticker_pop',
+  'coaster_type',
+  'block_tower',
+  'bokeh_focus',
+  'retro_trails',
+  'slice_type',
+  'comic_panels',
+  'slow_journal',
 ] as const;
 
 export const BUILTIN_STAGE_MODE_IDS = [
@@ -88,6 +122,10 @@ export const BUILTIN_STAGE_MODE_IDS = [
   ...NEW_V27_STAGE_MODE_IDS,
   ...NEW_V28_STAGE_MODE_IDS,
   ...NEW_V29_STAGE_MODE_IDS,
+  ...METAMORPH_STAGE_MODE_IDS,
+  ...LIVING_STAGE_MODE_IDS,
+  ...KINETIC_TYPE_STAGE_MODE_IDS,
+  ...MOVABLE_TYPE_STAGE_MODE_IDS,
 ] as const;
 
 export type BuiltinStageModeId = (typeof BUILTIN_STAGE_MODE_IDS)[number];
@@ -151,6 +189,13 @@ export interface StageModeMeta {
   isNewInV27?: boolean;
   isNewInV28?: boolean;
   isNewInV29?: boolean;
+  /** Member of the「字形幻变」series, badged as new in the stage pickers */
+  isMetamorph?: boolean;
+  /** Member of the「字景相生」series, badged as new in the stage pickers */
+  isLivingScene?: boolean;
+  /** Member of the「巨字行镜」series, badged as new in the stage pickers */
+  isKineticType?: boolean;
+  isMovableType?: boolean;
   defaultTuning: StageModeTuning;
 }
 
@@ -159,7 +204,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'nebula_vortex',
     name: '星云漩涡',
-    sub: '三臂鎏金星海',
+    sub: '紫红星云缓缓旋开 · 唱到的字点亮旋臂',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -170,7 +215,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'blackhole_accretion',
     name: '黑洞吸积盘',
-    sub: '视界光环与引力透镜',
+    sub: '视界光环与暗橙余烬 · 歌声搅动吸积盘',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -181,7 +226,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'cover_particles',
     name: '封面浮雕',
-    sub: '专辑封面 3D 微粒声浪',
+    sub: '专辑封面微粒浮雕 · 帘幕柔光随字移动',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -192,7 +237,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'star_waterfall',
     name: '三体三日',
-    sub: '三日凌空引力环绕',
+    sub: '三日凌空照沙丘 · 字声点亮地平线',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -203,7 +248,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'lyric_dissolve',
     name: '词粒消散',
-    sub: '纯歌词 3D 微粒聚合消散',
+    sub: '薄雾里的纯歌词微粒 · 聚成字又轻轻散开',
     category: 'typography_pv',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -214,7 +259,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'astrolabe_clock',
     name: '星枢刻盘',
-    sub: '精密星盘封面 · 指针歌词',
+    sub: '青铜星盘封面 · 刻度随指针歌词亮起',
     category: 'typography_pv',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -225,7 +270,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'kinetic_editorial',
     name: '浮光辞境',
-    sub: '文字 PV 艺术排版 · 声律巨幕',
+    sub: '绛红色带排版 · 大字随歌声换行',
     category: 'typography_pv',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -236,7 +281,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'quantum_sphere',
     name: '量子球体',
-    sub: '谐振球壳与能级环',
+    sub: '深蓝水波与谐振球壳 · 一字一圈能级',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -247,7 +292,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'dna_helix',
     name: '双螺旋星链',
-    sub: '3D 量子生命螺旋',
+    sub: '深海光柱里的双螺旋 · 微粒随字起伏',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -258,7 +303,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'aurora_ribbon',
     name: '极光丝带',
-    sub: '流动光幕丝绸',
+    sub: '雪岭上的极光 · 唱到哪里亮到哪里',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -269,7 +314,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'cyber_cube',
     name: '超立方矩阵',
-    sub: '四维嵌套晶格与光核',
+    sub: '霓虹网格长廊 · 方格随字点亮',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -280,7 +325,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'tidal_ring',
     name: '星环轨道',
-    sub: '土星核与三层尘环',
+    sub: '月下潮面 · 每个字落下一道波光',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -291,7 +336,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'sound_contour',
     name: '声波地形',
-    sub: 'FFT 3D 发光波浪海',
+    sub: '等高线地形 · 唱到的字隆起一圈圈山形',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -304,7 +349,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'rain_pane',
     name: '雨窗手笺',
-    sub: '雨滴折射玻璃 · 海港散景笔触',
+    sub: '雨滴折射玻璃 · 唱到的字把雾气晕暖擦亮',
     category: 'atmospheric',
     engine: 'webgl_shader',
     supportsLyrics: true,
@@ -316,7 +361,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'tide_editorial',
     name: '潮汐诗稿',
-    sub: '出版级网格 · 镂空巨字翻页',
+    sub: '出版级网格 · 淡墨镂空巨字翻页',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -352,7 +397,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'orbit_ring',
     name: '星轨环词',
-    sub: '3D 透明星环 · 纵深环绕推进',
+    sub: '紫色行星与透明星环 · 歌词沿环推进',
     category: 'spatial_3d',
     engine: 'three_spatial',
     supportsLyrics: true,
@@ -378,12 +423,13 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'sonnet_blueprint',
     name: '测绘诗图',
-    sub: '暗金流光 · 横竖互锁巨字 · 局部RGB色散与制图HUD',
+    sub: '制图纸与暗金线 · 圆规为每个字画一道圆',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
     supportsChorus: true,
     supportsWeather: true,
+    lightSurface: true,
     isNewInV26: true,
     defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, fontScale: 1.08, glow: 1.15 },
   },
@@ -403,7 +449,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'tyndall_carving',
     name: '光刻诗痕',
-    sub: '七套剧场体积光束 · 暗刻字充能 · 星轨光丝飞散重组',
+    sub: '晨雾森林 · 每个字唤醒几点萤火',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -415,7 +461,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'hanabi_pop_pv',
     name: '夜空烟岚',
-    sub: '六套动态波普PV · 分形闪电 · 物理垂柳烟花与斜镜甩切',
+    sub: '夏夜河岸 · 一字一束烟花升起',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -427,7 +473,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'kowloon_diorama',
     name: '维港夜影',
-    sub: '香港维多利亚港夜景 · 幻彩楼群倒影 · 天星小轮与海港霓虹巨幕',
+    sub: '香港维多利亚港夜景 · 楼窗与倒影随字亮起',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -439,7 +485,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'mist_window_ink',
     name: '霜窗笔迹',
-    sub: '夜城散景起雾车窗 · 逐笔擦雾折射 · 弯月水痕与涂鸦',
+    sub: '雨落在窗外，字写在窗内的雾气上 · 街灯、列车、海港、黄昏、清晨、游乐园，窗外风景随歌更换',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -451,7 +497,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'risograph_zine',
     name: '木刻诗版',
-    sub: '亚麻半调融球透封面 · 10fps沸腾线 · 物理手稿反色硬切',
+    sub: '亚麻纸与融墨圆 · 每个字滴下几点油墨',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -464,7 +510,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'liquid_silk_wave',
     name: '流光缎影',
-    sub: '伪3D液态丝绸高光脊线 · S形波浪曲字 · 弹性萌发溶退',
+    sub: '层叠绸缎 · 唱到的字把褶皱轻轻托起',
     category: 'minimal',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -476,7 +522,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'poster_atlas_wall',
     name: '巨幕诗墙',
-    sub: '全曲非时序海报拼贴画布 · 飞镜巡航 · 柔光方块游标',
+    sub: '夜色砖墙上的海报 · 一束聚光跟着歌词走',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -488,7 +534,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'poetic_oblique_duet',
     name: '素影诗笺',
-    sub: '纯享液态光影 · 正斜体高低错落双行 · 羽化波浪渐显',
+    sub: '雨后黄昏 · 正斜双行 · 一字一片花瓣',
     category: 'minimal',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -500,7 +546,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'oblique_ring_scanner',
     name: '斜轴光环',
-    sub: '-45°真3D圆柱词环 · 激光读针穿刺放大 · 背面镜像残影',
+    sub: '天球仪与斜置词环 · 每个字唤醒一颗行星',
     category: 'spatial_3d',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -525,7 +571,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'ink_lotus_pond',
     name: '雨漪墨池',
-    sub: '黑曜石水波涟漪 · 双尾锦鲤游影 · 行草落墨与朱砂小印',
+    sub: '墨池锦鲤 · 一字一圈涟漪 · 行草落墨',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -537,7 +583,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'frost_aurora_pane',
     name: '极光冰窗',
-    sub: '分形冰霜窗花 · 人声热流融霜透极光 · 冰晶钻石星芒',
+    sub: '窗缘冰花 · 极光在唱到的字上方亮起',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -571,21 +617,9 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
     defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, glow: 0.9, fontScale: 1.05 },
   },
   {
-    id: 'neon_synth_horizon',
-    name: '落日公路',
-    sub: '80s 蒸汽波 3D 透视网格 · 条纹落日与声浪山脉 · 液态镀铬词',
-    category: 'spatial_3d',
-    engine: 'canvas2d',
-    supportsLyrics: true,
-    supportsChorus: true,
-    supportsWeather: false,
-    isNewInV27: true,
-    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.15, glow: 1.25 },
-  },
-  {
     id: 'cathedral_stained_glass',
     name: '彩窗圣殿',
-    sub: '哥特旋转玫瑰花窗 · 丁达尔彩光束 · 古典雕刻鎏金词',
+    sub: '哥特彩窗 · 唱到的字点亮身旁的玻璃',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -609,7 +643,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'ukiyoe_gold_screen',
     name: '浮世金屏',
-    sub: '六扇古金箔折屏 · 浮世浪花祥云 · 右起竖排书法与篆书闲章',
+    sub: '六扇金箔折屏 · 浪花随字扬起 · 右起竖排书法',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -622,7 +656,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'origami_prism_theatre',
     name: '折纸剧场',
-    sub: '莫兰迪撞色折纸幕墙 · 解析折痕投影 · 180° 翻折版画墨词',
+    sub: '莫兰迪折纸幕墙 · 折面随字转向光 · 版画墨词',
     category: 'minimal',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -632,23 +666,11 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
     isNewInV27: true,
     defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, speed: 0.9, glow: 0.85 },
   },
-  {
-    id: 'oscilloscope_bloom_lab',
-    name: '声纹实验室',
-    sub: '模拟 CRT 10×8 栅格 · 实时 XY 利萨茹织锦 · 电子束扫描词',
-    category: 'spatial_3d',
-    engine: 'canvas2d',
-    supportsLyrics: true,
-    supportsChorus: true,
-    supportsWeather: false,
-    isNewInV27: true,
-    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.1, glow: 1.25 },
-  },
   // ---- New v2.8「单字极效 · Glyph-FX 十绝」10 Pure Single-Glyph Spectacle Modes ----
   {
     id: 'stroke_trace_ignition',
     name: '笔锋流火',
-    sub: '真逐笔骨架流火书写 · 笔尖反切线弧形火星 · 横竖交替与跨句飞弧',
+    sub: '夜色拱廊 · 逐笔书写 · 一字点亮一盏龛灯',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -660,7 +682,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'katana_slice_glyph',
     name: '居合斩字',
-    sub: '单字 8 片斜切错位 · 260px 新月刀芒斩合淬白 · 通天斜斩劈飞旧句',
+    sub: '月下竹林 · 一刀轻错再合拢 · 竹竿让开飘下几片叶',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -672,7 +694,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'arc_lightning_glyph',
     name: '雷弧跃字',
-    sub: '10 段分形高压闪电字间击穿 · 青紫过载色散 · 笔画边缘爬行细电弧',
+    sub: '云海之上 · 歌声在云层里点亮柔光',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -684,7 +706,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'crystal_shard_morph',
     name: '碎晶聚字',
-    sub: '14 块无裂缝真实笔画晶碎 · 拖尾螺旋磁吸合璧爆钻 · 跨句晶碎重组',
+    sub: '冰洞深处 · 碎晶缓缓合成字 · 冰面随字映光',
     category: 'spatial_3d',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -696,19 +718,20 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'molten_stroke_burn',
     name: '炽焰燃字',
-    sub: '笔画正内部熔岩流金烧透 · 16 颗 S 形螺旋火星 · 35° 热风焚诗化烬',
+    sub: '黑岩间的熔岩河 · 笔画由内烧亮 · 熔流随字涌起',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
     supportsChorus: true,
     supportsWeather: false,
+    lightSurface: true,
     isNewInV28: true,
     defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.12, glow: 1.24, density: 1.1 },
   },
   {
     id: 'mirror_echo_cascade',
     name: '千镜叠字',
-    sub: '7 重 Z 轴透视镜廊 · 45ms/层深渊级联光浪 · 换句 3.6x 穿字飞行',
+    sub: '蓝调时刻的湖面 · 字的光一层层落进水里',
     category: 'spatial_3d',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -720,7 +743,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'phantom_trail_kinetic',
     name: '幻影疾字',
-    sub: '2.2x 主角大字分级 · 果冻弹跳 6 层彩色残影 · 反色斜切大印章甩镜',
+    sub: '长曝光车灯 · 光迹随歌声一段段亮起',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -732,7 +755,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'laser_scanline_weave',
     name: '光栅织字',
-    sub: '14 条水平光栅 ±160px 拉链交错 · 激光自顶向下逐条咬合锁相爆白',
+    sub: '织机经线 · 光线自上而下织出字 · 经线为它让开',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -744,7 +767,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'stardust_forge_glyph',
     name: '星尘铸字',
-    sub: '120 点真实笔画轮廓星尘坍缩铸字 · 72px 冲击波 · 千星 4 轨跨句飞渡',
+    sub: '银河之下 · 星尘聚成字 · 一句连成一座星座',
     category: 'spatial_3d',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -756,7 +779,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'ink_splash_calligraphy',
     name: '狂草炸墨',
-    sub: '银金三次贝塞尔飞白游丝连笔 · 1.46x 豪迈砸墨金箔飞溅 · 朱砂小印',
+    sub: '青瓷笔洗 · 一字一滴墨在水中化开',
     category: 'atmospheric',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -769,7 +792,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'monolith_atlas_overdrive',
     name: '巨构狂想',
-    sub: '90° 横竖建筑迷宫大回旋甩镜 · 1:4 互锁巨字砸落 · ±20px RGB 撕裂测绘 HUD',
+    sub: '斜光里的混凝土石阵 · 唱到的字推起身后的石板',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -781,7 +804,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'zine_smash_collage',
     name: '流金潮壁',
-    sub: '无限斜贴潮流海报墙俯冲运镜 · 1.48x 弹性狂蹦 · 烫金撕边反色贴纸与残影',
+    sub: '撕纸拼贴 · 色纸随字从画板上掀起',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -793,7 +816,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'orbital_cartography_pv',
     name: '星图测绘',
-    sub: '双环量角器星盘 5 套极坐标排版 · 全屏十字激光 95ms 锁字 · 实时遥测坐标',
+    sub: '夜航海图 · 每个字下浮出一座岛与等深线',
     category: 'spatial_3d',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -805,7 +828,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'kinetic_billboard_rush',
     name: '暴走巨屏',
-    sub: '3 层正反向 3.8x 巨屏霓虹幕带疾驰 · 6 套涩谷快剪 · 柔光灯箱果冻弹跳',
+    sub: '雨夜路口的虚焦灯火 · 歌词走过便亮一盏',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -817,7 +840,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'gravity_drop_typography',
     name: '重锤诗塔',
-    sub: '2D 真重力天降巨字砸落 5 种斜坡基线 · 二次物理弹跳震歪邻字 · 尘光碎星震屏',
+    sub: '赤色岩层 · 字缓缓落下 · 地层轻陷又回弹',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -829,19 +852,20 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'split_shutter_cinema',
     name: '裂幕分镜',
-    sub: '6 套高反差倾斜刀线分镜 · 单字跨格实时劈成炽白/极黑反色 · 机械快门切幕',
+    sub: '黑白两幕分镜 · 字跨过刀线便反色',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
     supportsChorus: true,
     supportsWeather: false,
+    lightSurface: true,
     isNewInV29: true,
     defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.14, glow: 1.16, blur: 1.08 },
   },
   {
     id: 'vortex_wall_whippan',
     name: '穹壁飞镜',
-    sub: '360° 环形圆柱巨幕诗壁 FPV 甩扫 · 单字挣脱弧壁沿 3D 法线猛冲镜头 1.48x',
+    sub: '星系旋臂与环形诗壁 · 旋臂经过字时亮起',
     category: 'spatial_3d',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -853,7 +877,7 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
   {
     id: 'hyper_brush_poster',
     name: '狂飙泼彩',
-    sub: '半屏多股干刷飞白凌空横扫 · 1:4.2 极端互锁 · 泼墨残影与手绘流光重点大圆圈',
+    sub: '未干的油彩 · 唱到哪里颜料就多淌一分',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
@@ -862,29 +886,287 @@ export const BUILTIN_STAGE_MODE_META: readonly StageModeMeta[] = [
     isNewInV29: true,
     defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.16, glow: 1.18 },
   },
+  // ---- 「字形幻变 · Glyph Metamorphosis」per-glyph kinetic stages ----
   {
-    id: 'origami_kinetic_monolith',
-    name: '暗金翻碑',
-    sub: '黑金 3D 倒角金属翻板矩阵 · 单字 X/Y/斜轴 180° 弹性过冲甩翻 · 45° 镜面扫光',
-    category: 'spatial_3d',
-    engine: 'canvas2d',
-    supportsLyrics: true,
-    supportsChorus: true,
-    supportsWeather: false,
-    isNewInV29: true,
-    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.12, glow: 1.16 },
-  },
-  {
-    id: 'kaleidoscope_prism_pv',
-    name: '星芒万花幕',
-    sub: '以当前唱响字为动态圆心绽放 48 道丝绒流光羽翼射线 · 16 瓣星辉花冠与三色彗尾',
+    id: 'glyph_jumpcut_poster',
+    name: '一字一镜',
+    sub: '一句一张海报 · 6 种极简构图 4 套配色 · 词组轻缓更替',
     category: 'typography_pv',
     engine: 'canvas2d',
     supportsLyrics: true,
     supportsChorus: true,
     supportsWeather: false,
-    isNewInV29: true,
-    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.14, glow: 1.22, density: 1.05 },
+    lightSurface: true,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.1 },
+  },
+  {
+    id: 'elastic_fullbleed_type',
+    name: '弹性满版',
+    sub: '整句铺满画面 · 唱到的词组缓缓展开成色块 · 邻字让位',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.1 },
+  },
+  {
+    id: 'sdf_isoline_morph',
+    name: '字场相变',
+    sub: '上一个词融化成下一个词 · 几圈等高线缓缓外扩',
+    category: 'atmospheric',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, glow: 1.1 },
+  },
+  {
+    id: 'inflated_pearl_glyph',
+    name: '鼓胀珠光',
+    sub: '锡箔字被唱到时慢慢充气 · 逐像素光照珠光气球 · 一句一色',
+    category: 'spatial_3d',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, intensity: 1.05 },
+  },
+  {
+    id: 'needle_field_glyph',
+    name: '万针指字',
+    sub: '疏朗磁针缓缓漂移 · 唱到的字把针归成笔画 · 每个词组荡开一圈',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, glow: 1.1 },
+  },
+  {
+    id: 'ridge_line_glyph',
+    name: '百变活字',
+    sub: '每句换一种排版 · 每个词换一种入场 · 唱到时放大发亮',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'glyph_mosaic_swarm',
+    name: '万字成字',
+    sub: '细密小字织成大字 · 换词时字群轻缓漂移重组',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, density: 1.05 },
+  },
+  {
+    id: 'cross_stitch_glyph',
+    name: '千针绣字',
+    sub: '唱多久就绣多久 · 针线一趟绣过每个字 · 一行花边记录进度',
+    category: 'atmospheric',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    isMetamorph: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING, glow: 1.05 },
+  },
+  // ---- 「字景相生 · Living Scenes」stages ----
+  {
+    id: 'blossom_branch',
+    name: '枝头生字',
+    sub: '花枝随歌声生长 · 一字一朵 压得枝条轻颤',
+    category: 'atmospheric',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: false,
+    supportsWeather: false,
+    lightSurface: true,
+    isLivingScene: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'watercolor_reserve',
+    name: '水彩留白',
+    sub: '颜色绕着每个字晕开 · 唱完一句染成一幅画',
+    category: 'atmospheric',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: false,
+    supportsWeather: false,
+    lightSurface: true,
+    isLivingScene: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'metro_route',
+    name: '一字一站',
+    sub: '歌词是一条城市线路 · 小列车逐字到站',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: false,
+    supportsWeather: false,
+    lightSurface: true,
+    isLivingScene: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'pool_ripple',
+    name: '池影漾字',
+    sub: '字写在泳池底 · 每唱一字荡开一圈水纹',
+    category: 'atmospheric',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: false,
+    supportsWeather: false,
+    lightSurface: true,
+    isLivingScene: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  // ---- 「巨字行镜 · Kinetic Type」 ----
+  {
+    id: 'tape_rush',
+    name: '斜带飞字',
+    sub: '色带带着词从两侧斜抽进来 · 换句时一条条抽走',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: false,
+    supportsWeather: false,
+    lightSurface: true,
+    isKineticType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'depth_walk',
+    name: '字阵穿行',
+    sub: '在巨字之间一路往前走 · 镜头左右甩向唱到的词',
+    category: 'spatial_3d',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: false,
+    supportsWeather: false,
+    isKineticType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'sticker_pop',
+    name: '贴纸乐园',
+    sub: '歌词做成一张张贴纸 · 唱到就啪地贴上画面 · 糖果色圆点起伏',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'coaster_type',
+    name: '过山飞字',
+    sub: '字坐着过山车冲进来 · 翻过圆环在原位刹住 · 黄昏群山掠过',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'block_tower',
+    name: '积木顶字',
+    sub: '每个字一块积木 · 新的一排把整座塔往上顶 · 换句时轰然倒下',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'bokeh_focus',
+    name: '焦外夜语',
+    sub: '字悬在夜色的远近之间 · 对焦跟着歌声走 · 灯火化成光斑',
+    category: 'atmospheric',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'retro_trails',
+    name: '复古彩轨',
+    sub: '字拖着五色彩轨划弧而来 · 弧形排版 · 七十年代配色',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'slice_type',
+    name: '切片合字',
+    sub: '巨字被切成几段 · 从两侧滑来对齐 · 双色撞色海报',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'comic_panels',
+    name: '热血漫格',
+    sub: '歌词冲进漫画分格 · 速度线与网点 · 每句换一种分镜',
+    category: 'typography_pv',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
+  },
+  {
+    id: 'slow_journal',
+    name: '慢页诗刊',
+    sub: '杂志内页般的留白排版 · 字从细线后缓缓升起 · 适合慢歌',
+    category: 'minimal',
+    engine: 'canvas2d',
+    supportsLyrics: true,
+    supportsChorus: true,
+    supportsWeather: false,
+    lightSurface: true,
+    isMovableType: true,
+    defaultTuning: { ...DEFAULT_STAGE_MODE_TUNING },
   },
 ] as const;
 
@@ -894,6 +1176,27 @@ const BUILTIN_SET = new Set<string>(BUILTIN_STAGE_MODE_IDS);
 
 export function isBuiltinStageModeId(value: unknown): value is BuiltinStageModeId {
   return typeof value === 'string' && BUILTIN_SET.has(value);
+}
+
+/** Scenes that were taken out, and the one that comes closest for people who had them on. */
+const RETIRED_STAGE_MODES: Readonly<Record<string, BuiltinStageModeId>> = {
+  river_lantern: 'pool_ripple',
+  harp_strings: 'slow_journal',
+  ink_moon: 'ink_lotus_pond',
+  wheat_whisper: 'watercolor_reserve',
+  hill_chorus: 'watercolor_reserve',
+  pixel_sort_cascade: 'phantom_trail_kinetic',
+  isometric_type_city: 'block_tower',
+  kaleidoscope_prism_pv: 'hanabi_pop_pv',
+  origami_kinetic_monolith: 'monolith_atlas_overdrive',
+  oscilloscope_bloom_lab: 'sound_contour',
+  neon_synth_horizon: 'retro_trails',
+};
+
+/** The scene to show for a stored id: itself, its stand-in if it was taken out, or null if it was never one. */
+export function currentStageModeId(id: unknown): BuiltinStageModeId | null {
+  if (isBuiltinStageModeId(id)) return id;
+  return typeof id === 'string' && Object.hasOwn(RETIRED_STAGE_MODES, id) ? RETIRED_STAGE_MODES[id] : null;
 }
 
 export function resolveStageModeMeta(id: string): StageModeMeta {

@@ -18,7 +18,6 @@ import {
   evalCharIgniteAgeSec,
   evalGlyphEntryEase,
   evalThreeBeatBurst,
-  hashSigned,
   hashUnit,
   resolveGlyphLineAgeSec,
 } from './glyphFxKernels';
@@ -26,6 +25,7 @@ import {
   CrossLineGlyphMorpher,
   drawHdrGlyphImage,
   drawShockwaveRing,
+  drawOutgoingLine,
   drawTheaterStageL0L1L2,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
@@ -33,6 +33,7 @@ import {
   qualityDensityFactor,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 05 · 炽焰燃字 (`molten_stroke_burn`)
@@ -53,6 +54,7 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('lavaRiver');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const morpher = new CrossLineGlyphMorpher();
@@ -157,71 +159,24 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: chorusBoost > 0.25 ? '#9ce0ff' : '#ff6824',
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
-      // Subtle restrained molten ember horizon breath line at bottom of safe rect
-      if (!p.transparentBg) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const lineG = ctx.createLinearGradient(rect.left, 0, rect.right, 0);
-        lineG.addColorStop(0, 'rgba(255, 92, 30, 0)');
-        lineG.addColorStop(0.5, hexToRgba(chorusBoost > 0.25 ? '#98e2ff' : '#ff5e1e', (0.28 + audio.bass * 0.22) * p.tuning.glow));
-        lineG.addColorStop(1, 'rgba(255, 92, 30, 0)');
-        ctx.fillStyle = lineG;
-        ctx.fillRect(rect.left, rect.bottom + 8, rect.width, 1.5);
-        ctx.restore();
-      }
-
-      // L3: 35° Diagonal Hot Wind disintegrating outgoing line into soaring blazing embers!
       if (p.showLyrics) {
-        const out = morpher.getOutgoing();
-        const exitAge = timeSec >= out.exitStartSec ? timeSec - out.exitStartSec : -1;
-        if (out.poses.length > 0 && exitAge >= 0 && exitAge < 0.56) {
-          const u = clamp01(exitAge / 0.56);
-          const windAng = -35 * (Math.PI / 180);
-          const wx = Math.cos(windAng);
-          const wy = Math.sin(windAng);
-
-          ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          const embersPerChar = Math.max(6, Math.round(14 * dens));
-          for (let k = 0; k < out.poses.length; k++) {
-            const op = out.poses[k];
-            const charU = clamp01((u - k * 0.025) / 0.78);
-            if (charU <= 0) continue;
-            const oAsset = atlas.get(op.char, lyric.fontCss, bucket, '800');
-            if (charU < 0.35) {
-              drawHdrGlyphImage(ctx, oAsset, 'fill', op.x + wx * charU * 30, op.y + wy * charU * 30, op.fontPx, {
-                alpha: (1 - charU / 0.35) * 0.72,
-                tintHex: '#ff7e30',
-                scratch,
-              });
-            }
-            for (let e = 0; e < embersPerChar; e++) {
-              const eSeed = activeIdx * 61 + k * 23 + e * 7.1;
-              const spd = 160 + hashUnit(eSeed) * 260;
-              const spread = hashSigned(eSeed + 3.7) * 32;
-              const px = op.x + hashSigned(eSeed + 1.1) * op.fontPx * 0.4 + wx * spd * charU + spread * charU;
-              const py = op.y + hashSigned(eSeed + 2.3) * op.fontPx * 0.4 + wy * spd * charU;
-              const tail = 14 + hashUnit(eSeed + 5.3) * 18;
-              const ea = (1 - charU) * 0.92 * p.tuning.glow;
-              ctx.strokeStyle = e % 3 === 0 ? `rgba(255, 245, 200, ${ea.toFixed(3)})` : hexToRgba('#ff661c', ea);
-              ctx.lineWidth = 1.6;
-              ctx.beginPath();
-              ctx.moveTo(px, py);
-              ctx.lineTo(px - wx * tail, py - wy * tail);
-              ctx.stroke();
-            }
-          }
-          ctx.restore();
-        }
+        drawOutgoingLine(ctx, morpher, timeSec, (ch) => atlas.get(ch, lyric.fontCss, bucket, '800'), {
+          dx: 16,
+          dy: -22,
+          tintHex: '#ffb070',
+          scratch,
+        });
       }
 
       // L4 + L5: Active Line — True `source-atop` Interior Molten Lava Stroke Burn!
@@ -258,7 +213,7 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
           }
         }
 
-        const sparkCount = Math.max(8, Math.round((chorusBoost > 0.25 ? 28 : 16) * dens));
+        const sparkCount = Math.max(3, Math.round(5 * dens));
 
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -272,16 +227,16 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
           const burst = evalThreeBeatBurst(sinceIgnite, cs.onsetPulse01, 1.26, 7);
 
           // Meteor glide-in from upper-left on line enter
-          const enterShiftX = -48 * (1 - entry);
-          const enterShiftY = -56 * (1 - entry);
+          const enterShiftX = -12 * (1 - entry);
+          const enterShiftY = -14 * (1 - entry);
           const gx = box.x + enterShiftX;
           const gy = box.y + enterShiftY + burst.liftY;
 
           // Stage ② Unsung: Cold dark-iron crimson double-line engraving + subtle core ember breath
           if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
             drawHdrGlyphImage(ctx, asset, 'outline', gx, gy, box.fontPx, {
-              alpha: 0.34 * entry,
-              tintHex: '#9a7060',
+              alpha: 0.6 * entry,
+              tintHex: '#d09a80',
               scratch,
             });
             const emberBreath = (0.18 + 0.14 * Math.sin(timeSec * 2.4 + i)) * entry;
@@ -299,7 +254,7 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
           }
 
           // Stage ④ & ⑤: `GlyphInteriorMaskScratch` `source-atop` Interior Molten Burn!
-          const burnProg = cs.isSung && !cs.isActive ? 1.0 : clamp01(Math.max(sinceIgnite / 0.21, cs.progress01 * 1.15));
+          const burnProg = cs.isSung && !cs.isActive ? 1.0 : clamp01(Math.max(sinceIgnite / 0.6, cs.progress01 * 1.15));
           const drawSize = box.fontPx * 1.56 * burst.scale;
 
           const moltenCanvas = scratch.renderMasked(asset.fillCanvas, (sc, sz) => {
@@ -353,14 +308,14 @@ export const MoltenStrokeBurnMode: React.FC<StageModeRendererProps> = (props) =>
           }
 
           // Heat-wave 64px expansion ring on onset!
-          if (sinceIgnite >= 0 && sinceIgnite < 0.24) {
-            const ringU = sinceIgnite / 0.24;
+          if (sinceIgnite >= 0 && sinceIgnite < 0.7) {
+            const ringU = sinceIgnite / 0.7;
             drawShockwaveRing(
               ctx,
               gx,
               gy,
               14 + ringU * 64 * p.tuning.intensity,
-              (1 - ringU) * 0.78 * p.tuning.glow,
+              (1 - ringU) * 0.2 * p.tuning.glow,
               '#ff9632',
               1.8
             );

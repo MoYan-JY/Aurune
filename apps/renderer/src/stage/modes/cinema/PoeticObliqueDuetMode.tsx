@@ -8,7 +8,6 @@ import { clamp01, computePoeticBaselineJitters, smoothstep, splitClausePair } fr
 import {
   buildCinemaPalette,
   drawCinemaWhisperPreview,
-  drawLiquidSilkBackdrop,
   drawSoftLuminousText,
   findClauseCharOffset,
   resolveCinemaFrameTime,
@@ -18,6 +17,7 @@ import {
   splitGraphemes,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Cinema Stage Mode 10: `poetic_oblique_duet` (素影诗笺)
@@ -39,6 +39,7 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('duskWind');
     const lastNowRef = { current: 0 };
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
@@ -87,10 +88,18 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // 1. 100% Pure Liquid Silk Backdrop (zero HUD clutter)
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec * 0.72, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyricState.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity,
-        ridgeHighlight: 0.76,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       if (p.showLyrics) {
@@ -103,7 +112,8 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
           isObliqueStaggered: boolean,
           revealProgress: number,
           globalAlpha: number,
-          seed: number
+          seed: number,
+          firstCharIdx = -1
         ) => {
           if (!text || globalAlpha <= 0.01) return;
           const chars = splitGraphemes(text);
@@ -126,6 +136,7 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
 
             const cx = startX + i * step;
             const cy = y + jitters[i];
+            if (firstCharIdx >= 0) atmosphere.mark(ctx, firstCharIdx + i, cx, cy, fitFont);
             ctx.save();
             ctx.translate(cx, cy);
             if (isObliqueStaggered) {
@@ -177,9 +188,9 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
         const c1Reveal = charStates.length > 0 ? avgSliceProg(c1Start, c1Len) : clamp01(lyricState.activeCharFloat / c1Len);
         const c2Reveal = c2Len > 0 ? avgSliceProg(c2Start, c2Len) : 0;
 
-        drawClause(c1, c2 ? h * 0.5 - lineGap * 0.5 : h * 0.5, obliqueOnTop, c1Reveal, 1, seed);
+        drawClause(c1, c2 ? h * 0.5 - lineGap * 0.5 : h * 0.5, obliqueOnTop, c1Reveal, 1, seed, c1Start);
         if (c2) {
-          drawClause(c2, h * 0.5 + lineGap * 0.5, !obliqueOnTop, c2Reveal, 1, seed + 71);
+          drawClause(c2, h * 0.5 + lineGap * 0.5, !obliqueOnTop, c2Reveal, 1, seed + 71, c2Start);
         }
 
         drawCinemaWhisperPreview(ctx, w, h, lyricState.nextText, lyricState.fontCss, 0.22);
@@ -191,8 +202,13 @@ export const PoeticObliqueDuetMode: React.FC<StageModeRendererProps> = (props) =
       }
     };
 
+    const onExportFrame = () => render(0);
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
   }, [props.active, props.surface, props.clock]);
 
   return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;

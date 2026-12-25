@@ -369,7 +369,7 @@ export const RemoteControlApp: React.FC = () => {
               </div>
             </div>
 
-            {/* 19 Stage Modes */}
+            {/* Stage modes */}
             <div
               style={{
                 padding: 14,
@@ -379,7 +379,7 @@ export const RemoteControlApp: React.FC = () => {
               }}
             >
               <div style={{ fontSize: 12, color: 'rgba(240,234,224,0.68)', marginBottom: 8 }}>
-                19 套 3D / 词境舞台模式
+                {STAGE_MODE_MANIFEST.length} 套 3D / 词境舞台模式
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
                 {STAGE_MODE_MANIFEST.map((m) => (

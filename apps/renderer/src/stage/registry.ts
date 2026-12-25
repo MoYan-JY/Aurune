@@ -85,7 +85,7 @@ const DEDICATED_COMPONENTS: Partial<
   ...CINEMA_STAGE_MODE_COMPONENTS,
 };
 
-// Register all 61 built-in modes declaratively from the shared manifest
+// Register all built-in modes declaratively from the shared manifest
 for (const meta of STAGE_MODE_MANIFEST) {
   defineStageMode({
     meta,
@@ -125,7 +125,7 @@ export function getStageModeEntry(modeId: string): RegisteredStageMode {
 /**
  * Resolves the concrete synchronous React.FC for any stage mode (triggering lazy chunk load if needed).
  */
-export async function resolveStageModeComponent(
+async function loadStageModeComponent(
   modeId: string
 ): Promise<React.FC<StageModeRendererProps> | undefined> {
   const entry = getStageModeEntry(modeId);
@@ -135,6 +135,19 @@ export async function resolveStageModeComponent(
   return typeof entry.component === 'function'
     ? (entry.component as React.FC<StageModeRendererProps>)
     : undefined;
+}
+
+/** 已经取回来的舞台组件：直接渲染它就不会经过 React.lazy 的加载占位 */
+const loadedComponents = new Map<string, Awaited<ReturnType<typeof loadStageModeComponent>>>();
+
+export const resolveStageModeComponent: typeof loadStageModeComponent = async (id) => {
+  const component = await loadStageModeComponent(id);
+  loadedComponents.set(id, component);
+  return component;
+};
+
+export function getLoadedStageModeComponent(id: string): Awaited<ReturnType<typeof loadStageModeComponent>> | undefined {
+  return loadedComponents.get(id);
 }
 
 export function listRegisteredStageModes(): RegisteredStageMode[] {

@@ -196,6 +196,7 @@ export const MeCenterDrawer: React.FC = () => {
 
         {/* Body */}
         <div
+          className="mh-scroll-fade"
           style={{
             flex: 1,
             minHeight: 0,

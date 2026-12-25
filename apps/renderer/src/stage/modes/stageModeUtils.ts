@@ -256,6 +256,34 @@ export function wrapPoeticLines(
   return out;
 }
 
+const fittedSizes = new Map<string, number>();
+
+/**
+ * Largest size up to `fontSizePx` at which the verse really fits its rows. `wrapPoeticLines` lets the
+ * last row run on when the rows are used up, which cut long verses off on portrait screens.
+ */
+export function fitPoeticFontPx(
+  text: string,
+  maxWidthPx: number,
+  fontFor: (px: number) => string,
+  fontSizePx: number,
+  maxLines = 3
+): number {
+  const key = `${fontFor(fontSizePx)}|${Math.round(maxWidthPx)}|${maxLines}|${text}`;
+  const known = fittedSizes.get(key);
+  if (known) return known;
+  let px = fontSizePx;
+  while (px > 14) {
+    const font = fontFor(px);
+    const rows = wrapPoeticLines(text, maxWidthPx, font, px, maxLines);
+    if (rows.every((row) => measureWithPretextSafe(row, font, px) <= maxWidthPx)) break;
+    px = Math.max(14, Math.floor(px * 0.93));
+  }
+  if (fittedSizes.size > 240) fittedSizes.clear();
+  fittedSizes.set(key, px);
+  return px;
+}
+
 /**
  * Resolves crisp Left <-> Right conversational bubble alignment for DuetDialogueMode.
  * - Background vocal harmonies (`role === 'bg'`) stay centered.

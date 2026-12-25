@@ -20,6 +20,7 @@ import {
   shouldSkipCinemaFrame,
   syncCanvasSize,
 } from './cinemaStageShared';
+import { VoiceTracker } from './sceneAtmosphere';
 
 const CANDY_PALETTE = ['#ff7eb6', '#58c4ff', '#ffe066', '#00e5c3', '#fff7ea'] as const;
 
@@ -52,6 +53,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
     let smoothBeat = 0;
     let smoothSnare = 0;
     let rafId = 0;
+    const tracker = new VoiceTracker();
 
     const starRng = createSeededRng(202604);
     const stars = Array.from({ length: 64 }, () => ({
@@ -83,6 +85,13 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const voices = tracker.listen(ctx, {
+        w,
+        h,
+        effectiveMs: lyricState.effectiveMs,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
+      });
 
       const rawBeat = Math.max(audio.beatImpulse, (audio.bassFlux ?? 0) * 0.72);
       const rawSnare = Math.max(audio.snareImpulse, (audio.energyFlux ?? 0) * 0.6);
@@ -107,7 +116,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
         // Smooth rhythm-breathing stars + steady shooting stars (zero time*audio phase jitter!)
         for (let i = 0; i < stars.length; i++) {
           const s = stars[i];
-          const tw = 0.38 + 0.62 * Math.sin(timeSec * 2.6 + s.phase);
+          const tw = 0.38 + 0.62 * Math.sin(timeSec * 0.9 + s.phase);
           const alpha = Math.min(1, tw * (0.66 + beatPulse * 0.26 + snarePulse * 0.14));
           ctx.fillStyle = `rgba(255, 248, 255, ${alpha.toFixed(3)})`;
           ctx.beginPath();
@@ -116,8 +125,8 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
         }
 
         // Diagonal shooting stars glowing gently with beats (constant velocity -> never stutters!)
-        for (let m = 0; m < 3; m++) {
-          const phase = ((timeSec * 0.42 + m * 0.37) % 1);
+        for (let m = 0; m < 1; m++) {
+          const phase = ((timeSec * 0.09 + m * 0.37) % 1);
           const mx = w * (0.18 + m * 0.32) - phase * 180;
           const my = h * (0.05 + m * 0.14) + phase * 320;
           const alpha = Math.min(1, Math.sin(phase * Math.PI) * (0.62 + beatPulse * 0.28));
@@ -139,7 +148,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
       if (lineIdx !== lastLineIdx) {
         lastLineIdx = lineIdx;
         lineEnterSec = timeSec;
-        const targetTilt = (lineIdx % 2 === 0 ? -1 : 1) * 0.21;
+        const targetTilt = (lineIdx % 2 === 0 ? -1 : 1) * 0.07;
         camera.setTarget(
           {
             pos: [0, 0, 0],
@@ -149,57 +158,47 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
           },
           { motion: p.motion, maxDutchRollDeg: 14 }
         );
-        camera.applyImpulse({ zoomVel: 0.48, rollVel: targetTilt * 1.4 }, { motion: p.motion });
+        camera.applyImpulse({ zoomVel: 0.08, rollVel: targetTilt * 0.3 }, { motion: p.motion });
       }
       const cam = camera.step(dtSec);
-
-      // 2. Repeating Tilted Giant Hollow Keyword / Track Title Wall
-      const bgWord = lyricState.activeText.trim().slice(0, 2) || lyricState.trackTitle.slice(0, 4);
-      ctx.save();
-      ctx.translate(w * 0.5, h * 0.5);
-      ctx.rotate(-0.18);
-      ctx.font = `900 ${Math.round(Math.min(w, h) * 0.11)}px ${lyricState.fontCss}`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.strokeStyle = 'rgba(255, 224, 244, 0.12)';
-      ctx.lineWidth = 1.6;
-      const scrollY = (timeSec * 28) % 120;
-      for (let col = -1; col <= 1; col += 2) {
-        for (let row = -3; row <= 3; row++) {
-          const text = col < 0 ? bgWord : lyricState.trackTitle.slice(0, 7);
-          ctx.strokeText(text, col * w * 0.34, row * 120 + scrollY);
-        }
-      }
-      ctx.restore();
 
       // 3. Physics Gravity Weeping-Willow Fireworks (beat-synced glow & gentle breathing bloom)
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      const sparkCount = p.qualityTier === 'eco' ? 18 : p.qualityTier === 'balanced' ? 28 : 40;
-      const beatCycleSec = Math.max(1.8, Math.min(2.8, (240 / Math.max(65, audio.bpm || 112))));
-      const burstLayers = audio.chorusEnergy > 0.62 ? 3 : 2;
-      const burstScale = (Math.min(w, h) / 760) * (1 + beatPulse * 0.14 + audio.bass * 0.08);
-      for (let b = 0; b < burstLayers; b++) {
-        const cycle = beatCycleSec;
-        const raw = timeSec + b * (cycle / burstLayers);
-        const burstIdx = Math.floor(raw / cycle);
-        const age = raw % cycle;
-        const bRng = createSeededRng(burstIdx * 911 + b * 37);
-        const bx = w * (0.20 + bRng() * 0.60);
-        const by = h * (0.16 + bRng() * 0.34);
-        const sparks = computeWeepingWillowBurst(bx, by, age, burstIdx * 101 + b, sparkCount, burstScale);
-        for (const sp of sparks) {
-          const spAlpha = Math.min(1, sp.alpha * (0.72 + beatPulse * 0.28 + snarePulse * 0.12));
-          ctx.strokeStyle = `rgba(255, 220, 128, ${spAlpha.toFixed(3)})`;
-          ctx.lineWidth = 1.45 + beatPulse * 0.6;
+      const sparkCount = p.qualityTier === 'eco' ? 14 : p.qualityTier === 'balanced' ? 20 : 26;
+      const burstScale = (Math.min(w, h) / 760) * 0.9;
+      // Each firework is sent up by a letter: a thin rocket leaves it, then the willow opens above.
+      // Fast lines only launch some of their letters, so the sky never fills up.
+      const gap = Math.max(1, Math.round(lyricState.charStates.length / 5));
+      const launches = voices
+        .filter((v) => v.index % gap === 0 && v.age < 3.4)
+        .slice(-4)
+        .map((v) => ({ x: v.x, y: v.y - v.size * 0.6, age: v.age, seed: v.index * 101 + 7 }));
+      if (launches.length === 0 && !lyricState.activeText.trim()) {
+        const age = timeSec % 3.4;
+        const seed = Math.floor(timeSec / 3.4) * 911;
+        launches.push({ x: w * (0.25 + createSeededRng(seed)() * 0.5), y: h * 0.7, age, seed });
+      }
+      for (const l of launches) {
+        const top = h * (0.13 + createSeededRng(l.seed)() * 0.12);
+        const rise = clamp01(l.age / 0.45);
+        if (rise < 1) {
+          const ry = l.y + (top - l.y) * (1 - (1 - rise) ** 2);
+          ctx.strokeStyle = `rgba(255, 224, 160, ${((1 - rise) * 0.5).toFixed(3)})`;
+          ctx.lineWidth = 1.4;
+          ctx.beginPath();
+          ctx.moveTo(l.x, ry);
+          ctx.lineTo(l.x, Math.min(l.y, ry + h * 0.07));
+          ctx.stroke();
+          continue;
+        }
+        for (const sp of computeWeepingWillowBurst(l.x, top, l.age - 0.45, l.seed, sparkCount, burstScale)) {
+          ctx.strokeStyle = `rgba(255, 214, 138, ${Math.min(1, sp.alpha * 0.6).toFixed(3)})`;
+          ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.moveTo(sp.x, sp.y);
           for (const tp of sp.trail) ctx.lineTo(tp.x, tp.y);
           ctx.stroke();
-          ctx.fillStyle = `rgba(255, 248, 214, ${Math.min(1, sp.alpha * (0.9 + beatPulse * 0.2)).toFixed(3)})`;
-          ctx.beginPath();
-          ctx.arc(sp.x, sp.y, 1.8 + beatPulse * 0.75, 0, Math.PI * 2);
-          ctx.fill();
         }
       }
       ctx.restore();
@@ -213,12 +212,17 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
             ? charStates.map((cs) => cs.char)
             : Array.from(lyricState.activeText.trim() || lyricState.trackTitle);
         const enterAge = Math.max(0, timeSec - lineEnterSec);
-        const popScale = easeOutBack(clamp01(enterAge / 0.32), 1.55);
+        const popScale = easeOutBack(clamp01(enterAge / 0.6), 0.4);
         const isCharCur = (idx: number) => Boolean(charStates[idx]?.isActive);
+        // Cards wait half transparent and become solid as they are sung
+        const cardAlpha = (idx: number) => {
+          const cs = charStates[idx];
+          return !cs || cs.isSung ? 1 : cs.isActive ? 0.45 + 0.55 * clamp01(cs.progress01 * 2.5) : 0.45;
+        };
 
         ctx.save();
         ctx.translate(w * 0.5, h * 0.5);
-        ctx.rotate(cam.rollRad + Math.sin(timeSec * 1.1) * 0.025 * (p.motion > 0.2 ? 1 : 0));
+        ctx.rotate(cam.rollRad + Math.sin(timeSec * 0.5) * 0.008 * (p.motion > 0.2 ? 1 : 0));
         ctx.scale(cam.zoom * popScale, cam.zoom * popScale);
 
         const isPortrait = w < h * 0.92;
@@ -227,17 +231,6 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
         if (template === 'retro_notepad') {
           const boxW = Math.min(w * (isPortrait ? 0.86 : 0.72), Math.max(Math.min(w * 0.82, 380), chars.length * baseSize * 1.18 + 60));
           const boxH = Math.min(h * (isPortrait ? 0.3 : 0.44), baseSize * 3.1);
-          // Rotating dotted golden firework ring behind window
-          ctx.save();
-          ctx.rotate(timeSec * 0.3);
-          ctx.setLineDash([4, 10]);
-          ctx.strokeStyle = 'rgba(255, 224, 102, 0.65)';
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(0, 0, Math.min(w * 0.42, boxH * 0.92), 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-
           // Retro OS notepad window
           ctx.fillStyle = 'rgba(28, 22, 46, 0.84)';
           ctx.strokeStyle = '#ff7eb6';
@@ -250,7 +243,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
           ctx.fillStyle = '#151026';
           ctx.textAlign = 'left';
           ctx.textBaseline = 'middle';
-          ctx.fillText('♪ lyric.txt', -boxW * 0.5 + 12, -boxH * 0.5 + 14);
+          ctx.fillText('♪ lyric', -boxW * 0.5 + 12, -boxH * 0.5 + 14);
 
           // Arched candy cards
           const step = Math.min(baseSize * 1.16, (boxW - 36) / Math.max(1, chars.length));
@@ -263,7 +256,9 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
             const bgCol = i % 2 === 0 ? '#ffe066' : '#fff7ea';
             ctx.save();
             ctx.translate(x, archY);
-            ctx.scale(isCur ? 1.16 : 1, isCur ? 1.16 : 1);
+            ctx.globalAlpha = cardAlpha(i);
+            tracker.mark(ctx, i, 0, 0, baseSize);
+            ctx.scale(isCur ? 1.06 : 1, isCur ? 1.06 : 1);
             ctx.fillStyle = bgCol;
             ctx.fillRect(-step * 0.44, -cardFont * 0.56, step * 0.88, cardFont * 1.12);
             ctx.font = `900 ${cardFont}px ${lyricState.fontCss}`;
@@ -274,20 +269,20 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
             ctx.restore();
           }
         } else if (template === 'lightning_strip') {
-          const step = Math.min(baseSize * 1.08, (h * 0.62) / Math.max(1, chars.length));
+          const step = Math.min(baseSize * 1.08, (h * 0.76) / Math.max(1, chars.length));
           const sy = -((chars.length - 1) * step) * 0.5;
-          const qSeed = hashLayoutSeed(lineIdx, 'bolt') + Math.floor(timeSec * 12);
+          const qSeed = hashLayoutSeed(lineIdx, 'bolt') + Math.floor(timeSec * 2);
           for (const side of [-1, 1]) {
             const pts = computeFractalBoltPoints(
               side * (baseSize * 0.92),
-              sy - 60,
+              sy - step,
               side * (baseSize * 0.92),
-              -sy + 60,
+              -sy + step,
               12,
               18,
               qSeed + side * 19
             );
-            ctx.strokeStyle = '#00e5c3';
+            ctx.strokeStyle = 'rgba(0, 229, 195, 0.5)';
             ctx.lineWidth = 2.6;
             ctx.beginPath();
             pts.forEach((pt, idx) => (idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)));
@@ -296,9 +291,11 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
           for (let i = 0; i < chars.length; i++) {
             const y = sy + i * step;
             const isCur = isCharCur(i);
+            ctx.globalAlpha = cardAlpha(i);
+            tracker.mark(ctx, i, 0, y, baseSize);
             ctx.fillStyle = CANDY_PALETTE[i % 4];
             ctx.fillRect(-baseSize * 0.56, y - step * 0.44, baseSize * 1.12, step * 0.88);
-            ctx.font = `900 ${Math.round(baseSize * (isCur ? 1.12 : 0.92))}px ${lyricState.fontCss}`;
+            ctx.font = `900 ${Math.round(Math.min(baseSize * 0.92, step * 0.8) * (isCur ? 1.06 : 1))}px ${lyricState.fontCss}`;
             ctx.fillStyle = '#160f2b';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -317,14 +314,16 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
           const sx = -((chars.length - 1) * step) * 0.5;
           for (let i = 0; i < chars.length; i++) {
             const x = sx + i * step;
-            const y = Math.sin(timeSec * 2.4 + i * 0.9) * 16 + (i % 2 === 0 ? -12 : 14);
+            const y = Math.sin(timeSec * 0.9 + i * 0.9) * 8 + (i % 2 === 0 ? -12 : 14);
             const isCur = isCharCur(i);
-            const rad = baseSize * (isCur ? 0.74 : 0.6);
+            const rad = Math.min(baseSize * 0.6, step * 0.52) * (isCur ? 1.08 : 1);
+            ctx.globalAlpha = cardAlpha(i);
+            tracker.mark(ctx, i, x, y, baseSize);
             ctx.fillStyle = CANDY_PALETTE[i % 4];
             ctx.beginPath();
             ctx.arc(x, y, rad, 0, Math.PI * 2);
             ctx.fill();
-            ctx.font = `900 ${Math.round(baseSize * 0.86)}px ${lyricState.fontCss}`;
+            ctx.font = `900 ${Math.round(Math.min(baseSize * 0.86, step * 0.74))}px ${lyricState.fontCss}`;
             ctx.fillStyle = '#1b1233';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -361,7 +360,9 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
             const bg = CANDY_PALETTE[i % 4];
             ctx.save();
             ctx.translate(x, 0);
-            ctx.scale(isCur ? 1.15 : 1, isCur ? 1.15 : 1);
+            ctx.globalAlpha = cardAlpha(i);
+            tracker.mark(ctx, i, 0, 0, baseSize);
+            ctx.scale(isCur ? 1.06 : 1, isCur ? 1.06 : 1);
             if (template === 'jigsaw_chain') {
               ctx.fillStyle = bg;
               ctx.fillRect(-step * 0.48, -baseSize * 0.58, step * 0.96, baseSize * 1.16);
@@ -375,7 +376,7 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
               ctx.fillStyle = isCur ? '#00e5c3' : bg;
               ctx.fillRect(-step * 0.45, -baseSize * 0.52, step * 0.9, baseSize * 1.04);
             }
-            ctx.font = `900 ${Math.round(baseSize * 0.88)}px ${lyricState.fontCss}`;
+            ctx.font = `900 ${Math.round(Math.min(baseSize * 0.88, step * 0.8))}px ${lyricState.fontCss}`;
             ctx.fillStyle = '#18112e';
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
@@ -388,29 +389,12 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
 
       // 5. Persistent Left Scrolling Candy Film Strip + Top-Left Stamp + Top-Right `H A N A B I`
       const stripH = 26;
-      const stripScroll = (timeSec * 48) % (stripH * CANDY_PALETTE.length);
+      const stripScroll = (timeSec * 12) % (stripH * CANDY_PALETTE.length);
       for (let y = -stripH * CANDY_PALETTE.length; y < h + stripH; y += stripH) {
         const idx = Math.abs(Math.floor(y / stripH)) % CANDY_PALETTE.length;
         ctx.fillStyle = CANDY_PALETTE[idx];
-        ctx.fillRect(0, y + stripScroll, 11, stripH - 3);
+        ctx.fillRect(0, y + stripScroll, 6, stripH - 3);
       }
-
-      ctx.save();
-      ctx.fillStyle = '#ff7eb6';
-      ctx.beginPath();
-      ctx.arc(42, 34, 15, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.font = `800 10px ${lyricState.fontCss}`;
-      ctx.fillStyle = '#1a102d';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      ctx.fillText('烟岚', 42, 34);
-
-      const letters = ['A', 'U', 'R', 'U', 'N', 'E'];
-      ctx.font = '700 10px monospace';
-      ctx.fillStyle = 'rgba(255, 240, 250, 0.65)';
-      letters.forEach((ch, idx) => ctx.fillText(ch, w - 26, 30 + idx * 14));
-      ctx.restore();
 
       if (p.showLyrics) {
         drawCinemaWhisperPreview(ctx, w, h, lyricState.nextText, lyricState.fontCss, 0.24);
@@ -422,8 +406,13 @@ export const HanabiPopPvMode: React.FC<StageModeRendererProps> = (props) => {
       }
     };
 
+    const onExportFrame = () => render(0);
+    window.addEventListener('meloharbor:exportRenderFrame', onExportFrame);
     rafId = requestAnimationFrame(render);
-    return () => cancelAnimationFrame(rafId);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('meloharbor:exportRenderFrame', onExportFrame);
+    };
   }, [props.active, props.surface, props.clock]);
 
   return <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', display: 'block' }} />;

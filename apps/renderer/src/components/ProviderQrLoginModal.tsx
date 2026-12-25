@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useRetainedPresence } from '../hooks/useAnimatedPresence';
 import { ExternalLink, Globe, Loader2, RefreshCw, ShieldCheck, X } from 'lucide-react';
 import QRCode from 'qrcode';
 
@@ -308,13 +309,15 @@ export const ProviderQrLoginModal: React.FC = () => {
     };
   }, [activeReq, closeModal]);
 
-  if (!activeReq || typeof document === 'undefined') return null;
-  const theme = PROVIDER_THEME[activeReq.provider];
+  const { value: shownReq, isExiting } = useRetainedPresence(activeReq);
+  if (!shownReq || typeof document === 'undefined') return null;
+  const theme = PROVIDER_THEME[shownReq.provider];
 
   return createPortal(
     <div
       data-testid="android-provider-qr-modal"
-      data-provider={activeReq.provider}
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
+      data-provider={shownReq.provider}
       style={{
         position: 'fixed',
         inset: 0,
@@ -334,6 +337,7 @@ export const ProviderQrLoginModal: React.FC = () => {
       }}
     >
       <div
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{
           position: 'relative',
           width: 'min(372px, 100%)',
@@ -347,7 +351,7 @@ export const ProviderQrLoginModal: React.FC = () => {
           borderRadius: 24,
           background:
             'linear-gradient(155deg, rgba(28, 25, 22, 0.98), rgba(10, 10, 12, 0.99))',
-          border: `1px solid ${activeReq.provider === 'qishui' ? 'rgba(20, 240, 168, 0.42)' : 'rgba(230, 195, 122, 0.42)'}`,
+          border: `1px solid ${shownReq.provider === 'qishui' ? 'rgba(20, 240, 168, 0.42)' : 'rgba(230, 195, 122, 0.42)'}`,
           boxShadow: '0 28px 64px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.22)',
           display: 'flex',
           flexDirection: 'column',
@@ -425,7 +429,7 @@ export const ProviderQrLoginModal: React.FC = () => {
             padding: 12,
             borderRadius: 18,
             background: qrDataUrl ? '#ffffff' : 'rgba(255,255,255,0.06)',
-            boxShadow: `0 14px 36px rgba(0,0,0,0.48), 0 0 0 1px ${activeReq.provider === 'qishui' ? 'rgba(20,240,168,0.45)' : 'rgba(230,195,122,0.45)'}`,
+            boxShadow: `0 14px 36px rgba(0,0,0,0.48), 0 0 0 1px ${shownReq.provider === 'qishui' ? 'rgba(20,240,168,0.45)' : 'rgba(230,195,122,0.45)'}`,
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -458,7 +462,7 @@ export const ProviderQrLoginModal: React.FC = () => {
           {state === 'expired' && (
             <button
               type="button"
-              onClick={() => void loadQr(activeReq.provider)}
+              onClick={() => void loadQr(shownReq.provider)}
               style={{
                 position: 'absolute',
                 inset: 0,
@@ -510,7 +514,7 @@ export const ProviderQrLoginModal: React.FC = () => {
         {/* Primary One-Tap Single-Phone Action (Saves 640x640 crisp white-padded QR PNG + opens chosen App!) */}
         {qrDataUrl && state === 'waiting' && (
           <div style={{ marginTop: 14, width: '100%', display: 'flex', gap: 8 }}>
-            {activeReq.provider === 'qishui' ? (
+            {shownReq.provider === 'qishui' ? (
               <>
                 <button
                   type="button"
@@ -587,7 +591,7 @@ export const ProviderQrLoginModal: React.FC = () => {
                   const bridge = getBridge();
                   if (!bridge?.androidSaveQrAndOpenApp) return;
                   const padded = await buildCrispPaddedQrDataUrl(qrDataUrl);
-                  const res = await bridge.androidSaveQrAndOpenApp(activeReq.provider, padded, activeReq.provider);
+                  const res = await bridge.androidSaveQrAndOpenApp(shownReq.provider, padded, shownReq.provider);
                   if (res.saved && res.opened) {
                     setStatusText(`已存高清码并打开${theme.appLabel}`);
                     setSubText('在 App 中点「扫一扫 → 相册」选择第一张图确认后切回 Aurune 即可自动完成登录');
@@ -627,7 +631,7 @@ export const ProviderQrLoginModal: React.FC = () => {
             data-testid="android-qr-refresh-btn"
             className="mh-btn mh-btn-ghost"
             style={{ fontSize: 12, padding: '7px 12px', borderRadius: 999, display: 'inline-flex', alignItems: 'center', gap: 5 }}
-            onClick={() => void loadQr(activeReq.provider)}
+            onClick={() => void loadQr(shownReq.provider)}
           >
             <RefreshCw size={12} />
             刷新

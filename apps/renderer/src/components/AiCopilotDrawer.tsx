@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 ﻿import React, { useState } from 'react';
-import { Check, Headphones, KeyRound, Play, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
+import { ArrowUpRight, Check, Headphones, KeyRound, Play, RefreshCw, Send, Sparkles, Square, Undo2, X, ShieldCheck } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
@@ -107,7 +107,7 @@ export const AiCopilotDrawer: React.FC = () => {
       <div style={{ display: 'flex', flexDirection: 'column', flex: '1 1 auto', minHeight: 0, height: '100%', gap: 12 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexShrink: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-            <Sparkles size={17} color="#ffffff" />
+            <Sparkles size={17} color="var(--mh-accent)" />
             <span style={{ fontSize: 17, fontWeight: 600, color: '#ffffff', whiteSpace: 'nowrap' }}>AI 听歌副驾 3.0</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
@@ -180,18 +180,21 @@ export const AiCopilotDrawer: React.FC = () => {
         </div>
 
         {/* Quick Prompts */}
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, flexShrink: 0 }}>
-          {QUICK_PROMPTS.map((q) => (
+        <div className="mh-ai-prompts">
+          {QUICK_PROMPTS.map((q, i) => (
             <button
               key={q}
-              className="mh-btn"
-              style={{ fontSize: 11, padding: '4px 9px' }}
+              type="button"
+              className="mh-ai-prompt"
+              style={{ '--i': i } as React.CSSProperties}
+              disabled={aiLoading}
               onClick={() => {
                 setPrompt(q);
                 void askAiCopilot(q);
               }}
             >
-              {q}
+              <span>{q}</span>
+              <ArrowUpRight size={14} aria-hidden="true" />
             </button>
           ))}
         </div>

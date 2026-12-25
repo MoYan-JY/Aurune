@@ -5,6 +5,8 @@ import {
   CloudRain,
   Download,
   Flame,
+  Pause,
+  Play,
   RotateCcw,
   Shuffle,
   Sliders,
@@ -16,19 +18,14 @@ import {
   BUILTIN_BACKGROUND_LAYERS,
   BUILTIN_LYRIC_LAYERS,
   DEFAULT_STAGE_MODE_TUNING,
-  LYRIC_LAYER_CATEGORIES,
   STAGE_LAYER_COMBINATION_COUNT,
-  STAGE_MODE_CATEGORIES,
   getBackgroundLayerMeta,
   getLyricLayerMeta,
-  getLyricLayersByCategory,
   normalizeStageModeTuning,
   type BackgroundLayerId,
-  type LyricLayerCategory,
   type LyricLayerId,
   type ParsedLyrics,
   type StageArchitecture,
-  type StageModeCategory,
   type StageModeTuning,
   type StageWeatherSignal,
   type StartidePreset,
@@ -37,13 +34,21 @@ import {
 import { MeloGlass } from '../glass/MeloGlass';
 import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
-import { StageHostCanvas, mapLocalWeatherToStageSignal } from '../stage/StageHostCanvas';
-import { listRegisteredStageModes } from '../stage/registry';
+import { useLoopClock } from '../audio/loopClock';
+import { SceneCrossfade, resolveCrossfadeMode } from '../stage/SceneCrossfade';
+import { StageHostCanvas, mapLocalWeatherToStageSignal, preloadStageSurface } from '../stage/StageHostCanvas';
+import { getStageModeEntry, listRegisteredStageModes } from '../stage/registry';
+import { usePreviewTier } from '../stage/usePreviewTier';
+import { IconSwap } from './IconSwap';
+import { RangeSlider } from './RangeSlider';
+import { BackgroundPicker, SceneLibrary } from './scene-library/SceneLibrary';
+import { DEMO_LYRICS, DEMO_TRACK } from './scene-library/SceneLivePreview';
 
-type SimScenarioId = 'current' | 'long_cjk' | 'bilingual' | 'duet_bg' | 'chorus';
+type SimScenarioId = 'current' | 'demo' | 'long_cjk' | 'bilingual' | 'duet_bg' | 'chorus';
 type SimWeatherChoice = 'live' | 'rain' | 'snow' | 'moon' | 'sun';
 
 const SIM_LYRICS_MAP: Record<Exclude<SimScenarioId, 'current'>, ParsedLyrics> = {
+  demo: DEMO_LYRICS,
   long_cjk: {
     format: 'lrc',
     offsetMs: 0,
@@ -180,6 +185,7 @@ const SLIDER_SPECS: Array<{
 
 export const StageWorkbenchModal: React.FC = () => {
   const open = usePlayerStore((s) => s.stageWorkbenchOpen);
+  const previewTier = usePreviewTier();
   const setOpen = usePlayerStore((s) => s.setStageWorkbenchOpen);
   const visual = usePlayerStore((s) => s.settings.visual);
   const currentCoverUrl = usePlayerStore((s) => s.currentCoverUrl);
@@ -194,10 +200,18 @@ export const StageWorkbenchModal: React.FC = () => {
   const meloMods = usePlayerStore((s) => s.meloMods);
   const meloModSafeMode = usePlayerStore((s) => s.meloModSafeMode);
 
-  const [scenario, setScenario] = useState<SimScenarioId>('current');
+  // 没选过就自动决定：有歌词的歌在放就看实况，否则放内置短词，预览不会是空的
+  const [scenarioChoice, setScenario] = useState<SimScenarioId | null>(null);
+  const hasLiveLyrics = usePlayerStore((s) => Boolean(s.currentTrack && s.lyrics?.lines.length));
+  const scenario: SimScenarioId = scenarioChoice ?? (hasLiveLyrics ? 'current' : 'demo');
+  const [previewPaused, setPreviewPaused] = useState(false);
+  const playing = usePlayerStore((s) => s.playing);
+  const togglePlay = usePlayerStore((s) => s.togglePlay);
+  const simDurationSec =
+    scenario === 'current' ? 0 : (SIM_LYRICS_MAP[scenario].lines.at(-1)?.endMs ?? 0) / 1000 + 0.8;
+  const simClock = useLoopClock(simDurationSec, open && scenario !== 'current' && !previewPaused);
   const [weatherSim, setWeatherSim] = useState<SimWeatherChoice>('live');
-  const [lyricCatFilter, setLyricCatFilter] = useState<LyricLayerCategory | 'all'>('all');
-  const [presetCatFilter, setPresetCatFilter] = useState<StageModeCategory | 'all'>('all');
+  const [tab, setTab] = useState<'pick' | 'tune'>('pick');
   const [snapshotA, setSnapshotA] = useState<StageModeTuning | null>(null);
   const [comparingA, setComparingA] = useState(false);
   const [generatingTheme, setGeneratingTheme] = useState(false);
@@ -209,15 +223,20 @@ export const StageWorkbenchModal: React.FC = () => {
   const activeLyricLayerId: LyricLayerId = visual.lyricLayerId || 'lyric_diorama_ribbon';
   const activeLyricMeta = getLyricLayerMeta(activeLyricLayerId);
   const recommendedBgMeta = getBackgroundLayerMeta(activeLyricMeta.recommendedBgId);
-  const filteredLyricLayers = useMemo(
-    () => getLyricLayersByCategory(lyricCatFilter),
-    [lyricCatFilter]
-  );
   const activeTuningKey = activeArch === 'layered_mix' ? `layered:${activeLyricLayerId}` : activeModeId;
-  const savedTuning = useMemo(
-    () => normalizeStageModeTuning(visual.modeTunings?.[activeTuningKey]),
-    [visual.modeTunings, activeTuningKey]
+  // 每套舞台有自己的出厂参数；滑杆显示的、恢复默认写回的，都要和舞台实际用的一致
+  const designedTuning = useMemo(
+    () =>
+      normalizeStageModeTuning(
+        activeArch === 'layered_mix' ? DEFAULT_STAGE_MODE_TUNING : getStageModeEntry(activeModeId).meta.defaultTuning
+      ),
+    [activeArch, activeModeId, meloMods]
   );
+  const savedTuning = useMemo(
+    () => normalizeStageModeTuning({ ...designedTuning, ...(visual.modeTunings?.[activeTuningKey] ?? {}) }),
+    [designedTuning, visual.modeTunings, activeTuningKey]
+  );
+  const tuningTouched = SLIDER_SPECS.some(({ key }) => Math.abs(savedTuning[key] - designedTuning[key]) > 0.001);
 
   const previewTuning = comparingA && snapshotA ? snapshotA : savedTuning;
 
@@ -249,14 +268,14 @@ export const StageWorkbenchModal: React.FC = () => {
         ? adaptiveCoverHex
         : visual.themeAccent || '#e6c37a';
 
+  const previewRunning = scenario === 'current' ? playing : !previewPaused;
   const overrideLyrics = scenario === 'current' ? null : SIM_LYRICS_MAP[scenario];
   const overrideTrack =
     scenario === 'current'
       ? null
       : {
-          title: '星港实验样曲',
-          artist: 'Aurune Lab',
-          album: 'Sprint 1 Workbench',
+          title: DEMO_TRACK.title,
+          artist: DEMO_TRACK.artist,
         };
   const previewChorus =
     scenario === 'chorus' || (visual.chorusIgnitionEnabled !== false && isChorusActive);
@@ -277,10 +296,10 @@ export const StageWorkbenchModal: React.FC = () => {
     void updateVisualSettings({
       modeTunings: {
         ...(visual.modeTunings ?? {}),
-        [activeTuningKey]: { ...DEFAULT_STAGE_MODE_TUNING },
+        [activeTuningKey]: designedTuning,
       },
     });
-    pushToast('已重置当前舞台模式参数为默认平衡值', 'info');
+    pushToast('已恢复这套场景的出厂参数', 'info');
   };
 
   const handleExportMeloScene = async () => {
@@ -331,7 +350,7 @@ export const StageWorkbenchModal: React.FC = () => {
       <MeloGlass
         dense
         interactive={false}
-        className={`mh-presence-modal mh-workbench-modal-card${isExiting ? ' is-exiting' : ''}`}
+        className={`mh-presence-modal mh-modal-corner mh-workbench-modal-card${isExiting ? ' is-exiting' : ''}`}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: 'min(1240px, 100%)',
@@ -418,28 +437,50 @@ export const StageWorkbenchModal: React.FC = () => {
               background: '#050608',
             }}
           >
-            <StageHostCanvas
-              surface="workbench"
-              modeId={activeModeId}
-              stageArchitecture={activeArch}
-              backgroundLayerId={activeBgLayerId}
-              lyricLayerId={activeLyricLayerId}
-              active={open}
-              showLyrics={true}
-              particlesEnabled={visual.particlesEnabled !== false}
-              interactionMode="split"
-              transparentBg={false}
-              motion={visual.motion}
-              qualityTier="balanced"
-              coverImageUrl={currentCoverUrl || ''}
-              themeAccent={effectiveAccent}
-              chorusActive={previewChorus}
-              weatherSignal={previewWeather}
-              lyricSizePx={visual.lyricSize || 62}
-              tuning={previewTuning}
-              overrideLyrics={overrideLyrics}
-              overrideTrack={overrideTrack}
-            />
+            <SceneCrossfade
+              sceneKey={activeArch === 'layered_mix' ? 'layered_mix' : activeModeId}
+              scene={{ architecture: activeArch, modeId: activeModeId, tuning: previewTuning }}
+              mode={resolveCrossfadeMode({ lowPower: previewTier === 'eco' })}
+              preload={(scene) => preloadStageSurface(scene.architecture, scene.modeId)}
+            >
+              {(scene) => (
+                <StageHostCanvas
+                  surface="workbench"
+                  modeId={scene.modeId}
+                  stageArchitecture={scene.architecture}
+                  backgroundLayerId={activeBgLayerId}
+                  lyricLayerId={activeLyricLayerId}
+                  active={open}
+                  showLyrics={true}
+                  particlesEnabled={visual.particlesEnabled !== false}
+                  interactionMode="split"
+                  transparentBg={false}
+                  motion={visual.motion}
+                  qualityTier={previewTier}
+                  coverImageUrl={currentCoverUrl || ''}
+                  themeAccent={effectiveAccent}
+                  chorusActive={previewChorus}
+                  weatherSignal={previewWeather}
+                  lyricSizePx={visual.lyricSize || 62}
+                  tuning={scene.tuning}
+                  clock={scenario === 'current' ? undefined : simClock}
+                  overrideLyrics={overrideLyrics}
+                  overrideTrack={overrideTrack}
+                />
+              )}
+            </SceneCrossfade>
+            <button
+              type="button"
+              data-testid="workbench-preview-pause"
+              className="mh-workbench-pause"
+              aria-label={previewRunning ? '暂停预览' : '继续预览'}
+              title={scenario === 'current' ? '暂停 / 播放当前歌曲' : '暂停 / 继续预览'}
+              onClick={() => (scenario === 'current' ? void togglePlay() : setPreviewPaused((v) => !v))}
+            >
+              <IconSwap id={previewRunning ? 'pause' : 'play'}>
+                {previewRunning ? <Pause size={14} fill="currentColor" /> : <Play size={14} fill="currentColor" />}
+              </IconSwap>
+            </button>
           </div>
 
           {/* Scenario & Weather Simulators */}
@@ -448,6 +489,7 @@ export const StageWorkbenchModal: React.FC = () => {
             {(
               [
                 ['current', '当前实况'],
+                ['demo', '内置短词'],
                 ['long_cjk', '超长中文句'],
                 ['bilingual', '中英双语'],
                 ['duet_bg', '双声对白+和声'],
@@ -491,7 +533,52 @@ export const StageWorkbenchModal: React.FC = () => {
         {/* Right: Dual-Layer 8x11 & Classic 19-Mode Picker + Fine Sliders + E1/E2/E3/T1.4 Toggles */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <div className="mh-workbench-tabs" role="tablist" aria-label="调参台分页">
+              {(
+                [
+                  ['pick', '挑场景'],
+                  ['tune', '调参数'],
+                ] as Array<[typeof tab, string]>
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={tab === id}
+                  data-testid={`workbench-tab-${id}`}
+                  onClick={() => setTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              data-testid="workbench-close-btn"
+              aria-label="关闭场景库"
+              className="mh-btn mh-btn-ghost mh-modal-close"
+              style={{ padding: 5 }}
+              onClick={() => setOpen(false)}
+            >
+              <X size={16} />
+            </button>
+          </div>
+
+          <div
+            style={{
+              flex: '1 1 auto',
+              minHeight: 0,
+              overflowY: 'auto',
+              overscrollBehavior: 'contain',
+              WebkitOverflowScrolling: 'touch',
+              touchAction: 'pan-y',
+              paddingRight: 4,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 14,
+            }}
+          >
+            {tab === 'pick' && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button
                 type="button"
                 data-testid="workbench-arch-layered"
@@ -514,49 +601,34 @@ export const StageWorkbenchModal: React.FC = () => {
                   void updateVisualSettings({ stageArchitecture: 'preset' });
                 }}
               >
-                经典预设 ({modes.length} 套)
+                一体舞台 ({modes.length} 套)
               </button>
-            </div>
-            <button
-              data-testid="workbench-close-btn"
-              className="mh-btn mh-btn-ghost"
-              style={{ padding: 5 }}
-              onClick={() => setOpen(false)}
-            >
-              <X size={16} />
-            </button>
-          </div>
-
-          <div
-            style={{
-              flex: '1 1 auto',
-              minHeight: 0,
-              overflowY: 'auto',
-              overscrollBehavior: 'contain',
-              WebkitOverflowScrolling: 'touch',
-              touchAction: 'pan-y',
-              paddingRight: 4,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 14,
-            }}
-          >
-            {activeArch === 'layered_mix' ? (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div>
-                  <div
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 6,
-                      marginBottom: 6,
-                    }}
-                  >
-                    <span style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600 }}>
-                      歌词编舞层（{filteredLyricLayers.length}/{BUILTIN_LYRIC_LAYERS.length} 套 · 含{' '}
-                      {BUILTIN_LYRIC_LAYERS.filter((l) => l.isOriginal).length} 套 Aurune 独创）
-                    </span>
+              </div>
+            )}
+            {tab === 'pick' && (
+              <>
+                {/* 两类共用一个场景库：跨类挑选时搜索词和书架不会丢 */}
+                <SceneLibrary
+                  kind={activeArch === 'layered_mix' ? 'lyric' : 'mode'}
+                  testIdPrefix={activeArch === 'layered_mix' ? 'workbench-lyric-' : 'workbench-mode-'}
+                  categoryTestIdPrefix={activeArch === 'layered_mix' ? 'workbench-lyric-cat-' : 'workbench-mode-cat-'}
+                  keepBackground
+                  onPicked={() => setComparingA(false)}
+                />
+                {activeArch === 'layered_mix' && (
+                  <div>
+                    <div
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 6,
+                        marginBottom: 8,
+                      }}
+                    >
+                      <span style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600 }}>
+                        背景材质（{BUILTIN_BACKGROUND_LAYERS.length} 套）
+                      </span>
                     <button
                       type="button"
                       data-testid="workbench-pair-recommended-bg"
@@ -573,151 +645,18 @@ export const StageWorkbenchModal: React.FC = () => {
                     >
                       ✦ 配对推荐景 · {recommendedBgMeta.shortName}
                     </button>
+                    </div>
+                    <BackgroundPicker
+                      testIdPrefix="workbench-bg-"
+                      tileMin={104}
+                      onPicked={() => setComparingA(false)}
+                    />
                   </div>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
-                    <button
-                      type="button"
-                      data-testid="workbench-lyric-cat-all"
-                      className={`mh-btn mh-btn-ghost ${lyricCatFilter === 'all' ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10, padding: '2px 8px' }}
-                      onClick={() => setLyricCatFilter('all')}
-                    >
-                      全部 ({BUILTIN_LYRIC_LAYERS.length})
-                    </button>
-                    {LYRIC_LAYER_CATEGORIES.map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        data-testid={`workbench-lyric-cat-${cat.id}`}
-                        className={`mh-btn mh-btn-ghost ${lyricCatFilter === cat.id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 10, padding: '2px 8px' }}
-                        onClick={() => setLyricCatFilter(cat.id)}
-                        title={cat.description}
-                      >
-                        {cat.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                    {filteredLyricLayers.map((layer) => (
-                      <button
-                        key={layer.id}
-                        type="button"
-                        data-testid={`workbench-lyric-${layer.id}`}
-                        className={`mh-btn ${activeLyricLayerId === layer.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
-                        onClick={() => {
-                          setComparingA(false);
-                          void updateVisualSettings({
-                            stageArchitecture: 'layered_mix',
-                            lyricLayerId: layer.id,
-                          });
-                        }}
-                        title={`${layer.name} · ${layer.sub}`}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {layer.shortName}
-                        </span>
-                        {layer.isOriginal && (
-                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>独创</span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <div style={{ fontSize: 11.5, color: 'var(--mh-accent-soft)', fontWeight: 600, marginBottom: 6 }}>
-                    背景材质层（8 套 · 含雨夜车窗独创）
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
-                    {BUILTIN_BACKGROUND_LAYERS.map((bg) => (
-                      <button
-                        key={bg.id}
-                        type="button"
-                        data-testid={`workbench-bg-${bg.id}`}
-                        className={`mh-btn ${activeBgLayerId === bg.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
-                        onClick={() => {
-                          setComparingA(false);
-                          void updateVisualSettings({
-                            stageArchitecture: 'layered_mix',
-                            backgroundLayerId: bg.id,
-                          });
-                        }}
-                        title={bg.sub}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {bg.shortName}
-                        </span>
-                        {bg.isOriginal && (
-                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>独创</span>
-                        )}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-            ) : (
-              /* 41 Integrated Stage Modes with Category Filter Pills */
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  <button
-                    type="button"
-                    data-testid="workbench-mode-cat-all"
-                    className={`mh-btn mh-btn-ghost ${presetCatFilter === 'all' ? 'mh-btn-active' : ''}`}
-                    style={{ fontSize: 10, padding: '2px 8px' }}
-                    onClick={() => setPresetCatFilter('all')}
-                  >
-                    全部 ({modes.length})
-                  </button>
-                  {STAGE_MODE_CATEGORIES.map((cat) => (
-                    <button
-                      key={cat.id}
-                      type="button"
-                      data-testid={`workbench-mode-cat-${cat.id}`}
-                      className={`mh-btn mh-btn-ghost ${presetCatFilter === cat.id ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10, padding: '2px 8px' }}
-                      onClick={() => setPresetCatFilter(cat.id)}
-                    >
-                      {cat.label}
-                    </button>
-                  ))}
-                </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 5 }}>
-                  {modes
-                    .filter(({ meta }) => presetCatFilter === 'all' || meta.category === presetCatFilter)
-                    .map(({ meta }) => (
-                      <button
-                        key={meta.id}
-                        type="button"
-                        data-testid={`workbench-mode-${meta.id}`}
-                        className={`mh-btn ${activeModeId === meta.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
-                        style={{ fontSize: 11, padding: '6px 7px', justifyContent: 'space-between' }}
-                        title={`${meta.name} · ${meta.sub}`}
-                        onClick={() => {
-                          setComparingA(false);
-                          void updateVisualSettings({
-                            stageArchitecture: 'preset',
-                            startidePreset: meta.id,
-                            particlesEnabled: true,
-                          });
-                        }}
-                      >
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {meta.name}
-                        </span>
-                        {(meta.isNewInV29 || meta.isNewInV28 || meta.isNewInV27 || meta.isNewInV26 || meta.isNewInV15) && (
-                          <span style={{ fontSize: 9, color: 'var(--mh-accent)', fontWeight: 700 }}>
-                            {meta.isNewInV29 ? 'V2.9' : meta.isNewInV28 ? 'V2.8' : meta.isNewInV27 ? 'V2.7' : meta.isNewInV26 ? 'V2.6' : 'V1.5'}
-                          </span>
-                        )}
-                      </button>
-                    ))}
-                </div>
-              </div>
+                )}
+              </>
             )}
-
+            {tab === 'tune' && (
+              <>
             {/* Per-Mode 6 Fine-Grained Sliders */}
             <div
               style={{
@@ -731,11 +670,16 @@ export const StageWorkbenchModal: React.FC = () => {
               }}
             >
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8' }}>单模式精细调参</span>
+                <span style={{ fontSize: 12, fontWeight: 600, color: '#fffdf8' }}>
+                  {activeArch === 'layered_mix'
+                    ? `${activeLyricMeta.shortName} · 参数`
+                    : `${getStageModeEntry(activeModeId).meta.name} · 参数`}
+                </span>
                 <button
                   data-testid="workbench-reset-tuning-btn"
                   className="mh-btn mh-btn-ghost"
                   style={{ fontSize: 11, padding: '2px 8px' }}
+                  disabled={!tuningTouched}
                   onClick={resetCurrentTuning}
                 >
                   <RotateCcw size={11} /> 恢复默认
@@ -749,10 +693,8 @@ export const StageWorkbenchModal: React.FC = () => {
                       {previewTuning[spec.key].toFixed(2)}x
                     </span>
                   </span>
-                  <input
+                  <RangeSlider
                     data-testid={`workbench-slider-${spec.key}`}
-                    className="mh-slider"
-                    type="range"
                     min={spec.min}
                     max={spec.max}
                     step={spec.step}
@@ -764,7 +706,7 @@ export const StageWorkbenchModal: React.FC = () => {
             </div>
 
             {/* E1 Weather Sync + E2 Chorus Ignition + E3 Random Per Song */}
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+            <div className="mh-option-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
               <button
                 data-testid="workbench-toggle-weather"
                 className={`mh-btn ${visual.weatherSyncEnabled !== false ? 'mh-btn-active' : 'mh-btn-ghost'}`}
@@ -877,6 +819,8 @@ export const StageWorkbenchModal: React.FC = () => {
                 </div>
               )}
             </div>
+              </>
+            )}
           </div>
 
           {/* Footer Action: Save to .meloscene */}

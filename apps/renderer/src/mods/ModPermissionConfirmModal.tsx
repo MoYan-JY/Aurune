@@ -40,9 +40,10 @@ export const ModPermissionConfirmModal: React.FC<{
   inspected: ModInspectResult;
   existingMod?: MeloModItem | null;
   installing?: boolean;
+  isExiting?: boolean;
   onConfirm: (options: ModImportOptions) => void;
   onCancel: () => void;
-}> = ({ inspected, existingMod = null, installing = false, onConfirm, onCancel }) => {
+}> = ({ inspected, existingMod = null, installing = false, isExiting = false, onConfirm, onCancel }) => {
   const manifest = inspected.manifest;
   const [nativeConsentChecked, setNativeConsentChecked] = useState(false);
 
@@ -51,6 +52,7 @@ export const ModPermissionConfirmModal: React.FC<{
   }, [inspected.approvalTicket, inspected.filePath, manifest?.id, manifest?.version]);
 
   useEffect(() => {
+    if (isExiting) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !installing) {
         e.preventDefault();
@@ -60,7 +62,7 @@ export const ModPermissionConfirmModal: React.FC<{
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [installing, onCancel]);
+  }, [installing, isExiting, onCancel]);
 
   if (!manifest) return null;
 
@@ -117,6 +119,7 @@ export const ModPermissionConfirmModal: React.FC<{
   return (
     <div
       data-testid="mod-permission-confirm-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       role="dialog"
       aria-modal="true"
       onClick={(e) => {
@@ -138,7 +141,7 @@ export const ModPermissionConfirmModal: React.FC<{
       }}
     >
       <div
-        className="mh-liquid-popover"
+        className={`mh-liquid-popover mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{
           width: '100%',
           maxWidth: 520,
@@ -499,7 +502,7 @@ export const ModPermissionConfirmModal: React.FC<{
                   data-testid="mod-native-consent-checkbox"
                   checked={nativeConsentChecked}
                   onChange={(e) => setNativeConsentChecked(e.target.checked)}
-                  style={{ marginTop: 2, accentColor: '#f87171', cursor: 'pointer' }}
+                  style={{ marginTop: 2, ['--mh-check' as string]: '#f87171', cursor: 'pointer' }}
                 />
                 <span>
                   我信任作者「{manifest.author}」，明确知晓该 Mod 包含<strong>不受 Worker 沙箱限制的本机 Python 进程</strong>并同意授予运行权限。

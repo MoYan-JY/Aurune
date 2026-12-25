@@ -418,6 +418,12 @@ export function createLibrarySettingsSlice(
     } else if (normalizedPatch.aiThemeEnabled === true && normalizedPatch.adaptiveCoverAccent !== true) {
       normalizedPatch.adaptiveCoverAccent = false;
     }
+    // 「自动搭配」和「每首歌随机」都会在换歌时换场景，只留用户后打开的那个
+    if (normalizedPatch.randomModePerSong === true && normalizedPatch.autoStageMatch === undefined) {
+      normalizedPatch.autoStageMatch = false;
+    } else if (normalizedPatch.autoStageMatch === true && normalizedPatch.randomModePerSong === undefined) {
+      normalizedPatch.randomModePerSong = false;
+    }
 
     const nextVisual = { ...cur.visual, ...normalizedPatch };
     const seq = ++rt.visualUpdateSeq;

@@ -21,6 +21,7 @@ import {
 } from '../utils/coverPalette';
 import { StageBackgroundLayerHost } from './backgrounds';
 import { StageLyricLayerHost } from './lyrics-layers';
+import { SceneCrossfade, resolveCrossfadeMode } from './SceneCrossfade';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { getAudioCraftEngine } from '../audio/AudioCraftEngine';
 
@@ -191,6 +192,9 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
     lyricLayerId === 'lyric_ukiyoe_screen';
   const useEcoCssBackdrop = qualityTier === 'eco' && surface !== 'video_export' && !isAndroidRuntime;
   const preferCanvas2dBg = isAndroidRuntime && isThreeJsLyricLayer;
+  // 换背景时歌词不动，换歌词层时背景不动；导出视频逐帧渲染，不能有过渡
+  const layerSwap =
+    surface === 'video_export' ? 'cut' : resolveCrossfadeMode({ lowPower: isAndroidRuntime || qualityTier === 'eco' });
 
   return (
     <div
@@ -223,8 +227,10 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
           />
         )
       ) : (
+        <SceneCrossfade sceneKey={backgroundLayerId} scene={backgroundLayerId} mode={layerSwap}>
+          {(shownBackgroundId) => (
         <StageBackgroundLayerHost
-          layerId={backgroundLayerId}
+          layerId={shownBackgroundId}
           active={active}
           transparentBg={transparentBg}
           motion={motion}
@@ -244,10 +250,14 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
           onFoley={handleFoley}
           preferCanvas2d={preferCanvas2dBg}
         />
+          )}
+        </SceneCrossfade>
       )}
 
+      <SceneCrossfade sceneKey={lyricLayerId} scene={lyricLayerId} mode={layerSwap}>
+        {(shownLyricId) => (
       <StageLyricLayerHost
-        layerId={lyricLayerId}
+        layerId={shownLyricId}
         active={active}
         showLyrics={showLyrics}
         transparentBg={transparentBg}
@@ -274,6 +284,8 @@ export const LayeredStageHost: React.FC<LayeredStageHostProps> = ({
         onExportPoster={handleExportPoster}
         onFoley={handleFoley}
       />
+        )}
+      </SceneCrossfade>
     </div>
   );
 };

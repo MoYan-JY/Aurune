@@ -16,17 +16,15 @@ import {
   computeGlyphLineLayout,
   computeSafeStageRect,
   evalCharIgniteAgeSec,
-  evalStardustOrbitPoint,
   evalThreeBeatBurst,
-  hashSigned,
   hashUnit,
   resolveGlyphLineAgeSec,
 } from './glyphFxKernels';
 import {
   CrossLineGlyphMorpher,
-  drawDiamondStarburst,
   drawHdrGlyphImage,
   drawShockwaveRing,
+  drawOutgoingLine,
   drawTheaterStageL0L1L2,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
@@ -34,6 +32,7 @@ import {
   qualityDensityFactor,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 09 · 星尘铸字 (`stardust_forge_glyph`)
@@ -54,6 +53,7 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('milkyWay');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
     const morpher = new CrossLineGlyphMorpher();
@@ -86,7 +86,6 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
       const lyric = sampleStageModeLyrics(p, timeSec);
       const rect = computeSafeStageRect(w, h);
       const isDeterministicSnapshot = p.surface === 'video_export' || overrideTimeSec !== undefined;
-      const chorusBoost = audio.chorusEnergy > 0.55 ? (audio.chorusEnergy - 0.55) / 0.45 : 0;
       const rawBeat = Math.max(audio.beatImpulse, (audio.bassFlux ?? 0) * 0.72);
       const rawHigh = Math.max(audio.snareImpulse, audio.high * 0.65);
       if (dtSec > 0) {
@@ -170,95 +169,24 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: '#8ecbff',
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
-      // Beat-reactive & Chorus Phase-2: Slanted smooth silver meteor streaks (monotonic groovePhase -> zero jitter!)
-      const meteorEnergy = Math.max(chorusBoost, beatPulse * 0.68);
-      if (!p.transparentBg && meteorEnergy > 0.24) {
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        const meteors = Math.max(4, Math.round((5 + beatPulse * 3) * dens));
-        for (let m = 0; m < meteors; m++) {
-          const prog = (groovePhase * 0.68 + hashUnit(2809 + m * 11.7)) % 1;
-          const sx = w * (0.15 + hashUnit(2809 + m * 5.3) * 0.85) - prog * w * 0.45;
-          const sy = -20 + prog * h * 0.85;
-          const ma = Math.sin(prog * Math.PI) * meteorEnergy * 0.54 * p.tuning.glow;
-          ctx.strokeStyle = `rgba(220, 244, 255, ${ma.toFixed(3)})`;
-          ctx.lineWidth = 1.2 + beatPulse * 0.48;
-          ctx.beginPath();
-          ctx.moveTo(sx, sy);
-          ctx.lineTo(sx + 54 + beatPulse * 14, sy - 44 - beatPulse * 11);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // L3: 960-Particle Zero-GC Cosmic River Migrating Along 4 Grand Orbits Between Lines (560ms)!
-      const out = morpher.getOutgoing();
-      const migAge = timeSec >= out.exitStartSec ? timeSec - out.exitStartSec : -1;
-      const migrating = p.showLyrics && out.poses.length > 0 && layout.boxes.length > 0 && migAge >= 0 && migAge < 0.56;
-      if (migrating) {
-        const u = clamp01(migAge / 0.56);
-        const orbitMode = activeIdx % 4;
-        const poolCount = Math.min(960, Math.round((chorusBoost > 0.25 ? 720 : 480) * dens));
-
-        ctx.save();
-        ctx.globalCompositeOperation = 'lighter';
-        ctx.lineCap = 'round';
-        for (let k = 0; k < poolCount; k++) {
-          const src = out.poses[k % out.poses.length];
-          const dst = layout.boxes[k % layout.boxes.length];
-          const dstAsset = assets[k % assets.length];
-          const ptIdx = k % Math.max(1, dstAsset.pointCount);
-          const dstDrawSize = dst.fontPx * 1.56;
-          const targetX = dst.x + dstAsset.contourPoints[ptIdx * 3] * dstDrawSize;
-          const targetY = dst.y + dstAsset.contourPoints[ptIdx * 3 + 1] * dstDrawSize;
-          const delay = hashUnit(k * 7.3) * 0.16;
-          const localU = clamp01((u - delay) / (1 - delay));
-          const easeU = easeOutExpo(localU);
-          const head = evalStardustOrbitPoint(
-            src.x + hashSigned(k * 3.1) * src.fontPx * 0.45,
-            src.y + hashSigned(k * 5.7) * src.fontPx * 0.45,
-            targetX,
-            targetY,
-            easeU,
-            orbitMode,
-            k * 13.7 + activeIdx,
-            rect.cx,
-            rect.cy,
-            w,
-            h
-          );
-          const tail = evalStardustOrbitPoint(
-            src.x + hashSigned(k * 3.1) * src.fontPx * 0.45,
-            src.y + hashSigned(k * 5.7) * src.fontPx * 0.45,
-            targetX,
-            targetY,
-            Math.max(0, easeU - 0.11),
-            orbitMode,
-            k * 13.7 + activeIdx,
-            rect.cx,
-            rect.cy,
-            w,
-            h
-          );
-          const alpha = Math.sin(localU * Math.PI) * 0.85 * p.tuning.glow;
-          if (alpha <= 0.03) continue;
-          ctx.strokeStyle = k % 3 === 0 ? hexToRgba(pal.accentHex, alpha) : `rgba(220, 242, 255, ${alpha.toFixed(3)})`;
-          ctx.lineWidth = k % 5 === 0 ? 1.8 : 1.1;
-          ctx.beginPath();
-          ctx.moveTo(tail.x, tail.y);
-          ctx.lineTo(head.x, head.y);
-          ctx.stroke();
-        }
-        ctx.restore();
+      if (p.showLyrics) {
+        drawOutgoingLine(ctx, morpher, timeSec, (ch) => atlas.get(ch, lyric.fontCss, bucket, '700'), {
+          dx: 0,
+          dy: -20,
+          tintHex: '#dfe6ff',
+          scratch,
+        });
       }
 
       // L4 + L5: Active Line — 120 Real Contour Stardust -> Magnetic Forge -> 72px Shockwave + 8-Ray Starburst!
@@ -272,7 +200,7 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
         }
         drawOrder.push(...activeOrder);
 
-        const maxPtsPerGlyph = Math.max(48, Math.round((chorusBoost > 0.25 ? 140 : 120) * dens));
+        const maxPtsPerGlyph = Math.max(36, Math.round(72 * dens));
 
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -286,7 +214,7 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
           const gx = box.x;
           const gy = box.y + burst.liftY;
           const drawSize = box.fontPx * 1.56 * (cs.isActive ? burst.scale : 1);
-          const arrivalAlpha = migrating ? clamp01((migAge - 0.24) / 0.32) : 1;
+          const arrivalAlpha = clamp01(lineAgeSec / 0.6);
 
           // Stage ③ Gravity ripple from previous glyph's 72px shockwave shaking upcoming glyph's stardust!
           const prevBox = i > 0 ? layout.boxes[i - 1] : null;
@@ -296,7 +224,7 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
           if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
             // Stage ② Unsung: 120 Real Contour Stardust Particles Breathing ±7px + Faint 0.16 Legibility Outline
             drawHdrGlyphImage(ctx, asset, 'outline', gx, gy, box.fontPx, {
-              alpha: 0.16 * arrivalAlpha,
+              alpha: 0.42 * arrivalAlpha,
               tintHex: '#9cc8ef',
               scratch,
             });
@@ -309,11 +237,11 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
               const ew = asset.contourPoints[k * 3 + 2];
               const ph = groovePhase * 2.1 + k * 0.47 + i * 1.7;
               const beatBloom = beatPulse * 4.8 * p.tuning.intensity + audio.bass * 1.6;
-              const drift = (6.4 + beatBloom + gravityRipple) * (0.65 + 0.35 * ew);
+              const drift = (2 + beatBloom * 0.25 + gravityRipple * 0.3) * (0.65 + 0.35 * ew);
               const px = gx + nx * drawSize * (1 + beatPulse * 0.022) + Math.cos(ph) * drift;
               const py = gy + ny * drawSize * (1 + beatPulse * 0.022) + Math.sin(ph * 1.15) * drift;
               const tw =
-                Math.min(1, (0.44 + 0.56 * Math.sin(timeSec * 3.2 + k * 1.3)) * (0.86 + beatPulse * 0.30 + highShimmer * 0.16)) *
+                Math.min(1, (0.44 + 0.56 * Math.sin(timeSec * 1.1 + k * 1.3)) * (0.86 + beatPulse * 0.30 + highShimmer * 0.16)) *
                 arrivalAlpha *
                 p.tuning.glow;
               ctx.fillStyle =
@@ -330,7 +258,7 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
           }
 
           // Stage ④a Magnetic Collapse (0..150ms): 120 particles slam into exact stroke anchors!
-          const collapseT = cs.isSung && !cs.isActive ? 1 : clamp01(sinceIgnite / 0.15);
+          const collapseT = cs.isSung && !cs.isActive ? 1 : clamp01(sinceIgnite / 0.5);
           if (collapseT < 0.98) {
             const remain = 1 - easeOutExpo(collapseT);
             const count = Math.min(asset.pointCount, maxPtsPerGlyph);
@@ -362,31 +290,17 @@ export const StardustForgeGlyphMode: React.FC<StageModeRendererProps> = (props) 
           }
 
           // 72px Stardust Shockwave Ring (+ Chorus Dual Resonance Ring!) + 8-Ray Diamond Starburst!
-          if (sinceIgnite >= 0.06 && sinceIgnite < 0.42) {
-            const rU = clamp01((sinceIgnite - 0.06) / 0.36);
-            const rAlpha = (1 - rU) * 0.85 * p.tuning.glow;
+          if (sinceIgnite >= 0.06 && sinceIgnite < 0.9) {
+            const rU = clamp01((sinceIgnite - 0.06) / 0.84);
+            const rAlpha = (1 - rU) * 0.24 * p.tuning.glow;
             drawShockwaveRing(ctx, gx, gy, 12 + rU * 74 * p.tuning.intensity, rAlpha, pal.accentHex, 2.0);
-            if (chorusBoost > 0.22) {
-              drawShockwaveRing(ctx, gx, gy, 6 + rU * 98 * p.tuning.intensity, rAlpha * 0.65, '#8ce8ff', 1.4);
-            }
-            if (rU < 0.72) {
-              drawDiamondStarburst(
-                ctx,
-                gx,
-                gy - box.fontPx * 0.42,
-                30 * p.tuning.intensity,
-                Math.sin((rU / 0.72) * Math.PI) * p.tuning.glow,
-                pal.accentHex,
-                8
-              );
-            }
           }
 
           // Stage ⑤ Sung: 5..6 subtle rising silver-gold star motes breathing smoothly with rhythm
           if (cs.isSung && !cs.isActive && asset.pointCount > 0) {
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
-            const moteCount = beatPulse > 0.55 ? 6 : 5;
+            const moteCount = 1;
             for (let m = 0; m < moteCount; m++) {
               const phase = (groovePhase * 0.46 + hashUnit(activeIdx * 29 + i * 11 + m * 7)) % 1;
               const pt = Math.floor(hashUnit(i * 19 + m * 13) * asset.pointCount);

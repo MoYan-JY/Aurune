@@ -6,7 +6,6 @@ import {
   ArrowRight,
   Check,
   Globe,
-  Heart,
   ListPlus,
   Loader2,
   LogIn,
@@ -19,6 +18,8 @@ import {
 import type { ProviderId, Track } from '@meloharbor/shared';
 import { PlatformLogoBadge, getTrackModBadgeLabel } from './PlatformBadge';
 import { useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
+import { FavoriteHeart } from './FavoriteHeart';
+import { useAnimatedPresence } from '../hooks/useAnimatedPresence';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import {
   formatLoggedInFourPlatformsLabel,
@@ -245,6 +246,10 @@ export const HeaderQuickSearch: React.FC = () => {
 
   const showDropdown = !isCompactViewport && expanded && focused;
   const showMobileSheet = isCompactViewport && expanded;
+  const dropdown = useAnimatedPresence(showDropdown, 150);
+  const mobileSheet = useAnimatedPresence(showMobileSheet, 150);
+  // Closing clears the query; the results stay as they were while the panel fades out
+  const lastResultsRef = useRef<React.ReactNode>(null);
 
   const closeAndReset = () => {
     clearTimers();
@@ -553,7 +558,7 @@ export const HeaderQuickSearch: React.FC = () => {
                       alignItems: 'center',
                     }}
                   >
-                    <Heart size={13} fill={isFav ? 'var(--mh-accent)' : 'none'} />
+                    <FavoriteHeart trackId={t.trackId} active={isFav} size={13} activeColor="var(--mh-accent)" />
                   </button>
                   <Play size={12} color="var(--mh-accent-soft)" style={{ marginLeft: 2 }} />
                 </div>
@@ -657,6 +662,7 @@ export const HeaderQuickSearch: React.FC = () => {
   );
 
   const desktopExpanded = !isCompactViewport && expanded;
+  if (showDropdown || showMobileSheet) lastResultsRef.current = renderResultsBody();
 
   return (
     <div
@@ -803,9 +809,10 @@ export const HeaderQuickSearch: React.FC = () => {
         )}
       </form>
 
-      {showDropdown && (
+      {dropdown.shouldRender && (
         <div
           data-testid="header-quick-search-results"
+          className={`mh-pop-in${dropdown.isExiting ? ' is-exiting' : ''}`}
           style={{
             position: 'absolute',
             top: 'calc(100% + 8px)',
@@ -826,16 +833,17 @@ export const HeaderQuickSearch: React.FC = () => {
             overflow: 'hidden',
           }}
         >
-          {renderResultsBody()}
+          {lastResultsRef.current}
         </div>
       )}
 
-      {showMobileSheet &&
+      {mobileSheet.shouldRender &&
         typeof document !== 'undefined' &&
         createPortal(
           <>
             <div
               aria-hidden="true"
+              className={`mh-presence-scrim${mobileSheet.isExiting ? ' is-exiting' : ''}`}
               onClick={() => closeAndReset()}
               style={{
                 position: 'fixed',
@@ -847,7 +855,7 @@ export const HeaderQuickSearch: React.FC = () => {
             <div
               ref={mobileSheetRef}
               data-testid="header-quick-search-results"
-              className="mh-quick-search-mobile-sheet"
+              className={`mh-quick-search-mobile-sheet mh-pop-in${mobileSheet.isExiting ? ' is-exiting' : ''}`}
               style={{
                 position: 'fixed',
                 top: 'calc(max(var(--mh-safe-top, 0px), env(safe-area-inset-top, 0px)) + 50px)',
@@ -961,7 +969,7 @@ export const HeaderQuickSearch: React.FC = () => {
                   取消
                 </button>
               </form>
-              {renderResultsBody()}
+              {lastResultsRef.current}
             </div>
           </>,
           document.body

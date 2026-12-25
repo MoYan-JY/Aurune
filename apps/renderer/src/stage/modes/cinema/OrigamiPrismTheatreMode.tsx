@@ -14,6 +14,7 @@ import {
   syncCanvasSize,
 } from './cinemaStageShared';
 import { computeOrigamiFlipProgress, evaluateOrigamiFoldLighting } from './v27StageKernels';
+import { fieldAt2, VoiceTracker } from './sceneAtmosphere';
 
 /**
  * v2.7 Cinema Stage Mode 09: `origami_prism_theatre` (折纸剧场 · 莫兰迪光影)
@@ -43,6 +44,7 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
     const simElapsedRef = { current: 0 };
     const lastPaintedRef = { current: 0 };
     let rafId = 0;
+    const tracker = new VoiceTracker();
 
     let lastTrackId = '';
     let lastLineIdx = -999;
@@ -95,6 +97,13 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
+      const voices = tracker.listen(ctx, {
+        w,
+        h,
+        effectiveMs: lyricState.effectiveMs,
+        lineIndex: lyricState.activeIdx,
+        states: p.showLyrics ? lyricState.charStates : [],
+      });
 
       // 1. Background: Architectural Faceted Morandi Origami Wall + Analytic Crease AO
       if (!p.transparentBg) {
@@ -120,7 +129,9 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
               0.24 +
               ((r + c) % 2) * 0.32 +
               Math.sin(timeSec * 0.55 * motionScale + c * 0.8 + r * 1.1) * 0.14 +
-              audio.beatImpulse * 0.08 * motionScale;
+              audio.beatImpulse * 0.02 * motionScale;
+            // Facets around a sung letter turn towards the accent light
+            const lit = fieldAt2(voices, xm, ym, Math.max(cw, ch) * 1.05);
             const flA = evaluateOrigamiFoldLighting(localAngle, lightAzimuth);
             const flB = evaluateOrigamiFoldLighting(localAngle + 0.38, lightAzimuth);
 
@@ -148,6 +159,10 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
                 ctx.fillStyle = `rgb(${base}, ${Math.round(base * 0.975)}, ${Math.round(base * 0.945)})`;
               }
               ctx.fill();
+              if (lit > 0.02) {
+                ctx.fillStyle = `rgba(${ar}, ${ag}, ${ab}, ${(lit * 0.42 * shade).toFixed(3)})`;
+                ctx.fill();
+              }
               ctx.strokeStyle = `rgba(98, 92, 86, ${(0.12 + (1 - ao) * 0.18).toFixed(3)})`;
               ctx.lineWidth = 0.8;
               ctx.stroke();
@@ -193,13 +208,13 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
 
       // Subtle floating geometric origami paper shards around stage on musical swells
       if (p.motion > 0.2 && !p.transparentBg) {
-        const shardCount = p.qualityTier === 'eco' ? 5 : 10;
+        const shardCount = p.qualityTier === 'eco' ? 2 : 4;
         ctx.save();
         for (let s = 0; s < shardCount; s++) {
           const sx = ((s * 0.137 + timeSec * 0.025 * (s % 2 === 0 ? 1 : -1) + 1) % 1) * w;
           const sy = ((s * 0.213 + Math.sin(timeSec * 0.45 + s * 1.7) * 0.06 + 1) % 1) * h;
           const size = 10 + (s % 4) * 6;
-          const rot = timeSec * (0.4 + (s % 3) * 0.2) + s * 1.1;
+          const rot = timeSec * (0.1 + (s % 3) * 0.05) + s * 1.1;
           ctx.save();
           ctx.translate(sx, sy);
           ctx.rotate(rot);
@@ -356,7 +371,7 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
           const isHero = tok.tier === 'hero';
           const px = Math.round(basePx * (isHero ? 1.34 : 0.96));
           const isLit = st.isActive || st.isSung || st.progress > 0.04;
-          const press = isLit ? easeOutExpo(Math.max(st.progress, clamp01(st.sinceActivationMs / 210 + 0.15))) : 0;
+          const press = isLit ? easeOutExpo(Math.max(st.progress, clamp01(st.sinceActivationMs / 460 + 0.1))) : 0;
 
           // Per-token varied entrance motion matching the active origami choreography style!
           const tokEnter = p.motion <= 0.25 || isPausedStatic ? 1 : clamp01((elapsedLineMs - i * 48) / 360);
@@ -377,6 +392,10 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
           const isCurrentToken = st.isActive;
           const gx = cursorX + tw * 0.5 + dx;
           const gy = dy - (isCurrentToken ? 4 * press : 0);
+          const count = Math.max(1, tok.chars.length);
+          for (let c = 0; c < count; c++) {
+            tracker.mark(ctx, tok.charStartIdx + c, cursorX + ((c + 0.5) / count) * tw, 0, px);
+          }
 
           ctx.save();
           ctx.translate(gx, gy);
@@ -398,7 +417,7 @@ export const OrigamiPrismTheatreMode: React.FC<StageModeRendererProps> = (props)
           } else {
             ctx.strokeStyle = p.transparentBg
               ? `rgba(240, 236, 228, ${(0.38 * tokEase).toFixed(3)})`
-              : `rgba(92, 86, 80, ${(0.36 * tokEase).toFixed(3)})`;
+              : `rgba(92, 86, 80, ${(0.6 * tokEase).toFixed(3)})`;
             ctx.lineWidth = 1.1;
             ctx.strokeText(tok.text, 0, 0);
           }

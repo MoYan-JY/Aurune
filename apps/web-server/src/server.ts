@@ -4,6 +4,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { ReadableStream as NodeWebReadableStream } from 'node:stream/web';
 import {
   APP_VERSION,
   type ProviderAccountStatus,
@@ -85,6 +88,9 @@ async function readJsonBody(req: http.IncomingMessage, maxBytes = 256 * 1024): P
   if (chunks.length === 0) return {};
   return JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
 }
+
+/** How long the music platform may take to start answering. Playback itself is not time-limited. */
+const UPSTREAM_CONNECT_TIMEOUT_MS = 25_000;
 
 const SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',
@@ -342,10 +348,15 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
             return;
           }
 
+          if (res.destroyed) return; // Listener left while the stream URL was being resolved
           const abortCtrl = new AbortController();
           const onClientClose = () => abortCtrl.abort();
-          req.once('close', onClientClose);
-          const timeoutId = setTimeout(() => abortCtrl.abort(), 25_000);
+          res.once('close', onClientClose);
+          let connectTimedOut = false;
+          const timeoutId = setTimeout(() => {
+            connectTimedOut = true;
+            abortCtrl.abort();
+          }, UPSTREAM_CONNECT_TIMEOUT_MS);
           try {
             let currentUrl = guard.url;
             let currentHeaders: Record<string, string> = {
@@ -396,6 +407,7 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
               upstream = resp;
               break;
             }
+            clearTimeout(timeoutId);
             if (!upstream) {
               writeJson(res, 502, { error: '上游媒体流不可用' });
               return;
@@ -411,27 +423,17 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
             }
             res.writeHead(upstream.status, passHeaders);
             if (upstream.body) {
-              const reader = upstream.body.getReader();
-              try {
-                while (true) {
-                  if (res.destroyed || res.writableEnded || abortCtrl.signal.aborted) {
-                    await reader.cancel().catch(() => {});
-                    break;
-                  }
-                  const { done, value } = await reader.read();
-                  if (done) break;
-                  if (value && !res.destroyed && !res.writableEnded) {
-                    res.write(value);
-                  }
-                }
-              } finally {
-                reader.releaseLock();
-              }
+              // pipeline() waits for slow clients instead of buffering, and cleans up both ends on disconnect
+              await pipeline(Readable.fromWeb(upstream.body as NodeWebReadableStream<Uint8Array>), res);
+            } else {
+              res.end();
             }
-            if (!res.destroyed && !res.writableEnded) res.end();
+          } catch (err) {
+            if (!connectTimedOut || res.headersSent) throw err;
+            writeJson(res, 504, { error: '上游媒体流响应超时' });
           } finally {
             clearTimeout(timeoutId);
-            req.off('close', onClientClose);
+            res.off('close', onClientClose);
           }
           return;
         }
@@ -502,7 +504,7 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
           if (req.method === 'HEAD') {
             res.end();
           } else {
-            fs.createReadStream(targetFile).pipe(res);
+            await pipeline(fs.createReadStream(targetFile), res);
           }
           return;
         }
@@ -510,6 +512,11 @@ export function createAuruneWebServer(config: WebServerConfig): http.Server {
 
       writeJson(res, 404, { error: 'Not Found' });
     } catch (err) {
+      if (res.headersSent || res.destroyed) {
+        // Too late for an error page (e.g. the listener closed the tab mid-song): just drop this connection
+        res.destroy();
+        return;
+      }
       writeJson(res, 500, { error: err instanceof Error ? err.message : 'Internal Server Error' });
     }
   });
@@ -522,6 +529,13 @@ if (isMain) {
   const host = process.env.HOST || '0.0.0.0';
   const corsRaw = process.env.CORS_ALLOWED_ORIGINS || 'http://127.0.0.1:5180,http://localhost:5180,http://127.0.0.1:4173,http://localhost:4173';
   const corsAllowedOrigins = corsRaw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (process.env.COOKIE_SECRET === 'change-me-to-a-32-char-random-secret') {
+    console.error(
+      '[aurune-web-server] COOKIE_SECRET is still the published example value, so session cookies could be forged. ' +
+        'Generate your own, for example with: openssl rand -hex 32'
+    );
+    process.exit(1);
+  }
   const cookieSecret = process.env.COOKIE_SECRET || crypto.randomBytes(32).toString('hex');
   const staticDir = process.env.STATIC_DIR ? path.resolve(process.env.STATIC_DIR) : null;
   const rateLimitPerMin = Number(process.env.RATE_LIMIT_PER_MIN || 120);

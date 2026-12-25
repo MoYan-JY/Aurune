@@ -22,7 +22,9 @@ describe('M33 Global Lyric Font Wiring Regression Guard', () => {
     const violations: string[] = [];
     for (const file of files) {
       const src = fs.readFileSync(path.join(cinemaDir, file), 'utf8');
-      if (!src.includes('fontCss')) {
+      // Scenes may draw through the shared glyph painters, which are checked for the lyric font below
+      const paintsShared = src.includes('paintGlyph(f, ') || src.includes('createTypeStage(') || (/\bbeginType\(/.test(src) && !/\.font\s*=/.test(src));
+      if (!src.includes('fontCss') && !paintsShared) {
         violations.push(`${file}: missing fontCss usage`);
       }
       const lines = src.split(/\r?\n/);
@@ -33,6 +35,24 @@ describe('M33 Global Lyric Font Wiring Regression Guard', () => {
       });
     }
     expect(violations).toEqual([]);
+
+    const runtimeSrc = readRepo('apps/renderer/src/stage/modes/cinema/MetamorphStage.tsx');
+    expect(runtimeSrc).toMatch(/export function paintGlyph\([\s\S]{0,260}bank\.sprite\(box\.char, f\.fontCss,/);
+    expect(runtimeSrc).toMatch(/export function lineAdvances\([\s\S]{0,260}f\.fontCss/);
+
+    // The「百变活字」pen: a face the listener chose always wins over the one a style suggests
+    const penSrc = readRepo('apps/renderer/src/stage/modes/cinema/typeStage.tsx');
+    expect(penSrc).toContain("pen.font = chosen === 'system_sans' && style.face ? style.face : state.fontCss;");
+    expect(penSrc).toContain('getCustomFontRevision()');
+    for (const file of files) {
+      const src = fs.readFileSync(path.join(cinemaDir, file), 'utf8');
+      if (!src.includes('createTypeStage(')) continue;
+      for (const m of src.matchAll(/\.font\s*=\s*([^;]+);/g)) expect(m[1], file).toContain('pen.font');
+    }
+
+    const typeSrc = readRepo('apps/renderer/src/stage/modes/cinema/kineticTypeStage.ts');
+    expect(typeSrc).toMatch(/export function beginType\([^)]*\): void \{\s*f\.ctx\.font = `\$\{META_WEIGHT\} 100px \$\{f\.fontCss\}`;/);
+    expect(typeSrc.match(/\.font\s*=/g)).toHaveLength(1);
 
     // OrigamiPrismTheatreMode hero font must honor lyricState.fontCss (not hardcoded Songti)
     const origamiSrc = readRepo('apps/renderer/src/stage/modes/cinema/OrigamiPrismTheatreMode.tsx');

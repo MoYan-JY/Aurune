@@ -28,6 +28,7 @@ import {
   drawHdrGlyphImage,
   drawKatanaCrescentArc,
   drawSlicedGlyphStrip,
+  drawOutgoingLine,
   drawTheaterStageL0L1L2,
   GlyphAtlasCache,
   GlyphInteriorMaskScratch,
@@ -35,6 +36,7 @@ import {
   qualityDensityFactor,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 02 · 居合斩字 (`katana_slice_glyph`)
@@ -55,6 +57,7 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('bamboo');
     const camRig = new SpringCameraRig('bouncy');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
@@ -162,7 +165,7 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
         if (curBox) {
           const age = evalCharIgniteAgeSec(curBox.state, lyric.effectiveMs);
           if (age >= 0 && age < 0.16) {
-            const amp = 2.8 * (1 + chorusBoost * 0.6) * Math.exp(-age * 22);
+            const amp = 0;
             camShakeX = Math.sin(age * 95) * amp;
             camShakeY = Math.cos(age * 88) * amp * 0.7;
           }
@@ -177,8 +180,8 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
         }
         camRig.setTarget({ pos: [0, 0, 0], zoom: 1, rollRad: 0 }, { motion: p.motion });
         camRig.step(dtSec, { motion: p.motion });
-        camShakeX = Math.max(-4.5, Math.min(4.5, camRig.state.pos[0] * 0.18));
-        camShakeY = Math.max(-4.5, Math.min(4.5, camRig.state.pos[1] * 0.18));
+        camShakeX = Math.max(-1, Math.min(1, camRig.state.pos[0] * 0.03));
+        camShakeY = Math.max(-1, Math.min(1, camRig.state.pos[1] * 0.03));
       }
 
       ctx.save();
@@ -195,65 +198,28 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: '#84d8ff',
-        echoAngleRad: -0.22,
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
       // Apply crisp micro-shake to active theater stage
       ctx.save();
       ctx.translate(camShakeX, camShakeY);
 
-      // L3: Sky-Splitting Full-Screen Silver Diagonal Cleave on Line Exit (440ms)!
       if (p.showLyrics) {
-        const out = morpher.getOutgoing();
-        const exitAge = timeSec >= out.exitStartSec ? timeSec - out.exitStartSec : -1;
-        if (out.poses.length > 0 && exitAge >= 0 && exitAge < 0.44) {
-          const u = clamp01(exitAge / 0.44);
-          const alpha = (1 - u) * (1 - u);
-          const cleaveAngle = -0.34;
-
-          for (let k = 0; k < out.poses.length; k++) {
-            const op = out.poses[k];
-            const oAsset = atlas.get(op.char, lyric.fontCss, bucket, '800');
-            // Upper half flies up-right; lower half drops down-left!
-            const splitDist = u * u * 145;
-            drawSlicedGlyphStrip(
-              ctx,
-              oAsset,
-              'fill',
-              op.x,
-              op.y,
-              op.fontPx,
-              cleaveAngle,
-              [splitDist, -splitDist],
-              { alpha: alpha * 0.85, scratch }
-            );
-          }
-
-          // Full-screen sky-splitting white-silver diagonal slash beam!
-          ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          const slashAlpha = Math.sin(clamp01(u * 1.6) * Math.PI) * p.tuning.glow;
-          if (slashAlpha > 0.02) {
-            ctx.strokeStyle = hexToRgba('#b8ebff', slashAlpha * 0.65);
-            ctx.lineWidth = 10 * (1 - u);
-            ctx.beginPath();
-            ctx.moveTo(0, h * 0.72);
-            ctx.lineTo(w, h * 0.24);
-            ctx.stroke();
-
-            ctx.strokeStyle = `rgba(255, 255, 255, ${slashAlpha.toFixed(3)})`;
-            ctx.lineWidth = 2.6 * (1 - u * 0.5);
-            ctx.stroke();
-          }
-          ctx.restore();
-        }
+        drawOutgoingLine(ctx, morpher, timeSec, (ch) => atlas.get(ch, lyric.fontCss, bucket, '800'), {
+          dx: 26,
+          dy: -14,
+          tintHex: '#b8ebff',
+          scratch,
+        });
       }
 
       // L4 + L5: Active Line — 8-Slice Katana Cut & High-Velocity Impact Slam
@@ -267,29 +233,7 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
         }
         drawOrder.push(...activeOrder);
 
-        // Inter-glyph pre-draw silver sightline sweeping across upcoming glyph center
-        const activeFloor = Math.floor(lyric.activeCharFloat);
-        if (activeFloor >= 0 && activeFloor + 1 < layout.boxes.length) {
-          const curBox = layout.boxes[activeFloor];
-          const nxtBox = layout.boxes[activeFloor + 1];
-          if (curBox.state.progress01 >= 0.65 && nxtBox.char.trim()) {
-            const aimP = clamp01((curBox.state.progress01 - 0.65) / 0.35);
-            const aimA = Math.sin(aimP * Math.PI) * 0.72 * p.tuning.glow;
-            const cutAng = ((activeFloor + 1) % 2 === 0 ? -28 : 28) * (Math.PI / 180);
-            const halfSpan = nxtBox.fontPx * 1.15;
-            ctx.save();
-            ctx.globalCompositeOperation = 'lighter';
-            ctx.strokeStyle = `rgba(230, 246, 255, ${aimA.toFixed(3)})`;
-            ctx.lineWidth = 1.25;
-            ctx.beginPath();
-            ctx.moveTo(nxtBox.x - Math.cos(cutAng) * halfSpan, nxtBox.y - Math.sin(cutAng) * halfSpan);
-            ctx.lineTo(nxtBox.x + Math.cos(cutAng) * halfSpan, nxtBox.y + Math.sin(cutAng) * halfSpan);
-            ctx.stroke();
-            ctx.restore();
-          }
-        }
-
-        const sparkCount = Math.max(6, Math.round((chorusBoost > 0.25 ? 22 : 14) * dens));
+        const sparkCount = Math.max(2, Math.round(4 * dens));
 
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -304,23 +248,17 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
           const cutAngle = (i % 2 === 0 ? -28 : 28) * (Math.PI / 180);
 
           // Twin-wing formation 2 adds dramatic ±240px horizontal rush-in
-          const wingShift = formation === 2 ? (i < layout.boxes.length * 0.5 ? -240 : 240) * (1 - entry) : 0;
+          const wingShift = formation === 2 ? (i < layout.boxes.length * 0.5 ? -40 : 40) * (1 - entry) : 0;
           const gx = box.x + wingShift;
           const gy = box.y + burst.liftY;
 
-          const sliceOffsets = evalKatanaSliceOffsets(8, sinceIgnite, cs.isSung, cs.isActive, entry, 34 * p.tuning.intensity);
-          const isSnappedSolid = (cs.isActive || cs.isSung) && sinceIgnite >= 0.085;
+          const sliceOffsets = evalKatanaSliceOffsets(8, sinceIgnite, cs.isSung, cs.isActive, entry, 8);
+          const isSnappedSolid = (cs.isActive || cs.isSung) && sinceIgnite >= 0.42;
 
           if (!cs.isActive && !cs.isSung && sinceIgnite < 0) {
-            // Stage ② Unsung: 8-slice hollow fragments offset ±34px + icy-blue ±44px chill ghost!
-            const chillOffsets = sliceOffsets.map((v) => v * 1.28);
-            drawSlicedGlyphStrip(ctx, asset, 'outline', gx, gy, box.fontPx, cutAngle, chillOffsets, {
-              alpha: 0.22 * entry,
-              tintHex: '#7ad8ff',
-              scratch,
-            });
-            drawSlicedGlyphStrip(ctx, asset, 'outline', gx, gy, box.fontPx, cutAngle, sliceOffsets, {
-              alpha: 0.42 * entry,
+            // Stage ② Unsung: the outline waits, barely out of register
+            drawSlicedGlyphStrip(ctx, asset, 'outline', gx, gy, box.fontPx, cutAngle, sliceOffsets.map((v) => v * 0.16), {
+              alpha: 0.55 * entry,
               tintHex: '#e6f0fc',
               scratch,
             });
@@ -348,8 +286,8 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
           }
 
           // Glowing diagonal cut-seam weld fading over 280ms after impact
-          if (sinceIgnite >= 0.05 && sinceIgnite < 0.34) {
-            const seamA = (1 - (sinceIgnite - 0.05) / 0.29) * 0.88 * p.tuning.glow;
+          if (sinceIgnite >= 0.05 && sinceIgnite < 0.7) {
+            const seamA = (1 - (sinceIgnite - 0.05) / 0.65) * 0.34 * p.tuning.glow;
             const seamLen = box.fontPx * 0.92;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
@@ -366,9 +304,9 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
           }
 
           // L5: 0..170ms 260..320px Razor Crescent Katana Slash (+ Chorus X-Cross Dual Blade!)
-          if (sinceIgnite >= 0 && sinceIgnite < 0.175) {
-            const bladeProg = clamp01(sinceIgnite / 0.175);
-            const bladeLen = Math.max(240, Math.min(340, box.fontPx * 3.4));
+          if (sinceIgnite >= 0 && sinceIgnite < 0.5) {
+            const bladeProg = clamp01(sinceIgnite / 0.5);
+            const bladeLen = Math.min(220, box.fontPx * 2.1);
             drawKatanaCrescentArc(
               ctx,
               gx,
@@ -380,20 +318,6 @@ export const KatanaSliceGlyphMode: React.FC<StageModeRendererProps> = (props) =>
               activeIdx * 67 + i * 19,
               sparkCount
             );
-            if (chorusBoost > 0.2) {
-              // Chorus Phase-2: Orthogonal X-Cross Twin Katana Slash!
-              drawKatanaCrescentArc(
-                ctx,
-                gx,
-                gy,
-                cutAngle + Math.PI * 0.5,
-                bladeLen * 0.88,
-                bladeProg,
-                '#7ee4ff',
-                activeIdx * 97 + i * 29,
-                Math.round(sparkCount * 0.7)
-              );
-            }
           }
         }
       }

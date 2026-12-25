@@ -7,7 +7,6 @@ import { hexToRgba, type StageModeRendererProps } from '../stageModeUtils';
 import { clamp01 } from './cinemaModeKernels';
 import {
   buildCinemaPalette,
-  drawLiquidSilkBackdrop,
   resolveCinemaFrameTime,
   sampleCinemaAudio,
   sampleStageModeLyrics,
@@ -26,6 +25,7 @@ import {
   GlyphInteriorMaskScratch,
   pickGlyphSizeBucket,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 import {
   classifySyllableWeight,
   opticalDecayTail,
@@ -57,6 +57,7 @@ export const VortexWallWhippanMode: React.FC<StageModeRendererProps> = (props) =
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('spiralArms');
     const camRig = new SpringCameraRig('bouncy');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
@@ -97,16 +98,23 @@ export const VortexWallWhippanMode: React.FC<StageModeRendererProps> = (props) =
       const rect = computeSafeStageRect(w, h);
       const reducedMotion = p.motion <= 0.2;
       const isDeterministic = p.surface === 'video_export' || overrideTimeSec !== undefined;
-      const chorusBoost = audio.chorusEnergy > 0.55 ? (audio.chorusEnergy - 0.55) / 0.45 : 0;
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, w, h);
 
-      drawLiquidSilkBackdrop(ctx, w, h, timeSec, pal, audio, {
+      atmosphere.paint(ctx, {
+        w,
+        h,
+        timeSec,
+        effectiveMs: lyric.effectiveMs,
+        accentHex: pal.accentHex,
+        lineIndex: lyric.activeIdx,
+        states: p.showLyrics ? lyric.charStates : [],
         transparentBg: p.transparentBg,
-        intensity: p.tuning.intensity * 0.78,
-        ridgeHighlight: 0.54,
+        bass: audio.bass,
+        glow: p.tuning.glow,
+        motion: p.motion,
       });
 
       const fov = Math.min(w, h) * (rect.isPortrait ? 1.12 : 1.15);
@@ -165,54 +173,6 @@ export const VortexWallWhippanMode: React.FC<StageModeRendererProps> = (props) =
       ctx.save();
       ctx.translate(rect.cx, rect.cy);
       ctx.rotate(camRoll);
-
-      // 1. 360° Cylindrical Architectural Latitude & Longitude Grid Ribs + Chorus Equalizer Pillars
-      const latLevels = [-260, -130, 0, 130, 260];
-      ctx.strokeStyle = hexToRgba(pal.accentHex, 0.16 + chorusBoost * 0.10);
-      ctx.lineWidth = 1.0;
-      for (let li = 0; li < latLevels.length; li++) {
-        const ly = latLevels[li] - camPitchY;
-        ctx.beginPath();
-        let started = false;
-        for (let step = -18; step <= 18; step++) {
-          const yawOff = (step / 18) * (Math.PI * 0.44);
-          const pr = projectCylindricalWallPoint(yawOff, ly, radius, fov, 0);
-          if (!pr.visible) continue;
-          if (!started) { ctx.moveTo(pr.screenX, pr.screenY); started = true; }
-          else ctx.lineTo(pr.screenX, pr.screenY);
-        }
-        ctx.stroke();
-      }
-
-      // Vertical meridian ribs + Chorus equalizer light columns!
-      const ribStepRad = Math.PI / 12;
-      const baseRibIdx = Math.floor(camYaw / ribStepRad);
-      for (let r = baseRibIdx - 6; r <= baseRibIdx + 6; r++) {
-        const yawOff = r * ribStepRad - camYaw;
-        const pTop = projectCylindricalWallPoint(yawOff, -340 - camPitchY, radius, fov, 0);
-        const pBot = projectCylindricalWallPoint(yawOff, 340 - camPitchY, radius, fov, 0);
-        if (!pTop.visible || !pBot.visible) continue;
-        ctx.strokeStyle = hexToRgba('#a4d4f8', 0.14 * pTop.horizForeshorten);
-        ctx.lineWidth = 1.0;
-        ctx.beginPath();
-        ctx.moveTo(pTop.screenX, pTop.screenY);
-        ctx.lineTo(pBot.screenX, pBot.screenY);
-        ctx.stroke();
-
-        if (chorusBoost > 0.18) {
-          const eqH = (80 + Math.abs(Math.sin(timeSec * 4.5 + r * 1.7)) * 220 * (0.4 + audio.bass)) * chorusBoost;
-          const pEq = projectCylindricalWallPoint(yawOff, 260 - eqH - camPitchY, radius, fov, 0);
-          ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          ctx.strokeStyle = hexToRgba(pal.accentHex, 0.38 * pBot.horizForeshorten * p.tuning.glow);
-          ctx.lineWidth = 3.2 * pBot.scale;
-          ctx.beginPath();
-          ctx.moveTo(pBot.screenX, pBot.screenY);
-          ctx.lineTo(pEq.screenX, pEq.screenY);
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
 
       // 2. Neighboring Lyric Lines curved around the 360° Cylinder Wall (visible during whip-pan!)
       const minLine = Math.max(0, activeIdx - 2);
@@ -286,6 +246,7 @@ export const VortexWallWhippanMode: React.FC<StageModeRendererProps> = (props) =
 
         const wallPr = projectCylindricalWallPoint(charYawOff, charLocalY, radius, fov, 0);
         if (!wallPr.visible) continue;
+        atmosphere.mark(ctx, i, wallPr.screenX, wallPr.screenY, baseFontPx * wallPr.scale);
 
         const since = evalCharIgniteAgeSec(cs, lyric.effectiveMs);
         const weight = classifySyllableWeight(Math.max(40, cs.endMs - cs.startMs));
@@ -309,7 +270,7 @@ export const VortexWallWhippanMode: React.FC<StageModeRendererProps> = (props) =
         const lungeTail = opticalDecayTail(since, 0.028, 0.34);
         const sustainedHold = cs.isActive ? 0.58 : cs.isSung ? 0.22 : 0;
         const pushFactor = Math.max(lungeTail, sustainedHold) * (weight.tier === 'rapid' ? 0.65 : 1.0);
-        const pushPx = (reducedMotion ? 80 : 380) * pushFactor * p.tuning.intensity;
+        const pushPx = (reducedMotion ? 60 : 200) * pushFactor * p.tuning.intensity;
         const frontPr = projectCylindricalWallPoint(charYawOff, charLocalY, radius, fov, pushPx);
         const drawPx = Math.min(rect.height * 0.44, baseFontPx * frontPr.scale * (1 + lungeTail * 0.16));
 
@@ -326,22 +287,6 @@ export const VortexWallWhippanMode: React.FC<StageModeRendererProps> = (props) =
           });
           ctx.restore();
 
-          // 4 perspective corner filaments linking wall recess -> lunging foreground glyph!
-          const hwW = baseFontPx * wallPr.scale * 0.38;
-          const hwF = drawPx * 0.38;
-          ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          ctx.strokeStyle = hexToRgba(pal.accentHex, 0.62 * pushFactor * p.tuning.glow);
-          ctx.lineWidth = 1.45;
-          const corners: Array<[number, number]> = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
-          ctx.beginPath();
-          for (let c = 0; c < 4; c++) {
-            const [sx, sy] = corners[c];
-            ctx.moveTo(wallPr.screenX + sx * hwW * wallPr.horizForeshorten, wallPr.screenY + sy * hwW);
-            ctx.lineTo(frontPr.screenX + sx * hwF, frontPr.screenY + sy * hwF);
-          }
-          ctx.stroke();
-          ctx.restore();
         }
 
         if (weight.tier === 'sustained' && since > 0.14 && (cs.isActive || since < 1.1)) {

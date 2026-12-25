@@ -9,6 +9,7 @@ import {
   BookOpen,
   Check,
   ChevronRight,
+  ChevronUp,
   Copy,
   Disc,
   Edit3,
@@ -21,6 +22,7 @@ import {
   ListMusic,
   ListPlus,
   Loader2,
+  LocateFixed,
   MoreHorizontal,
   Music,
   Play,
@@ -54,11 +56,23 @@ import {
 import { MeloGlass } from '../glass/MeloGlass';
 import { PlatformLogoBadge, PLATFORM_DISPLAY_NAME, getTrackModBadgeLabel } from '../components/PlatformBadge';
 import { LatticePosterWall } from '../components/LatticePosterWall';
+import { FavoriteHeart } from '../components/FavoriteHeart';
 import { usePlayerStore } from '../stores/usePlayerStore';
 import { ModSlotHost } from '../mods/ModSlotHost';
 import { ModSourceSearchPanel } from '../mods/ModSourceSearchPanel';
 import { getModRuntime, useModRuntimeSnapshot } from '../mods/modRuntimeBridge';
 import { buildLibraryPlayOrder } from '../utils/playbackQueuePlanner';
+import {
+  loadLibrarySorts,
+  nextSort,
+  saveLibrarySorts,
+  sortEntries,
+  type LibrarySort,
+  type LibrarySortKey,
+} from '../utils/librarySort';
+import { TrackCover } from '../components/ui/TrackCover';
+import { openTrackMenu } from '../components/ui/trackMenu';
+import type { MenuItem } from '../components/ui/ContextMenu';
 import {
   formatLoggedInFourPlatformsLabel,
   getLoggedInFourProviders,
@@ -116,8 +130,22 @@ interface LibraryVirtualTrackViewportProps {
   disableScrollRestore: boolean;
   loading?: boolean;
   emptyContent: React.ReactNode;
-  renderRow: (entry: MergedTrackEntry, index: number, startY: number) => React.ReactNode;
+  renderRow: (entry: MergedTrackEntry, index: number, startY: number, picked: boolean) => React.ReactNode;
+  /** Column titles; null on phones, where a row has no columns */
+  sort: LibrarySort | null;
+  onSort: ((key: LibrarySortKey) => void) | null;
+  /** Place of the song that is playing, -1 when it is not in this list */
+  playingIndex: number;
+  onPlayRow: (entry: MergedTrackEntry) => void;
 }
+
+const LIBRARY_COLUMNS: Array<{ key: LibrarySortKey; label: string; right?: boolean }> = [
+  { key: 'title', label: '歌名' },
+  { key: 'artist', label: '歌手' },
+  { key: 'album', label: '专辑' },
+  { key: 'spec', label: '音质' },
+  { key: 'duration', label: '时长', right: true },
+];
 
 /**
  * Isolated per-view virtualized track viewport keyed by `scrollKey`:
@@ -133,7 +161,20 @@ const LibraryVirtualTrackViewport: React.FC<LibraryVirtualTrackViewportProps> = 
   loading = false,
   emptyContent,
   renderRow,
+  sort,
+  onSort,
+  playingIndex,
+  onPlayRow,
 }) => {
+  // The row chosen with a click or the arrow keys
+  const [pickedKey, setPickedKey] = useState<string | null>(null);
+  const pickedIndex = pickedKey === null ? -1 : entries.findIndex((e) => e.key === pickedKey);
+  // Rows shown first come in one after another; rows met while scrolling are simply there
+  const [fresh, setFresh] = useState(true);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setFresh(false), 700);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [scrollEl, setScrollEl] = useState<HTMLDivElement | null>(null);
   const restoredRef = useRef(false);
   const savedInitialOffset = !disableScrollRestore ? (libraryScrollOffsets.get(scrollKey) ?? 0) : 0;
@@ -187,6 +228,29 @@ const LibraryVirtualTrackViewport: React.FC<LibraryVirtualTrackViewportProps> = 
     libraryScrollOffsets.set(scrollKey, e.currentTarget.scrollTop);
   };
 
+  const goTo = (index: number, align: 'auto' | 'center' = 'auto') => {
+    const entry = entries[Math.max(0, Math.min(entries.length - 1, index))];
+    if (!entry) return;
+    setPickedKey(entry.key);
+    rowVirtualizer.scrollToIndex(entries.indexOf(entry), { align });
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Buttons inside a row keep their own keys
+    if (e.target !== e.currentTarget || e.ctrlKey || e.metaKey || e.altKey || entries.length === 0) return;
+    const page = Math.max(1, Math.floor((scrollEl?.clientHeight ?? 520) / 52) - 1);
+    const from = pickedIndex >= 0 ? pickedIndex : playingIndex;
+    if (e.key === 'ArrowDown') goTo(from + 1);
+    else if (e.key === 'ArrowUp') goTo(from < 0 ? 0 : from - 1);
+    else if (e.key === 'PageDown') goTo(from + page);
+    else if (e.key === 'PageUp') goTo(from - page);
+    else if (e.key === 'Home') goTo(0);
+    else if (e.key === 'End') goTo(entries.length - 1);
+    else if (e.key === 'Enter' && pickedIndex >= 0) onPlayRow(entries[pickedIndex]);
+    else return;
+    e.preventDefault();
+  };
+
   const virtualItems = rowVirtualizer.getVirtualItems();
   // Defensive frame-0 fallback before ResizeObserver fires so a non-empty list NEVER paints blank!
   const effectiveItems: Array<{ index: number; start: number }> =
@@ -204,10 +268,58 @@ const LibraryVirtualTrackViewport: React.FC<LibraryVirtualTrackViewportProps> = 
         })();
 
   return (
+    <>
+    {onSort && entries.length > 0 && (
+      <div className="mh-track-head" role="row" data-testid="library-sort-head">
+        <button
+          type="button"
+          className="mh-icon-btn"
+          disabled={playingIndex < 0}
+          onClick={() => goTo(playingIndex, 'center')}
+          title="定位正在播放的歌"
+          aria-label="定位正在播放的歌"
+        >
+          <LocateFixed size={13} />
+        </button>
+        {LIBRARY_COLUMNS.map((c) => {
+          const on = sort?.key === c.key;
+          return (
+            <button
+              key={c.key}
+              type="button"
+              data-testid={`library-sort-${c.key}`}
+              className={`mh-track-head-col${on ? ' is-on' : ''}${c.right ? ' is-right' : ''}`}
+              aria-sort={on ? (sort.desc ? 'descending' : 'ascending') : 'none'}
+              onClick={() => onSort(c.key)}
+            >
+              <span>{c.label}</span>
+              <ChevronUp size={12} style={{ rotate: on && sort.desc ? '180deg' : '0deg' }} />
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          data-testid="library-sort-added"
+          className={`mh-track-head-col is-right${sort?.key === 'added' ? ' is-on' : ''}`}
+          onClick={() => onSort('added')}
+        >
+          <span>添加时间</span>
+          <ChevronUp size={12} style={{ rotate: sort?.key === 'added' && sort.desc ? '180deg' : '0deg' }} />
+        </button>
+      </div>
+    )}
     <div
       ref={setScrollEl}
       data-testid="virtual-track-list"
       data-scroll-key={scrollKey}
+      data-arrow-nav=""
+      data-fresh={fresh ? '' : undefined}
+      tabIndex={entries.length > 0 ? 0 : -1}
+      onKeyDown={handleKeyDown}
+      onClick={(e) => {
+        const at = (e.target as Element).closest<HTMLElement>('[data-row]')?.dataset.row;
+        if (at !== undefined && entries[Number(at)]) setPickedKey(entries[Number(at)].key);
+      }}
       onScroll={handleScroll}
       style={{ flex: 1, minHeight: 0, overflowY: 'auto', position: 'relative', marginTop: 8 }}
     >
@@ -234,11 +346,12 @@ const LibraryVirtualTrackViewport: React.FC<LibraryVirtualTrackViewportProps> = 
           {effectiveItems.map((vRow) => {
             const entry = entries[vRow.index];
             if (!entry) return null;
-            return renderRow(entry, vRow.index, vRow.start);
+            return renderRow(entry, vRow.index, vRow.start, vRow.index === pickedIndex);
           })}
         </div>
       )}
     </div>
+    </>
   );
 };
 
@@ -309,6 +422,7 @@ export const LibraryPage: React.FC = () => {
   const deletedPlaylists = usePlayerStore((s) => s.deletedPlaylists);
   const recentTracks = usePlayerStore((s) => s.recentTracks);
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const playing = usePlayerStore((s) => s.playing);
   const queueItems = usePlayerStore((s) => s.queueItems);
   const playNextQueueIds = usePlayerStore((s) => s.playNextQueueIds);
   const currentQueueItemId = usePlayerStore((s) => s.currentQueueItemId);
@@ -604,8 +718,19 @@ export const LibraryPage: React.FC = () => {
   // Deduplicate & merge identical songs across Local / NetEase / KuGou / QQ in "全部歌曲"
   const mergedAllEntries = useMemo(() => mergeTracksBySong(tracks), [tracks]);
 
+  const [sorts, setSorts] = useState(loadLibrarySorts);
+  const listSort = sorts[tab] ?? null;
+  const changeSort = (key: LibrarySortKey) => {
+    const next = { ...sorts };
+    const s = nextSort(listSort, key);
+    if (s) next[tab] = s;
+    else delete next[tab];
+    setSorts(next);
+    saveLibrarySorts(next);
+  };
+
   // Fast client-side multi-field + Chinese pinyin/initials search (returns MergedTrackEntry[] uniformly)
-  const displayedEntries = useMemo<MergedTrackEntry[]>(() => {
+  const matchingEntries = useMemo<MergedTrackEntry[]>(() => {
     let base: MergedTrackEntry[];
     if (tab === 'all' || (tab === 'playlists' && !selectedPlaylistId)) {
       base = mergedAllEntries;
@@ -659,6 +784,10 @@ export const LibraryPage: React.FC = () => {
     selectedFolder,
     search,
   ]);
+
+  const displayedEntries = useMemo(() => sortEntries(matchingEntries, listSort), [matchingEntries, listSort]);
+  // Playing on from a song follows the order the list is shown in, also while a search hides part of it
+  const orderedAllEntries = useMemo(() => sortEntries(mergedAllEntries, listSort), [mergedAllEntries, listSort]);
 
   const activeTrackListScrollKey = useMemo(() => {
     if (tab === 'playlists') {
@@ -1010,12 +1139,82 @@ export const LibraryPage: React.FC = () => {
       // Stay on Library page when clicking tracks (goToStage = false).
       const playListIds = buildLibraryPlayOrder(
         tab === 'all' || (tab === 'playlists' && !selectedPlaylistId),
-        mergedAllEntries,
+        orderedAllEntries,
         entries,
         entry.primary.trackId,
         variantTrackId
       );
       void playTrackFromList(playListIds, targetId, origin, false);
+    };
+    const editTags = (t: Track) => {
+      setEditingTrack(t);
+      setEditTitle(t.title);
+      setEditArtist(t.artist);
+      setEditAlbum(t.album);
+      setEditCoverPath(undefined);
+    };
+    const canRemoveFromPlaylist = Boolean(
+      tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom'
+    );
+    const removeFromPlaylist = async (t: Track) => {
+      if (!selectedPlaylistId || !selectedPlaylist) return;
+      if (selectedPlaylistId.startsWith('modpl:')) {
+        removeExternalModTrack(safeDecodeModPlaylistName(selectedPlaylistId), t.nativeId);
+      } else {
+        await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, t.trackId);
+        const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
+        persistedPlaylistTracksCache.set(selectedPlaylistId, nextTracks);
+        setPlaylistTracks(nextTracks);
+        await refreshLibrary();
+      }
+      pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
+    };
+    const deleteEntry = (entry: MergedTrackEntry) =>
+      void deleteTracks(
+        tab === 'all' ? entry.variants.map((v) => v.trackId) : [entry.primary.trackId],
+        entry.primary.title
+      );
+    const rowMenuExtras = (entry: MergedTrackEntry): MenuItem[] => {
+      const t = entry.primary;
+      const items: MenuItem[] = [
+        {
+          id: 'add-to-playlist',
+          label: '加入歌单',
+          icon: <Plus size={14} />,
+          separated: true,
+          run: () => setAddMenuTrackId(t.trackId),
+        },
+      ];
+      if (t.source === 'local') {
+        items.push({ id: 'edit', label: '编辑标签和封面', icon: <Edit3 size={14} />, run: () => editTags(t) });
+      }
+      if (t.externalUrl && t.source !== 'mod') {
+        items.push({
+          id: 'open-web',
+          label: '在平台官网打开',
+          icon: <ExternalLink size={14} />,
+          run: () => void window.meloharbor.openExternalUrl(t.externalUrl!),
+        });
+      }
+      if (canRemoveFromPlaylist) {
+        items.push({
+          id: 'remove-from-playlist',
+          label: '从这个歌单移出',
+          icon: <X size={14} />,
+          separated: true,
+          run: () => void removeFromPlaylist(t),
+        });
+      }
+      items.push({
+        id: 'delete',
+        label: '删除',
+        hint: '移入「已删除」',
+        icon: <Trash2 size={14} />,
+        danger: true,
+        separated: !canRemoveFromPlaylist,
+        run: () => deleteEntry(entry),
+      });
+      return items;
     };
     const trimmedSearchNow = search.trim();
     const showInlineWebPanel =
@@ -1331,11 +1530,7 @@ export const LibraryPage: React.FC = () => {
                                   void toggleFavorite(t.trackId, t);
                                 }}
                               >
-                                <Heart
-                                  size={13}
-                                  fill={isFav ? 'var(--mh-accent)' : 'none'}
-                                  color={isFav ? 'var(--mh-accent)' : 'currentColor'}
-                                />
+                                <FavoriteHeart trackId={t.trackId} active={isFav} size={13} activeColor="var(--mh-accent)" />
                               </button>
                               <button
                                 type="button"
@@ -1476,7 +1671,11 @@ export const LibraryPage: React.FC = () => {
         disableScrollRestore={Boolean(trimmedSearchNow)}
         loading={tab === 'playlists' && Boolean(selectedPlaylistId) && playlistLoading}
         emptyContent={emptyOrWebSearchNode}
-        renderRow={(entry, rowIndex, startY) => {
+        sort={listSort}
+        onSort={isCompactViewport ? null : changeSort}
+        playingIndex={entries.findIndex((e) => e.variants.some((v) => v.trackId === currentTrack?.trackId))}
+        onPlayRow={(entry) => playEntryTrack(entry)}
+        renderRow={(entry, rowIndex, startY, picked) => {
           const t = entry.primary;
           const isCurrent = entry.variants.some((v) => v.trackId === currentTrack?.trackId);
           const isMissing = t.playability === 'missing_file';
@@ -1489,7 +1688,8 @@ export const LibraryPage: React.FC = () => {
             <div
               key={entry.key}
               data-testid={`track-row-${rowIndex}`}
-              className="mh-track-row-glow"
+              data-row={rowIndex}
+              className={`mh-track-row-glow mh-lib-row${isCurrent ? ' is-current' : ''}${picked ? ' is-picked' : ''}`}
               onClick={() => {
                 getModRuntime().broadcastEvent('track:selected', {
                   trackId: t.trackId,
@@ -1503,7 +1703,11 @@ export const LibraryPage: React.FC = () => {
                   playEntryTrack(entry);
                 }
               }}
-              onContextMenu={() => {
+              onContextMenu={(e) => {
+                // Phones have the sheet behind the ⋯ button
+                if (!isCompactViewport) {
+                  openTrackMenu(e, t, { onPlay: () => playEntryTrack(entry), extra: rowMenuExtras(entry) });
+                }
                 getModRuntime().broadcastEvent('track:selected', {
                   trackId: t.trackId,
                   title: t.title,
@@ -1521,28 +1725,41 @@ export const LibraryPage: React.FC = () => {
                 width: '100%',
                 height: 48,
                 transform: `translateY(${startY}px)`,
+                ['--i' as string]: rowIndex % 24,
                     display: 'grid',
-                    gridTemplateColumns: '34px 2.2fr 1.1fr 1.1fr 88px 56px 162px',
+                    gridTemplateColumns: 'var(--mh-lib-cols)',
                     alignItems: 'center',
-                    gap: 8,
-                    padding: '0 12px',
+                    gap: 10,
+                    padding: '0 12px 0 7px',
                     borderRadius: 10,
-                    background: isCurrent ? 'rgba(var(--mh-accent-rgb), 0.16)' : 'transparent',
                     opacity: isMissing ? 0.5 : 1,
                     fontSize: 13,
                     cursor: isCompactViewport ? 'pointer' : 'default',
                   }}
                 >
                   <button
-                    className="mh-btn mh-btn-ghost"
-                    style={{ padding: 4 }}
+                    type="button"
+                    className="mh-row-play"
                     onClick={(e) => {
                       e.stopPropagation();
                       playEntryTrack(entry);
                     }}
                     title="播放"
+                    aria-label={`播放 ${t.title}`}
                   >
-                    <Play size={13} color={isCurrent ? 'var(--mh-accent)' : 'rgba(235,228,214,0.68)'} />
+                    <TrackCover track={t} size={36}>
+                      <span className="mh-row-play-mark">
+                        {isCurrent ? (
+                          <span className={`mh-mini-eq${playing ? '' : ' is-paused'}`}>
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        ) : (
+                          <Play size={14} fill="currentColor" />
+                        )}
+                      </span>
+                    </TrackCover>
                   </button>
 
                   {/* Song Title + Inline Platform Source LOGO Badges right after song name! */}
@@ -1672,7 +1889,7 @@ export const LibraryPage: React.FC = () => {
                   <div
                     className="mh-track-col-actions"
                     onClick={(e) => e.stopPropagation()}
-                    style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}
+                    style={{ display: 'flex', justifyContent: isCompactViewport ? 'flex-end' : 'flex-start', paddingLeft: isCompactViewport ? 0 : 14, gap: 4 }}
                   >
                     {(() => {
                       const qid = playNextQueueIds[t.trackId];
@@ -1711,7 +1928,7 @@ export const LibraryPage: React.FC = () => {
                       }}
                       title="收藏/取消收藏"
                     >
-                      <Heart size={13} fill={t.isFavorite ? 'var(--mh-accent)' : 'none'} color={t.isFavorite ? 'var(--mh-accent)' : 'rgba(235,228,214,0.6)'} />
+                      <FavoriteHeart trackId={t.trackId} active={Boolean(t.isFavorite)} size={13} activeColor="var(--mh-accent)" idleColor="rgba(235,228,214,0.6)" />
                     </button>
                     {isCompactViewport ? (
                       <button
@@ -1723,9 +1940,7 @@ export const LibraryPage: React.FC = () => {
                           setMobileTrackSheet({
                             track: t,
                             variants: entry.variants,
-                            canRemoveFromPlaylist: Boolean(
-                              tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom'
-                            ),
+                            canRemoveFromPlaylist,
                           });
                         }}
                         title="更多操作"
@@ -1757,13 +1972,7 @@ export const LibraryPage: React.FC = () => {
                           <button
                             className="mh-btn mh-btn-ghost"
                             style={{ padding: 4 }}
-                            onClick={() => {
-                              setEditingTrack(t);
-                              setEditTitle(t.title);
-                              setEditArtist(t.artist);
-                              setEditAlbum(t.album);
-                              setEditCoverPath(undefined);
-                            }}
+                            onClick={() => editTags(t)}
                             title="编辑标签与封面"
                           >
                             <Edit3 size={13} />
@@ -1779,25 +1988,14 @@ export const LibraryPage: React.FC = () => {
                             <ExternalLink size={13} />
                           </button>
                         )}
-                        {tab === 'playlists' && selectedPlaylistId && selectedPlaylist?.kind === 'custom' && (
+                        {canRemoveFromPlaylist && (
                           <button
                             data-testid={`btn-remove-from-playlist-${rowIndex}`}
                             className="mh-btn mh-btn-ghost"
                             style={{ padding: 4 }}
-                            onClick={async (e) => {
+                            onClick={(e) => {
                               e.stopPropagation();
-                              if (selectedPlaylistId.startsWith('modpl:')) {
-                                const plName = safeDecodeModPlaylistName(selectedPlaylistId);
-                                removeExternalModTrack(plName, t.nativeId);
-                                pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
-                                return;
-                              }
-                              await window.meloharbor.playlistRemoveTrack(selectedPlaylistId, t.trackId);
-                              const nextTracks = await window.meloharbor.playlistGetTracks(selectedPlaylistId);
-                              persistedPlaylistTracksCache.set(selectedPlaylistId, nextTracks);
-                              setPlaylistTracks(nextTracks);
-                              await refreshLibrary();
-                              pushToast(`已从歌单「${selectedPlaylist.name}」移出《${t.title}》`, 'info');
+                              void removeFromPlaylist(t);
                             }}
                             title="从当前歌单移出（保留在全部歌曲中）"
                           >
@@ -1810,9 +2008,7 @@ export const LibraryPage: React.FC = () => {
                           style={{ padding: 4 }}
                           onClick={(e) => {
                             e.stopPropagation();
-                            const idsToDelete =
-                              tab === 'all' ? entry.variants.map((v) => v.trackId) : [t.trackId];
-                            void deleteTracks(idsToDelete, t.title);
+                            deleteEntry(entry);
                           }}
                           title={
                             tab === 'all' && entry.variants.length > 1
@@ -1855,6 +2051,7 @@ export const LibraryPage: React.FC = () => {
                   data-testid={`lib-tab-${item.id}`}
                   className={`mh-btn ${tab === item.id ? 'mh-btn-active' : 'mh-btn-ghost'}`}
                   style={{ justifyContent: 'flex-start', padding: '8px 12px', fontSize: 13 }}
+                  aria-current={tab === item.id ? 'page' : undefined}
                   onClick={() => {
                     if (tab === item.id) {
                       setSelectedAlbum(null);
@@ -1873,7 +2070,7 @@ export const LibraryPage: React.FC = () => {
             <div className="mh-library-actions" style={{ marginTop: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
               <button
                 data-testid="library-batch-enrich-btn"
-                className="mh-btn mh-btn-gold"
+                className="mh-btn"
                 onClick={() => setBatchEnrichModalOpen(true)}
               >
                 <Wand2 size={14} /> 智能批量洗库
@@ -3244,11 +3441,7 @@ export const LibraryPage: React.FC = () => {
                                 title={isFav ? '取消收藏' : '收藏并加入全部歌曲'}
                                 onClick={() => void toggleFavorite(t.trackId, t)}
                               >
-                                <Heart
-                                  size={13}
-                                  fill={isFav ? 'var(--mh-accent)' : 'none'}
-                                  color={isFav ? 'var(--mh-accent)' : 'currentColor'}
-                                />{' '}
+                                <FavoriteHeart trackId={t.trackId} active={isFav} size={13} activeColor="var(--mh-accent)" />{' '}
                                 {isFav ? '已收藏' : '收藏'}
                               </button>
                               <button

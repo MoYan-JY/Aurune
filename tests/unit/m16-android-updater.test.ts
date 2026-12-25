@@ -12,11 +12,11 @@ import {
   createAndroidWebPatchZip,
 } from '../../scripts/build-android-manifest.mjs';
 
-describe('M16 Android Beta v2.4.1 One-Click & Incremental WebPatch Updater', () => {
-  it('exposes bumped independent Android Beta v2.4.1 constants', () => {
-    expect(ANDROID_APP_VERSION).toBe('Beta v2.4.1');
-    expect(ANDROID_APP_SEMVER).toBe('2.4.1-beta.0');
-    expect(ANDROID_VERSION_CODE).toBe(20401);
+describe('M16 Android Beta v2.4.7 One-Click & Incremental WebPatch Updater', () => {
+  it('exposes bumped independent Android Beta v2.4.7 constants', () => {
+    expect(ANDROID_APP_VERSION).toBe('Beta v2.4.7');
+    expect(ANDROID_APP_SEMVER).toBe('2.4.7-beta.0');
+    expect(ANDROID_VERSION_CODE).toBe(20407);
   });
 
   it('builds reproducible web-patch ZIP (excluding *.map) and Ed25519-signs manifest with both full APK and webPatch', () => {

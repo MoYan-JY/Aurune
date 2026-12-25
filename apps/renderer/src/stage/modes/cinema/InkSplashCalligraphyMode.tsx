@@ -34,6 +34,7 @@ import {
   qualityDensityFactor,
   type RecordedGlyphPose,
 } from './glyphFxEngine';
+import { SceneAtmosphere } from './sceneAtmosphere';
 
 /**
  * Glyph-FX 10 · 狂草炸墨 (`ink_splash_calligraphy`)
@@ -55,6 +56,7 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
     if (!ctx) return;
 
     const audioFilter = new AudioEnvelopeFilter();
+    const atmosphere = new SceneAtmosphere('celadonBowl');
     const camRig = new SpringCameraRig('bouncy');
     const atlas = new GlyphAtlasCache(220);
     const scratch = new GlyphInteriorMaskScratch(256);
@@ -172,8 +174,8 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
         }
         camRig.setTarget({ pos: [0, 0, 0], zoom: 1, rollRad: 0 }, { motion: p.motion });
         camRig.step(dtSec, { motion: p.motion });
-        punchX = Math.max(-3, Math.min(3, camRig.state.pos[0] * 0.14));
-        punchY = Math.max(-3, Math.min(3, camRig.state.pos[1] * 0.14));
+        punchX = Math.max(-1, Math.min(1, camRig.state.pos[0] * 0.03));
+        punchY = Math.max(-1, Math.min(1, camRig.state.pos[1] * 0.03));
       }
 
       ctx.save();
@@ -190,14 +192,15 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
         transparentBg: p.transparentBg,
         glow: p.tuning.glow,
         bass: audio.bass,
-        chorusBoost,
-        echoText: p.showLyrics ? lyric.activeText : '',
         fontCss: lyric.fontCss,
         prevText: p.showLyrics ? lyric.prevText : '',
         nextText: p.showLyrics ? lyric.nextText : '',
         orientation: layout.orientation,
-        ambientTintHex: pal.accentHex,
-        echoAngleRad: -0.05,
+        motion: p.motion,
+        atmosphere,
+        boxes: p.showLyrics ? layout.boxes : [],
+        lineIndex: activeIdx,
+        effectiveMs: lyric.effectiveMs,
       });
 
       ctx.save();
@@ -255,7 +258,7 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
             for (let s = 1; s < curve.points.length; s++) {
               const p0 = curve.points[s - 1];
               const p1 = curve.points[s];
-              ctx.strokeStyle = hexToRgba(colHex, Math.min(1, silkAlpha * 1.25 * p.tuning.glow));
+              ctx.strokeStyle = hexToRgba(colHex, Math.min(1, silkAlpha * 0.4 * p.tuning.glow));
               ctx.lineWidth = Math.max(1.2, p1.widthRatio * 5.2 * widthMul);
               ctx.beginPath();
               ctx.moveTo(p0.x, p0.y);
@@ -282,7 +285,7 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
         }
         drawOrder.push(...activeOrder);
 
-        const dropCount = Math.max(6, Math.round((chorusBoost > 0.25 ? 26 : 14) * dens));
+        const dropCount = Math.max(2, Math.round(4 * dens));
 
         for (let ord = 0; ord < drawOrder.length; ord++) {
           const i = drawOrder[ord];
@@ -300,7 +303,7 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
             ctx.translate(box.x, box.y);
             ctx.rotate(box.baseRot);
             drawHdrGlyphImage(ctx, asset, 'outline', 0, 0, box.fontPx, {
-              alpha: 0.25 * entry,
+              alpha: 0.5 * entry,
               tintHex: '#cfd8e6',
               scratch,
             });
@@ -310,15 +313,15 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
 
           // Stage ④ Bold Brush Slam: 1.46x / -12° -> 1.05x / 0° with underdamped heavy brush impact!
           const slamAge = Math.max(0, sinceIgnite);
-          const slamDecay = Math.exp(-slamAge * 10.5) * Math.cos(slamAge * 16.5);
-          const slamScale = slamAge < 0.32 ? 1.05 + 0.41 * Math.max(-0.06, slamDecay) : 1.05;
-          const slamRot = slamAge < 0.28 ? (-12 * Math.PI) / 180 * Math.exp(-slamAge * 13) : 0;
+          const slamDecay = Math.exp(-slamAge * 7) * Math.cos(slamAge * 7);
+          const slamScale = slamAge < 0.9 ? 1.05 + 0.1 * Math.max(-0.06, slamDecay) : 1.05;
+          const slamRot = slamAge < 0.9 ? (-3 * Math.PI) / 180 * Math.exp(-slamAge * 6) : 0;
 
           // Multi-layer soft Ink-Wash Bloom expanding beneath glyph on brush landing!
-          if (slamAge < 0.55) {
-            const bloomU = clamp01(slamAge / 0.55);
+          if (slamAge < 1.1) {
+            const bloomU = clamp01(slamAge / 1.1);
             const bloomR = box.fontPx * (0.28 + easeOutExpo(bloomU) * 0.72) * p.tuning.intensity;
-            const bloomA = (1 - bloomU) * 0.42 * p.tuning.glow;
+            const bloomA = (1 - bloomU) * 0.16 * p.tuning.glow;
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
             const ig = ctx.createRadialGradient(box.x, box.y, 4, box.x, box.y, bloomR);
@@ -330,18 +333,12 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
             ctx.arc(box.x, box.y, bloomR, 0, Math.PI * 2);
             ctx.fill();
 
-            // Outer calligraphic ink splash ring
-            ctx.strokeStyle = hexToRgba(pal.accentHex, bloomA * 0.75);
-            ctx.lineWidth = Math.max(1.0, (1 - bloomU) * 3.2);
-            ctx.beginPath();
-            ctx.arc(box.x, box.y, bloomR * 0.92, 0, Math.PI * 2);
-            ctx.stroke();
             ctx.restore();
           }
 
           // 12..16 (Chorus 26) Flung Luminous Ink Droplets & Gold-Leaf Flakes!
-          if (slamAge < 0.48) {
-            const dU = clamp01(slamAge / 0.48);
+          if (slamAge < 0.9) {
+            const dU = clamp01(slamAge / 0.9);
             ctx.save();
             ctx.globalCompositeOperation = 'lighter';
             for (let d = 0; d < dropCount; d++) {
@@ -352,7 +349,7 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
               const px = box.x + Math.cos(ang) * travel;
               const py = box.y + Math.sin(ang) * travel + 26 * dU * dU;
               const r = (1.6 + hashUnit(dSeed + 5.3) * 3.4) * (1 - dU * 0.45);
-              const da = (1 - dU) * 0.92 * p.tuning.glow;
+              const da = (1 - dU) * 0.5 * p.tuning.glow;
               if (d % 3 === 0) {
                 // Gold-leaf flake
                 ctx.save();
@@ -378,7 +375,7 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
           ctx.rotate(box.baseRot + slamRot);
           // Subtle golden outer calligraphic rim stroke underneath white core
           drawHdrGlyphImage(ctx, asset, 'outline', 0, 0, box.fontPx * slamScale * 1.03, {
-            alpha: cs.isActive ? 0.82 : 0.42,
+            alpha: cs.isActive ? 0.3 : 0.18,
             tintHex: '#ffd268',
             scratch,
           });
@@ -393,8 +390,8 @@ export const InkSplashCalligraphyMode: React.FC<StageModeRendererProps> = (props
           // Vermilion Cinnabar Seal (`#e84a3c`) stamping down in 80ms beside final glyph (or chorus hero)!
           const shouldStampSeal = i === lastVisibleIdx || (chorusBoost > 0.25 && box.isHero);
           if (shouldStampSeal && slamAge >= 0) {
-            const stampU = clamp01(slamAge / 0.08);
-            const sealScale = 1.6 - 0.6 * easeOutExpo(stampU);
+            const stampU = clamp01(slamAge / 0.45);
+            const sealScale = 1.12 - 0.12 * easeOutExpo(stampU);
             const sealSize = Math.max(16, Math.min(30, box.fontPx * 0.34));
             const sx = box.x + box.fontPx * 0.54;
             const sy = box.y + box.fontPx * 0.34;

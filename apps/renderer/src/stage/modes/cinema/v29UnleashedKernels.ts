@@ -8,7 +8,7 @@
  */
 
 import type { EvaluatedCharState } from '../../core/lyricTokenEngine';
-import { clamp01 } from './cinemaModeKernels';
+import { clamp01, smoothstep } from './cinemaModeKernels';
 import {
   classifyHeroChars,
   finite,
@@ -41,10 +41,10 @@ export function quinticEaseInOut(t: number): number {
 export function opticalDecayTail(ageSec: number, attackSec = 0.028, decayTauSec = 0.28): number {
   const age = finite(ageSec, -1);
   if (age < 0) return 0;
-  const atk = Math.max(0.005, finite(attackSec, 0.028));
+  const atk = Math.max(0.005, finite(attackSec, 0.028)) * 4.5;
   const tau = Math.max(0.03, finite(decayTauSec, 0.28));
   if (age < atk) {
-    return quinticEaseOut(age / atk);
+    return smoothstep(0, atk, age);
   }
   return clamp01(Math.exp(-(age - atk) / tau));
 }
@@ -128,7 +128,7 @@ export function classifySyllableWeight(durationMs: number): SyllableWeightProfil
   if (dur < 190) {
     return {
       tier: 'rapid',
-      scaleMul: 1.22,
+      scaleMul: 1.06,
       trailCount: 2,
       sustainGlow01: 0,
     };
@@ -137,7 +137,7 @@ export function classifySyllableWeight(durationMs: number): SyllableWeightProfil
     const t = clamp01((dur - 190) / (460 - 190));
     return {
       tier: 'normal',
-      scaleMul: 1.38 + t * 0.10,
+      scaleMul: 1.1 + t * 0.03,
       trailCount: 4 + (t > 0.45 ? 1 : 0),
       sustainGlow01: 0,
     };
@@ -145,7 +145,7 @@ export function classifySyllableWeight(durationMs: number): SyllableWeightProfil
   const sustainNorm = clamp01((dur - 460) / 520);
   return {
     tier: 'sustained',
-    scaleMul: 1.44 + sustainNorm * 0.08,
+    scaleMul: 1.13 + sustainNorm * 0.04,
     trailCount: 6,
     sustainGlow01: 0.45 + sustainNorm * 0.55,
   };
@@ -313,7 +313,9 @@ export function computeOrbitalCartographyLayout(
   const n = chars.length;
   if (n === 0) return [];
 
-  const variant = ((Math.floor(finite(layoutVariant, 0)) % 5) + 5) % 5;
+  // Long lines only stay legible on the twin arcs; spirals, rings and crosses are for short ones
+  const asked = ((Math.floor(finite(layoutVariant, 0)) % 5) + 5) % 5;
+  const variant = n > 13 ? 2 : asked;
   const fScale = Math.max(0.55, Math.min(1.8, finite(fontScale, 1.0)));
   const minDim = Math.min(safeRect.width, safeRect.height);
   const basePx = Math.max(22, Math.min(82, minDim * (safeRect.isPortrait ? 0.14 : 0.16) * fScale));
@@ -382,9 +384,9 @@ export function computeOrbitalCartographyLayout(
       } else {
         const vCount = Math.max(1, n - split);
         const lu = vCount <= 1 ? 0.5 : (i - split) / (vCount - 1);
-        x = cx + (i % 2 === 0 ? -1 : 1) * 18;
-        y = cy + (lu * 2 - 1) * safeRect.height * 0.32 + safeRect.height * 0.06;
-        fontPx = Math.min(fontPx * 0.92, (safeRect.height * 0.68) / Math.max(3, vCount));
+        x = cx;
+        y = cy + safeRect.height * (0.1 + lu * 0.32);
+        fontPx = Math.min(fontPx * 0.92, (safeRect.height * 0.32) / Math.max(2, vCount - 1) * 0.92);
       }
     } else {
       // 4: Golden Fibonacci Spiral Orbit
@@ -452,7 +454,7 @@ export interface GravityDropPose {
 
 /**
  * Pure analytic deterministic 2D rigid-body gravity solver (`g = 4200 px/s^2`, `restitution = 0.42`):
- * Drops from `dropHeight` -> hits floor at ~125ms -> squashes `(1.28, 0.74)` -> 2 crisp bounces -> settles!
+ * Drops from `dropHeight` -> meets the floor after about 0.2 s, gives a little, bounces twice and settles.
  */
 export function evalGravityDropGlyphPose(
   sinceOnsetSec: number,
@@ -465,15 +467,15 @@ export function evalGravityDropGlyphPose(
   const age = finite(sinceOnsetSec, -1);
   const idx = Math.floor(finite(charIdx, 0));
   const nImp = clamp01(finite(neighborImpact01, 0));
-  const dropH = weightTier === 'rapid' ? 165 : isHero ? 300 : 250;
+  const dropH = weightTier === 'rapid' ? 90 : isHero ? 150 : 130;
   const g = 4200;
-  // Time to reach floor under uniform gravity: t1 = sqrt(2h / g) (~0.11s..0.13s -> wait: sqrt(500/4200)=0.345s, scale time 2.6x for crisp 125ms slam!)
-  const tScaled = age * 2.65;
+  // Time to reach floor under uniform gravity: t1 = sqrt(2h / g), played 1.35x faster than life
+  const tScaled = age * 1.35;
   const tImpact1 = Math.sqrt((2 * dropH) / g);
   const vImpact1 = g * tImpact1;
   const restitution = weightTier === 'rapid' ? 0.34 : 0.42;
 
-  const neighborTilt = nImp * ((idx % 2 === 0 ? 1 : -1) * 11 * Math.PI) / 180;
+  const neighborTilt = nImp * ((idx % 2 === 0 ? 1 : -1) * 3 * Math.PI) / 180;
 
   if (age < 0) {
     // Hovering ready above baseline waiting for vocal onset
@@ -527,18 +529,18 @@ export function evalGravityDropGlyphPose(
   }
 
   // Real elapsed seconds since first floor hit
-  const realAfterHit = Math.max(0, age - tImpact1 / 2.65);
+  const realAfterHit = Math.max(0, age - tImpact1 / 1.35);
 
-  // Squash & stretch impulse right on floor contact: (1.28, 0.74) -> spring settle (1, 1)
-  const squashEnv = Math.exp(-realAfterHit * 18) * Math.cos(realAfterHit * 24);
+  // Squash & stretch on floor contact, settling back to (1, 1)
+  const squashEnv = Math.exp(-realAfterHit * 9) * Math.cos(realAfterHit * 12);
   const heroMul = isHero ? 1.15 : 1.0;
-  const scaleX = 1 + 0.28 * squashEnv * heroMul;
-  const scaleY = 1 - 0.26 * squashEnv * heroMul;
+  const scaleX = 1 + 0.08 * squashEnv * heroMul;
+  const scaleY = 1 - 0.08 * squashEnv * heroMul;
 
-  const impactBurst01 = realAfterHit < 0.36 ? 1 - realAfterHit / 0.36 : 0;
+  const impactBurst01 = realAfterHit < 0.7 ? 1 - realAfterHit / 0.7 : 0;
   const camQuakeY =
     realAfterHit < 0.22
-      ? Math.sin(realAfterHit * 44) * Math.exp(-realAfterHit * 16) * (isHero ? 9.5 : 5.5)
+      ? Math.sin(realAfterHit * 44) * Math.exp(-realAfterHit * 16) * (isHero ? 1.5 : 0.8)
       : 0;
 
   return {
@@ -746,137 +748,7 @@ export function projectCylindricalWallPoint(
 // 10. Mode 09 · 3D Flip Monolith Matrix (`0° -> 196° overshoot -> 180°`)
 // ============================================================================
 
-export type MonolithFlipAxis = 'y' | 'x' | 'diag';
-
-export interface FlipMonolithMatrix {
-  scaleX: number;
-  scaleY: number;
-  skewX: number;
-  skewY: number;
-  /** True once flipped past 90° showing front gilded/bright mirror face */
-  isFrontFace: boolean;
-  /** 0..1 position of sweeping 45° metallic specular glint bar */
-  glintPos01: number;
-  angleDeg: number;
-}
-
-export function evalFlipMonolithMatrix(
-  flipProgress01: number,
-  axis: MonolithFlipAxis = 'y'
-): FlipMonolithMatrix {
-  const p = clamp01(finite(flipProgress01, 0));
-  // Silky 0° -> 196° elastic overshoot -> 180° settle
-  let angleDeg: number;
-  if (p <= 0) {
-    angleDeg = 0;
-  } else if (p >= 1) {
-    angleDeg = 180;
-  } else {
-    const ease = quinticEaseOut(p);
-    const overshoot = p > 0.45 ? Math.sin(((p - 0.45) / 0.55) * Math.PI) * 16 * (1 - p * 0.35) : 0;
-    angleDeg = ease * 180 + overshoot;
-  }
-
-  const rad = (angleDeg * Math.PI) / 180;
-  const cosA = Math.cos(rad);
-  const sinA = Math.sin(rad);
-  const isFrontFace = angleDeg >= 90;
-  const absCos = Math.max(0.06, Math.abs(cosA));
-
-  let scaleX = 1;
-  let scaleY = 1;
-  let skewX = 0;
-  let skewY = 0;
-
-  if (axis === 'y') {
-    scaleX = absCos;
-    skewY = sinA * 0.16;
-  } else if (axis === 'x') {
-    scaleY = absCos;
-    skewX = sinA * 0.16;
-  } else {
-    scaleX = 0.35 + absCos * 0.65;
-    scaleY = 0.35 + absCos * 0.65;
-    skewX = sinA * 0.18;
-    skewY = -sinA * 0.18;
-  }
-
-  const glintPos01 = isFrontFace ? clamp01((p - 0.38) / 0.58) : 0;
-
-  return {
-    scaleX,
-    scaleY,
-    skewX,
-    skewY,
-    isFrontFace,
-    glintPos01,
-    angleDeg,
-  };
-}
-
 // ============================================================================
 // 11. Mode 10 · Dynamic-Origin Velvet Radial Rays & 16-Petal Star Crown
 // ============================================================================
 
-export interface VelvetRadialRay {
-  angleRad: number;
-  halfWidthRad: number;
-  lengthPx: number;
-  alpha: number;
-  colorTier: 0 | 1 | 2;
-}
-
-export interface VelvetRaysResult {
-  rays: VelvetRadialRay[];
-  crownVerts: ReadonlyArray<{ x: number; y: number }>;
-}
-
-export function computeVelvetRadialRays(
-  originX: number,
-  originY: number,
-  w: number,
-  h: number,
-  seed: number,
-  pulse01: number,
-  count = 48
-): VelvetRaysResult {
-  const ox = finite(originX, 640);
-  const oy = finite(originY, 360);
-  const sw = Math.max(240, finite(w, 1280));
-  const sh = Math.max(180, finite(h, 720));
-  const s = finite(seed, 2910);
-  const pulse = clamp01(finite(pulse01, 0));
-  const n = Math.max(12, Math.min(72, Math.floor(finite(count, 48))));
-  const maxDist = Math.hypot(sw, sh) * (0.72 + pulse * 0.24);
-
-  const rays: VelvetRadialRay[] = new Array(n);
-  for (let i = 0; i < n; i++) {
-    const baseAngle = (i / n) * Math.PI * 2;
-    const jitter = hashSigned(s + i * 11.3) * 0.028;
-    const lenScale = 0.55 + hashUnit(s + i * 17.9) * 0.45;
-    const halfWidthRad = (0.012 + hashUnit(s + i * 23.1) * 0.022) * (1 + pulse * 0.28);
-    rays[i] = {
-      angleRad: baseAngle + jitter,
-      halfWidthRad,
-      lengthPx: maxDist * lenScale,
-      alpha: (0.06 + hashUnit(s + i * 7.7) * 0.09) * (0.65 + pulse * 0.85),
-      colorTier: (i % 3) as 0 | 1 | 2,
-    };
-  }
-
-  // 16-petal rotating star-crown vertices around active hero glyph
-  const petals = 16;
-  const outerR = Math.min(sw, sh) * (0.16 + pulse * 0.09);
-  const innerR = outerR * 0.44;
-  const crownVerts: Array<{ x: number; y: number }> = new Array(petals * 2);
-  for (let k = 0; k < petals * 2; k++) {
-    const r = k % 2 === 0 ? outerR : innerR;
-    const a = (k / (petals * 2)) * Math.PI * 2 + s * 0.15;
-    crownVerts[k] = {
-      x: ox + Math.cos(a) * r,
-      y: oy + Math.sin(a) * r,
-    };
-  }
-
-  return { rays, crownVerts };
-}

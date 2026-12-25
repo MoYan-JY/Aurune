@@ -8,7 +8,7 @@
  */
 
 import type { EvaluatedCharState } from '../../core/lyricTokenEngine';
-import { clamp01, easeOutBack, easeOutExpo } from './cinemaModeKernels';
+import { clamp01, easeOutBack, easeOutExpo, smoothstep } from './cinemaModeKernels';
 
 export function finite(v: number | undefined, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? v : fallback;
@@ -542,8 +542,8 @@ export function evalGlyphEntryEase(
   curve: 'expo' | 'back' = 'expo'
 ): number {
   const delay = Math.min(0.24, Math.max(0, Math.floor(finite(charIndex, 0))) * 0.022);
-  const t = clamp01((finite(lineAgeSec, 0) - delay) / Math.max(0.08, finite(durationSec, 0.36)));
-  return curve === 'back' ? Math.max(0, easeOutBack(t, 1.55)) : easeOutExpo(t);
+  const t = clamp01((finite(lineAgeSec, 0) - delay) / Math.max(0.08, finite(durationSec, 0.36) * 1.6));
+  return curve === 'back' ? Math.max(0, easeOutBack(t, 0.5)) : easeOutExpo(t);
 }
 
 /** Exact seconds elapsed since character `cs.startMs` (-1 if not yet ignited) */
@@ -591,24 +591,14 @@ export function evalThreeBeatBurst(
   const age = Math.max(0, t);
   const peakDelta = Math.max(0.12, finite(peakScale, 1.28) - 1);
 
-  let scale: number;
-  let flash01: number;
-  if (age < 0.055) {
-    const u = age / 0.055;
-    scale = 1 + peakDelta * easeOutExpo(u);
-    flash01 = Math.max(onset, 1 - u * 0.25);
-  } else if (age < 0.32) {
-    const s = age - 0.055;
-    const spring = Math.exp(-8.5 * s) * Math.cos(19 * s);
-    scale = 1.03 + peakDelta * spring;
-    flash01 = Math.max(onset * 0.7, Math.exp(-s * 18));
-  } else {
-    scale = 1.03;
-    flash01 = 0;
-  }
-
-  const glowBoost = clamp01(flash01 * 0.9 + (age < 0.28 ? 0.55 : 0.28)) * 1.4;
-  const liftY = -Math.max(0, finite(liftPx, 8)) * (age < 0.18 ? Math.sin(clamp01(age / 0.18) * Math.PI * 0.65) : 0.35);
+  // One soft breath: the letter opens within 0.2 s and settles over the next half second. Nothing
+  // flashes, so fast lines stay readable.
+  const rise = smoothstep(0, 0.2, age);
+  const settle = Math.exp(-Math.max(0, age - 0.2) * 5);
+  const scale = 1 + 0.03 * rise + peakDelta * 0.3 * rise * settle;
+  const flash01 = age < 1.2 ? 0.45 * rise * settle : 0;
+  const glowBoost = 0.35 + flash01;
+  const liftY = -Math.max(0, finite(liftPx, 8)) * 0.4 * rise;
 
   return {
     scale: Math.max(0.82, Math.min(1.65, scale)),
@@ -636,20 +626,20 @@ export function evalKatanaSliceOffsets(
   const baseShift = Math.max(8, finite(baseShiftPx, 34));
 
   // Unsung entry glides from ±120px -> ±34px waiting-to-be-sliced position
-  const unsungShift = baseShift + (1 - entry) * 86;
+  const unsungShift = baseShift + (1 - entry) * 20;
 
   let factor: number;
   if (!isActive && !isSung && sinceIgniteSec < 0) {
     factor = 1.0;
-  } else if (isSung && !isActive && sinceIgniteSec > 0.26) {
+  } else if (isSung && !isActive && sinceIgniteSec > 0.5) {
     factor = 0;
   } else {
     const t = Math.max(0, finite(sinceIgniteSec, 0));
-    if (t >= 0.26) {
+    if (t >= 0.5) {
       factor = 0;
     } else {
       // High-stiffness underdamped collision: +34px -> -5px overshoot -> locked 0
-      factor = Math.exp(-9.5 * t) * Math.cos(21 * t);
+      factor = Math.exp(-7 * t) * Math.cos(8 * t);
     }
   }
 
@@ -780,7 +770,7 @@ export function evalCrystalShardPose(
   const entry = clamp01(finite(entryEase01, 1));
   const t = finite(timeSec, 0);
   const floatWave = 1 + 0.14 * Math.sin(t * 2.2 + shard.delay01 * 18);
-  const entrySpread = (1 - entry) * 95;
+  const entrySpread = (1 - entry) * 20;
 
   if (!isActive && !isSung && sinceIgniteSec < 0) {
     const r = shard.driftPx * floatWave + entrySpread;
@@ -796,9 +786,9 @@ export function evalCrystalShardPose(
   }
 
   const age = Math.max(0, finite(sinceIgniteSec, 0));
-  const dur = 0.195;
+  const dur = 0.5;
   const localT = clamp01((age - shard.delay01 * 0.05) / dur);
-  if (localT >= 1 || (isSung && !isActive && age > 0.25)) {
+  if (localT >= 1 || (isSung && !isActive && age > 0.55)) {
     return { dx: 0, dy: 0, rotRad: 0, assembled01: 1, trailDx: 0, trailDy: 0 };
   }
 
@@ -832,6 +822,9 @@ export interface LaserStripState {
   isSolid: boolean;
 }
 
+/** Seconds the scan line needs to weave one letter. */
+export const LASER_SCAN_SEC = 0.36;
+
 export function evalLaserScanlineStrip(
   stripIndex: number,
   stripCount: number,
@@ -857,21 +850,21 @@ export function evalLaserScanlineStrip(
 
   // 2. Unsung acoustic wave holographic drift
   const waveAmp = 7 + clamp01(finite(midAudio, 0)) * 9;
-  const driftX = Math.sin(finite(timeSec, 0) * 4.2 + k * 0.72 + charIndex * 1.1) * waveAmp;
+  const driftX = Math.sin(finite(timeSec, 0) * 1.4 + k * 0.72 + charIndex * 1.1) * waveAmp;
 
   if (!isActive && !isSung && sinceIgniteSec < 0) {
     return { offsetX: zipperOffset + driftX, locked01: 0, isSolid: false };
   }
 
   const age = Math.max(0, finite(sinceIgniteSec, 0));
-  const scanDur = 0.14;
+  const scanDur = LASER_SCAN_SEC;
   const scanProg = clamp01(age / scanDur);
 
   // Determine if the top-down (or chorus dual top+bottom converging) laser has swept past this strip
   const distFromBeam = dualBeam
     ? Math.min(normY, 1 - normY) * 2
     : normY;
-  const passed = scanProg >= distFromBeam || (isSung && !isActive && age > 0.16);
+  const passed = scanProg >= distFromBeam || (isSung && !isActive && age > LASER_SCAN_SEC + 0.02);
   if (!passed) {
     return { offsetX: zipperOffset + driftX, locked01: 0, isSolid: false };
   }
@@ -925,11 +918,11 @@ export function evalMirrorCascadeLayer(
 
   if (sinceIgniteSec >= 0 || isActive || isSung) {
     const age = Math.max(0, finite(sinceIgniteSec, 0));
-    const layerAge = age - l * 0.045; // 45ms/layer true physical cascade delay!
-    if (layerAge >= 0 && layerAge <= 0.36) {
-      const u = layerAge / 0.36;
+    const layerAge = age - l * 0.09;
+    if (layerAge >= 0 && layerAge <= 0.8) {
+      const u = layerAge / 0.8;
       waveFlash01 = Math.sin(u * Math.PI) * Math.exp(-u * 1.4);
-      swell = 1 + (l === 0 ? 0.30 : 0.20) * Math.sin(u * Math.PI) * Math.exp(-u * 1.1);
+      swell = 1 + (l === 0 ? 0.07 : 0.05) * Math.sin(u * Math.PI) * Math.exp(-u * 1.1);
     }
   }
 
@@ -977,7 +970,7 @@ export function evalPhantomJellyPose(
   }
 
   const age = Math.max(0, finite(sinceIgniteSec, 0));
-  const jumpDur = 0.24;
+  const jumpDur = 0.44;
   if (age >= jumpDur) {
     return {
       offsetY: 0,
@@ -991,23 +984,23 @@ export function evalPhantomJellyPose(
 
   const u = clamp01(age / jumpDur);
   const jumpArc = Math.sin(u * Math.PI);
-  const offsetY = -28 * jumpArc * (isHero ? 1.18 : 1.0);
+  const offsetY = -9 * jumpArc * (isHero ? 1.18 : 1.0);
 
-  // Phase 1 (0..0.38): vertical stretch (0.86, 1.36); Phase 2 (0.38..0.75): wide impact squash (1.24, 0.94); Phase 3: lock 1.05
+  // Phase 1 (0..0.38): vertical stretch (0.96, 1.08); Phase 2 (0.38..0.75): wide impact squash (1.06, 0.99); Phase 3: lock 1.04
   let scaleX: number;
   let scaleY: number;
   if (u < 0.38) {
     const k = u / 0.38;
-    scaleX = 1 - 0.14 * Math.sin(k * Math.PI * 0.5);
-    scaleY = 1 + 0.36 * Math.sin(k * Math.PI * 0.5);
+    scaleX = 1 - 0.04 * Math.sin(k * Math.PI * 0.5);
+    scaleY = 1 + 0.08 * Math.sin(k * Math.PI * 0.5);
   } else if (u < 0.76) {
     const k = (u - 0.38) / 0.38;
-    scaleX = 0.86 + (1.24 - 0.86) * easeOutExpo(k);
-    scaleY = 1.36 + (0.94 - 1.36) * easeOutExpo(k);
+    scaleX = 0.96 + (1.06 - 0.96) * easeOutExpo(k);
+    scaleY = 1.08 + (0.99 - 1.08) * easeOutExpo(k);
   } else {
     const k = (u - 0.76) / 0.24;
-    scaleX = 1.24 + (1.05 - 1.24) * k;
-    scaleY = 0.94 + (1.05 - 0.94) * k;
+    scaleX = 1.06 + (1.04 - 1.06) * k;
+    scaleY = 0.99 + (1.04 - 0.99) * k;
   }
 
   const rotRad = unsungRot * (1 - easeOutExpo(u * 1.4));

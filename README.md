@@ -1,16 +1,16 @@
 <div align="center">
 
-<img src="docs/assets/readme/brand-banner.svg" alt="Aurune — True-Sync v2.2 音节级同步 · 61+29 套电影舞台 · AAE-4 Rust WASM 声学引擎 · 开放 Mod 框架 v2" width="100%" />
+<img src="docs/assets/readme/brand-banner.svg" alt="Aurune — True-Sync v2.2 音节级同步 · 79+30 套电影舞台 · AAE-4 Rust WASM 声学引擎 · 开放 Mod 框架 v2" width="100%" />
 
 <br />
 <br />
 
 [![Latest Release](https://img.shields.io/github/v/release/MoYan-JY/Aurune?include_prereleases&label=Latest%20Release&color=e6c37a&style=flat-square)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.4.1-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.4.1-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
-[![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.4.1-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
+[![Windows](https://img.shields.io/badge/Windows%2010%2F11-Beta%20v3.4.7-0f172a?style=flat-square&logo=windows11&logoColor=e6c37a)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Android](https://img.shields.io/badge/Android%20arm64-Beta%20v2.4.7-0f172a?style=flat-square&logo=android&logoColor=3ddc84)](https://github.com/MoYan-JY/Aurune/releases/latest)
+[![Web PWA](https://img.shields.io/badge/Web%20%2F%20PWA-Beta%20v3.4.7-0f172a?style=flat-square&logo=googlechrome&logoColor=facc15)](https://moyan-jy.github.io/Aurune/)
 [![Rust WASM DSP](https://img.shields.io/badge/Rust%20DSP-SIMD128%20WASM-dea584?style=flat-square&logo=rust&logoColor=0f172a)](#-二aae-4-旗舰声学引擎ddc-v4-设备校正与-rust-simd128-内核)
-[![Stages](https://img.shields.io/badge/Stages-61%20Presets%20%2B%2030%C3%978%20Mix-ec4899?style=flat-square)](#-三沉浸式电影舞台律动粒子与-true-sync-v22-逐字引擎)
+[![Stages](https://img.shields.io/badge/Stages-79%20Presets%20%2B%2030%C3%978%20Mix-ec4899?style=flat-square)](#-三沉浸式电影舞台律动粒子与-true-sync-v22-逐字引擎)
 [![Mod SDK v2](https://img.shields.io/badge/Mod%20Framework-v2.1%20SDK-7c3aed?style=flat-square)](./Aurune-Mod-SDK/README.md)
 [![Tests](https://img.shields.io/badge/Tests-523%20Vitest%20%2B%206%20Cargo%20%2B%205%20E2E-10b981?style=flat-square)](#-八开发者工程指南架构本地开发测试与-gpu-训练)
 [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
@@ -53,7 +53,7 @@
 | **🎧 DDC-v4 6 设备防刺耳声学校正** | 基于 Blackwell 96GB · 120 Epoch 实训、覆盖 **6,686 款实测 AutoEq 耳机曲线**，采用 **512-Tap 最小相位立体声 FIR + 10 段 RBJ 级联 + 换能器物理保护**，支持入耳耳机、头戴大耳、笔记本扬声器、手机/平板外放、桌面有源音箱与车载音响一键线性校正，在「原声直通」模式下亦可独立启用；同时支持开源 AutoEQ 参量导入、等响度 A/B 与 ABX 盲测及 `.aurunefx` v2 配方导入导出。 |
 | **🎙️ AuruneStemNet-v3 Pro 实时四轨分离** | 内置 **1.2 MB Int8 量化 AuruneStemNet-v3 Pro**（Blackwell 96GB 训练，独立 Web Worker 离线零卡顿运行），实现纯本地真四轨（人声 / 鼓组 / 贝斯 / 伴奏）实时分离、KTV 消人声、纯人声提取、伴奏三维环绕与 ±6 半音保调变速；开源仓库同时附带 497 万参数复数双路径 **AuruneStemNet-v4 Ultra** Blackwell/H100 完整训练工程。 |
 | **⏱️ True-Sync v2.2 完全音节级逐字同步** | 原生解码 **AMLL TTML**、酷狗 KRC、QQ QRC、网易云 YRC 与汽水结构化逐字词库；内置跨源真逐字自动互补缓存、**NCC 归一化互相关母带偏移自动校准**、离线 **CTC / HPSS-Formant-YIN** 音素级声学强制对齐、**二阶 PLL 锁相声学时钟**（扣除硬件输出与 DSP 群延迟）及 4 次击拍延迟校准器，确保全部舞台与悬浮歌词单字严丝合缝。 |
-| **🎬 61 套一体电影舞台 + 29×8 双层混搭** | 涵盖「狂潮十幕」奔放电影排版、「单字极效」十绝单字奇观、艺术电影排版、防眩晕音乐律动 3D 粒子宇宙，以及 29 套歌词编排层 × 8 套动态材质背景正交混搭；内置 **90 套全模式智能自动搭配导演引擎**（48 首防重滑窗）、33 款内置/自定义歌词字体、暂停 0% GPU 零耗电冻结与移动端 **Perceptual Split-DPR / Thermal DRS** 清晰度温控治理。 |
+| **🎬 79 套一体电影舞台 + 30×8 双层混搭** | 涵盖「狂潮」奔放电影排版、「单字极效」十绝单字奇观、「字形幻变」八套字形级动态排版、「字景相生」四套字景联动场景、「巨字行镜」两套以大字为主角的动态排版、艺术电影排版、防眩晕音乐律动 3D 粒子宇宙，以及 30 套歌词编排层 × 8 套动态材质背景正交混搭；内置 **109 套全模式智能自动搭配导演引擎**（48 首防重滑窗）、33 款内置/自定义歌词字体、暂停 0% GPU 零耗电冻结与移动端 **Perceptual Split-DPR / Thermal DRS** 清晰度温控治理。 |
 | **🧩 开放 Mod 框架 v2 & 独立开发者套件** | Windows / Web / Android 全端通用的 `.aurunemod` 与 `.melomod.json` 插件生态；支持 6 大类别 Mod、7 大宿主插槽、15 种零 CSS 声明式 UI 原语、Web Worker 强隔离沙箱、两步权限审核、滑动窗口限流、自动熔断与安全模式一键恢复，配套 MIT 协议独立 `Aurune-Mod-SDK`。 |
 | **🌐 多源曲库、立体音乐大脑与桌面融合** | 支持本地无损曲库（FLAC/WAV/ALAC/APE/Opus 等）、Navidrome / OpenSubsonic 私有 NAS 与主流在线音乐服务个人账号对接；内置 3D 立体唱片架、Bento 原位唱词海报墙、全局 `Ctrl + K` 拼音瞬搜、纯本地 SQLite 时光年鉴、带时间戳私密歌曲笔记、AI 听歌副驾 3.0、全球天气地理定位与中文选城、Windows 原生动态歌词壁纸、OBS 开放网关与可选 Merkle 云同步。 |
 | **🛡️ 企业级零信任安全与高速更新** | 四端独立发版与四层国内优先容灾下载链路（自建镜像 → 国内代理 → Cloudflare Edge Worker → GitHub Releases）；全链路 **Ed25519 离线验签 + 流式 SHA-256 校验 + HTTP 206 断点续传 + VPN Fake-IP 防误判**；Windows 支持 7.89 MB 文件级差量热更新与 6 项 Electron Security Fuses；Android 支持 API 26/28/35 双签名轮换与 6.68 MB 增量 WebPatch；全平台零捆绑 FFmpeg / mpv。 |
@@ -142,13 +142,17 @@ Aurune 完整自研了从**云端 PyTorch 可微 DSP 离线训练**到**客户�
 - **全格式真逐字词库 + 跨源自动互补**：原生解析 **AMLL TTML**、酷狗 `KRC`、QQ `QRC`、网易云 `YRC` 与汽水结构化逐字时间戳；本地无损、Navidrome NAS 或普通整行 LRC 曲目缺少逐字数据时，自动按歌名、歌手与时长跨源补齐真逐字并本地持久化缓存。
 - **NCC 母带自动校偏 + 离线声学强制对齐**：内置 **NCC 归一化互相关主控偏移校准器**（精准识别并对齐不同母带版本的毫秒级前奏差异，自动拒绝错版曲目），并结合桌面端免 CORS 流式降采样、可选离线 **CTC 音素对齐** 与 **HPSS-Formant-YIN** 声学引擎，将整行歌词精修至音节级时间轴。
 - **二阶 PLL 锁相声学时钟 + 击拍校准**：内置二阶锁相环平滑过滤 120Hz IPC 阶梯抖动（稳态误差 < 5ms），实时扣除 `AudioContext.outputLatency` 与 DSP 链路群延迟，并在「设置 → True-Sync」与工具菜单提供 `±10ms / ±50ms / ±200ms` 精细偏移与 **4 次击拍延迟校准器**。
-- **一源全端驱动**：61 套一体电影舞台、29×8 双层混搭舞台、120fps 桌面悬浮歌词、全景黑胶歌词与透明通道视频导出全部共享同一黄金逐字时间轴。
+- **一源全端驱动**：79 套一体电影舞台、30×8 双层混搭舞台、120fps 桌面悬浮歌词、全景黑胶歌词与透明通道视频导出全部共享同一黄金逐字时间轴。
 
-### 3.2 61 套一体电影舞台 + 29×8 双层混搭 + 防眩晕律动粒子
-- **「狂潮十幕 · Kinetic Unleashed」电影排版系列（10 套）**：巨构狂想、流金潮壁、星图测绘、暴走巨屏、重锤诗塔、裂幕分镜、穹壁飞镜、狂飙泼彩、暗金翻碑、星芒万花幕，内置 60 组合防重复编舞矩阵与长短音感知演绎。
+### 3.2 79 套一体电影舞台 + 30×8 双层混搭 + 防眩晕律动粒子
+- **「狂潮 · Kinetic Unleashed」电影排版系列（8 套）**：巨构狂想、流金潮壁、星图测绘、暴走巨屏、重锤诗塔、裂幕分镜、穹壁飞镜、狂飙泼彩，内置 60 组合防重复编舞矩阵与长短音感知演绎。
 - **「单字极效 · Glyph-FX 十绝」单字奇观系列（10 套）**：笔锋流火（Zhang-Suen 逐笔骨架书写）、居合斩字、雷弧跃字、碎晶聚字、炽焰燃字、千镜叠字、幻影疾字、光栅织字、星尘铸字、狂草炸墨。
+- **「字形幻变 · Glyph Metamorphosis」字形级动态排版系列（8 套）**：一字一镜、弹性满版、字场相变、鼓胀珠光、万针指字、百变活字、万字成字、千针绣字；全部由真实字形轮廓与逐字时间轴实时计算，节奏按词组推进：整屏内容至少停留 1.2 秒，一句歌词只用一套配色，适合长时间观看。
+- **「字景相生 · Living Scenes」字景联动系列（4 套）**：枝头生字、水彩留白、一字一站、池影漾字；每个字都会牵动背景（催开花枝、洇开颜料、点亮车站、荡开水纹），背景也反过来托起、遮住或弯折文字，四套各有独立的色彩与构图。
+- **「百变活字 · Movable Type」整词动态排版系列（8 套）**：贴纸乐园、过山飞字、积木顶字、焦外夜语、复古彩轨、切片合字、热血漫格、慢页诗刊；与同源的「百变活字」一样，每句歌词都换一种排版，每个词按自己的方式入场，唱到时放大发亮，换句像 MV 转场；八套的构图、动法与配色互不相同，镜头和背景始终在动。
+- **全场景字景联动**：原有舞台同样逐套重做——14 套 3D 舞台各有自己的天幕（沙丘落日、雪岭极光、月下潮面、等高线地形等），单字与狂潮系列各有独立场景（竹林、冰洞、熔岩河、银河、海图、花砖等）；唱到的字会点亮或牵动身旁的景物，快歌不闪烁、不堆叠，背景退后一步，歌词始终清晰。
 - **防眩晕音乐节拍律动粒子宇宙**：音频分析节点前置于主音量推子之前并引入去直流节拍通量通道，自动适配桌面端 2048 FFT 与移动端 512 FFT 真实频段映射，彻底消除相位回弹闪烁与远景缩放眩晕感，无论低音量还是高响度曲目均随鼓点与旋律柔和起伏。
-- **艺术影院、双层正交混搭与智能导演**：涵盖点阵穹廊、黑洞吸积盘、三体星轨、丝绸黑胶等数十套一体舞台，以及 **29 套歌词编排层 × 8 套动态材质背景** 自由混搭；内置 **90 套独立舞台自动搭配导演引擎**（48 首防重滑窗）、33 款内置与自定义歌词字体、暂停瞬间 **0% GPU 彻底冻结**、无独显轻薄本性能挡位，以及移动端 **Perceptual Split-DPR & Thermal DRS** 清晰度温控治理。
+- **艺术影院、双层正交混搭与智能导演**：涵盖点阵穹廊、黑洞吸积盘、三体星轨、丝绸黑胶等数十套一体舞台，以及 **30 套歌词编排层 × 8 套动态材质背景** 自由混搭；内置 **109 套舞台自动搭配导演引擎**（48 首防重滑窗）、33 款内置与自定义歌词字体、暂停瞬间 **0% GPU 彻底冻结**、无独显轻薄本性能挡位，以及移动端 **Perceptual Split-DPR & Thermal DRS** 清晰度温控治理。
 
 <table>
   <tr>
@@ -163,17 +167,12 @@ Aurune 完整自研了从**云端 PyTorch 可微 DSP 离线训练**到**客户�
       <sub><b>裂幕分镜</b><br />倾斜刀线分镜 · 跨格单字双极反色劈裂</sub>
     </td>
     <td align="center" width="33.3%">
-      <img src="docs/assets/readme/38-v29-kaleidoscope-prism.webp" alt="星芒万花幕舞台" width="100%" />
-      <br />
-      <sub><b>星芒万花幕</b><br />48 道丝绒流光射线 · 16 瓣星辉花冠</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="33.3%">
       <img src="docs/assets/readme/39-v28-katana-slice.webp" alt="居合斩字单字极效舞台" width="100%" />
       <br />
       <sub><b>居合斩字</b><br />单字 8 片斜切裂片 · 冰白双刀芒斜劈</sub>
     </td>
+  </tr>
+  <tr>
     <td align="center" width="33.3%">
       <img src="docs/assets/readme/40-v28-molten-burn.webp" alt="炽焰燃字单字极效舞台" width="100%" />
       <br />
@@ -237,9 +236,9 @@ Aurune 完整自研了从**云端 PyTorch 可微 DSP 离线训练**到**客户�
 
 | 平台 | 当前版本 | 核心技术栈 | 平台专属原生能力 |
 | --- | --- | --- | --- |
-| **Windows 10/11 (x64)** | **`Beta v3.4.1`** | Electron 45 + React 19 + Rust SIMD128 WASM + SQLite WAL + `koffi` FFI | AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2 完整音节级同步、暖曜石 Studio 播控条与 120Hz 动效、社区共创「逐字追镜 v2」（`@clean1215`）等 61+30×8 舞台、原生动态歌词桌面壁纸、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选本机 mpv WASAPI Hi-Fi、6 项 Electron Security Fuses 硬加固、7.90 MB 文件级差量热更新与 2.69 MB Aurune Lite 单文件壳体 |
-| **Android (arm64-v8a)** | **`Beta v2.4.1`**<br />(`versionCode 20401`) | Capacitor 7 + Kotlin 原生插件 + Rust SIMD128 WASM + 原生 WebAudio | 暖曜石紧凑悬浮 Mini 播控条与横竖屏自适应、刘海屏全出血沉浸与微距 HUD、3K 平板像素预算与 VSync 抗抖动锁帧、250ms 量化时钟防回弹、AAE-4 + DDC-v4 统一听感、True-Sync v2.2、61+30×8 套舞台（含「逐字追镜 v2」）与 33 款字体、系统媒体通知/锁屏/悬浮歌词、隐私同意门禁、常量时间本地流媒体鉴权、API 26/28/35 双签名轮换无缝覆盖、`direct`（6.69 MB WebPatch 热更 + 全 6 类 Mod）与 `store`（商店合规纯声明式 Mod）双渠道 |
-| **Web / PWA** | **`Beta v3.4.1`** | React 19 + Rust SIMD128 WASM + IndexedDB + Service Worker PWA | **[GitHub Pages 在线免装直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2、全套电影舞台与 30×8 混搭、移动网页竖/横屏紧凑 Mini 播控条与全 6 类 Mod 沙箱；另提供自托管 `apps/web-server` 安全伴生服务端 |
+| **Windows 10/11 (x64)** | **`Beta v3.4.7`** | Electron 45 + React 19 + Rust SIMD128 WASM + SQLite WAL + `koffi` FFI | AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2 完整音节级同步、暖曜石 Studio 播控条与 120Hz 动效、社区共创「逐字追镜 v2」（`@clean1215`）等 79+30×8 舞台、原生动态歌词桌面壁纸、任务栏进度挂件、120fps 悬浮歌词、OBS Stage 网关、可选本机 mpv WASAPI Hi-Fi、6 项 Electron Security Fuses 硬加固、8.40 MB 文件级差量热更新与 3.11 MB Aurune Lite 单文件壳体 |
+| **Android (arm64-v8a)** | **`Beta v2.4.7`**<br />(`versionCode 20407`) | Capacitor 7 + Kotlin 原生插件 + Rust SIMD128 WASM + 原生 WebAudio | 暖曜石紧凑悬浮 Mini 播控条与横竖屏自适应、刘海屏全出血沉浸与微距 HUD、3K 平板像素预算与 VSync 抗抖动锁帧、250ms 量化时钟防回弹、AAE-4 + DDC-v4 统一听感、True-Sync v2.2、79+30×8 套舞台（含「逐字追镜 v2」）与 33 款字体、系统媒体通知/锁屏/悬浮歌词、隐私同意门禁、常量时间本地流媒体鉴权、API 26/28/35 双签名轮换无缝覆盖、`direct`（7.18 MB WebPatch 热更 + 全 6 类 Mod）与 `store`（商店合规纯声明式 Mod）双渠道 |
+| **Web / PWA** | **`Beta v3.4.7`** | React 19 + Rust SIMD128 WASM + IndexedDB + Service Worker PWA | **[GitHub Pages 在线免装直开](https://moyan-jy.github.io/Aurune/)**、支持本地音频拖拽、AAE-4 + DDC-v4 + StemNet-v3 Pro、True-Sync v2.2、全套电影舞台与 30×8 混搭、移动网页竖/横屏紧凑 Mini 播控条与全 6 类 Mod 沙箱；另提供自托管 `apps/web-server` 安全伴生服务端 |
 | **macOS (arm64 / x64)** | 独立发布流水线 | Electron 45 + Apple Silicon / Intel 双架构构建 + 离线 Ed25519 签发 | 完整独立的 `manifest-mac.json/.sig`、`.dmg` / `.zip` / `app_patch` 打包脚本、Apple Developer 签名公证与 GitHub Actions 流水线（详见 [`docs/macos-build-guide.md`](./docs/macos-build-guide.md)） |
 
 <table>
@@ -307,14 +306,14 @@ node bin/aurune-mod.mjs pack ./my-first-widget -o ./my-first-widget.aurunemod
 
 | 平台 | 分发形态 | 文件名 | 大小与说明 |
 | --- | --- | --- | --- |
-| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.4.1.exe` | 125.83 MB · 白名单安全卸载（零误删），支持应用内 7.90 MB 文件级差量热更新 |
-| **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.4.1-Windows-Portable.zip` | 156.54 MB · 解压即用，目录可写时支持应用内 7.90 MB 差量热更新 |
-| **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.4.1-Portable.exe` | 114.33 MB · 单文件随身携带，支持应用内全量原子升级 |
-| **Windows x64** | **轻量单文件壳（Lite）** | `Aurune-Lite-Beta-v3.4.1.exe` | 2.69 MB · 固定 Origin 本地服务 + 真 RFC 8032 Ed25519 防降级签名热更 |
-| **Windows x64** | **文件级差量热更包** | `Aurune-AppPatch-Beta-v3.4.1.zip` | 7.90 MB · 仅含应用代码层（剔除 `.map`），逐文件比对哈希零冗余写入，异常全量回滚 |
-| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.4.1-direct-arm64-v8a.apk` | 11.91 MB · API 26/28/35 双签名轮换无缝覆盖，支持全 6 类 Mod 与应用内自动更新 |
-| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.4.1-store-arm64-v8a.apk` | 11.91 MB · 编译期严格剔除 APK 自安装权限，收敛为纯声明式 Mod |
-| **Android arm64** | **Web 增量热更包** | `Aurune-Android-Beta-v2.4.1-web-patch.zip` | 6.69 MB · v2.3.8 / v2.3.9 / v2.4.0 用户直接在应用内完成秒级增量热更，无需重装整包 |
+| **Windows x64** | **标准安装版（推荐）** | `Aurune-Setup-Beta-v3.4.7.exe` | 126.30 MB · 白名单安全卸载（零误删），支持应用内 8.40 MB 文件级差量热更新 |
+| **Windows x64** | **绿色解压版** | `Aurune-Beta-v3.4.7-Windows-Portable.zip` | 157.04 MB · 解压即用，目录可写时支持应用内 8.40 MB 差量热更新 |
+| **Windows x64** | **单文件便携版** | `Aurune-Beta-v3.4.7-Portable.exe` | 114.74 MB · 单文件随身携带，支持应用内全量原子升级 |
+| **Windows x64** | **轻量单文件壳（Lite）** | `Aurune-Lite-Beta-v3.4.7.exe` | 3.11 MB · 固定 Origin 本地服务 + 真 RFC 8032 Ed25519 防降级签名热更 |
+| **Windows x64** | **文件级差量热更包** | `Aurune-AppPatch-Beta-v3.4.7.zip` | 8.40 MB · 仅含应用代码层（剔除 `.map`），逐文件比对哈希零冗余写入，异常全量回滚 |
+| **Android arm64** | **官网直装版（推荐）** | `Aurune-Android-Beta-v2.4.7-direct-arm64-v8a.apk` | 12.43 MB · API 26/28/35 双签名轮换无缝覆盖，支持全 6 类 Mod 与应用内自动更新 |
+| **Android arm64** | **商店合规版** | `Aurune-Android-Beta-v2.4.7-store-arm64-v8a.apk` | 12.43 MB · 编译期严格剔除 APK 自安装权限，收敛为纯声明式 Mod |
+| **Android arm64** | **Web 增量热更包** | `Aurune-Android-Beta-v2.4.7-web-patch.zip` | 7.18 MB · v2.3.8 / v2.3.9 / v2.4.0 / v2.4.1 / v2.4.2 / v2.4.3 / v2.4.4 / v2.4.5 / v2.4.6 用户直接在应用内完成秒级增量热更，无需重装整包 |
 
 ### 四层容灾高速更新管线
 所有桌面与移动客户端均内置 **四层国内优先容灾路由**（`aurune.pages.dev/dl` 自建主站 → `gh-proxy.org` 国内镜像 → `dl.moyan-aurune.workers.dev` Cloudflare 边缘节点 → GitHub Releases 官方源），支持 **HTTP 206 断点续传、卡顿自动切源、VPN Fake-IP 安全 DNS 识别**，并强制通过**客户端内置 Ed25519 公钥验签 + 流式 SHA-256 校验**（未通过签名的清单直接拒绝，校验失败立刻销毁 `.part` 临时文件）。
@@ -328,7 +327,7 @@ node bin/aurune-mod.mjs pack ./my-first-widget -o ./my-first-widget.aurunemod
 - **IPC 权限最小化与防 SSRF / OOM**：
   - 视频导出与 PNG 截图保存彻底收口为原生系统保存对话框路径（禁止渲染层传入任意路径），并施加 512 MB / 32 MB 体积封顶与 PNG 8 字节文件头魔数校验；
   - 远端音频与人声下载通道实施请求前与重定向后双阶段公网 HTTPS 防 SSRF 校验及 65 MB 流式防 OOM 限额；
-  - 升级前自动执行 WAL 安全的 SQLite 一次性数据库快照（`aurune-before-3.4.1.db`），NSIS 卸载严格采用生成白名单，零递归误删用户目录。
+  - 升级前自动执行 WAL 安全的 SQLite 一次性数据库快照（`aurune-before-3.4.7.db`），NSIS 卸载严格采用生成白名单，零递归误删用户目录。
 - **Web 服务端与浏览器沙箱**：`apps/web-server` 全量注入 `nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、SVG 响应强制 `default-src 'none'; sandbox`、流媒体 `Content-Type` 白名单与受信任代理头检查；渲染层启用严格 CSP（锁定 `object-src 'none'`、`base-uri 'self'`、`form-action 'self'`，零 `unsafe-eval`）。
 - **隐私优先与零捆绑红线**：零后台遥测上传、地理定位默认关闭且由用户显式开关控制、Android 首次启动内置隐私同意门禁与本地流媒体常量时间令牌校验；全平台严格零捆绑 FFmpeg / mpv 可执行程序。
 
@@ -343,7 +342,7 @@ Aurune 采用模块化 **pnpm + Rust Cargo Monorepo** 架构，将声学 DSP（R
 ```mermaid
 flowchart TB
     subgraph Apps["四端宿主应用 (apps/)"]
-        Renderer["apps/renderer<br/>React 19 · Three.js · 暖曜石 UI & 120Hz 动效<br/>True-Sync v2.2 · 61+29 舞台 · AAE-4 · ModUiRenderer<br/>stores/slices & components/scene-panel"]
+        Renderer["apps/renderer<br/>React 19 · Three.js · 暖曜石 UI & 120Hz 动效<br/>True-Sync v2.2 · 79+30 舞台 · AAE-4 · ModUiRenderer<br/>stores/slices & components/scene-panel"]
         Desktop["apps/desktop<br/>Electron 45 · 5 大分域 IPC (src/ipc/)<br/>6 项 Security Fuses · koffi · Ed25519 Updater"]
         Android["apps/android<br/>Capacitor 7 · Kotlin 原生插件<br/>双签名轮换 · 隐私门禁 & 常量时间流服务"]
         Core["apps/core-service & apps/web-server<br/>SQLite WAL · 免 CORS 声学对齐 · Stage 网关<br/>安全伴生 Web 服务 (SVG 沙箱 / 响应头加固)"]
@@ -379,7 +378,7 @@ flowchart TB
 │   └── aurune-dsp/                # Rust SIMD128 WASM 实时声学内核（AAE-4 + DDC-v4 512-Tap FIR）
 ├── Aurune-Mod-SDK/                # 独立第三方 Mod 开发者套件（MIT 协议：类型定义、CLI、文档与 5 个示例 Mod）
 ├── apps/
-│   ├── renderer/                  # 三端共用前端 UI、暖曜石样式、stores/slices、scene-panel、61+29 舞台、AAE-4
+│   ├── renderer/                  # 三端共用前端 UI、暖曜石样式、stores/slices、scene-panel、79+30 舞台、AAE-4
 │   ├── desktop/                   # Electron 45 主进程、分域 src/ipc/、安全更新、Fuses 加固与 Mod 管理
 │   ├── android/                   # Capacitor 7 + Kotlin 原生插件（direct / store 双渠道）
 │   ├── core-service/              # 本地 SQLite WAL 服务、免 CORS 声学对齐与 Stage 网关

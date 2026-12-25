@@ -389,6 +389,12 @@ export interface VisualSettings {
   rhythmEmotionMotionEnabled?: boolean; // Default true: auto-adapt particle & stage animation pace to music rhythm & emotion
   beatFxMode?: BeatFxMode;
   randomModePerSong?: boolean;
+  /** 场景库：收藏的场景 id */
+  favoriteScenes?: string[];
+  /** 场景库：最近用过的场景 id，最新的在前 */
+  recentScenes?: string[];
+  /** 每歌随机的范围；空 = 当前这一类舞台的全部场景 */
+  randomScenePool?: string[];
   /** Auto-select matching stage mode & theme accent per song based on BPM, rhythm, energy & emotion. */
   autoStageMatch?: boolean;
   aiThemeEnabled?: boolean;
@@ -987,6 +993,7 @@ export interface SyncStatus {
   lastSyncedAt: string | null;
   lastResult: string | null;
   syncing: boolean;
+  autoSyncOnStartup?: boolean;
 }
 
 export interface SyncRunResult {

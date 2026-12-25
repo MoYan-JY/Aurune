@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
   ChevronLeft,
   ChevronRight,
   Disc,
   Headphones,
-  Heart,
   Layers,
   ListMusic,
   ListOrdered,
@@ -24,20 +23,18 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {
-  BUILTIN_BACKGROUND_LAYERS,
-  BUILTIN_LYRIC_LAYERS,
-  LYRIC_LAYER_CATEGORIES,
   STAGE_LAYER_COMBINATION_COUNT,
   cycleBackgroundLayer,
   cycleLyricLayer,
   getBackgroundLayerMeta,
-  getLyricLayerCategory,
   getLyricLayerMeta,
-  getLyricLayersByCategory,
-  type LyricLayerCategory,
   type PlayMode,
 } from '@meloharbor/shared';
+import { FavoriteHeart } from './FavoriteHeart';
+import { BackgroundPicker, SceneLibrary } from './scene-library/SceneLibrary';
+import { IconSwap } from './IconSwap';
 import { usePlayerStore } from '../stores/usePlayerStore';
+import { RangeSlider } from './RangeSlider';
 
 function formatTime(sec: number): string {
   const s = Math.max(0, Math.floor(sec || 0));
@@ -91,7 +88,6 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
   const pushToast = usePlayerStore((s) => s.pushToast);
 
   const [mixDrawerOpen, setMixDrawerOpen] = useState(false);
-  const [lyricCatFilter, setLyricCatFilter] = useState<LyricLayerCategory | 'all'>('all');
   const [forceUpNextPreview, setForceUpNextPreview] = useState(false);
   const [nextCoverUrl, setNextCoverUrl] = useState<string>('');
   const [isMobilePortrait, setIsMobilePortrait] = useState<boolean>(() =>
@@ -135,10 +131,6 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
   const lyricMeta = getLyricLayerMeta(lyricLayerId);
   const isLightDockSurface = Boolean(bgMeta.lightSurface || lyricMeta.lightSurface);
   const recommendedBgMeta = getBackgroundLayerMeta(lyricMeta.recommendedBgId);
-  const filteredLyricLayers = useMemo(
-    () => getLyricLayersByCategory(lyricCatFilter),
-    [lyricCatFilter]
-  );
 
   // Keyboard shortcut `F` toggles dock collapse when in cinema_dock mode
   useEffect(() => {
@@ -239,7 +231,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
         <button
           type="button"
           data-testid="up-next-toast"
-          className={`mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
+          className={`mh-pop-in mh-notice-rise mh-chrome-fade ${chromeVisible ? '' : 'mh-chrome-hidden'}`}
           onClick={() => {
             setForceUpNextPreview(false);
             void stepTrack(1);
@@ -547,11 +539,9 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
 
             {/* Draggable Song Playback Progress Bar (seekable in Dual-Layer Mix mode!) */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-              <input
+              <RangeSlider
                 data-testid="cinema-dock-seek"
                 aria-label="播放进度"
-                className="mh-slider"
-                type="range"
                 min={0}
                 max={Math.max(1, durationSec)}
                 step={0.1}
@@ -563,7 +553,6 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 }}
                 style={{
                   width: '100%',
-                  background: `linear-gradient(90deg, var(--mh-accent) ${pct.toFixed(2)}%, rgba(255,255,255,0.22) ${pct.toFixed(2)}%)`,
                 }}
               />
               <div
@@ -666,7 +655,9 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 onClick={() => void togglePlay()}
                 title={playing ? '暂停' : '播放'}
               >
-                {playing ? <Pause size={13} fill="#000" /> : <Play size={13} fill="#000" />}
+                <IconSwap id={playing ? 'pause' : 'play'}>
+                  {playing ? <Pause size={13} fill="#000" /> : <Play size={13} fill="#000" />}
+                </IconSwap>
               </button>
               <button
                 type="button"
@@ -687,10 +678,12 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 }}
                 title="收藏红心"
               >
-                <Heart
+                <FavoriteHeart
+                  trackId={currentTrack?.trackId}
+                  active={Boolean(currentTrack?.isFavorite)}
                   size={14}
-                  color={currentTrack?.isFavorite ? '#B83232' : 'rgba(235,228,214,0.72)'}
-                  fill={currentTrack?.isFavorite ? '#B83232' : 'none'}
+                  activeColor="#B83232"
+                  idleColor="rgba(235,228,214,0.72)"
                 />
               </button>
             </div>
@@ -705,9 +698,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
               >
                 {audio.muted || audio.volume === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
               </button>
-              <input
-                className="mh-slider"
-                type="range"
+              <RangeSlider
                 min={0}
                 max={1}
                 step={0.01}
@@ -821,7 +812,7 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 >
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
                     <span style={{ fontSize: 11.5, fontWeight: 600, color: 'rgba(244,238,224,0.86)' }}>
-                      歌词编舞（{filteredLyricLayers.length}/{BUILTIN_LYRIC_LAYERS.length}）
+                      歌词编舞
                     </span>
                     <button
                       type="button"
@@ -841,84 +832,20 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                     </button>
                   </div>
 
-                  {/* 6-Group Category Filter Tabs */}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                    <button
-                      type="button"
-                      data-testid="dock-lyric-cat-all"
-                      className={`mh-btn mh-btn-ghost ${lyricCatFilter === 'all' ? 'mh-btn-active' : ''}`}
-                      style={{ fontSize: 10.5, padding: '4px 8px' }}
-                      onClick={() => setLyricCatFilter('all')}
-                    >
-                      全部
-                    </button>
-                    {LYRIC_LAYER_CATEGORIES.map((cat) => (
-                      <button
-                        key={cat.id}
-                        type="button"
-                        data-testid={`dock-lyric-cat-${cat.id}`}
-                        className={`mh-btn mh-btn-ghost ${lyricCatFilter === cat.id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 10.5, padding: '4px 8px' }}
-                        onClick={() => setLyricCatFilter(cat.id)}
-                        title={cat.description}
-                      >
-                        {cat.shortLabel}
-                      </button>
-                    ))}
-                  </div>
-
                   <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(2, 1fr)',
-                      gap: 6,
-                      maxHeight: 224,
-                      overflowY: 'auto',
-                      paddingRight: 4,
-                    }}
+                    className="mh-scroll-fade"
+                    style={{ maxHeight: 300, overflowY: 'auto', overscrollBehavior: 'contain', paddingRight: 4 }}
                   >
-                    {filteredLyricLayers.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        data-testid={`pick-lyric-${item.id}`}
-                        className={`mh-btn mh-btn-ghost ${lyricLayerId === item.id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 11.5, padding: '6px 9px', justifyContent: 'flex-start' }}
-                        onClick={() =>
-                          void updateVisualSettings({ stageArchitecture: 'layered_mix', lyricLayerId: item.id })
-                        }
-                        title={`${item.name} · ${item.sub}`}
-                      >
-                        {item.shortName}
-                      </button>
-                    ))}
+                    <SceneLibrary
+                      kind="lyric"
+                      testIdPrefix="pick-lyric-"
+                      categoryTestIdPrefix="dock-lyric-cat-"
+                      keepBackground
+                      tileMin={82}
+                    />
                   </div>
-
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 2 }}>
-                    <span style={{ fontSize: 11.5, fontWeight: 600, color: 'rgba(244,238,224,0.86)' }}>
-                      {BUILTIN_BACKGROUND_LAYERS.length} 套背景材质（2×4 热切）
-                    </span>
-                    <span style={{ fontSize: 10.5, color: 'rgba(235,228,214,0.62)' }}>
-                      {LYRIC_LAYER_CATEGORIES.find((c) => c.id === getLyricLayerCategory(lyricMeta))?.label}
-                    </span>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 5 }}>
-                    {BUILTIN_BACKGROUND_LAYERS.map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        data-testid={`pick-bg-${item.id}`}
-                        className={`mh-btn mh-btn-ghost ${bgLayerId === item.id ? 'mh-btn-active' : ''}`}
-                        style={{ fontSize: 11, padding: '6px 4px', justifyContent: 'center' }}
-                        onClick={() =>
-                          void updateVisualSettings({ stageArchitecture: 'layered_mix', backgroundLayerId: item.id })
-                        }
-                        title={`${item.name} · ${item.sub}`}
-                      >
-                        {item.shortName}
-                      </button>
-                    ))}
-                  </div>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: 'rgba(244,238,224,0.86)' }}>背景材质</span>
+                  <BackgroundPicker testIdPrefix="pick-bg-" tileMin={66} />
                 </div>
               )}
             </div>
@@ -1010,7 +937,9 @@ export const StageControlDock: React.FC<{ chromeVisible: boolean }> = ({ chromeV
                 onClick={() => void togglePlay()}
                 aria-label={playing ? '暂停' : '播放'}
               >
-                {playing ? <Pause size={14} /> : <Play size={14} />}
+                <IconSwap id={playing ? 'pause' : 'play'}>
+                  {playing ? <Pause size={14} /> : <Play size={14} />}
+                </IconSwap>
               </button>
               <button
                 type="button"

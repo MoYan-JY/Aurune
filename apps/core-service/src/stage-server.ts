@@ -1073,7 +1073,14 @@ export class StageGatewayServer {
       maxPayload: this.maxBodyBytes,
     });
 
+    // ws re-emits the HTTP server's errors here (e.g. EADDRINUSE). They are handled on `srv` below, but
+    // without a listener Node would treat them as uncaught and exit the whole core service.
+    wss.on('error', () => {});
+
     wss.on('connection', (ws, req) => {
+      // Oversized or malformed frames raise 'error' on the socket; drop that client only.
+      ws.on('error', () => ws.terminate());
+
       const clientIp = req.socket.remoteAddress || 'unknown';
       if (!this.isAllowedWsOrigin(req)) {
         ws.close(4403, 'Forbidden cross-site WebSocket origin');

@@ -2,8 +2,10 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useRetainedPresence } from '../hooks/useAnimatedPresence';
 import { Check, RotateCcw, X, ZoomIn } from 'lucide-react';
 import { MeloGlass } from '../glass/MeloGlass';
+import { RangeSlider } from './RangeSlider';
 
 interface AvatarCropModalProps {
   imageSrc: string | null;
@@ -178,11 +180,13 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
     };
   }, [imageSrc, onCancel]);
 
-  if (!imageSrc || typeof document === 'undefined') return null;
+  const { value: shownSrc, isExiting } = useRetainedPresence(imageSrc || null);
+  if (!shownSrc || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
       data-testid="avatar-crop-modal"
+      className={`mh-presence-scrim${isExiting ? ' is-exiting' : ''}`}
       style={{
         position: 'fixed',
         inset: 0,
@@ -201,6 +205,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
       <MeloGlass
         dense
         interactive={false}
+        className={`mh-presence-modal${isExiting ? ' is-exiting' : ''}`}
         style={{
           width: 340,
           maxWidth: '100%',
@@ -276,9 +281,7 @@ export const AvatarCropModal: React.FC<AvatarCropModalProps> = ({
 
           <div style={{ width: '100%', display: 'flex', alignItems: 'center', gap: 8 }}>
             <ZoomIn size={14} color="var(--mh-accent)" />
-            <input
-              className="mh-slider"
-              type="range"
+            <RangeSlider
               min={1}
               max={3}
               step={0.05}
