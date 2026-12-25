@@ -9,15 +9,30 @@
 [![CI](https://img.shields.io/github/actions/workflow/status/MoYan-JY/Aurune/ci.yml?branch=main&label=CI&style=flat-square)](https://github.com/MoYan-JY/Aurune/actions/workflows/ci.yml)
 [![License: GPL-3.0-only](https://img.shields.io/badge/License-GPL--3.0--only-2563eb?style=flat-square)](./LICENSE)
 
-**Aurune 是一款开源音乐播放器，把歌词做成会随歌声变化的动态舞台。**
+**Aurune 是一款开源的沉浸式音乐播放器，支持 Windows、Android 和网页。**
 
-支持 Windows、Android 和网页。可以听本地音乐，也可以连接自己的 NAS 或音乐平台账号。
+它把曲库管理、逐字歌词、动态舞台、专业音效、分轨练唱和 AI 选歌放在同一个软件里。<br />
+可以听本地音乐，也可以连接自己的 NAS 和音乐平台账号。
 
-[下载安装](#下载安装) · [在线体验](https://moyan-jy.github.io/Aurune/) · [舞台](#歌词舞台) · [功能](#主要功能) · [Mod](#mod-扩展) · [参与开发](#从源码运行)
+[功能总览](#功能总览) · [下载安装](#下载安装) · [在线体验](https://moyan-jy.github.io/Aurune/) · [功能介绍](#功能介绍) · [平台差异](#各平台支持情况) · [Mod](#mod-扩展) · [参与开发](#从源码运行)
 
 </div>
 
-<img src="docs/assets/readme/app-stage.webp" alt="Aurune 播放界面，歌词停在开花的枝头上" width="100%" />
+<img src="docs/assets/readme/app-home.webp" alt="Aurune 主页：正在播放、最近播放和今日推荐" width="100%" />
+
+## 功能总览
+
+- **曲库**：本地音乐、Navidrome / OpenSubsonic 服务器，以及网易云、QQ、酷狗、汽水音乐账号，统一管理和搜索
+- **播放**：无缝衔接、智能过渡、响度统一、倍速、睡眠定时、输出设备选择
+- **歌词**：多种逐字歌词格式、自动匹配、双语与罗马音、延迟校准、悬浮歌词
+- **舞台**：79 个完整场景，30 种歌词排版 × 8 种背景混搭，也可以用自己的图片和视频
+- **声音**：8 套音效、10 段均衡器、6 类设备校正、AutoEQ 导入、ABX 盲听
+- **练唱**：人声、鼓、贝斯、伴奏四轨分离，消人声、升降调、变速、A-B 复读
+- **沉浸听音**：3D 空间声场、听音环境、空间混响、环境声与助眠
+- **AI 副驾**：用一句话选歌、排队列、切换场景和环境声
+- **创作记录**：歌词海报、歌词视频、歌曲笔记、听歌年鉴
+- **桌面融合**：桌面歌词、任务栏歌词、动态壁纸、迷你窗口、OBS 画面、手机遥控
+- **扩展**：开放 Mod，可增加主题、组件、音效、歌词来源等
 
 ## 下载安装
 
@@ -42,90 +57,150 @@ Lite 借用电脑上已有的 Edge 或 Chrome 运行，体积小，但没有桌�
 
 macOS 的构建流程已经写好，但目前没有发布安装包；iOS 版尚未开发。
 
-## 歌词舞台
+## 功能介绍
 
-每个字按演唱时间出场。它可以落在枝头、写在起雾的车窗上，也可以变成贴纸、漫画格或地铁站名。
-
-<table>
-  <tr>
-    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-sticker.webp" alt="贴纸乐园舞台" width="100%" /><br /><sub>贴纸乐园</sub></td>
-    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-window.webp" alt="霜窗笔迹舞台" width="100%" /><br /><sub>霜窗笔迹</sub></td>
-    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-journal.webp" alt="慢页诗刊舞台" width="100%" /><br /><sub>慢页诗刊</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/assets/readme/stage-bokeh.webp" alt="焦外夜语舞台" width="100%" /><br /><sub>焦外夜语</sub></td>
-    <td align="center"><img src="docs/assets/readme/stage-metro.webp" alt="一字一站舞台" width="100%" /><br /><sub>一字一站</sub></td>
-    <td align="center"><img src="docs/assets/readme/stage-comic.webp" alt="热血漫格舞台" width="100%" /><br /><sub>热血漫格</sub></td>
-  </tr>
-  <tr>
-    <td align="center"><img src="docs/assets/readme/stage-watercolor.webp" alt="水彩留白舞台" width="100%" /><br /><sub>水彩留白</sub></td>
-    <td align="center"><img src="docs/assets/readme/stage-retro.webp" alt="复古彩轨舞台" width="100%" /><br /><sub>复古彩轨</sub></td>
-    <td align="center"><img src="docs/assets/readme/stage-pool.webp" alt="池影漾字舞台" width="100%" /><br /><sub>池影漾字</sub></td>
-  </tr>
-</table>
-
-- **79 个完整场景**，分为动态排版、氛围场景、3D 空间和极简美学四类。
-- **30 种歌词排版 × 8 种背景**，可以自由混搭。
-- **场景库**直接看图挑选，支持拼音搜索、收藏、最近使用和随机切换。
-- **自动搭配**按歌曲的节奏和情绪换场景，并避开最近用过的场景。
-- 内置 33 款歌词字体选项，也可以导入自己的字体。
+### 曲库与音乐来源
 
 <table>
   <tr>
-    <td align="center" width="50%"><img src="docs/assets/readme/app-scenes.webp" alt="场景库：左边预览，右边看图挑选" width="100%" /><br /><sub>场景库</sub></td>
-    <td align="center" width="50%"><img src="docs/assets/readme/app-nebula.webp" alt="星云漩涡 3D 舞台" width="100%" /><br /><sub>3D 舞台 · 星云漩涡</sub></td>
-  </tr>
-</table>
-
-## 主要功能
-
-### 曲库
-
-<table>
-  <tr>
-    <td align="center" width="50%"><img src="docs/assets/readme/app-home.webp" alt="Aurune 主页" width="100%" /><br /><sub>主页</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/readme/app-library.webp" alt="全部歌曲" width="100%" /><br /><sub>全部歌曲</sub></td>
     <td align="center" width="50%"><img src="docs/assets/readme/app-shelf.webp" alt="唱片架" width="100%" /><br /><sub>唱片架</sub></td>
   </tr>
 </table>
 
-- 导入 FLAC、WAV、ALAC、APE、AIFF、MP3、M4A、AAC、OGG、Opus、WMA 等本地音频。实际能否播放还取决于系统的解码能力。
-- 连接 Navidrome / OpenSubsonic 音乐服务器。
-- 登录自己的网易云音乐、QQ 音乐、酷狗音乐或汽水音乐账号。可播放的内容和音质取决于平台与账号权益。
-- 用歌名、歌手、专辑或拼音首字母搜索。
-- 记录带时间点的歌曲笔记，生成歌词海报和听歌年鉴。
+- **本地音乐**：导入歌曲或文件夹，支持 FLAC、WAV、ALAC、APE、AIFF、MP3、M4A、AAC、OGG、Opus、WMA。能否播放还取决于系统的解码能力。文件移动后，可以按文件指纹重新找回。
+- **私人音乐服务器**：连接 Navidrome / OpenSubsonic，同步歌单与专辑。
+- **音乐平台**：登录自己的网易云音乐、QQ 音乐、酷狗音乐或汽水音乐账号，同步歌单并跨平台搜索。可播放的内容和音质取决于平台与账号权益。
+- **浏览方式**：歌曲列表、歌手、文件夹、歌单、唱片架和海报墙，支持拼音首字母搜索。
+- **整理曲库**：编辑歌曲信息和封面，批量补全封面、逐字歌词和节拍信息；删除的歌曲和歌单可以恢复，不会删掉原始音频文件。
+- **今日推荐**：根据曲库和已登录的平台生成每日歌单。
+
+### 播放
+
+- 现场专辑无缝衔接，普通歌曲可以平滑淡入淡出，或按节拍智能过渡。
+- 可以自动统一不同歌曲的响度，不用反复调音量。
+- 顺序、列表循环、单曲循环和随机播放；队列可以拖动排序，误删可以撤销。
+- 可调播放倍速，也可以定时停止，并选择播完当前这首再停。
+- 可指定声卡、耳机或 USB DAC。Windows 版在已安装 mpv 时，支持 WASAPI 独占输出。
 
 ### 歌词
 
 - 读取 TTML、KRC、QRC、YRC 逐字歌词和普通 LRC。
-- 本地歌曲缺少逐字歌词时，可以联网匹配并保存到本机。
-- 没有合适的逐字歌词时，桌面版可以分析音频，估算每个字的时间。
-- 支持手动微调歌词快慢，蓝牙耳机的延迟也能校准。
+- 本地歌曲缺少逐字歌词时，可以联网匹配并保存到本机；桌面版还可以分析音频，估算每个字的时间。
+- 可以显示双语译文和日韩歌词的罗马音。
+- 支持微调单曲歌词快慢，并校准蓝牙耳机或声卡带来的延迟。
 
-### 声音
+### 视觉舞台
 
-<img src="docs/assets/readme/app-acoustic.webp" alt="声学实验室" width="100%" />
-
-- **8 套音效**：棱镜母带、穹顶声景、极光环游、丝绒人声、音乐厅堂、净耳参考、极夜护耳、澎湃外放。按 `B` 可以随时和原声对比。
-- **6 类设备校正**：入耳式耳机、头戴式耳机、笔记本扬声器、手机外放、桌面音箱和车载音响，也可以导入 AutoEQ 参数。
-- **分轨**：在本机把歌曲分成人声、鼓、贝斯和伴奏，可以消人声、单独听人声或调整各轨音量。
-- 10 段均衡器、变调变速、空间混响，以及雨声、海浪等环境声。
-
-### 桌面与手机
+歌词按演唱时间逐字变化，画面也会跟随节奏和专辑封面的颜色。
 
 <table>
   <tr>
-    <td align="center" width="50%"><img src="docs/assets/readme/phone-home.webp" alt="手机竖屏主页" width="70%" /><br /><sub>手机主页</sub></td>
-    <td align="center" width="50%"><img src="docs/assets/readme/phone-stage.webp" alt="手机竖屏舞台" width="70%" /><br /><sub>手机舞台</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-sticker.webp" alt="动态排版 · 贴纸乐园" width="100%" /><br /><sub>动态排版 · 贴纸乐园</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-katana.webp" alt="动态排版 · 居合斩字" width="100%" /><br /><sub>动态排版 · 居合斩字</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-metro.webp" alt="动态排版 · 一字一站" width="100%" /><br /><sub>动态排版 · 一字一站</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-window.webp" alt="氛围场景 · 霜窗笔迹" width="100%" /><br /><sub>氛围场景 · 霜窗笔迹</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-goldscreen.webp" alt="氛围场景 · 浮世金屏" width="100%" /><br /><sub>氛围场景 · 浮世金屏</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-light.webp" alt="氛围场景 · 光刻诗痕" width="100%" /><br /><sub>氛围场景 · 光刻诗痕</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-nebula.webp" alt="3D 空间 · 星云漩涡" width="100%" /><br /><sub>3D 空间 · 星云漩涡</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-aurora.webp" alt="3D 空间 · 极光丝带" width="100%" /><br /><sub>3D 空间 · 极光丝带</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-cover.webp" alt="3D 空间 · 封面浮雕" width="100%" /><br /><sub>3D 空间 · 封面浮雕</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-journal.webp" alt="极简美学 · 慢页诗刊" width="100%" /><br /><sub>极简美学 · 慢页诗刊</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-origami.webp" alt="极简美学 · 折纸剧场" width="100%" /><br /><sub>极简美学 · 折纸剧场</sub></td>
+    <td align="center" width="33.3%"><img src="docs/assets/readme/stage-collage.webp" alt="双层混搭 · 剪报拼贴" width="100%" /><br /><sub>双层混搭 · 剪报拼贴</sub></td>
   </tr>
 </table>
 
-- **Windows**：桌面悬浮歌词、动态歌词壁纸、迷你窗口、OBS 直播画面和歌词视频导出。
-- **Android**：通知栏与锁屏控制、悬浮歌词、桌面小组件，支持横屏和竖屏。
-- **网页**：可以安装为 PWA，直接播放本地音乐。受浏览器限制，在线平台账号需要配合自己搭建的[网关服务](./docs/web-deploy-guide.md)使用。
+- **79 个完整场景**：动态排版 37 个、氛围场景 17 个、3D 空间 20 个、极简美学 5 个。
+- **双层混搭**：30 种歌词排版与 8 种背景自由组合。
+- **自选背景**：使用自己的图片或静音视频，Windows 版还能读取 Wallpaper Engine 中的图片和视频壁纸。
+- **安静模式**：流光背景和纯黑的 OLED 暗室，适合长时间听歌。
+- **场景库**：看图挑选，支持拼音搜索、收藏、最近使用和随机切换；画面参数可以微调，并导出为场景包分享。
+- **自动搭配**：根据歌曲的速度、节奏和情绪选择场景与配色。
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/readme/app-scenes.webp" alt="场景库与参数调节" width="100%" /><br /><sub>场景库与参数调节</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/readme/app-stage.webp" alt="播放时的舞台 · 枝头生字" width="100%" /><br /><sub>播放时的舞台 · 枝头生字</sub></td>
+  </tr>
+</table>
+
+### 音效与设备校正
+
+<img src="docs/assets/readme/app-acoustic.webp" alt="声学实验室" width="100%" />
+
+- **8 套音效**：棱镜母带、穹顶声景、极光环游、丝绒人声、音乐厅堂、净耳参考、极夜护耳、澎湃外放，强度可调。
+- **均衡器**：10 段，带 5 组预设，也可以自己调整。
+- **设备校正**：针对入耳式耳机、头戴式耳机、笔记本扬声器、手机外放、桌面音箱和车载音响，也可以导入 AutoEQ 参数。
+- **对比试听**：按 `B` 对比音效与原声，还可以做 ABX 盲听测试。
+- **配方分享**：把调好的音效导出为 `.aurunefx` 文件，或导入别人的配方。
+
+### 分轨练唱与沉浸听音
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/readme/panel-stem.webp" alt="分轨与练唱" width="100%" /><br /><sub>分轨与练唱</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/readme/panel-sound.webp" alt="声景与空间混响" width="100%" /><br /><sub>声景与空间混响</sub></td>
+  </tr>
+</table>
+
+- **四轨分离**：在本机分出人声、鼓、贝斯和伴奏，可以消人声、单独听人声，或调整各轨音量。
+- **练唱扒谱**：升降 6 个半音，变速不变调，单句重听和 A-B 复读。
+- **3D 空间声场**：Livehouse 前排、360° 环绕、耳畔私语，也可以自己摆放各轨的位置。
+- **听音环境**：隔壁深夜、雨夜车厢、暖机磁带、深海潜航、深夜轻语。
+- **空间混响**：唱片室、海湾礼堂、黑胶酒馆、音乐厅，也可以导入自己的 `.wav` 或 `.irs` 脉冲文件。
+- **环境声**：细雨、海浪、壁炉、夜风和黑胶底噪，可搭配番茄钟与睡前定时使用。
 
 ### AI 听歌副驾
 
-用一句话说明想听什么，它会从你的曲库里挑歌。默认使用本机规则，不需要联网；也可以换成自己的 Ollama 或兼容 OpenAI 的服务。
+直接输入想法，例如“等这首播完，接一首人声少一点的”。副驾会从你的曲库里选歌，也能同时切换场景、环境声和混响。安排好的内容先由你确认，执行后可以撤销。
+
+默认使用本机规则，不需要联网；也可以换成自己的 Ollama 或兼容 OpenAI 的服务。
+
+### 创作与记录
+
+<img src="docs/assets/readme/app-poster.webp" alt="制作歌词海报" width="100%" />
+
+- **歌词海报**：选择最多 20 句歌词，换上自己的背景，导出图片。
+- **歌词视频**：导出横屏、竖屏或方形视频。Windows 版在已安装 FFmpeg 时，还可以导出透明背景视频用于剪辑。
+- **歌曲笔记**：记下某个时间点的想法，点击即可跳回那一刻。
+- **听歌年鉴**：按月、季度或年度查看聆听时长、时段和常听歌曲，并导出长图。
+
+### 桌面、手机与外观
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/assets/readme/phone-home.webp" alt="手机主页" width="70%" /><br /><sub>手机主页</sub></td>
+    <td align="center" width="50%"><img src="docs/assets/readme/phone-stage.webp" alt="手机舞台" width="70%" /><br /><sub>手机舞台</sub></td>
+  </tr>
+</table>
+
+- **Windows**：桌面歌词和任务栏歌词可以常驻显示；动态歌词壁纸会在全屏游戏时自动停止绘制；OBS 可以直接接入透明歌词画面；同一局域网内可用手机扫码遥控。
+- **Android**：支持通知栏与锁屏控制、悬浮歌词、桌面小组件，以及横竖屏布局。
+- **外观**：可调主题色、玻璃质感和背景，内置 33 款歌词字体选项，也可以导入字体。
+- **性能**：提供从高画质到低功耗的多个档位，没有独立显卡也能使用。
+- **天气**：主页可以显示所选城市的天气。
+
+## 各平台支持情况
+
+| 功能 | Windows | Android | 网页 |
+| --- | :---: | :---: | :---: |
+| 本地音乐、逐字歌词、舞台 | ✓ | ✓ | ✓ |
+| 音效、分轨、沉浸听音 | ✓ | ✓ | ✓ |
+| Navidrome / OpenSubsonic | ✓ | ✓ | ✓ |
+| 音乐平台账号 | ✓ | ✓ | 需自建[网关](./docs/web-deploy-guide.md) |
+| 悬浮歌词 | 桌面窗口 | 系统悬浮窗 | 浏览器画中画 |
+| Mod | ✓ | ✓ | ✓ |
+| 任务栏歌词、动态壁纸、OBS、手机遥控 | ✓ | — | — |
+| 独占输出、FFmpeg 视频导出 | ✓ | — | — |
+
+网页版可以安装为 PWA；连接 Navidrome 时，服务器需要允许跨域访问；画中画歌词需要较新的 Edge 或 Chrome。Android 商店版只支持不含脚本的 Mod。
 
 ## 常用快捷键
 
